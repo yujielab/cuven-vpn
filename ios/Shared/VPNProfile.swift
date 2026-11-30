@@ -275,11 +275,18 @@ struct VPNProfile: Codable, Sendable, Equatable {
     }
 
     static func isIP(_ host: String) -> Bool {
+        // Darwin's inet_pton accepts a zone ("fe80::1%en0") and IPv4 parts with leading zeros
+        // ("203.0.113.010"); Go's netip.ParseAddr, which the core uses, rejects both.
+        guard !host.utf8.contains(0), !host.utf8.contains(37) else { return false }
+        let dotted = host.split(separator: ":", omittingEmptySubsequences: false).last ?? Substring(host)
+        guard !dotted.contains(".") || dotted.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+            $0.count <= 1 || $0.first != "0"
+        }) else { return false }
         var ipv4 = in_addr()
         var ipv6 = in6_addr()
         return host.withCString {
             inet_pton(AF_INET, $0, &ipv4) == 1 || inet_pton(AF_INET6, $0, &ipv6) == 1
-        } && !host.utf8.contains(0)
+        }
     }
 
     static func isHost(_ host: String) -> Bool {
