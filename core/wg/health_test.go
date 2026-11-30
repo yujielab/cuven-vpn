@@ -26,7 +26,8 @@ func TestHealthIntervalJitter(t *testing.T) {
 	if fixed := (healthConfig{minInterval: time.Second, maxInterval: time.Second}).interval(); fixed != time.Second {
 		t.Fatalf("an empty range returned %v", fixed)
 	}
-	if defaultHealth.timeout != 8*time.Second || defaultHealth.staleAfter != 200*time.Second {
+	if defaultHealth.timeout != 8*time.Second || defaultHealth.staleAfter != 200*time.Second ||
+		defaultHealth.quicIdle != 30*time.Second || defaultHealth.quicKeepAlive != 10*time.Second {
 		t.Fatalf("unexpected default health limits %+v", defaultHealth)
 	}
 }
@@ -243,5 +244,71 @@ func TestCloseIsNotAHealthFailure(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if err := client.failed(); err != nil {
 		t.Fatalf("Close recorded health failure %v", err)
+	}
+}
+
+// A relay path that dies silently, without a QUIC CONNECTION_CLOSE, as after
+// a network change, a crash or a dropped NAT mapping, closes the tunnel
+// within the QUIC idle timeout rather than at the next health check, so
+// ReadPacket, and with it the engine's ReadBatch, fails promptly. While the
+// path works, keep-alives hold an idle tunnel open and are counted as
+// packets received from the relay.
+func TestHTTPS3DeadPathClosesTunnel(t *testing.T) {
+	env := newTestEnv(t, true, 0)
+	path := startSniffer(t, env.relayAddr)
+	cfg := env.cfg
+	cfg.Endpoint = path.addr().String()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	health := defaultHealth
+	// No health check runs during the test, so only the carrier can
+	// notice the dead path. The relay advertises 60 s, so the client's
+	// shorter idle timeout applies to both ends.
+	health.minInterval, health.maxInterval = time.Hour, time.Hour
+	health.quicIdle, health.quicKeepAlive = time.Second, 200*time.Millisecond
+	client, err := open(ctx, cfg, 1280, health)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	before := client.PacketsReceived()
+	select {
+	case <-client.Done():
+		t.Fatalf("idle tunnel closed although keep-alives were answered: %v", client.failed())
+	case <-time.After(3 * health.quicIdle):
+	}
+	if after := client.PacketsReceived(); after <= before {
+		t.Fatalf("no packets counted from the relay while idle (%d, then %d)", before, after)
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+
+	read := make(chan error, 1)
+	go func() {
+		_, err := client.ReadPacket(ctx)
+		read <- err
+	}()
+	path.blackhole.Store(true)
+	died := time.Now()
+	select {
+	case err := <-read:
+		elapsed := time.Since(died)
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("ReadPacket returned %v", err)
+		}
+		// The timeout runs from the last packet received, or from the next
+		// keep-alive sent after it, plus scheduling delays under -race.
+		if elapsed > 3*health.quicIdle {
+			t.Fatalf("ReadPacket failed %v after the path died, want about %v", elapsed, health.quicIdle)
+		}
+		t.Logf("ReadPacket failed %v after the path died: %v", elapsed.Round(time.Millisecond), err)
+	case <-ctx.Done():
+		t.Fatal("ReadPacket stayed blocked after the relay path died")
+	}
+	if err := client.failed(); !errors.Is(err, errRelayClosed) {
+		t.Fatalf("tunnel closed with %v, want %v", err, errRelayClosed)
+	}
+	if err := client.WritePacket(makeTestPacket("192.0.2.2", "198.51.100.8", 100)); err == nil {
+		t.Fatal("WritePacket succeeded on a closed tunnel")
 	}
 }

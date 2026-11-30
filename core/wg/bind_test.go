@@ -269,11 +269,13 @@ func TestDefaultSizePolicyRaw(t *testing.T) {
 }
 
 // udpSniffer forwards one client's datagrams to a relay and records the
-// length of each datagram the client sends.
+// length of each datagram the client sends. Setting blackhole drops every
+// datagram in both directions, like a path that died silently.
 type udpSniffer struct {
-	front *net.UDPConn
-	mu    sync.Mutex
-	seen  []int
+	front     *net.UDPConn
+	blackhole atomic.Bool
+	mu        sync.Mutex
+	seen      []int
 }
 
 func startSniffer(t *testing.T, target netip.AddrPort) *udpSniffer {
@@ -300,7 +302,9 @@ func startSniffer(t *testing.T, target netip.AddrPort) *udpSniffer {
 			s.seen = append(s.seen, n)
 			s.mu.Unlock()
 			client.Store(&from)
-			_, _ = back.Write(buffer[:n])
+			if !s.blackhole.Load() {
+				_, _ = back.Write(buffer[:n])
+			}
 		}
 	})
 	workers.Go(func() {
@@ -310,7 +314,7 @@ func startSniffer(t *testing.T, target netip.AddrPort) *udpSniffer {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			if to := client.Load(); err == nil && to != nil {
+			if to := client.Load(); err == nil && to != nil && !s.blackhole.Load() {
 				_, _ = front.WriteToUDPAddrPort(buffer[:n], *to)
 			}
 		}
@@ -442,9 +446,11 @@ func (c *fixedLimitCarrier) writePacket(packet []byte) error {
 	c.sent = append(c.sent, len(packet))
 	return nil
 }
-func (c *fixedLimitCarrier) maxEnvelope() int  { return c.limit }
-func (c *fixedLimitCarrier) localPort() uint16 { return 0 }
-func (c *fixedLimitCarrier) Close() error      { return nil }
+func (c *fixedLimitCarrier) maxEnvelope() int        { return c.limit }
+func (c *fixedLimitCarrier) localPort() uint16       { return 0 }
+func (c *fixedLimitCarrier) done() <-chan struct{}   { return nil }
+func (c *fixedLimitCarrier) packetsReceived() uint64 { return 0 }
+func (c *fixedLimitCarrier) Close() error            { return nil }
 
 func make32(seed byte) []byte {
 	key := make([]byte, 32)

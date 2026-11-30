@@ -1,4 +1,5 @@
 import Foundation
+import NetworkExtension
 import XCTest
 @testable import Cuven
 
@@ -116,6 +117,90 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(routing.excludeLocalNetworks)
         XCTAssertFalse(routing.includeSystemServices)
         XCTAssertTrue(routing.satisfies(profile))
+    }
+
+    func testAlwaysOnIsSavedAndOffInOlderProfiles() throws {
+        XCTAssertFalse(try VPNProfile(host: "203.0.113.2").alwaysOn)
+        let profile = try VPNProfile(host: "203.0.113.2", alwaysOn: true)
+        let data = try JSONEncoder().encode(profile)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(fields["alwaysOn"] as? Bool, true)
+        let decoded = try VPNProfile.decode(data)
+        XCTAssertTrue(decoded.alwaysOn)
+        XCTAssertEqual(decoded, profile)
+
+        // Profiles saved before the switch existed have no key and keep their behaviour.
+        var older = fields
+        older.removeValue(forKey: "alwaysOn")
+        let legacy = try VPNProfile.decode(JSONSerialization.data(withJSONObject: older))
+        XCTAssertFalse(legacy.alwaysOn)
+        XCTAssertEqual(legacy, try profile.withAlwaysOn(false))
+    }
+
+    func testAlwaysOnForcesAllNetworkRoutingAndKeepsTheOtherSwitches() throws {
+        let profile = try VPNProfile(
+            host: "203.0.113.2", autoConnect: .wifi, blockLAN: true, preventBypass: false, alwaysOn: true
+        )
+        XCTAssertFalse(profile.preventBypass)
+        XCTAssertTrue(profile.preventsBypass)
+        XCTAssertTrue(profile.connectsOnDemand)
+        let routing = TunnelRoutingPolicy(profiles: [profile])
+        XCTAssertTrue(routing.includeAllNetworks)
+        XCTAssertTrue(routing.satisfies(profile))
+        // The extension refuses an always-on profile saved without all-network routing.
+        let open = TunnelRoutingPolicy(
+            includeAllNetworks: false, enforceRoutes: true, excludeLocalNetworks: false, includeSystemServices: false
+        )
+        XCTAssertFalse(open.satisfies(profile))
+
+        let off = try profile.withAlwaysOn(false)
+        XCTAssertFalse(off.alwaysOn)
+        XCTAssertFalse(off.preventsBypass)
+        XCTAssertEqual(off.autoConnect, .wifi)
+        XCTAssertTrue(off.blockLAN)
+        XCTAssertFalse(TunnelRoutingPolicy(profiles: [off]).includeAllNetworks)
+        XCTAssertEqual(try off.withAlwaysOn(true), profile)
+    }
+
+    func testOnDemandRulesFollowAlwaysOnThenAutoConnect() throws {
+        func rules(_ autoConnect: AutoConnect, alwaysOn: Bool) throws -> [NEOnDemandRule] {
+            try VPNProfile(host: "203.0.113.2", autoConnect: autoConnect, alwaysOn: alwaysOn).onDemandRules
+        }
+        // Always-on connects on every network, whatever auto-connect is set to.
+        for mode in AutoConnect.allCases {
+            let always = try rules(mode, alwaysOn: true)
+            XCTAssertEqual(always.count, 1, mode.rawValue)
+            let connect = try XCTUnwrap(always.first as? NEOnDemandRuleConnect, mode.rawValue)
+            XCTAssertEqual(connect.interfaceTypeMatch, NEOnDemandRuleInterfaceType.any, mode.rawValue)
+        }
+
+        XCTAssertFalse(try VPNProfile(host: "203.0.113.2").connectsOnDemand)
+        XCTAssertTrue(try rules(.off, alwaysOn: false).isEmpty)
+
+        let all = try rules(.all, alwaysOn: false)
+        XCTAssertEqual(all.count, 1)
+        XCTAssertEqual((all.first as? NEOnDemandRuleConnect)?.interfaceTypeMatch, NEOnDemandRuleInterfaceType.any)
+
+        for (mode, interface) in [
+            (AutoConnect.wifi, NEOnDemandRuleInterfaceType.wiFi), (AutoConnect.cellular, NEOnDemandRuleInterfaceType.cellular)
+        ] {
+            let selected = try rules(mode, alwaysOn: false)
+            XCTAssertEqual(selected.count, 2, mode.rawValue)
+            XCTAssertEqual((selected.first as? NEOnDemandRuleConnect)?.interfaceTypeMatch, interface, mode.rawValue)
+            let disconnect = try XCTUnwrap(selected.last as? NEOnDemandRuleDisconnect, mode.rawValue)
+            XCTAssertEqual(disconnect.interfaceTypeMatch, NEOnDemandRuleInterfaceType.any, mode.rawValue)
+        }
+    }
+
+    func testScannedProfilesStartAlwaysOnAndAlternatesFollowThePrimary() throws {
+        let scanned = try ScannedConfiguration.parse("hy2://secret@203.0.113.2:443/?sni=edge.example.com")
+        let fresh = try scanned.server.defaultProfile()
+        XCTAssertTrue(fresh.alwaysOn)
+        XCTAssertTrue(fresh.preventsBypass)
+
+        let primary = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443)
+        XCTAssertFalse(try fresh.withSwitches(of: primary).alwaysOn)
+        XCTAssertTrue(try fresh.withSwitches(of: primary.withAlwaysOn(true)).alwaysOn)
     }
 
     func testSmartModeForcesTheStrictestSettings() throws {

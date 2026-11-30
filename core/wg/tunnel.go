@@ -35,6 +35,7 @@ const (
 var (
 	errCertificatePin = errors.New("Cuven HTTPS/3 certificate does not match the pinned SHA-256 fingerprint")
 	errStaleHandshake = errors.New("WireGuard peer has not completed a handshake recently")
+	errRelayClosed    = errors.New("Cuven relay connection closed")
 )
 
 // Config describes one Cuven WireGuard profile. Every envelope uses version 3,
@@ -82,19 +83,33 @@ type healthConfig struct {
 	// round trip without a fault and a check in that window reconnects a
 	// working tunnel. The value is fixed by the specification.
 	staleAfter time.Duration
+	// quicIdle and quicKeepAlive configure the HTTPS/3 carrier's QUIC
+	// connection. quic-go closes it when it received nothing for the
+	// smaller of quicIdle and the relay's value, which cuven-wg-relay sets
+	// to its -idle-timeout (60 s by default) but at least 15 s, so the
+	// effective timeout is normally 30 s. An idle connection sends a PING
+	// quicKeepAlive after the last packet it received (at most half the
+	// effective timeout). The tunnel closes as soon as the carrier does.
+	quicIdle      time.Duration
+	quicKeepAlive time.Duration
 }
 
 var defaultHealth = healthConfig{
-	minInterval: 15 * time.Second,
-	maxInterval: 35 * time.Second,
-	timeout:     8 * time.Second,
-	staleAfter:  200 * time.Second,
+	minInterval:   15 * time.Second,
+	maxInterval:   35 * time.Second,
+	timeout:       8 * time.Second,
+	staleAfter:    200 * time.Second,
+	quicIdle:      30 * time.Second,
+	quicKeepAlive: 10 * time.Second,
 }
 
 type Tunnel struct {
 	device *device.Device
 	tun    *memoryTUN
 	bind   *relayBind
+	// relay is the carrier session opened at startup. The bind cannot
+	// dial again, so it stays the same for the tunnel's lifetime.
+	relay  *relaySession
 	cancel context.CancelFunc
 	health healthConfig
 	// failure records why the health monitor closed the tunnel.
@@ -115,7 +130,9 @@ func (k *peerKeys) clear() {
 }
 
 // Open authenticates the relay and the WireGuard peer before returning. The
-// tunnel closes when ctx is canceled, Close is called, or a health check fails.
+// tunnel closes when ctx is canceled, Close is called, a health check fails,
+// or the relay carrier closes, for example when the HTTPS/3 connection
+// received nothing for its idle timeout.
 func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
 	return open(ctx, cfg, mtu, defaultHealth)
 }
@@ -181,12 +198,14 @@ func open(ctx context.Context, cfg Config, mtu int, health healthConfig) (*Tunne
 			dialCtx, stopDial := context.WithTimeout(starting, relayTimeout+time.Second)
 			defer stopDial()
 			return dialHTTPS3Relay(dialCtx, endpoint, port, https3Options{
-				authority:  cfg.Endpoint,
-				serverName: cfg.ServerName,
-				roots:      cfg.RootCAs,
-				pin:        cfg.CertificatePin,
-				relayKey:   sharedKey[:],
-				policy:     cfg.SizePolicy,
+				authority:   cfg.Endpoint,
+				serverName:  cfg.ServerName,
+				roots:       cfg.RootCAs,
+				pin:         cfg.CertificatePin,
+				relayKey:    sharedKey[:],
+				policy:      cfg.SizePolicy,
+				idleTimeout: health.quicIdle,
+				keepAlive:   health.quicKeepAlive,
 			})
 		}
 		t, usable, err := openEndpoint(starting, ctx, endpoint, dial, mtu, &keys, health)
@@ -231,9 +250,13 @@ func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, d
 	if err != nil {
 		return nil, true, err
 	}
+	relay := bind.session()
+	if relay == nil {
+		return nil, false, errRelayClosed
+	}
 
 	ctx, cancel := context.WithCancel(lifetime)
-	t := &Tunnel{device: dev, tun: tun, bind: bind, cancel: cancel, health: health}
+	t := &Tunnel{device: dev, tun: tun, bind: bind, relay: relay, cancel: cancel, health: health}
 	applied = true
 	go t.monitor(ctx, watch)
 	return t, true, nil
@@ -417,6 +440,14 @@ func (t *Tunnel) monitor(ctx context.Context, watch *handshakeWatch) {
 			return
 		case <-t.tun.done:
 			return
+		case <-t.relay.done():
+			// WireGuard stops receiving when the carrier closes but keeps
+			// the device up, so close it now rather than at the next check.
+			if ctx.Err() == nil {
+				err := errRelayClosed
+				t.failure.Store(&err)
+			}
+			return
 		case <-timer.C:
 		}
 		if err := t.check(ctx, watch); err != nil {
@@ -486,8 +517,17 @@ func (t *Tunnel) TryReadPacket() []byte {
 	}
 }
 
+// Done is closed when the tunnel can no longer carry packets.
 func (t *Tunnel) Done() <-chan struct{} {
 	return t.tun.done
+}
+
+// PacketsReceived counts the authenticated packets received from the relay:
+// envelopes on either carrier, plus QUIC packets such as acknowledgments of
+// keep-alive PINGs on HTTPS/3. It never decreases, so a change shows that
+// the relay was reachable in between.
+func (t *Tunnel) PacketsReceived() uint64 {
+	return t.bind.received.Load() + t.relay.packetsReceived()
 }
 
 func (t *Tunnel) Close() error {

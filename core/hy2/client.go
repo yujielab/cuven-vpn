@@ -31,6 +31,17 @@ const (
 	protocolError   = 0x101
 	noError         = 0x100
 	handshakeBudget = 15 * time.Second
+
+	// DefaultMaxIdleTimeout closes a connection that received nothing for
+	// this long, so a dead path is reported within about 30 s instead of
+	// waiting for TCP or DNS timeouts. quic-go uses the smaller of this and
+	// the server's advertised value. The official Hysteria client uses the
+	// same idle timeout and keep-alive period.
+	DefaultMaxIdleTimeout = 30 * time.Second
+	// DefaultKeepAlivePeriod is how long an idle connection waits after the
+	// last packet it received before it sends a PING, which the server
+	// acknowledges.
+	DefaultKeepAlivePeriod = 10 * time.Second
 )
 
 // Config separates the UDP endpoint from the TLS server identity. Without a
@@ -49,6 +60,11 @@ type Config struct {
 	CertificatePin        []byte
 	ReceiveBytesPerSecond uint64
 	RequirePostQuantum    bool
+	// MaxIdleTimeout and KeepAlivePeriod control how quickly a dead path is
+	// detected. Zero or negative values select DefaultMaxIdleTimeout and
+	// DefaultKeepAlivePeriod.
+	MaxIdleTimeout  time.Duration
+	KeepAlivePeriod time.Duration
 }
 
 var errCertificatePin = errors.New("server certificate does not match the pinned SHA-256 fingerprint")
@@ -95,6 +111,13 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		NextProtos: []string{http3.NextProtoH3},
 		MinVersion: tls.VersionTLS13,
 	}
+	idleTimeout, keepAlive := config.MaxIdleTimeout, config.KeepAlivePeriod
+	if idleTimeout <= 0 {
+		idleTimeout = DefaultMaxIdleTimeout
+	}
+	if keepAlive <= 0 {
+		keepAlive = DefaultKeepAlivePeriod
+	}
 	if config.RequirePostQuantum {
 		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 	}
@@ -114,8 +137,8 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		MaxStreamReceiveWindow:         2 << 20,
 		InitialConnectionReceiveWindow: 1 << 20,
 		MaxConnectionReceiveWindow:     8 << 20,
-		MaxIdleTimeout:                 60 * time.Second,
-		KeepAlivePeriod:                25 * time.Second,
+		MaxIdleTimeout:                 idleTimeout,
+		KeepAlivePeriod:                keepAlive,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("connect QUIC: %w", err)
@@ -233,8 +256,16 @@ func (c *Client) OpenTCP(ctx context.Context, address string) (net.Conn, error) 
 	return &tcpConnection{Stream: stream, client: c}, nil
 }
 
-// Done is closed when the QUIC connection can no longer proxy traffic.
+// Done is closed when the QUIC connection can no longer proxy traffic,
+// including when it received nothing for the idle timeout.
 func (c *Client) Done() <-chan struct{} { return c.connection.Context().Done() }
+
+// PacketsReceived counts the QUIC packets received from the server and
+// decrypted, including acknowledgments of keep-alive PINGs. It never
+// decreases, so a change shows that the server was reachable in between.
+func (c *Client) PacketsReceived() uint64 {
+	return c.connection.ConnectionStats().PacketsReceived
+}
 
 // UDPEnabled reports whether the server can relay datagrams on this connection.
 func (c *Client) UDPEnabled() bool { return c.udpEnabled }

@@ -20,6 +20,8 @@ final class VPNController: ObservableObject {
     /// nil keeps DNS settings saved by an earlier version that match no preset.
     @Published var dnsPreset: DNSPreset? = .cloudflare
     @Published var automaticFallback = false
+    /// 始终开启 in the draft. New profiles from a scan start with it on.
+    @Published var alwaysOn = true
     @Published var autoConnect = AutoConnect.off
     @Published var requirePostQuantum = false
     @Published var blockLAN = false
@@ -27,10 +29,16 @@ final class VPNController: ObservableObject {
     @Published var highSecurity = false
     @Published var smartMode = false
     @Published var experimentalShaping = false
+    /// The saved profile connects on demand, but on-demand is off: a manual disconnect paused it,
+    /// or iOS turned it off, for example when the VPN was disconnected in Settings.
     @Published private(set) var autoConnectPaused = false
     @Published private(set) var hasCredential = false
     @Published private(set) var status = NEVPNStatus.invalid
     @Published private(set) var busy = false
+    /// Saved settings are being applied to the running tunnel by restarting it.
+    @Published private(set) var applyingSettings = false
+    /// The system configuration is being read again. Like `busy`, but without a progress view.
+    @Published private(set) var reloading = false
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
     @Published private(set) var notice: String?
@@ -69,8 +77,43 @@ final class VPNController: ObservableObject {
 
     var hasSavedCustomDNS: Bool { savedCustomDNS != nil }
 
+    /// The tunnel is up or coming up.
+    var tunnelRunning: Bool {
+        status == .connecting || status == .connected || status == .reasserting
+    }
+
+    /// The saved configuration has 始终开启 on.
+    var savedAlwaysOn: Bool { savedProfile?.alwaysOn == true }
+
+    /// 始终开启 is saved, but on-demand is off because iOS turned it off.
+    var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
+
+    private var idle: Bool { loaded && !busy && !reloading }
+
+    /// Settings and codes can change while the tunnel is down. With 始终开启 saved they can also
+    /// change while it runs: saving restarts the tunnel, and the saved configuration keeps
+    /// all-network routing and on-demand on meanwhile.
     var canEdit: Bool {
-        loaded && !busy && (status == .invalid || status == .disconnected)
+        guard idle else { return false }
+        switch status {
+        case .invalid, .disconnected:
+            return true
+        case .connecting, .connected, .reasserting:
+            return savedAlwaysOn
+        case .disconnecting:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    /// Removing the configuration needs a disconnected tunnel.
+    var canDelete: Bool {
+        idle && (status == .invalid || status == .disconnected)
+    }
+
+    var canResume: Bool {
+        canEdit && autoConnectPaused && savedProfile != nil
     }
 
     var canStart: Bool {
@@ -105,7 +148,7 @@ final class VPNController: ObservableObject {
     private var hasNewCredential: Bool { scannedCredential != nil }
 
     var canStop: Bool {
-        !busy && (status == .connected || status == .connecting || status == .reasserting)
+        !busy && !reloading && tunnelRunning
     }
 
     func load() async {
@@ -145,13 +188,29 @@ final class VPNController: ObservableObject {
                 automaticFallback = savedAutomaticFallback
                 apply(profile)
                 refreshCredential()
-                autoConnectPaused = profile.autoConnect != .off && existing?.isOnDemandEnabled == false
+                autoConnectPaused = profile.connectsOnDemand && existing?.isOnDemandEnabled == false
             }
             loaded = true
             refreshStatus()
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
         }
+    }
+
+    /// Reads the system configuration again. iOS changes it behind the app's back, for example it
+    /// turns on-demand off when the VPN is disconnected in Settings. This shows that state, and
+    /// keeps the next save from failing on a stale configuration.
+    func reloadConfiguration() async {
+        guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
+        reloading = true
+        defer { reloading = false }
+        do {
+            try await manager.loadFromPreferences()
+        } catch {
+            return
+        }
+        autoConnectPaused = profile.connectsOnDemand && !manager.isOnDemandEnabled
+        refreshStatus()
     }
 
     func dismissNotice() {
@@ -243,6 +302,8 @@ final class VPNController: ObservableObject {
                 resetSwitches(for: scanned.server)
             }
         }
+        // While the tunnel runs only an always-on configuration can be saved.
+        if tunnelRunning { alwaysOn = true }
         server = scanned.server
         scannedCredential = scanned.credential
         refreshCredential()
@@ -267,6 +328,7 @@ final class VPNController: ObservableObject {
         }
         busy = true
         defer { busy = false }
+        let wasRunning = tunnelRunning
         do {
             let profile = try scanned.server.defaultProfile().withSwitches(of: primaryProfile)
             let previousReference = enrollments[profile.transport]?.reference
@@ -276,7 +338,7 @@ final class VPNController: ObservableObject {
             do {
                 try await writeConfiguration(
                     primary: primary, alternate: alternate, fallback: fallback,
-                    onDemand: primaryProfile.autoConnect != .off && !autoConnectPaused, manager: manager
+                    onDemand: primaryProfile.connectsOnDemand && !autoConnectPaused, manager: manager
                 )
             } catch {
                 KeychainCredential.remove(reference: reference)
@@ -287,11 +349,13 @@ final class VPNController: ObservableObject {
             savedAutomaticFallback = fallback
             error = nil
             try await manager.loadFromPreferences()
-            return nil
         } catch {
             refreshStatus()
             return error.localizedDescription
         }
+        // The code is saved; a failed restart is reported on the main screen, not the scanner.
+        if wasRunning { await restartTunnel(manager) }
+        return nil
     }
 
     func save(connect: Bool) async {
@@ -299,22 +363,25 @@ final class VPNController: ObservableObject {
         busy = true
         error = nil
         defer { busy = false }
+        let wasRunning = tunnelRunning
         do {
             let profile = try draftProfile()
+            // Only an always-on configuration keeps traffic blocked while the tunnel restarts.
+            guard !wasRunning || profile.alwaysOn else {
+                self.error = "连接期间只能保存开启「始终开启」的设置。请先断开连接。"
+                return
+            }
             if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||
                 autoConnectPaused || !manager.isEnabled {
                 try await persist(profile, manager: manager)
+                if wasRunning {
+                    await restartTunnel(manager)
+                    return
+                }
             }
             refreshStatus()
             if connect && (status == .invalid || status == .disconnected) {
-                try manager.connection.startVPNTunnel()
-                connectionRequested = true
-                let observed = manager.connection.status
-                if observed == .invalid || observed == .disconnected {
-                    status = .connecting
-                } else {
-                    refreshStatus()
-                }
+                try startTunnel(manager)
             }
         } catch {
             refreshStatus()
@@ -322,12 +389,118 @@ final class VPNController: ObservableObject {
         }
     }
 
+    /// Turns on-demand on again after iOS turned it off, for example because the VPN was
+    /// disconnected in Settings, and connects. The saved settings stay as they are.
+    func resumeOnDemand() async {
+        guard canResume, let manager, let profile = savedProfile,
+              let primary = enrollments[profile.transport] else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            // iOS changed the configuration, so the copy in memory may be stale.
+            try await manager.loadFromPreferences()
+            try await writeConfiguration(
+                primary: primary, alternate: alternateEnrollment(for: profile),
+                fallback: savedAutomaticFallback, onDemand: profile.connectsOnDemand, manager: manager
+            )
+            autoConnectPaused = false
+            try await manager.loadFromPreferences()
+            refreshStatus()
+            if status == .invalid || status == .disconnected {
+                try startTunnel(manager)
+            }
+        } catch {
+            refreshStatus()
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Starts the tunnel and shows it as connecting until iOS reports its status.
+    private func startTunnel(_ manager: NETunnelProviderManager) throws {
+        try manager.connection.startVPNTunnel()
+        connectionRequested = true
+        let observed = manager.connection.status
+        if observed == .invalid || observed == .disconnected {
+            status = .connecting
+        } else {
+            refreshStatus()
+        }
+    }
+
+    /// Applies the saved configuration to a running always-on tunnel: stops it, waits until it is
+    /// down, and starts it again, unless on-demand has already done so. The saved configuration
+    /// keeps all-network routing and on-demand on throughout, so iOS blocks traffic instead of
+    /// sending it outside the tunnel.
+    private func restartTunnel(_ manager: NETunnelProviderManager) async {
+        applyingSettings = true
+        defer { applyingSettings = false }
+        // The app stops the tunnel on purpose; the stop is not a lost connection.
+        connectionRequested = false
+        let changes = Self.statusChanges(timeout: .seconds(10))
+        manager.connection.stopVPNTunnel()
+        var stopping = false
+        var restarted = false
+        // The first element comes at once, so the status is also checked before any change. The
+        // sequence ends at the timeout, and the tunnel is started anyway.
+        for await _ in changes {
+            let current = manager.connection.status
+            if current == .disconnected || current == .invalid { break }
+            if current == .disconnecting {
+                stopping = true
+            } else if stopping && (current == .connecting || current == .connected || current == .reasserting) {
+                restarted = true
+                break
+            }
+        }
+        refreshStatus()
+        if restarted {
+            connectionRequested = true
+            return
+        }
+        do {
+            try startTunnel(manager)
+        } catch {
+            refreshStatus()
+            self.error = "设置已保存，但无法重新连接 VPN。\(error.localizedDescription)"
+        }
+    }
+
+    /// One element now and one for every VPN status change, until `timeout` has passed.
+    private static func statusChanges(timeout: Duration) -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let observer = NotificationCenter.default.addObserver(
+                forName: .NEVPNStatusDidChange, object: nil, queue: .main
+            ) { _ in
+                continuation.yield()
+            }
+            let timer = Task {
+                try? await Task.sleep(for: timeout)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                NotificationCenter.default.removeObserver(observer)
+                timer.cancel()
+            }
+            continuation.yield()
+        }
+    }
+
+    /// Stops the tunnel. With 始终开启 saved, the view has asked the user to confirm: the switch
+    /// and on-demand are saved off first, so traffic then leaves without the VPN.
     func disconnect() async {
         guard canStop, let manager else { return }
         busy = true
         defer { busy = false }
         error = nil
-        if manager.isOnDemandEnabled {
+        if let profile = savedProfile, profile.alwaysOn {
+            do {
+                try await turnOffAlwaysOn(profile, manager: manager)
+            } catch {
+                self.error = "无法关闭始终开启，VPN 保持连接。\(error.localizedDescription)"
+                return
+            }
+        } else if manager.isOnDemandEnabled {
             manager.isOnDemandEnabled = false
             do {
                 try await manager.saveToPreferences()
@@ -343,9 +516,29 @@ final class VPNController: ObservableObject {
         refreshStatus()
     }
 
+    /// Saves the configuration with 始终开启 and on-demand off. Everything else stays as saved.
+    private func turnOffAlwaysOn(_ profile: VPNProfile, manager: NETunnelProviderManager) async throws {
+        guard let saved = enrollments[profile.transport] else { throw CredentialError.missing }
+        // iOS may have changed the configuration, so the copy in memory may be stale.
+        try await manager.loadFromPreferences()
+        let updated = try profile.withAlwaysOn(false)
+        let primary = Enrollment(profile: updated, reference: saved.reference)
+        let alternate = alternateEnrollment(for: updated)
+        try await writeConfiguration(
+            primary: primary, alternate: alternate, fallback: savedAutomaticFallback, onDemand: false,
+            manager: manager
+        )
+        enrollments[updated.transport] = primary
+        if let alternate { enrollments[alternate.profile.transport] = alternate }
+        savedProfile = updated
+        alwaysOn = false
+        autoConnectPaused = updated.connectsOnDemand
+        try? await manager.loadFromPreferences()
+    }
+
     /// Removes the system VPN configuration, then every Cuven item in the keychain.
     func deleteConfiguration() async {
-        guard canEdit else { return }
+        guard canDelete else { return }
         busy = true
         error = nil
         defer { busy = false }
@@ -403,7 +596,7 @@ final class VPNController: ObservableObject {
         do {
             try await writeConfiguration(
                 primary: Enrollment(profile: profile, reference: reference), alternate: alternate,
-                fallback: fallback, onDemand: profile.autoConnect != .off, manager: manager
+                fallback: fallback, onDemand: profile.connectsOnDemand, manager: manager
             )
         } catch {
             if reference != previousReference { KeychainCredential.remove(reference: reference) }
@@ -470,7 +663,7 @@ final class VPNController: ObservableObject {
         manager.protocolConfiguration = configuration
         manager.isEnabled = true
         manager.localizedDescription = "Cuven"
-        manager.onDemandRules = Self.onDemandRules(primary.profile.autoConnect)
+        manager.onDemandRules = primary.profile.onDemandRules
         manager.isOnDemandEnabled = onDemand
         do {
             try await manager.saveToPreferences()
@@ -494,20 +687,6 @@ final class VPNController: ObservableObject {
         return Enrollment(profile: aligned, reference: saved.reference)
     }
 
-    private static func onDemandRules(_ mode: AutoConnect) -> [NEOnDemandRule] {
-        guard mode != .off else { return [] }
-        let connect = NEOnDemandRuleConnect()
-        switch mode {
-        case .off, .all: connect.interfaceTypeMatch = .any
-        case .wifi: connect.interfaceTypeMatch = .wiFi
-        case .cellular: connect.interfaceTypeMatch = .cellular
-        }
-        if mode == .all { return [connect] }
-        let disconnect = NEOnDemandRuleDisconnect()
-        disconnect.interfaceTypeMatch = .any
-        return [connect, disconnect]
-    }
-
     nonisolated private static func isCuven(_ manager: NETunnelProviderManager) -> Bool {
         (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
             == TunnelConfiguration.providerBundleIdentifier
@@ -528,7 +707,7 @@ final class VPNController: ObservableObject {
             blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
             smartMode: smartMode, certificatePin: server.certificatePin,
-            experimentalShaping: experimentalShaping, name: server.name
+            experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn
         )
     }
 
@@ -543,6 +722,7 @@ final class VPNController: ObservableObject {
     /// Defaults for a new configuration. A Cuven WG code comes from a Cuven server, so it starts
     /// in smart mode, the strictest setting.
     private func resetSwitches(for server: ServerDetails?) {
+        alwaysOn = true
         autoConnect = .off
         requirePostQuantum = false
         blockLAN = false
@@ -560,6 +740,7 @@ final class VPNController: ObservableObject {
     }
 
     private func applySwitches(_ profile: VPNProfile) {
+        alwaysOn = profile.alwaysOn
         autoConnect = profile.autoConnect
         requirePostQuantum = profile.requirePostQuantum
         blockLAN = profile.blockLAN
@@ -570,5 +751,24 @@ final class VPNController: ObservableObject {
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil
+    }
+}
+
+extension VPNProfile {
+    /// The on-demand rules saved with this profile. 始终开启 connects on every network. Otherwise
+    /// auto-connect connects on the chosen network type and disconnects on the others.
+    var onDemandRules: [NEOnDemandRule] {
+        let mode = alwaysOn ? AutoConnect.all : autoConnect
+        guard mode != .off else { return [] }
+        let connect = NEOnDemandRuleConnect()
+        switch mode {
+        case .off, .all: connect.interfaceTypeMatch = .any
+        case .wifi: connect.interfaceTypeMatch = .wiFi
+        case .cellular: connect.interfaceTypeMatch = .cellular
+        }
+        if mode == .all { return [connect] }
+        let disconnect = NEOnDemandRuleDisconnect()
+        disconnect.interfaceTypeMatch = .any
+        return [connect, disconnect]
     }
 }

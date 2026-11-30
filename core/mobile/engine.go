@@ -11,6 +11,7 @@ import (
 	"io"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
@@ -32,6 +33,13 @@ const (
 	// iOS terminates at about 50 MiB.
 	memoryLimit = 32 << 20
 )
+
+// receiveSampleInterval is how often a running session reads its transport's
+// count of received packets for IdleSeconds. A healthy QUIC connection
+// receives an acknowledgment of its keep-alive PING about every 10 s, so
+// IdleSeconds stays below about 15 s while the server is reachable. Tests
+// shorten it.
+var receiveSampleInterval = 5 * time.Second
 
 // Values of StartWireGuard's shaping parameter.
 const (
@@ -96,6 +104,22 @@ type session struct {
 	policy    packetPolicy
 	// inbound is nil unless the policy filters inbound packets.
 	inbound *inboundFilter
+	// received counts packets from the server, or is nil when the
+	// transport cannot count them. closed is closed when the connection
+	// ends; nil means it is never reported.
+	received func() uint64
+	closed   <-chan struct{}
+	clock    receiveClock
+}
+
+// liveTransport is implemented by transports that report their connection's
+// liveness: *hy2.Client and *wg.Tunnel.
+type liveTransport interface {
+	// PacketsReceived counts authenticated packets from the server and
+	// never decreases.
+	PacketsReceived() uint64
+	// Done is closed when the connection can no longer carry traffic.
+	Done() <-chan struct{}
 }
 
 type packetPolicy struct {
@@ -276,6 +300,16 @@ func (e *Engine) start(mtu int64, policy packetPolicy, open func(context.Context
 	if policy.filterInbound {
 		live.inbound = newInboundFilter(maxTrackedFlows)
 	}
+	var count uint64
+	if connection, ok := transport.(liveTransport); ok {
+		live.received, live.closed = connection.PacketsReceived, connection.Done()
+	} else if connection, ok := stack.(liveTransport); ok {
+		live.received, live.closed = connection.PacketsReceived, connection.Done()
+	}
+	if live.received != nil {
+		count = live.received()
+	}
+	live.clock.reset(time.Now(), count)
 
 	e.mu.Lock()
 	if e.state == engineStopped {
@@ -286,6 +320,9 @@ func (e *Engine) start(mtu int64, policy packetPolicy, open func(context.Context
 	e.live = live
 	e.state = engineRunning
 	e.mu.Unlock()
+	if live.received != nil {
+		go live.sampleReceived(receiveSampleInterval)
+	}
 	return nil
 }
 
@@ -338,6 +375,14 @@ func (p packetPolicy) allows(packet []byte) bool {
 // ReadBatch blocks for one packet, then drains immediately available packets
 // up to the batch limit. A single native reader preserves packet order.
 // Packets the inbound filter drops are skipped; the batch is never empty.
+//
+// ReadBatch and WriteBatch return an error once the connection has failed,
+// and the caller should then Stop the engine and connect a new one. A
+// connection fails when its QUIC connection received nothing from the server
+// for the idle timeout of about 30 s (HY2 and the WireGuard HTTPS/3 carrier),
+// when the server closes it, or when a WireGuard health check fails: the
+// relay does not answer a probe, sent every 15 to 35 s, within 8 s, or the
+// peer completed no handshake for 200 s.
 func (e *Engine) ReadBatch() ([]byte, error) {
 	live := e.current()
 	if live == nil {
@@ -395,10 +440,117 @@ func (e *Engine) Stop() {
 	}
 }
 
+// IdleSeconds returns the whole seconds since the last packet was received from the server
+// over the current connection, or -1 when the engine is not running.
+//
+// The engine is not running before Start or StartWireGuard succeeds, after
+// Stop, and once its connection has failed. Every authenticated packet
+// counts, including QUIC acknowledgments of keep-alive PINGs, which a
+// reachable server sends about every 10 s on HY2 and the WireGuard HTTPS/3
+// carrier, and replies to WireGuard relay probes. Packets are counted every
+// 5 s, so the value can be up to 5 s higher than the true idle time. Time
+// spent asleep counts. IdleSeconds is cheap and does not block.
+func (e *Engine) IdleSeconds() int64 {
+	live := e.current()
+	if live == nil {
+		return -1
+	}
+	return live.idleSeconds()
+}
+
 func (e *Engine) current() *session {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.live
+}
+
+// idleSeconds implements IdleSeconds for a running session.
+func (s *session) idleSeconds() int64 {
+	if s.ctx.Err() != nil {
+		return -1
+	}
+	select {
+	case <-s.closed:
+		return -1
+	default:
+	}
+	var now time.Time
+	if s.received != nil {
+		now = s.clock.sample(s.received)
+	} else {
+		now = time.Now()
+	}
+	return int64(s.clock.idle(now) / time.Second)
+}
+
+// sampleReceived updates the receive clock until the session ends.
+func (s *session) sampleReceived(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.closed:
+			return
+		case <-ticker.C:
+			s.clock.sample(s.received)
+		}
+	}
+}
+
+// receiveClock estimates when the last packet arrived from samples of a
+// counter of received packets. A packet first counted by a sample arrived
+// after the previous sample, so it is dated at that sample. The estimate can
+// overstate the idle time by one sampling interval but does not hide a
+// silent period, even when the device slept between two samples.
+type receiveClock struct {
+	mu       sync.Mutex
+	count    uint64
+	sampled  time.Time // When count was read.
+	received time.Time // No later than the arrival of the latest counted packet.
+}
+
+func (c *receiveClock) reset(now time.Time, count uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.count, c.sampled, c.received = count, now, now
+}
+
+// sample reads the clock and then the counter under the lock, so samples
+// are ordered, and returns the time of the sample.
+func (c *receiveClock) sample(count func() uint64) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	c.observeLocked(now, count())
+	return now
+}
+
+func (c *receiveClock) observe(now time.Time, count uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.observeLocked(now, count)
+}
+
+func (c *receiveClock) observeLocked(now time.Time, count uint64) {
+	// The counter never decreases; a smaller count is not a new packet.
+	if count > c.count {
+		c.count = count
+		c.received = c.sampled
+	}
+	if now.After(c.sampled) {
+		c.sampled = now
+	}
+}
+
+// idle returns the larger of the monotonic and the wall-clock time since the
+// estimated last packet. Go's monotonic clock stops while an iPhone sleeps,
+// and the wall clock can be set back.
+func (c *receiveClock) idle(now time.Time) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return max(now.Sub(c.received), now.Round(0).Sub(c.received.Round(0)), 0)
 }
 
 // admit reports whether an inbound packet may be delivered to the device.

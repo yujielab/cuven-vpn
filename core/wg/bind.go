@@ -30,6 +30,11 @@ type relayCarrier interface {
 	// without falling back to a slower path.
 	maxEnvelope() int
 	localPort() uint16
+	// done is closed when the carrier can no longer exchange envelopes.
+	done() <-chan struct{}
+	// packetsReceived counts authenticated transport packets below the
+	// envelopes, or is zero for a carrier without them. It never decreases.
+	packetsReceived() uint64
 	Close() error
 }
 
@@ -47,6 +52,8 @@ type relayBind struct {
 	mu     sync.Mutex
 	socket *relaySession
 	waiter atomic.Pointer[probeAttempt]
+	// received counts envelopes from the relay that passed authentication.
+	received atomic.Uint64
 }
 
 var _ conn.Bind = (*relayBind)(nil)
@@ -87,6 +94,7 @@ func (b *relayBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 			if err != nil {
 				continue
 			}
+			b.received.Add(1)
 			switch kind {
 			case cuventransport.Data:
 				sizes[0] = len(payload)
@@ -101,6 +109,13 @@ func (b *relayBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		}
 	}
 	return []conn.ReceiveFunc{receive}, socket.localPort(), nil
+}
+
+// session returns the open carrier session, or nil.
+func (b *relayBind) session() *relaySession {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.socket
 }
 
 func (b *relayBind) Close() error {
@@ -169,8 +184,8 @@ const transientBackoff = 100 * time.Millisecond
 
 type udpCarrier struct {
 	*net.UDPConn
-	done  chan struct{}
-	close sync.Once
+	closed chan struct{}
+	close  sync.Once
 }
 
 func dialUDPRelay(endpoint netip.AddrPort, port uint16) (relayCarrier, error) {
@@ -178,11 +193,11 @@ func dialUDPRelay(endpoint netip.AddrPort, port uint16) (relayCarrier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &udpCarrier{UDPConn: socket, done: make(chan struct{})}, nil
+	return &udpCarrier{UDPConn: socket, closed: make(chan struct{})}, nil
 }
 
 func (s *udpCarrier) readPacket(buffer []byte) ([]byte, error) {
-	n, err := readSkippingTransient(s.Read, buffer, s.done)
+	n, err := readSkippingTransient(s.Read, buffer, s.closed)
 	return buffer[:n], err
 }
 
@@ -231,12 +246,16 @@ func (s *udpCarrier) writePacket(packet []byte) error {
 
 func (s *udpCarrier) maxEnvelope() int { return cuventransport.MaxDatagramSize }
 
+func (s *udpCarrier) done() <-chan struct{} { return s.closed }
+
+func (s *udpCarrier) packetsReceived() uint64 { return 0 }
+
 func (s *udpCarrier) localPort() uint16 {
 	return uint16(s.LocalAddr().(*net.UDPAddr).Port)
 }
 
 func (s *udpCarrier) Close() error {
-	s.close.Do(func() { close(s.done) })
+	s.close.Do(func() { close(s.closed) })
 	return s.UDPConn.Close()
 }
 

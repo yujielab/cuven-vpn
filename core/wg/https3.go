@@ -37,6 +37,10 @@ type https3Options struct {
 	pin        []byte
 	relayKey   []byte
 	policy     cuventransport.SizePolicy
+	// idleTimeout and keepAlive configure dead-path detection; see
+	// healthConfig.quicIdle.
+	idleTimeout time.Duration
+	keepAlive   time.Duration
 }
 
 type https3Carrier struct {
@@ -102,8 +106,8 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 		MaxStreamReceiveWindow:         256 << 10,
 		InitialConnectionReceiveWindow: 256 << 10,
 		MaxConnectionReceiveWindow:     1 << 20,
-		MaxIdleTimeout:                 60 * time.Second,
-		KeepAlivePeriod:                25 * time.Second,
+		MaxIdleTimeout:                 opts.idleTimeout,
+		KeepAlivePeriod:                opts.keepAlive,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
@@ -245,6 +249,12 @@ func (s *https3Carrier) writePacket(packet []byte) error {
 
 func (s *https3Carrier) maxEnvelope() int {
 	return s.writer.maxEnvelope(time.Now())
+}
+
+func (s *https3Carrier) done() <-chan struct{} { return s.ctx.Done() }
+
+func (s *https3Carrier) packetsReceived() uint64 {
+	return s.conn.ConnectionStats().PacketsReceived
 }
 
 func (s *https3Carrier) localPort() uint16 {

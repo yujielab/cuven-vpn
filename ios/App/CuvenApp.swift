@@ -15,6 +15,7 @@ private struct ConnectionView: View {
     @StateObject private var vpn = VPNController()
     @State private var scanRole: ScanRole?
     @State private var confirmsDeletion = false
+    @State private var confirmsDisconnect = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .largeTitle) private var statusIconSize: CGFloat = 84
@@ -46,6 +47,14 @@ private struct ConnectionView: View {
                 } message: {
                     Text("将移除系统 VPN 配置，并删除已保存的 HY2 凭据、WireGuard 私钥、预共享密钥和封装密钥。此操作无法撤销。")
                 }
+                .alert("断开并关闭始终开启？", isPresented: $confirmsDisconnect) {
+                    Button("断开", role: .destructive) {
+                        Task { await vpn.disconnect() }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("断开连接会关闭「始终开启」。之后流量不经 VPN 直接发出，网站和所在网络会看到你的真实 IP 地址。需要时可重新开启。")
+                }
                 .sheet(item: $scanRole) { role in
                     QRScannerView(role: role) { code in
                         await vpn.importCode(code, role: role)
@@ -53,10 +62,16 @@ private struct ConnectionView: View {
                 }
                 .task { await vpn.load() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { vpn.refreshStatus() }
+                    guard phase == .active else { return }
+                    vpn.refreshStatus()
+                    // iOS may have turned on-demand off meanwhile, for example from Settings.
+                    Task { await vpn.reloadConfiguration() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { _ in
                     vpn.refreshStatus()
+                    if vpn.status == .disconnected {
+                        Task { await vpn.reloadConfiguration() }
+                    }
                 }
         }
         .tint(accent)
@@ -111,6 +126,20 @@ private struct ConnectionView: View {
             }
         }
 
+        if vpn.alwaysOnPaused {
+            Section {
+                Label(
+                    "始终开启已暂停：iOS 关闭了按需连接，例如在“设置”中断开了 VPN。恢复前 Cuven 不会自动连接，断开时流量不经 VPN 直接发出。",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.subheadline)
+                Button("恢复") {
+                    Task { await vpn.resumeOnDemand() }
+                }
+                .disabled(!vpn.canResume)
+            }
+        }
+
         if let server = vpn.server {
             Section {
                 ServerRows(server: server)
@@ -161,7 +190,7 @@ private struct ConnectionView: View {
                 Button("删除配置和密钥", role: .destructive) {
                     confirmsDeletion = true
                 }
-                .disabled(!vpn.canEdit)
+                .disabled(!vpn.canDelete)
             } footer: {
                 Text("从 iOS 移除 Cuven 的 VPN 配置，并删除钥匙串中两种协议的凭据和密钥。需要先断开连接。")
             }
@@ -193,6 +222,11 @@ private struct ConnectionView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
+            if vpn.applyingSettings {
+                Text("正在应用设置…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             if vpn.busy {
                 ProgressView().accessibilityLabel("正在更新 VPN 配置")
             }
@@ -210,7 +244,14 @@ private struct ConnectionView: View {
         if !vpn.loaded && !vpn.busy {
             Button("重新读取配置") { Task { await vpn.load() } }
         } else if vpn.canStop {
-            Button("断开连接", role: .destructive) { Task { await vpn.disconnect() } }
+            Button("断开连接", role: .destructive) {
+                // Disconnecting turns 始终开启 off, which exposes the real IP, so it is confirmed.
+                if vpn.savedAlwaysOn {
+                    confirmsDisconnect = true
+                } else {
+                    Task { await vpn.disconnect() }
+                }
+            }
         } else if vpn.server == nil {
             Button {
                 scanRole = .primary
@@ -311,15 +352,16 @@ private struct SettingsSections: View {
         .disabled(!vpn.canEdit)
 
         Section {
-            Picker("自动连接", selection: $vpn.autoConnect) {
-                ForEach(AutoConnect.allCases) { mode in Text(mode.title).tag(mode) }
+            // It stays on while the tunnel runs; 断开连接 turns it off after a confirmation.
+            Toggle("始终开启", isOn: $vpn.alwaysOn)
+                .disabled(vpn.tunnelRunning)
+            if !vpn.alwaysOn {
+                Picker("自动连接", selection: $vpn.autoConnect) {
+                    ForEach(AutoConnect.allCases) { mode in Text(mode.title).tag(mode) }
+                }
             }
         } footer: {
-            if vpn.autoConnectPaused && vpn.autoConnect != .off {
-                Text("手动断开已暂停自动连接。保存设置或重新连接即可恢复。")
-            } else {
-                Text("在所选网络类型上，由 iOS 按需连接当前配置的服务器。")
-            }
+            Text(onDemandFooter)
         }
         .disabled(!vpn.canEdit)
 
@@ -345,13 +387,19 @@ private struct SettingsSections: View {
                 Toggle("高安全模式", isOn: $vpn.highSecurity)
                 if !vpn.highSecurity {
                     Toggle("阻止局域网访问", isOn: $vpn.blockLAN)
-                    Toggle("防止应用绕过 VPN", isOn: $vpn.preventBypass)
+                    if vpn.alwaysOn {
+                        // 始终开启 forces it on.
+                        Toggle("防止应用绕过 VPN", isOn: .constant(true))
+                            .disabled(true)
+                    } else {
+                        Toggle("防止应用绕过 VPN", isOn: $vpn.preventBypass)
+                    }
                 }
             } footer: {
                 if vpn.highSecurity {
                     Text("强制路由、阻止局域网和隧道内 HTTPS DNS。WebRTC 随 VPN 出口通行。服务器地址需为 IP。" + Self.failClosedNote)
                 } else {
-                    Text("局域网开关控制隧道期间的本地网络访问。防绕过由 iOS 强制路由，部分系统流量仍由 iOS 处理。" + Self.failClosedNote)
+                    Text("局域网开关控制隧道期间的本地网络访问。防绕过由 iOS 强制路由，部分系统流量仍由 iOS 处理。" + (vpn.alwaysOn ? "始终开启时防绕过保持开启。" : "") + Self.failClosedNote)
                 }
             }
             .disabled(!vpn.canEdit)
@@ -385,6 +433,17 @@ private struct SettingsSections: View {
         .disabled(!vpn.canEdit)
     }
 
+    private var onDemandFooter: String {
+        if vpn.alwaysOn {
+            let base = "iOS 在所有网络上自动连接，设备重启并解锁后或其他操作后也会自动重连，并强制开启防绕过。重连期间流量被阻断，不会绕过 VPN 直接发出。连接期间也可修改设置和扫描二维码，保存后隧道重新启动。点「断开连接」会关闭始终开启。"
+            return vpn.alwaysOnPaused ? "iOS 已暂停按需连接，点「恢复」或保存设置即可恢复。" + base : base
+        }
+        if vpn.autoConnectPaused && vpn.autoConnect != .off {
+            return "手动断开已暂停自动连接。保存设置或重新连接即可恢复。"
+        }
+        return "在所选网络类型上，由 iOS 按需连接当前配置的服务器。"
+    }
+
     private var smartModeFooter: String {
         let base = "智能模式启用 Cuven 最严格的设置：所有流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS，服务器地址需为 IP。HY2 要求后量子密钥交换，Cuven WG 使用 HTTPS/3 载体。加密仍由标准 TLS 1.3 和 WireGuard 完成。网络仍能看到连接目标、流量时序和总量。"
         return base + Self.failClosedNote
@@ -393,7 +452,11 @@ private struct SettingsSections: View {
 
 private extension VPNController {
     var saveTitle: String {
-        autoConnectPaused && autoConnect != .off ? "保存并恢复自动连接" : "保存设置"
+        // Saving restarts a running always-on tunnel with the new settings.
+        if tunnelRunning { return "保存并重新连接" }
+        guard autoConnectPaused else { return "保存设置" }
+        if alwaysOn { return "保存并恢复始终开启" }
+        return autoConnect != .off ? "保存并恢复自动连接" : "保存设置"
     }
 }
 

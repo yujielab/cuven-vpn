@@ -68,6 +68,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
     let experimentalShaping: Bool
     /// Display name from the scanned code, if it had one.
     let name: String?
+    /// 始终开启: iOS connects on every network and reconnects by itself, and traffic never
+    /// bypasses the tunnel. Profiles saved before this switch existed load with it off.
+    let alwaysOn: Bool
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -75,7 +78,11 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// routing with LAN blocking, and the strict packet policy in the core.
     var strict: Bool { highSecurity || smartMode }
     var blocksLAN: Bool { blockLAN || strict }
-    var preventsBypass: Bool { preventBypass || strict }
+    /// Always-on also forces all-network routing, so iOS blocks traffic instead of sending it
+    /// directly while the tunnel reconnects.
+    var preventsBypass: Bool { preventBypass || strict || alwaysOn }
+    /// Whether iOS starts this profile on demand.
+    var connectsOnDemand: Bool { alwaysOn || autoConnect != .off }
 
     static let defaultDNSServers = ["1.1.1.1", "2606:4700:4700::1111"]
 
@@ -97,7 +104,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         smartMode: Bool = false,
         certificatePin: String? = nil,
         experimentalShaping: Bool = false,
-        name: String? = nil
+        name: String? = nil,
+        alwaysOn: Bool = false
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -137,6 +145,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.certificatePin = (transport == .hy2 || https3) ? pin : nil
         self.experimentalShaping = smartMode && transport == .cuvenWG && experimentalShaping
         self.name = name
+        self.alwaysOn = alwaysOn
     }
 
     var endpoint: String {
@@ -146,7 +155,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
-        case smartMode, certificatePin, experimentalShaping, name
+        case smartMode, certificatePin, experimentalShaping, name, alwaysOn
     }
 
     init(from decoder: any Decoder) throws {
@@ -169,7 +178,20 @@ struct VPNProfile: Codable, Sendable, Equatable {
             smartMode: saved.decodeIfPresent(Bool.self, forKey: .smartMode) ?? false,
             certificatePin: saved.decodeIfPresent(String.self, forKey: .certificatePin),
             experimentalShaping: saved.decodeIfPresent(Bool.self, forKey: .experimentalShaping) ?? false,
-            name: saved.decodeIfPresent(String.self, forKey: .name)
+            name: saved.decodeIfPresent(String.self, forKey: .name),
+            alwaysOn: saved.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false
+        )
+    }
+
+    /// This profile with 始终开启 set to `alwaysOn` and every other field unchanged.
+    func withAlwaysOn(_ alwaysOn: Bool) throws -> VPNProfile {
+        try VPNProfile(
+            host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
+            customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
+            requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
+            highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
+            name: name, alwaysOn: alwaysOn
         )
     }
 

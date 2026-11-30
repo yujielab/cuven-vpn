@@ -16,6 +16,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case pathChanged
     }
 
+    /// On wake, a connection that received nothing from the server for longer than this is
+    /// treated as dead: the relay and QUIC idle timeouts have likely closed it during sleep.
+    private static let wakeIdleLimit: Int64 = 30
+
     private let state = DispatchQueue(label: "dev.cuven.vpn.state", qos: .userInitiated)
     private let worker = DispatchQueue(label: "dev.cuven.vpn.core", qos: .userInitiated, attributes: .concurrent)
     /// Stores only per-transport outcome counts in the extension's own defaults.
@@ -50,6 +54,33 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.worker.async {
                 engine?.stop()
                 completionHandler()
+            }
+        }
+    }
+
+    override func sleep(completionHandler: @escaping () -> Void) {
+        completionHandler()
+    }
+
+    /// The device may have changed networks, or the server may have dropped the connection,
+    /// while it slept. Reconnect at once instead of waiting for the core to notice.
+    override func wake() {
+        state.async {
+            guard let session = self.session, session.routesInstalled else { return }
+            // A path change during sleep may not have reached the monitor's handler yet. One it
+            // already handled leaves the path unchanged here.
+            if let path = session.monitor?.currentPath {
+                self.pathChanged(path, session: session)
+            }
+            guard session.ready, let engine = session.engine else { return }
+            self.worker.async {
+                let idle = engine.idleSeconds()
+                self.state.async {
+                    guard self.session === session, session.engine === engine, session.ready else { return }
+                    if idle < 0 || idle > Self.wakeIdleLimit {
+                        self.connectionFailed(session, reason: .dropped)
+                    }
+                }
             }
         }
     }
@@ -101,7 +132,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             alternate = primary
             primary = other
         }
-        let session = Session(primary: primary, alternate: alternate, adaptive: adaptive, completion: completionHandler)
+        let session = Session(
+            primary: primary, alternate: alternate, adaptive: adaptive, alwaysOn: profile.alwaysOn,
+            completion: completionHandler
+        )
         self.session = session
         resolve(session)
     }
@@ -470,12 +504,51 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             scheduleReconnect(session)
             return
         }
+        if session.alwaysOn && failure.retryable {
+            startFailClosed(session)
+            return
+        }
         self.session = nil
         reasserting = false
         session.cancelMonitoring()
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
         session.finishStart(failure)
+    }
+
+    /// 始终开启: the first connection failed for a network or server reason. Failing the start
+    /// would make iOS back off before it starts the tunnel on demand again. Instead install the
+    /// routes, addresses and DNS the profile uses, finish the start, and keep retrying with the
+    /// reconnect backoff and the path monitor. Packets are dropped until a connection succeeds,
+    /// which then keeps these settings, or replaces them for another transport.
+    private func startFailClosed(_ session: Session) {
+        let engine = session.takeEngine()
+        worker.async { engine?.stop() }
+        if !session.adaptive {
+            // Normal fallback only applies to the first attempts, so retry the primary profile.
+            if session.fallbackUsed { session.swapProfiles() }
+            session.alternate = nil
+        }
+        let transport = session.current.profile.transport
+        let settings = Self.networkSettings(for: session.current.plan)
+        let apply = session.appliedSettings.begin()
+        setTunnelNetworkSettings(settings) { error in
+            self.state.async {
+                guard self.session === session else { return }
+                guard error == nil else {
+                    // Not retryable, so this ends the start.
+                    self.failStart(session, failure: .settings)
+                    return
+                }
+                session.appliedSettings.succeeded(apply, transport: transport)
+                session.routesInstalled = true
+                self.startPathMonitor(session)
+                session.finishStart(nil)
+                self.reasserting = true
+                self.schedulePacketRead()
+                self.scheduleReconnect(session)
+            }
+        }
     }
 }
 
@@ -526,6 +599,9 @@ private final class Session {
     /// Both profiles use smart mode: the transport is chosen adaptively and may change while the
     /// routes stay installed.
     let adaptive: Bool
+    /// The saved profile has 始终开启 on: a start that fails for a network or server reason keeps
+    /// the tunnel up with traffic blocked and retries.
+    let alwaysOn: Bool
     var current: ConnectionProfile
     var alternate: ConnectionProfile?
     var fallbackUsed = false
@@ -554,11 +630,13 @@ private final class Session {
         primary: ConnectionProfile,
         alternate: ConnectionProfile?,
         adaptive: Bool,
+        alwaysOn: Bool,
         completion: @escaping (Error?) -> Void
     ) {
         current = primary
         self.alternate = alternate
         self.adaptive = adaptive
+        self.alwaysOn = alwaysOn
         // Either profile may carry traffic, so the stricter LAN policy applies to both.
         blockLAN = primary.profile.blocksLAN || alternate?.profile.blocksLAN == true
         endpointLimit = alternate == nil ? 3 : 2
@@ -608,6 +686,17 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
     static let errorDomain = TunnelConfiguration.tunnelErrorDomain
     var errorCode: Int { rawValue }
     var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "隧道错误。"] }
+
+    /// A network or server problem, which a later attempt can get past. Configuration, credential
+    /// and routing errors stay until the configuration changes.
+    var retryable: Bool {
+        switch self {
+        case .resolution, .connection:
+            true
+        case .configuration, .settings, .disconnected, .packetFormat, .cancelled, .strictRouting, .keychainAccess:
+            false
+        }
+    }
 
     var errorDescription: String? {
         switch self {

@@ -33,12 +33,13 @@ struct ServerDetails: Equatable, Sendable {
     }
 
     /// A profile for this server with default switches. Cuven WG over HTTPS/3 comes from a Cuven
-    /// server, so it starts in smart mode, the strictest setting.
+    /// server, so it starts in smart mode, the strictest setting. A new profile from a scan starts
+    /// with 始终开启 on.
     func defaultProfile() throws -> VPNProfile {
         try VPNProfile(
             host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
             https3Camouflage: https3, smartMode: transport == .cuvenWG && https3,
-            certificatePin: certificatePin, name: name
+            certificatePin: certificatePin, name: name, alwaysOn: true
         )
     }
 }
@@ -105,7 +106,7 @@ extension VPNProfile {
             encryptedDNS: settings.encryptedDNS, smartMode: settings.smartMode,
             certificatePin: certificatePin,
             experimentalShaping: sameProtocol ? settings.experimentalShaping : experimentalShaping,
-            name: name
+            name: name, alwaysOn: settings.alwaysOn
         )
     }
 }
