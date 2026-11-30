@@ -175,7 +175,7 @@ func TestLoadModelRoundTrip(t *testing.T) {
 	m.Description = "test <model>"
 	m.Training = &TrainingInfo{Tool: "t", Command: "c -x <file>", Seed: 9, Evaluation: []Evaluation{{Policy: "neural", HeldOutAccuracy: 0.6}}}
 	encoded := encodeModel(t, m)
-	if bytes.Contains(encoded, []byte(`<`)) {
+	if !bytes.Contains(encoded, []byte(`"test <model>"`)) || !bytes.Contains(encoded, []byte(`"c -x <file>"`)) {
 		t.Fatal("model JSON escapes HTML characters")
 	}
 	loaded, err := LoadModel(bytes.NewReader(encoded))
