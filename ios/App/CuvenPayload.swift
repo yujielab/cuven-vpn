@@ -205,11 +205,11 @@ enum CuvenPayloadError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .notCuven: "这不是 Cuven 配置二维码。"
+        case .notCuven: "这不是 Cuven Solomon 配置二维码。"
         case .tooLong: "二维码内容过长。"
         case .encoding, .format: "二维码中的配置已损坏。"
-        case .unsupportedVersion: "二维码的配置版本不受支持，请更新 Cuven。"
-        case .unsupportedKind: "二维码中的服务器类型不受支持，请更新 Cuven。"
+        case .unsupportedVersion: "二维码的配置版本不受支持，请更新 Cuven Solomon。"
+        case .unsupportedKind: "二维码中的服务器类型不受支持，请更新 Cuven Solomon。"
         case .field(let field): "二维码中的\(field.title)无效。"
         case .noCertificate: "二维码缺少证书域名或证书指纹。"
         }

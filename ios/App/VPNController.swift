@@ -1,10 +1,11 @@
 import Foundation
 import NetworkExtension
 import SwiftUI
+import UserNotifications
 
 /// Which profile a scanned code becomes.
 enum ScanRole: String, Identifiable {
-    /// The server Cuven connects to.
+    /// The server Cuven Solomon connects to.
     case primary
     /// The other protocol's server, for automatic fallback.
     case alternate
@@ -14,6 +15,10 @@ enum ScanRole: String, Identifiable {
 
 @MainActor
 final class VPNController: ObservableObject {
+    /// The one controller of the app. Every screen reads it from the environment; nothing else
+    /// creates a VPNController.
+    static let shared = VPNController()
+
     /// The primary server: from the saved configuration, or from a code scanned since.
     @Published private(set) var server: ServerDetails?
     @Published private(set) var activeTransport: VPNTransport?
@@ -33,7 +38,14 @@ final class VPNController: ObservableObject {
     /// or iOS turned it off, for example when the VPN was disconnected in Settings.
     @Published private(set) var autoConnectPaused = false
     @Published private(set) var hasCredential = false
-    @Published private(set) var status = NEVPNStatus.invalid
+    @Published private(set) var status = NEVPNStatus.invalid {
+        didSet {
+            if status != oldValue { statusChangedAt = Date() }
+        }
+    }
+    /// When `status` last changed, as this process saw it. The hero uses it to tell a short
+    /// reconnect from a lasting block, and it survives screen and shell changes.
+    @Published private(set) var statusChangedAt = Date()
     @Published private(set) var busy = false
     /// Saved settings are being applied to the running tunnel by restarting it.
     @Published private(set) var applyingSettings = false
@@ -44,6 +56,13 @@ final class VPNController: ObservableObject {
     @Published private(set) var notice: String?
     /// The secret of a scanned primary code until it is saved in the keychain. It is never shown.
     @Published private var scannedCredential: String?
+    /// The status notification preferences (通用 › 通知). They are not part of the VPN draft:
+    /// changing them never needs a save and never restarts the tunnel.
+    @Published private(set) var notificationPreferences = NotificationPreferencesStore().load() ?? NotificationPreferences()
+    /// What iOS allows for Cuven Solomon's notifications, refreshed on demand.
+    @Published private(set) var notificationSystemStatus = NotificationSystemStatus.unknown
+    /// The notification preferences are being written into the saved configuration.
+    @Published private(set) var syncingNotifications = false
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     private static let connectionLostMessage = "VPN 连接已中断。请检查服务器是否在线，或重新扫描二维码。"
@@ -60,6 +79,17 @@ final class VPNController: ObservableObject {
     private var connectionRequested = false
     /// DNS settings of a saved profile that match no preset.
     private var savedCustomDNS: DNSValues?
+
+    /// The name iOS shows in 设置 › VPN.
+    private static let configurationName = "Cuven Solomon"
+    /// The start option value for tunnels the app starts itself.
+    private static let appStartOrigin = "app"
+    /// The revision of the notification preferences in the saved provider configuration.
+    private var providerNotificationsRevision: UInt64 = 0
+    /// The app has stopped the tunnel and waits for it to be down.
+    private var appStopPending = false
+    /// When the app last told the extension that a stop is intended.
+    private var stopIntentSentAt: Date?
 
     var transport: VPNTransport { server?.transport ?? .cuvenWG }
 
@@ -88,7 +118,7 @@ final class VPNController: ObservableObject {
     /// 始终开启 is saved, but on-demand is off because iOS turned it off.
     var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
 
-    private var idle: Bool { loaded && !busy && !reloading }
+    private var idle: Bool { loaded && !busy && !reloading && !syncingNotifications }
 
     /// Settings and codes can change while the tunnel is down. With 始终开启 saved they can also
     /// change while it runs: saving restarts the tunnel, and the saved configuration keeps
@@ -145,7 +175,34 @@ final class VPNController: ObservableObject {
             wantsFallback != savedAutomaticFallback || autoConnectPaused
     }
 
-    private var hasNewCredential: Bool { scannedCredential != nil }
+    /// A scanned primary code waits to be saved.
+    var hasNewCredential: Bool { scannedCredential != nil }
+
+    /// The draft differs from what is saved: a scanned code, changed switches or a changed
+    /// fallback choice. A paused auto-connect alone is not an unsaved change.
+    var hasUnsavedChanges: Bool {
+        if hasNewCredential { return true }
+        guard server != nil else { return false }
+        return (try? draftProfile()) != savedProfile || wantsFallback != savedAutomaticFallback
+    }
+
+    /// The saved servers, primary first.
+    var savedServers: [ServerDetails] {
+        guard let savedProfile else {
+            return enrollments.values.map { ServerDetails(profile: $0.profile) }
+        }
+        let primary = ServerDetails(profile: enrollments[savedProfile.transport]?.profile ?? savedProfile)
+        let others = enrollments.values
+            .filter { $0.profile.transport != savedProfile.transport }
+            .map { ServerDetails(profile: $0.profile) }
+        return [primary] + others
+    }
+
+    /// The saved primary profile, read-only, for the protection rows shown while disconnected.
+    var configuredProfile: VPNProfile? { savedProfile }
+
+    /// When the current tunnel session connected, as iOS reports it.
+    var connectedDate: Date? { manager?.connection.connectedDate }
 
     var canStop: Bool {
         !busy && !reloading && tunnelRunning
@@ -189,9 +246,16 @@ final class VPNController: ObservableObject {
                 apply(profile)
                 refreshCredential()
                 autoConnectPaused = profile.connectsOnDemand && existing?.isOnDemandEnabled == false
+                providerNotificationsRevision = (values[TunnelConfiguration.notificationsKey] as? Data)
+                    .flatMap(NotificationPreferences.decode)?.revision ?? 0
             }
             loaded = true
             refreshStatus()
+            // Runs once load has returned and `busy` is false again.
+            Task {
+                await self.refreshNotificationSettings()
+                await self.syncNotificationPreferencesIfNeeded()
+            }
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
         }
@@ -201,6 +265,8 @@ final class VPNController: ObservableObject {
     /// turns on-demand off when the VPN is disconnected in Settings. This shows that state, and
     /// keeps the next save from failing on a stale configuration.
     func reloadConfiguration() async {
+        // The user may have changed notification permission in iOS Settings meanwhile.
+        if loaded { Task { await self.refreshNotificationSettings() } }
         guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
         reloading = true
         defer { reloading = false }
@@ -211,6 +277,8 @@ final class VPNController: ObservableObject {
         }
         autoConnectPaused = profile.connectsOnDemand && !manager.isOnDemandEnabled
         refreshStatus()
+        // Scene activation and every disconnect come through here.
+        Task { await self.syncNotificationPreferencesIfNeeded() }
     }
 
     func dismissNotice() {
@@ -234,6 +302,15 @@ final class VPNController: ObservableObject {
                 connectionRequested = false
                 error = Self.connectionLostMessage
                 showLastDisconnectError()
+            }
+            if appStopPending && !applyingSettings {
+                // The app stopped the tunnel itself. If the stop intent did not reach the
+                // extension, a stale 始终开启已暂停 notice would remain; the user did this.
+                appStopPending = false
+                Self.removeStatusNotification()
+            }
+            if previous != next {
+                Task { await self.syncNotificationPreferencesIfNeeded() }
             }
         default:
             break
@@ -333,6 +410,8 @@ final class VPNController: ObservableObject {
         // The restart keeps on-demand on, as a save does, so iOS blocks traffic meanwhile and
         // starts the tunnel again if the app cannot. This also ends a pause iOS made.
         let onDemand = primaryProfile.connectsOnDemand && (restarts || !autoConnectPaused)
+        // A save itself might make iOS stop the running tunnel.
+        if restarts { await announceStop() }
         do {
             let profile = try scanned.server.defaultProfile().withSwitches(of: primaryProfile)
             let previousReference = enrollments[profile.transport]?.reference
@@ -388,6 +467,8 @@ final class VPNController: ObservableObject {
             }
             if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||
                 autoConnectPaused || !manager.isEnabled {
+                // A save itself might make iOS stop the running tunnel.
+                if wasRunning { await announceStop() }
                 try await persist(profile, manager: manager)
                 if wasRunning {
                     await restartTunnel(manager)
@@ -420,6 +501,8 @@ final class VPNController: ObservableObject {
                 fallback: savedAutomaticFallback, onDemand: profile.connectsOnDemand, manager: manager
             )
             autoConnectPaused = false
+            // 始终开启已暂停 no longer holds.
+            Self.removeStatusNotification()
             try await manager.loadFromPreferences()
             refreshStatus()
             if status == .invalid || status == .disconnected {
@@ -433,7 +516,10 @@ final class VPNController: ObservableObject {
 
     /// Starts the tunnel and shows it as connecting until iOS reports its status.
     private func startTunnel(_ manager: NETunnelProviderManager) throws {
-        try manager.connection.startVPNTunnel()
+        // Starts the app makes itself report their failures in the app, not as notifications.
+        try manager.connection.startVPNTunnel(
+            options: [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
+        )
         connectionRequested = true
         let observed = manager.connection.status
         if observed == .invalid || observed == .disconnected {
@@ -450,6 +536,8 @@ final class VPNController: ObservableObject {
     private func restartTunnel(_ manager: NETunnelProviderManager) async {
         applyingSettings = true
         defer { applyingSettings = false }
+        // Tells the extension the stop is intended, so it posts no notice for it.
+        await announceStop()
         // The app stops the tunnel on purpose; the stop is not a lost connection.
         connectionRequested = false
         let changes = Self.statusChanges(timeout: .seconds(10))
@@ -510,6 +598,8 @@ final class VPNController: ObservableObject {
         busy = true
         defer { busy = false }
         error = nil
+        // Before anything changes, so the extension posts no 始终开启已暂停 for this stop.
+        await announceStop()
         if let profile = savedProfile, profile.alwaysOn {
             do {
                 try await turnOffAlwaysOn(profile, manager: manager)
@@ -529,6 +619,7 @@ final class VPNController: ObservableObject {
             }
         }
         connectionRequested = false
+        appStopPending = true
         manager.connection.stopVPNTunnel()
         refreshStatus()
     }
@@ -589,6 +680,8 @@ final class VPNController: ObservableObject {
         scannedCredential = nil
         server = nil
         resetSwitches(for: nil)
+        providerNotificationsRevision = 0
+        Self.removeStatusNotification()
         refreshStatus()
         error = failure
     }
@@ -652,6 +745,12 @@ final class VPNController: ObservableObject {
             providerConfiguration[TunnelConfiguration.alternateProfileKey] = try JSONEncoder().encode(alternate.profile)
             providerConfiguration[TunnelConfiguration.alternateCredentialKey] = alternate.reference
         }
+        // Notification preferences travel next to the profile but are not part of it, so they
+        // never make a save necessary. Only preferences the user has set are written.
+        let notifications: NotificationPreferences? = notificationPreferences.revision > 0 ? notificationPreferences : nil
+        if let notifications {
+            providerConfiguration[TunnelConfiguration.notificationsKey] = notifications.encoded()
+        }
 
         // With fallback the tunnel may carry traffic over either profile, so it gets the stricter
         // routing of the two.
@@ -679,7 +778,7 @@ final class VPNController: ObservableObject {
         let wasOnDemandEnabled = manager.isOnDemandEnabled
         manager.protocolConfiguration = configuration
         manager.isEnabled = true
-        manager.localizedDescription = "Cuven"
+        manager.localizedDescription = Self.configurationName
         manager.onDemandRules = primary.profile.onDemandRules
         manager.isOnDemandEnabled = onDemand
         do {
@@ -692,6 +791,7 @@ final class VPNController: ObservableObject {
             manager.isOnDemandEnabled = wasOnDemandEnabled
             throw error
         }
+        if let notifications { providerNotificationsRevision = notifications.revision }
     }
 
     /// The saved profile of the other protocol, with `primary`'s switches where its server
@@ -768,6 +868,359 @@ final class VPNController: ObservableObject {
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil
+    }
+
+    // MARK: Draft editing (DESIGN-UI §5.6)
+
+    /// Makes the saved server of `transport` the draft primary, with the switches saved for it,
+    /// as a newly scanned code of another protocol would. No credential changes: on save, its
+    /// keychain item is kept and the former primary becomes the alternate.
+    func selectPrimary(_ transport: VPNTransport) {
+        guard canEdit, !hasNewCredential, transport != server?.transport,
+              let enrollment = enrollments[transport] else { return }
+        applySwitches(enrollment.profile)
+        // While the tunnel runs only an always-on configuration can be saved.
+        if tunnelRunning { alwaysOn = true }
+        server = ServerDetails(profile: enrollment.profile)
+        refreshCredential()
+        do {
+            _ = try draftProfile()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Drops unsaved edits: the saved profile and fallback choice again, or an empty draft when
+    /// nothing is saved. A scanned code that was not saved is forgotten.
+    func discardDraft() {
+        guard !busy, !applyingSettings else { return }
+        scannedCredential = nil
+        error = nil
+        if let savedProfile {
+            apply(savedProfile)
+            automaticFallback = savedAutomaticFallback
+        } else {
+            server = nil
+            automaticFallback = false
+            resetSwitches(for: nil)
+        }
+        refreshCredential()
+    }
+
+    /// Removes the saved alternate: saves the configuration without it (fallback off), deletes its
+    /// keychain item, and restarts a running always-on tunnel, as saving an alternate does.
+    /// Returns nil, or a message.
+    func removeAlternate() async -> String? {
+        guard canEdit, !hasNewCredential, let manager, let primaryProfile = savedProfile,
+              let primary = enrollments[primaryProfile.transport],
+              let alternate = enrollments.values.first(where: { $0.profile.transport != primaryProfile.transport })
+        else {
+            return "现在不能移除备用服务器。"
+        }
+        guard server?.transport == primaryProfile.transport else {
+            return "先保存或放弃未保存的更改。"
+        }
+        busy = true
+        // Only an always-on configuration can be changed while the tunnel runs (canEdit).
+        let restarts = tunnelRunning && primaryProfile.alwaysOn
+        let onDemand = primaryProfile.connectsOnDemand && (restarts || !autoConnectPaused)
+        if restarts { await announceStop() }
+        do {
+            // iOS may have changed the configuration, so the copy in memory may be stale.
+            try await manager.loadFromPreferences()
+            try await writeConfiguration(
+                primary: primary, alternate: nil, fallback: false, onDemand: onDemand, manager: manager
+            )
+        } catch {
+            busy = false
+            refreshStatus()
+            return "无法移除备用服务器。\(error.localizedDescription)"
+        }
+        // The configuration no longer refers to the item, so it can go.
+        KeychainCredential.remove(reference: alternate.reference)
+        enrollments[alternate.profile.transport] = nil
+        savedAutomaticFallback = false
+        automaticFallback = false
+        if onDemand { autoConnectPaused = false }
+        error = nil
+        try? await manager.loadFromPreferences()
+        if restarts {
+            await restartTunnel(manager)
+        } else {
+            refreshStatus()
+        }
+        busy = false
+        return nil
+    }
+
+    // MARK: Provider messages
+
+    /// Sends a provider message to the running tunnel. Resumes exactly once: nil when there is no
+    /// session, sending throws, the reply is nil, or `timeout` passes first.
+    func providerMessage(_ name: String, timeout: Duration = .seconds(2)) async -> Data? {
+        await sendProviderData(Data(name.utf8), timeout: timeout)
+    }
+
+    private func sendProviderData(_ message: Data, timeout: Duration) async -> Data? {
+        guard let session = manager?.connection as? NETunnelProviderSession else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            let reply = ProviderReply(continuation)
+            do {
+                try session.sendProviderMessage(message) { response in
+                    reply.resume(response)
+                }
+            } catch {
+                reply.resume(nil)
+                return
+            }
+            reply.expire(after: timeout)
+        }
+    }
+
+    // MARK: Status notifications (DESIGN5-notify §5, §6.3)
+
+    /// The 通知 row's value: 开 / 关 / 已在系统设置中关闭.
+    var notificationSummary: String {
+        guard notificationPreferences.enabled else { return "关" }
+        return notificationSystemStatus.authorization == .denied ? "已在系统设置中关闭" : "开"
+    }
+
+    /// Reads what iOS currently allows. Call it when 通知 appears and when the scene becomes
+    /// active again, for example after returning from iOS Settings.
+    func refreshNotificationSettings() async {
+        notificationSystemStatus = await withCheckedContinuation {
+            (continuation: CheckedContinuation<NotificationSystemStatus, Never>) in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                continuation.resume(returning: NotificationSystemStatus(settings))
+            }
+        }
+    }
+
+    /// Asks iOS for permission when it has not been asked yet; never at launch, never by itself.
+    /// The 通知 screen explains why before it calls this. Returns whether notices can be shown.
+    @discardableResult
+    func requestNotificationAuthorization() async -> Bool {
+        await refreshNotificationSettings()
+        if notificationSystemStatus.authorization == .notDetermined {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(
+                options: [.alert, .sound, .providesAppNotificationSettings]
+            )
+            await refreshNotificationSettings()
+        }
+        return notificationSystemStatus.canPost
+    }
+
+    /// The 状态通知 master switch. Turning it on asks iOS for permission when it has not been
+    /// asked yet; the choice is saved either way, because it records what the user chose in
+    /// Cuven Solomon. Turning it off also clears a delivered status notice.
+    func setNotificationsEnabled(_ enabled: Bool) async {
+        if enabled { await requestNotificationAuthorization() }
+        await updateNotificationPreferences { $0.enabled = enabled }
+        if !enabled { Self.removeStatusNotification() }
+    }
+
+    /// One notice kind on or off. A delivered notice of a kind turned off is removed.
+    func setNotification(_ kind: StatusNoticeKind, enabled: Bool) async {
+        await updateNotificationPreferences { preferences in
+            if enabled {
+                preferences.disabled.remove(kind)
+            } else {
+                preferences.disabled.insert(kind)
+            }
+        }
+        if !enabled { Self.removeStatusNotification(kind: kind) }
+    }
+
+    private func updateNotificationPreferences(_ change: (inout NotificationPreferences) -> Void) async {
+        var next = notificationPreferences
+        change(&next)
+        next.revision = max(
+            notificationPreferences.revision + 1, UInt64(Date().timeIntervalSince1970 * 1000)
+        )
+        notificationPreferences = next
+        NotificationPreferencesStore().save(next)
+        await deliverNotificationPreferences(next)
+    }
+
+    /// Gets `preferences` to the extension: live while the tunnel runs (no restart), otherwise
+    /// into the saved configuration.
+    func deliverNotificationPreferences(_ preferences: NotificationPreferences) async {
+        if tunnelRunning,
+           let reply = await sendProviderData(NotificationMessage.preferences(preferences).encoded(), timeout: .seconds(2)),
+           let applied = Self.appliedRevision(reply), applied >= preferences.revision {
+            // The saved copy is stale now; it is written when the tunnel is down again.
+            return
+        }
+        await syncNotificationPreferencesIfNeeded()
+    }
+
+    /// Writes the current notification preferences into the saved configuration while the
+    /// tunnel is down and nothing else is saving. Only that key changes, so nothing restarts.
+    func syncNotificationPreferencesIfNeeded() async {
+        let current = notificationPreferences
+        guard idle, savedProfile != nil, let manager, status == .disconnected || status == .invalid,
+              current.revision > providerNotificationsRevision else { return }
+        syncingNotifications = true
+        defer { syncingNotifications = false }
+        do {
+            try await manager.loadFromPreferences()
+        } catch {
+            return
+        }
+        guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              let previous = configuration.providerConfiguration,
+              previous[TunnelConfiguration.profileKey] != nil else { return }
+        var values = previous
+        values[TunnelConfiguration.notificationsKey] = current.encoded()
+        configuration.providerConfiguration = values
+        manager.protocolConfiguration = configuration
+        do {
+            try await manager.saveToPreferences()
+            providerNotificationsRevision = current.revision
+        } catch {
+            configuration.providerConfiguration = previous
+            manager.protocolConfiguration = configuration
+            return
+        }
+        refreshStatus()
+        // On-demand may have started the tunnel meanwhile.
+        if tunnelRunning {
+            _ = await sendProviderData(NotificationMessage.preferences(current).encoded(), timeout: .seconds(2))
+        }
+    }
+
+    /// Tells the extension that the coming stop is the app's own, so it posts no notice for it.
+    /// Waits for the reply at most 1 s; repeated calls within a few seconds send nothing more.
+    func announceStop() async {
+        guard tunnelRunning else { return }
+        if let sent = stopIntentSentAt, Date().timeIntervalSince(sent) < 5 { return }
+        stopIntentSentAt = Date()
+        _ = await sendProviderData(NotificationMessage.stopIntent.encoded(), timeout: .seconds(1))
+    }
+
+    /// Shows the reason iOS recorded for the last disconnect, for example after the user opened a
+    /// 连接失败 or 意外断开 notice.
+    func showRecordedDisconnectReason() {
+        guard let connection = manager?.connection, !tunnelRunning else { return }
+        connection.fetchLastDisconnectError { [weak self] lastError in
+            guard let lastError else { return }
+            let reported = lastError as NSError
+            let message = reported.domain == TunnelConfiguration.tunnelErrorDomain
+                ? reported.localizedDescription
+                : "VPN 连接已中断：\(reported.localizedDescription)"
+            Task { @MainActor in
+                guard let self, !self.tunnelRunning, self.status != .disconnecting else { return }
+                self.error = message
+            }
+        }
+    }
+
+    /// "ok <revision>" from the extension.
+    private static func appliedRevision(_ reply: Data) -> UInt64? {
+        let text = String(decoding: reply, as: UTF8.self)
+        guard text.hasPrefix("ok ") else { return nil }
+        return UInt64(text.dropFirst(3))
+    }
+
+    private static let statusNotificationIdentifier = "cuven.status"
+
+    /// Removes the delivered status notice, or only one of `kind`.
+    private static func removeStatusNotification(kind: StatusNoticeKind? = nil) {
+        let identifier = statusNotificationIdentifier
+        guard let kind else {
+            let center = UNUserNotificationCenter.current()
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+            return
+        }
+        let kindName = kind.rawValue
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+            let shown = notifications.contains { notification in
+                notification.request.identifier == identifier &&
+                    notification.request.content.userInfo["kind"] as? String == kindName
+            }
+            if shown {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
+            }
+        }
+    }
+}
+
+/// One provider message reply: resumes its continuation exactly once, with the reply, or nil
+/// at the timeout.
+private final class ProviderReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data?, Never>?
+    private var timer: Task<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Data?, Never>) {
+        self.continuation = continuation
+    }
+
+    func expire(after timeout: Duration) {
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            self.resume(nil)
+        }
+        lock.lock()
+        let pending = continuation != nil
+        if pending { self.timer = timer }
+        lock.unlock()
+        if !pending { timer.cancel() }
+    }
+
+    func resume(_ reply: Data?) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        let timer = self.timer
+        self.timer = nil
+        lock.unlock()
+        timer?.cancel()
+        continuation?.resume(returning: reply)
+    }
+}
+
+/// What iOS allows for Cuven Solomon's notifications, as plain values.
+struct NotificationSystemStatus: Equatable {
+    var authorization: UNAuthorizationStatus
+    /// 显示预览: always, when unlocked, never.
+    var showPreviews: UNShowPreviewsSetting
+    /// `.notSupported` without the time-sensitive entitlement.
+    var timeSensitive: UNNotificationSetting
+    /// Lock Screen, Notification Center and banners are all off for Cuven Solomon.
+    var allLocationsOff: Bool
+
+    static let unknown = NotificationSystemStatus(
+        authorization: .notDetermined, showPreviews: .always, timeSensitive: .notSupported,
+        allLocationsOff: false
+    )
+
+    init(authorization: UNAuthorizationStatus, showPreviews: UNShowPreviewsSetting,
+         timeSensitive: UNNotificationSetting, allLocationsOff: Bool) {
+        self.authorization = authorization
+        self.showPreviews = showPreviews
+        self.timeSensitive = timeSensitive
+        self.allLocationsOff = allLocationsOff
+    }
+
+    init(_ settings: UNNotificationSettings) {
+        self.init(
+            authorization: settings.authorizationStatus,
+            showPreviews: settings.showPreviewsSetting,
+            timeSensitive: settings.timeSensitiveSetting,
+            allLocationsOff: settings.lockScreenSetting != .enabled &&
+                settings.notificationCenterSetting != .enabled && settings.alertSetting != .enabled
+        )
+    }
+
+    /// Notices the extension posts can appear.
+    var canPost: Bool {
+        switch authorization {
+        case .authorized, .provisional, .ephemeral: true
+        default: false
+        }
     }
 }
 

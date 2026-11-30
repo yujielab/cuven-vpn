@@ -10,7 +10,7 @@ struct ServerDetails: Equatable, Sendable {
     let serverName: String?
     let certificatePin: String?
     let wireGuard: WireGuardProfile?
-    /// Cuven WG over the HTTPS/3 carrier. A CUVEN1 code always requires it.
+    /// Cuven Solomon over the HTTPS/3 carrier. A CUVEN1 code always requires it.
     let https3: Bool
 
     var endpoint: String {
@@ -20,8 +20,12 @@ struct ServerDetails: Equatable, Sendable {
     /// The name from the code, or the address when it had none.
     var title: String { name ?? endpoint }
 
+    /// 「Cuven Solomon · HTTPS/3」, 「Cuven Solomon · UDP（旧版）」 or 「Hysteria 2」.
     var protocolTitle: String {
-        https3 ? transport.title + " · HTTPS/3" : transport.title
+        switch transport {
+        case .cuvenWG: https3 ? transport.title + " · HTTPS/3" : transport.title + " · UDP（旧版）"
+        case .hy2: transport.title
+        }
     }
 
     /// Whether `profile` reaches this server with the same keys, so a saved credential may be
@@ -42,6 +46,49 @@ struct ServerDetails: Equatable, Sendable {
             certificatePin: certificatePin, name: name, alwaysOn: true
         )
     }
+}
+
+// Display helpers for server cards and rows. None of them reads a secret: the endpoint,
+// certificate fingerprint and tunnel addresses are not secrets.
+extension ServerDetails {
+    /// The name from the code, or a placeholder.
+    var displayName: String { name ?? "未命名服务器" }
+
+    /// SF Symbol of the protocol: 「lock.shield」 for Cuven Solomon, 「bolt.horizontal」 for HY2.
+    var iconName: String {
+        switch transport {
+        case .cuvenWG: "lock.shield"
+        case .hy2: "bolt.horizontal"
+        }
+    }
+
+    /// How the server is authenticated, for a chip: 「证书指纹」 when pinned, else the TLS
+    /// server name or host.
+    var certificateTitle: String {
+        certificatePin != nil ? "证书指纹" : (serverName ?? host)
+    }
+
+    /// The pinned SHA-256 fingerprint in groups of 8 hex digits, or the domain the certificate
+    /// is checked against.
+    var certificateDetail: String {
+        guard let certificatePin else { return serverName ?? host }
+        var groups: [String] = []
+        var rest = Substring(certificatePin)
+        while !rest.isEmpty {
+            groups.append(String(rest.prefix(8)))
+            rest = rest.dropFirst(8)
+        }
+        return groups.joined(separator: " ")
+    }
+
+    /// Cuven Solomon tunnel addresses, one per line; nil for HY2.
+    var tunnelAddressesText: String? {
+        guard let addresses = wireGuard?.tunnelAddresses, !addresses.isEmpty else { return nil }
+        return addresses.joined(separator: "\n")
+    }
+
+    /// The port as text, without grouping separators.
+    var portText: String { String(port) }
 }
 
 extension ServerDetails {

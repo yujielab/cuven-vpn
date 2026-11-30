@@ -334,7 +334,7 @@ enum VPNTransport: String, Codable, Sendable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .hy2: "Hysteria 2"
-        case .cuvenWG: "Cuven WG"
+        case .cuvenWG: "Cuven Solomon"
         }
     }
 
@@ -449,12 +449,12 @@ enum ProfileError: LocalizedError {
         case .serverName: "TLS 服务器名称无效。"
         case .dns: "DNS 设置无效。"
         case .uri: "HY2 链接无效。"
-        case .unsupportedURI: "此 HY2 链接含有 Cuven 不支持的参数，例如混淆、端口跳跃或跳过证书校验。"
+        case .unsupportedURI: "此 HY2 链接含有 Cuven Solomon 不支持的参数，例如混淆、端口跳跃或跳过证书校验。"
         case .credential: "连接凭据无效。"
         case .numericSecurityEndpoint: "智能模式和高安全模式要求服务器地址是 IP。请关闭这两个模式，或改用含服务器 IP 的二维码。"
         case .encryptedDNS: "加密 DNS 设置无效。"
         case .certificatePin: "证书 SHA-256 指纹无效。"
-        case .wireGuard: "Cuven WG 密钥或隧道地址无效。"
+        case .wireGuard: "Cuven Solomon 密钥或隧道地址无效。"
         case .name: "配置名称无效。"
         }
     }
