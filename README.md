@@ -152,7 +152,7 @@ go run ./cmd/cuven-shaper-train -target-pcap target.pcap -port 443 -seed 1 -out 
 
 ## iOS 客户端
 
-每个 Release 附带未签名的 `Cuven-unsigned.ipa`，其 SHA-256 列在同一 Release 的 `SHA256SUMS` 中；CI 每次构建的 IPA 也作为构件保留 14 天。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
+未签名的 `Cuven-unsigned.ipa` 由 CI 每次构建并作为构件保留 14 天，不随 Release 发布。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
 
 ### 构建
 
@@ -292,7 +292,7 @@ GitHub Actions 的 CI：
 - VPS：在 Ubuntu 24.04 上运行部署脚本的测试，再用一键部署脚本真实安装（自签名证书），检查服务和 TCP 443 上的 TLS 伪装站点，用端到端测试经中继连接，吊销后确认同一二维码被拒绝，最后卸载并确认没有残留。
 - iOS：用 Xcode 27.2 构建设备目标，构建成功后立即打包成未签名 IPA 并上传为构件（不等测试），然后在 iPhone Duo 模拟器（iOS 27.2）上运行单元测试。
 
-推送 `v*` 标签或手动指定标签时，发布工作流构建 Linux amd64 和 arm64 中继、写入版本号的 `cuven-install.sh`、`cuvenctl` 和未签名 IPA，生成 `SHA256SUMS` 后发布到 GitHub Release。带后缀的标签（例如 `v1.2.3-rc.1`）发布为预发布版本，不会成为一键部署默认下载的最新版本。Actions 按提交哈希固定，令牌默认只有读取权限，只有发布任务可写入 Release。互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
+推送 `v*` 标签或手动指定标签时，发布工作流构建 Linux amd64 和 arm64 中继、写入版本号的 `cuven-install.sh` 和 `cuvenctl`，生成 `SHA256SUMS` 后发布到 GitHub Release，不需要 macOS 编译机。带后缀的标签（例如 `v1.2.3-rc.1`）发布为预发布版本，不会成为一键部署默认下载的最新版本。Actions 按提交哈希固定，令牌默认只有读取权限，只有发布任务可写入 Release。互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
 
 ## 测试
 
