@@ -1,0 +1,181 @@
+package wg
+
+import (
+	"context"
+	"encoding/base64"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
+
+type capturedRequest struct {
+	method, proto, path string
+	header              http.Header
+}
+
+// The CONNECT-UDP request must not carry quic-go's default User-Agent or
+// any other header that names the client library.
+func TestHTTPS3RequestHeaders(t *testing.T) {
+	tlsConfig, roots, _ := newTLSConfig(t, testServerName)
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := quic.Listen(socket, http3.ConfigureTLSConfig(tlsConfig), &quic.Config{EnableDatagrams: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := make(chan capturedRequest, 1)
+	server := &http3.Server{
+		EnableDatagrams: true,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case captured <- capturedRequest{r.Method, r.Proto, r.URL.EscapedPath(), r.Header.Clone()}:
+			default:
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}),
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.ServeListener(listener)
+	}()
+	defer func() {
+		server.Close()
+		listener.Close()
+		socket.Close()
+		<-served
+	}()
+
+	relayKey := randomSharedKey(t)
+	cfg := Config{
+		Endpoint:      socket.LocalAddr().String(),
+		PrivateKey:    base64.StdEncoding.EncodeToString(randomSharedKey(t)),
+		PeerPublicKey: base64.StdEncoding.EncodeToString(randomSharedKey(t)),
+		TransportKey:  base64.StdEncoding.EncodeToString(relayKey),
+		HTTPS3:        true,
+		ServerName:    testServerName,
+		RootCAs:       roots,
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tunnel, err := Open(ctx, cfg, 1280)
+	if err == nil {
+		tunnel.Close()
+		t.Fatal("connected through a server that rejected CONNECT-UDP")
+	}
+	if !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("wanted the server's rejection, got %v", err)
+	}
+	var request capturedRequest
+	select {
+	case request = <-captured:
+	default:
+		t.Fatal("server did not receive the CONNECT-UDP request")
+	}
+	if request.method != http.MethodConnect || request.proto != cuventransport.ConnectUDPProtocol {
+		t.Fatalf("request was %s with protocol %q", request.method, request.proto)
+	}
+	if want := cuventransport.ConnectUDPPathForKey(relayKey); request.path != want {
+		t.Fatalf("request path %q, want %q", request.path, want)
+	}
+	if strings.Contains(strings.ToLower(request.path), "cuven") {
+		t.Fatalf("request path %q names Cuven", request.path)
+	}
+	if _, ok := request.header["User-Agent"]; ok {
+		t.Fatalf("request sent User-Agent %q", request.header.Get("User-Agent"))
+	}
+	names := make([]string, 0, len(request.header))
+	for name, values := range request.header {
+		names = append(names, name)
+		for _, value := range values {
+			if strings.Contains(strings.ToLower(value), "quic-go") || strings.Contains(strings.ToLower(value), "cuven") {
+				t.Fatalf("header %s names the client: %q", name, value)
+			}
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"Authorization", "Capsule-Protocol"}; !slices.Equal(names, want) {
+		t.Fatalf("request headers %v, want %v", names, want)
+	}
+}
+
+// countingStream records how often the HTTPS/3 carrier fell back to a
+// capsule on the request stream.
+type countingStream struct {
+	cuventransport.DatagramWriter
+	tooLarge, capsules atomic.Int32
+}
+
+func (s *countingStream) SendDatagram(data []byte) error {
+	err := s.DatagramWriter.SendDatagram(data)
+	if _, ok := err.(*quic.DatagramTooLargeError); ok {
+		s.tooLarge.Add(1)
+	}
+	return err
+}
+
+func (s *countingStream) TryWriteAll(data []byte) error {
+	s.capsules.Add(1)
+	return s.DatagramWriter.TryWriteAll(data)
+}
+
+// A policy that pads to the limit makes every envelope as large as allowed.
+// After the first QUIC datagram that is too large, the learned limit keeps
+// envelopes in datagrams instead of the stream fallback.
+func TestHTTPS3LearnsDatagramLimit(t *testing.T) {
+	env := newTestEnv(t, true, 0)
+	policy := &maxPolicy{}
+	cfg := env.cfg
+	cfg.SizePolicy = policy
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client, err := Open(ctx, cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	client.bind.mu.Lock()
+	carrier := client.bind.socket.relayCarrier.(*https3Carrier)
+	client.bind.mu.Unlock()
+	counter := &countingStream{}
+	carrier.writeMu.Lock()
+	counter.DatagramWriter = carrier.writer.stream
+	carrier.writer.stream = counter
+	carrier.writeMu.Unlock()
+
+	const packets = 20
+	for range packets {
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1000)
+	}
+	limited := 0
+	for _, call := range policy.snapshot() {
+		if call.direction != cuventransport.ClientToServer || call.minWire > call.maxWire {
+			t.Fatalf("unexpected policy call %+v", call)
+		}
+		if call.maxWire < cuventransport.MaxDatagramSize {
+			limited++
+		}
+	}
+	if limited < packets {
+		t.Fatalf("only %d policy calls used a learned datagram limit", limited)
+	}
+	// The limit may have been learned during the handshake, before the
+	// counter was installed; at most one envelope pays for learning it.
+	if n := counter.capsules.Load(); n > 1 {
+		t.Fatalf("%d of %d padded envelopes fell back to capsules", n, packets)
+	}
+	if n := counter.tooLarge.Load(); n > 1 {
+		t.Fatalf("%d datagrams were too large after the limit was learned", n)
+	}
+}

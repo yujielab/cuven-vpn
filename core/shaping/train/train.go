@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"time"
 
@@ -318,7 +319,6 @@ type slot struct {
 	last     int
 	action   int
 	group    int
-	index    int // Position in the window.
 	overhead float64
 	ret      float64
 }
@@ -434,6 +434,34 @@ func (t *trainer) iteration() (float64, float64) {
 	return accuracy, float64(padding) / float64(max(unpadded, 1))
 }
 
+// stream is the per-direction state the generator input depends on.
+type stream struct {
+	history feature.History
+	last    time.Duration
+	seen    bool
+}
+
+// shapeStep chooses the envelope length of one workload packet exactly as
+// shaping.Simulator does, leaving the network activations in acts. ok is
+// false when the packet cannot be padded; its size is then minWire.
+func (t *trainer) shapeStep(acts [][]float64, st *stream, p Packet, src *rand.ChaCha8) (feature.Sample, bool) {
+	low := minWire(p)
+	if low >= cuventransport.MaxDatagramSize {
+		return feature.Sample{Size: low}, false
+	}
+	minBin := feature.Bin(t.bins, low)
+	interArrival := feature.InterArrivalClass(p.Time-st.last, !st.seen)
+	feature.Encode(acts[0], len(t.bins), minBin, uint8(p.Dir), uint8(p.Kind), &st.history, interArrival)
+	scores := t.gen.forward(acts)
+	sample, ok := feature.Draw(t.bins, scores, t.weights, src, low, cuventransport.MaxDatagramSize)
+	if !ok { // Parameters are clipped, so this is not expected; it means no padding.
+		return feature.Sample{Size: low}, false
+	}
+	st.history.Push(sample.Bin)
+	st.last, st.seen = p.Time, true
+	return sample, true
+}
+
 // rollout shapes one workload window with the current generator, recording
 // steps from slot index used onward. It returns the next free slot and the
 // window's padding and unpadded bytes.
@@ -441,58 +469,38 @@ func (t *trainer) rollout(w, used int) (int, int, int) {
 	cfg := t.cfg
 	k := len(t.bins)
 	start := t.sampler.intn(len(t.workload) - cfg.Warmup - cfg.Window + 1)
-	var streams [2]struct {
-		history feature.History
-		last    time.Duration
-		seen    bool
-	}
+	var streams [2]stream
 	dirs, sizes, slots := t.windowDirs[w], t.windowSizes[w], t.windowSlots[w]
 	padding, unpadded := 0, 0
 	for step := range cfg.Warmup + cfg.Window {
 		p := t.workload[start+step]
-		low := minWire(p)
 		position := step - cfg.Warmup
-		size := low
-		if low < cuventransport.MaxDatagramSize {
-			st := &streams[p.Dir]
-			minBin := feature.Bin(t.bins, low)
-			interArrival := feature.InterArrivalClass(p.Time-st.last, !st.seen)
-			acts := t.warm
-			var s *slot
-			if position >= 0 {
-				s = &t.slots[used]
-				acts = s.acts
-			}
-			feature.Encode(acts[0], k, minBin, uint8(p.Dir), uint8(p.Kind), &st.history, interArrival)
-			scores := t.gen.forward(acts)
-			sample, ok := feature.Draw(t.bins, scores, t.weights, t.policy.src, low, cuventransport.MaxDatagramSize)
-			if ok { // Parameters are clipped, so a failure is not expected; it means no padding.
-				size = sample.Size
-				st.history.Push(sample.Bin)
-				st.last, st.seen = p.Time, true
-			}
-			if s != nil && ok {
-				clear(s.probs)
-				for i := sample.First; i <= sample.Last; i++ {
-					s.probs[i] = t.weights[i] / sample.Total
-				}
-				s.first, s.last, s.action = sample.First, sample.Last, sample.Bin
-				s.group = int(p.Dir)*k + minBin
-				s.index = position
-				s.overhead = float64(size-low) / t.meanWire
-				slots[position] = used
-				used++
-			} else if position >= 0 {
-				slots[position] = -1
-			}
-		} else if position >= 0 {
-			slots[position] = -1
-		}
+		acts := t.warm
 		if position >= 0 {
-			dirs[position], sizes[position] = p.Dir, size
-			padding += size - low
-			unpadded += low
+			acts = t.slots[used].acts
 		}
+		sample, ok := t.shapeStep(acts, &streams[p.Dir], p, t.policy.src)
+		if position < 0 {
+			continue
+		}
+		low := minWire(p)
+		dirs[position], sizes[position] = p.Dir, sample.Size
+		padding += sample.Size - low
+		unpadded += low
+		slots[position] = -1
+		if !ok {
+			continue
+		}
+		s := &t.slots[used]
+		clear(s.probs)
+		for i := sample.First; i <= sample.Last; i++ {
+			s.probs[i] = t.weights[i] / sample.Total
+		}
+		s.first, s.last, s.action = sample.First, sample.Last, sample.Bin
+		s.group = int(p.Dir)*k + feature.Bin(t.bins, low)
+		s.overhead = float64(sample.Size-low) / t.meanWire
+		slots[position] = used
+		used++
 	}
 	return used, padding, unpadded
 }

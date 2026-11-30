@@ -27,17 +27,32 @@ jobs:
         with:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
+      - name: Verify downloaded modules against go.sum
+        run: go mod verify
+      - name: Check that core/vendor matches go.mod and go.sum
+        run: |
+          go mod vendor
+          git diff --exit-code -- vendor
+          # git diff misses files that are new, or hidden by a .gitignore inside vendor/.
+          extra="$(git status --porcelain --ignored --untracked-files=all -- vendor)"
+          if [ -n "$extra" ]; then
+            echo "core/vendor is missing files that go mod vendor creates:" >&2
+            echo "$extra" >&2
+            exit 1
+          fi
       - name: Install Hysteria 2 for interoperability tests
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --silent --show-error --location --retry 3 \
-            -o hysteria https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.0/hysteria-linux-amd64
+            -o hysteria https://github.com/apernet/hysteria/releases/download/app/v2.14.0/hysteria-linux-amd64
           echo 'fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2  hysteria' | sha256sum -c
           chmod +x hysteria
           echo "CUVEN_HYSTERIA_BIN=$PWD/hysteria" >> "$GITHUB_ENV"
       - run: go test -race ./...
       - run: go vet ./...
-      - run: go build ./cmd/cuven-wg-relay
+      - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   ios:
     name: iOS build and tests

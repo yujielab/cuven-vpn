@@ -1,7 +1,10 @@
 package wg
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -13,17 +16,34 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
+
+// datagramLimitLifetime is how long a learned QUIC datagram limit is kept
+// before full-size envelopes are tried again, since path MTU discovery can
+// raise the limit.
+const datagramLimitLifetime = 30 * time.Second
+
+type https3Options struct {
+	authority  string
+	serverName string
+	roots      *x509.CertPool
+	pin        []byte
+	relayKey   []byte
+	policy     cuventransport.SizePolicy
+}
 
 type https3Carrier struct {
 	socket *net.UDPConn
 	conn   *quic.Conn
 	stream *http3.RequestStream
+	writer *datagramLimiter
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -32,8 +52,9 @@ type https3Carrier struct {
 	close    sync.Once
 }
 
-func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, authority, serverName string, roots *x509.CertPool, relayKey []byte) (*relaySession, error) {
-	host, endpointPort, _ := net.SplitHostPort(authority)
+func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, opts https3Options) (*relaySession, error) {
+	host, endpointPort, _ := net.SplitHostPort(opts.authority)
+	serverName := opts.serverName
 	if serverName == "" {
 		serverName = host
 		if addr, err := netip.ParseAddr(serverName); err == nil {
@@ -58,12 +79,18 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 			_ = socket.Close()
 		}
 	}()
-	connection, err = quic.Dial(ctx, socket, net.UDPAddrFromAddrPort(endpoint), &tls.Config{
+	tlsConfig := &tls.Config{
 		ServerName: serverName,
-		RootCAs:    roots,
+		RootCAs:    opts.roots,
 		MinVersion: tls.VersionTLS13,
 		NextProtos: []string{http3.NextProtoH3},
-	}, &quic.Config{
+	}
+	if len(opts.pin) != 0 {
+		// crypto/tls runs VerifyConnection after the normal chain and name
+		// checks, so the pin narrows trust and cannot widen it.
+		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
+	}
+	connection, err = quic.Dial(ctx, socket, net.UDPAddrFromAddrPort(endpoint), tlsConfig, &quic.Config{
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -105,7 +132,7 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 		return nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
 	}
 	tlsState := connection.ConnectionState().TLS
-	authorization, err := cuventransport.HTTPS3Authorization(relayKey, tlsState)
+	authorization, err := cuventransport.HTTPS3Authorization(opts.relayKey, tlsState)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
 	}
@@ -115,11 +142,14 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 		URL: &url.URL{
 			Scheme: "https",
 			Host:   net.JoinHostPort(serverName, endpointPort),
-			Path:   cuventransport.ConnectUDPPath,
+			Path:   cuventransport.ConnectUDPPathForKey(opts.relayKey),
 		},
 		Header: http.Header{
 			http3.CapsuleProtocolHeader: []string{cuventransport.ConnectUDPCapsuleValue},
 			"Authorization":             []string{authorization},
+			// quic-go sends "quic-go HTTP/3" unless the header is present;
+			// an empty value omits it.
+			"User-Agent": []string{""},
 		},
 	}
 	if err := stream.SendRequestHeader(request); err != nil {
@@ -135,18 +165,20 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 	if strings.TrimSpace(response.Header.Get(http3.CapsuleProtocolHeader)) != cuventransport.ConnectUDPCapsuleValue {
 		return nil, errors.New("Cuven HTTPS/3 relay did not negotiate the capsule protocol")
 	}
-	codec, err := cuventransport.NewHTTPS3Codec(relayKey, tlsState, stream.StreamID())
+	codec, err := cuventransport.NewHTTPS3Codec(opts.relayKey, tlsState, stream.StreamID())
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
+	codec = codec.WithSizePolicy(opts.policy)
 	if !stopCancellation() {
 		return nil, ctx.Err()
 	}
 
 	liveCtx, cancel := context.WithCancel(connection.Context())
 	carrier := &https3Carrier{
-		socket: socket, conn: connection, stream: stream, ctx: liveCtx,
-		cancel: cancel, incoming: make(chan []byte, packetQueueSize),
+		socket: socket, conn: connection, stream: stream,
+		writer: newDatagramLimiter(stream, stream.StreamID()),
+		ctx:    liveCtx, cancel: cancel, incoming: make(chan []byte, packetQueueSize),
 	}
 	keepOpen = true
 	go carrier.receiveDatagrams()
@@ -204,7 +236,11 @@ func (s *https3Carrier) writePacket(packet []byte) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return cuventransport.SendConnectUDP(s.stream, packet)
+	return cuventransport.SendConnectUDP(s.writer, packet)
+}
+
+func (s *https3Carrier) maxEnvelope() int {
+	return s.writer.maxEnvelope(time.Now())
 }
 
 func (s *https3Carrier) localPort() uint16 {
@@ -218,4 +254,57 @@ func (s *https3Carrier) Close() error {
 		_ = s.socket.Close()
 	})
 	return nil
+}
+
+func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
+	return func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errCertificatePin
+		}
+		digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+		if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
+			return errCertificatePin
+		}
+		return nil
+	}
+}
+
+// datagramLimiter learns the largest envelope the QUIC connection accepts as
+// a datagram, so padding does not push envelopes onto the capsule fallback.
+// Writes are serialized by the caller; maxEnvelope may run concurrently.
+type datagramLimiter struct {
+	stream cuventransport.DatagramWriter
+	// prefix is the quarter stream ID and context ID that precede each
+	// envelope in a QUIC DATAGRAM frame.
+	prefix int
+	limit  atomic.Pointer[learnedLimit]
+}
+
+type learnedLimit struct {
+	envelope int
+	expires  time.Time
+}
+
+func newDatagramLimiter(stream cuventransport.DatagramWriter, id quic.StreamID) *datagramLimiter {
+	return &datagramLimiter{stream: stream, prefix: quicvarint.Len(uint64(id/4)) + 1}
+}
+
+func (w *datagramLimiter) maxEnvelope(now time.Time) int {
+	if limit := w.limit.Load(); limit != nil && now.Before(limit.expires) {
+		return limit.envelope
+	}
+	return cuventransport.MaxDatagramSize
+}
+
+func (w *datagramLimiter) SendDatagram(data []byte) error {
+	err := w.stream.SendDatagram(data)
+	if tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
+		envelope := min(max(1, int(tooLarge.MaxDatagramPayloadSize)-w.prefix), cuventransport.MaxDatagramSize)
+		w.limit.Store(&learnedLimit{envelope: envelope, expires: time.Now().Add(datagramLimitLifetime)})
+	}
+	return err
+}
+
+func (w *datagramLimiter) TryWriteAll(data []byte) error {
+	return w.stream.TryWriteAll(data)
 }

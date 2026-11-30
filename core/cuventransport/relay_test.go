@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"slices"
@@ -323,16 +324,16 @@ func TestRelayConfigValidation(t *testing.T) {
 }
 
 func TestFreshnessCacheRetention(t *testing.T) {
-	period := 2 * MaxClockSkew
+	period := freshNoncePeriod
 	start := time.Now()
 	nonce := func(value byte) []byte { return bytes.Repeat([]byte{value}, v3NonceSize) }
 	cache := newFreshnessCache(3)
 	if !cache.add(start, nonce(1)) || cache.add(start, nonce(1)) {
 		t.Fatal("cache did not reject an immediate duplicate")
 	}
-	// A replay stays fresh for at most 2*MaxClockSkew after the original.
-	for _, at := range []time.Duration{time.Second, period / 2, period - time.Second, period, period + time.Second, 2*period - time.Second} {
-		if cache.add(start.Add(at), nonce(1)) {
+	// A nonce is kept for at least one period after it was added.
+	for _, at := range []time.Duration{time.Second, period / 2, period - time.Second, period - time.Millisecond} {
+		if cache.add(start.Add(at), nonce(1)) || !cache.contains(start.Add(at), nonce(1)) {
 			t.Fatalf("cache forgot a nonce after %v", at)
 		}
 	}
@@ -341,7 +342,7 @@ func TestFreshnessCacheRetention(t *testing.T) {
 	if !cache.add(late, nonce(2)) {
 		t.Fatal("cache rejected a new nonce")
 	}
-	for _, at := range []time.Duration{time.Second, period - time.Second, period} {
+	for _, at := range []time.Duration{time.Second, period - time.Second, period - time.Millisecond} {
 		if cache.add(late.Add(at), nonce(2)) {
 			t.Fatalf("cache forgot a late nonce after %v", at)
 		}
@@ -351,14 +352,103 @@ func TestFreshnessCacheRetention(t *testing.T) {
 	}
 
 	full := newFreshnessCache(2)
-	if !full.add(start, nonce(1)) || !full.add(start, nonce(2)) || full.add(start, nonce(3)) {
+	late = start.Add(period - time.Second)
+	if !full.add(start, nonce(1)) || !full.add(late, nonce(2)) || full.add(late, nonce(3)) {
 		t.Fatal("full cache did not fail closed")
 	}
-	if len(full.current) > 2 {
+	if len(full.current.nonces) > 2 {
 		t.Fatal("cache grew over its limit")
 	}
 	if !full.add(start.Add(period), nonce(3)) || full.add(start.Add(period), nonce(1)) {
 		t.Fatal("cache did not rotate generations")
+	}
+	if !full.add(late.Add(period), nonce(4)) || full.add(start.Add(2*period), nonce(3)) || !full.add(start.Add(2*period), nonce(2)) {
+		t.Fatal("cache did not forget a generation one period after its newest nonce")
+	}
+}
+
+// TestFreshnessCacheCoversWholeSecondTimestamps is the regression test for a
+// replay that was still fresh, by up to a second, after the cache had dropped
+// its nonce: whole-second timestamps keep an envelope fresh until just before
+// arrival + 2*MaxClockSkew + 1 s.
+func TestFreshnessCacheCoversWholeSecondTimestamps(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	sender, _ := NewCodecVersion(key, Version3)
+	receiver, _ := NewCodecVersion(key, Version3)
+	for _, fraction := range []time.Duration{0, time.Millisecond, 500 * time.Millisecond, 999 * time.Millisecond} {
+		base := time.Unix(1_000_000, int64(fraction))
+		for _, generationAge := range []time.Duration{0, time.Second, freshNoncePeriod - 100*time.Millisecond, freshNoncePeriod - time.Millisecond} {
+			cache := newFreshnessCache(1 << 10)
+			cache.add(base, bytes.Repeat([]byte{1}, v3NonceSize)) // Starts the generation.
+			arrival := base.Add(generationAge)
+			clientClock := arrival.Add(MaxClockSkew) // The largest accepted skew.
+			sender.now = func() time.Time { return clientClock }
+			packet, err := sender.Seal(ClientToServer, Probe, bytes.Repeat([]byte{3}, TokenSize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			receiver.now = func() time.Time { return arrival }
+			if _, _, err := receiver.Open(ClientToServer, packet); err != nil || !cache.add(arrival, receiver.nonce(packet)) {
+				t.Fatal("original envelope rejected")
+			}
+			// Other traffic rotates the cache as often as it can.
+			for step := arrival; step.Before(arrival.Add(2 * freshNoncePeriod)); step = step.Add(50 * time.Millisecond) {
+				cache.add(step, nonceAt(step))
+				receiver.now = func() time.Time { return step }
+				_, _, openErr := receiver.Open(ClientToServer, packet)
+				if openErr == nil && !cache.contains(step, receiver.nonce(packet)) {
+					t.Fatalf("generation +%v at .%03d s: replay %v after arrival is fresh and forgotten",
+						generationAge, fraction/time.Millisecond, step.Sub(arrival))
+				}
+			}
+		}
+	}
+}
+
+func nonceAt(at time.Time) []byte {
+	nonce := make([]byte, v3NonceSize)
+	binary.BigEndian.PutUint64(nonce, uint64(at.UnixNano()))
+	nonce[8] = 0xff
+	return nonce
+}
+
+// TestFreshnessCacheWallClockStepBack checks that a nonce stays remembered
+// while a wall clock that was set back can still find its envelope fresh.
+func TestFreshnessCacheWallClockStepBack(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	sender, _ := NewCodecVersion(key, Version3)
+	receiver, _ := NewCodecVersion(key, Version3)
+	for _, step := range []time.Duration{30 * time.Second, MaxClockSkew, 2 * MaxClockSkew} {
+		start := time.Unix(1_000_000, 0) // Stands for the monotonic clock.
+		var offset time.Duration         // Wall clock minus monotonic clock.
+		cache := newFreshnessCache(1 << 10)
+		cache.wall = func(t time.Time) time.Time { return t.Add(offset) }
+		sender.now = func() time.Time { return start.Add(MaxClockSkew) }
+		packet, err := sender.Seal(ClientToServer, Probe, bytes.Repeat([]byte{3}, TokenSize))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cache.add(start, receiver.nonce(packet)) {
+			t.Fatal("original nonce rejected")
+		}
+		for at := time.Duration(0); at < freshNoncePeriod+freshNonceMaxHold+time.Minute; at += 250 * time.Millisecond {
+			if at >= 10*time.Second {
+				offset = -step // The wall clock was set back ten seconds in.
+			}
+			now := start.Add(at)
+			if at >= freshNoncePeriod {
+				// Traffic after the first rotation, so the generation of
+				// the nonce holds nothing newer that would extend its life.
+				cache.add(now, nonceAt(now))
+			}
+			receiver.now = func() time.Time { return cache.wall(now) }
+			if _, _, err := receiver.Open(ClientToServer, packet); err == nil && !cache.contains(now, receiver.nonce(packet)) {
+				t.Fatalf("step back %v: replay at +%v is fresh and forgotten", step, at)
+			}
+		}
+		if cache.contains(start.Add(2*(freshNoncePeriod+freshNonceMaxHold)), receiver.nonce(packet)) {
+			t.Fatalf("step back %v: nonce was never forgotten", step)
+		}
 	}
 }
 

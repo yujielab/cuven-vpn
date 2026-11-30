@@ -15,9 +15,22 @@ var (
 // (169.254.0.0/16 and fe80::/10, which includes cloud metadata services),
 // multicast, the limited broadcast address and 0.0.0.0/8. IPv4-mapped and
 // well-known NAT64 forms of these addresses are blocked too. RFC 6052 does not
-// allow the well-known prefix to carry non-global IPv4 addresses.
+// allow the well-known prefix to carry non-global IPv4 addresses. An address
+// in the local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215) is blocked when its
+// last 32 bits, the IPv4 address a /96 translation prefix embeds there, are
+// blocked; other embeddings in that prefix are not recognized.
 func IsAlwaysBlocked(address netip.Addr) bool {
 	address = embeddedIPv4(address)
+	if localNAT64.Contains(address) {
+		bytes := address.As16()
+		if isAlwaysBlockedAddress(netip.AddrFrom4([4]byte(bytes[12:]))) {
+			return true
+		}
+	}
+	return isAlwaysBlockedAddress(address)
+}
+
+func isAlwaysBlockedAddress(address netip.Addr) bool {
 	return !address.IsValid() || address.IsLoopback() || address.IsUnspecified() ||
 		address.IsLinkLocalUnicast() || address.IsMulticast() || address == broadcastIPv4 ||
 		localIPv4.Contains(address)

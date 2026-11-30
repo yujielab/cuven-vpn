@@ -5,6 +5,12 @@ enum KeychainCredential {
     private static let service = "dev.cuven.vpn.credential"
 
     static func store(_ credential: String) throws -> Data {
+        try store(credential, service: service)
+    }
+
+    /// Takes the service only so tests can use their own items and never touch Cuven's credentials
+    /// in the test host's keychain.
+    static func store(_ credential: String, service: String) throws -> Data {
         try VPNProfile.validateCredential(credential)
         let group = accessGroup()
         let account = UUID().uuidString
@@ -54,6 +60,11 @@ enum KeychainCredential {
     /// Deletes every Cuven credential item in all access groups this process can reach, including
     /// items orphaned by an earlier configuration.
     static func removeAll() throws {
+        try removeAll(service: service)
+    }
+
+    /// Takes the service only so tests delete their own items, not Cuven's credentials.
+    static func removeAll(service: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service

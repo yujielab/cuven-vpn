@@ -26,6 +26,9 @@ type probeAttempt struct {
 type relayCarrier interface {
 	readPacket([]byte) ([]byte, error)
 	writePacket([]byte) error
+	// maxEnvelope is the largest envelope the carrier currently sends
+	// without falling back to a slower path.
+	maxEnvelope() int
 	localPort() uint16
 	Close() error
 }
@@ -147,15 +150,27 @@ func (b *relayBind) send(kind cuventransport.Kind, payload []byte) error {
 	if socket == nil {
 		return net.ErrClosed
 	}
-	packet, err := socket.codec.Seal(cuventransport.ClientToServer, kind, payload)
+	limit := socket.maxEnvelope()
+	if len(payload)+envelopeOverhead > limit {
+		// The envelope takes the fallback path whatever its padding, so
+		// pad it as usual rather than reveal its exact length there.
+		limit = cuventransport.MaxDatagramSize
+	}
+	packet, err := socket.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
 	if err != nil {
 		return err
 	}
 	return socket.writePacket(packet)
 }
 
+// transientBackoff is the pause between consecutive transient read errors,
+// so a stream of ICMP errors cannot turn the receive loop into a busy loop.
+const transientBackoff = 100 * time.Millisecond
+
 type udpCarrier struct {
 	*net.UDPConn
+	done  chan struct{}
+	close sync.Once
 }
 
 func dialUDPRelay(endpoint netip.AddrPort, port uint16) (relayCarrier, error) {
@@ -163,18 +178,50 @@ func dialUDPRelay(endpoint netip.AddrPort, port uint16) (relayCarrier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &udpCarrier{UDPConn: socket}, nil
+	return &udpCarrier{UDPConn: socket, done: make(chan struct{})}, nil
 }
 
 func (s *udpCarrier) readPacket(buffer []byte) ([]byte, error) {
-	for {
-		n, err := s.Read(buffer)
-		// The socket remains usable if a probe arrived before the relay
-		// started and an ICMP rejection reached the socket.
-		if !errors.Is(err, syscall.ECONNREFUSED) {
-			return buffer[:n], err
+	n, err := readSkippingTransient(s.Read, buffer, s.done)
+	return buffer[:n], err
+}
+
+// readSkippingTransient retries reads that failed because of an ICMP error
+// or a temporary loss of the route. Such errors leave a connected UDP socket
+// usable, but WireGuard stops its receive loop on any error it does not
+// consider temporary. The first retry is immediate; later consecutive
+// retries wait transientBackoff unless done is closed.
+func readSkippingTransient(read func([]byte) (int, error), buffer []byte, done <-chan struct{}) (int, error) {
+	var backoff *time.Timer
+	defer func() {
+		if backoff != nil {
+			backoff.Stop()
+		}
+	}()
+	for failures := 0; ; failures++ {
+		n, err := read(buffer)
+		if err == nil || !transientSocketError(err) {
+			return n, err
+		}
+		if failures == 0 {
+			continue
+		}
+		if backoff == nil {
+			backoff = time.NewTimer(transientBackoff)
+		} else {
+			backoff.Reset(transientBackoff)
+		}
+		select {
+		case <-done:
+			return 0, net.ErrClosed
+		case <-backoff.C:
 		}
 	}
+}
+
+func transientSocketError(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ENETDOWN)
 }
 
 func (s *udpCarrier) writePacket(packet []byte) error {
@@ -182,8 +229,15 @@ func (s *udpCarrier) writePacket(packet []byte) error {
 	return err
 }
 
+func (s *udpCarrier) maxEnvelope() int { return cuventransport.MaxDatagramSize }
+
 func (s *udpCarrier) localPort() uint16 {
 	return uint16(s.LocalAddr().(*net.UDPAddr).Port)
+}
+
+func (s *udpCarrier) Close() error {
+	s.close.Do(func() { close(s.done) })
+	return s.UDPConn.Close()
 }
 
 func (b *relayBind) probe(ctx context.Context) error {

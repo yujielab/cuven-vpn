@@ -1,0 +1,247 @@
+package wg
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHealthIntervalJitter(t *testing.T) {
+	lowest, highest := defaultHealth.maxInterval, defaultHealth.minInterval
+	for range 2000 {
+		interval := defaultHealth.interval()
+		if interval < 15*time.Second || interval > 35*time.Second {
+			t.Fatalf("probe interval %v is outside [15s, 35s]", interval)
+		}
+		lowest, highest = min(lowest, interval), max(highest, interval)
+	}
+	// 2000 uniform samples leave less than a 2^-600 chance of missing either end.
+	if lowest > 17*time.Second || highest < 33*time.Second {
+		t.Fatalf("probe intervals span only [%v, %v]", lowest, highest)
+	}
+	if fixed := (healthConfig{minInterval: time.Second, maxInterval: time.Second}).interval(); fixed != time.Second {
+		t.Fatalf("an empty range returned %v", fixed)
+	}
+	if defaultHealth.timeout != 8*time.Second || defaultHealth.staleAfter != 200*time.Second {
+		t.Fatalf("unexpected default health limits %+v", defaultHealth)
+	}
+}
+
+func TestHandshakeWatch(t *testing.T) {
+	const limit = 200 * time.Second
+	start := time.Now()
+	var watch handshakeWatch
+	if !watch.stale(start, time.Hour) {
+		t.Fatal("a peer without a handshake is not stale")
+	}
+	watch.observe(start, 0)
+	if !watch.stale(start, time.Hour) {
+		t.Fatal("a zero handshake time counted as a handshake")
+	}
+
+	// The age at the first observation counts.
+	handshake := start.Add(-10 * time.Second).UnixNano()
+	watch.observe(start, handshake)
+	if watch.stale(start.Add(189*time.Second), limit) {
+		t.Fatal("a 199 s old handshake is stale")
+	}
+	if !watch.stale(start.Add(191*time.Second), limit) {
+		t.Fatal("a 201 s old handshake is not stale")
+	}
+
+	// The same report later does not refresh the handshake.
+	watch.observe(start.Add(150*time.Second), handshake)
+	if !watch.stale(start.Add(191*time.Second), limit) {
+		t.Fatal("a repeated report refreshed the handshake")
+	}
+
+	// A new handshake does.
+	watch.observe(start.Add(160*time.Second), start.Add(158*time.Second).UnixNano())
+	if watch.stale(start.Add(357*time.Second), limit) || !watch.stale(start.Add(359*time.Second), limit) {
+		t.Fatal("a new handshake did not restart the age")
+	}
+
+	// A new report that is already old is stale at once.
+	watch.observe(start.Add(400*time.Second), start.Add(-time.Hour).UnixNano())
+	if !watch.stale(start.Add(400*time.Second), limit) {
+		t.Fatal("a handshake reported an hour ago is fresh")
+	}
+
+	// A handshake in the future, for example after the wall clock was set
+	// back, is measured on the monotonic clock from when it was observed.
+	watch.observe(start.Add(500*time.Second), start.Add(time.Hour).UnixNano())
+	if watch.stale(start.Add(699*time.Second), limit) || !watch.stale(start.Add(701*time.Second), limit) {
+		t.Fatal("a future handshake time was not measured from its observation")
+	}
+}
+
+// TestHandshakeWatchAfterSleep is the regression test for a handshake that was
+// observed before the device slept. The monotonic clock stops during sleep,
+// so only the wall clock shows that the server has expired the keys; the
+// verdict must not depend on whether a check saw the handshake before sleep.
+func TestHandshakeWatchAfterSleep(t *testing.T) {
+	const limit = 200 * time.Second
+	now := time.Now()
+	for _, observedBeforeSleep := range []bool{true, false} {
+		reported := now.Add(-300 * time.Second).UnixNano() // 300 s ago by the wall clock.
+		var watch handshakeWatch
+		if observedBeforeSleep {
+			// Observed when it was fresh; only 10 s passed on the
+			// monotonic clock because the device slept.
+			watch = handshakeWatch{reported: reported, at: now.Add(-10 * time.Second)}
+		}
+		watch.observe(now, reported)
+		if !watch.stale(now, limit) {
+			t.Fatalf("observed before sleep %v: handshake 300 s old by the wall clock is fresh", observedBeforeSleep)
+		}
+	}
+	fresh := handshakeWatch{reported: now.Add(-10 * time.Second).UnixNano(), at: now.Add(-10 * time.Second)}
+	if fresh.stale(now, limit) {
+		t.Fatal("a 10 s old handshake is stale")
+	}
+}
+
+func TestHandshakeScanner(t *testing.T) {
+	const privateKey = "private_key=e84b5a6d2717c1003a13b431570353dbaca9146cf150c5f8575680feba52027a"
+	dump := privateKey + "\nlisten_port=51820\n" +
+		"public_key=b85996fecc9c7f1fc6d2572a76eda11d59bcd20be8e543b15ce4bd85a8e75a33\n" +
+		"preshared_key=188515093e952f5f22e865cef3012e72f8b5f0b598ac0309d5dacce3b70fcf52\n" +
+		"protocol_version=1\nendpoint=127.0.0.1:443\n" +
+		"last_handshake_time_sec=1764489600\nlast_handshake_time_nsec=123456789\n" +
+		"tx_bytes=1\nrx_bytes=2\npersistent_keepalive_interval=25\nallowed_ip=0.0.0.0/0\n"
+	want := int64(1764489600)*int64(time.Second) + 123456789
+	for split := range len(dump) + 1 {
+		var scan handshakeScanner
+		for _, part := range []string{dump[:split], dump[split:]} {
+			if n, err := scan.Write([]byte(part)); n != len(part) || err != nil {
+				t.Fatalf("Write returned %d, %v", n, err)
+			}
+			held := string(scan.partial[:scan.n])
+			if !strings.HasPrefix(handshakePrefix, held) && !strings.HasPrefix(held, handshakePrefix) {
+				t.Fatalf("split %d: scanner held %q", split, held)
+			}
+			for i := scan.n; i < len(scan.partial); i++ {
+				if scan.partial[i] != 0 {
+					t.Fatalf("split %d: scanner kept stale bytes", split)
+				}
+			}
+		}
+		if got := scan.sec*int64(time.Second) + scan.nsec; got != want {
+			t.Fatalf("split %d: parsed %d, want %d", split, got, want)
+		}
+	}
+
+	var scan handshakeScanner
+	_, _ = scan.Write([]byte("last_handshake_time_sec=" + strings.Repeat("9", 80) + "\n"))
+	if scan.sec != -1 {
+		t.Fatalf("an out-of-range handshake time parsed as %d", scan.sec)
+	}
+	if bytes.Contains(scan.partial[:], []byte("9")) {
+		t.Fatal("scanner kept an overlong line")
+	}
+}
+
+func TestStaleHandshakeClosesTunnel(t *testing.T) {
+	env := newTestEnv(t, false, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	health := healthConfig{
+		minInterval: 50 * time.Millisecond,
+		maxInterval: 100 * time.Millisecond,
+		timeout:     2 * time.Second,
+		staleAfter:  1500 * time.Millisecond,
+	}
+	client, err := open(ctx, env.cfg, 1280, health)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	// WireGuard rekeys only after two minutes, so the handshake goes stale
+	// while the relay keeps answering probes.
+	select {
+	case <-client.Done():
+		t.Fatalf("tunnel closed before its handshake became stale: %v", client.failed())
+	case <-time.After(500 * time.Millisecond):
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	select {
+	case <-client.Done():
+	case <-ctx.Done():
+		t.Fatal("tunnel stayed open with a stale WireGuard handshake")
+	}
+	if err := client.failed(); !errors.Is(err, errStaleHandshake) {
+		t.Fatalf("tunnel closed with %v, want a stale handshake", err)
+	}
+}
+
+func TestHealthyTunnelStaysOpen(t *testing.T) {
+	env := newTestEnv(t, true, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	health := defaultHealth
+	health.minInterval, health.maxInterval = 20*time.Millisecond, 40*time.Millisecond
+	client, err := open(ctx, env.cfg, 1280, health)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	select {
+	case <-client.Done():
+		t.Fatalf("healthy tunnel closed: %v", client.failed())
+	case <-time.After(time.Second):
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+}
+
+func TestRelayFailureClosesTunnel(t *testing.T) {
+	for _, https3 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HTTPS3=%v", https3), func(t *testing.T) {
+			env := newTestEnv(t, https3, 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			health := defaultHealth
+			health.minInterval, health.maxInterval, health.timeout = 50*time.Millisecond, 100*time.Millisecond, 300*time.Millisecond
+			client, err := open(ctx, env.cfg, 1280, health)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			env.stopRelay()
+			select {
+			case <-client.Done():
+			case <-ctx.Done():
+				t.Fatal("tunnel stayed open after the relay stopped")
+			}
+			if https3 {
+				// The QUIC connection closes with the relay; the probe then
+				// fails to send or times out.
+				if client.failed() == nil {
+					t.Fatal("tunnel closed without a recorded health failure")
+				}
+			} else if err := client.failed(); err == nil || !strings.Contains(err.Error(), "Cuven relay probe") {
+				t.Fatalf("tunnel closed with %v, want a probe timeout", err)
+			}
+		})
+	}
+}
+
+func TestCloseIsNotAHealthFailure(t *testing.T) {
+	env := newTestEnv(t, false, 0)
+	health := defaultHealth
+	health.minInterval, health.maxInterval = 10*time.Millisecond, 20*time.Millisecond
+	client, err := open(t.Context(), env.cfg, 1280, health)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	client.Close()
+	<-client.Done()
+	time.Sleep(50 * time.Millisecond)
+	if err := client.failed(); err != nil {
+		t.Fatalf("Close recorded health failure %v", err)
+	}
+}

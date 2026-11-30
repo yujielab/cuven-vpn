@@ -403,6 +403,7 @@ func TestHTTPS3DecoyDirectory(t *testing.T) {
 func TestHTTPS3PreAuthTimeoutFreesSlots(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	const preAuth = 2 * time.Second
+	setPreAuthEvictAfter(t, time.Hour) // Isolate the pre-auth timeout from eviction at the budget.
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{
 		PreAuthTimeout: preAuth, MaxConnectionsPerIP: 1000, // Isolate the pre-auth timeout from the per-IP limit.
 	})
@@ -493,7 +494,7 @@ func TestHTTPS3PerIPConnectionLimit(t *testing.T) {
 }
 
 func TestHTTPS3AdmissionAccounting(t *testing.T) {
-	a := &https3Admission{budget: 8, perIP: 2, pending: make(map[netip.Addr]int), validated: make(map[netip.Addr]int)}
+	a := newHTTPS3Admission(8, 2)
 	victim := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -524,18 +525,229 @@ func TestHTTPS3AdmissionAccounting(t *testing.T) {
 		t.Fatal("validated connections exceeded the per-IP limit")
 	}
 	cancel()
+	waitAdmissionEmpty(t, a)
+}
+
+func waitAdmissionEmpty(t *testing.T, a *https3Admission) {
+	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for {
 		a.mu.Lock()
-		total, pending, validated := a.total, len(a.pending), len(a.validated)
+		total, pending, validated, preAuth, slots := a.total, len(a.pending), len(a.validated), len(a.preAuth), len(a.slots)
 		a.mu.Unlock()
-		if total == 0 && pending == 0 && validated == 0 {
+		if total == 0 && pending == 0 && validated == 0 && preAuth == 0 && slots == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slots not released: total %d, pending %d, validated %d, pre-auth %d, slots %d",
+				total, pending, validated, preAuth, slots)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func setPreAuthEvictAfter(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := preAuthEvictAfter
+	preAuthEvictAfter = d
+	t.Cleanup(func() { preAuthEvictAfter = old })
+}
+
+// TestHTTPS3AdmissionEviction is the regression test for clients that kept
+// the connection budget full by reconnecting faster than others, from many
+// addresses of one network, while the relay refused every newcomer.
+func TestHTTPS3AdmissionEviction(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(20, 2) // Eight unauthorized connections per network.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted := make(map[*https3Slot]bool)
+	admit := func(ip net.IP, verified bool) *https3Slot {
+		t.Helper()
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: verified})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	serve := func(slot *https3Slot, age time.Duration) {
+		t.Helper()
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+			t.Fatal("served connection refused")
+		}
+	}
+	old, young := 2*time.Second, time.Duration(0)
+
+	// Per IP: a validated newcomer replaces the oldest unauthorized
+	// connection of its own address that has been served long enough.
+	ip := net.IPv4(192, 0, 2, 1)
+	first, second := admit(ip, true), admit(ip, true)
+	serve(first, old+time.Second)
+	serve(second, old)
+	third := admit(ip, true)
+	if third == nil || !evicted[first] || evicted[second] {
+		t.Fatal("per-IP limit did not evict the oldest unauthorized connection")
+	}
+	serve(third, young)
+	if !second.authorize() || !third.authorize() || first.authorize() {
+		t.Fatal("authorization accounting is wrong")
+	}
+	if admit(ip, true) != nil {
+		t.Fatal("authorized connections were evicted")
+	}
+
+	// Per network: eight unauthorized connections fill 192.0.2.0/24; the
+	// authorized ones above do not count.
+	var network []*https3Slot
+	for host := byte(2); host <= 5; host++ {
+		for range 2 {
+			slot := admit(net.IPv4(192, 0, 2, host), true)
+			if slot == nil {
+				t.Fatalf("192.0.2.%d refused below the network limit", host)
+			}
+			serve(slot, young)
+			network = append(network, slot)
+		}
+	}
+	if admit(net.IPv4(192, 0, 2, 6), true) != nil {
+		t.Fatal("network limit not enforced while no connection could be evicted")
+	}
+	if admit(net.IPv4(198, 51, 100, 1), true) == nil {
+		t.Fatal("network limit blocked another network")
+	}
+	a.mu.Lock()
+	network[3].served = time.Now().Add(-old)
+	a.mu.Unlock()
+	if admit(net.IPv4(192, 0, 2, 6), true) == nil || !evicted[network[3]] {
+		t.Fatal("network limit did not evict the oldest unauthorized connection")
+	}
+
+	// Total: 2 authorized + 8 + 1 = 11 of 20. Fill the budget from other
+	// networks with connections that are not yet served.
+	var fill []*https3Slot
+	for i := range 9 {
+		slot := admit(net.IPv4(203, 0, byte(i), 1), true)
+		if slot == nil {
+			t.Fatal("refused below the budget")
+		}
+		fill = append(fill, slot)
+	}
+	if admit(net.IPv4(203, 0, 100, 1), false) != nil || admit(net.IPv4(203, 0, 101, 1), true) != nil {
+		t.Fatal("admitted beyond the budget with nothing to evict")
+	}
+	a.mu.Lock()
+	network[0].served = time.Now().Add(-old)
+	a.mu.Unlock()
+	if admit(net.IPv4(203, 0, 100, 1), false) != nil {
+		t.Fatal("an unvalidated connection displaced another")
+	}
+	if admit(net.IPv4(203, 0, 101, 1), true) == nil || !evicted[network[0]] {
+		t.Fatal("budget did not evict the oldest unauthorized connection")
+	}
+
+	// A handshake that validates its address can also make room for itself.
+	for _, slot := range fill[:3] {
+		slot.release()
+	}
+	pending := admit(net.IPv4(198, 51, 100, 9), false)
+	if pending == nil {
+		t.Fatal("unvalidated handshake refused")
+	}
+	blocker := admit(net.IPv4(198, 51, 100, 9), true)
+	other := admit(net.IPv4(198, 51, 100, 9), true)
+	serve(blocker, old)
+	serve(other, young)
+	serve(pending, young)
+	if !evicted[blocker] || evicted[other] {
+		t.Fatal("a newly validated handshake did not evict at its per-IP limit")
+	}
+	a.mu.Lock()
+	if a.total > a.budget || a.validated[ipBucket(netip.MustParseAddr("198.51.100.9"))] != 2 {
+		t.Fatalf("accounting: total %d", a.total)
+	}
+	a.mu.Unlock()
+	cancel()
+	waitAdmissionEmpty(t, a)
+}
+
+// TestHTTPS3EvictsOldestUnauthorizedConnection checks eviction at the budget
+// end to end: a new client gets in while idle connections hold every slot.
+func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	const evictAfter = 1500 * time.Millisecond
+	setPreAuthEvictAfter(t, evictAfter)
+	f := startHTTPS3Relay(t, RelayConfig{Key: key, MaxPeers: 1}, HTTPS3Options{
+		PreAuthTimeout: time.Minute, MaxConnectionsPerIP: 1000,
+	})
+	budget := 1 + preAuthBudget
+	start := time.Now()
+	var held []*quic.Conn
+	for range budget {
+		conn, err := f.dial(t, net.IPv4(127, 0, 0, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+	}
+	if time.Since(start) < evictAfter/2 {
+		if _, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
+			t.Fatal("a connection served for less than the eviction age was evicted")
+		}
+	}
+	time.Sleep(time.Until(start.Add(evictAfter + 200*time.Millisecond)))
+	client := newH3Client(t, f.mustDial(t))
+	// TestHTTPS3AdmissionEviction checks which connection is chosen; here
+	// one idle connection must give way.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		alive := 0
+		for _, conn := range held {
+			if conn.Context().Err() == nil {
+				alive++
+			}
+		}
+		if alive == budget-1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("slots not released: total %d, pending %d, validated %d", total, pending, validated)
+			t.Fatalf("%d of %d idle connections alive after an eviction", alive, budget)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}
+	stream, codec := authorize(t, client, key)
+	exchangeProbe(t, stream, codec)
+}
+
+// TestHTTPS3FailedConnectClosesConnection is the regression test for an
+// authorized CONNECT-UDP request whose response could not be sent: the
+// connection stayed open and exempt from the pre-auth timeout.
+func TestHTTPS3FailedConnectClosesConnection(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{PreAuthTimeout: 300 * time.Millisecond})
+	for range 3 {
+		client := newH3Client(t, f.mustDial(t))
+		authorization, err := HTTPS3Authorization(key, client.conn.ConnectionState().TLS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := client.http.OpenRequestStream(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		header := http.Header{http3.CapsuleProtocolHeader: {ConnectUDPCapsuleValue}, "Authorization": {authorization}}
+		if err := stream.SendRequestHeader(&http.Request{
+			Method: http.MethodConnect, Proto: ConnectUDPProtocol, Header: header,
+			URL: &url.URL{Scheme: "https", Host: "relay.test:443", Path: ConnectUDPPathForKey(key)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// STOP_SENDING right behind the request makes the response fail.
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		// Whether or not the response got out, the connection must close:
+		// at once on failure, or when no envelope follows the response.
+		select {
+		case <-client.conn.Context().Done():
+		case <-time.After(https3RequestTimeout + 2*time.Second):
+			t.Fatal("connection outlived a CONNECT-UDP request that failed")
+		}
 	}
 }
 

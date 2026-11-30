@@ -105,6 +105,24 @@ func ipBucket(addr netip.Addr) netip.Addr {
 	return addr
 }
 
+// Limits on the work a relay does for sources that have no session. The
+// per-source levels scale with MaxPeersPerIP; see newUDPRelay.
+const (
+	// trialRate bounds trial decryptions of packets from addresses without
+	// a session, in key trials per second for all sources together, so a
+	// flood of junk cannot occupy the read loop that sessions share.
+	trialRate = 50000
+	// freshInsertRate and freshInsertBurst bound new nonces in the shared
+	// freshness cache for all sources together. A generation lasts at most
+	// freshNoncePeriod+freshNonceMaxHold, so the limit keeps the cache below
+	// its capacity and a full cache cannot lock out every new client.
+	freshInsertRate  = 128
+	freshInsertBurst = 1024
+)
+
+// sessionProbeLimit bounds health probes from one confirmed session.
+var sessionProbeLimit = sourceLimit{rate: 1, burst: 4}
+
 // ServeRelay owns listener and forwards authenticated envelopes to a loopback
 // WireGuard endpoint. Separate upstream sockets let WireGuard authenticate each
 // source address change using its own packet counters and handshake timestamps.
@@ -113,26 +131,59 @@ func ipBucket(addr netip.Addr) netip.Addr {
 // carry a nonce the relay has not seen within the freshness window, so a
 // recorded envelope cannot be replayed to confirm the relay or to occupy a
 // session slot. Data for an existing session is only checked for freshness;
-// WireGuard rejects replays inside its own window. A session stays unconfirmed
-// until WireGuard answers it and is evicted after five seconds without an
-// answer, or earlier when a new session needs its slot.
+// WireGuard rejects replays inside its own window. WireGuard transport data
+// that repeats a counter an existing session already carried is dropped when
+// it arrives from another address. Probes from sessions that WireGuard has
+// confirmed use a nonce pool of their own, and new nonces from other sources
+// are rate-limited per address, per IPv4 /24 or IPv6 /48 and in total, so
+// replayed traffic cannot fill the shared cache and lock out new clients.
+//
+// A packet from an address with a session is opened only with that session's
+// key. Packets from other addresses are trial-decrypted with every key, at a
+// limited rate per source and in total. A session stays unconfirmed until
+// WireGuard answers it and is evicted after five seconds without an answer,
+// or earlier when a new session needs its slot.
 func ServeRelay(ctx context.Context, listener *net.UDPConn, cfg RelayConfig) error {
 	if listener == nil {
 		return errors.New("relay requires a bound UDP socket")
 	}
 	defer listener.Close()
-	keys, err := applyRelayDefaults(&cfg)
+	r, err := newUDPRelay(listener, cfg)
 	if err != nil {
 		return err
 	}
+	stop := context.AfterFunc(ctx, func() { listener.Close() })
+	defer stop()
+	defer r.close()
+	return relayReadError(ctx, r.serve())
+}
+
+func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
+	keys, err := applyRelayDefaults(&cfg)
+	if err != nil {
+		return nil, err
+	}
 	cfg.Key, cfg.Keys = nil, nil // The codecs hold the only copies the relay keeps.
+	perIP := float64(cfg.MaxPeersPerIP)
+	insertRate := max(1, perIP/4)
 	r := &udpRelay{
-		listener: listener,
-		upstream: net.UDPAddrFromAddrPort(cfg.Upstream),
-		cfg:      cfg,
-		peers:    make(map[netip.AddrPort]*relayPeer, cfg.MaxPeers),
-		perIP:    make(map[netip.Addr]int),
-		fresh:    newFreshnessCache(freshNonceCapacity),
+		listener:      listener,
+		upstream:      net.UDPAddrFromAddrPort(cfg.Upstream),
+		cfg:           cfg,
+		peers:         make(map[netip.AddrPort]*relayPeer, cfg.MaxPeers),
+		perIP:         make(map[netip.Addr]int),
+		fresh:         newFreshnessCache(freshNonceCapacity),
+		sessionProbes: newFreshnessCache(freshNonceCapacity),
+		trials: newSourceLimiter(
+			sourceLimit{rate: 8 * perIP, burst: 16 * perIP},
+			sourceLimit{rate: 32 * perIP, burst: 64 * perIP},
+			sourceLimit{rate: trialRate, burst: trialRate},
+		),
+		inserts: newSourceLimiter(
+			sourceLimit{rate: insertRate, burst: 8 * perIP},
+			sourceLimit{rate: 4 * insertRate, burst: 32 * perIP},
+			sourceLimit{rate: freshInsertRate, burst: freshInsertBurst},
+		),
 		// Reply goroutines of evicted sessions exit as soon as their socket
 		// closes. The extra room keeps eviction from waiting for them.
 		workerSlots: make(chan struct{}, 2*cfg.MaxPeers),
@@ -141,36 +192,46 @@ func ServeRelay(ctx context.Context, listener *net.UDPConn, cfg RelayConfig) err
 		codec, err := NewCodecVersion(key, cfg.Version)
 		clear(key)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		r.codecs = append(r.codecs, codec)
 	}
 	if cfg.Version < Version3 {
-		r.legacy = newReplayCache(replayCapacity)
+		// Separate rings, so session data cannot push probe nonces out.
+		r.legacyProbes = newReplayCache(replayCapacity)
+		r.legacyData = newReplayCache(replayCapacity)
 	}
-	stop := context.AfterFunc(ctx, func() { listener.Close() })
-	defer stop()
-	defer func() {
-		listener.Close()
-		for remote := range r.peers {
-			r.remove(remote)
-		}
-		r.workers.Wait()
-	}()
-	return relayReadError(ctx, r.serve())
+	return r, nil
 }
 
 type udpRelay struct {
-	listener    *net.UDPConn
-	upstream    *net.UDPAddr
-	cfg         RelayConfig
-	codecs      []*Codec
-	peers       map[netip.AddrPort]*relayPeer
-	perIP       map[netip.Addr]int
-	fresh       *freshnessCache
-	legacy      *replayCache // Version 1 and 2 only.
-	workerSlots chan struct{}
-	workers     sync.WaitGroup
+	listener *net.UDPConn
+	upstream *net.UDPAddr
+	cfg      RelayConfig
+	codecs   []*Codec
+	peers    map[netip.AddrPort]*relayPeer
+	perIP    map[netip.Addr]int
+	// fresh holds the nonces of Probes from addresses without a confirmed
+	// session and of Data that would create a session. sessionProbes holds
+	// those of Probes from confirmed sessions.
+	fresh         *freshnessCache
+	sessionProbes *freshnessCache
+	trials        *sourceLimiter // Packets from addresses without a session.
+	inserts       *sourceLimiter // New nonces in fresh.
+	legacyProbes  *replayCache   // Version 1 and 2 only.
+	legacyData    *replayCache   // Version 1 and 2 only.
+	workerSlots   chan struct{}
+	workers       sync.WaitGroup
+}
+
+// close stops every session. The listener must already be closed or
+// unused.
+func (r *udpRelay) close() {
+	r.listener.Close()
+	for remote := range r.peers {
+		r.remove(remote)
+	}
+	r.workers.Wait()
 }
 
 func (r *udpRelay) serve() error {
@@ -204,63 +265,137 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 		r.remove(remote)
 		peer = nil
 	}
-	var preferred *Codec
 	if peer != nil {
-		preferred = peer.codec
+		r.handleSession(now, remote, peer, packet, dst)
+		return
 	}
-	codec, kind, payload, ok := r.open(preferred, dst, packet)
+	// Trial decryption costs one AEAD operation per key, so it is limited
+	// before any key is tried.
+	if !r.trials.allow(now, remote.Addr(), float64(len(r.codecs))) {
+		return
+	}
+	codec, kind, payload, ok := r.open(dst, packet)
 	if !ok {
 		return
 	}
 	nonce := codec.nonce(packet)
 	if kind == Probe {
-		if r.legacy != nil && !r.legacy.add(nonce) {
+		if r.legacyProbes != nil && !r.legacyProbes.add(nonce) {
 			return
 		}
-		if !r.fresh.add(now, nonce) {
+		if r.sessionProbes.contains(now, nonce) || !r.insertFresh(now, remote, nonce) {
 			return
 		}
-		// The policy sizes the ACK on its own, so it does not mirror the probe.
-		if ack, err := codec.Seal(ServerToClient, ProbeAck, payload); err == nil {
-			_, _ = r.listener.WriteToUDPAddrPort(ack, remote)
-		}
+		r.acknowledge(codec, payload, remote)
 		return
 	}
-	if !isWireGuardFrame(payload) || (peer != nil && codec != peer.codec) {
-		return // A session keeps the key that created it.
-	}
-	if r.legacy != nil && !r.legacy.add(nonce) {
+	if !isWireGuardFrame(payload) || r.replaysSession(payload) {
 		return
 	}
-	if peer == nil {
-		if !r.fresh.add(now, nonce) {
-			return
-		}
-		if peer = r.admit(now, remote, codec); peer == nil {
-			return
-		}
+	if r.legacyData != nil && !r.legacyData.add(nonce) {
+		return
 	}
+	if !r.canAdmit(remote) || !r.insertFresh(now, remote, nonce) {
+		return
+	}
+	if peer = r.admit(now, remote, codec); peer != nil {
+		r.forward(now, peer, payload)
+	}
+}
+
+// handleSession handles a packet from the address of an existing session.
+// A session keeps the key that created it, so no other key is tried.
+func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *relayPeer, packet, dst []byte) {
+	kind, payload, err := peer.codec.OpenTo(ClientToServer, dst, packet)
+	if err != nil {
+		return
+	}
+	nonce := peer.codec.nonce(packet)
+	if kind == Probe {
+		if r.legacyProbes != nil && !r.legacyProbes.add(nonce) {
+			return
+		}
+		if peer.confirmed.Load() {
+			// Only WireGuard peers can add to this pool, so health probes
+			// keep working while other sources exhaust the shared cache.
+			if r.fresh.contains(now, nonce) || peer.probes.fill(now, sessionProbeLimit) < 1 ||
+				!r.sessionProbes.add(now, nonce) {
+				return
+			}
+			peer.probes.tokens--
+		} else if r.sessionProbes.contains(now, nonce) || !r.insertFresh(now, remote, nonce) {
+			return
+		}
+		r.acknowledge(peer.codec, payload, remote)
+		return
+	}
+	if !isWireGuardFrame(payload) {
+		return
+	}
+	if r.legacyData != nil && !r.legacyData.add(nonce) {
+		return
+	}
+	r.forward(now, peer, payload)
+}
+
+// insertFresh records a new nonce in the shared freshness cache, within the
+// rate limits of its source.
+func (r *udpRelay) insertFresh(now time.Time, remote netip.AddrPort, nonce []byte) bool {
+	return !r.fresh.contains(now, nonce) && r.inserts.allow(now, remote.Addr(), 1) && r.fresh.add(now, nonce)
+}
+
+func (r *udpRelay) acknowledge(codec *Codec, token []byte, remote netip.AddrPort) {
+	// The policy sizes the ACK on its own, so it does not mirror the probe.
+	if ack, err := codec.Seal(ServerToClient, ProbeAck, token); err == nil {
+		_, _ = r.listener.WriteToUDPAddrPort(ack, remote)
+	}
+}
+
+func (r *udpRelay) forward(now time.Time, peer *relayPeer, payload []byte) {
+	peer.observe(payload)
 	if _, err := peer.conn.Write(payload); err == nil {
 		peer.lastActive = now
 	}
 }
 
-// open trial-decrypts packet, starting with the codec of the sending session.
-func (r *udpRelay) open(preferred *Codec, dst, packet []byte) (*Codec, Kind, []byte, bool) {
-	if preferred != nil {
-		if kind, payload, err := preferred.OpenTo(ClientToServer, dst, packet); err == nil {
-			return preferred, kind, payload, true
+// replaysSession reports whether payload is WireGuard transport data that an
+// existing session has already carried: a counter at or below the highest
+// one seen for the same receiver index. A client that moves to a new address
+// continues with higher counters, so only copies are dropped.
+func (r *udpRelay) replaysSession(payload []byte) bool {
+	index, counter, ok := transportHeader(payload)
+	if !ok {
+		return false
+	}
+	for _, peer := range r.peers {
+		if peer.carried(index, counter) {
+			return true
 		}
 	}
+	return false
+}
+
+// open trial-decrypts packet with every key.
+func (r *udpRelay) open(dst, packet []byte) (*Codec, Kind, []byte, bool) {
 	for _, codec := range r.codecs {
-		if codec == preferred {
-			continue
-		}
 		if kind, payload, err := codec.OpenTo(ClientToServer, dst, packet); err == nil {
 			return codec, kind, payload, true
 		}
 	}
 	return nil, 0, nil, false
+}
+
+// canAdmit reports whether admit can create a session for remote, without
+// evicting anything, so a nonce is not spent on a session that cannot exist.
+func (r *udpRelay) canAdmit(remote netip.AddrPort) bool {
+	bucket := ipBucket(remote.Addr())
+	if r.perIP[bucket] >= r.cfg.MaxPeersPerIP && !r.findUnconfirmed(bucket, true).IsValid() {
+		return false
+	}
+	if len(r.peers) >= r.cfg.MaxPeers && !r.findUnconfirmed(bucket, false).IsValid() {
+		return false
+	}
+	return len(r.workerSlots) < cap(r.workerSlots)
 }
 
 // admit creates a session for remote, evicting the oldest unconfirmed session
@@ -294,6 +429,17 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec *Codec) *re
 }
 
 func (r *udpRelay) evictUnconfirmed(bucket netip.Addr, sameIP bool) bool {
+	oldest := r.findUnconfirmed(bucket, sameIP)
+	if !oldest.IsValid() {
+		return false
+	}
+	r.remove(oldest)
+	return true
+}
+
+// findUnconfirmed returns the address of the oldest unconfirmed session, of
+// bucket only when sameIP is set, or the zero address if there is none.
+func (r *udpRelay) findUnconfirmed(bucket netip.Addr, sameIP bool) netip.AddrPort {
 	var oldest netip.AddrPort
 	var found *relayPeer
 	for remote, peer := range r.peers {
@@ -304,11 +450,7 @@ func (r *udpRelay) evictUnconfirmed(bucket netip.Addr, sameIP bool) bool {
 			oldest, found = remote, peer
 		}
 	}
-	if found == nil {
-		return false
-	}
-	r.remove(oldest)
-	return true
+	return oldest
 }
 
 func (r *udpRelay) sweep(now time.Time) {
@@ -339,14 +481,53 @@ func relayReadError(ctx context.Context, err error) error {
 	return err
 }
 
+// relayPeer is one session. Only the read loop uses its plain fields.
 type relayPeer struct {
 	conn       *net.UDPConn
 	codec      *Codec
 	bucket     netip.Addr
 	created    time.Time
 	lastActive time.Time
-	confirmed  atomic.Bool // WireGuard has answered this session.
-	closed     atomic.Bool
+	probes     tokenBucket // Health probes, once confirmed.
+	// transport holds the WireGuard receiver index and the highest counter
+	// of the current and the previous keypair in this session's data.
+	transport [2]transportCounter
+	confirmed atomic.Bool // WireGuard has answered this session.
+	closed    atomic.Bool
+}
+
+type transportCounter struct {
+	index   uint32
+	counter uint64
+	valid   bool
+}
+
+// observe records the receiver index and counter of WireGuard transport data
+// the session forwards.
+func (p *relayPeer) observe(payload []byte) {
+	index, counter, ok := transportHeader(payload)
+	if !ok {
+		return
+	}
+	for i := range p.transport {
+		if t := &p.transport[i]; t.valid && t.index == index {
+			t.counter = max(t.counter, counter)
+			return
+		}
+	}
+	p.transport[1] = p.transport[0]
+	p.transport[0] = transportCounter{index: index, counter: counter, valid: true}
+}
+
+// carried reports whether the session forwarded transport data with this
+// receiver index and a counter at least as high.
+func (p *relayPeer) carried(index uint32, counter uint64) bool {
+	for _, t := range p.transport {
+		if t.valid && t.index == index && counter <= t.counter {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *relayPeer) reply(listener *net.UDPConn, remote netip.AddrPort) {
@@ -368,6 +549,15 @@ func (p *relayPeer) reply(listener *net.UDPConn, remote netip.AddrPort) {
 			_, _ = listener.WriteToUDPAddrPort(data, remote)
 		}
 	}
+}
+
+// transportHeader returns the receiver index and counter of a WireGuard
+// transport data message.
+func transportHeader(payload []byte) (uint32, uint64, bool) {
+	if len(payload) < 16 || binary.LittleEndian.Uint32(payload[:4]) != 4 {
+		return 0, 0, false
+	}
+	return binary.LittleEndian.Uint32(payload[4:8]), binary.LittleEndian.Uint64(payload[8:16]), true
 }
 
 func isWireGuardFrame(payload []byte) bool {

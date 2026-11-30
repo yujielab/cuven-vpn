@@ -2,16 +2,20 @@
 package wg
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
-	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -22,26 +26,66 @@ import (
 const (
 	startupTimeout = 16 * time.Second
 	relayTimeout   = 4 * time.Second
-	healthInterval = 25 * time.Second
-	healthTimeout  = 8 * time.Second
 	wireGuardMTU   = (cuventransport.MaxPayloadSize - device.MessageTransportSize) / 16 * 16
+	// envelopeOverhead is the fixed size a version 3 envelope adds to its
+	// payload.
+	envelopeOverhead = cuventransport.MaxDatagramSize - cuventransport.MaxPayloadSize
 )
 
+var (
+	errCertificatePin = errors.New("Cuven HTTPS/3 certificate does not match the pinned SHA-256 fingerprint")
+	errStaleHandshake = errors.New("WireGuard peer has not completed a handshake recently")
+)
+
+// Config describes one Cuven WireGuard profile. Every envelope uses version 3,
+// so the relay must run version 3 as well.
 type Config struct {
 	Endpoint      string
 	PrivateKey    string
 	PeerPublicKey string
 	PresharedKey  string
 	TransportKey  string
-	// Camouflage selects the encrypted, padded v2 envelope. The relay must
-	// use the same version.
-	Camouflage bool
-	// HTTPS3 carries the v2 envelope over an authenticated CONNECT-UDP
+	// HTTPS3 carries the envelopes over an authenticated CONNECT-UDP
 	// request. ServerName overrides the certificate name from Endpoint;
 	// a nil RootCAs uses the platform trust store.
 	HTTPS3     bool
 	ServerName string
 	RootCAs    *x509.CertPool
+	// CertificatePin, when set, is the SHA-256 digest of the DER encoding of
+	// the HTTPS/3 relay's leaf certificate. It is checked in addition to,
+	// never instead of, chain and host name verification. It requires HTTPS3.
+	CertificatePin []byte
+	// SizePolicy chooses the padded length of each envelope the client
+	// sends. Nil selects cuventransport.DefaultSizePolicy.
+	SizePolicy cuventransport.SizePolicy
+}
+
+// healthConfig controls the checks that close an open tunnel. Tests shorten it.
+type healthConfig struct {
+	minInterval time.Duration
+	maxInterval time.Duration
+	timeout     time.Duration
+	// staleAfter is the largest accepted age of the latest WireGuard
+	// handshake. An active session rekeys every two minutes and WireGuard
+	// rejects keys older than three minutes, so an older handshake means
+	// the peer no longer answers even if the relay still does.
+	//
+	// The default of 200 s leaves little margin when the client is the
+	// responder of the current keypair: wireguard-go then rekeys only when
+	// the server receives data after 165 s (RejectAfterTime - KeepaliveTimeout
+	// - RekeyTimeout) or the client sends after 180 s (RejectAfterTime). If
+	// the keepalive that would trigger the server's rekey is lost, the next
+	// one follows 25 s later, so the handshake can reach about 205 s plus a
+	// round trip without a fault and a check in that window reconnects a
+	// working tunnel. The value is fixed by the specification.
+	staleAfter time.Duration
+}
+
+var defaultHealth = healthConfig{
+	minInterval: 15 * time.Second,
+	maxInterval: 35 * time.Second,
+	timeout:     8 * time.Second,
+	staleAfter:  200 * time.Second,
 }
 
 type Tunnel struct {
@@ -49,24 +93,50 @@ type Tunnel struct {
 	tun    *memoryTUN
 	bind   *relayBind
 	cancel context.CancelFunc
+	health healthConfig
+	// failure records why the health monitor closed the tunnel.
+	failure atomic.Pointer[error]
+}
+
+// peerKeys holds decoded WireGuard keys so they can be cleared in one place.
+type peerKeys struct {
+	private   [32]byte
+	public    [32]byte
+	preshared [32]byte
+	hasPSK    bool
+}
+
+func (k *peerKeys) clear() {
+	clear(k.private[:])
+	clear(k.preshared[:])
 }
 
 // Open authenticates the relay and the WireGuard peer before returning. The
-// tunnel closes when ctx is canceled, Close is called, or a health probe fails.
+// tunnel closes when ctx is canceled, Close is called, or a health check fails.
 func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
+	return open(ctx, cfg, mtu, defaultHealth)
+}
+
+func open(ctx context.Context, cfg Config, mtu int, health healthConfig) (*Tunnel, error) {
 	if mtu < 1280 || mtu > wireGuardMTU {
 		return nil, fmt.Errorf("Cuven tunnel MTU must be between 1280 and %d", wireGuardMTU)
 	}
-	if cfg.HTTPS3 && !cfg.Camouflage {
-		return nil, errors.New("Cuven HTTPS/3 requires the v2 envelope")
+	if len(cfg.CertificatePin) != 0 {
+		if !cfg.HTTPS3 {
+			return nil, errors.New("a certificate pin requires Cuven HTTPS/3")
+		}
+		if len(cfg.CertificatePin) != sha256.Size {
+			return nil, errors.New("certificate pin must be a 32-byte SHA-256 digest")
+		}
 	}
 
-	privateKey, err := decodeKey(cfg.PrivateKey)
-	if err != nil {
+	var keys peerKeys
+	defer keys.clear()
+	var err error
+	if keys.private, err = decodeKey(cfg.PrivateKey); err != nil {
 		return nil, errors.New("invalid WireGuard private key")
 	}
-	publicKey, err := decodeKey(cfg.PeerPublicKey)
-	if err != nil {
+	if keys.public, err = decodeKey(cfg.PeerPublicKey); err != nil {
 		return nil, errors.New("invalid WireGuard peer public key")
 	}
 	sharedKey, err := decodeKey(cfg.TransportKey)
@@ -74,24 +144,19 @@ func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
 		return nil, errors.New("invalid Cuven relay key")
 	}
 	defer clear(sharedKey[:])
-	var pskLine string
 	if cfg.PresharedKey != "" {
-		psk, err := decodeKey(cfg.PresharedKey)
-		if err != nil {
+		if keys.preshared, err = decodeKey(cfg.PresharedKey); err != nil {
 			return nil, errors.New("invalid WireGuard preshared key")
 		}
-		pskLine = "preshared_key=" + hex.EncodeToString(psk[:]) + "\n"
+		keys.hasPSK = true
 	}
 	var codec *cuventransport.Codec
 	if !cfg.HTTPS3 {
-		version := cuventransport.Version1
-		if cfg.Camouflage {
-			version = cuventransport.Version2
-		}
-		codec, err = cuventransport.NewCodecVersion(sharedKey[:], version)
+		codec, err = cuventransport.NewCodecVersion(sharedKey[:], cuventransport.Version3)
 		if err != nil {
 			return nil, err
 		}
+		codec = codec.WithSizePolicy(cfg.SizePolicy)
 	}
 
 	starting, stopStart := context.WithTimeout(ctx, startupTimeout)
@@ -112,9 +177,16 @@ func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
 			}
 			dialCtx, stopDial := context.WithTimeout(starting, relayTimeout+time.Second)
 			defer stopDial()
-			return dialHTTPS3Relay(dialCtx, endpoint, port, cfg.Endpoint, cfg.ServerName, cfg.RootCAs, sharedKey[:])
+			return dialHTTPS3Relay(dialCtx, endpoint, port, https3Options{
+				authority:  cfg.Endpoint,
+				serverName: cfg.ServerName,
+				roots:      cfg.RootCAs,
+				pin:        cfg.CertificatePin,
+				relayKey:   sharedKey[:],
+				policy:     cfg.SizePolicy,
+			})
 		}
-		t, usable, err := openEndpoint(starting, ctx, endpoint, dial, mtu, privateKey, publicKey, pskLine)
+		t, usable, err := openEndpoint(starting, ctx, endpoint, dial, mtu, &keys, health)
 		if err == nil {
 			return t, nil
 		}
@@ -129,7 +201,7 @@ func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
 	return nil, connectionError
 }
 
-func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, dial relayDial, mtu int, privateKey, publicKey [32]byte, pskLine string) (*Tunnel, bool, error) {
+func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, dial relayDial, mtu int, keys *peerKeys, health healthConfig) (*Tunnel, bool, error) {
 	tun := newMemoryTUN(mtu)
 	bind := newRelayBind(endpoint, dial)
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
@@ -139,9 +211,7 @@ func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, d
 			dev.Close()
 		}
 	}()
-	cfg := fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\n%sallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
-		hex.EncodeToString(privateKey[:]), hex.EncodeToString(publicKey[:]), endpoint, pskLine)
-	if err := dev.IpcSet(cfg); err != nil {
+	if err := configurePeer(dev, endpoint, keys); err != nil {
 		return nil, true, errors.New("could not configure WireGuard peer")
 	}
 	if err := dev.Up(); err != nil {
@@ -154,57 +224,231 @@ func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, d
 	if err != nil {
 		return nil, false, err
 	}
-	if err := waitForHandshake(starting, dev); err != nil {
+	watch, err := waitForHandshake(starting, dev)
+	if err != nil {
 		return nil, true, err
 	}
 
 	ctx, cancel := context.WithCancel(lifetime)
-	t := &Tunnel{device: dev, tun: tun, bind: bind, cancel: cancel}
+	t := &Tunnel{device: dev, tun: tun, bind: bind, cancel: cancel, health: health}
 	applied = true
-	go t.monitor(ctx)
+	go t.monitor(ctx, watch)
 	return t, true, nil
 }
 
-func waitForHandshake(ctx context.Context, dev *device.Device) error {
+// configurePeer applies the peer configuration from a byte buffer that is
+// cleared afterwards, so this package keeps no immutable string of the
+// hex-encoded keys. Copies made while wireguard-go parses the buffer are out
+// of its reach.
+func configurePeer(dev *device.Device, endpoint netip.AddrPort, keys *peerKeys) error {
+	buf := make([]byte, 0, 512)
+	defer func() { clear(buf[:cap(buf)]) }()
+	buf = append(buf, "private_key="...)
+	buf = hex.AppendEncode(buf, keys.private[:])
+	buf = append(buf, "\npublic_key="...)
+	buf = hex.AppendEncode(buf, keys.public[:])
+	buf = append(buf, "\nendpoint="...)
+	buf = endpoint.AppendTo(buf)
+	if keys.hasPSK {
+		buf = append(buf, "\npreshared_key="...)
+		buf = hex.AppendEncode(buf, keys.preshared[:])
+	}
+	buf = append(buf, "\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n"...)
+	return dev.IpcSetOperation(bytes.NewReader(buf))
+}
+
+func waitForHandshake(ctx context.Context, dev *device.Device) (*handshakeWatch, error) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		state, err := dev.IpcGet()
+		handshake, err := lastHandshake(dev)
 		if err != nil {
-			return errors.New("could not inspect WireGuard peer state")
+			return nil, errors.New("could not inspect WireGuard peer state")
 		}
-		// The upstream device exposes handshake time through its UAPI. Do
-		// not retain or log the configuration snapshot, which includes keys.
-		for line := range strings.SplitSeq(state, "\n") {
-			if seconds, ok := strings.CutPrefix(line, "last_handshake_time_sec="); ok && seconds != "0" {
-				return nil
-			}
+		if handshake != 0 {
+			watch := &handshakeWatch{}
+			watch.observe(time.Now(), handshake)
+			return watch, nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("WireGuard peer handshake: %w", ctx.Err())
+			return nil, fmt.Errorf("WireGuard peer handshake: %w", ctx.Err())
 		case <-tick.C:
 		}
 	}
 }
 
-func (t *Tunnel) monitor(ctx context.Context) {
-	ticker := time.NewTicker(healthInterval)
-	defer ticker.Stop()
+// lastHandshake returns the peer's latest handshake time in Unix nanoseconds,
+// or zero if there has been none. The UAPI dump also contains the private
+// key; handshakeScanner parses it in place and keeps only the timestamp.
+func lastHandshake(dev *device.Device) (int64, error) {
+	var scan handshakeScanner
+	if err := dev.IpcGetOperation(&scan); err != nil {
+		return 0, err
+	}
+	if scan.sec < 0 || scan.nsec < 0 || scan.sec > (1<<63-1)/int64(time.Second)-1 {
+		return 0, errors.New("invalid WireGuard handshake time")
+	}
+	return scan.sec*int64(time.Second) + scan.nsec, nil
+}
+
+// handshakeScanner is an io.Writer that extracts the handshake time from a
+// UAPI "get" dump without retaining any other part of it.
+type handshakeScanner struct {
+	sec, nsec int64
+	// partial holds the start of a handshake line split across writes.
+	// Lines with other names, including key lines, are never held.
+	partial [64]byte
+	n       int
+}
+
+const handshakePrefix = "last_handshake_time_"
+
+func (s *handshakeScanner) Write(p []byte) (int, error) {
+	written := len(p)
+	for len(p) > 0 {
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			s.hold(p)
+			break
+		}
+		line := p[:end]
+		p = p[end+1:]
+		if s.n > 0 {
+			s.hold(line)
+			if s.n > 0 {
+				s.parse(s.partial[:s.n])
+			}
+			s.reset()
+			continue
+		}
+		s.parse(line)
+	}
+	return written, nil
+}
+
+// hold keeps a trailing fragment only if, together with what is already
+// held, it can still be a handshake line. The check runs before any copy.
+func (s *handshakeScanner) hold(fragment []byte) {
+	held := s.n + len(fragment)
+	if held > len(s.partial) {
+		s.reset()
+		return
+	}
+	for i := range min(held, len(handshakePrefix)) {
+		c := s.partial[i]
+		if i >= s.n {
+			c = fragment[i-s.n]
+		}
+		if c != handshakePrefix[i] {
+			s.reset()
+			return
+		}
+	}
+	s.n += copy(s.partial[s.n:], fragment)
+}
+
+func (s *handshakeScanner) reset() {
+	clear(s.partial[:])
+	s.n = 0
+}
+
+func (s *handshakeScanner) parse(line []byte) {
+	name, value, ok := bytes.Cut(line, []byte{'='})
+	if !ok || !bytes.HasPrefix(name, []byte(handshakePrefix)) {
+		return
+	}
+	number, err := strconv.ParseInt(string(value), 10, 64)
+	if err != nil {
+		number = -1
+	}
+	switch string(name[len(handshakePrefix):]) {
+	case "sec":
+		s.sec = number
+	case "nsec":
+		s.nsec = number
+	}
+}
+
+// handshakeWatch tracks the age of the latest handshake on both clocks and
+// uses the larger age. The monotonic age keeps a wall clock that is set back
+// from hiding a stale session. The wall-clock age, which is what the server
+// expires keys by, keeps device sleep from hiding one: Go's monotonic clock
+// stops while an iPhone sleeps.
+type handshakeWatch struct {
+	reported int64     // Handshake time as reported, in Unix nanoseconds.
+	at       time.Time // Local time of that handshake, with a monotonic reading.
+}
+
+func (w *handshakeWatch) observe(now time.Time, reported int64) {
+	if reported == 0 || reported == w.reported {
+		return
+	}
+	w.reported = reported
+	age := max(now.Sub(time.Unix(0, reported)), 0) // Wall-clock age when first seen.
+	w.at = now.Add(-age)
+}
+
+func (w *handshakeWatch) stale(now time.Time, limit time.Duration) bool {
+	return w.reported == 0 || now.Sub(w.at) > limit || now.Round(0).Sub(time.Unix(0, w.reported)) > limit
+}
+
+func (h healthConfig) interval() time.Duration {
+	spread := h.maxInterval - h.minInterval
+	if spread <= 0 {
+		return h.minInterval
+	}
+	var random [8]byte
+	_, _ = rand.Read(random[:]) // crypto/rand.Read never returns an error.
+	// The modulo bias is below 2^-28 for spreads under a minute.
+	return h.minInterval + time.Duration(binary.LittleEndian.Uint64(random[:])%uint64(spread+1))
+}
+
+func (t *Tunnel) monitor(ctx context.Context, watch *handshakeWatch) {
 	defer t.device.Close()
+	timer := time.NewTimer(t.health.interval())
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			probeCtx, cancel := context.WithTimeout(ctx, healthTimeout)
-			err := t.bind.probe(probeCtx)
-			cancel()
-			if err != nil {
-				return
-			}
+		case <-t.tun.done:
+			return
+		case <-timer.C:
 		}
+		if err := t.check(ctx, watch); err != nil {
+			if ctx.Err() == nil {
+				t.failure.Store(&err)
+			}
+			return
+		}
+		timer.Reset(t.health.interval())
 	}
+}
+
+// check probes the relay and verifies that the WireGuard peer still
+// completes handshakes, since the relay can answer while WireGuard is down.
+func (t *Tunnel) check(ctx context.Context, watch *handshakeWatch) error {
+	handshake, err := lastHandshake(t.device)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	watch.observe(now, handshake)
+	if watch.stale(now, t.health.staleAfter) {
+		return errStaleHandshake
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, t.health.timeout)
+	defer cancel()
+	return t.bind.probe(probeCtx)
+}
+
+// failed returns the health check error that closed the tunnel, if any.
+func (t *Tunnel) failed() error {
+	if err := t.failure.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
 
 func (t *Tunnel) WritePacket(packet []byte) error {
@@ -282,6 +526,7 @@ func decodeKey(encoded string) ([32]byte, error) {
 		decoded, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
 	}
 	if err != nil || len(decoded) != len(key) {
+		clear(decoded)
 		return key, errors.New("key must contain 32 bytes in Base64")
 	}
 	copy(key[:], decoded)

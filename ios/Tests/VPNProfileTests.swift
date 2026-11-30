@@ -375,14 +375,55 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testRemoveAllDeletesStoredCredentials() throws {
+        // The tests run inside the Cuven app, so they use their own services and never delete the
+        // credentials of a configuration saved on the test device.
+        let service = "dev.cuven.vpn.tests.\(UUID().uuidString)"
+        let otherService = "dev.cuven.vpn.tests.\(UUID().uuidString)"
+        defer {
+            try? KeychainCredential.removeAll(service: service)
+            try? KeychainCredential.removeAll(service: otherService)
+        }
         let reference: Data
+        let other: Data
         do {
-            reference = try KeychainCredential.store("cuven-test-credential")
+            reference = try KeychainCredential.store("cuven-test-credential", service: service)
+            other = try KeychainCredential.store("cuven-other-credential", service: otherService)
         } catch CredentialError.keychain(let status) {
             throw XCTSkip("The test host has no keychain access (\(status)).")
         }
-        try KeychainCredential.removeAll()
+        try KeychainCredential.removeAll(service: service)
         XCTAssertThrowsError(try KeychainCredential.load(reference: reference))
+        // Items of any other service stay.
+        XCTAssertEqual(try KeychainCredential.load(reference: other), "cuven-other-credential")
+    }
+
+    func testInterruptedSettingsApplyIsRepeated() {
+        var settings = AppliedNetworkSettings()
+        XCTAssertNil(settings.transport)
+        XCTAssertFalse(settings.isCurrent(for: .cuvenWG))
+
+        let first = settings.begin()
+        XCTAssertFalse(settings.isCurrent(for: .cuvenWG))
+        settings.succeeded(first, transport: .cuvenWG)
+        XCTAssertTrue(settings.isCurrent(for: .cuvenWG))
+        XCTAssertFalse(settings.isCurrent(for: .hy2))
+
+        // A switch to HY2 whose completion is discarded may still have installed HY2's addresses
+        // and DNS, so switching back to Cuven WG must apply its settings again.
+        _ = settings.begin()
+        XCTAssertNil(settings.transport)
+        XCTAssertFalse(settings.isCurrent(for: .cuvenWG))
+        XCTAssertFalse(settings.isCurrent(for: .hy2))
+
+        // Only the most recent apply records its transport.
+        let stale = settings.begin()
+        let latest = settings.begin()
+        settings.succeeded(stale, transport: .hy2)
+        XCTAssertNil(settings.transport)
+        settings.succeeded(latest, transport: .cuvenWG)
+        XCTAssertTrue(settings.isCurrent(for: .cuvenWG))
+        settings.succeeded(stale, transport: .hy2)
+        XCTAssertEqual(settings.transport, .cuvenWG)
     }
 
     private static func peer() throws -> WireGuardProfile {

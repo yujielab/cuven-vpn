@@ -224,7 +224,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if session.adaptive {
                     self.selector.record(success: true, for: connection.profile.transport)
                 }
-                if session.appliedTransport == connection.profile.transport {
+                if session.appliedSettings.isCurrent(for: connection.profile.transport) {
                     self.activate(session, engine: engine)
                 } else {
                     self.applyNetworkSettings(session, engine: engine)
@@ -238,6 +238,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func applyNetworkSettings(_ session: Session, engine: MobileEngine) {
         let transport = session.current.profile.transport
         let settings = Self.networkSettings(for: session.current.plan)
+        // The system may install these settings even when the completion below is discarded, for
+        // example after a path change stopped the engine. Until it is confirmed the installed
+        // addresses and DNS are unknown, so the next connection applies its own settings again.
+        let apply = session.appliedSettings.begin()
         setTunnelNetworkSettings(settings) { error in
             self.state.async {
                 guard self.session === session, session.engine === engine else { return }
@@ -250,7 +254,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     }
                     return
                 }
-                session.appliedTransport = transport
+                session.appliedSettings.succeeded(apply, transport: transport)
                 if !session.routesInstalled {
                     session.routesInstalled = true
                     self.startPathMonitor(session)
@@ -521,8 +525,8 @@ private final class Session {
     var endpoints: [String] = []
     var nextEndpoint = 0
     var routesInstalled = false
-    /// The transport whose addresses and DNS are in the installed network settings.
-    var appliedTransport: VPNTransport?
+    /// The transport whose addresses and DNS are in the installed network settings, if known.
+    var appliedSettings = AppliedNetworkSettings()
     var ready = false
     var connectedAt: DispatchTime?
     var reconnectAttempts = 0

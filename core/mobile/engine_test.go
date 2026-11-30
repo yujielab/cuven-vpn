@@ -3,13 +3,24 @@ package mobile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
+	"runtime/debug"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/hy2"
+	"github.com/yujielab/cuven-vpn/core/shaping"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 func TestDecodeBatch(t *testing.T) {
@@ -118,7 +129,7 @@ func TestStopBeforeStart(t *testing.T) {
 	engine := NewEngine()
 	engine.Stop()
 	engine.Stop()
-	if err := engine.Start("127.0.0.1:443", "test", "localhost", 0, 1380, false, false, false); !errors.Is(err, errEngineUsed) {
+	if err := engine.Start("127.0.0.1:443", "test", "localhost", "", 0, 1380, false, false, false); !errors.Is(err, errEngineUsed) {
 		t.Fatalf("Start after Stop returned %v", err)
 	}
 	if _, err := engine.ReadBatch(); !errors.Is(err, errEngineInactive) {
@@ -143,7 +154,7 @@ func TestStopCancelsStartup(t *testing.T) {
 	defer engine.Stop()
 	started := make(chan error, 1)
 	go func() {
-		started <- engine.Start(socket.LocalAddr().String(), "test", "localhost", 0, 1380, false, false, false)
+		started <- engine.Start(socket.LocalAddr().String(), "test", "localhost", "", 0, 1380, false, false, false)
 	}()
 	var packet [2048]byte
 	if _, _, err := socket.ReadFrom(packet[:]); err != nil {
@@ -158,5 +169,460 @@ func TestStopCancelsStartup(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Start did not unblock after Stop")
+	}
+}
+
+func encodeTestBatch(packets ...[]byte) []byte {
+	var batch []byte
+	for _, packet := range packets {
+		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
+		batch = append(batch, packet...)
+	}
+	return batch
+}
+
+func decodeTestBatch(t *testing.T, batch []byte) [][]byte {
+	t.Helper()
+	var packets [maxBatchPackets][]byte
+	count, err := decodeBatch(batch, maxMTU, &packets)
+	if err != nil {
+		t.Fatalf("ReadBatch returned a malformed batch: %v", err)
+	}
+	return packets[:count]
+}
+
+func TestParseCertificatePin(t *testing.T) {
+	digest := sha256.Sum256([]byte("leaf certificate"))
+	lower := hex.EncodeToString(digest[:])
+	var colons []string
+	for i := 0; i < len(lower); i += 2 {
+		colons = append(colons, strings.ToUpper(lower[i:i+2]))
+	}
+	for name, input := range map[string]string{
+		"lowercase":  lower,
+		"uppercase":  strings.ToUpper(lower),
+		"colons":     strings.Join(colons, ":"),
+		"spaces":     strings.Join(colons, " "),
+		"mixed":      " " + strings.Join(colons[:16], ":") + " : " + strings.Join(colons[16:], "") + " ",
+		"mixed case": lower[:32] + strings.ToUpper(lower[32:]),
+	} {
+		pin, err := parseCertificatePin(input)
+		if err != nil || !bytes.Equal(pin, digest[:]) {
+			t.Errorf("%s: parseCertificatePin returned %x, %v", name, pin, err)
+		}
+	}
+	if pin, err := parseCertificatePin(""); pin != nil || err != nil {
+		t.Fatalf("empty pin returned %x, %v", pin, err)
+	}
+	for name, input := range map[string]string{
+		"separators only": " : ",
+		"too short":       lower[:62],
+		"odd length":      lower[:63],
+		"too long":        lower + "00",
+		"not hexadecimal": "g" + lower[1:],
+		"tab":             lower[:32] + "\t" + lower[32:],
+		"dash":            lower[:32] + "-" + lower[32:],
+		"base64":          base64.StdEncoding.EncodeToString(digest[:]),
+		"sha1 length":     lower[:40],
+		"non-ASCII":       lower[:62] + "é",
+	} {
+		if pin, err := parseCertificatePin(input); pin != nil || !errors.Is(err, errInvalidPin) {
+			t.Errorf("%s: parseCertificatePin returned %x, %v", name, pin, err)
+		}
+	}
+}
+
+func TestSelectSizePolicy(t *testing.T) {
+	if policy, err := selectSizePolicy(0); policy != nil || err != nil {
+		t.Fatalf("mode 0 returned %T, %v; want the default policy (nil)", policy, err)
+	}
+	policy, err := selectSizePolicy(1)
+	if err != nil {
+		t.Fatalf("mode 1: %v", err)
+	}
+	if _, ok := policy.(*shaping.Neural); !ok {
+		t.Fatalf("mode 1 returned %T, want *shaping.Neural", policy)
+	}
+	for _, mode := range []int64{-1, 2, 255} {
+		if policy, err := selectSizePolicy(mode); policy != nil || !errors.Is(err, errInvalidShaping) {
+			t.Errorf("mode %d returned %T, %v", mode, policy, err)
+		}
+	}
+}
+
+func TestNeuralShaperFailureIsNotSubstituted(t *testing.T) {
+	broken := errors.New("model failed validation")
+	for name, loader := range map[string]func() (cuventransport.SizePolicy, error){
+		"error":      func() (cuventransport.SizePolicy, error) { return nil, broken },
+		"nil policy": func() (cuventransport.SizePolicy, error) { return nil, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			restore := newNeuralPolicy
+			newNeuralPolicy = loader
+			t.Cleanup(func() { newNeuralPolicy = restore })
+			opened := false
+			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) {
+				opened = true
+				return &recordingTunnel{}, nil
+			})
+
+			if policy, err := selectSizePolicy(1); policy != nil || err == nil {
+				t.Fatalf("selectSizePolicy returned %T, %v", policy, err)
+			}
+			engine := NewEngine()
+			defer engine.Stop()
+			err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, false, "", "", 1)
+			if err == nil || opened {
+				t.Fatalf("StartWireGuard returned %v, opened %v", err, opened)
+			}
+			if name == "error" && !errors.Is(err, broken) {
+				t.Fatalf("StartWireGuard returned %v, want the loader error", err)
+			}
+		})
+	}
+}
+
+// hookWireGuard replaces the WireGuard transport for one test.
+func hookWireGuard(t *testing.T, open func(context.Context, wg.Config, int) (packetTunnel, error)) {
+	t.Helper()
+	restore := openWireGuard
+	openWireGuard = open
+	t.Cleanup(func() { openWireGuard = restore })
+}
+
+func TestStartWireGuardConfiguration(t *testing.T) {
+	digest := sha256.Sum256([]byte("relay certificate"))
+	for _, test := range []struct {
+		name                    string
+		blockLAN, high, https3  bool
+		pin                     string
+		shaping                 int64
+		wantPin                 []byte
+		wantNeural, wantInbound bool
+	}{
+		{name: "default"},
+		{name: "LAN blocked", blockLAN: true},
+		{name: "high security", high: true, wantInbound: true},
+		{name: "pinned HTTPS/3", https3: true, pin: strings.ToUpper(hex.EncodeToString(digest[:])), wantPin: digest[:]},
+		{name: "neural shaping", shaping: 1, wantNeural: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got wg.Config
+			var gotMTU int
+			sink := &recordingTunnel{}
+			hookWireGuard(t, func(_ context.Context, cfg wg.Config, mtu int) (packetTunnel, error) {
+				got, gotMTU = cfg, mtu
+				return sink, nil
+			})
+			engine := NewEngine()
+			defer engine.Stop()
+			err := engine.StartWireGuard("relay.example:443", "private", "public", "psk", "relay", 1380,
+				test.blockLAN, test.high, test.https3, "relay.example", test.pin, test.shaping)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Endpoint != "relay.example:443" || got.PrivateKey != "private" || got.PeerPublicKey != "public" ||
+				got.PresharedKey != "psk" || got.TransportKey != "relay" || got.ServerName != "relay.example" ||
+				got.HTTPS3 != test.https3 || gotMTU != 1380 {
+				t.Fatalf("wg.Config = %+v, MTU %d", got, gotMTU)
+			}
+			if !bytes.Equal(got.CertificatePin, test.wantPin) {
+				t.Fatalf("certificate pin %x, want %x", got.CertificatePin, test.wantPin)
+			}
+			if _, neural := got.SizePolicy.(*shaping.Neural); neural != test.wantNeural || (!test.wantNeural && got.SizePolicy != nil) {
+				t.Fatalf("size policy %T, want neural %v", got.SizePolicy, test.wantNeural)
+			}
+			live := engine.current()
+			want := packetPolicy{blockLAN: test.blockLAN, blockPlainDNS: test.high, filterInbound: test.high}
+			if live.policy != want || (live.inbound != nil) != test.wantInbound {
+				t.Fatalf("policy %+v, inbound filter %v", live.policy, live.inbound != nil)
+			}
+		})
+	}
+}
+
+func TestStartWireGuardRejectsInvalidOptions(t *testing.T) {
+	opened := false
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) {
+		opened = true
+		return &recordingTunnel{}, nil
+	})
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, true, "", "abc", 0); !errors.Is(err, errInvalidPin) {
+		t.Fatalf("invalid pin returned %v", err)
+	}
+	if err := engine.StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, false, "", "", 2); !errors.Is(err, errInvalidShaping) {
+		t.Fatalf("invalid shaping mode returned %v", err)
+	}
+	if opened {
+		t.Fatal("the transport was opened with invalid options")
+	}
+	// Rejected options leave the engine unused.
+	if err := engine.StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, false, "", "", 0); err != nil || !opened {
+		t.Fatalf("valid start returned %v, opened %v", err, opened)
+	}
+}
+
+func TestWireGuardPinRequiresHTTPS3(t *testing.T) {
+	digest := sha256.Sum256([]byte("relay certificate"))
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	engine := NewEngine()
+	defer engine.Stop()
+	err := engine.StartWireGuard("192.0.2.1:51820", key, key, "", key, 1280, false, true, false, "", hex.EncodeToString(digest[:]), 0)
+	if err == nil || !strings.Contains(err.Error(), "HTTPS/3") {
+		t.Fatalf("a pin without HTTPS/3 returned %v", err)
+	}
+}
+
+func TestStartPassesCertificatePin(t *testing.T) {
+	digest := sha256.Sum256([]byte("hy2 certificate"))
+	var got []hy2.Config
+	refused := errors.New("test dial refused")
+	restore := dialHY2
+	dialHY2 = func(_ context.Context, cfg hy2.Config) (*hy2.Client, error) {
+		got = append(got, cfg)
+		return nil, refused
+	}
+	t.Cleanup(func() { dialHY2 = restore })
+
+	if err := NewEngine().Start("192.0.2.1:443", "secret", "hy2.example", "0"+hex.EncodeToString(digest[:]), 0, 1380, true, false, true); !errors.Is(err, errInvalidPin) {
+		t.Fatalf("invalid pin returned %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatal("dialed with an invalid pin")
+	}
+	for _, pin := range []string{"", hex.EncodeToString(digest[:])} {
+		if err := NewEngine().Start("192.0.2.1:443", "secret", "hy2.example", pin, 7, 1380, true, false, true); !errors.Is(err, refused) {
+			t.Fatalf("Start returned %v", err)
+		}
+	}
+	if len(got) != 2 || got[0].CertificatePin != nil || !bytes.Equal(got[1].CertificatePin, digest[:]) {
+		t.Fatalf("dialed with %+v", got)
+	}
+	cfg := got[1]
+	if cfg.Address != "192.0.2.1:443" || cfg.Auth != "secret" || cfg.ServerName != "hy2.example" ||
+		cfg.ReceiveBytesPerSecond != 7 || !cfg.RequirePostQuantum {
+		t.Fatalf("hy2.Config = %+v", cfg)
+	}
+}
+
+func TestWriteBatchDropsAlwaysBlockedDestinations(t *testing.T) {
+	udp := testUDP(50000, 443, []byte("payload"))
+	allowed := [][]byte{
+		testIPv4("198.18.0.7", "1.1.1.1", protocolUDP, udp),
+		testIPv6("fd12:3456:789a::2", "2606:4700:4700::1111", protocolUDP, udp),
+	}
+	var blocked [][]byte
+	for _, address := range []string{"169.254.169.254", "127.0.0.1", "0.1.2.3", "224.0.0.251", "239.255.255.250", "255.255.255.255"} {
+		blocked = append(blocked, testIPv4("198.18.0.7", address, protocolUDP, udp))
+	}
+	for _, address := range []string{"fe80::1", "::1", "::", "ff02::fb", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe"} {
+		blocked = append(blocked, testIPv6("fd12:3456:789a::2", address, protocolUDP, udp))
+	}
+	blocked = append(blocked, []byte{0x45, 0, 0}) // No readable destination.
+	batch := encodeTestBatch(slices.Concat(blocked[:6], allowed, blocked[6:])...)
+
+	for _, policy := range []packetPolicy{{}, {blockLAN: true}, {blockPlainDNS: true, filterInbound: true}} {
+		engine, sink := NewEngine(), &recordingTunnel{}
+		open := func(context.Context) (packetTunnel, io.Closer, error) { return sink, nil, nil }
+		if err := engine.start(1280, policy, open); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.WriteBatch(batch); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(sink.packets, allowed, bytes.Equal) {
+			t.Fatalf("policy %+v forwarded %x", policy, sink.packets)
+		}
+		engine.Stop()
+	}
+}
+
+// queueTunnel delivers queued inbound packets and records outbound ones.
+type queueTunnel struct {
+	mu       sync.Mutex
+	outbound [][]byte
+	inbound  chan []byte
+}
+
+func newQueueTunnel() *queueTunnel { return &queueTunnel{inbound: make(chan []byte, 1024)} }
+
+func (q *queueTunnel) WritePacket(packet []byte) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.outbound = append(q.outbound, bytes.Clone(packet))
+	return nil
+}
+
+func (q *queueTunnel) ReadPacket(ctx context.Context) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case packet := <-q.inbound:
+		return packet, nil
+	}
+}
+
+func (q *queueTunnel) TryReadPacket() []byte {
+	select {
+	case packet := <-q.inbound:
+		return packet
+	default:
+		return nil
+	}
+}
+
+func (*queueTunnel) Close() error { return nil }
+
+func TestReadBatchFiltersUnsolicitedPackets(t *testing.T) {
+	const local, remote = "198.18.0.7", "203.0.113.5"
+	outbound := testIPv4(local, remote, protocolUDP, testUDP(50000, 443, []byte("query")))
+	reply := testIPv4(remote, local, protocolUDP, testUDP(443, 50000, []byte("answer")))
+	errorReply := testIPv4("192.0.2.1", local, protocolICMP, testICMP(3, 4, 1280, outbound[:28]))
+	unsolicited := [][]byte{
+		testIPv4(remote, local, protocolTCP, testTCP(443, 22, tcpSYN)),
+		testIPv4(remote, local, protocolUDP, testUDP(443, 50001, nil)),
+		testIPv4(remote, local, protocolICMP, testEcho(8, 1, 1)),
+	}
+
+	for _, test := range []struct {
+		name   string
+		policy packetPolicy
+		want   [][]byte
+	}{
+		{"high security", packetPolicy{blockPlainDNS: true, filterInbound: true}, [][]byte{reply, errorReply}},
+		{"normal", packetPolicy{}, [][]byte{unsolicited[0], reply, unsolicited[1], errorReply, unsolicited[2]}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, tun := NewEngine(), newQueueTunnel()
+			defer engine.Stop()
+			open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+			if err := engine.start(1280, test.policy, open); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.WriteBatch(encodeTestBatch(outbound)); err != nil {
+				t.Fatal(err)
+			}
+			for _, packet := range [][]byte{unsolicited[0], reply, unsolicited[1], errorReply, unsolicited[2]} {
+				tun.inbound <- packet
+			}
+			batch, err := engine.ReadBatch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := decodeTestBatch(t, batch); !slices.EqualFunc(got, test.want, bytes.Equal) {
+				t.Fatalf("ReadBatch delivered %x, want %x", got, test.want)
+			}
+		})
+	}
+}
+
+func TestReadBatchWaitsPastDroppedPackets(t *testing.T) {
+	const local, remote = "198.18.0.7", "203.0.113.5"
+	engine, tun := NewEngine(), newQueueTunnel()
+	defer engine.Stop()
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+	if err := engine.start(1280, packetPolicy{blockPlainDNS: true, filterInbound: true}, open); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.WriteBatch(encodeTestBatch(testIPv4(local, remote, protocolUDP, testUDP(50000, 443, nil)))); err != nil {
+		t.Fatal(err)
+	}
+	// Fill more than one poll budget with unsolicited packets.
+	for port := range uint16(maxPolledPackets + 10) {
+		tun.inbound <- testIPv4(remote, local, protocolUDP, testUDP(443, 1000+port, nil))
+	}
+	reply := testIPv4(remote, local, protocolUDP, testUDP(443, 50000, nil))
+	read := make(chan []byte, 1)
+	go func() {
+		batch, err := engine.ReadBatch()
+		if err != nil {
+			batch = nil
+		}
+		read <- batch
+	}()
+	select {
+	case batch := <-read:
+		t.Fatalf("ReadBatch returned %x without an admitted packet", batch)
+	case <-time.After(50 * time.Millisecond):
+	}
+	tun.inbound <- reply
+	select {
+	case batch := <-read:
+		if got := decodeTestBatch(t, batch); len(got) != 1 || !bytes.Equal(got[0], reply) {
+			t.Fatalf("ReadBatch delivered %x", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadBatch did not deliver the reply")
+	}
+
+	// Stop unblocks a reader waiting behind dropped packets.
+	failed := make(chan error, 1)
+	go func() {
+		_, err := engine.ReadBatch()
+		failed <- err
+	}()
+	tun.inbound <- testIPv4(remote, local, protocolUDP, testUDP(443, 9, nil))
+	engine.Stop()
+	select {
+	case err := <-failed:
+		if err == nil {
+			t.Fatal("ReadBatch returned a batch of dropped packets")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadBatch did not unblock after Stop")
+	}
+}
+
+func TestEngineInboundFilterConcurrentBatches(t *testing.T) {
+	const local, remote = "198.18.0.7", "203.0.113.5"
+	engine, tun := NewEngine(), newQueueTunnel()
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+	if err := engine.start(1280, packetPolicy{blockPlainDNS: true, filterInbound: true}, open); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, err := engine.ReadBatch(); err != nil {
+				return
+			}
+		}
+	}()
+	for i := range 200 {
+		port := uint16(40000 + i%50)
+		if err := engine.WriteBatch(encodeTestBatch(testIPv4(local, remote, protocolUDP, testUDP(port, 443, nil)))); err != nil {
+			t.Fatal(err)
+		}
+		tun.inbound <- testIPv4(remote, local, protocolUDP, testUDP(443, port, nil))
+	}
+	engine.Stop()
+	<-done
+}
+
+func TestMemoryLimitIsSetOnce(t *testing.T) {
+	previous := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return &recordingTunnel{}, nil, nil }
+
+	first := NewEngine()
+	defer first.Stop()
+	if err := first.start(1280, packetPolicy{}, open); err != nil {
+		t.Fatal(err)
+	}
+	if limit := debug.SetMemoryLimit(-1); limit != memoryLimit {
+		t.Fatalf("memory limit is %d after the first start, want %d", limit, memoryLimit)
+	}
+	// A limit chosen after the first start is kept.
+	debug.SetMemoryLimit(64 << 20)
+	second := NewEngine()
+	defer second.Stop()
+	if err := second.start(1280, packetPolicy{}, open); err != nil {
+		t.Fatal(err)
+	}
+	if limit := debug.SetMemoryLimit(-1); limit != 64<<20 {
+		t.Fatalf("memory limit is %d after a later start, want it unchanged", limit)
 	}
 }

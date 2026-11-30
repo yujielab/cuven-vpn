@@ -150,6 +150,18 @@ func TestPolicyPadsAndVaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m, err := DefaultModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Variation is checked on a seeded Simulator, which samples exactly like
+	// Neural but deterministically. Near the datagram limit the default model
+	// puts most of its mass on the largest bin, so a live Neural legitimately
+	// returns a single size for 400 draws in about 2% of runs.
+	s, err := NewSimulator(m, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		direction cuventransport.Direction
 		kind      cuventransport.Kind
@@ -161,12 +173,22 @@ func TestPolicyPadsAndVaries(t *testing.T) {
 		{cuventransport.ServerToClient, cuventransport.ProbeAck, 63},
 	} {
 		seen := map[int]bool{}
-		for range 400 {
-			seen[n.TargetSize(test.direction, test.kind, test.minWire, cuventransport.MaxDatagramSize)] = true
+		for i := range 400 {
+			size := n.TargetSize(test.direction, test.kind, test.minWire, cuventransport.MaxDatagramSize)
+			checkRange(t, size, test.minWire, cuventransport.MaxDatagramSize)
+			simulated, ok := s.TargetSize(test.direction, test.kind, test.minWire, cuventransport.MaxDatagramSize, time.Duration(i)*time.Millisecond)
+			if !ok {
+				t.Fatalf("%+v: simulator output unusable", test)
+			}
+			checkRange(t, simulated, test.minWire, cuventransport.MaxDatagramSize)
+			seen[simulated] = true
 		}
 		if len(seen) < 2 {
 			t.Errorf("%+v: only sizes %v", test, seen)
 		}
+	}
+	if fallbacks := n.Fallbacks(); fallbacks != 0 {
+		t.Errorf("%d calls fell back to the default policy", fallbacks)
 	}
 }
 

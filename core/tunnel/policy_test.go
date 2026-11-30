@@ -64,6 +64,12 @@ func TestAlwaysBlocked(t *testing.T) {
 		{"::ffff:169.254.169.254", true},
 		{"64:ff9b::a9fe:a9fe", true},
 		{"64:ff9b::7f00:1", true},
+		// The local-use NAT64 prefix with a /96 translation prefix.
+		{"64:ff9b:1::a9fe:a9fe", true},
+		{"64:ff9b:1::7f00:1", true},
+		{"64:ff9b:1:abcd::a9fe:a9fe", true},
+		{"64:ff9b:1::e000:fb", true},
+		{"64:ff9b:1::1", true}, // 0.0.0.1
 		// Private and shared ranges depend on BlockLAN.
 		{"10.0.0.1", false},
 		{"172.16.0.1", false},
@@ -72,7 +78,8 @@ func TestAlwaysBlocked(t *testing.T) {
 		{"fd00::1", false},
 		{"fec0::1", false},
 		{"64:ff9b::c0a8:101", false},
-		{"64:ff9b:1::1", false},
+		{"64:ff9b:1::c0a8:101", false},
+		{"64:ff9b:1::101:101", false},
 		{"1.1.1.1", false},
 		{"198.18.0.1", false},
 		{"169.253.255.255", false},
@@ -128,6 +135,9 @@ func TestAlwaysBlockedPacket(t *testing.T) {
 		{"IPv6 loopback", v6("::1"), true, true},
 		{"IPv6 mapped loopback", v6("::ffff:127.0.0.1"), true, true},
 		{"IPv6 NAT64 metadata", v6("64:ff9b::a9fe:a9fe"), true, true},
+		{"IPv6 local NAT64 metadata", v6("64:ff9b:1::a9fe:a9fe"), true, true},
+		{"IPv6 local NAT64 loopback", v6("64:ff9b:1::7f00:1"), true, true},
+		{"IPv6 local NAT64 public", v6("64:ff9b:1::101:101"), false, true},
 		{"truncated IPv4", v4("192.0.2.1")[:19], true, false},
 		{"truncated IPv6", v6("2001:db8::1")[:39], true, false},
 		{"unknown version", append([]byte{0x50}, make([]byte, 40)...), true, false},

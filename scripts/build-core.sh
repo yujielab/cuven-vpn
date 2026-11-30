@@ -28,8 +28,24 @@ export GOBIN="$build_dir/bin"
 export PATH="$GOBIN:$PATH"
 
 cd "$repo_dir/core"
-go install -mod=readonly golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
-gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
+
+# gomobile and gobind are pinned by the tool directive in go.mod and built from
+# the vendored source in core/vendor.
+go install -mod=vendor golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+
+# gomobile bind cannot run in vendor mode. It builds the bindings in a temporary
+# module whose go.mod it generates from `go list -m -json all` in this
+# directory, and that command fails with vendor/ present ("can't compute 'all'
+# using the vendor directory"). gomobile ignores the error and writes an empty
+# go.mod. So the bind reads the same module versions from the module cache:
+# `go mod download` fetches them and checks each against go.sum, and
+# `go mod verify` re-hashes everything already cached against go.sum.
+# GOFLAGS=-mod=readonly bypasses vendor/ for gomobile's own go commands here.
+# Unlike -mod=mod, it fails on any mismatch instead of rewriting go.mod or
+# go.sum (-mod=mod adds about 100 lines to go.sum on `go list -m all`).
+go mod download
+go mod verify
+GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
     -o "$build_dir/CuvenCore.xcframework" ./mobile
 
 framework="$vendor_dir/CuvenCore.xcframework"

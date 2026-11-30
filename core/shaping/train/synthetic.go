@@ -53,10 +53,10 @@ func other(dir cuventransport.Direction) cuventransport.Direction { return 1 - d
 //
 // Its acknowledgement packets are deliberately 128 to 220 bytes and its PINGs
 // 80 to 120 bytes, sizes a padded WireGuard acknowledgement or keepalive can
-// reach. Real QUIC acknowledgements are often 40 to 60 bytes, smaller than the
-// smallest Cuven envelope carrying WireGuard data (127 bytes), and padding
-// cannot shrink a datagram, so against real captures that difference remains
-// visible whatever the policy.
+// reach. Real QUIC acknowledgements are often 40 to 60 bytes, below every
+// Cuven envelope that carries WireGuard traffic (at least 79 bytes; 127 for an
+// IPv4 TCP acknowledgement), and padding cannot shrink a datagram, so against
+// real captures that difference remains visible whatever the policy.
 func SyntheticQUICTarget(seed uint64, packets int) Trace {
 	b := &builder{r: newRNG(seed, "synthetic-quic-target")}
 	ms := 0.0

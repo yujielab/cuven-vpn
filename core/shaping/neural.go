@@ -117,7 +117,8 @@ func (n *Neural) fallbackSize(direction cuventransport.Direction, kind cuventran
 }
 
 // Fallbacks returns how many calls were answered by the default policy
-// because the network produced an unusable result.
+// because the network produced an unusable result or the direction was
+// invalid.
 func (n *Neural) Fallbacks() uint64 { return n.failures.Load() }
 
 // Simulator replays a model with a seeded generator and caller-supplied
