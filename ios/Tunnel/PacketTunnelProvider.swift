@@ -14,6 +14,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case settings
         /// The physical network changed; not a transport failure.
         case pathChanged
+        /// The connection looked dead on wake. Sleep is the likely cause, not the transport, so
+        /// like a path change it does not count towards switching transport.
+        case wake
     }
 
     /// On wake, a connection that received nothing from the server for longer than this is
@@ -78,7 +81,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
                     if idle < 0 || idle > Self.wakeIdleLimit {
-                        self.connectionFailed(session, reason: .dropped)
+                        self.connectionFailed(session, reason: .wake)
                     }
                 }
             }
@@ -169,6 +172,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         reasserting = true
         session.failedReconnects += 1
+        if session.retriesBothProfiles {
+            session.swapProfiles()
+        }
         scheduleReconnect(session)
     }
 
@@ -256,6 +262,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 // Reuse the address that worked, and alternate addresses if reconnect fails.
                 session.nextEndpoint -= 1
+                session.endpointsConnected = true
                 if session.adaptive {
                     self.selector.record(success: true, for: connection.profile.transport)
                 }
@@ -330,7 +337,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func activate(_ session: Session, engine: MobileEngine) {
         if !session.adaptive {
-            // Normal fallback only applies at startup; release the unused profile's secrets.
+            // Normal fallback only applies until the first connection; release the unused
+            // profile's secrets.
             session.alternate = nil
         }
         session.ready = true
@@ -414,6 +422,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         // Fail closed in every mode: keep the routes, drop traffic and retry until the user disconnects.
         reasserting = true
+        if reason == .attempt && !session.endpointsConnected && session.nextEndpoint >= session.endpoints.count {
+            addressesFailed(session)
+        }
         var stable = false
         if let connectedAt = session.connectedAt, DispatchTime.now() >= connectedAt + .seconds(30) {
             stable = true
@@ -421,11 +432,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if stable {
             session.reconnectAttempts = 0
             session.failedReconnects = 0
-        } else if reason != .pathChanged {
+        } else if reason != .pathChanged && reason != .wake {
             session.failedReconnects += 1
         }
         session.connectedAt = nil
         scheduleReconnect(session)
+    }
+
+    /// Every address of the current profile failed, and none of them has connected. They may be
+    /// wrong, for example a captive portal's answer, so the next attempt looks the server up
+    /// again. Normal fallback that 始终开启 kept past a failed start tries the other profile
+    /// instead, which also looks it up afresh.
+    private func addressesFailed(_ session: Session) {
+        if session.retriesBothProfiles {
+            session.swapProfiles()
+        } else {
+            session.forgetEndpoints()
+        }
     }
 
     private func startPathMonitor(_ session: Session) {
@@ -457,6 +480,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard !previous.available || switchedInterface else { return }
             session.reconnectAttempts = 0
             session.failedReconnects = 0
+            // The new network may answer the lookup differently, as a fresh start would see it.
+            session.forgetEndpoints()
         }
 
         session.pendingRetry?.cancel()
@@ -524,10 +549,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startFailClosed(_ session: Session) {
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
-        if !session.adaptive {
-            // Normal fallback only applies to the first attempts, so retry the primary profile.
-            if session.fallbackUsed { session.swapProfiles() }
-            session.alternate = nil
+        if !session.adaptive && session.fallbackUsed {
+            // Retry from the primary profile. Normal fallback keeps both profiles until one
+            // connects, and the retries alternate between them (see addressesFailed).
+            session.swapProfiles()
+        } else {
+            // The addresses that failed may be wrong, for example a captive portal's answer.
+            session.forgetEndpoints()
         }
         let transport = session.current.profile.transport
         let settings = Self.networkSettings(for: session.current.plan)
@@ -607,8 +635,12 @@ private final class Session {
     var fallbackUsed = false
     private var completion: ((Error?) -> Void)?
     var engine: MobileEngine?
+    /// The current profile's server addresses, tried in turn. Empty means look them up.
     var endpoints: [String] = []
     var nextEndpoint = 0
+    /// One of `endpoints` connected. Until then they may be wrong and are looked up again once
+    /// each has failed.
+    var endpointsConnected = false
     var routesInstalled = false
     /// The transport whose addresses and DNS are in the installed network settings, if known.
     var appliedSettings = AppliedNetworkSettings()
@@ -624,6 +656,13 @@ private final class Session {
 
     var hasStartupFallback: Bool {
         !routesInstalled && !fallbackUsed && alternate != nil
+    }
+
+    /// 始终开启 kept a failed start up in normal mode with fallback. Until a profile connects,
+    /// the retries alternate between both, as repeated starts would. activate() then drops the
+    /// other one.
+    var retriesBothProfiles: Bool {
+        routesInstalled && !adaptive && alternate != nil
     }
 
     init(
@@ -647,8 +686,14 @@ private final class Session {
         guard let next = alternate else { return }
         alternate = current
         current = next
+        forgetEndpoints()
+    }
+
+    /// The next connection looks the current profile's server up again.
+    func forgetEndpoints() {
         endpoints = []
         nextEndpoint = 0
+        endpointsConnected = false
     }
 
     func finishStart(_ error: Error?) {
