@@ -35,10 +35,12 @@ const (
 )
 
 // receiveSampleInterval is how often a running session reads its transport's
-// count of received packets for IdleSeconds. A healthy QUIC connection
-// receives an acknowledgment of its keep-alive PING about every 10 s, so
-// IdleSeconds stays below about 15 s while the server is reachable. Tests
-// shorten it.
+// count of received packets for IdleSeconds. An idle connection to a
+// reachable server receives a packet about every 10 s on every transport:
+// the acknowledgment of a QUIC keep-alive PING on HY2 and the WireGuard
+// HTTPS/3 carrier, or of a keep-alive probe on the WireGuard plain UDP
+// carrier. IdleSeconds therefore stays below about 15 s while the server
+// is reachable. Tests shorten it.
 var receiveSampleInterval = 5 * time.Second
 
 // Values of StartWireGuard's shaping parameter.
@@ -445,11 +447,13 @@ func (e *Engine) Stop() {
 //
 // The engine is not running before Start or StartWireGuard succeeds, after
 // Stop, and once its connection has failed. Every authenticated packet
-// counts, including QUIC acknowledgments of keep-alive PINGs, which a
-// reachable server sends about every 10 s on HY2 and the WireGuard HTTPS/3
-// carrier, and replies to WireGuard relay probes. Packets are counted every
-// 5 s, so the value can be up to 5 s higher than the true idle time. Time
-// spent asleep counts. IdleSeconds is cheap and does not block.
+// counts, including QUIC acknowledgments of keep-alive PINGs on HY2 and the
+// WireGuard HTTPS/3 carrier and the relay's acknowledgments of WireGuard
+// health and keep-alive probes, so an idle connection to a reachable server
+// receives a packet about every 10 s on every transport. Packets are
+// counted every 5 s, so the value can be up to 5 s higher than the true
+// idle time. Time spent asleep counts. IdleSeconds is cheap and does not
+// block.
 func (e *Engine) IdleSeconds() int64 {
 	live := e.current()
 	if live == nil {

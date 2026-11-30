@@ -361,9 +361,10 @@ private struct SettingsSections: View {
         .disabled(!vpn.canEdit)
 
         Section {
-            // It stays on while the tunnel runs; 断开连接 turns it off after a confirmation.
+            // While the tunnel runs it can only be switched on, because only an always-on
+            // configuration can be saved then; 断开连接 turns it off after a confirmation.
             Toggle("始终开启", isOn: $vpn.alwaysOn)
-                .disabled(vpn.tunnelRunning)
+                .disabled(vpn.tunnelRunning && vpn.alwaysOn)
             if !vpn.alwaysOn {
                 Picker("自动连接", selection: $vpn.autoConnect) {
                     ForEach(AutoConnect.allCases) { mode in Text(mode.title).tag(mode) }

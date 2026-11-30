@@ -328,8 +328,11 @@ final class VPNController: ObservableObject {
             return "备用服务器需要使用另一种协议。主服务器使用 \(primaryProfile.transport.title)。"
         }
         busy = true
-        defer { busy = false }
-        let wasRunning = tunnelRunning
+        // Only an always-on configuration can be changed while the tunnel runs (canEdit).
+        let restarts = tunnelRunning && primaryProfile.alwaysOn
+        // The restart keeps on-demand on, as a save does, so iOS blocks traffic meanwhile and
+        // starts the tunnel again if the app cannot. This also ends a pause iOS made.
+        let onDemand = primaryProfile.connectsOnDemand && (restarts || !autoConnectPaused)
         do {
             let profile = try scanned.server.defaultProfile().withSwitches(of: primaryProfile)
             let previousReference = enrollments[profile.transport]?.reference
@@ -338,8 +341,8 @@ final class VPNController: ObservableObject {
             let fallback = savedAutomaticFallback && primaryProfile.allowsFallback(to: profile)
             do {
                 try await writeConfiguration(
-                    primary: primary, alternate: alternate, fallback: fallback,
-                    onDemand: primaryProfile.connectsOnDemand && !autoConnectPaused, manager: manager
+                    primary: primary, alternate: alternate, fallback: fallback, onDemand: onDemand,
+                    manager: manager
                 )
             } catch {
                 KeychainCredential.remove(reference: reference)
@@ -348,14 +351,25 @@ final class VPNController: ObservableObject {
             if let previousReference { KeychainCredential.remove(reference: previousReference) }
             enrollments[profile.transport] = alternate
             savedAutomaticFallback = fallback
+            if onDemand { autoConnectPaused = false }
             error = nil
             try await manager.loadFromPreferences()
         } catch {
+            busy = false
             refreshStatus()
             return error.localizedDescription
         }
-        // The code is saved; a failed restart is reported on the main screen, not the scanner.
-        if wasRunning { await restartTunnel(manager) }
+        guard restarts else {
+            busy = false
+            return nil
+        }
+        // The code is saved, so the scanner closes now. The restart runs on, still busy, while the
+        // main screen shows its progress and reports a failure.
+        applyingSettings = true
+        Task {
+            await self.restartTunnel(manager)
+            self.busy = false
+        }
         return nil
     }
 
@@ -369,7 +383,7 @@ final class VPNController: ObservableObject {
             let profile = try draftProfile()
             // Only an always-on configuration keeps traffic blocked while the tunnel restarts.
             guard !wasRunning || profile.alwaysOn else {
-                self.error = "连接期间只能保存开启「始终开启」的设置。请先断开连接。"
+                self.error = "连接期间只能保存开启「始终开启」的设置。请打开「始终开启」，或先断开连接。"
                 return
             }
             if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||

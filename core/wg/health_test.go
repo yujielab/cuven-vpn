@@ -27,7 +27,8 @@ func TestHealthIntervalJitter(t *testing.T) {
 		t.Fatalf("an empty range returned %v", fixed)
 	}
 	if defaultHealth.timeout != 8*time.Second || defaultHealth.staleAfter != 200*time.Second ||
-		defaultHealth.quicIdle != 30*time.Second || defaultHealth.quicKeepAlive != 10*time.Second {
+		defaultHealth.quicIdle != 30*time.Second || defaultHealth.quicKeepAlive != 10*time.Second ||
+		defaultHealth.udpKeepAlive != 10*time.Second {
 		t.Fatalf("unexpected default health limits %+v", defaultHealth)
 	}
 }
@@ -226,6 +227,71 @@ func TestRelayFailureClosesTunnel(t *testing.T) {
 			} else if err := client.failed(); err == nil || !strings.Contains(err.Error(), "Cuven relay probe") {
 				t.Fatalf("tunnel closed with %v, want a probe timeout", err)
 			}
+		})
+	}
+}
+
+// On the plain UDP carrier an idle tunnel receives nothing the client does
+// not ask for: the relay only answers probes and WireGuard answers no
+// keepalive. Keep-alive probes make the relay answer at least about every
+// udpKeepAlive, as QUIC keep-alives do on HTTPS/3, so the engine's
+// IdleSeconds stays well below the 30 s at which the iOS provider reconnects
+// on wake. Without them only health probes, 15 to 35 s apart, are answered.
+func TestUDPKeepAliveWhileIdle(t *testing.T) {
+	// The relay accepts one probe a second, with bursts of four, from a
+	// session; an idle tunnel sends one probe per udpKeepAlive.
+	const keepAlive = time.Second
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keepAlive=%v", enabled), func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t, false, 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			health := defaultHealth
+			// No health check runs during the test.
+			health.minInterval, health.maxInterval = time.Hour, time.Hour
+			health.udpKeepAlive = 0
+			if enabled {
+				health.udpKeepAlive = keepAlive
+			}
+			client, err := open(ctx, env.cfg, 1280, health)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			// Let the acknowledgment of a repeated startup probe arrive.
+			time.Sleep(200 * time.Millisecond)
+
+			count, changed := client.PacketsReceived(), time.Now()
+			var longest time.Duration
+			changes := 0
+			for end := time.Now().Add(4 * keepAlive); time.Now().Before(end); {
+				time.Sleep(20 * time.Millisecond)
+				if now := client.PacketsReceived(); now != count {
+					longest = max(longest, time.Since(changed))
+					count, changed = now, time.Now()
+					changes++
+				}
+			}
+			longest = max(longest, time.Since(changed))
+			select {
+			case <-client.Done():
+				t.Fatalf("idle tunnel closed: %v", client.failed())
+			default:
+			}
+			if !enabled {
+				if changes != 0 {
+					t.Fatalf("idle tunnel without keep-alive probes received from the relay %d times", changes)
+				}
+				return
+			}
+			// A probe goes out between half and all of keepAlive after the
+			// last envelope; the bound allows scheduling delays under -race.
+			if changes < 3 || longest > 2*keepAlive {
+				t.Fatalf("idle tunnel received from the relay %d times, at most %v apart; want an envelope about every %v",
+					changes, longest.Round(time.Millisecond), keepAlive)
+			}
+			t.Logf("idle tunnel received from the relay %d times, at most %v apart", changes, longest.Round(time.Millisecond))
 		})
 	}
 }

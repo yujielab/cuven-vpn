@@ -425,7 +425,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         // Fail closed in every mode: keep the routes, drop traffic and retry until the user disconnects.
         reasserting = true
-        if reason == .attempt && !session.endpointsConnected && session.nextEndpoint >= session.endpoints.count {
+        if reason == .attempt && !session.endpointsConnected && !session.endpoints.isEmpty &&
+            session.nextEndpoint >= session.endpoints.count {
             addressesFailed(session)
         }
         var stable = false
@@ -483,8 +484,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard !previous.available || switchedInterface else { return }
             session.reconnectAttempts = 0
             session.failedReconnects = 0
-            // The new network may answer the lookup differently, as a fresh start would see it.
-            session.forgetEndpoints()
+            session.revalidateEndpoints()
         }
 
         session.pendingRetry?.cancel()
@@ -700,6 +700,20 @@ private final class Session {
         nextEndpoint = 0
         endpointsConnected = false
         lookup &+= 1
+    }
+
+    /// The network changed. Addresses that never connected are looked up again at once. An
+    /// address that connected is tried first, which keeps a working server when the new network
+    /// answers the lookup wrongly, but the addresses are looked up again once each has failed.
+    func revalidateEndpoints() {
+        guard endpointsConnected, !endpoints.isEmpty else {
+            forgetEndpoints()
+            return
+        }
+        let first = nextEndpoint % endpoints.count
+        endpoints = Array(endpoints[first...]) + Array(endpoints[..<first])
+        nextEndpoint = 0
+        endpointsConnected = false
     }
 
     func finishStart(_ error: Error?) {

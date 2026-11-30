@@ -162,7 +162,10 @@ func wgData(inner int) int {
 // WireGuard tunnel (MTU 1280) carrying web browsing over TCP and QUIC, video,
 // messaging and occasional uploads, with WireGuard handshakes every two
 // minutes of activity, keepalives after 25 idle seconds, and Cuven probes
-// every 15 to 35 seconds.
+// every 15 to 35 seconds. It leaves out the keep-alive probes a plain UDP
+// tunnel sends 5 to 10 seconds after the last envelope it received: this
+// busy workload almost never goes that long without one (seed 1 with 120,000
+// packets, the shipped model's workload, has two such gaps).
 func SyntheticWireGuardWorkload(seed uint64, packets int) Trace {
 	b := &builder{r: newRNG(seed, "synthetic-wireguard-workload")}
 	ms := 0.0

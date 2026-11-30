@@ -94,7 +94,7 @@ type healthConfig struct {
 	quicKeepAlive time.Duration
 	// udpKeepAlive bounds how long an idle tunnel on the plain UDP carrier
 	// goes without an envelope from the relay, as quicKeepAlive does on
-	// HTTPS/3. Nothing else arrives unprompted there: the relay only
+	// HTTPS/3. Nothing else arrives there on an idle tunnel: the relay only
 	// answers probes, neither wireguard-go nor kernel WireGuard answers a
 	// keepalive, and the server sets no persistent keepalive. Without it,
 	// the acknowledgments of health probes, up to maxInterval apart, would
@@ -573,7 +573,8 @@ func (t *Tunnel) Done() <-chan struct{} {
 }
 
 // PacketsReceived counts the authenticated packets received from the relay:
-// envelopes on either carrier, plus QUIC packets such as acknowledgments of
+// envelopes on either carrier, including acknowledgments of keep-alive
+// probes on plain UDP, plus QUIC packets such as acknowledgments of
 // keep-alive PINGs on HTTPS/3. It never decreases, so a change shows that
 // the relay was reachable in between.
 func (t *Tunnel) PacketsReceived() uint64 {
