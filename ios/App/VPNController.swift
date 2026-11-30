@@ -229,7 +229,8 @@ final class VPNController: ObservableObject {
             error = nil
             queryActiveTransport()
         case .disconnected, .invalid:
-            if connectionRequested && previous != next {
+            // A restart that applies settings stops the tunnel on purpose.
+            if connectionRequested && previous != next && !applyingSettings {
                 connectionRequested = false
                 error = Self.connectionLostMessage
                 showLastDisconnectError()
@@ -469,17 +470,19 @@ final class VPNController: ObservableObject {
     /// One element now and one for every VPN status change, until `timeout` has passed.
     private static func statusChanges(timeout: Duration) -> AsyncStream<Void> {
         AsyncStream { continuation in
-            let observer = NotificationCenter.default.addObserver(
-                forName: .NEVPNStatusDidChange, object: nil, queue: .main
-            ) { _ in
-                continuation.yield()
-            }
+            let observer = StatusObserver(
+                NotificationCenter.default.addObserver(
+                    forName: .NEVPNStatusDidChange, object: nil, queue: .main
+                ) { _ in
+                    continuation.yield()
+                }
+            )
             let timer = Task {
                 try? await Task.sleep(for: timeout)
                 continuation.finish()
             }
             continuation.onTermination = { _ in
-                NotificationCenter.default.removeObserver(observer)
+                NotificationCenter.default.removeObserver(observer.token)
                 timer.cancel()
             }
             continuation.yield()
@@ -751,6 +754,16 @@ final class VPNController: ObservableObject {
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil
+    }
+}
+
+/// A notification observer that a stream's termination handler removes. NotificationCenter
+/// removes observers safely from any thread.
+private final class StatusObserver: @unchecked Sendable {
+    let token: any NSObjectProtocol
+
+    init(_ token: any NSObjectProtocol) {
+        self.token = token
     }
 }
 

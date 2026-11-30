@@ -68,8 +68,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
     let experimentalShaping: Bool
     /// Display name from the scanned code, if it had one.
     let name: String?
-    /// 始终开启: iOS connects on every network and reconnects by itself, and traffic never
-    /// bypasses the tunnel. Profiles saved before this switch existed load with it off.
+    /// 始终开启: iOS connects on demand on every network, and all-network routing is forced so
+    /// iOS blocks traffic while the tunnel reconnects. Profiles saved before this switch existed
+    /// load with it off.
     let alwaysOn: Bool
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }

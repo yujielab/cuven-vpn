@@ -148,10 +148,10 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(routing.includeAllNetworks)
         XCTAssertTrue(routing.satisfies(profile))
         // The extension refuses an always-on profile saved without all-network routing.
-        let open = TunnelRoutingPolicy(
+        let enforcedRoutesOnly = TunnelRoutingPolicy(
             includeAllNetworks: false, enforceRoutes: true, excludeLocalNetworks: false, includeSystemServices: false
         )
-        XCTAssertFalse(open.satisfies(profile))
+        XCTAssertFalse(enforcedRoutesOnly.satisfies(profile))
 
         let off = try profile.withAlwaysOn(false)
         XCTAssertFalse(off.alwaysOn)

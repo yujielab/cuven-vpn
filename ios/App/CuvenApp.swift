@@ -243,7 +243,8 @@ private struct ConnectionView: View {
     private var mainButton: some View {
         if !vpn.loaded && !vpn.busy {
             Button("重新读取配置") { Task { await vpn.load() } }
-        } else if vpn.canStop {
+        } else if vpn.tunnelRunning {
+            // Stays in place, disabled, while settings are saved or re-read.
             Button("断开连接", role: .destructive) {
                 // Disconnecting turns 始终开启 off, which exposes the real IP, so it is confirmed.
                 if vpn.savedAlwaysOn {
@@ -252,6 +253,7 @@ private struct ConnectionView: View {
                     Task { await vpn.disconnect() }
                 }
             }
+            .disabled(!vpn.canStop)
         } else if vpn.server == nil {
             Button {
                 scanRole = .primary
@@ -316,6 +318,13 @@ private struct NetworkSettingsView: View {
     var body: some View {
         Form {
             SettingsSections(vpn: vpn)
+
+            if vpn.applyingSettings {
+                Section {
+                    Text("正在应用设置…")
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             if let error = vpn.error {
                 Section {
