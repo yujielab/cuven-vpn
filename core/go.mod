@@ -1,6 +1,6 @@
 module github.com/yujielab/cuven-vpn/core
 
-go 1.26.3
+go 1.26.11
 
 require (
 	github.com/quic-go/quic-go v0.66.0
