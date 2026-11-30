@@ -2,6 +2,11 @@ package cuventransport
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/quic-go/quic-go"
@@ -70,5 +75,25 @@ func TestConnectUDPDoesNotBlockOnCapsuleFlowControl(t *testing.T) {
 	}
 	if stream.Len() != 0 || len(stream.datagram) != 0 {
 		t.Fatal("congested stream emitted a partial packet")
+	}
+}
+
+func TestConnectUDPPathForKey(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	path := ConnectUDPPathForKey(key)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("cuven/connect-udp-path"))
+	want := "/.well-known/masque/udp/" + hex.EncodeToString(mac.Sum(nil)[:12]) + "/443/"
+	if path != want || path != ConnectUDPPathForKey(bytes.Clone(key)) {
+		t.Fatalf("path = %q, want %q", path, want)
+	}
+	if !regexp.MustCompile(`^/\.well-known/masque/udp/[0-9a-f]{24}/443/$`).MatchString(path) {
+		t.Fatalf("path %q does not follow the MASQUE default template", path)
+	}
+	if strings.Contains(strings.ToLower(path), "cuven") || strings.Contains(path, "51821") {
+		t.Fatalf("path %q identifies Cuven", path)
+	}
+	if ConnectUDPPathForKey(bytes.Repeat([]byte{8}, KeySize)) == path {
+		t.Fatal("different keys share a path")
 	}
 }

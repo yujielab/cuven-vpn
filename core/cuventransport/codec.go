@@ -1,11 +1,22 @@
 // Package cuventransport implements the Cuven UDP envelope for WireGuard packets.
-// Version 1 starts with the four bytes 43 56 57 01, a one-byte kind, and a
-// 24-byte random nonce. XChaCha20-Poly1305 ciphertext and its 16-byte tag follow.
-// The entire header is authenticated as additional data. Version 2 transmits
-// only a random nonce followed by the ciphertext and tag. Its encrypted data
-// starts with a one-byte kind and a two-byte big-endian payload length, then the
-// payload and up to 128 random padding bytes. HKDF-SHA256 derives an independent
-// key per version and direction using an empty salt and a versioned info label.
+//
+// Version 3 is the default. Its wire form is a 24-byte random nonce followed
+// by XChaCha20-Poly1305 ciphertext and tag, with no additional data. The
+// encrypted plaintext is a one-byte kind, a four-byte big-endian Unix
+// timestamp in seconds, a two-byte big-endian payload length, the payload and
+// random padding up to the length chosen by a SizePolicy. Receivers reject
+// envelopes whose timestamp differs from their clock by more than
+// MaxClockSkew.
+//
+// Version 1 and 2 remain for raw UDP relays started with an explicit legacy
+// flag. Version 1 starts with the four bytes 43 56 57 01, a one-byte kind, and
+// a 24-byte random nonce; the header is authenticated as additional data.
+// Version 2 transmits only a random nonce followed by the ciphertext and tag.
+// Its encrypted data starts with a one-byte kind and a two-byte big-endian
+// payload length, then the payload and up to 128 random padding bytes.
+//
+// HKDF-SHA256 derives an independent key per version and direction using an
+// empty salt and a versioned info label.
 package cuventransport
 
 import (
@@ -15,6 +26,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -23,8 +35,14 @@ const (
 	KeySize         = chacha20poly1305.KeySize
 	TokenSize       = 16
 	MaxDatagramSize = 1452
-	MaxPayloadSize  = MaxDatagramSize - Overhead
-	Overhead        = headerSize + chacha20poly1305.Overhead // Version 1 overhead.
+	// MaxPayloadSize is the largest payload every envelope version carries.
+	// It is set by version 3, which has the largest fixed overhead.
+	MaxPayloadSize = MaxDatagramSize - v3Overhead
+	Overhead       = headerSize + chacha20poly1305.Overhead // Version 1 overhead.
+
+	// MaxClockSkew is the largest difference between a version 3 timestamp
+	// and the receiver's clock that is still accepted.
+	MaxClockSkew = 90 * time.Second
 
 	magic      = "CVW\x01"
 	kindOffset = len(magic)
@@ -37,6 +55,7 @@ type Version uint8
 const (
 	Version1 Version = 1
 	Version2 Version = 2
+	Version3 Version = 3
 )
 
 type Direction uint8
@@ -66,10 +85,13 @@ var (
 type Codec struct {
 	keys    [2]cipher.AEAD
 	version Version
+	policy  SizePolicy       // Version 3 only; nil selects DefaultSizePolicy.
+	now     func() time.Time // Tests replace the clock; nil means time.Now.
 }
 
+// NewCodec returns a version 3 codec.
 func NewCodec(key []byte) (*Codec, error) {
-	return NewCodecVersion(key, Version1)
+	return NewCodecVersion(key, Version3)
 }
 
 func NewCodecVersion(key []byte, version Version) (*Codec, error) {
@@ -82,6 +104,8 @@ func NewCodecVersion(key []byte, version Version) (*Codec, error) {
 		domain = "cuven/wireguard-envelope/v1/"
 	case Version2:
 		domain = "cuven/wireguard-envelope/v2/"
+	case Version3:
+		domain = "cuven/wireguard-envelope/v3/"
 	default:
 		return nil, errVersion
 	}
@@ -92,11 +116,20 @@ func NewCodecVersion(key []byte, version Version) (*Codec, error) {
 			return nil, err
 		}
 		c.keys[direction], err = chacha20poly1305.NewX(derived)
+		clear(derived)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return c, nil
+}
+
+// WithSizePolicy returns a copy of c that pads version 3 envelopes with p.
+// A nil policy selects DefaultSizePolicy. Version 1 and 2 codecs ignore it.
+func (c *Codec) WithSizePolicy(p SizePolicy) *Codec {
+	copied := *c
+	copied.policy = p
+	return &copied
 }
 
 func validateKey(key []byte) error {
@@ -110,15 +143,28 @@ func validateKey(key []byte) error {
 	return nil
 }
 
+// Seal encrypts payload into one envelope of at most MaxDatagramSize bytes.
 func (c *Codec) Seal(direction Direction, kind Kind, payload []byte) ([]byte, error) {
+	return c.SealLimit(direction, kind, payload, MaxDatagramSize)
+}
+
+// SealLimit is Seal with a lower bound on the envelope length, for example the
+// largest QUIC datagram the path carries. Padding never makes the envelope
+// longer than maxWire. If the unpadded envelope is already longer than
+// maxWire it is returned without padding, so the caller can still send it by
+// other means. Version 1 envelopes have no padding and ignore maxWire.
+func (c *Codec) SealLimit(direction Direction, kind Kind, payload []byte, maxWire int) ([]byte, error) {
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
 	if !validPayload(direction, kind, len(payload)) {
 		return nil, errFrame
 	}
-	if c.version == Version2 {
-		padding, err := randomPadding(len(payload))
+	switch c.version {
+	case Version3:
+		return c.sealV3(direction, kind, payload, maxWire)
+	case Version2:
+		padding, err := randomPadding(len(payload), maxWire)
 		if err != nil {
 			return nil, err
 		}
@@ -139,12 +185,18 @@ func (c *Codec) Open(direction Direction, packet []byte) (Kind, []byte, error) {
 }
 
 // OpenTo appends authenticated plaintext to dst. The dst and packet buffers
-// must not overlap.
+// must not overlap. The result reuses dst whenever its spare capacity holds the
+// payload; padding is decrypted in place only when dst also has room for it.
+// Version 3 envelopes are also rejected when their timestamp is more than
+// MaxClockSkew away from the local clock. Every failure returns the same error.
 func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []byte, error) {
 	if direction > ServerToClient {
 		return 0, nil, errDirection
 	}
-	if c.version == Version2 {
+	switch c.version {
+	case Version3:
+		return c.openV3(direction, dst, packet)
+	case Version2:
 		return c.openV2(direction, dst, packet)
 	}
 	if len(packet) <= Overhead || len(packet) > MaxDatagramSize || string(packet[:kindOffset]) != magic {
@@ -161,19 +213,19 @@ func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []
 	return kind, payload, nil
 }
 
+// nonce returns the random nonce of an envelope the codec has opened.
 func (c *Codec) nonce(packet []byte) []byte {
-	if c.version == Version2 {
-		return packet[:chacha20poly1305.NonceSizeX]
+	if c.version == Version1 {
+		return packet[nonceStart:headerSize]
 	}
-	return packet[nonceStart:headerSize]
+	return packet[:chacha20poly1305.NonceSizeX]
 }
 
-func (c *Codec) sealProbeAck(payload []byte, requestSize int) ([]byte, error) {
-	if c.version == Version2 {
-		// An ACK uses the same wire length as the authenticated probe.
-		return c.sealV2(ServerToClient, ProbeAck, payload, requestSize-v2Overhead-len(payload))
+func (c *Codec) clock() time.Time {
+	if c.now != nil {
+		return c.now()
 	}
-	return c.Seal(ServerToClient, ProbeAck, payload)
+	return time.Now()
 }
 
 func validPayload(direction Direction, kind Kind, size int) bool {

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 
@@ -16,7 +17,6 @@ import (
 )
 
 const (
-	ConnectUDPPath         = "/.well-known/masque/udp/cuven/51821/"
 	ConnectUDPProtocol     = "connect-udp"
 	ConnectUDPCapsuleValue = "?1"
 	datagramCapsule        = http3.CapsuleType(0)
@@ -26,6 +26,16 @@ const (
 type DatagramWriter interface {
 	SendDatagram([]byte) error
 	TryWriteAll([]byte) error
+}
+
+// ConnectUDPPathForKey returns the CONNECT-UDP request path for one relay key.
+// It has the form of an RFC 9298 default template with a key-derived target
+// host, so the path names neither Cuven nor the key, and a relay with several
+// keys can select the key before it checks the authorization header.
+func ConnectUDPPathForKey(key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("cuven/connect-udp-path"))
+	return "/.well-known/masque/udp/" + hex.EncodeToString(mac.Sum(nil)[:12]) + "/443/"
 }
 
 // HTTPS3Authorization returns the CONNECT-UDP bearer value for one TLS session.
@@ -43,8 +53,9 @@ func HTTPS3Authorization(key []byte, state tls.ConnectionState) (string, error) 
 	return "Bearer " + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-// NewHTTPS3Codec binds the relay key to one CONNECT-UDP request so its v2
-// envelopes cannot be reused on another stream or on the raw UDP relay.
+// NewHTTPS3Codec binds the relay key to one CONNECT-UDP request so its
+// version 3 envelopes cannot be reused on another stream or on the raw UDP
+// relay.
 func NewHTTPS3Codec(key []byte, state tls.ConnectionState, streamID quic.StreamID) (*Codec, error) {
 	if err := validateKey(key); err != nil {
 		return nil, err
@@ -59,7 +70,8 @@ func NewHTTPS3Codec(key []byte, state tls.ConnectionState, streamID quic.StreamI
 	if err != nil {
 		return nil, err
 	}
-	return NewCodecVersion(derived, Version2)
+	defer clear(derived)
+	return NewCodecVersion(derived, Version3)
 }
 
 func exportHTTPS3Key(state tls.ConnectionState, label string, context []byte) ([]byte, error) {

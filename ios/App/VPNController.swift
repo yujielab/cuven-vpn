@@ -21,9 +21,12 @@ final class VPNController: ObservableObject {
     @Published var autoConnect = AutoConnect.off
     @Published var requirePostQuantum = false
     @Published var blockLAN = false
-    @Published var preventBypass = false
+    @Published var preventBypass = true
     @Published var highSecurity = false
+    @Published var smartMode = false
     @Published var https3Camouflage = false
+    @Published var certificatePin = ""
+    @Published var experimentalShaping = false
     @Published var useEncryptedDNS = false
     @Published var encryptedDNSURL = ""
     @Published var encryptedDNSBootstrap = ""
@@ -33,6 +36,9 @@ final class VPNController: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var loaded = false
     @Published private(set) var error: String?
+    @Published private(set) var notice: String?
+
+    private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
 
     private var manager: NETunnelProviderManager?
     private struct Enrollment {
@@ -59,12 +65,34 @@ final class VPNController: ObservableObject {
             (hasCredential || hasNewCredential)
     }
 
+    /// High-security or smart mode is selected in the draft.
+    var strict: Bool { highSecurity || smartMode }
+
+    var hasSavedConfiguration: Bool { savedProfile != nil || !enrollments.isEmpty }
+
     var hasAlternateTransport: Bool {
-        enrollments.values.contains { $0.profile.transport != transport && !$0.profile.highSecurity }
+        enrollments.values.contains { enrollment in
+            VPNProfile.allowsFallback(
+                transport: transport, smartMode: smartMode, highSecurity: highSecurity,
+                requirePostQuantum: transport == .hy2 && (requirePostQuantum || smartMode),
+                to: enrollment.profile
+            )
+        }
+    }
+
+    /// The saved HY2 credential belongs to the server it was entered for. After the address, port or
+    /// TLS name changes it must be entered again, so it is never sent to a different server.
+    var credentialReentryRequired: Bool {
+        guard transport == .hy2, credential.isEmpty, let saved = enrollments[.hy2]?.profile else { return false }
+        let draftHost = VPNProfile.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
+        let draftPort = Int(port.trimmingCharacters(in: .whitespaces))
+        let name = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftName: String? = name.isEmpty ? nil : name
+        return draftHost != saved.host || draftPort != saved.port || draftName != saved.serverName
     }
 
     private var wantsFallback: Bool {
-        automaticFallback && !highSecurity && !requirePostQuantum && hasAlternateTransport
+        automaticFallback && hasAlternateTransport
     }
 
     var canSave: Bool {
@@ -90,26 +118,34 @@ final class VPNController: ObservableObject {
         defer { busy = false }
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            let existing = managers.first {
-                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-                    == TunnelConfiguration.providerBundleIdentifier
-            }
+            let existing = managers.first(where: Self.isCuven)
             manager = existing ?? NETunnelProviderManager()
+            if existing == nil {
+                // No Cuven configuration exists (never saved, or removed in Settings), so any
+                // credential items are orphans.
+                try? KeychainCredential.removeAll()
+            }
             if let configuration = existing?.protocolConfiguration as? NETunnelProviderProtocol,
-               let data = configuration.providerConfiguration?[TunnelConfiguration.profileKey] as? Data,
+               let values = configuration.providerConfiguration,
+               let data = values[TunnelConfiguration.profileKey] as? Data,
                let profile = try? VPNProfile.decode(data) {
                 if let reference = Self.credentialReference(in: configuration) {
                     enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
                 }
-                if let alternate = configuration.providerConfiguration?[TunnelConfiguration.alternateProfileKey] as? Data,
-                   let reference = configuration.providerConfiguration?[TunnelConfiguration.alternateCredentialKey] as? Data,
-                   let alternateProfile = try? VPNProfile.decode(alternate),
+                let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data
+                if let alternateData,
+                   let reference = values[TunnelConfiguration.alternateCredentialKey] as? Data,
+                   let alternateProfile = try? VPNProfile.decode(alternateData),
                    alternateProfile.transport != profile.transport {
                     enrollments[alternateProfile.transport] = Enrollment(profile: alternateProfile, reference: reference)
                 }
+                if VPNProfile.containsRemovedSettings(data) ||
+                    alternateData.map(VPNProfile.containsRemovedSettings) == true,
+                   !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
+                    notice = "早期版本的「阻止应用 UDP」设置已移除。应用 UDP（包括 WebRTC）现在经 VPN 隧道传输，目标站点看到的是 VPN 出口地址。"
+                }
                 savedProfile = profile
-                savedAutomaticFallback = configuration.providerConfiguration?[TunnelConfiguration.automaticFallbackKey]
-                    as? Bool ?? false
+                savedAutomaticFallback = values[TunnelConfiguration.automaticFallbackKey] as? Bool ?? false
                 automaticFallback = savedAutomaticFallback
                 apply(profile)
                 refreshCredential()
@@ -120,6 +156,11 @@ final class VPNController: ObservableObject {
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
         }
+    }
+
+    func dismissNotice() {
+        notice = nil
+        UserDefaults.standard.set(true, forKey: Self.removedSettingsNoticeKey)
     }
 
     func refreshStatus() {
@@ -162,22 +203,7 @@ final class VPNController: ObservableObject {
         if let enrollment = enrollments[selected] {
             apply(enrollment.profile)
         } else {
-            host = ""
-            port = String(selected.defaultPort)
-            serverName = ""
-            dns = VPNProfile.defaultDNSServers.joined(separator: ", ")
-            tunnelAddresses = ""
-            peerPublicKey = ""
-            useCustomDNS = false
-            autoConnect = .off
-            requirePostQuantum = false
-            blockLAN = false
-            preventBypass = false
-            highSecurity = false
-            https3Camouflage = false
-            useEncryptedDNS = false
-            encryptedDNSURL = ""
-            encryptedDNSBootstrap = ""
+            resetDraft(for: selected)
         }
         refreshCredential()
         error = nil
@@ -192,6 +218,7 @@ final class VPNController: ObservableObject {
             host = result.profile.host
             port = String(result.profile.port)
             serverName = result.profile.serverName ?? ""
+            certificatePin = result.profile.certificatePin ?? ""
             credential = result.credential
             error = nil
             return true
@@ -250,6 +277,45 @@ final class VPNController: ObservableObject {
         refreshStatus()
     }
 
+    /// Removes the system VPN configuration, then every Cuven item in the keychain.
+    func deleteConfiguration() async {
+        guard canEdit else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let managers = try await NETunnelProviderManager.loadAllFromPreferences()
+            for candidate in managers where Self.isCuven(candidate) {
+                try await candidate.removeFromPreferences()
+            }
+        } catch {
+            // Keep the keys while the configuration that refers to them still exists.
+            self.error = "无法删除系统 VPN 配置，密钥未删除。\(error.localizedDescription)"
+            return
+        }
+        var failure: String?
+        do {
+            try KeychainCredential.removeAll()
+        } catch {
+            // Cuven retries on the next launch, because no configuration refers to the items any more.
+            failure = "系统 VPN 配置已删除，但钥匙串中的密钥未能删除。\(error.localizedDescription)"
+        }
+        manager = NETunnelProviderManager()
+        enrollments = [:]
+        savedProfile = nil
+        savedAutomaticFallback = false
+        automaticFallback = false
+        autoConnectPaused = false
+        hasCredential = false
+        connectionRequested = false
+        activeTransport = nil
+        notice = nil
+        clearCredentials()
+        resetDraft(for: transport)
+        refreshStatus()
+        error = failure
+    }
+
     private func persist(_ profile: VPNProfile, manager: NETunnelProviderManager) async throws {
         let profileData = try JSONEncoder().encode(profile)
         let previous = manager.protocolConfiguration as? NETunnelProviderProtocol
@@ -259,7 +325,8 @@ final class VPNController: ObservableObject {
             TunnelConfiguration.profileKey: profileData,
             TunnelConfiguration.automaticFallbackKey: fallback
         ]
-        if let alternate = enrollments.values.first(where: { $0.profile.transport != profile.transport }) {
+        let alternate = enrollments.values.first(where: { $0.profile.transport != profile.transport })
+        if let alternate {
             providerConfiguration[TunnelConfiguration.alternateProfileKey] = try JSONEncoder().encode(alternate.profile)
             providerConfiguration[TunnelConfiguration.alternateCredentialKey] = alternate.reference
         }
@@ -267,11 +334,18 @@ final class VPNController: ObservableObject {
         if hasNewCredential {
             reference = try KeychainCredential.store(newCredential())
         } else if let previousReference {
+            guard !credentialReentryRequired else { throw CredentialError.reentryRequired }
             _ = try KeychainCredential.load(reference: previousReference)
             reference = previousReference
         } else {
             throw CredentialError.missing
         }
+
+        // With fallback the tunnel may carry traffic over either profile, so it gets the stricter
+        // routing of the two.
+        var policyProfiles = [profile]
+        if fallback, let alternate { policyProfiles.append(alternate.profile) }
+        let routing = TunnelRoutingPolicy(profiles: policyProfiles)
 
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
@@ -279,10 +353,10 @@ final class VPNController: ObservableObject {
         configuration.passwordReference = reference
         providerConfiguration[TunnelConfiguration.credentialKey] = reference
         configuration.providerConfiguration = providerConfiguration
-        configuration.includeAllNetworks = profile.highSecurity || profile.preventBypass
-        configuration.enforceRoutes = profile.blockLAN && !configuration.includeAllNetworks
-        configuration.excludeLocalNetworks = !profile.highSecurity && !profile.blockLAN
-        if profile.highSecurity {
+        configuration.includeAllNetworks = routing.includeAllNetworks
+        configuration.enforceRoutes = routing.enforceRoutes
+        configuration.excludeLocalNetworks = routing.excludeLocalNetworks
+        if routing.includeSystemServices {
             configuration.excludeAPNs = false
             configuration.excludeCellularServices = false
         }
@@ -317,6 +391,8 @@ final class VPNController: ObservableObject {
         savedAutomaticFallback = fallback
         automaticFallback = fallback
         autoConnectPaused = false
+        // The saved data no longer carries removed settings.
+        notice = nil
         apply(profile)
         try await manager.loadFromPreferences()
     }
@@ -335,6 +411,11 @@ final class VPNController: ObservableObject {
         return [connect, disconnect]
     }
 
+    nonisolated private static func isCuven(_ manager: NETunnelProviderManager) -> Bool {
+        (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+            == TunnelConfiguration.providerBundleIdentifier
+    }
+
     private static func credentialReference(in configuration: NETunnelProviderProtocol) -> Data? {
         configuration.passwordReference
             ?? configuration.providerConfiguration?[TunnelConfiguration.credentialKey] as? Data
@@ -351,7 +432,7 @@ final class VPNController: ObservableObject {
             wireGuard = nil
         }
         let encryptedDNS: EncryptedDNSProfile?
-        if highSecurity && useEncryptedDNS {
+        if strict && useEncryptedDNS {
             let text = encryptedDNSURL.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = URL(string: text) else { throw ProfileError.encryptedDNS }
             encryptedDNS = EncryptedDNSProfile(
@@ -360,12 +441,17 @@ final class VPNController: ObservableObject {
         } else {
             encryptedDNS = nil
         }
+        // The pin field is shown for HY2 and for the Cuven WG HTTPS/3 carrier only.
+        let pinApplies = transport == .hy2 || smartMode || (highSecurity && https3Camouflage)
+        let pin = certificatePin.trimmingCharacters(in: .whitespacesAndNewlines)
         return try VPNProfile(
             host: host, transport: transport, wireGuard: wireGuard, port: Int(port.trimmingCharacters(in: .whitespaces)) ?? 0,
             serverName: serverName, customDNSServers: Self.splitList(dns), useCustomDNS: useCustomDNS,
             autoConnect: autoConnect, requirePostQuantum: requirePostQuantum,
             blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
-            https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS
+            https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            smartMode: smartMode, certificatePin: (pinApplies && !pin.isEmpty) ? pin : nil,
+            experimentalShaping: experimentalShaping
         )
     }
 
@@ -402,6 +488,29 @@ final class VPNController: ObservableObject {
         text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
     }
 
+    /// Defaults for a protocol without a saved profile.
+    private func resetDraft(for selected: VPNTransport) {
+        host = ""
+        port = String(selected.defaultPort)
+        serverName = ""
+        dns = VPNProfile.defaultDNSServers.joined(separator: ", ")
+        tunnelAddresses = ""
+        peerPublicKey = ""
+        useCustomDNS = false
+        autoConnect = .off
+        requirePostQuantum = false
+        blockLAN = false
+        preventBypass = true
+        highSecurity = false
+        smartMode = false
+        https3Camouflage = false
+        certificatePin = ""
+        experimentalShaping = false
+        useEncryptedDNS = false
+        encryptedDNSURL = ""
+        encryptedDNSBootstrap = ""
+    }
+
     private func apply(_ profile: VPNProfile) {
         transport = profile.transport
         tunnelAddresses = profile.wireGuard?.tunnelAddresses.joined(separator: ", ") ?? ""
@@ -416,7 +525,10 @@ final class VPNController: ObservableObject {
         blockLAN = profile.blockLAN
         preventBypass = profile.preventBypass
         highSecurity = profile.highSecurity
+        smartMode = profile.smartMode
         https3Camouflage = profile.https3Camouflage
+        certificatePin = profile.certificatePin ?? ""
+        experimentalShaping = profile.experimentalShaping
         useEncryptedDNS = profile.encryptedDNS != nil
         encryptedDNSURL = profile.encryptedDNS?.url.absoluteString ?? ""
         encryptedDNSBootstrap = profile.encryptedDNS?.bootstrapServers.joined(separator: ", ") ?? ""

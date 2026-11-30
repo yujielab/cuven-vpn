@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -24,8 +25,6 @@ const (
 	defaultMTU      = 1280
 	maxPacketSize   = 65535 + header.IPv6MinimumSize
 	packetQueueSize = 256
-	tcpFlowLimit    = 96
-	udpFlowLimit    = 64
 	tcpBufferSize   = 64 << 10
 )
 
@@ -38,6 +37,7 @@ type Options struct {
 	// MTU must match the packet tunnel interface. Zero selects 1280.
 	MTU uint32
 	// BlockLAN rejects local TCP and UDP destinations before creating a relay.
+	// Destinations that IsAlwaysBlocked reports are rejected either way.
 	BlockLAN bool
 }
 
@@ -54,8 +54,11 @@ type Tunnel struct {
 	closeOnce sync.Once
 	flowMu    sync.Mutex
 	flows     sync.WaitGroup
-	tcpSlots  chan struct{}
-	udpSlots  chan struct{}
+	epoch     time.Time
+	limits    flowLimits
+	tcpFlows  flowPool
+	udpFlows  flowPool
+	dnsFlows  flowPool
 }
 
 type relayTransport struct {
@@ -77,6 +80,10 @@ func Open(ctx context.Context, client *hy2.Client, options Options) (*Tunnel, er
 }
 
 func open(ctx context.Context, relay relayTransport, options Options) (*Tunnel, error) {
+	return openWithLimits(ctx, relay, options, defaultFlowLimits)
+}
+
+func openWithLimits(ctx context.Context, relay relayTransport, options Options, limits flowLimits) (*Tunnel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -96,8 +103,11 @@ func open(ctx context.Context, relay relayTransport, options Options) (*Tunnel, 
 		ctx:   ctx, cancel: cancel,
 		stack: st, link: channel.New(packetQueueSize, options.MTU, ""), nic: st.NextNICID(),
 		blockLAN: options.BlockLAN,
-		tcpSlots: make(chan struct{}, tcpFlowLimit),
-		udpSlots: make(chan struct{}, udpFlowLimit),
+		epoch:    time.Now(),
+		limits:   limits,
+		tcpFlows: newFlowPool(limits.tcp, limits.tcpEvictIdle, limits.tcpEvictWait),
+		udpFlows: newFlowPool(limits.udp, 0, limits.udpEvictWait),
+		dnsFlows: newFlowPool(limits.dns, 0, limits.udpEvictWait),
 	}
 	if err := t.configure(); err != nil {
 		_ = t.Close()
@@ -213,26 +223,6 @@ func copyPacket(pkt *stack.PacketBuffer) []byte {
 		offset = 0
 	}
 	return out
-}
-
-func (t *Tunnel) beginFlow(slots chan struct{}) bool {
-	t.flowMu.Lock()
-	defer t.flowMu.Unlock()
-	if t.ctx.Err() != nil {
-		return false
-	}
-	select {
-	case slots <- struct{}{}:
-		t.flows.Add(1)
-		return true
-	default:
-		return false
-	}
-}
-
-func (t *Tunnel) endFlow(slots chan struct{}) {
-	<-slots
-	t.flows.Done()
 }
 
 // Close is safe to call concurrently and unblocks packet readers.

@@ -2,13 +2,14 @@ package tunnel
 
 import (
 	"encoding/binary"
+	"net/netip"
 
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
 
 // RejectPlainDNS reports whether strict DNS policy rejects an outbound packet.
-// It blocks conventional plaintext DNS and LLMNR ports and packets whose
-// transport cannot be classified safely.
+// It blocks conventional plaintext DNS and LLMNR ports, unicast traffic on the
+// multicast DNS port, and packets whose transport cannot be classified safely.
 func RejectPlainDNS(packet []byte) bool {
 	if len(packet) == 0 {
 		return true
@@ -16,6 +17,7 @@ func RejectPlainDNS(packet []byte) bool {
 
 	var protocol byte
 	var payload []byte
+	var multicast bool
 	version := packet[0] >> 4
 	switch version {
 	case 4:
@@ -31,6 +33,7 @@ func RejectPlainDNS(packet []byte) bool {
 			return true
 		}
 		protocol, payload = packet[9], packet[offset:]
+		multicast = netip.AddrFrom4([4]byte(packet[16:20])).IsMulticast()
 	case 6:
 		if len(packet) < header.IPv6MinimumSize ||
 			int(binary.BigEndian.Uint16(packet[4:6])) != len(packet)-header.IPv6MinimumSize {
@@ -41,6 +44,7 @@ func RejectPlainDNS(packet []byte) bool {
 		if !ok {
 			return true
 		}
+		multicast = netip.AddrFrom16([16]byte(packet[24:40])).IsMulticast()
 	default:
 		return true
 	}
@@ -67,8 +71,16 @@ func RejectPlainDNS(packet []byte) bool {
 	default:
 		return true
 	}
-	return plaintextDNSPort(binary.BigEndian.Uint16(payload[:2])) || plaintextDNSPort(binary.BigEndian.Uint16(payload[2:4]))
+	source, destination := binary.BigEndian.Uint16(payload[:2]), binary.BigEndian.Uint16(payload[2:4])
+	if plaintextDNSPort(source) || plaintextDNSPort(destination) {
+		return true
+	}
+	// Multicast DNS belongs on its link-local groups. Port 5353 sent to a
+	// unicast address carries a plaintext DNS query or answer off the device.
+	return !multicast && (source == multicastDNSPort || destination == multicastDNSPort)
 }
+
+const multicastDNSPort = 5353
 
 func ipv6Transport(protocol byte, payload []byte) (byte, []byte, bool) {
 	const maxExtensions = 8

@@ -3,44 +3,67 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
+const (
+	maxRelayKeys    = 32
+	maxKeyFileSize  = 64 << 10
+	credentialName  = "cuven-relay-key"
+	keyEnvironment  = "CUVEN_RELAY_KEY"
+	credentialsDirs = "CREDENTIALS_DIRECTORY"
+)
+
 type relayOptions struct {
-	listen      string
-	upstream    string
-	maxPeers    int
-	idle        time.Duration
-	version     int
-	https3      bool
-	certificate string
-	privateKey  string
+	listen        string
+	upstream      string
+	maxPeers      int
+	maxPeersPerIP int
+	idle          time.Duration
+	version       int
+	https3        bool
+	certificate   string
+	privateKey    string
+	decoyURL      string
+	decoyDir      string
+	tcpDecoy      bool
+	tcpDecoySet   bool
+	keyFile       string
+	generateKey   bool
 }
 
 func main() {
-	var opts relayOptions
-	flag.StringVar(&opts.listen, "listen", ":51821", "UDP listen address")
-	flag.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
-	flag.IntVar(&opts.maxPeers, "max-peers", 64, "maximum concurrent upstream sessions")
-	flag.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")
-	flag.IntVar(&opts.version, "envelope-version", 0, "envelope version (defaults to 1 for raw UDP and 2 for HTTPS/3)")
-	flag.BoolVar(&opts.https3, "https3", false, "serve Cuven v2 over HTTP/3 CONNECT-UDP")
-	flag.StringVar(&opts.certificate, "tls-cert", "", "certificate chain PEM for HTTPS/3")
-	flag.StringVar(&opts.privateKey, "tls-key", "", "certificate private key PEM for HTTPS/3")
-	flag.Parse()
-
+	opts, err := parseFlags(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		os.Exit(2) // The flag package has printed the error and usage.
+	}
+	if opts.generateKey {
+		if err := writeNewKey(os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, opts); err != nil {
@@ -48,23 +71,67 @@ func main() {
 	}
 }
 
+func parseFlags(args []string, output io.Writer) (relayOptions, error) {
+	var opts relayOptions
+	flags := flag.NewFlagSet("cuven-wg-relay", flag.ContinueOnError)
+	flags.SetOutput(output)
+	flags.StringVar(&opts.listen, "listen", ":51821", "UDP listen address; with -tcp-decoy also the TCP address")
+	flags.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
+	flags.IntVar(&opts.maxPeers, "max-peers", 64, "maximum concurrent upstream sessions")
+	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", 4, "maximum concurrent sessions or HTTPS/3 connections per IPv4 address or IPv6 /64")
+	flags.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")
+	flags.IntVar(&opts.version, "envelope-version", int(cuventransport.Version3),
+		"envelope version; 1 and 2 are deprecated and allowed only for raw UDP serving old clients")
+	flags.BoolVar(&opts.https3, "https3", false, "serve Cuven v3 over HTTP/3 CONNECT-UDP")
+	flags.StringVar(&opts.certificate, "tls-cert", "", "certificate chain PEM for HTTPS/3")
+	flags.StringVar(&opts.privateKey, "tls-key", "", "certificate private key PEM for HTTPS/3")
+	flags.StringVar(&opts.decoyURL, "decoy-url", "", "with -https3, reverse proxy other requests to this http or https origin")
+	flags.StringVar(&opts.decoyDir, "decoy-dir", "", "with -https3, serve other requests from this static file directory")
+	flags.BoolVar(&opts.tcpDecoy, "tcp-decoy", true, "with -https3, also serve the decoy over TLS on TCP at the -listen address")
+	flags.StringVar(&opts.keyFile, "key-file", "", "file with one standard base64 relay key per line (mode 0600 or stricter)")
+	flags.BoolVar(&opts.generateKey, "generate-key", false, "print a new random relay key and exit")
+	if err := flags.Parse(args); err != nil {
+		return opts, err
+	}
+	if flags.NArg() > 0 {
+		err := fmt.Errorf("unexpected argument %q", flags.Arg(0))
+		fmt.Fprintln(output, err)
+		flags.Usage()
+		return opts, err
+	}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "tcp-decoy" {
+			opts.tcpDecoySet = true
+		}
+	})
+	return opts, nil
+}
+
 func run(ctx context.Context, opts relayOptions) error {
 	version := opts.version
-	if version == 0 {
-		version = int(cuventransport.Version1)
+	switch version {
+	case int(cuventransport.Version3):
+	case int(cuventransport.Version1), int(cuventransport.Version2):
 		if opts.https3 {
-			version = int(cuventransport.Version2)
+			return errors.New("-https3 requires envelope version 3")
+		}
+	default:
+		return errors.New("-envelope-version must be 3, or 1 or 2 for old raw UDP clients")
+	}
+	if !opts.https3 {
+		if opts.certificate != "" || opts.privateKey != "" {
+			return errors.New("-tls-cert and -tls-key require -https3")
+		}
+		if opts.decoyURL != "" || opts.decoyDir != "" || (opts.tcpDecoySet && opts.tcpDecoy) {
+			return errors.New("-decoy-url, -decoy-dir and -tcp-decoy require -https3")
 		}
 	}
-	if version != int(cuventransport.Version1) && version != int(cuventransport.Version2) {
-		return errors.New("-envelope-version must be 1 or 2")
+	if opts.decoyURL != "" && opts.decoyDir != "" {
+		return errors.New("-decoy-url and -decoy-dir are mutually exclusive")
 	}
 
 	var tlsConfig *tls.Config
 	if opts.https3 {
-		if version != int(cuventransport.Version2) {
-			return errors.New("-https3 requires envelope version 2")
-		}
 		if opts.certificate == "" || opts.privateKey == "" {
 			return errors.New("-https3 requires -tls-cert and -tls-key")
 		}
@@ -73,14 +140,17 @@ func run(ctx context.Context, opts relayOptions) error {
 			return err
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
-	} else if opts.certificate != "" || opts.privateKey != "" {
-		return errors.New("-tls-cert and -tls-key require -https3")
 	}
 
-	key, err := decodeRelayKey(os.Getenv("CUVEN_RELAY_KEY"))
+	keys, err := loadRelayKeys(opts.keyFile, os.Getenv(keyEnvironment), os.Getenv(credentialsDirs))
 	if err != nil {
 		return err
 	}
+	defer func() {
+		for _, key := range keys {
+			clear(key)
+		}
+	}()
 	upstream, err := netip.ParseAddrPort(opts.upstream)
 	if err != nil || !upstream.Addr().Unmap().IsLoopback() || upstream.Port() == 0 {
 		return errors.New("-upstream requires a loopback IP address and port")
@@ -95,25 +165,175 @@ func run(ctx context.Context, opts relayOptions) error {
 	}
 
 	config := cuventransport.RelayConfig{
-		Key: key, Upstream: upstream, MaxPeers: opts.maxPeers, IdleTimeout: opts.idle,
-		Version: cuventransport.Version(version),
+		Keys: keys, Upstream: upstream, MaxPeers: opts.maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
+		IdleTimeout: opts.idle, Version: cuventransport.Version(version),
 	}
-	if opts.https3 {
-		log.Printf("Cuven WireGuard relay listening on %s using HTTPS/3 and envelope version 2", conn.LocalAddr())
-		return cuventransport.ServeHTTPS3Relay(ctx, conn, tlsConfig, config)
+	if !opts.https3 {
+		if version != int(cuventransport.Version3) {
+			log.Printf("warning: envelope version %d has no timestamp, a weaker replay defence and, for version 1, "+
+				"a cleartext marker; use it only until old clients are upgraded", version)
+		}
+		log.Printf("Cuven WireGuard relay listening on %s using raw UDP, envelope version %d and %d key(s)",
+			conn.LocalAddr(), version, len(keys))
+		return cuventransport.ServeRelay(ctx, conn, config)
 	}
-	log.Printf("Cuven WireGuard relay listening on %s using raw UDP and envelope version %d", conn.LocalAddr(), version)
-	return cuventransport.ServeRelay(ctx, conn, config)
+
+	https3 := cuventransport.HTTPS3Options{
+		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
+	}
+	udpPort := conn.LocalAddr().(*net.UDPAddr).Port
+	var tcp net.Listener
+	if opts.tcpDecoy {
+		host, _, err := net.SplitHostPort(opts.listen)
+		if err != nil {
+			conn.Close()
+			return err
+		}
+		tcp, err = net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(udpPort)))
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("-tcp-decoy: %w", err)
+		}
+	}
+	log.Printf("Cuven WireGuard relay listening on %s using HTTPS/3, envelope version 3 and %d key(s)", conn.LocalAddr(), len(keys))
+	if tcp == nil {
+		return cuventransport.ServeHTTPS3Relay(ctx, conn, tlsConfig, config, https3)
+	}
+	log.Printf("HTTPS decoy listening on TCP %s", tcp.Addr())
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, 2)
+	go func() { results <- cuventransport.ServeHTTPSDecoy(ctx, tcp, tlsConfig, https3, udpPort) }()
+	go func() { results <- cuventransport.ServeHTTPS3Relay(ctx, conn, tlsConfig, config, https3) }()
+	err = <-results
+	cancel()
+	if second := <-results; err == nil {
+		err = second
+	}
+	return err
 }
 
-func decodeRelayKey(value string) ([]byte, error) {
-	key, err := base64.StdEncoding.Strict().DecodeString(value)
+// loadRelayKeys merges the keys from the environment, a key file and a
+// systemd credential. Error messages never contain key material.
+func loadRelayKeys(keyFile, environment, credentialsDir string) ([][]byte, error) {
+	var keys [][]byte
+	if environment != "" {
+		key, err := decodeRelayKey([]byte(environment))
+		if err != nil {
+			return nil, errors.New(keyEnvironment + " must contain a 32-byte nonzero key in standard base64")
+		}
+		keys = append(keys, key)
+	}
+	if keyFile != "" {
+		fileKeys, err := readKeyFile(keyFile, 0o077)
+		if err != nil {
+			return nil, fmt.Errorf("-key-file: %w", err)
+		}
+		keys = append(keys, fileKeys...)
+	}
+	if credentialsDir != "" {
+		// systemd shows credentials as group-readable when it grants access
+		// with an ACL, so only access by others is refused here.
+		credentialKeys, err := readKeyFile(filepath.Join(credentialsDir, credentialName), 0o007)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("credential %s: %w", credentialName, err)
+		}
+		keys = append(keys, credentialKeys...)
+	}
+	var unique [][]byte
+	for _, key := range keys {
+		duplicate := false
+		for _, existing := range unique {
+			duplicate = duplicate || bytes.Equal(existing, key)
+		}
+		if !duplicate {
+			unique = append(unique, key)
+		}
+	}
+	if len(unique) == 0 {
+		return nil, errors.New("no relay key: set " + keyEnvironment + ", use -key-file or provide the " + credentialName + " credential")
+	}
+	if len(unique) > maxRelayKeys {
+		return nil, fmt.Errorf("at most %d relay keys are supported", maxRelayKeys)
+	}
+	return unique, nil
+}
+
+// readKeyFile reads one base64 key per line. Blank lines and text after '#'
+// are ignored. Files with any permission bit in forbidden are refused.
+func readKeyFile(path string, forbidden fs.FileMode) ([][]byte, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		key, err = base64.RawStdEncoding.Strict().DecodeString(value)
+		return nil, err
 	}
-	var zero [cuventransport.KeySize]byte
-	if err != nil || len(key) != cuventransport.KeySize || bytes.Equal(key, zero[:]) {
-		return nil, errors.New("CUVEN_RELAY_KEY must contain a 32-byte nonzero key in standard base64")
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
 	}
-	return key, nil
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("key file must be a regular file")
+	}
+	if info.Mode().Perm()&forbidden != 0 {
+		return nil, fmt.Errorf("key file mode %04o allows access by group or others; restrict it, for example with chmod 600",
+			info.Mode().Perm())
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxKeyFileSize+1))
+	defer clear(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxKeyFileSize {
+		return nil, errors.New("key file is too large")
+	}
+	var keys [][]byte
+	number := 0
+	for line := range bytes.Lines(data) {
+		number++
+		if comment := bytes.IndexByte(line, '#'); comment >= 0 {
+			line = line[:comment]
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		key, err := decodeRelayKey(line)
+		if err != nil {
+			return nil, fmt.Errorf("line %d is not a 32-byte nonzero key in standard base64", number)
+		}
+		keys = append(keys, key)
+		if len(keys) > maxRelayKeys {
+			return nil, fmt.Errorf("key file holds more than %d keys", maxRelayKeys)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("key file holds no keys")
+	}
+	return keys, nil
+}
+
+func decodeRelayKey(value []byte) ([]byte, error) {
+	var decoded [48]byte
+	defer clear(decoded[:])
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding.Strict(), base64.RawStdEncoding.Strict()} {
+		if encoding.DecodedLen(len(value)) > len(decoded) {
+			continue
+		}
+		n, err := encoding.Decode(decoded[:], value)
+		var zero [cuventransport.KeySize]byte
+		if err == nil && n == cuventransport.KeySize && !bytes.Equal(decoded[:n], zero[:]) {
+			return bytes.Clone(decoded[:n]), nil
+		}
+	}
+	return nil, errors.New("invalid relay key")
+}
+
+func writeNewKey(w io.Writer) error {
+	key := make([]byte, cuventransport.KeySize)
+	defer clear(key)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintln(w, base64.StdEncoding.EncodeToString(key))
+	return err
 }

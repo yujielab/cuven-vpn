@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -38,13 +37,23 @@ func destination(id stack.TransportEndpointID) netip.AddrPort {
 	return netip.AddrPortFrom(addr.Unmap(), id.LocalPort)
 }
 
+// rejectDestination applies the destination policy before any relay is opened.
+func (t *Tunnel) rejectDestination(address netip.Addr) bool {
+	return IsAlwaysBlocked(address) || (t.blockLAN && IsLocalDestination(address))
+}
+
 func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 	address := destination(request.ID())
-	if (t.blockLAN && IsLocalDestination(address.Addr())) || !t.beginFlow(t.tcpSlots) {
+	if t.rejectDestination(address.Addr()) {
 		request.Complete(t.ctx.Err() == nil)
 		return
 	}
-	defer t.endFlow(t.tcpSlots)
+	flow := t.beginFlow(&t.tcpFlows)
+	if flow == nil {
+		request.Complete(t.ctx.Err() == nil)
+		return
+	}
+	defer t.endFlow(flow)
 
 	var events waiter.Queue
 	endpoint, err := request.CreateEndpoint(&events)
@@ -55,7 +64,7 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 	local := gonet.NewTCPConn(&events, endpoint)
 	defer local.Close()
 
-	ctx, cancel := context.WithTimeout(t.ctx, tcpOpenTimeout)
+	ctx, cancel := context.WithTimeout(flow.ctx, tcpOpenTimeout)
 	remote, openErr := t.relay.openTCP(ctx, address.String())
 	cancel()
 	if openErr != nil {
@@ -63,15 +72,17 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 		return
 	}
 	defer remote.Close()
-	stop := context.AfterFunc(t.ctx, func() {
+	// Tunnel shutdown and eviction both reset the flow.
+	stop := context.AfterFunc(flow.ctx, func() {
 		endpoint.Abort()
 		_ = remote.Close()
 	})
 	defer stop()
+	flow.touch()
 
 	sends := make(chan error, 1)
-	go func() { sends <- copyTCP(remote, local) }()
-	if err := copyTCP(local, remote); err != nil {
+	go func() { sends <- copyTCP(remote, local, flow) }()
+	if err := copyTCP(local, remote, flow); err != nil {
 		endpoint.Abort()
 		_ = remote.Close()
 	}
@@ -80,10 +91,10 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 	}
 }
 
-func copyTCP(dst, src net.Conn) error {
+func copyTCP(dst, src net.Conn, flow *flow) error {
 	buf := tcpBuffers.Get().(*[16 << 10]byte)
 	defer tcpBuffers.Put(buf)
-	_, err := io.CopyBuffer(dst, src, buf[:])
+	_, err := io.CopyBuffer(dst, activityReader{reader: src, flow: flow}, buf[:])
 	if err == nil {
 		// Keep the read side alive after sending FIN on a split connection.
 		if half, ok := dst.(interface{ CloseWrite() error }); ok {
@@ -101,38 +112,40 @@ func copyTCP(dst, src net.Conn) error {
 
 func (t *Tunnel) forwardUDP(request *udp.ForwarderRequest) bool {
 	address := destination(request.ID())
-	if (t.blockLAN && IsLocalDestination(address.Addr())) || !t.beginFlow(t.udpSlots) {
+	if t.rejectDestination(address.Addr()) {
+		return false
+	}
+	pool, idle := &t.udpFlows, t.limits.udpIdle
+	if address.Port() == 53 {
+		pool, idle = &t.dnsFlows, t.limits.dnsIdle
+	}
+	flow := t.beginFlow(pool)
+	if flow == nil {
 		return false
 	}
 	session, err := t.relay.openUDP()
 	if err != nil {
-		t.endFlow(t.udpSlots)
+		t.endFlow(flow)
 		return false
 	}
 	var events waiter.Queue
 	endpoint, endpointErr := request.CreateEndpoint(&events)
 	if endpointErr != nil {
 		_ = session.Close()
-		t.endFlow(t.udpSlots)
+		t.endFlow(flow)
 		return false
 	}
 	endpoint.SocketOptions().SetReceiveBufferSize(udpSocketSize, false)
 	local := gonet.NewUDPConn(&events, endpoint)
-	go t.relayUDP(local, session, address)
+	go t.relayUDP(flow, local, session, address, idle)
 	return true
 }
 
 // Hysteria datagram sessions are scoped to one local UDP 4-tuple. This keeps
 // concurrent requests from the same device isolated and preserves DNS replies.
-func (t *Tunnel) relayUDP(local *gonet.UDPConn, session udpSession, address netip.AddrPort) {
-	defer t.endFlow(t.udpSlots)
-	defer session.Close()
-	defer local.Close()
-	ctx, cancel := context.WithCancel(t.ctx)
-	defer cancel()
-
-	started := time.Now()
-	var activity atomic.Int64
+func (t *Tunnel) relayUDP(flow *flow, local *gonet.UDPConn, session udpSession, address netip.AddrPort, idle time.Duration) {
+	defer t.endFlow(flow)
+	ctx := flow.ctx
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -147,22 +160,21 @@ func (t *Tunnel) relayUDP(local *gonet.UDPConn, session udpSession, address neti
 				continue
 			}
 			if _, err := local.Write(payload); err == nil {
-				activity.Store(int64(time.Since(started)))
+				flow.touch()
 			}
 		}
 	}()
+	// Eviction and tunnel shutdown cancel ctx. Closing the local socket
+	// unblocks the read below even if the session does not observe ctx.
+	stop := context.AfterFunc(ctx, func() { _ = local.Close() })
 
-	idle := udpIdleTimeout
-	if address.Port() == 53 {
-		idle = dnsIdleTimeout
-	}
-	_ = local.SetReadDeadline(started.Add(idle))
+	_ = local.SetReadDeadline(flow.idleDeadline(idle))
 	buf := make([]byte, udpBufferSize)
 	target := address.String()
 	for ctx.Err() == nil {
 		n, err := local.Read(buf)
 		if err == nil {
-			activity.Store(int64(time.Since(started)))
+			flow.touch()
 			// A lost or oversized datagram is isolated to this UDP write.
 			_ = session.Send(buf[:n], target)
 			continue
@@ -170,13 +182,16 @@ func (t *Tunnel) relayUDP(local *gonet.UDPConn, session udpSession, address neti
 		if !os.IsTimeout(err) {
 			break
 		}
-		deadline := started.Add(time.Duration(activity.Load()) + idle)
+		deadline := flow.idleDeadline(idle)
 		if time.Until(deadline) <= 0 {
 			break
 		}
 		_ = local.SetReadDeadline(deadline)
 	}
-	cancel()
+	stop()
+	flow.cancel()
 	_ = local.Close()
+	// Closing the session unblocks a Receive that does not observe ctx.
+	_ = session.Close()
 	<-readerDone
 }

@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testKey(value byte) []byte { return bytes.Repeat([]byte{value}, 32) }
+
+func encodedKey(value byte) string { return base64.StdEncoding.EncodeToString(testKey(value)) }
+
+func writeKeyFile(t *testing.T, mode os.FileMode, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "relay.keys")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestKeyFilePermissionCheck(t *testing.T) {
+	content := encodedKey(1) + "\n"
+	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o660, 0o666, 0o620, 0o602} {
+		_, err := readKeyFile(writeKeyFile(t, mode, content), 0o077)
+		if err == nil || !strings.Contains(err.Error(), "group or others") {
+			t.Fatalf("mode %04o: accepted a key file others can access: %v", mode, err)
+		}
+		if strings.Contains(err.Error(), encodedKey(1)) {
+			t.Fatal("error message contains key material")
+		}
+	}
+	for _, mode := range []os.FileMode{0o600, 0o400} {
+		keys, err := readKeyFile(writeKeyFile(t, mode, content), 0o077)
+		if err != nil || len(keys) != 1 || !bytes.Equal(keys[0], testKey(1)) {
+			t.Fatalf("mode %04o: %v", mode, err)
+		}
+	}
+	// Credentials may be group-readable through a systemd ACL, never world-readable.
+	if _, err := readKeyFile(writeKeyFile(t, 0o440, content), 0o007); err != nil {
+		t.Fatalf("group-readable credential refused: %v", err)
+	}
+	if _, err := readKeyFile(writeKeyFile(t, 0o444, content), 0o007); err == nil {
+		t.Fatal("world-readable credential accepted")
+	}
+	if _, err := readKeyFile(t.TempDir(), 0o077); err == nil {
+		t.Fatal("directory accepted as key file")
+	}
+}
+
+func TestKeyFileFormat(t *testing.T) {
+	raw := strings.TrimRight(encodedKey(3), "=")
+	content := "# relay keys\n\n" + encodedKey(1) + "\r\n  " + encodedKey(2) + "  # laptop\n" + raw + "\n#" + encodedKey(4) + "\n"
+	keys, err := readKeyFile(writeKeyFile(t, 0o600, content), 0o077)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 3 || !bytes.Equal(keys[0], testKey(1)) || !bytes.Equal(keys[1], testKey(2)) || !bytes.Equal(keys[2], testKey(3)) {
+		t.Fatalf("parsed %d keys", len(keys))
+	}
+	var many strings.Builder
+	for i := range 33 {
+		many.WriteString(encodedKey(byte(i+1)) + "\n")
+	}
+	secret := base64.StdEncoding.EncodeToString(testKey(9)[:31])
+	for name, content := range map[string]string{
+		"too many": many.String(),
+		"invalid":  encodedKey(1) + "\nnot-base64!\n",
+		"short":    secret + "\n",
+		"zero":     base64.StdEncoding.EncodeToString(make([]byte, 32)) + "\n",
+		"empty":    "# nothing\n\n",
+		"url safe": strings.NewReplacer("+", "-", "/", "_").Replace(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xfb}, 32))) + "\n",
+	} {
+		_, err := readKeyFile(writeKeyFile(t, 0o600, content), 0o077)
+		if err == nil {
+			t.Fatalf("%s: accepted invalid key file", name)
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("%s: error message contains key material", name)
+		}
+	}
+	if _, err := readKeyFile(writeKeyFile(t, 0o600, encodedKey(1)+"\n"+encodedKey(1)+"\n"), 0o077); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadRelayKeysMergesSources(t *testing.T) {
+	keyFile := writeKeyFile(t, 0o600, encodedKey(2)+"\n"+encodedKey(1)+"\n")
+	credentials := t.TempDir()
+	if err := os.WriteFile(filepath.Join(credentials, credentialName), []byte(encodedKey(3)+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := loadRelayKeys(keyFile, encodedKey(1), credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 3 || !bytes.Equal(keys[0], testKey(1)) || !bytes.Equal(keys[1], testKey(2)) || !bytes.Equal(keys[2], testKey(3)) {
+		t.Fatalf("merged %d keys", len(keys))
+	}
+	// A missing credential file is not an error.
+	if keys, err := loadRelayKeys("", encodedKey(1), t.TempDir()); err != nil || len(keys) != 1 {
+		t.Fatalf("missing credential: %d keys, %v", len(keys), err)
+	}
+	if _, err := loadRelayKeys("", "", t.TempDir()); err == nil {
+		t.Fatal("started without a key")
+	}
+	if _, err := loadRelayKeys("", "invalid", ""); err == nil || strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("invalid environment key: %v", err)
+	}
+	if err := os.Chmod(filepath.Join(credentials, credentialName), 0o404); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRelayKeys("", "", credentials); err == nil {
+		t.Fatal("accepted a world-readable credential")
+	}
+}
+
+func TestGenerateKey(t *testing.T) {
+	opts, err := parseFlags([]string{"-generate-key"}, io.Discard)
+	if err != nil || !opts.generateKey {
+		t.Fatalf("-generate-key not parsed: %v", err)
+	}
+	var first, second bytes.Buffer
+	if err := writeNewKey(&first); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNewKey(&second); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSuffix(first.String(), "\n")
+	if strings.Contains(line, "\n") || line == strings.TrimSuffix(second.String(), "\n") {
+		t.Fatal("generated keys are not single fresh lines")
+	}
+	key, err := decodeRelayKey([]byte(line))
+	if err != nil || len(key) != 32 {
+		t.Fatalf("generated key does not decode: %v", err)
+	}
+	// The generated key works as a key file line.
+	if keys, err := readKeyFile(writeKeyFile(t, 0o600, first.String()), 0o077); err != nil || !bytes.Equal(keys[0], key) {
+		t.Fatalf("generated key rejected by the key file reader: %v", err)
+	}
+}
+
+func TestFlagDefaultsAndValidation(t *testing.T) {
+	opts, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.version != 3 || !opts.tcpDecoy || opts.tcpDecoySet || opts.maxPeersPerIP != 4 {
+		t.Fatalf("unexpected defaults %+v", opts)
+	}
+	if _, err := parseFlags([]string{"extra"}, io.Discard); err == nil {
+		t.Fatal("accepted a positional argument")
+	}
+	t.Setenv(keyEnvironment, encodedKey(1))
+	t.Setenv(credentialsDirs, "")
+	for name, args := range map[string][]string{
+		"version 4":            {"-envelope-version", "4"},
+		"version 0":            {"-envelope-version", "0"},
+		"legacy over HTTPS/3":  {"-https3", "-envelope-version", "2", "-tls-cert", "c", "-tls-key", "k"},
+		"decoy without h3":     {"-decoy-url", "https://example.test"},
+		"dir without h3":       {"-decoy-dir", "/tmp"},
+		"tcp decoy without h3": {"-tcp-decoy"},
+		"both decoys":          {"-https3", "-decoy-url", "https://example.test", "-decoy-dir", "/tmp"},
+		"cert without h3":      {"-tls-cert", "c"},
+		"h3 without cert":      {"-https3"},
+		"public upstream":      {"-upstream", "192.0.2.1:51820", "-listen", "127.0.0.1:0"},
+	} {
+		opts, err := parseFlags(args, io.Discard)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := run(t.Context(), opts); err == nil {
+			t.Fatalf("%s: accepted invalid flags", name)
+		}
+	}
+}
+
+func TestRunStartsAndStops(t *testing.T) {
+	t.Setenv(keyEnvironment, "")
+	t.Setenv(credentialsDirs, "")
+	keyFile := writeKeyFile(t, 0o600, encodedKey(1)+"\n"+encodedKey(2)+"\n")
+	cert, key := writeCertificate(t)
+	for name, args := range map[string][]string{
+		"raw v3":     {"-listen", "127.0.0.1:0", "-key-file", keyFile},
+		"raw legacy": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-envelope-version", "1"},
+		"https3":     {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key},
+		"https3 udp": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key, "-tcp-decoy=false"},
+	} {
+		opts, err := parseFlags(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- run(ctx, opts) }()
+		select {
+		case err := <-done:
+			t.Fatalf("%s: relay stopped early: %v", name, err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: relay did not stop", name)
+		}
+	}
+}
+
+func writeCertificate(t *testing.T) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{"relay.test"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}

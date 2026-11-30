@@ -2,13 +2,17 @@
 package hy2
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -32,13 +36,19 @@ const (
 // Config separates the UDP endpoint from the TLS server identity. A nil RootCAs
 // uses the platform trust store. A zero receive rate asks for congestion control.
 type Config struct {
-	Address               string
-	Auth                  string
-	ServerName            string
-	RootCAs               *x509.CertPool
+	Address    string
+	Auth       string
+	ServerName string
+	RootCAs    *x509.CertPool
+	// CertificatePin, when set, is the SHA-256 digest of the DER encoding of
+	// the server's leaf certificate. It is checked in addition to, never
+	// instead of, chain and host name verification.
+	CertificatePin        []byte
 	ReceiveBytesPerSecond uint64
 	RequirePostQuantum    bool
 }
+
+var errCertificatePin = errors.New("server certificate does not match the pinned SHA-256 fingerprint")
 
 // Client owns one authenticated QUIC connection for all streams and sessions.
 type Client struct {
@@ -55,6 +65,9 @@ type Client struct {
 func Dial(ctx context.Context, config Config) (*Client, error) {
 	if err := validateAddress(config.Address); err != nil {
 		return nil, fmt.Errorf("server endpoint: %w", err)
+	}
+	if len(config.CertificatePin) != 0 && len(config.CertificatePin) != sha256.Size {
+		return nil, errors.New("certificate pin must be a 32-byte SHA-256 digest")
 	}
 	if len(config.Auth) == 0 || len(config.Auth) > 4096 {
 		return nil, errors.New("invalid Hysteria authentication credential length")
@@ -81,6 +94,11 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	}
 	if config.RequirePostQuantum {
 		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	}
+	if len(config.CertificatePin) != 0 {
+		// crypto/tls runs VerifyConnection after the normal chain and name
+		// checks, so the pin narrows trust and cannot widen it.
+		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(config.CertificatePin))
 	}
 	connection, err := dialQUIC(dialCtx, host, port, tlsConfig, &quic.Config{
 		EnableDatagrams:                true,
@@ -112,9 +130,31 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	return client, nil
 }
 
+func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
+	return func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errCertificatePin
+		}
+		digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+		if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
+			return errCertificatePin
+		}
+		return nil
+	}
+}
+
 func authenticate(ctx context.Context, connection *quic.Conn, config Config) (bool, error) {
 	// Bind the HTTP/3 request to the same connection as the raw streams and
 	// DATAGRAM frames. HTTP Datagram framing is deliberately left disabled.
+	//
+	// The raw client connection leaves server-initiated streams to us. The
+	// server's control stream is drained without being handed to the HTTP/3
+	// layer, so its SETTINGS are never parsed. Otherwise a server that sends
+	// SETTINGS_H3_DATAGRAM makes quic-go start its own ReceiveDatagram loop,
+	// which would take Hysteria UDP datagrams away from receiveDatagrams.
+	// Hysteria does not use HTTP/3 after authentication, so ignoring the
+	// server's HTTP/3 control frames (including GOAWAY) loses nothing.
+	go drainUniStreams(connection)
 	transport := http3.Transport{DisableCompression: true, MaxResponseHeaderBytes: 16 << 10}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, authURL, nil)
 	if err != nil {
@@ -123,7 +163,7 @@ func authenticate(ctx context.Context, connection *quic.Conn, config Config) (bo
 	request.Header.Set("Hysteria-Auth", config.Auth)
 	request.Header.Set("Hysteria-CC-RX", strconv.FormatUint(config.ReceiveBytesPerSecond, 10))
 	request.Header.Set("Hysteria-Padding", randomPadding(256, 2048))
-	response, err := transport.NewClientConn(connection).RoundTrip(request)
+	response, err := transport.NewRawClientConn(connection).RoundTrip(request)
 	if err != nil {
 		return false, fmt.Errorf("Hysteria authentication request: %w", err)
 	}
@@ -132,6 +172,20 @@ func authenticate(ctx context.Context, connection *quic.Conn, config Config) (bo
 		return false, fmt.Errorf("Hysteria authentication rejected (HTTP %d)", response.StatusCode)
 	}
 	return response.Header.Get("Hysteria-UDP") == "true", nil
+}
+
+// drainUniStreams reads and discards every unidirectional stream the server
+// opens, which keeps flow control moving without interpreting the data. The
+// QUIC config admits few concurrent unidirectional streams, and every read
+// ends when the connection closes.
+func drainUniStreams(connection *quic.Conn) {
+	for {
+		stream, err := connection.AcceptUniStream(connection.Context())
+		if err != nil {
+			return
+		}
+		go func() { _, _ = io.Copy(io.Discard, stream) }()
+	}
 }
 
 // OpenTCP opens a single proxy stream. The context covers stream establishment

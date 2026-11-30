@@ -86,4 +86,324 @@ final class VPNProfileTests: XCTestCase {
             tunnelAddresses: ["10.66.0.2/32", "10.66.0.3/32"], peerPublicKey: publicKey
         ).validated())
     }
+
+    func testNewProfilesPreventBypassByDefault() throws {
+        let profile = try VPNProfile(host: "203.0.113.2")
+        XCTAssertTrue(profile.preventBypass)
+        XCTAssertFalse(profile.smartMode)
+        XCTAssertFalse(profile.strict)
+        let routing = TunnelRoutingPolicy(profiles: [profile])
+        XCTAssertTrue(routing.includeAllNetworks)
+        XCTAssertFalse(routing.enforceRoutes)
+        XCTAssertTrue(routing.excludeLocalNetworks)
+        XCTAssertFalse(routing.includeSystemServices)
+        XCTAssertTrue(routing.satisfies(profile))
+    }
+
+    func testSmartModeForcesTheStrictestSettings() throws {
+        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", smartMode: true))
+        let hy2 = try VPNProfile(
+            host: "203.0.113.2", serverName: "edge.example.com", preventBypass: false,
+            smartMode: true, experimentalShaping: true
+        )
+        XCTAssertTrue(hy2.strict)
+        XCTAssertTrue(hy2.requirePostQuantum)
+        XCTAssertTrue(hy2.blocksLAN)
+        XCTAssertTrue(hy2.preventsBypass)
+        XCTAssertFalse(hy2.https3Camouflage)
+        XCTAssertFalse(hy2.experimentalShaping)
+
+        let wg = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443,
+            serverName: "relay.example.com", smartMode: true, experimentalShaping: true
+        )
+        XCTAssertTrue(wg.https3Camouflage)
+        XCTAssertTrue(wg.experimentalShaping)
+        XCTAssertFalse(wg.requirePostQuantum)
+        XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(wg)), wg)
+
+        let plainWG = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), experimentalShaping: true
+        )
+        XCTAssertFalse(plainWG.experimentalShaping)
+        XCTAssertFalse(plainWG.https3Camouflage)
+
+        let routing = TunnelRoutingPolicy(profiles: [wg])
+        XCTAssertTrue(routing.includeAllNetworks)
+        XCTAssertFalse(routing.excludeLocalNetworks)
+        XCTAssertTrue(routing.includeSystemServices)
+        XCTAssertTrue(routing.satisfies(wg))
+    }
+
+    func testCertificatePinIsNormalisedAndValidated() throws {
+        let pin = Array(repeating: "AB", count: 32).joined(separator: ":")
+        let normalised = String(repeating: "ab", count: 32)
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.2", certificatePin: pin).certificatePin, normalised)
+        XCTAssertNil(try VPNProfile(host: "203.0.113.2", certificatePin: " ").certificatePin)
+        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "a", count: 62)))
+        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "g", count: 64)))
+
+        // Cuven WG uses the pin only with the HTTPS/3 carrier.
+        let raw = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), certificatePin: pin)
+        XCTAssertNil(raw.certificatePin)
+        let https3 = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), serverName: "relay.example.com",
+            highSecurity: true, https3Camouflage: true, certificatePin: pin
+        )
+        XCTAssertEqual(https3.certificatePin, normalised)
+        XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(https3)), https3)
+    }
+
+    func testHY2ImportAcceptsCertificatePin() throws {
+        let pin = Array(repeating: "0F", count: 32).joined(separator: ":")
+        let result = try VPNProfile.importURI(
+            "hysteria2://secret@203.0.113.2:8443/?sni=edge.example.com&pinSHA256=\(pin)"
+        )
+        XCTAssertEqual(result.profile.certificatePin, String(repeating: "0f", count: 32))
+        XCTAssertEqual(result.profile.serverName, "edge.example.com")
+        XCTAssertEqual(result.credential, "secret")
+        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256=abcd"))
+        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256="))
+        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256=\(pin)&pinSHA256=\(pin)"))
+        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256=\(pin)&insecure=1"))
+    }
+
+    func testProfilesSavedBeforeSmartModeLoad() throws {
+        let profile = try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "1", count: 64))
+        let data = try JSONEncoder().encode(profile)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        fields.removeValue(forKey: "smartMode")
+        fields.removeValue(forKey: "certificatePin")
+        fields.removeValue(forKey: "experimentalShaping")
+        let decoded = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
+        XCTAssertFalse(decoded.smartMode)
+        XCTAssertNil(decoded.certificatePin)
+        XCTAssertFalse(decoded.experimentalShaping)
+        XCTAssertEqual(decoded.host, profile.host)
+        XCTAssertEqual(decoded.preventBypass, profile.preventBypass)
+    }
+
+    func testRemovedSettingsAreDetected() throws {
+        let profile = try VPNProfile(host: "203.0.113.2")
+        let current = try JSONEncoder().encode(profile)
+        XCTAssertFalse(VPNProfile.containsRemovedSettings(current))
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: current) as? [String: Any])
+        fields["blockAppUDP"] = true
+        let legacy = try JSONSerialization.data(withJSONObject: fields)
+        XCTAssertTrue(VPNProfile.containsRemovedSettings(legacy))
+        XCTAssertEqual(try VPNProfile.decode(legacy), profile)
+        XCTAssertFalse(VPNProfile.containsRemovedSettings(Data("not json".utf8)))
+    }
+
+    func testFallbackPairsSmartModeOnlyWithSmartMode() throws {
+        let normalHY2 = try VPNProfile(host: "203.0.113.2")
+        let normalWG = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 51821)
+        let smartHY2 = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let smartWG = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443, smartMode: true
+        )
+        let highHY2 = try VPNProfile(host: "203.0.113.2", highSecurity: true)
+        let strictPQ = try VPNProfile(host: "203.0.113.2", requirePostQuantum: true)
+        XCTAssertTrue(normalHY2.allowsFallback(to: normalWG))
+        XCTAssertTrue(normalWG.allowsFallback(to: normalHY2))
+        XCTAssertTrue(smartHY2.allowsFallback(to: smartWG))
+        XCTAssertTrue(smartWG.allowsFallback(to: smartHY2))
+        XCTAssertFalse(smartHY2.allowsFallback(to: normalWG))
+        XCTAssertFalse(normalHY2.allowsFallback(to: smartWG))
+        XCTAssertFalse(highHY2.allowsFallback(to: normalWG))
+        XCTAssertFalse(normalWG.allowsFallback(to: highHY2))
+        XCTAssertFalse(strictPQ.allowsFallback(to: normalWG))
+        XCTAssertFalse(normalHY2.allowsFallback(to: normalHY2))
+    }
+
+    func testRoutingPolicyUsesTheStricterOfBothProfiles() throws {
+        let open = try VPNProfile(host: "203.0.113.2", preventBypass: false)
+        let blocking = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 51821,
+            blockLAN: true, preventBypass: false
+        )
+        let openOnly = TunnelRoutingPolicy(profiles: [open])
+        XCTAssertFalse(openOnly.includeAllNetworks)
+        XCTAssertFalse(openOnly.enforceRoutes)
+        XCTAssertFalse(openOnly.satisfies(blocking))
+
+        let combined = TunnelRoutingPolicy(profiles: [open, blocking])
+        XCTAssertFalse(combined.includeAllNetworks)
+        XCTAssertTrue(combined.enforceRoutes)
+        XCTAssertFalse(combined.excludeLocalNetworks)
+        XCTAssertTrue(combined.satisfies(open))
+        XCTAssertTrue(combined.satisfies(blocking))
+
+        let bypass = try VPNProfile(host: "203.0.113.4")
+        let all = TunnelRoutingPolicy(profiles: [open, bypass, blocking])
+        XCTAssertTrue(all.includeAllNetworks)
+        XCTAssertFalse(all.enforceRoutes)
+        XCTAssertFalse(all.excludeLocalNetworks)
+        XCTAssertFalse(all.includeSystemServices)
+        XCTAssertTrue(all.satisfies(blocking))
+        XCTAssertFalse(TunnelRoutingPolicy(profiles: [open]).satisfies(bypass))
+
+        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        XCTAssertFalse(all.satisfies(smart))
+        XCTAssertTrue(TunnelRoutingPolicy(profiles: [open, smart]).satisfies(smart))
+    }
+
+    func testStrictProfilesUseHTTPSDNS() throws {
+        let smart = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", smartMode: true))
+        XCTAssertEqual(smart.dnsOverHTTPSURL?.absoluteString, TunnelNetworkPlan.cloudflareDNSOverHTTPS)
+        XCTAssertEqual(smart.dnsServers, TunnelNetworkPlan.cloudflareDNSServers)
+
+        let url = try XCTUnwrap(URL(string: "https://resolver.example.com/dns-query"))
+        let resolver = try EncryptedDNSProfile(url: url, bootstrapServers: ["203.0.113.53"]).validated()
+        let custom = try TunnelNetworkPlan(
+            profile: VPNProfile(host: "203.0.113.2", encryptedDNS: resolver, smartMode: true)
+        )
+        XCTAssertEqual(custom.dnsOverHTTPSURL, url)
+        XCTAssertEqual(custom.dnsServers, ["203.0.113.53"])
+
+        let high = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", highSecurity: true))
+        XCTAssertNotNil(high.dnsOverHTTPSURL)
+
+        let normal = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2"))
+        XCTAssertNil(normal.dnsOverHTTPSURL)
+        XCTAssertEqual(normal.dnsServers, VPNProfile.defaultDNSServers)
+    }
+
+    func testPlaceholderAddressesAreRandomPerPlan() throws {
+        let profile = try VPNProfile(host: "203.0.113.2")
+        var generator = SplitMix64(seed: 1)
+        let first = try TunnelNetworkPlan(profile: profile, using: &generator)
+        let second = try TunnelNetworkPlan(profile: profile, using: &generator)
+        XCTAssertNotEqual(first.interfaceIPv6, second.interfaceIPv6)
+        for plan in [first, second] {
+            let octets = plan.interfaceIPv4.host.split(separator: ".").compactMap { UInt8($0) }
+            XCTAssertEqual(octets.count, 4)
+            XCTAssertEqual(octets.first, 198)
+            XCTAssertTrue((18...19).contains(octets[1]))
+            XCTAssertTrue((1...254).contains(octets[3]))
+            XCTAssertEqual(plan.interfaceIPv4.prefix, 32)
+            XCTAssertTrue(VPNProfile.isIP(plan.interfaceIPv6.host))
+            XCTAssertTrue(plan.interfaceIPv6.host.hasPrefix("fd"))
+            XCTAssertEqual(plan.interfaceIPv6.prefix, 128)
+            XCTAssertEqual(plan.ipv4, plan.interfaceIPv4)
+            XCTAssertEqual(plan.ipv6, plan.interfaceIPv6)
+        }
+
+        var hosts = Set<String>()
+        for _ in 0..<8 {
+            hosts.insert(try TunnelNetworkPlan(profile: profile).interfaceIPv4.host)
+        }
+        XCTAssertGreaterThan(hosts.count, 1)
+
+        // A single-stack Cuven WG tunnel still routes the other family to a placeholder.
+        let wg = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 51821)
+        let plan = try TunnelNetworkPlan(profile: wg, using: &generator)
+        XCTAssertEqual(plan.ipv4?.host, "10.66.0.2")
+        XCTAssertEqual(plan.interfaceIPv4.host, "10.66.0.2")
+        XCTAssertNil(plan.ipv6)
+        XCTAssertTrue(plan.interfaceIPv6.host.hasPrefix("fd"))
+        XCTAssertEqual(plan.dnsServers, ["1.1.1.1"])
+    }
+
+    func testAdaptiveSelectorStoresDecayedCountsOnly() throws {
+        let suite = "dev.cuven.vpn.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let selector = AdaptiveTransportSelector(defaults: defaults)
+        selector.record(success: true, for: .hy2)
+        selector.record(success: true, for: .hy2)
+        selector.record(success: false, for: .cuvenWG)
+
+        let reloaded = AdaptiveTransportSelector(defaults: defaults)
+        let hy2 = reloaded.outcomes(for: .hy2)
+        XCTAssertEqual(hy2.successes, (0.9 + 1) * 0.9, accuracy: 1e-9)
+        XCTAssertEqual(hy2.failures, 0, accuracy: 1e-9)
+        let wg = reloaded.outcomes(for: .cuvenWG)
+        XCTAssertEqual(wg.successes, 0, accuracy: 1e-9)
+        XCTAssertEqual(wg.failures, 1, accuracy: 1e-9)
+
+        let stored = try XCTUnwrap(defaults.dictionary(forKey: AdaptiveTransportSelector.storageKey))
+        XCTAssertEqual(Set(stored.keys), Set(VPNTransport.allCases.map(\.rawValue)))
+        for value in stored.values {
+            XCTAssertEqual((value as? [Double])?.count, 2)
+        }
+
+        for _ in 0..<100 { selector.record(success: true, for: .hy2) }
+        XCTAssertLessThanOrEqual(selector.outcomes(for: .hy2).successes, AdaptiveTransportSelector.maximumCount)
+        XCTAssertLessThan(selector.outcomes(for: .cuvenWG).failures, 0.01)
+    }
+
+    func testAdaptiveSelectorPrefersTheTransportThatWorks() throws {
+        let suite = "dev.cuven.vpn.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let selector = AdaptiveTransportSelector(defaults: defaults)
+        var generator = SplitMix64(seed: 7)
+        XCTAssertNil(selector.choose(from: [], using: &generator))
+        XCTAssertEqual(selector.choose(from: [.hy2], using: &generator), .hy2)
+
+        for _ in 0..<20 {
+            selector.record(success: true, for: .cuvenWG)
+            selector.record(success: false, for: .hy2)
+        }
+        var wins = 0
+        for _ in 0..<200 {
+            if selector.choose(from: [.hy2, .cuvenWG], using: &generator) == .cuvenWG { wins += 1 }
+        }
+        XCTAssertGreaterThan(wins, 190)
+
+        // Without evidence both transports are explored.
+        let fresh = AdaptiveTransportSelector(defaults: try XCTUnwrap(UserDefaults(suiteName: suite + ".empty")))
+        defer { UserDefaults().removePersistentDomain(forName: suite + ".empty") }
+        var picks = Set<VPNTransport>()
+        for _ in 0..<50 {
+            if let pick = fresh.choose(from: [.hy2, .cuvenWG], using: &generator) { picks.insert(pick) }
+        }
+        XCTAssertEqual(picks.count, 2)
+    }
+
+    func testBetaSamplesStayInRangeAndMatchTheMean() {
+        var generator = SplitMix64(seed: 3)
+        var total = 0.0
+        let count = 4000
+        for _ in 0..<count {
+            let sample = AdaptiveTransportSelector.sampleBeta(alpha: 3, beta: 1, using: &generator)
+            XCTAssertTrue((0...1).contains(sample))
+            total += sample
+        }
+        XCTAssertEqual(total / Double(count), 0.75, accuracy: 0.02)
+    }
+
+    func testRemoveAllDeletesStoredCredentials() throws {
+        let reference: Data
+        do {
+            reference = try KeychainCredential.store("cuven-test-credential")
+        } catch CredentialError.keychain(let status) {
+            throw XCTSkip("The test host has no keychain access (\(status)).")
+        }
+        try KeychainCredential.removeAll()
+        XCTAssertThrowsError(try KeychainCredential.load(reference: reference))
+    }
+
+    private static func peer() throws -> WireGuardProfile {
+        let key = Data(repeating: 1, count: 32).base64EncodedString()
+        return try WireGuardProfile(tunnelAddresses: ["10.66.0.2/32"], peerPublicKey: key).validated()
+    }
+}
+
+/// Deterministic generator for reproducible tests.
+private struct SplitMix64: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
 }

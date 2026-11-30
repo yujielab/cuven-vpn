@@ -12,8 +12,8 @@ func TestEnvelopeAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(packet) != MaxDatagramSize {
-		t.Fatalf("envelope size = %d, want %d", len(packet), MaxDatagramSize)
+	if len(packet) != MaxPayloadSize+Overhead || len(packet) > MaxDatagramSize {
+		t.Fatalf("envelope size = %d, want %d", len(packet), MaxPayloadSize+Overhead)
 	}
 	buf := make([]byte, 1, MaxPayloadSize+1)
 	buf[0] = 0x21
@@ -69,9 +69,10 @@ func TestEnvelopeBoundsAndProbeDirections(t *testing.T) {
 	}
 }
 
+// testCodec returns a version 1 codec.
 func testCodec(t *testing.T, value byte) *Codec {
 	t.Helper()
-	codec, err := NewCodec(bytes.Repeat([]byte{value}, KeySize))
+	codec, err := NewCodecVersion(bytes.Repeat([]byte{value}, KeySize), Version1)
 	if err != nil {
 		t.Fatal(err)
 	}

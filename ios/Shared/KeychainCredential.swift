@@ -51,6 +51,19 @@ enum KeychainCredential {
         SecItemDelete(query(for: reference) as CFDictionary)
     }
 
+    /// Deletes every Cuven credential item in all access groups this process can reach, including
+    /// items orphaned by an earlier configuration.
+    static func removeAll() throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw CredentialError.keychain(status)
+        }
+    }
+
     private static func query(for reference: Data) -> [String: Any] {
         [kSecValuePersistentRef as String: reference]
     }
@@ -64,12 +77,14 @@ enum KeychainCredential {
 enum CredentialError: LocalizedError {
     case missing
     case keychain(OSStatus)
+    case reentryRequired
 
     var errorDescription: String? {
         switch self {
         case .missing: "找不到连接凭据，请重新输入。"
         case .keychain(let status) where status == errSecItemNotFound: "找不到连接凭据，请重新输入。"
         case .keychain(let status): "无法访问连接凭据（\(status)）。"
+        case .reentryRequired: "服务器地址、端口或 TLS 服务器名称已更改。请重新输入 HY2 连接凭据，已保存的凭据不会发往新的服务器。"
         }
     }
 }

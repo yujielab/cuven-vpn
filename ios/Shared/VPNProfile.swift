@@ -34,8 +34,19 @@ struct VPNProfile: Codable, Sendable, Equatable {
     let highSecurity: Bool
     let https3Camouflage: Bool
     let encryptedDNS: EncryptedDNSProfile?
+    let smartMode: Bool
+    /// Lowercase hex SHA-256 of the server's leaf certificate (DER), checked in addition to normal
+    /// certificate verification. Used by HY2 and by the Cuven WG HTTPS/3 carrier.
+    let certificatePin: String?
+    let experimentalShaping: Bool
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
+
+    /// High-security and smart mode share one policy: numeric server IP, HTTPS DNS, all-network
+    /// routing with LAN blocking, and the strict packet policy in the core.
+    var strict: Bool { highSecurity || smartMode }
+    var blocksLAN: Bool { blockLAN || strict }
+    var preventsBypass: Bool { preventBypass || strict }
 
     static let defaultDNSServers = ["1.1.1.1", "2606:4700:4700::1111"]
 
@@ -50,17 +61,20 @@ struct VPNProfile: Codable, Sendable, Equatable {
         autoConnect: AutoConnect = .off,
         requirePostQuantum: Bool = false,
         blockLAN: Bool = false,
-        preventBypass: Bool = false,
+        preventBypass: Bool = true,
         highSecurity: Bool = false,
         https3Camouflage: Bool = false,
-        encryptedDNS: EncryptedDNSProfile? = nil
+        encryptedDNS: EncryptedDNSProfile? = nil,
+        smartMode: Bool = false,
+        certificatePin: String? = nil,
+        experimentalShaping: Bool = false
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isHost(host), (1...65535).contains(port) else {
             throw ProfileError.endpoint
         }
-        if highSecurity && !Self.isIP(host) { throw ProfileError.numericSecurityEndpoint }
+        if (highSecurity || smartMode) && !Self.isIP(host) { throw ProfileError.numericSecurityEndpoint }
         if let serverName, !serverName.isEmpty, !Self.isHost(serverName) {
             throw ProfileError.serverName
         }
@@ -78,12 +92,17 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.customDNSServers = useCustomDNS ? customDNSServers : Self.defaultDNSServers
         self.useCustomDNS = useCustomDNS
         self.autoConnect = autoConnect
-        self.requirePostQuantum = transport == .hy2 && requirePostQuantum
+        self.requirePostQuantum = transport == .hy2 && (requirePostQuantum || smartMode)
         self.blockLAN = blockLAN
         self.preventBypass = preventBypass
         self.highSecurity = highSecurity
-        self.https3Camouflage = highSecurity && transport == .cuvenWG && https3Camouflage
+        self.smartMode = smartMode
+        let https3 = transport == .cuvenWG && (smartMode || (highSecurity && https3Camouflage))
+        self.https3Camouflage = https3
         self.encryptedDNS = try encryptedDNS?.validated()
+        let pin = try certificatePin.flatMap(Self.normalizedCertificatePin)
+        self.certificatePin = (transport == .hy2 || https3) ? pin : nil
+        self.experimentalShaping = smartMode && transport == .cuvenWG && experimentalShaping
     }
 
     var endpoint: String {
@@ -93,6 +112,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
+        case smartMode, certificatePin, experimentalShaping
     }
 
     init(from decoder: any Decoder) throws {
@@ -111,12 +131,53 @@ struct VPNProfile: Codable, Sendable, Equatable {
             preventBypass: saved.decode(Bool.self, forKey: .preventBypass),
             highSecurity: saved.decodeIfPresent(Bool.self, forKey: .highSecurity) ?? false,
             https3Camouflage: saved.decodeIfPresent(Bool.self, forKey: .https3Camouflage) ?? false,
-            encryptedDNS: saved.decodeIfPresent(EncryptedDNSProfile.self, forKey: .encryptedDNS)
+            encryptedDNS: saved.decodeIfPresent(EncryptedDNSProfile.self, forKey: .encryptedDNS),
+            smartMode: saved.decodeIfPresent(Bool.self, forKey: .smartMode) ?? false,
+            certificatePin: saved.decodeIfPresent(String.self, forKey: .certificatePin),
+            experimentalShaping: saved.decodeIfPresent(Bool.self, forKey: .experimentalShaping) ?? false
         )
     }
 
     static func decode(_ data: Data) throws -> Self {
         try JSONDecoder().decode(Self.self, from: data)
+    }
+
+    /// Whether saved profile data still carries a setting that later versions removed. Build
+    /// 935c410 stored "blockAppUDP"; the decoder now ignores it, so the app tells the user once.
+    static func containsRemovedSettings(_ data: Data) -> Bool {
+        guard let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return fields["blockAppUDP"] != nil
+    }
+
+    /// Whether a tunnel started from this profile may also use `alternate`.
+    func allowsFallback(to alternate: VPNProfile) -> Bool {
+        Self.allowsFallback(
+            transport: transport, smartMode: smartMode, highSecurity: highSecurity,
+            requirePostQuantum: requirePostQuantum, to: alternate
+        )
+    }
+
+    /// Smart mode pairs only with smart mode, so both profiles keep the strictest settings.
+    /// High-security and strict post-quantum HY2 stay on their own protocol, and a normal profile
+    /// never falls back to a high-security or smart one.
+    static func allowsFallback(
+        transport: VPNTransport, smartMode: Bool, highSecurity: Bool, requirePostQuantum: Bool,
+        to alternate: VPNProfile
+    ) -> Bool {
+        guard alternate.transport != transport else { return false }
+        if smartMode || alternate.smartMode { return smartMode && alternate.smartMode }
+        return !highSecurity && !requirePostQuantum && !alternate.highSecurity
+    }
+
+    /// Accepts 64 hex digits with optional colons or whitespace. Returns nil for an empty value.
+    static func normalizedCertificatePin(_ text: String) throws -> String? {
+        let digits = text.filter { $0 != ":" && !$0.isWhitespace }.lowercased()
+        guard !digits.isEmpty else { return nil }
+        guard digits.utf8.count == 64,
+              digits.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw ProfileError.certificatePin
+        }
+        return digits
     }
 
     static func importURI(_ text: String) throws -> (profile: Self, credential: String) {
@@ -128,6 +189,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
             throw ProfileError.uri
         }
         var serverName: String?
+        var certificatePin: String?
         var visited = Set<String>()
         for item in components.queryItems ?? [] {
             guard visited.insert(item.name).inserted else { throw ProfileError.uri }
@@ -135,6 +197,11 @@ struct VPNProfile: Codable, Sendable, Equatable {
             case "sni":
                 guard let value = item.value, !value.isEmpty else { throw ProfileError.serverName }
                 serverName = value
+            case "pinSHA256":
+                guard let value = item.value, let pin = try Self.normalizedCertificatePin(value) else {
+                    throw ProfileError.certificatePin
+                }
+                certificatePin = pin
             case "insecure" where item.value == "0":
                 break
             default:
@@ -144,7 +211,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
         guard let user = components.user else { throw ProfileError.credential }
         let credential = components.password.map { user + ":" + $0 } ?? user
         try validateCredential(credential)
-        return (try Self(host: host, port: components.port ?? 443, serverName: serverName), credential)
+        let profile = try Self(
+            host: host, port: components.port ?? 443, serverName: serverName, certificatePin: certificatePin
+        )
+        return (profile, credential)
     }
 
     static func validateCredential(_ credential: String) throws {
@@ -297,6 +367,7 @@ enum ProfileError: LocalizedError {
     case wireGuard
     case numericSecurityEndpoint
     case encryptedDNS
+    case certificatePin
 
     var errorDescription: String? {
         switch self {
@@ -306,8 +377,9 @@ enum ProfileError: LocalizedError {
         case .uri: "请输入有效的 hysteria2:// 或 hy2:// 链接。"
         case .unsupportedURI: "此链接含有首版未支持的参数。请使用标准 HY2 和受信任的 TLS 证书。"
         case .credential: "请输入有效的连接凭据。"
-        case .numericSecurityEndpoint: "高安全模式需要填写服务器 IPv4 或 IPv6 地址。HY2 的证书域名可以填在 TLS 设置。"
+        case .numericSecurityEndpoint: "高安全模式和智能模式需要填写服务器 IPv4 或 IPv6 地址。证书域名可以在连接设置中单独填写。"
         case .encryptedDNS: "请填写 HTTPS DNS 的完整 URL，以及一到四个解析器 IPv4 或 IPv6 地址。"
+        case .certificatePin: "证书 SHA-256 指纹应为 64 位十六进制字符，可用冒号分隔。"
         case .wireGuard: "请检查 Cuven WG 密钥和隧道地址。密钥应为 Base64 编码的 32 字节，隧道地址需包含前缀长度。"
         }
     }

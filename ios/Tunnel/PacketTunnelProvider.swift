@@ -4,8 +4,21 @@ import NetworkExtension
 import CuvenCore
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
+    private enum FailureReason {
+        /// Starting the engine failed or timed out.
+        case attempt
+        /// An established connection stopped working.
+        case dropped
+        /// The system rejected new network settings for a switched transport.
+        case settings
+        /// The physical network changed; not a transport failure.
+        case pathChanged
+    }
+
     private let state = DispatchQueue(label: "dev.cuven.vpn.state", qos: .userInitiated)
     private let worker = DispatchQueue(label: "dev.cuven.vpn.core", qos: .userInitiated, attributes: .concurrent)
+    /// Stores only per-transport outcome counts in the extension's own defaults.
+    private let selector = AdaptiveTransportSelector()
     private var session: Session?
     private var packetReadPending = false
 
@@ -62,30 +75,39 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             throw TunnelFailure.configuration
         }
         let profile = try VPNProfile.decode(profileData)
-        if profile.highSecurity {
-            guard configuration.includeAllNetworks, !configuration.excludeLocalNetworks,
-                  !configuration.excludeAPNs, !configuration.excludeCellularServices else {
-                throw TunnelFailure.strictRouting
-            }
-        }
-        let primary = try ConnectionProfile(profile: profile, reference: credential)
+        let routing = TunnelRoutingPolicy(
+            includeAllNetworks: configuration.includeAllNetworks,
+            enforceRoutes: configuration.enforceRoutes,
+            excludeLocalNetworks: configuration.excludeLocalNetworks,
+            includeSystemServices: !configuration.excludeAPNs && !configuration.excludeCellularServices
+        )
+        guard routing.satisfies(profile) else { throw TunnelFailure.strictRouting }
+        var primary = try ConnectionProfile(profile: profile, reference: credential)
         var alternate: ConnectionProfile?
         if values[TunnelConfiguration.automaticFallbackKey] as? Bool == true,
-           !profile.highSecurity, !profile.requirePostQuantum,
            let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data,
            let reference = values[TunnelConfiguration.alternateCredentialKey] as? Data,
            let alternateProfile = try? VPNProfile.decode(alternateData),
-           !alternateProfile.highSecurity, alternateProfile.transport != profile.transport {
+           profile.allowsFallback(to: alternateProfile),
+           // A configuration saved before both profiles shared one routing policy starts without fallback.
+           routing.satisfies(alternateProfile) {
             alternate = try? ConnectionProfile(profile: alternateProfile, reference: reference)
         }
-        let session = Session(primary: primary, alternate: alternate, completion: completionHandler)
+        // Smart mode only pairs with smart mode, so both profiles share the same strict policy.
+        let adaptive = profile.smartMode && alternate != nil
+        if adaptive, let other = alternate,
+           selector.choose(from: [primary.profile.transport, other.profile.transport]) == other.profile.transport {
+            alternate = primary
+            primary = other
+        }
+        let session = Session(primary: primary, alternate: alternate, adaptive: adaptive, completion: completionHandler)
         self.session = session
         resolve(session)
     }
 
     private func resolve(_ session: Session) {
         let profile = session.current.profile
-        if profile.highSecurity {
+        if profile.strict {
             session.endpoints = [profile.endpoint]
             connect(session)
             return
@@ -96,7 +118,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.state.async {
                 guard self.session === session else { return }
                 guard !resolved.isEmpty else {
-                    self.tryFallback(session, failure: .resolution)
+                    self.resolutionFailed(session)
                     return
                 }
                 session.endpoints = Array(resolved.prefix(endpointLimit))
@@ -105,33 +127,49 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func tryFallback(_ session: Session, failure: TunnelFailure) {
-        guard let alternate = session.alternate else {
-            terminate(session, failure: failure)
+    private func resolutionFailed(_ session: Session) {
+        guard session.routesInstalled else {
+            tryFallback(session, failure: .resolution)
             return
         }
-        session.alternate = nil
-        session.current = alternate
-        session.endpoints = []
-        session.nextEndpoint = 0
+        reasserting = true
+        session.failedReconnects += 1
+        scheduleReconnect(session)
+    }
+
+    /// Startup only: try the other profile once before reporting the failure.
+    private func tryFallback(_ session: Session, failure: TunnelFailure) {
+        guard session.hasStartupFallback else {
+            failStart(session, failure: failure)
+            return
+        }
+        session.fallbackUsed = true
+        session.swapProfiles()
         resolve(session)
     }
 
     private func connect(_ session: Session) {
-        let instance: MobileEngine? = MobileNewEngine()
-        guard let engine = instance else {
-            terminate(session, failure: .connection)
+        guard !session.endpoints.isEmpty else {
+            resolve(session)
             return
+        }
+        if let previous = session.takeEngine() {
+            worker.async { previous.stop() }
         }
         let endpoint = session.endpoints[session.nextEndpoint % session.endpoints.count]
         session.nextEndpoint += 1
+        let instance: MobileEngine? = MobileNewEngine()
+        guard let engine = instance else {
+            connectionFailed(session, reason: .attempt)
+            return
+        }
         session.engine = engine
-        if !session.routesInstalled && (session.nextEndpoint < session.endpoints.count || session.alternate != nil) {
+        if session.hasStartupFallback || (!session.routesInstalled && session.nextEndpoint < session.endpoints.count) {
             let deadline = DispatchWorkItem { [weak self, weak session, weak engine] in
                 guard let self, let session, let engine, self.session === session, session.engine === engine else {
                     return
                 }
-                self.connectionFailed(session)
+                self.connectionFailed(session, reason: .attempt)
             }
             session.attemptDeadline = deadline
             state.asyncAfter(deadline: .now() + .seconds(8), execute: deadline)
@@ -147,11 +185,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         endpoint,
                         auth: password,
                         serverName: connection.profile.serverName ?? connection.profile.host,
+                        certificatePin: connection.profile.certificatePin ?? "",
                         receiveBytesPerSecond: 0,
                         mtu: Int64(TunnelConfiguration.mtu),
                         requirePostQuantum: connection.profile.requirePostQuantum,
                         blockLAN: blockLAN,
-                        highSecurity: connection.profile.highSecurity
+                        highSecurity: connection.profile.strict
                     )
                 case .wireGuard(let keys, let peerPublicKey):
                     try engine.startWireGuard(
@@ -162,9 +201,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         transportKey: keys.relayKey,
                         mtu: Int64(TunnelConfiguration.mtu),
                         blockLAN: blockLAN,
-                        camouflage: connection.profile.highSecurity,
+                        highSecurity: connection.profile.strict,
                         https3: connection.profile.https3Camouflage,
-                        serverName: connection.profile.serverName ?? connection.profile.host
+                        serverName: connection.profile.serverName ?? connection.profile.host,
+                        certificatePin: connection.profile.certificatePin ?? "",
+                        shaping: connection.profile.experimentalShaping ? 1 : 0
                     )
                 }
                 connected = true
@@ -175,26 +216,55 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard self.session === session, session.engine === engine else { return }
                 session.clearAttemptDeadline()
                 guard connected else {
-                    self.connectionFailed(session)
+                    self.connectionFailed(session, reason: .attempt)
                     return
                 }
                 // Reuse the address that worked, and alternate addresses if reconnect fails.
                 session.nextEndpoint -= 1
-                if session.routesInstalled {
+                if session.adaptive {
+                    self.selector.record(success: true, for: connection.profile.transport)
+                }
+                if session.appliedTransport == connection.profile.transport {
                     self.activate(session, engine: engine)
                 } else {
-                    self.installRoutes(session, engine: engine)
+                    self.applyNetworkSettings(session, engine: engine)
                 }
             }
         }
     }
 
-    private func installRoutes(_ session: Session, engine: MobileEngine) {
+    /// Installs the routes on the first connection, and replaces the addresses and DNS in place when
+    /// smart mode switches transport. Settings are never cleared while the tunnel runs.
+    private func applyNetworkSettings(_ session: Session, engine: MobileEngine) {
+        let transport = session.current.profile.transport
+        let settings = Self.networkSettings(for: session.current.plan)
+        setTunnelNetworkSettings(settings) { error in
+            self.state.async {
+                guard self.session === session, session.engine === engine else { return }
+                guard error == nil else {
+                    if session.routesInstalled {
+                        // The previous settings stay in place and keep traffic in the tunnel.
+                        self.connectionFailed(session, reason: .settings)
+                    } else {
+                        self.failStart(session, failure: .settings)
+                    }
+                    return
+                }
+                session.appliedTransport = transport
+                if !session.routesInstalled {
+                    session.routesInstalled = true
+                    self.startPathMonitor(session)
+                }
+                self.activate(session, engine: engine)
+            }
+        }
+    }
+
+    private static func networkSettings(for plan: TunnelNetworkPlan) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         // Route both families so unsupported traffic cannot escape a single-stack tunnel.
-        let plan = session.current.plan
-        let v4 = plan.ipv4 ?? TunnelNetworkPlan.placeholderIPv4
-        let v6 = plan.ipv6 ?? TunnelNetworkPlan.placeholderIPv6
+        let v4 = plan.interfaceIPv4
+        let v6 = plan.interfaceIPv6
         let ipv4 = NEIPv4Settings(addresses: [v4.host], subnetMasks: [v4.ipv4Mask])
         ipv4.includedRoutes = [.default()]
         settings.ipv4Settings = ipv4
@@ -216,22 +286,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         dns.matchDomainsNoSearch = true
         settings.dnsSettings = dns
         settings.mtu = NSNumber(value: TunnelConfiguration.mtu)
-        setTunnelNetworkSettings(settings) { error in
-            self.state.async {
-                guard self.session === session, session.engine === engine else { return }
-                guard error == nil else {
-                    self.terminate(session, failure: .settings)
-                    return
-                }
-                session.routesInstalled = true
-                self.startPathMonitor(session)
-                self.activate(session, engine: engine)
-            }
-        }
+        return settings
     }
 
     private func activate(_ session: Session, engine: MobileEngine) {
-        session.alternate = nil
+        if !session.adaptive {
+            // Normal fallback only applies at startup; release the unused profile's secrets.
+            session.alternate = nil
+        }
         session.ready = true
         session.connectedAt = .now()
         reasserting = false
@@ -269,7 +331,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             do {
                 try engine.writeBatch(batch)
             } catch {
-                connectionFailed(session)
+                connectionFailed(session, reason: .dropped)
                 return
             }
         }
@@ -281,28 +343,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.state.async {
                 guard self.session === session, session.engine === engine else { return }
                 guard let batch else {
-                    self.connectionFailed(session)
+                    self.connectionFailed(session, reason: .dropped)
                     return
                 }
-                if let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) {
-                    _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
-                } else {
-                    if session.current.profile.highSecurity {
-                        self.connectionFailed(session)
-                    } else {
-                        self.terminate(session, failure: .packetFormat)
-                    }
+                guard let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) else {
+                    // A malformed batch restarts the engine; the routes stay installed.
+                    self.connectionFailed(session, reason: .dropped)
                     return
                 }
+                _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
                 self.readFromCore(session, engine: engine)
             }
         }
     }
 
-    private func connectionFailed(_ session: Session) {
+    private func connectionFailed(_ session: Session, reason: FailureReason) {
+        let transport = session.current.profile.transport
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
-        if !session.routesInstalled {
+        if reason == .attempt && session.adaptive {
+            selector.record(success: false, for: transport)
+        }
+        guard session.routesInstalled else {
             if session.nextEndpoint < session.endpoints.count {
                 connect(session)
             } else {
@@ -311,9 +373,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
+        // Fail closed in every mode: keep the routes, drop traffic and retry until the user disconnects.
         reasserting = true
-        if let connectedAt = session.connectedAt, .now() >= connectedAt + .seconds(30) {
+        var stable = false
+        if let connectedAt = session.connectedAt, DispatchTime.now() >= connectedAt + .seconds(30) {
+            stable = true
+        }
+        if stable {
             session.reconnectAttempts = 0
+            session.failedReconnects = 0
+        } else if reason != .pathChanged {
+            session.failedReconnects += 1
         }
         session.connectedAt = nil
         scheduleReconnect(session)
@@ -347,12 +417,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
             guard !previous.available || switchedInterface else { return }
             session.reconnectAttempts = 0
+            session.failedReconnects = 0
         }
 
         session.pendingRetry?.cancel()
         session.pendingRetry = nil
         if session.engine != nil {
-            connectionFailed(session)
+            connectionFailed(session, reason: .pathChanged)
         } else {
             scheduleReconnect(session)
         }
@@ -360,32 +431,46 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func scheduleReconnect(_ session: Session) {
         guard session.path?.available != false, session.pendingRetry == nil else { return }
-        guard session.current.profile.highSecurity || session.reconnectAttempts < 3 else {
-            terminate(session, failure: .disconnected)
-            return
-        }
         let delay = min(1 << session.reconnectAttempts, 30)
         let retry = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, self.session === session else { return }
             session.pendingRetry = nil
             session.reconnectAttempts = min(session.reconnectAttempts + 1, 5)
-            self.connect(session)
+            if session.adaptive && session.failedReconnects >= 3 {
+                self.switchTransport(session)
+            } else {
+                self.connect(session)
+            }
         }
         session.pendingRetry = retry
         state.asyncAfter(deadline: .now() + .seconds(delay), execute: retry)
     }
 
-    private func terminate(_ session: Session, failure: TunnelFailure) {
+    /// Smart mode: after three failed reconnects try the other transport. The routes stay installed;
+    /// its addresses and DNS replace the current ones once it connects.
+    private func switchTransport(_ session: Session) {
+        guard session.alternate != nil else {
+            connect(session)
+            return
+        }
+        session.swapProfiles()
+        session.failedReconnects = 0
+        resolve(session)
+    }
+
+    /// Reports a failed start. Once routes are installed the tunnel is never torn down from here.
+    private func failStart(_ session: Session, failure: TunnelFailure) {
+        guard !session.routesInstalled else {
+            reasserting = true
+            scheduleReconnect(session)
+            return
+        }
         self.session = nil
         reasserting = false
         session.cancelMonitoring()
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
-        if session.routesInstalled {
-            cancelTunnelWithError(failure)
-        } else {
-            session.finishStart(failure)
-        }
+        session.finishStart(failure)
     }
 }
 
@@ -411,6 +496,7 @@ private struct ConnectionProfile {
             }
             auth = .wireGuard(keys, peerPublicKey: wireGuard.peerPublicKey)
         }
+        // Built once per tunnel start, so placeholder addresses are new for every start.
         plan = try TunnelNetworkPlan(profile: profile)
     }
 }
@@ -424,27 +510,54 @@ private final class Session {
     let id = UUID()
     let blockLAN: Bool
     let endpointLimit: Int
+    /// Both profiles use smart mode: the transport is chosen adaptively and may change while the
+    /// routes stay installed.
+    let adaptive: Bool
     var current: ConnectionProfile
     var alternate: ConnectionProfile?
+    var fallbackUsed = false
     private var completion: ((Error?) -> Void)?
     var engine: MobileEngine?
     var endpoints: [String] = []
     var nextEndpoint = 0
     var routesInstalled = false
+    /// The transport whose addresses and DNS are in the installed network settings.
+    var appliedTransport: VPNTransport?
     var ready = false
     var connectedAt: DispatchTime?
     var reconnectAttempts = 0
+    /// Failed reconnects since the last connection that stayed up for 30 seconds.
+    var failedReconnects = 0
     var monitor: NWPathMonitor?
     var path: PhysicalPath?
     var pendingRetry: DispatchWorkItem?
     var attemptDeadline: DispatchWorkItem?
 
-    init(primary: ConnectionProfile, alternate: ConnectionProfile?, completion: @escaping (Error?) -> Void) {
+    var hasStartupFallback: Bool {
+        !routesInstalled && !fallbackUsed && alternate != nil
+    }
+
+    init(
+        primary: ConnectionProfile,
+        alternate: ConnectionProfile?,
+        adaptive: Bool,
+        completion: @escaping (Error?) -> Void
+    ) {
         current = primary
         self.alternate = alternate
-        blockLAN = primary.profile.blockLAN || primary.profile.highSecurity
+        self.adaptive = adaptive
+        // Either profile may carry traffic, so the stricter LAN policy applies to both.
+        blockLAN = primary.profile.blocksLAN || alternate?.profile.blocksLAN == true
         endpointLimit = alternate == nil ? 3 : 2
         self.completion = completion
+    }
+
+    func swapProfiles() {
+        guard let next = alternate else { return }
+        alternate = current
+        current = next
+        endpoints = []
+        nextEndpoint = 0
     }
 
     func finishStart(_ error: Error?) {
@@ -491,7 +604,7 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
         case .disconnected: "VPN 连接已断开，且无法恢复。"
         case .packetFormat: "隧道核心返回了无效的数据包。"
         case .cancelled: "VPN 连接已取消。"
-        case .strictRouting: "高安全模式的系统 VPN 路由配置不完整，请在 Cuven 中重新保存。"
+        case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven 中重新保存。"
         }
     }
 }
