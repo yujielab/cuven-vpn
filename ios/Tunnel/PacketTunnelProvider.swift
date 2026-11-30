@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import NetworkExtension
+import Security
 import CuvenCore
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
@@ -489,7 +490,15 @@ private struct ConnectionProfile {
     let plan: TunnelNetworkPlan
 
     init(profile: VPNProfile, reference: Data) throws {
-        let secret = try KeychainCredential.load(reference: reference)
+        let secret: String
+        do {
+            secret = try KeychainCredential.load(reference: reference)
+        } catch CredentialError.keychain(let status)
+            where status == errSecItemNotFound || status == errSecMissingEntitlement {
+            // The app saved the item, so the likely cause is a signature whose access group
+            // differs from the app's, not a missing credential.
+            throw TunnelFailure.keychainAccess
+        }
         self.profile = profile
         switch profile.transport {
         case .hy2:
@@ -594,8 +603,9 @@ private final class Session {
 private enum TunnelFailure: Int, LocalizedError, CustomNSError {
     case configuration = 1, resolution, connection, settings, disconnected, packetFormat, cancelled
     case strictRouting
+    case keychainAccess
 
-    static let errorDomain = "dev.cuven.vpn.tunnel"
+    static let errorDomain = TunnelConfiguration.tunnelErrorDomain
     var errorCode: Int { rawValue }
     var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "隧道错误。"] }
 
@@ -609,6 +619,8 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
         case .packetFormat: "隧道核心返回了无效的数据包。"
         case .cancelled: "VPN 连接已取消。"
         case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven 中重新保存。"
+        case .keychainAccess:
+            "隧道扩展读不到钥匙串中的连接密钥。主应用和隧道扩展的 keychain-access-groups 可能不一致，请用同一个组重新签名两者。"
         }
     }
 }

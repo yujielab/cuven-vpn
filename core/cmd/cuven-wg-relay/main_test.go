@@ -179,6 +179,7 @@ func TestFlagDefaultsAndValidation(t *testing.T) {
 		"both decoys":          {"-https3", "-decoy-url", "https://example.test", "-decoy-dir", "/tmp"},
 		"cert without h3":      {"-tls-cert", "c"},
 		"h3 without cert":      {"-https3"},
+		"h3 with key only":     {"-https3", "-tls-key", "k"},
 		"public upstream":      {"-upstream", "192.0.2.1:51820", "-listen", "127.0.0.1:0"},
 	} {
 		opts, err := parseFlags(args, io.Discard)
@@ -187,6 +188,58 @@ func TestFlagDefaultsAndValidation(t *testing.T) {
 		}
 		if err := run(t.Context(), opts); err == nil {
 			t.Fatalf("%s: accepted invalid flags", name)
+		}
+	}
+}
+
+func TestFlagModes(t *testing.T) {
+	for name, test := range map[string]struct {
+		args []string
+		mode string
+	}{
+		"serve":         {nil, modeServe},
+		"generate key":  {[]string{"-generate-key"}, modeGenerateKey},
+		"mode flag off": {[]string{"-generate-key=false", "-listen", "127.0.0.1:0"}, modeServe},
+		"generate cert": {[]string{
+			"-generate-cert", "-tls-cert", "c", "-tls-key", "k", "-cert-ip", "203.0.113.10", "-cert-dns", "relay.example.com", "-force",
+		}, modeGenerateCert},
+		"print pin": {[]string{"-print-pin", "-tls-cert", "c"}, modePrintPin},
+		"client payload": {[]string{
+			"-client-payload", "-payload-host", "203.0.113.10", "-payload-port", "443", "-payload-sni", "relay.example.com",
+			"-payload-pin", "00", "-payload-name", "n", "-payload-address", "10.66.66.2/32", "-payload-server-public-key", "k",
+			"-payload-private-key-file", "f", "-payload-preshared-key-file", "f", "-payload-relay-key-file", "f",
+		}, modeClientPayload},
+	} {
+		opts, err := parseFlags(test.args, io.Discard)
+		if err != nil || opts.mode != test.mode {
+			t.Fatalf("%s: mode %q, %v", name, opts.mode, err)
+		}
+	}
+	for name, test := range map[string]struct {
+		args []string
+		want string
+	}{
+		"two modes":                      {[]string{"-generate-key", "-generate-cert"}, "-generate-key and -generate-cert cannot be combined"},
+		"payload and pin":                {[]string{"-print-pin", "-client-payload"}, "cannot be combined"},
+		"server flag with a mode":        {[]string{"-generate-key", "-key-file", "k"}, "-key-file cannot be used with -generate-key"},
+		"listen with generate cert":      {[]string{"-generate-cert", "-listen", ":443"}, "-listen cannot be used with -generate-cert"},
+		"key with print pin":             {[]string{"-print-pin", "-tls-cert", "c", "-tls-key", "k"}, "-tls-key cannot be used with -print-pin"},
+		"certificate with payload":       {[]string{"-client-payload", "-tls-cert", "c"}, "-tls-cert cannot be used with -client-payload"},
+		"ACME with print pin":            {[]string{"-print-pin", "-acme-domain", "relay.example.com"}, "-acme-domain cannot be used with -print-pin"},
+		"certificate name while serving": {[]string{"-cert-ip", "203.0.113.10"}, "-cert-ip requires -generate-cert"},
+		"force while serving":            {[]string{"-force"}, "-force requires -generate-cert"},
+		"certificate name with payload":  {[]string{"-client-payload", "-cert-dns", "relay.example.com"}, "-cert-dns requires -generate-cert"},
+		"payload flag while serving":     {[]string{"-payload-host", "203.0.113.10"}, "-payload-host requires -client-payload"},
+		"payload flag with a mode":       {[]string{"-generate-cert", "-payload-pin", "00"}, "-payload-pin requires -client-payload"},
+		"positional argument":            {[]string{"-generate-key", "extra"}, "unexpected argument"},
+	} {
+		var output bytes.Buffer
+		_, err := parseFlags(test.args, &output)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("%s: error %v does not mention %q", name, err, test.want)
+		}
+		if !strings.Contains(output.String(), test.want) || !strings.Contains(output.String(), "Usage") {
+			t.Fatalf("%s: printed %q", name, output.String())
 		}
 	}
 }

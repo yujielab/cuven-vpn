@@ -1,0 +1,233 @@
+name: Release
+
+# Publishes a GitHub release for a version tag: the Linux relay binaries, the
+# VPS scripts (cuven-install.sh knows its release and downloads the matching
+# relay and cuvenctl, checked against SHA256SUMS), the unsigned IPA and
+# SHA256SUMS over all of them.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and publish, for example v0.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Used only as "$TAG" in scripts, after the check below, never expanded into them.
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # cuven-install.sh accepts only versions of this form.
+  TAG_PATTERN: '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'
+
+jobs:
+  relay:
+    name: Relay binaries and VPS scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check the tag
+        run: |
+          if [[ ! $TAG =~ $TAG_PATTERN ]]; then
+            echo "The tag must look like v1.2.3 or v1.2.3-rc.1." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          # Release builds start from an empty module and build cache, never one
+          # that another workflow run (which may run third-party tools) saved.
+          cache: false
+      - name: Test the core
+        working-directory: core
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+      - name: Build cuven-wg-relay for Linux amd64 and arm64
+        working-directory: core
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -mod=vendor -ldflags='-s -w' \
+              -o "$RUNNER_TEMP/dist/cuven-wg-relay-linux-$arch" ./cmd/cuven-wg-relay
+          done
+          # The installer runs the binary before installing it; do the same here.
+          "$RUNNER_TEMP/dist/cuven-wg-relay-linux-amd64" -generate-key >/dev/null
+          file "$RUNNER_TEMP"/dist/cuven-wg-relay-linux-*
+      - name: Prepare cuven-install.sh and cuvenctl
+        run: |
+          dist=$RUNNER_TEMP/dist
+          if [[ ! $GITHUB_REPOSITORY =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Unexpected repository name." >&2
+            exit 1
+          fi
+          sed -e "s/@CUVEN_VERSION@/$TAG/g" -e "s#@CUVEN_REPO@#$GITHUB_REPOSITORY#g" \
+            scripts/vps/cuven-install.sh >"$dist/cuven-install.sh"
+          cp scripts/vps/cuvenctl "$dist/cuvenctl"
+          grep -qxF "CUVEN_VERSION='$TAG'" "$dist/cuven-install.sh"
+          grep -qxF "CUVEN_REPO='$GITHUB_REPOSITORY'" "$dist/cuven-install.sh"
+          if grep -q '@CUVEN_' "$dist/cuven-install.sh"; then
+            echo "cuven-install.sh still has a placeholder." >&2
+            exit 1
+          fi
+          bash -n "$dist/cuven-install.sh"
+          bash -n "$dist/cuvenctl"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-relay
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  ipa:
+    name: Unsigned IPA
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app
+    steps:
+      - name: Check the tag
+        run: |
+          if [[ ! $TAG =~ $TAG_PATTERN ]]; then
+            echo "The tag must look like v1.2.3 or v1.2.3-rc.1." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          # Release builds start from an empty module and build cache, never one
+          # that another workflow run (which may run third-party tools) saved.
+          cache: false
+      - name: Install XcodeGen
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
+          echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  xcodegen.zip' | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Generate the Xcode project
+        run: |
+          xcodebuild -version
+          ./scripts/build-core.sh
+          xcodegen generate
+      - name: Build iOS app and embedded packet tunnel
+        run: |
+          # The app version is the tag without "v" and without a pre-release or build suffix,
+          # since CFBundleShortVersionString takes only numbers.
+          version=${TAG#v}
+          version=${version%%[-+]*}
+          xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
+            MARKETING_VERSION="$version" CODE_SIGNING_ALLOWED=NO -quiet build
+          test -d DerivedData/Build/Products/Release-iphoneos/Cuven.app/PlugIns/CuvenTunnel.appex
+      - name: Package the unsigned IPA
+        run: |
+          rm -rf ipa && mkdir -p ipa/Payload
+          ditto DerivedData/Build/Products/Release-iphoneos/Cuven.app ipa/Payload/Cuven.app
+          test -d ipa/Payload/Cuven.app/PlugIns/CuvenTunnel.appex
+          (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../Cuven-unsigned.ipa)
+          shasum -a 256 Cuven-unsigned.ipa
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-ipa
+          path: Cuven-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the release
+    needs: [relay, ipa]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag
+        run: |
+          if [[ ! $TAG =~ $TAG_PATTERN ]]; then
+            echo "The tag must look like v1.2.3 or v1.2.3-rc.1." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          assets=(cuven-install.sh cuvenctl cuven-wg-relay-linux-amd64 cuven-wg-relay-linux-arm64 Cuven-unsigned.ipa)
+          # Exactly these files. The installer reads SHA256SUMS lines of the form "<sha256>  <name>".
+          diff <(printf '%s\n' "${assets[@]}" | sort) <(find . -mindepth 1 -maxdepth 1 -printf '%P\n' | sort)
+          sha256sum -- "${assets[@]}" >SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update the GitHub release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes=$(cat <<'EOF'
+          在 Debian 11–13 或 Ubuntu 20.04–24.04 服务器上运行，安装本版本的 Cuven WG 服务端并显示第一个客户端的二维码：
+
+          ```sh
+          curl -fsSL https://github.com/@REPO@/releases/download/@TAG@/cuven-install.sh | sudo bash -s --
+          ```
+
+          | 文件 | 内容 |
+          | --- | --- |
+          | `cuven-install.sh` | 一键部署脚本，下载本版本的中继和 `cuvenctl`，按 `SHA256SUMS` 校验后安装 |
+          | `cuvenctl` | 服务器上的客户端管理命令 |
+          | `cuven-wg-relay-linux-amd64`、`cuven-wg-relay-linux-arm64` | Cuven WG 中继 |
+          | `Cuven-unsigned.ipa` | 未签名的 iOS 应用，需用付费开发者账号重签后安装 |
+          | `SHA256SUMS` | 以上文件的 SHA-256 |
+
+          选项、二维码的安全说明和重签步骤见 README。构建记录：@RUN@
+          EOF
+          )
+          notes=${notes//@REPO@/$GITHUB_REPOSITORY}
+          notes=${notes//@TAG@/$TAG}
+          notes=${notes//@RUN@/$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID}
+          printf '%s\n' "$notes" >"$RUNNER_TEMP/notes.md"
+
+          assets=(cuven-install.sh cuvenctl cuven-wg-relay-linux-amd64 cuven-wg-relay-linux-arm64 Cuven-unsigned.ipa SHA256SUMS)
+          # A pre-release tag (v1.2.3-rc.1) never becomes releases/latest, which the
+          # one-line installer downloads from.
+          prerelease=()
+          if [[ $TAG == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            # A rerun replaces the assets of the existing release.
+            gh release upload "$TAG" --clobber "${assets[@]}"
+          else
+            # The release stays a draft until every asset is uploaded, so the
+            # installer never finds a release without its SHA256SUMS.
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" "${assets[@]}"
+          fi
+          gh release edit "$TAG" --draft=false

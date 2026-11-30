@@ -119,7 +119,9 @@ func NewEngine() *Engine { return &Engine{} }
 // Stop may be called concurrently to cancel startup. The address includes the
 // server port. certificatePin is empty or the SHA-256 fingerprint of the
 // server's leaf certificate as 64 hexadecimal characters; colons and spaces
-// are ignored. The pin is checked in addition to normal verification.
+// are ignored. A pin alone authenticates the server: chain and host name are
+// then not checked. Without one, the certificate must be trusted and valid
+// for serverName.
 // highSecurity rejects plaintext DNS. Destinations that tunnel.IsAlwaysBlocked
 // reports are dropped in every mode, and blockLAN rejects the rest of the
 // local ranges.
@@ -161,9 +163,12 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 
 // StartWireGuard connects to the Cuven relay with version 3 envelopes and
 // awaits the peer handshake. Keys are 32 bytes encoded as padded base64. An
-// empty PSK omits it. HTTPS/3 uses a relay with a trusted certificate;
+// empty PSK omits it. HTTPS/3 authenticates the relay by its certificate:
 // certificatePin (empty, or 64 hexadecimal characters with optional colons
-// and spaces) additionally pins its leaf certificate and requires HTTPS/3.
+// and spaces) requires HTTPS/3 and alone authenticates the relay's leaf
+// certificate, without chain or host name checks, so a self-signed
+// certificate works. Without a pin the certificate must be trusted and
+// valid for serverName.
 // highSecurity rejects plaintext DNS and drops inbound packets that belong to
 // no flow the device opened. shaping selects the envelope padding: 0 for the
 // default bucket padding, 1 for the experimental neural shaper, which fails

@@ -48,20 +48,38 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertThrowsError(try EncryptedDNSProfile(url: http, bootstrapServers: ["203.0.113.1"]).validated())
     }
 
-    func testHTTPS3CarrierRequiresHighSecurityAndCuvenWG() throws {
+    func testHTTPS3CarrierIsCuvenWGOnlyAndStaysInEveryMode() throws {
         let key = Data(repeating: 1, count: 32).base64EncodedString()
         let peer = try WireGuardProfile(tunnelAddresses: ["10.66.0.2/32"], peerPublicKey: key).validated()
+        // A Cuven WG code requires the carrier, so it no longer depends on high-security mode.
         let plain = try VPNProfile(host: "203.0.113.2", transport: .cuvenWG, wireGuard: peer, https3Camouflage: true)
+        let raw = try VPNProfile(host: "203.0.113.2", transport: .cuvenWG, wireGuard: peer)
         let high = try VPNProfile(
             host: "203.0.113.2", transport: .cuvenWG, wireGuard: peer,
             serverName: "edge.example.com", highSecurity: true, https3Camouflage: true
         )
         let hy2 = try VPNProfile(host: "203.0.113.2", highSecurity: true, https3Camouflage: true)
-        XCTAssertFalse(plain.https3Camouflage)
+        XCTAssertTrue(plain.https3Camouflage)
+        XCTAssertFalse(plain.strict)
+        XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(plain)), plain)
+        XCTAssertFalse(raw.https3Camouflage)
         XCTAssertFalse(hy2.https3Camouflage)
         let decoded = try VPNProfile.decode(JSONEncoder().encode(high))
         XCTAssertTrue(decoded.https3Camouflage)
         XCTAssertEqual(decoded.serverName, "edge.example.com")
+    }
+
+    func testProfileNameIsOptionalAndValidated() throws {
+        let named = try VPNProfile(host: "203.0.113.2", name: "home-1.vpn_A")
+        XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(named)).name, "home-1.vpn_A")
+        for bad in ["", "my vpn", String(repeating: "a", count: 33), "名称"] {
+            XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", name: bad), bad)
+        }
+        // Profiles without a name, including those saved before names existed, have no key.
+        let data = try JSONEncoder().encode(VPNProfile(host: "203.0.113.2"))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNil(fields["name"])
+        XCTAssertNil(try VPNProfile.decode(data).name)
     }
 
     func testWireGuardProfileAndCredentialValidation() throws {
@@ -405,8 +423,13 @@ final class VPNProfileTests: XCTestCase {
         }
         // Built from project.yml, under any team.
         XCTAssertEqual(candidates("ABCDE12345.dev.cuven.vpn.shared"), ["ABCDE12345.dev.cuven.vpn.shared"])
-        // A wildcard entitlement from a standard provisioning profile.
-        XCTAssertEqual(candidates("NEWTEAM123.*"), ["NEWTEAM123.dev.cuven.vpn.shared"])
+        // A profile's wildcard copied into the signature is a literal group name, not a pattern:
+        // it works when the extension carries the same literal entitlement.
+        XCTAssertEqual(candidates("NEWTEAM123.*"), ["NEWTEAM123.dev.cuven.vpn.shared", "NEWTEAM123.*"])
+        XCTAssertEqual(
+            candidates("NEWTEAM123.com.example.*"),
+            ["NEWTEAM123.dev.cuven.vpn.shared", "NEWTEAM123.com.example.*"]
+        )
         // A re-signing tool renamed the declared group: try ours, then the renamed one.
         XCTAssertEqual(
             candidates("NEWTEAM123.com.example.vpn.shared"),
@@ -421,13 +444,17 @@ final class VPNProfileTests: XCTestCase {
         // Unsigned simulator builds can report a group without a team prefix.
         XCTAssertEqual(candidates("test"), ["test"])
         XCTAssertEqual(candidates(""), [])
+        // Only a bare "*" is never a group.
         XCTAssertEqual(candidates("*"), [])
     }
 
-    func testPacketTunnelExtensionIsFoundInTheAppBundle() {
-        // The tests run inside the Cuven app, which embeds the tunnel extension.
-        XCTAssertEqual(TunnelConfiguration.packetTunnelIdentifier(in: .main), "dev.cuven.vpn.tunnel")
-        XCTAssertEqual(TunnelConfiguration.providerBundleIdentifier, "dev.cuven.vpn.tunnel")
+    func testPacketTunnelExtensionIsFoundInTheAppBundle() throws {
+        // The tests run inside the Cuven app, which embeds the tunnel extension. The expected
+        // identifier follows the host app, so other identifiers in project.yml keep this passing.
+        let app = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        let tunnel = try XCTUnwrap(TunnelConfiguration.packetTunnelIdentifier(in: .main))
+        XCTAssertTrue(tunnel.hasPrefix(app + "."), tunnel)
+        XCTAssertEqual(TunnelConfiguration.providerBundleIdentifier, tunnel)
         // The test bundle has no plug-ins.
         XCTAssertNil(TunnelConfiguration.packetTunnelIdentifier(in: Bundle(for: VPNProfileTests.self)))
     }

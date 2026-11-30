@@ -120,33 +120,40 @@ func testTunnelThroughCuvenRelay(t *testing.T, https3 bool) {
 				t.Fatalf("wanted a certificate pin rejection, got %v", err)
 			}
 		})
-		t.Run("pin does not replace chain verification", func(t *testing.T) {
+		t.Run("wrong host name", func(t *testing.T) {
 			bad := env.cfg
-			digest := sha256.Sum256(env.leaf)
-			bad.CertificatePin = digest[:]
-			bad.RootCAs = x509.NewCertPool()
-			invalid, err := Open(ctx, bad, mtu)
-			if err == nil {
-				invalid.Close()
-				t.Fatal("a matching pin bypassed certificate chain verification")
-			}
-			if !strings.Contains(err.Error(), "certificate") || strings.Contains(err.Error(), "pinned") {
-				t.Fatalf("wanted a chain verification error, got %v", err)
-			}
-		})
-		t.Run("pin does not replace name verification", func(t *testing.T) {
-			bad := env.cfg
-			digest := sha256.Sum256(env.leaf)
-			bad.CertificatePin = digest[:]
 			bad.ServerName = "other.test"
 			invalid, err := Open(ctx, bad, mtu)
 			if err == nil {
 				invalid.Close()
-				t.Fatal("a matching pin bypassed host name verification")
+				t.Fatal("accepted a certificate for another host name")
 			}
-			if !strings.Contains(err.Error(), "certificate") || strings.Contains(err.Error(), "pinned") {
+			if !strings.Contains(err.Error(), "certificate") {
 				t.Fatalf("wanted a host name verification error, got %v", err)
 			}
+		})
+		// A pin replaces chain and host name verification.
+		t.Run("pin with untrusted chain", func(t *testing.T) {
+			pinned := env.cfg
+			digest := sha256.Sum256(env.leaf)
+			pinned.CertificatePin = digest[:]
+			pinned.RootCAs = x509.NewCertPool()
+			tunnel, err := Open(ctx, pinned, mtu)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tunnel.Close()
+		})
+		t.Run("pin with other host name", func(t *testing.T) {
+			pinned := env.cfg
+			digest := sha256.Sum256(env.leaf)
+			pinned.CertificatePin = digest[:]
+			pinned.ServerName = "other.test"
+			tunnel, err := Open(ctx, pinned, mtu)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tunnel.Close()
 		})
 	}
 	t.Run("wrong WireGuard PSK", func(t *testing.T) {
@@ -247,6 +254,14 @@ type testEnv struct {
 // a client configuration for them. A zero version selects the relay default.
 func newTestEnv(t *testing.T, https3 bool, version cuventransport.Version) *testEnv {
 	t.Helper()
+	return newTestEnvWithName(t, https3, version, testServerName)
+}
+
+// newTestEnvWithName is newTestEnv with certName as the only DNS name of the
+// HTTPS/3 relay's self-signed certificate. An empty certName leaves the
+// certificate without names, like cuven-wg-relay -generate-cert does.
+func newTestEnvWithName(t *testing.T, https3 bool, version cuventransport.Version, certName string) *testEnv {
+	t.Helper()
 	clientKey := newWireGuardKey(t)
 	serverKey := newWireGuardKey(t)
 	psk := randomSharedKey(t)
@@ -258,7 +273,7 @@ func newTestEnv(t *testing.T, https3 bool, version cuventransport.Version) *test
 	}
 	var roots *x509.CertPool
 	if https3 {
-		env.tlsConfig, roots, env.leaf = newTLSConfig(t, testServerName)
+		env.tlsConfig, roots, env.leaf = newTLSConfig(t, certName)
 	}
 	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -341,7 +356,8 @@ func freeUDPPort(t *testing.T) uint16 {
 }
 
 // newTLSConfig returns a server configuration with a self-signed
-// certificate, a pool that trusts it and the certificate's DER encoding.
+// certificate, a pool that trusts it and the certificate's DER encoding. An
+// empty serverName leaves the certificate without names.
 func newTLSConfig(t *testing.T, serverName string) (*tls.Config, *x509.CertPool, []byte) {
 	t.Helper()
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -351,11 +367,13 @@ func newTLSConfig(t *testing.T, serverName string) (*tls.Config, *x509.CertPool,
 	now := time.Now()
 	certificate := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		DNSNames:     []string{serverName},
 		NotBefore:    now.Add(-time.Minute),
 		NotAfter:     now.Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if serverName != "" {
+		certificate.DNSNames = []string{serverName}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &privateKey.PublicKey, privateKey)
 	if err != nil {

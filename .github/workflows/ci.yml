@@ -13,6 +13,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    # Explicit bash adds -o pipefail to GitHub's default -e.
+    shell: bash
+
 jobs:
   core:
     name: Core tests
@@ -20,6 +25,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: core
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -53,13 +59,155 @@ jobs:
       - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
       - name: Check for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Check the shell scripts with shellcheck
+        working-directory: .
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends shellcheck
+          fi
+          shellcheck --version
+          shellcheck scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh
+          # The VPS job runs the installer directly, and the test runner links commands to stub.sh.
+          for script in scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh; do
+            if [ ! -x "$script" ]; then
+              echo "$script must be executable (git update-index --chmod=+x $script)" >&2
+              exit 1
+            fi
+          done
+
+  vps-e2e:
+    name: VPS install and end-to-end test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Build cuven-wg-relay
+        working-directory: core
+        run: CGO_ENABLED=0 go build -trimpath -mod=vendor -o "$RUNNER_TEMP/cuven-wg-relay" ./cmd/cuven-wg-relay
+      - name: Run the VPS script tests
+        run: CUVEN_REQUIRE_SHELLCHECK=1 scripts/vps/test/run.sh "$RUNNER_TEMP/cuven-wg-relay"
+      - name: Install the server with a self-signed certificate
+        run: |
+          # The installer prints the first client's QR code on standard output. The
+          # code holds that client's keys, so only its size goes to the log.
+          size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
+            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
+          test "$size" -gt 0
+      - name: Check the services and the TLS decoy on TCP 443
+        run: |
+          for unit in wg-quick@wg-cuven.service cuven-relay.service; do
+            if ! systemctl is-active --quiet "$unit"; then
+              systemctl status --no-pager "$unit" || true
+              exit 1
+            fi
+            systemctl is-enabled --quiet "$unit"
+          done
+          test "$(sudo wg show wg-cuven listen-port)" = 51820
+          test -n "$(ss -Hlnu 'sport = :443')"
+          # The installer waits for the relay's UDP socket; the TCP decoy may follow a moment later.
+          for attempt in $(seq 1 30); do
+            if [ -n "$(ss -Hlnt 'sport = :443')" ]; then
+              break
+            fi
+            if [ "$attempt" = 30 ]; then
+              echo "nothing listens on TCP 443" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          # The decoy serves the certificate whose pin the QR codes carry, over TLS 1.3.
+          pin=$(sudo /usr/local/bin/cuven-wg-relay -print-pin -tls-cert /etc/cuven/tls/cert.pem)
+          served=$(openssl s_client -connect 127.0.0.1:443 -tls1_3 </dev/null 2>/dev/null |
+            openssl x509 -outform der | sha256sum | cut -d ' ' -f 1)
+          echo "pin $pin, served $served"
+          test "$served" = "$pin"
+          # Without a -decoy-url or -decoy-dir the decoy answers 404 and advertises HTTP/3.
+          # The pin was checked above; curl only reads the response.
+          headers=$(curl --silent --show-error --insecure --max-time 10 --dump-header - --output /dev/null https://127.0.0.1/)
+          printf '%s\n' "$headers"
+          grep -q '^HTTP/[0-9.]* 404' <<<"$headers"
+          grep -qi '^alt-svc: h3=":443"' <<<"$headers"
+          sudo /usr/local/sbin/cuvenctl status
+          sudo /usr/local/sbin/cuvenctl list
+      - name: Add a client and connect through the relay
+        working-directory: core
+        run: |
+          umask 077
+          # The payload file belongs to the runner user, who runs the test, so the shell redirects.
+          # shellcheck disable=SC2024
+          sudo /usr/local/sbin/cuvenctl add-client e2e --payload-only >"$RUNNER_TEMP/e2e-payload"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/e2e-payload")"
+          grep -q '^CUVEN1:' "$RUNNER_TEMP/e2e-payload"
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-connect.log"
+          # The test skips without a payload; make sure it ran.
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-connect.log"
+      - name: Revoke the client and check that its payload no longer connects
+        working-directory: core
+        run: |
+          sudo /usr/local/sbin/cuvenctl remove e2e
+          clients=$(sudo /usr/local/sbin/cuvenctl list)
+          printf '%s\n' "$clients"
+          if grep -q '^e2e ' <<<"$clients"; then
+            echo "cuvenctl list still shows e2e" >&2
+            exit 1
+          fi
+          # The remaining client is listed, so the check above did not pass on an empty list.
+          grep -q '^ci ' <<<"$clients"
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 1
+          # The relay keeps running for the remaining client ci.
+          systemctl is-active --quiet cuven-relay.service
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-revoked.log"
+          rm -f "$RUNNER_TEMP/e2e-payload"
+      - name: Uninstall and check that nothing is left
+        run: |
+          sudo /usr/local/sbin/cuvenctl uninstall --yes
+          for unit in cuven-relay.service wg-quick@wg-cuven.service; do
+            if systemctl is-active --quiet "$unit"; then
+              echo "$unit is still active" >&2
+              exit 1
+            fi
+          done
+          if ip link show wg-cuven >/dev/null 2>&1; then
+            echo "the interface wg-cuven still exists" >&2
+            exit 1
+          fi
+          for path in /etc/cuven /etc/wireguard/wg-cuven.conf /etc/systemd/system/cuven-relay.service \
+            /etc/sysctl.d/99-cuven.conf /var/lib/cuven-relay /usr/local/bin/cuven-wg-relay /usr/local/sbin/cuvenctl; do
+            if sudo test -e "$path"; then
+              echo "$path is still there" >&2
+              exit 1
+            fi
+          done
+          if getent passwd cuven-relay >/dev/null || getent group cuven-relay >/dev/null; then
+            echo "the user or group cuven-relay still exists" >&2
+            exit 1
+          fi
+          rules="$(sudo iptables-save; sudo ip6tables-save)"
+          if [[ $rules == *CUVEN* ]]; then
+            echo "Cuven firewall rules are left:" >&2
+            grep CUVEN <<<"$rules" >&2
+            exit 1
+          fi
+      - name: Show the service logs
+        if: failure()
+        run: |
+          sudo systemctl status --no-pager cuven-relay.service wg-quick@wg-cuven.service || true
+          sudo journalctl --no-pager -n 200 -u cuven-relay.service -u wg-quick@wg-cuven.service || true
 
   ios:
     name: iOS build and tests
-    runs-on: macos-15
-    timeout-minutes: 25
+    runs-on: xcode-27
+    timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -67,7 +215,6 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
       - name: Install XcodeGen
-        shell: bash
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --silent --show-error --location --retry 3 \
@@ -86,11 +233,48 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO -quiet build
           test -d DerivedData/Build/Products/Release-iphoneos/Cuven.app/PlugIns/CuvenTunnel.appex
-      - name: Run iOS simulator tests
+      - name: List the available simulators
+        run: xcrun simctl list devices available
+      - name: Build the tests
+        id: build-tests
         run: |
           xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath DerivedData \
-            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test
+            -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO -quiet build-for-testing
+      - name: Run the unit tests on iPhone Duo and iPhone 18 Pro
+        run: |
+          status=0
+          for device in 'iPhone Duo' 'iPhone 18 Pro'; do
+            echo "::group::Unit tests on $device"
+            xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
+              -destination "platform=iOS Simulator,name=$device,OS=27.2" -derivedDataPath DerivedData \
+              -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit-${device// /-}.xcresult" \
+              CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test-without-building || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - name: Run the UI tests on iPhone Duo and iPhone 18 Pro
+        # Also after failed unit tests, so that one run reports both.
+        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
+        run: |
+          status=0
+          for device in 'iPhone Duo' 'iPhone 18 Pro'; do
+            echo "::group::UI tests on $device"
+            xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
+              -destination "platform=iOS Simulator,name=$device,OS=27.2" -derivedDataPath DerivedData \
+              -only-testing:CuvenUITests -resultBundlePath "$RUNNER_TEMP/test-results/ui-${device// /-}.xcresult" \
+              CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test-without-building || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+      - name: Upload the test results
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/test-results
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Package the unsigned IPA
         run: |
           rm -rf ipa && mkdir -p ipa/Payload

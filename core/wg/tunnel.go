@@ -46,14 +46,17 @@ type Config struct {
 	PresharedKey  string
 	TransportKey  string
 	// HTTPS3 carries the envelopes over an authenticated CONNECT-UDP
-	// request. ServerName overrides the certificate name from Endpoint;
-	// a nil RootCAs uses the platform trust store.
+	// request. ServerName overrides the TLS server name taken from
+	// Endpoint; without a pin the certificate must be valid for it and
+	// chain to RootCAs, where nil selects the platform trust store.
 	HTTPS3     bool
 	ServerName string
 	RootCAs    *x509.CertPool
 	// CertificatePin, when set, is the SHA-256 digest of the DER encoding of
-	// the HTTPS/3 relay's leaf certificate. It is checked in addition to,
-	// never instead of, chain and host name verification. It requires HTTPS3.
+	// the HTTPS/3 relay's leaf certificate and alone authenticates the relay:
+	// the leaf must match it, and neither the chain nor the host name is
+	// checked, so RootCAs is ignored and a self-signed certificate on a bare
+	// IP address can be used. It requires HTTPS3.
 	CertificatePin []byte
 	// SizePolicy chooses the padded length of each envelope the client
 	// sends. Nil selects cuventransport.DefaultSizePolicy.

@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Stand-in for the system commands that cuven-install.sh and cuvenctl run,
+# used by run.sh. It is linked under each command's name; it logs every call
+# to $STUB_LOG and keeps its state in $STUB_STATE. Nothing outside those and
+# $CUVEN_TEST_ROOT changes.
+set -euo pipefail
+
+name=${0##*/}
+state=${STUB_STATE:?}
+printf '%s %s\n' "$name" "$*" >>"${STUB_LOG:?}"
+
+# wg_key implements wg genkey, genpsk and pubkey with the real wg when there
+# is one, else with openssl.
+wg_key() {
+    if [[ -n ${STUB_REAL_WG:-} ]]; then
+        "$STUB_REAL_WG" "$1"
+        return
+    fi
+    case $1 in
+    genkey) openssl genpkey -algorithm X25519 -outform DER | tail -c 32 | base64 ;;
+    genpsk) head -c 32 /dev/urandom | base64 ;;
+    pubkey)
+        local key
+        key=$(cat)
+        {
+            printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'
+            printf '%s' "$key" | base64 -d
+        } | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64
+        ;;
+    esac
+}
+
+server_private_key() {
+    awk '/^PrivateKey *=/ { sub(/^[^=]*= */, ""); print; exit }' "$CUVEN_TEST_ROOT/etc/wireguard/wg-cuven.conf"
+}
+
+case $name in
+systemctl)
+    mkdir -p "$state/active" "$state/enabled"
+    quiet=0 now=0 args=()
+    for arg in "$@"; do
+        case $arg in
+        --quiet) quiet=1 ;;
+        --now) now=1 ;;
+        *) args+=("$arg") ;;
+        esac
+    done
+    verb=${args[0]:-}
+    units=("${args[@]:1}")
+    case $verb in
+    is-active)
+        if [[ -e $state/active/${units[0]} ]]; then
+            ((quiet)) || echo active
+            exit 0
+        fi
+        ((quiet)) || echo inactive
+        exit 3
+        ;;
+    enable)
+        for unit in "${units[@]}"; do
+            touch "$state/enabled/$unit"
+            ((now == 0)) || touch "$state/active/$unit"
+        done
+        ;;
+    disable)
+        for unit in "${units[@]}"; do
+            rm -f "$state/enabled/$unit"
+            ((now == 0)) || rm -f "$state/active/$unit"
+        done
+        ;;
+    start | restart)
+        for unit in "${units[@]}"; do
+            if [[ ${STUB_FAIL_RESTART:-} == "$unit" ]]; then
+                rm -f "$state/active/$unit"
+                exit 1
+            fi
+            touch "$state/active/$unit"
+        done
+        ;;
+    stop)
+        for unit in "${units[@]}"; do rm -f "$state/active/$unit"; done
+        ;;
+    daemon-reload | reset-failed) ;;
+    *)
+        echo "stub systemctl: unsupported $verb" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+ss)
+    # UDP 51820 belongs to wg-cuven when it is up, else to $STUB_WG_PORT_OWNER:
+    # "wg0" (a kernel WireGuard interface, shown without a process) or
+    # "program" (a userspace program). Every other port is the relay's.
+    if [[ ${2:-} == 'sport = :51820' ]]; then
+        if [[ -e $state/active/wg-quick@wg-cuven.service || ${STUB_WG_PORT_OWNER:-} == wg0 ]]; then
+            echo 'UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*'
+        elif [[ ${STUB_WG_PORT_OWNER:-} == program ]]; then
+            echo 'UNCONN 0 0 0.0.0.0:51820 0.0.0.0:* users:(("openvpn",pid=200,fd=5))'
+        fi
+    elif [[ ${1:-} == -Hlnptu && ${STUB_PORT_BUSY:-0} == 1 ]]; then
+        echo 'tcp LISTEN 0 511 *:443 *:* users:(("nginx",pid=100,fd=6))'
+    elif [[ ${1:-} == -Hlnu && -e $state/active/cuven-relay.service ]]; then
+        echo 'UNCONN 0 0 *:443 *:*'
+    fi
+    ;;
+wg)
+    mkdir -p "$state"
+    touch "$state/peers"
+    case ${1:-} in
+    genkey | genpsk | pubkey) wg_key "$1" ;;
+    show)
+        if [[ ${2:-} == all && ${3:-} == listen-port ]]; then
+            [[ ! -e $state/active/wg-quick@wg-cuven.service ]] || printf 'wg-cuven\t51820\n'
+            [[ ${STUB_WG_PORT_OWNER:-} != wg0 ]] || printf 'wg0\t51820\n'
+            exit 0
+        fi
+        [[ ${2:-} == wg-cuven && -e $state/active/wg-quick@wg-cuven.service ]] || exit 1
+        case ${3:-} in
+        listen-port) echo 51820 ;;
+        public-key) server_private_key | wg_key pubkey ;;
+        allowed-ips) awk -F '\t' '{ print $1 "\t" $2 }' "$state/peers" ;;
+        latest-handshakes) awk -F '\t' '{ print $1 "\t0" }' "$state/peers" ;;
+        '') echo "interface: wg-cuven" ;;
+        *) exit 1 ;;
+        esac
+        ;;
+    set)
+        [[ ${2:-} == wg-cuven && ${3:-} == peer && -e $state/active/wg-quick@wg-cuven.service ]] || exit 1
+        peer=$4
+        if [[ ${5:-} == remove ]]; then
+            awk -F '\t' -v peer="$peer" '$1 != peer' "$state/peers" >"$state/peers.new"
+            mv "$state/peers.new" "$state/peers"
+            exit 0
+        fi
+        [[ ${STUB_FAIL_WG_SET:-0} == 0 ]] || exit 1
+        [[ ${5:-} == preshared-key && -f ${6:-} && ${7:-} == allowed-ips ]] || exit 1
+        # The preshared key must come from a private file.
+        [[ $(stat -c %a "$6") == 600 ]] || exit 1
+        printf '%s\t%s\n' "$peer" "$8" >>"$state/peers"
+        ;;
+    *) exit 1 ;;
+    esac
+    ;;
+ip)
+    case $* in
+    "-4 route show default") echo "default via 192.0.2.1 dev eth0 proto static" ;;
+    "-6 route show default")
+        [[ ${STUB_IPV6:-0} == 0 ]] || echo "default via fe80::1 dev eth0 proto ra metric 100"
+        ;;
+    "-o -4 addr show dev eth0 scope global")
+        echo "2: eth0    inet ${STUB_ADDRESS4:-45.76.10.20}/24 brd 45.76.10.255 scope global eth0\\       valid_lft forever preferred_lft forever"
+        ;;
+    "-o -6 addr show dev eth0 scope global")
+        if [[ ${STUB_IPV6:-0} == 1 ]]; then
+            echo "2: eth0    inet6 2001:db8:1::99/64 scope global temporary dynamic \\       valid_lft 86000sec preferred_lft 14000sec"
+            echo "2: eth0    inet6 2001:db8:1::10/64 scope global dynamic mngtmpaddr \\       valid_lft 86000sec preferred_lft 14000sec"
+        fi
+        ;;
+    link*) ;;
+    *) exit 1 ;;
+    esac
+    ;;
+iptables | ip6tables)
+    if [[ $name == ip6tables && ${STUB_NO_IP6TABLES:-0} == 1 ]]; then
+        exit 1
+    fi
+    for arg in "$@"; do
+        # -D only succeeds for rules that exist; the stub keeps none.
+        [[ $arg != -D ]] || exit 1
+    done
+    ;;
+getent)
+    case ${1:-} in
+    passwd | group)
+        [[ ${2:-} == cuven-relay && -e $state/user ]] || exit 2
+        echo "cuven-relay:x:999:999::/nonexistent:/usr/sbin/nologin"
+        ;;
+    ahosts) awk -v name="${2:-}" '$1 == name { print $2 "  STREAM " $1; found = 1 } END { exit !found }' "$state/hosts" 2>/dev/null || exit 2 ;;
+    *) exit 2 ;;
+    esac
+    ;;
+useradd) touch "$state/user" ;;
+userdel) rm -f "$state/user" ;;
+ufw)
+    if [[ ${1:-} == status ]]; then
+        if [[ ${STUB_UFW:-0} == 1 ]]; then echo "Status: active"; else echo "Status: inactive"; fi
+    fi
+    ;;
+firewall-cmd)
+    if [[ ${1:-} == --state ]]; then
+        [[ ${STUB_FIREWALLD:-0} == 1 ]] || exit 252
+        echo running
+    elif [[ $* == *--query-masquerade* ]]; then
+        exit 1
+    fi
+    ;;
+curl)
+    output='' url=''
+    while (($# > 0)); do
+        case $1 in
+        -o)
+            output=$2
+            shift
+            ;;
+        https://*) url=$1 ;;
+        esac
+        shift
+    done
+    case $url in
+    https://github.com/*/releases/download/*/*)
+        file=${STUB_RELEASE_DIR:?}/${url##*/}
+        [[ -f $file ]] || exit 22
+        cp "$file" "$output"
+        ;;
+    https://api.ipify.org) printf '%s' "${STUB_PUBLIC_IP4:?}" ;;
+    https://api64.ipify.org) printf '%s' "${STUB_PUBLIC_IP:?}" ;;
+    *) exit 6 ;;
+    esac
+    ;;
+qrencode)
+    # Keep what would be encoded so the tests can decode it.
+    cat >"$state/qr-input"
+    echo "[QR code]"
+    ;;
+chown | sysctl | modprobe | timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
+*)
+    echo "stub: unknown command $name" >&2
+    exit 1
+    ;;
+esac

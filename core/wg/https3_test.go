@@ -2,7 +2,9 @@ package wg
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"slices"
@@ -107,6 +109,76 @@ func TestHTTPS3RequestHeaders(t *testing.T) {
 	if want := []string{"Authorization", "Capsule-Protocol"}; !slices.Equal(names, want) {
 		t.Fatalf("request headers %v, want %v", names, want)
 	}
+}
+
+// A relay with a self-signed certificate that names nothing, as
+// cuven-wg-relay -generate-cert makes it, is reached by its IP address and
+// authenticated by the pin alone. Without a pin the certificate is refused.
+func TestHTTPS3SelfSignedRelayWithPin(t *testing.T) {
+	env := newTestEnvWithName(t, true, 0, "")
+	cfg := env.cfg
+	cfg.ServerName = ""
+	cfg.RootCAs = nil // The platform trust store does not know the certificate.
+	digest := sha256.Sum256(env.leaf)
+	wrong := digest
+	wrong[0] ^= 1
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	t.Run("right pin", func(t *testing.T) {
+		pinned := cfg
+		pinned.CertificatePin = digest[:]
+		tunnel, err := Open(ctx, pinned, 1280)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tunnel.Close()
+		assertPacketRoundTrip(t, ctx, tunnel, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	})
+	t.Run("wrong pin", func(t *testing.T) {
+		bad := cfg
+		bad.CertificatePin = wrong[:]
+		invalid, err := Open(ctx, bad, 1280)
+		if err == nil {
+			invalid.Close()
+			t.Fatal("accepted a certificate that does not match the pin")
+		}
+		if !strings.Contains(err.Error(), errCertificatePin.Error()) {
+			t.Fatalf("wanted a certificate pin rejection, got %v", err)
+		}
+		// The error names neither the expected nor the presented digest.
+		message := strings.ToLower(err.Error())
+		for _, value := range [][]byte{digest[:], wrong[:], digest[:8], wrong[:8]} {
+			if strings.Contains(message, hex.EncodeToString(value)) ||
+				strings.Contains(err.Error(), base64.StdEncoding.EncodeToString(value)) {
+				t.Fatalf("pin error exposes a digest: %v", err)
+			}
+		}
+	})
+	t.Run("no pin", func(t *testing.T) {
+		invalid, err := Open(ctx, cfg, 1280)
+		if err == nil {
+			invalid.Close()
+			t.Fatal("accepted a self-signed certificate without a pin")
+		}
+		if !strings.Contains(err.Error(), "certificate") || strings.Contains(err.Error(), "pinned") {
+			t.Fatalf("wanted a certificate verification error, got %v", err)
+		}
+	})
+	t.Run("no pin with trusted chain", func(t *testing.T) {
+		// Trusting the certificate is not enough when it does not name the
+		// address the client connects to.
+		bad := cfg
+		bad.RootCAs = env.cfg.RootCAs
+		invalid, err := Open(ctx, bad, 1280)
+		if err == nil {
+			invalid.Close()
+			t.Fatal("accepted a certificate that does not name the relay address")
+		}
+		if !strings.Contains(err.Error(), "certificate") {
+			t.Fatalf("wanted a certificate verification error, got %v", err)
+		}
+	})
 }
 
 // countingStream records how often the HTTPS/3 carrier fell back to a

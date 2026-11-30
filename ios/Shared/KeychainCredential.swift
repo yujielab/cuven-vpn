@@ -8,10 +8,12 @@ enum KeychainCredential {
         try store(credential, service: service)
     }
 
-    /// Takes the service only so tests can use their own items and never touch Cuven's credentials
-    /// in the test host's keychain.
-    /// Stores the credential in an access group the tunnel extension can also read. Only the app
-    /// stores credentials; the extension reads them by persistent reference.
+    /// Stores the credential in the access group most likely shared with the tunnel extension.
+    ///
+    /// The app can only check its own entitlements, so the extension must be signed with the same
+    /// group; otherwise it cannot find the credential when the tunnel starts. Only the app stores
+    /// credentials; the extension reads them by persistent reference. Takes the service only so
+    /// tests can use their own items and never touch Cuven's credentials in the test host.
     static func store(_ credential: String, service: String) throws -> Data {
         try VPNProfile.validateCredential(credential)
         let defaultGroup = try defaultAccessGroup(service: service)
@@ -33,21 +35,23 @@ enum KeychainCredential {
     /// Re-signing can change the team prefix and replace or rename the keychain-access-groups
     /// entitlement, so the group is worked out at run time from the default group, the one the
     /// keychain gives an item added without a group:
-    /// 1. `<team>.dev.cuven.vpn.shared`, where `<team>` is the default group's prefix. This is
-    ///    the group project.yml declares, and a wildcard `<team>.*` entitlement, as in a standard
-    ///    provisioning profile, allows it too.
-    /// 2. The default group itself, which is the first entitled group when a re-signing tool
-    ///    renamed the declared one. It is left out when it is the app's own application
-    ///    identifier, which the extension cannot reach, and when it is a wildcard.
+    /// 1. `<team>.dev.cuven.vpn.shared`, where `<team>` is the default group's prefix: the group
+    ///    project.yml declares.
+    /// 2. The default group itself: the first entitled group, when a re-signing tool renamed the
+    ///    declared one or copied a provisioning profile's `<team>.*` into the signature. The
+    ///    keychain treats a signed `<team>.*` as a literal group name, not a pattern, so it only
+    ///    works when the extension carries the same literal entitlement. It is left out when it is
+    ///    the app's own application identifier, which the extension cannot reach, and when it is
+    ///    a bare "*".
     static func accessGroupCandidates(defaultGroup: String, bundleIdentifier: String?) -> [String] {
         var candidates: [String] = []
         if let dot = defaultGroup.firstIndex(of: "."), dot != defaultGroup.startIndex {
             candidates.append(String(defaultGroup[..<dot]) + "." + TunnelConfiguration.sharedKeychainGroup)
             let rest = defaultGroup[defaultGroup.index(after: dot)...]
-            if rest.isEmpty || rest.hasSuffix("*") || (bundleIdentifier.map { rest == $0 } ?? false) {
+            if rest.isEmpty || (bundleIdentifier.map { rest == $0 } ?? false) {
                 return candidates
             }
-        } else if defaultGroup.isEmpty || defaultGroup.hasSuffix("*") {
+        } else if defaultGroup.isEmpty || defaultGroup == "*" {
             return candidates
         }
         if !candidates.contains(defaultGroup) { candidates.append(defaultGroup) }
@@ -151,12 +155,12 @@ enum CredentialError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missing: "找不到连接凭据，请重新输入。"
-        case .keychain(let status) where status == errSecItemNotFound: "找不到连接凭据，请重新输入。"
+        case .missing: "找不到连接凭据，请重新扫描二维码。"
+        case .keychain(let status) where status == errSecItemNotFound: "找不到连接凭据，请重新扫描二维码。"
         case .keychain(let status): "无法访问连接凭据（\(status)）。"
         case .keychainSharingUnavailable:
-            "签名缺少共享钥匙串权限：主应用和隧道扩展需要同一个 keychain-access-groups（例如描述文件中的 团队ID.*）。"
-        case .reentryRequired: "服务器地址、端口或 TLS 服务器名称已更改。请重新输入 HY2 连接凭据，已保存的凭据不会发往新的服务器。"
+            "签名缺少共享钥匙串权限：主应用和隧道扩展的 keychain-access-groups 需要包含同一个组，例如团队ID.dev.cuven.vpn.shared。"
+        case .reentryRequired: "服务器已更改，请重新扫描二维码。已保存的凭据不会发往新的服务器。"
         }
     }
 }

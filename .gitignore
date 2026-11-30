@@ -8,4 +8,6 @@
 *.xcuserstate
 *.xcarchive
 *.ipa
+*.ipa.sha256
+/ipa/
 .DS_Store

@@ -15,12 +15,16 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
+	// acmeTLSProtocol is the ALPN protocol of ACME TLS-ALPN-01 challenges
+	// (RFC 8737).
+	acmeTLSProtocol        = "acme-tls/1"
 	decoyBodyLimit         = 1 << 20
 	decoyMaxConnections    = 512
 	decoyMaxConnectionsIP  = 32
@@ -153,7 +157,9 @@ func (d decoyFS) Open(name string) (fs.File, error) {
 
 // ServeHTTPSDecoy owns ln and serves the decoy over TLS on TCP, the way a
 // website that also offers HTTP/3 does. Every response advertises the HTTP/3
-// endpoint on h3Port with an Alt-Svc header.
+// endpoint on h3Port with an Alt-Svc header. The decoy offers HTTP/2 and
+// HTTP/1.1, plus "acme-tls/1" when tlsConfig.NextProtos lists it, so that
+// tlsConfig.GetCertificate can answer ACME TLS-ALPN-01 challenges.
 func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, opts HTTPS3Options, h3Port int) error {
 	if ln == nil {
 		return errors.New("HTTPS decoy requires a TCP listener")
@@ -174,6 +180,9 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
 	config.NextProtos = []string{"h2", "http/1.1"}
+	if slices.Contains(tlsConfig.NextProtos, acmeTLSProtocol) {
+		config.NextProtos = append(config.NextProtos, acmeTLSProtocol)
+	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Alt-Svc", altSvc)

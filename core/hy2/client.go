@@ -33,16 +33,19 @@ const (
 	handshakeBudget = 15 * time.Second
 )
 
-// Config separates the UDP endpoint from the TLS server identity. A nil RootCAs
-// uses the platform trust store. A zero receive rate asks for congestion control.
+// Config separates the UDP endpoint from the TLS server identity. Without a
+// pin the certificate must be valid for ServerName and chain to RootCAs, where
+// nil selects the platform trust store. A zero receive rate asks for
+// congestion control.
 type Config struct {
 	Address    string
 	Auth       string
 	ServerName string
 	RootCAs    *x509.CertPool
 	// CertificatePin, when set, is the SHA-256 digest of the DER encoding of
-	// the server's leaf certificate. It is checked in addition to, never
-	// instead of, chain and host name verification.
+	// the server's leaf certificate and alone authenticates the server: the
+	// leaf must match it, and neither the chain nor the host name is
+	// checked, so RootCAs is ignored and a self-signed certificate works.
 	CertificatePin        []byte
 	ReceiveBytesPerSecond uint64
 	RequirePostQuantum    bool
@@ -96,8 +99,11 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 	}
 	if len(config.CertificatePin) != 0 {
-		// crypto/tls runs VerifyConnection after the normal chain and name
-		// checks, so the pin narrows trust and cannot widen it.
+		// The pin alone authenticates the server. crypto/tls still checks
+		// the handshake signature against the leaf's key, and
+		// VerifyConnection runs although chain and name checks are skipped.
+		tlsConfig.RootCAs = nil
+		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(config.CertificatePin))
 	}
 	connection, err := dialQUIC(dialCtx, host, port, tlsConfig, &quic.Config{
@@ -130,6 +136,9 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	return client, nil
 }
 
+// verifyCertificatePin returns a VerifyConnection callback that accepts only
+// a leaf certificate whose SHA-256 digest of the DER encoding equals pin. The
+// error names neither digest.
 func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
 	return func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 {

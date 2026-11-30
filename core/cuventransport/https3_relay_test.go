@@ -797,3 +797,54 @@ func TestServeHTTPSDecoyAdvertisesHTTP3(t *testing.T) {
 		t.Fatal("decoy accepted a nil listener")
 	}
 }
+
+// The decoy negotiates the ACME TLS-ALPN-01 protocol only when its TLS
+// configuration offers it, and never any other protocol from it.
+func TestServeHTTPSDecoyALPN(t *testing.T) {
+	cert := newTestCertificate(t)
+	for _, test := range []struct {
+		name   string
+		offer  []string
+		accept map[string]bool
+	}{
+		{name: "default", accept: map[string]bool{"h2": true, "http/1.1": true}},
+		{name: "ACME", offer: []string{"h2", "http/1.1", acmeTLSProtocol}, accept: map[string]bool{"h2": true, "http/1.1": true, acmeTLSProtocol: true}},
+		{name: "other protocols dropped", offer: []string{"h3", "spdy/3", acmeTLSProtocol}, accept: map[string]bool{"h2": true, "http/1.1": true, acmeTLSProtocol: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := cert.server.Clone()
+			server.NextProtos = test.offer
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- ServeHTTPSDecoy(ctx, listener, server, HTTPS3Options{}, 443) }()
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			for _, protocol := range []string{"h2", "http/1.1", acmeTLSProtocol, "h3", "spdy/3"} {
+				conn, err := tls.Dial("tcp", listener.Addr().String(), cert.client(protocol))
+				if !test.accept[protocol] {
+					if err == nil {
+						conn.Close()
+						t.Fatalf("negotiated %q", protocol)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", protocol, err)
+				}
+				got := conn.ConnectionState().NegotiatedProtocol
+				conn.Close()
+				if got != protocol {
+					t.Fatalf("negotiated %q, want %q", got, protocol)
+				}
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -154,31 +155,49 @@ func TestCertificatePin(t *testing.T) {
 	wrong := pin
 	wrong[len(wrong)-1] ^= 1
 
-	t.Run("matching pin", func(t *testing.T) {
-		client, err := Dial(t.Context(), Config{
-			Address: server.addr.String(), Auth: "secret", RootCAs: server.roots, CertificatePin: pin[:],
+	// A pin alone authenticates the server: the chain and the host name
+	// are not checked.
+	for _, test := range []struct {
+		name       string
+		roots      *x509.CertPool
+		serverName string
+	}{
+		{name: "matching pin with trusted chain", roots: server.roots},
+		{name: "matching pin with untrusted chain", roots: x509.NewCertPool()},
+		{name: "matching pin with platform roots", roots: nil},
+		{name: "matching pin with other host name", roots: x509.NewCertPool(), serverName: "other.test"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, err := Dial(t.Context(), Config{
+				Address: server.addr.String(), Auth: "secret", RootCAs: test.roots, ServerName: test.serverName,
+				CertificatePin: pin[:],
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = client.Close()
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = client.Close()
-	})
+	}
 
 	for _, test := range []struct {
-		name  string
-		roots *x509.CertPool
-		pin   []byte
-		want  string
+		name       string
+		roots      *x509.CertPool
+		serverName string
+		pin        []byte
+		want       string
 	}{
 		// A valid chain is not enough when the leaf differs from the pin.
 		{name: "mismatching pin", roots: server.roots, pin: wrong[:], want: errCertificatePin.Error()},
-		// A matching pin does not replace chain verification.
-		{name: "untrusted chain with matching pin", roots: x509.NewCertPool(), pin: pin[:], want: "unknown authority"},
+		{name: "mismatching pin with untrusted chain", roots: x509.NewCertPool(), pin: wrong[:], want: errCertificatePin.Error()},
+		// Without a pin the chain and the host name are verified as before.
+		{name: "untrusted chain without pin", roots: x509.NewCertPool(), want: "unknown authority"},
+		{name: "other host name without pin", roots: server.roots, serverName: "other.test", want: "certificate"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := server.requests.Load()
 			client, err := Dial(t.Context(), Config{
-				Address: server.addr.String(), Auth: "secret", RootCAs: test.roots, CertificatePin: test.pin,
+				Address: server.addr.String(), Auth: "secret", RootCAs: test.roots, ServerName: test.serverName,
+				CertificatePin: test.pin,
 			})
 			if err == nil {
 				_ = client.Close()
@@ -189,6 +208,12 @@ func TestCertificatePin(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "secret") {
 				t.Fatalf("error exposes the credential: %v", err)
+			}
+			message := strings.ToLower(err.Error())
+			for _, digest := range [][]byte{pin[:], wrong[:], pin[:8], wrong[:8]} {
+				if strings.Contains(message, hex.EncodeToString(digest)) {
+					t.Fatalf("error exposes a certificate digest: %v", err)
+				}
 			}
 			if server.requests.Load() != before {
 				t.Fatal("the credential was sent to an unverified server")

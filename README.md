@@ -1,17 +1,101 @@
 # Cuven VPN
 
-面向 iOS 17 及以上的双协议 VPN 客户端。Cuven 使用原生 SwiftUI 和 Network Extension，在 Packet Tunnel 扩展中批量收发 IP 包。
+面向 iOS 17 及以上的双协议 VPN 客户端。Cuven 使用原生 SwiftUI 和 Network Extension，在 Packet Tunnel 扩展中批量收发 IP 包。连接信息只能通过扫描二维码导入。
 
 | 协议 | 客户端管线 | 服务端 |
 | --- | --- | --- |
-| Hysteria 2 | Cuven 实现 HTTP/3 认证、TCP 流和 UDP 会话封装，使用 quic-go 和 gVisor TCP/IP 栈 | 标准 Hysteria 2 服务端，需有受信任的 TLS 证书 |
-| Cuven WG | Cuven v3 封装经 UDP 或 HTTP/3 CONNECT-UDP 承载 WireGuard 报文，使用内存 TUN 直接转发 IP | Cuven 中继和同机 WireGuard 服务端 |
+| Hysteria 2 | Cuven 实现 HTTP/3 认证、TCP 流和 UDP 会话封装，使用 quic-go 和 gVisor TCP/IP 栈 | 标准 Hysteria 2 服务端，证书由受信任的 CA 签发，或由链接中的证书指纹固定 |
+| Cuven WG | Cuven v3 封装经 HTTP/3 CONNECT-UDP（早期版本保存的配置也可用原始 UDP）承载 WireGuard 报文，使用内存 TUN 直接转发 IP | Cuven 中继和同机 WireGuard 服务端，可用[一键部署](#一键部署服务器)安装 |
 
-两种协议各保存一份配置。普通模式下启用自动回退后，首选协议在启动阶段连接失败时会尝试另一份配置，智能模式的回退见下文。HY2 的严格后量子模式要求服务端支持 TLS 1.3 的 X25519MLKEM768，并保持使用 HY2。Wi-Fi、蜂窝网络和所有网络可分别作为 iOS 按需连接条件。手动断开会暂停自动连接，保存设置或手动连接可恢复。
+两种协议各保存一份配置：「扫描二维码」设置主服务器，「扫描备用服务器」设置另一种协议的备用服务器。普通模式下启用自动回退后，首选协议在启动阶段连接失败时会尝试另一份配置，智能模式的回退见下文。HY2 的严格后量子模式要求服务端支持 TLS 1.3 的 X25519MLKEM768，并保持使用 HY2。Wi-Fi、蜂窝网络和所有网络可分别作为 iOS 按需连接条件。手动断开会暂停自动连接，保存设置或手动连接可恢复。
 
-自定义 DNS 随隧道生效。未启用加密 DNS 时默认使用 Cloudflare 公共 DNS（1.1.1.1），查询经隧道以明文发往 Cloudflare。阻止局域网访问使用 iOS 路由与客户端过滤，仅在隧道期间生效。防绕过使用 iOS 的 `includeAllNetworks`，新配置默认开启，系统定义的流量例外仍适用。无论局域网开关如何，发往环回、未指定地址、链路本地（169.254.0.0/16、fe80::/10，包括 169.254.169.254 这类元数据地址）、组播、广播和 0.0.0.0/8 的报文都在隧道内丢弃，这些 IPv4 地址的 IPv4 映射形式、NAT64 知名前缀 64:ff9b::/96 形式，以及本地用途前缀 64:ff9b:1::/48 中以末 32 位嵌入的形式同样丢弃。隧道接口的占位地址每次启动时随机取自 198.18.0.0/15 和 fd00::/8：HY2 的接口地址都是占位地址；Cuven WG 使用配置的隧道地址，只有未配置地址的 IP 家族使用占位地址。应用编辑服务器设置时需要先断开连接。 [Apple VPN 路由文档](https://developer.apple.com/documentation/networkextension/routing-your-vpn-network-traffic)
+DNS 随隧道生效，可选 Cloudflare（默认）、Quad9 或 Google。普通模式下查询经隧道以明文发往所选服务：Cloudflare 1.1.1.1 和 2606:4700:4700::1111，Quad9 9.9.9.9 和 2620:fe::fe，Google 8.8.8.8 和 2001:4860:4860::8888；高安全模式和智能模式使用该服务的 HTTPS DNS。早期版本保存的自定义 DNS 显示为「已保存的自定义 DNS」并继续生效。阻止局域网访问使用 iOS 路由与客户端过滤，仅在隧道期间生效。防绕过使用 iOS 的 `includeAllNetworks`，新配置默认开启，系统定义的流量例外仍适用。无论局域网开关如何，发往环回、未指定地址、链路本地（169.254.0.0/16、fe80::/10，包括 169.254.169.254 这类元数据地址）、组播、广播和 0.0.0.0/8 的报文都在隧道内丢弃，这些 IPv4 地址的 IPv4 映射形式、NAT64 知名前缀 64:ff9b::/96 形式，以及本地用途前缀 64:ff9b:1::/48 中以末 32 位嵌入的形式同样丢弃。隧道接口的占位地址每次启动时随机取自 198.18.0.0/15 和 fd00::/8：HY2 的接口地址都是占位地址；Cuven WG 使用配置的隧道地址，只有未配置地址的 IP 家族使用占位地址。导入二维码和修改设置时需要先断开连接。 [Apple VPN 路由文档](https://developer.apple.com/documentation/networkextension/routing-your-vpn-network-traffic)
 
-私钥、封装密钥和 HY2 凭据保存在共享钥匙串。HY2 的服务器地址、端口或 TLS 服务器名称改变后需重新输入凭据，旧凭据不会发往新服务器。「删除配置和密钥」移除系统 VPN 配置并删除钥匙串中两种协议的全部凭据；系统 VPN 配置已不存在时，应用启动会清理残留的密钥。导入链接使用粘贴按钮或不显示内容的输入框，粘贴 HY2 链接后清空剪贴板。应用不在前台时界面被遮盖。
+私钥、预共享密钥、封装密钥和 HY2 凭据只来自二维码，保存在共享钥匙串，界面不显示。已保存的凭据只用于扫描时的服务器，不会发往其他服务器。「删除配置和密钥」移除系统 VPN 配置并删除钥匙串中两种协议的全部凭据；系统 VPN 配置已不存在时，应用启动会清理残留的密钥。应用不在前台时整个窗口被遮盖，包括扫描界面。
+
+## 一键部署服务器
+
+在 Debian 11–13 或 Ubuntu 20.04–24.04（amd64 或 arm64）上以 root 运行，RHEL 系（dnf）尽力支持：
+
+```sh
+curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-install.sh | sudo bash -s -- [选项]
+```
+
+脚本只部署 Cuven WG（内核 WireGuard 加 HTTPS/3 模式的 Cuven 中继），不含 HY2 服务端。它从同一个 Release 下载中继和 `cuvenctl`，按 `SHA256SUMS` 校验 SHA-256 后安装，然后添加第一个客户端并在终端显示二维码，用 Cuven 的「扫描二维码」扫描即可。不是来自 Release 的副本（例如仓库中的脚本）只在同时给出 `--binary` 和 `--cuvenctl` 时运行。需要内核 WireGuard（Linux 5.6 及以上或移植了 WireGuard 的内核），OpenVZ 和 LXC 类 VPS 通常没有。二维码约 81–93 列宽，终端更窄时会折行而无法扫描，`cuvenctl` 能检测到时会提示。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--domain 域名` | 向 Let's Encrypt 申请该域名的证书，二维码携带域名、不含指纹。域名须已解析到本机，TCP 和 UDP 443 须可从公网访问。验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。使用即表示接受 CA 的服务条款 |
+| 不带 `--domain` | 在 `/etc/cuven/tls` 生成自签名证书，二维码携带证书指纹、不含域名 |
+| `--no-domain` | 把使用 `--domain` 的安装改回自签名证书 |
+| `--host IP` | 写入二维码的公网 IPv4 或 IPv6 地址。默认取默认路由网卡的地址；该地址是私有或 CGNAT 地址等找不到公网地址的情况下，才查询 api.ipify.org 或 api64.ipify.org |
+| `--port 端口` | 中继端口，默认 443，不能是 WireGuard 使用的 51820；使用 `--domain` 时必须是 443 |
+| `--name 名称` | 第一个客户端的名称，默认 `iphone`，1–32 个 `A-Z a-z 0-9 . _ -` 字符 |
+| `--version vX.Y.Z` | 安装指定 Release |
+| `--binary 路径`、`--cuvenctl 路径` | 使用本地文件，不下载 |
+| `--yes` | 不询问确认 |
+
+再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）和全部客户端，省略的选项沿用上次的值。更换端口或在域名与自签名证书之间切换会使已有二维码失效，脚本会先确认，没有终端时需要 `--yes`。
+
+安装内容：
+
+- 软件包 wireguard-tools、qrencode、iptables、ca-certificates、curl 和 iproute2，以及 `/usr/local/bin/cuven-wg-relay` 和 `/usr/local/sbin/cuvenctl`。
+- WireGuard 接口 `wg-cuven`（`/etc/wireguard/wg-cuven.conf`，服务 `wg-quick@wg-cuven`）：UDP 51820（已被其他 WireGuard 接口或程序占用时，脚本在写入 Cuven 的文件和配置前报错退出），MTU 1280，地址 10.66.66.1/24，服务器有全局 IPv6 地址时另加 fd66:66::1/64。
+- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys` 及证书参数，只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。ACME 数据在 `/var/lib/cuven-relay/acme`。
+- `/etc/cuven`：`relay-keys`（0600，属 `cuven-relay`，每行 `<密钥> # <客户端名>`）、`clients`（0600，名称、WireGuard 公钥、地址和添加日期）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem` 和设置文件 `cuven.conf`。
+- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，并为 QUIC 调大 UDP 缓冲区。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
+
+对外只需开放 UDP 和 TCP 443（或 `--port`），TCP 承载伪装站点和 Let's Encrypt 验证。ufw 或 firewalld 启用时，脚本放行这两个端口，更换端口时关闭旧端口（firewalld 尽力而为）。WireGuard 的 UDP 51820 只接受本机中继经环回发来的报文，其他来源一律丢弃（IPv4 和 IPv6）。`wg-cuven` 启动时把转发和 NAT 规则写入 iptables 链 CUVEN-INPUT、CUVEN-FORWARD 和 CUVEN-POSTROUTING：客户端可以访问互联网，但不能互访，也不能访问 169.254.0.0/16（云元数据地址），外部只有回包能到达客户端。
+
+用 `sudo cuvenctl` 管理客户端：
+
+| 命令 | 作用 |
+| --- | --- |
+| `add-client 名称` | 分配 10.66.66.x（启用 IPv6 时另分配 fd66:66::x），生成新密钥，显示一次二维码。`--show-text` 同时输出 `CUVEN1:` 文本，`--payload-only` 只输出文本 |
+| `list` | 名称、地址、添加日期和最近一次握手（`wg-cuven` 未运行时握手显示为 `unknown`） |
+| `remove 名称` | 吊销客户端：删除其 WireGuard Peer 和封装密钥，并重启中继 |
+| `status` | 服务状态、地址和端口、证书（指纹或域名）、客户端和密钥数量、`wg show` |
+| `uninstall [--yes]` | 确认后移除服务、接口、全部密钥和配置、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发到重启前保持开启 |
+
+添加或删除客户端会重启中继，已连接的设备会自动重连。删除最后一个客户端后中继停止，下次 `add-client` 时再启动。
+
+安全说明：
+
+- 二维码含有该客户端的全部密钥（WireGuard 私钥、预共享密钥和封装密钥），等同密码。只在要使用的设备上扫描，不要拍照或转发。
+- 二维码只显示一次。服务器不保存客户端私钥，只保存所需的公钥、预共享密钥和封装密钥。
+- 二维码丢失或泄露时，用 `cuvenctl remove 名称` 吊销，再添加新客户端。
+- 密钥不出现在命令行参数中。临时文件位于内存中的 `/run`，用后覆盖并删除。只有 `--show-text` 和 `--payload-only` 会输出二维码文本。
+- 最多 32 个客户端，即中继的密钥上限。
+
+## 导入配置
+
+应用没有文本输入框，服务器、密钥和证书校验信息只能来自二维码：
+
+- 右上角的「扫描二维码」始终显示，断开连接后可用。扫描界面使用后置广角相机，没有时用其他相机；也可以「从照片识别」照片或截图中的二维码，照片经系统照片选择器读取，不需要相册权限。图像只在本机识别，不保存也不上传。
+- 支持 `CUVEN1:` 二维码（Cuven WG，总是使用 HTTPS/3 载体，格式见下）和 `hysteria2://`、`hy2://` 链接（见「配置 Hysteria 2」）。其他内容提示“这不是 Cuven 配置二维码”。错误提示不包含二维码内容。画面或照片中有多个二维码时需只保留一个。
+- 「服务器」部分只读，显示名称、协议、地址和证书校验方式。更换服务器或密钥时重新扫描。主服务器的扫描结果在点「连接 VPN」或「保存设置」后才写入钥匙串。
+- 「扫描备用服务器」添加另一种协议的备用服务器：需先保存主服务器，扫描后立即保存，开启「自动回退协议」后生效，并在该服务器允许的范围内沿用主服务器的开关。
+- 开关只能比二维码更严格：二维码规定的服务器、证书校验（域名或指纹）和 Cuven WG 的 HTTPS/3 载体不能关闭。首次扫描 Cuven 二维码时默认开启智能模式。
+- 没有相机权限时可到“设置”中允许，或改用照片识别。分屏或多个应用同时显示时 iOS 可能暂停相机，也可改用照片识别。扫描界面关闭或应用离开前台时相机停止。
+
+`CUVEN1` 格式：`CUVEN1:` 后接紧凑 UTF-8 JSON 的 base64url 编码（不带 `=` 填充），全文不超过 2048 字节。解码器拒绝重复键、未知键、类型错误和任何校验失败的字段。
+
+| 键 | 必填 | 内容 |
+| --- | --- | --- |
+| `v` | 是 | 版本，等于 1 |
+| `t` | 是 | 类型，等于 `wg`（经 HTTPS/3 的 Cuven WG） |
+| `n` | 否 | 显示名称，1–32 个 `A-Z a-z 0-9 . _ -` 字符 |
+| `h` | 是 | 中继的数值 IPv4 或 IPv6 地址，不带方括号 |
+| `p` | 是 | 中继 UDP 端口 |
+| `sni` | 否 | 证书域名（小写），CA 签发的证书使用 |
+| `pin` | 否 | 证书指纹，64 位小写十六进制。`sni` 和 `pin` 至少有一个 |
+| `k` | 是 | 客户端 WireGuard 私钥，标准 Base64（44 字符）的 32 字节，不能全为零 |
+| `pk` | 是 | 服务器 WireGuard 公钥，规则同上 |
+| `psk` | 否 | WireGuard 预共享密钥，规则同上 |
+| `rk` | 是 | 封装密钥，规则同上 |
+| `a` | 是 | 1–2 个隧道地址 `ip/前缀`，每种 IP 家族最多一个 |
+
+Go 实现位于 `core/cuvenpayload`，测试向量位于 `core/cuvenpayload/testdata`，iOS 测试使用同一组向量。`cuven-wg-relay -client-payload` 生成二维码文本（见「中继命令行」）。
 
 ## 断线后保持阻断
 
@@ -19,9 +103,9 @@
 
 ## 高安全模式
 
-高安全模式启用 iOS 全流量策略、局域网阻止和隧道内 HTTPS DNS。默认使用 Cloudflare（cloudflare-dns.com），可填写自建 HTTPS 解析器 URL 和该解析器的公网 IPv4 或 IPv6 地址。解析器身份由 HTTPS 证书校验。Cuven 拦截应用直接发送的明文 DNS（53）、LLMNR（5355）和发往单播地址的 mDNS（5353）。Cuven WG 只放行对本机已发出流量的入站回包，以及引用这些流量的 ICMP 错误。入站报文不延长流的有效期：TCP 流在本机 5 分钟没有发出报文后失效，UDP 为 2 分钟，此后服务器主动推送的数据（例如长时间安静的 WebSocket、SSH 会话或 IMAP IDLE）会被丢弃，直到本机再次发送。普通模式不做这项过滤：经服务端能到达隧道地址的主机可以向设备发送未经请求的入站报文。
+高安全模式启用 iOS 全流量策略、局域网阻止和隧道内 HTTPS DNS。默认使用 Cloudflare（cloudflare-dns.com），也可选 Quad9（dns.quad9.net）或 Google（dns.google），解析器地址随预设内置。解析器身份由 HTTPS 证书校验。Cuven 拦截应用直接发送的明文 DNS（53）、LLMNR（5355）和发往单播地址的 mDNS（5353）。Cuven WG 只放行对本机已发出流量的入站回包，以及引用这些流量的 ICMP 错误。入站报文不延长流的有效期：TCP 流在本机 5 分钟没有发出报文后失效，UDP 为 2 分钟，此后服务器主动推送的数据（例如长时间安静的 WebSocket、SSH 会话或 IMAP IDLE）会被丢弃，直到本机再次发送。普通模式不做这项过滤：经服务端能到达隧道地址的主机可以向设备发送未经请求的入站报文。
 
-VPN 服务器需填写数值 IP，以免在连接前解析服务器域名。HY2 和 Cuven WG 的 HTTPS/3 载体可单独填写证书域名。高安全模式使用所选协议，跨协议回退暂停。
+服务器地址需为 IP，以免在连接前解析服务器域名。`CUVEN1` 二维码总是携带 IP；服务器写成域名的 HY2 链接不能使用高安全模式和智能模式。证书域名和指纹来自二维码。高安全模式使用所选协议，跨协议回退暂停。
 
 WebRTC 的 STUN/TURN 和普通应用 UDP 随 VPN 路由。站点获得的是实际出口映射。浏览器仍可能公开本机候选地址，VPN 无法更改第三方浏览器的候选列表。早期版本的「阻止应用 UDP」设置已移除，保存过该设置的用户会看到一次提示。DHCP、部分运营商及伴随设备流量仍适用 iOS 系统例外。应用与目标站之间的内容加密由 HTTPS 等应用协议负责。 [Apple 全流量路由文档](https://developer.apple.com/documentation/networkextension/nevpnprotocol/includeallnetworks)
 
@@ -33,17 +117,20 @@ WebRTC 的 STUN/TURN 和普通应用 UDP 随 VPN 路由。站点获得的是实�
 - Cuven WG 使用 HTTPS/3 载体；
 - 自动回退只在两份配置都是智能模式时可用。扩展按本机以往各协议的成功和失败次数选择起始协议（Beta-Bernoulli 汤普森采样，每记录一次结果，已有计数先乘 0.9 衰减，只保存计数，不保存地址），启动失败时尝试另一份配置，连续三次重连失败后保留路由并切换协议。所在网络可以通过阻断一种协议促使切换。
 
-被强制的开关在开启智能模式后隐藏。证书指纹不强制，建议填写。加密仍由标准 TLS 1.3、QUIC 和 WireGuard 完成，智能模式不引入新的密码学，也不隐藏下文列出的可观察信息。
+被强制的开关在开启智能模式后隐藏。首次扫描 Cuven 二维码时智能模式默认开启。加密仍由标准 TLS 1.3、QUIC 和 WireGuard 完成，智能模式不引入新的密码学，也不隐藏下文列出的可观察信息。
 
 ## 证书指纹
 
-HY2 和 Cuven WG 的 HTTPS/3 载体可填写「证书 SHA-256 指纹」，即服务器叶证书 DER 编码的 SHA-256，64 位十六进制，可用冒号或空格分隔，不区分大小写。证书仍须通过 iOS 的常规信任和域名校验，指纹是额外条件；不匹配时 TLS 握手中止，认证信息不会发出。可在服务器上计算：
+HY2 和 Cuven WG 的 HTTPS/3 载体可由二维码携带证书指纹，即服务器叶证书 DER 编码的 SHA-256。`CUVEN1` 的 `pin` 为 64 位小写十六进制；HY2 链接的 `pinSHA256` 可用冒号或空格分隔，不区分大小写。
+
+设置指纹后，服务器只按指纹认证：叶证书的 SHA-256 必须与指纹一致（常量时间比较），不再校验 CA 信任链和域名，TLS 1.3 握手签名仍按该证书校验。因为指纹随二维码送达，只有 IP 的服务器也能安全使用自签名证书。不匹配时 TLS 握手中止，HY2 认证信息和封装密钥都不会使用，错误信息不含指纹。没有指纹时使用 iOS 的常规 CA 信任和域名校验。可在服务器上计算指纹（证书链文件取第一张证书）：
 
 ```sh
-openssl x509 -in fullchain.pem -noout -fingerprint -sha256
+cuven-wg-relay -print-pin -tls-cert cert.pem
+openssl x509 -in cert.pem -outform der | sha256sum
 ```
 
-HY2 链接可用 `pinSHA256` 参数携带指纹，例如 `hysteria2://凭据@203.0.113.10:443/?sni=vpn.example.com&pinSHA256=AB:CD:…`。指纹绑定证书本身，证书续期后需同步更新客户端，否则无法连接。
+HY2 链接可用 `pinSHA256` 参数携带指纹，例如 `hysteria2://凭据@203.0.113.10:443/?pinSHA256=AB:CD:…`。指纹绑定证书本身，更换证书（包括续期和 `-generate-cert -force`）后需重新扫描新的二维码，否则无法连接。一键部署的自签名证书有效期 10 年，重新运行安装脚本不会更换；Let's Encrypt 证书会定期续期，所以二维码携带域名而不固定指纹。
 
 ## 实验性报文大小整形
 
@@ -63,9 +150,13 @@ go run ./cmd/cuven-shaper-train -target-pcap target.pcap -port 443 -seed 1 -out 
 
 模型格式、训练方法和完整报告见 [core/shaping/README.md](core/shaping/README.md)。
 
-## 构建 iOS 客户端
+## iOS 客户端
 
-在 macOS 上安装带 iOS SDK 的 Xcode、[XcodeGen 2.44.1](https://github.com/yonaskolb/XcodeGen/releases/tag/2.44.1) 和 `core/go.mod` 声明的 Go 工具链。
+每个 Release 附带未签名的 `Cuven-unsigned.ipa`，其 SHA-256 列在同一 Release 的 `SHA256SUMS` 中；CI 每次构建的 IPA 也作为构件保留 14 天。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
+
+### 构建
+
+在 macOS 上安装带 iOS SDK 的 Xcode（CI 使用 Xcode 27.2）、[XcodeGen 2.44.1](https://github.com/yonaskolb/XcodeGen/releases/tag/2.44.1) 和 `core/go.mod` 声明的 Go 工具链。
 
 ```sh
 ./scripts/build-core.sh
@@ -73,42 +164,83 @@ xcodegen generate
 open Cuven.xcodeproj
 ```
 
-在 Xcode 为 `Cuven` 和 `CuvenTunnel` 选择同一个开发团队。真机签名需要两个启用 Network Extensions（Packet Tunnel Provider）的 App ID 及对应的描述文件，两者还要有共同的钥匙串访问组。默认标识符为 `dev.cuven.vpn` 和 `dev.cuven.vpn.tunnel`，可换成自己的，只需改 `project.yml`；扩展的标识符须以主应用的为前缀。选真机运行 `Cuven` scheme，并在首次连接时批准系统 VPN 配置。
+在 Xcode 为 `Cuven` 和 `CuvenTunnel` 选择同一个开发团队。真机签名需要两个启用 Network Extensions（Packet Tunnel Provider）的 App ID 及对应的描述文件，两者还要有共同的钥匙串访问组。默认标识符为 `dev.cuven.vpn` 和 `dev.cuven.vpn.tunnel`，可换成自己的，只需改 `project.yml`；扩展的标识符为主应用标识符加“.”和后缀。选真机运行 `Cuven` scheme，首次扫描时允许使用相机，并在首次连接时批准系统 VPN 配置。
+
+### iPhone Duo
+
+Cuven 适配 iPhone Duo（iOS 27.1 及以上）的外屏和内屏：
+
+- 布局只依据尺寸类别和可用宽度，不依赖屏幕尺寸。外屏、分屏等紧凑宽度为单栏；展开的内屏、iPad 和横屏大屏手机为两栏，左侧是状态、扫描和连接，右侧是开关，每栏限制可读宽度。
+- iPhone 支持全部四个方向，包括倒置。内屏可能不遵守应用支持的方向，相机预览方向由 `AVCaptureDevice.RotationCoordinator` 决定，始终保持正向；折叠、展开、旋转和分屏改变大小时预览随之调整。高度紧凑时扫描界面把取景框和按钮并排显示。
+- 分屏时 iOS 可能暂停相机，可改用「从照片识别」。
+- 应用不在前台时遮盖整个窗口，包括扫描界面。
 
 ### 标识符与重签
 
 代码里没有写死标识符和团队：
 
 - 隧道扩展的标识符在运行时从应用包的 `PlugIns` 中查找，即类型为 Packet Tunnel 的扩展。
-- 钥匙串访问组在运行时根据签名确定。依次尝试 `团队前缀.dev.cuven.vpn.shared`（`project.yml` 声明的组，标准描述文件的 `团队ID.*` 也允许），以及签名中的第一个钥匙串访问组（重签工具改了组名时）。应用自身的 App ID 组扩展读不到，不会使用。
-- 签名中没有可共享的钥匙串访问组时，保存配置会报“签名缺少共享钥匙串权限”，不会存进扩展读不到的位置。
+- 钥匙串访问组在运行时根据签名确定，依次尝试 `团队ID.dev.cuven.vpn.shared`（`project.yml` 声明的组）和签名中的第一个钥匙串访问组（重签工具改了组名时）。单独的 `*` 和应用自身的 App ID 组不会使用。
+- 签名中的 `团队ID.*`（从描述文件复制的通配授权）是字面组名，系统不展开通配符。两个包都带它时可以使用，但用同一字面授权签名的其他应用（例如共用签名证书时）也能读取其中的密钥，建议两个包都明确使用 `团队ID.dev.cuven.vpn.shared`。
+- 应用只能检查自己的签名，无法验证扩展的授权，两个包必须带同一个组。签名中没有可用的组时，保存配置会报“签名缺少共享钥匙串权限”，不会存进扩展读不到的位置。扩展读不到连接密钥时，隧道以“隧道扩展读不到钥匙串中的连接密钥”结束，应用显示 iOS 记录的这次断开原因。
 
-CI 的 iOS 任务会上传未签名的 `Cuven-unsigned.ipa`，保留 14 天，不能直接安装。需用付费开发者账号重签，免费账号没有 Network Extensions 权限：
+重签需要付费开发者账号，免费账号没有 Network Extensions 权限：
 
-- 主应用和 `PlugIns/CuvenTunnel.appex` 都要签。
-- 两个 App ID 都要启用 Network Extensions。
-- 重签工具可把标识符改成描述文件里的 App ID，例如 `com.example.vpn` 和 `com.example.vpn.tunnel`。
-- 授权（entitlements）中要有 `packet-tunnel-provider` 和 `keychain-access-groups`；使用描述文件自带的授权即可。
+- 主应用和 `PlugIns/CuvenTunnel.appex` 都要签，各用自己的描述文件。
+- 扩展的标识符为主应用标识符加“.”和后缀，例如 `com.example.vpn` 和 `com.example.vpn.tunnel`。两个 App ID 都要启用 Network Extensions。
+- 两个包的授权（entitlements）都要有 `packet-tunnel-provider` 和相同的 `keychain-access-groups`。
 
 ## 配置 Hysteria 2
 
-输入服务器地址、端口、认证凭据，以及可选的 TLS 服务器名称和证书指纹，或导入 `hysteria2://`、`hy2://` 链接（支持 `sni` 和 `pinSHA256` 参数）。首版支持标准 HY2、TCP、UDP 和证书校验，服务端需启用 UDP 以承载隧道 DNS。含混淆、端口跳跃或跳过证书校验的链接会被拒绝。官方服务端 v2.14.0 在任一 TCP 方向结束时关闭连接，依赖发送端半关闭后继续收结果的应用可选择 Cuven WG。 [Hysteria 2 协议规范](https://v2.hysteria.network/docs/developers/Protocol/)
+扫描 `hysteria2://` 或 `hy2://` 链接的二维码，支持 `sni` 和 `pinSHA256` 参数。服务器证书须由 iOS 信任的 CA 签发，或由 `pinSHA256` 固定，此时自签名证书也可使用（见「证书指纹」）。首版支持标准 HY2、TCP、UDP 和证书校验，服务端需启用 UDP 以承载隧道 DNS。含混淆、端口跳跃或跳过证书校验的链接会被拒绝。官方服务端 v2.14.0 在任一 TCP 方向结束时关闭连接，依赖发送端半关闭后继续收结果的应用可选择 Cuven WG。 [Hysteria 2 协议规范](https://v2.hysteria.network/docs/developers/Protocol/)
 
 ## 配置 Cuven WG
 
-1. 在服务端配置 WireGuard，服务端设置 `ListenPort = 51820`，接口 MTU 设置为 `1280`（使用 `wg-quick` 时在 `[Interface]` 中填写 `MTU = 1280`）。为客户端生成独立的 WireGuard 密钥对，在服务端 Peer 中填入客户端公钥和客户端分配地址，例如 `AllowedIPs = 10.66.0.2/32, fd66::2/128`。为启用的 IP 家族配置服务端转发和出口路由。私有客户端地址应由服务端 NAT 至所选公网出口。使用原生路由 IPv6 时，确保地址属于 VPN 分配的前缀。通过防火墙限制原始 WireGuard 端口至本机，并向客户端开放中继端口。
-2. 生成封装密钥并启动中继。中继服务器和 iPhone 的系统时间误差需在 90 秒以内，请在服务器上启用 NTP 时间同步。
+建议使用[一键部署](#一键部署服务器)。手动部署时：
+
+1. 在服务端配置 WireGuard，服务端设置 `ListenPort = 51820`，接口 MTU 设置为 `1280`（使用 `wg-quick` 时在 `[Interface]` 中填写 `MTU = 1280`）。为客户端生成独立的 WireGuard 密钥对和预共享密钥，在服务端 Peer 中填入客户端公钥、预共享密钥和客户端分配地址，例如 `AllowedIPs = 10.66.66.2/32, fd66:66::2/128`。为启用的 IP 家族配置服务端转发和出口路由。私有客户端地址应由服务端 NAT 至所选公网出口。使用原生路由 IPv6 时，确保地址属于 VPN 分配的前缀。通过防火墙限制原始 WireGuard 端口至本机，并向客户端开放中继端口的 UDP 和 TCP。
+2. 生成封装密钥和证书，启动 HTTPS/3 中继。中继服务器和 iPhone 的系统时间误差需在 90 秒以内，请在服务器上启用 NTP 时间同步。
 
    ```sh
    cd core
    go build -o cuven-wg-relay ./cmd/cuven-wg-relay
    (umask 077 && ./cuven-wg-relay -generate-key > relay-keys)
-   ./cuven-wg-relay -key-file relay-keys -listen :51821 -upstream 127.0.0.1:51820
+   ./cuven-wg-relay -generate-cert -tls-cert cert.pem -tls-key key.pem   # 输出证书指纹
+   ./cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -key-file relay-keys \
+     -tls-cert cert.pem -tls-key key.pem
    ```
 
-3. 在 iOS 选择 Cuven WG，输入中继地址和端口、客户端隧道地址、服务端 WireGuard 公钥、客户端私钥和封装密钥。若服务端 Peer 配置了 WireGuard 预共享密钥，客户端使用相同值。可只配置一种 IP 家族，另一种家族的流量在隧道期间被丢弃。重连时需要能访问中继端口。
+   也可以使用 CA 签发的证书，或用 `-acme-domain` 自动申请（见「中继命令行」）。
+3. 用 `-client-payload` 生成客户端二维码，在 iOS 上扫描。可只配置一种 IP 家族，另一种家族的流量在隧道期间被丢弃。重连时需要能访问中继端口。
 
-如需让 DNS 使用与应用相同的运营方出口，可在出口部署自建 HTTPS 递归解析器，并在 Cuven 填写其 URL 和公网地址。权威 DNS 通常看到递归解析器的地址。使用公共递归 DNS 时，这一地址可能与网站看到的 VPN 出口不同。
+不带 `-https3` 的原始 UDP 中继（例如 `-listen :51821`）仍可供早期版本保存的配置使用；扫描二维码得到的配置总是使用 HTTPS/3。
+
+### 中继命令行
+
+除下文的伪装站点、限额等参数外，`cuven-wg-relay` 有四个互斥的一次性模式，每个模式不接受与它无关的参数：
+
+- `-generate-key`：输出一个新的封装密钥。
+- `-generate-cert -tls-cert 文件 -tls-key 文件`：写入新的自签名 ECDSA P-256 证书（0644，CN 为 `localhost`，有效期 10 年）和 PKCS#8 私钥（0600），并输出证书指纹。证书默认不含任何名称，可用可重复的 `-cert-ip IP` 和 `-cert-dns 域名` 添加。任一文件已存在时拒绝；`-force` 原子替换两者，替换后的文件属于运行命令的用户，需要时再改属中继用户。
+- `-print-pin -tls-cert 文件`：输出文件中第一张证书（叶证书）的指纹。
+- `-client-payload`：输出一行 `CUVEN1:` 文本。公开值用参数给出：`-payload-host`（数值 IP）、`-payload-port`（默认 443）、`-payload-sni`、`-payload-pin`（两者至少一个）、`-payload-name`、`-payload-address`（可重复）和 `-payload-server-public-key`。密钥只从文件读取：`-payload-private-key-file`、`-payload-preshared-key-file`（可选）和 `-payload-relay-key-file`（只含一个密钥）。密钥文件须为普通文件，不对属组和其他用户开放任何权限，内容为一个标准 Base64 密钥，可带一个换行，`wg genkey`、`wg genpsk` 和 `-generate-key` 的输出都可直接使用。错误信息不包含密钥。
+
+`-acme-domain 域名` 让中继从 ACME CA（默认 Let's Encrypt）申请并自动续期该域名的证书，二维码用 `-payload-sni` 携带域名。它需要 `-https3`，不能与 `-tls-cert`/`-tls-key` 同用，`-tcp-decoy` 须开启且 `-listen` 使用 443 端口：验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。域名须已解析到本机。`-acme-cache 目录` 默认为 `$STATE_DIRECTORY/acme`（systemd 的 `StateDirectory=`），`-acme-email` 可选，`-acme-directory` 用于其他 CA（须为 https）。中继启动时申请证书，到期前约 30 天自动续期，只为该域名签发，不带 SNI 或使用其他名称的握手失败。此模式下 TCP 伪装站点接受 TLS 1.2 及以上（CA 可能用 TLS 1.2 验证），HTTP/3 中继仍只用 TLS 1.3。使用即表示接受 CA 的服务条款。
+
+手动添加客户端的示例（服务端接口为 `wg0`）：
+
+```sh
+umask 077; d=$(mktemp -d)
+wg genkey > "$d/k"; wg genpsk > "$d/psk"; ./cuven-wg-relay -generate-key > "$d/rk"
+wg set wg0 peer "$(wg pubkey < "$d/k")" preshared-key "$d/psk" allowed-ips 10.66.66.2/32,fd66:66::2/128
+cat "$d/rk" >> relay-keys   # 然后重启中继
+./cuven-wg-relay -client-payload -payload-host 203.0.113.10 \
+  -payload-pin "$(./cuven-wg-relay -print-pin -tls-cert cert.pem)" -payload-name iphone \
+  -payload-address 10.66.66.2/32 -payload-address fd66:66::2/128 \
+  -payload-server-public-key "$(wg show wg0 public-key)" \
+  -payload-private-key-file "$d/k" -payload-preshared-key-file "$d/psk" -payload-relay-key-file "$d/rk" |
+  tr -d '\n' | qrencode -t ANSIUTF8 -l L
+shred -u "$d"/*; rmdir "$d"
+```
 
 ### 中继密钥与连接限制
 
@@ -120,7 +252,7 @@ CI 的 iOS 任务会上传未签名的 `Cuven-unsigned.ipa`，保留 14 天，�
 
 ### HTTPS/3 载体与伪装站点
 
-高安全模式或智能模式下，Cuven WG 可开启「HTTPS/3 载体」：客户端通过校验证书的 TLS 1.3 和 HTTP/3 CONNECT-UDP 承载 v3 报文。客户端配置中继公网 IP、端口和证书域名。
+扫描二维码得到的 Cuven WG 配置总是使用 HTTPS/3 载体：客户端通过 TLS 1.3 和 HTTP/3 CONNECT-UDP 承载 v3 报文，按二维码中的证书指纹或证书域名认证中继。使用 CA 签发的证书时：
 
 ```sh
 ./cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -key-file relay-keys \
@@ -145,15 +277,22 @@ CI 的 iOS 任务会上传未签名的 `Cuven-unsigned.ipa`，保留 14 天，�
 
 - 接入网络能看到服务器 IP 和端口、连接时间、流量时序、包数和总量。填充只隐藏单个报文的确切长度。
 - HY2 和 HTTPS/3 载体的 QUIC/TLS 握手特征来自 quic-go。Cuven WG 的 WireGuard 保活和 HTTPS/3 载体的 QUIC 保活间隔固定为 25 秒。访问 HTTP/3 伪装站点的普通浏览器会在 5 秒后被断开。
-- 目标网站看到 VPN 出口 IP，并可结合 IP 归属及浏览器信号识别访问。HTTPS DNS 解析器（默认 Cloudflare）能看到查询内容。
+- 二维码只带指纹、不带域名时，客户端直接连接 IP，握手中没有服务器名称。使用自签名证书时，任何人连接 TCP 443 都会看到 CN 为 `localhost`、不含名称的自签名证书，一键部署时还会看到空的 404 站点，与常见网站不同。使用域名时，域名以明文出现在 TLS 握手中，公共 CA 签发的证书会记入公开的证书透明度日志。
+- 目标网站看到 VPN 出口 IP，并可结合 IP 归属及浏览器信号识别访问。所选 DNS 服务（默认 Cloudflare）能看到查询内容，权威 DNS 看到的是该服务的地址，可能与网站看到的 VPN 出口不同。
 
 ## 依赖与供应链
 
-Cuven 自行实现了 HY2 客户端协议、Cuven v3 封装和中继（重放缓存、准入控制、伪装站点）、隧道流管理和包过滤、入站状态过滤、整形模型及训练工具，以及 iOS 应用。密码学原语、TLS、QUIC、TCP/IP 栈和 WireGuard 使用经过广泛审计的现有实现：Go 标准库、golang.org/x/crypto、quic-go、wireguard-go 和 gVisor，没有自行重写。
+Cuven 自行实现了 HY2 客户端协议、Cuven v3 封装和中继（重放缓存、准入控制、伪装站点）、`CUVEN1` 二维码格式、隧道流管理和包过滤、入站状态过滤、整形模型及训练工具、一键部署脚本，以及 iOS 应用。密码学原语、TLS、QUIC、TCP/IP 栈、WireGuard 和 ACME 使用经过广泛审计的现有实现：Go 标准库、golang.org/x/crypto（包括 `acme/autocert`）、quic-go、wireguard-go 和 gVisor，没有自行重写。
 
 `core/vendor` 保存全部第三方 Go 模块的源码，版本由 `go.mod` 和 `go.sum` 固定。安装 `go.mod` 声明的 Go 工具链后，构建和测试默认只读取 `core/vendor`，不需要联网。升级依赖时运行 `go get 模块@版本`、`go mod tidy` 和 `go mod vendor`，并审阅 `vendor` 的差异。`scripts/build-core.sh` 用 vendor 中的源码构建 gomobile；gomobile bind 不能在 vendor 模式下运行，因此改从模块缓存读取相同版本，先用 `go mod verify` 按 `go.sum` 校验，并以 `-mod=readonly` 禁止改写 `go.mod` 和 `go.sum`。
 
-GitHub Actions 运行 `go mod verify`、vendor 一致性检查（重新生成 `core/vendor` 后不得有任何差异）、`go test -race`、`go vet`、两个命令行工具的构建和固定为 v1.10.0 的 `govulncheck`，并构建设备目标、运行 iOS 模拟器测试，最后把设备目标打包成未签名 IPA 上传为构件（见“标识符与重签”）。Actions 按提交哈希固定，令牌只有读取权限，互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
+GitHub Actions 的 CI：
+
+- 核心：`go mod verify`、vendor 一致性检查（重新生成 `core/vendor` 后不得有任何差异）、`go test -race`、`go vet`、两个命令行工具的构建、固定为 v1.10.0 的 `govulncheck`，以及全部 shell 脚本的 shellcheck。
+- VPS：在 Ubuntu 24.04 上运行部署脚本的测试，再用一键部署脚本真实安装（自签名证书），检查服务和 TCP 443 上的 TLS 伪装站点，用端到端测试经中继连接，吊销后确认同一二维码被拒绝，最后卸载并确认没有残留。
+- iOS：用 Xcode 27.2 构建设备目标，在 iPhone Duo 和 iPhone 18 Pro 模拟器（iOS 27.2）上运行单元测试和界面测试，并把设备目标打包成未签名 IPA 上传为构件。
+
+推送 `v*` 标签或手动指定标签时，发布工作流构建 Linux amd64 和 arm64 中继、写入版本号的 `cuven-install.sh`、`cuvenctl` 和未签名 IPA，生成 `SHA256SUMS` 后发布到 GitHub Release。带后缀的标签（例如 `v1.2.3-rc.1`）发布为预发布版本，不会成为一键部署默认下载的最新版本。Actions 按提交哈希固定，令牌默认只有读取权限，只有发布任务可写入 Release。互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
 
 ## 测试
 
@@ -166,6 +305,15 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 若通过 `CUVEN_HYSTERIA_BIN` 提供官方 Hysteria 2 二进制文件，Go 测试还会拉起回环地址上的官方服务端验证互操作。
 
-签名、系统 VPN 权限、Wi-Fi 和蜂窝切换、后台重连及应用兼容性需要在 iPhone 上验证。核心回环测试的握手时间无法代表公网首连或移动网络吞吐。
+`bash scripts/vps/test/run.sh` 在假根目录中用替身命令测试安装脚本和 `cuvenctl`，不需要 root、systemd 或网络。在已部署的服务器上可运行端到端测试：它解码二维码文本，经 HTTPS/3 中继建立隧道，ping 10.66.66.1（有 IPv6 地址时还有 fd66:66::1），并经隧道以 TCP 和 TLS 访问中继的伪装站点。`CUVEN_E2E_EXPECT=revoked` 改为要求中继拒绝该密钥；没有密钥时中继会停止，所以吊销检查时还需另有一个客户端。
+
+```sh
+p=$(sudo cuvenctl add-client e2e --payload-only)
+(cd core && CUVEN_E2E_PAYLOAD="$p" go test -count=1 -run TestVPSEndToEnd -v ./wg/)
+sudo cuvenctl remove e2e
+(cd core && CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$p" go test -count=1 -run TestVPSEndToEnd -v ./wg/)
+```
+
+iOS 单元测试（`CuvenTests`，使用与 Go 相同的 `CUVEN1` 测试向量）和界面测试（`CuvenUITests`：各方向下扫描按钮可点，界面没有文本输入框）由 `Cuven` scheme 运行。签名、系统 VPN 权限、相机扫码、Wi-Fi 和蜂窝切换、后台重连及应用兼容性需要在 iPhone 上验证。核心回环测试的握手时间无法代表公网首连或移动网络吞吐。
 
 WireGuard® 是 Jason A. Donenfeld 的注册商标。

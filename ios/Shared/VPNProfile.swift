@@ -20,6 +20,9 @@ enum TunnelConfiguration {
     static let automaticFallbackKey = "AutomaticFallback"
     static let alternateProfileKey = "AlternateProfile"
     static let alternateCredentialKey = "AlternateCredential"
+    /// Error domain of the failures the tunnel reports to the system, which the app reads back
+    /// with `fetchLastDisconnectError`.
+    static let tunnelErrorDomain = "dev.cuven.vpn.tunnel"
     static let mtu = 1280
 
     /// Returns the bundle identifier of the first packet tunnel extension in the app's PlugIns
@@ -58,10 +61,13 @@ struct VPNProfile: Codable, Sendable, Equatable {
     let https3Camouflage: Bool
     let encryptedDNS: EncryptedDNSProfile?
     let smartMode: Bool
-    /// Lowercase hex SHA-256 of the server's leaf certificate (DER), checked in addition to normal
-    /// certificate verification. Used by HY2 and by the Cuven WG HTTPS/3 carrier.
+    /// Lowercase hex SHA-256 of the server's leaf certificate (DER). When set, the core
+    /// authenticates the server by this pin alone, without the CA chain or the host name, so a
+    /// self-signed certificate on a bare IP works. Used by HY2 and by the Cuven WG HTTPS/3 carrier.
     let certificatePin: String?
     let experimentalShaping: Bool
+    /// Display name from the scanned code, if it had one.
+    let name: String?
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -90,7 +96,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         encryptedDNS: EncryptedDNSProfile? = nil,
         smartMode: Bool = false,
         certificatePin: String? = nil,
-        experimentalShaping: Bool = false
+        experimentalShaping: Bool = false,
+        name: String? = nil
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -107,6 +114,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
             throw ProfileError.dns
         }
         if transport == .cuvenWG && wireGuard == nil { throw ProfileError.wireGuard }
+        if let name, !Self.isName(name) { throw ProfileError.name }
         self.transport = transport
         self.wireGuard = transport == .cuvenWG ? wireGuard : nil
         self.host = host
@@ -120,12 +128,15 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.preventBypass = preventBypass
         self.highSecurity = highSecurity
         self.smartMode = smartMode
-        let https3 = transport == .cuvenWG && (smartMode || (highSecurity && https3Camouflage))
+        // A Cuven WG code requires the HTTPS/3 carrier, so it stays on in every mode once set;
+        // smart mode always uses it.
+        let https3 = transport == .cuvenWG && (smartMode || https3Camouflage)
         self.https3Camouflage = https3
         self.encryptedDNS = try encryptedDNS?.validated()
         let pin = try certificatePin.flatMap(Self.normalizedCertificatePin)
         self.certificatePin = (transport == .hy2 || https3) ? pin : nil
         self.experimentalShaping = smartMode && transport == .cuvenWG && experimentalShaping
+        self.name = name
     }
 
     var endpoint: String {
@@ -135,7 +146,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
-        case smartMode, certificatePin, experimentalShaping
+        case smartMode, certificatePin, experimentalShaping, name
     }
 
     init(from decoder: any Decoder) throws {
@@ -157,7 +168,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
             encryptedDNS: saved.decodeIfPresent(EncryptedDNSProfile.self, forKey: .encryptedDNS),
             smartMode: saved.decodeIfPresent(Bool.self, forKey: .smartMode) ?? false,
             certificatePin: saved.decodeIfPresent(String.self, forKey: .certificatePin),
-            experimentalShaping: saved.decodeIfPresent(Bool.self, forKey: .experimentalShaping) ?? false
+            experimentalShaping: saved.decodeIfPresent(Bool.self, forKey: .experimentalShaping) ?? false,
+            name: saved.decodeIfPresent(String.self, forKey: .name)
         )
     }
 
@@ -246,6 +258,14 @@ struct VPNProfile: Codable, Sendable, Equatable {
               bytes.allSatisfy({ $0 >= 0x20 && $0 != 0x7f }),
               credential.first != " ", credential.last != " " else {
             throw ProfileError.credential
+        }
+    }
+
+    /// A profile name: 1 to 32 characters of A-Z, a-z, 0-9, ".", "_" and "-".
+    static func isName(_ name: String) -> Bool {
+        (1...32).contains(name.utf8.count) && name.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) ||
+                $0 == 46 || $0 == 95 || $0 == 45
         }
     }
 
@@ -391,19 +411,21 @@ enum ProfileError: LocalizedError {
     case numericSecurityEndpoint
     case encryptedDNS
     case certificatePin
+    case name
 
     var errorDescription: String? {
         switch self {
-        case .endpoint: "请输入有效的服务器地址和端口。"
-        case .serverName: "请输入有效的 TLS 服务器名称。"
-        case .dns: "请输入一到四个 DNS 服务器的 IPv4 或 IPv6 地址。"
-        case .uri: "请输入有效的 hysteria2:// 或 hy2:// 链接。"
-        case .unsupportedURI: "此链接含有首版未支持的参数。请使用标准 HY2 和受信任的 TLS 证书。"
-        case .credential: "请输入有效的连接凭据。"
-        case .numericSecurityEndpoint: "高安全模式和智能模式需要填写服务器 IPv4 或 IPv6 地址。证书域名可以在连接设置中单独填写。"
-        case .encryptedDNS: "请填写 HTTPS DNS 的完整 URL，以及一到四个解析器 IPv4 或 IPv6 地址。"
-        case .certificatePin: "证书 SHA-256 指纹应为 64 位十六进制字符，可用冒号分隔。"
-        case .wireGuard: "请检查 Cuven WG 密钥和隧道地址。密钥应为 Base64 编码的 32 字节，隧道地址需包含前缀长度。"
+        case .endpoint: "服务器地址或端口无效。"
+        case .serverName: "TLS 服务器名称无效。"
+        case .dns: "DNS 设置无效。"
+        case .uri: "HY2 链接无效。"
+        case .unsupportedURI: "此 HY2 链接含有 Cuven 不支持的参数，例如混淆、端口跳跃或跳过证书校验。"
+        case .credential: "连接凭据无效。"
+        case .numericSecurityEndpoint: "智能模式和高安全模式要求服务器地址是 IP。请关闭这两个模式，或改用含服务器 IP 的二维码。"
+        case .encryptedDNS: "加密 DNS 设置无效。"
+        case .certificatePin: "证书 SHA-256 指纹无效。"
+        case .wireGuard: "Cuven WG 密钥或隧道地址无效。"
+        case .name: "配置名称无效。"
         }
     }
 }

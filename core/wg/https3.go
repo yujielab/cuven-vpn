@@ -86,8 +86,12 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 		NextProtos: []string{http3.NextProtoH3},
 	}
 	if len(opts.pin) != 0 {
-		// crypto/tls runs VerifyConnection after the normal chain and name
-		// checks, so the pin narrows trust and cannot widen it.
+		// The pin alone authenticates the relay, so a self-signed
+		// certificate on a bare IP address works. crypto/tls still checks
+		// the handshake signature against the leaf's key, and
+		// VerifyConnection runs although chain and name checks are skipped.
+		tlsConfig.RootCAs = nil
+		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
 	connection, err = quic.Dial(ctx, socket, net.UDPAddrFromAddrPort(endpoint), tlsConfig, &quic.Config{
@@ -256,6 +260,9 @@ func (s *https3Carrier) Close() error {
 	return nil
 }
 
+// verifyCertificatePin returns a VerifyConnection callback that accepts only
+// a leaf certificate whose SHA-256 digest of the DER encoding equals pin. The
+// error names neither digest.
 func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
 	return func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 {
