@@ -1,6 +1,8 @@
 name: Cuven
 options:
   minimumXcodeGenVersion: 2.44.1
+  # The UI is Chinese only, so system strings in the app (photo picker, alerts) match it.
+  developmentLanguage: zh-Hans
   deploymentTarget:
     iOS: "17.0"
 settings:
@@ -24,11 +26,11 @@ targets:
     info:
       path: ios/Generated/Cuven-Info.plist
       properties:
-        CFBundleDisplayName: Cuven
+        CFBundleDisplayName: Cuven Solomon
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
-        NSCameraUsageDescription: "Cuven 用相机扫描服务器配置二维码。图像只在本机识别，不会保存或上传。"
+        NSCameraUsageDescription: "Cuven Solomon 用相机扫描服务器配置二维码。图像只在本机识别，不会保存或上传。"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -66,7 +68,7 @@ targets:
     info:
       path: ios/Generated/CuvenTunnel-Info.plist
       properties:
-        CFBundleDisplayName: Cuven Tunnel
+        CFBundleDisplayName: Cuven Solomon Tunnel
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
@@ -93,6 +95,9 @@ targets:
       - path: core/cuvenpayload/testdata/golden.txt
         buildPhase: resources
       - path: core/cuvenpayload/testdata/invalid.txt
+        buildPhase: resources
+      # The vendored Go modules, so the bundled open-source license list is checked against them.
+      - path: core/vendor/modules.txt
         buildPhase: resources
     settings:
       base:
