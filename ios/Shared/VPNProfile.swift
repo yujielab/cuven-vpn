@@ -6,7 +6,15 @@ import Glibc
 #endif
 
 enum TunnelConfiguration {
-    static let providerBundleIdentifier = "dev.cuven.vpn.tunnel"
+    /// Bundle identifier of the packet tunnel extension embedded in the app. It is read from the
+    /// app bundle at run time, so a copy re-signed with other identifiers keeps working. Only the
+    /// app uses it.
+    static let providerBundleIdentifier: String = packetTunnelIdentifier(in: .main)
+        ?? (Bundle.main.bundleIdentifier ?? "dev.cuven.vpn") + ".tunnel"
+    /// The keychain access group the app and the tunnel share, without the signing team's prefix.
+    /// project.yml declares it as `$(AppIdentifierPrefix)dev.cuven.vpn.shared`; see
+    /// `KeychainCredential` for how the full group is found after re-signing.
+    static let sharedKeychainGroup = "dev.cuven.vpn.shared"
     static let profileKey = "Profile"
     static let credentialKey = "Credential"
     static let automaticFallbackKey = "AutomaticFallback"
@@ -14,8 +22,23 @@ enum TunnelConfiguration {
     static let alternateCredentialKey = "AlternateCredential"
     static let mtu = 1280
 
-    static var keychainAccessGroup: String {
-        Bundle.main.object(forInfoDictionaryKey: "CuvenKeychainAccessGroup") as? String ?? ""
+    /// Returns the bundle identifier of the first packet tunnel extension in the app's PlugIns
+    /// folder, or nil when there is none.
+    static func packetTunnelIdentifier(in app: Bundle) -> String? {
+        guard let plugIns = app.builtInPlugInsURL,
+              let contents = try? FileManager.default.contentsOfDirectory(
+                  at: plugIns, includingPropertiesForKeys: nil
+              ) else { return nil }
+        for url in contents.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+        where url.pathExtension == "appex" {
+            guard let bundle = Bundle(url: url),
+                  let info = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any],
+                  (info["NSExtensionPointIdentifier"] as? String) == "com.apple.networkextension.packet-tunnel",
+                  let identifier = bundle.bundleIdentifier
+            else { continue }
+            return identifier
+        }
+        return nil
     }
 }
 

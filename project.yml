@@ -27,7 +27,6 @@ targets:
         CFBundleDisplayName: Cuven
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        CuvenKeychainAccessGroup: $(AppIdentifierPrefix)dev.cuven.vpn.shared
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -68,7 +67,6 @@ targets:
         CFBundleDisplayName: Cuven Tunnel
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        CuvenKeychainAccessGroup: $(AppIdentifierPrefix)dev.cuven.vpn.shared
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider

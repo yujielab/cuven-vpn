@@ -390,11 +390,46 @@ final class VPNProfileTests: XCTestCase {
             other = try KeychainCredential.store("cuven-other-credential", service: otherService)
         } catch CredentialError.keychain(let status) {
             throw XCTSkip("The test host has no keychain access (\(status)).")
+        } catch CredentialError.keychainSharingUnavailable {
+            throw XCTSkip("The test host is not signed with a shared keychain access group.")
         }
         try KeychainCredential.removeAll(service: service)
         XCTAssertThrowsError(try KeychainCredential.load(reference: reference))
         // Items of any other service stay.
         XCTAssertEqual(try KeychainCredential.load(reference: other), "cuven-other-credential")
+    }
+
+    func testKeychainGroupFollowsTheSigningTeam() {
+        func candidates(_ group: String, _ bundle: String? = "com.example.vpn") -> [String] {
+            KeychainCredential.accessGroupCandidates(defaultGroup: group, bundleIdentifier: bundle)
+        }
+        // Built from project.yml, under any team.
+        XCTAssertEqual(candidates("ABCDE12345.dev.cuven.vpn.shared"), ["ABCDE12345.dev.cuven.vpn.shared"])
+        // A wildcard entitlement from a standard provisioning profile.
+        XCTAssertEqual(candidates("NEWTEAM123.*"), ["NEWTEAM123.dev.cuven.vpn.shared"])
+        // A re-signing tool renamed the declared group: try ours, then the renamed one.
+        XCTAssertEqual(
+            candidates("NEWTEAM123.com.example.vpn.shared"),
+            ["NEWTEAM123.dev.cuven.vpn.shared", "NEWTEAM123.com.example.vpn.shared"]
+        )
+        // Without keychain-access-groups the default is the app's own identifier, which the
+        // extension cannot read, so it is never used.
+        XCTAssertEqual(candidates("NEWTEAM123.com.example.vpn"), ["NEWTEAM123.dev.cuven.vpn.shared"])
+        XCTAssertEqual(candidates("NEWTEAM123.com.example.vpn", nil), [
+            "NEWTEAM123.dev.cuven.vpn.shared", "NEWTEAM123.com.example.vpn"
+        ])
+        // Unsigned simulator builds can report a group without a team prefix.
+        XCTAssertEqual(candidates("test"), ["test"])
+        XCTAssertEqual(candidates(""), [])
+        XCTAssertEqual(candidates("*"), [])
+    }
+
+    func testPacketTunnelExtensionIsFoundInTheAppBundle() {
+        // The tests run inside the Cuven app, which embeds the tunnel extension.
+        XCTAssertEqual(TunnelConfiguration.packetTunnelIdentifier(in: .main), "dev.cuven.vpn.tunnel")
+        XCTAssertEqual(TunnelConfiguration.providerBundleIdentifier, "dev.cuven.vpn.tunnel")
+        // The test bundle has no plug-ins.
+        XCTAssertNil(TunnelConfiguration.packetTunnelIdentifier(in: Bundle(for: VPNProfileTests.self)))
     }
 
     func testInterruptedSettingsApplyIsRepeated() {

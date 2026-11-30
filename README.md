@@ -73,9 +73,22 @@ xcodegen generate
 open Cuven.xcodeproj
 ```
 
-在 Xcode 为 `Cuven` 和 `CuvenTunnel` 选择同一个开发团队。真机签名需要两套可启用 Packet Tunnel Provider 的 App ID、对应的描述文件和同一个钥匙串访问组。默认标识符为 `dev.cuven.vpn` 和 `dev.cuven.vpn.tunnel`。若更换标识符，同时更新 `project.yml` 和 `ios/Shared/VPNProfile.swift`。选真机运行 `Cuven` scheme，并在首次连接时批准系统 VPN 配置。
+在 Xcode 为 `Cuven` 和 `CuvenTunnel` 选择同一个开发团队。真机签名需要两个启用 Network Extensions（Packet Tunnel Provider）的 App ID 及对应的描述文件，两者还要有共同的钥匙串访问组。默认标识符为 `dev.cuven.vpn` 和 `dev.cuven.vpn.tunnel`，可换成自己的，只需改 `project.yml`；扩展的标识符须以主应用的为前缀。选真机运行 `Cuven` scheme，并在首次连接时批准系统 VPN 配置。
 
-CI 的 iOS 任务会上传未签名的 `Cuven-unsigned.ipa`（保留 14 天）。它不能直接安装：需要用付费开发者账号重签，主应用和 `PlugIns/CuvenTunnel.appex` 都要签，且保持上述两个标识符，并给两者加上 Packet Tunnel 权限和同一个钥匙串访问组。只换标识符而不改代码，系统找不到隧道扩展。
+### 标识符与重签
+
+代码里没有写死标识符和团队：
+
+- 隧道扩展的标识符在运行时从应用包的 `PlugIns` 中查找，即类型为 Packet Tunnel 的扩展。
+- 钥匙串访问组在运行时根据签名确定。依次尝试 `团队前缀.dev.cuven.vpn.shared`（`project.yml` 声明的组，标准描述文件的 `团队ID.*` 也允许），以及签名中的第一个钥匙串访问组（重签工具改了组名时）。应用自身的 App ID 组扩展读不到，不会使用。
+- 签名中没有可共享的钥匙串访问组时，保存配置会报“签名缺少共享钥匙串权限”，不会存进扩展读不到的位置。
+
+CI 的 iOS 任务会上传未签名的 `Cuven-unsigned.ipa`，保留 14 天，不能直接安装。需用付费开发者账号重签，免费账号没有 Network Extensions 权限：
+
+- 主应用和 `PlugIns/CuvenTunnel.appex` 都要签。
+- 两个 App ID 都要启用 Network Extensions。
+- 重签工具可把标识符改成描述文件里的 App ID，例如 `com.example.vpn` 和 `com.example.vpn.tunnel`。
+- 授权（entitlements）中要有 `packet-tunnel-provider` 和 `keychain-access-groups`；使用描述文件自带的授权即可。
 
 ## 配置 Hysteria 2
 
@@ -140,7 +153,7 @@ Cuven 自行实现了 HY2 客户端协议、Cuven v3 封装和中继（重放缓
 
 `core/vendor` 保存全部第三方 Go 模块的源码，版本由 `go.mod` 和 `go.sum` 固定。安装 `go.mod` 声明的 Go 工具链后，构建和测试默认只读取 `core/vendor`，不需要联网。升级依赖时运行 `go get 模块@版本`、`go mod tidy` 和 `go mod vendor`，并审阅 `vendor` 的差异。`scripts/build-core.sh` 用 vendor 中的源码构建 gomobile；gomobile bind 不能在 vendor 模式下运行，因此改从模块缓存读取相同版本，先用 `go mod verify` 按 `go.sum` 校验，并以 `-mod=readonly` 禁止改写 `go.mod` 和 `go.sum`。
 
-GitHub Actions 运行 `go mod verify`、vendor 一致性检查（重新生成 `core/vendor` 后不得有任何差异）、`go test -race`、`go vet`、两个命令行工具的构建和固定为 v1.10.0 的 `govulncheck`，并构建设备目标、运行 iOS 模拟器测试。Actions 按提交哈希固定，令牌只有读取权限，互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
+GitHub Actions 运行 `go mod verify`、vendor 一致性检查（重新生成 `core/vendor` 后不得有任何差异）、`go test -race`、`go vet`、两个命令行工具的构建和固定为 v1.10.0 的 `govulncheck`，并构建设备目标、运行 iOS 模拟器测试，最后把设备目标打包成未签名 IPA 上传为构件（见“标识符与重签”）。Actions 按提交哈希固定，令牌只有读取权限，互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
 
 ## 测试
 

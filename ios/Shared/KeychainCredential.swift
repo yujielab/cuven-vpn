@@ -10,29 +10,92 @@ enum KeychainCredential {
 
     /// Takes the service only so tests can use their own items and never touch Cuven's credentials
     /// in the test host's keychain.
+    /// Stores the credential in an access group the tunnel extension can also read. Only the app
+    /// stores credentials; the extension reads them by persistent reference.
     static func store(_ credential: String, service: String) throws -> Data {
         try VPNProfile.validateCredential(credential)
-        let group = accessGroup()
+        let defaultGroup = try defaultAccessGroup(service: service)
+        let candidates = accessGroupCandidates(
+            defaultGroup: defaultGroup, bundleIdentifier: Bundle.main.bundleIdentifier
+        )
+        for group in candidates {
+            do {
+                return try add(credential, service: service, group: group)
+            } catch CredentialError.keychain(let status) where status == errSecMissingEntitlement {
+                continue // This signature does not grant the group; try the next one.
+            }
+        }
+        throw CredentialError.keychainSharingUnavailable
+    }
+
+    /// The access groups to store a credential in, most preferred first.
+    ///
+    /// Re-signing can change the team prefix and replace or rename the keychain-access-groups
+    /// entitlement, so the group is worked out at run time from the default group, the one the
+    /// keychain gives an item added without a group:
+    /// 1. `<team>.dev.cuven.vpn.shared`, where `<team>` is the default group's prefix. This is
+    ///    the group project.yml declares, and a wildcard `<team>.*` entitlement, as in a standard
+    ///    provisioning profile, allows it too.
+    /// 2. The default group itself, which is the first entitled group when a re-signing tool
+    ///    renamed the declared one. It is left out when it is the app's own application
+    ///    identifier, which the extension cannot reach, and when it is a wildcard.
+    static func accessGroupCandidates(defaultGroup: String, bundleIdentifier: String?) -> [String] {
+        var candidates: [String] = []
+        if let dot = defaultGroup.firstIndex(of: "."), dot != defaultGroup.startIndex {
+            candidates.append(String(defaultGroup[..<dot]) + "." + TunnelConfiguration.sharedKeychainGroup)
+            let rest = defaultGroup[defaultGroup.index(after: dot)...]
+            if rest.isEmpty || rest.hasSuffix("*") || (bundleIdentifier.map { rest == $0 } ?? false) {
+                return candidates
+            }
+        } else if defaultGroup.isEmpty || defaultGroup.hasSuffix("*") {
+            return candidates
+        }
+        if !candidates.contains(defaultGroup) { candidates.append(defaultGroup) }
+        return candidates
+    }
+
+    /// Adds and deletes a placeholder item to learn the access group the keychain assigns by
+    /// default: the first keychain-access-groups entry, or the application identifier without one.
+    private static func defaultAccessGroup(service: String) throws -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "probe-\(UUID().uuidString)"
+        ]
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        let status = SecItemAdd(item as CFDictionary, &result)
+        guard status == errSecSuccess else { throw CredentialError.keychain(status) }
+        SecItemDelete(query as CFDictionary)
+        guard let attributes = result as? [String: Any],
+              let group = attributes[kSecAttrAccessGroup as String] as? String
+        else { throw CredentialError.keychainSharingUnavailable }
+        return group
+    }
+
+    private static func add(_ credential: String, service: String, group: String) throws -> Data {
         let account = UUID().uuidString
-        var item: [String: Any] = [
+        let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: group,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: Data(credential.utf8),
             kSecReturnPersistentRef as String: true
         ]
-        if let group { item[kSecAttrAccessGroup as String] = group }
         var result: CFTypeRef?
         let status = SecItemAdd(item as CFDictionary, &result)
         guard status == errSecSuccess else { throw CredentialError.keychain(status) }
         guard let reference = result as? Data else {
-            var query: [String: Any] = [
+            let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
-                kSecAttrAccount as String: account
+                kSecAttrAccount as String: account,
+                kSecAttrAccessGroup as String: group
             ]
-            if let group { query[kSecAttrAccessGroup as String] = group }
             SecItemDelete(query as CFDictionary)
             throw CredentialError.missing
         }
@@ -78,16 +141,12 @@ enum KeychainCredential {
     private static func query(for reference: Data) -> [String: Any] {
         [kSecValuePersistentRef as String: reference]
     }
-
-    private static func accessGroup() -> String? {
-        let group = TunnelConfiguration.keychainAccessGroup
-        return group.isEmpty || group.contains("$(") ? nil : group
-    }
 }
 
 enum CredentialError: LocalizedError {
     case missing
     case keychain(OSStatus)
+    case keychainSharingUnavailable
     case reentryRequired
 
     var errorDescription: String? {
@@ -95,6 +154,8 @@ enum CredentialError: LocalizedError {
         case .missing: "找不到连接凭据，请重新输入。"
         case .keychain(let status) where status == errSecItemNotFound: "找不到连接凭据，请重新输入。"
         case .keychain(let status): "无法访问连接凭据（\(status)）。"
+        case .keychainSharingUnavailable:
+            "签名缺少共享钥匙串权限：主应用和隧道扩展需要同一个 keychain-access-groups（例如描述文件中的 团队ID.*）。"
         case .reentryRequired: "服务器地址、端口或 TLS 服务器名称已更改。请重新输入 HY2 连接凭据，已保存的凭据不会发往新的服务器。"
         }
     }
