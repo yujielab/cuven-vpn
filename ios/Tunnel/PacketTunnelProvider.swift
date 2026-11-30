@@ -145,16 +145,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func resolve(_ session: Session) {
         let profile = session.current.profile
+        session.lookup &+= 1
         if profile.strict {
             session.endpoints = [profile.endpoint]
             connect(session)
             return
         }
+        let lookup = session.lookup
         let endpointLimit = session.endpointLimit
         worker.async {
             let resolved = TunnelEndpoint.resolve(host: profile.host, port: profile.port)
             self.state.async {
-                guard self.session === session else { return }
+                // A later lookup, or a path change that forgot the addresses, replaced this one.
+                guard self.session === session, session.lookup == lookup else { return }
                 guard !resolved.isEmpty else {
                     self.resolutionFailed(session)
                     return
@@ -641,6 +644,8 @@ private final class Session {
     /// One of `endpoints` connected. Until then they may be wrong and are looked up again once
     /// each has failed.
     var endpointsConnected = false
+    /// Identifies the latest server lookup; the result of an earlier one is ignored.
+    var lookup: UInt64 = 0
     var routesInstalled = false
     /// The transport whose addresses and DNS are in the installed network settings, if known.
     var appliedSettings = AppliedNetworkSettings()
@@ -694,6 +699,7 @@ private final class Session {
         endpoints = []
         nextEndpoint = 0
         endpointsConnected = false
+        lookup &+= 1
     }
 
     func finishStart(_ error: Error?) {

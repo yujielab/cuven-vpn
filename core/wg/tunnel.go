@@ -92,6 +92,17 @@ type healthConfig struct {
 	// effective timeout). The tunnel closes as soon as the carrier does.
 	quicIdle      time.Duration
 	quicKeepAlive time.Duration
+	// udpKeepAlive bounds how long an idle tunnel on the plain UDP carrier
+	// goes without an envelope from the relay, as quicKeepAlive does on
+	// HTTPS/3. Nothing else arrives unprompted there: the relay only
+	// answers probes, neither wireguard-go nor kernel WireGuard answers a
+	// keepalive, and the server sets no persistent keepalive. Without it,
+	// the acknowledgments of health probes, up to maxInterval apart, would
+	// be all an idle tunnel receives. When half of udpKeepAlive passes
+	// without an envelope or a pending health probe, the client sends a
+	// probe, so on a reachable relay an envelope follows the previous one
+	// within about udpKeepAlive. Zero disables it.
+	udpKeepAlive time.Duration
 }
 
 var defaultHealth = healthConfig{
@@ -101,6 +112,7 @@ var defaultHealth = healthConfig{
 	staleAfter:    200 * time.Second,
 	quicIdle:      30 * time.Second,
 	quicKeepAlive: 10 * time.Second,
+	udpKeepAlive:  10 * time.Second,
 }
 
 type Tunnel struct {
@@ -259,6 +271,10 @@ func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, d
 	t := &Tunnel{device: dev, tun: tun, bind: bind, relay: relay, cancel: cancel, health: health}
 	applied = true
 	go t.monitor(ctx, watch)
+	// QUIC keep-alives already make the HTTPS/3 relay answer.
+	if _, plain := relay.relayCarrier.(*udpCarrier); plain && health.udpKeepAlive/2 > 0 {
+		go t.keepAlive(ctx, health.udpKeepAlive/2)
+	}
 	return t, true, nil
 }
 
@@ -475,6 +491,40 @@ func (t *Tunnel) check(ctx context.Context, watch *handshakeWatch) error {
 	probeCtx, cancel := context.WithTimeout(ctx, t.health.timeout)
 	defer cancel()
 	return t.bind.probe(probeCtx)
+}
+
+// keepAlive sends a probe at each tick of interval that ends a whole
+// interval in which no envelope arrived from the relay and no health probe
+// waited for its acknowledgment, so on a reachable relay an envelope arrives
+// at most about two intervals after the previous one. Sending at most one
+// probe per interval keeps well within the relay's limit of one probe a
+// second per session. The acknowledgment matches no health probe and only
+// counts as received.
+func (t *Tunnel) keepAlive(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	last := t.bind.received.Load()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.tun.done:
+			return
+		case <-t.relay.done():
+			return
+		case <-ticker.C:
+		}
+		received := t.bind.received.Load()
+		if received != last || t.bind.waiter.Load() != nil {
+			last = received
+			continue
+		}
+		var token [cuventransport.TokenSize]byte
+		_, _ = rand.Read(token[:]) // crypto/rand.Read never returns an error.
+		// A failed send is left to the health checks, which close the
+		// tunnel if the relay stays unreachable.
+		_ = t.bind.send(cuventransport.Probe, token[:])
+	}
 }
 
 // failed returns the health check error that closed the tunnel, if any.
