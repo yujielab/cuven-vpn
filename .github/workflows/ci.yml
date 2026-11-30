@@ -91,3 +91,19 @@ jobs:
           xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
             -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test
+      - name: Package the unsigned IPA
+        run: |
+          rm -rf ipa && mkdir -p ipa/Payload
+          ditto DerivedData/Build/Products/Release-iphoneos/Cuven.app ipa/Payload/Cuven.app
+          test -d ipa/Payload/Cuven.app/PlugIns/CuvenTunnel.appex
+          (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../Cuven-unsigned.ipa)
+          shasum -a 256 Cuven-unsigned.ipa | tee Cuven-unsigned.ipa.sha256
+      - name: Upload the unsigned IPA
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: Cuven-unsigned-ipa
+          path: |
+            Cuven-unsigned.ipa
+            Cuven-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14

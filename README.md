@@ -75,6 +75,8 @@ open Cuven.xcodeproj
 
 在 Xcode 为 `Cuven` 和 `CuvenTunnel` 选择同一个开发团队。真机签名需要两套可启用 Packet Tunnel Provider 的 App ID、对应的描述文件和同一个钥匙串访问组。默认标识符为 `dev.cuven.vpn` 和 `dev.cuven.vpn.tunnel`。若更换标识符，同时更新 `project.yml` 和 `ios/Shared/VPNProfile.swift`。选真机运行 `Cuven` scheme，并在首次连接时批准系统 VPN 配置。
 
+CI 的 iOS 任务会上传未签名的 `Cuven-unsigned.ipa`（保留 14 天）。它不能直接安装：需要用付费开发者账号重签，主应用和 `PlugIns/CuvenTunnel.appex` 都要签，且保持上述两个标识符，并给两者加上 Packet Tunnel 权限和同一个钥匙串访问组。只换标识符而不改代码，系统找不到隧道扩展。
+
 ## 配置 Hysteria 2
 
 输入服务器地址、端口、认证凭据，以及可选的 TLS 服务器名称和证书指纹，或导入 `hysteria2://`、`hy2://` 链接（支持 `sni` 和 `pinSHA256` 参数）。首版支持标准 HY2、TCP、UDP 和证书校验，服务端需启用 UDP 以承载隧道 DNS。含混淆、端口跳跃或跳过证书校验的链接会被拒绝。官方服务端 v2.14.0 在任一 TCP 方向结束时关闭连接，依赖发送端半关闭后继续收结果的应用可选择 Cuven WG。 [Hysteria 2 协议规范](https://v2.hysteria.network/docs/developers/Protocol/)
