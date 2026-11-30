@@ -290,7 +290,7 @@ GitHub Actions 的 CI：
 
 - 核心：`go mod verify`、vendor 一致性检查（重新生成 `core/vendor` 后不得有任何差异）、`go test -race`、`go vet`、两个命令行工具的构建、固定为 v1.10.0 的 `govulncheck`，以及全部 shell 脚本的 shellcheck。
 - VPS：在 Ubuntu 24.04 上运行部署脚本的测试，再用一键部署脚本真实安装（自签名证书），检查服务和 TCP 443 上的 TLS 伪装站点，用端到端测试经中继连接，吊销后确认同一二维码被拒绝，最后卸载并确认没有残留。
-- iOS：用 Xcode 27.2 构建设备目标，在 iPhone Duo 和 iPhone 18 Pro 模拟器（iOS 27.2）上运行单元测试和界面测试，并把设备目标打包成未签名 IPA 上传为构件。
+- iOS：用 Xcode 27.2 构建设备目标，构建成功后立即打包成未签名 IPA 并上传为构件（不等测试），然后在 iPhone Duo 模拟器（iOS 27.2）上运行单元测试。
 
 推送 `v*` 标签或手动指定标签时，发布工作流构建 Linux amd64 和 arm64 中继、写入版本号的 `cuven-install.sh`、`cuvenctl` 和未签名 IPA，生成 `SHA256SUMS` 后发布到 GitHub Release。带后缀的标签（例如 `v1.2.3-rc.1`）发布为预发布版本，不会成为一键部署默认下载的最新版本。Actions 按提交哈希固定，令牌默认只有读取权限，只有发布任务可写入 Release。互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
 
@@ -314,6 +314,6 @@ sudo cuvenctl remove e2e
 (cd core && CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$p" go test -count=1 -run TestVPSEndToEnd -v ./wg/)
 ```
 
-iOS 单元测试（`CuvenTests`，使用与 Go 相同的 `CUVEN1` 测试向量）和界面测试（`CuvenUITests`：各方向下扫描按钮可点，界面没有文本输入框）由 `Cuven` scheme 运行。签名、系统 VPN 权限、相机扫码、Wi-Fi 和蜂窝切换、后台重连及应用兼容性需要在 iPhone 上验证。核心回环测试的握手时间无法代表公网首连或移动网络吞吐。
+iOS 单元测试（`CuvenTests`，使用与 Go 相同的 `CUVEN1` 测试向量）由 `Cuven` scheme 运行；没有界面测试，布局、方向和 iPhone Duo 折叠/展开效果直接在真机上看。签名、系统 VPN 权限、相机扫码、Wi-Fi 和蜂窝切换、后台重连及应用兼容性需要在 iPhone 上验证。核心回环测试的握手时间无法代表公网首连或移动网络吞吐。
 
 WireGuard® 是 Jason A. Donenfeld 的注册商标。

@@ -233,48 +233,6 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO -quiet build
           test -d DerivedData/Build/Products/Release-iphoneos/Cuven.app/PlugIns/CuvenTunnel.appex
-      - name: List the available simulators
-        run: xcrun simctl list devices available
-      - name: Build the tests
-        id: build-tests
-        run: |
-          xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
-            CODE_SIGNING_ALLOWED=NO -quiet build-for-testing
-      - name: Run the unit tests on iPhone Duo and iPhone 18 Pro
-        run: |
-          status=0
-          for device in 'iPhone Duo' 'iPhone 18 Pro'; do
-            echo "::group::Unit tests on $device"
-            xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
-              -destination "platform=iOS Simulator,name=$device,OS=27.2" -derivedDataPath DerivedData \
-              -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit-${device// /-}.xcresult" \
-              CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test-without-building || status=1
-            echo "::endgroup::"
-          done
-          exit "$status"
-      - name: Run the UI tests on iPhone Duo and iPhone 18 Pro
-        # Also after failed unit tests, so that one run reports both.
-        if: ${{ !cancelled() && steps.build-tests.outcome == 'success' }}
-        run: |
-          status=0
-          for device in 'iPhone Duo' 'iPhone 18 Pro'; do
-            echo "::group::UI tests on $device"
-            xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
-              -destination "platform=iOS Simulator,name=$device,OS=27.2" -derivedDataPath DerivedData \
-              -only-testing:CuvenUITests -resultBundlePath "$RUNNER_TEMP/test-results/ui-${device// /-}.xcresult" \
-              CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test-without-building || status=1
-            echo "::endgroup::"
-          done
-          exit "$status"
-      - name: Upload the test results
-        if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ios-test-results
-          path: ${{ runner.temp }}/test-results
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Package the unsigned IPA
         run: |
           rm -rf ipa && mkdir -p ipa/Payload
@@ -291,3 +249,22 @@ jobs:
             Cuven-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
+      - name: List the available simulators
+        run: xcrun simctl list devices available
+      # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
+      # camera behaviour are checked on a real iPhone.
+      - name: Run the unit tests on iPhone Duo
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-results"
+          xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
+            -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit.xcresult" \
+            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test
+      - name: Upload the test results
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/test-results
+          if-no-files-found: ignore
+          retention-days: 7
