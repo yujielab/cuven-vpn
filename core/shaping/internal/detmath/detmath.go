@@ -72,36 +72,15 @@ func scalePow2(x float64, k int) float64 {
 	return x * math.Float64frombits(uint64(k+1023)<<52)
 }
 
-// expm1Small returns e**y - 1 for |y| <= 1 without cancellation.
+// expm1Small returns e**y - 1 for |y| <= 1/4 without cancellation, by
+// Horner evaluation of y * (1 + y/2! + y^2/3! + ... + y^11/12!). The first
+// omitted term is below 1e-17 relative to the result.
 func expm1Small(y float64) float64 {
-	// Horner evaluation of y * (1 + y/2! + y^2/3! + ... + y^17/18!).
-	q := expm1Coefficients[len(expm1Coefficients)-1]
-	for i := len(expm1Coefficients) - 2; i >= 0; i-- {
-		q = float64(q*y) + expm1Coefficients[i]
+	q := expTaylor[12]
+	for i := 11; i >= 1; i-- {
+		q = float64(q*y) + expTaylor[i]
 	}
 	return float64(q * y)
-}
-
-// expm1Coefficients holds 1/(n+1)! for n = 0..17.
-var expm1Coefficients = [...]float64{
-	1,
-	1.0 / 2,
-	1.0 / 6,
-	1.0 / 24,
-	1.0 / 120,
-	1.0 / 720,
-	1.0 / 5040,
-	1.0 / 40320,
-	1.0 / 362880,
-	1.0 / 3628800,
-	1.0 / 39916800,
-	1.0 / 479001600,
-	1.0 / 6227020800,
-	1.0 / 87178291200,
-	1.0 / 1307674368000,
-	1.0 / 20922789888000,
-	1.0 / 355687428096000,
-	1.0 / 6402373705728000,
 }
 
 // Tanh returns the hyperbolic tangent of x.
@@ -114,7 +93,7 @@ func Tanh(x float64) float64 {
 	switch {
 	case a > 22:
 		t = 1
-	case a <= 0.5:
+	case a <= 0.125:
 		e := expm1Small(2 * a)
 		t = e / (e + 2)
 	default:
@@ -156,4 +135,25 @@ func Log(x float64) float64 {
 	}
 	k := float64(exponent)
 	return float64(k*ln2Hi) + (float64(2*float64(f*s)) + float64(k*ln2Lo))
+}
+
+// Dot returns the inner product of a and b[:len(a)]. It sums in four
+// interleaved accumulators, combined as (s0+s1)+(s2+s3), then adds the
+// remaining products in order; the shaping policy and its trainer both use it,
+// so they agree bit for bit.
+func Dot(a, b []float64) float64 {
+	b = b[:len(a)]
+	var s0, s1, s2, s3 float64
+	i := 0
+	for ; i+4 <= len(a); i += 4 {
+		s0 += float64(a[i] * b[i])
+		s1 += float64(a[i+1] * b[i+1])
+		s2 += float64(a[i+2] * b[i+2])
+		s3 += float64(a[i+3] * b[i+3])
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < len(a); i++ {
+		sum += float64(a[i] * b[i])
+	}
+	return sum
 }

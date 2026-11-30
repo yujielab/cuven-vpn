@@ -77,3 +77,18 @@ func TestLogMatchesMath(t *testing.T) {
 		t.Fatal("Log special values")
 	}
 }
+
+func TestDot(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+	for n := range 40 {
+		a, b := make([]float64, n), make([]float64, n+3)
+		want := 0.0
+		for i := range a {
+			a[i], b[i] = r.NormFloat64(), r.NormFloat64()
+			want += a[i] * b[i]
+		}
+		if got := Dot(a, b); math.Abs(got-want) > 1e-12 {
+			t.Fatalf("Dot of %d = %v, want %v", n, got, want)
+		}
+	}
+}

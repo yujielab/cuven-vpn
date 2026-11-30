@@ -10,9 +10,10 @@ import (
 
 // mlp is a fully connected network with tanh hidden layers and a linear
 // output layer, stored as one flat parameter vector. Its forward pass matches
-// the shaping package's inference bit for bit: inputs equal to zero are
-// skipped and sums run in index order from the bias, and every product is
-// explicitly rounded so no platform fuses it with the addition.
+// the shaping package's inference bit for bit: the sparse first layer skips
+// zero inputs and sums in index order from the bias, later layers add the
+// bias to detmath.Dot, and every product is explicitly rounded so no platform
+// fuses it with the addition.
 type mlp struct {
 	layers []mlpLayer
 	params []float64
@@ -81,9 +82,7 @@ func (m *mlp) forward(acts [][]float64) []float64 {
 					}
 				}
 			} else {
-				for i, w := range row {
-					sum += float64(w * in[i])
-				}
+				sum += detmath.Dot(row, in)
 			}
 			if li < last {
 				sum = detmath.Tanh(sum)

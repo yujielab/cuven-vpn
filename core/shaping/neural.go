@@ -264,12 +264,7 @@ func (net *network) logits(sc *scratch, minBin int, direction, kind uint8, histo
 	for li, layer := range net.rest {
 		out = next[:layer.outputs]
 		for o := range layer.outputs {
-			row := layer.weights[o*layer.inputs : (o+1)*layer.inputs]
-			sum := layer.biases[o]
-			for i, w := range row {
-				sum += float64(w * in[i])
-			}
-			out[o] = sum
+			out[o] = layer.biases[o] + detmath.Dot(layer.weights[o*layer.inputs:(o+1)*layer.inputs], in)
 		}
 		if li == len(net.rest)-1 {
 			break
