@@ -11,6 +11,7 @@ import (
 	"io"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
@@ -105,6 +106,14 @@ type Engine struct {
 	final   wireTotals
 	// level is the obfuscation level for the next start.
 	level cover.Level
+	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
+	inbound atomic.Pointer[func([]byte)]
+}
+
+func (e *Engine) rewriteInbound(packet []byte) {
+	if hook := e.inbound.Load(); hook != nil {
+		(*hook)(packet)
+	}
 }
 
 type session struct {
@@ -441,9 +450,16 @@ func (e *Engine) WriteBatch(batch []byte) error {
 	if err != nil {
 		return err
 	}
+	return e.writePackets(live, packets[:count], false)
+}
+
+// writePackets sends decoded packets the session policy allows. forwardedDNS marks DNS queries the exemption
+// resolver forwards to the profile's DNS server: they skip only the block on plain DNS, which exists for apps that
+// bypass the system resolver.
+func (e *Engine) writePackets(live *session, packets [][]byte, forwardedDNS bool) error {
 	allowed := packets[:0]
-	for _, packet := range packets[:count] {
-		if live.policy.allows(packet) {
+	for _, packet := range packets {
+		if live.policy.allowsForwarded(packet, forwardedDNS) {
 			allowed = append(allowed, packet)
 		}
 	}
@@ -469,13 +485,15 @@ func (e *Engine) WriteBatch(batch []byte) error {
 }
 
 // allows reports whether an outbound packet may enter the tunnel.
-func (p packetPolicy) allows(packet []byte) bool {
+func (p packetPolicy) allows(packet []byte) bool { return p.allowsForwarded(packet, false) }
+
+func (p packetPolicy) allowsForwarded(packet []byte, forwardedDNS bool) bool {
 	switch {
 	case tunnel.IsAlwaysBlockedPacket(packet):
 		return false
 	case p.blockLAN && tunnel.IsLANPacket(packet):
 		return false
-	case p.blockPlainDNS && tunnel.RejectPlainDNS(packet):
+	case p.blockPlainDNS && !forwardedDNS && tunnel.RejectPlainDNS(packet):
 		return false
 	default:
 		return true
@@ -507,6 +525,7 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		}
 		if live.admit(packet) {
 			live.flows.inbound(packet)
+			e.rewriteInbound(packet)
 			packets[0] = packet
 			count = 1
 		}
@@ -521,6 +540,7 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 			continue
 		}
 		live.flows.inbound(packet)
+		e.rewriteInbound(packet)
 		packets[count] = packet
 		count++
 		size += packetHeaderLen + len(packet)

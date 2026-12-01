@@ -53,3 +53,32 @@ func DialTCP(ctx context.Context, remote netip.AddrPort, hint Hint) (*net.TCPCon
 	_ = tcp.SetNoDelay(true)
 	return tcp, nil
 }
+
+// DialUDP opens a connected UDP socket to remote, bound to hint's interface on Darwin when hint names one (and
+// retried unbound when the system refuses the binding). Exempt (direct) flows pass a hint without an interface:
+// with includeAllNetworks the system only lets a provider use the default interface.
+func DialUDP(ctx context.Context, remote netip.AddrPort, hint Hint) (*net.UDPConn, error) {
+	network := "udp6"
+	if remote.Addr().Unmap().Is4() {
+		network = "udp4"
+		remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
+	}
+	dial := func(bind bool) (net.Conn, error) {
+		dialer := net.Dialer{}
+		if bind {
+			dialer.Control = func(_, _ string, raw syscall.RawConn) error {
+				return bindToInterface(raw, network == "udp6", hint.Index)
+			}
+		}
+		return dialer.DialContext(ctx, network, remote.String())
+	}
+	bind := bindInterfaces && hint.Index > 0 && canBindInterface
+	conn, err := dial(bind)
+	if err != nil && bind && ctx.Err() == nil && unboundRetry(err) {
+		conn, err = dial(false)
+	}
+	if err != nil {
+		return nil, errors.New("Cuven UDP socket failed")
+	}
+	return conn.(*net.UDPConn), nil
+}

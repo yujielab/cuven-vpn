@@ -1,0 +1,28 @@
+# Public DNS-over-HTTPS, DNS-over-TLS and HTTPDNS hosts. Exempting one would send other apps' DNS queries outside the
+# tunnel, so they are never exempt, even under a suffix rule that covers them.
+1dot1dot1dot1.cloudflare-dns.com
+cloudflare-dns.com
+dns.adguard-dns.com
+dns.alidns.com
+dns.google
+dns.google.com
+dns.nextdns.io
+dns.quad9.net
+dns.sb
+dns.twnic.tw
+dns10.quad9.net
+dns11.quad9.net
+dns9.quad9.net
+doh.360.cn
+doh.dns.sb
+doh.opendns.com
+doh.pub
+dot.pub
+family.cloudflare-dns.com
+httpdns.alicdn.com
+httpdns.baidubce.com
+mozilla.cloudflare-dns.com
+one.one.one.one
+resolver1.opendns.com
+security.cloudflare-dns.com
+sm2.doh.pub

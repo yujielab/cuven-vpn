@@ -1,0 +1,9 @@
+# DNS services that answer any name with an address chosen by the name itself (wildcard-IP DNS) or with loopback.
+# Anyone can make such a name point anywhere, including private addresses, so they can never be exempt.
+lvh.me
+localtest.me
+nip.io
+sslip.io
+traefik.me
+vcap.me
+xip.io
