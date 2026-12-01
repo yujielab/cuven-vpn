@@ -1,6 +1,6 @@
 //go:build linux
 
-package main
+package store
 
 import (
 	"errors"
@@ -8,9 +8,9 @@ import (
 	"syscall"
 )
 
-// peerUID returns the uid of the process at the other end of conn from the
+// PeerUID returns the uid of the process at the other end of conn from the
 // kernel (SO_PEERCRED).
-func peerUID(conn *net.UnixConn) (uint32, error) {
+func PeerUID(conn *net.UnixConn) (uint32, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return 0, err
@@ -23,7 +23,7 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 		return 0, err
 	}
 	if credErr != nil || cred == nil {
-		return 0, errors.New("-enroll-helper: the peer's credentials are unavailable")
+		return 0, errors.New("the peer's credentials are unavailable")
 	}
 	return cred.Uid, nil
 }

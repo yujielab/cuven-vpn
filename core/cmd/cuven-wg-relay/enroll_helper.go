@@ -69,9 +69,9 @@ func runEnrollHelper() error {
 // refusal of a request is an answer.
 func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
 	defer conn.Close()
-	uid, err := peerUID(conn)
+	uid, err := store.PeerUID(conn)
 	if err != nil {
-		return err
+		return fmt.Errorf("-enroll-helper: %w", err)
 	}
 	if !env.allowUID(uid) {
 		return fmt.Errorf("-enroll-helper: refused a connection from uid %d", uid)

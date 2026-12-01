@@ -1038,9 +1038,10 @@ test_device_revoke() {
     expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
     expect_no_grep $'^home\\.1\t' "$root/etc/cuven/clients"
     expect_no_grep '# home\.1$' "$root/etc/cuven/relay-keys"
-    expect_no_grep "$key" "$root/etc/wireguard/wg-cuven.conf"
-    expect_no_grep "$key" "$STUB_STATE/peers"
-    expect_grep "^$key"$'\thome\thome\\.1\t' "$root/etc/cuven/revoked"
+    # A base64 key holds + and /, so it is matched as a fixed string.
+    ! grep -qF -- "$key" "$root/etc/wireguard/wg-cuven.conf" || fail "the peer is still in wg-cuven.conf"
+    ! grep -qF -- "$key" "$STUB_STATE/peers" || fail "the peer is still on the interface"
+    expect_eq "$(awk -F '\t' '$3 == "home.1" { print $1 "|" $2 }' "$root/etc/cuven/revoked")" "$key|home" "tombstone"
     expect_grep $'^home\topen\t5\t3\t' "$root/etc/cuven/codes"
     expect_status 0 ctl list
     expect_grep '^home +open +3/5 .*   \(1 revoked\)$' "$env/out"
@@ -1052,9 +1053,10 @@ test_device_revoke() {
     expect_grep $'^home\topen\t5\t2\t' "$root/etc/cuven/codes"
 
     # remove NAME of a device is device revoke.
+    key=$(device_key "$c")
     expect_status 0 ctl remove "$c"
     expect_grep '^Revoked home\.3 \(code home\)' "$env/err"
-    expect_grep "^$(awk -F '\t' '$3 == "home.3" { print $1 }' "$root/etc/cuven/revoked")" "$root/etc/cuven/revoked"
+    expect_eq "$(awk -F '\t' '$3 == "home.3" { print $1 "|" $2 }' "$root/etc/cuven/revoked")" "$key|home" "tombstone of home.3"
     d=$(seed_device home)
     expect_status 0 ctl device revoke "$d" --close-code
     expect_grep 'Code home is closed, so no new device can join it\.' "$env/err"
