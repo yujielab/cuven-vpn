@@ -34,6 +34,7 @@ private struct ShellRoot: View {
 
     @ObservedObject private var vpn = VPNController.shared
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var capture = ExemptionCapture.shared
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -54,10 +55,30 @@ private struct ShellRoot: View {
                 .tint(CuvenColor.accent)
                 .cuvenAppearance()
             }
-            .task { await vpn.load() }
+            // The cleaned capture opens over any tab (DESIGN6-capture §11.5).
+            .sheet(isPresented: Binding(
+                get: { capture.phase == .review && capture.result != nil },
+                set: { presented in
+                    if !presented, capture.phase == .review {
+                        Task { await capture.finishReview(adding: [], vpn: vpn) }
+                    }
+                }
+            )) {
+                if let result = capture.result {
+                    CaptureReviewSheet(result: result)
+                        .environmentObject(vpn)
+                        .tint(CuvenColor.accent)
+                        .cuvenAppearance()
+                }
+            }
+            .task {
+                await vpn.load()
+                await capture.restore(vpn)
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 vpn.refreshStatus()
+                Task { await capture.restore(vpn) }
                 // iOS may have turned on-demand off meanwhile, for example from Settings.
                 Task { await vpn.reloadConfiguration() }
             }
@@ -113,20 +134,24 @@ private struct ShellRoot: View {
             NavigationStack(path: $router.connectionPath) {
                 HomeView()
             }
+            .modifier(CaptureBarHost())
         case .monitor:
             NavigationStack(path: $router.monitorPath) {
                 MonitorView()
             }
+            .modifier(CaptureBarHost())
         case .servers:
             NavigationStack(path: $router.serversPath) {
                 ServersView()
             }
             .modifier(SaveBarHost())
+            .modifier(CaptureBarHost())
         case .settings:
             NavigationStack(path: $router.settingsPath) {
                 SettingsView()
             }
             .modifier(SaveBarHost())
+            .modifier(CaptureBarHost())
         }
     }
 

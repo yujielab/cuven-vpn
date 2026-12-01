@@ -1,0 +1,26 @@
+# Dynamic-DNS and free subdomain or tunnel hosting suffixes: anyone can register names under them, so a candidate
+# there is a risk row.
+000webhostapp.com
+3322.org
+afraid.org
+ddns.net
+duckdns.org
+dynv6.net
+f3322.net
+freeddns.org
+glitch.me
+hopto.org
+loca.lt
+ngrok-free.app
+ngrok.app
+ngrok.io
+no-ip.com
+no-ip.org
+oray.com
+oray.net
+repl.co
+serveo.net
+tpddns.cn
+trycloudflare.com
+vicp.net
+zapto.org

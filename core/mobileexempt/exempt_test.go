@@ -1,6 +1,9 @@
 package mobileexempt
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCheck(t *testing.T) {
 	for _, tc := range []struct {
@@ -34,5 +37,15 @@ func TestCanonical(t *testing.T) {
 func TestMain(t *testing.T) {
 	if got := Main("api.bank.example.com"); got != "example.com" {
 		t.Fatalf("Main = %q", got)
+	}
+}
+
+func TestClean(t *testing.T) {
+	out := Clean(`{"obs":[{"n":"api.mybank-online.com","c":5,"f":1,"l":40,"a":20,"s":1,"q":1,"b":0,"x":0}],"rules":[],"serverHosts":[]}`)
+	if !strings.Contains(out, `"domain":"mybank-online.com"`) || !strings.Contains(out, `"checked":true`) {
+		t.Fatalf("Clean = %s", out)
+	}
+	if got := Clean(`not json`); !strings.Contains(got, `"candidates":[]`) {
+		t.Fatalf("malformed input: %s", got)
 	}
 }

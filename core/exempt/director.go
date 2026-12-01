@@ -209,6 +209,9 @@ func (d *Director) HasRules() bool { return d.rules.Load().Len() > 0 }
 
 func (d *Director) match(name string) bool { return d.rules.Load().Match(name) }
 
+// Matches reports whether a rule in effect covers name (normalized).
+func (d *Director) Matches(name string) bool { return d.match(name) }
+
 // Attach sets the engine that carries non-exempt packets; nil detaches it (reconnecting, fail-closed).
 func (d *Director) Attach(sink *Sink) {
 	d.sink.Store(sink)

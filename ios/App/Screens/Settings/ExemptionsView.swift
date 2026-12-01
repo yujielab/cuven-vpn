@@ -32,6 +32,7 @@ struct ExemptionsView: View {
                     )
                 }
             }
+            captureSection
             CardSection("须知") {
                 CuvenCard {
                     ForEach(Self.facts, id: \.self) { fact in
@@ -53,6 +54,56 @@ struct ExemptionsView: View {
             Button("取消", role: .cancel) { confirmsRestart = nil }
         } message: {
             Text("VPN 会重新连接一次以切换 DNS，期间流量保持拦截。")
+        }
+    }
+
+    @ObservedObject private var capture = ExemptionCapture.shared
+
+    /// 自动采集 (DESIGN6-capture §11.3): start a capture, use the app or site that fails over the VPN, then stop;
+    /// the cleaned names come up for review.
+    private var captureSection: some View {
+        CardSection("自动采集") {
+            CuvenCard {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    Text(captureText)
+                        .cuvenFont(.rowDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if case .failed(let text) = capture.phase {
+                        Callout(text, tone: .warning, actionTitle: "知道了") { capture.dismissFailure() }
+                    }
+                    HStack(spacing: Space.s) {
+                        if capture.capturing {
+                            Button("停止采集") { Task { await capture.stop(vpn) } }
+                                .buttonStyle(CuvenPrimaryButtonStyle())
+                                .disabled(capture.phase != .capturing)
+                            Button("取消") { Task { await capture.cancel(vpn) } }
+                                .buttonStyle(CuvenOutlineButtonStyle())
+                        } else {
+                            Button("开始采集") { Task { await capture.start(vpn) } }
+                                .buttonStyle(CuvenPrimaryButtonStyle())
+                                .disabled(capture.startBlockReason(vpn) != nil)
+                        }
+                    }
+                    if !capture.capturing, let reason = capture.startBlockReason(vpn) {
+                        Text(reason)
+                            .cuvenFont(.reason)
+                    }
+                }
+                .padding(.vertical, Layout.rowPaddingV)
+                .cuvenCardRow()
+            }
+        }
+    }
+
+    private var captureText: String {
+        switch capture.phase {
+        case .capturing, .starting:
+            let count = capture.status?.names ?? 0
+            return "正在采集：已记录 \(count) 个域名。现在去打开在 VPN 下无法使用的应用或网站，操作完成后回来点「停止采集」。"
+        case .stopping:
+            return "正在整理采集结果…"
+        default:
+            return "开始后，打开在 VPN 下无法使用的应用或网站并正常操作，再回来停止。Cuven Solomon 会整理出它们用到的域名，过滤可疑域名后请你确认。域名只保存在本机内存中，最长采集 15 分钟。"
         }
     }
 

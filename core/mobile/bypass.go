@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/yujielab/cuven-vpn/core/exempt"
+	"github.com/yujielab/cuven-vpn/core/exempt/capture"
 	"github.com/yujielab/cuven-vpn/core/exempt/names"
 )
 
@@ -22,6 +23,7 @@ import (
 // security mode). Nothing here logs a name or an address.
 type Bypass struct {
 	director *exempt.Director
+	recorder *capture.Recorder
 
 	mu     sync.Mutex
 	engine *Engine
@@ -36,6 +38,8 @@ type bypassConfig struct {
 	Upstream []string `json:"upstream"`
 	// ServerHosts are the VPN servers' host names, which no rule may cover.
 	ServerHosts []string `json:"serverHosts"`
+	// Session identifies the tunnel session in capture replies, so the app notices an extension restart.
+	Session string `json:"session"`
 	// IPv4 and IPv6 report which families the tunnel carries.
 	IPv4 bool `json:"ipv4"`
 	IPv6 bool `json:"ipv6"`
@@ -87,7 +91,16 @@ func NewBypass(configJSON string) (*Bypass, error) {
 	if err != nil {
 		return nil, errBypassConfig
 	}
-	return &Bypass{director: director, mtu: mtu}, nil
+	recorder := capture.New(config.Session, director.Matches)
+	director.SetTap(recorder)
+	return &Bypass{director: director, recorder: recorder, mtu: mtu}, nil
+}
+
+// Capture answers one 例外网络 capture request (DESIGN6-capture §5.1):
+// {"v":1,"op":"start"|"status"|"stop"|"result"|"discard","id":"…"}. The reply is always JSON. Captured names
+// stay in memory until discard, 10 minutes after stop, or the end of the session.
+func (b *Bypass) Capture(requestJSON string) string {
+	return b.recorder.Handle(requestJSON)
 }
 
 // SetRules applies the app's exemption settings JSON. Settings that are switched off clear the rules. Invalid
@@ -198,5 +211,7 @@ func (b *Bypass) StatsJSON() string {
 // Close ends every direct flow and stops the layer. ReadBatch then returns an error.
 func (b *Bypass) Close() {
 	b.Attach(nil)
+	b.director.SetTap(nil)
+	b.recorder.Close()
 	b.director.Close()
 }

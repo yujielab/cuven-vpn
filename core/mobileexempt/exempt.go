@@ -6,6 +6,7 @@ package mobileexempt
 import (
 	"encoding/json"
 
+	"github.com/yujielab/cuven-vpn/core/exempt/clean"
 	"github.com/yujielab/cuven-vpn/core/exempt/names"
 )
 
@@ -66,4 +67,19 @@ func Main(name string) string {
 		return name
 	}
 	return names.Main(normalized)
+}
+
+// Clean turns a capture result into rule candidates (DESIGN6-capture §6). inputJSON is
+// {"obs":[…capture observations…],"rules":[…rules in effect…],"serverHosts":[…]}; the reply is the cleaner's JSON
+// output, or {"v":1,"candidates":[],"ignored":0,…} for malformed input.
+func Clean(inputJSON string) string {
+	var input clean.Input
+	if len(inputJSON) > 2<<20 || json.Unmarshal([]byte(inputJSON), &input) != nil {
+		input = clean.Input{}
+	}
+	data, err := json.Marshal(clean.Run(input))
+	if err != nil {
+		return `{"v":1,"candidates":[]}`
+	}
+	return string(data)
 }

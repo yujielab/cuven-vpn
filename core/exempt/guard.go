@@ -2,13 +2,13 @@ package exempt
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"net"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/exempt/internal/tlshello"
 	"github.com/yujielab/cuven-vpn/core/exempt/names"
 )
 
@@ -47,45 +47,16 @@ func classify(data []byte, allowed func(string) bool) verdict {
 	return verdictPass
 }
 
-// classifyTLS reassembles the first handshake message across records and reads its SNI.
+// classifyTLS reads the ClientHello's SNI: it must name a host a rule covers.
 func classifyTLS(data []byte, allowed func(string) bool) verdict {
-	var handshake []byte
-	for len(data) > 0 {
-		if len(data) < 5 {
-			return verdictMore
-		}
-		if data[0] != 0x16 || data[1] != 3 {
-			return verdictReject
-		}
-		length := int(binary.BigEndian.Uint16(data[3:5]))
-		if length == 0 || length > 1<<14+256 {
-			return verdictReject
-		}
-		if len(data) < 5+length {
-			handshake = append(handshake, data[5:]...)
-			break
-		}
-		handshake = append(handshake, data[5:5+length]...)
-		data = data[5+length:]
-		if len(handshake) >= 4 && len(handshake) >= 4+int(handshake[1])<<16|int(handshake[2])<<8|int(handshake[3]) {
-			break
-		}
-	}
-	if len(handshake) < 4 {
+	result, sni := tlshello.Parse(data)
+	switch result {
+	case tlshello.More:
 		return verdictMore
-	}
-	if handshake[0] != 1 {
+	case tlshello.Invalid:
 		return verdictReject
 	}
-	size := int(handshake[1])<<16 | int(handshake[2])<<8 | int(handshake[3])
-	if size > guardMaxHold {
-		return verdictReject
-	}
-	if len(handshake) < 4+size {
-		return verdictMore
-	}
-	sni, ok := clientHelloSNI(handshake[4 : 4+size])
-	if !ok || sni == "" {
+	if sni == "" {
 		return verdictReject
 	}
 	name, _, code := names.Normalize(sni)
@@ -93,85 +64,6 @@ func classifyTLS(data []byte, allowed func(string) bool) verdict {
 		return verdictReject
 	}
 	return verdictPass
-}
-
-// clientHelloSNI returns the host_name of the server_name extension of a ClientHello body. ok is false for a
-// malformed message.
-func clientHelloSNI(body []byte) (string, bool) {
-	r := reader{b: body}
-	r.skip(2 + 32) // legacy_version, random
-	r.skip(int(r.u8()))
-	r.skip(int(r.u16()))
-	r.skip(int(r.u8()))
-	if r.bad {
-		return "", false
-	}
-	if r.empty() {
-		return "", true
-	}
-	extensions := reader{b: r.bytes(int(r.u16()))}
-	if r.bad {
-		return "", false
-	}
-	for !extensions.empty() {
-		kind := extensions.u16()
-		data := extensions.bytes(int(extensions.u16()))
-		if extensions.bad {
-			return "", false
-		}
-		if kind != 0 {
-			continue
-		}
-		list := reader{b: data}
-		entries := reader{b: list.bytes(int(list.u16()))}
-		for !entries.empty() {
-			nameType := entries.u8()
-			host := entries.bytes(int(entries.u16()))
-			if entries.bad {
-				return "", false
-			}
-			if nameType == 0 {
-				return string(host), true
-			}
-		}
-		return "", !list.bad
-	}
-	return "", true
-}
-
-type reader struct {
-	b   []byte
-	bad bool
-}
-
-func (r *reader) empty() bool { return len(r.b) == 0 }
-
-func (r *reader) bytes(n int) []byte {
-	if r.bad || n < 0 || n > len(r.b) {
-		r.bad = true
-		return nil
-	}
-	out := r.b[:n]
-	r.b = r.b[n:]
-	return out
-}
-
-func (r *reader) skip(n int) { r.bytes(n) }
-
-func (r *reader) u8() uint8 {
-	b := r.bytes(1)
-	if b == nil {
-		return 0
-	}
-	return b[0]
-}
-
-func (r *reader) u16() uint16 {
-	b := r.bytes(2)
-	if b == nil {
-		return 0
-	}
-	return binary.BigEndian.Uint16(b)
 }
 
 var httpMethods = []string{"GET ", "POST ", "HEAD ", "PUT ", "DELETE ", "OPTIONS ", "PATCH ", "CONNECT ", "TRACE ", "PRI "}

@@ -154,3 +154,86 @@ enum ExemptionGate {
         "198.19.255.\(UInt8.random(in: 1...254, using: &generator))"
     }
 }
+
+// MARK: - Capture (DESIGN6-capture §5)
+
+/// The capture protocol: `"cuven.exempt.capture\n" + {"v":1,"op":…,"id":…}`; the reply is always JSON.
+enum CaptureMessage {
+    static let prefix = "cuven.exempt.capture\n"
+
+    enum Operation: String {
+        case start, status, stop, result, discard
+    }
+
+    static func encode(_ operation: Operation, id: String) -> Data {
+        let request: [String: Any] = ["v": 1, "op": operation.rawValue, "id": id]
+        let json = (try? JSONSerialization.data(withJSONObject: request, options: .sortedKeys)) ?? Data()
+        return Data(prefix.utf8) + json
+    }
+
+    /// The JSON request of a capture message, or nil for any other message.
+    static func request(_ data: Data) -> String? {
+        let prefix = Data(prefix.utf8)
+        guard data.count > prefix.count, data.count <= prefix.count + 256, data.starts(with: prefix) else { return nil }
+        return String(data: data.dropFirst(prefix.count), encoding: .utf8)
+    }
+
+    /// The reply of an extension whose session has no 例外网络 layer.
+    static func unavailable(_ reason: String) -> Data {
+        Data(#"{"v":1,"state":"unavailable","reason":"\#(reason)"}"#.utf8)
+    }
+}
+
+/// One captured name (DESIGN6-capture §4.1, §5.1); the app keeps these only in memory.
+struct CaptureObservation: Codable, Equatable, Sendable {
+    let n: String
+    let c: Int
+    let f: Int
+    let l: Int
+    let a: Int
+    let s: Int
+    let q: Int
+    let b: Int
+    let x: Int
+}
+
+/// The reply to every capture request.
+struct CaptureStatus: Decodable, Equatable, Sendable {
+    let v: Int
+    let state: String
+    let id: String
+    let session: String
+    let started: Int64
+    let seconds: Int64
+    let names: Int
+    let dropped: Int
+    let stop: String
+    let expires: Int64
+    let reason: String
+    let obs: [CaptureObservation]?
+
+    private enum CodingKeys: String, CodingKey {
+        case v, state, id, session, started, seconds, names, dropped, stop, expires, reason, obs
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        v = try values.decode(Int.self, forKey: .v)
+        state = try values.decode(String.self, forKey: .state)
+        id = try values.decodeIfPresent(String.self, forKey: .id) ?? ""
+        session = try values.decodeIfPresent(String.self, forKey: .session) ?? ""
+        started = try values.decodeIfPresent(Int64.self, forKey: .started) ?? 0
+        seconds = try values.decodeIfPresent(Int64.self, forKey: .seconds) ?? 0
+        names = try values.decodeIfPresent(Int.self, forKey: .names) ?? 0
+        dropped = try values.decodeIfPresent(Int.self, forKey: .dropped) ?? 0
+        stop = try values.decodeIfPresent(String.self, forKey: .stop) ?? ""
+        expires = try values.decodeIfPresent(Int64.self, forKey: .expires) ?? 0
+        reason = try values.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        obs = try values.decodeIfPresent([CaptureObservation].self, forKey: .obs)
+    }
+
+    static func decode(_ data: Data?) -> CaptureStatus? {
+        guard let data, data.count <= 4 * 1024 * 1024 else { return nil }
+        return try? JSONDecoder().decode(CaptureStatus.self, from: data)
+    }
+}

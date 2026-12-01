@@ -81,6 +81,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.finishStart(TunnelFailure.cancelled)
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
+            ExemptionBoard.shared.end()
             finished.enter()
             self.worker.async {
                 engine?.stop()
@@ -125,6 +126,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        if let request = CaptureMessage.request(messageData) {
+            replies.async {
+                completionHandler?(ExemptionBoard.shared.capture(request))
+            }
+            return
+        }
         if let settings = ExemptionMessage.decode(messageData) {
             state.async {
                 completionHandler?(self.applyExemptions(settings))
@@ -219,6 +226,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             exemptionCache.save(exemptions)
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
+        ExemptionBoard.shared.begin(session.exemptions?.bypass)
         self.session = session
         resolve(session)
     }
@@ -239,6 +247,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let resolver = ExemptionGate.randomResolverAddress(using: &generator)
         let hosts = [session.current.profile.host] + (session.alternate.map { [$0.profile.host] } ?? [])
         let config: [String: Any] = [
+            "session": session.id.uuidString,
             "resolver": resolver,
             "upstream": upstream,
             "serverHosts": hosts,
@@ -808,6 +817,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.cancelMonitoring()
         let engine = session.takeEngine()
         let bypass = session.takeBypass()
+        ExemptionBoard.shared.end()
         worker.async {
             engine?.stop()
             bypass?.close()
