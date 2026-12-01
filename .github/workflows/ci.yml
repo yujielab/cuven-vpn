@@ -279,10 +279,12 @@ jobs:
         run: |
           sudo /usr/local/sbin/cuvenctl code revoke family --devices --yes
           CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/b.payload")" \
-            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | grep -q -- '--- PASS: TestVPSEndToEnd'
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/b-code-revoked.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/b-code-revoked.log"
           CUVEN_E2E_ENROLL_EXPECT=code-revoked CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
             CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
-            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | grep -q -- '--- PASS: TestVPSEnrollEndToEnd'
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/code-revoked.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/code-revoked.log"
           test "$(sudo wg show wg-cuven peers | wc -l)" = 0
           rm -rf "$RUNNER_TEMP/devices" "$RUNNER_TEMP/code"
       - name: Uninstall and check that nothing is left
