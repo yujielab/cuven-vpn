@@ -1074,26 +1074,30 @@ final class VPNController: ObservableObject {
 
     // MARK: Provider messages
 
-    /// Sends a provider message to the running tunnel. Resumes exactly once: nil when there is no
-    /// session, sending throws, the reply is nil, or `timeout` passes first.
-    func providerMessage(_ name: String, timeout: Duration = .seconds(2)) async -> Data? {
-        await sendProviderData(Data(name.utf8), timeout: timeout)
-    }
-
-    private func sendProviderData(_ message: Data, timeout: Duration) async -> Data? {
-        guard let session = manager?.connection as? NETunnelProviderSession else { return nil }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
-            let reply = ProviderReply(continuation)
+    /// Sends a provider message to the running tunnel and says how it ended. Resumes exactly once:
+    /// with the reply, an empty reply, a send error's domain and code, no session, or the timeout,
+    /// whichever comes first. A reply that arrives after the timeout goes to `late`, if given.
+    func providerRequest(
+        _ message: Data, timeout: Duration, late: (@Sendable (Data) -> Void)? = nil
+    ) async -> ProviderMessageOutcome {
+        guard let session = manager?.connection as? NETunnelProviderSession else { return .noTunnelSession }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<ProviderMessageOutcome, Never>) in
+            let reply = ProviderReply(continuation, late: late)
             do {
                 try session.sendProviderMessage(message) { response in
-                    reply.resume(response)
+                    reply.respond(response)
                 }
             } catch {
-                reply.resume(nil)
+                reply.finish(ProviderMessageOutcome(sendError: error))
                 return
             }
             reply.expire(after: timeout)
         }
+    }
+
+    /// The reply's bytes, or nil for any other outcome.
+    private func sendProviderData(_ message: Data, timeout: Duration) async -> Data? {
+        await providerRequest(message, timeout: timeout).data
     }
 
     // MARK: Status notifications (DESIGN5-notify §5, §6.3)
@@ -1293,21 +1297,23 @@ final class VPNController: ObservableObject {
     }
 }
 
-/// One provider message reply: resumes its continuation exactly once, with the reply, or nil
-/// at the timeout.
+/// One provider message: resumes its continuation exactly once, with the system's response, the
+/// send error, or `.timedOut`. A response after that goes to `late` (when it carries data).
 private final class ProviderReply: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Data?, Never>?
+    private var continuation: CheckedContinuation<ProviderMessageOutcome, Never>?
     private var timer: Task<Void, Never>?
+    private let late: (@Sendable (Data) -> Void)?
 
-    init(_ continuation: CheckedContinuation<Data?, Never>) {
+    init(_ continuation: CheckedContinuation<ProviderMessageOutcome, Never>, late: (@Sendable (Data) -> Void)?) {
         self.continuation = continuation
+        self.late = late
     }
 
     func expire(after timeout: Duration) {
         let timer = Task {
             try? await Task.sleep(for: timeout)
-            self.resume(nil)
+            self.finish(.timedOut)
         }
         lock.lock()
         let pending = continuation != nil
@@ -1316,15 +1322,27 @@ private final class ProviderReply: @unchecked Sendable {
         if !pending { timer.cancel() }
     }
 
-    func resume(_ reply: Data?) {
+    /// The system's response handler.
+    func respond(_ response: Data?) {
+        let outcome: ProviderMessageOutcome = response.map { .reply($0) } ?? .emptyReply
+        if !finish(outcome), let response, let late {
+            late(response)
+        }
+    }
+
+    /// Returns false when the continuation was already resumed.
+    @discardableResult
+    func finish(_ outcome: ProviderMessageOutcome) -> Bool {
         lock.lock()
         let continuation = self.continuation
         self.continuation = nil
         let timer = self.timer
         self.timer = nil
         lock.unlock()
+        guard let continuation else { return false }
         timer?.cancel()
-        continuation?.resume(returning: reply)
+        continuation.resume(returning: outcome)
+        return true
     }
 }
 

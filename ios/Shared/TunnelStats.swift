@@ -82,6 +82,33 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     var transportValue: VPNTransport? { VPNTransport(rawValue: transport) }
 }
 
+/// The reply to `cuven.stats.v1` when the extension has no snapshot to give, for example
+/// `{"v":1,"unavailable":"noSession"}` while no tunnel session exists. The extension never answers
+/// the request with nil, so the app can tell this from a request the system did not deliver. The
+/// app reads it only after the reply failed to decode as a snapshot, so an app that predates it
+/// treats it as an unreadable reply.
+struct TunnelStatsUnavailable: Codable, Equatable, Sendable {
+    /// The provider has no tunnel session (before the start read its configuration, or after a
+    /// stop or a failed start).
+    static let noSession = "noSession"
+    /// The snapshot could not be encoded.
+    static let encoding = "encoding"
+
+    var v: Int
+    var unavailable: String
+
+    init(_ reason: String) {
+        v = TunnelStatsSnapshot.currentVersion
+        unavailable = reason
+    }
+
+    /// The reply bytes. The reasons are fixed ASCII names, so the literal fallback is the same JSON
+    /// and the reply is never nil.
+    var encoded: Data {
+        (try? JSONEncoder().encode(self)) ?? Data("{\"v\":\(v),\"unavailable\":\"\(unavailable)\"}".utf8)
+    }
+}
+
 /// One engine's counters (`MobileStats`) as plain values. -1 means unknown, as in Go. The SPEC4
 /// counters default to -1, which is what a value without them means.
 struct CoreStatsValues: Equatable, Sendable {

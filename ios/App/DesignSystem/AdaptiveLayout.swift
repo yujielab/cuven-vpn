@@ -10,8 +10,10 @@ extension View {
     /// The horizontal screen margin (K1) of a scrolling screen. Put it on the ScrollView, once per
     /// screen. The system container margin is 16–20 pt on iPhone and asymmetric on iPhone Duo;
     /// until `ContentMarginGuide` is verified in a shipping SDK, the fallback applies on every OS:
-    /// 16 pt when the scroll view is narrower than 414 pt, else 20 pt. The margin is added to the
-    /// safe area, so the Duo vertical bar and the floating rail come on top of it, and scroll
+    /// 16 pt when the scroll view, measured with its horizontal safe area, is narrower than
+    /// 414 pt, else 20 pt. That is the width the navigation bar picks its title margin from, so
+    /// cards stay on the title's edge also next to the Duo vertical bar. The margin is added to
+    /// the safe area, so the Duo vertical bar and the floating rail come on top of it, and scroll
     /// indicators stay at the edge.
     func cuvenScreenMargins() -> some View {
         modifier(ScreenMarginsModifier())
@@ -37,7 +39,16 @@ private struct ScreenMarginsModifier: ViewModifier {
         content
             .contentMargins(.horizontal, Layout.screenMargin(forContainerWidth: containerWidth),
                             for: .scrollContent)
-            .cuvenReadWidth($containerWidth)
+            .background {
+                // Includes the horizontal safe area (the Duo vertical bar, a notch in landscape),
+                // like the navigation bar's own title margin.
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { containerWidth = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, width in containerWidth = width }
+                }
+                .ignoresSafeArea(.container, edges: .horizontal)
+            }
     }
 }
 

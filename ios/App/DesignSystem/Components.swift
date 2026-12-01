@@ -693,14 +693,15 @@ struct CountPill: View {
 
 // MARK: - Callout
 
-/// An inline callout (banner): tone background, tone text, an icon on the first line and an
-/// optional action under the text. Info uses tone `.accent`. 12 pt radius (the nested minimum,
-/// so it is concentric when placed 16 pt inside a card), 16 pt sides, 12 pt top and bottom; the
-/// icon sits in a 20 pt frame on the callout's own K2 with its optical offset, the text 8 pt
-/// after it.
+/// An inline callout (banner): tone background, tone text, an icon on the first line, an optional
+/// detail line under the text (`.reason`, 4 pt below) and an optional action under both. Info
+/// uses tone `.accent`. 12 pt radius (the nested minimum, so it is concentric when placed 16 pt
+/// inside a card), 16 pt sides, 12 pt top and bottom; the icon sits in a 20 pt frame on the
+/// callout's own K2 with its optical offset, the text 8 pt after it.
 struct Callout: View {
     private let text: String
     private let tone: StatusTone
+    private let detail: String?
     private let systemImage: String?
     private let actionTitle: String?
     private let action: (() -> Void)?
@@ -708,10 +709,11 @@ struct Callout: View {
     @ScaledMetric(relativeTo: .subheadline) private var iconFrame: CGFloat = 20
     @ScaledMetric(relativeTo: .subheadline) private var symbolSize: CGFloat = 15
 
-    init(_ text: String, tone: StatusTone, systemImage: String? = nil, actionTitle: String? = nil,
-         action: (() -> Void)? = nil) {
+    init(_ text: String, tone: StatusTone, detail: String? = nil, systemImage: String? = nil,
+         actionTitle: String? = nil, action: (() -> Void)? = nil) {
         self.text = text
         self.tone = tone
+        self.detail = detail
         self.systemImage = systemImage
         self.actionTitle = actionTitle
         self.action = action
@@ -727,10 +729,17 @@ struct Callout: View {
                 .cuvenOpticalOffset(symbol, size: symbolSize)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s) {
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundStyle(tone.text)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(text)
+                        .font(.subheadline)
+                        .foregroundStyle(tone.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail {
+                        Text(detail)
+                            .cuvenFont(.reason)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if let actionTitle, let action {
                     Button(action: action) {
                         Text(actionTitle)

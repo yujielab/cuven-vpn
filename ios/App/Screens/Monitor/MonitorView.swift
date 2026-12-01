@@ -55,8 +55,7 @@ struct MonitorView: View {
         .cuvenScreenMargins()
         .background(CuvenColor.canvas.ignoresSafeArea())
         .cuvenSoftScrollEdges()
-        .navigationTitle("监控")
-        .navigationBarTitleDisplayMode(.large)
+        .cuvenPageTitle("监控")
         .task(id: pollKey) { [polls] in
             // Cancelled when the key changes or the view disappears (another tab, background).
             guard polls else { return }
@@ -188,8 +187,9 @@ enum MonitorLayout {
 
 // MARK: - Header pill
 
-/// The first row: 「实时 · 每秒更新」 while polling, 「重连中」 while reconnecting, else the mode.
-/// It reads only the model's phase, which changes rarely, so the tick does not redraw it.
+/// The first row: 「实时 · 每秒更新」 while snapshots arrive, 「正在读取统计」 before the first one,
+/// 「读不到统计」 once reads keep failing, 「重连中」 while reconnecting, else the mode. It reads
+/// only the model's phase and stale flag, which change rarely, so the tick does not redraw it.
 private struct MonitorStatusPill: View {
     let mode: MonitorMode
     let reasserting: Bool
@@ -205,10 +205,12 @@ private struct MonitorStatusPill: View {
     private var content: (text: String, tone: StatusTone, glyph: GlyphState) {
         switch mode {
         case .live:
-            if reasserting || stats.phase == "reconnecting" {
-                return ("重连中", .warning, .progress(nil))
+            switch MonitorLiveHeader.make(reasserting: reasserting, phase: stats.phase, stale: stats.stale) {
+            case .reconnecting: return ("重连中", .warning, .progress(nil))
+            case .unreadable: return ("读不到统计", .warning, StatusTone.warning.shapeGlyph)
+            case .reading: return ("正在读取统计", .neutral, .progress(nil))
+            case .live: return ("实时 · 每秒更新", .success, .done)
             }
-            return ("实时 · 每秒更新", .success, .done)
         case .connecting:
             return ("正在连接", .neutral, .connecting)
         case .notConnected:

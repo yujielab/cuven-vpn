@@ -1,4 +1,5 @@
 import Foundation
+import NetworkExtension
 import Observation
 
 /// The app's view of the tunnel statistics (SPEC-UI §7.5, DESIGN-UI §6.1). It asks the running
@@ -8,7 +9,11 @@ import Observation
 /// Cadence: 监控 polls once a second only while it is on screen, the scene is active and the
 /// tunnel is connected or reconnecting (`poll` runs in the view's `.task(id:)`, which SwiftUI
 /// cancels on disappear). At most one request is in flight; the next one goes out `interval`
-/// after the previous reply or its 2-second timeout.
+/// after the previous reply or its 2-second timeout. A reply that comes after its timeout still
+/// counts when it is the newest, so a slow extension is never shown as unreadable for good.
+///
+/// When reads fail, `lastFailure` says why (StatsReadOutcome.swift), for the reason line under
+/// 「暂时读不到隧道统计数据」.
 ///
 /// Observation tracks each property separately, and every property is assigned only when its
 /// value changes, so a view that reads `carrier` or `phase` is not invalidated by the 1 s tick
@@ -39,11 +44,17 @@ final class TunnelStatsModel {
     /// reconnecting; it moves only when the estimate shifts by more than 2 s.
     private(set) var reconnectingSince: Date?
     private(set) var consecutiveFailures = 0
+    /// `consecutiveFailures` reached `staleAfterFailures`. Stored, so it changes only on the
+    /// transitions and the header pill is not redrawn by every failed tick.
+    private(set) var stale = false
+    /// Why the latest request gave no snapshot; nil once one arrives.
+    private(set) var lastFailure: StatsReadFailure?
 
-    var isStale: Bool { consecutiveFailures >= Self.staleAfterFailures }
+    var isStale: Bool { stale }
 
     @ObservationIgnored private var accumulator = StatsAccumulator()
     @ObservationIgnored private var requestInFlight = false
+    @ObservationIgnored private var probe = StatsProbePolicy()
 
     init() {}
 
@@ -56,17 +67,66 @@ final class TunnelStatsModel {
         guard vpn.tunnelRunning, !requestInFlight else { return false }
         requestInFlight = true
         defer { requestInFlight = false }
-        let reply = await vpn.providerMessage(TunnelStatsSnapshot.message, timeout: Self.requestTimeout)
-        guard let reply,
-              let decoded = try? JSONDecoder().decode(TunnelStatsSnapshot.self, from: reply),
-              decoded.v <= StatsAccumulator.supportedVersion else {
+        let connection = vpn.connectedDate
+        let outcome = await vpn.providerRequest(TunnelStatsSnapshot.messageData, timeout: Self.requestTimeout) {
+            [weak self] late in
+            Task { @MainActor in
+                // Only while the same connection is up: a reconnect meanwhile reset the model.
+                guard let self, vpn.tunnelRunning, vpn.connectedDate == connection else { return }
+                self.acceptLate(late)
+            }
+        }
+        switch StatsReply.classify(outcome) {
+        case .snapshot(let snapshot):
+            accept(snapshot)
+            return true
+        case .failure(let failure):
+            let refined = await refine(failure, vpn: vpn)
+            // A disconnect meanwhile is not a failure; the view resets the model.
             if vpn.tunnelRunning {
-                assign(\.consecutiveFailures, consecutiveFailures + 1)
+                recordFailure(refined)
             }
             return false
         }
-        apply(decoded, at: Date())
-        return true
+    }
+
+    /// An empty reply from an extension that answers `cuven.active-transport` means the extension
+    /// predates 监控. Checked at most every `StatsProbePolicy.interval`, and only while connected
+    /// (the old extension answers that message only then).
+    private func refine(_ failure: StatsReadFailure, vpn: VPNController) async -> StatsReadFailure {
+        let now = ProcessInfo.processInfo.systemUptime
+        if vpn.status == .connected, probe.shouldProbe(after: failure, now: now) {
+            let answer = await vpn.providerRequest(Data("cuven.active-transport".utf8), timeout: Self.requestTimeout)
+            probe.record(answered: answer.data?.isEmpty == false, now: ProcessInfo.processInfo.systemUptime)
+        }
+        return probe.refine(failure)
+    }
+
+    private func acceptLate(_ data: Data) {
+        guard case .snapshot(let snapshot) = StatsReply.classify(.reply(data)) else { return }
+        accept(snapshot)
+    }
+
+    /// Applies a snapshot unless a newer one of the same session is already shown; either way the
+    /// extension answered, so the failures are over.
+    private func accept(_ s: TunnelStatsSnapshot) {
+        if StatsReply.supersedes(s, snapshot) {
+            apply(s, at: Date())
+        } else {
+            clearFailures()
+        }
+    }
+
+    private func recordFailure(_ failure: StatsReadFailure) {
+        assign(\.consecutiveFailures, consecutiveFailures + 1)
+        assign(\.lastFailure, failure)
+        assign(\.stale, consecutiveFailures >= Self.staleAfterFailures)
+    }
+
+    private func clearFailures() {
+        assign(\.consecutiveFailures, 0)
+        assign(\.lastFailure, nil)
+        assign(\.stale, false)
     }
 
     /// `refreshOnce`, then a pause of `interval`, until the calling task is cancelled.
@@ -115,14 +175,15 @@ final class TunnelStatsModel {
         assign(\.phase, nil)
         assign(\.keyExchange, nil)
         assign(\.reconnectingSince, nil)
-        assign(\.consecutiveFailures, 0)
+        clearFailures()
+        probe = StatsProbePolicy()
     }
 
     // MARK: Ingest
 
     private func apply(_ s: TunnelStatsSnapshot, at now: Date) {
         accumulator.ingest(s)
-        assign(\.consecutiveFailures, 0)
+        clearFailures()
         assign(\.snapshot, s)
         receivedAt = now
         assign(\.rates, accumulator.rates)

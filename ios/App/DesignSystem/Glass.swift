@@ -254,6 +254,43 @@ enum CuvenSystemBarPlacement: Equatable {
     }
 }
 
+private struct SystemBarPlacementKey: EnvironmentKey {
+    static let defaultValue: CuvenSystemBarPlacement = .unknown
+}
+
+extension EnvironmentValues {
+    /// Where the system places its bars, as the root's `CuvenSystemBarReader` read it.
+    var cuvenSystemBarPlacement: CuvenSystemBarPlacement {
+        get { self[SystemBarPlacementKey.self] }
+        set { self[SystemBarPlacementKey.self] = newValue }
+    }
+}
+
+// MARK: - Page titles
+
+extension View {
+    /// The title of a scrolling page: the system large title, except where the system places its
+    /// bars in a vertical strip (iPhone Duo, iOS 27.1+). There the expanded large-title row is
+    /// not part of the scroll view's top inset, so the page's first row sits under the title,
+    /// blurred by the scroll edge effect. The title then stays large in a bar of fixed height
+    /// (`.inlineLarge`), which the content always clears. One modifier chain in both cases, so
+    /// folding and rotating keep the page's identity and scroll position.
+    func cuvenPageTitle(_ title: String) -> some View {
+        modifier(PageTitleModifier(title: title))
+    }
+}
+
+private struct PageTitleModifier: ViewModifier {
+    let title: String
+    @Environment(\.cuvenSystemBarPlacement) private var placement
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(title)
+            .toolbarTitleDisplayMode(placement == .vertical ? .inlineLarge : .large)
+    }
+}
+
 /// Tells its content where the system places its bars (`toolbarVerticalEdge` on iOS 27.1+;
 /// `.unknown` before).
 struct CuvenSystemBarReader<Content: View>: View {

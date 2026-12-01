@@ -5,8 +5,8 @@ import SwiftUI
 // of at most 640 pt).
 
 /// The page every 设置 screen uses: the canvas, one column of at most `Layout.readableWidth`
-/// centered in the space the system bars or the rail leave, the native large title and the scroll
-/// edge treatment. Top-level children are separated by the section gap.
+/// centered in the space the system bars or the rail leave, the page title (`cuvenPageTitle`) and
+/// the scroll edge treatment. Top-level children are separated by the section gap.
 struct SettingsPage<Content: View>: View {
     private let title: String
     private let content: Content
@@ -30,8 +30,7 @@ struct SettingsPage<Content: View>: View {
         }
         .cuvenScreenMargins()
         .background(CuvenColor.canvas.ignoresSafeArea())
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.large)
+        .cuvenPageTitle(title)
         // The SaveBar floats at the bottom of 设置 and its pushes.
         .cuvenSoftScrollEdges(bottom: true)
     }

@@ -40,8 +40,7 @@ struct ServersView: View {
         .cuvenScreenMargins()
         .background(CuvenColor.canvas.ignoresSafeArea())
         .cuvenSoftScrollEdges()
-        .navigationTitle("服务器")
-        .navigationBarTitleDisplayMode(.large)
+        .cuvenPageTitle("服务器")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {

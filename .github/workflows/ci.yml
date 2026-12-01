@@ -352,8 +352,11 @@ jobs:
           xcodegen generate
       - name: Build iOS app and embedded packet tunnel
         run: |
+          # A build number per run (CFBundleVersion of the app and the extension), so installed
+          # builds can be told apart; the version stays MARKETING_VERSION.
           xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO -quiet build
           test -d DerivedData/Build/Products/Release-iphoneos/Cuven.app/PlugIns/CuvenTunnel.appex
       - name: Package the unsigned IPA

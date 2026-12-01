@@ -8,7 +8,8 @@ import SwiftUI
 
 // MARK: - a. 实时
 
-/// Four stat tiles (rates and totals), the stale-data callout and the 60-second throughput chart.
+/// Four stat tiles (rates and totals), the stale-data callout with its reason line and the
+/// 60-second throughput chart.
 struct MonitorRealtimeSection: View {
     /// The width of the column the tiles sit in, for the tile count per row.
     let availableWidth: CGFloat
@@ -34,7 +35,8 @@ struct MonitorRealtimeSection: View {
                     }
                 }
                 if stale {
-                    Callout("暂时读不到隧道统计数据", tone: .neutral)
+                    // The reason names only the failure kind (and a system error's domain and code).
+                    Callout("暂时读不到隧道统计数据", tone: .neutral, detail: stats.lastFailure?.reason)
                         .transition(Motion.insert(reduceMotion))
                 }
                 // The tiles carry the numbers; at accessibility sizes the chart is left out.

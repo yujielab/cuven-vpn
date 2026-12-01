@@ -25,9 +25,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private let state = DispatchQueue(label: "dev.cuven.vpn.state", qos: .userInitiated)
     private let worker = DispatchQueue(label: "dev.cuven.vpn.core", qos: .userInitiated, attributes: .concurrent)
+    /// Answers `cuven.stats.v1` and `cuven.active-transport` from `StatsBoard`, so the app's
+    /// requests never wait behind packet work or a reconnect on the state queue.
+    private let replies = DispatchQueue(label: "dev.cuven.vpn.replies", qos: .userInitiated)
     /// Stores only per-transport outcome counts in the extension's own defaults.
     private let selector = AdaptiveTransportSelector()
-    private var session: Session?
+    /// The running session. Used on the state queue only; `StatsBoard` mirrors it for replies.
+    private var session: Session? {
+        didSet {
+            guard oldValue !== session else { return }
+            if let oldValue { StatsBoard.shared.end(session: oldValue.id) }
+            if let session { StatsBoard.shared.begin(session.statsSource) }
+        }
+    }
     private var packetReadPending = false
     /// Status notifications; used on the state queue only.
     private lazy var notices = StatusNotifier(queue: state)
@@ -124,30 +134,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler?(nil)
             return
         }
-        state.async {
-            guard let session = self.session, session.ready else {
+        replies.async {
+            guard let source = StatsBoard.shared.current, source.ready else {
                 completionHandler?(nil)
                 return
             }
-            completionHandler?(Data(session.current.profile.transport.rawValue.utf8))
+            completionHandler?(Data(source.transport.rawValue.utf8))
         }
     }
 
-    /// `cuven.stats.v1`: the session's counters as JSON, or nil without a session. One Go call and
-    /// one encode on the state queue; nothing is kept or logged.
+    /// `cuven.stats.v1`: the session's counters as JSON, or `TunnelStatsUnavailable` without a
+    /// session; never nil. It reads the session's copy on `StatsBoard` and the engine's counters
+    /// (Go calls that never block) on the replies queue, so the answer does not wait for the
+    /// state queue. Nothing is kept or logged.
     private func replyStats(_ completionHandler: ((Data?) -> Void)?) {
-        state.async {
-            guard let session = self.session else {
-                completionHandler?(nil)
+        replies.async {
+            guard let source = StatsBoard.shared.current else {
+                completionHandler?(TunnelStatsUnavailable(TunnelStatsUnavailable.noSession).encoded)
                 return
             }
-            let engine = session.engine
-            let live = engine?.stats()
-            let relayCover = engine?.relayCoverLevel()
-            let snapshot = session.statistics.snapshot(facts: session.statsFacts(relayCover: relayCover), live: live)
-            completionHandler?(try? JSONEncoder().encode(snapshot))
-            if session.ready, let live {
-                self.sendCarrier(live.carrier, session: session)
+            let read = source.read()
+            completionHandler?(read.reply)
+            guard source.ready, let carrier = read.carrier else { return }
+            self.state.async {
+                guard let session = self.session, session.id == source.session, session.ready else { return }
+                self.sendCarrier(carrier, session: session)
             }
         }
     }
@@ -786,11 +797,15 @@ private final class Session {
     let alwaysOn: Bool
     /// The configuration's routing flags, for the protection facts in `cuven.stats.v1`.
     let routing: TunnelRoutingPolicy
-    var current: ConnectionProfile
+    var current: ConnectionProfile {
+        didSet { publishStats() }
+    }
     var alternate: ConnectionProfile?
     var fallbackUsed = false
     private var completion: ((Error?) -> Void)?
-    var engine: MobileEngine?
+    var engine: MobileEngine? {
+        didSet { publishStats() }
+    }
     /// The current profile's server addresses, tried in turn. Empty means look them up.
     var endpoints: [String] = []
     var nextEndpoint = 0
@@ -799,10 +814,14 @@ private final class Session {
     var endpointsConnected = false
     /// Identifies the latest server lookup; the result of an earlier one is ignored.
     var lookup: UInt64 = 0
-    var routesInstalled = false
+    var routesInstalled = false {
+        didSet { publishStats() }
+    }
     /// The transport whose addresses and DNS are in the installed network settings, if known.
     var appliedSettings = AppliedNetworkSettings()
-    var ready = false
+    var ready = false {
+        didSet { publishStats() }
+    }
     var connectedAt: DispatchTime?
     /// When the carrier was last read for the notices; the packet loop reads it again 30 s later.
     var carrierReportedAt: DispatchTime?
@@ -810,11 +829,19 @@ private final class Session {
     /// Failed reconnects since the last connection that stayed up for 30 seconds.
     var failedReconnects = 0
     var monitor: NWPathMonitor?
-    var path: PhysicalPath?
+    var path: PhysicalPath? {
+        didSet { publishStats() }
+    }
     var pendingRetry: DispatchWorkItem?
     var attemptDeadline: DispatchWorkItem?
     /// Counters for `cuven.stats.v1`.
-    var statistics = SessionStatistics()
+    var statistics = SessionStatistics() {
+        didSet { publishStats() }
+    }
+    /// Set while several of the published properties change together, so `StatsBoard` never
+    /// holds a half-updated copy (for example retired totals that already include an engine
+    /// that is still listed as running).
+    private var holdsStats = false
 
     /// The packet loop may read the carrier again (at most once per 30 s).
     var carrierReportDue: Bool {
@@ -895,9 +922,12 @@ private final class Session {
     func takeEngine() -> MobileEngine? {
         clearAttemptDeadline()
         let current = engine
+        holdsStats = true
         statistics.retire(current?.stats())
         engine = nil
         ready = false
+        holdsStats = false
+        publishStats()
         return current
     }
 
@@ -908,36 +938,34 @@ private final class Session {
         pendingRetry = nil
     }
 
-    /// `relayCover` is the running engine's `relayCoverLevel()`, read next to its `stats()`.
-    func statsFacts(relayCover: Int64?) -> TunnelStatsFacts {
-        let now = Date()
-        let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
+    /// What `cuven.stats.v1` reads, as of now.
+    var statsSource: StatsSource {
         let profile = current.profile
-        // The core runs strong as balanced in Low Data Mode.
-        var obfuscation = profile.obfuscationLevel
-        if obfuscation == .strong, let flags = path?.flags, flags & PhysicalPath.constrained != 0 {
-            obfuscation = .balanced
-        }
-        return TunnelStatsFacts(
+        return StatsSource(
             session: id,
-            phase: phase,
-            phaseSeconds: statistics.clock.phaseSeconds(phase, now: now),
-            connectedSeconds: statistics.clock.connectedSeconds(now: now),
+            ready: ready,
+            routesInstalled: routesInstalled,
+            statistics: statistics,
+            engine: engine,
             transport: profile.transport,
-            reconnects: statistics.reconnects,
-            transportSwitches: statistics.transportSwitches,
-            alwaysOn: alwaysOn,
-            includeAllNetworks: routing.includeAllNetworks,
-            systemServices: routing.includeSystemServices,
-            blockLAN: blockLAN,
-            strictInbound: profile.strict && profile.transport == .cuvenWG,
-            dnsOverHTTPS: current.plan.dnsOverHTTPSURL != nil,
+            obfuscation: profile.obfuscationLevel,
             requirePostQuantum: profile.requirePostQuantum,
+            strict: profile.strict,
+            alwaysOn: alwaysOn,
+            routing: routing,
+            blockLAN: blockLAN,
+            dnsOverHTTPS: current.plan.dnsOverHTTPSURL != nil,
             ipv4Tunneled: current.plan.ipv4 != nil,
             ipv6Tunneled: current.plan.ipv6 != nil,
-            obfuscation: obfuscation.rawValue,
-            relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil }
+            constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false
         )
+    }
+
+    /// Hands the current copy to `StatsBoard`, which keeps it only while this is the provider's
+    /// session. Runs on the state queue, where every published property changes.
+    private func publishStats() {
+        guard !holdsStats else { return }
+        StatsBoard.shared.update(statsSource)
     }
 }
 

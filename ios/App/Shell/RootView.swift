@@ -74,6 +74,8 @@ private struct ShellRoot: View {
             .environmentObject(vpn)
             .environmentObject(router)
             .environment(router)
+            // Pages pick their title style from it (`cuvenPageTitle`).
+            .environment(\.cuvenSystemBarPlacement, barPlacement)
     }
 
     // MARK: Shell
