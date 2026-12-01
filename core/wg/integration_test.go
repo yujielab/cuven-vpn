@@ -222,8 +222,9 @@ func TestIntegrationTCPFallback(t *testing.T) {
 }
 
 // 4. 强 plus a forced carrier swap while traffic flows (C T6): packets keep
-// their order in both directions, the inner TCP stream arrives intact and the
-// tunnel stays open.
+// their order in both directions, nothing written to the dead carrier arrives
+// late on the new one, the inner TCP stream arrives intact and the tunnel
+// stays open.
 func TestIntegrationSwapKeepsOrder(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{MaxCoverLevel: 2})
 	cfg := env.cfg
@@ -246,8 +247,10 @@ func TestIntegrationSwapKeepsOrder(t *testing.T) {
 	env.quic.blocked.Store(true)
 	itestWait(t, 20*time.Second, "the swap to TCP", func() bool { return client.Carrier() == "tcp" })
 	swapped, _ := traffic.up.snapshot()
+	swappedAt := time.Now()
 	time.Sleep(2 * time.Second)
 	close(stop)
+	sending := time.Since(swappedAt)
 	up, down := traffic.finish()
 	if err := <-stream; err != nil {
 		t.Fatalf("inner TCP stream: %v", err)
@@ -259,6 +262,12 @@ func TestIntegrationSwapKeepsOrder(t *testing.T) {
 	}
 	if up.received <= swapped || down.received == 0 {
 		t.Fatal("no numbered packets after the swap")
+	}
+	// A numbered packet leaves every 10 ms at most. Beyond those sent since
+	// the swap, only the few the delay line held may arrive after it, not a
+	// backlog from the blackhole.
+	if late := up.received - swapped - int(sending/(10*time.Millisecond)) - 1; late > 25 {
+		t.Fatalf("%d numbered packets from before the swap arrived after it", late)
 	}
 	if n := client.Counters().CarrierReconnects; n != 1 {
 		t.Fatalf("%d carrier reconnects, want 1", n)
@@ -627,6 +636,15 @@ func itestNewPeer(t *testing.T, address netip.Addr, send func([]byte) error, rec
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol},
 	})
+	// gVisor's RACK loss recovery stalls after a retransmission timeout that
+	// lost the whole window, as a blackhole does: it then resends a segment
+	// or two per timeout, and RTT samples that span the outage stretch the
+	// timeout to seconds. Classic SACK recovery resends the window at once,
+	// so the inner TCP measures the tunnel rather than that stall.
+	recovery := tcpip.TCPRecovery(0)
+	if err := network.SetTransportProtocolOption(tcp.ProtocolNumber, &recovery); err != nil {
+		t.Fatalf("TCP loss recovery: %v", err)
+	}
 	link := channel.New(512, 1280, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	var pumps sync.WaitGroup

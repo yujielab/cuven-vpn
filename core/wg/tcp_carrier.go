@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -117,7 +118,7 @@ type tcpCarrier struct {
 
 	features atomic.Pointer[cuventransport.RelayFeatures]
 	incoming chan []byte
-	queue    *tcpQueue
+	queue    *sendQueue
 	minRTT   atomic.Int64 // Smallest kernel SRTT seen.
 	received atomic.Uint64
 }
@@ -154,7 +155,7 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 	return &tcpCarrier{
 		opts: o, tcp: conn, counter: counter, tls: client, keyExchange: chrometls.KeyExchange(client),
 		ctx: carrierCtx, cancel: cancel,
-		incoming: make(chan []byte, tcpReceiveQueue), queue: newTCPQueue(),
+		incoming: make(chan []byte, tcpReceiveQueue), queue: newSendQueue(tcpDataQueue, tcpCoverQueue),
 	}, nil
 }
 
@@ -331,6 +332,16 @@ func (c *tcpCarrier) writeCover(envelope []byte) bool {
 		return false
 	}
 	return c.queue.pushCover(appendTCPCapsule(envelope))
+}
+
+// appendTCPCapsule frames envelope as an RFC 9297 DATAGRAM capsule (type 0,
+// length, context ID 0), the framing of the TCP carrier.
+func appendTCPCapsule(envelope []byte) []byte {
+	capsule := make([]byte, 0, 1+quicvarint.Len(uint64(1+len(envelope)))+1+len(envelope))
+	capsule = quicvarint.Append(capsule, 0) // DATAGRAM.
+	capsule = quicvarint.Append(capsule, uint64(1+len(envelope)))
+	capsule = append(capsule, 0) // Context ID.
+	return append(capsule, envelope...)
 }
 
 func (c *tcpCarrier) maxEnvelope() int { return cuventransport.MaxDatagramSize }

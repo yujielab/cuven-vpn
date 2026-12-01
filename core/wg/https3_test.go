@@ -260,3 +260,64 @@ func TestHTTPS3LearnsDatagramLimit(t *testing.T) {
 		t.Fatalf("%d datagrams were too large after the limit was learned", n)
 	}
 }
+
+// Writes on the HTTPS/3 carrier never wait (carrierConn). quic-go blocks
+// SendDatagram once 32 datagrams are queued, until its congestion controller
+// sends one, which on a dead path does not happen before the connection
+// closes; the carrier's queue drops instead and reports the data waiting.
+func TestHTTPS3WritesNeverBlock(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pending, err := dialHTTPS3(ctx, https3Options{
+		endpoint:    env.endpoint,
+		authority:   env.cfg.Endpoint,
+		serverName:  testServerName,
+		roots:       env.roots,
+		relayKey:    env.relayKey,
+		idleTimeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := pending.authorize(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrier := conn.(*https3Carrier)
+	defer carrier.Close()
+
+	// The forwarder drops every datagram from now on, so the relay sees
+	// none of these envelopes.
+	env.quic.blocked.Store(true)
+	envelope := make([]byte, 1000)
+	written := make(chan error, 1)
+	go func() {
+		for range 2048 {
+			if err := carrier.writePacket(envelope); err != nil {
+				written <- err
+				return
+			}
+			carrier.writeCover(envelope)
+		}
+		written <- nil
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("writes on a dead path blocked")
+	}
+	if !carrier.stats().queued {
+		t.Fatal("data waiting on a dead path is not reported")
+	}
+	carrier.Close()
+	if err := carrier.writePacket(envelope); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("write after close: %v", err)
+	}
+	if carrier.writeCover(envelope) {
+		t.Fatal("cover accepted after close")
+	}
+}

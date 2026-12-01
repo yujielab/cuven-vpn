@@ -440,7 +440,7 @@ func TestTCPCarrierRequestAndIdle(t *testing.T) {
 // is written only once no data waits (C T12).
 func TestTCPCarrierCoverQueue(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	carrier := &tcpCarrier{ctx: ctx, cancel: cancel, queue: newTCPQueue(), incoming: make(chan []byte, 1), counter: &countingConn{}}
+	carrier := &tcpCarrier{ctx: ctx, cancel: cancel, queue: newSendQueue(tcpDataQueue, tcpCoverQueue), incoming: make(chan []byte, 1), counter: &countingConn{}}
 	defer carrier.Close()
 	reader, writer := io.Pipe()
 	go carrier.writeLoop(writer)

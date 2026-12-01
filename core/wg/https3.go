@@ -34,6 +34,13 @@ const datagramLimitLifetime = 30 * time.Second
 // quicHandshakeIdle bounds a QUIC handshake that receives nothing.
 const quicHandshakeIdle = 3 * time.Second
 
+// quicDataQueue and quicCoverQueue bound the envelopes waiting for the
+// HTTPS/3 carrier's writer, as tcpDataQueue and tcpCoverQueue do for TCP.
+const (
+	quicDataQueue  = 64
+	quicCoverQueue = 4
+)
+
 type https3Options struct {
 	endpoint   netip.AddrPort
 	authority  string
@@ -76,8 +83,10 @@ type https3Carrier struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	incoming chan []byte
-	writeMu  sync.Mutex
-	close    sync.Once
+	queue    *sendQueue
+	// writeMu is held while the writer goroutine writes an envelope.
+	writeMu sync.Mutex
+	close   sync.Once
 }
 
 var _ carrierConn = (*https3Carrier)(nil)
@@ -229,11 +238,13 @@ func (p *https3Pending) connect(ctx context.Context) (*https3Carrier, *cuventran
 	carrier := &https3Carrier{
 		qc: p.qc, conn: connection, stream: stream,
 		writer:   newDatagramLimiter(stream, stream.StreamID()),
+		queue:    newSendQueue(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader)),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, packetQueueSize),
 	}
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
+	go carrier.writeLoop()
 	return carrier, codec, nil
 }
 
@@ -283,26 +294,54 @@ func (s *https3Carrier) readPacket() ([]byte, error) {
 	}
 }
 
-func (s *https3Carrier) writePacket(packet []byte) error {
+// writePacket queues envelope for the writer goroutine; a full queue drops
+// it. The carrier keeps envelope.
+func (s *https3Carrier) writePacket(envelope []byte) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return cuventransport.SendConnectUDP(s.writer, packet)
+	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
+	}
+	s.queue.pushData(envelope) // Dropped when full.
+	return nil
 }
 
-// writeCover sends one QUIC DATAGRAM and never the capsule fallback; an
-// envelope that does not fit teaches the limiter the limit and is dropped.
+// writeCover queues envelope behind any data; it reports false when the
+// cover queue is full. The carrier keeps envelope.
 func (s *https3Carrier) writeCover(envelope []byte) bool {
 	if s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return false
 	}
+	return s.queue.pushCover(envelope)
+}
+
+// writeLoop hands the queued envelopes to quic-go, data first, until the
+// carrier closes. Writes go through this goroutine because SendDatagram
+// blocks once quic-go has 32 datagrams queued, until its congestion
+// controller sends one, which on a dead path does not happen before the
+// connection closes. Meanwhile the queue drops new envelopes, so the tunnel
+// keeps running: after a swap its packets go to the new carrier at once,
+// not stale and seconds late.
+func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
-	data := datagram[:1+copy(datagram[1:], envelope)]
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.writer.SendDatagram(data) == nil
+	for {
+		envelope, cover, ok := s.queue.pop(s.ctx.Done())
+		if !ok {
+			return
+		}
+		s.writeMu.Lock()
+		if cover {
+			// One QUIC DATAGRAM and never the capsule fallback; an envelope
+			// that does not fit teaches the limiter the limit and is
+			// dropped.
+			_ = s.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
+		} else {
+			_ = cuventransport.SendConnectUDP(s.writer, envelope)
+		}
+		s.writeMu.Unlock()
+		s.queue.written()
+	}
 }
 
 func (s *https3Carrier) maxEnvelope() int {
@@ -315,6 +354,7 @@ func (s *https3Carrier) stats() carrierStats {
 		srtt: stats.SmoothedRTT, rttvar: stats.MeanDeviation, minRTT: stats.MinRTT,
 		packetsSent: stats.PacketsSent, packetsLost: stats.PacketsLost,
 		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
+		queued:      s.queue.waiting(),
 		keyExchange: s.conn.ConnectionState().TLS.CurveID,
 	}
 }
