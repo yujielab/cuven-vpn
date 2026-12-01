@@ -32,16 +32,22 @@ struct NotificationSettingsView: View {
         let glyph: GlyphState
     }
 
-    /// The kinds in the order a connection problem unfolds. 「TCP 备用通道」 is not listed: the TCP
-    /// carrier comes in a later version, and until then that notice never fires.
-    private static let kinds: [KindItem] = [
-        KindItem(kind: .reconnecting, title: "正在重新连接", detail: "连接中断超过 8 秒时提醒", glyph: .progress(nil)),
-        KindItem(kind: .blocking, title: "断网保护拦截", detail: "中断超过 40 秒、流量被拦截时提醒", glyph: .blocked),
-        KindItem(kind: .restored, title: "已恢复连接", detail: "发过中断提醒后，恢复时静默更新", glyph: .done),
-        KindItem(kind: .unexpectedStop, title: "意外断开", detail: "iOS 或其他 VPN 结束连接时提醒", glyph: .failed),
-        KindItem(kind: .alwaysOnPaused, title: "始终开启已暂停", detail: "VPN 在 Cuven Solomon 之外被断开时提醒", glyph: .paused),
-        KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接因配置、密钥或服务器问题失败时提醒", glyph: .failed),
-    ]
+    /// The kinds in the order a connection problem unfolds, then 「TCP 备用通道」, which is listed
+    /// only while the core has the TCP fallback carrier (otherwise that notice never fires).
+    private static let kinds: [KindItem] = {
+        var kinds = [
+            KindItem(kind: .reconnecting, title: "正在重新连接", detail: "连接中断超过 8 秒时提醒", glyph: .progress(nil)),
+            KindItem(kind: .blocking, title: "断网保护拦截", detail: "中断超过 40 秒、流量被拦截时提醒", glyph: .blocked),
+            KindItem(kind: .restored, title: "已恢复连接", detail: "发过中断提醒后，恢复时静默更新", glyph: .done),
+            KindItem(kind: .unexpectedStop, title: "意外断开", detail: "iOS 或其他 VPN 结束连接时提醒", glyph: .failed),
+            KindItem(kind: .alwaysOnPaused, title: "始终开启已暂停", detail: "VPN 在 Cuven Solomon 之外被断开时提醒", glyph: .paused),
+            KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接因配置、密钥或服务器问题失败时提醒", glyph: .failed),
+        ]
+        if CoreFeatures.tcpFallback {
+            kinds.append(KindItem(kind: .tcpFallback, title: "TCP 备用通道", detail: "网络限制 UDP、改用 TCP 时静默提醒", glyph: .done))
+        }
+        return kinds
+    }()
 
     private static let masterOffHint = "先开启「状态通知」。"
 

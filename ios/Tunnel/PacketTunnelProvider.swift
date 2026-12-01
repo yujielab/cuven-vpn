@@ -96,11 +96,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.
                 let verifies = engine.checkConnection()
                 let idle = engine.idleSeconds()
+                let carrier = engine.stats()?.carrier
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
                     if idle < 0 || (!verifies && idle > Self.wakeIdleLimit) {
                         self.connectionFailed(session, reason: .wake)
+                        return
                     }
+                    self.sendCarrier(carrier, session: session)
                 }
             }
         }
@@ -143,6 +146,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let relayCover = engine?.relayCoverLevel()
             let snapshot = session.statistics.snapshot(facts: session.statsFacts(relayCover: relayCover), live: live)
             completionHandler?(try? JSONEncoder().encode(snapshot))
+            if session.ready, let live {
+                self.sendCarrier(live.carrier, session: session)
+            }
         }
     }
 
@@ -397,6 +403,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.ready = true
         session.statistics.connected()
         notices.send(.connected)
+        reportCarrier(session, engine: engine)
         session.connectedAt = .now()
         reasserting = false
         schedulePacketRead()
@@ -454,6 +461,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return
                 }
                 _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                if session.carrierReportDue {
+                    self.reportCarrier(session, engine: engine)
+                }
                 self.readFromCore(session, engine: engine)
             }
         }
@@ -555,6 +565,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 session.reconnectAttempts = 0
                 session.failedReconnects = 0
             }
+            reportCarrier(session, engine: engine)
             return
         }
         guard switchedInterface || availabilityChanged else { return }
@@ -579,6 +590,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func report(_ path: Session.PhysicalPath, to engine: MobileEngine) -> Bool {
         engine.networkChanged(path.available, interfaceName: path.interface ?? "",
                               interfaceIndex: Int64(path.index), interfaceType: path.type, flags: path.flags)
+    }
+
+    /// Reads the engine's carrier on the worker queue and hands it to the notices (SPEC5 N8). It
+    /// runs only from points that already happen: a connection, a path change the engine handled,
+    /// wake, and the packet loop at most every 30 s. There is no carrier timer.
+    private func reportCarrier(_ session: Session, engine: MobileEngine) {
+        session.carrierReportedAt = .now()
+        worker.async {
+            let carrier = engine.stats()?.carrier
+            self.state.async {
+                guard self.session === session, session.engine === engine, session.ready else { return }
+                self.sendCarrier(carrier, session: session)
+            }
+        }
+    }
+
+    /// `.carrier(.tcp)` for the TCP fallback carrier and `.carrier(.quic)` for any other. "" (no
+    /// carrier while the core reconnects it, or unknown) sends nothing.
+    private func sendCarrier(_ carrier: String?, session: Session) {
+        session.carrierReportedAt = .now()
+        guard let carrier, !carrier.isEmpty else { return }
+        notices.send(.carrier(carrier == "tcp" ? .tcp : .quic))
     }
 
     private func scheduleReconnect(_ session: Session) {
@@ -771,6 +804,8 @@ private final class Session {
     var appliedSettings = AppliedNetworkSettings()
     var ready = false
     var connectedAt: DispatchTime?
+    /// When the carrier was last read for the notices; the packet loop reads it again 30 s later.
+    var carrierReportedAt: DispatchTime?
     var reconnectAttempts = 0
     /// Failed reconnects since the last connection that stayed up for 30 seconds.
     var failedReconnects = 0
@@ -780,6 +815,12 @@ private final class Session {
     var attemptDeadline: DispatchWorkItem?
     /// Counters for `cuven.stats.v1`.
     var statistics = SessionStatistics()
+
+    /// The packet loop may read the carrier again (at most once per 30 s).
+    var carrierReportDue: Bool {
+        guard let last = carrierReportedAt else { return true }
+        return DispatchTime.now() >= last + .seconds(30)
+    }
 
     var hasStartupFallback: Bool {
         !routesInstalled && !fallbackUsed && alternate != nil
