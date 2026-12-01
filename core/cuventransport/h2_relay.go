@@ -33,6 +33,7 @@ type h2ConnKey struct{}
 // h2ConnState is the relay's view of one TLS connection on the TCP port.
 type h2ConnState struct {
 	conn net.Conn // The *tls.Conn the server serves.
+	slot *tcpSlot // Its admission slot; nil outside serveTCP.
 	// claimed is set while, and after, the connection carries a carrier
 	// stream: the relay admits one per connection.
 	claimed atomic.Bool
@@ -75,8 +76,13 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	defer h.release()
-	// From here every way out closes the TCP connection.
+	// From here every way out closes the TCP connection: an authorized one
+	// is never evicted, so it must not outlive the stream.
 	defer state.conn.Close()
+	if state.slot != nil && !state.slot.authorize() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	client, valid, granted, relayHeader := h.negotiate(r.Header.Get(ClientHeader))
@@ -109,9 +115,9 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// isCarrierShaped reports whether r looks like a TCP carrier request: such a
-// request that was not admitted gets a local 404 and never reaches the
-// decoy's origin.
+// isCarrierShaped reports whether r looks like a TCP carrier request. Such a
+// request that was not admitted never reaches the routes; it gets the decoy,
+// whose proxy strips the carrier headers.
 func isCarrierShaped(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.Header.Get(http3.CapsuleProtocolHeader) != ""
 }

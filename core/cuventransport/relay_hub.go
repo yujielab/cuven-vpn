@@ -19,8 +19,8 @@ const (
 	// them: one QR code imported on two devices would otherwise make them
 	// take each other over forever.
 	takeoverLimit = 3
-	// maxDampersPerPeer bounds the takeover history as a multiple of
-	// MaxPeers.
+	// maxDampersPerPeer bounds the takeover history of each relay key as a
+	// multiple of MaxPeers.
 	maxDampersPerPeer = 4
 )
 
@@ -289,31 +289,36 @@ type leaseRegistry struct {
 	count   int
 	leases  map[leaseID][]*lease
 	dampers map[leaseID]*takeoverDamper
+	// keyDampers counts the dampers of each relay key, at most
+	// maxDampersPerPeer×max, so that one key cannot use up the takeover
+	// history of the others.
+	keyDampers map[uint64]int
 }
 
 func newLeaseRegistry(max int) *leaseRegistry {
 	return &leaseRegistry{
-		max:     max,
-		now:     time.Now,
-		leases:  make(map[leaseID][]*lease),
-		dampers: make(map[leaseID]*takeoverDamper),
+		max:        max,
+		now:        time.Now,
+		leases:     make(map[leaseID][]*lease),
+		dampers:    make(map[leaseID]*takeoverDamper),
+		keyDampers: make(map[uint64]int),
 	}
 }
 
 // claim registers a lease whose session cancel ends, and schedules the
 // sessions it takes over to end. It returns the function that releases the
 // lease. A full registry registers nothing; the session then runs without a
-// lease, as for an old client.
+// lease, as for an old client. A takeover the damper cannot record is not
+// performed: the older sessions stay, as for an old client.
 func (r *leaseRegistry) claim(id leaseID, cancel func()) func() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	var victims []*lease
-	if old := r.leases[id]; len(old) > 0 && !r.suspendedLocked(id, now) {
+	if old := r.leases[id]; len(old) > 0 && !r.suspendedLocked(id, now) && r.recordTakeoverLocked(id, now) {
 		victims = old
 		delete(r.leases, id)
 		r.count -= len(old)
-		r.recordTakeoverLocked(id, now)
 	}
 	for _, victim := range victims {
 		time.AfterFunc(takeoverDelay, victim.cancel)
@@ -351,16 +356,18 @@ func (r *leaseRegistry) suspendedLocked(id leaseID, now time.Time) bool {
 }
 
 // recordTakeoverLocked counts one takeover; more than takeoverLimit within
-// takeoverWindow suspend takeover for id.
-func (r *leaseRegistry) recordTakeoverLocked(id leaseID, now time.Time) {
+// takeoverWindow suspend takeover for id. It reports false, and records
+// nothing, when id's key already has its maximum of dampers.
+func (r *leaseRegistry) recordTakeoverLocked(id leaseID, now time.Time) bool {
 	r.pruneDampersLocked(now)
 	d := r.dampers[id]
 	if d == nil {
-		if len(r.dampers) >= maxDampersPerPeer*r.max {
-			return
+		if r.keyDampers[id.key] >= maxDampersPerPeer*r.max {
+			return false
 		}
 		d = &takeoverDamper{}
 		r.dampers[id] = d
+		r.keyDampers[id.key]++
 	}
 	d.lastUsed = now
 	recent := d.takeovers[:0]
@@ -374,12 +381,16 @@ func (r *leaseRegistry) recordTakeoverLocked(id leaseID, now time.Time) {
 		d.suspended = now.Add(takeoverSuspension)
 		d.takeovers = d.takeovers[:0]
 	}
+	return true
 }
 
 func (r *leaseRegistry) pruneDampersLocked(now time.Time) {
 	for id, d := range r.dampers {
 		if now.Sub(d.lastUsed) >= takeoverWindow && !now.Before(d.suspended) {
 			delete(r.dampers, id)
+			if r.keyDampers[id.key]--; r.keyDampers[id.key] <= 0 {
+				delete(r.keyDampers, id.key)
+			}
 		}
 	}
 }

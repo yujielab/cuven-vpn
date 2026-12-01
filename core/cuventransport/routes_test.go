@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,7 +20,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// A connection the relay does not serve over QUIC is never refused a hold.
+// A request on no relay connection is never refused a hold.
 func TestHoldConnectionOutsideQUIC(t *testing.T) {
 	release, ok := HoldConnection(httptest.NewRequest("POST", "/", nil), 8*time.Second)
 	if !ok || release == nil {
@@ -202,7 +203,7 @@ func TestHoldConnection(t *testing.T) {
 	release()
 	release()
 	a.mu.Lock()
-	heldTotal, heldBuckets := a.heldTotal, len(a.held)
+	heldTotal, heldBuckets := a.holds.total, len(a.holds.perBucket)
 	a.mu.Unlock()
 	if heldTotal != 0 || heldBuckets != 0 {
 		t.Fatal("release left the hold counted")
@@ -231,7 +232,7 @@ func TestHoldConnection(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	big.mu.Lock()
-	heldTotal = big.heldTotal
+	heldTotal = big.holds.total
 	big.mu.Unlock()
 	if heldTotal != 0 {
 		t.Fatalf("%d holds outlived their maximum", heldTotal)
@@ -239,10 +240,159 @@ func TestHoldConnection(t *testing.T) {
 	if _, ok := slots[8].hold(time.Now(), time.Hour); !ok {
 		t.Fatal("hold refused after the others ended")
 	}
-	if slots[8].heldUntil.Sub(time.Now()) > maxHoldDuration {
+	if slots[8].held.until.Sub(time.Now()) > maxHoldDuration {
 		t.Fatal("a hold exceeds ten seconds")
 	}
 	cancel()
 	waitAdmissionEmpty(t, a)
 	waitAdmissionEmpty(t, big)
+}
+
+// Over TCP too, a held connection is not evicted when a newcomer needs room,
+// and a second hold in one IP bucket is refused.
+func TestHoldConnectionTCP(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newTCPAdmission(3, 2)
+	old := time.Now().Add(-5 * time.Second)
+	heldConn, otherConn := testTCPConn("192.0.2.1"), testTCPConn("198.51.100.1")
+	held := a.admit(heldConn, old)
+	if held == nil || a.admit(otherConn, old.Add(time.Second)) == nil {
+		t.Fatal("connection refused")
+	}
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	request = request.WithContext(context.WithValue(request.Context(), h2ConnKey{}, &h2ConnState{slot: held}))
+	release, ok := HoldConnection(request, 8*time.Second)
+	if !ok {
+		t.Fatal("hold refused")
+	}
+	sameBucket := a.admit(testTCPConn("192.0.2.1"), time.Now())
+	if sameBucket == nil {
+		t.Fatal("connection refused")
+	}
+	if _, ok := sameBucket.hold(time.Now(), time.Second); ok {
+		t.Fatal("a second hold in one IP bucket")
+	}
+	// The total is full: the newcomer evicts the oldest connection that is not held.
+	if a.admit(testTCPConn("203.0.113.1"), time.Now()) == nil || heldConn.closed.Load() || !otherConn.closed.Load() {
+		t.Fatal("eviction took the held connection")
+	}
+	release()
+	release()
+	a.mu.Lock()
+	heldTotal, heldBuckets := a.holds.total, len(a.holds.perBucket)
+	a.mu.Unlock()
+	if heldTotal != 0 || heldBuckets != 0 {
+		t.Fatal("release left the hold counted")
+	}
+	if a.admit(testTCPConn("203.0.113.2"), time.Now()) == nil || !heldConn.closed.Load() {
+		t.Fatal("a released connection is still exempt")
+	}
+}
+
+// testConn is an accepted TCP connection for admission tests.
+type testConn struct {
+	net.Conn
+	remote net.Addr
+	closed atomic.Bool
+}
+
+func testTCPConn(ip string) *testConn {
+	return &testConn{remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr(ip), 1))}
+}
+
+func (c *testConn) RemoteAddr() net.Addr { return c.remote }
+
+func (c *testConn) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+// The TCP port's admission (regression for the pre-auth lockout): at a
+// per-IP, per-network or total limit a newcomer evicts the oldest idle
+// connection in the way that never carried an authorized stream and is old
+// enough; authorized and young connections are never evicted.
+func TestTCPAdmission(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newTCPAdmission(12, 2) // At most 8 unauthorized per network.
+	if a.perPrefix != 8 || newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP).perPrefix != 128 {
+		t.Fatalf("per-network limit %d", a.perPrefix)
+	}
+	start := time.Now().Add(-time.Minute)
+	type admitted struct {
+		conn *testConn
+		slot *tcpSlot
+	}
+	var all []admitted
+	admit := func(ip string, at time.Time) admitted {
+		t.Helper()
+		conn := testTCPConn(ip)
+		entry := admitted{conn, a.admit(conn, at)}
+		if entry.slot != nil {
+			all = append(all, entry)
+		}
+		return entry
+	}
+	// Per IP: the third connection of 192.0.2.1 evicts the first, though it
+	// is busy, because the second is younger than preAuthEvictAfter.
+	first, second := admit("192.0.2.1", start), admit("192.0.2.1", time.Now())
+	first.slot.active.Add(1)
+	if admit("192.0.2.1", time.Now()).slot == nil || !first.conn.closed.Load() || second.conn.closed.Load() {
+		t.Fatal("per-IP eviction")
+	}
+	// Two young connections in the way: the newcomer is refused.
+	if admit("192.0.2.1", time.Now()).slot != nil {
+		t.Fatal("a young connection was evicted")
+	}
+	// Per network: 192.0.2.0/24 holds 8 unauthorized connections; the oldest
+	// idle one among them makes room, not one of another network.
+	elsewhere := admit("198.51.100.1", start)
+	var network []admitted
+	for i := range 3 {
+		network = append(network, admit(fmt.Sprintf("192.0.2.%d", 2+i), start.Add(time.Duration(i)*time.Second)))
+		network = append(network, admit(fmt.Sprintf("192.0.2.%d", 2+i), start.Add(time.Duration(i)*time.Second)))
+	}
+	network[0].slot.active.Add(1) // The oldest is busy: the next oldest goes.
+	if admit("192.0.2.9", time.Now()).slot == nil || elsewhere.conn.closed.Load() ||
+		network[0].conn.closed.Load() || !network[1].conn.closed.Load() {
+		t.Fatal("per-network eviction")
+	}
+	// An authorized connection no longer counts in its network and is never
+	// evicted.
+	if !network[0].slot.authorize() {
+		t.Fatal("authorize failed")
+	}
+	a.mu.Lock()
+	if a.count != 9 || a.preAuth[netip.MustParseAddr("192.0.2.0")] != 7 {
+		t.Fatalf("count %d, network %d", a.count, a.preAuth[netip.MustParseAddr("192.0.2.0")])
+	}
+	a.mu.Unlock()
+	// Total: 12 connections; newcomers from new networks evict the five
+	// old unauthorized ones, oldest first, never the authorized one.
+	admit("203.0.113.1", time.Now())
+	admit("203.0.113.2", time.Now())
+	admit("203.0.113.3", time.Now())
+	for i := range 5 {
+		if admit(fmt.Sprintf("10.0.%d.1", i), time.Now()).slot == nil {
+			t.Fatalf("newcomer %d refused at the total", i)
+		}
+		if i == 0 && !elsewhere.conn.closed.Load() {
+			t.Fatal("the oldest connection was not evicted first")
+		}
+	}
+	if admit("10.0.9.1", time.Now()).slot != nil || network[0].conn.closed.Load() {
+		t.Fatal("an authorized or young connection was evicted")
+	}
+	// An evicted connection cannot be authorized.
+	if network[1].slot.authorize() {
+		t.Fatal("an evicted connection was authorized")
+	}
+	// Release returns every count.
+	for _, entry := range all {
+		entry.slot.release()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.count != 0 || len(a.perBucket) != 0 || len(a.preAuth) != 0 || len(a.slots) != 0 {
+		t.Fatalf("not released: count %d, buckets %d, networks %d, slots %d", a.count, len(a.perBucket), len(a.preAuth), len(a.slots))
+	}
 }

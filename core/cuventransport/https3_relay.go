@@ -54,9 +54,9 @@ const (
 
 var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
 
-// preAuthEvictAfter is how long HTTP/3 serves an unauthorized connection
-// before a new validated connection may take its slot at a limit. Tests
-// change it.
+// preAuthEvictAfter is how long HTTP/3 serves an unauthorized connection, or
+// the TCP port holds a connection without an authorized carrier stream,
+// before a newcomer may take its slot at a limit. Tests change it.
 var preAuthEvictAfter = time.Second
 
 // HTTPS3Options configures the HTTPS relay (HTTP/3 and the TCP carrier) and
@@ -204,17 +204,9 @@ type https3Admission struct {
 	pending    map[netip.Addr]int // Per IP bucket.
 	validated  map[netip.Addr]int // Per IP bucket.
 	preAuth    map[netip.Addr]int // Validated and unauthorized, per wide prefix.
-	held       map[netip.Addr]int // Held connections per IP bucket (HoldConnection).
-	heldTotal  int
+	holds      holdCounts         // HoldConnection.
 	slots      map[*https3Slot]struct{}
 }
-
-// The bounds of HoldConnection.
-const (
-	maxHoldDuration  = 10 * time.Second
-	maxHeldPerBucket = 1
-	maxHeldTotal     = 8
-)
 
 // newHTTPS3Admission returns the admission of a relay with budget = MaxPeers
 // + preAuthBudget connections.
@@ -228,7 +220,7 @@ func newHTTPS3Admission(budget, perIP int) *https3Admission {
 		pending:    make(map[netip.Addr]int),
 		validated:  make(map[netip.Addr]int),
 		preAuth:    make(map[netip.Addr]int),
-		held:       make(map[netip.Addr]int),
+		holds:      newHoldCounts(),
 		slots:      make(map[*https3Slot]struct{}),
 	}
 }
@@ -249,12 +241,7 @@ type https3Slot struct {
 	conn       *quic.Conn // Set once HTTP/3 serves the connection.
 	served     time.Time
 	evict      func() // Closes conn without waiting; set with it.
-	// heldUntil is set while a relay endpoint holds the connection
-	// (HoldConnection); holdBucket is the bucket the hold counts in and
-	// holdSeq numbers the holds.
-	heldUntil  time.Time
-	holdBucket netip.Addr
-	holdSeq    uint64
+	held       connHold
 }
 
 // unauthorizedLocked returns the number of connections without a session.
@@ -324,7 +311,7 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 	}
 	var oldest, oldestIdle *https3Slot
 	for s := range a.slots {
-		if s.evict == nil || s.authorized || s.heldLocked(now) || now.Sub(s.served) < preAuthEvictAfter || !inTheWay(s) {
+		if s.evict == nil || s.authorized || s.held.heldLocked(now) || now.Sub(s.served) < preAuthEvictAfter || !inTheWay(s) {
 			continue
 		}
 		if oldest == nil || s.served.Before(oldest.served) {
@@ -438,15 +425,10 @@ func (s *https3Slot) authorize() bool {
 func (s *https3Slot) preAuthState(now time.Time) (authorized bool, held time.Duration) {
 	s.admission.mu.Lock()
 	defer s.admission.mu.Unlock()
-	if s.heldLocked(now) {
-		held = s.heldUntil.Sub(now)
+	if s.held.heldLocked(now) {
+		held = s.held.until.Sub(now)
 	}
 	return s.authorized, held
-}
-
-// heldLocked reports whether a hold keeps the connection at now.
-func (s *https3Slot) heldLocked(now time.Time) bool {
-	return !s.heldUntil.IsZero() && now.Before(s.heldUntil)
 }
 
 // hold marks the connection as busy with a relay endpoint for at most d
@@ -461,36 +443,7 @@ func (s *https3Slot) hold(now time.Time, d time.Duration) (release func(), ok bo
 		// Nothing to keep: the hold ends at once, or the connection did.
 		return func() {}, true
 	}
-	if !s.heldUntil.IsZero() || a.held[s.bucket] >= maxHeldPerBucket || a.heldTotal >= maxHeldTotal {
-		return nil, false
-	}
-	s.holdSeq++
-	seq := s.holdSeq
-	s.heldUntil, s.holdBucket = now.Add(d), s.bucket
-	a.held[s.bucket]++
-	a.heldTotal++
-	var timer *time.Timer // Set under a.mu, so release reads it after.
-	release = sync.OnceFunc(func() {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		timer.Stop()
-		if s.holdSeq == seq {
-			s.unholdLocked()
-		}
-	})
-	timer = time.AfterFunc(d, release)
-	return release, true
-}
-
-// unholdLocked ends the connection's hold, if any.
-func (s *https3Slot) unholdLocked() {
-	if s.heldUntil.IsZero() {
-		return
-	}
-	a := s.admission
-	decrement(a.held, s.holdBucket)
-	a.heldTotal--
-	s.heldUntil = time.Time{}
+	return s.held.startLocked(&a.mu, &a.holds, s.bucket, now, d)
 }
 
 // migrate moves an authorized connection's per-IP count to the bucket of
@@ -522,7 +475,7 @@ func (s *https3Slot) releaseLocked() {
 		return
 	}
 	s.released = true
-	s.unholdLocked()
+	s.held.endLocked(&a.holds)
 	delete(a.slots, s)
 	a.total--
 	if !s.validated {

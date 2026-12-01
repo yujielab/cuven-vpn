@@ -9,8 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,9 +302,40 @@ func tcpConnectUDP(t *testing.T, client *h3Client, key []byte, features string) 
 	return stream, response
 }
 
-// TestTCPCarrierDecoyHygiene covers the requests that are not admitted: a
-// carrier-shaped one gets a local 404 at once, everything else the decoy,
-// and the origin never sees a carrier header (C T5).
+// probeAnswer is what a prober sees of one response.
+type probeAnswer struct {
+	status int
+	header http.Header // Without Date.
+	body   string
+}
+
+// probeRelay sends one request through rt and returns the answer.
+func probeRelay(t *testing.T, rt http.RoundTripper, rawURL string, header http.Header) probeAnswer {
+	t.Helper()
+	target, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &http.Request{
+		Method: http.MethodPost, URL: target, Host: target.Host, Header: header.Clone(),
+		Body: io.NopCloser(strings.NewReader("x")), ContentLength: 1,
+	}
+	response, err := rt.RoundTrip(request.WithContext(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	response.Header.Del("Date")
+	return probeAnswer{status: response.StatusCode, header: response.Header, body: string(body)}
+}
+
+// TestTCPCarrierDecoyHygiene covers the requests that are not admitted (C T5)
+// and active probing: a carrier-shaped request gets exactly what the decoy
+// gives the same request without Capsule-Protocol (status, headers and body),
+// over HTTP/2, HTTP/1.1 and HTTP/3, for every kind of decoy, so one request
+// cannot tell the relay from its origin. The origin never sees a carrier
+// header.
 func TestTCPCarrierDecoyHygiene(t *testing.T) {
 	var mu sync.Mutex
 	var seen []http.Header
@@ -308,85 +343,81 @@ func TestTCPCarrierDecoyHygiene(t *testing.T) {
 		mu.Lock()
 		seen = append(seen, r.Header.Clone())
 		mu.Unlock()
-		io.WriteString(w, "origin")
+		w.Header().Set("Server", "nginx")
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path != "/" {
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "<html>origin 404 page</html>")
+			return
+		}
+		io.WriteString(w, "<html>origin home</html>")
 	}))
 	defer origin.Close()
-	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{DecoyURL: origin.URL})
-	client := f.dialTCP(t)
-	features := ClientFeatures{SessionID: [SessionIDSize]byte{1}}.Header()
-	good := client.carrierHeader(t, key, features)
-	wrongKey := client.carrierHeader(t, other, features)
-	for name, test := range map[string]struct {
-		path   string
-		header http.Header
-	}{
-		"wrong key":          {StreamPathForKey(key), wrongKey},
-		"other key's path":   {StreamPathForKey(other), wrongKey},
-		"wrong path":         {"/x", good},
-		"query":              {StreamPathForKey(key) + "?a=1", good},
-		"no authorization":   {StreamPathForKey(key), http.Header{http3.CapsuleProtocolHeader: {"?1"}, ClientHeader: {features}}},
-		"bad capsule header": {StreamPathForKey(key), http.Header{http3.CapsuleProtocolHeader: {"?0"}, "Authorization": good["Authorization"]}},
-	} {
-		start := time.Now()
-		path, query, _ := strings.Cut(test.path, "?")
-		request := &http.Request{
-			Method: http.MethodPost, URL: &url.URL{Scheme: "https", Host: "relay.test", Path: path, RawQuery: query},
-			Host: "relay.test", Header: test.header, Body: http.NoBody,
-		}
-		response, err := client.http.RoundTrip(request.WithContext(t.Context()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if response.StatusCode != http.StatusNotFound || len(body) != 0 || time.Since(start) > time.Second {
-			t.Fatalf("%s: HTTP %d %q after %v, want an immediate empty 404", name, response.StatusCode, body, time.Since(start))
-		}
-		if response.Header.Get(RelayHeader) != "" {
-			t.Fatalf("%s: Cuven-Relay sent without authorization", name)
-		}
-	}
-	mu.Lock()
-	if len(seen) != 0 {
-		t.Fatalf("the origin received %d carrier-shaped requests", len(seen))
-	}
-	mu.Unlock()
-	// Requests that are not carrier-shaped reach the decoy, without carrier
-	// headers.
-	for name, request := range map[string]*http.Request{
-		"GET":                  {Method: http.MethodGet, Header: good.Clone()},
-		"POST without capsule": {Method: http.MethodPost, Header: http.Header{"Authorization": good["Authorization"], ClientHeader: {features}, "Cuven-Other": {"x"}}},
-	} {
-		request.URL = &url.URL{Scheme: "https", Host: "relay.test", Path: StreamPathForKey(key)}
-		request.Host, request.Body = "relay.test", http.NoBody
-		response, err := client.http.RoundTrip(request.WithContext(t.Context()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK || string(body) != "origin" {
-			t.Fatalf("%s: HTTP %d %q, want the decoy", name, response.StatusCode, body)
-		}
-	}
-	// HTTP/1.1 is never a carrier: carrier-shaped gets the local 404.
-	h1 := &http.Client{Transport: &http.Transport{TLSClientConfig: f.cert.client("http/1.1")}, Timeout: 3 * time.Second}
-	defer h1.CloseIdleConnections()
-	request, _ := http.NewRequest(http.MethodPost, "https://"+f.tcp+StreamPathForKey(key), strings.NewReader("x"))
-	request.Header = good.Clone()
-	response, err := h1.Do(request)
-	if err != nil {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("static home"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
-	if response.ProtoMajor != 1 || response.StatusCode != http.StatusNotFound {
-		t.Fatalf("HTTP/1.1 carrier request: HTTP/%d %d", response.ProtoMajor, response.StatusCode)
+	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
+	features := ClientFeatures{SessionID: [SessionIDSize]byte{1}}.Header()
+	for name, opts := range map[string]HTTPS3Options{
+		"decoy URL":       {DecoyURL: origin.URL},
+		"decoy directory": {DecoyDir: dir},
+		"no decoy":        {},
+	} {
+		f := tcpStartRelay(t, RelayConfig{Key: key}, opts)
+		h2 := f.dialTCP(t)
+		h1 := &http.Transport{TLSClientConfig: f.cert.client("http/1.1")}
+		defer h1.CloseIdleConnections()
+		h3 := newH3Client(t, f.h3().mustDial(t))
+		good := h2.carrierHeader(t, key, features)
+		wrongKey := h2.carrierHeader(t, other, features)
+		for test, probe := range map[string]struct {
+			path   string
+			header http.Header
+		}{
+			"wrong key":          {StreamPathForKey(key), wrongKey},
+			"other key's path":   {StreamPathForKey(other), wrongKey},
+			"wrong path":         {"/x", good},
+			"home":               {"/", good},
+			"query":              {StreamPathForKey(key) + "?a=1", good},
+			"no authorization":   {StreamPathForKey(key), http.Header{http3.CapsuleProtocolHeader: {"?1"}, ClientHeader: {features}}},
+			"bad capsule header": {StreamPathForKey(key), http.Header{http3.CapsuleProtocolHeader: {"?0"}, "Authorization": good["Authorization"]}},
+			"any capsule value":  {"/", http.Header{http3.CapsuleProtocolHeader: {"x"}, "Cuven-Other": {"x"}}},
+		} {
+			plain := probe.header.Clone()
+			plain.Del(http3.CapsuleProtocolHeader)
+			var answers []probeAnswer
+			for transport, send := range map[string]struct {
+				rt   http.RoundTripper
+				base string
+			}{
+				"HTTP/2":   {h2.http, "https://relay.test"},
+				"HTTP/1.1": {h1, "https://" + f.tcp},
+				"HTTP/3":   {h3.http, "https://relay.test"},
+			} {
+				carrierShaped := probeRelay(t, send.rt, send.base+probe.path, probe.header)
+				decoy := probeRelay(t, send.rt, send.base+probe.path, plain)
+				if !reflect.DeepEqual(carrierShaped, decoy) {
+					t.Fatalf("%s, %s over %s: carrier-shaped request got %+v, the same without Capsule-Protocol %+v",
+						name, test, transport, carrierShaped, decoy)
+				}
+				if carrierShaped.header.Get(RelayHeader) != "" {
+					t.Fatalf("%s, %s over %s: Cuven-Relay sent without authorization", name, test, transport)
+				}
+				answers = append(answers, carrierShaped)
+			}
+			// HTTP/3 and TCP answer alike, apart from Alt-Svc on TCP.
+			for _, answer := range answers[1:] {
+				if answer.status != answers[0].status || answer.body != answers[0].body {
+					t.Fatalf("%s, %s: answers differ between transports: %+v", name, test, answers)
+				}
+			}
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) != 2 {
-		t.Fatalf("the origin received %d requests, want 2", len(seen))
+	if len(seen) == 0 {
+		t.Fatal("the origin received no request")
 	}
 	for _, header := range seen {
 		for name := range header {
@@ -467,4 +498,125 @@ func waitSlots(hub *relayHub, want int) int {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return len(hub.slots)
+}
+
+// Unauthenticated connections cannot keep the TCP carrier out (regression):
+// from four networks they fill all 512 connections of the TCP port, but a
+// newcomer takes the slot of the oldest connection that never carried an
+// authorized stream, and an authorized carrier is never displaced.
+func TestTCPCarrierOutlastsConnectionFlood(t *testing.T) {
+	setPreAuthEvictAfter(t, 50*time.Millisecond)
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := tcpStartRelay(t, RelayConfig{Key: key, MaxPeers: 64}, HTTPS3Options{})
+	flood := func(network, hosts int) int {
+		t.Helper()
+		var held sync.WaitGroup
+		var mu sync.Mutex
+		count := 0
+		for host := 1; host <= hosts; host++ {
+			for range decoyMaxConnectionsIP {
+				held.Go(func() {
+					dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, byte(network), byte(host))}}
+					conn, err := tls.DialWithDialer(dialer, "tcp4", f.tcp, f.cert.client("h2"))
+					if err != nil {
+						return
+					}
+					t.Cleanup(func() { conn.Close() })
+					if _, err := (&http2.Transport{}).NewClientConn(conn); err != nil {
+						return
+					}
+					mu.Lock()
+					count++
+					mu.Unlock()
+				})
+			}
+		}
+		held.Wait()
+		return count
+	}
+	admitted := 0
+	for network := 1; network <= 4; network++ {
+		admitted += flood(network, 4)
+	}
+	if admitted != decoyMaxConnections {
+		t.Fatalf("the flood holds %d connections, want all %d", admitted, decoyMaxConnections)
+	}
+	time.Sleep(2 * preAuthEvictAfter)
+	stream := f.dialTCP(t).open(t, key, "")
+	stream.exchangeProbe(t)
+	// More newcomers take the flood's slots, never the carrier's.
+	time.Sleep(2 * preAuthEvictAfter)
+	if got := flood(5, 2); got != 2*decoyMaxConnectionsIP {
+		t.Fatalf("%d of %d newcomers admitted", got, 2*decoyMaxConnectionsIP)
+	}
+	stream.exchangeProbe(t)
+	f.relay.tcpAdmission.mu.Lock()
+	count := f.relay.tcpAdmission.count
+	f.relay.tcpAdmission.mu.Unlock()
+	if count > decoyMaxConnections {
+		t.Fatalf("%d connections admitted", count)
+	}
+}
+
+// One TCP connection runs at most 16 decoy requests at a time, as on QUIC
+// (regression: Go's default of 250 let one unauthenticated connection hold
+// every connection of the proxy to the origin).
+func TestTCPDecoyConcurrentStreams(t *testing.T) {
+	var inflight, peak atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inflight.Add(1)
+		defer inflight.Add(-1)
+		for {
+			old := peak.Load()
+			if n <= old || peak.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		io.Copy(io.Discard, r.Body) // Waits for a body the prober never finishes.
+	}))
+	defer origin.Close()
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{DecoyURL: origin.URL})
+	client := f.dialTCP(t)
+	// A first request, so the client knows the relay's SETTINGS.
+	first := &http.Request{
+		Method: http.MethodGet, URL: &url.URL{Scheme: "https", Host: "relay.test", Path: "/"},
+		Host: "relay.test", Header: http.Header{},
+	}
+	response, err := client.http.RoundTrip(first.WithContext(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("decoy request got HTTP %d", response.StatusCode)
+	}
+	var writers []*io.PipeWriter
+	defer func() {
+		for _, w := range writers {
+			w.Close()
+		}
+	}()
+	for range 40 {
+		body, w := io.Pipe()
+		writers = append(writers, w)
+		request := &http.Request{
+			Method: http.MethodPost, URL: &url.URL{Scheme: "https", Host: "relay.test", Path: "/upload"},
+			Host: "relay.test", Header: http.Header{}, Body: body, ContentLength: -1,
+		}
+		go func() {
+			if response, err := client.http.RoundTrip(request.WithContext(t.Context())); err == nil {
+				response.Body.Close()
+			}
+		}()
+		go w.Write([]byte("x"))
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for inflight.Load() < decoyMaxStreams && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := peak.Load(); got != decoyMaxStreams {
+		t.Fatalf("%d origin requests in flight from one connection, want at most %d", got, decoyMaxStreams)
+	}
 }

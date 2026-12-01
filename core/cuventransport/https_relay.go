@@ -44,6 +44,7 @@ type httpsRelay struct {
 	opts         HTTPS3Options
 	hub          *relayHub
 	admission    *https3Admission
+	tcpAdmission *tcpAdmission
 	decoy        http.Handler
 	releaseDecoy func()
 }
@@ -80,8 +81,9 @@ func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Conf
 	}
 	return &httpsRelay{
 		udp: udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
-		admission: newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
-		decoy:     decoy, releaseDecoy: release,
+		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
+		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
+		decoy:        decoy, releaseDecoy: release,
 	}, nil
 }
 
@@ -132,7 +134,9 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 			carrier = r.hub
 		}
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
-		go func() { results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port) }()
+		go func() {
+			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission)
+		}()
 	}
 	err := <-results
 	cancel()

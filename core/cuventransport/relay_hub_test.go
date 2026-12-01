@@ -124,6 +124,53 @@ func TestLeaseRegistryDamper(t *testing.T) {
 	}
 }
 
+// The takeover history is bounded per relay key (regression): a key's
+// holder who uses up its key's share cannot switch off the damper of another
+// key, and a takeover that cannot be recorded does not happen.
+func TestLeaseRegistryDamperCapPerKey(t *testing.T) {
+	r := newLeaseRegistry(2) // Eight dampers per key.
+	// Key 0's holder takes over eight session IDs.
+	for i := range maxDampersPerPeer * 2 {
+		id := leaseID{key: 0, sid: [SessionIDSize]byte{byte(i + 1)}}
+		release := r.claim(id, func() {})
+		r.claim(id, func() {})()
+		release()
+	}
+	// A ninth session ID of key 0 takes nothing over.
+	ninth := leaseID{key: 0, sid: [SessionIDSize]byte{9}}
+	release1 := r.claim(ninth, func() {})
+	release2 := r.claim(ninth, func() {})
+	if got := len(r.leases[ninth]); got != 2 {
+		t.Fatalf("an unrecorded takeover was performed: %d leases", got)
+	}
+	release1()
+	release2()
+	// Two devices of key 1 sharing one configuration take each other over
+	// four times, then coexist.
+	victim := leaseID{key: 1, sid: [SessionIDSize]byte{0xee}}
+	r.claim(victim, func() {})
+	takeovers := 0
+	for range 20 {
+		before := len(r.leases[victim])
+		r.claim(victim, func() {})
+		if before > 0 && len(r.leases[victim]) == 1 {
+			takeovers++
+		}
+	}
+	if takeovers != takeoverLimit+1 || !r.suspendedLocked(victim, r.now()) {
+		t.Fatalf("%d takeovers, suspended %v; want %d and suspended", takeovers, r.suspendedLocked(victim, r.now()), takeoverLimit+1)
+	}
+	if r.keyDampers[0] != maxDampersPerPeer*2 || r.keyDampers[1] != 1 || len(r.dampers) != maxDampersPerPeer*2+1 {
+		t.Fatalf("dampers per key %v, %d in all", r.keyDampers, len(r.dampers))
+	}
+	// Pruning returns the counts.
+	r.now = func() time.Time { return time.Now().Add(takeoverSuspension) }
+	r.pruneDampersLocked(r.now())
+	if len(r.keyDampers) != 0 || len(r.dampers) != 0 {
+		t.Fatalf("after pruning: dampers per key %v, %d in all", r.keyDampers, len(r.dampers))
+	}
+}
+
 // End to end: a second carrier with the same session ID closes the first
 // about takeoverDelay later, on either carrier, and frees its slot.
 func TestTCPCarrierTakeover(t *testing.T) {

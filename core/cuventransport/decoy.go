@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go/http3"
@@ -31,6 +32,9 @@ const (
 	decoyMaxConnections    = 512
 	decoyMaxConnectionsIP  = 32
 	decoyReadHeaderTimeout = 10 * time.Second
+	// decoyMaxStreams bounds the concurrent HTTP/2 requests of one TCP
+	// connection, as MaxIncomingStreams does on QUIC.
+	decoyMaxStreams = 16
 	// cuvenHeaderPrefix starts the names of the feature headers.
 	cuvenHeaderPrefix = "Cuven-"
 )
@@ -202,14 +206,19 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 		return err
 	}
 	defer release()
-	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port)
+	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
+	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission)
 }
 
-// serveTCP serves the relay's TCP port: the TCP carrier when hub is not nil,
-// then routes (when not nil) for TLS 1.3 connections, then the decoy, which
-// advertises HTTP/3 on h3Port.
+// serveTCP serves the relay's TCP port, whose connections admission bounds:
+// the TCP carrier when hub is not nil, then routes (when not nil) for TLS 1.3
+// connections, then the decoy, which advertises HTTP/3 on h3Port.
+//
+// A carrier-shaped request that is not admitted never reaches the routes. It
+// gets the decoy like any other request, whose proxy strips the carrier
+// headers, so a prober sees the same answer as without them.
 func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
-	decoy http.Handler, h3Port int) error {
+	decoy http.Handler, h3Port int, admission *tcpAdmission) error {
 	altSvc := fmt.Sprintf(`h3=":%d"; ma=86400`, h3Port)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -219,21 +228,21 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if state, _ := r.Context().Value(h2ConnKey{}).(*h2ConnState); state != nil && state.slot != nil {
+				state.slot.active.Add(1)
+				defer state.slot.active.Add(-1)
+			}
 			if hub != nil && hub.serveStream(w, r) {
 				return
 			}
-			if isCarrierShaped(r) {
-				// Never proxied, so the origin sees no carrier headers.
-				w.Header().Set("Alt-Svc", altSvc)
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			if routes != nil && r.TLS != nil && r.TLS.Version == tls.VersionTLS13 && routes.ServeRoute(w, r) {
+			if routes != nil && !isCarrierShaped(r) && r.TLS != nil && r.TLS.Version == tls.VersionTLS13 &&
+				routes.ServeRoute(w, r) {
 				return
 			}
 			w.Header().Set("Alt-Svc", altSvc)
 			decoy.ServeHTTP(w, r)
 		}),
+		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams},
 		TLSConfig:         config,
 		ReadHeaderTimeout: decoyReadHeaderTimeout,
 		ReadTimeout:       decoyReadTimeout,
@@ -242,15 +251,12 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          discardLog,
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
-			return context.WithValue(ctx, h2ConnKey{}, &h2ConnState{conn: conn})
+			return context.WithValue(ctx, h2ConnKey{}, &h2ConnState{conn: conn, slot: tcpSlotOf(conn)})
 		},
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()
-	limited := &limitListener{
-		Listener: ln, total: decoyMaxConnections, perIP: decoyMaxConnectionsIP, active: make(map[netip.Addr]int),
-	}
-	err := server.ServeTLS(limited, "", "")
+	err := server.ServeTLS(&limitListener{Listener: ln, admission: admission}, "", "")
 	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
 		return nil
 	}
@@ -261,14 +267,169 @@ func hasCertificate(config *tls.Config) bool {
 	return config != nil && (len(config.Certificates) > 0 || config.GetCertificate != nil || config.GetConfigForClient != nil)
 }
 
-// limitListener closes connections beyond a total and a per-IP limit.
+// tcpAdmission bounds the connections of the relay's TCP port: total in all,
+// perIP per IPv4 address or IPv6 /64, and perPrefix per IPv4 /24 or IPv6 /48
+// among the connections that never carried an authorized carrier stream.
+// A newcomer that finds a limit reached takes the slot of a connection in the
+// way that never carried an authorized stream, that no relay endpoint holds
+// (HoldConnection) and that is at least preAuthEvictAfter old: the oldest one
+// with no request in progress if there is one, or else the oldest. Without
+// one, the newcomer is closed. So unauthenticated clients cannot keep the TCP
+// carrier out, and authorized carriers are never displaced.
+type tcpAdmission struct {
+	total     int
+	perIP     int
+	perPrefix int
+	mu        sync.Mutex
+	count     int
+	perBucket map[netip.Addr]int // All connections, per IP bucket.
+	preAuth   map[netip.Addr]int // Connections without an authorized stream, per wide prefix.
+	holds     holdCounts         // HoldConnection.
+	slots     map[*tcpSlot]struct{}
+}
+
+func newTCPAdmission(total, perIP int) *tcpAdmission {
+	return &tcpAdmission{
+		total:     total,
+		perIP:     perIP,
+		perPrefix: min(total, prefixConnectionFactor*perIP),
+		perBucket: make(map[netip.Addr]int),
+		preAuth:   make(map[netip.Addr]int),
+		holds:     newHoldCounts(),
+		slots:     make(map[*tcpSlot]struct{}),
+	}
+}
+
+// tcpSlot is one admitted connection of the TCP port.
+type tcpSlot struct {
+	admission *tcpAdmission
+	conn      net.Conn // As accepted; eviction closes it.
+	// active counts the requests the server is handling on the connection.
+	active atomic.Int32
+	// Guarded by admission.mu.
+	bucket     netip.Addr // IP bucket.
+	prefix     netip.Addr // Wide prefix.
+	accepted   time.Time
+	authorized bool // The connection carries, or carried, an authorized carrier stream.
+	released   bool
+	held       connHold
+}
+
+// admit returns the slot of an accepted connection, or nil when it does not
+// fit even after an eviction.
+func (a *tcpAdmission) admit(conn net.Conn, now time.Time) *tcpSlot {
+	bucket := addrBucket(conn.RemoteAddr())
+	prefix := widePrefix(bucket)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.makeRoomLocked(now, bucket, prefix) {
+		return nil
+	}
+	slot := &tcpSlot{admission: a, conn: conn, bucket: bucket, prefix: prefix, accepted: now}
+	a.count++
+	a.perBucket[bucket]++
+	a.preAuth[prefix]++
+	a.slots[slot] = struct{}{}
+	return slot
+}
+
+// makeRoomLocked reports whether one more connection from bucket fits the
+// limits, evicting an evictable connection in the way when it does not. A
+// single eviction always suffices: the victim never carried an authorized
+// stream, so one from the same IP bucket also frees room in its network and
+// in the total, and one from the same network also frees room in the total.
+func (a *tcpAdmission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr) bool {
+	var inTheWay func(*tcpSlot) bool
+	switch {
+	case a.perBucket[bucket] >= a.perIP:
+		inTheWay = func(s *tcpSlot) bool { return s.bucket == bucket }
+	case a.preAuth[prefix] >= a.perPrefix:
+		inTheWay = func(s *tcpSlot) bool { return s.prefix == prefix }
+	case a.count >= a.total:
+		inTheWay = func(*tcpSlot) bool { return true }
+	default:
+		return true
+	}
+	var oldest, oldestIdle *tcpSlot
+	for s := range a.slots {
+		if s.authorized || s.held.heldLocked(now) || now.Sub(s.accepted) < preAuthEvictAfter || !inTheWay(s) {
+			continue
+		}
+		if oldest == nil || s.accepted.Before(oldest.accepted) {
+			oldest = s
+		}
+		if s.active.Load() == 0 && (oldestIdle == nil || s.accepted.Before(oldestIdle.accepted)) {
+			oldestIdle = s
+		}
+	}
+	victim := oldestIdle
+	if victim == nil {
+		victim = oldest
+	}
+	if victim == nil {
+		return false
+	}
+	victim.releaseLocked()
+	_ = victim.conn.Close()
+	return true
+}
+
+// authorize exempts the connection from eviction once it carries an
+// authorized carrier stream. It fails if the connection was evicted.
+func (s *tcpSlot) authorize() bool {
+	a := s.admission
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s.released {
+		return false
+	}
+	if !s.authorized {
+		s.authorized = true
+		decrement(a.preAuth, s.prefix)
+	}
+	return true
+}
+
+// hold marks the connection as busy with a relay endpoint for at most d
+// (HoldConnection), with the bounds of HTTP/3's holds.
+func (s *tcpSlot) hold(now time.Time, d time.Duration) (release func(), ok bool) {
+	d = min(d, maxHoldDuration)
+	a := s.admission
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if d <= 0 || s.released {
+		// Nothing to keep: the hold ends at once, or the connection did.
+		return func() {}, true
+	}
+	return s.held.startLocked(&a.mu, &a.holds, s.bucket, now, d)
+}
+
+func (s *tcpSlot) release() {
+	s.admission.mu.Lock()
+	defer s.admission.mu.Unlock()
+	s.releaseLocked()
+}
+
+func (s *tcpSlot) releaseLocked() {
+	a := s.admission
+	if s.released {
+		return
+	}
+	s.released = true
+	s.held.endLocked(&a.holds)
+	delete(a.slots, s)
+	a.count--
+	decrement(a.perBucket, s.bucket)
+	if !s.authorized {
+		decrement(a.preAuth, s.prefix)
+	}
+}
+
+// limitListener admits the accepted connections through a tcpAdmission and
+// closes those that do not fit.
 type limitListener struct {
 	net.Listener
-	total  int
-	perIP  int
-	mu     sync.Mutex
-	count  int
-	active map[netip.Addr]int
+	admission *tcpAdmission
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
@@ -277,36 +438,36 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		bucket := addrBucket(conn.RemoteAddr())
-		l.mu.Lock()
-		if l.count >= l.total || l.active[bucket] >= l.perIP {
-			l.mu.Unlock()
+		slot := l.admission.admit(conn, time.Now())
+		if slot == nil {
 			conn.Close()
 			continue
 		}
-		l.count++
-		l.active[bucket]++
-		l.mu.Unlock()
 		setNotSentLowat(conn)
-		return &limitConn{Conn: conn, release: sync.OnceFunc(func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			l.count--
-			if l.active[bucket]--; l.active[bucket] <= 0 {
-				delete(l.active, bucket)
-			}
-		})}, nil
+		return &limitConn{Conn: conn, slot: slot}, nil
 	}
 }
 
 type limitConn struct {
 	net.Conn
-	release func()
+	slot *tcpSlot
 }
 
 func (c *limitConn) Close() error {
-	c.release()
+	c.slot.release()
 	return c.Conn.Close()
+}
+
+// tcpSlotOf returns the admission slot of a connection the TCP server serves,
+// or nil.
+func tcpSlotOf(conn net.Conn) *tcpSlot {
+	if c, ok := conn.(*tls.Conn); ok {
+		conn = c.NetConn()
+	}
+	if c, ok := conn.(*limitConn); ok {
+		return c.slot
+	}
+	return nil
 }
 
 // addrBucket returns the per-IP limit bucket of a UDP or TCP address.
