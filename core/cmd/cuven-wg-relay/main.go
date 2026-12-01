@@ -36,6 +36,12 @@ const (
 	stateDirectory  = "STATE_DIRECTORY"
 )
 
+// -cover-max-mbps: the default and the largest value.
+const (
+	defaultCoverMbps = 32
+	maxCoverMbps     = 10000
+)
+
 // Modes other than serving, selected by the flag of the same name.
 const (
 	modeServe         = ""
@@ -62,6 +68,13 @@ type relayOptions struct {
 	tcpDecoySet   bool
 	keyFile       string
 	generateKey   bool
+
+	tcpCarrier       bool
+	tcpCarrierSet    bool
+	coverMaxLevel    int
+	coverMaxLevelSet bool
+	coverMaxMbps     int
+	coverMaxMbpsSet  bool
 
 	acmeDomain       string
 	acmeCache        string
@@ -133,6 +146,12 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.StringVar(&opts.decoyURL, "decoy-url", "", "with -https3, reverse proxy other requests to this http or https origin")
 	flags.StringVar(&opts.decoyDir, "decoy-dir", "", "with -https3, serve other requests from this static file directory")
 	flags.BoolVar(&opts.tcpDecoy, "tcp-decoy", true, "with -https3, also serve the decoy over TLS on TCP at the -listen address")
+	flags.BoolVar(&opts.tcpCarrier, "tcp-carrier", true,
+		"with -https3 and -tcp-decoy, also serve the Cuven TCP carrier (HTTP/2) on the TCP port, for networks that block UDP")
+	flags.IntVar(&opts.coverMaxLevel, "cover-max-level", cuventransport.MaxCoverLevel,
+		"with -https3, the highest traffic obfuscation level granted to clients, 0 (none) to 2")
+	flags.IntVar(&opts.coverMaxMbps, "cover-max-mbps", defaultCoverMbps,
+		"with -https3, the limit of all downstream cover traffic together, in Mbit/s (1 to 10000)")
 	flags.StringVar(&opts.keyFile, "key-file", "", "file with one standard base64 relay key per line (mode 0600 or stricter)")
 	flags.BoolVar(&opts.generateKey, modeGenerateKey, false, "print a new random relay key and exit")
 
@@ -194,6 +213,12 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 		switch f.Name {
 		case "tcp-decoy":
 			opts.tcpDecoySet = true
+		case "tcp-carrier":
+			opts.tcpCarrierSet = true
+		case "cover-max-level":
+			opts.coverMaxLevelSet = true
+		case "cover-max-mbps":
+			opts.coverMaxMbpsSet = true
 		case "acme-directory":
 			opts.acmeDirectorySet = true
 		}
@@ -249,6 +274,23 @@ func run(ctx context.Context, opts relayOptions) error {
 		if opts.decoyURL != "" || opts.decoyDir != "" || (opts.tcpDecoySet && opts.tcpDecoy) {
 			return errors.New("-decoy-url, -decoy-dir and -tcp-decoy require -https3")
 		}
+		if opts.tcpCarrierSet && opts.tcpCarrier {
+			return errors.New("-tcp-carrier requires -https3")
+		}
+		if opts.coverMaxLevelSet || opts.coverMaxMbpsSet {
+			return errors.New("-cover-max-level and -cover-max-mbps require -https3")
+		}
+	}
+	// Only an explicit -tcp-carrier fails without the decoy, so the default
+	// never stops a relay started with -tcp-decoy=false.
+	if opts.tcpCarrierSet && opts.tcpCarrier && opts.tcpDecoySet && !opts.tcpDecoy {
+		return errors.New("-tcp-carrier requires -tcp-decoy")
+	}
+	if opts.coverMaxLevel < 0 || opts.coverMaxLevel > cuventransport.MaxCoverLevel {
+		return errors.New("-cover-max-level must be 0, 1 or 2")
+	}
+	if opts.coverMaxMbps < 1 || opts.coverMaxMbps > maxCoverMbps {
+		return fmt.Errorf("-cover-max-mbps must be between 1 and %d", maxCoverMbps)
 	}
 	if opts.decoyURL != "" && opts.decoyDir != "" {
 		return errors.New("-decoy-url and -decoy-dir are mutually exclusive")
@@ -305,6 +347,8 @@ func run(ctx context.Context, opts relayOptions) error {
 
 	https3 := cuventransport.HTTPS3Options{
 		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
+		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
+		CoverBytesPerSecond: opts.coverMaxMbps * 1_000_000 / 8,
 	}
 	udpPort := conn.LocalAddr().(*net.UDPAddr).Port
 	var tcp net.Listener
@@ -321,26 +365,21 @@ func run(ctx context.Context, opts relayOptions) error {
 		}
 	}
 	log.Printf("Cuven WireGuard relay listening on %s using HTTPS/3, envelope version 3 and %d key(s)", conn.LocalAddr(), len(keys))
-	if tcp == nil {
-		return cuventransport.ServeHTTPS3Relay(ctx, conn, quicTLS, config, https3)
+	if tcp != nil {
+		log.Printf("HTTPS decoy listening on TCP %s", tcp.Addr())
+		if opts.tcpCarrier {
+			log.Printf("Cuven TCP carrier (HTTP/2) served on the same TCP port")
+		}
 	}
-	log.Printf("HTTPS decoy listening on TCP %s", tcp.Addr())
+	log.Printf("Traffic obfuscation: cover level up to %d, at most %d Mbit/s of cover in total", opts.coverMaxLevel, opts.coverMaxMbps)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	results := make(chan error, 2)
-	go func() { results <- cuventransport.ServeHTTPSDecoy(ctx, tcp, tcpTLS, https3, udpPort) }()
-	go func() { results <- cuventransport.ServeHTTPS3Relay(ctx, conn, quicTLS, config, https3) }()
-	if certificates != nil {
+	if tcp != nil && certificates != nil {
 		// The listeners are bound, so the CA can reach the TLS-ALPN-01
 		// responder while the certificate is requested.
 		go certificates.prepare(ctx)
 	}
-	err = <-results
-	cancel()
-	if second := <-results; err == nil {
-		err = second
-	}
-	return err
+	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }
 
 // loadRelayKeys merges the keys from the environment, a key file and a

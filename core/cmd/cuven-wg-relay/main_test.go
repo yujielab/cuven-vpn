@@ -244,6 +244,42 @@ func TestFlagModes(t *testing.T) {
 	}
 }
 
+// The TCP carrier and cover flags (C T11): defaults never fail, explicit
+// values are checked.
+func TestCarrierAndCoverFlags(t *testing.T) {
+	opts, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.tcpCarrier || opts.tcpCarrierSet || opts.coverMaxLevel != 2 || opts.coverMaxLevelSet ||
+		opts.coverMaxMbps != 32 || opts.coverMaxMbpsSet {
+		t.Fatalf("unexpected defaults %+v", opts)
+	}
+	t.Setenv(keyEnvironment, encodedKey(1))
+	t.Setenv(credentialsDirs, "")
+	for name, test := range map[string]struct {
+		args []string
+		want string
+	}{
+		"carrier without decoy": {[]string{"-https3", "-tcp-carrier", "-tcp-decoy=false"}, "-tcp-carrier requires -tcp-decoy"},
+		"carrier without h3":    {[]string{"-tcp-carrier=true"}, "-tcp-carrier requires -https3"},
+		"level 3":               {[]string{"-https3", "-cover-max-level", "3"}, "-cover-max-level must be"},
+		"level -1":              {[]string{"-https3", "-cover-max-level", "-1"}, "-cover-max-level must be"},
+		"no cover rate":         {[]string{"-https3", "-cover-max-mbps", "0"}, "-cover-max-mbps must be"},
+		"cover rate too high":   {[]string{"-https3", "-cover-max-mbps", "10001"}, "-cover-max-mbps must be"},
+		"level without h3":      {[]string{"-cover-max-level", "1"}, "require -https3"},
+		"rate without h3":       {[]string{"-cover-max-mbps", "8"}, "require -https3"},
+	} {
+		opts, err := parseFlags(test.args, io.Discard)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := run(t.Context(), opts); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("%s: error %v does not mention %q", name, err, test.want)
+		}
+	}
+}
+
 func TestRunStartsAndStops(t *testing.T) {
 	t.Setenv(keyEnvironment, "")
 	t.Setenv(credentialsDirs, "")
@@ -254,6 +290,11 @@ func TestRunStartsAndStops(t *testing.T) {
 		"raw legacy": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-envelope-version", "1"},
 		"https3":     {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key},
 		"https3 udp": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key, "-tcp-decoy=false"},
+		"https3 decoy only": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key,
+			"-tcp-carrier=false", "-cover-max-level", "0", "-cover-max-mbps", "1"},
+		"https3 udp, carrier off": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key,
+			"-tcp-decoy=false", "-tcp-carrier=false", "-cover-max-level", "1", "-cover-max-mbps", "10000"},
+		"raw, carrier off": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-tcp-carrier=false"},
 	} {
 		opts, err := parseFlags(args, io.Discard)
 		if err != nil {

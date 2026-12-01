@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go/http3"
 )
 
 const (
@@ -29,6 +31,16 @@ const (
 	decoyMaxConnections    = 512
 	decoyMaxConnectionsIP  = 32
 	decoyReadHeaderTimeout = 10 * time.Second
+	// cuvenHeaderPrefix starts the names of the feature headers.
+	cuvenHeaderPrefix = "Cuven-"
+)
+
+// The TCP decoy's timeouts; HTTP/3 decoy requests get the same read and write
+// deadlines. Tests shorten them. An authorized carrier stream clears its own.
+var (
+	decoyReadTimeout  = 30 * time.Second
+	decoyWriteTimeout = 60 * time.Second
+	decoyIdleTimeout  = 60 * time.Second
 )
 
 // discardLog keeps net/http from logging client addresses, for example on
@@ -92,6 +104,7 @@ func newDecoyProxy(raw string) (http.Handler, error) {
 		// SetXForwarded is not called, never reveals client addresses.
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target) // Also replaces the Host header with the target host.
+			stripCarrierHeaders(r.Out.Header)
 		},
 		Transport: &http.Transport{
 			DialContext:            dialer.DialContext,
@@ -115,6 +128,19 @@ func newDecoyProxy(raw string) (http.Handler, error) {
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}, nil
+}
+
+// stripCarrierHeaders deletes the headers of carrier requests, so they never
+// reach the decoy's origin: every Cuven-* header, Authorization and
+// Capsule-Protocol.
+func stripCarrierHeaders(header http.Header) {
+	for name := range header {
+		if len(name) >= len(cuvenHeaderPrefix) && strings.EqualFold(name[:len(cuvenHeaderPrefix)], cuvenHeaderPrefix) {
+			delete(header, name)
+		}
+	}
+	header.Del("Authorization")
+	header.Del(http3.CapsuleProtocolHeader)
 }
 
 // decoyFS hides dot files and directories without an index.html, so the
@@ -176,6 +202,12 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 		return err
 	}
 	defer release()
+	return serveTCP(ctx, ln, tlsConfig, nil, decoy, h3Port)
+}
+
+// serveTCP serves the relay's TCP port: the TCP carrier when hub is not nil,
+// then the decoy, which advertises HTTP/3 on h3Port.
+func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, decoy http.Handler, h3Port int) error {
 	altSvc := fmt.Sprintf(`h3=":%d"; ma=86400`, h3Port)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -185,23 +217,35 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hub != nil && hub.serveStream(w, r) {
+				return
+			}
+			// SPEC5-A inserts its route hook here.
 			w.Header().Set("Alt-Svc", altSvc)
+			if isCarrierShaped(r) {
+				// Never proxied, so the origin sees no carrier headers.
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			decoy.ServeHTTP(w, r)
 		}),
 		TLSConfig:         config,
 		ReadHeaderTimeout: decoyReadHeaderTimeout,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadTimeout:       decoyReadTimeout,
+		WriteTimeout:      decoyWriteTimeout,
+		IdleTimeout:       decoyIdleTimeout,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          discardLog,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, h2ConnKey{}, &h2ConnState{conn: conn})
+		},
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()
 	limited := &limitListener{
 		Listener: ln, total: decoyMaxConnections, perIP: decoyMaxConnectionsIP, active: make(map[netip.Addr]int),
 	}
-	err = server.ServeTLS(limited, "", "")
+	err := server.ServeTLS(limited, "", "")
 	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
 		return nil
 	}
@@ -238,6 +282,7 @@ func (l *limitListener) Accept() (net.Conn, error) {
 		l.count++
 		l.active[bucket]++
 		l.mu.Unlock()
+		setNotSentLowat(conn)
 		return &limitConn{Conn: conn, release: sync.OnceFunc(func() {
 			l.mu.Lock()
 			defer l.mu.Unlock()
