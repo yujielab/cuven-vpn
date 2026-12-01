@@ -86,8 +86,15 @@ final class VPNController: ObservableObject {
     private static let appStartOrigin = "app"
     /// The revision of the notification preferences in the saved provider configuration.
     private var providerNotificationsRevision: UInt64 = 0
-    /// The app has stopped the tunnel and waits for it to be down.
-    private var appStopPending = false
+    /// The revision the running extension last reported applied (`"ok <rev>"`). 0 while the
+    /// tunnel is down: the next process reads the saved configuration and its own cache.
+    private var extensionPreferencesRevision: UInt64 = 0
+    /// Live `cuven.notify.prefs` messages waiting for their reply.
+    private var preferenceSendsInFlight = 0
+    /// When the app last stopped the tunnel itself.
+    private var appStopRequestedAt: Date?
+    /// How long after the app's own stop a disconnect still counts as that stop.
+    private static let appStopWindow: TimeInterval = 20
     /// When the app last told the extension that a stop is intended.
     private var stopIntentSentAt: Date?
 
@@ -265,8 +272,12 @@ final class VPNController: ObservableObject {
     /// turns on-demand off when the VPN is disconnected in Settings. This shows that state, and
     /// keeps the next save from failing on a stale configuration.
     func reloadConfiguration() async {
-        // The user may have changed notification permission in iOS Settings meanwhile.
-        if loaded { Task { await self.refreshNotificationSettings() } }
+        if loaded {
+            // The user may have changed notification permission in iOS Settings meanwhile.
+            Task { await self.refreshNotificationSettings() }
+            // A live preference send may have failed while the app was away.
+            Task { await self.resendNotificationPreferencesIfNeeded() }
+        }
         guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
         reloading = true
         defer { reloading = false }
@@ -296,18 +307,24 @@ final class VPNController: ObservableObject {
             connectionRequested = true
             error = nil
             queryActiveTransport()
+            Task { await self.resendNotificationPreferencesIfNeeded() }
         case .disconnected, .invalid:
+            // No running extension holds what the app sent any more.
+            extensionPreferencesRevision = 0
             // A restart that applies settings stops the tunnel on purpose.
             if connectionRequested && previous != next && !applyingSettings {
                 connectionRequested = false
                 error = Self.connectionLostMessage
                 showLastDisconnectError()
             }
-            if appStopPending && !applyingSettings {
+            if let requested = appStopRequestedAt, !applyingSettings {
                 // The app stopped the tunnel itself. If the stop intent did not reach the
-                // extension, a stale 始终开启已暂停 notice would remain; the user did this.
-                appStopPending = false
-                Self.removeStatusNotification()
+                // extension, a stale 始终开启已暂停 notice would remain; the user did this. A
+                // disconnect long after that stop is someone else's, and its notice stays.
+                appStopRequestedAt = nil
+                if Date().timeIntervalSince(requested) <= Self.appStopWindow {
+                    Self.removeStatusNotification()
+                }
             }
             if previous != next {
                 Task { await self.syncNotificationPreferencesIfNeeded() }
@@ -619,7 +636,7 @@ final class VPNController: ObservableObject {
             }
         }
         connectionRequested = false
-        appStopPending = true
+        appStopRequestedAt = Date()
         manager.connection.stopVPNTunnel()
         refreshStatus()
     }
@@ -1048,13 +1065,43 @@ final class VPNController: ObservableObject {
     /// Gets `preferences` to the extension: live while the tunnel runs (no restart), otherwise
     /// into the saved configuration.
     func deliverNotificationPreferences(_ preferences: NotificationPreferences) async {
-        if tunnelRunning,
-           let reply = await sendProviderData(NotificationMessage.preferences(preferences).encoded(), timeout: .seconds(2)),
-           let applied = Self.appliedRevision(reply), applied >= preferences.revision {
+        if tunnelRunning, let applied = await sendNotificationPreferences(preferences),
+           applied >= preferences.revision {
             // The saved copy is stale now; it is written when the tunnel is down again.
             return
         }
+        // Written now only while the tunnel is down; otherwise
+        // `resendNotificationPreferencesIfNeeded` tries again when it is connected.
         await syncNotificationPreferencesIfNeeded()
+    }
+
+    /// Sends the preferences again while the tunnel is connected and the extension has not
+    /// acknowledged the current revision, at most one send at a time. Under 始终开启 the tunnel
+    /// is rarely down, so a failed live send would otherwise go unnoticed for days. Called when
+    /// the status becomes connected and when the scene becomes active.
+    func resendNotificationPreferencesIfNeeded() async {
+        let current = notificationPreferences
+        guard preferenceSendsInFlight == 0,
+              NotificationDelivery.needsResend(
+                  current: current.revision, applied: extensionPreferencesRevision,
+                  connected: status == .connected
+              ) else { return }
+        await sendNotificationPreferences(current)
+    }
+
+    /// Sends `preferences` to the running extension (2 s) and records the revision its reply
+    /// reports applied. nil without a reply.
+    @discardableResult
+    private func sendNotificationPreferences(_ preferences: NotificationPreferences) async -> UInt64? {
+        preferenceSendsInFlight += 1
+        defer { preferenceSendsInFlight -= 1 }
+        guard let reply = await sendProviderData(NotificationMessage.preferences(preferences).encoded(), timeout: .seconds(2)),
+              let applied = Self.appliedRevision(reply) else { return nil }
+        // A reply that arrives once the tunnel is down came from a process that has ended.
+        if status != .disconnected && status != .invalid {
+            extensionPreferencesRevision = applied
+        }
+        return applied
     }
 
     /// Writes the current notification preferences into the saved configuration while the
@@ -1088,7 +1135,7 @@ final class VPNController: ObservableObject {
         refreshStatus()
         // On-demand may have started the tunnel meanwhile.
         if tunnelRunning {
-            _ = await sendProviderData(NotificationMessage.preferences(current).encoded(), timeout: .seconds(2))
+            await sendNotificationPreferences(current)
         }
     }
 
@@ -1125,11 +1172,9 @@ final class VPNController: ObservableObject {
         return UInt64(text.dropFirst(3))
     }
 
-    private static let statusNotificationIdentifier = "cuven.status"
-
     /// Removes the delivered status notice, or only one of `kind`.
     private static func removeStatusNotification(kind: StatusNoticeKind? = nil) {
-        let identifier = statusNotificationIdentifier
+        let identifier = StatusNotificationIDs.identifier
         guard let kind else {
             let center = UNUserNotificationCenter.current()
             center.removeDeliveredNotifications(withIdentifiers: [identifier])

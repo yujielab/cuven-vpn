@@ -2,8 +2,9 @@ import Foundation
 import XCTest
 @testable import Cuven
 
-/// The status notifications' pure logic (DESIGN5-notify §9): the notice state machine with plain
-/// times, the preference and message codecs, the cross-process gate and the copy.
+/// The status notifications' pure logic (DESIGN5-notify §9, SPEC5 §17): the notice state machine
+/// with plain times, the preference and message codecs, the resend rule, the cross-process gate
+/// and alert budget, and the copy.
 final class StatusNoticeMachineTests: XCTestCase {
     private let allOn = NotificationPreferences(enabled: true, disabled: [], revision: 1)
 
@@ -57,13 +58,13 @@ final class StatusNoticeMachineTests: XCTestCase {
         XCTAssertEqual(notifier.handle(.tick, at: 107.9), [])
         let reconnecting = posts(notifier.handle(.tick, at: 108))
         XCTAssertEqual(reconnecting.map(\.kind), [.reconnecting])
-        XCTAssertEqual(reconnecting.first?.title, "VPN 正在重新连接")
+        XCTAssertEqual(reconnecting.first?.title, "连接正在恢复")
         XCTAssertEqual(reconnecting.first?.level, .active)
         XCTAssertEqual(reconnecting.first?.sound, false)
         XCTAssertEqual(notifier.nextDeadline, 140)
         let blocking = posts(notifier.handle(.tick, at: 140))
         XCTAssertEqual(blocking.map(\.kind), [.blocking])
-        XCTAssertEqual(blocking.first?.title, "断网保护拦截中")
+        XCTAssertEqual(blocking.first?.title, "断网保护正在拦截流量")
         XCTAssertEqual(blocking.first?.sound, true)
     }
 
@@ -88,7 +89,7 @@ final class StatusNoticeMachineTests: XCTestCase {
         _ = notifier.handle(.connected, at: 150)
         let restored = StatusNoticeCopy.restored(afterConnect: true)
         XCTAssertEqual(notifier.handle(.tick, at: 153), [.post(restored), .connectionConfirmed])
-        XCTAssertEqual(restored.title, "VPN 已恢复连接")
+        XCTAssertEqual(restored.title, "连接已恢复")
         XCTAssertEqual(restored.level, .passive)
         XCTAssertEqual(notifier.handle(.tick, at: 452), [])
         XCTAssertEqual(notifier.handle(.tick, at: 453), [.remove])
@@ -129,13 +130,45 @@ final class StatusNoticeMachineTests: XCTestCase {
         }
         XCTAssertEqual(posted.map(\.kind), Array(repeating: .reconnecting, count: 5))
         XCTAssertEqual(posted.map(\.level), [.active, .active, .active, .active, .passive])
-        XCTAssertEqual(Set(posted.map(\.title)), ["VPN 正在重新连接"])
+        XCTAssertEqual(Set(posted.map(\.title)), ["连接正在恢复"])
+    }
+
+    func testRestoredFullBudgetSilencesTheNextEscalation() {
+        // A new extension process restored 4 alerts from the last hour.
+        var notifier = StatusNoticeMachine(preferences: allOn, alerts: [1000, 1600, 2200, 2800])
+        XCTAssertEqual(notifier.alertTimes, [1000, 1600, 2200, 2800])
+        _ = notifier.handle(.started(origin: .system, alwaysOn: true), at: 3000)
+        _ = notifier.handle(.failClosedStart, at: 3001)
+        let reconnecting = posts(notifier.handle(.tick, at: 3008))
+        XCTAssertEqual(reconnecting, [StatusNoticeCopy.reconnecting(afterConnect: false).silenced])
+        XCTAssertEqual(notifier.alertTimes, [1000, 1600, 2200, 2800])
+        let blocking = posts(notifier.handle(.tick, at: 3040))
+        XCTAssertEqual(blocking, [StatusNoticeCopy.blocking().silenced])
+        // An hour after the oldest restored alert the budget has room again.
+        var later = StatusNoticeMachine(preferences: allOn, alerts: [1000, 1600, 2200, 2800])
+        _ = later.handle(.started(origin: .system, alwaysOn: true), at: 4600)
+        _ = later.handle(.failClosedStart, at: 4601)
+        XCTAssertEqual(posts(later.handle(.tick, at: 4608)).map(\.level), [.active])
+        XCTAssertEqual(later.alertTimes, [1600, 2200, 2800, 4608])
+    }
+
+    func testRestoredRecentAlertDefersTheNextEscalation() {
+        // The earlier process alerted 10 s before this one's first escalation was due.
+        var notifier = StatusNoticeMachine(preferences: allOn, alerts: [98])
+        _ = notifier.handle(.started(origin: .system, alwaysOn: true), at: 100)
+        XCTAssertEqual(notifier.handle(.failClosedStart, at: 108), [])
+        XCTAssertEqual(notifier.nextDeadline, 128)
+        XCTAssertEqual(notifier.handle(.tick, at: 127.9), [])
+        let reconnecting = posts(notifier.handle(.tick, at: 128))
+        XCTAssertEqual(reconnecting.map(\.kind), [.reconnecting])
+        XCTAssertEqual(reconnecting.first?.level, .active)
+        XCTAssertEqual(notifier.alertTimes, [98, 128])
     }
 
     func testFailClosedStartCountsFromStart() {
         var notifier = machine()
         _ = notifier.handle(.started(origin: .system, alwaysOn: true), at: 0)
-        XCTAssertEqual(posts(notifier.handle(.failClosedStart, at: 20)).map(\.title), ["VPN 正在连接"])
+        XCTAssertEqual(posts(notifier.handle(.failClosedStart, at: 20)).map(\.title), ["正在连接"])
         XCTAssertEqual(notifier.handle(.tick, at: 40), [])
         XCTAssertEqual(notifier.nextDeadline, 50)
         XCTAssertEqual(posts(notifier.handle(.tick, at: 50)).map(\.kind), [.blocking])
@@ -310,6 +343,50 @@ final class StatusNoticeMachineTests: XCTestCase {
         XCTAssertEqual(NotificationMessage.preferencesReply(revision: 7), Data("ok 7".utf8))
     }
 
+    func testNeedsResendTruthTable() {
+        // (current, applied, connected) -> resend
+        let table: [(UInt64, UInt64, Bool, Bool)] = [
+            (5, 4, true, true),
+            (5, 0, true, true),
+            (5, 5, true, false),
+            (5, 6, true, false),
+            (5, 4, false, false),
+            (5, 0, false, false),
+            (0, 0, true, false),
+            (0, 0, false, false),
+        ]
+        for (current, applied, connected, expected) in table {
+            XCTAssertEqual(
+                NotificationDelivery.needsResend(current: current, applied: applied, connected: connected), expected,
+                "current \(current), applied \(applied), connected \(connected)"
+            )
+        }
+    }
+
+    func testAlertBudgetStoreDropsOldAndFutureEntries() throws {
+        let suite = "dev.cuven.vpn.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlertBudgetStore(defaults: defaults)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let time = now.timeIntervalSince1970
+        XCTAssertEqual(store.load(now: now), [])
+
+        // Older than an hour, exactly an hour, in the future (the clock changed), within the hour.
+        defaults.set([time - 7200, time - 3600, time + 60, time - 10, time - 3599], forKey: AlertBudgetStore.storageKey)
+        XCTAssertEqual(store.load(now: now), [time - 3599, time - 10])
+        XCTAssertEqual(store.load(now: now + 3600), [time + 60])
+        // At most 4 are kept, the newest.
+        store.save([time - 50, time - 40, time - 30, time - 20, time - 10])
+        XCTAssertEqual(store.load(now: now), [time - 40, time - 30, time - 20, time - 10])
+        XCTAssertEqual((defaults.array(forKey: AlertBudgetStore.storageKey) ?? []).count, 4)
+        // Garbage under the key is ignored.
+        defaults.set(["x", time - 5], forKey: AlertBudgetStore.storageKey)
+        XCTAssertEqual(store.load(now: now), [time - 5])
+        defaults.set("x", forKey: AlertBudgetStore.storageKey)
+        XCTAssertEqual(store.load(now: now), [])
+    }
+
     func testTerminalGateLimitsAcrossInstances() throws {
         let suite = "dev.cuven.vpn.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -328,16 +405,20 @@ final class StatusNoticeMachineTests: XCTestCase {
     }
 
     func testNoticeCopyIsGenericAndShort() {
-        let forbidden = CharacterSet(charactersIn: "0123456789%:")
+        // Notices name neither VPN nor the app (iOS shows the app's name), and carry no numbers.
+        func checkGeneric(_ text: String) {
+            XCTAssertFalse(text.isEmpty)
+            XCTAssertNil(text.range(of: "VPN|IP|Cuven|Solomon", options: [.regularExpression, .caseInsensitive]), text)
+            XCTAssertNil(text.range(of: "[0-9%:]", options: .regularExpression), text)
+        }
+        XCTAssertEqual(StatusNoticeCopy.all.count, 18)
         for notice in StatusNoticeCopy.all {
-            for text in [notice.title, notice.body] {
-                XCTAssertFalse(text.isEmpty)
-                XCTAssertNil(text.rangeOfCharacter(from: forbidden), text)
-                XCTAssertFalse(text.replacingOccurrences(of: "Cuven Solomon", with: "").contains("Cuven"), text)
-            }
+            checkGeneric(notice.title)
+            checkGeneric(notice.body)
             XCTAssertLessThanOrEqual(notice.title.count, 16, notice.title)
             XCTAssertLessThanOrEqual(notice.body.count, 60, notice.body)
         }
+        checkGeneric(StatusNoticeCopy.hiddenPreviewsPlaceholder)
         XCTAssertEqual(StatusNoticeCopy.hiddenPreviewsPlaceholder, "状态有更新")
     }
 }

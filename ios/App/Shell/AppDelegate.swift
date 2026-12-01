@@ -11,8 +11,21 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        UNUserNotificationCenter.current().delegate = notifications
+        let center = UNUserNotificationCenter.current()
+        center.delegate = notifications
+        // Only the app registers categories: the call replaces the whole set, and the extension's
+        // notices use the app's categories. Categories persist, and the app has run before any
+        // notice can be allowed.
+        center.setNotificationCategories([Self.statusCategory])
         return true
+    }
+
+    /// The status notice's category, whose hidden-preview text says only 「状态有更新」.
+    private static var statusCategory: UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: StatusNotificationIDs.category, actions: [], intentIdentifiers: [],
+            hiddenPreviewsBodyPlaceholder: StatusNoticeCopy.hiddenPreviewsPlaceholder, options: []
+        )
     }
 }
 

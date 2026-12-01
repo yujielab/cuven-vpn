@@ -62,8 +62,16 @@ struct NotificationSettingsView: View {
             Button("继续") { setEnabled(true) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("VPN 中断、拦截流量或在 Cuven Solomon 之外被断开时，Cuven Solomon 会发送本机通知提醒你，即使应用没有打开。通知只含通用文字。接下来 iOS 会请求你的许可。")
+            Text(permissionExplanation)
         }
+    }
+
+    /// With 显示预览 at 始终 the lock screen shows a notice in full, so the explanation also
+    /// recommends 解锁时 before iOS asks.
+    private var permissionExplanation: String {
+        let explanation = "VPN 中断、拦截流量或在 Cuven Solomon 之外被断开时，Cuven Solomon 会发送本机通知提醒你，即使应用没有打开。通知只含通用文字。接下来 iOS 会请求你的许可。"
+        guard system.showPreviews == .always else { return explanation }
+        return explanation + "建议在 iOS 设置中把“显示预览”设为“解锁时”，锁屏只显示“状态有更新”。"
     }
 
     // MARK: State

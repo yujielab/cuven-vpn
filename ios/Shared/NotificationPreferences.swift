@@ -19,6 +19,15 @@ extension TunnelConfiguration {
     static let appStartOrigin = "app"
 }
 
+/// The identifiers of the single status notice. The extension posts with them; the app removes
+/// the notice by `identifier` and registers the category (Shell/AppDelegate.swift), because
+/// `setNotificationCategories` replaces the app's whole set.
+enum StatusNotificationIDs {
+    static let identifier = "cuven.status"
+    static let thread = "cuven.status"
+    static let category = "cuven.status"
+}
+
 /// The kinds of status notice, each with its own switch in 通用 › 通知.
 enum StatusNoticeKind: String, CaseIterable, Sendable {
     case reconnecting, blocking, restored, unexpectedStop, alwaysOnPaused, startFailed, tcpFallback
@@ -136,6 +145,18 @@ enum NotificationMessage: Equatable {
     static let stopIntentReply = Data("ok".utf8)
 }
 
+/// When the app sends the preferences to a running extension again.
+enum NotificationDelivery {
+    /// The live message can fail (timeout, busy extension, app suspended mid-send), and under
+    /// 始终开启 the tunnel is rarely down, so the saved configuration's copy may not be read for
+    /// days. The app therefore resends while the tunnel is connected and the extension has not
+    /// acknowledged (`"ok <rev>"`) the current revision. Preferences never set up (revision 0)
+    /// are never sent.
+    static func needsResend(current: UInt64, applied: UInt64, connected: Bool) -> Bool {
+        connected && current > 0 && current > applied
+    }
+}
+
 /// Limits notices posted as a tunnel ends across extension processes: under 始终开启 iOS starts a
 /// new process after each failed start, so an in-memory limit cannot stop repeats. Stores only
 /// keys such as `startFailed.credential` with wall-clock times, pruned after 24 h.
@@ -172,6 +193,38 @@ struct TerminalNoticeGate {
     }
 }
 
+/// The alert budget (at most 4 alerting posts an hour) across extension processes: a crashed or
+/// jetsammed extension that 始终开启 restarts would otherwise alert again at once. Stores at most
+/// 4 wall-clock times (seconds since 1970) of alerting posts. They are not cleared when a
+/// connection holds: the in-process budget is not either, and clearing would let a crash and
+/// flap loop exceed 4 alerts an hour.
+struct AlertBudgetStore {
+    static let storageKey = "StatusNoticeAlerts"
+    static let capacity = StatusNoticeMachine.Timing.standard.alertBudget
+    static let window = StatusNoticeMachine.Timing.standard.alertWindow
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// The stored times within the last hour, oldest first. Times in the future (the clock
+    /// changed) and anything that is not a number are dropped.
+    func load(now: Date = Date()) -> [TimeInterval] {
+        let time = now.timeIntervalSince1970
+        let stored = (defaults.array(forKey: Self.storageKey) ?? []).compactMap { value -> Double? in
+            (value as? NSNumber)?.doubleValue ?? (value as? Double)
+        }
+        let recent = stored.filter { $0.isFinite && $0 <= time && time - $0 < Self.window }.sorted()
+        return Array(recent.suffix(Self.capacity))
+    }
+
+    /// Replaces the stored times with the newest 4 of `times`.
+    func save(_ times: [TimeInterval]) {
+        defaults.set(Array(times.filter(\.isFinite).sorted().suffix(Self.capacity)), forKey: Self.storageKey)
+    }
+}
+
 // MARK: - State machine
 
 enum StartOrigin: Sendable, Equatable { case app, system }
@@ -188,7 +241,7 @@ enum StopCause: String, Sendable, Equatable {
     case replaced
     /// iOS ended the tunnel for another reason.
     case system
-    /// App update, sleep, logout or user switch: nothing to report.
+    /// App update or sleep: nothing to report.
     case silent
 }
 
@@ -243,63 +296,74 @@ enum StatusAction: Equatable, Sendable {
 }
 
 /// The fixed copy of every notice. No ASCII digits, no placeholders, nothing from a profile.
+/// Notices never say "VPN", "IP", "Cuven" or "Solomon" (SPEC5 §17 N5): the lock screen and
+/// Notification Center history should not reveal VPN use, and iOS already shows the app's name.
 enum StatusNoticeCopy {
     /// What the lock screen shows when previews are hidden.
     static let hiddenPreviewsPlaceholder = "状态有更新"
 
     static func reconnecting(afterConnect: Bool) -> StatusNotice {
         afterConnect
-            ? notice(.reconnecting, "VPN 正在重新连接", "连接中断，Cuven Solomon 正在自动恢复。恢复前网络流量会被拦截。",
+            ? notice(.reconnecting, "连接正在恢复", "连接中断，正在自动重新连接。恢复之前流量会被拦截，不会绕过加密连接发出。",
                      .active, sound: false, relevance: 0.6)
-            : notice(.reconnecting, "VPN 正在连接", "暂时连不上服务器，Cuven Solomon 会继续尝试。连上之前网络流量会被拦截。",
+            : notice(.reconnecting, "正在连接", "暂时连不上服务器，正在继续尝试。连上之前流量会被拦截。",
                      .active, sound: false, relevance: 0.6)
     }
 
     static func blocking() -> StatusNotice {
-        notice(.blocking, "断网保护拦截中", "VPN 仍未恢复。为防止真实 IP 泄露，应用暂时无法联网，Cuven Solomon 会继续重试。",
+        notice(.blocking, "断网保护正在拦截流量", "连接仍未恢复。为防止流量绕过加密连接，应用暂时无法联网，正在继续自动重试。",
                .active, sound: true, relevance: 1.0)
     }
 
     static func restored(afterConnect: Bool) -> StatusNotice {
         afterConnect
-            ? notice(.restored, "VPN 已恢复连接", "流量重新经过 VPN 传输。", .passive, sound: false, relevance: 0.1)
-            : notice(.restored, "VPN 已连接", "流量现在经过 VPN 传输。", .passive, sound: false, relevance: 0.1)
+            ? notice(.restored, "连接已恢复", "流量重新经过加密连接传输。", .passive, sound: false, relevance: 0.1)
+            : notice(.restored, "已连接", "流量现在经过加密连接传输。", .passive, sound: false, relevance: 0.1)
     }
 
     /// Another VPN or iOS Settings disabled or removed the configuration.
     static func replaced() -> StatusNotice {
-        notice(.unexpectedStop, "VPN 已断开", "其他 VPN 或系统设置停用了 Cuven Solomon，流量现在不经 VPN 直接发出。",
+        notice(.unexpectedStop, "保护已停止", "另一个配置或系统设置结束了连接，流量现在直接发出，不经过加密连接。",
                .urgent, sound: true, relevance: 0.9, repeatKey: "unexpectedStop.replaced", interval: 1800)
     }
 
     static func systemStop(alwaysOn: Bool) -> StatusNotice {
         alwaysOn
-            ? notice(.unexpectedStop, "VPN 已被系统断开", "「始终开启」会让 iOS 自动重新连接。长时间未恢复时请打开 Cuven Solomon 查看。",
+            ? notice(.unexpectedStop, "连接已被系统断开", "始终开启会让系统自动重新连接。长时间未恢复时，请打开应用查看。",
                      .passive, sound: false, relevance: 0.9, repeatKey: "unexpectedStop.system", interval: 1800)
-            : notice(.unexpectedStop, "VPN 已被系统断开", "流量现在不经 VPN 直接发出。打开 Cuven Solomon 可重新连接。",
+            : notice(.unexpectedStop, "连接已被系统断开", "流量现在直接发出，不经过加密连接。打开应用可重新连接。",
                      .urgent, sound: true, relevance: 0.9, repeatKey: "unexpectedStop.system", interval: 1800)
     }
 
     static func alwaysOnPaused() -> StatusNotice {
-        notice(.alwaysOnPaused, "始终开启已暂停", "VPN 在 Cuven Solomon 之外被断开，流量现在不经 VPN 直接发出。打开应用可恢复。",
+        notice(.alwaysOnPaused, "始终开启已暂停", "连接在应用之外被断开，系统暂停了自动连接，流量现在直接发出。打开应用可恢复。",
                .urgent, sound: true, relevance: 0.95)
     }
 
     /// Level `.active` with 始终开启 (iOS keeps trying), `.urgent` without it.
     static func startFailed(_ category: StartFailureCategory, alwaysOn: Bool) -> StatusNotice {
+        let title: String
         let body: String
         switch category {
-        case .configuration: body = "VPN 配置无效或与安全设置不一致，请打开 Cuven Solomon 重新保存。"
-        case .credential: body = "隧道读不到连接密钥，请打开 Cuven Solomon 查看。"
-        case .systemSettings: body = "iOS 未能应用 VPN 网络设置，请打开 Cuven Solomon 重试。"
-        case .unreachable: body = "暂时连不上服务器，VPN 没有开启，流量不经 VPN 直接发出。"
+        case .configuration:
+            title = "未能开启保护"
+            body = "配置无效或与安全设置不一致，请打开应用重新保存。"
+        case .credential:
+            title = "未能开启保护"
+            body = "读不到连接密钥，请打开应用查看。"
+        case .systemSettings:
+            title = "未能开启保护"
+            body = "系统未能应用网络设置，请打开应用重试。"
+        case .unreachable:
+            title = "未能连接"
+            body = "暂时连不上服务器，保护没有开启，流量直接发出。"
         }
-        return notice(.startFailed, "VPN 连接失败", body, alwaysOn ? .active : .urgent, sound: true, relevance: 0.85,
+        return notice(.startFailed, title, body, alwaysOn ? .active : .urgent, sound: true, relevance: 0.85,
                       repeatKey: "startFailed.\(category.rawValue)", interval: 6 * 3600)
     }
 
     static func tcpFallback() -> StatusNotice {
-        notice(.tcpFallback, "已改用 TCP 备用通道", "当前网络限制了 UDP。连接仍受保护，速度可能变慢，稍后会自动切回。",
+        notice(.tcpFallback, "已改用备用通道", "当前网络限制了 UDP，已改用 TCP 备用通道。连接仍受保护，速度可能变慢。",
                .passive, sound: false, relevance: 0.2)
     }
 
@@ -326,11 +390,12 @@ enum StatusNoticeCopy {
 /// (the provider's `DispatchTime` uptime, which pauses while the device sleeps); actions come
 /// out, plus the next time a `.tick` can change something. It has no timers, clocks or I/O.
 ///
-/// - An outage is reported after 8 s (正在重新连接) and 40 s (断网保护拦截中), counted only while a
+/// - An outage is reported after 8 s (连接正在恢复) and 40 s (断网保护正在拦截流量), counted only while a
 ///   network is available. A connection that holds 3 s ends it: the notice becomes 已恢复 (quiet,
 ///   removed after 5 min) or is cleared.
 /// - Alerting posts are at least 30 s apart and at most 4 per hour; past that, updates are posted
-///   in place without sound or banner.
+///   in place without sound or banner. The extension carries the alert times across processes
+///   (`AlertBudgetStore`), so a restarted extension does not alert again at once.
 /// - Stops and failed starts are reported only when traffic may now leave without the VPN or
 ///   needs the user, never for stops the app announced.
 struct StatusNoticeMachine {
@@ -378,15 +443,27 @@ struct StatusNoticeMachine {
     private var slotSince: TimeInterval = 0
     private var slotUnknown = true
 
-    // Process state.
+    // Process state. The alert times can be restored from an earlier process.
     private var lastAlert: TimeInterval?
     private var alerts: [TimeInterval] = []
     private var stopIntentAt: TimeInterval?
 
-    init(preferences: NotificationPreferences = NotificationPreferences(), timing: Timing = .standard) {
+    /// `alerts`: times of earlier alerting posts on this machine's clock, for example restored
+    /// from `AlertBudgetStore` by a new extension process. They count towards the budget and the
+    /// minimum interval as if this machine had posted them.
+    init(
+        preferences: NotificationPreferences = NotificationPreferences(), timing: Timing = .standard,
+        alerts: [TimeInterval] = []
+    ) {
         self.preferences = preferences
         self.timing = timing
+        self.alerts = alerts.sorted()
+        lastAlert = alerts.max()
     }
+
+    /// The times of the alerting posts the budget counts, oldest first. The extension saves them
+    /// whenever they change.
+    var alertTimes: [TimeInterval] { alerts }
 
     mutating func handle(_ event: StatusEvent, at now: TimeInterval) -> [StatusAction] {
         switch event {
