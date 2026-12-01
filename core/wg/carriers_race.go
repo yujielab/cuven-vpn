@@ -233,10 +233,13 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	if winner == nil {
 		return nil, failures.result()
 	}
+	// QUIC still handshaking after TCP's head start, TCP and TLS counts as
+	// failed on this network.
+	quicLost := winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil
 
 	ac, err := m.finish(ctx, winner.pending)
 	if err == nil {
-		m.learn(network, winner.kind, ac, &failures)
+		m.learn(network, winner.kind, ac, &failures, quicLost)
 		return ac, nil
 	}
 	failures.set(winner.kind, err)
@@ -247,7 +250,7 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	}
 	if otherAllowed && ctx.Err() == nil && (other == CarrierHTTPS3 && failures.quic == nil || other == CarrierTCP && failures.tcp == nil) {
 		if ac, err := m.tryCarrier(ctx, other, endpoint, hint); err == nil {
-			m.learn(network, other, ac, &failures)
+			m.learn(network, other, ac, &failures, false)
 			return ac, nil
 		} else {
 			failures.set(other, err)
@@ -295,12 +298,12 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 }
 
 // learn updates the carrier memory after kind was authorized.
-func (m *carrierManager) learn(network string, kind Carrier, ac *activeCarrier, failures *raceErrors) {
+func (m *carrierManager) learn(network string, kind Carrier, ac *activeCarrier, failures *raceErrors, quicLost bool) {
 	memory := &m.caches.memory
 	now := time.Now()
 	switch kind {
 	case CarrierTCP:
-		if failures.quic != nil {
+		if failures.quic != nil || quicLost {
 			memory.setImpaired(network, true)
 		}
 	case CarrierHTTPS3:

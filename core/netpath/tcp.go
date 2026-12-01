@@ -2,6 +2,8 @@ package netpath
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"syscall"
@@ -38,7 +40,14 @@ func DialTCP(ctx context.Context, remote netip.AddrPort, hint Hint) (*net.TCPCon
 		conn, err = dial(false)
 	}
 	if err != nil {
-		return nil, err
+		// The error names the stage and the cause, never the address.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("Cuven TCP connect: %w", ctxErr)
+		}
+		if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Err != nil {
+			return nil, fmt.Errorf("Cuven TCP connect: %w", opErr.Err)
+		}
+		return nil, errors.New("Cuven TCP connect failed")
 	}
 	tcp := conn.(*net.TCPConn)
 	_ = tcp.SetNoDelay(true)

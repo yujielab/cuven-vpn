@@ -478,6 +478,11 @@ func (m *carrierManager) sendProbe() {
 
 // install makes ac the current carrier and retires the previous one.
 func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
+	if m.isClosed() {
+		// The tunnel closed while the carrier was connecting.
+		_ = ac.conn.Close()
+		return
+	}
 	kind := ac.conn.kind()
 	if wired, ok := ac.conn.(interface{ setWriteErrorHandler(func()) }); ok {
 		wired.setWriteErrorHandler(m.watchdog.Kick)
@@ -491,6 +496,10 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	}
 	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
 	old := m.current.Swap(ac)
+	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
+		// shutdown ran meanwhile and missed the new carrier.
+		m.retire(ac, 0)
+	}
 	previous := m.lastKind
 	if old != nil {
 		previous = old.conn.kind()

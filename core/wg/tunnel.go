@@ -357,9 +357,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	tun := newMemoryTUN(mtu)
 	bind := newRelayBind(wgEndpoint, m)
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
+	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
 	defer func() {
 		if !applied {
+			cancel()
 			m.shutdown()
 			dev.Close()
 		}
@@ -374,6 +376,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	go obf.run(lifetime)
 	// Adding the peer with a persistent keepalive sends the first
 	// handshake now, over the carrier.
 	if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
@@ -391,14 +394,12 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 
-	lifetime, cancel := context.WithCancel(ctx)
 	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health}
 	m.fail = func(err error) {
 		t.failure.Store(&err)
 		t.device.Close()
 	}
 	applied = true
-	go obf.run(lifetime)
 	go m.supervise(lifetime)
 	go t.monitor(lifetime, watch)
 	if m.allowed[CarrierUDP] {

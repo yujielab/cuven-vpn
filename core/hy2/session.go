@@ -272,6 +272,11 @@ func (s *Session) reconnect() {
 		client, err := s.dialClient(dialCtx)
 		s.raceCancel.Store(nil)
 		cancel()
+		if err == nil && s.ctx.Err() != nil {
+			// Closed while connecting.
+			_ = client.Close()
+			return
+		}
 		if err == nil {
 			s.install(client)
 			s.reconnects.Add(1)
