@@ -2,10 +2,13 @@ import SwiftUI
 
 /// 例外网络 › 例外规则 (DESIGN6-capture §11.6): every rule, with swipe to delete, tap to edit, multi-select
 /// delete in edit mode and 添加. A system `List`, so swipe actions, edit mode and VoiceOver actions behave
-/// as everywhere in iOS. Changes reach the running tunnel at once.
+/// as everywhere in iOS. Changes reach the running tunnel at once; when they cannot (the signature refuses
+/// messages), a removed or changed rule restarts an always-on tunnel, and otherwise the page says the
+/// tunnel keeps the old rules until the next connection.
 struct ExemptionRulesView: View {
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.editMode) private var editMode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selection = Set<String>()
     @State private var editor: RuleEditorSheet.Mode?
@@ -13,9 +16,20 @@ struct ExemptionRulesView: View {
 
     private var rules: [ExemptionRule] { vpn.exemptions.rules }
     private var editing: Bool { editMode?.wrappedValue.isEditing == true }
+    /// A change is still being delivered, or the tunnel restarts with it: the next one waits.
+    private var applying: Bool { vpn.exemptionsUpdating || vpn.applyingSettings }
 
     var body: some View {
+        let messagesFailing = ProviderMessageLog.shared.allFailed
         List(selection: $selection) {
+            if vpn.exemptionsDeliveryDeferred {
+                Section {
+                    ExemptionsDeferredCallout()
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .selectionDisabled()
+                }
+            }
             if rules.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: Space.s) {
@@ -34,20 +48,26 @@ struct ExemptionRulesView: View {
                         } label: {
                             RuleRow(rule: rule)
                         }
-                        .disabled(editing)
+                        .disabled(editing || applying)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 Task { await vpn.removeExemptionRules([rule.id]) }
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
+                            .disabled(applying)
                         }
                         .tag(rule.id)
                     }
                 } footer: {
-                    Text("最多 \(ExemptionSettings.maxRules) 条。删除或修改后，已有的直接连接会立即断开，之后改走 VPN。")
+                    Text(footer)
                 }
             }
+        }
+        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.exemptionsDeliveryDeferred)
+        .task(id: messagesFailing) {
+            // The signature is read once per process, and only once messages keep failing.
+            if messagesFailing { await SigningState.shared.load() }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -64,14 +84,14 @@ struct ExemptionRulesView: View {
                 } label: {
                     Label("添加", systemImage: "plus")
                 }
-                .disabled(editing || rules.count >= ExemptionSettings.maxRules)
+                .disabled(editing || applying || rules.count >= ExemptionSettings.maxRules)
             }
             ToolbarItem(placement: .bottomBar) {
                 if editing {
                     Button("删除所选（\(selection.count)）", role: .destructive) {
                         confirmsBulkDelete = true
                     }
-                    .disabled(selection.isEmpty)
+                    .disabled(selection.isEmpty || applying)
                 }
             }
         }
@@ -96,6 +116,18 @@ struct ExemptionRulesView: View {
         .onChange(of: rules) { _, current in
             selection.formIntersection(current.map(\.id))
         }
+    }
+
+    /// Promises that direct connections end at once only while changes reach the extension live.
+    private var footer: String {
+        let limit = "最多 \(ExemptionSettings.maxRules) 条。"
+        guard vpn.exemptionsLiveDeliveryUnavailable else {
+            return limit + "删除或修改后，已有的直接连接会立即断开，之后改走 VPN。"
+        }
+        if vpn.savedAlwaysOn {
+            return limit + "现在不能即时送达隧道扩展：删除或修改后，VPN 会重新连接一次使其生效；新增的规则下次连接时生效。"
+        }
+        return limit + "现在不能即时送达隧道扩展：删除或修改的规则在断开 VPN 之前仍直接连接，下次连接时生效。"
     }
 }
 

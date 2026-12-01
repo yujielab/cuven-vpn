@@ -206,11 +206,17 @@ struct HomeView: View {
         .accessibilityHint("打开“服务器”")
     }
 
-    /// 待保存 for a scanned server not saved yet; 备用服务器 while the tunnel runs on the
-    /// alternate after an automatic switch.
+    /// 待保存 for a scanned server not saved yet; 未确认在用 while connected with fallback saved and
+    /// no answer from the extension; 备用服务器 while the tunnel runs on the alternate after an
+    /// automatic switch.
     private func serverStateChip(_ server: ServerDetails) -> ValueChip? {
         if vpn.hasNewCredential && server == vpn.server {
             return ValueChip("待保存", tone: .warning)
+        }
+        // The extension did not say which saved server it uses (诊断 shows why): this card shows the
+        // primary, which may not be the one in use. The protocol chip beside it is the primary's.
+        if vpn.activeTransportUnknown {
+            return ValueChip("未确认在用", tone: .warning)
         }
         if let active = vpn.activeTransport, active == server.transport,
            let saved = vpn.configuredProfile, active != saved.transport {

@@ -6,11 +6,11 @@ import Foundation
 
 /// How one provider message ended, as `VPNController.providerRequest` reports it.
 enum ProviderMessageOutcome: Equatable, Sendable {
-    /// The extension answered with these bytes.
+    /// The extension answered with these bytes (possibly none: empty data is kept apart from nil).
     case reply(Data)
-    /// The system called back without data: the extension answered nil, or iOS did not hand the
+    /// The system called back with nil: the extension answered nil, or iOS did not hand the
     /// message to it.
-    case emptyReply
+    case nilReply
     /// No answer within the timeout.
     case timedOut
     /// The app has no packet tunnel session to send to.
@@ -97,7 +97,7 @@ enum StatsReply {
                 return .failure(.noSession)
             }
             return .failure(.incompatible)
-        case .emptyReply:
+        case .nilReply:
             return .failure(.noReply)
         case .timedOut:
             return .failure(.timedOut)

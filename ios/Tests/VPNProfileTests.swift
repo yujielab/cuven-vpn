@@ -552,6 +552,26 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertEqual(try KeychainCredential.load(reference: other), "cuven-other-credential")
     }
 
+    func testStoredCredentialsCarryThisAppsTag() throws {
+        // The cleanup at launch removes only items with this app's tag, so a copy of Cuven Solomon
+        // under another bundle identifier never deletes the credentials of this one.
+        let service = "dev.cuven.vpn.tests.\(UUID().uuidString)"
+        defer { try? KeychainCredential.removeAll(service: service) }
+        let reference: Data
+        do {
+            reference = try KeychainCredential.store("cuven-test-credential", service: service)
+        } catch CredentialError.keychain(let status) {
+            throw XCTSkip("The test host has no keychain access (\(status)).")
+        } catch CredentialError.keychainSharingUnavailable {
+            throw XCTSkip("The test host is not signed with a shared keychain access group.")
+        }
+        let own = try XCTUnwrap(KeychainCredential.ownerTag)
+        try KeychainCredential.removeItems(service: service) { $0 == "com.example.renamed-copy" }
+        XCTAssertEqual(try KeychainCredential.load(reference: reference), "cuven-test-credential")
+        try KeychainCredential.removeItems(service: service) { $0 == own }
+        XCTAssertThrowsError(try KeychainCredential.load(reference: reference))
+    }
+
     func testKeychainGroupFollowsTheSigningTeam() {
         func candidates(_ group: String, _ bundle: String? = "com.example.vpn") -> [String] {
             KeychainCredential.accessGroupCandidates(defaultGroup: group, bundleIdentifier: bundle)
@@ -590,6 +610,11 @@ final class VPNProfileTests: XCTestCase {
         let tunnel = try XCTUnwrap(TunnelConfiguration.packetTunnelIdentifier(in: .main))
         XCTAssertTrue(tunnel.hasPrefix(app + "."), tunnel)
         XCTAssertEqual(TunnelConfiguration.providerBundleIdentifier, tunnel)
+        XCTAssertEqual(TunnelConfiguration.discoveredProviderBundleIdentifier, tunnel)
+        // 诊断 reads the extension's executable and Info.plist from the same bundle.
+        let appex = try XCTUnwrap(TunnelConfiguration.packetTunnelBundle(in: .main))
+        XCTAssertNotNil(appex.executableURL)
+        XCTAssertEqual(appex.bundleIdentifier, tunnel)
         // The test bundle has no plug-ins.
         XCTAssertNil(TunnelConfiguration.packetTunnelIdentifier(in: Bundle(for: VPNProfileTests.self)))
     }

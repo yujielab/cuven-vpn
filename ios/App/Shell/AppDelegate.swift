@@ -11,6 +11,8 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // 诊断 measures the process's age from here.
+        _ = AppProcess.launchUptime
         let center = UNUserNotificationCenter.current()
         center.delegate = notifications
         // Only the app registers categories: the call replaces the whole set, and the extension's

@@ -54,7 +54,7 @@ final class StatsReadOutcomeTests: XCTestCase {
     }
 
     func testOutcomesWithoutSnapshot() {
-        XCTAssertEqual(StatsReply.classify(.emptyReply), .failure(.noReply))
+        XCTAssertEqual(StatsReply.classify(.nilReply), .failure(.noReply))
         XCTAssertEqual(StatsReply.classify(.reply(Data())), .failure(.noReply))
         XCTAssertEqual(StatsReply.classify(.timedOut), .failure(.timedOut))
         XCTAssertEqual(StatsReply.classify(.noTunnelSession), .failure(.cannotSend(domain: nil, code: nil)))
@@ -91,7 +91,7 @@ final class StatsReadOutcomeTests: XCTestCase {
 
     func testOutcomeData() {
         XCTAssertEqual(ProviderMessageOutcome.reply(Data("ok".utf8)).data, Data("ok".utf8))
-        XCTAssertNil(ProviderMessageOutcome.emptyReply.data)
+        XCTAssertNil(ProviderMessageOutcome.nilReply.data)
         XCTAssertNil(ProviderMessageOutcome.timedOut.data)
         XCTAssertNil(ProviderMessageOutcome.noTunnelSession.data)
     }

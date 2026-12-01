@@ -1,0 +1,391 @@
+import Foundation
+import XCTest
+@testable import Cuven
+
+/// 诊断 (SPEC7-diag): the gate check and the NetworkExtension check of block A, the masking of team
+/// identifiers, every verdict rule, and the document the page shows and copies. Logic only; no UI.
+final class DiagnosticsTests: XCTestCase {
+    private static let team = "ABCDE12345"
+
+    // MARK: Gate check (A4) and NetworkExtension values (A5)
+
+    func testGateCheck() {
+        XCTAssertTrue(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.dev.cuven.vpn", signingIdentifier: "dev.cuven.vpn"))
+        // The App ID may be longer: the check is a prefix test.
+        XCTAssertTrue(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.dev.cuven.vpn.x", signingIdentifier: "dev.cuven.vpn"))
+        // A profile of another App ID applied without renaming the app.
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.com.other.app", signingIdentifier: "dev.cuven.vpn"))
+        // A tool renamed the bundle identifier, but not the App ID.
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.dev.cuven.vpn",
+                                               signingIdentifier: "dev.cuven.vpn.ABCDE12345"))
+        // A wildcard copied into the signature is a literal.
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.*", signingIdentifier: "dev.cuven.vpn"))
+        // Too short, missing, or nothing to compare with.
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.", signingIdentifier: ""))
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.d", signingIdentifier: ""))
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: nil, signingIdentifier: "dev.cuven.vpn"))
+        XCTAssertFalse(SigningCheck.passesGate(applicationIdentifier: "ABCDE12345.dev.cuven.vpn", signingIdentifier: nil))
+    }
+
+    func testNetworkExtensionValues() {
+        XCTAssertTrue(SigningCheck.allowsProviderIPC(["packet-tunnel-provider"]))
+        XCTAssertTrue(SigningCheck.allowsProviderIPC(["dns-proxy", "app-proxy-provider-systemextension"]))
+        XCTAssertFalse(SigningCheck.allowsProviderIPC(["dns-proxy", "content-filter-provider"]))
+        XCTAssertFalse(SigningCheck.allowsProviderIPC([]))
+        XCTAssertFalse(SigningCheck.allowsProviderIPC(nil))
+    }
+
+    // MARK: Masking
+
+    func testMasking() {
+        XCTAssertEqual(IdentifierMask.team("ABCDE12345"), "AB…45")
+        XCTAssertEqual(IdentifierMask.team("ABCD"), "…")
+        XCTAssertEqual(IdentifierMask.prefixed("ABCDE12345.dev.cuven.vpn"), "AB…45.dev.cuven.vpn")
+        XCTAssertEqual(IdentifierMask.prefixed("ABCDE12345.*"), "AB…45.*")
+        XCTAssertEqual(IdentifierMask.prefixed("*"), "*")
+        XCTAssertEqual(IdentifierMask.prefixed("ABCDE12345"), "AB…45")
+        let mask = IdentifierMask(teams: ["ABCDE12345", "ZYXWV98765"])
+        XCTAssertEqual(mask.apply("dev.cuven.vpn.ABCDE12345 和 ZYXWV98765.*"), "dev.cuven.vpn.AB…45 和 ZY…65.*")
+        XCTAssertTrue(SigningCheck.isTeamIdentifier("ABCDE12345"))
+        XCTAssertFalse(SigningCheck.isTeamIdentifier("dev"))
+        XCTAssertFalse(SigningCheck.isTeamIdentifier("abcde12345"))
+    }
+
+    // MARK: Verdict rules (RESEARCH7-ipc-verdict §5)
+
+    private func inputs(problem: String? = nil, gate: Bool = true, ipc: Bool = true, conflict: Bool? = false,
+                        _ outcomes: [ProviderMessageOutcome] = [], late: Int = 0) -> DiagnosticsVerdict.Inputs {
+        var ledger = MessageLedger()
+        for outcome in outcomes {
+            ledger.sent(.stats)
+            ledger.record(.stats, outcome, millis: 3, sinceLaunch: 1, whileUp: true)
+        }
+        for _ in 0..<late { ledger.recordLate(.stats) }
+        return DiagnosticsVerdict.Inputs(appSignatureProblem: problem, passesGate: gate, allowsProviderIPC: ipc,
+                                         messages: ledger.evidence, configurationConflict: conflict)
+    }
+
+    private let snapshot = ProviderMessageOutcome.reply(Data("{}".utf8))
+
+    func testRule1UnreadableSignatureWinsOverEverything() {
+        let verdict = DiagnosticsVerdict.make(inputs(problem: "没有签名", gate: false, conflict: true, [.nilReply]))
+        XCTAssertEqual(verdict, .signatureUnreadable("没有签名"))
+        XCTAssertEqual(verdict.rule, 1)
+        XCTAssertTrue(verdict.line.contains("没有签名"))
+    }
+
+    func testRule2SignatureBlocksMessages() {
+        let verdict = DiagnosticsVerdict.make(inputs(gate: false, [.nilReply, .nilReply]))
+        XCTAssertEqual(verdict, .signatureBlocksMessages(.applicationIdentifier))
+        XCTAssertEqual(verdict.rule, 2)
+        XCTAssertEqual(verdict.level, .critical)
+        XCTAssertTrue(verdict.line.hasPrefix("签名不允许应用与隧道扩展通信：App ID 不以应用标识符开头。"))
+        XCTAssertTrue(verdict.line.hasSuffix("隧道本身不受影响。"))
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(ipc: false, [.timedOut])), .signatureBlocksMessages(.networkExtension))
+        // Before rule 3: a refused gate with send errors still names the signature.
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(gate: false, [.sendFailed(domain: "NEVPNErrorDomain", code: 1)])).rule, 2)
+    }
+
+    func testFailedGateWithWorkingMessagesIsNotBlamed() {
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(gate: false, [.nilReply, snapshot])), .healthy)
+        // An extension that answered late answered all the same.
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(gate: false, [.timedOut], late: 1)), .healthy)
+    }
+
+    func testRule3EverySendRejected() {
+        let failure = ProviderMessageOutcome.sendFailed(domain: "NEVPNErrorDomain", code: 2)
+        let verdict = DiagnosticsVerdict.make(inputs([failure, failure]))
+        XCTAssertEqual(verdict, .sendRejected(ErrorCode(domain: "NEVPNErrorDomain", code: 2)))
+        XCTAssertEqual(verdict.rule, 3)
+        XCTAssertEqual(verdict.line, "系统拒绝发送消息（NEVPNErrorDomain 2）。")
+    }
+
+    func testRule6FirstTimeoutThenNil() {
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs([.timedOut, .nilReply, .nilReply])), .channelNotEstablished)
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs([.timedOut, .timedOut])).rule, 6)
+        // A concrete step, then where the sysdiagnose steps are.
+        let line = DiagnosticsVerdict.channelNotEstablished.line
+        XCTAssertTrue(line.contains("断开 VPN 后重新连接"))
+        XCTAssertTrue(line.contains("README「诊断」"))
+    }
+
+    func testRule7NilWithAValidSignature() {
+        let verdict = DiagnosticsVerdict.make(inputs([.nilReply, .timedOut, .reply(Data())]))
+        XCTAssertEqual(verdict, .notDelivered)
+        XCTAssertEqual(verdict.rule, 7)
+        XCTAssertTrue(verdict.line.contains("签名正常"))
+        XCTAssertTrue(verdict.line.contains("README「诊断」"))
+    }
+
+    func testRule9AndRule10() {
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(conflict: true, [snapshot])), .configurationConflict)
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(conflict: true, [snapshot])).rule, 9)
+        // It names what clears it: a save, which connecting makes.
+        XCTAssertTrue(DiagnosticsVerdict.configurationConflict.line.hasSuffix("断开 VPN 后点「连接」，应用会重新保存配置并删除多余的配置。"))
+        let healthy = DiagnosticsVerdict.make(inputs(conflict: nil, [snapshot, .timedOut]))
+        XCTAssertEqual(healthy, .healthy)
+        XCTAssertEqual(healthy.rule, 10)
+        XCTAssertEqual(healthy.level, .ok)
+    }
+
+    func testNothingTriedIsNotTested() {
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs([])), .notTested(nil))
+        XCTAssertNil(DiagnosticsVerdict.make(inputs([])).rule)
+        // A missing session is not a failure of the channel.
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs([.noTunnelSession])), .notTested(nil))
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(gate: false, [])), .notTested(.applicationIdentifier))
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(ipc: false, [])), .notTested(.networkExtension))
+        // Duplicates are reported without any message.
+        XCTAssertEqual(DiagnosticsVerdict.make(inputs(conflict: true, [])), .configurationConflict)
+    }
+
+    func testCalloutShortcutAgreesWithTheVerdict() {
+        // 监控 and 例外网络 ask only whether rule 2 holds; the answer must match `make`.
+        let outcomeSets: [[ProviderMessageOutcome]] = [[], [.nilReply], [.timedOut], [.nilReply, snapshot],
+                                                        [.sendFailed(domain: "D", code: 1)], [.noTunnelSession]]
+        for problem in [nil, "没有签名"] as [String?] {
+            for gate in [true, false] {
+                for ipc in [true, false] {
+                    for outcomes in outcomeSets {
+                        let inputs = inputs(problem: problem, gate: gate, ipc: ipc, conflict: nil, outcomes)
+                        let shortcut = DiagnosticsVerdict.signatureBlocksMessages(
+                            signatureRead: problem == nil, passesGate: gate, allowsProviderIPC: ipc,
+                            allFailed: inputs.messages.allFailed
+                        )
+                        XCTAssertEqual(shortcut, DiagnosticsVerdict.make(inputs).rule == 2, "\(problem ?? "-") \(gate) \(ipc) \(outcomes)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testOutcomesWhileTheTunnelIsDownAreNoEvidence() {
+        var ledger = MessageLedger()
+        ledger.record(.ping, .nilReply, millis: 1, sinceLaunch: 1, whileUp: false)
+        XCTAssertEqual(ledger.evidence, MessageEvidence())
+        XCTAssertNil(ledger.first)
+        XCTAssertEqual(ledger.tally(.ping).nils, 1)
+    }
+
+    // MARK: Document
+
+    private func signing(identifier: String = "dev.cuven.vpn", appID: String? = "ABCDE12345.dev.cuven.vpn",
+                         team: String? = DiagnosticsTests.team, values: [String]? = ["packet-tunnel-provider"],
+                         groups: [String]? = ["ABCDE12345.dev.cuven.vpn.shared"], status: CodeSignature.Status = .ok,
+                         profile: ProvisioningProfile.Reading = .missing, build: String? = "85") -> BundleSigning {
+        BundleSigning(
+            bundleIdentifier: identifier, build: build,
+            signature: CodeSignature(status: status, identifier: identifier, teamID: team, entitlements: status == .ok
+                ? SignedEntitlements(applicationIdentifier: appID, networkExtension: values, keychainAccessGroups: groups,
+                                     teamIdentifier: team)
+                : nil),
+            profile: profile
+        )
+    }
+
+    private func facts(app: BundleSigning? = nil, appex: BundleSigning? = nil, ledger: MessageLedger = MessageLedger(),
+                       ping: DiagnosticsFacts.Ping = .notSent, configurations: [DiagnosticsFacts.Configuration]? = nil,
+                       provider: String? = "dev.cuven.vpn.tunnel") -> DiagnosticsFacts {
+        DiagnosticsFacts(
+            app: app ?? signing(),
+            appex: appex ?? signing(identifier: "dev.cuven.vpn.tunnel", appID: "ABCDE12345.dev.cuven.vpn.tunnel"),
+            credentialGroup: "ABCDE12345.dev.cuven.vpn.shared", ledger: ledger, uptime: 125,
+            revisions: .init(notifyAcknowledged: 0, notifyCurrent: 7, exemptionsAcknowledged: 3, exemptionsCurrent: 3),
+            ping: ping,
+            connection: .init(status: "已连接", connectedSeconds: 61, lastDisconnect: nil, providerBundleIdentifier: provider,
+                              includeAllNetworks: true, enforceRoutes: false, onDemand: true),
+            configurations: configurations ?? [.init(isCuven: true, isEnabled: true, isOnDemandEnabled: true,
+                                                     status: "已连接", inUse: true)],
+            runtimeProviderIdentifier: "dev.cuven.vpn.tunnel", providerIdentifierDiscovered: true,
+            appVersion: "0.2.1 (85)", now: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+    }
+
+    private func row(_ document: DiagnosticsDocument, _ section: Int, _ key: String) -> DiagnosticsDocument.Row? {
+        document.sections[section].rows.first { $0.key == key }
+    }
+
+    func testDocumentLayoutAndGateRow() throws {
+        var ledger = MessageLedger()
+        ledger.sent(.ping)
+        ledger.record(.ping, .nilReply, millis: 4, sinceLaunch: 30, whileUp: true)
+        let document = DiagnosticsDocument.make(facts(
+            app: signing(appID: "ABCDE12345.com.other.app"), ledger: ledger, ping: .unanswered(.nilReply)
+        ))
+        XCTAssertEqual(document.verdict, .signatureBlocksMessages(.applicationIdentifier))
+        XCTAssertEqual(document.sections.map(\.title),
+                       ["A. 应用签名", "A. 隧道扩展签名", "B. 消息（本次运行，只在内存中）", "C. 隧道与配置", "D. 扩展心跳"])
+        let gate = try XCTUnwrap(row(document, 0, "通信检查"))
+        XCTAssertEqual(gate.mark, .fail)
+        XCTAssertEqual(gate.shownValue, "✗ App ID 不以签名标识符开头")
+        XCTAssertEqual(row(document, 2, "ping")?.value, "扩展未回复 ping")
+        XCTAssertEqual(row(document, 2, "ping")?.mark, nil)
+        // One ping row, with its counts; nothing else answered, so no old extension is suggested.
+        XCTAssertEqual(document.sections[2].rows.filter { $0.key == "ping" }.count, 1)
+        XCTAssertEqual(row(document, 2, "ping")?.footnote, "其他消息也没有回复，见页首结论；发送 1 · nil 1；到 nil 最近 4 ms，中位 4 ms")
+        XCTAssertEqual(row(document, 2, "本次运行的首个结果")?.value, "ping · nil · 4 ms")
+        XCTAssertEqual(row(document, 2, "通知设置版本")?.value, "扩展未确认")
+        XCTAssertEqual(row(document, 2, "例外规则版本")?.mark, .pass)
+        XCTAssertEqual(row(document, 4, "扩展心跳")?.value, "未提供")
+        XCTAssertEqual(row(document, 3, "配置中的扩展")?.mark, .pass)
+        XCTAssertEqual(row(document, 3, "路由")?.value, "全部网络 开 · 强制路由 关 · 按需连接 开")
+        let text = document.text
+        XCTAssertTrue(text.hasPrefix("Cuven Solomon 诊断\n结论：签名不允许应用与隧道扩展通信"))
+        XCTAssertTrue(text.contains("（规则 2）"))
+        XCTAssertTrue(text.contains("【D. 扩展心跳】\n扩展心跳：未提供"))
+    }
+
+    func testDocumentMasksEveryTeamIdentifier() {
+        let profile = ProvisioningProfile(applicationIdentifier: "ZYXWV98765.*", kind: .enterprise,
+                                          expiration: Date(timeIntervalSince1970: 1_700_000_000))
+        // A bundle identifier that carries the team, as some signing services make it.
+        let app = signing(identifier: "dev.cuven.vpn.ABCDE12345", appID: "ABCDE12345.dev.cuven.vpn", profile: .profile(profile))
+        let document = DiagnosticsDocument.make(facts(app: app))
+        let text = document.text
+        for team in ["ABCDE12345", "ZYXWV98765"] {
+            XCTAssertFalse(text.contains(team), team)
+        }
+        XCTAssertTrue(text.contains("AB…45.dev.cuven.vpn.shared"))
+        XCTAssertTrue(text.contains("dev.cuven.vpn.AB…45"))
+        XCTAssertTrue(text.contains("ZY…65.*"))
+        // The profile covers the app, but it has expired.
+        let profileRow = row(document, 0, "描述文件")
+        XCTAssertEqual(profileRow?.mark, .fail)
+        XCTAssertTrue(profileRow?.footnote?.contains("已过期") == true)
+        XCTAssertTrue(profileRow?.footnote?.contains("企业") == true)
+    }
+
+    func testDocumentRowsForMismatchesAndDuplicates() {
+        let appex = signing(identifier: "com.other.tunnel", appID: "ZYXWV98765.com.other.tunnel", team: "ZYXWV98765",
+                            groups: ["ZYXWV98765.*"], build: "84")
+        let document = DiagnosticsDocument.make(facts(
+            appex: appex,
+            configurations: [
+                .init(isCuven: true, isEnabled: true, isOnDemandEnabled: true, status: "已连接", inUse: true),
+                .init(isCuven: true, isEnabled: false, isOnDemandEnabled: false, status: "未连接", inUse: false),
+            ],
+            provider: "dev.cuven.vpn.old"
+        ))
+        // Rule 9 needs no message.
+        XCTAssertEqual(document.verdict, .configurationConflict)
+        XCTAssertEqual(DiagnosticsDocument.configurationConflict(facts(provider: "dev.cuven.vpn.old")), true)
+        XCTAssertEqual(DiagnosticsDocument.configurationConflict(facts()), false)
+        XCTAssertEqual(row(document, 1, "标识符")?.mark, .fail)
+        XCTAssertEqual(row(document, 1, "团队")?.mark, .fail)
+        XCTAssertEqual(row(document, 1, "钥匙串组")?.mark, .warn)
+        XCTAssertEqual(row(document, 3, "配置数量")?.mark, .warn)
+        XCTAssertEqual(row(document, 3, "配置 1")?.value, "★ 正在使用 · Cuven Solomon · 已启用 · 按需连接开 · 已连接")
+        XCTAssertEqual(row(document, 3, "配置中的扩展")?.mark, .fail)
+        XCTAssertEqual(row(document, 3, "扩展包版本")?.mark, .warn)
+    }
+
+    func testUnreadableSignatureRows() {
+        let app = signing(status: .unreadable(.truncated))
+        let document = DiagnosticsDocument.make(facts(app: app))
+        XCTAssertEqual(document.verdict, .signatureUnreadable("数据不完整"))
+        XCTAssertEqual(row(document, 0, "通信检查")?.value, "—")
+        XCTAssertEqual(row(document, 0, "签名解析")?.shownValue, "✗ 数据不完整")
+        // Never a passing check without a parsed signature; unknown values show 「—」.
+        XCTAssertEqual(row(document, 0, "Network Extensions")?.shownValue, "—")
+        XCTAssertEqual(row(document, 0, "钥匙串组")?.value, "—")
+        XCTAssertFalse(document.sections[0].rows.contains { $0.mark == .pass && $0.key != "团队" })
+    }
+
+    func testPingAnswered() {
+        let ping = ExtensionPing(build: "85", process: "0a1b2c3d", board: .ready)
+        let document = DiagnosticsDocument.make(facts(ping: .answered(ping)))
+        let pingRow = row(document, 2, "ping")
+        XCTAssertEqual(pingRow?.value, "扩展 85 · 进程 0a1b2c3d · 会话已就绪")
+        XCTAssertEqual(pingRow?.mark, .pass)
+        let older = DiagnosticsDocument.make(facts(ping: .answered(ExtensionPing(build: "81", process: "1", board: .none))))
+        XCTAssertEqual(row(older, 2, "ping")?.mark, .warn)
+        // Not sent: no counts, one row.
+        let idle = DiagnosticsDocument.make(facts())
+        XCTAssertEqual(row(idle, 2, "ping")?.value, "未发送")
+        XCTAssertEqual(row(idle, 2, "ping")?.footnote, "VPN 连接后打开此页时发送")
+        XCTAssertEqual(idle.sections[2].rows.filter { $0.key == "ping" }.count, 1)
+    }
+
+    func testPingNilFromAnOlderExtension() {
+        // Ping got nil, but the statistics request that follows was answered: the channel works.
+        var ledger = MessageLedger()
+        ledger.sent(.ping)
+        ledger.record(.ping, .nilReply, millis: 2, sinceLaunch: 10, whileUp: true)
+        ledger.sent(.stats)
+        ledger.record(.stats, snapshot, millis: 9, sinceLaunch: 10, whileUp: true)
+        let document = DiagnosticsDocument.make(facts(ledger: ledger, ping: .unanswered(.nilReply)))
+        XCTAssertEqual(document.verdict, .healthy)
+        XCTAssertEqual(row(document, 2, "ping")?.footnote?.hasPrefix("早于此版本的扩展不认识 ping；发送 1 · nil 1"), true)
+    }
+
+    func testRowsReadMarksAsWords() {
+        let failed = DiagnosticsDocument.Row(key: "团队", value: "AB…45", mark: .fail, footnote: "与扩展不同")
+        XCTAssertEqual(failed.shownValue, "✗ AB…45")
+        XCTAssertEqual(failed.spokenText, "团队，未通过，AB…45，与扩展不同")
+        XCTAssertEqual(DiagnosticsDocument.Row(key: "统计", value: "发送 5", mark: .pass).spokenText, "统计，通过，发送 5")
+        XCTAssertEqual(DiagnosticsDocument.Row(key: "钥匙串组", value: "x", mark: .warn).spokenText, "钥匙串组，注意，x")
+        XCTAssertEqual(DiagnosticsDocument.Row(key: "隧道状态", value: "已连接").spokenText, "隧道状态，已连接")
+        // No row speaks a bare symbol.
+        let document = DiagnosticsDocument.make(facts())
+        for row in document.sections.flatMap(\.rows) {
+            XCTAssertFalse(row.spokenText.contains("✓") || row.spokenText.contains("✗") || row.spokenText.contains("⚠"), row.key)
+        }
+    }
+
+    func testDuration() {
+        XCTAssertEqual(DiagnosticsDocument.duration(42), "42 秒")
+        XCTAssertEqual(DiagnosticsDocument.duration(185), "3 分 5 秒")
+        XCTAssertEqual(DiagnosticsDocument.duration(7_620), "2 小时 7 分")
+        XCTAssertEqual(DiagnosticsDocument.duration(-5), "0 秒")
+        XCTAssertEqual(DiagnosticsDocument.duration(.infinity), "0 秒")
+    }
+
+    // MARK: Configuration choice (RESEARCH7-ipc-code §6.2)
+
+    func testConfigurationChoice() {
+        typealias Candidate = ConfigurationChoice.Candidate
+        XCTAssertNil(ConfigurationChoice.preferred([]))
+        let idle = Candidate(running: false, enabled: false, namesExtension: false)
+        let named = Candidate(running: false, enabled: false, namesExtension: true)
+        let enabled = Candidate(running: false, enabled: true, namesExtension: false)
+        let running = Candidate(running: true, enabled: false, namesExtension: false)
+        XCTAssertEqual(ConfigurationChoice.preferred([idle, idle]), 0)
+        XCTAssertEqual(ConfigurationChoice.preferred([idle, named]), 1)
+        XCTAssertEqual(ConfigurationChoice.preferred([named, enabled]), 1)
+        XCTAssertEqual(ConfigurationChoice.preferred([enabled, running, named]), 1)
+    }
+
+    // MARK: Credential cleanup (RESEARCH7-ipc-code §6.2, RESEARCH7-ipc-verdict §6 item 3)
+
+    func testLaunchCleanupKeepsAnotherCopysCredentials() {
+        func removes(_ count: Int, _ item: String?, _ own: String?) -> Bool {
+            CredentialCleanup.removesAtLaunch(configurationCount: count, itemTag: item, ownTag: own)
+        }
+        // A copy renamed by a signing tool, sharing the access group with the original: on its
+        // first launch it has no configuration, and the original's items are not its own.
+        XCTAssertFalse(removes(0, "dev.cuven.vpn", "com.other.app"))
+        // Items saved before tags existed stay; only 删除配置 removes them.
+        XCTAssertFalse(removes(0, nil, "dev.cuven.vpn"))
+        // This app's own leftovers, once its configuration is gone (removed in Settings, reinstalled).
+        XCTAssertTrue(removes(0, "dev.cuven.vpn", "dev.cuven.vpn"))
+        // Any configuration of this app may still refer to them.
+        XCTAssertFalse(removes(1, "dev.cuven.vpn", "dev.cuven.vpn"))
+        XCTAssertFalse(removes(2, "dev.cuven.vpn", "dev.cuven.vpn"))
+        // Without its own identifier the app cannot tell, so nothing goes.
+        XCTAssertFalse(removes(0, nil, nil))
+        XCTAssertFalse(removes(0, "", ""))
+    }
+
+    func testRemovedDuplicatesLeaveNoOrphanedCredentials() {
+        let kept = Data([1]), shared = Data([2]), primary = Data([3]), alternate = Data([4]), stuck = Data([5])
+        // The duplicate's own items go; one the configuration in use also refers to stays.
+        XCTAssertEqual(
+            CredentialCleanup.orphanedReferences(removed: [[primary, primary, alternate, shared]], kept: [kept, shared]),
+            [primary, alternate]
+        )
+        // Items of a duplicate that could not be removed are in `kept`, so they stay even when
+        // a removed duplicate referred to them as well.
+        XCTAssertEqual(CredentialCleanup.orphanedReferences(removed: [[stuck, primary], [primary]], kept: [stuck]), [primary])
+        XCTAssertEqual(CredentialCleanup.orphanedReferences(removed: [], kept: [kept]), [])
+    }
+}

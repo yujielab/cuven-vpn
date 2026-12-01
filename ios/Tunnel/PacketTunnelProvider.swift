@@ -81,7 +81,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.finishStart(TunnelFailure.cancelled)
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
-            ExemptionBoard.shared.end()
+            ExemptionBoard.shared.end(session: session.id)
             finished.enter()
             self.worker.async {
                 engine?.stop()
@@ -125,39 +125,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// `CFBundleVersion` of this extension, for `cuven.ping`.
+    private static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    /// A random token for this extension process, for `cuven.ping`; never stored.
+    private static let processToken = ExtensionPing.makeProcessToken()
+
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        if let request = CaptureMessage.request(messageData) {
+        switch AppMessageRoute.route(messageData) {
+        case .ping:
+            // On the calling queue, without a hop: an answer here and none to the other messages
+            // points at a queue, no answer at all at delivery.
+            completionHandler?(ExtensionPing(
+                build: Self.build, process: Self.processToken, board: StatsBoard.shared.board
+            ).encoded)
+        case .capture(let request):
             replies.async {
                 completionHandler?(ExemptionBoard.shared.capture(request))
             }
-            return
-        }
-        if let settings = ExemptionMessage.decode(messageData) {
+        case .exemptionSettings(let settings):
             state.async {
                 completionHandler?(self.applyExemptions(settings))
             }
-            return
-        }
-        if let message = NotificationMessage.decode(messageData) {
+        case .notification(let message):
             state.async {
                 completionHandler?(self.notices.reply(to: message))
             }
-            return
-        }
-        if messageData == TunnelStatsSnapshot.messageData {
+        case .stats:
             replyStats(completionHandler)
-            return
-        }
-        guard messageData == Data("cuven.active-transport".utf8) else {
-            completionHandler?(nil)
-            return
-        }
-        replies.async {
-            guard let source = StatsBoard.shared.current, source.ready else {
-                completionHandler?(nil)
-                return
+        case .activeTransport:
+            replies.async {
+                guard let source = StatsBoard.shared.current, source.ready else {
+                    completionHandler?(nil)
+                    return
+                }
+                completionHandler?(Data(source.transport.rawValue.utf8))
             }
-            completionHandler?(Data(source.transport.rawValue.utf8))
+        case .unknown:
+            completionHandler?(nil)
         }
     }
 
@@ -226,7 +230,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             exemptionCache.save(exemptions)
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
-        ExemptionBoard.shared.begin(session.exemptions?.bypass)
+        ExemptionBoard.shared.begin(session: session.id, bypass: session.exemptions?.bypass)
         self.session = session
         resolve(session)
     }
@@ -817,7 +821,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.cancelMonitoring()
         let engine = session.takeEngine()
         let bypass = session.takeBypass()
-        ExemptionBoard.shared.end()
+        ExemptionBoard.shared.end(session: session.id)
         worker.async {
             engine?.stop()
             bypass?.close()

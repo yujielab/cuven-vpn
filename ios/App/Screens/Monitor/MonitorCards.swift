@@ -15,6 +15,7 @@ struct MonitorRealtimeSection: View {
     let availableWidth: CGFloat
 
     @EnvironmentObject private var vpn: VPNController
+    @EnvironmentObject private var router: AppRouter
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .title) private var tileMin: CGFloat = Layout.tileMinWidth
@@ -36,8 +37,14 @@ struct MonitorRealtimeSection: View {
                 }
                 if stale {
                     // The reason names only the failure kind (and a system error's domain and code).
-                    Callout("暂时读不到隧道统计数据", tone: .neutral, detail: stats.lastFailure?.reason)
-                        .transition(Motion.insert(reduceMotion))
+                    // When 诊断's verdict is that the signature refuses messages, it says so and links there.
+                    let signature = SigningState.shared.blocksMessages
+                    Callout("暂时读不到隧道统计数据", tone: .neutral,
+                            detail: signature ? "签名不允许读取统计" : stats.lastFailure?.reason,
+                            actionTitle: signature ? "查看诊断" : nil) {
+                        router.show(.diagnostics)
+                    }
+                    .transition(Motion.insert(reduceMotion))
                 }
                 // The tiles carry the numbers; at accessibility sizes the chart is left out.
                 if !dynamicTypeSize.isAccessibilitySize {
@@ -45,6 +52,10 @@ struct MonitorRealtimeSection: View {
                 }
             }
             .animation(reduceMotion ? Motion.reduced : Motion.reveal, value: stale)
+        }
+        .task(id: stale) {
+            // The signature is read once per process, and only once reads keep failing.
+            if stale { await SigningState.shared.load() }
         }
     }
 
@@ -182,6 +193,8 @@ struct MonitorConnectionSection: View {
         if let snapshot {
             return VPNTransport(rawValue: snapshot.transport)?.title ?? "—"
         }
+        // With fallback saved and no answer from the extension, the primary is not assumed.
+        if vpn.activeTransportUnknown { return "未知" }
         return (vpn.activeTransport ?? vpn.displayedServer?.transport)?.title ?? "—"
     }
 
@@ -303,7 +316,7 @@ struct MonitorPathSection: View {
 
     /// Before the first snapshot: the carrier the displayed server's profile starts with.
     private var expectedCarrier: String? {
-        guard let server = vpn.displayedServer else { return nil }
+        guard !vpn.activeTransportUnknown, let server = vpn.displayedServer else { return nil }
         return CarrierLabel.expected(vpn.activeTransport ?? server.transport, https3: server.https3)
     }
 }

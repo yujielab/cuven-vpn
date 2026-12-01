@@ -86,6 +86,46 @@ struct ExemptionSettings: Equatable, Sendable {
     }
 }
 
+extension ExemptionRule {
+    /// Every name `other` covers, this rule covers too.
+    func includes(_ other: ExemptionRule) -> Bool {
+        exact ? (other.exact && other.domain == domain) : covers(other.domain)
+    }
+}
+
+/// What the app does when a changed setting could not be sent to the running extension. The
+/// extension also reads the settings from the saved configuration when it starts, but the app
+/// writes that only while the tunnel is down, or before it restarts the tunnel itself.
+enum ExemptionDelivery {
+    enum Fallback: Equatable, Sendable {
+        /// Write the saved configuration and restart the tunnel now, so a removed or narrowed rule
+        /// stops connecting directly. Only under 始终开启, which keeps traffic blocked meanwhile.
+        case restart
+        /// Say that the change applies at the next connection, and that until then the tunnel
+        /// keeps the old rules.
+        case notice
+        /// The tunnel is still connecting or reconnecting: the send that follows `.connected`
+        /// delivers the change, and says so if it cannot.
+        case retryWhenConnected
+    }
+
+    /// `narrows`: the change lets less traffic leave directly (`narrows(from:to:)`). `alwaysOn`:
+    /// 始终开启 is saved. `connected`: the status was connected when the change was sent.
+    static func fallback(narrows: Bool, alwaysOn: Bool, connected: Bool) -> Fallback {
+        if narrows && alwaysOn { return .restart }
+        return connected ? .notice : .retryWhenConnected
+    }
+
+    /// `next` lets less traffic leave directly than `previous`: the switch went off while rules
+    /// were in effect, or some name an old rule covered is covered by no new rule (a rule removed,
+    /// narrowed or replaced). Adding rules and turning the switch on never narrow.
+    static func narrows(from previous: ExemptionSettings, to next: ExemptionSettings) -> Bool {
+        guard previous.active else { return false }
+        guard next.active else { return true }
+        return previous.rules.contains { old in !next.rules.contains { $0.includes(old) } }
+    }
+}
+
 /// The settings in a process's own defaults: the app's copy, or the extension's cache.
 struct ExemptionSettingsStore {
     static let storageKey = "ExemptionSettings"

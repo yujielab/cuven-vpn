@@ -100,7 +100,7 @@ final class ExemptionCapture: ObservableObject {
             reply = await request(.start, id: id, vpn: vpn)
         }
         guard let reply else {
-            fail("无法开始采集。隧道没有响应，请稍后重试。")
+            fail(await unanswered("无法开始采集。隧道没有响应，请稍后重试。"))
             return
         }
         guard reply.state == "capturing", reply.id == id else {
@@ -168,6 +168,15 @@ final class ExemptionCapture: ObservableObject {
     // MARK: Internals
 
     private static let unavailableText = "这次连接没有启用例外网络。请先开启「例外网络」并重新连接 VPN。"
+    /// The failure when 诊断's verdict is that the signature refuses app↔extension messages; the
+    /// page links to 诊断 with it.
+    static let signatureText = "采集需要与隧道扩展通信，当前签名不允许。"
+
+    /// `text`, or `signatureText` when the signature is why the extension did not answer.
+    private func unanswered(_ text: String) async -> String {
+        await SigningState.shared.load()
+        return SigningState.shared.blocksMessages ? Self.signatureText : text
+    }
 
     private func reset() {
         poller?.cancel()
@@ -230,7 +239,7 @@ final class ExemptionCapture: ObservableObject {
             }
         }
         guard let observations else {
-            fail("无法读取采集结果。请重新采集。")
+            fail(await unanswered("无法读取采集结果。请重新采集。"))
             return
         }
         _ = await request(.discard, id: id, vpn: vpn)

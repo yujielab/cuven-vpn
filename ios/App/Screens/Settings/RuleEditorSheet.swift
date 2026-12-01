@@ -81,7 +81,7 @@ struct RuleEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
-                        .disabled(check?.allowed != true || saving)
+                        .disabled(check?.allowed != true || saving || vpn.exemptionsUpdating || vpn.applyingSettings)
                 }
             }
             .onAppear { focused = true }
@@ -106,14 +106,32 @@ struct RuleEditorSheet: View {
                     Text(other == check.rule ? "这条规则已经存在。" : "已被规则 \(other.domain) 覆盖，保存后会合并。")
                         .foregroundStyle(StatusTone.warning.text)
                 }
+                if let deferred = deferredNote {
+                    Text(deferred)
+                        .foregroundStyle(StatusTone.warning.text)
+                }
             }
         } else {
             Text("可以粘贴网址，会自动取出域名。以 *. 开头表示包含所有子域名。")
         }
     }
 
+    /// How a saved rule takes effect while changes cannot reach the running extension live: an edit
+    /// that drops names the old rule covered restarts an always-on tunnel (`ExemptionDelivery`);
+    /// anything else waits for the next connection.
+    private var deferredNote: String? {
+        guard vpn.tunnelRunning, vpn.exemptionsInEffect, vpn.exemptionsLiveDeliveryUnavailable,
+              let rule = check?.rule else { return nil }
+        if case .edit(let original) = mode, !rule.includes(original) {
+            return vpn.savedAlwaysOn
+                ? "现在不能即时送达隧道扩展：保存后 VPN 会重新连接一次使修改生效。"
+                : "现在不能即时送达隧道扩展：保存后，原来的规则在断开 VPN 之前仍直接连接，下次连接时生效。"
+        }
+        return "现在不能即时送达隧道扩展：保存后下次连接时生效。"
+    }
+
     private func save() {
-        guard let rule = check?.rule, !saving else { return }
+        guard let rule = check?.rule, !saving, !vpn.exemptionsUpdating, !vpn.applyingSettings else { return }
         saving = true
         Task {
             switch mode {

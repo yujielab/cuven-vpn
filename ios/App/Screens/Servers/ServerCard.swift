@@ -164,7 +164,8 @@ struct ServerCard: View {
            vpn.hasNewCredential || vpn.configuredProfile?.transport != server.transport {
             return PillModel(text: "待保存", tone: .warning, glyph: .progress(nil))
         }
-        guard vpn.status == .connected else { return nil }
+        // Neither server is claimed while the extension has not said which one it uses.
+        guard vpn.status == .connected, !vpn.activeTransportUnknown else { return nil }
         let active = vpn.activeTransport ?? (role == .primary ? server.transport : nil)
         guard active == server.transport else { return nil }
         return PillModel(text: "当前使用", tone: .success, glyph: .done)

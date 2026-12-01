@@ -55,6 +55,9 @@ final class TunnelStatsModel {
     @ObservationIgnored private var accumulator = StatsAccumulator()
     @ObservationIgnored private var requestInFlight = false
     @ObservationIgnored private var probe = StatsProbePolicy()
+    /// How the latest old-extension check ended, kept rather than reduced to answered or not
+    /// (RESEARCH7-ipc-code §6.3); 诊断 counts it under its own kind as well.
+    @ObservationIgnored private(set) var lastProbeOutcome: ProviderMessageOutcome?
 
     init() {}
 
@@ -96,7 +99,10 @@ final class TunnelStatsModel {
     private func refine(_ failure: StatsReadFailure, vpn: VPNController) async -> StatsReadFailure {
         let now = ProcessInfo.processInfo.systemUptime
         if vpn.status == .connected, probe.shouldProbe(after: failure, now: now) {
-            let answer = await vpn.providerRequest(Data("cuven.active-transport".utf8), timeout: Self.requestTimeout)
+            let answer = await vpn.providerRequest(
+                Data(AppMessageRoute.activeTransportName.utf8), timeout: Self.requestTimeout, kind: .probe
+            )
+            lastProbeOutcome = answer
             probe.record(answered: answer.data?.isEmpty == false, now: ProcessInfo.processInfo.systemUptime)
         }
         return probe.refine(failure)
@@ -177,6 +183,7 @@ final class TunnelStatsModel {
         assign(\.reconnectingSince, nil)
         clearFailures()
         probe = StatsProbePolicy()
+        lastProbeOutcome = nil
     }
 
     // MARK: Ingest

@@ -5,6 +5,7 @@ import SwiftUI
 /// locks it. In 高安全模式 the switch is off and disabled, and the rules stay but do nothing.
 struct ExemptionsView: View {
     @EnvironmentObject private var vpn: VPNController
+    @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Confirmation before a switch change restarts the running tunnel.
@@ -42,6 +43,7 @@ struct ExemptionsView: View {
             }
         }
         .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.exemptionsNotice)
+        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.exemptionsDeliveryDeferred)
         .alert(
             confirmsRestart == true ? "开启例外网络？" : "关闭例外网络？",
             isPresented: Binding(get: { confirmsRestart != nil }, set: { if !$0 { confirmsRestart = nil } })
@@ -69,7 +71,14 @@ struct ExemptionsView: View {
                         .cuvenFont(.rowDetail)
                         .fixedSize(horizontal: false, vertical: true)
                     if case .failed(let text) = capture.phase {
-                        Callout(text, tone: .warning, actionTitle: "知道了") { capture.dismissFailure() }
+                        if text == ExemptionCapture.signatureText {
+                            Callout(text, tone: .warning, actionTitle: "查看诊断") {
+                                capture.dismissFailure()
+                                router.open(.diagnostics)
+                            }
+                        } else {
+                            Callout(text, tone: .warning, actionTitle: "知道了") { capture.dismissFailure() }
+                        }
                     }
                     HStack(spacing: Space.s) {
                         if capture.capturing {
@@ -109,6 +118,10 @@ struct ExemptionsView: View {
 
     @ViewBuilder
     private var callouts: some View {
+        if vpn.exemptionsDeliveryDeferred {
+            ExemptionsDeferredCallout()
+                .transition(Motion.insert(reduceMotion))
+        }
         if let notice = vpn.exemptionsNotice {
             Callout(notice, tone: .neutral, systemImage: "info.circle", actionTitle: "知道了") {
                 vpn.dismissExemptionsNotice()
@@ -150,7 +163,28 @@ struct ExemptionsView: View {
         "例外网站会看到你的真实 IP，网络运营商也能看到你访问了它们。",
         "开启后，其他网站的 DNS 经隧道发往你选的 DNS 服务，以明文出隧道（智能模式也不再用加密 DNS）。",
         "VPN 重连或断网保护拦截期间，例外网站仍可直接连接；其他流量照常被拦截。",
-        "规则的增删改即时生效。应用已缓存的地址可能要几分钟才切换。",
+        "规则的增删改即时生效；没能即时送达隧道扩展时，页面顶部会说明。应用已缓存的地址可能要几分钟才切换。",
         "HTTP/3（QUIC）会改用 TCP；公共 DNS、STUN 和查询 IP 的服务不能设为例外，也不会被例外规则带出 VPN。",
     ]
+}
+
+/// A rule change did not reach the running extension (`VPNController.exemptionsDeliveryDeferred`):
+/// the tunnel keeps the old rules until the next connection. Shown on 例外网络 and 例外规则, where
+/// rules are changed; links to 诊断 when the signature is why.
+struct ExemptionsDeferredCallout: View {
+    @EnvironmentObject private var vpn: VPNController
+    @Environment(AppRouter.self) private var router
+
+    var body: some View {
+        if SigningState.shared.blocksMessages {
+            Callout(VPNController.exemptionsDeferredNotice, tone: .warning, detail: "当前签名不允许应用与隧道扩展通信。",
+                    actionTitle: "查看诊断") {
+                router.open(.diagnostics)
+            }
+        } else {
+            Callout(VPNController.exemptionsDeferredNotice, tone: .warning, actionTitle: "知道了") {
+                vpn.dismissExemptionsDeferral()
+            }
+        }
+    }
 }

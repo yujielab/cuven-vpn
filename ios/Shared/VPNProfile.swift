@@ -9,8 +9,11 @@ enum TunnelConfiguration {
     /// Bundle identifier of the packet tunnel extension embedded in the app. It is read from the
     /// app bundle at run time, so a copy re-signed with other identifiers keeps working. Only the
     /// app uses it.
-    static let providerBundleIdentifier: String = packetTunnelIdentifier(in: .main)
+    static let providerBundleIdentifier: String = discoveredProviderBundleIdentifier
         ?? (Bundle.main.bundleIdentifier ?? "dev.cuven.vpn") + ".tunnel"
+    /// The extension's identifier as found in `PlugIns`; nil when `providerBundleIdentifier` is the
+    /// fallback (the app's identifier + ".tunnel"). The 诊断 page shows which one is in use.
+    static let discoveredProviderBundleIdentifier: String? = packetTunnelIdentifier(in: .main)
     /// The keychain access group the app and the tunnel share, without the signing team's prefix.
     /// project.yml declares it as `$(AppIdentifierPrefix)dev.cuven.vpn.shared`; see
     /// `KeychainCredential` for how the full group is found after re-signing.
@@ -28,6 +31,12 @@ enum TunnelConfiguration {
     /// Returns the bundle identifier of the first packet tunnel extension in the app's PlugIns
     /// folder, or nil when there is none.
     static func packetTunnelIdentifier(in app: Bundle) -> String? {
+        packetTunnelBundle(in: app)?.bundleIdentifier
+    }
+
+    /// The first packet tunnel extension with a bundle identifier in the app's PlugIns folder, in
+    /// name order, or nil when there is none. The 诊断 page reads its signature from it.
+    static func packetTunnelBundle(in app: Bundle) -> Bundle? {
         guard let plugIns = app.builtInPlugInsURL,
               let contents = try? FileManager.default.contentsOfDirectory(
                   at: plugIns, includingPropertiesForKeys: nil
@@ -37,9 +46,9 @@ enum TunnelConfiguration {
             guard let bundle = Bundle(url: url),
                   let info = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any],
                   (info["NSExtensionPointIdentifier"] as? String) == "com.apple.networkextension.packet-tunnel",
-                  let identifier = bundle.bundleIdentifier
+                  bundle.bundleIdentifier != nil
             else { continue }
-            return identifier
+            return bundle
         }
         return nil
     }

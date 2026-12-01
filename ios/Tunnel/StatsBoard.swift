@@ -102,4 +102,11 @@ final class StatsBoard: @unchecked Sendable {
         defer { lock.unlock() }
         return source
     }
+
+    /// The board's state for `cuven.ping`: no session, a session not connected (starting or
+    /// reconnecting), or a connected one.
+    var board: ExtensionPing.Board {
+        guard let source = current else { return .none }
+        return source.ready ? .ready : .starting
+    }
 }

@@ -88,9 +88,11 @@ extension VPNController {
         }
         switch status {
         case .connected:
-            let route = displayedServer?.protocolTitle ?? transport.title
-            return HeroState(title: "已连接", subtitle: "流量经 \(route) 加密传输", glyph: .done,
-                             pill: "受保护", tone: .success)
+            // Without an answer from the extension and with fallback saved, the protocol is unknown.
+            let subtitle = activeTransportUnknown
+                ? "流量经加密隧道传输，当前协议未知"
+                : "流量经 \(displayedServer?.protocolTitle ?? transport.title) 加密传输"
+            return HeroState(title: "已连接", subtitle: subtitle, glyph: .done, pill: "受保护", tone: .success)
         case .connecting:
             return HeroState(title: "正在连接", subtitle: "正在建立加密通道", glyph: .connecting,
                              pill: "连接中", tone: .neutral, halo: true)

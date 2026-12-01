@@ -161,7 +161,7 @@ extension VPNController {
         if let index = options.firstIndex(where: { $0.choice == .automatic }),
            automaticFallback && hasAlternateTransport, status == .connected,
            let active = displayedServer {
-            options[index].activeNote = "正在使用：\(active.protocolTitle)"
+            options[index].activeNote = "正在使用：\(activeTransportUnknown ? "未知" : active.protocolTitle)"
         }
         return options
     }

@@ -51,6 +51,8 @@ enum SettingsRoute: Hashable {
     case privacy
     case licenses
     case license(String)
+    /// 设置 › 关于 › 诊断.
+    case diagnostics
 }
 
 /// Navigation state shared by both shells (tab bar and floating rail), so folding, unfolding,
@@ -93,6 +95,16 @@ final class AppRouter: ObservableObject {
         var path = NavigationPath()
         path.append(route)
         settingsPath = path
+    }
+
+    /// Pushes a 设置 page on top of the current one while 设置 is selected, so back returns there;
+    /// from another destination it is `show`.
+    func open(_ route: SettingsRoute) {
+        guard selection == .settings else {
+            show(route)
+            return
+        }
+        settingsPath.append(route)
     }
 
     func popToRoot(_ destination: Destination) {

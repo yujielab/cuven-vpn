@@ -79,9 +79,15 @@ enum KeychainCredential {
         return group
     }
 
+    /// The tag `store` puts on every item (`kSecAttrLabel`): the bundle identifier of the app that
+    /// stored it. Another copy of Cuven Solomon installed under another identifier (a signing tool
+    /// can rename it) may share the access group, and its configuration, which this app cannot
+    /// see, still refers to its items; the cleanup at launch removes only this app's own.
+    static var ownerTag: String? { Bundle.main.bundleIdentifier }
+
     private static func add(_ credential: String, service: String, group: String) throws -> Data {
         let account = UUID().uuidString
-        let item: [String: Any] = [
+        var item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -90,6 +96,7 @@ enum KeychainCredential {
             kSecValueData as String: Data(credential.utf8),
             kSecReturnPersistentRef as String: true
         ]
+        if let ownerTag { item[kSecAttrLabel as String] = ownerTag }
         var result: CFTypeRef?
         let status = SecItemAdd(item as CFDictionary, &result)
         guard status == errSecSuccess else { throw CredentialError.keychain(status) }
@@ -124,10 +131,50 @@ enum KeychainCredential {
         SecItemDelete(query(for: reference) as CFDictionary)
     }
 
+    /// The access group the item is stored in, for 诊断; nil when it cannot be read. Reads the
+    /// item's attributes only, never the credential.
+    static func accessGroup(reference: Data) -> String? {
+        var query = query(for: reference)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let attributes = result as? [String: Any] else { return nil }
+        return attributes[kSecAttrAccessGroup as String] as? String
+    }
+
     /// Deletes every Cuven credential item in all access groups this process can reach, including
-    /// items orphaned by an earlier configuration.
+    /// items orphaned by an earlier configuration, and the items of another copy of Cuven Solomon
+    /// that shares a group (删除配置).
     static func removeAll() throws {
         try removeAll(service: service)
+    }
+
+    /// Deletes the Cuven credential items, in every access group this process can reach, whose
+    /// tag (`ownerTag` of the app that stored them; nil for an item saved before tags) `shouldRemove`
+    /// accepts. Reads attributes only, never a credential.
+    static func removeItems(where shouldRemove: (String?) -> Bool) throws {
+        try removeItems(service: service, where: shouldRemove)
+    }
+
+    /// Takes the service only so tests delete their own items, not Cuven's credentials.
+    static func removeItems(service: String, where shouldRemove: (String?) -> Bool) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return }
+        guard status == errSecSuccess else { throw CredentialError.keychain(status) }
+        guard let items = result as? [[String: Any]] else { return }
+        for item in items where shouldRemove(item[kSecAttrLabel as String] as? String) {
+            guard let reference = item[kSecValuePersistentRef as String] as? Data else { continue }
+            remove(reference: reference)
+        }
     }
 
     /// Takes the service only so tests delete their own items, not Cuven's credentials.

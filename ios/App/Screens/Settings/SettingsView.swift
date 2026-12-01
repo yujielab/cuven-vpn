@@ -356,6 +356,11 @@ struct SettingsView: View {
                     description: "Cuven Solomon 使用的开源组件及其许可证。",
                     value: SettingsRoute.licenses
                 )
+                SettingLinkRow(
+                    "诊断",
+                    description: "检查签名是否允许应用与隧道扩展通信，以及消息的结果。只在本机读取。",
+                    value: SettingsRoute.diagnostics
+                )
                 SettingRow("版本", chip: ValueChip(Self.versionText))
             }
         }
@@ -420,6 +425,8 @@ struct SettingsView: View {
             LicensesView()
         case .license(let module):
             LicenseDetailView(module: module)
+        case .diagnostics:
+            DiagnosticsView()
         }
     }
 }
