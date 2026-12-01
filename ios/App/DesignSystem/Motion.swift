@@ -61,7 +61,7 @@ enum Motion {
 /// Live numbers: tabular digits plus rolling digits on change (crossfade under Reduce Motion).
 private struct NumericTextModifier: ViewModifier {
     let value: Double?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -80,7 +80,7 @@ private struct NumericTextModifier: ViewModifier {
 private struct MotionAnimationModifier<V: Equatable>: ViewModifier {
     let animation: Animation
     let value: V
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     func body(content: Content) -> some View {
         content.animation(reduceMotion ? Motion.reduced : animation, value: value)

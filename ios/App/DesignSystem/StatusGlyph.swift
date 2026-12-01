@@ -58,7 +58,7 @@ struct StatusGlyph: View {
     let doneTint: Color?
     let drawDelay: Double
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     /// - Parameters:
     ///   - size: the square frame; the stroke width scales with it (1.5–5 pt).
@@ -85,8 +85,8 @@ struct StatusGlyph: View {
                          reduceMotion: reduceMotion)
                 .id(state.kind)
                 .transition(reduceMotion
-                            ? .opacity
-                            : .asymmetric(insertion: .identity, removal: .opacity))
+                            ? AnyTransition.opacity
+                            : AnyTransition.asymmetric(insertion: .identity, removal: .opacity))
         }
         .frame(width: size, height: size)
         .animation(reduceMotion ? Motion.reduced : GlyphTiming.outgoing, value: state.kind)
@@ -465,8 +465,8 @@ struct StatusGlyphHalo: View {
     let isActive: Bool
     let size: CGFloat
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.scenePhase) var scenePhase
 
     init(isActive: Bool, size: CGFloat) {
         self.isActive = isActive

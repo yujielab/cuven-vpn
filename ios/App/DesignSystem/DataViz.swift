@@ -193,7 +193,7 @@ struct StackedBar: View {
     private let height: CGFloat
     private let gap: CGFloat = 2
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     init(_ segments: [Segment], height: CGFloat = 12) {
         self.segments = segments
@@ -383,7 +383,7 @@ struct FlowDiagram: View {
     private let carrier: String
     private let postQuantum: Bool
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
 
     init(carrier: String, postQuantum: Bool) {
         self.carrier = carrier

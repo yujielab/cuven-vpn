@@ -36,7 +36,7 @@ private struct ProtectionChecklistRow: View {
     let item: ProtectionChecklist.Item
     let glyphDelay: Double
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
 
     var body: some View {
         // At large text sizes the pill goes under the text (same identity: the glyph keeps its

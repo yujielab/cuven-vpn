@@ -270,7 +270,7 @@ enum Elevation {
 
 private struct ElevationModifier: ViewModifier {
     let level: Elevation
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) var colorScheme
 
     func body(content: Content) -> some View {
         let dark = colorScheme == .dark
@@ -288,8 +288,8 @@ private struct ElevationModifier: ViewModifier {
 /// A 1 px separator (1.5 px with Increase Contrast).
 struct Hairline: View {
     var color: Color = CuvenColor.hairline
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) var displayScale
+    @Environment(\.colorSchemeContrast) var contrast
 
     var body: some View {
         Rectangle()
@@ -310,8 +310,8 @@ enum HairlineMetrics {
 private struct HairlineRing<S: InsettableShape>: ViewModifier {
     let shape: S
     var color: Color = CuvenColor.hairline
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) var displayScale
+    @Environment(\.colorSchemeContrast) var contrast
 
     func body(content: Content) -> some View {
         content.overlay {
@@ -377,11 +377,11 @@ private struct CuvenFontModifier: ViewModifier {
     let style: CuvenTextStyle
     let color: Color?
 
-    @ScaledMetric(relativeTo: .footnote) private var wordmarkSize: CGFloat = 13
-    @ScaledMetric(relativeTo: .largeTitle) private var displaySize: CGFloat = 44
-    @ScaledMetric(relativeTo: .largeTitle) private var metricXLSize: CGFloat = 40
-    @ScaledMetric(relativeTo: .title) private var metricLSize: CGFloat = 28
-    @ScaledMetric(relativeTo: .subheadline) private var metricUnitSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .footnote) var wordmarkSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .largeTitle) var displaySize: CGFloat = 44
+    @ScaledMetric(relativeTo: .largeTitle) var metricXLSize: CGFloat = 40
+    @ScaledMetric(relativeTo: .title) var metricLSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .subheadline) var metricUnitSize: CGFloat = 15
 
     func body(content: Content) -> some View {
         let styled = content
@@ -478,6 +478,12 @@ extension View {
     func cuvenIconColumn(nudge: CGFloat = 0) -> some View {
         frame(width: Keyline.iconColumn)
             .offset(x: nudge)
+    }
+
+    /// Latin all-caps text in a capsule (QUIC, TCP, IPv6) has no descenders and looks too high
+    /// when centered on its line box; this lowers it by half a point. Not for Chinese text.
+    func cuvenCapsNudge() -> some View {
+        offset(y: 0.5)
     }
 }
 

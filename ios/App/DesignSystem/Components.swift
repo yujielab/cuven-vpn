@@ -59,8 +59,8 @@ extension View {
 
 /// Draws hairlines between adjacent rows of the content and stops the row preference there.
 private struct RowSeparators: ViewModifier {
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) var displayScale
+    @Environment(\.colorSchemeContrast) var contrast
 
     func body(content: Content) -> some View {
         content
@@ -100,7 +100,7 @@ private struct RowAwareBody: ViewModifier {
     let horizontal: CGFloat
     let vertical: CGFloat
     let rowsVertical: CGFloat
-    @State private var hasRows = false
+    @State var hasRows = false
 
     func body(content: Content) -> some View {
         let insets = EdgeInsets(top: hasRows ? rowsVertical : vertical, leading: horizontal,
@@ -197,8 +197,8 @@ struct CardFooterStrip<Label: View, Content: View>: View {
     private let label: Label
     private let content: Content
 
-    @Environment(\.cuvenCardBodyInsets) private var bodyInsets
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.cuvenCardBodyInsets) var bodyInsets
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     init(isExpanded: Binding<Bool>, @ViewBuilder label: () -> Label, @ViewBuilder content: () -> Content) {
         _isExpanded = isExpanded
@@ -311,7 +311,7 @@ private struct SettingRowText: View {
     let badges: [Badge]
     let chip: ValueChip?
     let reason: String?
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isEnabled) var isEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
@@ -372,8 +372,8 @@ struct SettingRow<Control: View>: View {
     private let reason: String?
     private let control: Control
 
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isEnabled) var isEnabled
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
 
     init(_ title: String, description: String? = nil, badges: [Badge] = [], chip: ValueChip? = nil,
          reason: String? = nil, @ViewBuilder control: () -> Control) {
@@ -455,7 +455,7 @@ struct SettingLinkRow<Route: Hashable>: View {
     private let value: Route
     private let reason: String?
 
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isEnabled) var isEnabled
 
     init(_ title: String, description: String? = nil, badges: [Badge] = [], chip: ValueChip? = nil,
          value: Route, reason: String? = nil) {
@@ -713,7 +713,7 @@ private struct CalloutButtonStyle: ButtonStyle {
 /// content centered.
 struct DashedCard<Content: View>: View {
     private let content: Content
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isEnabled) var isEnabled
 
     init(@ViewBuilder content: () -> Content) {
         self.content = content()

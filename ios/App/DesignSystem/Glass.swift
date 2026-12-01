@@ -38,9 +38,9 @@ private struct CuvenGlassModifier<S: Shape>: ViewModifier {
 private struct GlassFallback<S: Shape>: ViewModifier {
     let shape: S
     let tint: Color?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
+    @Environment(\.displayScale) var displayScale
+    @Environment(\.colorSchemeContrast) var contrast
 
     func body(content: Content) -> some View {
         content
@@ -159,7 +159,7 @@ private struct SoftScrollEdgesModifier: ViewModifier {
 }
 
 private struct ScrollDepthModifier: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     func body(content: Content) -> some View {
         let enabled = !reduceMotion
@@ -255,8 +255,8 @@ private struct PrimaryButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let tint: Color
     let minHeight: CGFloat
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) var isEnabled
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var body: some View {
         let pressed = configuration.isPressed
@@ -294,8 +294,8 @@ struct CuvenOutlineButtonStyle: ButtonStyle {
 private struct OutlineButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let minHeight: CGFloat
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) var isEnabled
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var body: some View {
         let pressed = configuration.isPressed
@@ -329,8 +329,8 @@ private struct MaterialCapsuleButtonStyle: ButtonStyle {
 
 private struct MaterialCapsuleBody: View {
     let configuration: ButtonStyleConfiguration
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) var isEnabled
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var body: some View {
         let pressed = configuration.isPressed
@@ -378,7 +378,7 @@ struct CuvenRowButtonStyle: ButtonStyle {
 struct ProgressiveBlurEdge: View {
     let edge: VerticalEdge
     let height: CGFloat
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
 
     init(edge: VerticalEdge, height: CGFloat) {
         self.edge = edge
