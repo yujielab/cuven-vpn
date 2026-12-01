@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,12 +46,19 @@ const (
 	itestEchoPort = 7
 	// itestNumbered is the size of the numbered packets of itestTraffic.
 	itestNumbered = 128
+	// itestOneWayDelay is the forwarder's delay in each direction when a
+	// test asks for one.
+	itestOneWayDelay = 10 * time.Millisecond
 )
 
 // 1. HTTPS/3 at 强 with the neural shaper: a relay that grants level 2 sends
 // downstream cover, and the obfuscation owns the keepalives.
 func TestIntegrationStrongCover(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+	// Both ends skip cover while srtt > 1.5 × minRTT (SPEC4 §7.2). On bare
+	// loopback the RTT is a few hundred microseconds and its noise alone
+	// crosses that line, so this test gives the QUIC path a realistic RTT.
+	env.quic.delay.Store(int64(itestOneWayDelay))
 	neural, err := shaping.NewNeural()
 	if err != nil {
 		t.Fatal(err)
@@ -411,23 +419,76 @@ func (env *itestEnv) hasFreeSlot(ctx context.Context) func() bool {
 
 // itestForwarder relays UDP between clients and the relay, one upstream
 // socket per client address, so the relay sees QUIC migrations. While
-// blocked it drops every datagram in both directions.
+// blocked it drops every datagram in both directions. With a delay it holds
+// every datagram that long, in order.
 type itestForwarder struct {
 	front   *net.UDPConn
 	relay   *net.UDPAddr
 	blocked atomic.Bool
+	delay   atomic.Int64 // time.Duration in each direction; 0 forwards at once.
+	delayed chan itestDelayed
+	done    chan struct{}
 	mu      sync.Mutex
 	flows   map[netip.AddrPort]*net.UDPConn
 	closed  bool
 	workers sync.WaitGroup
 }
 
+// itestDelayed is a datagram the forwarder holds until at.
+type itestDelayed struct {
+	at     time.Time
+	packet []byte
+	write  func([]byte)
+}
+
 func itestForward(t *testing.T, front *net.UDPConn, relay netip.AddrPort) *itestForwarder {
 	t.Helper()
-	f := &itestForwarder{front: front, relay: net.UDPAddrFromAddrPort(relay), flows: make(map[netip.AddrPort]*net.UDPConn)}
+	f := &itestForwarder{
+		front:   front,
+		relay:   net.UDPAddrFromAddrPort(relay),
+		delayed: make(chan itestDelayed, 4096),
+		done:    make(chan struct{}),
+		flows:   make(map[netip.AddrPort]*net.UDPConn),
+	}
 	f.workers.Go(f.run)
+	f.workers.Go(f.runDelayed)
 	t.Cleanup(f.close)
 	return f
+}
+
+// send writes packet now, or after the delay; a full delay queue drops it.
+func (f *itestForwarder) send(packet []byte, write func([]byte)) {
+	delay := time.Duration(f.delay.Load())
+	if delay <= 0 {
+		write(packet)
+		return
+	}
+	select {
+	case f.delayed <- itestDelayed{at: time.Now().Add(delay), packet: slices.Clone(packet), write: write}:
+	default:
+	}
+}
+
+func (f *itestForwarder) runDelayed() {
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		var d itestDelayed
+		select {
+		case <-f.done:
+			return
+		case d = <-f.delayed:
+		}
+		if wait := time.Until(d.at); wait > 0 {
+			timer.Reset(wait)
+			select {
+			case <-f.done:
+				return
+			case <-timer.C:
+			}
+		}
+		d.write(d.packet)
+	}
 }
 
 func (f *itestForwarder) run() {
@@ -441,7 +502,7 @@ func (f *itestForwarder) run() {
 			continue
 		}
 		if upstream := f.flow(client); upstream != nil {
-			_, _ = upstream.Write(buf[:n])
+			f.send(buf[:n], func(packet []byte) { _, _ = upstream.Write(packet) })
 		}
 	}
 }
@@ -470,7 +531,7 @@ func (f *itestForwarder) flow(client netip.AddrPort) *net.UDPConn {
 			if err != nil || f.blocked.Load() {
 				continue
 			}
-			_, _ = f.front.WriteToUDPAddrPort(buf[:n], client)
+			f.send(buf[:n], func(packet []byte) { _, _ = f.front.WriteToUDPAddrPort(packet, client) })
 		}
 	})
 	return upstream
@@ -479,6 +540,7 @@ func (f *itestForwarder) flow(client netip.AddrPort) *net.UDPConn {
 func (f *itestForwarder) close() {
 	f.mu.Lock()
 	f.closed = true
+	close(f.done)
 	f.front.Close()
 	for _, upstream := range f.flows {
 		upstream.Close()
