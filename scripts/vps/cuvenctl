@@ -318,7 +318,7 @@ require_root() {
 
 require_installed() {
     load_settings || die "Cuven Solomon is not installed ($SETTINGS is missing); run cuven-install.sh first"
-    [[ -f $WG_CONF && -f $RELAY_KEYS && -f $CLIENTS ]] || die "the Cuven installation is incomplete; run cuven-install.sh again"
+    [[ -f $WG_CONF && -f $RELAY_KEYS && -f $CLIENTS ]] || die "the Cuven Solomon installation is incomplete; run cuven-install.sh again"
 }
 
 # lock serialises the commands that change the configuration with the

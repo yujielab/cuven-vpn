@@ -1,6 +1,6 @@
 # 实验性神经网络包长整形（shaping）
 
-`core/shaping` 为 Cuven v3 封装提供一个**实验性**的 `cuventransport.SizePolicy`：用一个很小的多层感知机为每个封装选择填充后的总长度。默认关闭，只在 Cuven WG 的智能模式里由用户单独开启。
+`core/shaping` 为 Cuven Solomon 的 v3 封装提供一个**实验性**的 `cuventransport.SizePolicy`：用一个很小的多层感知机为每个封装选择填充后的总长度。默认关闭，只在 Cuven Solomon 协议的智能模式里由用户单独开启。
 
 ## 它做什么，不做什么
 

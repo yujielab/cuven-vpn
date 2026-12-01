@@ -203,7 +203,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")
 	flags.IntVar(&opts.version, "envelope-version", int(cuventransport.Version3),
 		"envelope version; 1 and 2 are deprecated and allowed only for raw UDP serving old clients")
-	flags.BoolVar(&opts.https3, "https3", false, "serve Cuven v3 over HTTP/3 CONNECT-UDP")
+	flags.BoolVar(&opts.https3, "https3", false, "serve Cuven Solomon (envelope v3) over HTTP/3 CONNECT-UDP")
 	flags.StringVar(&opts.certificate, "tls-cert", "", "certificate chain PEM for HTTPS/3; written by -generate-cert, read by -print-pin")
 	flags.StringVar(&opts.privateKey, "tls-key", "", "certificate private key PEM for HTTPS/3; written by -generate-cert")
 	flags.StringVar(&opts.decoyURL, "decoy-url", "", "with -https3, reverse proxy other requests to this http or https origin")

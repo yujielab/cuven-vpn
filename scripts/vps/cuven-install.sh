@@ -492,7 +492,7 @@ fetch_artifacts() {
         fi
         base="https://github.com/$CUVEN_REPO/releases/download/$VERSION"
         mkdir "$WORK/download"
-        log "Downloading Cuven $VERSION (${needed[*]}) from $base"
+        log "Downloading Cuven Solomon $VERSION (${needed[*]}) from $base"
         download "$base/SHA256SUMS" "$WORK/download/SHA256SUMS" || die "could not download $base/SHA256SUMS"
         : >"$WORK/download/check"
         for asset in "${needed[@]}"; do
@@ -781,7 +781,7 @@ setup_wireguard() {
     lock_state
     if [[ -f $WG_CONF ]]; then
         if ! grep -q '^# Managed by Cuven' "$WG_CONF"; then
-            confirm "$WG_CONF exists and was not created by Cuven. Replace it (a copy is kept as $WG_CONF.orig)?" ||
+            confirm "$WG_CONF exists and was not created by Cuven Solomon. Replace it (a copy is kept as $WG_CONF.orig)?" ||
                 die "cancelled"
             cp -p "$WG_CONF" "$WG_CONF.orig"
         else
