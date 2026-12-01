@@ -132,6 +132,10 @@ func TestStatsWireSource(t *testing.T) {
 			Carrier: "https3", KeyExchange: "X25519",
 		}},
 	} {
+		// The fake transport counts no obfuscation or recovery.
+		test.want.PaddingBytesSent, test.want.PaddingBytesReceived = -1, -1
+		test.want.CoverBytesSent, test.want.CoverBytesReceived = -1, -1
+		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()

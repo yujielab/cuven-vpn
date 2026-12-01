@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"slices"
@@ -106,8 +107,18 @@ func TestHTTPS3RequestHeaders(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"Authorization", "Capsule-Protocol"}; !slices.Equal(names, want) {
+	if want := []string{"Authorization", "Capsule-Protocol", cuventransport.ClientHeader}; !slices.Equal(names, want) {
 		t.Fatalf("request headers %v, want %v", names, want)
+	}
+	// The feature header has a fixed length and carries the session ID
+	// and the requested cover level.
+	value := request.header.Get(cuventransport.ClientHeader)
+	features, ok := cuventransport.ParseClientFeatures(value)
+	if !ok || len(value) != 40 || features.SessionID == ([cuventransport.SessionIDSize]byte{}) || features.CoverLevel != 0 {
+		t.Fatalf("Cuven-Client %q parsed as %+v, %v", value, features, ok)
+	}
+	if !errors.Is(err, ErrRelayRejected) {
+		t.Fatalf("rejection %v does not wrap ErrRelayRejected", err)
 	}
 }
 
@@ -217,9 +228,7 @@ func TestHTTPS3LearnsDatagramLimit(t *testing.T) {
 	}
 	defer client.Close()
 
-	client.bind.mu.Lock()
-	carrier := client.bind.socket.relayCarrier.(*https3Carrier)
-	client.bind.mu.Unlock()
+	carrier := client.mgr.current.Load().conn.(*https3Carrier)
 	counter := &countingStream{}
 	carrier.writeMu.Lock()
 	counter.DatagramWriter = carrier.writer.stream

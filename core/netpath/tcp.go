@@ -4,19 +4,43 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"syscall"
 )
+
+// notSentLowat is the TCP_NOTSENT_LOWAT carrier sockets use.
+const notSentLowat = 16384
 
 // DialTCP connects to remote the way a browser does, with the socket bound to
 // hint's interface on Darwin, no TCP keep-alive probes (nothing is sent while
 // idle) and TCP_NOTSENT_LOWAT of 16 KiB where the system supports it.
-//
-// Step 0 stub: unit 1 replaces the body; the signature is fixed.
 func DialTCP(ctx context.Context, remote netip.AddrPort, hint Hint) (*net.TCPConn, error) {
-	_ = hint
-	dialer := net.Dialer{KeepAlive: -1}
-	conn, err := dialer.DialContext(ctx, "tcp", remote.String())
+	network := "tcp6"
+	if remote.Addr().Unmap().Is4() {
+		network = "tcp4"
+		remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
+	}
+	dial := func(bind bool) (net.Conn, error) {
+		dialer := net.Dialer{KeepAlive: -1}
+		dialer.Control = func(_, _ string, raw syscall.RawConn) error {
+			if bind {
+				if err := bindToInterface(raw, network == "tcp6", hint.Index); err != nil {
+					return err
+				}
+			}
+			setNotSentLowat(raw, notSentLowat)
+			return nil
+		}
+		return dialer.DialContext(ctx, network, remote.String())
+	}
+	bind := bindInterfaces && hint.Index > 0 && canBindInterface
+	conn, err := dial(bind)
+	if err != nil && bind && ctx.Err() == nil && unboundRetry(err) {
+		conn, err = dial(false)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return conn.(*net.TCPConn), nil
+	tcp := conn.(*net.TCPConn)
+	_ = tcp.SetNoDelay(true)
+	return tcp, nil
 }

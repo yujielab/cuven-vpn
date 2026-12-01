@@ -178,19 +178,22 @@ func startHY2TestServer(t *testing.T) hy2TestServer {
 	}
 }
 
-// A HY2 server that disappears without closing the QUIC connection makes
-// ReadBatch fail within the QUIC idle timeout, the signal the tunnel
-// provider reconnects on. Until then, keep-alive acknowledgments keep
-// IdleSeconds near zero on an idle tunnel.
+// A HY2 server that disappears without closing the QUIC connection ends the
+// connection within the QUIC idle timeout. The session then reconnects, and
+// when that fails for the outage budget (20 s while a network is usable)
+// ReadBatch fails, the signal the tunnel provider reconnects on. Until then,
+// keep-alive acknowledgments keep IdleSeconds near zero on an idle tunnel.
 func TestHY2DeadServerFailsReadBatch(t *testing.T) {
 	const idleTimeout = time.Second
+	const outage = 20 * time.Second
 	server := startHY2TestServer(t)
-	restore := dialHY2
-	dialHY2 = func(ctx context.Context, cfg hy2.Config) (*hy2.Client, error) {
+	restore := dialHY2Session
+	dialHY2Session = func(ctx context.Context, cfg hy2.Config) (*hy2.Session, error) {
 		cfg.MaxIdleTimeout, cfg.KeepAlivePeriod = idleTimeout, 200*time.Millisecond
-		return hy2.Dial(ctx, cfg)
+		cfg.Obfuscation = 0
+		return hy2.DialSession(ctx, cfg)
 	}
-	t.Cleanup(func() { dialHY2 = restore })
+	t.Cleanup(func() { dialHY2Session = restore })
 	shortenReceiveSampling(t, 50*time.Millisecond)
 
 	engine := NewEngine()
@@ -217,11 +220,11 @@ func TestHY2DeadServerFailsReadBatch(t *testing.T) {
 		if err == nil {
 			t.Fatal("ReadBatch returned a batch from a dead server")
 		}
-		if elapsed > 3*idleTimeout {
-			t.Fatalf("ReadBatch failed %v after the server died, want about %v", elapsed, idleTimeout)
+		if elapsed > 3*idleTimeout+outage {
+			t.Fatalf("ReadBatch failed %v after the server died, want about %v", elapsed, idleTimeout+outage)
 		}
 		t.Logf("ReadBatch failed %v after the server died: %v", elapsed.Round(time.Millisecond), err)
-	case <-time.After(15 * time.Second):
+	case <-time.After(2*outage + 15*time.Second):
 		t.Fatal("ReadBatch stayed blocked after the server died")
 	}
 	if idle := engine.IdleSeconds(); idle != -1 {
