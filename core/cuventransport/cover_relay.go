@@ -25,7 +25,7 @@ type coverOutput interface {
 	// maxDataLen is the largest dataLen sendCover sends now.
 	maxDataLen() int
 	// busy reports congestion: data waiting to be written, or a smoothed RTT
-	// above 1.5 times the minimum RTT.
+	// above 1.5 times the minimum RTT and at least cover.CongestionFloor above it.
 	busy() bool
 }
 

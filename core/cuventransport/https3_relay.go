@@ -17,6 +17,8 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
 )
 
 const (
@@ -587,7 +589,7 @@ func (c *h3EnvelopeConn) maxEnvelope() int { return c.writer.maxEnvelope(time.No
 
 func (c *h3EnvelopeConn) busy() bool {
 	stats := c.conn.ConnectionStats()
-	return stats.MinRTT > 0 && 2*stats.SmoothedRTT > 3*stats.MinRTT
+	return cover.Congested(stats.SmoothedRTT, stats.MinRTT)
 }
 
 func (c *h3EnvelopeConn) close() { c.reject(http3.ErrCodeNoError) }

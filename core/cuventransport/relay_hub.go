@@ -126,7 +126,7 @@ type envelopeConn interface {
 	// path.
 	maxEnvelope() int
 	// busy reports data waiting to be written, or a smoothed RTT above 1.5
-	// times the minimum RTT.
+	// times the minimum RTT and at least cover.CongestionFloor above it.
 	busy() bool
 	// close closes the carrier's connection: the QUIC connection or the TCP
 	// connection. It is idempotent.

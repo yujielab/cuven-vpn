@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/http3"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
 )
 
 const (
@@ -205,7 +207,7 @@ func (c *h2EnvelopeConn) busy() bool {
 		c.minRTT.Store(int64(srtt))
 		minRTT = srtt
 	}
-	return 2*srtt > 3*minRTT
+	return cover.Congested(srtt, minRTT)
 }
 
 func (c *h2EnvelopeConn) close() {
