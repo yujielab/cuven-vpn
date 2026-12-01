@@ -112,27 +112,61 @@ struct ScannedConfiguration {
     static func parse(_ text: String) throws -> ScannedConfiguration {
         let code = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if code.utf8.starts(with: CuvenPayload.prefix.utf8) {
-            let payload = try CuvenPayload.decode(code)
-            let server = ServerDetails(
-                transport: .cuvenWG, name: payload.name, host: payload.host, port: payload.port,
-                serverName: payload.serverName, certificatePin: payload.certificatePin,
-                wireGuard: WireGuardProfile(
-                    tunnelAddresses: payload.tunnelAddresses, peerPublicKey: payload.peerPublicKey
-                ),
-                https3: true
-            )
-            let credential = try WireGuardCredential(
-                privateKey: payload.privateKey, relayKey: payload.relayKey, presharedKey: payload.presharedKey
-            ).encoded()
-            _ = try server.defaultProfile()
-            return ScannedConfiguration(server: server, credential: credential)
+            return try ScannedConfiguration(payload: CuvenPayload.decode(code))
         }
+        return try parseLink(code)
+    }
+}
+
+// In an extension, so the memberwise initializer stays.
+extension ScannedConfiguration {
+    /// The profile a `wg` code describes.
+    fileprivate init(payload: CuvenPayload) throws {
+        let server = ServerDetails(
+            transport: .cuvenWG, name: payload.name, host: payload.host, port: payload.port,
+            serverName: payload.serverName, certificatePin: payload.certificatePin,
+            wireGuard: WireGuardProfile(
+                tunnelAddresses: payload.tunnelAddresses, peerPublicKey: payload.peerPublicKey
+            ),
+            https3: true
+        )
+        let credential = try WireGuardCredential(
+            privateKey: payload.privateKey, relayKey: payload.relayKey, presharedKey: payload.presharedKey
+        ).encoded()
+        _ = try server.defaultProfile()
+        self.init(server: server, credential: credential)
+    }
+
+    /// A `hysteria2://` or `hy2://` link, already trimmed.
+    fileprivate static func parseLink(_ code: String) throws -> ScannedConfiguration {
         let scheme = code.prefix(while: { $0 != ":" }).lowercased()
         if scheme == "hysteria2" || scheme == "hy2" {
             let result = try VPNProfile.importURI(code)
             return ScannedConfiguration(server: ServerDetails(profile: result.profile), credential: result.credential)
         }
         throw CuvenPayloadError.notCuven
+    }
+}
+
+/// What a scan produced.
+enum ScannedCode {
+    /// A `wg` code or an HY2 link, as `ScannedConfiguration.parse` reads it.
+    case configuration(ScannedConfiguration)
+    /// A multi-device code: the device registers itself before anything can be saved.
+    case multiDevice(MultiDeviceCode)
+
+    /// Trims whitespace as `ScannedConfiguration.parse` does; `CUVEN1:` texts of either kind via
+    /// `CuvenPayload.decodeAny`, `hysteria2://` and `hy2://` via `VPNProfile.importURI`. Errors
+    /// never contain the text.
+    static func parse(_ text: String) throws -> ScannedCode {
+        let code = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard code.utf8.starts(with: CuvenPayload.prefix.utf8) else {
+            return .configuration(try ScannedConfiguration.parseLink(code))
+        }
+        switch try CuvenPayload.decodeAny(code) {
+        case .wireGuard(let payload): return .configuration(try ScannedConfiguration(payload: payload))
+        case .multiDevice(let multiDevice): return .multiDevice(multiDevice)
+        }
     }
 }
 

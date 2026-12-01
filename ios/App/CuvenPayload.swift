@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// A Cuven WG configuration read from a `CUVEN1:` QR code.
 ///
@@ -6,8 +11,11 @@ import Foundation
 /// 2048 bytes in all. The format and its checks match the Go package `core/cuvenpayload`:
 /// decoding rejects anything else, including padding, duplicate or unknown keys and values of
 /// the wrong type. Error messages never contain the text, because it carries private keys.
+///
+/// The same format carries a second kind, `"t":"enroll"`: a multi-device code (`MultiDeviceCode`),
+/// which `decodeAny(_:)` reads.
 struct CuvenPayload: Equatable, Sendable {
-    /// The JSON keys, in the order the encoder writes them.
+    /// The JSON keys of both kinds, in the order the encoder writes them.
     enum Field: String, CaseIterable, Sendable {
         case version = "v"
         case kind = "t"
@@ -16,6 +24,7 @@ struct CuvenPayload: Equatable, Sendable {
         case port = "p"
         case serverName = "sni"
         case certificatePin = "pin"
+        /// The client private key of a `wg` code; the code secret of an `enroll` code.
         case privateKey = "k"
         case peerPublicKey = "pk"
         case presharedKey = "psk"
@@ -40,6 +49,20 @@ struct CuvenPayload: Equatable, Sendable {
         }
     }
 
+    /// The kinds of code, by their `t` value.
+    enum Kind: String, Sendable {
+        case wireGuard = "wg"
+        case multiDevice = "enroll"
+
+        /// The keys a code of this kind may contain.
+        var fields: Set<Field> {
+            switch self {
+            case .wireGuard: Set(Field.allCases)
+            case .multiDevice: Set(Field.allCases).subtracting([.presharedKey, .relayKey, .tunnelAddresses])
+            }
+        }
+    }
+
     static let prefix = "CUVEN1:"
     static let maximumLength = 2048
 
@@ -58,7 +81,25 @@ struct CuvenPayload: Equatable, Sendable {
     let relayKey: String
     let tunnelAddresses: [String]
 
+    /// Decodes a `wg` code. Any other kind, a multi-device code included, throws `.unsupportedKind`.
     static func decode(_ text: String) throws -> CuvenPayload {
+        let (fields, kind) = try decodeFields(text)
+        guard kind == .wireGuard else { throw CuvenPayloadError.unsupportedKind }
+        return try CuvenPayload(fields: fields)
+    }
+
+    /// Decodes either kind, in the order of the Go decoder: the text, one flat JSON object of
+    /// known keys, `v`, `t`, the key set of that kind, then the fields.
+    static func decodeAny(_ text: String) throws -> DecodedCuvenCode {
+        let (fields, kind) = try decodeFields(text)
+        switch kind {
+        case .wireGuard: return .wireGuard(try CuvenPayload(fields: fields))
+        case .multiDevice: return .multiDevice(try MultiDeviceCode(fields: fields))
+        }
+    }
+
+    /// The steps both kinds share, up to the key set of the kind.
+    private static func decodeFields(_ text: String) throws -> (PayloadFields, Kind) {
         let bytes = Array(text.utf8)
         guard bytes.count <= maximumLength else { throw CuvenPayloadError.tooLong }
         let prefixBytes = Array(prefix.utf8)
@@ -69,60 +110,34 @@ struct CuvenPayload: Equatable, Sendable {
         guard json.allSatisfy({ $0 < 0x80 }) else { throw CuvenPayloadError.encoding }
         var parser = PayloadJSONParser(json)
         let object = try parser.parseObject()
-        let known = Set(Field.allCases.map(\.rawValue))
-        guard object.keys.allSatisfy({ known.contains($0) }) else { throw CuvenPayloadError.format }
-        return try CuvenPayload(fields: object)
+        // Keys that no kind knows are refused first, as in the Go decoder.
+        let present = try object.keys.map { key in
+            guard let field = Field(rawValue: key) else { throw CuvenPayloadError.format }
+            return field
+        }
+        let fields = PayloadFields(values: object)
+        guard case .integer(1)? = fields[.version] else { throw CuvenPayloadError.unsupportedVersion }
+        guard case .string(let kindName)? = fields[.kind], let kind = Kind(rawValue: kindName) else {
+            throw CuvenPayloadError.unsupportedKind
+        }
+        guard present.allSatisfy(kind.fields.contains) else { throw CuvenPayloadError.format }
+        return (fields, kind)
     }
 
-    private init(fields: [String: PayloadJSONParser.Value]) throws {
-        func value(_ field: Field) -> PayloadJSONParser.Value? { fields[field.rawValue] }
-        func string(_ field: Field) throws -> String? {
-            switch value(field) {
-            case nil: return nil
-            case .string(let text)?: return text
-            default: throw CuvenPayloadError.field(field)
-            }
-        }
-        func required(_ field: Field) throws -> String {
-            guard let text = try string(field) else { throw CuvenPayloadError.field(field) }
-            return text
-        }
-        func optionalKey(_ field: Field) throws -> String? {
-            guard let text = try string(field) else { return nil }
-            guard Self.isKey(text) else { throw CuvenPayloadError.field(field) }
-            return text
-        }
-        func key(_ field: Field) throws -> String {
-            guard let text = try optionalKey(field) else { throw CuvenPayloadError.field(field) }
-            return text
-        }
+    private init(fields: PayloadFields) throws {
+        let server = try fields.server()
+        name = server.name
+        host = server.host
+        port = server.port
+        serverName = server.serverName
+        certificatePin = server.certificatePin
 
-        guard case .integer(1)? = value(.version) else { throw CuvenPayloadError.unsupportedVersion }
-        guard case .string("wg")? = value(.kind) else { throw CuvenPayloadError.unsupportedKind }
+        privateKey = try fields.key(.privateKey)
+        peerPublicKey = try fields.key(.peerPublicKey)
+        presharedKey = try fields.optionalKey(.presharedKey)
+        relayKey = try fields.key(.relayKey)
 
-        name = try string(.name)
-        if let name, !VPNProfile.isName(name) { throw CuvenPayloadError.field(.name) }
-
-        host = try required(.host)
-        guard VPNProfile.isIP(host) else { throw CuvenPayloadError.field(.host) }
-
-        guard case .integer(let port)? = value(.port), (1...65535).contains(port) else {
-            throw CuvenPayloadError.field(.port)
-        }
-        self.port = port
-
-        serverName = try string(.serverName)
-        if let serverName, !Self.isServerName(serverName) { throw CuvenPayloadError.field(.serverName) }
-        certificatePin = try string(.certificatePin)
-        if let certificatePin, !Self.isPin(certificatePin) { throw CuvenPayloadError.field(.certificatePin) }
-        guard serverName != nil || certificatePin != nil else { throw CuvenPayloadError.noCertificate }
-
-        privateKey = try key(.privateKey)
-        peerPublicKey = try key(.peerPublicKey)
-        presharedKey = try optionalKey(.presharedKey)
-        relayKey = try key(.relayKey)
-
-        guard case .strings(let addresses)? = value(.tunnelAddresses),
+        guard case .strings(let addresses)? = fields[.tunnelAddresses],
               addresses.allSatisfy(Self.hasCanonicalPrefixLength),
               (try? WireGuardProfile(tunnelAddresses: addresses, peerPublicKey: peerPublicKey).validated()) != nil
         else { throw CuvenPayloadError.field(.tunnelAddresses) }
@@ -153,6 +168,50 @@ struct CuvenPayload: Equatable, Sendable {
     /// 64 lowercase hexadecimal digits.
     static func isPin(_ pin: String) -> Bool {
         pin.utf8.count == 64 && pin.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    /// A single-host tunnel address as the server writes it: "a.b.c.d/32", or an IPv6 address
+    /// with "/128" in the canonical form of RFC 5952 (as Go's netip prints it). IPv4-mapped IPv6
+    /// addresses are refused. A `wg` code allows other prefix lengths; a registration does not.
+    static func isTunnelAddress(_ address: String) -> Bool {
+        let parts = address.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let host = String(parts[0])
+        guard VPNProfile.isIP(host) else { return false }
+        guard host.contains(":") else { return parts[1] == "32" }
+        guard parts[1] == "128" else { return false }
+        var address6 = in6_addr()
+        guard host.withCString({ inet_pton(AF_INET6, $0, &address6) }) == 1 else { return false }
+        let bytes = withUnsafeBytes(of: &address6) { Array($0) }
+        let mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
+        return !mapped && canonicalIPv6(bytes) == host
+    }
+
+    /// RFC 5952 text of 16 bytes: lowercase hex groups without leading zeros, and the first
+    /// longest run of at least two zero groups written as "::".
+    private static func canonicalIPv6(_ bytes: [UInt8]) -> String {
+        let groups = (0..<8).map { UInt16(bytes[2 * $0]) << 8 | UInt16(bytes[2 * $0 + 1]) }
+        var runStart = -1
+        var runLength = 1
+        var index = 0
+        while index < groups.count {
+            guard groups[index] == 0 else {
+                index += 1
+                continue
+            }
+            var end = index
+            while end < groups.count && groups[end] == 0 { end += 1 }
+            if end - index > runLength {
+                runStart = index
+                runLength = end - index
+            }
+            index = end
+        }
+        func text(_ range: Range<Int>) -> String {
+            groups[range].map { String($0, radix: 16) }.joined(separator: ":")
+        }
+        guard runStart >= 0 else { return text(0..<8) }
+        return text(0..<runStart) + "::" + text((runStart + runLength)..<8)
     }
 
     /// The prefix length after "/" is written in plain decimal digits without a leading zero, so
@@ -193,6 +252,44 @@ struct CuvenPayload: Equatable, Sendable {
     }
 }
 
+/// A decoded multi-device code (`CUVEN1`, "t":"enroll"). `codeSecret` is never shown, logged or stored.
+struct MultiDeviceCode: Equatable, Sendable {
+    let name: String?
+    let host: String
+    let port: Int
+    let serverName: String?
+    let certificatePin: String?
+    let peerPublicKey: String   // canonical base64 of 32 bytes
+    let codeSecret: Data        // 32 bytes, not all zero
+
+    fileprivate init(fields: PayloadFields) throws {
+        let server = try fields.server()
+        name = server.name
+        host = server.host
+        port = server.port
+        serverName = server.serverName
+        certificatePin = server.certificatePin
+
+        let secret: String?
+        do {
+            secret = try fields.string(.privateKey)
+        } catch {
+            throw CuvenPayloadError.codeSecret
+        }
+        guard let secret, CuvenPayload.isKey(secret), let bytes = Data(base64Encoded: secret) else {
+            throw CuvenPayloadError.codeSecret
+        }
+        peerPublicKey = try fields.key(.peerPublicKey)
+        codeSecret = bytes
+    }
+}
+
+/// What a `CUVEN1:` text holds.
+enum DecodedCuvenCode: Equatable, Sendable {
+    case wireGuard(CuvenPayload)
+    case multiDevice(MultiDeviceCode)
+}
+
 enum CuvenPayloadError: LocalizedError, Equatable {
     case notCuven
     case tooLong
@@ -202,6 +299,8 @@ enum CuvenPayloadError: LocalizedError, Equatable {
     case unsupportedKind
     case field(CuvenPayload.Field)
     case noCertificate
+    /// The code secret of a multi-device code.
+    case codeSecret
 
     var errorDescription: String? {
         switch self {
@@ -212,7 +311,63 @@ enum CuvenPayloadError: LocalizedError, Equatable {
         case .unsupportedKind: "二维码中的服务器类型不受支持，请更新 Cuven Solomon。"
         case .field(let field): "二维码中的\(field.title)无效。"
         case .noCertificate: "二维码缺少证书域名或证书指纹。"
+        case .codeSecret: "二维码中的登记密钥无效。"
         }
+    }
+}
+
+/// The members of a decoded object, with the reads both kinds share. A value of the wrong JSON
+/// type is an invalid field.
+private struct PayloadFields {
+    let values: [String: PayloadJSONParser.Value]
+
+    subscript(field: CuvenPayload.Field) -> PayloadJSONParser.Value? { values[field.rawValue] }
+
+    func string(_ field: CuvenPayload.Field) throws -> String? {
+        switch self[field] {
+        case nil: return nil
+        case .string(let text)?: return text
+        default: throw CuvenPayloadError.field(field)
+        }
+    }
+
+    func required(_ field: CuvenPayload.Field) throws -> String {
+        guard let text = try string(field) else { throw CuvenPayloadError.field(field) }
+        return text
+    }
+
+    func optionalKey(_ field: CuvenPayload.Field) throws -> String? {
+        guard let text = try string(field) else { return nil }
+        guard CuvenPayload.isKey(text) else { throw CuvenPayloadError.field(field) }
+        return text
+    }
+
+    func key(_ field: CuvenPayload.Field) throws -> String {
+        guard let text = try optionalKey(field) else { throw CuvenPayloadError.field(field) }
+        return text
+    }
+
+    /// The server fields both kinds share, checked in this order: name, host, port, server name,
+    /// pin, and that a server name or a pin is present.
+    func server() throws -> (name: String?, host: String, port: Int, serverName: String?, certificatePin: String?) {
+        let name = try string(.name)
+        if let name, !VPNProfile.isName(name) { throw CuvenPayloadError.field(.name) }
+
+        let host = try required(.host)
+        guard VPNProfile.isIP(host) else { throw CuvenPayloadError.field(.host) }
+
+        guard case .integer(let port)? = self[.port], (1...65535).contains(port) else {
+            throw CuvenPayloadError.field(.port)
+        }
+
+        let serverName = try string(.serverName)
+        if let serverName, !CuvenPayload.isServerName(serverName) { throw CuvenPayloadError.field(.serverName) }
+        let certificatePin = try string(.certificatePin)
+        if let certificatePin, !CuvenPayload.isPin(certificatePin) {
+            throw CuvenPayloadError.field(.certificatePin)
+        }
+        guard serverName != nil || certificatePin != nil else { throw CuvenPayloadError.noCertificate }
+        return (name, host, port, serverName, certificatePin)
     }
 }
 

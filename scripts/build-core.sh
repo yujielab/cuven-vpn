@@ -4,7 +4,7 @@ set -euo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "$(uname -s)" != Darwin ]]; then
-    echo "Building CuvenCore.xcframework requires macOS with Xcode." >&2
+    echo "Building CuvenCore.xcframework and CuvenEnroll.xcframework requires macOS with Xcode." >&2
     exit 1
 fi
 
@@ -45,10 +45,17 @@ go install -mod=vendor golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/
 # go.sum (-mod=mod adds about 100 lines to go.sum on `go list -m all`).
 go mod download
 go mod verify
+# CuvenCore (./mobile) goes into the tunnel extension. CuvenEnroll (./mobileenroll), the
+# device registration client of multi-device codes, goes into the app only. Both are bound with
+# the same flags, and both are built before either replaces its copy in Vendor/.
 GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
     -o "$build_dir/CuvenCore.xcframework" ./mobile
+GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
+    -o "$build_dir/CuvenEnroll.xcframework" ./mobileenroll
 
-framework="$vendor_dir/CuvenCore.xcframework"
-rm -rf "$framework"
-mv "$build_dir/CuvenCore.xcframework" "$framework"
-echo "Built $framework"
+for name in CuvenCore CuvenEnroll; do
+    framework="$vendor_dir/$name.xcframework"
+    rm -rf "$framework"
+    mv "$build_dir/$name.xcframework" "$framework"
+    echo "Built $framework"
+done
