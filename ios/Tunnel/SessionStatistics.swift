@@ -48,7 +48,14 @@ extension CoreStatsValues {
             smoothedRTTMillis: stats.smoothedRTTMillis,
             minRTTMillis: stats.minRTTMillis,
             carrier: stats.carrier,
-            keyExchange: stats.keyExchange
+            keyExchange: stats.keyExchange,
+            paddingBytesSent: stats.paddingBytesSent,
+            paddingBytesReceived: stats.paddingBytesReceived,
+            coverBytesSent: stats.coverBytesSent,
+            coverBytesReceived: stats.coverBytesReceived,
+            carrierReconnects: stats.carrierReconnects,
+            pathMigrations: stats.pathMigrations,
+            carrierFallbacks: stats.carrierFallbacks
         )
     }
 }

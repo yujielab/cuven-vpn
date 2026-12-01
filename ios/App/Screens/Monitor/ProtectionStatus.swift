@@ -84,7 +84,7 @@ enum ProtectionStatus {
         rows.append(dns(https: p.dns == "https"))
         rows.append(postQuantum(p.postQuantum, keyExchange: keyExchange))
         if let obfuscation = p.obfuscation {
-            rows.append(obfuscationRow(obfuscation, relayCover: p.relayCover))
+            rows.append(obfuscationRow(obfuscation, transport: transport, relayCover: p.relayCover))
         }
         rows.append(ipv6(includeAllNetworks: p.includeAllNetworks, ipv6: p.ipv6))
         let enabled = rows.filter { $0.level == .on }.count
@@ -97,8 +97,8 @@ enum ProtectionStatus {
         configured(ConfiguredProtection(profile), obfuscationTitle: obfuscationTitle)
     }
 
-    /// What a configuration will enforce at the next connection. `obfuscationTitle` is nil in
-    /// phase 1, which hides that row.
+    /// What a configuration will enforce at the next connection. `obfuscationTitle` is the
+    /// profile's `ObfuscationLevel.title`; nil hides that row.
     static func configured(_ c: ConfiguredProtection, obfuscationTitle: String?) -> ProtectionSummary {
         var rows: [ProtectionRow] = []
         rows.append(killSwitch(alwaysOn: c.alwaysOn, reconnecting: false))
@@ -174,26 +174,35 @@ enum ProtectionStatus {
         }
     }
 
-    /// Phase 2: the level the extension reports, and whether the server sends cover traffic
-    /// (`relayCover` absent counts as none).
-    private static func obfuscationRow(_ level: String, relayCover: Int64?) -> ProtectionRow {
-        let title: String
-        switch level {
-        case "balanced": title = "平衡"
-        case "strong": title = "强"
-        case "off":
-            return ProtectionRow(kind: .obfuscation, title: "流量混淆", detail: "未加入掩护流量", pill: "关闭",
-                                 level: .off)
-        default:
-            return ProtectionRow(kind: .obfuscation, title: "流量混淆", detail: "此版本无法显示该级别", pill: "—",
+    /// The effective level the extension reports (strong runs as balanced in Low Data Mode), and
+    /// the level the server granted on the current connection (SPEC4 §8.2). Hysteria 2 only
+    /// randomizes its keepalives. `relayCover` is nil while no engine runs, which says nothing
+    /// about the server yet.
+    private static func obfuscationRow(_ level: String, transport: String, relayCover: Int64?) -> ProtectionRow {
+        let title = "流量混淆"
+        guard let value = ObfuscationLevel(rawValue: level) else {
+            return ProtectionRow(kind: .obfuscation, title: title, detail: "此版本无法显示该级别", pill: "—",
                                  level: .unavailable)
         }
-        if (relayCover ?? 0) >= 1 {
-            return ProtectionRow(kind: .obfuscation, title: "流量混淆", detail: "掩护流量和随机时序，上下行",
-                                 pill: title, level: .on)
+        if value == .off {
+            return ProtectionRow(kind: .obfuscation, title: title, detail: "固定保活间隔，未加入掩护流量",
+                                 pill: value.title, level: .off)
         }
-        return ProtectionRow(kind: .obfuscation, title: "流量混淆", detail: "Hysteria 2 或未升级的服务器只能混淆上行",
-                             pill: "仅上行", level: .partial)
+        if transport == VPNTransport.hy2.rawValue {
+            // Not a fault the user can fix: cover traffic does not apply to Hysteria 2.
+            return ProtectionRow(kind: .obfuscation, title: title, detail: "Hysteria 2：仅随机保活", pill: "仅保活",
+                                 level: .unavailable)
+        }
+        guard let relayCover else {
+            return ProtectionRow(kind: .obfuscation, title: title, detail: "连接后显示服务器是否加入下行掩护流量",
+                                 pill: value.title, level: .unavailable)
+        }
+        if relayCover >= 1 {
+            return ProtectionRow(kind: .obfuscation, title: title, detail: "掩护流量和随机时序，上下行",
+                                 pill: value.title, level: .on)
+        }
+        return ProtectionRow(kind: .obfuscation, title: title, detail: "服务器未升级：仅上行混淆", pill: "仅上行",
+                             level: .partial)
     }
 
     private static func ipv6(includeAllNetworks: Bool, ipv6: String) -> ProtectionRow {

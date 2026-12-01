@@ -9,8 +9,8 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
     case automatic
     /// Cuven Solomon over the HTTPS/3 carrier.
     case cuvenHTTPS3
-    /// Cuven Solomon over TCP. Reserved: the TCP carrier is not available yet, so it is never
-    /// listed and cannot be selected.
+    /// Cuven Solomon over TCP. Never listed and cannot be selected: the core falls back to the
+    /// TCP carrier by itself (`CoreFeatures.tcpFallback`), and a manual carrier choice was cut.
     case cuvenTCP
     /// Cuven Solomon over plain UDP, as saved by an early version.
     case cuvenLegacyUDP
@@ -44,7 +44,9 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
         case .automatic:
             "保存了两种协议时，从当前首选协议开始；所在网络阻断它时自动切换到另一种。"
         case .cuvenHTTPS3:
-            "WireGuard 经 HTTP/3（QUIC）传输，速度和稳定性最好。需要网络允许 UDP。"
+            CoreFeatures.tcpFallback
+                ? "先用 HTTP/3（QUIC）；网络阻断或限制 UDP 时自动改用 TCP 443 上的 TLS。"
+                : "WireGuard 经 HTTP/3（QUIC）传输，速度和稳定性最好。需要网络允许 UDP。"
         case .cuvenTCP:
             "经 TCP 443 上的 TLS 传输，适合阻断或限速 UDP 的网络，速度较慢。"
         case .cuvenLegacyUDP:
@@ -85,7 +87,7 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
     /// 1. automatic fallback is on and usable → automatic;
     /// 2. no primary → automatic (nothing concrete to select);
     /// 3. otherwise the primary's concrete choice.
-    /// The TCP carrier is not available yet, so a carrier lock never decides the choice.
+    /// The core picks the TCP carrier by itself, so the carrier never decides the choice.
     static func derive(primary: VPNTransport?, https3: Bool, fallbackActive: Bool) -> ProtocolChoice {
         if fallbackActive { return .automatic }
         guard let primary else { return .automatic }
