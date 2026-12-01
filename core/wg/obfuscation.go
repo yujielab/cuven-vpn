@@ -476,7 +476,7 @@ func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams) {
 	}
 	// Congestion signals are read only when cover is due.
 	st := o.link.stats()
-	if st.queued || (st.minRTT > 0 && 2*st.srtt > 3*st.minRTT) {
+	if st.queued || cover.Congested(st.srtt, st.minRTT) {
 		return
 	}
 	maxData := o.link.maxDataLen()

@@ -54,11 +54,20 @@ const (
 // 1. HTTPS/3 at 强 with the neural shaper: a relay that grants level 2 sends
 // downstream cover, and the obfuscation owns the keepalives.
 func TestIntegrationStrongCover(t *testing.T) {
+	// Both ends skip cover while the path is congested (SPEC4 §7.2,
+	// cover.Congested). Bare loopback, whose RTT jitter is large relative to
+	// its few-hundred-microsecond RTT, must not count as congested; a path
+	// with a realistic RTT must not either.
+	for _, delay := range []time.Duration{0, itestOneWayDelay} {
+		t.Run(fmt.Sprintf("one-way delay %v", delay), func(t *testing.T) {
+			itestStrongCover(t, delay)
+		})
+	}
+}
+
+func itestStrongCover(t *testing.T, delay time.Duration) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{MaxCoverLevel: 2})
-	// Both ends skip cover while srtt > 1.5 × minRTT (SPEC4 §7.2). On bare
-	// loopback the RTT is a few hundred microseconds and its noise alone
-	// crosses that line, so this test gives the QUIC path a realistic RTT.
-	env.quic.delay.Store(int64(itestOneWayDelay))
+	env.quic.delay.Store(int64(delay))
 	neural, err := shaping.NewNeural()
 	if err != nil {
 		t.Fatal(err)
