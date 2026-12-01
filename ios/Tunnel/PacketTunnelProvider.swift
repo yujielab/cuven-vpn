@@ -92,10 +92,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             guard session.ready, let engine = session.engine else { return }
             self.worker.async {
+                // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only
+                // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.
+                let verifies = engine.checkConnection()
                 let idle = engine.idleSeconds()
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
-                    if idle < 0 || idle > Self.wakeIdleLimit {
+                    if idle < 0 || (!verifies && idle > Self.wakeIdleLimit) {
                         self.connectionFailed(session, reason: .wake)
                     }
                 }
@@ -135,7 +138,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler?(nil)
                 return
             }
-            let snapshot = session.statistics.snapshot(facts: session.statsFacts(), live: session.engine?.stats())
+            let engine = session.engine
+            let live = engine?.stats()
+            let relayCover = engine?.relayCoverLevel()
+            let snapshot = session.statistics.snapshot(facts: session.statsFacts(relayCover: relayCover), live: live)
             completionHandler?(try? JSONEncoder().encode(snapshot))
         }
     }
@@ -260,9 +266,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let connection = session.current
         let blockLAN = session.blockLAN
+        let path = session.path
         worker.async {
             let connected: Bool
             do {
+                try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
+                // Records the physical path the first sockets bind to; an idle engine returns false.
+                if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
                 case .hy2(let password):
                     try engine.start(
@@ -513,20 +523,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func pathChanged(_ path: Network.NWPath, session: Session) {
         let available = path.status != .unsatisfied
         notices.send(.network(available: available))
-        let interface = path.availableInterfaces.first { interface in
+        let chosen = path.availableInterfaces.first { interface in
             switch interface.type {
             case .wifi, .cellular, .wiredEthernet:
                 path.usesInterfaceType(interface.type)
             default:
                 false
             }
-        }?.name
+        }
+        let interface = chosen?.name
         let previous = session.path
-        let newPath = Session.PhysicalPath(available: available, interface: interface ?? previous?.interface)
+        // Without a chosen interface the previous one's name, index and type stay.
+        let newPath = Session.PhysicalPath(
+            available: available,
+            interface: interface ?? previous?.interface,
+            index: chosen?.index ?? previous?.index ?? 0,
+            type: chosen.map { Session.PhysicalPath.interfaceType($0.type) } ?? previous?.type ?? 0,
+            flags: Session.PhysicalPath.flags(of: path)
+        )
         session.path = newPath
         guard let previous else { return }
+        let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
+        let availabilityChanged = previous.available != available
+        let flagsChanged = previous.flags != newPath.flags
+        guard switchedInterface || availabilityChanged || flagsChanged else { return }
+
+        // A running engine migrates, swaps its socket, reconnects its carrier in the core, pauses
+        // while no path is available, or only notes a cost change. It stays in every case.
+        if session.ready, let engine = session.engine, report(newPath, to: engine) {
+            if (availabilityChanged && available) || switchedInterface {
+                session.reconnectAttempts = 0
+                session.failedReconnects = 0
+            }
+            return
+        }
+        guard switchedInterface || availabilityChanged else { return }
+
         if available {
-            let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
             guard !previous.available || switchedInterface else { return }
             session.reconnectAttempts = 0
             session.failedReconnects = 0
@@ -540,6 +573,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         } else {
             scheduleReconnect(session)
         }
+    }
+
+    /// Tells the engine about the physical path. The Go call never blocks.
+    private func report(_ path: Session.PhysicalPath, to engine: MobileEngine) -> Bool {
+        engine.networkChanged(path.available, interfaceName: path.interface ?? "",
+                              interfaceIndex: Int64(path.index), interfaceType: path.type, flags: path.flags)
     }
 
     private func scheduleReconnect(_ session: Session) {
@@ -673,7 +712,34 @@ private struct ConnectionProfile {
 private final class Session {
     struct PhysicalPath {
         let available: Bool
+        /// The interface new carrier sockets bind to; nil when none was ever chosen.
         let interface: String?
+        /// The interface's index; 0 when unknown.
+        let index: Int
+        /// 0 other, 1 Wi-Fi, 2 cellular, 3 wired.
+        let type: Int64
+        /// 1 expensive, 2 constrained (Low Data Mode), 4 IPv4 supported, 8 IPv6 supported.
+        let flags: Int64
+
+        static let constrained: Int64 = 2
+
+        static func interfaceType(_ type: NWInterface.InterfaceType) -> Int64 {
+            switch type {
+            case .wifi: 1
+            case .cellular: 2
+            case .wiredEthernet: 3
+            default: 0
+            }
+        }
+
+        static func flags(of path: Network.NWPath) -> Int64 {
+            var flags: Int64 = 0
+            if path.isExpensive { flags |= 1 }
+            if path.isConstrained { flags |= constrained }
+            if path.supportsIPv4 { flags |= 4 }
+            if path.supportsIPv6 { flags |= 8 }
+            return flags
+        }
     }
 
     let id = UUID()
@@ -801,10 +867,16 @@ private final class Session {
         pendingRetry = nil
     }
 
-    func statsFacts() -> TunnelStatsFacts {
+    /// `relayCover` is the running engine's `relayCoverLevel()`, read next to its `stats()`.
+    func statsFacts(relayCover: Int64?) -> TunnelStatsFacts {
         let now = Date()
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
         let profile = current.profile
+        // The core runs strong as balanced in Low Data Mode.
+        var obfuscation = profile.obfuscationLevel
+        if obfuscation == .strong, let flags = path?.flags, flags & PhysicalPath.constrained != 0 {
+            obfuscation = .balanced
+        }
         return TunnelStatsFacts(
             session: id,
             phase: phase,
@@ -821,7 +893,9 @@ private final class Session {
             dnsOverHTTPS: current.plan.dnsOverHTTPSURL != nil,
             requirePostQuantum: profile.requirePostQuantum,
             ipv4Tunneled: current.plan.ipv4 != nil,
-            ipv6Tunneled: current.plan.ipv6 != nil
+            ipv6Tunneled: current.plan.ipv6 != nil,
+            obfuscation: obfuscation.rawValue,
+            relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil }
         )
     }
 }

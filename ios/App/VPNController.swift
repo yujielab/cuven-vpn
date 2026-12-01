@@ -34,6 +34,9 @@ final class VPNController: ObservableObject {
     @Published var highSecurity = false
     @Published var smartMode = false
     @Published var experimentalShaping = false
+    /// 流量混淆 in the draft. Saving follows the other switches: edited while disconnected, or
+    /// saved and applied by restarting an always-on tunnel.
+    @Published var obfuscationLevel = ObfuscationLevel.balanced
     /// The saved profile connects on demand, but on-demand is off: a manual disconnect paused it,
     /// or iOS turned it off, for example when the VPN was disconnected in Settings.
     @Published private(set) var autoConnectPaused = false
@@ -824,7 +827,8 @@ final class VPNController: ObservableObject {
             blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
             smartMode: smartMode, certificatePin: server.certificatePin,
-            experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn
+            experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn,
+            obfuscationLevel: obfuscationLevel
         )
     }
 
@@ -847,6 +851,7 @@ final class VPNController: ObservableObject {
         highSecurity = false
         smartMode = server?.transport == .cuvenWG && server?.https3 == true
         experimentalShaping = false
+        obfuscationLevel = .balanced
         dnsPreset = .cloudflare
         savedCustomDNS = nil
     }
@@ -865,6 +870,7 @@ final class VPNController: ObservableObject {
         highSecurity = profile.highSecurity
         smartMode = profile.smartMode
         experimentalShaping = profile.experimentalShaping
+        obfuscationLevel = profile.obfuscationLevel
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil

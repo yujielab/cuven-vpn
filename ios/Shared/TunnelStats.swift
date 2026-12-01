@@ -16,9 +16,10 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         var packets: Int64
         /// Carrier bytes on the network; nil when some engine of the session could not measure them.
         var wire: Int64?
-        /// Phase 2 (SPEC4); absent in phase 1.
+        /// Cuven Solomon envelope padding (SPEC4); nil when some engine of the session did not
+        /// count it (Hysteria 2) or the core predates it.
         var padding: Int64?
-        /// Phase 2 (SPEC4); absent in phase 1.
+        /// Cover envelopes (SPEC4); for Hysteria 2 the keeper's datagrams sent and 0 received.
         var cover: Int64?
     }
 
@@ -32,9 +33,11 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         var dns: String
         /// "required" | "negotiated" | "classical" | "notApplicable" | "unknown"
         var postQuantum: String
-        /// Phase 2: "off" | "balanced" | "strong".
+        /// The effective `ObfuscationLevel` raw value: "off" | "balanced" | "strong". Strong runs
+        /// as balanced in Low Data Mode.
         var obfuscation: String?
-        /// Phase 2: 0 | 1 | 2.
+        /// The cover level the server granted on the current connection: 0 | 1 | 2; nil while no
+        /// engine runs.
         var relayCover: Int64?
         /// "tunneled" | "blocked"
         var ipv4: String
@@ -67,22 +70,29 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     var up: Direction
     var down: Direction
     var protection: Protection
-    // Reserved for phase 2 (SPEC4); absent in phase 1.
+    // SPEC4 counters of the session; nil when some engine did not count them.
+    /// Carriers the core replaced after a failure, without restarting the engine.
     var carrierReconnects: Int64?
+    /// Successful QUIC migrations or Hysteria 2 socket swaps.
     var migrations: Int64?
+    /// Swaps from HTTPS/3 to the TCP carrier.
     var carrierFallbacks: Int64?
 
     var phaseValue: Phase? { Phase(rawValue: phase) }
     var transportValue: VPNTransport? { VPNTransport(rawValue: transport) }
 }
 
-/// One engine's counters (`MobileStats`) as plain values. -1 means unknown, as in Go.
+/// One engine's counters (`MobileStats`) as plain values. -1 means unknown, as in Go. The SPEC4
+/// counters default to -1, which is what a value without them means.
 struct CoreStatsValues: Equatable, Sendable {
     var payloadBytesSent: Int64 = 0, payloadBytesReceived: Int64 = 0
     var payloadPacketsSent: Int64 = 0, payloadPacketsReceived: Int64 = 0
     var wireBytesSent: Int64 = 0, wireBytesReceived: Int64 = 0
     var smoothedRTTMillis: Int64 = -1, minRTTMillis: Int64 = -1
     var carrier = "", keyExchange = ""
+    var paddingBytesSent: Int64 = -1, paddingBytesReceived: Int64 = -1
+    var coverBytesSent: Int64 = -1, coverBytesReceived: Int64 = -1
+    var carrierReconnects: Int64 = -1, pathMigrations: Int64 = -1, carrierFallbacks: Int64 = -1
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -92,9 +102,14 @@ struct CoreTotals: Equatable, Sendable {
     var wireBytesSent: Int64 = 0, wireBytesReceived: Int64 = 0
     /// Some engine reported wire bytes as unknown (-1): wire totals are unknown.
     var wireUnknown = false
+    // The SPEC4 counters, summed like the wire bytes: nil once any engine did not count them.
+    var paddingBytesSent: Int64? = 0, paddingBytesReceived: Int64? = 0
+    var coverBytesSent: Int64? = 0, coverBytesReceived: Int64? = 0
+    var carrierReconnects: Int64? = 0, pathMigrations: Int64? = 0, carrierFallbacks: Int64? = 0
 
     /// Adds one engine's counters, saturating at `Int64.max`. Negative payload counts add 0; a
-    /// negative wire count makes the wire totals unknown.
+    /// negative wire count makes the wire totals unknown. A negative padding or cover count makes
+    /// both directions of it unknown, and a negative event counter makes that counter unknown.
     mutating func add(_ engine: CoreStatsValues) {
         payloadBytesSent = Self.sum(payloadBytesSent, engine.payloadBytesSent)
         payloadBytesReceived = Self.sum(payloadBytesReceived, engine.payloadBytesReceived)
@@ -105,6 +120,16 @@ struct CoreTotals: Equatable, Sendable {
         }
         wireBytesSent = Self.sum(wireBytesSent, engine.wireBytesSent)
         wireBytesReceived = Self.sum(wireBytesReceived, engine.wireBytesReceived)
+        let paddingCounted = engine.paddingBytesSent >= 0 && engine.paddingBytesReceived >= 0
+        paddingBytesSent = Self.sum(paddingBytesSent, engine.paddingBytesSent, counted: paddingCounted)
+        paddingBytesReceived = Self.sum(paddingBytesReceived, engine.paddingBytesReceived, counted: paddingCounted)
+        let coverCounted = engine.coverBytesSent >= 0 && engine.coverBytesReceived >= 0
+        coverBytesSent = Self.sum(coverBytesSent, engine.coverBytesSent, counted: coverCounted)
+        coverBytesReceived = Self.sum(coverBytesReceived, engine.coverBytesReceived, counted: coverCounted)
+        carrierReconnects = Self.sum(carrierReconnects, engine.carrierReconnects,
+                                     counted: engine.carrierReconnects >= 0)
+        pathMigrations = Self.sum(pathMigrations, engine.pathMigrations, counted: engine.pathMigrations >= 0)
+        carrierFallbacks = Self.sum(carrierFallbacks, engine.carrierFallbacks, counted: engine.carrierFallbacks >= 0)
     }
 
     func adding(_ live: CoreStatsValues?) -> CoreTotals {
@@ -118,6 +143,11 @@ struct CoreTotals: Equatable, Sendable {
         guard value > 0 else { return total }
         let (result, overflow) = total.addingReportingOverflow(value)
         return overflow ? .max : result
+    }
+
+    private static func sum(_ total: Int64?, _ value: Int64, counted: Bool) -> Int64? {
+        guard counted, let total else { return nil }
+        return sum(total, value)
     }
 }
 
@@ -192,9 +222,9 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var requirePostQuantum: Bool
     var ipv4Tunneled: Bool
     var ipv6Tunneled: Bool
-    /// Phase 2.
+    /// The effective obfuscation level's raw value.
     var obfuscation: String? = nil
-    /// Phase 2.
+    /// `relayCoverLevel()` of the running engine; nil while none runs.
     var relayCover: Int64? = nil
 }
 
@@ -235,15 +265,15 @@ extension TunnelStatsSnapshot {
                 payload: totals.payloadBytesSent,
                 packets: totals.payloadPacketsSent,
                 wire: totals.wireUnknown ? nil : totals.wireBytesSent,
-                padding: nil,
-                cover: nil
+                padding: totals.paddingBytesSent,
+                cover: totals.coverBytesSent
             ),
             down: Direction(
                 payload: totals.payloadBytesReceived,
                 packets: totals.payloadPacketsReceived,
                 wire: totals.wireUnknown ? nil : totals.wireBytesReceived,
-                padding: nil,
-                cover: nil
+                padding: totals.paddingBytesReceived,
+                cover: totals.coverBytesReceived
             ),
             protection: Protection(
                 alwaysOn: facts.alwaysOn,
@@ -258,9 +288,9 @@ extension TunnelStatsSnapshot {
                 ipv4: facts.ipv4Tunneled ? "tunneled" : "blocked",
                 ipv6: facts.ipv6Tunneled ? "tunneled" : "blocked"
             ),
-            carrierReconnects: nil,
-            migrations: nil,
-            carrierFallbacks: nil
+            carrierReconnects: totals.carrierReconnects,
+            migrations: totals.pathMigrations,
+            carrierFallbacks: totals.carrierFallbacks
         )
     }
 }

@@ -140,7 +140,7 @@ extension VPNProfile {
     /// This profile's server with the switches of `settings`, the primary profile. Requirements
     /// of the server's own code, such as the HTTPS/3 carrier and the certificate pin, stay. A
     /// switch that only one protocol has keeps this profile's value when `settings` is the other
-    /// protocol.
+    /// protocol. The obfuscation level applies to both protocols, so the alternate inherits it.
     func withSwitches(of settings: VPNProfile) throws -> VPNProfile {
         let sameProtocol = settings.transport == transport
         return try VPNProfile(
@@ -153,7 +153,7 @@ extension VPNProfile {
             encryptedDNS: settings.encryptedDNS, smartMode: settings.smartMode,
             certificatePin: certificatePin,
             experimentalShaping: sameProtocol ? settings.experimentalShaping : experimentalShaping,
-            name: name, alwaysOn: settings.alwaysOn
+            name: name, alwaysOn: settings.alwaysOn, obfuscationLevel: settings.obfuscationLevel
         )
     }
 }

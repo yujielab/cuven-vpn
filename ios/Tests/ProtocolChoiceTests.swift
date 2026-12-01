@@ -66,6 +66,14 @@ final class ProtocolChoiceTests: XCTestCase {
         XCTAssertNotNil(options[0].reason)
     }
 
+    func testTCPFallbackDetail() {
+        // SPEC4: the core falls back to TLS over TCP by itself; TCP is never a separate option.
+        XCTAssertTrue(CoreFeatures.tcpFallback)
+        XCTAssertEqual(ProtocolChoice.cuvenHTTPS3.detail, "先用 HTTP/3（QUIC）；网络阻断或限制 UDP 时自动改用 TCP 443 上的 TLS。")
+        let codes = [ProtocolCode(transport: .cuvenWG, https3: true), ProtocolCode(transport: .hy2, https3: false)]
+        XCTAssertFalse(ProtocolChoice.options(for: codes, fallbackAllowed: true).contains { $0.choice == .cuvenTCP })
+    }
+
     func testUserFacingNames() {
         XCTAssertEqual(VPNTransport.cuvenWG.title, "Cuven Solomon")
         XCTAssertEqual(VPNTransport.hy2.title, "Hysteria 2")
