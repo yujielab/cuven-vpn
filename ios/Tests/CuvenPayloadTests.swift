@@ -86,6 +86,114 @@ final class CuvenPayloadTests: XCTestCase {
         }
     }
 
+    // MARK: Multi-device codes ("t":"enroll", SPEC5 §3)
+
+    /// core/cuvenpayload/testdata/enroll-golden.txt; its fields are those of enroll-golden.json.
+    static let enrollGolden = "CUVEN1:eyJ2IjoxLCJ0IjoiZW5yb2xsIiwibiI6ImhvbWUiLCJoIjoiMjAzLjAuMTEzLjEwIiwicCI6NDQzLCJzbmkiOiJyZWxheS5leGFtcGxlLmNvbSIsInBpbiI6IjZmYjcwMzgyYWU2ZTk4ZjU0ODMwNTllNWNmNWVmNzFmMTY3MDE2ZjQyMDIxNDMyNzE4MWEyNTY4OWYxNmI4NzIiLCJrIjoiQVFJREJBVUdCd2dKQ2dzTURRNFBFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QT0iLCJwayI6IldHbXY5RkJVbHpMTHF1MWVYZm16Q20yakhMRGxkQ3V0V3RTaHAyanhwbnM9In0"
+    static let enrollPeerPublicKey = "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns="
+
+    func testEnrollGoldenDecodesAsMultiDeviceCode() throws {
+        let decoded = try CuvenPayload.decodeAny(Self.enrollGolden)
+        guard case .multiDevice(let code) = decoded else { return XCTFail("\(decoded)") }
+        XCTAssertEqual(code.name, "home")
+        XCTAssertEqual(code.host, "203.0.113.10")
+        XCTAssertEqual(code.port, 443)
+        XCTAssertEqual(code.serverName, "relay.example.com")
+        XCTAssertEqual(code.certificatePin, Self.pin)
+        XCTAssertEqual(code.peerPublicKey, Self.enrollPeerPublicKey)
+        XCTAssertEqual(code.codeSecret, Data(1...32))
+
+        // decode keeps its contract: wg codes only.
+        XCTAssertThrowsError(try CuvenPayload.decode(Self.enrollGolden)) { error in
+            XCTAssertEqual(error as? CuvenPayloadError, .unsupportedKind)
+        }
+        XCTAssertThrowsError(try ScannedConfiguration.parse(Self.enrollGolden)) { error in
+            XCTAssertEqual(error as? CuvenPayloadError, .unsupportedKind)
+        }
+        guard case .wireGuard(let payload) = try CuvenPayload.decodeAny(Self.golden) else {
+            return XCTFail("the wg golden is not a wg code")
+        }
+        XCTAssertEqual(payload, try CuvenPayload.decode(Self.golden))
+    }
+
+    /// The Go package's enroll vectors: the golden text, and every invalid line is rejected by
+    /// decodeAny. No line of invalid.txt decodes as either kind.
+    func testGoEnrollVectorsAgree() throws {
+        let bundle = Bundle(for: Self.self)
+        let goldenURL = try XCTUnwrap(bundle.url(forResource: "enroll-golden", withExtension: "txt"))
+        let golden = try String(contentsOf: goldenURL, encoding: .utf8)
+        XCTAssertEqual(golden.trimmingCharacters(in: .newlines), Self.enrollGolden)
+
+        for (name, minimum) in [("enroll-invalid", 28), ("invalid", 100)] {
+            let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "txt"))
+            let lines = try String(contentsOf: url, encoding: .utf8)
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .filter { !$0.hasPrefix("#") }
+            XCTAssertGreaterThanOrEqual(lines.count, minimum, name)
+            for line in lines {
+                let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+                XCTAssertEqual(parts.count, 2, String(line.prefix(40)))
+                guard parts.count == 2 else { continue }
+                XCTAssertThrowsError(try CuvenPayload.decodeAny(String(parts[1])), String(parts[0]))
+            }
+        }
+    }
+
+    func testEnrollFieldsAreChecked() {
+        let head = #"{"v":1,"t":"enroll","h":"203.0.113.10","p":443,"pin":"\#(Self.pin)","pk":"\#(Self.enrollPeerPublicKey)""#
+        let secret = #""k":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=""#
+        func rejects(_ json: String, _ expected: CuvenPayloadError, line: UInt = #line) {
+            XCTAssertThrowsError(try CuvenPayload.decodeAny(Self.payload(json)), line: line) { error in
+                XCTAssertEqual(error as? CuvenPayloadError, expected, line: line)
+            }
+        }
+        XCTAssertNoThrow(try CuvenPayload.decodeAny(Self.payload(head + "," + secret + "}")))
+        rejects(head + "}", .codeSecret)
+        rejects(head + #","k":"\#(Data(count: 32).base64EncodedString())"}"#, .codeSecret)
+        rejects(head + #","k":5}"#, .codeSecret)
+        // The keys of a wg code that an enroll code does not have.
+        rejects(head + "," + secret + #","rk":"\#(Self.relayKey)"}"#, .format)
+        rejects(head + "," + secret + #","psk":"\#(Self.presharedKey)"}"#, .format)
+        rejects(head + "," + secret + #","a":["10.66.66.2/32"]}"#, .format)
+        rejects(head + "," + secret + #","x":1}"#, .format)
+        rejects(#"{"v":2,"t":"enroll"}"#, .unsupportedVersion)
+        rejects(#"{"v":1,"t":"Enroll"}"#, .unsupportedKind)
+        // The error never contains the code secret.
+        XCTAssertEqual(CuvenPayloadError.codeSecret.localizedDescription, "二维码中的登记密钥无效。")
+    }
+
+    func testScannedCodeDispatchesEachKind() throws {
+        guard case .configuration(let wg) = try ScannedCode.parse(" " + Self.golden + "\r\n") else {
+            return XCTFail("wg")
+        }
+        XCTAssertEqual(wg.server.transport, .cuvenWG)
+        XCTAssertEqual(wg.server.name, "home-relay")
+        guard case .multiDevice(let code) = try ScannedCode.parse(Self.enrollGolden + "\n") else {
+            return XCTFail("enroll")
+        }
+        XCTAssertEqual(code.name, "home")
+        guard case .configuration(let hy2) = try ScannedCode.parse("hy2://secret@203.0.113.2:8443/?sni=edge.example.com") else {
+            return XCTFail("hy2")
+        }
+        XCTAssertEqual(hy2.server.transport, .hy2)
+        XCTAssertEqual(hy2.credential, "secret")
+        XCTAssertThrowsError(try ScannedCode.parse("https://example.com")) { error in
+            XCTAssertEqual(error as? CuvenPayloadError, .notCuven)
+        }
+    }
+
+    func testTunnelAddressesAreSingleHostsInCanonicalForm() {
+        for address in ["10.66.66.3/32", "fd66:66::3/128", "fd66:66::10/128", "2001:db8::1:0:0:1/128",
+                        "2001:0:0:1::1/128", "2001:db8:0:1:1:1:1:1/128"] {
+            XCTAssertTrue(CuvenPayload.isTunnelAddress(address), address)
+        }
+        for address in ["10.66.66.3/24", "10.66.66.3/032", "10.66.66.3", "010.66.66.3/32", "fd66:66::3/64",
+                        "fd66:66:0:0::3/128", "FD66:66::3/128", "fd66:066::3/128", "2001:db8:0:0:1:0:0:1/128",
+                        "2001:db8::1:1:1:1:1/128", "::ffff:1.2.3.4/128", "::ffff:102:304/128", "fe80::1%en0/128"] {
+            XCTAssertFalse(CuvenPayload.isTunnelAddress(address), address)
+        }
+    }
+
     func testOptionalFieldsAndJSONSyntax() throws {
         let pinOnly = try CuvenPayload.decode(Self.payload(Self.json(["n": nil, "sni": nil, "psk": nil])))
         XCTAssertNil(pinOnly.name)

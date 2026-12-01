@@ -19,6 +19,7 @@ extension VPNController {
     var editBlockReason: String? {
         if canEdit { return nil }
         if !loaded { return busy ? "正在读取 VPN 配置…" : "无法读取 VPN 配置。在“连接”页重新读取。" }
+        if deviceRegistration?.isRunning == true { return "正在登记设备…" }
         if applyingSettings { return "正在应用设置…" }
         if busy { return "正在保存…" }
         if reloading { return "正在读取 VPN 配置…" }

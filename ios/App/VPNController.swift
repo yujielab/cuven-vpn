@@ -66,6 +66,8 @@ final class VPNController: ObservableObject {
     @Published private(set) var notificationSystemStatus = NotificationSystemStatus.unknown
     /// The notification preferences are being written into the saved configuration.
     @Published private(set) var syncingNotifications = false
+    /// A multi-device code being registered, or the outcome the scanner shows. nil otherwise.
+    @Published private(set) var deviceRegistration: DeviceRegistrationPhase?
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     private static let connectionLostMessage = "VPN 连接已中断。请检查服务器是否在线，或重新扫描二维码。"
@@ -100,6 +102,8 @@ final class VPNController: ObservableObject {
     private static let appStopWindow: TimeInterval = 20
     /// When the app last told the extension that a stop is intended.
     private var stopIntentSentAt: Date?
+    /// The running registration, for `cancelRegistration`.
+    private var registrar: DeviceRegistrar?
 
     var transport: VPNTransport { server?.transport ?? .cuvenWG }
 
@@ -128,7 +132,9 @@ final class VPNController: ObservableObject {
     /// 始终开启 is saved, but on-demand is off because iOS turned it off.
     var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
 
-    private var idle: Bool { loaded && !busy && !reloading && !syncingNotifications }
+    private var idle: Bool {
+        loaded && !busy && !reloading && !syncingNotifications && deviceRegistration?.isRunning != true
+    }
 
     /// Settings and codes can change while the tunnel is down. With 始终开启 saved they can also
     /// change while it runs: saving restarts the tunnel, and the saved configuration keeps
@@ -372,10 +378,17 @@ final class VPNController: ObservableObject {
     /// Imports a scanned code. Returns nil when it was accepted, or a message for the scanner.
     /// Messages never contain the code, which carries secrets.
     func importCode(_ text: String, role: ScanRole) async -> String? {
+        // A new import replaces the outcome of an earlier registration.
+        dismissRegistration()
         guard canEdit else { return "请先断开 VPN 连接，再导入配置。" }
         let scanned: ScannedConfiguration
         do {
-            scanned = try ScannedConfiguration.parse(text)
+            switch try ScannedCode.parse(text) {
+            case .configuration(let configuration):
+                scanned = configuration
+            case .multiDevice(let code):
+                return await registerDevice(code, role: role)
+            }
         } catch {
             return error.localizedDescription
         }
@@ -386,6 +399,80 @@ final class VPNController: ObservableObject {
         case .alternate:
             return await saveAlternate(scanned)
         }
+    }
+
+    /// Cancels a running registration. The server may still complete it; scanning the same code
+    /// again reuses the device slot.
+    func cancelRegistration() {
+        registrar?.cancel()
+    }
+
+    /// Clears a finished registration phase: the scanner returns to the camera or closes.
+    func dismissRegistration() {
+        guard deviceRegistration?.isRunning != true else { return }
+        deviceRegistration = nil
+    }
+
+    /// Registers this device with a multi-device code, then uses the result as a scanned `wg`
+    /// code is used. Returns nil when it was accepted, "" when the registration was cancelled
+    /// (no message: the scanner stays open), or a message. `deviceRegistration` shows the phase.
+    private func registerDevice(_ code: MultiDeviceCode, role: ScanRole) async -> String? {
+        // Before any network call: registering takes a device slot, so it never runs for a code
+        // that could not be saved.
+        if role == .alternate {
+            guard manager != nil, let primaryProfile = savedProfile, enrollments[primaryProfile.transport] != nil,
+                  scannedCredential == nil else {
+                return "请先保存主服务器，再扫描备用服务器。"
+            }
+            guard primaryProfile.transport != .cuvenWG else {
+                return "备用服务器需要使用另一种协议。主服务器使用 \(primaryProfile.transport.title)。"
+            }
+        }
+        let registrar = DeviceRegistrar()
+        self.registrar = registrar
+        deviceRegistration = .registering(codeName: code.name)
+        defer { if self.registrar === registrar { self.registrar = nil } }
+        let result: (configuration: ScannedConfiguration, isNew: Bool)
+        do {
+            result = try await registrar.register(code, model: DeviceRegistrar.deviceModel())
+        } catch let error as DeviceRegistrationError where error == .cancelled {
+            deviceRegistration = .cancelled
+            return ""
+        } catch {
+            let message = error.localizedDescription
+            deviceRegistration = .failed(message: message)
+            return message
+        }
+        let device = result.configuration.server.displayName
+        // A rescan that changes nothing leaves the draft alone: no save and no restart.
+        if role == .primary, isSavedPrimary(result.configuration) {
+            deviceRegistration = .registered(device: device, unchanged: true)
+            return nil
+        }
+        deviceRegistration = .registered(device: device, unchanged: false)
+        switch role {
+        case .primary:
+            usePrimary(result.configuration)
+            return nil
+        case .alternate:
+            guard let message = await saveAlternate(result.configuration) else { return nil }
+            deviceRegistration = .failed(message: message)
+            return message
+        }
+    }
+
+    /// The saved Cuven Solomon primary, shown in the draft without a pending scan, is this
+    /// registration already: the same server and name, and the same keys in the keychain. A
+    /// keychain read error counts as a change.
+    private func isSavedPrimary(_ registration: ScannedConfiguration) -> Bool {
+        guard scannedCredential == nil, savedProfile?.transport == .cuvenWG,
+              let enrollment = enrollments[.cuvenWG], server == ServerDetails(profile: enrollment.profile),
+              registration.server.matches(enrollment.profile), registration.server.name == enrollment.profile.name,
+              let saved = try? WireGuardCredential.decode(KeychainCredential.load(reference: enrollment.reference)),
+              let registered = try? WireGuardCredential.decode(registration.credential)
+        else { return false }
+        return saved.privateKey == registered.privateKey && saved.relayKey == registered.relayKey &&
+            saved.presharedKey == registered.presharedKey
     }
 
     /// Makes a scanned code the primary server. It is saved with the next save or connection.
@@ -686,6 +773,12 @@ final class VPNController: ObservableObject {
         } catch {
             // Cuven retries on the next launch, because no configuration refers to the items any more.
             failure = "系统 VPN 配置已删除，但钥匙串中的密钥未能删除。\(error.localizedDescription)"
+        }
+        do {
+            // The keys this device made for multi-device codes. A later scan takes a new slot.
+            try DeviceIdentityStore.removeAll()
+        } catch {
+            failure = failure ?? "系统 VPN 配置已删除，但钥匙串中的设备密钥未能删除。\(error.localizedDescription)"
         }
         manager = NETunnelProviderManager()
         enrollments = [:]

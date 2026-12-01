@@ -31,6 +31,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         NSCameraUsageDescription: "Cuven Solomon 用相机扫描服务器配置二维码。图像只在本机识别，不会保存或上传。"
+        NSLocalNetworkUsageDescription: "服务器位于局域网时，Cuven Solomon 需要通过局域网登记设备。"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -52,6 +53,9 @@ targets:
       - target: CuvenTunnel
         embed: true
         link: false
+      # Device registration with multi-device codes (core/mobileenroll); static, app only.
+      - framework: Vendor/CuvenEnroll.xcframework
+        embed: false
       - sdk: NetworkExtension.framework
 
   CuvenTunnel:
@@ -95,6 +99,13 @@ targets:
       - path: core/cuvenpayload/testdata/golden.txt
         buildPhase: resources
       - path: core/cuvenpayload/testdata/invalid.txt
+        buildPhase: resources
+      - path: core/cuvenpayload/testdata/enroll-golden.txt
+        buildPhase: resources
+      - path: core/cuvenpayload/testdata/enroll-invalid.txt
+        buildPhase: resources
+      # The registration keys are checked against the Go package's reference vector.
+      - path: core/cuvenenroll/testdata/vectors.json
         buildPhase: resources
     settings:
       base:

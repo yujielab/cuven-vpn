@@ -11,9 +11,11 @@ struct QRScannerView: View {
     /// Imports a code. Returns nil when it was accepted, or a message to show.
     let onCode: @MainActor (String) async -> String?
 
+    @EnvironmentObject private var vpn: VPNController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var camera = QRCamera()
     @State private var photo: PhotosPickerItem?
     @State private var message: String?
@@ -24,6 +26,9 @@ struct QRScannerView: View {
     /// Hash of the last rejected camera code, so it is not tried again on every frame. The code
     /// itself is not kept, because it carries secrets.
     @State private var rejectedCode: Int?
+    /// The multi-device code being registered, so 「重试」 can import it again. Memory only;
+    /// cleared on 「返回」, on close and on success.
+    @State private var pendingCode: String?
     @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 24
 
     var body: some View {
@@ -49,16 +54,34 @@ struct QRScannerView: View {
             }
         }
         .onAppear {
-            if scenePhase == .active { camera.start() }
+            // An outcome left from a sheet closed during its registration.
+            vpn.dismissRegistration()
+            if scenePhase == .active && vpn.deviceRegistration == nil { camera.start() }
         }
-        .onDisappear { camera.stop() }
+        .onDisappear {
+            camera.stop()
+            // After the sheet has gone, so the card stays until then.
+            vpn.dismissRegistration()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                if !finished { camera.start() }
+                if !finished && vpn.deviceRegistration == nil { camera.start() }
             } else {
                 camera.stop()
             }
         }
+        .onChange(of: vpn.deviceRegistration) { _, phase in
+            // The camera rests while the registration card shows.
+            if let phase {
+                camera.stop()
+                UIAccessibility.post(notification: .announcement, argument: DeviceRegistrationOverlay.title(of: phase))
+            } else if !finished && scenePhase == .active {
+                camera.start()
+            }
+        }
+        // A registration must end through 「取消」, which cancels it, not by swiping the sheet away.
+        .interactiveDismissDisabled(vpn.deviceRegistration?.isRunning == true)
+        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.deviceRegistration)
         .onReceive(camera.codes) { codes in
             handle(codes, fromPhoto: false)
         }
@@ -83,7 +106,7 @@ struct QRScannerView: View {
                 Label("从照片识别", systemImage: "photo.on.rectangle")
             }
             .buttonStyle(CuvenGlassButtonStyle(prominent: false))
-            .disabled(working)
+            .disabled(working || vpn.deviceRegistration != nil)
             .padding(.horizontal, Space.m)
             .padding(.bottom, Space.m)
         }
@@ -117,7 +140,24 @@ struct QRScannerView: View {
         .accessibilityLabel(cameraStatus ?? "相机取景框")
     }
 
-    private var controls: some View {
+    /// The scan controls, or the registration card of a multi-device code in their place.
+    @ViewBuilder private var controls: some View {
+        if let phase = vpn.deviceRegistration {
+            DeviceRegistrationOverlay(
+                phase: phase,
+                onCancel: { vpn.cancelRegistration() },
+                onRetry: { retryRegistration() },
+                onBack: { leaveRegistration() }
+            )
+            .padding(Space.m)
+            .frame(maxWidth: controlsMaxWidth)
+            .transition(Motion.swap(reduceMotion))
+        } else {
+            scanControls
+        }
+    }
+
+    private var scanControls: some View {
         VStack(spacing: Space.s) {
             // Scanning, reading a code, or a code was rejected; the text next to it carries the
             // meaning for VoiceOver.
@@ -179,11 +219,32 @@ struct QRScannerView: View {
         }
     }
 
-    /// Stops the camera and closes the sheet. Codes that still arrive are ignored.
+    /// Stops the camera and closes the sheet. Codes that still arrive are ignored, and a running
+    /// registration is cancelled.
     private func close() {
         finished = true
+        vpn.cancelRegistration()
         camera.stop()
+        pendingCode = nil
         dismiss()
+    }
+
+    /// 「重试」 on the registration card: imports the same code again. The import replaces the
+    /// card's outcome. An outcome left from an earlier sheet has no code here, so it goes back to
+    /// the camera instead.
+    private func retryRegistration() {
+        guard !working, !finished else { return }
+        guard let code = pendingCode else { return leaveRegistration() }
+        submit(code)
+    }
+
+    /// 「返回」 on the registration card: back to the camera, which skips this code until another
+    /// one is seen.
+    private func leaveRegistration() {
+        if let pendingCode { rejectedCode = pendingCode.hashValue }
+        pendingCode = nil
+        message = nil
+        vpn.dismissRegistration()
     }
 
     private func handle(_ codes: [String], fromPhoto: Bool) {
@@ -198,15 +259,29 @@ struct QRScannerView: View {
             return
         }
         guard fromPhoto || code.hashValue != rejectedCode else { return }
+        submit(code)
+    }
+
+    private func submit(_ code: String) {
         working = true
+        pendingCode = code
         Task {
             let problem = await onCode(code)
             // Cancelled while the import ran: the sheet is gone or closing.
             guard !finished else { return }
             if let problem {
                 working = false
+                // A registration card shows its own outcome (an empty message after 取消) and
+                // keeps the code for 「重试」.
+                guard vpn.deviceRegistration == nil else { return }
+                pendingCode = nil
                 rejectedCode = code.hashValue
                 message = problem
+            } else if case .registered? = vpn.deviceRegistration {
+                // Stays working while the card shows the result briefly; Reduce Motion closes at once.
+                if !reduceMotion { try? await Task.sleep(for: .milliseconds(600)) }
+                guard !finished else { return }
+                close()
             } else {
                 // Stays working, so the controls remain disabled while the sheet closes.
                 close()
