@@ -405,7 +405,10 @@ func (s *Store) List(ctx context.Context, w, warn io.Writer) error {
 		fmt.Fprintln(w)
 	}
 	var handshakes map[string]time.Time
-	up := s.wg.Up(ctx)
+	up, err := s.wg.Up(ctx)
+	if err != nil {
+		up = false
+	}
 	if up {
 		if handshakes, err = s.wg.LatestHandshakes(ctx); err != nil {
 			up = false

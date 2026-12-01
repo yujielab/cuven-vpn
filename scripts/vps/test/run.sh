@@ -1123,6 +1123,16 @@ test_reload_confirm() {
     expect_grep '^error: the relay could not load the new keys and keeps the previous ones; see: journalctl -u cuven-relay.service$' "$env/err"
     STUB_RELOAD=none expect_status 1 ctl code add c --payload-only
     expect_grep '^error: cuven-relay.service did not confirm the change; see: journalctl -u cuven-relay.service$' "$env/err"
+    # The relay owns the status file's directory: a FIFO there does not block
+    # cuvenctl under the lock, and a link is not followed, even to a status
+    # line that would confirm the change.
+    STUB_RELOAD=fifo expect_status 1 timeout 30 "$root/usr/local/sbin/cuvenctl" code add c2 --payload-only
+    expect_grep '^error: cuven-relay.service did not confirm the change' "$env/err"
+    [[ -p $root/var/lib/cuven-relay/reload-status ]] || fail "the status file is not the FIFO"
+    STUB_RELOAD='link' expect_status 1 ctl code add c3 --payload-only
+    expect_grep '^error: cuven-relay.service did not confirm the change' "$env/err"
+    grep -q ' result=ok ' "$STUB_STATE/reload-status" || fail "the linked status file has no status line"
+    rm -f "$root/var/lib/cuven-relay/reload-status"
     # A relay that is not running is started, not reloaded.
     rm "$STUB_STATE/active/cuven-relay.service"
     : >"$STUB_LOG"
@@ -1184,6 +1194,36 @@ test_txn_recover() {
     cmp -s "$env/codes.before" "$codes" || fail "codes changed"
 }
 
+# The installer rewrites wg-cuven.conf under the lock of cuvenctl and the
+# enrollment helper: a device that joins meanwhile keeps its peer, and a
+# change that a crash interrupted is recovered first, so that its recovery
+# cannot revert the rewrite later.
+test_installer_lock() {
+    new_env installer-lock
+    expect_status 0 install_cuven --host 203.0.113.10
+    local conf=$root/etc/wireguard/wg-cuven.conf waited=0
+    STUB_HELPER_COMMIT=home.1 expect_status 0 install_cuven
+    while [[ ! -e $STUB_STATE/helper-committed ]] && ((waited < 100)); do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    [[ -e $STUB_STATE/helper-committed ]] || fail "the enrollment helper did not get the lock"
+    expect_grep '^# Client = home\.1$' "$conf"
+
+    cp "$conf" "$env/conf.before"
+    mkdir -m 0700 "$root/etc/cuven/.txn" "$root/etc/wireguard/.cuven-txn"
+    cp "$conf" "$root/etc/wireguard/.cuven-txn/wg-cuven.conf"
+    printf '# Cuven Solomon transaction manifest v1\n1\t0600\t%s\t%s\tetc/wireguard/wg-cuven.conf\tetc/wireguard/.cuven-txn/wg-cuven.conf\n' \
+        "$(id -u)" "$(id -g)" >"$root/etc/cuven/.txn/manifest"
+    printf '\n[Peer]\n# Client = home.2\nPublicKey = %s\nAllowedIPs = 10.66.66.201/32\n' "$(wg genkey | wg pubkey)" >>"$conf"
+    expect_status 0 install_cuven
+    expect_grep 'recovered an interrupted change' "$env/err"
+    cmp -s "$env/conf.before" "$conf" || fail "the installer kept the peer of an interrupted change"
+    [[ ! -e $root/etc/cuven/.txn && ! -e $root/etc/wireguard/.cuven-txn ]] || fail "the transaction directories are left"
+    expect_status 0 ctl list
+    expect_no_grep 'recovered' "$env/err"
+}
+
 # ---- runner ----------------------------------------------------------------
 
 tests=(
@@ -1192,7 +1232,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
-    test_reload_confirm test_key_file_modes test_txn_recover
+    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()
 for test in "${tests[@]}"; do

@@ -32,11 +32,23 @@ wg_key() {
 
 # reload_status writes the line the relay writes after it read its key
 # files. STUB_RELOAD=fail reports a failed reload, STUB_RELOAD=none writes
-# nothing.
+# nothing. STUB_RELOAD=fifo and STUB_RELOAD=link act like a compromised
+# relay: the status file becomes a FIFO, or a link to a file with the line.
 reload_status() {
     local dir=$CUVEN_TEST_ROOT/var/lib/cuven-relay etc=$CUVEN_TEST_ROOT/etc/cuven relay enroll generation=1
     [[ ${STUB_RELOAD:-ok} != none ]] || return 0
     mkdir -p "$dir"
+    if [[ ${STUB_RELOAD:-ok} == fifo ]]; then
+        rm -f "$dir/reload-status"
+        mkfifo "$dir/reload-status"
+        printf 'reload-status fifo\n' >>"$STUB_LOG"
+        return 0
+    fi
+    if [[ ${STUB_RELOAD:-ok} == link ]]; then
+        rm -f "$dir/reload-status"
+        ln -s "$state/reload-status" "$dir/reload-status"
+        dir=$state
+    fi
     relay=$(sha256sum <"$etc/relay-keys" | cut -d ' ' -f 1)
     enroll=-
     [[ ! -f $etc/enroll-keys ]] || enroll=$(sha256sum <"$etc/enroll-keys" | cut -d ' ' -f 1)
@@ -145,7 +157,10 @@ wg)
             [[ ${STUB_WG_PORT_OWNER:-} != wg0 ]] || printf 'wg0\t51820\n'
             exit 0
         fi
-        [[ ${2:-} == wg-cuven && -e $state/active/wg-quick@wg-cuven.service ]] || exit 1
+        if [[ ${2:-} != wg-cuven || ! -e $state/active/wg-quick@wg-cuven.service ]]; then
+            echo 'Unable to access interface: No such device' >&2
+            exit 1
+        fi
         case ${3:-} in
         listen-port) echo 51820 ;;
         public-key) server_private_key | wg_key pubkey ;;
@@ -266,7 +281,26 @@ qrencode)
     cat >"$state/qr-input"
     echo "[QR code]"
     ;;
-chown | sysctl | modprobe | timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
+chown)
+    # STUB_HELPER_COMMIT=NAME: while the installer writes a new
+    # wg-cuven.conf, the enrollment helper adds the peer of device NAME under
+    # /etc/cuven/lock, as the real helper does. The stub waits at most 1 s
+    # for it: it cannot finish while the installer holds the lock.
+    if [[ -n ${STUB_HELPER_COMMIT:-} && ${2:-} == */.wg-cuven.conf.new.* ]]; then
+        # shellcheck disable=SC2016 # Expanded by the helper's shell.
+        flock -w 20 "$CUVEN_TEST_ROOT/etc/cuven/lock" bash -c '
+            conf=$CUVEN_TEST_ROOT/etc/wireguard/wg-cuven.conf
+            { cat "$conf"; printf "\n[Peer]\n# Client = %s\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.66.66.200/32\n" \
+                "$STUB_HELPER_COMMIT" "$(head -c 32 /dev/urandom | base64)" "$(head -c 32 /dev/urandom | base64)"; } >"$conf.helper"
+            mv -f "$conf.helper" "$conf"
+            : >"$STUB_STATE/helper-committed"' 9>&- >/dev/null &
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [[ ! -e $state/helper-committed ]] || break
+            sleep 0.1
+        done
+    fi
+    ;;
+sysctl | modprobe | timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
 *)
     echo "stub: unknown command $name" >&2
     exit 1

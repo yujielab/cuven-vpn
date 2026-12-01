@@ -826,6 +826,103 @@ func TestRouterEnrollFailures(t *testing.T) {
 	}
 }
 
+// A code holder that sends POSTs whose bodies never arrive, one from each of
+// eight addresses, holds no connection: a device's POST is still served.
+func TestRouterStalledBodiesHoldNothing(t *testing.T) {
+	f := startRelay(t, newFakeHelper(t), codeKey(9))
+	path := Path(f.code.RelayKey)
+	for i := range 8 {
+		c := f.dialH3(t, net.IPv4(127, 0, 0, byte(2+i)))
+		header := f.bearer(t, c.session())
+		header.Set("Content-Type", "application/json")
+		body, stall := io.Pipe()
+		t.Cleanup(func() { stall.Close() })
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://127.0.0.1"+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header, req.ContentLength = header, -1
+		go func() {
+			if response, err := c.client.RoundTrip(req); err == nil {
+				response.Body.Close()
+			}
+		}()
+		go stall.Write([]byte("{"))
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for f.routeHits.Load() < 8 {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d stalled POSTs reached the router", f.routeHits.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	got, _ := f.post(t, f.dialH3(t, net.IPv4(127, 0, 0, 1)), newDevice(t))
+	if got.status != http.StatusCreated {
+		t.Fatalf("a device behind eight stalled POSTs: %d %q", got.status, got.body)
+	}
+}
+
+// At most two POSTs of one code hold their connections at once, whatever
+// their addresses.
+func TestRouterHoldsPerCode(t *testing.T) {
+	old := helperWait
+	helperWait = 2 * time.Second
+	t.Cleanup(func() { helperWait = old })
+	helper := newFakeHelper(t)
+	f := startRelay(t, helper, codeKey(9))
+	block := make(chan struct{})
+	helper.set(func(h *fakeHelper) { h.block = block })
+	answers := make(chan answer, 2)
+	for i := range 2 {
+		c := f.dialH3(t, net.IPv4(127, 0, 0, byte(1+i)))
+		d := newDevice(t)
+		go func() {
+			got, _ := f.post(t, c, d)
+			answers <- got
+		}()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.router.mu.Lock()
+		held := f.router.held[f.code.KID]
+		f.router.mu.Unlock()
+		if held == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d POSTs hold their connections, want 2", held)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	got, _ := f.post(t, f.dialH3(t, net.IPv4(127, 0, 0, 3)), newDevice(t))
+	if code, _ := DecodeError(bytes.NewReader(got.body)); got.status != http.StatusServiceUnavailable || code != ErrBusy ||
+		got.header.Get("Retry-After") != "2" || time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("a third POST of the code: %d %q after %v", got.status, got.body, time.Since(start))
+	}
+	close(block)
+	for range 2 {
+		if got := <-answers; got.status != http.StatusCreated {
+			t.Fatalf("a held POST: %d %q", got.status, got.body)
+		}
+	}
+	// The handlers release their holds just after the answers.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		f.router.mu.Lock()
+		left := len(f.router.held)
+		f.router.mu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("holds of %d codes are left", left)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // An unreachable helper socket gives 503 busy.
 func TestRouterUnixHelperUnreachable(t *testing.T) {
 	f := startRelay(t, UnixHelper{Path: t.TempDir() + "/none.sock", Timeout: time.Second}, codeKey(9))

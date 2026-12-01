@@ -286,6 +286,11 @@ type txn struct {
 
 const manifestHeader = "# Cuven Solomon transaction manifest v1"
 
+// rollbackTimeout bounds the rollback of a failed change, which runs on a
+// context of its own. With the helper's 15 s deadline it stays within the
+// helper unit's RuntimeMaxSec=20.
+const rollbackTimeout = 4 * time.Second
+
 func (s *Store) step(name string) error {
 	if s.fault != nil {
 		return s.fault(name)
@@ -369,8 +374,9 @@ func (t *txn) apply(ctx context.Context) error {
 }
 
 func (s *Store) syncConf(ctx context.Context) error {
-	if !s.wg.Up(ctx) {
-		return nil
+	up, err := s.wg.Up(ctx)
+	if err != nil || !up {
+		return err
 	}
 	data, _, err := s.readFile(relConf, true)
 	if err != nil {
@@ -522,10 +528,19 @@ func (s *Store) change(ctx context.Context, files map[string][]byte) error {
 				return err
 			}
 		}
+		// A change that ran out of time is not committed: its caller has
+		// given up on it.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return t.commit()
 	}()
 	if err != nil {
-		if rollbackErr := t.rollback(ctx); rollbackErr != nil {
+		// The rollback has its own deadline, so that it brings the interface
+		// back even when the change failed because its context ended.
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		if rollbackErr := t.rollback(rollbackCtx); rollbackErr != nil {
 			return fmt.Errorf("%v; the rollback failed as well: %v", err, rollbackErr)
 		}
 		return err

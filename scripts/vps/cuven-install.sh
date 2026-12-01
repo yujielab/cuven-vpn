@@ -762,8 +762,23 @@ setup_time_sync() {
     warn "could not enable NTP time synchronisation; the relay rejects clients whose clock differs by more than 90 seconds"
 }
 
+# lock_state takes the lock of cuvenctl and the enrollment helper (fd 9 on
+# $LOCK_FILE), then finishes a change that a crash interrupted, so that its
+# recovery cannot revert what the installer writes next.
+lock_state() {
+    local root_arguments=()
+    [[ -z $ROOT ]] || root_arguments=(-root "$ROOT")
+    exec 9>>"$LOCK_FILE"
+    flock -w 60 9 || die "a cuvenctl command or a device enrollment is still running; try again"
+    "$RELAY_BIN" -enroll-admin "${root_arguments[@]}" -lock-fd 9 recover ||
+        die "could not recover an interrupted change; see the message above"
+}
+
 setup_wireguard() {
     local private_key='' peers='' addresses changed=1
+    # The lock is held from reading the peers until the new file is in place,
+    # so that a device that the helper enrolls meanwhile is not dropped.
+    lock_state
     if [[ -f $WG_CONF ]]; then
         if ! grep -q '^# Managed by Cuven' "$WG_CONF"; then
             confirm "$WG_CONF exists and was not created by Cuven. Replace it (a copy is kept as $WG_CONF.orig)?" ||
@@ -798,6 +813,7 @@ setup_wireguard() {
         changed=0
     fi
     mv -f "$WG_CONF.new" "$WG_CONF"
+    exec 9>&-
     systemctl enable "$WG_UNIT" >/dev/null 2>&1 || die "could not enable $WG_UNIT"
     if ((changed)) || ! systemctl is-active --quiet "$WG_UNIT"; then
         log "Starting WireGuard interface $WG_IF"

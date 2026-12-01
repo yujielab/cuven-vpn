@@ -18,8 +18,9 @@ const InterfaceName = "wg-cuven"
 
 // WireGuard reaches the running interface wg-cuven.
 type WireGuard interface {
-	// Up reports whether the interface exists.
-	Up(ctx context.Context) bool
+	// Up reports whether the interface exists. An error means that this
+	// could not be decided, and the caller must not take it for down.
+	Up(ctx context.Context) (bool, error)
 	// SyncConf makes the interface equal to the stripped configuration.
 	SyncConf(ctx context.Context, stripped []byte) error
 	// AllowedIPs returns the allowed IPs of every peer of the interface.
@@ -76,9 +77,25 @@ func (w execWireGuard) output(ctx context.Context, args ...string) ([]byte, erro
 	return w.command(ctx, args...).Output()
 }
 
-func (w execWireGuard) Up(ctx context.Context) bool {
+// Up runs "wg show wg-cuven listen-port". The interface is down only when wg
+// says so for certain: the interface does not exist ("No such device") or the
+// kernel has no WireGuard ("Protocol not supported"). Any other failure, such
+// as an expired context or a failed fork, is an error.
+func (w execWireGuard) Up(ctx context.Context) (bool, error) {
+	if w.path == "" {
+		return false, nil
+	}
 	_, err := w.output(ctx, "show", InterfaceName, "listen-port")
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 &&
+		(bytes.Contains(exit.Stderr, []byte("Unable to access interface: No such device")) ||
+			bytes.Contains(exit.Stderr, []byte("Unable to access interface: Protocol not supported"))) {
+		return false, nil
+	}
+	return false, errors.New("wg show failed, so the state of wg-cuven is unknown")
 }
 
 // SyncConf runs "wg syncconf wg-cuven /proc/self/fd/3" with the stripped

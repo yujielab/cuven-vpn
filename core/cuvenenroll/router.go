@@ -22,8 +22,13 @@ const (
 	// holdDuration is how long HoldConnection keeps an enrollment POST's
 	// connection from eviction.
 	holdDuration = 8 * time.Second
-	// requestReadTimeout bounds reading the request body.
-	requestReadTimeout = 10 * time.Second
+	// requestReadTimeout bounds reading the request body, which happens
+	// before the connection is held.
+	requestReadTimeout = 3 * time.Second
+	// maxHeldPerCode bounds the POSTs of one code that hold their
+	// connections at once, so that the holders of one code cannot take all
+	// of a transport's holds.
+	maxHeldPerCode = 2
 	// helperCallTimeout bounds the helper call.
 	helperCallTimeout = 3 * time.Second
 )
@@ -67,6 +72,8 @@ type Router struct {
 	// retired are the routes of removed codes, oldest first, at most
 	// MaxCodes. They answer 410 revoked until the process ends.
 	retired []*route
+	// held counts the POSTs per code that hold their connections.
+	held map[[8]byte]int
 }
 
 // route is the route of one code: its path and code relay key.
@@ -89,6 +96,7 @@ func NewRouter(codeRelayKeys [][]byte, opts RouterOptions) (*Router, error) {
 		limiter: newLimiter(opts.Now),
 		helper:  make(chan struct{}, 1),
 		routes:  make(map[string]*route),
+		held:    make(map[[8]byte]int),
 	}
 	if err := r.Replace(codeRelayKeys); err != nil {
 		return nil, err
@@ -207,18 +215,15 @@ func (r *Router) ServeRoute(w http.ResponseWriter, req *http.Request) bool {
 	return true
 }
 
-// serveEnroll answers an enrollment POST whose bearer is valid (§6.6).
+// serveEnroll answers an enrollment POST whose bearer is valid (§6.6). The
+// POST takes a rate token, then its body is read and checked; only then is
+// its connection held, so that a hold covers the helper wait, the helper call
+// and the reload, and a client that sends its body slowly holds nothing.
 func (r *Router) serveEnroll(w http.ResponseWriter, req *http.Request, session cuventransport.TLSSession, kid [8]byte) {
 	if mediaType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
 		writeError(w, ErrBadRequest, 0)
 		return
 	}
-	release, ok := cuventransport.HoldConnection(req, holdDuration)
-	if !ok {
-		writeError(w, ErrBusy, retryBusy)
-		return
-	}
-	defer release()
 	if retryAfter, ok := r.limiter.allow(clientAddr(req), kid); !ok {
 		writeError(w, ErrRateLimited, int(retryAfter/time.Second))
 		return
@@ -230,6 +235,17 @@ func (r *Router) serveEnroll(w http.ResponseWriter, req *http.Request, session c
 		writeError(w, ErrBadRequest, 0)
 		return
 	}
+	if !r.holdCode(kid) {
+		writeError(w, ErrBusy, retryBusy)
+		return
+	}
+	defer r.releaseCode(kid)
+	release, ok := cuventransport.HoldConnection(req, holdDuration)
+	if !ok {
+		writeError(w, ErrBusy, retryBusy)
+		return
+	}
+	defer release()
 	wait := time.NewTimer(helperWait)
 	defer wait.Stop()
 	select {
@@ -284,6 +300,27 @@ func (r *Router) serveEnroll(w http.ResponseWriter, req *http.Request, session c
 		status = http.StatusCreated
 	}
 	writeBody(w, status, body, 0)
+}
+
+// holdCode counts a POST of the code kid that is about to hold its
+// connection; it fails when the code has maxHeldPerCode already.
+func (r *Router) holdCode(kid [8]byte) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.held[kid] >= maxHeldPerCode {
+		return false
+	}
+	r.held[kid]++
+	return true
+}
+
+// releaseCode ends what holdCode counted.
+func (r *Router) releaseCode(kid [8]byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.held[kid]--; r.held[kid] <= 0 {
+		delete(r.held, kid)
+	}
 }
 
 // writeError writes the error answer of a wire code, with Retry-After when

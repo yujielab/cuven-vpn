@@ -172,8 +172,11 @@ func (s *Store) EnrollWithInfo(ctx context.Context, req cuvenenroll.HelperReques
 	case "full":
 		return fail(cuvenenroll.ErrFull, nil)
 	}
-	if !s.wg.Up(ctx) {
-		return fail(cuvenenroll.ErrBusy, errors.New("the WireGuard interface wg-cuven is not up"))
+	if up, err := s.wg.Up(ctx); err != nil || !up {
+		if err == nil {
+			err = errors.New("the WireGuard interface wg-cuven is not up")
+		}
+		return fail(cuvenenroll.ErrBusy, err)
 	}
 	running, err := s.wg.AllowedIPs(ctx)
 	if err != nil {
@@ -254,7 +257,12 @@ func (s *Store) reenroll(ctx context.Context, st *state, device *client, seal fu
 		info.Err = errors.New("the registration could not be sealed")
 		return refuse(cuvenenroll.ErrServerError), info
 	}
-	if s.wg.Up(ctx) {
+	up, err := s.wg.Up(ctx)
+	if err != nil {
+		info.Err = err
+		return refuse(cuvenenroll.ErrBusy), info
+	}
+	if up {
 		handshakes, err := s.wg.LatestHandshakes(ctx)
 		if _, present := handshakes[device.publicKey]; err != nil || !present {
 			if err := s.syncConf(ctx); err != nil {

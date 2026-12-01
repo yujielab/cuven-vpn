@@ -66,10 +66,10 @@ type testWG struct {
 	syncs int
 }
 
-func (w *testWG) Up(context.Context) bool {
+func (w *testWG) Up(context.Context) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.up
+	return w.up, nil
 }
 
 func (w *testWG) SyncConf(_ context.Context, stripped []byte) error {

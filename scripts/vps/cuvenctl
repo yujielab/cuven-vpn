@@ -435,7 +435,8 @@ free_host_number() {
 # reload_relay makes the relay load the current key files and waits until it confirms that
 # it read exactly these files. The caller holds the lock, so the files cannot change meanwhile.
 # The lock descriptor is closed for systemctl, so that a service manager that starts the relay
-# itself cannot hand the lock to it.
+# itself cannot hand the lock to it. The relay owns the status file's directory, so the file is
+# read without following a link, without blocking on a FIFO and at most 512 bytes of it.
 reload_relay() {
     local keys codes want status
     keys=$(count_relay_keys) codes=$(count_codes)
@@ -452,7 +453,7 @@ reload_relay() {
         systemctl start "$RELAY_UNIT" 9>&- || return 1 # Type=notify: returns once ready
     fi
     for _ in $(seq 1 30); do # up to 3 s
-        status=$(cat -- "$STATE_DIR/reload-status" 2>/dev/null || true)
+        status=$(timeout 1 dd if="$STATE_DIR/reload-status" iflag=nofollow,nonblock bs=512 count=1 2>/dev/null 9>&- || true)
         if [[ $status == *" $want "* ]]; then
             [[ $status == *' result=ok '* ]] && return 0
             return 2 # the relay kept its previous keys

@@ -63,10 +63,10 @@ type fakeWG struct {
 
 func newFakeWG() *fakeWG { return &fakeWG{up: true, peers: map[string][]netip.Prefix{}} }
 
-func (f *fakeWG) Up(context.Context) bool {
+func (f *fakeWG) Up(context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.up
+	return f.up, nil
 }
 
 func (f *fakeWG) SyncConf(_ context.Context, stripped []byte) error {
