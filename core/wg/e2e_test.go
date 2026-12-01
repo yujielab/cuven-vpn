@@ -22,7 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuvenpayload"
+	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/wg"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -42,7 +44,20 @@ const (
 	e2ePayloadEnvironment = "CUVEN_E2E_PAYLOAD"
 	// e2eExpectEnvironment is "connect" (the default) or "revoked".
 	e2eExpectEnvironment = "CUVEN_E2E_EXPECT"
-	e2eMTU               = 1280
+	// e2eCarrierEnvironment is "auto" (the default: QUIC first, TCP as the
+	// fallback), "https3" or "tcp": the carriers the tunnel may use.
+	e2eCarrierEnvironment = "CUVEN_E2E_CARRIER"
+	// e2eWantCarrierEnvironment, when "https3" or "tcp", is the carrier the
+	// tunnel must use once it is connected.
+	e2eWantCarrierEnvironment = "CUVEN_E2E_WANT_CARRIER"
+	// e2eObfuscationEnvironment is the obfuscation level, 0 (the default),
+	// 1 or 2. At 1 or 2 the relay must grant the same level; at 2 cover from
+	// the relay must arrive within e2eCoverWithin.
+	e2eObfuscationEnvironment = "CUVEN_E2E_OBFUSCATION"
+	// e2eShapingEnvironment is empty or "neural" for the neural size policy.
+	e2eShapingEnvironment = "CUVEN_E2E_SHAPING"
+	e2eCoverWithin        = 15 * time.Second
+	e2eMTU                = 1280
 	// e2eRetryFor bounds the retries while the relay restarts after
 	// cuvenctl changed its keys.
 	e2eRetryFor = 60 * time.Second
@@ -65,6 +80,10 @@ var (
 // With CUVEN_E2E_EXPECT=revoked it requires instead that the relay rejects
 // the payload's key, as it does after "cuvenctl remove NAME". The relay only
 // runs while it has a key, so another client must remain for that check.
+//
+// CUVEN_E2E_CARRIER, CUVEN_E2E_OBFUSCATION and CUVEN_E2E_SHAPING choose the
+// carriers, the obfuscation level and the size policy of the client;
+// CUVEN_E2E_WANT_CARRIER names the carrier the connected tunnel must use.
 func TestVPSEndToEnd(t *testing.T) {
 	text := strings.TrimSpace(os.Getenv(e2ePayloadEnvironment))
 	if text == "" {
@@ -79,12 +98,17 @@ func TestVPSEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	options, err := e2eOptionsFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.apply(&config)
 	// Payload.String leaves out the secret keys.
 	t.Logf("payload: %v", payload)
 
 	switch expect := os.Getenv(e2eExpectEnvironment); expect {
 	case "", "connect":
-		testE2EConnect(t, payload, config)
+		testE2EConnect(t, payload, config, options)
 	case "revoked":
 		testE2ERevoked(t, config)
 	default:
@@ -113,11 +137,93 @@ func e2eConfig(p cuvenpayload.Payload) (wg.Config, error) {
 	return config, nil
 }
 
-func testE2EConnect(t *testing.T, payload cuvenpayload.Payload, config wg.Config) {
+// e2eOptions are the test's settings from the CUVEN_E2E_* variables.
+type e2eOptions struct {
+	carriers    []wg.Carrier
+	wantCarrier string
+	obfuscation cover.Level
+	neural      *shaping.Neural
+}
+
+func e2eOptionsFromEnvironment() (e2eOptions, error) {
+	var options e2eOptions
+	switch carrier := os.Getenv(e2eCarrierEnvironment); carrier {
+	case "", "auto":
+	case "https3":
+		options.carriers = []wg.Carrier{wg.CarrierHTTPS3}
+	case "tcp":
+		options.carriers = []wg.Carrier{wg.CarrierTCP}
+	default:
+		return options, fmt.Errorf("%s must be auto, https3 or tcp, not %q", e2eCarrierEnvironment, carrier)
+	}
+	switch want := os.Getenv(e2eWantCarrierEnvironment); want {
+	case "", "https3", "tcp":
+		options.wantCarrier = want
+	default:
+		return options, fmt.Errorf("%s must be empty, https3 or tcp, not %q", e2eWantCarrierEnvironment, want)
+	}
+	switch level := os.Getenv(e2eObfuscationEnvironment); level {
+	case "", "0":
+		options.obfuscation = cover.Off
+	case "1":
+		options.obfuscation = cover.Balanced
+	case "2":
+		options.obfuscation = cover.Strong
+	default:
+		return options, fmt.Errorf("%s must be 0, 1 or 2, not %q", e2eObfuscationEnvironment, level)
+	}
+	switch policy := os.Getenv(e2eShapingEnvironment); policy {
+	case "":
+	case "neural":
+		neural, err := shaping.NewNeural()
+		if err != nil {
+			return options, fmt.Errorf("load the neural size policy: %w", err)
+		}
+		options.neural = neural
+	default:
+		return options, fmt.Errorf("%s must be empty or neural, not %q", e2eShapingEnvironment, policy)
+	}
+	return options, nil
+}
+
+func (options e2eOptions) apply(config *wg.Config) {
+	config.Carriers = options.carriers
+	config.Obfuscation = options.obfuscation
+	if options.neural != nil {
+		config.SizePolicy = options.neural
+	}
+}
+
+func testE2EConnect(t *testing.T, payload cuvenpayload.Payload, config wg.Config, options e2eOptions) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	tunnel := openE2ETunnel(t, ctx, config)
 	defer tunnel.Close()
+	t.Logf("connected over the %q carrier; the relay granted cover level %d", tunnel.Carrier(), tunnel.RelayCoverLevel())
+	if options.wantCarrier != "" {
+		t.Run("carrier", func(t *testing.T) {
+			if carrier := tunnel.Carrier(); carrier != options.wantCarrier {
+				t.Fatalf("connected over %q, want %q", carrier, options.wantCarrier)
+			}
+		})
+	}
+	if options.obfuscation != cover.Off {
+		t.Run("obfuscation", func(t *testing.T) {
+			if granted := tunnel.RelayCoverLevel(); granted != options.obfuscation {
+				t.Fatalf("the relay granted cover level %d, want %d", granted, options.obfuscation)
+			}
+			if options.obfuscation != cover.Strong {
+				return
+			}
+			deadline := time.Now().Add(e2eCoverWithin)
+			for tunnel.Counters().CoverBytesReceived <= 0 {
+				if time.Now().After(deadline) {
+					t.Fatalf("no cover from the relay within %v", e2eCoverWithin)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		})
+	}
 
 	var source4, source6 netip.Addr
 	for _, address := range payload.Addresses {
@@ -144,6 +250,12 @@ func testE2EConnect(t *testing.T, payload cuvenpayload.Payload, config wg.Config
 		connection := dialThroughTunnel(t, ctx, tunnel, source4, target)
 		fetchDecoy(t, connection, payload)
 	})
+	counters := tunnel.Counters()
+	t.Logf("carrier %q; %d carrier reconnects, %d fallbacks; cover bytes %d sent, %d received",
+		tunnel.Carrier(), counters.CarrierReconnects, counters.CarrierFallbacks, counters.CoverBytesSent, counters.CoverBytesReceived)
+	if options.neural != nil {
+		t.Logf("the neural size policy fell back %d times", options.neural.Fallbacks())
+	}
 }
 
 // openE2ETunnel retries while the relay restarts. ctx bounds the tunnel's
@@ -174,9 +286,10 @@ func testE2ERevoked(t *testing.T, config wg.Config) {
 			tunnel.Close()
 			t.Fatal("the relay accepted the revoked payload")
 		}
-		// The CONNECT-UDP path derives from the key, so a relay without
-		// the key answers with its decoy.
-		if strings.Contains(err.Error(), "rejected CONNECT-UDP") {
+		// The carrier paths derive from the key, so a relay without the
+		// key answers HTTP/3 with its decoy and the TCP carrier's request
+		// with 404.
+		if errors.Is(err, wg.ErrRelayRejected) {
 			t.Logf("revoked as expected: %v", err)
 			return
 		}

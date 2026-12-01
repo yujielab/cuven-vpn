@@ -143,10 +143,22 @@ jobs:
           sudo /usr/local/sbin/cuvenctl add-client e2e --payload-only >"$RUNNER_TEMP/e2e-payload"
           echo "::add-mask::$(cat "$RUNNER_TEMP/e2e-payload")"
           grep -q '^CUVEN1:' "$RUNNER_TEMP/e2e-payload"
-          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
+          # HTTPS/3 at the strong obfuscation level with the neural size policy.
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" CUVEN_E2E_WANT_CARRIER=https3 \
+            CUVEN_E2E_OBFUSCATION=2 CUVEN_E2E_SHAPING=neural \
             go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-connect.log"
           # The test skips without a payload; make sure it ran.
           grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-connect.log"
+      - name: Connect over the TCP carrier with UDP 443 blocked
+        working-directory: core
+        run: |
+          # The rule carries no CUVEN name and the trap removes it, so the uninstall check below stays valid.
+          sudo iptables -w -I OUTPUT -o lo -p udp --dport 443 -j DROP
+          trap 'sudo iptables -w -D OUTPUT -o lo -p udp --dport 443 -j DROP' EXIT
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" CUVEN_E2E_WANT_CARRIER=tcp \
+            CUVEN_E2E_OBFUSCATION=1 \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-tcp.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-tcp.log"
       - name: Revoke the client and check that its payload no longer connects
         working-directory: core
         run: |
@@ -165,6 +177,12 @@ jobs:
           CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
             go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked.log"
           grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-revoked.log"
+          # With UDP 443 blocked the client falls back to the TCP carrier, which rejects the key as well.
+          sudo iptables -w -I OUTPUT -o lo -p udp --dport 443 -j DROP
+          trap 'sudo iptables -w -D OUTPUT -o lo -p udp --dport 443 -j DROP' EXIT
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked-tcp.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-revoked-tcp.log"
           rm -f "$RUNNER_TEMP/e2e-payload"
       - name: Uninstall and check that nothing is left
         run: |
