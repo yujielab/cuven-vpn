@@ -72,6 +72,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// iOS blocks traffic while the tunnel reconnects. Profiles saved before this switch existed
     /// load with it off.
     let alwaysOn: Bool
+    /// 流量混淆: cover traffic and randomized timing in the core. Profiles saved before this
+    /// setting existed load with the default, 平衡. Smart and high-security mode do not force it.
+    let obfuscationLevel: ObfuscationLevel
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -106,7 +109,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         certificatePin: String? = nil,
         experimentalShaping: Bool = false,
         name: String? = nil,
-        alwaysOn: Bool = false
+        alwaysOn: Bool = false,
+        obfuscationLevel: ObfuscationLevel = .balanced
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -147,6 +151,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.experimentalShaping = smartMode && transport == .cuvenWG && experimentalShaping
         self.name = name
         self.alwaysOn = alwaysOn
+        self.obfuscationLevel = obfuscationLevel
     }
 
     var endpoint: String {
@@ -156,7 +161,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
-        case smartMode, certificatePin, experimentalShaping, name, alwaysOn
+        case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
     }
 
     init(from decoder: any Decoder) throws {
@@ -180,7 +185,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
             certificatePin: saved.decodeIfPresent(String.self, forKey: .certificatePin),
             experimentalShaping: saved.decodeIfPresent(Bool.self, forKey: .experimentalShaping) ?? false,
             name: saved.decodeIfPresent(String.self, forKey: .name),
-            alwaysOn: saved.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false
+            alwaysOn: saved.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false,
+            // An absent or unknown level never makes a saved profile unreadable.
+            obfuscationLevel: (try? saved.decodeIfPresent(ObfuscationLevel.self, forKey: .obfuscationLevel)) ?? .balanced
         )
     }
 
@@ -192,7 +199,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
             smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
-            name: name, alwaysOn: alwaysOn
+            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel
         )
     }
 
@@ -321,6 +328,29 @@ struct VPNProfile: Codable, Sendable, Equatable {
                 label.utf8.allSatisfy {
                     (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
                 }
+        }
+    }
+}
+
+/// 流量混淆 (SPEC4 §8.1). The core receives `coreValue` through `setObfuscationLevel`.
+enum ObfuscationLevel: String, Codable, Sendable, CaseIterable, Identifiable {
+    case off, balanced, strong
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .off: "关闭"
+        case .balanced: "平衡"
+        case .strong: "强"
+        }
+    }
+
+    var coreValue: Int64 {
+        switch self {
+        case .off: 0
+        case .balanced: 1
+        case .strong: 2
         }
     }
 }

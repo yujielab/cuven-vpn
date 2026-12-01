@@ -142,6 +142,38 @@ struct DNSPickerView: View {
     }
 }
 
+/// 设置 › 流量混淆 (SPEC4 §8.2; replaces DESIGN-UI §2.4.2, which predates the cuts). Binds the
+/// draft's level; the SaveBar saves it like any other switch.
+struct ObfuscationPickerView: View {
+    @EnvironmentObject private var vpn: VPNController
+
+    static let hysteria2Note = "Hysteria 2 只随机化保活时间。"
+
+    var body: some View {
+        OptionPickerView(
+            "流量混淆",
+            options: ObfuscationLevel.allCases.map { level in
+                PickerOption(level, title: Self.title(level), detail: Self.detail(level))
+            },
+            selection: $vpn.obfuscationLevel,
+            footer: "流量混淆使流量分析更难判断访问的内容和连接时机，但不能隐藏服务器地址、连接时长和总流量。下行混淆需要已升级的 Cuven Solomon 服务器。\(Self.hysteria2Note)",
+            blockReason: settingsDraftBlockReason(vpn)
+        )
+    }
+
+    static func title(_ level: ObfuscationLevel) -> String {
+        level == .balanced ? "\(level.title)（推荐）" : level.title
+    }
+
+    static func detail(_ level: ObfuscationLevel) -> String {
+        switch level {
+        case .off: "固定保活间隔，不加入掩护流量，流量最少。"
+        case .balanced: "随机保活时间，在连接开始、空闲之后和新连接建立时加入少量掩护流量。约多用 10%–15% 流量，延迟几乎不变。"
+        case .strong: "另外持续填补流量间隙，并让每个报文随机延迟最多 20 毫秒。可多用 50% 以上流量，通话和游戏的延迟会增加。低数据模式下按“平衡”运行。"
+        }
+    }
+}
+
 /// 设置 › 外观. Stored in UserDefaults, not in the VPN configuration; applies at once.
 struct AppearancePickerView: View {
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system

@@ -108,6 +108,9 @@ struct TrafficComposition: Equatable, Sendable {
     let totalWireBytes: Int64
     /// In `Part` order. Padding and cover appear only when they are reported and nonzero.
     let segments: [Segment]
+    /// The core reports padding on its own, so the overhead segment is protocol overhead only
+    /// (「协议开销」); otherwise padding is inside it (「协议开销与填充」).
+    let paddingReported: Bool
 
     /// Padding or cover traffic is part of the total (phase 2, obfuscation).
     var hasObfuscationTraffic: Bool {
@@ -142,7 +145,7 @@ struct TrafficComposition: Equatable, Sendable {
         }
         segments.append(Segment(part: .overhead, label: paddingReported ? "协议开销" : "协议开销与填充",
                                 bytes: overhead, fraction: Double(overhead) / denominator))
-        return TrafficComposition(totalWireBytes: wire, segments: segments)
+        return TrafficComposition(totalWireBytes: wire, segments: segments, paddingReported: paddingReported)
     }
 
     /// Saturating sum of two counters; negative counters count as 0.

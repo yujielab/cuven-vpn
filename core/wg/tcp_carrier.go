@@ -1,0 +1,447 @@
+package wg
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
+	utls "github.com/refraction-networking/utls"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
+	"golang.org/x/net/http2"
+)
+
+// tcpDialOptions configures one TCP carrier connection. The carrier manager
+// (unit 1) fills it; the fields are fixed by SPEC4.
+type tcpDialOptions struct {
+	// endpoint is the relay address: the QR host's address and port.
+	endpoint netip.AddrPort
+	// authority is the :authority of the request, as for HTTPS/3: the
+	// server name (or IP literal) and the QR port.
+	authority string
+	// serverName is the TLS server name. No SNI is sent for an IP literal.
+	serverName string
+	// roots verifies the relay certificate when pin is empty; nil selects
+	// the system roots.
+	roots *x509.CertPool
+	// pin, when set, is the SHA-256 digest of the relay's leaf certificate
+	// and alone authenticates the relay.
+	pin      []byte
+	relayKey []byte
+	// policy pads envelopes; nil selects the default buckets.
+	policy cuventransport.SizePolicy
+	hint   netpath.Hint
+	// sessionCache resumes TLS sessions; it is shared per profile.
+	sessionCache utls.ClientSessionCache
+	// client is sent as the Cuven-Client request header.
+	client cuventransport.ClientFeatures
+}
+
+var (
+	// errTCPCarrierRejected: the relay answered the carrier request with a
+	// status other than 200, or with 200 but without the capsule protocol.
+	errTCPCarrierRejected = fmt.Errorf("%w (TCP carrier)", ErrRelayRejected)
+	// errTCPCarrierNoResponse: the relay sent no response headers within the
+	// authorize deadline. An origin behind an older relay's decoy can do
+	// this; carrier selection treats it like errTCPCarrierRejected.
+	errTCPCarrierNoResponse = errors.New("Cuven relay did not answer the TCP carrier request")
+	// errTCPCarrierUnavailable is returned by the Step 0 stub only.
+	errTCPCarrierUnavailable = errors.New("TCP carrier is not available in this build")
+	// errTCPCarrierBusy: the relay answered 503. It is not a rejection: the
+	// outage continues and the carrier is retried (SPEC4 §3.5).
+	errTCPCarrierBusy = errors.New("Cuven relay is busy (TCP carrier)")
+)
+
+const (
+	// tcpAuthorizeTimeout bounds authorize when the manager's context has
+	// no earlier deadline.
+	tcpAuthorizeTimeout = 4 * time.Second
+	// tcpWriteBuffer bounds one coalesced write of capsules.
+	tcpWriteBuffer = 16 << 10
+	// tcpDataQueue and tcpCoverQueue bound the envelopes waiting for the
+	// writer: a full queue drops the new envelope, and cover is written
+	// only while no data waits.
+	tcpDataQueue  = 64
+	tcpCoverQueue = 4
+	// tcpReceiveQueue holds received envelopes; a full queue drops.
+	tcpReceiveQueue = 128
+	// A connection that lost the carrier race stays open, idle, for a
+	// random time in [tcpAbandonMin, tcpAbandonMax), as a browser's
+	// spare connection would.
+	tcpAbandonMin = 2 * time.Second
+	tcpAbandonMax = 8 * time.Second
+)
+
+// tcpStageError names the stage that failed and wraps the cause for
+// errors.Is, without printing it: causes can contain addresses.
+type tcpStageError struct {
+	stage string
+	err   error
+}
+
+func (e *tcpStageError) Error() string { return "Cuven TCP carrier: " + e.stage + " failed" }
+func (e *tcpStageError) Unwrap() error { return e.err }
+
+// tcpCarrier is the TCP fallback carrier: uTLS with a Chrome ClientHello,
+// HTTP/2, and one POST stream of RFC 9297 DATAGRAM capsules.
+type tcpCarrier struct {
+	opts        tcpDialOptions
+	tcp         *net.TCPConn
+	counter     *countingConn
+	tls         *utls.UConn
+	keyExchange tls.CurveID
+
+	// ctx ends when the carrier closes; it is the context of the stream.
+	ctx    context.Context
+	cancel context.CancelFunc
+	closed sync.Once
+
+	mu     sync.Mutex // Guards client and body.
+	client *http2.ClientConn
+	body   *io.PipeWriter
+
+	features atomic.Pointer[cuventransport.RelayFeatures]
+	incoming chan []byte
+	queue    *tcpQueue
+	minRTT   atomic.Int64 // Smallest kernel SRTT seen.
+	received atomic.Uint64
+}
+
+var _ carrierConn = (*tcpCarrier)(nil)
+
+// dialTCPCarrier runs phase 1: TCP and the TLS handshake, with nothing sent
+// at the HTTP/2 layer yet.
+func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) {
+	if !o.endpoint.IsValid() || len(o.relayKey) != cuventransport.KeySize {
+		return nil, errors.New("Cuven TCP carrier: invalid options")
+	}
+	serverName := o.serverName
+	if serverName == "" {
+		if host, _, err := net.SplitHostPort(o.authority); err == nil {
+			serverName = host
+		}
+	}
+	if addr, err := netip.ParseAddr(serverName); err == nil {
+		serverName = addr.WithZone("").String()
+	}
+	conn, err := netpath.DialTCP(ctx, o.endpoint, o.hint)
+	if err != nil {
+		return nil, &tcpStageError{stage: "TCP connection", err: err}
+	}
+	counter := &countingConn{Conn: conn}
+	client, err := chrometls.Client(ctx, counter, chrometls.Options{
+		ServerName: serverName, RootCAs: o.roots, Pin: o.pin, SessionCache: o.sessionCache,
+	})
+	if err != nil {
+		return nil, &tcpStageError{stage: "TLS handshake", err: err}
+	}
+	carrierCtx, cancel := context.WithCancel(context.Background())
+	return &tcpCarrier{
+		opts: o, tcp: conn, counter: counter, tls: client, keyExchange: chrometls.KeyExchange(client),
+		ctx: carrierCtx, cancel: cancel,
+		incoming: make(chan []byte, tcpReceiveQueue), queue: newTCPQueue(),
+	}, nil
+}
+
+// authorize runs phase 2: the HTTP/2 preface and the POST request in one
+// flight, then the response. It returns the stream's envelope codec, with the
+// size policy applied, or an error wrapping errTCPCarrierRejected or
+// errTCPCarrierNoResponse.
+func (c *tcpCarrier) authorize(ctx context.Context) (*cuventransport.Codec, error) {
+	ctx, cancel := context.WithTimeout(ctx, tcpAuthorizeTimeout)
+	defer cancel()
+	codec, err := c.request(ctx)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return codec, nil
+}
+
+func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error) {
+	session := chrometls.Session(c.tls)
+	authorization, err := cuventransport.HTTPS2Authorization(c.opts.relayKey, session)
+	if err != nil {
+		return nil, &tcpStageError{stage: "authorization", err: err}
+	}
+	codec, err := cuventransport.NewHTTPS2Codec(c.opts.relayKey, session)
+	if err != nil {
+		return nil, &tcpStageError{stage: "session key", err: err}
+	}
+	client, err := chrometls.NewHTTP2ClientConn(c.tls)
+	if err != nil {
+		return nil, &tcpStageError{stage: "HTTP/2", err: err}
+	}
+	body, bodyWriter := io.Pipe()
+	c.mu.Lock()
+	c.client, c.body = client, bodyWriter
+	c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	request := (&http.Request{
+		Method: http.MethodPost,
+		URL: &url.URL{
+			Scheme: "https",
+			Host:   c.opts.authority,
+			Path:   cuventransport.StreamPathForKey(c.opts.relayKey),
+		},
+		Host: c.opts.authority,
+		Header: http.Header{
+			"Authorization":             {authorization},
+			http3.CapsuleProtocolHeader: {cuventransport.ConnectUDPCapsuleValue},
+			"Content-Type":              {"application/octet-stream"},
+			cuventransport.ClientHeader: {c.opts.client.Header()},
+			// x/net omits the header when it is empty.
+			"User-Agent": {""},
+		},
+		// The body stays open for the life of the carrier; nothing is
+		// written to it before the response headers arrive.
+		Body:          body,
+		ContentLength: -1,
+	}).WithContext(c.ctx) // The stream lives as long as the carrier.
+	type result struct {
+		response *http.Response
+		err      error
+	}
+	results := make(chan result, 1)
+	go func() {
+		response, err := client.RoundTrip(request)
+		results <- result{response, err}
+	}()
+	var response *http.Response
+	select {
+	case r := <-results:
+		if r.err != nil {
+			return nil, &tcpStageError{stage: "request", err: r.err}
+		}
+		response = r.response
+	case <-ctx.Done():
+		go func() {
+			if r := <-results; r.response != nil {
+				r.response.Body.Close()
+			}
+		}()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errTCPCarrierNoResponse
+		}
+		return nil, ctx.Err()
+	}
+	switch {
+	case response.StatusCode == http.StatusServiceUnavailable:
+		response.Body.Close()
+		return nil, errTCPCarrierBusy
+	case response.StatusCode != http.StatusOK:
+		response.Body.Close()
+		return nil, fmt.Errorf("%w (HTTP %d)", errTCPCarrierRejected, response.StatusCode)
+	case strings.TrimSpace(response.Header.Get(http3.CapsuleProtocolHeader)) != cuventransport.ConnectUDPCapsuleValue:
+		response.Body.Close()
+		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
+	}
+	features := cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader))
+	c.features.Store(&features)
+	go c.readLoop(response.Body)
+	go c.writeLoop(bodyWriter)
+	return codec.WithSizePolicy(c.opts.policy), nil
+}
+
+// readLoop queues the envelopes of the response body until the stream ends.
+func (c *tcpCarrier) readLoop(body io.ReadCloser) {
+	defer c.Close()
+	defer body.Close()
+	parser := http3.NewCapsuleParser(body)
+	var scratch [cuventransport.MaxDatagramSize]byte
+	for {
+		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
+		if err != nil {
+			return
+		}
+		select {
+		case c.incoming <- bytes.Clone(envelope):
+		default:
+		}
+	}
+}
+
+// writeLoop writes the queued capsules to the request body: data first,
+// with the backlog coalesced into one write of at most tcpWriteBuffer bytes.
+func (c *tcpCarrier) writeLoop(body *io.PipeWriter) {
+	defer c.Close()
+	buf := make([]byte, 0, tcpWriteBuffer)
+	for {
+		var ok bool
+		buf, ok = c.queue.next(buf[:0], tcpWriteBuffer, c.ctx.Done())
+		if !ok {
+			return
+		}
+		_, err := body.Write(buf)
+		c.queue.written()
+		if err != nil {
+			return
+		}
+	}
+}
+
+// abandon closes a phase 1 connection that lost the carrier race. It stays
+// open, idle, for a random 2 to 8 seconds first.
+func (c *tcpCarrier) abandon() {
+	delay := tcpAbandonMin + rand.N(tcpAbandonMax-tcpAbandonMin)
+	time.AfterFunc(delay, func() { c.Close() })
+}
+
+func (c *tcpCarrier) kind() Carrier { return CarrierTCP }
+
+func (c *tcpCarrier) readPacket() ([]byte, error) {
+	select {
+	case packet := <-c.incoming:
+		return packet, nil
+	case <-c.ctx.Done():
+		return nil, net.ErrClosed
+	}
+}
+
+func (c *tcpCarrier) writePacket(envelope []byte) error {
+	if c.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return errors.New("Cuven TCP carrier: invalid envelope size")
+	}
+	c.queue.pushData(appendTCPCapsule(envelope)) // Dropped when full.
+	return nil
+}
+
+func (c *tcpCarrier) writeCover(envelope []byte) bool {
+	if c.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return false
+	}
+	return c.queue.pushCover(appendTCPCapsule(envelope))
+}
+
+func (c *tcpCarrier) maxEnvelope() int { return cuventransport.MaxDatagramSize }
+
+func (c *tcpCarrier) stats() carrierStats {
+	s := carrierStats{queued: c.queue.waiting(), keyExchange: c.keyExchange}
+	if info, ok := c.kernelInfo(); ok {
+		s.srtt, s.rttvar = info.srtt, info.rttvar
+		s.packetsSent, s.packetsLost = info.segmentsOut, info.retransmits
+		s.bytesSent, s.bytesReceived = info.bytesSent, info.bytesReceived
+	} else {
+		s.bytesSent, s.bytesReceived = c.counter.written.Load(), c.counter.read.Load()
+	}
+	s.minRTT = time.Duration(c.minRTT.Load())
+	return s
+}
+
+func (c *tcpCarrier) packetsReceived() uint64 {
+	if _, ok := c.kernelInfo(); !ok {
+		c.noteReceived(c.counter.reads.Load())
+	}
+	return c.received.Load()
+}
+
+// kernelInfo reads the kernel's counters and folds them into the minimum
+// RTT and the received segment count.
+func (c *tcpCarrier) kernelInfo() (tcpInfo, bool) {
+	info, ok := readTCPInfo(c.tcp)
+	if !ok {
+		return info, false
+	}
+	c.noteReceived(info.segmentsIn)
+	if info.srtt > 0 {
+		for {
+			current := c.minRTT.Load()
+			if current != 0 && current <= int64(info.srtt) || c.minRTT.CompareAndSwap(current, int64(info.srtt)) {
+				break
+			}
+		}
+	}
+	return info, true
+}
+
+// noteReceived raises the received count to n; it never decreases, also
+// when the kernel counters become unreadable after close.
+func (c *tcpCarrier) noteReceived(n uint64) {
+	for {
+		current := c.received.Load()
+		if n <= current || c.received.CompareAndSwap(current, n) {
+			return
+		}
+	}
+}
+
+func (c *tcpCarrier) relayFeatures() cuventransport.RelayFeatures {
+	if features := c.features.Load(); features != nil {
+		return *features
+	}
+	return cuventransport.RelayFeatures{}
+}
+
+func (c *tcpCarrier) migrate(context.Context, netpath.Hint) error {
+	return netpath.ErrMigrationUnsupported
+}
+
+func (c *tcpCarrier) done() <-chan struct{} { return c.ctx.Done() }
+
+func (c *tcpCarrier) Close() error {
+	c.closed.Do(func() {
+		c.cancel()
+		c.mu.Lock()
+		body, client := c.body, c.client
+		c.mu.Unlock()
+		if body != nil {
+			_ = body.CloseWithError(net.ErrClosed)
+		}
+		if client != nil {
+			_ = client.Close()
+		}
+		if c.tls != nil {
+			_ = c.tls.Close()
+		}
+	})
+	return nil
+}
+
+// tcpInfo are the kernel's counters of one TCP connection (tcp_info_*.go).
+type tcpInfo struct {
+	srtt, rttvar                         time.Duration
+	segmentsIn, segmentsOut, retransmits uint64
+	bytesSent, bytesReceived             uint64
+}
+
+// countingConn counts what the TCP connection reads and writes, for systems
+// without kernel TCP counters.
+type countingConn struct {
+	net.Conn
+	reads, read, written atomic.Uint64
+}
+
+func (c *countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.reads.Add(1)
+		c.read.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (c *countingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.written.Add(uint64(max(n, 0)))
+	return n, err
+}

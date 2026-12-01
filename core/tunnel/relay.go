@@ -26,11 +26,15 @@ const (
 
 var tcpBuffers = sync.Pool{New: func() any { return new([16 << 10]byte) }}
 
-type udpSession interface {
+// UDPSession relays the datagrams of one local UDP flow.
+type UDPSession interface {
 	Send([]byte, string) error
 	Receive(context.Context) ([]byte, string, error)
 	Close() error
 }
+
+// udpSession is the package's name for UDPSession.
+type udpSession = UDPSession
 
 func destination(id stack.TransportEndpointID) netip.AddrPort {
 	addr, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())

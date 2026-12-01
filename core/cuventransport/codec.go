@@ -157,7 +157,7 @@ func (c *Codec) SealLimit(direction Direction, kind Kind, payload []byte, maxWir
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
-	if !validPayload(direction, kind, len(payload)) {
+	if !validPayload(direction, kind, len(payload)) || (kind == Cover && c.version != Version3) {
 		return nil, errFrame
 	}
 	switch c.version {
@@ -197,13 +197,19 @@ func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []
 	case Version3:
 		return c.openV3(direction, dst, packet)
 	case Version2:
-		return c.openV2(direction, dst, packet)
+		kind, payload, err := c.openV2(direction, dst, packet)
+		if err == nil && kind == Cover {
+			// Cover exists only in version 3.
+			clear(payload[len(dst):])
+			return 0, nil, errFrame
+		}
+		return kind, payload, err
 	}
 	if len(packet) <= Overhead || len(packet) > MaxDatagramSize || string(packet[:kindOffset]) != magic {
 		return 0, nil, errFrame
 	}
 	kind := Kind(packet[kindOffset])
-	if !validPayload(direction, kind, len(packet)-Overhead) {
+	if kind == Cover || !validPayload(direction, kind, len(packet)-Overhead) {
 		return 0, nil, errFrame
 	}
 	payload, err := c.keys[direction].Open(dst, packet[nonceStart:headerSize], packet[headerSize:], packet[:headerSize])
@@ -236,6 +242,9 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 		return direction == ClientToServer && size == TokenSize
 	case ProbeAck:
 		return direction == ServerToClient && size == TokenSize
+	case Cover:
+		// Both directions. Codecs of versions 1 and 2 reject it separately.
+		return size > 0 && size <= MaxPayloadSize
 	default:
 		return false
 	}

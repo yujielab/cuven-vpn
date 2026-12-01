@@ -368,16 +368,27 @@ struct MonitorCompositionSection: View {
     }
 
     private func footer(_ composition: TrafficComposition) -> String {
+        Self.footer(composition, protection: stats.snapshot?.protection, carrier: stats.carrier)
+    }
+
+    /// The footer text. 「流量混淆：{level}」 names the effective level the extension reports
+    /// (strong runs as balanced in Low Data Mode).
+    static func footer(_ composition: TrafficComposition, protection: TunnelStatsSnapshot.Protection?,
+                       carrier: String?) -> String {
+        let level = protection?.obfuscation.flatMap(ObfuscationLevel.init(rawValue:))
+        let levelText = level.map { "流量混淆：\($0.title)。" } ?? ""
         guard composition.hasObfuscationTraffic else {
-            let carrierOverhead = stats.carrier == "tcp" ? "TLS" : "QUIC"
-            return "「协议开销与填充」包括 WireGuard、Cuven Solomon 封装、填充和 \(carrierOverhead) 的开销。数据只在本机计算。"
+            let carrierOverhead = carrier == "tcp" ? "TLS" : "QUIC"
+            let overhead = composition.paddingReported
+                ? "「协议开销」包括 WireGuard、Cuven Solomon 封装和 \(carrierOverhead) 的开销。"
+                : "「协议开销与填充」包括 WireGuard、Cuven Solomon 封装、填充和 \(carrierOverhead) 的开销。"
+            return overhead + levelText + "数据只在本机计算。"
         }
-        var text = "填充和掩护流量用来隐藏报文大小和时序特征，会多用流量。数据只在本机计算。"
-        if let protection = stats.snapshot?.protection, protection.relayCover == 0,
-           protection.obfuscation == "balanced" || protection.obfuscation == "strong" {
+        var text = "填充和掩护流量用来隐藏报文大小和时序特征，会多用流量。\(levelText)"
+        if protection?.relayCover == 0, let level, level != .off {
             text += "服务器未升级：只混淆上行流量。"
         }
-        return text
+        return text + "数据只在本机计算。"
     }
 }
 

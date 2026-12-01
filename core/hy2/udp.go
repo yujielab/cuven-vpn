@@ -69,6 +69,7 @@ func (s *UDPSession) Send(payload []byte, address string) error {
 	if len(payload) > maxUDPPayload {
 		return errInvalidDatagram
 	}
+	s.client.sent()
 	// SendDatagram copies the frame before queueing it. Reuse scratch storage
 	// for a regular mobile-MTU datagram and for every outgoing fragment.
 	var scratch [1500]byte

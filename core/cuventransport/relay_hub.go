@@ -1,0 +1,380 @@
+package cuventransport
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
+)
+
+const (
+	// relayIncomingQueue holds envelopes from one client between the
+	// carrier's readers and the session loop; cover requests arrive there
+	// too.
+	relayIncomingQueue = 64
+	// takeoverLimit is how many takeovers of one key and session ID the
+	// relay performs within takeoverWindow before it suspends takeover for
+	// them: one QR code imported on two devices would otherwise make them
+	// take each other over forever.
+	takeoverLimit = 3
+	// maxDampersPerPeer bounds the takeover history as a multiple of
+	// MaxPeers.
+	maxDampersPerPeer = 4
+)
+
+// Tests shorten these.
+var (
+	takeoverDelay      = 2 * time.Second
+	takeoverWindow     = time.Minute
+	takeoverSuspension = 10 * time.Minute
+)
+
+// relayHub is what the HTTP/3 and HTTP/2 carriers of one relay share: keys and
+// their routes, the WireGuard upstream, the MaxPeers session slots, the
+// takeover registry and the cover limits.
+type relayHub struct {
+	keys        [][]byte
+	h3Routes    map[string]int // ConnectUDPPathForKey to key index.
+	h2Routes    map[string]int // StreamPathForKey to key index.
+	upstream    *net.UDPAddr
+	idleTimeout time.Duration
+	slots       chan struct{}
+	leases      *leaseRegistry
+	maxCover    cover.Level
+	limiter     *coverLimiter
+	// tcpCarrier is announced in RelayHeader: the TCP carrier is served on
+	// the relay's TCP port.
+	tcpCarrier bool
+}
+
+func newRelayHub(keys [][]byte, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) (*relayHub, error) {
+	hub := &relayHub{
+		keys:        keys,
+		h3Routes:    make(map[string]int, len(keys)),
+		h2Routes:    make(map[string]int, len(keys)),
+		upstream:    net.UDPAddrFromAddrPort(cfg.Upstream),
+		idleTimeout: cfg.IdleTimeout,
+		slots:       make(chan struct{}, cfg.MaxPeers),
+		leases:      newLeaseRegistry(cfg.MaxPeers),
+		maxCover:    cover.Level(opts.MaxCoverLevel),
+		limiter:     newCoverLimiter(opts.CoverBytesPerSecond),
+		tcpCarrier:  tcpCarrier,
+	}
+	for i, key := range keys {
+		h3, h2 := ConnectUDPPathForKey(key), StreamPathForKey(key)
+		if _, duplicate := hub.h3Routes[h3]; duplicate {
+			return nil, errors.New("two relay keys share a CONNECT-UDP path")
+		}
+		if _, duplicate := hub.h2Routes[h2]; duplicate {
+			return nil, errors.New("two relay keys share an HTTP/2 carrier path")
+		}
+		hub.h3Routes[h3], hub.h2Routes[h2] = i, i
+	}
+	return hub, nil
+}
+
+// acquire takes a session slot without waiting. release returns it.
+func (h *relayHub) acquire() bool {
+	select {
+	case h.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *relayHub) release() { <-h.slots }
+
+// negotiate reads the client's ClientHeader value and returns it, whether it
+// was valid, the granted cover level and the RelayHeader value. An absent or
+// invalid header means an old client: no takeover and level 0.
+func (h *relayHub) negotiate(value string) (ClientFeatures, bool, cover.Level, string) {
+	client, ok := ParseClientFeatures(value)
+	granted := cover.Off
+	if ok {
+		granted = min(cover.Level(client.CoverLevel), h.maxCover)
+	}
+	header := RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted)}.Header()
+	return client, ok, granted, header
+}
+
+// claim registers the lease of an authorized session (SPEC4 §3.2). cancel
+// ends the session; the returned function releases the lease.
+func (h *relayHub) claim(key int, client ClientFeatures, valid bool, cancel func()) func() {
+	if !valid || client.SessionID == ([SessionIDSize]byte{}) {
+		return func() {}
+	}
+	return h.leases.claim(leaseID{key: key, sid: client.SessionID}, cancel)
+}
+
+// envelopeConn is one authorized carrier stream as the session loop sees it.
+type envelopeConn interface {
+	// serve runs the carrier's readers and writers until ctx ends or the
+	// carrier fails, offering every envelope from the client to incoming.
+	// It returns only when all of them have stopped.
+	serve(ctx context.Context, incoming chan<- []byte)
+	// send writes one envelope; QUIC may fall back to a capsule. It drops
+	// the envelope under backpressure. An error ends the session.
+	send(envelope []byte) error
+	// sendCover writes one cover envelope without a reliable fallback and
+	// without waiting. It reports false when it dropped it.
+	sendCover(envelope []byte) bool
+	// maxEnvelope is the largest envelope send writes now without a slower
+	// path.
+	maxEnvelope() int
+	// busy reports data waiting to be written, or a smoothed RTT above 1.5
+	// times the minimum RTT.
+	busy() bool
+	// close closes the carrier's connection: the QUIC connection or the TCP
+	// connection. It is idempotent.
+	close()
+}
+
+// hubSession is the sending half of one session. It implements coverOutput.
+type hubSession struct {
+	conn  envelopeConn
+	codec *Codec
+	// sendMu serializes sends, so QUIC capsule fallbacks never interleave.
+	sendMu sync.Mutex
+}
+
+var _ coverOutput = (*hubSession)(nil)
+
+func (s *hubSession) send(kind Kind, data []byte) error {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	packet, err := s.codec.SealLimit(ServerToClient, kind, data, s.conn.maxEnvelope())
+	if err != nil {
+		return err
+	}
+	return s.conn.send(packet)
+}
+
+func (s *hubSession) sendData(payload []byte) error { return s.send(Data, payload) }
+
+func (s *hubSession) sendCover(body []byte, dataLen int) bool {
+	envelope, err := s.codec.SealCover(ServerToClient, body, dataLen, s.conn.maxEnvelope())
+	if err != nil {
+		return false
+	}
+	return s.conn.sendCover(envelope)
+}
+
+func (s *hubSession) maxDataLen() int { return max(0, s.conn.maxEnvelope()-v3Overhead) }
+
+func (s *hubSession) busy() bool { return s.conn.busy() }
+
+// runSession relays one authorized carrier stream until it fails, its client
+// sends no WireGuard frame for the idle timeout (https3RequestTimeout before
+// the first one), or ctx ends. cancel cancels ctx. Every exit closes the
+// carrier's connection. Replays need no relay-side cache: the codec key is
+// unique to the stream or connection, and QUIC and TLS discard duplicates.
+func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, conn envelopeConn, codec *Codec, granted cover.Level) {
+	session := &hubSession{conn: conn, codec: codec}
+	rc := newRelayCover(granted, session, h.limiter)
+	var workers sync.WaitGroup
+	var peer *net.UDPConn
+	defer func() {
+		cancel()
+		conn.close()
+		if peer != nil {
+			peer.Close()
+		}
+		workers.Wait()
+	}()
+
+	incoming := make(chan []byte, relayIncomingQueue)
+	workers.Go(func() {
+		defer cancel()
+		conn.serve(ctx, incoming)
+	})
+	if rc != nil {
+		workers.Go(func() { rc.run(ctx) })
+	}
+
+	var cleartext [MaxDatagramSize]byte
+	activity := time.AfterFunc(https3RequestTimeout, cancel)
+	defer activity.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case packet := <-incoming:
+			kind, payload, err := codec.OpenTo(ClientToServer, cleartext[:0], packet)
+			if err != nil {
+				continue
+			}
+			switch kind {
+			case Probe:
+				// The policy sizes the ACK on its own, so it does not mirror the probe.
+				if err := session.send(ProbeAck, payload); err != nil {
+					return
+				}
+				continue
+			case Cover:
+				// Cover never reaches WireGuard and never counts as activity.
+				rc.request(payload)
+				continue
+			case Data:
+			default:
+				continue
+			}
+			if !isWireGuardFrame(payload) {
+				continue
+			}
+			if peer == nil {
+				peer, err = net.DialUDP("udp", nil, h.upstream)
+				if err != nil {
+					return
+				}
+				upstream := peer
+				workers.Go(func() {
+					defer cancel()
+					var response [MaxPayloadSize + 1]byte
+					for {
+						n, err := upstream.Read(response[:])
+						if err != nil {
+							return
+						}
+						if !isWireGuardFrame(response[:n]) || rc.downstream(response[:n]) {
+							continue
+						}
+						if session.send(Data, response[:n]) != nil {
+							return
+						}
+					}
+				})
+			}
+			if _, err := peer.Write(payload); err != nil {
+				return
+			}
+			activity.Reset(h.idleTimeout)
+		}
+	}
+}
+
+// leaseID names the sessions of one device configuration: a relay key and
+// the client's session ID.
+type leaseID struct {
+	key int
+	sid [SessionIDSize]byte
+}
+
+type lease struct {
+	cancel func()
+}
+
+// takeoverDamper is the takeover history of one leaseID.
+type takeoverDamper struct {
+	takeovers []time.Time // Within takeoverWindow, oldest first.
+	suspended time.Time   // Takeover is suspended until then.
+	lastUsed  time.Time
+}
+
+// leaseRegistry implements session takeover: an authorized session closes
+// the older sessions of the same key and session ID takeoverDelay after it
+// was authorized, unless the damper suspended takeover for them.
+type leaseRegistry struct {
+	max     int
+	now     func() time.Time
+	mu      sync.Mutex
+	count   int
+	leases  map[leaseID][]*lease
+	dampers map[leaseID]*takeoverDamper
+}
+
+func newLeaseRegistry(max int) *leaseRegistry {
+	return &leaseRegistry{
+		max:     max,
+		now:     time.Now,
+		leases:  make(map[leaseID][]*lease),
+		dampers: make(map[leaseID]*takeoverDamper),
+	}
+}
+
+// claim registers a lease whose session cancel ends, and schedules the
+// sessions it takes over to end. It returns the function that releases the
+// lease. A full registry registers nothing; the session then runs without a
+// lease, as for an old client.
+func (r *leaseRegistry) claim(id leaseID, cancel func()) func() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	var victims []*lease
+	if old := r.leases[id]; len(old) > 0 && !r.suspendedLocked(id, now) {
+		victims = old
+		delete(r.leases, id)
+		r.count -= len(old)
+		r.recordTakeoverLocked(id, now)
+	}
+	for _, victim := range victims {
+		time.AfterFunc(takeoverDelay, victim.cancel)
+	}
+	if r.count >= r.max {
+		return func() {}
+	}
+	l := &lease{cancel: cancel}
+	r.leases[id] = append(r.leases[id], l)
+	r.count++
+	return sync.OnceFunc(func() { r.release(id, l) })
+}
+
+func (r *leaseRegistry) release(id leaseID, l *lease) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	leases := r.leases[id]
+	for i, candidate := range leases {
+		if candidate == l {
+			leases = append(leases[:i:i], leases[i+1:]...)
+			r.count--
+			break
+		}
+	}
+	if len(leases) == 0 {
+		delete(r.leases, id)
+	} else {
+		r.leases[id] = leases
+	}
+}
+
+func (r *leaseRegistry) suspendedLocked(id leaseID, now time.Time) bool {
+	d := r.dampers[id]
+	return d != nil && now.Before(d.suspended)
+}
+
+// recordTakeoverLocked counts one takeover; more than takeoverLimit within
+// takeoverWindow suspend takeover for id.
+func (r *leaseRegistry) recordTakeoverLocked(id leaseID, now time.Time) {
+	r.pruneDampersLocked(now)
+	d := r.dampers[id]
+	if d == nil {
+		if len(r.dampers) >= maxDampersPerPeer*r.max {
+			return
+		}
+		d = &takeoverDamper{}
+		r.dampers[id] = d
+	}
+	d.lastUsed = now
+	recent := d.takeovers[:0]
+	for _, at := range d.takeovers {
+		if now.Sub(at) < takeoverWindow {
+			recent = append(recent, at)
+		}
+	}
+	d.takeovers = append(recent, now)
+	if len(d.takeovers) > takeoverLimit {
+		d.suspended = now.Add(takeoverSuspension)
+		d.takeovers = d.takeovers[:0]
+	}
+}
+
+func (r *leaseRegistry) pruneDampersLocked(now time.Time) {
+	for id, d := range r.dampers {
+		if now.Sub(d.lastUsed) >= takeoverWindow && !now.Before(d.suspended) {
+			delete(r.dampers, id)
+		}
+	}
+}

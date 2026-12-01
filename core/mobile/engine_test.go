@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/shaping"
@@ -379,12 +380,12 @@ func TestStartPassesCertificatePin(t *testing.T) {
 	digest := sha256.Sum256([]byte("hy2 certificate"))
 	var got []hy2.Config
 	refused := errors.New("test dial refused")
-	restore := dialHY2
-	dialHY2 = func(_ context.Context, cfg hy2.Config) (*hy2.Client, error) {
+	restore := dialHY2Session
+	dialHY2Session = func(_ context.Context, cfg hy2.Config) (*hy2.Session, error) {
 		got = append(got, cfg)
 		return nil, refused
 	}
-	t.Cleanup(func() { dialHY2 = restore })
+	t.Cleanup(func() { dialHY2Session = restore })
 
 	if err := NewEngine().Start("192.0.2.1:443", "secret", "hy2.example", "0"+hex.EncodeToString(digest[:]), 0, 1380, true, false, true); !errors.Is(err, errInvalidPin) {
 		t.Fatalf("invalid pin returned %v", err)
@@ -392,18 +393,24 @@ func TestStartPassesCertificatePin(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatal("dialed with an invalid pin")
 	}
-	for _, pin := range []string{"", hex.EncodeToString(digest[:])} {
+	for _, pin := range []string{"", hex.EncodeToString(digest[:]), hex.EncodeToString(digest[:])} {
 		if err := NewEngine().Start("192.0.2.1:443", "secret", "hy2.example", pin, 7, 1380, true, false, true); !errors.Is(err, refused) {
 			t.Fatalf("Start returned %v", err)
 		}
 	}
-	if len(got) != 2 || got[0].CertificatePin != nil || !bytes.Equal(got[1].CertificatePin, digest[:]) {
+	if len(got) != 3 || got[0].CertificatePin != nil || !bytes.Equal(got[1].CertificatePin, digest[:]) {
 		t.Fatalf("dialed with %+v", got)
 	}
 	cfg := got[1]
 	if cfg.Address != "192.0.2.1:443" || cfg.Auth != "secret" || cfg.ServerName != "hy2.example" ||
 		cfg.ReceiveBytesPerSecond != 7 || !cfg.RequirePostQuantum {
 		t.Fatalf("hy2.Config = %+v", cfg)
+	}
+	// A new engine asks for balanced obfuscation and passes the profile's
+	// caches, the same for both starts of one profile.
+	if cfg.Obfuscation != cover.Balanced || cfg.SessionCache == nil || cfg.TokenStore == nil ||
+		cfg.SessionCache != got[2].SessionCache || cfg.TokenStore != got[2].TokenStore || cfg.SessionCache == got[0].SessionCache {
+		t.Fatalf("hy2.Config obfuscation %v, caches %v %v", cfg.Obfuscation, cfg.SessionCache, cfg.TokenStore)
 	}
 }
 

@@ -53,6 +53,7 @@ struct SettingsView: View {
     }
 
     private static let needsIPReason = "需要服务器地址为 IP 的二维码。"
+    private static let tcpFallbackNote = CoreFeatures.tcpFallback ? "（受阻时改用 TCP 备用通道）" : ""
 
     // MARK: Banners
 
@@ -166,7 +167,7 @@ struct SettingsView: View {
         let needsIP = !hostIsIP && !vpn.smartMode
         return SettingToggleRow(
             "智能模式",
-            description: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS，HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体。服务器地址需为 IP。",
+            description: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS，HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。",
             badges: [.recommended],
             isOn: $vpn.smartMode,
             reason: needsIP ? Self.needsIPReason : nil
@@ -259,17 +260,25 @@ struct SettingsView: View {
                     chip: ValueChip(vpn.dnsPreset?.title ?? "已保存的自定义 DNS"),
                     value: SettingsRoute.dns
                 )
-                // Phase 1: the obfuscation levels come with a later version (SPEC-UI §4). The
-                // place is reserved, never a dead tap.
-                SettingRow(
-                    "流量混淆",
-                    description: "在报文之间加入随机的掩护流量并打乱保活时间，使流量分析更难判断访问内容和连接时机。",
-                    chip: ValueChip("暂不可用"),
-                    reason: "将在后续版本中提供。"
-                )
-                .disabled(true)
+                obfuscationRow
                 shapingRow
             }
+        }
+    }
+
+    /// Applies to both protocols; smart and high-security mode do not force a level. Like the
+    /// other link rows it always navigates, and the picker disables its options while locked.
+    @ViewBuilder
+    private var obfuscationRow: some View {
+        let level = vpn.obfuscationLevel
+        SettingLinkRow(
+            "流量混淆",
+            description: "在报文之间加入随机的掩护流量并打乱保活时间，使流量分析更难判断访问内容和连接时机。",
+            chip: vpn.server == nil ? ValueChip("—") : ValueChip(level.title, tone: level == .off ? .off : .neutral),
+            value: SettingsRoute.obfuscation
+        )
+        if vpn.transport == .hy2 && level != .off {
+            CardNoteRow(ObfuscationPickerView.hysteria2Note)
         }
     }
 
@@ -378,7 +387,7 @@ struct SettingsView: View {
         case .dns:
             DNSPickerView()
         case .obfuscation:
-            ObfuscationUnavailableView()
+            ObfuscationPickerView()
         case .appearance:
             AppearancePickerView()
         case .privacy:
@@ -387,16 +396,6 @@ struct SettingsView: View {
             LicensesView()
         case .license(let module):
             LicenseDetailView(module: module)
-        }
-    }
-}
-
-/// The 流量混淆 route is reserved for the obfuscation picker of a later version; nothing pushes it
-/// in this version.
-private struct ObfuscationUnavailableView: View {
-    var body: some View {
-        SettingsPage("流量混淆") {
-            Callout("流量混淆将在后续版本中提供。", tone: .neutral)
         }
     }
 }

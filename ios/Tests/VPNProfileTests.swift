@@ -203,6 +203,56 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(try fresh.withSwitches(of: primary.withAlwaysOn(true)).alwaysOn)
     }
 
+    // MARK: Obfuscation level (SPEC4 §8.1)
+
+    func testObfuscationLevelDefaultsToBalancedAndRoundTrips() throws {
+        let fresh = try VPNProfile(host: "203.0.113.2")
+        XCTAssertEqual(fresh.obfuscationLevel, .balanced)
+        // Smart mode does not force a level.
+        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true, obfuscationLevel: .off)
+        XCTAssertEqual(smart.obfuscationLevel, .off)
+
+        for level in ObfuscationLevel.allCases {
+            let profile = try VPNProfile(host: "203.0.113.2", alwaysOn: true, obfuscationLevel: level)
+            let data = try JSONEncoder().encode(profile)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(fields["obfuscationLevel"] as? String, level.rawValue)
+            XCTAssertEqual(try VPNProfile.decode(data), profile)
+            // 始终开启 keeps the level.
+            XCTAssertEqual(try profile.withAlwaysOn(false).obfuscationLevel, level)
+        }
+        XCTAssertEqual(ObfuscationLevel.allCases.map(\.coreValue), [0, 1, 2])
+        XCTAssertEqual(ObfuscationLevel.allCases.map(\.title), ["关闭", "平衡", "强"])
+    }
+
+    func testObfuscationLevelMissingOrUnknownLoadsAsBalanced() throws {
+        let profile = try VPNProfile(host: "203.0.113.2", obfuscationLevel: .strong)
+        var fields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any]
+        )
+        fields.removeValue(forKey: "obfuscationLevel")
+        let older = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
+        XCTAssertEqual(older.obfuscationLevel, .balanced)
+
+        for value: Any in ["paranoid", 2, NSNull()] {
+            fields["obfuscationLevel"] = value
+            let unknown = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
+            XCTAssertEqual(unknown.obfuscationLevel, .balanced, "\(value)")
+        }
+    }
+
+    func testAlternateInheritsTheObfuscationLevel() throws {
+        let alternate = try VPNProfile(host: "203.0.113.2", obfuscationLevel: .balanced)
+        let primary = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443, obfuscationLevel: .strong
+        )
+        XCTAssertEqual(try alternate.withSwitches(of: primary).obfuscationLevel, .strong)
+        let off = try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443, obfuscationLevel: .off
+        )
+        XCTAssertEqual(try alternate.withSwitches(of: off).obfuscationLevel, .off)
+    }
+
     func testSmartModeForcesTheStrictestSettings() throws {
         XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", smartMode: true))
         let hy2 = try VPNProfile(

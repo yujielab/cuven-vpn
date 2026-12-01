@@ -357,6 +357,106 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertTrue(composition.hasObfuscationTraffic)
     }
 
+    // MARK: SPEC4 counters
+
+    /// The sample with the SPEC4 fields, as a new extension encodes it.
+    static let spec4JSON = sampleJSON
+        .replacingOccurrences(of: #""up":{"payload":1203400,"packets":2100,"wire":1450000}"#,
+                              with: #""up":{"payload":1203400,"packets":2100,"wire":1450000,"padding":100000,"cover":40000}"#)
+        .replacingOccurrences(of: #""down":{"payload":9877000,"packets":8100,"wire":10790000}"#,
+                              with: #""down":{"payload":9877000,"packets":8100,"wire":10790000,"padding":500000,"cover":160000}"#)
+        .replacingOccurrences(of: #""postQuantum":"negotiated","#,
+                              with: #""postQuantum":"negotiated","obfuscation":"balanced","relayCover":1,"#)
+        .replacingOccurrences(of: #""transportSwitches":0,"#,
+                              with: #""transportSwitches":0,"carrierReconnects":2,"migrations":3,"carrierFallbacks":1,"#)
+
+    func testSPEC4SnapshotDecodesAndFeedsTheComposition() throws {
+        let s = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: Data(Self.spec4JSON.utf8))
+        XCTAssertEqual(s.up.padding, 100_000)
+        XCTAssertEqual(s.down.padding, 500_000)
+        XCTAssertEqual(s.up.cover, 40000)
+        XCTAssertEqual(s.down.cover, 160_000)
+        XCTAssertEqual(s.carrierReconnects, 2)
+        XCTAssertEqual(s.migrations, 3)
+        XCTAssertEqual(s.carrierFallbacks, 1)
+        XCTAssertEqual(s.protection.obfuscation, "balanced")
+        XCTAssertEqual(s.protection.relayCover, 1)
+
+        let composition = try XCTUnwrap(TrafficComposition.make(s))
+        XCTAssertEqual(composition.segments.map(\.part), [.payload, .padding, .cover, .overhead])
+        XCTAssertEqual(composition.segments.map(\.bytes), [11_080_400, 600_000, 200_000, 359_600])
+        XCTAssertEqual(composition.segments.last?.label, "协议开销")
+        XCTAssertTrue(composition.paddingReported)
+        XCTAssertTrue(composition.hasObfuscationTraffic)
+        XCTAssertEqual(ProtectionStatus.live(s).rows.first { $0.kind == .obfuscation }?.level, .on)
+    }
+
+    func testCoreTotalsSumSPEC4CountersAndMapUncountedToNil() {
+        let counted = CoreStatsValues(
+            paddingBytesSent: 10, paddingBytesReceived: 20, coverBytesSent: 3, coverBytesReceived: 4,
+            carrierReconnects: 1, pathMigrations: 2, carrierFallbacks: 0
+        )
+        var totals = CoreTotals()
+        totals.add(counted)
+        totals.add(counted)
+        XCTAssertEqual(totals.paddingBytesSent, 20)
+        XCTAssertEqual(totals.paddingBytesReceived, 40)
+        XCTAssertEqual(totals.coverBytesSent, 6)
+        XCTAssertEqual(totals.coverBytesReceived, 8)
+        XCTAssertEqual(totals.carrierReconnects, 2)
+        XCTAssertEqual(totals.pathMigrations, 4)
+        XCTAssertEqual(totals.carrierFallbacks, 0)
+
+        // A Hysteria 2 engine counts no padding or carrier fallbacks (-1), like an unknown wire
+        // count: those totals become unknown for the session, the others keep adding up.
+        var mixed = totals
+        mixed.add(CoreStatsValues(paddingBytesSent: -1, paddingBytesReceived: -1, coverBytesSent: 5,
+                                  coverBytesReceived: 0, carrierReconnects: 1, pathMigrations: 1,
+                                  carrierFallbacks: -1))
+        XCTAssertNil(mixed.paddingBytesSent)
+        XCTAssertNil(mixed.paddingBytesReceived)
+        XCTAssertEqual(mixed.coverBytesSent, 11)
+        XCTAssertEqual(mixed.carrierReconnects, 3)
+        XCTAssertEqual(mixed.pathMigrations, 5)
+        XCTAssertNil(mixed.carrierFallbacks)
+        mixed.add(counted)
+        XCTAssertNil(mixed.paddingBytesSent)
+        XCTAssertNil(mixed.carrierFallbacks)
+    }
+
+    func testMakeMapsSPEC4CountersOfRetiredAndLiveEngines() throws {
+        var retired = CoreTotals()
+        retired.add(CoreStatsValues(wireBytesSent: 900, wireBytesReceived: 900, paddingBytesSent: 10,
+                                    paddingBytesReceived: 20, coverBytesSent: 3, coverBytesReceived: 4,
+                                    carrierReconnects: 1, pathMigrations: 0, carrierFallbacks: 1))
+        let live = CoreStatsValues(wireBytesSent: 100, wireBytesReceived: 100, carrier: "tcp",
+                                   paddingBytesSent: 1, paddingBytesReceived: 2, coverBytesSent: 0,
+                                   coverBytesReceived: 6, carrierReconnects: 0, pathMigrations: 2,
+                                   carrierFallbacks: 1)
+        var spec4Facts = facts()
+        spec4Facts.obfuscation = "strong"
+        spec4Facts.relayCover = 2
+        let s = TunnelStatsSnapshot.make(facts: spec4Facts, retired: retired, live: live, uptimeMillis: 5)
+        XCTAssertEqual(s.up.padding, 11)
+        XCTAssertEqual(s.down.padding, 22)
+        XCTAssertEqual(s.up.cover, 3)
+        XCTAssertEqual(s.down.cover, 10)
+        XCTAssertEqual(s.carrierReconnects, 1)
+        XCTAssertEqual(s.migrations, 2)
+        XCTAssertEqual(s.carrierFallbacks, 2)
+        XCTAssertEqual(s.protection.obfuscation, "strong")
+        XCTAssertEqual(s.protection.relayCover, 2)
+
+        // -1 from the core maps to nil.
+        let uncounted = TunnelStatsSnapshot.make(facts: spec4Facts, retired: CoreTotals(), live: CoreStatsValues(),
+                                                 uptimeMillis: 5)
+        XCTAssertNil(uncounted.up.padding)
+        XCTAssertNil(uncounted.down.cover)
+        XCTAssertNil(uncounted.carrierReconnects)
+        XCTAssertNil(uncounted.migrations)
+        XCTAssertNil(uncounted.carrierFallbacks)
+    }
+
     // MARK: Formatting
 
     func testTrafficFormat() {

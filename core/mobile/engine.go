@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/shaping"
@@ -36,11 +37,12 @@ const (
 
 // receiveSampleInterval is how often a running session reads its transport's
 // count of received packets for IdleSeconds. An idle connection to a
-// reachable server receives a packet about every 10 s on every transport:
-// the acknowledgment of a QUIC keep-alive PING on HY2 and the WireGuard
-// HTTPS/3 carrier, or of a keep-alive probe on the WireGuard plain UDP
-// carrier. IdleSeconds therefore stays below about 15 s while the server
-// is reachable. Tests shorten it.
+// reachable server receives at least one packet every 4–14 s plus a round
+// trip at level ≥ 1 on HTTPS/3; on TCP the kernel's ACKs of keepalives
+// count. At level 0 it is the acknowledgment of a QUIC keep-alive PING about
+// every 10 s on HY2 and the WireGuard HTTPS/3 carrier, or of a keep-alive
+// probe on the WireGuard plain UDP carrier. IdleSeconds therefore stays
+// below about 20 s while the server is reachable. Tests shorten it.
 var receiveSampleInterval = 5 * time.Second
 
 // Values of StartWireGuard's shaping parameter.
@@ -57,12 +59,13 @@ var (
 	errInvalidMTU     = errors.New("tunnel MTU must be between 1280 and 9000")
 	errInvalidPin     = errors.New("certificate pin must be a SHA-256 fingerprint of 64 hexadecimal characters")
 	errInvalidShaping = errors.New("unknown traffic shaping mode")
+	errInvalidLevel   = errors.New("obfuscation level must be 0, 1 or 2")
 )
 
 // These hooks let tests observe the transport configuration without a server.
 var (
-	dialHY2       = hy2.Dial
-	openWireGuard = func(ctx context.Context, cfg wg.Config, mtu int) (packetTunnel, error) {
+	dialHY2Session = hy2.DialSession
+	openWireGuard  = func(ctx context.Context, cfg wg.Config, mtu int) (packetTunnel, error) {
 		t, err := wg.Open(ctx, cfg, mtu)
 		if err != nil {
 			return nil, err
@@ -100,6 +103,8 @@ type Engine struct {
 	// carrier counters, kept at Stop.
 	payload payloadCounters
 	final   wireTotals
+	// level is the obfuscation level for the next start.
+	level cover.Level
 }
 
 type session struct {
@@ -121,6 +126,8 @@ type session struct {
 	wire        wireStatsSource
 	carrier     string
 	keyExchange string
+	// flows finds new inner flows for the obfuscation; nil at level 0.
+	flows *flowDetector
 }
 
 // liveTransport is implemented by transports that report their connection's
@@ -148,7 +155,49 @@ type packetTunnel interface {
 }
 
 // NewEngine constructs an idle packet engine for the native tunnel provider.
-func NewEngine() *Engine { return &Engine{} }
+// Its obfuscation level is 1 (balanced) until SetObfuscationLevel.
+func NewEngine() *Engine { return &Engine{level: cover.Balanced} }
+
+// SetObfuscationLevel selects the traffic obfuscation for the next Start or
+// StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
+// for other values and once the engine has started.
+func (e *Engine) SetObfuscationLevel(level int64) error {
+	if level < 0 || level > int64(cover.Strong) {
+		return errInvalidLevel
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.level = cover.Level(level)
+	return nil
+}
+
+// RelayCoverLevel returns the level the server granted on the current connection: -1 when
+// the engine is not running, 0 when the server sends no cover (an older Cuven relay,
+// Hysteria 2, or level 0), else 1 or 2.
+func (e *Engine) RelayCoverLevel() int64 {
+	live := e.current()
+	if live == nil || !live.running() {
+		return -1
+	}
+	type coverReporter interface{ RelayCoverLevel() cover.Level }
+	if reporter, ok := live.transport.(coverReporter); ok {
+		return int64(reporter.RelayCoverLevel())
+	}
+	if reporter, ok := live.tunnel.(coverReporter); ok {
+		return int64(reporter.RelayCoverLevel())
+	}
+	return 0
+}
+
+// obfuscationLevel returns the level chosen for the next start.
+func (e *Engine) obfuscationLevel() cover.Level {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.level
+}
 
 // Start establishes the Hysteria 2 transport and initializes the IP stack.
 // Stop may be called concurrently to cancel startup. The address includes the
@@ -169,30 +218,46 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 		return err
 	}
 	policy := packetPolicy{blockPlainDNS: highSecurity}
+	level := e.obfuscationLevel()
+	caches := cachesFor("cuven/hy2", []byte(address), []byte(serverName), pin, secretDigest(auth))
 	return e.startCarrier(carrierHY2, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
-		client, err := dialHY2(ctx, hy2.Config{
+		session, err := dialHY2Session(ctx, hy2.Config{
 			Address:               address,
 			Auth:                  auth,
 			ServerName:            serverName,
 			CertificatePin:        pin,
 			ReceiveBytesPerSecond: uint64(receiveBytesPerSecond),
 			RequirePostQuantum:    requirePostQuantum,
+			Hint:                  currentHint(),
+			SessionCache:          caches.tls,
+			TokenStore:            caches.tokens,
+			Obfuscation:           level,
 		})
 		if err != nil {
 			return nil, nil, err
 		}
-		if !client.UDPEnabled() {
-			_ = client.Close()
+		if !session.UDPEnabled() {
+			_ = session.Close()
 			return nil, nil, errors.New("the Hysteria 2 server must allow UDP for tunnel DNS")
 		}
 		// The IP stack rejects local destinations itself, with a reset or
 		// an unreachable error instead of a silent drop.
-		stack, err := tunnel.Open(ctx, client, tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN})
+		stack, err := tunnel.OpenRelay(ctx, tunnel.Relay{
+			OpenTCP: session.OpenTCP,
+			OpenUDP: func() (tunnel.UDPSession, error) {
+				udp, err := session.OpenUDP()
+				if err != nil {
+					return nil, err
+				}
+				return udp, nil
+			},
+			Done: session.Done(),
+		}, tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN})
 		if err != nil {
-			_ = client.Close()
+			_ = session.Close()
 			return nil, nil, err
 		}
-		return stack, client, nil
+		return stack, session, nil
 	})
 }
 
@@ -222,6 +287,12 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	if https3 {
 		carrier = carrierHTTPS3
 	}
+	level := e.obfuscationLevel()
+	label := "cuven/wg/udp"
+	if https3 {
+		label = "cuven/wg/https3"
+	}
+	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
 	return e.startCarrier(carrier, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -233,6 +304,9 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			ServerName:     serverName,
 			CertificatePin: pin,
 			SizePolicy:     sizePolicy,
+			Hint:           currentHint(),
+			SessionCaches:  caches.wg,
+			Obfuscation:    level,
 		}, int(mtu))
 		return stack, nil, err
 	})
@@ -318,6 +392,12 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 	}
 	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy}
 	live.attachWireStats(carrier)
+	// Burst blunting watches the inner flows of Cuven WG only; it times
+	// SYN to SYN-ACK at the strong level.
+	if observer, ok := stack.(flowObserver); ok && carrier != carrierHY2 {
+		level := e.obfuscationLevel()
+		live.flows = newFlowDetector(level, level == cover.Strong, observer)
+	}
 	if policy.filterInbound {
 		live.inbound = newInboundFilter(maxTrackedFlows)
 	}
@@ -371,6 +451,7 @@ func (e *Engine) WriteBatch(batch []byte) error {
 	if live.inbound != nil {
 		live.inbound.recordOutbound(allowed)
 	}
+	live.flows.outbound(allowed)
 	var sent, sentBytes int64
 	for _, packet := range allowed {
 		if err := live.tunnel.WritePacket(packet); err != nil {
@@ -406,12 +487,11 @@ func (p packetPolicy) allows(packet []byte) bool {
 // Packets the inbound filter drops are skipped; the batch is never empty.
 //
 // ReadBatch and WriteBatch return an error once the connection has failed,
-// and the caller should then Stop the engine and connect a new one. A
-// connection fails when its QUIC connection received nothing from the server
-// for the idle timeout of about 30 s (HY2 and the WireGuard HTTPS/3 carrier),
-// when the server closes it, or when a WireGuard health check fails: the
-// relay does not answer a probe, sent every 15 to 35 s, within 8 s, or the
-// peer completed no handshake for 200 s.
+// and the caller should then Stop the engine and connect a new one. The
+// transports replace a dead carrier, QUIC connection or socket by themselves
+// first; a connection fails when no replacement could be connected for 20 s
+// while a network was usable, when the HY2 server rejects the credential, or
+// when the WireGuard peer completed no handshake for 200 s.
 func (e *Engine) ReadBatch() ([]byte, error) {
 	live := e.current()
 	if live == nil {
@@ -426,6 +506,7 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 			return nil, err
 		}
 		if live.admit(packet) {
+			live.flows.inbound(packet)
 			packets[0] = packet
 			count = 1
 		}
@@ -439,6 +520,7 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		if !live.admit(packet) {
 			continue
 		}
+		live.flows.inbound(packet)
 		packets[count] = packet
 		count++
 		size += packetHeaderLen + len(packet)
@@ -480,13 +562,15 @@ func (e *Engine) Stop() {
 //
 // The engine is not running before Start or StartWireGuard succeeds, after
 // Stop, and once its connection has failed. Every authenticated packet
-// counts, including QUIC acknowledgments of keep-alive PINGs on HY2 and the
+// counts, on every carrier the connection used, including QUIC
+// acknowledgments of keep-alive PINGs or keeper datagrams on HY2 and the
 // WireGuard HTTPS/3 carrier and the relay's acknowledgments of WireGuard
-// health and keep-alive probes, so an idle connection to a reachable server
-// receives a packet about every 10 s on every transport. Packets are
-// counted every 5 s, so the value can be up to 5 s higher than the true
-// idle time. Time spent asleep counts. IdleSeconds is cheap and does not
-// block.
+// health and keep-alive probes. An idle connection to a reachable server
+// receives at least one packet every 4–14 s plus a round trip at level ≥ 1
+// on HTTPS/3, about every 10 s at level 0, and on TCP the kernel's ACKs of
+// keepalives count. Packets are counted every 5 s, so the value can be up to
+// 5 s higher than the true idle time. Time spent asleep counts. IdleSeconds
+// is cheap and does not block.
 func (e *Engine) IdleSeconds() int64 {
 	live := e.current()
 	if live == nil {

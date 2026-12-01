@@ -23,6 +23,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 const (
@@ -65,14 +67,33 @@ type Config struct {
 	// DefaultKeepAlivePeriod.
 	MaxIdleTimeout  time.Duration
 	KeepAlivePeriod time.Duration
+	// Hint is the physical path the socket binds to; the zero Hint follows
+	// the default route.
+	Hint netpath.Hint
+	// SessionCache resumes TLS sessions and TokenStore keeps QUIC address
+	// tokens across connections of one profile; nil keeps none. 0-RTT is
+	// never used.
+	SessionCache tls.ClientSessionCache // nil: none
+	TokenStore   quic.TokenStore        // nil: none
+	// Obfuscation replaces the fixed QUIC keep-alive with keeper datagrams
+	// at random intervals at level 1 and 2 (Session only).
+	Obfuscation cover.Level
 }
 
-var errCertificatePin = errors.New("server certificate does not match the pinned SHA-256 fingerprint")
+var (
+	errCertificatePin = errors.New("server certificate does not match the pinned SHA-256 fingerprint")
+	// errAuthRejected is wrapped when the server answered the
+	// authentication request with another status than 233.
+	errAuthRejected = errors.New("Hysteria authentication rejected")
+)
 
 // Client owns one authenticated QUIC connection for all streams and sessions.
 type Client struct {
 	connection *quic.Conn
+	path       *quicPath
 	udpEnabled bool
+	// onSend, when set, is told about every proxied write.
+	onSend atomic.Pointer[func()]
 
 	sessionsMu  sync.Mutex
 	sessions    map[uint32]*UDPSession
@@ -82,6 +103,11 @@ type Client struct {
 
 // Dial establishes TLS and authenticates before admitting proxy traffic.
 func Dial(ctx context.Context, config Config) (*Client, error) {
+	return dial(ctx, config, false)
+}
+
+// dial is Dial; noKeepAlive turns quic-go's keep-alive off for a keeper.
+func dial(ctx context.Context, config Config, noKeepAlive bool) (*Client, error) {
 	if err := validateAddress(config.Address); err != nil {
 		return nil, fmt.Errorf("server endpoint: %w", err)
 	}
@@ -106,10 +132,11 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, handshakeBudget)
 	defer cancel()
 	tlsConfig := &tls.Config{
-		ServerName: config.ServerName,
-		RootCAs:    config.RootCAs,
-		NextProtos: []string{http3.NextProtoH3},
-		MinVersion: tls.VersionTLS13,
+		ServerName:         config.ServerName,
+		RootCAs:            config.RootCAs,
+		NextProtos:         []string{http3.NextProtoH3},
+		MinVersion:         tls.VersionTLS13,
+		ClientSessionCache: config.SessionCache,
 	}
 	idleTimeout, keepAlive := config.MaxIdleTimeout, config.KeepAlivePeriod
 	if idleTimeout <= 0 {
@@ -117,6 +144,9 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	}
 	if keepAlive <= 0 {
 		keepAlive = DefaultKeepAlivePeriod
+	}
+	if noKeepAlive {
+		keepAlive = 0
 	}
 	if config.RequirePostQuantum {
 		tlsConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
@@ -129,7 +159,7 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(config.CertificatePin))
 	}
-	connection, err := dialQUIC(dialCtx, host, port, tlsConfig, &quic.Config{
+	path, err := dialQUIC(dialCtx, host, port, config.Hint, tlsConfig, &quic.Config{
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -139,17 +169,21 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 		MaxConnectionReceiveWindow:     8 << 20,
 		MaxIdleTimeout:                 idleTimeout,
 		KeepAlivePeriod:                keepAlive,
+		TokenStore:                     config.TokenStore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("connect QUIC: %w", err)
 	}
+	connection := path.conn
 	udpEnabled, err := authenticate(dialCtx, connection, config)
 	if err != nil {
 		_ = connection.CloseWithError(protocolError, "authentication failed")
+		_ = path.close(protocolError)
 		return nil, err
 	}
 	client := &Client{
 		connection: connection,
+		path:       path,
 		udpEnabled: udpEnabled && connection.ConnectionState().SupportsDatagrams.Remote,
 	}
 	if client.udpEnabled {
@@ -201,7 +235,7 @@ func authenticate(ctx context.Context, connection *quic.Conn, config Config) (bo
 	}
 	defer response.Body.Close()
 	if response.StatusCode != authStatusOK {
-		return false, fmt.Errorf("Hysteria authentication rejected (HTTP %d)", response.StatusCode)
+		return false, fmt.Errorf("%w (HTTP %d)", errAuthRejected, response.StatusCode)
 	}
 	return response.Header.Get("Hysteria-UDP") == "true", nil
 }
@@ -271,13 +305,30 @@ func (c *Client) PacketsReceived() uint64 {
 func (c *Client) UDPEnabled() bool { return c.udpEnabled }
 
 // Close tears down the connection and unblocks all streams and UDP sessions.
-func (c *Client) Close() error { return c.connection.CloseWithError(noError, "") }
+func (c *Client) Close() error {
+	if c.path == nil {
+		return c.connection.CloseWithError(noError, "")
+	}
+	return c.path.close(noError)
+}
+
+// sent reports a proxied write to the session's watchdog.
+func (c *Client) sent() {
+	if f := c.onSend.Load(); f != nil {
+		(*f)()
+	}
+}
 
 type tcpConnection struct {
 	*quic.Stream
 	client      *Client
 	closeMu     sync.Mutex
 	writeClosed bool
+}
+
+func (c *tcpConnection) Write(b []byte) (int, error) {
+	c.client.sent()
+	return c.Stream.Write(b)
 }
 
 func (c *tcpConnection) LocalAddr() net.Addr  { return c.client.connection.LocalAddr() }
