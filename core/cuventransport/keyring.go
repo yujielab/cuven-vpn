@@ -33,6 +33,8 @@ type keyTable struct {
 // so its sessions continue, and ends the entry of a removed key: its context
 // is cancelled, its sessions are ended and its key bytes are cleared.
 type keyEntry struct {
+	// id names the entry in takeover leases; it is unique in the process.
+	id             uint64
 	h3Path, h2Path string
 	// ctx ends when the key is removed.
 	ctx    context.Context
@@ -148,9 +150,14 @@ func buildKeyTable(old *keyTable, keys [][]byte) (*keyTable, int, error) {
 	return table, len(created), nil
 }
 
+// keyEntryIDs numbers the entries of every ring.
+var keyEntryIDs atomic.Uint64
+
 func newKeyEntry(key []byte, h3Path, h2Path string) *keyEntry {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &keyEntry{h3Path: h3Path, h2Path: h2Path, ctx: ctx, cancel: cancel, key: bytes.Clone(key)}
+	return &keyEntry{
+		id: keyEntryIDs.Add(1), h3Path: h3Path, h2Path: h2Path, ctx: ctx, cancel: cancel, key: bytes.Clone(key),
+	}
 }
 
 func (e *keyEntry) hasKey(key []byte) bool {

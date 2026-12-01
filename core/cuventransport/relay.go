@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -14,8 +15,8 @@ import (
 
 const (
 	defaultMaxPeers      = 64
-	maxRelayPeers        = 256
-	defaultMaxPeersPerIP = 4
+	maxRelayPeers        = 1024
+	defaultMaxPeersPerIP = 16
 	maxRelayKeys         = 32
 	defaultPeerIdle      = time.Minute
 )
@@ -26,15 +27,16 @@ var (
 	relaySweepInterval = time.Second
 )
 
-// RelayConfig configures a relay listener. Key and Keys are merged; a relay
-// accepts up to 32 distinct keys so deployments can rotate or revoke them.
+// RelayConfig configures a relay listener. Key and Keys are merged; a raw UDP
+// relay accepts up to 32 distinct keys and an HTTPS relay up to 256, so
+// deployments can rotate or revoke them.
 type RelayConfig struct {
 	Key      []byte
 	Keys     [][]byte
 	Upstream netip.AddrPort
 	MaxPeers int
 	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64.
-	// Zero selects 4.
+	// Zero selects 16.
 	MaxPeersPerIP int
 	IdleTimeout   time.Duration
 	// Version selects the envelope version. Zero selects version 3. Versions
@@ -48,6 +50,9 @@ type RelayConfig struct {
 	MaxSessionsPerKey int
 }
 
+// applyRelayDefaults fills in and checks cfg. Without a KeyRing it returns
+// the merged keys of a raw UDP relay (1 to 32); with one it skips key handling
+// and returns nil, since the ring holds the keys and may hold none.
 func applyRelayDefaults(cfg *RelayConfig) ([][]byte, error) {
 	if !cfg.Upstream.Addr().Unmap().IsLoopback() || cfg.Upstream.Port() == 0 {
 		return nil, errors.New("WireGuard upstream must be a loopback IP address with a nonzero port")
@@ -56,13 +61,16 @@ func applyRelayDefaults(cfg *RelayConfig) ([][]byte, error) {
 		cfg.MaxPeers = defaultMaxPeers
 	}
 	if cfg.MaxPeers < 1 || cfg.MaxPeers > maxRelayPeers {
-		return nil, errors.New("relay peer limit must be between 1 and 256")
+		return nil, errors.New("relay peer limit must be between 1 and 1024")
 	}
 	if cfg.MaxPeersPerIP == 0 {
 		cfg.MaxPeersPerIP = defaultMaxPeersPerIP
 	}
 	if cfg.MaxPeersPerIP < 1 || cfg.MaxPeersPerIP > maxRelayPeers {
-		return nil, errors.New("relay per-IP peer limit must be between 1 and 256")
+		return nil, errors.New("relay per-IP peer limit must be between 1 and 1024")
+	}
+	if cfg.MaxSessionsPerKey < 0 || cfg.MaxSessionsPerKey > maxRelayPeers {
+		return nil, errors.New("relay sessions per key must be between 0 and 1024")
 	}
 	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = defaultPeerIdle
@@ -73,29 +81,51 @@ func applyRelayDefaults(cfg *RelayConfig) ([][]byte, error) {
 	if cfg.Version == 0 {
 		cfg.Version = Version3
 	}
-	var keys [][]byte
-	for _, key := range append([][]byte{cfg.Key}, cfg.Keys...) {
-		if key == nil {
-			continue
+	if cfg.KeyRing != nil {
+		if cfg.Key != nil || len(cfg.Keys) != 0 {
+			return nil, errors.New("a relay with a key ring takes no other keys")
 		}
-		if err := validateKey(key); err != nil {
-			return nil, err
-		}
-		duplicate := false
-		for _, existing := range keys {
-			duplicate = duplicate || bytes.Equal(existing, key)
-		}
-		if !duplicate {
-			keys = append(keys, bytes.Clone(key))
-		}
+		return nil, nil
+	}
+	keys, err := mergeKeys(cfg.Key, cfg.Keys, maxRelayKeys)
+	if err != nil {
+		return nil, err
 	}
 	if len(keys) == 0 {
 		return nil, errKeySize
 	}
-	if len(keys) > maxRelayKeys {
-		return nil, errors.New("relay accepts at most 32 keys")
-	}
 	return keys, nil
+}
+
+// mergeKeys validates key and keys and returns copies of the distinct ones,
+// at most limit.
+func mergeKeys(key []byte, keys [][]byte, limit int) ([][]byte, error) {
+	var merged [][]byte
+	fail := func(err error) ([][]byte, error) {
+		for _, key := range merged {
+			clear(key)
+		}
+		return nil, err
+	}
+	for _, key := range append([][]byte{key}, keys...) {
+		if key == nil {
+			continue
+		}
+		if err := validateKey(key); err != nil {
+			return fail(err)
+		}
+		duplicate := false
+		for _, existing := range merged {
+			duplicate = duplicate || bytes.Equal(existing, key)
+		}
+		if !duplicate {
+			merged = append(merged, bytes.Clone(key))
+		}
+	}
+	if len(merged) > limit {
+		return fail(fmt.Errorf("relay accepts at most %d keys", limit))
+	}
+	return merged, nil
 }
 
 // ipBucket is the unit of per-IP limits: one IPv4 address or one IPv6 /64,
@@ -165,6 +195,9 @@ func ServeRelay(ctx context.Context, listener *net.UDPConn, cfg RelayConfig) err
 }
 
 func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
+	if cfg.KeyRing != nil {
+		return nil, errors.New("a raw UDP relay takes no key ring")
+	}
 	keys, err := applyRelayDefaults(&cfg)
 	if err != nil {
 		return nil, err

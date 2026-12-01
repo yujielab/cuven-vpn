@@ -6,10 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"io"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -34,10 +37,27 @@ func writeKeyFile(t *testing.T, mode os.FileMode, content string) string {
 	return path
 }
 
+// readKeys reads a key file of at most 32 keys.
+func readKeys(path string, rule permissionRule) ([][]byte, error) {
+	keys, _, err := readKeyFile(path, rule, maxRelayKeys)
+	return keys, err
+}
+
+// setFileOwner makes readKeyFile see every file as owned by uid.
+func setFileOwner(t *testing.T, uid uint32) {
+	t.Helper()
+	old := fileOwner
+	fileOwner = func(fs.FileInfo) (uint32, bool) { return uid, true }
+	t.Cleanup(func() { fileOwner = old })
+}
+
+// The key file rule (C A13): group read only for a file owned by root, so
+// root:cuven-relay 0640 and cuven-relay 0600 pass.
 func TestKeyFilePermissionCheck(t *testing.T) {
 	content := encodedKey(1) + "\n"
-	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o660, 0o666, 0o620, 0o602} {
-		_, err := readKeyFile(writeKeyFile(t, mode, content), 0o077)
+	setFileOwner(t, 1000)
+	for _, mode := range []os.FileMode{0o640, 0o440, 0o604, 0o644, 0o660, 0o666, 0o620, 0o602} {
+		_, err := readKeys(writeKeyFile(t, mode, content), keyFileRule)
 		if err == nil || !strings.Contains(err.Error(), "group or others") {
 			t.Fatalf("mode %04o: accepted a key file others can access: %v", mode, err)
 		}
@@ -46,19 +66,30 @@ func TestKeyFilePermissionCheck(t *testing.T) {
 		}
 	}
 	for _, mode := range []os.FileMode{0o600, 0o400} {
-		keys, err := readKeyFile(writeKeyFile(t, mode, content), 0o077)
+		keys, err := readKeys(writeKeyFile(t, mode, content), keyFileRule)
 		if err != nil || len(keys) != 1 || !bytes.Equal(keys[0], testKey(1)) {
 			t.Fatalf("mode %04o: %v", mode, err)
 		}
 	}
+	setFileOwner(t, 0)
+	for _, mode := range []os.FileMode{0o640, 0o440, 0o600} {
+		if _, err := readKeys(writeKeyFile(t, mode, content), keyFileRule); err != nil {
+			t.Fatalf("root-owned mode %04o refused: %v", mode, err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o644, 0o660, 0o650, 0o641} {
+		if _, err := readKeys(writeKeyFile(t, mode, content), keyFileRule); err == nil {
+			t.Fatalf("root-owned mode %04o accepted", mode)
+		}
+	}
 	// Credentials may be group-readable through a systemd ACL, never world-readable.
-	if _, err := readKeyFile(writeKeyFile(t, 0o440, content), 0o007); err != nil {
+	if _, err := readKeys(writeKeyFile(t, 0o440, content), credentialRule); err != nil {
 		t.Fatalf("group-readable credential refused: %v", err)
 	}
-	if _, err := readKeyFile(writeKeyFile(t, 0o444, content), 0o007); err == nil {
+	if _, err := readKeys(writeKeyFile(t, 0o444, content), credentialRule); err == nil {
 		t.Fatal("world-readable credential accepted")
 	}
-	if _, err := readKeyFile(t.TempDir(), 0o077); err == nil {
+	if _, err := readKeys(t.TempDir(), keyFileRule); err == nil {
 		t.Fatal("directory accepted as key file")
 	}
 }
@@ -66,7 +97,7 @@ func TestKeyFilePermissionCheck(t *testing.T) {
 func TestKeyFileFormat(t *testing.T) {
 	raw := strings.TrimRight(encodedKey(3), "=")
 	content := "# relay keys\n\n" + encodedKey(1) + "\r\n  " + encodedKey(2) + "  # laptop\n" + raw + "\n#" + encodedKey(4) + "\n"
-	keys, err := readKeyFile(writeKeyFile(t, 0o600, content), 0o077)
+	keys, err := readKeys(writeKeyFile(t, 0o600, content), keyFileRule)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,10 +114,9 @@ func TestKeyFileFormat(t *testing.T) {
 		"invalid":  encodedKey(1) + "\nnot-base64!\n",
 		"short":    secret + "\n",
 		"zero":     base64.StdEncoding.EncodeToString(make([]byte, 32)) + "\n",
-		"empty":    "# nothing\n\n",
 		"url safe": strings.NewReplacer("+", "-", "/", "_").Replace(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xfb}, 32))) + "\n",
 	} {
-		_, err := readKeyFile(writeKeyFile(t, 0o600, content), 0o077)
+		_, err := readKeys(writeKeyFile(t, 0o600, content), keyFileRule)
 		if err == nil {
 			t.Fatalf("%s: accepted invalid key file", name)
 		}
@@ -94,8 +124,23 @@ func TestKeyFileFormat(t *testing.T) {
 			t.Fatalf("%s: error message contains key material", name)
 		}
 	}
-	if _, err := readKeyFile(writeKeyFile(t, 0o600, encodedKey(1)+"\n"+encodedKey(1)+"\n"), 0o077); err != nil {
+	if _, err := readKeys(writeKeyFile(t, 0o600, encodedKey(1)+"\n"+encodedKey(1)+"\n"), keyFileRule); err != nil {
 		t.Fatal(err)
+	}
+	// A file without keys is valid (C A12): the enrollment keys of a
+	// server without codes, or a relay that serves only codes.
+	for _, content := range []string{"", "# nothing\n\n"} {
+		if keys, err := readKeys(writeKeyFile(t, 0o600, content), keyFileRule); err != nil || len(keys) != 0 {
+			t.Fatalf("empty key file: %d keys, %v", len(keys), err)
+		}
+	}
+	// An HTTPS relay's key file holds up to 256 keys.
+	var full strings.Builder
+	for i := range 256 {
+		full.WriteString(base64.StdEncoding.EncodeToString(append(bytes.Repeat([]byte{1}, 30), byte(i), byte(i>>8))) + "\n")
+	}
+	if keys, _, err := readKeyFile(writeKeyFile(t, 0o600, full.String()), keyFileRule, 256); err != nil || len(keys) != 256 {
+		t.Fatalf("256 keys: %d, %v", len(keys), err)
 	}
 }
 
@@ -105,7 +150,11 @@ func TestLoadRelayKeysMergesSources(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(credentials, credentialName), []byte(encodedKey(3)+"\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	keys, err := loadRelayKeys(keyFile, encodedKey(1), credentials)
+	load := func(keyFile, environment, credentialsDir string) ([][]byte, error) {
+		set, err := loadRelayKeys(keySources{keyFile: keyFile, environment: environment, credentialsDir: credentialsDir})
+		return set.relay, err
+	}
+	keys, err := load(keyFile, encodedKey(1), credentials)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,21 +162,80 @@ func TestLoadRelayKeysMergesSources(t *testing.T) {
 		t.Fatalf("merged %d keys", len(keys))
 	}
 	// A missing credential file is not an error.
-	if keys, err := loadRelayKeys("", encodedKey(1), t.TempDir()); err != nil || len(keys) != 1 {
+	if keys, err := load("", encodedKey(1), t.TempDir()); err != nil || len(keys) != 1 {
 		t.Fatalf("missing credential: %d keys, %v", len(keys), err)
 	}
-	if _, err := loadRelayKeys("", "", t.TempDir()); err == nil {
+	if _, err := load("", "", t.TempDir()); err == nil {
 		t.Fatal("started without a key")
 	}
-	if _, err := loadRelayKeys("", "invalid", ""); err == nil || strings.Contains(err.Error(), "invalid") {
+	if _, err := load("", "invalid", ""); err == nil || strings.Contains(err.Error(), "invalid") {
 		t.Fatalf("invalid environment key: %v", err)
 	}
 	if err := os.Chmod(filepath.Join(credentials, credentialName), 0o404); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadRelayKeys("", "", credentials); err == nil {
+	if _, err := load("", "", credentials); err == nil {
 		t.Fatal("accepted a world-readable credential")
 	}
+}
+
+// The enrollment keys (§7.2): zero relay keys with a code over HTTPS, never
+// zero of both, never a key in both files, and the key limits per mode.
+func TestLoadEnrollmentKeys(t *testing.T) {
+	empty := writeKeyFile(t, 0o600, "# none\n")
+	codes := writeKeyFile(t, 0o600, encodedKey(7)+" # family\n")
+	relay := writeKeyFile(t, 0o600, encodedKey(1)+"\n")
+	set, err := loadRelayKeys(keySources{keyFile: empty, enrollKeyFile: codes, https: true})
+	if err != nil || len(set.relay) != 0 || len(set.enroll) != 1 || !bytes.Equal(set.enroll[0], testKey(7)) {
+		t.Fatalf("zero relay keys and one code: %+v, %v", set, err)
+	}
+	if set.relayDigest != sha256Hex("# none\n") || set.enrollDigest != sha256Hex(encodedKey(7)+" # family\n") {
+		t.Fatal("digests are not the files' SHA-256")
+	}
+	for name, test := range map[string]struct {
+		src   keySources
+		want  string
+		stage string
+	}{
+		"nothing": {keySources{keyFile: empty, enrollKeyFile: empty, https: true}, "no relay key and no enrollment code", stageEmpty},
+		"both": {keySources{keyFile: writeKeyFile(t, 0o600, encodedKey(7)+"\n"), enrollKeyFile: codes, https: true},
+			"a key is both a relay key and an enrollment key", stageDuplicate},
+		"environment in both": {keySources{environment: encodedKey(7), enrollKeyFile: codes, https: true},
+			"a key is both", stageDuplicate},
+		"codes without HTTPS": {keySources{keyFile: empty, enrollKeyFile: codes}, "requires -https3", stageEmpty},
+		"bad code":            {keySources{keyFile: relay, enrollKeyFile: writeKeyFile(t, 0o600, "x\n"), https: true}, "line 1", stageParse},
+		"open code file":      {keySources{keyFile: relay, enrollKeyFile: writeKeyFile(t, 0o604, ""), https: true}, "group or others", stageRead},
+		"missing code file":   {keySources{keyFile: relay, enrollKeyFile: filepath.Join(t.TempDir(), "none"), https: true}, "-enroll-key-file", stageRead},
+	} {
+		_, err := loadRelayKeys(test.src)
+		if err == nil || !strings.Contains(err.Error(), test.want) || stageOf(err) != test.stage {
+			t.Errorf("%s: error %v (stage %s), want %q at %s", name, err, stageOf(err), test.want, test.stage)
+		}
+	}
+	var many strings.Builder
+	for i := range 65 {
+		many.WriteString(base64.StdEncoding.EncodeToString(append(bytes.Repeat([]byte{2}, 31), byte(i))) + "\n")
+	}
+	if _, err := loadRelayKeys(keySources{keyFile: relay, enrollKeyFile: writeKeyFile(t, 0o600, many.String()), https: true}); err == nil ||
+		stageOf(err) != stageLimit {
+		t.Fatalf("65 codes: %v", err)
+	}
+	var keys strings.Builder
+	for i := range 256 {
+		keys.WriteString(base64.StdEncoding.EncodeToString(append(bytes.Repeat([]byte{3}, 30), byte(i), byte(i>>8))) + "\n")
+	}
+	manyRelayKeys := writeKeyFile(t, 0o600, keys.String())
+	if set, err := loadRelayKeys(keySources{keyFile: manyRelayKeys, https: true}); err != nil || len(set.relay) != 256 {
+		t.Fatalf("256 HTTPS relay keys: %v", err)
+	}
+	if _, err := loadRelayKeys(keySources{keyFile: manyRelayKeys}); err == nil || stageOf(err) != stageLimit {
+		t.Fatalf("256 raw UDP relay keys: %v", err)
+	}
+}
+
+func sha256Hex(s string) string {
+	digest := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(digest[:])
 }
 
 func TestGenerateKey(t *testing.T) {
@@ -151,7 +259,7 @@ func TestGenerateKey(t *testing.T) {
 		t.Fatalf("generated key does not decode: %v", err)
 	}
 	// The generated key works as a key file line.
-	if keys, err := readKeyFile(writeKeyFile(t, 0o600, first.String()), 0o077); err != nil || !bytes.Equal(keys[0], key) {
+	if keys, err := readKeys(writeKeyFile(t, 0o600, first.String()), keyFileRule); err != nil || !bytes.Equal(keys[0], key) {
 		t.Fatalf("generated key rejected by the key file reader: %v", err)
 	}
 }
@@ -161,7 +269,8 @@ func TestFlagDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.version != 3 || !opts.tcpDecoy || opts.tcpDecoySet || opts.maxPeersPerIP != 4 {
+	if opts.version != 3 || !opts.tcpDecoy || opts.tcpDecoySet || opts.maxPeersPerIP != 16 || opts.maxPeers != 0 ||
+		opts.maxSessionsPerKey != 0 || opts.enrollSocket != "/run/cuven-enroll.sock" {
 		t.Fatalf("unexpected defaults %+v", opts)
 	}
 	if _, err := parseFlags([]string{"extra"}, io.Discard); err == nil {

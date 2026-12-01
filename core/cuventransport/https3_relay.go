@@ -122,25 +122,27 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 	return ServeHTTPSRelay(ctx, conn, nil, tlsConfig, nil, cfg, opts)
 }
 
-// serveHTTP3 serves HTTP/3 on conn: CONNECT-UDP for the hub's keys and the
-// decoy for every other request. Each configured key has its own request
-// path from ConnectUDPPathForKey.
+// serveHTTP3 serves HTTP/3 on conn: CONNECT-UDP for the hub's keys, then
+// opts.Routes, then the decoy for every other request. Each key has its own
+// request path from ConnectUDPPathForKey.
 //
 // At most MaxPeers authorized connections and 32 further connections are
-// admitted. A connection with no open request stream for the HTTP idle
-// timeout is closed, and an unauthorized one at the latest after
-// PreAuthMaxAge, so unauthenticated clients cannot hold slots forever. When a
-// validated connection finds its per-IP, per-network or total limit reached,
-// it takes the slot of an unauthorized connection in the way that HTTP/3 has
-// served for at least a second, the oldest one with no request in progress
-// if there is one, so clients that reconnect quickly cannot keep others out.
-// QUIC Retry validates client addresses once a quarter of the connection
-// budget is in use or an address reaches its per-IP limit, so spoofed
-// handshakes cannot exhaust the budget or the per-IP limit of another
-// address, and they never displace another connection.
+// admitted, and at most 32 + min(64, MaxPeers/8) unauthorized ones. A
+// connection with no open request stream for the HTTP idle timeout is closed,
+// and an unauthorized one at the latest after PreAuthMaxAge, so
+// unauthenticated clients cannot hold slots forever. When a validated
+// connection finds its per-IP, per-network, total or unauthorized limit
+// reached, it takes the slot of an unauthorized connection in the way that
+// HTTP/3 has served for at least a second and that no relay endpoint holds
+// (HoldConnection), the oldest one with no request in progress if there is
+// one, so clients that reconnect quickly cannot keep others out. QUIC Retry
+// validates client addresses once unauthorized connections fill a quarter of
+// their room or an address reaches its per-IP limit, so spoofed handshakes
+// cannot exhaust the budget or the per-IP limit of another address, and they
+// never displace another connection.
 func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
-	relay := &https3Relay{hub: hub, decoy: decoy}
+	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -191,23 +193,41 @@ type https3Admission struct {
 	budget    int
 	perIP     int
 	perPrefix int // Unauthorized validated connections per wide prefix.
-	mu        sync.Mutex
-	total     int
-	pending   map[netip.Addr]int // Per IP bucket.
-	validated map[netip.Addr]int // Per IP bucket.
-	preAuth   map[netip.Addr]int // Validated and unauthorized, per wide prefix.
-	slots     map[*https3Slot]struct{}
+	// preAuthCap bounds the unauthorized connections, so that connected
+	// devices keep their room in a large budget (C A8).
+	preAuthCap int
+	mu         sync.Mutex
+	total      int
+	authorized int                // Connections that carry a session; total−authorized are unauthorized.
+	pending    map[netip.Addr]int // Per IP bucket.
+	validated  map[netip.Addr]int // Per IP bucket.
+	preAuth    map[netip.Addr]int // Validated and unauthorized, per wide prefix.
+	held       map[netip.Addr]int // Held connections per IP bucket (HoldConnection).
+	heldTotal  int
+	slots      map[*https3Slot]struct{}
 }
 
+// The bounds of HoldConnection.
+const (
+	maxHoldDuration  = 10 * time.Second
+	maxHeldPerBucket = 1
+	maxHeldTotal     = 8
+)
+
+// newHTTPS3Admission returns the admission of a relay with budget = MaxPeers
+// + preAuthBudget connections.
 func newHTTPS3Admission(budget, perIP int) *https3Admission {
+	maxPeers := max(0, budget-preAuthBudget)
 	return &https3Admission{
-		budget:    budget,
-		perIP:     perIP,
-		perPrefix: min(budget, prefixConnectionFactor*perIP),
-		pending:   make(map[netip.Addr]int),
-		validated: make(map[netip.Addr]int),
-		preAuth:   make(map[netip.Addr]int),
-		slots:     make(map[*https3Slot]struct{}),
+		budget:     budget,
+		perIP:      perIP,
+		perPrefix:  min(budget, prefixConnectionFactor*perIP),
+		preAuthCap: preAuthBudget + min(64, maxPeers/8),
+		pending:    make(map[netip.Addr]int),
+		validated:  make(map[netip.Addr]int),
+		preAuth:    make(map[netip.Addr]int),
+		held:       make(map[netip.Addr]int),
+		slots:      make(map[*https3Slot]struct{}),
 	}
 }
 
@@ -227,14 +247,27 @@ type https3Slot struct {
 	conn       *quic.Conn // Set once HTTP/3 serves the connection.
 	served     time.Time
 	evict      func() // Closes conn without waiting; set with it.
+	// heldUntil is set while a relay endpoint holds the connection
+	// (HoldConnection); holdBucket is the bucket the hold counts in and
+	// holdSeq numbers the holds.
+	heldUntil  time.Time
+	holdBucket netip.Addr
+	holdSeq    uint64
 }
 
-// requireRetry is called for Initial packets without a valid token.
+// unauthorizedLocked returns the number of connections without a session.
+func (a *https3Admission) unauthorizedLocked() int { return a.total - a.authorized }
+
+// requireRetry is called for Initial packets without a valid token. Retry is
+// required once a quarter of the room left for unauthorized connections is
+// used, or the address reaches its per-IP limit. Authorized connections are
+// validated already and do not count.
 func (a *https3Admission) requireRetry(addr net.Addr) bool {
 	bucket := addrBucket(addr)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.total >= max(1, a.budget/4) || a.pending[bucket]+a.validated[bucket] >= a.perIP
+	return a.unauthorizedLocked() >= max(1, min(a.preAuthCap, a.budget-a.authorized)/4) ||
+		a.pending[bucket]+a.validated[bucket] >= a.perIP
 }
 
 func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
@@ -250,9 +283,9 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 		a.preAuth[prefix]++
 	} else {
 		// The address may be spoofed, so the connection displaces no
-		// other. Retry is required from a quarter of the budget on, so
-		// unvalidated handshakes cannot accumulate under load.
-		if a.total >= a.budget || a.pending[bucket]+a.validated[bucket] >= a.perIP {
+		// other. Retry is required from a quarter of the pre-auth room on,
+		// so unvalidated handshakes cannot accumulate under load.
+		if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap || a.pending[bucket]+a.validated[bucket] >= a.perIP {
 			return nil, errHTTPS3Busy
 		}
 		a.pending[bucket]++
@@ -267,10 +300,12 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 // makeRoomLocked reports whether one more validated, unauthorized connection
 // from bucket fits the limits, evicting an evictable connection that is in
 // the way when it does not: the oldest one with no request in progress, or
-// else the oldest one. A single eviction always suffices: a connection from
-// the same IP bucket also frees room in its network and in the total, and
-// one from the same network also frees room in the total. countTotal is
-// false when the connection is already counted in the total.
+// else the oldest one. Authorized and held connections are never evicted. A
+// single eviction always suffices: a connection from the same IP bucket also
+// frees room in its network, in the total and among the unauthorized
+// connections, and one from the same network also frees room in the total
+// and among the unauthorized. countTotal is false when the connection is
+// already counted in the total and among the unauthorized.
 func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr, countTotal bool) bool {
 	var inTheWay func(*https3Slot) bool
 	switch {
@@ -280,12 +315,14 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 		inTheWay = func(s *https3Slot) bool { return s.prefix == prefix }
 	case countTotal && a.total >= a.budget:
 		inTheWay = func(*https3Slot) bool { return true }
+	case countTotal && a.unauthorizedLocked() >= a.preAuthCap:
+		inTheWay = func(*https3Slot) bool { return true }
 	default:
 		return true
 	}
 	var oldest, oldestIdle *https3Slot
 	for s := range a.slots {
-		if s.evict == nil || s.authorized || now.Sub(s.served) < preAuthEvictAfter || !inTheWay(s) {
+		if s.evict == nil || s.authorized || s.heldLocked(now) || now.Sub(s.served) < preAuthEvictAfter || !inTheWay(s) {
 			continue
 		}
 		if oldest == nil || s.served.Before(oldest.served) {
@@ -318,12 +355,34 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		return
 	}
 	age := time.Duration(float64(maxAge) * (0.9 + 0.2*rand.Float64()))
-	timer := time.AfterFunc(age, func() {
-		if !slot.isAuthorized() {
+	var mu sync.Mutex
+	var timer *time.Timer
+	stopped := false
+	var expire func()
+	expire = func() {
+		authorized, held := slot.preAuthState(time.Now())
+		switch {
+		case authorized:
+		case held > 0:
+			// A held connection is closed once the hold ends.
+			mu.Lock()
+			if !stopped {
+				timer = time.AfterFunc(held, expire)
+			}
+			mu.Unlock()
+		default:
 			_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		}
+	}
+	mu.Lock()
+	timer = time.AfterFunc(age, expire)
+	mu.Unlock()
+	context.AfterFunc(conn.Context(), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		stopped = true
+		timer.Stop()
 	})
-	context.AfterFunc(conn.Context(), func() { timer.Stop() })
 }
 
 // serve records that HTTP/3 serves the slot's connection, whose handshake
@@ -366,15 +425,70 @@ func (s *https3Slot) authorize() bool {
 	}
 	if !s.authorized {
 		s.authorized = true
+		a.authorized++
 		decrement(a.preAuth, s.prefix)
 	}
 	return true
 }
 
-func (s *https3Slot) isAuthorized() bool {
+// preAuthState reports whether the connection is authorized and how much
+// longer a hold keeps it, or zero.
+func (s *https3Slot) preAuthState(now time.Time) (authorized bool, held time.Duration) {
 	s.admission.mu.Lock()
 	defer s.admission.mu.Unlock()
-	return s.authorized
+	if s.heldLocked(now) {
+		held = s.heldUntil.Sub(now)
+	}
+	return s.authorized, held
+}
+
+// heldLocked reports whether a hold keeps the connection at now.
+func (s *https3Slot) heldLocked(now time.Time) bool {
+	return !s.heldUntil.IsZero() && now.Before(s.heldUntil)
+}
+
+// hold marks the connection as busy with a relay endpoint for at most d
+// (HoldConnection). It fails when the connection's IP bucket already holds
+// one, or the relay holds maxHeldTotal.
+func (s *https3Slot) hold(now time.Time, d time.Duration) (release func(), ok bool) {
+	d = min(d, maxHoldDuration)
+	a := s.admission
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if d <= 0 || s.released {
+		// Nothing to keep: the hold ends at once, or the connection did.
+		return func() {}, true
+	}
+	if !s.heldUntil.IsZero() || a.held[s.bucket] >= maxHeldPerBucket || a.heldTotal >= maxHeldTotal {
+		return nil, false
+	}
+	s.holdSeq++
+	seq := s.holdSeq
+	s.heldUntil, s.holdBucket = now.Add(d), s.bucket
+	a.held[s.bucket]++
+	a.heldTotal++
+	var timer *time.Timer // Set under a.mu, so release reads it after.
+	release = sync.OnceFunc(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		timer.Stop()
+		if s.holdSeq == seq {
+			s.unholdLocked()
+		}
+	})
+	timer = time.AfterFunc(d, release)
+	return release, true
+}
+
+// unholdLocked ends the connection's hold, if any.
+func (s *https3Slot) unholdLocked() {
+	if s.heldUntil.IsZero() {
+		return
+	}
+	a := s.admission
+	decrement(a.held, s.holdBucket)
+	a.heldTotal--
+	s.heldUntil = time.Time{}
 }
 
 // migrate moves an authorized connection's per-IP count to the bucket of
@@ -406,6 +520,7 @@ func (s *https3Slot) releaseLocked() {
 		return
 	}
 	s.released = true
+	s.unholdLocked()
 	delete(a.slots, s)
 	a.total--
 	if !s.validated {
@@ -413,7 +528,9 @@ func (s *https3Slot) releaseLocked() {
 		return
 	}
 	decrement(a.validated, s.bucket)
-	if !s.authorized {
+	if s.authorized {
+		a.authorized--
+	} else {
 		decrement(a.preAuth, s.prefix)
 	}
 }
@@ -425,10 +542,13 @@ func decrement(counts map[netip.Addr]int, bucket netip.Addr) {
 }
 
 type https3Relay struct {
-	hub   *relayHub
-	decoy http.Handler
+	hub    *relayHub
+	routes RouteHandler // May be nil.
+	decoy  http.Handler
 }
 
+// serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
+// then the relay's routes, then the decoy.
 func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot); slot != nil {
 		slot.active.Add(1)
@@ -443,6 +563,9 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	_ = controller.SetReadDeadline(now.Add(decoyReadTimeout))
 	_ = controller.SetWriteDeadline(now.Add(decoyWriteTimeout))
+	if h.routes != nil && !isCarrierShaped(r) && h.routes.ServeRoute(w, r) {
+		return
+	}
 	h.decoy.ServeHTTP(w, r)
 }
 
@@ -454,11 +577,15 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get(http3.CapsuleProtocolHeader) != ConnectUDPCapsuleValue {
 		return false
 	}
-	index, ok := h.hub.h3Routes[r.URL.EscapedPath()]
+	entry := h.hub.ring.lookupH3(r.URL.EscapedPath())
+	if entry == nil {
+		return false
+	}
+	key, ok := entry.copyKey()
 	if !ok {
 		return false
 	}
-	key := h.hub.keys[index]
+	defer clear(key)
 	authorization, err := HTTPS3Authorization(key, *r.TLS)
 	if err != nil || !hmac.Equal([]byte(authorization), []byte(r.Header.Get("Authorization"))) {
 		return false
@@ -496,7 +623,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	client, valid, granted, relayHeader := h.hub.negotiate(r.Header.Get(ClientHeader))
-	defer h.hub.claim(index, client, valid, cancel)()
+	defer h.hub.claim(entry, client, valid, cancel)()
+	leave, ok := h.hub.join(entry, cancel)
+	if !ok {
+		carrier.reject(http3.ErrCodeRequestRejected)
+		return true
+	}
+	defer leave()
 	codec, err := NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
 	if err != nil {
 		carrier.reject(http3.ErrCodeRequestRejected)

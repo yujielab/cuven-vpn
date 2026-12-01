@@ -202,12 +202,14 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 		return err
 	}
 	defer release()
-	return serveTCP(ctx, ln, tlsConfig, nil, decoy, h3Port)
+	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port)
 }
 
 // serveTCP serves the relay's TCP port: the TCP carrier when hub is not nil,
-// then the decoy, which advertises HTTP/3 on h3Port.
-func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, decoy http.Handler, h3Port int) error {
+// then routes (when not nil) for TLS 1.3 connections, then the decoy, which
+// advertises HTTP/3 on h3Port.
+func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
+	decoy http.Handler, h3Port int) error {
 	altSvc := fmt.Sprintf(`h3=":%d"; ma=86400`, h3Port)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -220,13 +222,16 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 			if hub != nil && hub.serveStream(w, r) {
 				return
 			}
-			// SPEC5-A inserts its route hook here.
-			w.Header().Set("Alt-Svc", altSvc)
 			if isCarrierShaped(r) {
 				// Never proxied, so the origin sees no carrier headers.
+				w.Header().Set("Alt-Svc", altSvc)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			if routes != nil && r.TLS != nil && r.TLS.Version == tls.VersionTLS13 && routes.ServeRoute(w, r) {
+				return
+			}
+			w.Header().Set("Alt-Svc", altSvc)
 			decoy.ServeHTTP(w, r)
 		}),
 		TLSConfig:         config,

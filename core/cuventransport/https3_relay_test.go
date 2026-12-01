@@ -409,7 +409,8 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{
 		IdleTimeout: preAuth, MaxConnectionsPerIP: 1000, // Isolate the idle timeout from the per-IP limit.
 	})
-	budget := defaultMaxPeers + preAuthBudget
+	// The room of unauthorized connections (C A8): 40 at MaxPeers 64.
+	budget := preAuthBudget + min(64, defaultMaxPeers/8)
 	var held []*quic.Conn
 	start := time.Now()
 	for range budget + 8 {
@@ -424,8 +425,9 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 		}
 	}
 	t.Logf("relay admitted %d of %d idle unauthenticated connections in %v", len(held), budget+8, time.Since(start))
-	if len(held) < 64 || alive > budget {
-		t.Fatalf("relay admitted %d idle connections, %d alive, want at least 64 and at most %d alive", len(held), alive, budget)
+	if len(held) < budget*2/3 || alive > budget {
+		t.Fatalf("relay admitted %d idle connections, %d alive, want at least %d and at most %d alive",
+			len(held), alive, budget*2/3, budget)
 	}
 	// Unless dialing was slow enough for the first connections to expire,
 	// the budget is exactly full now.
@@ -551,6 +553,73 @@ func TestHTTPS3AdmissionAccounting(t *testing.T) {
 	}
 	cancel()
 	waitAdmissionEmpty(t, a)
+}
+
+// Authorized connections neither count toward Retry nor toward the
+// unauthorized cap of 32 + min(64, MaxPeers/8) (C A8).
+func TestHTTPS3PreAuthCap(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(512+preAuthBudget, 1024)
+	if a.preAuthCap != 96 || newHTTPS3Admission(64+preAuthBudget, 16).preAuthCap != 40 {
+		t.Fatalf("pre-auth cap %d", a.preAuthCap)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted := make(map[*https3Slot]bool)
+	admit := func(ip net.IP, verified bool, age time.Duration) *https3Slot {
+		t.Helper()
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: verified})
+		if err != nil {
+			return nil
+		}
+		slot := slotCtx.Value(https3SlotKey{}).(*https3Slot)
+		if verified && !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+			t.Fatal("served connection refused")
+		}
+		return slot
+	}
+	newcomer := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 1), Port: 1}
+	for i := range 300 {
+		if slot := admit(net.IPv4(10, 0, byte(i>>8), byte(i)), true, 0); slot == nil || !slot.authorize() {
+			t.Fatalf("authorized connection %d refused", i)
+		}
+	}
+	if a.requireRetry(newcomer) {
+		t.Fatal("Retry required with only authorized connections")
+	}
+	var unauthorized []*https3Slot
+	for i := range 96 {
+		if i == 23 && a.requireRetry(newcomer) {
+			t.Fatal("Retry required at 23 unauthorized connections")
+		}
+		if i == 24 && !a.requireRetry(newcomer) {
+			t.Fatal("no Retry at 24 unauthorized connections")
+		}
+		slot := admit(net.IPv4(10, 1, byte(i>>8), byte(i)), true, time.Duration(200-i)*time.Second)
+		if slot == nil {
+			t.Fatalf("unauthorized connection %d refused below the cap", i)
+		}
+		unauthorized = append(unauthorized, slot)
+	}
+	if admit(net.IPv4(203, 0, 113, 1), false, 0) != nil {
+		t.Fatal("an unvalidated connection was admitted at the cap")
+	}
+	if admit(net.IPv4(203, 0, 113, 2), true, 0) == nil || !evicted[unauthorized[0]] || len(evicted) != 1 {
+		t.Fatal("the 97th unauthorized connection did not evict the oldest one")
+	}
+	a.mu.Lock()
+	total, authorized := a.total, a.authorized
+	a.mu.Unlock()
+	if total != 396 || authorized != 300 {
+		t.Fatalf("total %d, authorized %d", total, authorized)
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.authorized != 0 {
+		t.Fatalf("authorized count %d after release", a.authorized)
+	}
 }
 
 func waitAdmissionEmpty(t *testing.T, a *https3Admission) {
@@ -747,7 +816,8 @@ func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
 	f := startHTTPS3Relay(t, RelayConfig{Key: key, MaxPeers: 1}, HTTPS3Options{
 		IdleTimeout: time.Minute, MaxConnectionsPerIP: 1000,
 	})
-	budget := 1 + preAuthBudget
+	// The room of unauthorized connections (C A8): 32 at MaxPeers 1.
+	budget := preAuthBudget + min(64, 1/8)
 	start := time.Now()
 	var held []*quic.Conn
 	for range budget {

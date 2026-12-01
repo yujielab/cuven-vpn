@@ -2,8 +2,12 @@ package cuventransport
 
 import (
 	"bytes"
+	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
 )
 
 // ringKey returns a distinct valid key for each n.
@@ -153,5 +157,110 @@ func TestKeyEntrySessionLimit(t *testing.T) {
 	}
 	if endedAny.Load() != 0 {
 		t.Fatal("limit 0 ended a session")
+	}
+}
+
+// A relay's ring can be replaced while it serves: sessions of kept keys
+// continue, sessions of removed keys end within a second, and new keys are
+// accepted at once.
+func TestKeyRingReplaceWhileServing(t *testing.T) {
+	ring, err := NewKeyRing(ringKeys(1, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := startHTTPS3Relay(t, RelayConfig{KeyRing: ring}, HTTPS3Options{})
+	removed := newH3Client(t, f.mustDial(t))
+	removedStream, removedCodec := authorize(t, removed, ringKey(1))
+	exchangeProbe(t, removedStream, removedCodec)
+	kept := newH3Client(t, f.mustDial(t))
+	keptStream, keptCodec := authorize(t, kept, ringKey(2))
+	exchangeProbe(t, keptStream, keptCodec)
+
+	if _, _, err := ring.Replace(ringKeys(2, 3)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-removed.conn.Context().Done():
+	case <-time.After(time.Second):
+		t.Fatal("the removed key's session continues")
+	}
+	exchangeProbe(t, keptStream, keptCodec)
+	added := newH3Client(t, f.mustDial(t))
+	addedStream, addedCodec := authorize(t, added, ringKey(3))
+	exchangeProbe(t, addedStream, addedCodec)
+	again := newH3Client(t, f.mustDial(t))
+	authorization, err := HTTPS3Authorization(ringKey(1), again.conn.ConnectionState().TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := connectUDP(t, again, ConnectUDPPathForKey(ringKey(1)), authorization); status != http.StatusNotFound {
+		t.Fatalf("removed key got HTTP %d", status)
+	}
+}
+
+// MaxSessionsPerKey 2: a third session of a key ends its oldest; zero is
+// unlimited.
+func TestMaxSessionsPerKey(t *testing.T) {
+	for _, limit := range []int{2, 0} {
+		f := startHTTPS3Relay(t, RelayConfig{Key: ringKey(1), MaxSessionsPerKey: limit}, HTTPS3Options{})
+		var clients []*h3Client
+		var streams []*http3.RequestStream
+		var codecs []*Codec
+		for range 3 {
+			client := newH3Client(t, f.mustDial(t))
+			stream, codec := authorize(t, client, ringKey(1))
+			exchangeProbe(t, stream, codec)
+			clients, streams, codecs = append(clients, client), append(streams, stream), append(codecs, codec)
+		}
+		select {
+		case <-clients[0].conn.Context().Done():
+			if limit == 0 {
+				t.Fatal("limit 0 ended a session")
+			}
+		case <-time.After(time.Second):
+			if limit != 0 {
+				t.Fatal("the oldest session continues beyond the limit")
+			}
+		}
+		for i := 1; i < 3; i++ {
+			exchangeProbe(t, streams[i], codecs[i])
+		}
+	}
+	if err := ServeHTTPS3Relay(t.Context(), localSocket(t), newTestCertificate(t).server,
+		RelayConfig{Key: ringKey(1), Upstream: socketAddr(localSocket(t)), MaxSessionsPerKey: -1}, HTTPS3Options{}); err == nil {
+		t.Fatal("negative MaxSessionsPerKey accepted")
+	}
+}
+
+// An HTTPS relay accepts 256 keys, from Key and Keys or from a ring, while a
+// raw UDP relay refuses 33 and any ring.
+func TestHTTPSRelayKeyLimits(t *testing.T) {
+	keys := make([][]byte, MaxHTTPS3RelayKeys)
+	for i := range keys {
+		keys[i] = ringKey(i)
+	}
+	f := startHTTPS3Relay(t, RelayConfig{Key: keys[0], Keys: keys[1:]}, HTTPS3Options{})
+	client := newH3Client(t, f.mustDial(t))
+	stream, codec := authorize(t, client, keys[255])
+	exchangeProbe(t, stream, codec)
+	cert := newTestCertificate(t)
+	upstream := socketAddr(localSocket(t))
+	if err := ServeHTTPS3Relay(t.Context(), localSocket(t), cert.server,
+		RelayConfig{Keys: append(keys, ringKey(256)), Upstream: upstream}, HTTPS3Options{}); err == nil {
+		t.Fatal("257 keys accepted")
+	}
+	ring, err := NewKeyRing(keys[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ServeHTTPS3Relay(t.Context(), localSocket(t), cert.server,
+		RelayConfig{Key: keys[1], KeyRing: ring, Upstream: upstream}, HTTPS3Options{}); err == nil {
+		t.Fatal("a ring and other keys accepted")
+	}
+	if err := ServeRelay(t.Context(), localSocket(t), RelayConfig{Keys: keys[:33], Upstream: upstream}); err == nil {
+		t.Fatal("raw UDP accepted 33 keys")
+	}
+	if err := ServeRelay(t.Context(), localSocket(t), RelayConfig{KeyRing: ring, Upstream: upstream}); err == nil {
+		t.Fatal("raw UDP accepted a ring")
 	}
 }

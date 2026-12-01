@@ -19,5 +19,9 @@ type RouteHandler interface {
 // connection's IP bucket already holds one, or the relay holds 8; the caller
 // then answers 503. On TCP connections it does nothing and returns ok.
 func HoldConnection(r *http.Request, max time.Duration) (release func(), ok bool) {
-	return func() {}, true
+	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+	if slot == nil {
+		return func() {}, true
+	}
+	return slot.hold(time.Now(), max)
 }

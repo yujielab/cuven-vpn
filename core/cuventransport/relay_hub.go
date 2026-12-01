@@ -2,7 +2,6 @@ package cuventransport
 
 import (
 	"context"
-	"errors"
 	"net"
 	"sync"
 	"time"
@@ -32,48 +31,54 @@ var (
 	takeoverSuspension = 10 * time.Minute
 )
 
-// relayHub is what the HTTP/3 and HTTP/2 carriers of one relay share: keys and
-// their routes, the WireGuard upstream, the MaxPeers session slots, the
-// takeover registry and the cover limits.
+// relayHub is what the HTTP/3 and HTTP/2 carriers of one relay share: the key
+// ring with the keys' routes and sessions, the WireGuard upstream, the
+// MaxPeers session slots, the takeover registry and the cover limits.
 type relayHub struct {
-	keys        [][]byte
-	h3Routes    map[string]int // ConnectUDPPathForKey to key index.
-	h2Routes    map[string]int // StreamPathForKey to key index.
-	upstream    *net.UDPAddr
-	idleTimeout time.Duration
-	slots       chan struct{}
-	leases      *leaseRegistry
-	maxCover    cover.Level
-	limiter     *coverLimiter
+	// ring is looked up at request time, so a reload takes effect at once.
+	ring *KeyRing
+	// maxSessionsPerKey bounds the concurrent sessions of one key; zero is
+	// unlimited.
+	maxSessionsPerKey int
+	upstream          *net.UDPAddr
+	idleTimeout       time.Duration
+	slots             chan struct{}
+	leases            *leaseRegistry
+	maxCover          cover.Level
+	limiter           *coverLimiter
 	// tcpCarrier is announced in RelayHeader: the TCP carrier is served on
 	// the relay's TCP port.
 	tcpCarrier bool
 }
 
-func newRelayHub(keys [][]byte, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) (*relayHub, error) {
-	hub := &relayHub{
-		keys:        keys,
-		h3Routes:    make(map[string]int, len(keys)),
-		h2Routes:    make(map[string]int, len(keys)),
-		upstream:    net.UDPAddrFromAddrPort(cfg.Upstream),
-		idleTimeout: cfg.IdleTimeout,
-		slots:       make(chan struct{}, cfg.MaxPeers),
-		leases:      newLeaseRegistry(cfg.MaxPeers),
-		maxCover:    cover.Level(opts.MaxCoverLevel),
-		limiter:     newCoverLimiter(opts.CoverBytesPerSecond),
-		tcpCarrier:  tcpCarrier,
+func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) *relayHub {
+	return &relayHub{
+		ring:              ring,
+		maxSessionsPerKey: cfg.MaxSessionsPerKey,
+		upstream:          net.UDPAddrFromAddrPort(cfg.Upstream),
+		idleTimeout:       cfg.IdleTimeout,
+		slots:             make(chan struct{}, cfg.MaxPeers),
+		leases:            newLeaseRegistry(cfg.MaxPeers),
+		maxCover:          cover.Level(opts.MaxCoverLevel),
+		limiter:           newCoverLimiter(opts.CoverBytesPerSecond),
+		tcpCarrier:        tcpCarrier,
 	}
-	for i, key := range keys {
-		h3, h2 := ConnectUDPPathForKey(key), StreamPathForKey(key)
-		if _, duplicate := hub.h3Routes[h3]; duplicate {
-			return nil, errors.New("two relay keys share a CONNECT-UDP path")
-		}
-		if _, duplicate := hub.h2Routes[h2]; duplicate {
-			return nil, errors.New("two relay keys share an HTTP/2 carrier path")
-		}
-		hub.h3Routes[h3], hub.h2Routes[h2] = i, i
+}
+
+// join registers a carrier session of entry's key, which cancel ends: a
+// newer session of the key beyond maxSessionsPerKey ends it, and so does the
+// removal of the key. It returns false once the key is removed. leave
+// unregisters the session.
+func (h *relayHub) join(entry *keyEntry, cancel context.CancelFunc) (leave func(), ok bool) {
+	leaveEntry, ok := entry.join(h.maxSessionsPerKey, cancel)
+	if !ok {
+		return nil, false
 	}
-	return hub, nil
+	stop := context.AfterFunc(entry.ctx, cancel)
+	return func() {
+		stop()
+		leaveEntry()
+	}, true
 }
 
 // acquire takes a session slot without waiting. release returns it.
@@ -101,13 +106,13 @@ func (h *relayHub) negotiate(value string) (ClientFeatures, bool, cover.Level, s
 	return client, ok, granted, header
 }
 
-// claim registers the lease of an authorized session (SPEC4 §3.2). cancel
-// ends the session; the returned function releases the lease.
-func (h *relayHub) claim(key int, client ClientFeatures, valid bool, cancel func()) func() {
+// claim registers the lease of an authorized session of entry's key (SPEC4
+// §3.2). cancel ends the session; the returned function releases the lease.
+func (h *relayHub) claim(entry *keyEntry, client ClientFeatures, valid bool, cancel func()) func() {
 	if !valid || client.SessionID == ([SessionIDSize]byte{}) {
 		return func() {}
 	}
-	return h.leases.claim(leaseID{key: key, sid: client.SessionID}, cancel)
+	return h.leases.claim(leaseID{key: entry.id, sid: client.SessionID}, cancel)
 }
 
 // envelopeConn is one authorized carrier stream as the session loop sees it.
@@ -256,10 +261,10 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	}
 }
 
-// leaseID names the sessions of one device configuration: a relay key and
-// the client's session ID.
+// leaseID names the sessions of one device configuration: a relay key (the
+// id of its key ring entry) and the client's session ID.
 type leaseID struct {
-	key int
+	key uint64
 	sid [SessionIDSize]byte
 }
 

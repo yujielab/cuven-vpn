@@ -68,9 +68,9 @@ func TestLeaseRegistryTakeover(t *testing.T) {
 	}
 	// Old clients send no session ID and take nothing over.
 	hub := &relayHub{leases: r}
-	release := hub.claim(0, ClientFeatures{}, true, func() { t.Error("zero session ID registered") })
+	release := hub.claim(&keyEntry{}, ClientFeatures{}, true, func() { t.Error("zero session ID registered") })
 	release()
-	hub.claim(0, ClientFeatures{SessionID: sid1}, false, func() {})()
+	hub.claim(&keyEntry{}, ClientFeatures{SessionID: sid1}, false, func() {})()
 	if got := tcpEnded(third); got[0] {
 		t.Fatal("a request without a valid header took a session over")
 	}
