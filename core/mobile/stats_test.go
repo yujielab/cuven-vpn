@@ -1,0 +1,235 @@
+package mobile
+
+import (
+	"context"
+	"crypto/tls"
+	"io"
+	"math"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+func TestStatsBeforeStart(t *testing.T) {
+	stats := NewEngine().Stats()
+	if stats == nil {
+		t.Fatal("Stats() returned nil before Start")
+	}
+	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1}
+	if *stats != want {
+		t.Fatalf("Stats() before Start = %+v, want %+v", *stats, want)
+	}
+}
+
+func TestStatsCountPayload(t *testing.T) {
+	udp := testUDP(50000, 443, []byte("payload"))
+	allowed := [][]byte{
+		testIPv4("198.18.0.7", "1.1.1.1", protocolUDP, udp),
+		testIPv6("fd12:3456:789a::2", "2606:4700:4700::1111", protocolUDP, udp),
+	}
+	blocked := testIPv4("198.18.0.7", "169.254.169.254", protocolUDP, udp)
+
+	t.Run("sent", func(t *testing.T) {
+		engine, sink := NewEngine(), &recordingTunnel{}
+		defer engine.Stop()
+		open := func(context.Context) (packetTunnel, io.Closer, error) { return sink, nil, nil }
+		if err := engine.start(1280, packetPolicy{}, open); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := engine.WriteBatch(encodeTestBatch(blocked, allowed[0], allowed[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stats := engine.Stats()
+		wantBytes := 2 * int64(len(allowed[0])+len(allowed[1]))
+		if stats.PayloadPacketsSent != 4 || stats.PayloadBytesSent != wantBytes {
+			t.Fatalf("sent %d packets, %d bytes; want 4, %d", stats.PayloadPacketsSent, stats.PayloadBytesSent, wantBytes)
+		}
+		if stats.PayloadPacketsReceived != 0 || stats.PayloadBytesReceived != 0 {
+			t.Fatalf("received %d packets, %d bytes without a read", stats.PayloadPacketsReceived, stats.PayloadBytesReceived)
+		}
+		// A fake without wireStatsSource cannot measure its carrier.
+		if stats.WireBytesSent != -1 || stats.WireBytesReceived != -1 || stats.SmoothedRTTMillis != -1 ||
+			stats.MinRTTMillis != -1 || stats.Carrier != "" || stats.KeyExchange != "" {
+			t.Fatalf("carrier fields of an unmeasured transport: %+v", *stats)
+		}
+	})
+
+	t.Run("received", func(t *testing.T) {
+		const local, remote = "198.18.0.7", "203.0.113.5"
+		engine, tun := NewEngine(), newQueueTunnel()
+		defer engine.Stop()
+		open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+		if err := engine.start(1280, packetPolicy{blockPlainDNS: true, filterInbound: true}, open); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.WriteBatch(encodeTestBatch(testIPv4(local, remote, protocolUDP, testUDP(50000, 443, nil)))); err != nil {
+			t.Fatal(err)
+		}
+		reply := testIPv4(remote, local, protocolUDP, testUDP(443, 50000, []byte("answer")))
+		tun.inbound <- testIPv4(remote, local, protocolUDP, testUDP(443, 50001, nil)) // dropped
+		tun.inbound <- reply
+		tun.inbound <- testIPv4(remote, local, protocolTCP, testTCP(443, 22, tcpSYN)) // dropped
+		tun.inbound <- reply
+		batch, err := engine.ReadBatch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeTestBatch(t, batch); len(got) != 2 {
+			t.Fatalf("ReadBatch delivered %d packets, want 2", len(got))
+		}
+		stats := engine.Stats()
+		if stats.PayloadPacketsReceived != 2 || stats.PayloadBytesReceived != 2*int64(len(reply)) {
+			t.Fatalf("received %d packets, %d bytes; want 2, %d",
+				stats.PayloadPacketsReceived, stats.PayloadBytesReceived, 2*len(reply))
+		}
+	})
+}
+
+// wireTunnel is a packet stack that measures its carrier.
+type wireTunnel struct {
+	recordingTunnel
+	sent, received uint64
+	srtt, minRTT   time.Duration
+	ok             bool
+	curve          tls.CurveID
+}
+
+func (w *wireTunnel) WireStats() (uint64, uint64, time.Duration, time.Duration, bool) {
+	if !w.ok {
+		return 0, 0, 0, 0, false
+	}
+	return w.sent, w.received, w.srtt, w.minRTT, true
+}
+
+func (w *wireTunnel) KeyExchange() tls.CurveID { return w.curve }
+
+func TestStatsWireSource(t *testing.T) {
+	https3 := &wireTunnel{
+		sent: 12345, received: math.MaxUint64, srtt: 42*time.Millisecond + 700*time.Microsecond,
+		minRTT: 400 * time.Microsecond, ok: true, curve: tls.X25519MLKEM768,
+	}
+	plain := &wireTunnel{}
+	unsampled := &wireTunnel{sent: 1, received: 2, ok: true, curve: tls.X25519}
+	for _, test := range []struct {
+		name   string
+		https3 bool
+		stack  *wireTunnel
+		want   Stats
+	}{
+		{"HTTPS/3", true, https3, Stats{
+			WireBytesSent: 12345, WireBytesReceived: math.MaxInt64, SmoothedRTTMillis: 42, MinRTTMillis: 0,
+			Carrier: "https3", KeyExchange: "X25519MLKEM768",
+		}},
+		{"plain UDP", false, plain, Stats{
+			WireBytesSent: -1, WireBytesReceived: -1, SmoothedRTTMillis: -1, MinRTTMillis: -1, Carrier: "udp",
+		}},
+		{"no RTT sample", true, unsampled, Stats{
+			WireBytesSent: 1, WireBytesReceived: 2, SmoothedRTTMillis: -1, MinRTTMillis: -1,
+			Carrier: "https3", KeyExchange: "X25519",
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
+			engine := NewEngine()
+			if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
+				false, false, test.https3, "relay.example", "", 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := *engine.Stats(); got != test.want {
+				t.Fatalf("Stats() = %+v, want %+v", got, test.want)
+			}
+			packet := testIPv4("198.18.0.7", "1.1.1.1", protocolUDP, testUDP(50000, 443, nil))
+			if err := engine.WriteBatch(encodeTestBatch(packet)); err != nil {
+				t.Fatal(err)
+			}
+
+			engine.Stop()
+			want := test.want
+			want.SmoothedRTTMillis, want.MinRTTMillis = -1, -1
+			want.PayloadPacketsSent, want.PayloadBytesSent = 1, int64(len(packet))
+			for range 2 {
+				if got := *engine.Stats(); got != want {
+					t.Fatalf("Stats() after Stop = %+v, want %+v", got, want)
+				}
+			}
+			// Writes after Stop change nothing.
+			if err := engine.WriteBatch(encodeTestBatch(packet)); err == nil {
+				t.Fatal("WriteBatch succeeded after Stop")
+			}
+			engine.Stop()
+			if got := *engine.Stats(); got != want {
+				t.Fatalf("Stats() after a second Stop = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestStatsCarrierNames(t *testing.T) {
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return &recordingTunnel{}, nil })
+	for _, https3 := range []bool{false, true} {
+		engine := NewEngine()
+		if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
+			false, false, https3, "relay.example", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		want := map[bool]string{false: "udp", true: "https3"}[https3]
+		if got := engine.Stats(); got.Carrier != want || got.WireBytesSent != -1 {
+			t.Fatalf("https3 %v: Stats() = %+v, want carrier %q and wire -1", https3, *got, want)
+		}
+		engine.Stop()
+	}
+}
+
+func TestStatsConcurrentWithStop(t *testing.T) {
+	stack := &wireTunnel{sent: 10, received: 20, srtt: time.Millisecond, minRTT: time.Millisecond, ok: true, curve: tls.X25519MLKEM768}
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
+	engine := NewEngine()
+	if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
+		false, false, true, "relay.example", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 8 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			var previous int64
+			for {
+				stats := engine.Stats()
+				if stats == nil || stats.PayloadPacketsSent < previous {
+					t.Error("Stats() returned nil or a decreasing count")
+					return
+				}
+				previous = stats.PayloadPacketsSent
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	packet := encodeTestBatch(testIPv4("198.18.0.7", "1.1.1.1", protocolUDP, testUDP(50000, 443, nil)))
+	writer := make(chan struct{})
+	go func() {
+		defer close(writer)
+		for range 200 {
+			if err := engine.WriteBatch(packet); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+	engine.Stop()
+	<-writer
+	close(stop)
+	readers.Wait()
+	if stats := engine.Stats(); stats.Carrier != "https3" || stats.WireBytesSent != 10 || stats.SmoothedRTTMillis != -1 {
+		t.Fatalf("Stats() after Stop = %+v", *stats)
+	}
+}

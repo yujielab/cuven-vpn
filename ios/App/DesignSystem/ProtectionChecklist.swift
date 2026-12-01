@@ -2,7 +2,13 @@ import SwiftUI
 
 /// The protection checklist (DESIGN-UI §2.2.6): one row per protection with an icon, a title, a
 /// one-line detail and a StatusPill (glyph + text + tone). Put it inside a CuvenCard (header strip
-/// 「保护」); the card draws the separators. On first appear the glyphs draw with a 50 ms stagger.
+/// 「保护」); the card draws the separators (K3 → K4). On first appear the glyphs draw with a 50 ms
+/// stagger.
+///
+/// Row geometry (GUIDELINES-UI §2.3 "Checklist row"): min 52, 12 pt top and bottom; the symbol in
+/// the 28 pt icon column on K2, baseline-aligned with the title's first line; title and detail
+/// on K3; the pill on K4, centered on the title's first line (an annotation of the title, not of
+/// the whole block).
 struct ProtectionChecklist: View {
     struct Item: Identifiable, Equatable {
         let id: String
@@ -63,10 +69,11 @@ private struct ProtectionChecklistRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 StatusPill(item.pill, tone: item.tone, glyph: item.glyph, glyphDelay: glyphDelay)
+                    .cuvenCenterOnFirstLine(of: .body)
             }
         }
-        .padding(.vertical, Layout.rowPaddingV)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Layout.compactRowPaddingV)
+        .frame(maxWidth: .infinity, minHeight: Layout.rowMinHeight, alignment: .leading)
         // VoiceOver: 「断网保护，始终开启，重连、重启和应用设置期间流量被阻断」.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(item.title)，\(item.pill)"))

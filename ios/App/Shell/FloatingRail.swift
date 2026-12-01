@@ -1,9 +1,12 @@
 import SwiftUI
 
-/// The floating vertical rail used on regular width where the system draws no vertical bar.
-/// A glass capsule holds a status glyph (information only, never a control), a hairline and the
-/// four destinations. The selection is a tinted glass circle that morphs from item to item
-/// (`glassEffectID` on iOS 26+, matched geometry before that).
+/// The floating vertical rail, used only on regular width where the system says it draws no
+/// vertical bar (iOS 27.1+, `toolbarVerticalEdge == nil`); RootView hides the system tab bar
+/// there. A 72 pt glass capsule holds a status glyph (information only, never a control), a
+/// hairline and the four destinations as 52 pt circles at inset 10, so the selection circle is
+/// concentric with the capsule. The selection is a tinted glass circle that morphs from item to
+/// item (`glassEffectID` on iOS 26+, matched geometry before that); the selected symbol is
+/// filled.
 struct FloatingRail: View {
     @Binding private var selection: Destination
     private let status: GlyphState
@@ -11,6 +14,10 @@ struct FloatingRail: View {
 
     @Namespace private var selectionSpace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The status glyph: 16 pt, scaled with the text size up to `Layout.railGlyphCap` (the items
+    /// keep their size; the large content viewer shows them enlarged).
+    @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = Layout.railGlyphSize
 
     init(selection: Binding<Destination>, status: GlyphState, statusLabel: String) {
         _selection = selection
@@ -20,18 +27,16 @@ struct FloatingRail: View {
 
     var body: some View {
         CuvenGlassContainer {
-            VStack(spacing: 4) {
+            VStack(spacing: Layout.railItemSpacing) {
                 statusBadge
-                Rectangle()
-                    .fill(CuvenColor.hairline)
-                    .frame(width: 28, height: 1)
-                    .padding(.vertical, 6)
-                    .accessibilityHidden(true)
+                Hairline()
+                    .frame(width: Layout.railDividerWidth)
+                    .padding(.vertical, Layout.railDividerInset)
                 ForEach(Destination.allCases) { destination in
                     item(destination)
                 }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, Layout.railInset)
             .frame(width: Layout.railWidth)
             .cuvenGlass(in: Capsule(), interactive: true)
             // Also glides when a screen changes the selection (for example 保护状态 → 监控).
@@ -42,8 +47,8 @@ struct FloatingRail: View {
     }
 
     private var statusBadge: some View {
-        StatusGlyph(status, size: 16, doneTint: CuvenColor.success)
-            .frame(width: Layout.railItem, height: 36)
+        StatusGlyph(status, size: min(glyphSize, Layout.railGlyphCap), doneTint: CuvenColor.success)
+            .frame(width: Layout.railItem, height: Layout.railStatusHeight)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("连接状态")
             .accessibilityValue(statusLabel)
@@ -58,8 +63,10 @@ struct FloatingRail: View {
             }
         } label: {
             Image(systemName: destination.systemImage)
-                .font(.system(size: 20, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: Layout.railSymbolSize))
+                .symbolVariant(isSelected ? .fill : .none)
                 .foregroundStyle(isSelected ? CuvenColor.accent : CuvenColor.textSecondary)
+                .cuvenOpticalOffset(destination.systemImage, size: Layout.railSymbolSize)
                 .frame(width: Layout.railItem, height: Layout.railItem)
                 .background {
                     if isSelected {

@@ -24,6 +24,7 @@ struct QRScannerView: View {
     /// Hash of the last rejected camera code, so it is not tried again on every frame. The code
     /// itself is not kept, because it carries secrets.
     @State private var rejectedCode: Int?
+    @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 24
 
     var body: some View {
         NavigationStack {
@@ -37,8 +38,13 @@ struct QRScannerView: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // A plain system item: the system draws it (glass on iOS 26 and later).
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { close() }
+                    Button {
+                        close()
+                    } label: {
+                        Label("取消", systemImage: "xmark")
+                    }
                 }
             }
         }
@@ -68,63 +74,89 @@ struct QRScannerView: View {
         role == .primary ? "扫描二维码" : "扫描备用服务器"
     }
 
+    /// The camera with its overlay control: the 「从照片识别」 glass capsule floats over the
+    /// preview's bottom edge (DESIGN-UI §2.5, BRIEF-UI addendum 2).
     private var viewfinder: some View {
+        ZStack(alignment: .bottom) {
+            preview
+            PhotosPicker(selection: $photo, matching: .images) {
+                Label("从照片识别", systemImage: "photo.on.rectangle")
+            }
+            .buttonStyle(CuvenGlassButtonStyle(prominent: false))
+            .disabled(working)
+            .padding(.horizontal, Space.m)
+            .padding(.bottom, Space.m)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var preview: some View {
         ZStack {
             Color.black
             // Always in the hierarchy, so the preview view survives layout changes.
             CameraPreview(camera: camera)
                 .opacity(camera.status == .running ? 1 : 0)
             if camera.status == .running {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 3)
+                // The viewfinder is a drawing over the camera image, so it stays white in every
+                // appearance.
+                RoundedRectangle(cornerRadius: Radius.viewfinder, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.9), lineWidth: 2.5)
                     .aspectRatio(1, contentMode: .fit)
-                    .padding(40)
+                    .padding(Space.x3)
             } else if let status = cameraStatus {
                 Text(status)
                     .font(.subheadline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.white)
                     .multilineTextAlignment(.center)
-                    .padding()
+                    .padding(Space.m)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(cameraStatus ?? "相机取景框")
     }
 
     private var controls: some View {
-        VStack(spacing: 14) {
-            if let message {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(.subheadline)
-                    .foregroundStyle(.red)
+        VStack(spacing: Space.s) {
+            // Scanning, reading a code, or a code was rejected; the text next to it carries the
+            // meaning for VoiceOver.
+            StatusGlyph(scanGlyph, size: min(glyphSize, 32), tint: CuvenColor.textSecondary)
+            if working {
+                Text("正在读取二维码…")
+                    .cuvenFont(.rowDetail)
+            } else if let message {
+                Callout(message, tone: .critical)
+                    .multilineTextAlignment(.leading)
                     .accessibilityAddTraits(.updatesFrequently)
             } else if camera.status == .running {
                 Text("将二维码放入取景框。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .cuvenFont(.rowDetail)
             }
-            PhotosPicker(selection: $photo, matching: .images) {
-                Label("从照片识别", systemImage: "photo.on.rectangle")
-            }
-            .buttonStyle(.bordered)
-            .disabled(working)
             if camera.status == .denied, let settings = URL(string: UIApplication.openSettingsURLString) {
                 Link("打开“设置”", destination: settings)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: Layout.minTapTarget)
             } else if camera.status == .failed {
                 Button("重试相机") { camera.start() }
-            }
-            if working {
-                ProgressView()
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: Layout.minTapTarget)
             }
             Text("二维码含有连接密钥，请像密码一样保管。")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(CuvenColor.textSecondary)
         }
         .multilineTextAlignment(.center)
-        .padding()
+        .padding(Space.m)
         .frame(maxWidth: controlsMaxWidth)
+    }
+
+    /// Progress while a code is being read or imported, failed while a message is shown,
+    /// otherwise the idle dashed ring.
+    private var scanGlyph: GlyphState {
+        if working { return .progress(nil) }
+        if message != nil { return .failed }
+        return .idle
     }
 
     /// Beside the camera the controls keep a readable width; below it they use the full width.
@@ -137,7 +169,7 @@ struct QRScannerView: View {
         case .idle, .running:
             return nil
         case .denied:
-            return "Cuven 没有相机权限。可以在“设置”中允许，或从照片识别二维码。"
+            return "Cuven Solomon 没有相机权限。可以在“设置”中允许，或从照片识别二维码。"
         case .unavailable:
             return "没有可用的相机。可以从照片识别二维码。"
         case .interrupted:

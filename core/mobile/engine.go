@@ -96,6 +96,10 @@ type Engine struct {
 	state  engineState
 	cancel context.CancelFunc
 	live   *session
+	// payload counts inner packets for Stats; final is the last session's
+	// carrier counters, kept at Stop.
+	payload payloadCounters
+	final   wireTotals
 }
 
 type session struct {
@@ -112,6 +116,11 @@ type session struct {
 	received func() uint64
 	closed   <-chan struct{}
 	clock    receiveClock
+	// wire is nil when neither the transport nor the stack measures the
+	// carrier. carrier and keyExchange are fixed when the session starts.
+	wire        wireStatsSource
+	carrier     string
+	keyExchange string
 }
 
 // liveTransport is implemented by transports that report their connection's
@@ -160,7 +169,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 		return err
 	}
 	policy := packetPolicy{blockPlainDNS: highSecurity}
-	return e.start(mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	return e.startCarrier(carrierHY2, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		client, err := dialHY2(ctx, hy2.Config{
 			Address:               address,
 			Auth:                  auth,
@@ -209,7 +218,11 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 		return err
 	}
 	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: highSecurity, filterInbound: highSecurity}
-	return e.start(mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	carrier := carrierUDP
+	if https3 {
+		carrier = carrierHTTPS3
+	}
+	return e.startCarrier(carrier, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
 			PrivateKey:     privateKey,
@@ -276,6 +289,11 @@ func selectSizePolicy(mode int64) (cuventransport.SizePolicy, error) {
 }
 
 func (e *Engine) start(mtu int64, policy packetPolicy, open func(context.Context) (packetTunnel, io.Closer, error)) error {
+	return e.startCarrier("", mtu, policy, open)
+}
+
+// startCarrier is start with the carrier name that Stats reports.
+func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, open func(context.Context) (packetTunnel, io.Closer, error)) error {
 	if mtu < minMTU || mtu > maxMTU {
 		return errInvalidMTU
 	}
@@ -299,6 +317,7 @@ func (e *Engine) start(mtu int64, policy packetPolicy, open func(context.Context
 		return err
 	}
 	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy}
+	live.attachWireStats(carrier)
 	if policy.filterInbound {
 		live.inbound = newInboundFilter(maxTrackedFlows)
 	}
@@ -352,11 +371,19 @@ func (e *Engine) WriteBatch(batch []byte) error {
 	if live.inbound != nil {
 		live.inbound.recordOutbound(allowed)
 	}
+	var sent, sentBytes int64
 	for _, packet := range allowed {
-		if err := live.tunnel.WritePacket(packet); err != nil && !errors.Is(err, tunnel.ErrInvalidPacket) {
-			return err
+		if err := live.tunnel.WritePacket(packet); err != nil {
+			if !errors.Is(err, tunnel.ErrInvalidPacket) {
+				e.payload.addSent(sent, sentBytes)
+				return err
+			}
+			continue
 		}
+		sent++
+		sentBytes += int64(len(packet))
 	}
+	e.payload.addSent(sent, sentBytes)
 	return nil
 }
 
@@ -421,6 +448,7 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
 		batch = append(batch, packet...)
 	}
+	e.payload.addReceived(int64(count), int64(size-count*packetHeaderLen))
 	return batch, nil
 }
 
@@ -429,6 +457,11 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 func (e *Engine) Stop() {
 	e.mu.Lock()
 	cancel, live := e.cancel, e.live
+	if live != nil {
+		// Keep the carrier counters readable; RTT is unknown once stopped.
+		e.final = live.wireSnapshot()
+		e.final.srttMillis, e.final.minRTTMillis = -1, -1
+	}
 	e.cancel = nil
 	e.live = nil
 	e.state = engineStopped

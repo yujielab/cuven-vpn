@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Mounts the SaveBar at the bottom of a destination (服务器, 设置) and all of its pushes. As a
-/// safe-area inset it sits above the tab bar on iPhone and at the bottom of the content column
-/// next to the rail, and scroll content is inset so the last row stays reachable.
+/// Mounts the SaveBar at the bottom of a destination (服务器, 设置) and all of its pushes, as a
+/// bottom safe-area bar (`safeAreaBar` on iOS 26+, `safeAreaInset` on iOS 17–25): it sits above
+/// the tab bar on iPhone and at the bottom of the content column beside a vertical bar or the
+/// rail, and scroll content is inset so the last row stays reachable.
 struct SaveBarHost: ViewModifier {
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
+        content.cuvenBottomBar(spacing: 0) {
             SaveBar()
         }
     }
@@ -42,7 +43,8 @@ struct SaveBar: View {
     }
 
     /// One capsule when everything fits on a line; otherwise (long save titles, narrow windows,
-    /// large text) a rounded card with the buttons stacked.
+    /// large text) a rounded card with the buttons stacked. 16 pt from the safe edges, as wide as
+    /// the content column at most.
     private var bar: some View {
         CuvenGlassContainer {
             ViewThatFits(in: .horizontal) {
@@ -51,28 +53,31 @@ struct SaveBar: View {
             }
         }
         .frame(maxWidth: Layout.readableWidth)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.horizontal, Layout.floatingMargin)
+        .padding(.bottom, Space.xs)
         .accessibilityElement(children: .contain)
     }
 
+    /// 56 pt: the message 16 pt from the capsule's edge, the 44 pt save button at inset 6, so the
+    /// two capsules are concentric (r 22 = 28 − 6).
     private var capsule: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.s) {
             message
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.xs)
             if vpn.hasUnsavedChanges {
                 discardButton
             }
             saveButton(singleLine: true)
         }
-        .padding(.leading, 20)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
+        .padding(.leading, Layout.saveBarTextInset)
+        .padding(.trailing, Layout.saveBarButtonInset)
+        .padding(.vertical, Layout.saveBarButtonInset)
+        .frame(minHeight: Layout.saveBarHeight)
         .cuvenGlass(in: Capsule())
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.s) {
             message
             saveButton(singleLine: false)
                 .frame(maxWidth: .infinity)
@@ -81,8 +86,8 @@ struct SaveBar: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .padding(16)
-        .cuvenGlass(in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .padding(Layout.cardPaddingH)
+        .cuvenGlass(in: Radius.cardShape)
     }
 
     private var message: some View {
@@ -103,8 +108,8 @@ struct SaveBar: View {
         .font(.body.weight(.semibold))
         .buttonStyle(.borderless)
         .tint(CuvenColor.textSecondary)
-        .padding(.horizontal, 4)
-        .frame(minHeight: 44)
+        .padding(.horizontal, Space.xxs)
+        .frame(minHeight: Layout.minTapTarget)
     }
 
     private func saveButton(singleLine: Bool) -> some View {
@@ -115,8 +120,8 @@ struct SaveBar: View {
                 .font(.body.weight(.semibold))
                 .lineLimit(singleLine ? 1 : nil)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, Layout.saveBarButtonInset)
         }
-        .buttonStyle(CuvenGlassButtonStyle(prominent: true))
+        .buttonStyle(CuvenGlassButtonStyle(prominent: true, fallbackMinHeight: Layout.minTapTarget))
     }
 }

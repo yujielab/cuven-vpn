@@ -1,11 +1,13 @@
 import SwiftUI
 import UIKit
 
-// Cuven Solomon design tokens (DESIGN-UI §3.1–3.3).
+// Cuven Solomon design tokens (DESIGN-UI §3.1–3.3, with the GUIDELINES-UI §8 deltas).
 //
-// Layout language in one paragraph: an 8 pt grid (4 pt half steps only inside components), one
-// content keyline per card column, concentric radii, hairlines instead of boxes, solid content
-// cards and glass only on the floating control layer. Nothing here depends on VPNController.
+// Layout language in one paragraph: a 4 pt grid (the 2 pt half step only inside components), one
+// content keyline per card column (K2 = card edge + 16), concentric radii, hairline rings instead
+// of shadows, solid content cards and glass only on the floating control layer. Literal metrics
+// live here and in the rest of DesignSystem/; screens use these tokens (GUIDELINES-UI §1.1).
+// Nothing here depends on VPNController.
 
 // MARK: - Color
 
@@ -21,11 +23,11 @@ enum CuvenColor {
     static let hairline = dynamic(0xE3E6E8, 0x2A2F35, 0xB9C0C6, 0x4A525A)
     static let borderStrong = dynamic(0xCDD2D6, 0x3A4148, 0x8E979F, 0x6B747C)
 
-    // Text. textTertiary is retuned (CRITIQUE-UI I11) so it passes 4.5:1 on canvas, surface,
-    // strips and chips, not only on surface.
+    // Text. textTertiary is retuned (CRITIQUE-UI I11, GUIDELINES-UI §4.3) so it passes 4.5:1 on
+    // canvas, surface, strips and chips in all four modes, not only on surface.
     static let textPrimary = dynamic(0x111417, 0xF2F4F5, 0x000000, 0xFFFFFF)
     static let textSecondary = dynamic(0x5B636B, 0xA3ACB4, 0x3F464D, 0xC5CCD2)
-    static let textTertiary = dynamic(0x646C74, 0x87919A, 0x545B62, 0x9AA3AB)
+    static let textTertiary = dynamic(0x646C74, 0x87919A, 0x4F575E, 0xA3ACB4)
 
     // Cuven teal: toggles, prominent buttons, links, checkmarks.
     static let accent = dynamic(0x0C7A68, 0x2BC2A6, 0x095F51, 0x4FD6BC)
@@ -44,15 +46,17 @@ enum CuvenColor {
     static let critical = dynamic(0xC8332B, 0xFF6B5E, 0xB02A23, 0xFF8478)
     static let criticalBG = dynamic(0xFBE9E7, 0x34140F, 0xF8DEDB, 0x3D1813)
     static let criticalText = dynamic(0xA3261F, 0xFF8A7F, 0x8A1D17, 0xFFA39A)
-    static let neutral = dynamic(0x8A939B, 0x7A848D, 0x5C646B, 0xA3ACB4)
+    /// Retuned so the neutral dot reaches 3.34:1 on the card strip (was 2.9, GUIDELINES-UI §4.3).
+    static let neutral = dynamic(0x7C858D, 0x7A848D, 0x5C646B, 0xA3ACB4)
     static let neutralBG = dynamic(0xEDEFF1, 0x22272C, 0xE3E6E9, 0x2A3036)
     static let neutralText = dynamic(0x2E353B, 0xE3E7EA, 0x1C2126, 0xFFFFFF)
 
     // Data visualization slots. Never used for text; status colors are never series colors.
-    static let dataPayload = dynamic(0x0E8A74, 0x2BB59A, 0x0E8A74, 0x2BB59A)
-    static let dataPadding = dynamic(0x5B63D3, 0x8A92F0, 0x5B63D3, 0x8A92F0)
-    static let dataCover = dynamic(0xB5740F, 0xC28A2A, 0xB5740F, 0xC28A2A)
-    static let dataOverhead = dynamic(0xC2497A, 0xE0759F, 0xC2497A, 0xE0759F)
+    // Increase Contrast has its own variants (GUIDELINES-UI §4.3 ★IC).
+    static let dataPayload = dynamic(0x0E8A74, 0x2BB59A, 0x0B7262, 0x4FD0B4)
+    static let dataPadding = dynamic(0x5B63D3, 0x8A92F0, 0x4A52C0, 0xA3AAF7)
+    static let dataCover = dynamic(0xB5740F, 0xC28A2A, 0x94600B, 0xD9A445)
+    static let dataOverhead = dynamic(0xC2497A, 0xE0759F, 0xA63A66, 0xEE92B6)
     /// Throughput chart: 下载 uses the payload teal, 上传 the indigo slot (§2.2 a).
     static let dataDownload = dataPayload
     static let dataUpload = dataPadding
@@ -128,14 +132,26 @@ enum StatusTone: Hashable {
         case .neutral, .accent: "info.circle"
         }
     }
+
+    /// The shape that stands in for a status dot under Differentiate Without Color, so the tone
+    /// is never told by color alone (GUIDELINES-UI §4.3).
+    var shapeGlyph: GlyphState {
+        switch self {
+        case .success: .done
+        case .warning: .paused
+        case .critical: .failed
+        case .neutral, .accent: .idle
+        }
+    }
 }
 
-// MARK: - Spacing (8 pt grid)
+// MARK: - Spacing (4 pt grid)
 
-/// Spacing scale on an 8 pt grid. The 4 pt half steps (`xxs`, `s`, `l`) are for spacing inside
-/// a component (title to description, icon to text, chip padding); blocks, cards and sections
-/// step in multiples of 8.
+/// Spacing scale on a 4 pt grid (GUIDELINES-UI §1.1, SpaceX `--space-*` plus 20 and 40 for iOS
+/// row and section rhythm). `hair` (2 pt) is used only inside components: the number↔unit gap
+/// and stacked-bar seams.
 enum Space {
+    static let hair: CGFloat = 2
     static let xxs: CGFloat = 4
     static let xs: CGFloat = 8
     static let s: CGFloat = 12
@@ -150,23 +166,24 @@ enum Space {
 
 // MARK: - Layout
 
-/// Page and component metrics. Note: this enum shadows SwiftUI's `Layout` protocol inside the
-/// module; write `SwiftUI.Layout` for a custom layout conformance (`AnyLayout(HStackLayout())`
-/// does not need the name).
+/// Page and component metrics (GUIDELINES-UI §1.2). Note: this enum shadows SwiftUI's `Layout`
+/// protocol inside the module; write `SwiftUI.Layout` for a custom layout conformance
+/// (`AnyLayout(HStackLayout())` does not need the name).
 enum Layout {
-    // Page gutters (size class is used for chrome and gutters only; column counts come from the
-    // available width, CRITIQUE-UI B2).
-    static let gutterCompact: CGFloat = 20
-    static let gutterRegular: CGFloat = 40
-    static func gutter(_ horizontalSizeClass: UserInterfaceSizeClass?) -> CGFloat {
-        horizontalSizeClass == .regular ? gutterRegular : gutterCompact
-    }
-    static func gutter(for horizontalSizeClass: UserInterfaceSizeClass?) -> CGFloat {
-        gutter(horizontalSizeClass)
+    // Screen margins (K1). The system container margin is 16–20 pt on iPhone and asymmetric on
+    // iPhone Duo; until `ContentMarginGuide` is verified in a shipping SDK the fallback applies on
+    // every OS: 16 pt when the container is narrower than 414 pt, else 20 pt (GUIDELINES-UI
+    // §1.3). Applied once per screen by `cuvenScreenMargins()`; the safe area, including the
+    // Duo vertical bar and the floating rail, comes on top by itself.
+    static let screenMarginNarrow: CGFloat = Space.m
+    static let screenMarginWide: CGFloat = Space.l
+    static let screenMarginBreakpoint: CGFloat = 414
+    static func screenMargin(forContainerWidth width: CGFloat) -> CGFloat {
+        width < screenMarginBreakpoint ? screenMarginNarrow : screenMarginWide
     }
 
-    static let sectionGapCompact: CGFloat = 32
-    static let sectionGapRegular: CGFloat = 40
+    static let sectionGapCompact: CGFloat = Space.xxl
+    static let sectionGapRegular: CGFloat = Space.x3
     static func sectionGap(_ horizontalSizeClass: UserInterfaceSizeClass?) -> CGFloat {
         horizontalSizeClass == .regular ? sectionGapRegular : sectionGapCompact
     }
@@ -174,48 +191,118 @@ enum Layout {
         sectionGap(horizontalSizeClass)
     }
 
-    static let heroTopCompact: CGFloat = 24
-    static let heroTopRegular: CGFloat = 64
+    /// Air above the Home hero: 24 compact, 48 regular (GUIDELINES-UI §2.3 "Hero block").
+    static let heroTopCompact: CGFloat = Space.xl
+    static let heroTopRegular: CGFloat = Space.x4
     static func heroTop(_ horizontalSizeClass: UserInterfaceSizeClass?) -> CGFloat {
         horizontalSizeClass == .regular ? heroTopRegular : heroTopCompact
     }
     static func heroTop(for horizontalSizeClass: UserInterfaceSizeClass?) -> CGFloat {
         heroTop(horizontalSizeClass)
     }
+    /// The pill and uptime row to the connect control, and the hero block's bottom air.
+    static let heroToControl: CGFloat = Space.xxl
+    /// Bottom air under the last card of a scrolling screen.
+    static let pageBottom: CGFloat = Space.x4
+    /// Air between the navigation bar and the first block of a scrolling screen.
+    static let pageTop: CGFloat = Space.xs
 
     /// Section label to its card.
-    static let labelToCard: CGFloat = 8
-    /// Card content inset (keyline K2 from the card edge). Vertical padding around text is
-    /// smaller than horizontal because the line height already adds air.
-    static let cardPaddingH: CGFloat = 20
-    static let cardPaddingV: CGFloat = 20
-    /// Vertical padding of one list row inside a card.
-    static let rowPaddingV: CGFloat = 16
+    static let labelToCard: CGFloat = Space.xs
+    /// Card content inset (K1 → K2 and K4 → K1′). Free content in a card gets the same vertical
+    /// inset; rows bring their own vertical padding.
+    static let cardPaddingH: CGFloat = Space.m
+    static let cardPaddingV: CGFloat = Space.m
+    /// Vertical padding of one setting row inside a card: a little less than the horizontal
+    /// inset, because the line height already adds about 3 pt (Kumo rule 6).
+    static let rowPaddingV: CGFloat = 14
+    /// Vertical padding of checklist and key-value rows.
+    static let compactRowPaddingV: CGFloat = Space.s
+    /// Minimum height of a setting, option or checklist row.
+    static let rowMinHeight: CGFloat = 52
     /// Title to description.
-    static let rowTextSpacing: CGFloat = 4
+    static let rowTextSpacing: CGFloat = Space.xxs
     /// Description to the value chip under it.
-    static let chipTopGap: CGFloat = 8
-    /// Card to card inside one section.
-    static let cardGap: CGFloat = 16
+    static let chipTopGap: CGFloat = Space.xs
+    /// The smallest gap between a text column and a trailing control.
+    static let controlGap: CGFloat = Space.m
+    /// Card to card inside one section, and the stat tile grid gap.
+    static let cardGap: CGFloat = Space.s
+    /// Card header strip: 40 static (44 when tappable).
+    static let stripHeight: CGFloat = 40
 
+    /// `textColumnMax`: settings pages, pickers, sheets, prose.
     static let readableWidth: CGFloat = 640
+    /// `dashboardMax`: Home, Monitor, Servers.
     static let dashboardWidth: CGFloat = 960
+
+    // Floating rail (GUIDELINES-UI §2.3 "Rail"): a 72 pt capsule with 52 pt items at inset 10, so
+    // the selection circle is concentric (r 26 = 36 − 10).
     static let railWidth: CGFloat = 72
     static let railItem: CGFloat = 52
-    static let railMargin: CGFloat = 16
-    static let railReserve: CGFloat = 104
+    static let railInset: CGFloat = 10
+    static let railItemSpacing: CGFloat = Space.xxs
+    static let railStatusHeight: CGFloat = 36
+    static let railDividerWidth: CGFloat = 28
+    static let railDividerInset: CGFloat = 6
+    static let railSymbolSize: CGFloat = 20
+    static let railGlyphSize: CGFloat = 16
+    static let railGlyphCap: CGFloat = 24
+    /// Floating capsules (rail, SaveBar) keep at least this much from the safe edge.
+    static let floatingMargin: CGFloat = Space.m
+
+    // SaveBar (GUIDELINES-UI §2.3): a 56 pt capsule whose 44 pt button sits at inset 6
+    // (r 22 = 28 − 6); the message starts 16 from the capsule edge.
+    static let saveBarHeight: CGFloat = 56
+    static let saveBarButtonInset: CGFloat = 6
+    static let saveBarTextInset: CGFloat = Space.m
+
     static let minTapTarget: CGFloat = 44
+    /// The connect control (`.controlSize(.extraLarge)` on iOS 26+).
+    static let primaryButtonHeight: CGFloat = 56
+    /// A primary button inside a card (`.controlSize(.large)`).
+    static let inCardButtonHeight: CGFloat = 50
+    /// Glyphs in card titles and in-card buttons never grow past this at accessibility sizes.
+    static let cardGlyphCap: CGFloat = 32
+    /// Glyphs in a row's icon column never grow past this.
+    static let iconGlyphCap: CGFloat = 28
+
     /// Minimum width of a stat tile before the grid drops a column (scale with Dynamic Type at
     /// the call site, e.g. `@ScaledMetric(relativeTo: .title) var tileMin = Layout.tileMinWidth`).
     static let tileMinWidth: CGFloat = 150
-    /// Minimum column width before a two-column page falls back to one column.
+    static let tileMinHeight: CGFloat = 88
+    static let tilePaddingV: CGFloat = 14
+    /// `twoColumnMin`: minimum width of one column before a two-column page falls back to one
+    /// column (scale it with `@ScaledMetric(relativeTo: .body)`).
     static let columnMinWidth: CGFloat = 340
-    static let columnGap: CGFloat = 48
+    /// The gutter between two content columns.
+    static let columnGap: CGFloat = Space.xl
+}
+
+/// Metrics of the Home hero (GUIDELINES-UI §2.3 "Hero block").
+enum HeroMetrics {
+    /// The hero glyph never grows past this at accessibility sizes (GUIDELINES-UI §4.2).
+    static let glyphCap: CGFloat = 120
+    /// The in-app logo beside the wordmark.
+    static let logoCap: CGFloat = 28
+    /// The connect control's glyph box cap.
+    static let controlGlyphCap: CGFloat = 28
+    /// The connect control is as wide as the hero column, but never wider than this
+    /// (GUIDELINES-UI §2.3 "Primary button: connect control").
+    static let controlMaxWidth: CGFloat = 420
+    /// Minimum label height inside the connect control, so the capsule never shrinks when the
+    /// label changes.
+    static let controlLabelMinHeight: CGFloat = 30
+    /// The logo in the 关于 header never grows past this.
+    static let aboutLogoCap: CGFloat = 80
+    /// The 关于 logo's corner radius as a fraction of its size (the app-icon squircle).
+    static let aboutLogoCornerFraction: CGFloat = 0.225
 }
 
 // MARK: - Keylines
 
-/// Named keylines inside a card, measured from the card's leading or trailing edge.
+/// Named keylines inside a card, measured from the card's leading or trailing edge
+/// (GUIDELINES-UI §2.1: K2 = K1 + 16, K3 = K2 + 40, K4 = card trailing − 16).
 ///
 /// - `content`: the content leading edge (K2). Section labels above a card, row titles without
 ///   icons, numerals, chips and hairlines start here.
@@ -238,12 +325,15 @@ enum Keyline {
 
 // MARK: - Radius (all continuous corners)
 
+/// Radii (GUIDELINES-UI §2.2): cards and tiles 20, callouts 12 (the nested minimum), capsules
+/// for buttons, chips, pills and floating bars.
 enum Radius {
-    static let icon: CGFloat = 10
-    static let callout: CGFloat = 14
-    static let tile: CGFloat = 20
-    static let card: CGFloat = 22
+    static let callout: CGFloat = 12
+    static let card: CGFloat = 20
+    static let tile: CGFloat = card
     static let viewfinder: CGFloat = 22
+    /// The outer ends of a stacked bar (block ends, not a capsule).
+    static let barEnd: CGFloat = 4
 
     /// Concentric radius for a shape nested `inset` points inside a parent of radius `outer`
     /// (radius = parent radius − padding), never below `minimum`.
@@ -251,41 +341,51 @@ enum Radius {
         max(minimum, outer - inset)
     }
 
+    /// A shape nested `inset` points inside a card: max(20 − inset, minimum) (callout minimum 12,
+    /// recessed sub-panel minimum 8).
+    static func nested(inset: CGFloat, minimum: CGFloat) -> CGFloat {
+        concentric(card, inset: inset, minimum: minimum)
+    }
+
     static var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: card, style: .continuous) }
     static var tileShape: RoundedRectangle { RoundedRectangle(cornerRadius: tile, style: .continuous) }
     static var calloutShape: RoundedRectangle { RoundedRectangle(cornerRadius: callout, style: .continuous) }
-    static var iconShape: RoundedRectangle { RoundedRectangle(cornerRadius: icon, style: .continuous) }
 }
 
 // MARK: - Elevation
 
+/// Elevation (GUIDELINES-UI §4.4). Never a ring and a shadow on the same element.
 enum Elevation {
-    /// Flat (dark cards; Cloudflare flatness).
+    /// Flat: the canvas.
     case e0
-    /// Light cards and tiles: a 4 % shadow under the hairline ring. Dark: hairline only.
+    /// Cards, tiles and dashed cards: `surface` and a hairline ring, no shadow (Kumo rule 8).
     case e1
-    /// Floating fallback (rail, SaveBar on iOS 17–25). iOS 26 glass brings its own depth.
+    /// Floating fallback on iOS 17–25 (rail, SaveBar): material and a shadow, no ring. With
+    /// Increase Contrast no shadow (the fallback draws a borderStrong ring instead). iOS 26 glass
+    /// brings its own depth.
     case e2
 }
 
 private struct ElevationModifier: ViewModifier {
     let level: Elevation
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.colorSchemeContrast) var contrast
 
     func body(content: Content) -> some View {
-        let dark = colorScheme == .dark
         switch level {
-        case .e0:
+        case .e0, .e1:
             content
-        case .e1:
-            content.shadow(color: .black.opacity(dark ? 0 : 0.04), radius: 8, x: 0, y: 2)
         case .e2:
-            content.shadow(color: .black.opacity(dark ? 0.5 : 0.10), radius: 20, x: 0, y: 8)
+            if contrast == .increased {
+                content
+            } else {
+                content.shadow(color: .black.opacity(colorScheme == .dark ? 0.4 : 0.10), radius: 20, x: 0, y: 8)
+            }
         }
     }
 }
 
-/// A 1 px separator (1.5 px with Increase Contrast).
+/// A 1 px separator (1 pt with Increase Contrast).
 struct Hairline: View {
     var color: Color = CuvenColor.hairline
     @Environment(\.displayScale) var displayScale
@@ -300,9 +400,9 @@ struct Hairline: View {
 }
 
 enum HairlineMetrics {
+    /// 1 / displayScale; 1 pt under Increase Contrast (GUIDELINES-UI §2.3).
     static func width(displayScale: CGFloat, contrast: ColorSchemeContrast) -> CGFloat {
-        let pixel = 1 / max(displayScale, 1)
-        return contrast == .increased ? pixel * 1.5 : pixel
+        contrast == .increased ? 1 : 1 / max(displayScale, 1)
     }
 }
 
@@ -325,35 +425,35 @@ extension View {
         modifier(ElevationModifier(level: level))
     }
 
-    /// A hairline ring inside `shape` (1 px, 1.5 px with Increase Contrast).
+    /// A hairline ring inside `shape` (1 px, 1 pt with Increase Contrast).
     func cuvenHairlineRing<S: InsettableShape>(_ shape: S, color: Color = CuvenColor.hairline) -> some View {
         modifier(HairlineRing(shape: shape, color: color))
     }
 
-    /// Solid content surface: fill, hairline ring and e1 elevation (cards and tiles; never glass).
+    /// Solid content surface (e1): fill and hairline ring, no shadow (cards and tiles; never
+    /// glass).
     func cuvenSurface<S: InsettableShape>(_ shape: S, fill: Color = CuvenColor.surface) -> some View {
         background(fill, in: shape)
             .clipShape(shape)
             .cuvenHairlineRing(shape)
-            .cuvenElevation(.e1)
     }
 }
 
 // MARK: - Typography
 
-/// Text styles (DESIGN-UI §3.2). Custom sizes scale with Dynamic Type through @ScaledMetric and
-/// are capped so hero text never runs off screen at AX sizes. Chinese text is never tracked;
-/// only the Latin wordmark is.
+/// Text styles (GUIDELINES-UI §4.2). Custom sizes scale with Dynamic Type through @ScaledMetric
+/// and are capped so hero text never runs off screen at AX sizes. Chinese text is never tracked;
+/// only the Latin wordmark is. Weights are 400, 500 and 600 only.
 enum CuvenTextStyle: Hashable {
-    case wordmark, display, metricXL, metricL, metricUnit
-    case cardTitle, rowTitle, rowDetail, sectionLabel
-    case chip, pill, mono, caption, button
+    case wordmark, display, metricXL, metricL, metricText, metricUnit
+    case cardTitle, rowTitle, rowDetail, sectionLabel, stripLabel
+    case chip, pill, badge, mono, caption, reason, button, buttonSmall
 
     /// The style's default color, or nil to inherit. `cuvenFont` applies it on the inside, so an
     /// outer `.foregroundStyle` does not override it; pass `color:` instead.
     var defaultColor: Color? {
         switch self {
-        case .wordmark, .metricUnit, .rowDetail, .sectionLabel: CuvenColor.textSecondary
+        case .wordmark, .metricUnit, .rowDetail, .sectionLabel, .stripLabel, .reason: CuvenColor.textSecondary
         case .caption: CuvenColor.textTertiary
         default: nil
         }
@@ -362,13 +462,13 @@ enum CuvenTextStyle: Hashable {
     /// Text style the font scales with.
     var relativeTo: Font.TextStyle {
         switch self {
-        case .wordmark, .sectionLabel, .pill: .footnote
+        case .wordmark, .pill, .mono, .reason: .footnote
         case .display, .metricXL: .largeTitle
-        case .metricL: .title
-        case .metricUnit, .rowDetail, .chip, .mono: .subheadline
+        case .metricL, .metricText: .title
+        case .metricUnit, .rowDetail, .sectionLabel, .stripLabel, .chip, .buttonSmall: .subheadline
         case .cardTitle: .title3
         case .rowTitle, .button: .body
-        case .caption: .caption
+        case .caption, .badge: .caption
         }
     }
 }
@@ -378,7 +478,7 @@ private struct CuvenFontModifier: ViewModifier {
     let color: Color?
 
     @ScaledMetric(relativeTo: .footnote) var wordmarkSize: CGFloat = 13
-    @ScaledMetric(relativeTo: .largeTitle) var displaySize: CGFloat = 44
+    @ScaledMetric(relativeTo: .largeTitle) var displaySize: CGFloat = 40
     @ScaledMetric(relativeTo: .largeTitle) var metricXLSize: CGFloat = 40
     @ScaledMetric(relativeTo: .title) var metricLSize: CGFloat = 28
     @ScaledMetric(relativeTo: .subheadline) var metricUnitSize: CGFloat = 15
@@ -387,7 +487,7 @@ private struct CuvenFontModifier: ViewModifier {
         let styled = content
             .font(font)
             .tracking(style == .wordmark ? 3 : 0)
-            .lineSpacing(style == .rowDetail ? 2 : 0)
+            .lineSpacing(style == .rowDetail ? Space.hair : 0)
             .textCase(style == .wordmark ? .uppercase : nil)
             .accessibilityAddTraits(style == .sectionLabel ? .isHeader : [])
         if let resolved = color ?? style.defaultColor {
@@ -401,18 +501,30 @@ private struct CuvenFontModifier: ViewModifier {
         switch style {
         case .wordmark: .system(size: min(wordmarkSize, 20), weight: .semibold)
         case .display: .system(size: min(displaySize, 60), weight: .semibold)
-        case .metricXL: .system(size: min(metricXLSize, 56), weight: .semibold).monospacedDigit()
-        case .metricL: .system(size: min(metricLSize, 44), weight: .semibold).monospacedDigit()
+        // Metric numerals use the condensed width (the DIN "instrument" feel without a bundled
+        // face, and narrower on the 350 pt Duo outer column). Never on CJK, units or text.
+        case .metricXL: .system(size: min(metricXLSize, 56), weight: .semibold).width(.condensed).monospacedDigit()
+        case .metricL: .system(size: min(metricLSize, 44), weight: .semibold).width(.condensed).monospacedDigit()
+        // A word in a metric's place (a protocol name in a stat tile): metricL's size and weight
+        // in the standard width, since condensed is for numerals only.
+        case .metricText: .system(size: min(metricLSize, 44), weight: .semibold)
         case .metricUnit: .system(size: min(metricUnitSize, 24), weight: .medium)
         case .cardTitle: .title3.weight(.semibold)
         case .rowTitle: .body.weight(.semibold)
         case .rowDetail: .subheadline
-        case .sectionLabel: .footnote.weight(.semibold)
+        // Labels above cards: .subheadline medium, no tracking, no uppercase (iOS 26 headers are
+        // not all-caps, and CJK is never tracked).
+        case .sectionLabel, .stripLabel: .subheadline.weight(.medium)
         case .chip: .subheadline.weight(.medium)
         case .pill: .footnote.weight(.medium)
-        case .mono: .subheadline.monospaced()
+        case .badge: .caption.weight(.medium)
+        // Machine data is one step smaller than the text around it (Kumo rule 11).
+        case .mono: .footnote.monospaced()
         case .caption: .caption
+        // Disabled reasons and footnotes: footnote, secondary, full opacity.
+        case .reason: .footnote
         case .button: .body.weight(.semibold)
+        case .buttonSmall: .subheadline.weight(.semibold)
         }
     }
 }
@@ -473,34 +585,63 @@ extension View {
     }
 
     /// Puts an SF Symbol in the fixed icon column, so every row's text starts on `Keyline.text`
-    /// whatever the symbol's own width. `nudge` moves asymmetric symbols by a fraction of a
-    /// point for optical centering (positive = right).
-    func cuvenIconColumn(nudge: CGFloat = 0) -> some View {
+    /// (K3) whatever the symbol's own width.
+    func cuvenIconColumn() -> some View {
         frame(width: Keyline.iconColumn)
-            .offset(x: nudge)
     }
 
-    /// Latin all-caps text in a capsule (QUIC, TCP, IPv6) has no descenders and looks too high
-    /// when centered on its line box; this lowers it by half a point. Not for Chinese text.
-    func cuvenCapsNudge() -> some View {
-        offset(y: 0.5)
+    /// The per-symbol optical offset of a symbol drawn alone in a fixed frame (rail items, glass
+    /// circles, callout icons), GUIDELINES-UI §3.1. `size` is the symbol's point size. Layout
+    /// never changes; only the ink moves, by at most 1.5 pt.
+    func cuvenOpticalOffset(_ systemName: String, size: CGFloat) -> some View {
+        offset(CuvenSymbol.optical(systemName, size: size))
     }
 }
 
-/// The disclosure chevron, aligned to the trailing control keyline. Its glyph carries a right
-/// side bearing, so it is nudged half a point outward; the hit area belongs to the whole row.
+/// Optical centering of SF Symbols (GUIDELINES-UI §3.1). Fractions of the symbol's point size,
+/// positive y is down; every other symbol is centered mathematically. Never applied to system
+/// tab bar or toolbar items, which the system lays out.
+enum CuvenSymbol {
+    static func optical(_ systemName: String, size: CGFloat) -> CGSize {
+        let fraction: (x: CGFloat, y: CGFloat)
+        switch systemName {
+        // The arrow's mass is at the top (not applied when rotated).
+        case "chevron.down": fraction = (0, 0.03)
+        // The centroid of a right triangle sits left of its box center.
+        case "play.fill": fraction = (0.06, 0)
+        // Shields carry their mass in the wide upper part.
+        case "shield.lefthalf.filled", "lock.shield", "checkmark.shield": fraction = (0, 0.03)
+        // A triangle carries its mass in the wide base.
+        case "exclamationmark.triangle", "exclamationmark.triangle.fill": fraction = (0, -0.03)
+        // A heavy body under a light shackle.
+        case "lock.fill": fraction = (0, -0.02)
+        default: fraction = (0, 0)
+        }
+        let limit: CGFloat = 1.5
+        return CGSize(width: min(max(fraction.x * size, -limit), limit),
+                      height: min(max(fraction.y * size, -limit), limit))
+    }
+}
+
+/// The disclosure chevron, its frame's trailing edge on the trailing control keyline (K4). The
+/// glyph's side bearing leaves its ink at most 1.5 pt inside K4, which is accepted (no nudge);
+/// the hit area belongs to the whole row. The down chevron rotates about its frame center.
 struct CuvenChevron: View {
     enum Direction { case forward, down }
     var direction: Direction = .forward
     var expanded = false
 
+    @ScaledMetric(relativeTo: .footnote) private var symbolSize: CGFloat = 13
+
     var body: some View {
-        Image(systemName: direction == .forward ? "chevron.forward" : "chevron.down")
+        let name = direction == .forward ? "chevron.forward" : "chevron.down"
+        let rotated = direction == .down && expanded
+        Image(systemName: name)
             .font(.footnote.weight(.semibold))
             .imageScale(.small)
             .foregroundStyle(CuvenColor.textTertiary)
-            .rotationEffect(.degrees(direction == .down && expanded ? 180 : 0))
-            .offset(x: direction == .forward ? 0.5 : 0)
+            .offset(rotated ? .zero : CuvenSymbol.optical(name, size: symbolSize))
+            .rotationEffect(.degrees(rotated ? 180 : 0))
             .accessibilityHidden(true)
     }
 }

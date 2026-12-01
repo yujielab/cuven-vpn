@@ -96,9 +96,6 @@ targets:
         buildPhase: resources
       - path: core/cuvenpayload/testdata/invalid.txt
         buildPhase: resources
-      # The vendored Go modules, so the bundled open-source license list is checked against them.
-      - path: core/vendor/modules.txt
-        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cuven.vpn.tests

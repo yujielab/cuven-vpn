@@ -29,24 +29,37 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let selector = AdaptiveTransportSelector()
     private var session: Session?
     private var packetReadPending = false
+    /// Status notifications; used on the state queue only.
+    private lazy var notices = StatusNotifier(queue: state)
 
     override func startTunnel(
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        let origin: StartOrigin =
+            (options?[TunnelConfiguration.startOriginKey] as? String) == TunnelConfiguration.appStartOrigin
+            ? .app : .system
         state.async {
+            self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
-                try self.begin(completionHandler: completionHandler)
+                try self.begin(origin: origin, completionHandler: completionHandler)
             } catch {
-                completionHandler(error)
+                self.notices.startFailed(startFailureCategory(error), origin: origin) {
+                    completionHandler(error)
+                }
             }
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         state.async {
+            // Finish once the engine has stopped and the stop's notice, if any, reached the
+            // system (at most 2 s).
+            let finished = DispatchGroup()
+            finished.enter()
+            self.notices.send(.stopped(StopCause(reason))) { finished.leave() }
             guard let session = self.session else {
-                completionHandler()
+                finished.notify(queue: self.state) { completionHandler() }
                 return
             }
             self.session = nil
@@ -54,10 +67,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.cancelMonitoring()
             session.finishStart(TunnelFailure.cancelled)
             let engine = session.takeEngine()
+            finished.enter()
             self.worker.async {
                 engine?.stop()
-                completionHandler()
+                finished.leave()
             }
+            finished.notify(queue: self.state) { completionHandler() }
         }
     }
 
@@ -89,6 +104,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        if let message = NotificationMessage.decode(messageData) {
+            state.async {
+                completionHandler?(self.notices.reply(to: message))
+            }
+            return
+        }
+        if messageData == TunnelStatsSnapshot.messageData {
+            replyStats(completionHandler)
+            return
+        }
         guard messageData == Data("cuven.active-transport".utf8) else {
             completionHandler?(nil)
             return
@@ -102,7 +127,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func begin(completionHandler: @escaping (Error?) -> Void) throws {
+    /// `cuven.stats.v1`: the session's counters as JSON, or nil without a session. One Go call and
+    /// one encode on the state queue; nothing is kept or logged.
+    private func replyStats(_ completionHandler: ((Data?) -> Void)?) {
+        state.async {
+            guard let session = self.session else {
+                completionHandler?(nil)
+                return
+            }
+            let snapshot = session.statistics.snapshot(facts: session.statsFacts(), live: session.engine?.stats())
+            completionHandler?(try? JSONEncoder().encode(snapshot))
+        }
+    }
+
+    private func begin(origin: StartOrigin, completionHandler: @escaping (Error?) -> Void) throws {
         guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
               let values = configuration.providerConfiguration,
               let profileData = values[TunnelConfiguration.profileKey] as? Data,
@@ -110,6 +148,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             throw TunnelFailure.configuration
         }
         let profile = try VPNProfile.decode(profileData)
+        notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,
             enforceRoutes: configuration.enforceRoutes,
@@ -137,7 +176,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let session = Session(
             primary: primary, alternate: alternate, adaptive: adaptive, alwaysOn: profile.alwaysOn,
-            completion: completionHandler
+            routing: routing, completion: completionHandler
         )
         self.session = session
         resolve(session)
@@ -173,6 +212,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             tryFallback(session, failure: .resolution)
             return
         }
+        notices.send(.connectionLost)
         reasserting = true
         session.failedReconnects += 1
         if session.retriesBothProfiles {
@@ -345,6 +385,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.alternate = nil
         }
         session.ready = true
+        session.statistics.connected()
+        notices.send(.connected)
         session.connectedAt = .now()
         reasserting = false
         schedulePacketRead()
@@ -408,6 +450,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func connectionFailed(_ session: Session, reason: FailureReason) {
+        let wasReady = session.ready
         let transport = session.current.profile.transport
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
@@ -422,6 +465,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             return
         }
+        session.statistics.connectionLost(wasReady: wasReady)
+        notices.send(.connectionLost)
 
         // Fail closed in every mode: keep the routes, drop traffic and retry until the user disconnects.
         reasserting = true
@@ -467,6 +512,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func pathChanged(_ path: Network.NWPath, session: Session) {
         let available = path.status != .unsatisfied
+        notices.send(.network(available: available))
         let interface = path.availableInterfaces.first { interface in
             switch interface.type {
             case .wifi, .cellular, .wiredEthernet:
@@ -521,6 +567,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         session.swapProfiles()
+        session.statistics.transportSwitches += 1
         session.failedReconnects = 0
         resolve(session)
     }
@@ -528,6 +575,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// Reports a failed start. Once routes are installed the tunnel is never torn down from here.
     private func failStart(_ session: Session, failure: TunnelFailure) {
         guard !session.routesInstalled else {
+            notices.send(.connectionLost)
             reasserting = true
             scheduleReconnect(session)
             return
@@ -541,7 +589,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.cancelMonitoring()
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
-        session.finishStart(failure)
+        notices.send(.startFailed(startFailureCategory(failure))) {
+            session.finishStart(failure)
+        }
     }
 
     /// 始终开启: the first connection failed for a network or server reason. Failing the start
@@ -573,8 +623,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
                 session.routesInstalled = true
+                session.statistics.connectionLost(wasReady: false)
                 self.startPathMonitor(session)
                 session.finishStart(nil)
+                self.notices.send(.failClosedStart)
                 self.reasserting = true
                 self.schedulePacketRead()
                 self.scheduleReconnect(session)
@@ -633,6 +685,8 @@ private final class Session {
     /// The saved profile has 始终开启 on: a start that fails for a network or server reason keeps
     /// the tunnel up with traffic blocked and retries.
     let alwaysOn: Bool
+    /// The configuration's routing flags, for the protection facts in `cuven.stats.v1`.
+    let routing: TunnelRoutingPolicy
     var current: ConnectionProfile
     var alternate: ConnectionProfile?
     var fallbackUsed = false
@@ -658,6 +712,8 @@ private final class Session {
     var path: PhysicalPath?
     var pendingRetry: DispatchWorkItem?
     var attemptDeadline: DispatchWorkItem?
+    /// Counters for `cuven.stats.v1`.
+    var statistics = SessionStatistics()
 
     var hasStartupFallback: Bool {
         !routesInstalled && !fallbackUsed && alternate != nil
@@ -675,12 +731,14 @@ private final class Session {
         alternate: ConnectionProfile?,
         adaptive: Bool,
         alwaysOn: Bool,
+        routing: TunnelRoutingPolicy,
         completion: @escaping (Error?) -> Void
     ) {
         current = primary
         self.alternate = alternate
         self.adaptive = adaptive
         self.alwaysOn = alwaysOn
+        self.routing = routing
         // Either profile may carry traffic, so the stricter LAN policy applies to both.
         blockLAN = primary.profile.blocksLAN || alternate?.profile.blocksLAN == true
         endpointLimit = alternate == nil ? 3 : 2
@@ -730,6 +788,7 @@ private final class Session {
     func takeEngine() -> MobileEngine? {
         clearAttemptDeadline()
         let current = engine
+        statistics.retire(current?.stats())
         engine = nil
         ready = false
         return current
@@ -740,6 +799,30 @@ private final class Session {
         pendingRetry?.cancel()
         monitor = nil
         pendingRetry = nil
+    }
+
+    func statsFacts() -> TunnelStatsFacts {
+        let now = Date()
+        let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
+        let profile = current.profile
+        return TunnelStatsFacts(
+            session: id,
+            phase: phase,
+            phaseSeconds: statistics.clock.phaseSeconds(phase, now: now),
+            connectedSeconds: statistics.clock.connectedSeconds(now: now),
+            transport: profile.transport,
+            reconnects: statistics.reconnects,
+            transportSwitches: statistics.transportSwitches,
+            alwaysOn: alwaysOn,
+            includeAllNetworks: routing.includeAllNetworks,
+            systemServices: routing.includeSystemServices,
+            blockLAN: blockLAN,
+            strictInbound: profile.strict && profile.transport == .cuvenWG,
+            dnsOverHTTPS: current.plan.dnsOverHTTPSURL != nil,
+            requirePostQuantum: profile.requirePostQuantum,
+            ipv4Tunneled: current.plan.ipv4 != nil,
+            ipv6Tunneled: current.plan.ipv6 != nil
+        )
     }
 }
 
@@ -765,16 +848,44 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
 
     var errorDescription: String? {
         switch self {
-        case .configuration: "VPN 配置无效，请在 Cuven 中重新保存。"
+        case .configuration: "VPN 配置无效，请在 Cuven Solomon 中重新保存。"
         case .resolution: "无法解析 VPN 服务器地址。"
         case .connection: "无法连接 VPN 服务器，请检查地址、凭据和服务端配置。"
         case .settings: "无法应用系统 VPN 路由或 DNS 设置。"
         case .disconnected: "VPN 连接已断开，且无法恢复。"
         case .packetFormat: "隧道核心返回了无效的数据包。"
         case .cancelled: "VPN 连接已取消。"
-        case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven 中重新保存。"
+        case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven Solomon 中重新保存。"
         case .keychainAccess:
             "隧道扩展读不到钥匙串中的连接密钥。主应用和隧道扩展的 keychain-access-groups 可能不一致，请用同一个组重新签名两者。"
         }
+    }
+}
+
+/// What a start failure means for the status notice (DESIGN5-notify §1.3); nil when there is
+/// nothing to report.
+private func startFailureCategory(_ error: Error) -> StartFailureCategory? {
+    switch error {
+    case let failure as TunnelFailure:
+        switch failure {
+        case .cancelled:
+            // A stop is in progress.
+            return nil
+        case .keychainAccess:
+            return .credential
+        case .settings:
+            return .systemSettings
+        case .resolution, .connection:
+            return .unreachable
+        case .configuration, .strictRouting, .packetFormat, .disconnected:
+            return .configuration
+        }
+    case CredentialError.keychain(let status) where status == errSecInteractionNotAllowed:
+        // The device has not been unlocked since it started; iOS retries after the first unlock.
+        return nil
+    case is CredentialError:
+        return .credential
+    default:
+        return .configuration
     }
 }

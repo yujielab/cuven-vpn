@@ -3,8 +3,8 @@ import SwiftUI
 // Content components (DESIGN-UI §3.4). All solid: no glass on content.
 //
 // Card anatomy (Cloudflare LayerCard + Apple inset-grouped rows):
-// - CuvenCard pads its body to the content keyline (K2, 20 pt) and draws an optional gray
-//   header strip flush with the card's corners.
+// - CuvenCard pads its body to the content keyline (K2, 16 pt) and draws an optional gray
+//   header strip flush with the card's corners. Radius 20, a hairline ring, no shadow.
 // - List rows (SettingRow and its helpers, KeyValueRow, ProtectionChecklist rows) mark
 //   themselves as card rows: they carry their own vertical padding, the card then drops its
 //   vertical body padding, and the card draws inset hairlines between adjacent rows (starting at
@@ -119,9 +119,10 @@ private struct RowAwareBody: ViewModifier {
 
 // MARK: - Card
 
-/// Solid content card: surface, Radius.card, hairline ring, e1, and the scroll depth cue.
-/// With a header: a gray strip with the header in `.subheadline.weight(.medium)` secondary, the
-/// accessory trailing (it wraps under the header when there is no room), a hairline under it.
+/// Solid content card: surface, Radius.card (20), hairline ring and no shadow (e1), and the scroll
+/// depth cue. With a header: a 40 pt gray strip with the header on K2 in the strip label style,
+/// the accessory trailing on K4 (it wraps under the header when there is no room), a hairline
+/// under it.
 struct CuvenCard<Content: View, Accessory: View>: View {
     private let header: String?
     private let accessory: Accessory
@@ -174,8 +175,8 @@ private struct CardHeaderStrip<Accessory: View>: View {
             }
         }
         .padding(.horizontal, Layout.cardPaddingH)
-        .padding(.vertical, Space.s)
-        .frame(maxWidth: .infinity, minHeight: Layout.minTapTarget, alignment: .leading)
+        .padding(.vertical, Space.xs)
+        .frame(maxWidth: .infinity, minHeight: Layout.stripHeight, alignment: .leading)
         .background(CuvenColor.surfaceStrip)
         .overlay(alignment: .bottom) { Hairline() }
         .accessibilityElement(children: .combine)
@@ -184,8 +185,7 @@ private struct CardHeaderStrip<Accessory: View>: View {
 
     private var titleText: some View {
         Text(title)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(CuvenColor.textSecondary)
+            .cuvenFont(.stripLabel)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -215,8 +215,7 @@ struct CardFooterStrip<Label: View, Content: View>: View {
             } label: {
                 HStack(spacing: Space.s) {
                     label
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CuvenColor.textSecondary)
+                        .cuvenFont(.stripLabel)
                     Spacer(minLength: Space.xs)
                     CuvenChevron(direction: .down, expanded: isExpanded)
                         .animation(reduceMotion ? nil : Motion.snappy, value: isExpanded)
@@ -254,7 +253,8 @@ private struct StripButtonStyle: ButtonStyle {
 
 // MARK: - Section label
 
-/// A label above a card, on the content keyline (K2). Section labels are headers for VoiceOver.
+/// A label above a card, on the card's text keyline (K2 = card edge + 16), not on the card edge.
+/// `.subheadline` medium, secondary, no tracking. Section labels are headers for VoiceOver.
 struct SectionLabel: View {
     private let text: String
     private let trailing: AnyView?
@@ -304,7 +304,8 @@ struct CardSection<Content: View>: View {
 
 /// The text stack of a setting row: bold title (badges after it), gray description, optional
 /// value chip, and the disabled reason. A disabled row dims title, description and chip to 45 %
-/// and shows `reason` in caption tertiary.
+/// and shows `reason` in the reason style (footnote, secondary, full opacity); the control
+/// carries it as its VoiceOver hint.
 private struct SettingRowText: View {
     let title: String
     let description: String?
@@ -329,9 +330,9 @@ private struct SettingRowText: View {
             .opacity(isEnabled ? 1 : 0.45)
             if !isEnabled, let reason, !reason.isEmpty {
                 Text(reason)
-                    .cuvenFont(.caption)
+                    .cuvenFont(.reason)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
+                    .padding(.top, Space.hair)
             }
         }
         .multilineTextAlignment(.leading)
@@ -346,14 +347,15 @@ private struct SettingRowText: View {
         if badges.isEmpty {
             titleText.fixedSize(horizontal: false, vertical: true)
         } else {
+            // Badges follow the title 6 pt after it, cap-centered on the title's line.
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: BadgeLabel.gap) {
                     titleText
-                    ForEach(badges, id: \.self) { BadgeLabel($0) }
+                    ForEach(badges, id: \.self) { BadgeLabel($0).cuvenCenterOnFirstLine(of: .body) }
                 }
                 VStack(alignment: .leading, spacing: Space.xs) {
                     titleText.fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: Space.xs) {
+                    HStack(spacing: BadgeLabel.gap) {
                         ForEach(badges, id: \.self) { BadgeLabel($0) }
                     }
                 }
@@ -362,8 +364,9 @@ private struct SettingRowText: View {
     }
 }
 
-/// A setting row: text stack leading, control on the trailing keyline. At accessibility text
-/// sizes the control moves below the text (same view identity, so toggles do not reset).
+/// A setting row: text stack leading on K2, the control on the trailing keyline (K4), centered
+/// on the text block (GUIDELINES-UI §3.5). At accessibility text sizes the control moves below
+/// the text, leading on K2 (same view identity, so toggles do not reset).
 struct SettingRow<Control: View>: View {
     private let title: String
     private let description: String?
@@ -388,14 +391,14 @@ struct SettingRow<Control: View>: View {
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: Space.m))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Layout.controlGap))
         layout {
             SettingRowText(title: title, description: description, badges: badges, chip: chip, reason: reason)
             control
                 .accessibilityHint(!isEnabled ? (reason ?? "") : "")
         }
         .padding(.vertical, Layout.rowPaddingV)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: Layout.rowMinHeight, alignment: .leading)
         .cuvenCardRow()
     }
 }
@@ -440,7 +443,7 @@ struct SettingToggleRow: View {
         .toggleStyle(.switch)
         .tint(CuvenColor.accent)
         .padding(.vertical, Layout.rowPaddingV)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: Layout.rowMinHeight, alignment: .leading)
         .cuvenCardRow()
     }
 }
@@ -485,12 +488,19 @@ struct SettingLinkRow<Route: Hashable>: View {
 
 // MARK: - Chips, badges, pills
 
-/// A value chip under a row description (screenshot 1): gray, or red for 关 (`.off`).
+/// A value chip under a row description (screenshot 1): gray, or red for 关 (`.off`). 28 pt
+/// (a 20 pt line + 2 × 4), 10 pt sides, leading edge on K2. Symmetric vertical padding keeps the
+/// text cap-centered; a single-character chip (「关」) is never narrower than it is tall.
 struct ValueChip: View {
     enum Tone: Hashable { case neutral, off, accent, warning }
 
+    /// The chip's side padding; 2 pt less on a side where a symbol leads (GUIDELINES-UI §3.2).
+    static let sidePadding: CGFloat = 10
+
     private let text: String
     private let tone: Tone
+
+    @ScaledMetric(relativeTo: .subheadline) private var height: CGFloat = 28
 
     init(_ text: String, tone: Tone = .neutral) {
         self.text = text
@@ -501,8 +511,9 @@ struct ValueChip: View {
         Text(text)
             .cuvenFont(.chip, color: foreground)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, Space.s - 2)
+            .padding(.horizontal, Self.sidePadding)
             .padding(.vertical, Space.xxs)
+            .frame(minWidth: height)
             .background(background, in: Capsule())
     }
 
@@ -541,8 +552,12 @@ struct Badge: Hashable {
     }
 }
 
-/// Renders a `Badge`.
+/// Renders a `Badge`: a 20 pt capsule (a 16 pt caption line + 2 × 2), 6 pt sides. 推荐 is a
+/// quiet gray fill; 实验性 is transparent with a 1 pt dashed accent ring [4, 3] (Kumo Beta).
 struct BadgeLabel: View {
+    /// The gap between a title and its badge.
+    static let gap: CGFloat = 6
+
     private let badge: Badge
 
     init(_ badge: Badge) {
@@ -553,45 +568,60 @@ struct BadgeLabel: View {
         let text = Text(badge.title)
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, Space.xs)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, Space.hair)
         switch badge.kind {
         case .recommended:
             text
-                .cuvenFont(.pill, color: CuvenColor.neutralText)
+                .cuvenFont(.badge, color: CuvenColor.neutralText)
                 .background(CuvenColor.neutralBG, in: Capsule())
         case .beta:
             text
-                .cuvenFont(.pill, color: CuvenColor.accentTintText)
+                .cuvenFont(.badge, color: CuvenColor.accentTintText)
                 .overlay {
-                    Capsule().strokeBorder(CuvenColor.accent, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    Capsule().strokeBorder(CuvenColor.accent, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
         }
     }
 }
 
-/// A status pill: tinted capsule, a leading StatusGlyph (12 pt, scaled) or a 6 pt dot, and text.
-/// Never color alone: there is always a glyph or dot plus text.
+/// A status pill (GUIDELINES-UI §2.3), 24 pt tall, never color alone: a glyph or dot plus text.
+/// - `.dot` (states: 已连接, 重连中, 未连接 …): transparent with a hairline ring, primary text, a
+///   6 pt dot or 12 pt StatusGlyph in the status color (Kumo dot pill).
+/// - `.tinted` (levels, e.g. 关闭 / 平衡 / 强, 后量子 / TLS 1.3): the tone's tint and text color.
+/// Sides are 8 pt, 6 on the side a dot or glyph leads (its round ink carries its own air); the
+/// vertical padding is symmetric so the text is cap-centered. Under Differentiate Without Color
+/// the dot becomes a StatusGlyph shape. Place it trailing on K4, centered on the title's first
+/// line (`cuvenCenterOnFirstLine(of:)`).
 struct StatusPill: View {
+    enum Appearance: Hashable { case dot, tinted }
+
     private let text: String
     private let tone: StatusTone
     private let glyph: GlyphState?
     private let glyphDelay: Double
+    private let appearance: Appearance
 
     @ScaledMetric(relativeTo: .footnote) private var glyphSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 24
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    init(_ text: String, tone: StatusTone, glyph: GlyphState? = nil, glyphDelay: Double = 0) {
+    init(_ text: String, tone: StatusTone, glyph: GlyphState? = nil, glyphDelay: Double = 0,
+         appearance: Appearance = .dot) {
         self.text = text
         self.tone = tone
         self.glyph = glyph
         self.glyphDelay = glyphDelay
+        self.appearance = appearance
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Group {
-                if let glyph {
-                    StatusGlyph(glyph, size: min(glyphSize, 20), tint: tone.text, drawDelay: glyphDelay)
+                if let shape = glyph ?? (differentiateWithoutColor ? tone.shapeGlyph : nil) {
+                    StatusGlyph(shape, size: min(glyphSize, 20), tint: markColor, drawDelay: glyphDelay)
                 } else {
                     Circle()
                         .fill(tone.solid)
@@ -601,23 +631,39 @@ struct StatusPill: View {
             }
             .cuvenCenterOnFirstLine(of: .footnote)
             Text(text)
-                .cuvenFont(.pill, color: tone.text)
+                .cuvenFont(.pill, color: appearance == .dot ? CuvenColor.textPrimary : tone.text)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        // Optical padding: less on the glyph side (the glyph's round caps carry their own air).
-        .padding(.leading, Space.xs - 1)
-        .padding(.trailing, Space.s - 2)
+        .padding(.leading, 6)
+        .padding(.trailing, Space.xs)
         .padding(.vertical, 3)
-        .frame(minHeight: 22)
-        .background(tone.background, in: Capsule())
+        .frame(minHeight: height)
+        .background {
+            if appearance == .tinted {
+                Capsule().fill(tone.background)
+            }
+        }
+        .overlay {
+            if appearance == .dot {
+                Capsule().strokeBorder(CuvenColor.hairline,
+                                       lineWidth: HairlineMetrics.width(displayScale: displayScale, contrast: contrast))
+            }
+        }
         .accessibilityElement(children: .combine)
+    }
+
+    /// Glyph ink: the status color on a transparent pill, the tone's text color on its tint.
+    private var markColor: Color {
+        appearance == .dot ? tone.solid : tone.text
     }
 }
 
-/// A neutral capsule with a number (and an optional symbol).
+/// A neutral capsule with a number (and an optional symbol): 24 pt, never narrower than tall.
 struct CountPill: View {
     private let value: Int64
     private let systemImage: String?
+
+    @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 24
 
     init(_ value: Int64, systemImage: String? = nil) {
         self.value = value
@@ -625,7 +671,7 @@ struct CountPill: View {
     }
 
     var body: some View {
-        HStack(spacing: Space.xxs) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
             if let systemImage {
                 Image(systemName: systemImage)
                     .imageScale(.small)
@@ -635,10 +681,10 @@ struct CountPill: View {
                 .cuvenNumeric(Double(value))
         }
         .cuvenFont(.pill, color: CuvenColor.neutralText)
-        .padding(.leading, systemImage == nil ? Space.xs : Space.xs - 2)
+        .padding(.leading, systemImage == nil ? Space.xs : 6)
         .padding(.trailing, Space.xs)
         .padding(.vertical, 3)
-        .frame(minHeight: 22)
+        .frame(minWidth: height, minHeight: height)
         .background(CuvenColor.neutralBG, in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(value, format: .number))
@@ -648,13 +694,19 @@ struct CountPill: View {
 // MARK: - Callout
 
 /// An inline callout (banner): tone background, tone text, an icon on the first line and an
-/// optional action under the text. Info uses tone `.accent`.
+/// optional action under the text. Info uses tone `.accent`. 12 pt radius (the nested minimum,
+/// so it is concentric when placed 16 pt inside a card), 16 pt sides, 12 pt top and bottom; the
+/// icon sits in a 20 pt frame on the callout's own K2 with its optical offset, the text 8 pt
+/// after it.
 struct Callout: View {
     private let text: String
     private let tone: StatusTone
     private let systemImage: String?
     private let actionTitle: String?
     private let action: (() -> Void)?
+
+    @ScaledMetric(relativeTo: .subheadline) private var iconFrame: CGFloat = 20
+    @ScaledMetric(relativeTo: .subheadline) private var symbolSize: CGFloat = 15
 
     init(_ text: String, tone: StatusTone, systemImage: String? = nil, actionTitle: String? = nil,
          action: (() -> Void)? = nil) {
@@ -666,10 +718,13 @@ struct Callout: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-            Image(systemName: systemImage ?? tone.symbol)
+        let symbol = systemImage ?? tone.symbol
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            Image(systemName: symbol)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(tone.text)
+                .frame(width: iconFrame)
+                .cuvenOpticalOffset(symbol, size: symbolSize)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s) {
                 Text(text)
@@ -692,7 +747,7 @@ struct Callout: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Space.m)
-        .padding(.vertical, Space.s + 2)
+        .padding(.vertical, Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(tone.background, in: Radius.calloutShape)
         .accessibilityElement(children: .contain)
@@ -709,8 +764,8 @@ private struct CalloutButtonStyle: ButtonStyle {
 
 // MARK: - Dashed card
 
-/// An empty-state or "add" slot: dashed borderStrong outline [6, 6], Radius.card, min height 120,
-/// content centered.
+/// An empty-state or "add" slot: dashed borderStrong outline [6, 4], Radius.card, min height 120,
+/// 24 pt padding, content centered (the only centered card).
 struct DashedCard<Content: View>: View {
     private let content: Content
     @Environment(\.isEnabled) var isEnabled
@@ -728,7 +783,7 @@ struct DashedCard<Content: View>: View {
         .frame(maxWidth: .infinity, minHeight: 120)
         .background {
             Radius.cardShape
-                .strokeBorder(CuvenColor.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [6, 6]))
+                .strokeBorder(CuvenColor.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
         }
         .contentShape(Radius.cardShape)
         .opacity(isEnabled ? 1 : 0.45)
@@ -737,9 +792,10 @@ struct DashedCard<Content: View>: View {
 
 // MARK: - Key-value row
 
-/// A spec-table row: key on the content keyline, value on the trailing keyline (tabular digits,
-/// rolling numbers when `numericValue` is given), optional footnote under the value. When the
-/// pair does not fit on one line the value goes under the key. Read as one element.
+/// A spec-table row: key on the content keyline (K2), value right-aligned on the trailing keyline
+/// (K4) with tabular digits (rolling numbers when `numericValue` is given), optional footnote
+/// under the value. Min 44 pt, 12 pt top and bottom. When the pair does not fit on one line the
+/// value goes under the key, both on K2. Read as one element.
 struct KeyValueRow: View {
     private let key: String
     private let value: String
@@ -765,7 +821,7 @@ struct KeyValueRow: View {
                 valueStack(.leading)
             }
         }
-        .padding(.vertical, Space.s + 2)
+        .padding(.vertical, Layout.compactRowPaddingV)
         .frame(maxWidth: .infinity, minHeight: Layout.minTapTarget, alignment: .leading)
         .accessibilityElement(children: .combine)
         .cuvenCardRow()
@@ -781,7 +837,7 @@ struct KeyValueRow: View {
     private func valueStack(_ alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
             Text(value)
-                .font(.body.weight(.medium))
+                .font(.subheadline)
                 .foregroundStyle(CuvenColor.textPrimary)
                 .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
                 .cuvenNumeric(numericValue)
@@ -791,29 +847,5 @@ struct KeyValueRow: View {
                     .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
             }
         }
-    }
-}
-
-// MARK: - Icon well
-
-/// A symbol in a sunken rounded square (server cards, empty states).
-struct IconWell: View {
-    private let systemImage: String
-    private let size: CGFloat
-    private let tint: Color
-
-    init(_ systemImage: String, size: CGFloat = Keyline.iconWell, tint: Color = CuvenColor.textSecondary) {
-        self.systemImage = systemImage
-        self.size = size
-        self.tint = tint
-    }
-
-    var body: some View {
-        Image(systemName: systemImage)
-            .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(tint)
-            .frame(width: size, height: size)
-            .background(CuvenColor.sunken, in: RoundedRectangle(cornerRadius: Radius.icon, style: .continuous))
-            .accessibilityHidden(true)
     }
 }

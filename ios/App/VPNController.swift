@@ -894,7 +894,9 @@ final class VPNController: ObservableObject {
     /// Drops unsaved edits: the saved profile and fallback choice again, or an empty draft when
     /// nothing is saved. A scanned code that was not saved is forgotten.
     func discardDraft() {
-        guard !busy, !applyingSettings else { return }
+        // Re-checked here: the discard confirmation can be answered after a save, reload or
+        // notification sync has started.
+        guard idle, !applyingSettings else { return }
         scannedCredential = nil
         error = nil
         if let savedProfile {

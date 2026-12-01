@@ -7,9 +7,9 @@ import SwiftUI
 
 // MARK: - Metric value
 
-/// A big number with its unit on the same baseline (`HStack(alignment: .firstTextBaseline)`).
-/// When the pair does not fit, the number shrinks to 80 % and then the unit wraps under it; the
-/// number itself is never truncated.
+/// A big number with its unit on the same baseline (`HStack(alignment: .firstTextBaseline)`,
+/// 2 pt apart, 3 at metricXL). When the pair does not fit, the number shrinks to 80 % and then
+/// the unit wraps under it; the number itself is never truncated.
 struct MetricValue: View {
     private let value: String
     private let unit: String?
@@ -25,7 +25,7 @@ struct MetricValue: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: style == .metricXL ? 3 : Space.hair) {
                 number
                 unitText
             }
@@ -37,8 +37,10 @@ struct MetricValue: View {
     }
 
     private var number: some View {
+        // Condensed numerals only: a value without a number (a protocol name) keeps the
+        // standard width.
         Text(value)
-            .cuvenFont(style)
+            .cuvenFont(numericValue == nil && style == .metricL ? .metricText : style)
             .foregroundStyle(CuvenColor.textPrimary)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -78,8 +80,11 @@ enum SpokenUnit {
 
 // MARK: - Stat tile
 
-/// A solid tile: label (with an optional symbol), a metricL value with its unit on the baseline,
-/// and an optional footnote. One VoiceOver element that updates frequently.
+/// A solid tile (GUIDELINES-UI §2.3 "Stat tile"): radius 20, surface and ring, min 88 tall, 16 pt
+/// sides and 14 pt top and bottom. The label sits top-left on the tile's K2, the optional symbol
+/// top-right on its K4, centered on the label's first line; the metricL value 8 pt under the
+/// label with its unit on the baseline; an optional footnote under it. One VoiceOver element
+/// that updates frequently.
 struct StatTile: View {
     private let label: String
     private let value: String
@@ -100,15 +105,18 @@ struct StatTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.subheadline)
-                        .foregroundStyle(CuvenColor.textTertiary)
-                }
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                 Text(label)
                     .cuvenFont(.rowDetail)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.body)
+                        .foregroundStyle(CuvenColor.textTertiary)
+                        .cuvenCenterOnFirstLine(of: .subheadline)
+                        .accessibilityHidden(true)
+                }
             }
             MetricValue(value, unit: unit, numericValue: numericValue, style: .metricL)
             if let footnote {
@@ -118,7 +126,9 @@ struct StatTile: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.m)
+        .padding(.horizontal, Layout.cardPaddingH)
+        .padding(.vertical, Layout.tilePaddingV)
+        .frame(maxWidth: .infinity, minHeight: Layout.tileMinHeight, alignment: .topLeading)
         .cuvenSurface(Radius.tileShape)
         .cuvenScrollDepth()
         .accessibilityElement(children: .ignore)
@@ -137,8 +147,10 @@ struct StatTile: View {
 
 // MARK: - Legend row
 
-/// A big-number legend item: an 8 pt dot and a label, over a metricL value. The dot is the
-/// legend; the label carries the meaning (never color alone).
+/// A legend row under a stacked bar (GUIDELINES-UI §2.3 "Stacked bar"): an 8 pt dot on K2, the
+/// label 16 pt after the keyline (dot 8 + gap 8), the value right-aligned on K4 in tabular
+/// digits. The dot is the legend; the label carries the meaning (never color alone). When the
+/// pair does not fit, the value goes under the label.
 struct LegendRow: View {
     private let label: String
     private let color: Color
@@ -153,34 +165,50 @@ struct LegendRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Circle()
-                    .fill(color)
-                    .frame(width: 8, height: 8)
-                    .cuvenCenterOnFirstLine(of: .subheadline)
-                    .accessibilityHidden(true)
-                Text(label)
-                    .cuvenFont(.rowDetail)
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            Circle()
+                .fill(color)
+                .frame(width: Space.xs, height: Space.xs)
+                .cuvenCenterOnFirstLine(of: .subheadline)
+                .accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Layout.controlGap) {
+                    labelText
+                    Spacer(minLength: 0)
+                    valueText
+                }
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    labelText
+                    valueText
+                }
             }
-            Text(value)
-                .cuvenFont(.metricL)
-                .foregroundStyle(CuvenColor.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .cuvenNumeric(numericValue)
         }
         .padding(.vertical, Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
+
+    private var labelText: some View {
+        Text(label)
+            .cuvenFont(.rowDetail)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var valueText: some View {
+        Text(value)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(CuvenColor.textPrimary)
+            .lineLimit(1)
+            .cuvenNumeric(numericValue)
+    }
 }
 
 // MARK: - Stacked bar
 
-/// A composition bar: widths proportional to the values, 2 pt gaps, fully rounded outer ends,
-/// zero values draw nothing, any nonzero part is at least 3 pt wide. VoiceOver reads every
-/// "label percentage".
+/// A composition bar (GUIDELINES-UI §2.3): 12 pt tall, spanning K2 → K4, widths proportional to
+/// the values, 2 pt seams, 4 pt outer ends (block ends, not a capsule), no gradients; zero
+/// values draw nothing, any nonzero part is at least 3 pt wide. Widths ease out over 0.3 s.
+/// VoiceOver reads every "label percentage".
 struct StackedBar: View {
     struct Segment: Identifiable {
         let id: String
@@ -191,7 +219,7 @@ struct StackedBar: View {
 
     private let segments: [Segment]
     private let height: CGFloat
-    private let gap: CGFloat = 2
+    private let gap: CGFloat = Space.hair
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
@@ -213,19 +241,23 @@ struct StackedBar: View {
             .frame(width: proxy.size.width, height: height, alignment: .leading)
             .background {
                 if visible.isEmpty {
-                    Capsule().fill(CuvenColor.sunken)
+                    Self.endShape.fill(CuvenColor.sunken)
                 }
             }
-            .clipShape(Capsule())
+            .clipShape(Self.endShape)
         }
         .frame(height: height)
-        .animation(reduceMotion ? nil : Motion.standard, value: segments.map(\.value))
+        .animation(reduceMotion ? nil : Motion.meter, value: segments.map(\.value))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(summary))
     }
 
     private var visible: [Segment] {
         segments.filter { $0.value > 0 && $0.value.isFinite }
+    }
+
+    private static var endShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: Radius.barEnd, style: .continuous)
     }
 
     private var summary: String {
@@ -239,13 +271,14 @@ struct StackedBar: View {
     }
 
     /// Proportional widths that fill `total` minus the gaps; each part gets at least 3 pt (the
-    /// outer parts at least half the height, so the rounded ends never swallow them).
+    /// outer parts at least the end radius, so the rounded ends never swallow them). `height` is
+    /// kept for callers; the ends no longer depend on it.
     static func widths(for values: [Double], total: CGFloat, gap: CGFloat, height: CGFloat) -> [CGFloat] {
         guard !values.isEmpty else { return [] }
         let count = values.count
         let available = max(0, total - gap * CGFloat(count - 1))
         let minimums: [CGFloat] = values.indices.map { index in
-            (index == 0 || index == count - 1) ? max(3, height / 2) : 3
+            (index == 0 || index == count - 1) ? max(3, Radius.barEnd) : 3
         }
         let reserved = minimums.reduce(0, +)
         let sum = values.reduce(0, +)
@@ -365,7 +398,7 @@ struct ThroughputChart: View {
         var value = max(0, bytesPerSecond)
         var index = 0
         while value >= 1000, index < units.count - 1 {
-            value /= 1024
+            value /= 1000
             index += 1
         }
         let digits = value >= 100 || index == 0 ? 0 : (value >= 10 ? 1 : 2)

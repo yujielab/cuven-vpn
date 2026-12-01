@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Motion tokens (DESIGN-UI §4.1). Every duration is between 0.18 and 0.55 s with no bounce
+/// Motion tokens (GUIDELINES-UI §5.2). Every duration is between 0.12 and 0.55 s with no bounce
 /// beyond `extraBounce: 0`. Nothing moves while the app is idle except the connecting halo.
 /// Under Reduce Motion the only animation is `reduced` (a short crossfade): no blur, no scale,
 /// no movement.
@@ -9,10 +9,16 @@ enum Motion {
     static let standard = Animation.smooth(duration: 0.4)
     /// Selection, glass morph, chips.
     static let snappy = Animation.snappy(duration: 0.3, extraBounce: 0)
-    /// Press feedback (scale only; color changes are immediate).
-    static let press = Animation.snappy(duration: 0.18, extraBounce: 0)
+    /// Press down: scale to 0.97 (color changes are immediate, never animated).
+    static let pressIn = Animation.snappy(duration: 0.12, extraBounce: 0)
+    /// Release.
+    static let pressOut = Animation.smooth(duration: 0.25)
+    /// `pressIn` while pressed, `pressOut` on release.
+    static func press(_ pressed: Bool) -> Animation { pressed ? pressIn : pressOut }
     /// Crossfades and the outgoing glyph.
-    static let fade = Animation.easeOut(duration: 0.2)
+    static let fade = Animation.easeOut(duration: 0.18)
+    /// Stacked bar widths.
+    static let meter = Animation.easeOut(duration: 0.3)
     /// `.numericText` value changes; settles before the next 1 s monitor tick.
     static let numeric = Animation.smooth(duration: 0.35)
     /// Hero halo phases only.

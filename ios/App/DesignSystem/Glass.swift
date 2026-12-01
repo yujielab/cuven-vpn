@@ -7,8 +7,9 @@ import SwiftUI
 // camera overlay controls. Cards, tiles, tables, charts, rows and callouts stay solid.
 //
 // iOS 26+: system Liquid Glass (it adapts to Reduce Transparency, Increase Contrast and Reduce
-// Motion by itself). iOS 17–25: Materials with the same shapes, a hairline and e2 depth; under
-// Reduce Transparency a solid surface instead of a material.
+// Motion by itself). iOS 17–25: Materials with the same shapes and e2 depth (a shadow, no ring);
+// under Reduce Transparency or Increase Contrast a solid surface with a ring and no shadow
+// (GUIDELINES-UI §4.4–4.5).
 
 // MARK: - Glass surface
 
@@ -34,7 +35,9 @@ private struct CuvenGlassModifier<S: Shape>: ViewModifier {
     }
 }
 
-/// iOS 17–25: a material in the same shape; solid surface with Reduce Transparency.
+/// iOS 17–25: a material in the same shape with the e2 shadow and no ring. Reduce Transparency:
+/// a solid surface with a hairline ring; Increase Contrast: a solid surface with a 1 pt
+/// borderStrong ring; neither has a shadow (never a ring and a shadow together).
 private struct GlassFallback<S: Shape>: ViewModifier {
     let shape: S
     let tint: Color?
@@ -43,10 +46,12 @@ private struct GlassFallback<S: Shape>: ViewModifier {
     @Environment(\.colorSchemeContrast) var contrast
 
     func body(content: Content) -> some View {
+        let increased = contrast == .increased
+        let solid = reduceTransparency || increased
         content
             .background {
                 ZStack {
-                    if reduceTransparency {
+                    if solid {
                         shape.fill(CuvenColor.surface)
                     } else {
                         shape.fill(.regularMaterial)
@@ -56,10 +61,12 @@ private struct GlassFallback<S: Shape>: ViewModifier {
                     }
                 }
                 .overlay {
-                    shape.stroke(CuvenColor.hairline,
-                                 lineWidth: HairlineMetrics.width(displayScale: displayScale, contrast: contrast))
+                    if solid {
+                        shape.stroke(increased ? CuvenColor.borderStrong : CuvenColor.hairline,
+                                     lineWidth: HairlineMetrics.width(displayScale: displayScale, contrast: contrast))
+                    }
                 }
-                .cuvenElevation(.e2)
+                .cuvenElevation(solid ? .e0 : .e2)
             }
     }
 }
@@ -82,13 +89,15 @@ extension View {
         modifier(TabBarMinimizeModifier())
     }
 
-    /// The scroll edge treatment under floating chrome (the sanctioned progressive blur):
+    /// The scroll edge treatment under floating chrome (the sanctioned progressive blur,
+    /// GUIDELINES-UI §5.4):
     /// - iOS 27+: the system's automatic scroll edge effect (no modifier; forcing `.soft` no longer
     ///   matches the system look, CRITIQUE-UI B1).
-    /// - iOS 26.x: `.soft` on the top edge, and on the bottom edge when `bottom` is true (a SaveBar
-    ///   or other bar floats there).
+    /// - iOS 26.x only: `.soft` on the top edge, and on the bottom edge when `bottom` is true (a
+    ///   SaveBar or other bar floats there); one effect per edge, never `.all`.
     /// - iOS 17–25: one `ProgressiveBlurEdge` under the navigation bar (and above the bottom bar),
-    ///   with the navigation bar background hidden so the blur is not doubled.
+    ///   bar height + 16 tall, with the navigation bar background hidden so the blur is not
+    ///   doubled.
     /// Put it on the ScrollView, once per screen.
     func cuvenSoftScrollEdges(bottom: Bool = false) -> some View {
         modifier(SoftScrollEdgesModifier(bottom: bottom))
@@ -144,10 +153,10 @@ private struct SoftScrollEdgesModifier: ViewModifier {
                 .overlay {
                     GeometryReader { proxy in
                         VStack(spacing: 0) {
-                            ProgressiveBlurEdge(edge: .top, height: proxy.safeAreaInsets.top + Space.xs)
+                            ProgressiveBlurEdge(edge: .top, height: proxy.safeAreaInsets.top + Space.m)
                             Spacer(minLength: 0)
                             if bottom {
-                                ProgressiveBlurEdge(edge: .bottom, height: proxy.safeAreaInsets.bottom + Space.xl)
+                                ProgressiveBlurEdge(edge: .bottom, height: proxy.safeAreaInsets.bottom + Space.m)
                             }
                         }
                     }
@@ -170,9 +179,107 @@ private struct ScrollDepthModifier: ViewModifier {
             let maxY = proxy.frame(in: .scrollView).maxY
             let progress = enabled ? min(max(1 - maxY / 120, 0), 1) : 0
             return effect
-                .opacity(1 - 0.3 * progress)
+                .opacity(Double(1 - 0.3 * progress))
                 .scaleEffect(1 - 0.02 * progress, anchor: .bottom)
         }
+    }
+}
+
+// MARK: - Bars
+
+extension View {
+    /// Hosts `bar` on the trailing edge (the floating rail): `safeAreaBar` on iOS 26+, so content
+    /// and scroll edge effects make room for it; `safeAreaInset` on iOS 17–25. Vertically
+    /// centered.
+    func cuvenTrailingBar<Bar: View>(spacing: CGFloat? = 0, @ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(TrailingBarModifier(spacing: spacing, bar: bar()))
+    }
+
+    /// Hosts `bar` on the bottom edge (the SaveBar): `safeAreaBar(edge: .bottom)` on iOS 26+,
+    /// which also extends the scroll edge effect under it; `safeAreaInset(edge: .bottom)` on
+    /// iOS 17–25 (GUIDELINES-UI §1.6). Scroll content is inset so the last row stays reachable.
+    func cuvenBottomBar<Bar: View>(spacing: CGFloat? = 0, @ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(BottomBarModifier(spacing: spacing, bar: bar()))
+    }
+
+    /// Hides the system tab bar while the floating rail stands in for it, so the two never show
+    /// together. Apply it to each tab's content (its NavigationStack), so pushes keep it.
+    func cuvenSystemTabBarHidden(_ hidden: Bool) -> some View {
+        toolbar(hidden ? .hidden : .automatic, for: .tabBar)
+    }
+}
+
+private struct TrailingBarModifier<Bar: View>: ViewModifier {
+    let spacing: CGFloat?
+    let bar: Bar
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.safeAreaBar(edge: .trailing, alignment: .center, spacing: spacing) { bar }
+        } else {
+            content.safeAreaInset(edge: .trailing, alignment: .center, spacing: spacing) { bar }
+        }
+    }
+}
+
+private struct BottomBarModifier<Bar: View>: ViewModifier {
+    let spacing: CGFloat?
+    let bar: Bar
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.safeAreaBar(edge: .bottom, spacing: spacing) { bar }
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: spacing) { bar }
+        }
+    }
+}
+
+/// Where the system's own bars go in this context, as far as the OS can tell
+/// (`toolbarVerticalEdge`, iOS 27.1+; GUIDELINES-UI §0.1 and §2.3 "Rail").
+enum CuvenSystemBarPlacement: Equatable {
+    /// iOS 27.1+: the system places a vertical bar here (iPhone Duo outer display, inner display
+    /// in landscape). The system TabView renders as that vertical glass strip.
+    case vertical
+    /// iOS 27.1+: the system places no vertical bar here (`toolbarVerticalEdge == nil`).
+    case noVerticalBar
+    /// Before iOS 27.1 the system cannot say, so the system TabView stays in every context.
+    case unknown
+
+    /// The custom floating rail may stand in for the system tab bar: regular width, and the
+    /// system has said it draws no vertical bar here. Never next to a system bar, and never on
+    /// iOS 17–27.0.
+    func allowsFloatingRail(_ horizontalSizeClass: UserInterfaceSizeClass?) -> Bool {
+        self == .noVerticalBar && horizontalSizeClass == .regular
+    }
+}
+
+/// Tells its content where the system places its bars (`toolbarVerticalEdge` on iOS 27.1+;
+/// `.unknown` before).
+struct CuvenSystemBarReader<Content: View>: View {
+    private let content: (CuvenSystemBarPlacement) -> Content
+
+    init(@ViewBuilder content: @escaping (_ placement: CuvenSystemBarPlacement) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(iOS 27.1, *) {
+            SystemBarProbe(content: content)
+        } else {
+            content(.unknown)
+        }
+    }
+}
+
+@available(iOS 27.1, *)
+private struct SystemBarProbe<Content: View>: View {
+    /// nil where the system places no vertical bar.
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+    let content: (CuvenSystemBarPlacement) -> Content
+
+    var body: some View {
+        content(toolbarVerticalEdge == nil ? .noVerticalBar : .vertical)
     }
 }
 
@@ -207,14 +314,17 @@ struct CuvenGlassContainer<Content: View>: View {
 ///
 /// Toolbar items stay plain `Label`s on iOS 26+ (the system already draws them as glass and may
 /// move them to a vertical bar); use this style for the connect control, the SaveBar and the
-/// scanner's overlay controls.
+/// scanner's overlay controls. `fallbackMinHeight` sizes the iOS 17–25 prominent capsule (56 for
+/// the connect control, 44 for the SaveBar's save button).
 struct CuvenGlassButtonStyle: PrimitiveButtonStyle {
     let prominent: Bool
     let tint: Color?
+    let fallbackMinHeight: CGFloat
 
-    init(prominent: Bool, tint: Color? = nil) {
+    init(prominent: Bool, tint: Color? = nil, fallbackMinHeight: CGFloat = Layout.primaryButtonHeight) {
         self.prominent = prominent
         self.tint = tint
+        self.fallbackMinHeight = fallbackMinHeight
     }
 
     @ViewBuilder
@@ -232,7 +342,7 @@ struct CuvenGlassButtonStyle: PrimitiveButtonStyle {
         } else {
             if prominent {
                 Button(role: configuration.role, action: configuration.trigger) { configuration.label }
-                    .buttonStyle(CuvenPrimaryButtonStyle(tint: tint ?? CuvenColor.accent))
+                    .buttonStyle(CuvenPrimaryButtonStyle(tint: tint ?? CuvenColor.accent, minHeight: fallbackMinHeight))
             } else {
                 Button(role: configuration.role, action: configuration.trigger) { configuration.label }
                     .buttonStyle(MaterialCapsuleButtonStyle())
@@ -241,10 +351,11 @@ struct CuvenGlassButtonStyle: PrimitiveButtonStyle {
     }
 }
 
-/// Solid accent capsule (the prominent fallback, and the primary button on content).
+/// Solid accent capsule (the prominent fallback, and the primary button on content): min 56 for
+/// the connect control, 50 inside a card; 20 pt sides; `.headline`.
 struct CuvenPrimaryButtonStyle: ButtonStyle {
     var tint: Color = CuvenColor.accent
-    var minHeight: CGFloat = 54
+    var minHeight: CGFloat = Layout.primaryButtonHeight
 
     func makeBody(configuration: Configuration) -> some View {
         PrimaryButtonBody(configuration: configuration, tint: tint, minHeight: minHeight)
@@ -264,7 +375,7 @@ private struct PrimaryButtonBody: View {
             .cuvenFont(.button)
             .foregroundStyle(CuvenColor.onAccent)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, Space.xl)
+            .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
             .frame(minHeight: minHeight)
             .background {
@@ -277,23 +388,31 @@ private struct PrimaryButtonBody: View {
             }
             .contentShape(Capsule())
             .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-            .animation(reduceMotion ? nil : Motion.press, value: pressed)
+            .animation(reduceMotion ? nil : Motion.press(pressed), value: pressed)
             .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
-/// Capsule outline button: 1 pt borderStrong, accent text (critical for `.destructive`).
+/// Capsule outline button (GUIDELINES-UI §2.3 "Secondary / outline button"): min 44, 16 pt sides
+/// (14 on the leading side when an icon leads, since the symbol carries its own side bearing),
+/// a 1 pt borderStrong ring, transparent, `.subheadline` semibold in accent (critical text for
+/// `.destructive`). Pass `iconLeading` for a `Label` with a symbol; pass a larger `minHeight` and
+/// `.button` text for the in-card action that stands in for a primary button.
 struct CuvenOutlineButtonStyle: ButtonStyle {
-    var minHeight: CGFloat = 48
+    var minHeight: CGFloat = Layout.minTapTarget
+    var iconLeading = false
+    var text: CuvenTextStyle = .buttonSmall
 
     func makeBody(configuration: Configuration) -> some View {
-        OutlineButtonBody(configuration: configuration, minHeight: minHeight)
+        OutlineButtonBody(configuration: configuration, minHeight: minHeight, iconLeading: iconLeading, text: text)
     }
 }
 
 private struct OutlineButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let minHeight: CGFloat
+    let iconLeading: Bool
+    let text: CuvenTextStyle
     @Environment(\.isEnabled) var isEnabled
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
@@ -301,10 +420,11 @@ private struct OutlineButtonBody: View {
         let pressed = configuration.isPressed
         let destructive = configuration.role == .destructive
         configuration.label
-            .cuvenFont(.button)
+            .cuvenFont(text)
             .foregroundStyle(destructive ? CuvenColor.criticalText : CuvenColor.accent)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, Space.l)
+            .padding(.leading, iconLeading ? Space.m - Space.hair : Space.m)
+            .padding(.trailing, Space.m)
             .padding(.vertical, Space.s)
             .frame(minHeight: minHeight)
             .background {
@@ -315,7 +435,7 @@ private struct OutlineButtonBody: View {
             .overlay { Capsule().strokeBorder(CuvenColor.borderStrong, lineWidth: 1) }
             .contentShape(Capsule())
             .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-            .animation(reduceMotion ? nil : Motion.press, value: pressed)
+            .animation(reduceMotion ? nil : Motion.press(pressed), value: pressed)
             .opacity(isEnabled ? 1 : 0.45)
     }
 }
@@ -349,7 +469,7 @@ private struct MaterialCapsuleBody: View {
             .cuvenGlass(in: Capsule())
             .contentShape(Capsule())
             .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-            .animation(reduceMotion ? nil : Motion.press, value: pressed)
+            .animation(reduceMotion ? nil : Motion.press(pressed), value: pressed)
             .opacity(isEnabled ? 1 : 0.45)
     }
 }
