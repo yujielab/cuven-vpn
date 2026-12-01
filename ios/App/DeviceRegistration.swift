@@ -307,12 +307,15 @@ final class DeviceRegistrar: @unchecked Sendable {
         }
         // A cancelled Enroller answers "cancelled" at once.
         if cancelled { enroller.cancel() }
-        do {
-            return .success(Data(try enroller.enroll(request).utf8))
-        } catch {
+        // gobind declares the string result _Nonnull, so Swift keeps the NSError
+        // out-parameter instead of importing the method as throwing.
+        var failure: NSError?
+        let answer = enroller.enroll(request, error: &failure)
+        guard failure == nil else {
             // Go refuses only a request that fails its validation.
             return .failure(DeviceRegistrationError.server(code: "protocol"))
         }
+        return .success(Data(answer.utf8))
     }
 }
 

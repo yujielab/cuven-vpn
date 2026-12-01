@@ -531,6 +531,10 @@ func (f *relayFixture) post(t *testing.T, c *h3Client, d device) (answer, []byte
 
 // captureLog collects what the standard logger prints during the test.
 func captureLog(t *testing.T) *lockedBuffer {
+	// quic-go logs once per process when the kernel will not raise a UDP
+	// receive buffer to 7 MiB (small CI runners). That is quic-go's warning,
+	// not a per-request log line of ours, so keep it out of the capture.
+	t.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	buffer := &lockedBuffer{}
 	old, flags := log.Writer(), log.Flags()
 	log.SetOutput(buffer)
