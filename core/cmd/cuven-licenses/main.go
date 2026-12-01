@@ -108,6 +108,8 @@ func generate(moduleRoot string) ([]byte, error) {
 		})
 	}
 
+	list.Components = append(list.Components, dataNotices(modules)...)
+
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
@@ -336,4 +338,33 @@ func lastElement(path string) string {
 		return path[index+1:]
 	}
 	return path
+}
+
+// dataNotices lists bundled data that is not a Go module of its own: the Public Suffix List compiled into
+// golang.org/x/net/publicsuffix (used by 例外网络's name checks) and the Majestic Million derived data of
+// core/exempt/clean (its well-known list and random-name model).
+func dataNotices(modules map[string]*linkedModule) []component {
+	var notices []component
+	if net, ok := modules["golang.org/x/net"]; ok {
+		notices = append(notices, component{
+			Module:  "publicsuffix.org/list",
+			Name:    "Public Suffix List",
+			Version: "golang.org/x/net " + net.version,
+			License: "MPL-2.0",
+			Files: []licenseFile{{Name: "NOTICE", Text: "The Public Suffix List (https://publicsuffix.org/) is compiled into " +
+				"golang.org/x/net/publicsuffix. It is subject to the Mozilla Public License, v. 2.0. A copy of the MPL is " +
+				"available at https://mozilla.org/MPL/2.0/, and the list's source at https://github.com/publicsuffix/list.\n"}},
+		})
+	}
+	notices = append(notices, component{
+		Module:  "majestic.com/majestic-million",
+		Name:    "Majestic Million",
+		Version: "2026-11",
+		License: "CC-BY-3.0",
+		Files: []licenseFile{{Name: "NOTICE", Text: "Cuven Solomon's well-known domain list and the training data of its " +
+			"random-name model are derived from the Majestic Million (https://majestic.com/reports/majestic-million) by " +
+			"Majestic-12 Ltd, licensed under Creative Commons Attribution 3.0 " +
+			"(https://creativecommons.org/licenses/by/3.0/). The list was reduced to the top registrable domains.\n"}},
+	})
+	return notices
 }
