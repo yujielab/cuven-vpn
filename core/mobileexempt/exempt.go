@@ -1,0 +1,69 @@
+// Package mobileexempt is the app's gomobile API for 例外网络 (domain exemptions): the same validator and
+// rule canonicalization the tunnel extension applies, so the app can explain a rejected rule before saving it.
+// It is bound into the app-only CuvenEnroll framework. Nothing here logs a name.
+package mobileexempt
+
+import (
+	"encoding/json"
+
+	"github.com/yujielab/cuven-vpn/core/exempt/names"
+)
+
+// checkResult is Check's JSON.
+type checkResult struct {
+	Domain string     `json:"domain"`
+	Exact  bool       `json:"exact"`
+	Code   names.Code `json:"code"`
+}
+
+// Check normalizes one rule as the user typed or pasted it (a name, a URL, "*.name") and checks it. exact asks
+// for the name alone rather than the name and its subdomains; a "*." prefix overrides it. serverHostsJSON is a JSON
+// array of the VPN servers' host names, which no rule may cover. It returns
+// {"domain":"…","exact":…,"code":"ok"} or, for a rule that can never be added, the code of the reason.
+func Check(input string, exact bool, serverHostsJSON string) string {
+	var servers []string
+	_ = json.Unmarshal([]byte(serverHostsJSON), &servers)
+	name, exact, code := names.CheckInput(input, exact, servers)
+	data, err := json.Marshal(checkResult{Domain: name, Exact: exact, Code: code})
+	if err != nil {
+		return `{"domain":"","exact":false,"code":"invalid"}`
+	}
+	return string(data)
+}
+
+// Canonical takes a JSON array of rules ([{"domain":"…","exact":…}]) and returns the canonical array: rules that
+// fail Check dropped, duplicates and rules another rule covers removed, sorted by domain, at most 200.
+func Canonical(rulesJSON string, serverHostsJSON string) string {
+	var rules []names.Rule
+	var servers []string
+	_ = json.Unmarshal([]byte(serverHostsJSON), &servers)
+	if len(rulesJSON) > 1<<20 || json.Unmarshal([]byte(rulesJSON), &rules) != nil {
+		return "[]"
+	}
+	valid := make([]names.Rule, 0, len(rules))
+	for _, rule := range rules {
+		name, _, code := names.Normalize(rule.Domain)
+		if code != names.OK || names.Check(name, rule.Exact, servers) != names.OK {
+			continue
+		}
+		valid = append(valid, names.Rule{Domain: name, Exact: rule.Exact})
+	}
+	canonical := names.Canonical(valid)
+	if len(canonical) > names.MaxRules {
+		canonical = canonical[:names.MaxRules]
+	}
+	data, err := json.Marshal(canonical)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
+}
+
+// Main returns the registrable domain a name groups under ("api.bank.example.com" → "example.com"), or the name.
+func Main(name string) string {
+	normalized, _, code := names.Normalize(name)
+	if code != names.OK {
+		return name
+	}
+	return names.Main(normalized)
+}

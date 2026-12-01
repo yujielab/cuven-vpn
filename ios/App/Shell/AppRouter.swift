@@ -45,6 +45,8 @@ enum SettingsRoute: Hashable {
     case autoConnect
     case dns
     case obfuscation
+    case exemptions
+    case exemptionRules
     case appearance
     case privacy
     case licenses

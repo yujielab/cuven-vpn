@@ -76,9 +76,10 @@ struct TunnelNetworkPlan {
         guard !dnsServers.isEmpty else { throw ProfileError.dns }
     }
 
-    /// A random host in 198.18.0.0/15, avoiding .0 and .255 in the last octet.
+    /// A random host in 198.18.0.0/16, avoiding .0 and .255 in the last octet. 198.19.0.0/16 is kept
+    /// for the 例外网络 layer's synthetic resolver and addresses.
     static func randomPlaceholderIPv4<Generator: RandomNumberGenerator>(using generator: inout Generator) -> Address {
-        let middle = UInt32.random(in: 0..<512, using: &generator)
+        let middle = UInt32.random(in: 0..<256, using: &generator)
         let last = UInt32.random(in: 1...254, using: &generator)
         let value = (UInt32(198) << 24) | (UInt32(18) << 16) | (middle << 8) | last
         let host = [24, 16, 8, 0].map { String(UInt8(truncatingIfNeeded: value >> $0)) }.joined(separator: ".")

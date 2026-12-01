@@ -26,6 +26,7 @@ func TestNormalize(t *testing.T) {
 		{"1.2.3", "", false, IPLiteral},
 		{"host.0x7f", "", false, IPLiteral},
 		{"localhost", "", false, Invalid},
+		{"com", "com", false, PublicSuffix},
 		{"", "", false, Invalid},
 		{"bad_name.example.com", "", false, Invalid},
 		{"-bad.example.com", "", false, Invalid},

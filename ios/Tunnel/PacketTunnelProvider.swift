@@ -41,6 +41,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var packetReadPending = false
     /// Status notifications; used on the state queue only.
     private lazy var notices = StatusNotifier(queue: state)
+    /// The newest 例外网络 settings the app delivered, for the next start (the app's copy in the saved
+    /// configuration is only written while the tunnel is down).
+    private let exemptionCache = ExemptionSettingsStore()
 
     override func startTunnel(
         options: [String: NSObject]?,
@@ -77,9 +80,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.cancelMonitoring()
             session.finishStart(TunnelFailure.cancelled)
             let engine = session.takeEngine()
+            let bypass = session.takeBypass()
             finished.enter()
             self.worker.async {
                 engine?.stop()
+                bypass?.close()
                 finished.leave()
             }
             finished.notify(queue: self.state) { completionHandler() }
@@ -120,6 +125,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        if let settings = ExemptionMessage.decode(messageData) {
+            state.async {
+                completionHandler?(self.applyExemptions(settings))
+            }
+            return
+        }
         if let message = NotificationMessage.decode(messageData) {
             state.async {
                 completionHandler?(self.notices.reply(to: message))
@@ -201,8 +212,74 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             primary: primary, alternate: alternate, adaptive: adaptive, alwaysOn: profile.alwaysOn,
             routing: routing, completion: completionHandler
         )
+        let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
+        let cached = exemptionCache.load()
+        let exemptions = ExemptionSettings.newest(saved, cached)
+        if exemptions.revision > 0, exemptions != cached {
+            exemptionCache.save(exemptions)
+        }
+        session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
         self.session = session
         resolve(session)
+    }
+
+    /// The session's 例外网络 layer, when the switch is on and both profiles allow exemptions (never
+    /// in high security mode). It needs an IPv4 tunnel and an IPv4 DNS server to forward the
+    /// system's other queries through the tunnel; without them the session runs as before.
+    private static func makeBypass(for session: Session, settings: ExemptionSettings) -> Session.Exemptions? {
+        guard settings.enabled,
+              ExemptionGate.allows(primary: session.current.profile, alternate: session.alternate?.profile) else {
+            return nil
+        }
+        let plans = [session.current.plan] + (session.alternate.map { [$0.plan] } ?? [])
+        guard plans.allSatisfy({ $0.ipv4 != nil }) else { return nil }
+        let upstream = session.current.plan.dnsServers
+        guard upstream.contains(where: { !$0.contains(":") }) else { return nil }
+        var generator = SystemRandomNumberGenerator()
+        let resolver = ExemptionGate.randomResolverAddress(using: &generator)
+        let hosts = [session.current.profile.host] + (session.alternate.map { [$0.profile.host] } ?? [])
+        let config: [String: Any] = [
+            "resolver": resolver,
+            "upstream": upstream,
+            "serverHosts": hosts,
+            "ipv4": true,
+            "ipv6": true,
+            "mtu": TunnelConfiguration.mtu,
+        ]
+        guard let json = try? JSONSerialization.data(withJSONObject: config) else { return nil }
+        var error: NSError?
+        guard let bypass = MobileNewBypass(String(decoding: json, as: UTF8.self), &error), error == nil else {
+            return nil
+        }
+        try? bypass.setRules(settings.encodedString)
+        return Session.Exemptions(bypass: bypass, resolver: resolver)
+    }
+
+    /// Stores and applies settings the app sent while the tunnel runs; replies with the revision in
+    /// effect. Turning the switch on or off needs new DNS settings, so the app restarts the tunnel
+    /// for that; here only the rules change.
+    private func applyExemptions(_ settings: ExemptionSettings) -> Data {
+        let stored = exemptionCache.load()
+        let newest = ExemptionSettings.newest(stored, settings)
+        if newest == settings, newest != stored {
+            exemptionCache.save(settings)
+            if let session, let bypass = session.exemptions?.bypass {
+                try? bypass.setRules(settings.encodedString)
+                if session.routesInstalled && !session.ready {
+                    markBlocking(session)
+                }
+            }
+        }
+        return ExemptionMessage.reply(revision: newest.revision)
+    }
+
+    /// While the tunnel blocks traffic (reconnecting, fail-closed), exempt names keep working only if
+    /// iOS keeps handing the provider packets. Whether it does while `reasserting` is set with
+    /// includeAllNetworks is unverified on devices, so a session with rules stays asserted and blocks
+    /// the other traffic in the core instead (DESIGN6-B §6). Cuven's own status and notices follow the
+    /// session state, not this flag.
+    private func markBlocking(_ session: Session) {
+        reasserting = !(session.exemptions?.bypass.hasRules() ?? false)
     }
 
     private func resolve(_ session: Session) {
@@ -236,7 +313,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         notices.send(.connectionLost)
-        reasserting = true
+        markBlocking(session)
         session.failedReconnects += 1
         if session.retriesBothProfiles {
             session.swapProfiles()
@@ -349,7 +426,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// smart mode switches transport. Settings are never cleared while the tunnel runs.
     private func applyNetworkSettings(_ session: Session, engine: MobileEngine) {
         let transport = session.current.profile.transport
-        let settings = Self.networkSettings(for: session.current.plan)
+        let settings = Self.networkSettings(for: session.current.plan, resolver: session.exemptions?.resolver)
         // The system may install these settings even when the completion below is discarded, for
         // example after a path change stopped the engine. Until it is confirmed the installed
         // addresses and DNS are unknown, so the next connection applies its own settings again.
@@ -370,13 +447,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if !session.routesInstalled {
                     session.routesInstalled = true
                     self.startPathMonitor(session)
+                    self.startBypassReader(session)
                 }
                 self.activate(session, engine: engine)
             }
         }
     }
 
-    private static func networkSettings(for plan: TunnelNetworkPlan) -> NEPacketTunnelNetworkSettings {
+    /// `resolver` is the 例外网络 layer's synthetic DNS address; with it the system sends every query to
+    /// the core, which answers exempt names and forwards the rest through the tunnel.
+    private static func networkSettings(for plan: TunnelNetworkPlan, resolver: String?) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         // Route both families so unsupported traffic cannot escape a single-stack tunnel.
         let v4 = plan.interfaceIPv4
@@ -388,15 +468,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ipv6.includedRoutes = [.default()]
         settings.ipv6Settings = ipv6
         let dns: NEDNSSettings
-        if let url = plan.dnsOverHTTPSURL {
+        if let resolver {
+            dns = NEDNSSettings(servers: [resolver])
+        } else if let url = plan.dnsOverHTTPSURL {
             let encrypted = NEDNSOverHTTPSSettings(servers: plan.dnsServers)
             encrypted.serverURL = url
-            if #available(iOS 26.0, *) {
-                encrypted.allowFailover = false
-            }
             dns = encrypted
         } else {
             dns = NEDNSSettings(servers: plan.dnsServers)
+        }
+        if #available(iOS 26.0, *) {
+            // Never fall back to the physical network's resolver: queries the tunnel cannot answer
+            // (fail-closed) must fail, not leave outside it.
+            dns.allowFailover = false
         }
         dns.matchDomains = [""]
         dns.matchDomainsNoSearch = true
@@ -412,6 +496,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.alternate = nil
         }
         session.ready = true
+        session.exemptions?.bypass.attach(engine)
         session.statistics.connected()
         notices.send(.connected)
         reportCarrier(session, engine: engine)
@@ -430,8 +515,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self else { return }
             self.state.async {
                 self.packetReadPending = false
-                if let session = self.session, session.id == sessionID, session.ready, let engine = session.engine {
-                    self.writeToCore(packets, session: session, engine: engine)
+                if let session = self.session, session.id == sessionID {
+                    if let bypass = session.exemptions?.bypass {
+                        self.writeToBypass(packets, session: session, bypass: bypass)
+                    } else if session.ready, let engine = session.engine {
+                        self.writeToCore(packets, session: session, engine: engine)
+                    }
                 }
                 self.schedulePacketRead()
             }
@@ -453,6 +542,49 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             } catch {
                 connectionFailed(session, reason: .dropped)
                 return
+            }
+        }
+    }
+
+    /// With a 例外网络 layer every packet goes to it, also while no engine is attached: it answers and
+    /// relays exempt names and blocks the rest until an engine is attached again.
+    private func writeToBypass(_ packets: [Data], session: Session, bypass: MobileBypass) {
+        for start in stride(from: 0, to: packets.count, by: PacketBatch.maxPackets) {
+            let end = min(start + PacketBatch.maxPackets, packets.count)
+            let batch = PacketBatch.encode(
+                packets[start..<end],
+                mtu: TunnelConfiguration.mtu,
+                allowIPv4: session.current.plan.ipv4 != nil,
+                allowIPv6: session.current.plan.ipv6 != nil
+            )
+            guard !batch.isEmpty else { continue }
+            do {
+                try bypass.writeBatch(batch)
+            } catch {
+                // Only the attached engine fails a write; the layer itself keeps running.
+                if session.ready, session.engine != nil {
+                    connectionFailed(session, reason: .dropped)
+                }
+                return
+            }
+        }
+    }
+
+    /// Delivers the 例外网络 layer's packets (DNS answers, direct flows) for the life of the session.
+    private func startBypassReader(_ session: Session) {
+        guard let bypass = session.exemptions?.bypass, !session.bypassReading else { return }
+        session.bypassReading = true
+        readFromBypass(session, bypass: bypass)
+    }
+
+    private func readFromBypass(_ session: Session, bypass: MobileBypass) {
+        worker.async {
+            let batch: Data? = try? bypass.readBatch()
+            self.state.async {
+                guard self.session === session, session.exemptions?.bypass === bypass, let batch,
+                      let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) else { return }
+                _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                self.readFromBypass(session, bypass: bypass)
             }
         }
     }
@@ -500,7 +632,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         notices.send(.connectionLost)
 
         // Fail closed in every mode: keep the routes, drop traffic and retry until the user disconnects.
-        reasserting = true
+        markBlocking(session)
         if reason == .attempt && !session.endpointsConnected && !session.endpoints.isEmpty &&
             session.nextEndpoint >= session.endpoints.count {
             addressesFailed(session)
@@ -563,6 +695,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             flags: Session.PhysicalPath.flags(of: path)
         )
         session.path = newPath
+        session.exemptions?.bypass.networkChanged(
+            available, interfaceName: newPath.interface ?? "", interfaceIndex: Int64(newPath.index),
+            interfaceType: newPath.type, flags: newPath.flags
+        )
         guard let previous else { return }
         let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
         let availabilityChanged = previous.available != available
@@ -659,7 +795,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func failStart(_ session: Session, failure: TunnelFailure) {
         guard !session.routesInstalled else {
             notices.send(.connectionLost)
-            reasserting = true
+            markBlocking(session)
             scheduleReconnect(session)
             return
         }
@@ -671,7 +807,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         reasserting = false
         session.cancelMonitoring()
         let engine = session.takeEngine()
-        worker.async { engine?.stop() }
+        let bypass = session.takeBypass()
+        worker.async {
+            engine?.stop()
+            bypass?.close()
+        }
         notices.send(.startFailed(startFailureCategory(failure))) {
             session.finishStart(failure)
         }
@@ -694,7 +834,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.forgetEndpoints()
         }
         let transport = session.current.profile.transport
-        let settings = Self.networkSettings(for: session.current.plan)
+        let settings = Self.networkSettings(for: session.current.plan, resolver: session.exemptions?.resolver)
         let apply = session.appliedSettings.begin()
         setTunnelNetworkSettings(settings) { error in
             self.state.async {
@@ -710,8 +850,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.startPathMonitor(session)
                 session.finishStart(nil)
                 self.notices.send(.failClosedStart)
-                self.reasserting = true
+                self.markBlocking(session)
                 self.schedulePacketRead()
+                self.startBypassReader(session)
                 self.scheduleReconnect(session)
             }
         }
@@ -919,8 +1060,30 @@ private final class Session {
         attemptDeadline = nil
     }
 
+    /// The 例外网络 layer and the synthetic resolver address the system uses with it.
+    struct Exemptions {
+        let bypass: MobileBypass
+        let resolver: String
+    }
+
+    private(set) var exemptions: Exemptions?
+    /// The layer's packet reader runs (started once the routes are installed).
+    var bypassReading = false
+
+    func attachBypass(_ exemptions: Exemptions?) {
+        self.exemptions = exemptions
+    }
+
+    /// Ends the layer's part of the session; the caller closes it.
+    func takeBypass() -> MobileBypass? {
+        let bypass = exemptions?.bypass
+        exemptions = nil
+        return bypass
+    }
+
     func takeEngine() -> MobileEngine? {
         clearAttemptDeadline()
+        exemptions?.bypass.detach()
         let current = engine
         holdsStats = true
         statistics.retire(current?.stats())

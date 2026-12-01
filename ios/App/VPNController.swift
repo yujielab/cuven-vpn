@@ -68,6 +68,15 @@ final class VPNController: ObservableObject {
     @Published private(set) var syncingNotifications = false
     /// A multi-device code being registered, or the outcome the scanner shows. nil otherwise.
     @Published private(set) var deviceRegistration: DeviceRegistrationPhase?
+    /// 例外网络 (设置 › 隐私与流量 › 例外网络). Not part of the VPN draft or of any QR code: rule edits
+    /// reach the running tunnel without a restart; only the switch restarts it (new DNS settings).
+    @Published private(set) var exemptions = ExemptionSettingsStore().load() ?? ExemptionSettings()
+    /// A note for the 例外网络 page, for example after leaving high security mode turned it off.
+    @Published private(set) var exemptionsNotice: String?
+    /// An exemption change is being delivered to the extension.
+    @Published private(set) var exemptionsUpdating = false
+    /// The exemption settings are being written into the saved configuration.
+    @Published private(set) var syncingExemptions = false
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     private static let connectionLostMessage = "VPN 连接已中断。请检查服务器是否在线，或重新扫描二维码。"
@@ -96,6 +105,12 @@ final class VPNController: ObservableObject {
     private var extensionPreferencesRevision: UInt64 = 0
     /// Live `cuven.notify.prefs` messages waiting for their reply.
     private var preferenceSendsInFlight = 0
+    /// The revision of the exemption settings in the saved provider configuration.
+    private var providerExemptionsRevision: UInt64 = 0
+    /// The exemption revision the running extension last reported stored; 0 while the tunnel is down.
+    private var extensionExemptionsRevision: UInt64 = 0
+    /// Live `cuven.exempt.settings` messages waiting for their reply.
+    private var exemptionSendsInFlight = 0
     /// When the app last stopped the tunnel itself.
     private var appStopRequestedAt: Date?
     /// How long after the app's own stop a disconnect still counts as that stop.
@@ -133,7 +148,7 @@ final class VPNController: ObservableObject {
     var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
 
     private var idle: Bool {
-        loaded && !busy && !reloading && !syncingNotifications && deviceRegistration?.isRunning != true
+        loaded && !busy && !reloading && !syncingNotifications && !syncingExemptions && deviceRegistration?.isRunning != true
     }
 
     /// Settings and codes can change while the tunnel is down. With 始终开启 saved they can also
@@ -264,6 +279,8 @@ final class VPNController: ObservableObject {
                 autoConnectPaused = profile.connectsOnDemand && existing?.isOnDemandEnabled == false
                 providerNotificationsRevision = (values[TunnelConfiguration.notificationsKey] as? Data)
                     .flatMap(NotificationPreferences.decode)?.revision ?? 0
+                providerExemptionsRevision = (values[TunnelConfiguration.exemptionsKey] as? Data)
+                    .flatMap(ExemptionSettings.decode)?.revision ?? 0
             }
             loaded = true
             refreshStatus()
@@ -271,6 +288,7 @@ final class VPNController: ObservableObject {
             Task {
                 await self.refreshNotificationSettings()
                 await self.syncNotificationPreferencesIfNeeded()
+                await self.syncExemptionsIfNeeded()
             }
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
@@ -286,6 +304,7 @@ final class VPNController: ObservableObject {
             Task { await self.refreshNotificationSettings() }
             // A live preference send may have failed while the app was away.
             Task { await self.resendNotificationPreferencesIfNeeded() }
+            Task { await self.resendExemptionsIfNeeded() }
         }
         guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
         reloading = true
@@ -298,7 +317,10 @@ final class VPNController: ObservableObject {
         autoConnectPaused = profile.connectsOnDemand && !manager.isOnDemandEnabled
         refreshStatus()
         // Scene activation and every disconnect come through here.
-        Task { await self.syncNotificationPreferencesIfNeeded() }
+        Task {
+            await self.syncNotificationPreferencesIfNeeded()
+            await self.syncExemptionsIfNeeded()
+        }
     }
 
     func dismissNotice() {
@@ -317,9 +339,11 @@ final class VPNController: ObservableObject {
             error = nil
             queryActiveTransport()
             Task { await self.resendNotificationPreferencesIfNeeded() }
+            Task { await self.resendExemptionsIfNeeded() }
         case .disconnected, .invalid:
             // No running extension holds what the app sent any more.
             extensionPreferencesRevision = 0
+            extensionExemptionsRevision = 0
             // A restart that applies settings stops the tunnel on purpose.
             if connectionRequested && previous != next && !applyingSettings {
                 connectionRequested = false
@@ -572,6 +596,12 @@ final class VPNController: ObservableObject {
                 self.error = "连接期间只能保存开启「始终开启」的设置。请打开「始终开启」，或先断开连接。"
                 return
             }
+            // Leaving high security mode never activates rules that were inactive there (CRITIQUE6 F22).
+            if exemptions.enabled, !exemptions.rules.isEmpty,
+               ExemptionGate.leavesHighSecurity(old: savedProfile, new: profile) {
+                await updateExemptions { $0.enabled = false }
+                exemptionsNotice = "已离开高安全模式。例外网络保持关闭，需要时请在「例外网络」中重新开启。"
+            }
             if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||
                 autoConnectPaused || !manager.isEnabled {
                 // A save itself might make iOS stop the running tunnel.
@@ -782,6 +812,12 @@ final class VPNController: ObservableObject {
         }
         manager = NETunnelProviderManager()
         enrollments = [:]
+        // Exemption rules name sites the user visits: they go with the configuration. A newer
+        // revision keeps the extension's cached copy from coming back.
+        let cleared = ExemptionSettings(revision: ExemptionSettings.nextRevision(after: exemptions.revision))
+        exemptions = cleared
+        ExemptionSettingsStore().save(cleared)
+        providerExemptionsRevision = 0
         savedProfile = nil
         savedAutomaticFallback = false
         automaticFallback = false
@@ -863,6 +899,10 @@ final class VPNController: ObservableObject {
         let notifications: NotificationPreferences? = notificationPreferences.revision > 0 ? notificationPreferences : nil
         if let notifications {
             providerConfiguration[TunnelConfiguration.notificationsKey] = notifications.encoded()
+        }
+        // 例外网络 settings travel the same way.
+        if exemptions.revision > 0 {
+            providerConfiguration[TunnelConfiguration.exemptionsKey] = exemptions.encoded()
         }
 
         // With fallback the tunnel may carry traffic over either profile, so it gets the stricter
@@ -1414,5 +1454,162 @@ extension VPNProfile {
         let disconnect = NEOnDemandRuleDisconnect()
         disconnect.interfaceTypeMatch = .any
         return [connect, disconnect]
+    }
+}
+
+// MARK: - 例外网络
+
+extension VPNController {
+    /// The VPN servers' host names; no rule may cover them.
+    var exemptionServerHosts: [String] {
+        var hosts: [String] = []
+        for host in [savedProfile?.host, server?.host] + enrollments.values.map(\.profile.host) {
+            if let host, !hosts.contains(host) { hosts.append(host) }
+        }
+        return hosts
+    }
+
+    /// Exemptions can apply to the saved configuration (BRIEF6: never in high security mode). Without a
+    /// saved configuration the draft's mode decides.
+    var exemptionsAllowed: Bool {
+        guard let savedProfile else { return smartMode || !highSecurity }
+        return ExemptionGate.allows(primary: savedProfile, alternate: alternateEnrollment(for: savedProfile)?.profile)
+    }
+
+    /// Rules carry traffic now: the switch is on, there are rules, and the configuration allows them.
+    var exemptionsInEffect: Bool { exemptions.active && exemptionsAllowed && savedProfile != nil }
+
+    /// Why the 例外网络 switch cannot change now; nil when it can.
+    var exemptionsSwitchBlockReason: String? {
+        if !exemptionsAllowed && !exemptions.enabled { return "高安全模式下不可用：所有流量都必须经过 VPN。" }
+        if busy || applyingSettings { return "正在应用设置…" }
+        if tunnelRunning && savedProfile?.alwaysOn != true {
+            return "连接期间无法切换。请先断开连接，或打开「始终开启」。"
+        }
+        return nil
+    }
+
+    /// Turns 例外网络 on or off. The tunnel's DNS changes with it, so a running (always-on) tunnel
+    /// restarts once; traffic stays blocked meanwhile.
+    func setExemptionsEnabled(_ enabled: Bool) async {
+        guard enabled != exemptions.enabled, exemptionsSwitchBlockReason == nil || !enabled else { return }
+        if enabled && !exemptionsAllowed { return }
+        let running = tunnelRunning
+        if running && savedProfile?.alwaysOn != true {
+            error = "连接期间无法切换例外网络。请先断开连接，或打开「始终开启」。"
+            return
+        }
+        exemptionsNotice = nil
+        await updateExemptions { $0.enabled = enabled }
+        if running, let manager {
+            await restartTunnel(manager)
+        }
+    }
+
+    /// Adds checked rules and keeps the list canonical. Returns how many rules the list gained.
+    @discardableResult
+    func addExemptionRules(_ rules: [ExemptionRule]) async -> Int {
+        let before = exemptions.rules.count
+        let hosts = exemptionServerHosts
+        await updateExemptions { settings in
+            settings.rules = ExemptionValidator.canonical(settings.rules + rules, serverHosts: hosts)
+        }
+        return max(0, exemptions.rules.count - before)
+    }
+
+    /// Replaces `old` with `new` (an edit) and keeps the list canonical.
+    func replaceExemptionRule(_ old: ExemptionRule, with new: ExemptionRule) async {
+        let hosts = exemptionServerHosts
+        await updateExemptions { settings in
+            let rules = settings.rules.filter { $0 != old } + [new]
+            settings.rules = ExemptionValidator.canonical(rules, serverHosts: hosts)
+        }
+    }
+
+    /// Removes the rules with these ids. Direct flows of removed rules are reset at once.
+    func removeExemptionRules(_ ids: Set<String>) async {
+        await updateExemptions { settings in
+            settings.rules.removeAll { ids.contains($0.id) }
+        }
+    }
+
+    func dismissExemptionsNotice() {
+        exemptionsNotice = nil
+    }
+
+    private func updateExemptions(_ change: (inout ExemptionSettings) -> Void) async {
+        var next = exemptions
+        change(&next)
+        guard next.enabled != exemptions.enabled || next.rules != exemptions.rules else { return }
+        next.revision = ExemptionSettings.nextRevision(after: exemptions.revision)
+        exemptions = next
+        ExemptionSettingsStore().save(next)
+        await deliverExemptions(next)
+    }
+
+    /// Gets `settings` to the extension: live while the tunnel runs, otherwise into the saved
+    /// configuration (which is only written while the tunnel is down).
+    private func deliverExemptions(_ settings: ExemptionSettings) async {
+        exemptionsUpdating = true
+        defer { exemptionsUpdating = false }
+        if tunnelRunning, let applied = await sendExemptions(settings), applied >= settings.revision {
+            return
+        }
+        await syncExemptionsIfNeeded()
+    }
+
+    /// Sends the settings again while the tunnel is connected and the extension has not stored the
+    /// current revision. Called when the status becomes connected and when the scene becomes active.
+    func resendExemptionsIfNeeded() async {
+        let current = exemptions
+        guard exemptionSendsInFlight == 0, current.revision > 0, status == .connected,
+              current.revision > extensionExemptionsRevision else { return }
+        await sendExemptions(current)
+    }
+
+    @discardableResult
+    private func sendExemptions(_ settings: ExemptionSettings) async -> UInt64? {
+        exemptionSendsInFlight += 1
+        defer { exemptionSendsInFlight -= 1 }
+        guard let reply = await sendProviderData(ExemptionMessage.encode(settings), timeout: .seconds(2)),
+              let applied = ExemptionMessage.appliedRevision(reply) else { return nil }
+        if status != .disconnected && status != .invalid {
+            extensionExemptionsRevision = applied
+        }
+        return applied
+    }
+
+    /// Writes the current exemption settings into the saved configuration while the tunnel is down
+    /// and nothing else is saving. Only that key changes, so nothing restarts.
+    func syncExemptionsIfNeeded() async {
+        let current = exemptions
+        guard idle, savedProfile != nil, let manager, status == .disconnected || status == .invalid,
+              current.revision > providerExemptionsRevision else { return }
+        syncingExemptions = true
+        defer { syncingExemptions = false }
+        do {
+            try await manager.loadFromPreferences()
+        } catch {
+            return
+        }
+        guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              let previous = configuration.providerConfiguration,
+              previous[TunnelConfiguration.profileKey] != nil else { return }
+        var values = previous
+        values[TunnelConfiguration.exemptionsKey] = current.encoded()
+        configuration.providerConfiguration = values
+        manager.protocolConfiguration = configuration
+        do {
+            try await manager.saveToPreferences()
+            providerExemptionsRevision = current.revision
+        } catch {
+            configuration.providerConfiguration = previous
+            manager.protocolConfiguration = configuration
+            return
+        }
+        refreshStatus()
+        if tunnelRunning {
+            await sendExemptions(current)
+        }
     }
 }

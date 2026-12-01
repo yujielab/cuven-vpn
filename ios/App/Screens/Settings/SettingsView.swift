@@ -249,6 +249,25 @@ struct SettingsView: View {
 
     // MARK: C. 隐私与流量
 
+    /// 例外网络: sites that connect directly. Not part of the draft, so it is never locked by a code
+    /// and never needs the SaveBar.
+    private var exemptionsRow: some View {
+        let chip: ValueChip
+        if !vpn.exemptions.enabled {
+            chip = ValueChip("关", tone: .off)
+        } else if !vpn.exemptionsAllowed {
+            chip = ValueChip("未生效", tone: .warning)
+        } else {
+            chip = ValueChip("\(vpn.exemptions.rules.count) 条")
+        }
+        return SettingLinkRow(
+            "例外网络",
+            description: "指定的网站和应用不经过 VPN，直接连接。",
+            chip: chip,
+            value: SettingsRoute.exemptions
+        )
+    }
+
     private var privacySection: some View {
         CardSection("隐私与流量") {
             CuvenCard {
@@ -262,6 +281,7 @@ struct SettingsView: View {
                 )
                 obfuscationRow
                 shapingRow
+                exemptionsRow
             }
         }
     }
@@ -388,6 +408,10 @@ struct SettingsView: View {
             DNSPickerView()
         case .obfuscation:
             ObfuscationPickerView()
+        case .exemptions:
+            ExemptionsView()
+        case .exemptionRules:
+            ExemptionRulesView()
         case .appearance:
             AppearancePickerView()
         case .privacy:

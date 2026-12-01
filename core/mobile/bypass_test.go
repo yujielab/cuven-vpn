@@ -52,8 +52,8 @@ func TestBypassForwardsDNSThroughStrictEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bypass.Close()
-	if n, err := bypass.SetRules(`{"v":1,"enabled":true,"revision":3,"rules":[{"domain":"exempt-test.com","exact":false}]}`); err != nil || n != 1 {
-		t.Fatalf("SetRules = %d, %v", n, err)
+	if err := bypass.SetRules(`{"v":1,"enabled":true,"revision":3,"rules":[{"domain":"exempt-test.com","exact":false}]}`); err != nil || bypass.RuleCount() != 1 {
+		t.Fatalf("SetRules = %d, %v", bypass.RuleCount(), err)
 	}
 
 	engine, sink := NewEngine(), newQueueTunnel()
@@ -121,10 +121,10 @@ func TestBypassSettingsAndClose(t *testing.T) {
 	}
 	defer bypass2.Close()
 	// Rules switched off clear the set.
-	if n, err := bypass2.SetRules(`{"v":1,"enabled":false,"revision":4,"rules":[{"domain":"exempt-test.com"}]}`); err != nil || n != 0 {
-		t.Fatalf("disabled settings kept %d rules (%v)", n, err)
+	if err := bypass2.SetRules(`{"v":1,"enabled":false,"revision":4,"rules":[{"domain":"exempt-test.com"}]}`); err != nil || bypass2.RuleCount() != 0 {
+		t.Fatalf("disabled settings kept %d rules (%v)", bypass2.RuleCount(), err)
 	}
-	if _, err := bypass2.SetRules(`{"v":2}`); err == nil {
+	if err := bypass2.SetRules(`{"v":2}`); err == nil {
 		t.Fatal("unknown version accepted")
 	}
 	if bypass2.HasRules() || bypass2.Revision() != 4 {

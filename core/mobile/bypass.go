@@ -90,19 +90,23 @@ func NewBypass(configJSON string) (*Bypass, error) {
 	return &Bypass{director: director, mtu: mtu}, nil
 }
 
-// SetRules applies the app's exemption settings JSON and returns how many rules are in effect. Settings that are
-// switched off clear the rules. Invalid rules are dropped; malformed JSON is an error and changes nothing.
-func (b *Bypass) SetRules(settingsJSON string) (int64, error) {
+// SetRules applies the app's exemption settings JSON. Settings that are switched off clear the rules. Invalid
+// rules are dropped (RuleCount tells how many are in effect); malformed JSON is an error and changes nothing.
+func (b *Bypass) SetRules(settingsJSON string) error {
 	var settings exemptionSettings
 	if len(settingsJSON) > 64<<10 || json.Unmarshal([]byte(settingsJSON), &settings) != nil || settings.V != 1 {
-		return 0, errBypassSettings
+		return errBypassSettings
 	}
 	rules := settings.Rules
 	if !settings.Enabled {
 		rules = nil
 	}
-	return int64(b.director.SetRules(rules, settings.Revision)), nil
+	b.director.SetRules(rules, settings.Revision)
+	return nil
 }
+
+// RuleCount returns how many rules are in effect.
+func (b *Bypass) RuleCount() int64 { return int64(b.director.Stats().Rules) }
 
 // Revision returns the revision of the settings in effect.
 func (b *Bypass) Revision() int64 { return b.director.Revision() }

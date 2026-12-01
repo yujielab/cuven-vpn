@@ -103,6 +103,10 @@ func Normalize(input string) (name string, wildcard bool, code Code) {
 	}
 	labels := strings.Split(ascii, ".")
 	if len(labels) < 2 {
+		if _, icann := publicsuffix.PublicSuffix(ascii); icann {
+			// A bare top-level domain such as "com" would cover every site under it.
+			return ascii, wildcard, PublicSuffix
+		}
 		return "", wildcard, Invalid
 	}
 	if len(labels) > MaxLabels {
