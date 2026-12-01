@@ -62,6 +62,16 @@ func randomUint64() uint64 {
 	return binary.LittleEndian.Uint64(buf[:])
 }
 
+// policyKind is the kind a size policy sees: Cover is sized like Data, so
+// policies never see kind 4 and cover follows the size distribution of real
+// packets of the same length.
+func policyKind(kind Kind) Kind {
+	if kind == Cover {
+		return Data
+	}
+	return kind
+}
+
 // clampWire bounds a policy result to the feasible range.
 func clampWire(size, minWire, maxWire int) int {
 	return min(max(size, minWire), maxWire)

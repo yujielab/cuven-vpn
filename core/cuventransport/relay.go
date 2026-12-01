@@ -275,7 +275,9 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 		return
 	}
 	codec, kind, payload, ok := r.open(dst, packet)
-	if !ok {
+	if !ok || kind == Cover {
+		// The raw carrier never negotiates cover: drop it before any
+		// session state or nonce is touched.
 		return
 	}
 	nonce := codec.nonce(packet)
@@ -307,7 +309,7 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 // A session keeps the key that created it, so no other key is tried.
 func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *relayPeer, packet, dst []byte) {
 	kind, payload, err := peer.codec.OpenTo(ClientToServer, dst, packet)
-	if err != nil {
+	if err != nil || kind == Cover {
 		return
 	}
 	nonce := peer.codec.nonce(packet)
