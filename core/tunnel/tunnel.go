@@ -67,15 +67,35 @@ type relayTransport struct {
 	done    <-chan struct{}
 }
 
+// Relay is what the packet pipeline needs from a proxy transport, such as
+// an hy2.Session that replaces its connection by itself.
+type Relay struct {
+	// OpenTCP opens a proxied TCP connection to address.
+	OpenTCP func(context.Context, string) (net.Conn, error)
+	// OpenUDP opens a session for one local UDP flow.
+	OpenUDP func() (UDPSession, error)
+	// Done is closed when the transport can no longer proxy traffic; the
+	// pipeline then closes. Nil means never.
+	Done <-chan struct{}
+}
+
+// OpenRelay starts a packet pipeline on a relay. The caller owns the relay.
+func OpenRelay(ctx context.Context, relay Relay, options Options) (*Tunnel, error) {
+	if relay.OpenTCP == nil || relay.OpenUDP == nil {
+		return nil, errors.New("missing proxy transport")
+	}
+	return open(ctx, relayTransport{openTCP: relay.OpenTCP, openUDP: relay.OpenUDP, done: relay.Done}, options)
+}
+
 // Open starts a packet pipeline on an authenticated client. The caller owns client.
 func Open(ctx context.Context, client *hy2.Client, options Options) (*Tunnel, error) {
 	if client == nil {
 		return nil, errors.New("missing Hysteria 2 client")
 	}
-	return open(ctx, relayTransport{
-		openTCP: client.OpenTCP,
-		openUDP: func() (udpSession, error) { return client.OpenUDP() },
-		done:    client.Done(),
+	return OpenRelay(ctx, Relay{
+		OpenTCP: client.OpenTCP,
+		OpenUDP: func() (UDPSession, error) { return client.OpenUDP() },
+		Done:    client.Done(),
 	}, options)
 }
 

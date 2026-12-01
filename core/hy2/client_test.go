@@ -20,6 +20,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 func TestStrictPostQuantumAuthentication(t *testing.T) {
@@ -80,17 +81,17 @@ func TestDialFallsBackWhenFirstAddressIsUnreachable(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	connection, err := raceQUIC(ctx, []netip.Addr{
+	path, err := raceQUIC(ctx, []netip.Addr{
 		netip.IPv6Loopback(), netip.MustParseAddr("127.0.0.1"),
-	}, port, &tls.Config{
+	}, port, netpath.Hint{}, &tls.Config{
 		ServerName: "127.0.0.1", RootCAs: roots,
 		NextProtos: []string{http3.NextProtoH3}, MinVersion: tls.VersionTLS13,
 	}, &quic.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connection.CloseWithError(noError, "")
-	if remote := connection.RemoteAddr().String(); remote != server.String() {
+	defer path.close(noError)
+	if remote := path.conn.RemoteAddr().String(); remote != server.String() {
 		t.Fatalf("remote = %s, want IPv4 fallback %s", remote, server)
 	}
 }

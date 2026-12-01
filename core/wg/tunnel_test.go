@@ -213,6 +213,11 @@ func TestConfigValidation(t *testing.T) {
 		{"zero private key", func(c *Config) { c.PrivateKey = base64.StdEncoding.EncodeToString(make([]byte, 32)) }, 1280, "private key"},
 		{"short relay key", func(c *Config) { c.TransportKey = base64.StdEncoding.EncodeToString(make([]byte, 16)) }, 1280, "relay key"},
 		{"bad PSK", func(c *Config) { c.PresharedKey = "not base64" }, 1280, "preshared key"},
+		{"TCP without HTTPS/3", func(c *Config) { c.Carriers = []Carrier{CarrierTCP} }, 1280, "require Cuven HTTPS/3"},
+		{"UDP with HTTPS/3", func(c *Config) { c.HTTPS3 = true; c.Carriers = []Carrier{CarrierUDP} }, 1280, "UDP carrier"},
+		{"no carriers", func(c *Config) { c.Carriers = []Carrier{} }, 1280, "at least one"},
+		{"unknown carrier", func(c *Config) { c.Carriers = []Carrier{CarrierNone} }, 1280, "unknown Cuven carrier"},
+		{"obfuscation level", func(c *Config) { c.Obfuscation = 3 }, 1280, "obfuscation"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := base
@@ -508,7 +513,7 @@ func TestPeerKeysCleared(t *testing.T) {
 	dev := device.NewDevice(newMemoryTUN(1280), conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	defer dev.Close()
 	endpoint := netip.MustParseAddrPort("127.0.0.1:9")
-	if err := configurePeer(dev, endpoint, &keys); err != nil {
+	if err := configurePeer(dev, endpoint, &keys, 25); err != nil {
 		t.Fatal(err)
 	}
 	state, err := dev.IpcGet()
@@ -527,6 +532,13 @@ func TestPeerKeysCleared(t *testing.T) {
 		if !strings.Contains(state, want+"\n") {
 			t.Fatalf("WireGuard configuration lacks %q", strings.SplitN(want, "=", 2)[0])
 		}
+	}
+	// With the obfuscation's own keepalives, WireGuard sends none.
+	if err := configurePeer(dev, endpoint, &keys, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state, err = dev.IpcGet(); err != nil || !strings.Contains(state, "persistent_keepalive_interval=0\n") {
+		t.Fatalf("keepalive not disabled: %v", err)
 	}
 	keys.clear()
 	if keys.private != [32]byte{} || keys.preshared != [32]byte{} {

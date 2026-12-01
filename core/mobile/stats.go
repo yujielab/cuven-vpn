@@ -5,6 +5,8 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // Stats is a snapshot of one engine's counters for the app's traffic monitor. It
@@ -36,6 +38,13 @@ type Stats struct {
 	// The TLS key exchange group the carrier negotiated, for example
 	// "X25519MLKEM768"; "" for the plain UDP carrier or when unknown.
 	KeyExchange string
+	// Obfuscation and recovery counters, cumulative for the engine; 0 before
+	// Start and -1 when the transport does not count them.
+	PaddingBytesSent, PaddingBytesReceived int64 // Cuven WG envelope padding (bucket or neural); -1 for HY2
+	CoverBytesSent, CoverBytesReceived     int64 // cover envelopes; HY2: keeper datagrams sent, 0 received
+	CarrierReconnects                      int64
+	PathMigrations                         int64
+	CarrierFallbacks                       int64 // -1 for HY2
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -62,6 +71,10 @@ func (e *Engine) Stats() *Stats {
 	stats.WireBytesSent, stats.WireBytesReceived = wire.sent, wire.received
 	stats.SmoothedRTTMillis, stats.MinRTTMillis = wire.srttMillis, wire.minRTTMillis
 	stats.Carrier, stats.KeyExchange = wire.carrier, wire.keyExchange
+	c := wire.counters
+	stats.PaddingBytesSent, stats.PaddingBytesReceived = c.PaddingBytesSent, c.PaddingBytesReceived
+	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
+	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	return stats
 }
 
@@ -85,7 +98,7 @@ type wireStatsSource interface {
 }
 
 // carrierReporter is implemented by transports whose carrier can change
-// inside the core (phase 2). No phase-1 type implements it.
+// inside the core: *wg.Tunnel and *hy2.Session.
 type carrierReporter interface{ Carrier() string }
 
 // payloadCounters counts the inner IP packets that cross the engine. They live
@@ -118,13 +131,28 @@ type wireTotals struct {
 	sent, received           int64 // -1 unmeasurable
 	srttMillis, minRTTMillis int64 // -1 unknown
 	carrier, keyExchange     string
+	counters                 netpath.Counters
+}
+
+// counterSource is implemented by transports that count obfuscation and
+// recovery: *wg.Tunnel and *hy2.Session.
+type counterSource interface{ Counters() netpath.Counters }
+
+var uncounted = netpath.Counters{
+	PaddingBytesSent: -1, PaddingBytesReceived: -1, CoverBytesSent: -1, CoverBytesReceived: -1,
+	CarrierReconnects: -1, PathMigrations: -1, CarrierFallbacks: -1,
 }
 
 // wireSnapshot reads the session's carrier counters. It never blocks.
 func (s *session) wireSnapshot() wireTotals {
 	totals := wireTotals{
 		sent: -1, received: -1, srttMillis: -1, minRTTMillis: -1,
-		carrier: s.carrier, keyExchange: s.keyExchange,
+		carrier: s.carrier, keyExchange: s.keyExchange, counters: uncounted,
+	}
+	if source, ok := s.transport.(counterSource); ok {
+		totals.counters = source.Counters()
+	} else if source, ok := s.tunnel.(counterSource); ok {
+		totals.counters = source.Counters()
 	}
 	if reporter, ok := s.transport.(carrierReporter); ok {
 		totals.carrier = reporter.Carrier()

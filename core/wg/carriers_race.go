@@ -1,0 +1,322 @@
+package wg
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
+)
+
+const (
+	// phaseOneTimeout bounds TCP and TLS, or the QUIC handshake and SETTINGS.
+	phaseOneTimeout = relayTimeout + time.Second
+	// quicPreference is how much later than TCP QUIC may finish phase 1 and
+	// still win.
+	quicPreference = 50 * time.Millisecond
+	minHeadStart   = 300 * time.Millisecond
+)
+
+// swapReason says why a carrier is installed.
+type swapReason uint8
+
+const (
+	swapFirst     swapReason = iota // the tunnel's first carrier
+	swapReconnect                   // replaces a failed carrier
+	swapTrial                       // TCP replaces a throttled QUIC carrier
+	swapUpgrade                     // QUIC replaces TCP
+)
+
+type legResult struct {
+	kind    Carrier
+	pending pendingCarrier
+	err     error
+}
+
+// raceErrors collects why each carrier failed.
+type raceErrors struct {
+	quic, tcp error
+}
+
+func (e *raceErrors) set(kind Carrier, err error) {
+	if kind == CarrierHTTPS3 {
+		e.quic = err
+	} else {
+		e.tcp = err
+	}
+}
+
+// result returns the error to report: a rejection when a carrier was
+// rejected, else the QUIC error, else the TCP error.
+func (e *raceErrors) result() error {
+	for _, err := range []error{e.quic, e.tcp} {
+		if errors.Is(err, ErrRelayRejected) {
+			return err
+		}
+	}
+	if e.quic != nil {
+		return e.quic
+	}
+	if e.tcp != nil {
+		return e.tcp
+	}
+	return errRelayClosed
+}
+
+func rejectedOrSilent(err error) bool {
+	return errors.Is(err, ErrRelayRejected) || errors.Is(err, errTCPCarrierNoResponse)
+}
+
+// headStart is how long TCP waits for QUIC: max(300 ms, 3·SRTT) × U[0.75, 1.25].
+func (m *carrierManager) headStart() time.Duration {
+	return jitter(max(minHeadStart, 3*time.Duration(m.lastSRTT.Load())))
+}
+
+// connectAny runs the race against each relay address the path can reach,
+// starting with the one last used, until a carrier is authorized. A
+// rejection ends it at once. Host names are resolved again on reconnects.
+func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
+	if resolve {
+		if endpoints, err := resolveEndpoints(ctx, m.endpointSpec); err == nil && len(endpoints) > 0 {
+			m.endpointsMu.Lock()
+			m.endpoints = endpoints
+			m.endpointsMu.Unlock()
+		}
+	}
+	m.endpointsMu.Lock()
+	candidates := make([]netip.AddrPort, 0, len(m.endpoints))
+	if m.endpointSupported(m.endpoint, hint) {
+		candidates = append(candidates, m.endpoint)
+	}
+	for _, endpoint := range m.endpoints {
+		if endpoint != m.endpoint && m.endpointSupported(endpoint, hint) {
+			candidates = append(candidates, endpoint)
+		}
+	}
+	m.endpointsMu.Unlock()
+	if len(candidates) == 0 {
+		return nil, errFamilyUnsupported
+	}
+	var lastErr error
+	for _, endpoint := range candidates {
+		ac, err := m.connect(ctx, endpoint, hint)
+		if err == nil {
+			m.endpointsMu.Lock()
+			m.endpoint = endpoint
+			m.endpointsMu.Unlock()
+			return ac, nil
+		}
+		lastErr = err
+		if errors.Is(err, ErrRelayRejected) || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+var errFamilyUnsupported = errors.New("the network cannot reach the Cuven relay's address family")
+
+func (m *carrierManager) endpointSupported(endpoint netip.AddrPort, hint netpath.Hint) bool {
+	return !m.hintKnown.Load() || hint.Supports(endpoint.Addr())
+}
+
+// connect runs the carrier race against one relay address: phase 1 of QUIC
+// at once and of TCP after its head start, phase 2 (authorization and one
+// probe) on the winner, then on the other carrier if the winner fails.
+func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (*activeCarrier, error) {
+	if m.allowed[CarrierUDP] {
+		pending, err := m.dial.udp(ctx, endpoint, hint)
+		if err != nil {
+			return nil, err
+		}
+		return m.finish(ctx, pending)
+	}
+	now := time.Now()
+	network := hint.Key()
+	memory := &m.caches.memory
+	quicAllowed := m.allowed[CarrierHTTPS3]
+	tcpAllowed := m.allowed[CarrierTCP] && !memory.tcpUnsupported(now)
+	impaired := quicAllowed && tcpAllowed && memory.impaired(network)
+
+	legs := make(chan legResult, 2)
+	raceCtx, cancelRace := context.WithCancel(ctx)
+	defer cancelRace()
+	started := map[Carrier]bool{}
+	outstanding := 0
+	start := func(kind Carrier) {
+		started[kind] = true
+		outstanding++
+		go func() {
+			dialCtx, cancel := context.WithTimeout(raceCtx, phaseOneTimeout)
+			defer cancel()
+			pending, err := m.dialPhaseOne(dialCtx, kind, endpoint, hint)
+			legs <- legResult{kind: kind, pending: pending, err: err}
+		}()
+	}
+	// Whatever is still dialing when the race ends is abandoned.
+	defer func() {
+		if outstanding == 0 {
+			return
+		}
+		go func(n int) {
+			for range n {
+				if leg := <-legs; leg.pending != nil {
+					leg.pending.abandon()
+				}
+			}
+		}(outstanding)
+	}()
+
+	var tcpTimer *time.Timer
+	var tcpStart <-chan time.Time
+	switch {
+	case quicAllowed && !impaired:
+		start(CarrierHTTPS3)
+		if tcpAllowed {
+			tcpTimer = time.NewTimer(m.headStart())
+			defer tcpTimer.Stop()
+			tcpStart = tcpTimer.C
+		}
+	case tcpAllowed:
+		start(CarrierTCP)
+	case quicAllowed:
+		start(CarrierHTTPS3)
+	default:
+		return nil, errors.New("no Cuven carrier is allowed")
+	}
+
+	var failures raceErrors
+	var winner *legResult
+	for winner == nil && (outstanding > 0 || tcpStart != nil) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tcpStart:
+			tcpStart = nil
+			if !started[CarrierTCP] {
+				start(CarrierTCP)
+			}
+		case leg := <-legs:
+			outstanding--
+			if leg.err != nil {
+				failures.set(leg.kind, leg.err)
+				if leg.kind == CarrierHTTPS3 && tcpAllowed && !started[CarrierTCP] {
+					tcpStart = nil
+					start(CarrierTCP)
+				}
+				if leg.kind == CarrierTCP && quicAllowed && !started[CarrierHTTPS3] {
+					start(CarrierHTTPS3)
+				}
+				continue
+			}
+			winner = &leg
+		}
+	}
+	if winner != nil && winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil && outstanding > 0 {
+		// Within 50 ms of each other QUIC wins.
+		wait := time.NewTimer(quicPreference)
+		select {
+		case leg := <-legs:
+			outstanding--
+			if leg.err == nil {
+				winner.pending.abandon()
+				winner = &leg
+			} else {
+				failures.set(leg.kind, leg.err)
+			}
+		case <-wait.C:
+		}
+		wait.Stop()
+	}
+	cancelRace()
+	if winner == nil {
+		return nil, failures.result()
+	}
+	// QUIC still handshaking after TCP's head start, TCP and TLS counts as
+	// failed on this network.
+	quicLost := winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil
+
+	ac, err := m.finish(ctx, winner.pending)
+	if err == nil {
+		m.learn(network, winner.kind, ac, &failures, quicLost)
+		return ac, nil
+	}
+	failures.set(winner.kind, err)
+	other := CarrierTCP
+	otherAllowed := tcpAllowed
+	if winner.kind == CarrierTCP {
+		other, otherAllowed = CarrierHTTPS3, quicAllowed
+	}
+	if otherAllowed && ctx.Err() == nil && (other == CarrierHTTPS3 && failures.quic == nil || other == CarrierTCP && failures.tcp == nil) {
+		if ac, err := m.tryCarrier(ctx, other, endpoint, hint); err == nil {
+			m.learn(network, other, ac, &failures, false)
+			return ac, nil
+		} else {
+			failures.set(other, err)
+		}
+	}
+	return nil, failures.result()
+}
+
+// tryCarrier runs both phases of one carrier.
+func (m *carrierManager) tryCarrier(ctx context.Context, kind Carrier, endpoint netip.AddrPort, hint netpath.Hint) (*activeCarrier, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
+	pending, err := m.dialPhaseOne(dialCtx, kind, endpoint, hint)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	return m.finish(ctx, pending)
+}
+
+func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
+	if kind == CarrierHTTPS3 {
+		return m.dial.quic(ctx, endpoint, hint)
+	}
+	return m.dial.tcp(ctx, endpoint, hint)
+}
+
+// finish runs phase 2: authorization, then one relay probe.
+func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*activeCarrier, error) {
+	authorizeCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
+	conn, codec, err := pending.authorize(authorizeCtx)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	ac := &activeCarrier{conn: conn, codec: codec}
+	go m.pump(ac)
+	probeCtx, cancel := context.WithTimeout(ctx, relayTimeout)
+	err = m.probeOn(probeCtx, ac)
+	cancel()
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return ac, nil
+}
+
+// learn updates the carrier memory after kind was authorized.
+func (m *carrierManager) learn(network string, kind Carrier, ac *activeCarrier, failures *raceErrors, quicLost bool) {
+	memory := &m.caches.memory
+	now := time.Now()
+	switch kind {
+	case CarrierTCP:
+		if failures.quic != nil || quicLost {
+			memory.setImpaired(network, true)
+		}
+	case CarrierHTTPS3:
+		if rejectedOrSilent(failures.tcp) {
+			memory.setTCPUnsupported(now, true)
+		}
+	}
+	if features := ac.conn.relayFeatures(); features.Present {
+		switch {
+		case !features.TCP:
+			memory.setTCPUnsupported(now, true)
+		case kind == CarrierHTTPS3:
+			memory.setTCPUnsupported(now, false)
+		}
+	}
+}

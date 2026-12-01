@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -14,69 +13,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
-
-func socketError(errno syscall.Errno) error {
-	return &net.OpError{Op: "read", Net: "udp", Err: os.NewSyscallError("recvfrom", errno)}
-}
-
-func TestReadSkipsTransientErrors(t *testing.T) {
-	transient := []syscall.Errno{syscall.ECONNREFUSED, syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.ENETDOWN}
-	var calls int
-	read := func(buffer []byte) (int, error) {
-		calls++
-		if calls <= len(transient) {
-			return 0, socketError(transient[calls-1])
-		}
-		return copy(buffer, "data"), nil
-	}
-	buffer := make([]byte, 16)
-	start := time.Now()
-	n, err := readSkippingTransient(read, buffer, make(chan struct{}))
-	elapsed := time.Since(start)
-	if err != nil || string(buffer[:n]) != "data" {
-		t.Fatalf("read returned %q, %v", buffer[:n], err)
-	}
-	// The first retry is immediate and each further one waits.
-	if want := time.Duration(len(transient)-1) * transientBackoff; elapsed < want {
-		t.Fatalf("%d consecutive transient errors took only %v, want at least %v", len(transient), elapsed, want)
-	}
-
-	for _, fatal := range []error{net.ErrClosed, socketError(syscall.EBADF), errors.New("other")} {
-		_, err := readSkippingTransient(func([]byte) (int, error) { return 0, fatal }, buffer, make(chan struct{}))
-		if !errors.Is(err, fatal) {
-			t.Fatalf("read returned %v, want %v", err, fatal)
-		}
-	}
-}
-
-func TestReadTransientBackoffStopsOnClose(t *testing.T) {
-	var calls atomic.Int32
-	read := func([]byte) (int, error) {
-		calls.Add(1)
-		return 0, socketError(syscall.EHOSTUNREACH)
-	}
-	done := make(chan struct{})
-	result := make(chan error, 1)
-	go func() {
-		_, err := readSkippingTransient(read, make([]byte, 16), done)
-		result <- err
-	}()
-	time.Sleep(350 * time.Millisecond)
-	// About four reads, not a busy loop.
-	if n := calls.Load(); n < 2 || n > 6 {
-		t.Fatalf("%d reads in 350 ms of persistent errors", n)
-	}
-	close(done)
-	select {
-	case err := <-result:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("read returned %v after close", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("backoff did not stop when the carrier closed")
-	}
-}
 
 // An ICMP port unreachable from a stopped relay must not end the WireGuard
 // receive loop, so the tunnel recovers once the relay is back.
@@ -84,7 +22,7 @@ func TestUDPCarrierSurvivesICMPErrors(t *testing.T) {
 	port := freeUDPPort(t)
 	target := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
 	requireICMPErrors(t, target)
-	carrier, err := dialUDPRelay(target, 0)
+	carrier, err := dialUDPCarrier(target, netpath.Hint{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,13 +32,13 @@ func TestUDPCarrierSurvivesICMPErrors(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		packet, err := carrier.readPacket(make([]byte, 64))
+		packet, err := carrier.readPacket()
 		if err == nil && string(packet) != "reply" {
 			err = errors.New("unexpected packet " + string(packet))
 		}
 		result <- err
 	}()
-	time.Sleep(100 * time.Millisecond) // Let the read consume the ICMP error.
+	time.Sleep(100 * time.Millisecond) // Let the read consume any ICMP error.
 	select {
 	case err := <-result:
 		t.Fatalf("read ended after an ICMP error: %v", err)
@@ -111,7 +49,7 @@ func TestUDPCarrierSurvivesICMPErrors(t *testing.T) {
 		t.Skipf("relay port was reused: %v", err)
 	}
 	defer relay.Close()
-	local := netip.AddrPortFrom(target.Addr(), carrier.localPort())
+	local := netip.AddrPortFrom(target.Addr(), uint16(carrier.socket.LocalAddr().(*net.UDPAddr).Port))
 	if _, err := relay.WriteToUDPAddrPort([]byte("reply"), local); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +60,25 @@ func TestUDPCarrierSurvivesICMPErrors(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no packet after the ICMP error")
+	}
+	// Datagrams from any other address are ignored.
+	other, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	go func() {
+		packet, err := carrier.readPacket()
+		if err == nil && string(packet) != "relay" {
+			err = errors.New("accepted a datagram from another address")
+		}
+		result <- err
+	}()
+	_, _ = other.WriteToUDPAddrPort([]byte("stray"), local)
+	time.Sleep(50 * time.Millisecond)
+	_, _ = relay.WriteToUDPAddrPort([]byte("relay"), local)
+	if err := <-result; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -424,16 +381,28 @@ func TestOversizedEnvelopeKeepsPadding(t *testing.T) {
 		t.Fatal(err)
 	}
 	carrier := &fixedLimitCarrier{limit: 1000}
-	bind := &relayBind{socket: &relaySession{relayCarrier: carrier, codec: codec.WithSizePolicy(policy)}}
-	if err := bind.send(cuventransport.Data, make([]byte, 1000-envelopeOverhead+1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := bind.send(cuventransport.Data, make([]byte, 1000-envelopeOverhead)); err != nil {
-		t.Fatal(err)
-	}
+	m := newTestManager()
+	m.current.Store(&activeCarrier{conn: carrier, codec: codec.WithSizePolicy(policy)})
+	m.sendData(make([]byte, 1000-envelopeOverhead+1))
+	m.sendData(make([]byte, 1000-envelopeOverhead))
 	if len(carrier.sent) != 2 || carrier.sent[0] != cuventransport.MaxDatagramSize || carrier.sent[1] != 1000 {
 		t.Fatalf("sent envelopes of %v bytes", carrier.sent)
 	}
+	// Padding is counted per Data envelope.
+	want := int64(cuventransport.MaxDatagramSize-(1000-envelopeOverhead+1)-envelopeOverhead) + 0
+	if got := m.paddingSent.Load(); got != want {
+		t.Fatalf("padding counted %d bytes, want %d", got, want)
+	}
+	m.current.Store(nil)
+	m.sendData(make([]byte, 100))
+	if len(carrier.sent) != 2 {
+		t.Fatal("sent without a carrier")
+	}
+}
+
+// newTestManager returns a manager with no carrier and no dialers.
+func newTestManager() *carrierManager {
+	return newCarrierManager("127.0.0.1:9", []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:9")}, netpath.Hint{}, NewSessionCaches(), defaultHealth)
 }
 
 type fixedLimitCarrier struct {
@@ -441,16 +410,24 @@ type fixedLimitCarrier struct {
 	sent  []int
 }
 
-func (c *fixedLimitCarrier) readPacket([]byte) ([]byte, error) { return nil, net.ErrClosed }
+func (c *fixedLimitCarrier) kind() Carrier               { return CarrierHTTPS3 }
+func (c *fixedLimitCarrier) readPacket() ([]byte, error) { return nil, net.ErrClosed }
 func (c *fixedLimitCarrier) writePacket(packet []byte) error {
 	c.sent = append(c.sent, len(packet))
 	return nil
 }
+func (c *fixedLimitCarrier) writeCover([]byte) bool  { return false }
 func (c *fixedLimitCarrier) maxEnvelope() int        { return c.limit }
-func (c *fixedLimitCarrier) localPort() uint16       { return 0 }
-func (c *fixedLimitCarrier) done() <-chan struct{}   { return nil }
+func (c *fixedLimitCarrier) stats() carrierStats     { return carrierStats{} }
 func (c *fixedLimitCarrier) packetsReceived() uint64 { return 0 }
+func (c *fixedLimitCarrier) done() <-chan struct{}   { return nil }
 func (c *fixedLimitCarrier) Close() error            { return nil }
+func (c *fixedLimitCarrier) relayFeatures() cuventransport.RelayFeatures {
+	return cuventransport.RelayFeatures{}
+}
+func (c *fixedLimitCarrier) migrate(context.Context, netpath.Hint) error {
+	return netpath.ErrMigrationUnsupported
+}
 
 func make32(seed byte) []byte {
 	key := make([]byte, 32)

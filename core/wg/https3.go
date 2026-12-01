@@ -23,6 +23,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // datagramLimitLifetime is how long a learned QUIC datagram limit is kept
@@ -30,24 +31,47 @@ import (
 // raise the limit.
 const datagramLimitLifetime = 30 * time.Second
 
+// quicHandshakeIdle bounds a QUIC handshake that receives nothing.
+const quicHandshakeIdle = 3 * time.Second
+
 type https3Options struct {
+	endpoint   netip.AddrPort
 	authority  string
 	serverName string
 	roots      *x509.CertPool
 	pin        []byte
 	relayKey   []byte
 	policy     cuventransport.SizePolicy
+	hint       netpath.Hint
 	// idleTimeout and keepAlive configure dead-path detection; see
-	// healthConfig.quicIdle.
+	// healthConfig.quicIdle. keepAlive is zero when the obfuscation sends
+	// the keepalives.
 	idleTimeout time.Duration
 	keepAlive   time.Duration
+	// sessionCache and tokenStore resume TLS and skip address validation
+	// on reconnects; both are shared per profile and may be nil.
+	sessionCache tls.ClientSessionCache
+	tokenStore   quic.TokenStore
+	client       cuventransport.ClientFeatures
 }
 
+// https3Pending is a QUIC connection after phase 1 (handshake and the
+// relay's HTTP/3 SETTINGS), before the CONNECT-UDP request.
+type https3Pending struct {
+	qc         *netpath.QUICConn
+	client     *http3.ClientConn
+	opts       https3Options
+	serverName string
+	port       string
+}
+
+// https3Carrier is an authorized CONNECT-UDP request stream.
 type https3Carrier struct {
-	socket *net.UDPConn
-	conn   *quic.Conn
-	stream *http3.RequestStream
-	writer *datagramLimiter
+	qc       *netpath.QUICConn
+	conn     *quic.Conn
+	stream   *http3.RequestStream
+	writer   *datagramLimiter
+	features cuventransport.RelayFeatures
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -56,8 +80,12 @@ type https3Carrier struct {
 	close    sync.Once
 }
 
-func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, opts https3Options) (*relaySession, error) {
-	host, endpointPort, _ := net.SplitHostPort(opts.authority)
+var _ carrierConn = (*https3Carrier)(nil)
+
+// dialHTTPS3 runs phase 1: the QUIC handshake (no 0-RTT) and the relay's
+// SETTINGS. Nothing is sent at the HTTP layer yet.
+func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error) {
+	host, port, _ := net.SplitHostPort(opts.authority)
 	serverName := opts.serverName
 	if serverName == "" {
 		serverName = host
@@ -65,40 +93,24 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 			serverName = addr.WithZone("").String()
 		}
 	}
-	network := "udp6"
-	if endpoint.Addr().Is4() {
-		network = "udp4"
-	}
-	socket, err := net.ListenUDP(network, &net.UDPAddr{Port: int(port)})
-	if err != nil {
-		return nil, err
-	}
-	var connection *quic.Conn
-	keepOpen := false
-	defer func() {
-		if !keepOpen {
-			if connection != nil {
-				_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-			}
-			_ = socket.Close()
-		}
-	}()
 	tlsConfig := &tls.Config{
-		ServerName: serverName,
-		RootCAs:    opts.roots,
-		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{http3.NextProtoH3},
+		ServerName:         serverName,
+		RootCAs:            opts.roots,
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{http3.NextProtoH3},
+		ClientSessionCache: opts.sessionCache,
 	}
 	if len(opts.pin) != 0 {
 		// The pin alone authenticates the relay, so a self-signed
 		// certificate on a bare IP address works. crypto/tls still checks
 		// the handshake signature against the leaf's key, and
-		// VerifyConnection runs although chain and name checks are skipped.
+		// VerifyConnection runs although chain and name checks are skipped,
+		// on resumed connections too.
 		tlsConfig.RootCAs = nil
 		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
-	connection, err = quic.Dial(ctx, socket, net.UDPAddrFromAddrPort(endpoint), tlsConfig, &quic.Config{
+	qc, err := netpath.DialQUIC(ctx, opts.endpoint, opts.hint, tlsConfig, &quic.Config{
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -106,17 +118,15 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 		MaxStreamReceiveWindow:         256 << 10,
 		InitialConnectionReceiveWindow: 256 << 10,
 		MaxConnectionReceiveWindow:     1 << 20,
+		HandshakeIdleTimeout:           quicHandshakeIdle,
 		MaxIdleTimeout:                 opts.idleTimeout,
 		KeepAlivePeriod:                opts.keepAlive,
+		TokenStore:                     opts.tokenStore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
 	}
-
-	stopCancellation := context.AfterFunc(ctx, func() {
-		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-	})
-	defer stopCancellation()
+	connection := qc.Conn
 	transport := http3.Transport{
 		EnableDatagrams:        true,
 		DisableCompression:     true,
@@ -125,73 +135,106 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 	client := transport.NewClientConn(connection)
 	select {
 	case <-ctx.Done():
+		_ = qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		return nil, ctx.Err()
 	case <-connection.Context().Done():
+		_ = qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		return nil, context.Cause(connection.Context())
 	case <-client.ReceivedSettings():
 		settings := client.Settings()
 		if !settings.EnableExtendedConnect || !settings.EnableDatagrams ||
 			!connection.ConnectionState().SupportsDatagrams.Remote {
+			_ = qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 			return nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 		}
 	}
-	stream, err := client.OpenRequestStream(ctx)
+	return &https3Pending{qc: qc, client: client, opts: opts, serverName: serverName, port: port}, nil
+}
+
+// abandon closes a connection that lost the race.
+func (p *https3Pending) abandon() {
+	_ = p.qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+}
+
+// authorize runs phase 2: the CONNECT-UDP request with Cuven-Client and the
+// relay's answer. A status other than 200 wraps ErrRelayRejected. On any
+// error the connection is closed.
+func (p *https3Pending) authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error) {
+	carrier, codec, err := p.connect(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
+		p.abandon()
+		return nil, nil, err
+	}
+	return carrier, codec, nil
+}
+
+func (p *https3Pending) connect(ctx context.Context) (*https3Carrier, *cuventransport.Codec, error) {
+	connection := p.qc.Conn
+	stopCancellation := context.AfterFunc(ctx, func() {
+		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+	})
+	defer stopCancellation()
+	stream, err := p.client.OpenRequestStream(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
 	}
 	tlsState := connection.ConnectionState().TLS
-	authorization, err := cuventransport.HTTPS3Authorization(opts.relayKey, tlsState)
+	authorization, err := cuventransport.HTTPS3Authorization(p.opts.relayKey, tlsState)
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
 	}
 	request := &http.Request{
 		Method: http.MethodConnect,
 		Proto:  cuventransport.ConnectUDPProtocol,
 		URL: &url.URL{
 			Scheme: "https",
-			Host:   net.JoinHostPort(serverName, endpointPort),
-			Path:   cuventransport.ConnectUDPPathForKey(opts.relayKey),
+			Host:   net.JoinHostPort(p.serverName, p.port),
+			Path:   cuventransport.ConnectUDPPathForKey(p.opts.relayKey),
 		},
 		Header: http.Header{
 			http3.CapsuleProtocolHeader: []string{cuventransport.ConnectUDPCapsuleValue},
 			"Authorization":             []string{authorization},
+			cuventransport.ClientHeader: []string{p.opts.client.Header()},
 			// quic-go sends "quic-go HTTP/3" unless the header is present;
 			// an empty value omits it.
 			"User-Agent": []string{""},
 		},
 	}
 	if err := stream.SendRequestHeader(request); err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w", err)
+	}
+	if response.StatusCode == http.StatusServiceUnavailable {
+		return nil, nil, errors.New("Cuven HTTPS/3 relay is busy")
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Cuven HTTPS/3 relay rejected CONNECT-UDP (HTTP %d)", response.StatusCode)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 relay rejected CONNECT-UDP (HTTP %d): %w", response.StatusCode, ErrRelayRejected)
 	}
 	if strings.TrimSpace(response.Header.Get(http3.CapsuleProtocolHeader)) != cuventransport.ConnectUDPCapsuleValue {
-		return nil, errors.New("Cuven HTTPS/3 relay did not negotiate the capsule protocol")
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 relay did not negotiate the capsule protocol: %w", ErrRelayRejected)
 	}
-	codec, err := cuventransport.NewHTTPS3Codec(opts.relayKey, tlsState, stream.StreamID())
+	codec, err := cuventransport.NewHTTPS3Codec(p.opts.relayKey, tlsState, stream.StreamID())
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
-	codec = codec.WithSizePolicy(opts.policy)
+	codec = codec.WithSizePolicy(p.opts.policy)
 	if !stopCancellation() {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 
 	liveCtx, cancel := context.WithCancel(connection.Context())
 	carrier := &https3Carrier{
-		socket: socket, conn: connection, stream: stream,
-		writer: newDatagramLimiter(stream, stream.StreamID()),
-		ctx:    liveCtx, cancel: cancel, incoming: make(chan []byte, packetQueueSize),
+		qc: p.qc, conn: connection, stream: stream,
+		writer:   newDatagramLimiter(stream, stream.StreamID()),
+		features: cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader)),
+		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, packetQueueSize),
 	}
-	keepOpen = true
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
-	return &relaySession{relayCarrier: carrier, codec: codec}, nil
+	return carrier, codec, nil
 }
 
 func (s *https3Carrier) receiveDatagrams() {
@@ -229,7 +272,9 @@ func (s *https3Carrier) enqueue(envelope []byte) {
 	}
 }
 
-func (s *https3Carrier) readPacket(_ []byte) ([]byte, error) {
+func (s *https3Carrier) kind() Carrier { return CarrierHTTPS3 }
+
+func (s *https3Carrier) readPacket() ([]byte, error) {
 	select {
 	case <-s.ctx.Done():
 		return nil, net.ErrClosed
@@ -247,25 +292,54 @@ func (s *https3Carrier) writePacket(packet []byte) error {
 	return cuventransport.SendConnectUDP(s.writer, packet)
 }
 
+// writeCover sends one QUIC DATAGRAM and never the capsule fallback; an
+// envelope that does not fit teaches the limiter the limit and is dropped.
+func (s *https3Carrier) writeCover(envelope []byte) bool {
+	if s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return false
+	}
+	var datagram [1 + cuventransport.MaxDatagramSize]byte
+	data := datagram[:1+copy(datagram[1:], envelope)]
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.writer.SendDatagram(data) == nil
+}
+
 func (s *https3Carrier) maxEnvelope() int {
 	return s.writer.maxEnvelope(time.Now())
 }
 
-func (s *https3Carrier) done() <-chan struct{} { return s.ctx.Done() }
+func (s *https3Carrier) stats() carrierStats {
+	stats := s.conn.ConnectionStats()
+	return carrierStats{
+		srtt: stats.SmoothedRTT, rttvar: stats.MeanDeviation, minRTT: stats.MinRTT,
+		packetsSent: stats.PacketsSent, packetsLost: stats.PacketsLost,
+		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
+		keyExchange: s.conn.ConnectionState().TLS.CurveID,
+	}
+}
 
 func (s *https3Carrier) packetsReceived() uint64 {
 	return s.conn.ConnectionStats().PacketsReceived
 }
 
-func (s *https3Carrier) localPort() uint16 {
-	return uint16(s.socket.LocalAddr().(*net.UDPAddr).Port)
+func (s *https3Carrier) relayFeatures() cuventransport.RelayFeatures { return s.features }
+
+func (s *https3Carrier) migrate(ctx context.Context, hint netpath.Hint) error {
+	if s.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	return s.qc.Migrate(ctx, hint)
 }
+
+func (s *https3Carrier) setWriteErrorHandler(f func()) { s.qc.OnWriteError(f) }
+
+func (s *https3Carrier) done() <-chan struct{} { return s.ctx.Done() }
 
 func (s *https3Carrier) Close() error {
 	s.close.Do(func() {
 		s.cancel()
-		_ = s.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-		_ = s.socket.Close()
+		_ = s.qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	return nil
 }

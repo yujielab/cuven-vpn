@@ -28,7 +28,9 @@ func TestHealthIntervalJitter(t *testing.T) {
 	}
 	if defaultHealth.timeout != 8*time.Second || defaultHealth.staleAfter != 200*time.Second ||
 		defaultHealth.quicIdle != 30*time.Second || defaultHealth.quicKeepAlive != 10*time.Second ||
-		defaultHealth.udpKeepAlive != 10*time.Second {
+		defaultHealth.udpKeepAlive != 10*time.Second || defaultHealth.outage != 20*time.Second ||
+		defaultHealth.upgradeAfter != 30*time.Second || defaultHealth.healthyAfter != 5*time.Minute ||
+		defaultHealth.throttleWindow != 10*time.Second {
 		t.Fatalf("unexpected default health limits %+v", defaultHealth)
 	}
 }
@@ -207,6 +209,8 @@ func TestRelayFailureClosesTunnel(t *testing.T) {
 			defer cancel()
 			health := defaultHealth
 			health.minInterval, health.maxInterval, health.timeout = 50*time.Millisecond, 100*time.Millisecond, 300*time.Millisecond
+			// The carrier manager reconnects for the outage budget first.
+			health.outage = time.Second
 			client, err := open(ctx, env.cfg, 1280, health)
 			if err != nil {
 				t.Fatal(err)
@@ -219,10 +223,10 @@ func TestRelayFailureClosesTunnel(t *testing.T) {
 				t.Fatal("tunnel stayed open after the relay stopped")
 			}
 			if https3 {
-				// The QUIC connection closes with the relay; the probe then
-				// fails to send or times out.
-				if client.failed() == nil {
-					t.Fatal("tunnel closed without a recorded health failure")
+				// The QUIC connection closes with the relay; reconnecting
+				// then fails until the outage budget is spent.
+				if err := client.failed(); !errors.Is(err, errRelayClosed) {
+					t.Fatalf("tunnel closed with %v, want %v", err, errRelayClosed)
 				}
 			} else if err := client.failed(); err == nil || !strings.Contains(err.Error(), "Cuven relay probe") {
 				t.Fatalf("tunnel closed with %v, want a probe timeout", err)
@@ -314,11 +318,12 @@ func TestCloseIsNotAHealthFailure(t *testing.T) {
 }
 
 // A relay path that dies silently, without a QUIC CONNECTION_CLOSE, as after
-// a network change, a crash or a dropped NAT mapping, closes the tunnel
-// within the QUIC idle timeout rather than at the next health check, so
-// ReadPacket, and with it the engine's ReadBatch, fails promptly. While the
-// path works, keep-alives hold an idle tunnel open and are counted as
-// packets received from the relay.
+// a network change, a crash or a dropped NAT mapping, ends the carrier within
+// the QUIC idle timeout rather than at the next health check. The carrier
+// manager then reconnects, and when that keeps failing for the outage budget
+// ReadPacket, and with it the engine's ReadBatch, fails. While the path
+// works, keep-alives hold an idle tunnel open and are counted as packets
+// received from the relay.
 func TestHTTPS3DeadPathClosesTunnel(t *testing.T) {
 	env := newTestEnv(t, true, 0)
 	path := startSniffer(t, env.relayAddr)
@@ -332,6 +337,7 @@ func TestHTTPS3DeadPathClosesTunnel(t *testing.T) {
 	// shorter idle timeout applies to both ends.
 	health.minInterval, health.maxInterval = time.Hour, time.Hour
 	health.quicIdle, health.quicKeepAlive = time.Second, 200*time.Millisecond
+	health.outage = time.Second
 	client, err := open(ctx, cfg, 1280, health)
 	if err != nil {
 		t.Fatal(err)
@@ -363,9 +369,10 @@ func TestHTTPS3DeadPathClosesTunnel(t *testing.T) {
 			t.Fatalf("ReadPacket returned %v", err)
 		}
 		// The timeout runs from the last packet received, or from the next
-		// keep-alive sent after it, plus scheduling delays under -race.
-		if elapsed > 3*health.quicIdle {
-			t.Fatalf("ReadPacket failed %v after the path died, want about %v", elapsed, health.quicIdle)
+		// keep-alive sent after it; the outage budget follows, plus
+		// scheduling delays under -race.
+		if want := health.quicIdle + health.outage; elapsed > 2*want {
+			t.Fatalf("ReadPacket failed %v after the path died, want about %v", elapsed, want)
 		}
 		t.Logf("ReadPacket failed %v after the path died: %v", elapsed.Round(time.Millisecond), err)
 	case <-ctx.Done():
