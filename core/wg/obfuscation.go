@@ -546,12 +546,6 @@ func laterOf(a, b time.Time) time.Time {
 	return b
 }
 
-// isWireGuardKeepalive reports whether msg is a WireGuard keepalive: transport
-// data without content.
-func isWireGuardKeepalive(msg []byte) bool {
-	return len(msg) == 32 && binary.LittleEndian.Uint32(msg[:4]) == 4
-}
-
 // isWireGuardTransport reports whether msg is WireGuard transport data with
 // content.
 func isWireGuardTransport(msg []byte) bool {

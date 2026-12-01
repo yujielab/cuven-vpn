@@ -23,8 +23,6 @@ const (
 	// maxDampersPerPeer bounds the takeover history as a multiple of
 	// MaxPeers.
 	maxDampersPerPeer = 4
-	// defaultCoverBytesPerSecond bounds all downstream cover together.
-	defaultCoverBytesPerSecond = 4_000_000
 )
 
 // Tests shorten these.
