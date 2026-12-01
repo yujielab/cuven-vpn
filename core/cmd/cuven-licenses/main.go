@@ -25,8 +25,9 @@ import (
 // mainModule is this repository's Go module; it is not a third-party component.
 const mainModule = "github.com/yujielab/cuven-vpn/core"
 
-// The packages gomobile links into the iOS framework: the bound package and the gobind runtime.
-var linkedPackages = []string{"./mobile", "golang.org/x/mobile/bind/seq"}
+// The packages gomobile links into the iOS frameworks: the bound packages (the tunnel's and the
+// app's device enrollment) and the gobind runtime.
+var linkedPackages = []string{"./mobile", "./mobileenroll", "golang.org/x/mobile/bind/seq"}
 
 // noAssertion is the SPDX value for a component whose license could not be classified with
 // certainty, for example when its files hold more than one license.

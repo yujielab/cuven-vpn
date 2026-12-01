@@ -10,6 +10,9 @@ import (
 
 // ServeHTTPSRelay owns udp and tcp (tcp may be nil: HTTP/3 only) and serves HTTP/3, the TCP
 // decoy and the TCP carrier with one hub: shared keys, MaxPeers slots, takeover and cover limits.
+// The keys come from cfg.KeyRing, which may be replaced while the relay serves, or else from
+// cfg.Key and cfg.Keys (up to MaxHTTPS3RelayKeys). The relay may hold no key when opts.Routes
+// is set; it then serves the routes and the decoy.
 //
 // HTTP/3 serves CONNECT-UDP on udp with quicTLS (see serveHTTP3). The TCP
 // listener serves, with tcpTLS, the HTTP/2 carrier unless
@@ -58,17 +61,19 @@ func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Conf
 	if cfg.Version != 0 && cfg.Version != Version3 {
 		return nil, errors.New("HTTPS/3 relay requires Cuven envelope version 3")
 	}
-	keys, err := applyRelayDefaults(&cfg)
-	if err != nil {
+	if err := httpsKeyRing(&cfg); err != nil {
 		return nil, err
+	}
+	if _, err := applyRelayDefaults(&cfg); err != nil {
+		return nil, err
+	}
+	if cfg.KeyRing.Len() == 0 && opts.Routes == nil {
+		return nil, errors.New("an HTTPS relay needs a relay key or an enrollment route")
 	}
 	if err := applyHTTPSDefaults(&opts, cfg); err != nil {
 		return nil, err
 	}
-	hub, err := newRelayHub(keys, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
-	if err != nil {
-		return nil, err
-	}
+	hub := newRelayHub(cfg.KeyRing, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
 	decoy, release, err := newDecoyHandler(opts)
 	if err != nil {
 		return nil, err
@@ -78,6 +83,33 @@ func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Conf
 		admission: newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
 		decoy:     decoy, releaseDecoy: release,
 	}, nil
+}
+
+// httpsKeyRing makes cfg.KeyRing hold the keys of an HTTPS relay: without a
+// ring it builds one from cfg.Key and cfg.Keys (up to MaxHTTPS3RelayKeys) and
+// clears them; with one, Key and Keys must be empty.
+func httpsKeyRing(cfg *RelayConfig) error {
+	if cfg.KeyRing != nil {
+		if cfg.Key != nil || len(cfg.Keys) != 0 {
+			return errors.New("a relay with a key ring takes no other keys")
+		}
+		return nil
+	}
+	keys, err := mergeKeys(cfg.Key, cfg.Keys, MaxHTTPS3RelayKeys)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, key := range keys {
+			clear(key)
+		}
+	}()
+	ring, err := NewKeyRing(keys)
+	if err != nil {
+		return err
+	}
+	cfg.Key, cfg.Keys, cfg.KeyRing = nil, nil, ring
+	return nil
 }
 
 // serve runs the HTTP/3 server and, with a TCP listener, the TCP server until
@@ -100,7 +132,7 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 			carrier = r.hub
 		}
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
-		go func() { results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.decoy, h3Port) }()
+		go func() { results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port) }()
 	}
 	err := <-results
 	cancel()

@@ -45,11 +45,15 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 		r.Header.Get(http3.CapsuleProtocolHeader) != ConnectUDPCapsuleValue {
 		return false
 	}
-	index, ok := h.h2Routes[r.URL.EscapedPath()]
+	entry := h.ring.lookupH2(r.URL.EscapedPath())
+	if entry == nil {
+		return false
+	}
+	key, ok := entry.copyKey()
 	if !ok {
 		return false
 	}
-	key := h.keys[index]
+	defer clear(key)
 	session := TLSSessionFromState(*r.TLS)
 	authorization, err := HTTPS2Authorization(key, session)
 	if err != nil || !hmac.Equal([]byte(authorization), []byte(r.Header.Get("Authorization"))) {
@@ -74,7 +78,13 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	client, valid, granted, relayHeader := h.negotiate(r.Header.Get(ClientHeader))
-	defer h.claim(index, client, valid, cancel)()
+	defer h.claim(entry, client, valid, cancel)()
+	leave, ok := h.join(entry, cancel)
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}
+	defer leave()
 	controller := http.NewResponseController(w)
 	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
 		return true

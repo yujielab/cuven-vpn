@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,11 +25,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuvenenroll"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"golang.org/x/crypto/acme"
 )
 
 const (
+	// maxRelayKeys bounds the keys of a raw UDP relay; an HTTPS relay takes
+	// cuventransport.MaxHTTPS3RelayKeys.
 	maxRelayKeys    = 32
 	maxKeyFileSize  = 64 << 10
 	credentialName  = "cuven-relay-key"
@@ -41,6 +46,32 @@ const (
 	defaultCoverMbps = 32
 	maxCoverMbps     = 10000
 )
+
+// The relay's limits (§7.2).
+const (
+	// defaultHTTPSPeers and defaultRawPeers replace -max-peers 0.
+	defaultHTTPSPeers = 512
+	defaultRawPeers   = 64
+	// maxPeerLimit bounds -max-peers, -max-peers-per-ip and
+	// -max-sessions-per-key.
+	maxPeerLimit = 1024
+	// defaultPeersPerIP is the default of -max-peers-per-ip.
+	defaultPeersPerIP = 16
+	// defaultEnrollSocket is the helper's socket (cuven-enroll.socket).
+	defaultEnrollSocket = "/run/cuven-enroll.sock"
+	// helperTimeout bounds one call of the enrollment helper.
+	helperTimeout = 3 * time.Second
+)
+
+// hangups receives SIGHUP from the first moment on, in every mode: Go's
+// default action for SIGHUP is to exit, which systemd counts as a clean exit
+// (C A2). Serve mode reloads its keys on it; other modes drop it.
+var hangups = make(chan os.Signal, 1)
+
+func init() { notifyHangups() }
+
+// notifyHangups routes SIGHUP to hangups.
+func notifyHangups() { signal.Notify(hangups, syscall.SIGHUP) }
 
 // Modes other than serving, selected by the flag of the same name.
 const (
@@ -80,6 +111,12 @@ type relayOptions struct {
 	tcpDecoySet   bool
 	keyFile       string
 	generateKey   bool
+
+	enrollKeyFile        string
+	enrollSocket         string
+	enrollSocketSet      bool
+	maxSessionsPerKey    int
+	maxSessionsPerKeySet bool
 
 	tcpCarrier       bool
 	tcpCarrierSet    bool
@@ -121,6 +158,7 @@ func (l *stringList) Set(value string) error {
 }
 
 func main() {
+	notifyHangups()
 	opts, err := parseFlags(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return
@@ -157,8 +195,11 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.SetOutput(output)
 	flags.StringVar(&opts.listen, "listen", ":51821", "UDP listen address; with -tcp-decoy also the TCP address")
 	flags.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
-	flags.IntVar(&opts.maxPeers, "max-peers", 64, "maximum concurrent upstream sessions")
-	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", 4, "maximum concurrent sessions or HTTPS/3 connections per IPv4 address or IPv6 /64")
+	flags.IntVar(&opts.maxPeers, "max-peers", 0, "maximum concurrent upstream sessions, 1 to 1024; 0 selects 512 with -https3 and 64 without")
+	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", defaultPeersPerIP,
+		"maximum concurrent sessions or HTTPS/3 connections per IPv4 address or IPv6 /64, 1 to 1024")
+	flags.IntVar(&opts.maxSessionsPerKey, "max-sessions-per-key", 0,
+		"with -https3, maximum concurrent sessions per relay key, 0 (unlimited) to 1024; a new session ends the key's oldest")
 	flags.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")
 	flags.IntVar(&opts.version, "envelope-version", int(cuventransport.Version3),
 		"envelope version; 1 and 2 are deprecated and allowed only for raw UDP serving old clients")
@@ -174,7 +215,12 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 		"with -https3, the highest traffic obfuscation level granted to clients, 0 (none) to 2")
 	flags.IntVar(&opts.coverMaxMbps, "cover-max-mbps", defaultCoverMbps,
 		"with -https3, the limit of all downstream cover traffic together, in Mbit/s (1 to 10000)")
-	flags.StringVar(&opts.keyFile, "key-file", "", "file with one standard base64 relay key per line (mode 0600 or stricter)")
+	flags.StringVar(&opts.keyFile, "key-file", "",
+		"file with one standard base64 relay key per line (mode 0600 or stricter, or 0640 when owned by root)")
+	flags.StringVar(&opts.enrollKeyFile, "enroll-key-file", "",
+		"with -https3, file with the relay keys of multi-device codes, in the -key-file format, for device enrollment")
+	flags.StringVar(&opts.enrollSocket, "enroll-socket", defaultEnrollSocket,
+		"with -enroll-key-file, the socket of the device enrollment helper")
 	flags.BoolVar(&opts.generateKey, modeGenerateKey, false, "print a new random relay key and exit")
 
 	flags.StringVar(&opts.acmeDomain, "acme-domain", "", "with -https3, get the certificate for this domain from an ACME CA "+
@@ -254,6 +300,10 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 			opts.coverMaxMbpsSet = true
 		case "acme-directory":
 			opts.acmeDirectorySet = true
+		case "enroll-socket":
+			opts.enrollSocketSet = true
+		case "max-sessions-per-key":
+			opts.maxSessionsPerKeySet = true
 		}
 		if err != nil {
 			return
@@ -316,6 +366,34 @@ func run(ctx context.Context, opts relayOptions) error {
 		if opts.coverMaxLevelSet || opts.coverMaxMbpsSet {
 			return errors.New("-cover-max-level and -cover-max-mbps require -https3")
 		}
+		if opts.enrollKeyFile != "" {
+			return errors.New("-enroll-key-file requires -https3")
+		}
+		if opts.maxSessionsPerKeySet {
+			return errors.New("-max-sessions-per-key requires -https3")
+		}
+	}
+	if opts.enrollSocketSet && opts.enrollKeyFile == "" {
+		return errors.New("-enroll-socket requires -enroll-key-file")
+	}
+	if opts.enrollKeyFile != "" && !filepath.IsAbs(opts.enrollSocket) {
+		return errors.New("-enroll-socket must be an absolute path")
+	}
+	maxPeers := opts.maxPeers
+	if maxPeers == 0 {
+		maxPeers = defaultRawPeers
+		if opts.https3 {
+			maxPeers = defaultHTTPSPeers
+		}
+	}
+	if maxPeers < 1 || maxPeers > maxPeerLimit {
+		return fmt.Errorf("-max-peers must be between 1 and %d, or 0 for the default", maxPeerLimit)
+	}
+	if opts.maxPeersPerIP < 1 || opts.maxPeersPerIP > maxPeerLimit {
+		return fmt.Errorf("-max-peers-per-ip must be between 1 and %d", maxPeerLimit)
+	}
+	if opts.maxSessionsPerKey < 0 || opts.maxSessionsPerKey > maxPeerLimit {
+		return fmt.Errorf("-max-sessions-per-key must be between 0 and %d", maxPeerLimit)
 	}
 	// Only an explicit -tcp-carrier fails without the decoy, so the default
 	// never stops a relay started with -tcp-decoy=false.
@@ -345,15 +423,15 @@ func run(ctx context.Context, opts relayOptions) error {
 		}
 	}
 
-	keys, err := loadRelayKeys(opts.keyFile, os.Getenv(keyEnvironment), os.Getenv(credentialsDirs))
+	sources := keySources{
+		keyFile: opts.keyFile, enrollKeyFile: opts.enrollKeyFile, environment: os.Getenv(keyEnvironment),
+		credentialsDir: os.Getenv(credentialsDirs), https: opts.https3,
+	}
+	set, err := loadRelayKeys(sources)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for _, key := range keys {
-			clear(key)
-		}
-	}()
+	defer set.clear()
 	upstream, err := netip.ParseAddrPort(opts.upstream)
 	if err != nil || !upstream.Addr().Unmap().IsLoopback() || upstream.Port() == 0 {
 		return errors.New("-upstream requires a loopback IP address and port")
@@ -368,7 +446,7 @@ func run(ctx context.Context, opts relayOptions) error {
 	}
 
 	config := cuventransport.RelayConfig{
-		Keys: keys, Upstream: upstream, MaxPeers: opts.maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
+		Upstream: upstream, MaxPeers: maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
 		IdleTimeout: opts.idle, Version: cuventransport.Version(version),
 	}
 	if !opts.https3 {
@@ -377,14 +455,35 @@ func run(ctx context.Context, opts relayOptions) error {
 				"a cleartext marker; use it only until old clients are upgraded", version)
 		}
 		log.Printf("Cuven WireGuard relay listening on %s using raw UDP, envelope version %d and %d key(s)",
-			conn.LocalAddr(), version, len(keys))
+			conn.LocalAddr(), version, len(set.relay))
+		config.Keys = set.relay
+		notifyReady()
 		return cuventransport.ServeRelay(ctx, conn, config)
 	}
 
+	ring, err := cuventransport.NewKeyRing(set.relay)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	config.KeyRing, config.MaxSessionsPerKey = ring, opts.maxSessionsPerKey
 	https3 := cuventransport.HTTPS3Options{
 		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
 		CoverBytesPerSecond: opts.coverMaxMbps * 1_000_000 / 8,
+	}
+	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
+	if opts.enrollKeyFile != "" {
+		router, err := cuvenenroll.NewRouter(set.enroll, cuvenenroll.RouterOptions{
+			Helper: cuvenenroll.UnixHelper{Path: opts.enrollSocket, Timeout: helperTimeout},
+			Reload: reloader.reload,
+		})
+		if err != nil {
+			conn.Close()
+			return err
+		}
+		reloader.router = router
+		https3.Routes = router
 	}
 	udpPort := conn.LocalAddr().(*net.UDPAddr).Port
 	var tcp net.Listener
@@ -400,12 +499,15 @@ func run(ctx context.Context, opts relayOptions) error {
 			return fmt.Errorf("-tcp-decoy: %w", err)
 		}
 	}
-	log.Printf("Cuven WireGuard relay listening on %s using HTTPS/3, envelope version 3 and %d key(s)", conn.LocalAddr(), len(keys))
+	log.Printf("Cuven WireGuard relay listening on %s using HTTPS/3, envelope version 3 and %d key(s)", conn.LocalAddr(), len(set.relay))
 	if tcp != nil {
 		log.Printf("HTTPS decoy listening on TCP %s", tcp.Addr())
 		if opts.tcpCarrier {
 			log.Printf("Cuven TCP carrier (HTTP/2) served on the same TCP port")
 		}
+	}
+	if opts.enrollKeyFile != "" {
+		log.Printf("device enrollment enabled for %d code(s)", len(set.enroll))
 	}
 	log.Printf("Traffic obfuscation: cover level up to %d, at most %d Mbit/s of cover in total", opts.coverMaxLevel, opts.coverMaxMbps)
 	ctx, cancel := context.WithCancel(ctx)
@@ -415,83 +517,233 @@ func run(ctx context.Context, opts relayOptions) error {
 		// responder while the certificate is requested.
 		go certificates.prepare(ctx)
 	}
+	// Keys are loaded, the listeners are bound and the reload loop runs:
+	// systemd may deliver reloads from now on.
+	reloader.started(set)
+	go reloader.serveHangups(ctx, hangups)
+	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }
 
-// loadRelayKeys merges the keys from the environment, a key file and a
-// systemd credential. Error messages never contain key material.
-func loadRelayKeys(keyFile, environment, credentialsDir string) ([][]byte, error) {
+// notifyReady tells systemd that the relay serves (Type=notify).
+func notifyReady() {
+	if err := sdNotify("READY=1"); err != nil {
+		log.Printf("cannot notify systemd: %v", err)
+	}
+}
+
+// keySources are where the relay's keys come from.
+type keySources struct {
+	keyFile        string // -key-file, or "".
+	enrollKeyFile  string // -enroll-key-file, or "".
+	environment    string // $CUVEN_RELAY_KEY, or "".
+	credentialsDir string // $CREDENTIALS_DIRECTORY, or "".
+	// https allows MaxHTTPS3RelayKeys relay keys, and none when there is
+	// an enrollment code.
+	https bool
+}
+
+// keySet is one load of the relay's keys.
+type keySet struct {
+	relay  [][]byte // Distinct relay keys.
+	enroll [][]byte // Distinct code relay keys.
+	// The SHA-256 of each file's contents in lowercase hex, or "-" when
+	// the file is not used or could not be read.
+	relayDigest, enrollDigest string
+}
+
+func (s keySet) clear() {
+	for _, key := range append(s.relay, s.enroll...) {
+		clear(key)
+	}
+}
+
+// The stages at which loading keys fails, as the reload status names them.
+const (
+	stageRead      = "read"
+	stageParse     = "parse"
+	stageLimit     = "limit"
+	stageDuplicate = "duplicate"
+	stageEmpty     = "empty"
+)
+
+// loadError is an error of loading keys with its stage.
+type loadError struct {
+	stage string
+	err   error
+}
+
+func (e *loadError) Error() string { return e.err.Error() }
+
+func (e *loadError) Unwrap() error { return e.err }
+
+func stageError(stage string, err error) error { return &loadError{stage: stage, err: err} }
+
+// stageOf returns the stage of a loading error; an error without one failed
+// reading.
+func stageOf(err error) string {
+	if e, ok := errors.AsType[*loadError](err); ok {
+		return e.stage
+	}
+	return stageRead
+}
+
+// prefixed adds context to a loading error and keeps its stage.
+func prefixed(prefix string, err error) error {
+	return stageError(stageOf(err), fmt.Errorf("%s: %w", prefix, err))
+}
+
+// The permission rules of key files (C A13).
+var (
+	// keyFileRule: no group write or execute and nothing for others; group
+	// read only for a file owned by root (root:cuven-relay 0640).
+	keyFileRule = permissionRule{forbidden: 0o037, groupReadNeedsRoot: true}
+	// credentialRule: systemd shows credentials as group-readable when it
+	// grants access with an ACL, so only access by others is refused.
+	credentialRule = permissionRule{forbidden: 0o007}
+)
+
+// permissionRule is what readKeyFile accepts of a file's mode and owner.
+type permissionRule struct {
+	forbidden          fs.FileMode
+	groupReadNeedsRoot bool
+}
+
+// fileOwner returns the owner of a file; tests replace it.
+var fileOwner = func(info fs.FileInfo) (uint32, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return stat.Uid, true
+}
+
+// loadRelayKeys merges the relay keys from the environment, a key file and a
+// systemd credential, and reads the enrollment keys (§7.2). Error messages
+// never contain key material; their stage is told by stageOf.
+func loadRelayKeys(src keySources) (keySet, error) {
+	set := keySet{relayDigest: "-", enrollDigest: "-"}
+	fail := func(err error) (keySet, error) {
+		set.clear()
+		set.relay, set.enroll = nil, nil
+		return set, err
+	}
+	limit := maxRelayKeys
+	if src.https {
+		limit = cuventransport.MaxHTTPS3RelayKeys
+	}
 	var keys [][]byte
-	if environment != "" {
-		key, err := decodeRelayKey([]byte(environment))
+	if src.environment != "" {
+		key, err := decodeRelayKey([]byte(src.environment))
 		if err != nil {
-			return nil, errors.New(keyEnvironment + " must contain a 32-byte nonzero key in standard base64")
+			return fail(stageError(stageParse, errors.New(keyEnvironment+" must contain a 32-byte nonzero key in standard base64")))
 		}
 		keys = append(keys, key)
 	}
-	if keyFile != "" {
-		fileKeys, err := readKeyFile(keyFile, 0o077)
+	if src.keyFile != "" {
+		fileKeys, digest, err := readKeyFile(src.keyFile, keyFileRule, limit)
+		set.relayDigest = digest
 		if err != nil {
-			return nil, fmt.Errorf("-key-file: %w", err)
+			return fail(prefixed("-key-file", err))
 		}
 		keys = append(keys, fileKeys...)
 	}
-	if credentialsDir != "" {
-		// systemd shows credentials as group-readable when it grants access
-		// with an ACL, so only access by others is refused here.
-		credentialKeys, err := readKeyFile(filepath.Join(credentialsDir, credentialName), 0o007)
+	if src.credentialsDir != "" {
+		credentialKeys, _, err := readKeyFile(filepath.Join(src.credentialsDir, credentialName), credentialRule, limit)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("credential %s: %w", credentialName, err)
+			return fail(prefixed("credential "+credentialName, err))
 		}
 		keys = append(keys, credentialKeys...)
 	}
-	var unique [][]byte
-	for _, key := range keys {
-		duplicate := false
-		for _, existing := range unique {
-			duplicate = duplicate || bytes.Equal(existing, key)
+	set.relay = distinctKeys(keys)
+	if len(set.relay) > limit {
+		return fail(stageError(stageLimit, fmt.Errorf("at most %d relay keys are supported", limit)))
+	}
+	if src.enrollKeyFile != "" {
+		codes, digest, err := readKeyFile(src.enrollKeyFile, keyFileRule, cuvenenroll.MaxCodes)
+		set.enrollDigest = digest
+		if err != nil {
+			return fail(prefixed("-enroll-key-file", err))
 		}
-		if !duplicate {
-			unique = append(unique, key)
+		set.enroll = distinctKeys(codes)
+	}
+	for _, code := range set.enroll {
+		if slices.ContainsFunc(set.relay, func(key []byte) bool { return bytes.Equal(key, code) }) {
+			return fail(stageError(stageDuplicate, errors.New("a key is both a relay key and an enrollment key")))
 		}
 	}
-	if len(unique) == 0 {
-		return nil, errors.New("no relay key: set " + keyEnvironment + ", use -key-file or provide the " + credentialName + " credential")
+	switch {
+	case len(set.relay) != 0:
+	case src.enrollKeyFile != "" && len(set.enroll) != 0:
+		if !src.https {
+			return fail(stageError(stageEmpty, errors.New("device enrollment requires -https3")))
+		}
+	case src.enrollKeyFile != "":
+		return fail(stageError(stageEmpty, errors.New("no relay key and no enrollment code")))
+	default:
+		return fail(stageError(stageEmpty, errors.New("no relay key: set "+keyEnvironment+", use -key-file or provide the "+credentialName+" credential")))
 	}
-	if len(unique) > maxRelayKeys {
-		return nil, fmt.Errorf("at most %d relay keys are supported", maxRelayKeys)
-	}
-	return unique, nil
+	return set, nil
 }
 
-// readKeyFile reads one base64 key per line. Blank lines and text after '#'
-// are ignored. Files with any permission bit in forbidden are refused.
-func readKeyFile(path string, forbidden fs.FileMode) ([][]byte, error) {
+// distinctKeys returns keys without repeats; it clears the repeats.
+func distinctKeys(keys [][]byte) [][]byte {
+	var unique [][]byte
+	for _, key := range keys {
+		if slices.ContainsFunc(unique, func(existing []byte) bool { return bytes.Equal(existing, key) }) {
+			clear(key)
+			continue
+		}
+		unique = append(unique, key)
+	}
+	return unique
+}
+
+// readKeyFile reads one base64 key per line, at most limit keys, and returns
+// them with the SHA-256 of the file's contents in hex ("-" when it was not
+// read). Blank lines and text after '#' are ignored; a file without keys is
+// valid. The file must be a regular file of at most 64 KiB that rule
+// accepts.
+func readKeyFile(path string, rule permissionRule, limit int) ([][]byte, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, "-", err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return nil, "-", err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("key file must be a regular file")
+		return nil, "-", errors.New("key file must be a regular file")
 	}
-	if info.Mode().Perm()&forbidden != 0 {
-		return nil, fmt.Errorf("key file mode %04o allows access by group or others; restrict it, for example with chmod 600",
-			info.Mode().Perm())
+	mode := info.Mode().Perm()
+	if mode&rule.forbidden != 0 {
+		return nil, "-", fmt.Errorf("key file mode %04o allows access by group or others; restrict it, for example with chmod 600", mode)
+	}
+	if rule.groupReadNeedsRoot && mode&0o040 != 0 {
+		if owner, ok := fileOwner(info); !ok || owner != 0 {
+			return nil, "-", fmt.Errorf("key file mode %04o allows access by group or others, which only a file owned by root may; "+
+				"restrict it, for example with chmod 600", mode)
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxKeyFileSize+1))
 	defer clear(data)
 	if err != nil {
-		return nil, err
+		return nil, "-", err
 	}
 	if len(data) > maxKeyFileSize {
-		return nil, errors.New("key file is too large")
+		return nil, "-", errors.New("key file is too large")
 	}
+	digest := sha256.Sum256(data)
+	hexDigest := hex.EncodeToString(digest[:])
 	var keys [][]byte
+	fail := func(err error) ([][]byte, string, error) {
+		for _, key := range keys {
+			clear(key)
+		}
+		return nil, hexDigest, err
+	}
 	number := 0
 	for line := range bytes.Lines(data) {
 		number++
@@ -504,17 +756,14 @@ func readKeyFile(path string, forbidden fs.FileMode) ([][]byte, error) {
 		}
 		key, err := decodeRelayKey(line)
 		if err != nil {
-			return nil, fmt.Errorf("line %d is not a 32-byte nonzero key in standard base64", number)
+			return fail(stageError(stageParse, fmt.Errorf("line %d is not a 32-byte nonzero key in standard base64", number)))
 		}
 		keys = append(keys, key)
-		if len(keys) > maxRelayKeys {
-			return nil, fmt.Errorf("key file holds more than %d keys", maxRelayKeys)
+		if len(keys) > limit {
+			return fail(stageError(stageLimit, fmt.Errorf("key file holds more than %d keys", limit)))
 		}
 	}
-	if len(keys) == 0 {
-		return nil, errors.New("key file holds no keys")
-	}
-	return keys, nil
+	return keys, hexDigest, nil
 }
 
 // decodeRelayKey decodes a 32-byte nonzero key in standard base64, with or
