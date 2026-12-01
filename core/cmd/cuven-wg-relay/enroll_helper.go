@@ -1,9 +1,156 @@
 package main
 
-import "errors"
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuvenenroll"
+	"github.com/yujielab/cuven-vpn/core/cuvenenroll/store"
+)
+
+// The time limits of the helper (§8.3).
+const (
+	helperReadTimeout = 5 * time.Second
+	helperLockWait    = 2 * time.Second
+	helperDeadline    = 15 * time.Second
+	helperFrame       = 4096
+)
+
+// helperEnv is what one helper connection depends on.
+type helperEnv struct {
+	paths store.Paths
+	wg    store.WireGuard
+	now   func() time.Time
+	// allowUID reports whether a peer uid may use the helper.
+	allowUID func(uid uint32) bool
+	// journal receives one line per request: names and counts only.
+	journal io.Writer
+}
 
 // runEnrollHelper serves one connection of the socket-activated enrollment
 // helper on stdin and stdout (-enroll-helper, §8.3).
 func runEnrollHelper() error {
-	return errors.New("not implemented")
+	// The journal adds the time.
+	log.SetFlags(0)
+	conn, err := net.FileConn(os.Stdin)
+	if err != nil {
+		return errors.New("-enroll-helper: standard input is not a socket; systemd starts it from cuven-enroll.socket")
+	}
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		conn.Close()
+		return errors.New("-enroll-helper: standard input is not a Unix socket")
+	}
+	paths := store.Paths{}
+	return serveHelper(context.Background(), unixConn, helperEnv{
+		paths: paths,
+		wg:    store.ExecWireGuard(store.FindWireGuard(false)),
+		now:   time.Now,
+		allowUID: func(uid uint32) bool {
+			if uid == 0 {
+				return true
+			}
+			relay, ok := paths.RelayUID()
+			return ok && uid == uint32(relay)
+		},
+		journal: os.Stderr,
+	})
+}
+
+// serveHelper answers one request on conn. It returns an error, which makes
+// the process exit 1, only for a refused peer or an internal failure; every
+// refusal of a request is an answer.
+func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
+	defer conn.Close()
+	uid, err := store.PeerUID(conn)
+	if err != nil {
+		return fmt.Errorf("-enroll-helper: %w", err)
+	}
+	if !env.allowUID(uid) {
+		return fmt.Errorf("-enroll-helper: refused a connection from uid %d", uid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, helperDeadline)
+	defer cancel()
+	if err := conn.SetReadDeadline(time.Now().Add(helperReadTimeout)); err != nil {
+		return err
+	}
+	frame, readErr := readHelperFrame(conn)
+	defer clear(frame)
+
+	resp := cuvenenroll.HelperResponse{Error: cuvenenroll.ErrBadRequest}
+	var info store.EnrollInfo
+	if readErr == nil {
+		req, err := cuvenenroll.DecodeHelperRequest(frame)
+		if err == nil {
+			s := store.Open(env.paths, env.wg, env.now)
+			if unlock, err := s.Lock(ctx, helperLockWait); err != nil {
+				resp.Error = cuvenenroll.ErrBusy
+				info.Err = err
+			} else {
+				resp, info = s.EnrollWithInfo(ctx, req)
+				unlock()
+			}
+			clear(req.X)
+		}
+	}
+	answer, err := cuvenenroll.EncodeHelperResponse(resp)
+	if err != nil {
+		return errors.New("-enroll-helper: could not encode the answer")
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(helperReadTimeout)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(answer); err != nil {
+		return errors.New("-enroll-helper: could not send the answer")
+	}
+	fmt.Fprintln(env.journal, journalLine(resp, info))
+	return nil
+}
+
+// journalLine describes an answer with names and counts only.
+func journalLine(resp cuvenenroll.HelperResponse, info store.EnrollInfo) string {
+	switch {
+	case resp.OK && resp.New:
+		return fmt.Sprintf("device %s joined code %s (%d of %d)", info.Device, info.Code, info.Used, info.Max)
+	case resp.OK:
+		return fmt.Sprintf("device %s of code %s registered again", info.Device, info.Code)
+	}
+	line := "enrollment refused: " + string(resp.Error)
+	if info.Code != "" {
+		line = fmt.Sprintf("enrollment for code %s refused: %s", info.Code, resp.Error)
+	}
+	if info.Err != nil {
+		line += " (" + info.Err.Error() + ")"
+	}
+	return line
+}
+
+var errHelperFrame = errors.New("malformed request")
+
+// readHelperFrame reads one line of at most 4096 bytes, "\n" included.
+func readHelperFrame(conn net.Conn) ([]byte, error) {
+	buffer := make([]byte, helperFrame)
+	n := 0
+	for {
+		read, err := conn.Read(buffer[n:])
+		n += read
+		if end := bytes.IndexByte(buffer[:n], '\n'); end >= 0 {
+			if end != n-1 {
+				clear(buffer)
+				return nil, errHelperFrame
+			}
+			return buffer[:n], nil
+		}
+		if err != nil || n == len(buffer) {
+			clear(buffer)
+			return nil, errHelperFrame
+		}
+	}
 }

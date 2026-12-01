@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# One-click installer for a Cuven WG server: kernel WireGuard (interface
-# wg-cuven) behind cuven-wg-relay in HTTPS/3 mode. It adds a first client and
-# prints its QR code. Run it as root on Debian 11-13 or Ubuntu 20.04-24.04
+# One-click installer for a Cuven Solomon server: kernel WireGuard (interface
+# wg-cuven) behind cuven-wg-relay in HTTPS/3 mode. It adds a first
+# multi-device code and prints its QR code. Run it as root on Debian 11-13 or
+# Ubuntu 20.04-24.04
 # (RHEL-family systems with dnf are best effort), amd64 or arm64:
 #
 #   curl -fsSL https://github.com/@CUVEN_REPO@/releases/latest/download/cuven-install.sh | sudo bash -s -- [options]
 #
 # Run it with --help for the options. Running it again upgrades the binaries
-# and keeps the server keys, the certificate and the clients.
+# and keeps the server keys, the certificate, the codes and the clients.
 set -euo pipefail
 
 # The release workflow substitutes these two values.
@@ -44,7 +45,16 @@ export PATH LC_ALL=C
     TLS_KEY=$TLS_DIR/key.pem
     WG_DIR=$ROOT/etc/wireguard
     WG_CONF=$WG_DIR/wg-cuven.conf
+    CODES=$CONF_DIR/codes
+    ENROLL_KEYS=$CONF_DIR/enroll-keys
+    REVOKED=$CONF_DIR/revoked
+    LOCK_FILE=$CONF_DIR/lock
+    TXN_DIR=$CONF_DIR/.txn
+    WG_TXN_DIR=$WG_DIR/.cuven-txn
     UNIT_FILE=$ROOT/etc/systemd/system/cuven-relay.service
+    ENROLL_SOCKET_FILE=$ROOT/etc/systemd/system/cuven-enroll.socket
+    ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
+    WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
     STATE_DIR=$ROOT/var/lib/cuven-relay
     RUN_DIR=$ROOT/run
@@ -54,9 +64,14 @@ export PATH LC_ALL=C
     RELAY_USER=cuven-relay
     RELAY_UNIT=cuven-relay.service
     WG_UNIT=wg-quick@wg-cuven.service
+    ENROLL_UNIT=cuven-enroll.socket
     NET4=10.66.66
     NET6=fd66:66:
-    MAX_RELAY_KEYS=32
+    # The relay accepts 256 keys over HTTPS; hosts 2-254 give 253 clients
+    # and devices; a server holds at most 64 multi-device codes.
+    MAX_RELAY_KEYS=256
+    MAX_CLIENTS=253
+    MAX_CODES=64
 }
 
 log() { printf '%s\n' "$*" >&2; }
@@ -67,6 +82,20 @@ die() {
 }
 
 valid_name() { [[ $1 =~ ^[A-Za-z0-9._-]{1,32}$ ]]; }
+
+# valid_code_name accepts a multi-device code name. It holds no '.', so the
+# name of a device (<code>.<n>) splits unambiguously.
+valid_code_name() { [[ $1 =~ ^[A-Za-z0-9_-]{1,24}$ ]]; }
+
+# valid_devices accepts a device limit of a code: 1 to 253.
+valid_devices() { [[ $1 =~ ^[1-9][0-9]{0,2}$ ]] && (($1 <= MAX_CLIENTS)); }
+
+# valid_expires accepts a new-device window: 1h-8760h, 1d-365d or never.
+valid_expires() {
+    [[ $1 == never ]] && return 0
+    [[ $1 =~ ^([1-9][0-9]{0,3})h$ ]] && ((BASH_REMATCH[1] <= 8760)) && return 0
+    [[ $1 =~ ^([1-9][0-9]{0,2})d$ ]] && ((BASH_REMATCH[1] <= 365))
+}
 
 valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (($1 <= 65535)); }
 
@@ -193,6 +222,22 @@ count_relay_keys() {
     awk '{ sub(/#.*/, ""); if ($0 ~ /[^ \t\r]/) n++ } END { print n + 0 }' "$RELAY_KEYS"
 }
 
+# count_codes prints the number of multi-device codes.
+count_codes() {
+    [[ -f $CODES ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk -F '\t' '$0 !~ /^#/ && NF >= 7 { n++ } END { print n + 0 }' "$CODES"
+}
+
+# name_taken succeeds when a client, a code or the code of a device has the
+# name: codes and clients share one namespace.
+name_taken() {
+    { cat -- "$CLIENTS" "$CODES" 2>/dev/null || true; } |
+        awk -F '\t' -v name="$1" '!/^#/ && ($1 == name || $6 == name) { found = 1 } END { exit !found }'
+}
+
 # client_count prints the number of clients in the client list.
 client_count() {
     [[ -f $CLIENTS ]] || {
@@ -232,9 +277,10 @@ usage() {
     cat <<'EOF'
 Usage: cuven-install.sh [options]
 
-Installs a Cuven WG server: kernel WireGuard (interface wg-cuven, UDP 51820
-on loopback only) behind cuven-wg-relay in HTTPS/3 mode on UDP and TCP 443,
-adds a first client and prints its QR code. Run it as root.
+Installs a Cuven Solomon server: kernel WireGuard (interface wg-cuven, UDP
+51820 on loopback only) behind cuven-wg-relay in HTTPS/3 mode on UDP and TCP
+443, adds a first multi-device code and prints its QR code: every device that
+scans it with Cuven Solomon registers its own keys. Run it as root.
 
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
@@ -247,20 +293,27 @@ Options:
                     (default: detected)
   --port N          relay port (default 443; not 51820; must be 443 with
                     --domain)
-  --name NAME       name of the first client (default iphone)
+  --name NAME       name of the first code (default home; 1 to 24 characters
+                    from A-Z a-z 0-9 _ -), or with --single-device of the
+                    first client (default iphone)
+  --devices N       device limit of the first code (1 to 253, default 5)
+  --expires DUR     how long new devices can join the first code: 1h to
+                    8760h, 1d to 365d or never (default 7d)
+  --single-device   add a single-device client instead of a code
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
   --cuvenctl PATH   install this cuvenctl script instead of downloading
   --yes             do not ask for confirmation
   -h, --help        show this help
 
-Omitted options keep the values of a previous installation.
-Manage clients afterwards with cuvenctl (cuvenctl help).
+Omitted options keep the values of a previous installation. An upgrade adds
+no code or client unless --name names a new one.
+Manage codes and clients afterwards with cuvenctl (cuvenctl help).
 EOF
 }
 
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
-OPT_BINARY='' OPT_CUVENCTL='' ASSUME_YES=0
+OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 
 parse_args() {
     local option value
@@ -272,14 +325,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -291,10 +344,13 @@ parse_args() {
         --version) OPT_VERSION=$value ;;
         --binary) OPT_BINARY=$value ;;
         --cuvenctl) OPT_CUVENCTL=$value ;;
-        --no-domain | --yes | -h | --help)
+        --devices) OPT_DEVICES=$value ;;
+        --expires) OPT_EXPIRES=$value ;;
+        --no-domain | --single-device | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
+            --single-device) OPT_SINGLE=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -314,8 +370,16 @@ parse_args() {
         usage_error "--host must be a numeric IPv4 or IPv6 address without brackets"
     [[ -z $OPT_PORT ]] || valid_port "$OPT_PORT" || usage_error "--port must be a number from 1 to 65535"
     [[ $OPT_PORT != "$WG_PORT" ]] || usage_error "--port cannot be $WG_PORT: WireGuard uses UDP $WG_PORT on the server"
-    [[ -z $OPT_NAME ]] || valid_name "$OPT_NAME" ||
-        usage_error "--name must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+    if ((OPT_SINGLE)); then
+        [[ -z $OPT_NAME ]] || valid_name "$OPT_NAME" ||
+            usage_error "--name must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+        [[ -z $OPT_DEVICES && -z $OPT_EXPIRES ]] || usage_error "--devices and --expires cannot be used with --single-device"
+    else
+        [[ -z $OPT_NAME ]] || valid_code_name "$OPT_NAME" ||
+            usage_error "--name must be 1 to 24 characters from A-Z a-z 0-9 _ - (a code name)"
+    fi
+    [[ -z $OPT_DEVICES ]] || valid_devices "$OPT_DEVICES" || usage_error "--devices must be a number from 1 to $MAX_CLIENTS"
+    [[ -z $OPT_EXPIRES ]] || valid_expires "$OPT_EXPIRES" || usage_error "--expires must be 1h to 8760h, 1d to 365d or never"
     [[ -z $OPT_VERSION ]] || valid_version "$OPT_VERSION" || usage_error "--version must look like v1.2.3"
     [[ -z $OPT_BINARY || -f $OPT_BINARY ]] || usage_error "--binary: $OPT_BINARY is not a file"
     [[ -z $OPT_CUVENCTL || -f $OPT_CUVENCTL ]] || usage_error "--cuvenctl: $OPT_CUVENCTL is not a file"
@@ -370,6 +434,7 @@ resolve_options() {
     fi
     PREV_HOST=$S_HOST PREV_PORT=$S_PORT PREV_DOMAIN=$S_DOMAIN
     CLIENTS_BEFORE=$(client_count)
+    CODES_BEFORE=$(count_codes)
 
     PORT=${OPT_PORT:-${PREV_PORT:-443}}
     if [[ -n $OPT_DOMAIN ]]; then
@@ -382,16 +447,20 @@ resolve_options() {
     if [[ -n $DOMAIN && $PORT != 443 ]]; then
         die "--domain needs port 443: the CA validates the domain with TLS-ALPN-01 on TCP 443"
     fi
-    NAME=${OPT_NAME:-iphone}
+    if ((OPT_SINGLE)); then
+        NAME=${OPT_NAME:-iphone}
+    else
+        NAME=${OPT_NAME:-home}
+    fi
     VERSION=${OPT_VERSION:-$CUVEN_VERSION}
 
-    if ((HAVE_PREVIOUS && CLIENTS_BEFORE > 0)); then
+    if ((HAVE_PREVIOUS && CLIENTS_BEFORE + CODES_BEFORE > 0)); then
         if [[ $PORT != "$PREV_PORT" ]]; then
-            confirm "The port changes from $PREV_PORT to $PORT, so the QR codes of the $CLIENTS_BEFORE existing client(s) stop working. Continue?" ||
+            confirm "The port changes from $PREV_PORT to $PORT, so the QR codes of the $CLIENTS_BEFORE existing client(s) and device(s) and $CODES_BEFORE code(s) stop working. Continue?" ||
                 die "cancelled"
         fi
         if [[ $DOMAIN != "$PREV_DOMAIN" ]]; then
-            confirm "The certificate changes (${PREV_DOMAIN:-self-signed} to ${DOMAIN:-self-signed}), so the QR codes of the $CLIENTS_BEFORE existing client(s) stop working. Continue?" ||
+            confirm "The certificate changes (${PREV_DOMAIN:-self-signed} to ${DOMAIN:-self-signed}), so the QR codes of the $CLIENTS_BEFORE existing client(s) and device(s) and $CODES_BEFORE code(s) stop working. Continue?" ||
                 die "cancelled"
         fi
     fi
@@ -606,16 +675,31 @@ setup_directories() {
     chmod 0700 "$WG_DIR"
     if [[ ! -f $RELAY_KEYS ]]; then
         printf '# Cuven relay keys, one per client, managed by cuvenctl: <key> # <client name>\n' |
-            write_file "$RELAY_KEYS" 0600 "$RELAY_USER:$RELAY_USER" || die "could not create $RELAY_KEYS"
+            write_file "$RELAY_KEYS" 0640 "root:$RELAY_USER" || die "could not create $RELAY_KEYS"
     fi
-    # The relay refuses a key file that others can read.
-    chown "$RELAY_USER:$RELAY_USER" "$RELAY_KEYS"
-    chmod 0600 "$RELAY_KEYS"
+    if [[ ! -f $ENROLL_KEYS ]]; then
+        printf '# Cuven Solomon enrollment keys, managed by cuvenctl: <key> # <code>\n' |
+            write_file "$ENROLL_KEYS" 0640 "root:$RELAY_USER" || die "could not create $ENROLL_KEYS"
+    fi
+    # Only root writes the key files; the relay reads them through its group.
+    # Earlier versions gave relay-keys to the relay user with mode 0600.
+    chown "root:$RELAY_USER" "$RELAY_KEYS" "$ENROLL_KEYS"
+    chmod 0640 "$RELAY_KEYS" "$ENROLL_KEYS"
     if [[ ! -f $CLIENTS ]]; then
         printf '# Cuven clients (name, WireGuard public key, IPv4, IPv6, added). Client private keys are not stored.\n' |
             write_file "$CLIENTS" 0600 root:root || die "could not create $CLIENTS"
     fi
-    chmod 0600 "$CLIENTS"
+    if [[ ! -f $CODES ]]; then
+        printf '# Cuven Solomon multi-device codes: name state max used until created secret\n' |
+            write_file "$CODES" 0600 root:root || die "could not create $CODES"
+    fi
+    if [[ ! -f $REVOKED ]]; then
+        printf '# Cuven Solomon revoked device keys: pubkey code name revoked-at\n' |
+            write_file "$REVOKED" 0600 root:root || die "could not create $REVOKED"
+    fi
+    [[ -f $LOCK_FILE ]] || write_file "$LOCK_FILE" 0600 root:root </dev/null || die "could not create $LOCK_FILE"
+    chown root:root "$CLIENTS" "$CODES" "$REVOKED" "$LOCK_FILE"
+    chmod 0600 "$CLIENTS" "$CODES" "$REVOKED" "$LOCK_FILE"
 }
 
 detect_firewall() {
@@ -754,6 +838,8 @@ setup_tls() {
 
 write_unit() {
     local arguments="-https3 -listen :$PORT -upstream 127.0.0.1:$WG_PORT -tcp-decoy=true -key-file /etc/cuven/relay-keys"
+    arguments+=" -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock"
+    arguments+=" -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4"
     if [[ -n $DOMAIN ]]; then
         # The ACME account and certificates go to $STATE_DIRECTORY/acme.
         arguments+=" -acme-domain $DOMAIN"
@@ -763,16 +849,19 @@ write_unit() {
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
 [Unit]
-Description=Cuven WireGuard relay (HTTPS/3)
-After=network-online.target $WG_UNIT
-Wants=network-online.target $WG_UNIT
+Description=Cuven Solomon WireGuard relay (HTTPS/3)
+After=network-online.target $WG_UNIT $ENROLL_UNIT
+Wants=network-online.target $WG_UNIT $ENROLL_UNIT
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
-Type=simple
+Type=notify
 User=$RELAY_USER
 Group=$RELAY_USER
 ExecStart=/usr/local/bin/cuven-wg-relay $arguments
-Restart=on-failure
+ExecReload=/bin/kill -HUP \$MAINPID
+Restart=always
 RestartSec=5s
 UMask=0077
 StateDirectory=cuven-relay
@@ -804,7 +893,85 @@ SystemCallErrorNumber=EPERM
 [Install]
 WantedBy=multi-user.target
 EOF
+    write_enroll_units
     systemctl daemon-reload || die "systemctl daemon-reload failed"
+    systemctl enable --now "$ENROLL_UNIT" || die "could not start $ENROLL_UNIT"
+}
+
+# write_enroll_units writes the socket-activated root helper that registers
+# devices for the relay, and the boot recovery of interrupted changes.
+write_enroll_units() {
+    write_file "$ENROLL_SOCKET_FILE" 0644 root:root <<EOF || die "could not write $ENROLL_SOCKET_FILE"
+# Written by cuven-install.sh.
+[Unit]
+Description=Cuven Solomon device enrollment helper socket
+
+[Socket]
+ListenStream=/run/cuven-enroll.sock
+SocketUser=root
+SocketGroup=$RELAY_USER
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+EOF
+    # The helper runs as root with two capabilities and no IP sockets:
+    # CAP_NET_ADMIN for wg syncconf and CAP_CHOWN to give the key files to
+    # the relay's group.
+    write_file "$ENROLL_SERVICE_FILE" 0644 root:root <<'EOF' || die "could not write $ENROLL_SERVICE_FILE"
+# Written by cuven-install.sh.
+[Unit]
+Description=Cuven Solomon device enrollment helper
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/bin/cuven-wg-relay -enroll-helper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=root
+RuntimeMaxSec=20
+UMask=0077
+LimitNOFILE=64
+TasksMax=32
+MemoryMax=64M
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
+ProtectSystem=strict
+ReadWritePaths=-/etc/cuven -/etc/wireguard
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+EOF
+    # Boot recovery of an interrupted change; the leading "-" means that a
+    # failed recovery never keeps WireGuard down.
+    mkdir -p "$WG_DROPIN_DIR"
+    write_file "$WG_DROPIN_DIR/cuven-recover.conf" 0644 root:root <<'EOF' || die "could not write the wg-quick drop-in"
+# Written by cuven-install.sh.
+[Service]
+ExecStartPre=-/usr/local/bin/cuven-wg-relay -enroll-admin recover
+EOF
 }
 
 # check_port_free makes sure, before anything is installed, that the relay
@@ -866,7 +1033,7 @@ open_firewall() {
 }
 
 start_relay() {
-    if (($(count_relay_keys) == 0)); then
+    if (($(count_relay_keys) + $(count_codes) == 0)); then
         return 0
     fi
     systemctl enable "$RELAY_UNIT" >/dev/null 2>&1 || die "could not enable $RELAY_UNIT"
@@ -874,12 +1041,24 @@ start_relay() {
     wait_for_relay "$PORT" || die "$RELAY_UNIT is not listening on UDP $PORT; see: journalctl -u $RELAY_UNIT"
 }
 
-add_first_client() {
-    if [[ -f $CLIENTS ]] && awk -F '\t' -v name="$NAME" '$1 == name { found = 1 } END { exit !found }' "$CLIENTS"; then
-        log "Client $NAME already exists. Its QR code was shown only once; add a new client with: cuvenctl add-client NAME"
+# add_first_code adds the first multi-device code, or with --single-device
+# the first client: on a fresh installation, or when --name names a new one.
+# An upgrade adds nothing.
+add_first_code() {
+    if ((CLIENTS_BEFORE + CODES_BEFORE > 0)) && [[ -z $OPT_NAME ]]; then
+        log "The existing codes and clients are kept; nothing new was added (cuvenctl code add NAME adds a code)"
         return 0
     fi
-    "$CTL_BIN" add-client "$NAME" || die "could not add the client $NAME"
+    if name_taken "$NAME"; then
+        log "$NAME already exists. Show a code again with: cuvenctl code show $NAME; add another with: cuvenctl code add NAME"
+        return 0
+    fi
+    if ((OPT_SINGLE)); then
+        "$CTL_BIN" add-client "$NAME" || die "could not add the client $NAME"
+    else
+        "$CTL_BIN" code add "$NAME" --max "${OPT_DEVICES:-5}" --expires "${OPT_EXPIRES:-7d}" ||
+            die "could not add the code $NAME"
+    fi
 }
 
 cleanup() {
@@ -919,13 +1098,13 @@ main() {
     open_firewall
     write_settings
     start_relay
-    add_first_client
+    add_first_code
 
     local certificate="a self-signed certificate"
     [[ -z $DOMAIN ]] || certificate="a Let's Encrypt certificate for $DOMAIN"
     log ""
-    log "Cuven is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
-    log "Manage clients with: cuvenctl add-client NAME | list | remove NAME | status | uninstall"
+    log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
+    log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
 }
 
 # Everything runs from main, so a partially downloaded script does nothing

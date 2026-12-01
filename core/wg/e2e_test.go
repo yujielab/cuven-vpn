@@ -61,6 +61,12 @@ const (
 	// e2eRetryFor bounds the retries while the relay restarts after
 	// cuvenctl changed its keys.
 	e2eRetryFor = 60 * time.Second
+	// e2eHoldFileEnvironment names a file: after the connect checks the test
+	// holds the tunnel until the file exists, then checks the same tunnel
+	// again (another device was revoked meanwhile).
+	e2eHoldFileEnvironment = "CUVEN_E2E_HOLD_FILE"
+	// e2eHoldFor bounds the wait for the hold file.
+	e2eHoldFor = 3 * time.Minute
 )
 
 // The server's own tunnel addresses, as scripts/vps/cuven-install.sh
@@ -84,6 +90,9 @@ var (
 // CUVEN_E2E_CARRIER, CUVEN_E2E_OBFUSCATION and CUVEN_E2E_SHAPING choose the
 // carriers, the obfuscation level and the size policy of the client;
 // CUVEN_E2E_WANT_CARRIER names the carrier the connected tunnel must use.
+// With CUVEN_E2E_HOLD_FILE the test then holds the tunnel until that file
+// exists and requires that the same tunnel still works without a carrier
+// reconnect.
 func TestVPSEndToEnd(t *testing.T) {
 	text := strings.TrimSpace(os.Getenv(e2ePayloadEnvironment))
 	if text == "" {
@@ -195,7 +204,12 @@ func (options e2eOptions) apply(config *wg.Config) {
 }
 
 func testE2EConnect(t *testing.T, payload cuvenpayload.Payload, config wg.Config, options e2eOptions) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	timeout := 3 * time.Minute
+	holdFile := os.Getenv(e2eHoldFileEnvironment)
+	if holdFile != "" {
+		timeout += e2eHoldFor + time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	tunnel := openE2ETunnel(t, ctx, config)
 	defer tunnel.Close()
@@ -250,11 +264,48 @@ func testE2EConnect(t *testing.T, payload cuvenpayload.Payload, config wg.Config
 		connection := dialThroughTunnel(t, ctx, tunnel, source4, target)
 		fetchDecoy(t, connection, payload)
 	})
+	if holdFile != "" {
+		holdE2ETunnel(t, ctx, tunnel, payload, source4, holdFile)
+	}
 	counters := tunnel.Counters()
 	t.Logf("carrier %q; %d carrier reconnects, %d fallbacks; cover bytes %d sent, %d received",
 		tunnel.Carrier(), counters.CarrierReconnects, counters.CarrierFallbacks, counters.CoverBytesSent, counters.CoverBytesReceived)
 	if options.neural != nil {
 		t.Logf("the neural size policy fell back %d times", options.neural.Fallbacks())
+	}
+}
+
+// holdE2ETunnel waits until holdFile exists, then checks the same tunnel
+// again: it must still be up, without a carrier reconnect.
+func holdE2ETunnel(t *testing.T, ctx context.Context, tunnel *wg.Tunnel, payload cuvenpayload.Payload, source netip.Addr, holdFile string) {
+	t.Log("holding the tunnel")
+	deadline := time.Now().Add(e2eHoldFor)
+	for {
+		if _, err := os.Stat(holdFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			t.Fatalf("%s did not appear within %v", holdFile, e2eHoldFor)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// Give the relay's key reload time to act on this tunnel if it were to.
+	time.Sleep(3 * time.Second)
+	t.Run("held ping IPv4", func(t *testing.T) {
+		pingThroughTunnel(t, ctx, tunnel, source, e2eServer4)
+	})
+	t.Run("held TCP and TLS", func(t *testing.T) {
+		target := netip.AddrPortFrom(e2eServer4, uint16(payload.Port))
+		connection := dialThroughTunnel(t, ctx, tunnel, source, target)
+		fetchDecoy(t, connection, payload)
+	})
+	select {
+	case <-tunnel.Done():
+		t.Fatal("the held tunnel ended")
+	default:
+	}
+	if reconnects := tunnel.Counters().CarrierReconnects; reconnects != 0 {
+		t.Fatalf("the held tunnel reconnected its carrier %d times", reconnects)
 	}
 }
 

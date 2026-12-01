@@ -122,10 +122,13 @@ conf_value() {
     awk -v key="$2" '$1 == key && $2 == "=" { print $3; exit }' "$1"
 }
 
-# relay_keys prints how many keys the real relay loads from a key file.
+# relay_keys prints how many keys the real relay loads from a key file. It
+# loads a private copy: the relay's rule for group-readable key files depends
+# on the owner, which the tests cannot set.
 relay_keys() {
-    local log=$env/relay.log pid
-    "$relay" -listen 127.0.0.1:0 -upstream 127.0.0.1:9 -key-file "$1" >"$log" 2>&1 &
+    local log=$env/relay.log pid copy=$env/relay-keys.copy
+    install -m 0600 "$1" "$copy"
+    "$relay" -listen 127.0.0.1:0 -upstream 127.0.0.1:9 -key-file "$copy" >"$log" 2>&1 &
     pid=$!
     for _ in $(seq 50); do
         grep -q 'listening' "$log" && break
@@ -138,15 +141,16 @@ relay_keys() {
     grep -q 'listening' "$log" || cat "$log" >&2
 }
 
-# expect_no_secrets fails when a secret is in a file that the group or
-# others can read, or when temporary key directories are left.
+# expect_no_secrets fails when a secret is in a file that others, or a group
+# other than the relay's, can read, or when temporary key directories are
+# left. relay-keys and enroll-keys belong to the relay's group.
 expect_no_secrets() {
     local file secret
     while IFS= read -r -d '' file; do
         for secret in "$@"; do
             [[ -z $secret ]] || ! grep -qF -- "$secret" "$file" || fail "a secret is in the readable file $file"
         done
-    done < <(find "$root" -type f -perm /044 -print0)
+    done < <(find "$root" -type f \( -perm /004 -o -perm /040 ! -name relay-keys ! -name enroll-keys \) -print0)
     [[ -z $(find "$root/run" "$TMPDIR" -mindepth 1 -type d -name 'cuvenctl.*' -print -quit) ]] ||
         fail "temporary key files were left behind"
 }
@@ -294,12 +298,16 @@ check_payload() {
 
 test_install_self_signed() {
     new_env self-signed
-    expect_status 0 install_cuven --host 203.0.113.10 --name ci
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --name ci
     local conf=$root/etc/wireguard/wg-cuven.conf unit=$root/etc/systemd/system/cuven-relay.service
 
     expect_mode "$root/etc/cuven" 750
     expect_mode "$root/etc/cuven/tls" 750
-    expect_mode "$root/etc/cuven/relay-keys" 600
+    expect_mode "$root/etc/cuven/relay-keys" 640
+    expect_mode "$root/etc/cuven/enroll-keys" 640
+    expect_mode "$root/etc/cuven/codes" 600
+    expect_mode "$root/etc/cuven/revoked" 600
+    expect_mode "$root/etc/cuven/lock" 600
     expect_mode "$root/etc/cuven/clients" 600
     expect_mode "$root/etc/cuven/cuven.conf" 600
     expect_mode "$root/etc/cuven/tls/key.pem" 600
@@ -309,16 +317,20 @@ test_install_self_signed() {
     expect_mode "$unit" 644
     expect_mode "$root/etc/sysctl.d/99-cuven.conf" 644
     expect_grep "^chown cuven-relay:cuven-relay $root/etc/cuven/tls/key.pem\$" "$STUB_LOG"
-    expect_grep "^chown cuven-relay:cuven-relay $root/etc/cuven/relay-keys\$" "$STUB_LOG"
+    expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
     local setting
     for setting in User=cuven-relay NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes \
         CapabilityBoundingSet=CAP_NET_BIND_SERVICE AmbientCapabilities=CAP_NET_BIND_SERVICE \
-        StateDirectory=cuven-relay 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' Restart=on-failure; do
+        StateDirectory=cuven-relay 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' Restart=always Type=notify \
+        "ExecReload=/bin/kill -HUP \$MAINPID" StartLimitIntervalSec=60 StartLimitBurst=10 \
+        'After=network-online.target wg-quick@wg-cuven.service cuven-enroll.socket' \
+        'Wants=network-online.target wg-quick@wg-cuven.service cuven-enroll.socket'; do
         grep -qxF "$setting" "$unit" || fail "unit lacks $setting"
     done
+    check_enroll_units
 
     expect_grep '^Address = 10\.66\.66\.1/24$' "$conf"
     expect_grep '^ListenPort = 51820$' "$conf"
@@ -333,8 +345,11 @@ test_install_self_signed() {
     expect_grep '^systemctl enable wg-quick@wg-cuven.service$' "$STUB_LOG"
     expect_grep '^systemctl restart wg-quick@wg-cuven.service$' "$STUB_LOG"
     expect_grep '^systemctl daemon-reload$' "$STUB_LOG"
+    expect_grep '^systemctl enable --now cuven-enroll.socket$' "$STUB_LOG"
     expect_grep '^systemctl enable cuven-relay.service$' "$STUB_LOG"
-    expect_grep '^systemctl restart cuven-relay.service$' "$STUB_LOG"
+    # A fresh relay has no key until the first client exists, so that client starts it.
+    expect_grep '^systemctl start cuven-relay.service$' "$STUB_LOG"
+    expect_grep '^reload-status ok$' "$STUB_LOG"
     [[ -e $STUB_STATE/enabled/cuven-relay.service ]] || fail "relay not enabled"
 
     # The QR code was printed; the payload text was not.
@@ -361,7 +376,7 @@ test_install_self_signed() {
 
 test_clients() {
     new_env clients
-    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     local conf=$root/etc/wireguard/wg-cuven.conf name payload
     for name in alpha beta gamma; do
         expect_status 0 ctl add-client "$name" --payload-only
@@ -408,14 +423,14 @@ test_clients() {
     expect_eq "$(grep -c '^\[Peer\]' "$conf")" 4 "peers left"
 
     expect_status 0 ctl list
-    expect_grep '^NAME +IPV4' "$env/out"
-    expect_grep '^gamma +10\.66\.66\.5 +- ' "$env/out"
+    expect_grep '^NAME +CODE +MODEL +IPV4' "$env/out"
+    expect_grep '^gamma +- +- +10\.66\.66\.5 +- ' "$env/out"
     expect_eq "$(grep -c 'never$' "$env/out")" 4 "listed clients"
     expect_no_grep 'not up' "$env/err"
     # With wg-cuven down the clients are still listed, without handshakes.
     mv "$STUB_STATE/active/wg-quick@wg-cuven.service" "$env/wg-active"
     expect_status 0 ctl list
-    expect_grep '^NAME +IPV4' "$env/out"
+    expect_grep '^NAME +CODE +MODEL +IPV4' "$env/out"
     expect_eq "$(grep -cE '^(alpha|gamma|delta|iphone) .* unknown$' "$env/out")" 4 "clients listed while wg-cuven is down"
     expect_no_grep 'no clients' "$env/out"
     expect_grep 'interface wg-cuven is not up' "$env/err"
@@ -423,7 +438,11 @@ test_clients() {
     expect_status 0 ctl status
     expect_grep '^relay \(cuven-relay.service\): active$' "$env/out"
     expect_grep '^certificate: self-signed, pin [0-9a-f]{64} ' "$env/out"
-    expect_grep '^clients: 4 \(relay keys: 4 of 32\)$' "$env/out"
+    expect_grep '^enrollment helper \(cuven-enroll.socket\): active$' "$env/out"
+    expect_grep '^clients: 4 of 253 \(0 from multi-device codes\); codes: 0 \(0 open\); relay keys: 4 of 256$' "$env/out"
+    # Adding and removing reloads the relay instead of restarting it.
+    expect_no_grep '^systemctl restart cuven-relay' <(sed -n '/add-client alpha/,$p' "$STUB_LOG")
+    expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
     expect_status 2 ctl list extra
     expect_status 2 ctl frobnicate
     expect_status 0 ctl help
@@ -433,37 +452,62 @@ test_clients() {
 
 test_key_limit() {
     new_env limit
-    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     local n
-    for n in $(seq 2 32); do
+    for n in $(seq 2 6); do
         expect_status 0 ctl add-client "c$n" --payload-only
     done
-    expect_eq "$(relay_keys "$root/etc/cuven/relay-keys")" 32 "relay keys at the limit"
+    expect_grep $'^c6\t[^\t]+\t10\\.66\\.66\\.7\t' "$root/etc/cuven/clients"
+    # Keys of an environment or credential count towards the relay's 256.
+    for n in $(seq 7 255); do
+        printf '%s\n' "$("$relay" -generate-key)"
+    done >>"$root/etc/cuven/relay-keys"
+    expect_eq "$(grep -cv '^#' "$root/etc/cuven/relay-keys")" 255 "relay keys"
+    expect_status 0 ctl add-client c256 --payload-only
     cp "$root/etc/cuven/relay-keys" "$env/keys.before"
-    expect_status 1 ctl add-client c33
-    expect_grep 'at most 32 keys' "$env/err"
+    expect_status 1 ctl add-client c257
+    expect_grep 'at most 256 keys' "$env/err"
     cmp -s "$env/keys.before" "$root/etc/cuven/relay-keys" || fail "relay-keys changed"
-    expect_grep $'^c32\t[^\t]+\t10\\.66\\.66\\.33\t' "$root/etc/cuven/clients"
+
+    # 253 clients and devices fill 10.66.66.2-254.
+    new_env limit-clients
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    for n in $(seq 3 254); do
+        printf 'f%s\t%s\t10.66.66.%s\t-\t2026-11-30T10:00:00Z\n' "$n" "$(wg genkey | wg pubkey)" "$n"
+    done >>"$root/etc/cuven/clients"
+    cp "$root/etc/cuven/clients" "$env/clients.before"
+    expect_status 1 ctl add-client full
+    expect_grep 'no free tunnel address is left in 10\.66\.66\.0/24 \(253 clients\)' "$env/err"
+    cmp -s "$env/clients.before" "$root/etc/cuven/clients" || fail "clients changed"
 }
 
 test_last_client_stops_relay() {
     new_env last-client
-    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_status 0 ctl remove iphone
     expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
     [[ ! -e $STUB_STATE/active/cuven-relay.service ]] || fail "relay still running without keys"
     expect_eq "$(sed '/^#/d' "$root/etc/cuven/relay-keys")" "" "relay keys left"
+    expect_grep 'no relay key and no code is left' "$env/err"
     : >"$STUB_LOG"
     expect_status 0 ctl add-client iphone2
     expect_grep '^systemctl enable cuven-relay.service$' "$STUB_LOG"
     [[ -e $STUB_STATE/active/cuven-relay.service ]] || fail "relay not restarted"
     # The address of the removed client is free again.
     expect_grep $'^iphone2\t[^\t]+\t10\\.66\\.66\\.2\t' "$root/etc/cuven/clients"
+
+    # With a code left, removing the last client keeps the relay running.
+    expect_status 0 ctl code add family --payload-only
+    : >"$STUB_LOG"
+    expect_status 0 ctl remove iphone2
+    expect_no_grep '^systemctl disable' "$STUB_LOG"
+    expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
+    [[ -e $STUB_STATE/active/cuven-relay.service ]] || fail "relay stopped while a code is left"
 }
 
 test_rollback() {
     new_env rollback
-    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     local file
     for file in wireguard/wg-cuven.conf cuven/relay-keys cuven/clients; do
         cp "$root/etc/$file" "$env/${file##*/}.before"
@@ -473,17 +517,17 @@ test_rollback() {
     for file in wireguard/wg-cuven.conf cuven/relay-keys cuven/clients; do
         cmp -s "$env/${file##*/}.before" "$root/etc/$file" || fail "$file was not restored"
     done
-    expect_mode "$root/etc/cuven/relay-keys" 600
+    expect_mode "$root/etc/cuven/relay-keys" 640
     expect_no_secrets
-    # A relay that does not restart still gets the QR code shown, then fails.
-    STUB_FAIL_RESTART=cuven-relay.service expect_status 1 ctl add-client late
+    # A relay that does not confirm the new keys still gets the QR code shown, then fails.
+    STUB_RELOAD=none expect_status 1 ctl add-client late
     expect_grep '\[QR code\]' "$env/out"
-    expect_grep 'did not start' "$env/err"
+    expect_grep 'cuven-relay.service did not confirm the change' "$env/err"
 }
 
 test_reinstall() {
     new_env reinstall
-    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_status 0 ctl add-client second
     local conf=$root/etc/wireguard/wg-cuven.conf key pin peers
     key=$(conf_value "$conf" PrivateKey)
@@ -492,7 +536,7 @@ test_reinstall() {
     : >"$STUB_LOG"
     expect_status 0 install_cuven
     expect_grep 'from the previous installation' "$env/err"
-    expect_grep 'Client iphone already exists' "$env/err"
+    expect_grep 'nothing new was added' "$env/err"
     expect_grep 'Keeping the existing self-signed certificate' "$env/err"
     expect_eq "$(conf_value "$conf" PrivateKey)" "$key" "server key after reinstall"
     expect_eq "$("$relay" -print-pin -tls-cert "$root/etc/cuven/tls/cert.pem")" "$pin" "pin after reinstall"
@@ -513,7 +557,7 @@ test_reinstall() {
 test_ipv6() {
     new_env ipv6
     export STUB_IPV6=1
-    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     local conf=$root/etc/wireguard/wg-cuven.conf payload
     expect_grep '^Address = 10\.66\.66\.1/24, fd66:66::1/64$' "$conf"
     expect_grep '^AllowedIPs = 10\.66\.66\.2/32, fd66:66::2/128$' "$conf"
@@ -533,9 +577,9 @@ test_ipv6() {
 test_domain() {
     new_env domain
     echo "relay.example.com 203.0.113.99" >"$STUB_STATE/hosts"
-    expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM
+    expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM --single-device
     local unit=$root/etc/systemd/system/cuven-relay.service payload
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -acme-domain relay.example.com$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com$' "$unit"
     expect_grep 'resolves to 203.0.113.99 but not to 203.0.113.10' "$env/err"
     expect_grep '^domain=relay.example.com$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/cuven/tls/key.pem ]] || fail "a self-signed key was created in domain mode"
@@ -693,9 +737,12 @@ test_uninstall() {
     expect_grep 'Pass --yes' "$env/err"
     [[ -f $root/etc/cuven/relay-keys ]] || fail "uninstall without confirmation removed files"
     expect_status 2 ctl uninstall --force
+    : >"$STUB_LOG"
     expect_status 0 ctl uninstall --yes
     local path
     for path in etc/cuven etc/wireguard/wg-cuven.conf etc/systemd/system/cuven-relay.service \
+        etc/systemd/system/cuven-enroll.socket etc/systemd/system/cuven-enroll@.service \
+        etc/systemd/system/wg-quick@wg-cuven.service.d etc/wireguard/.cuven-txn \
         etc/sysctl.d/99-cuven.conf usr/local/bin/cuven-wg-relay usr/local/sbin/cuvenctl var/lib/cuven-relay; do
         [[ ! -e $root/$path ]] || fail "uninstall left $path"
     done
@@ -703,6 +750,438 @@ test_uninstall() {
     expect_grep '^systemctl disable --now wg-quick@wg-cuven.service$' "$STUB_LOG"
     expect_grep '^userdel cuven-relay$' "$STUB_LOG"
     expect_grep '^iptables -w -t filter -X CUVEN-INPUT$' "$STUB_LOG"
+    # The enrollment helper goes first: socket, instances, units, then the
+    # files, all before the user and /etc/cuven.
+    local order
+    order=$(grep -nE '^(systemctl disable --now cuven-enroll.socket|systemctl stop cuven-enroll@\*\.service|systemctl reset-failed cuven-enroll@\*|systemctl daemon-reload|systemctl disable --now cuven-relay.service|userdel cuven-relay)$' \
+        "$STUB_LOG" | cut -d: -f2- | uniq | tr '\n' '|')
+    expect_eq "$order" 'systemctl disable --now cuven-enroll.socket|systemctl stop cuven-enroll@*.service|systemctl reset-failed cuven-enroll@*|systemctl daemon-reload|systemctl disable --now cuven-relay.service|systemctl daemon-reload|userdel cuven-relay|' \
+        "uninstall order"
+}
+
+# ---- multi-device codes ------------------------------------------------------
+
+# check_enroll_units checks the enrollment helper's units and the wg-quick
+# drop-in for boot recovery.
+check_enroll_units() {
+    local socket=$root/etc/systemd/system/cuven-enroll.socket service=$root/etc/systemd/system/cuven-enroll@.service
+    local dropin=$root/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf setting
+    expect_mode "$socket" 644
+    expect_mode "$service" 644
+    for setting in ListenStream=/run/cuven-enroll.sock SocketUser=root SocketGroup=cuven-relay SocketMode=0660 \
+        Accept=yes MaxConnections=4 RemoveOnStop=yes WantedBy=sockets.target; do
+        grep -qxF "$setting" "$socket" || fail "the socket unit lacks $setting"
+    done
+    for setting in 'ExecStart=/usr/local/bin/cuven-wg-relay -enroll-helper' StandardInput=socket StandardOutput=socket \
+        StandardError=journal User=root 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN' \
+        'ReadWritePaths=-/etc/cuven -/etc/wireguard' 'RestrictAddressFamilies=AF_UNIX AF_NETLINK' IPAddressDeny=any \
+        NoNewPrivileges=yes ProtectSystem=strict RuntimeMaxSec=20 CollectMode=inactive-or-failed UMask=0077 \
+        'Description=Cuven Solomon device enrollment helper' SystemCallFilter=@system-service; do
+        grep -qxF "$setting" "$service" || fail "the helper unit lacks $setting"
+    done
+    expect_no_grep 'CAP_DAC_READ_SEARCH' "$service"
+    grep -qxF 'ExecStartPre=-/usr/local/bin/cuven-wg-relay -enroll-admin recover' "$dropin" ||
+        fail "the wg-quick drop-in lacks the recovery"
+}
+
+# check_enroll_payload decodes a multi-device code and compares it with the
+# server state. It sets PAYLOAD_JSON.
+check_enroll_payload() {
+    local payload=$1 name=$2
+    [[ $payload =~ ^CUVEN1:[A-Za-z0-9_-]+$ ]] || fail "malformed payload"
+    ((${#payload} <= 400)) || fail "the code is longer than 400 characters"
+    PAYLOAD_JSON=$(decode "$payload")
+    expect_eq "$(field "$PAYLOAD_JSON" v)" 1 "payload v"
+    expect_eq "$(field "$PAYLOAD_JSON" t)" enroll "payload t"
+    expect_eq "$(field "$PAYLOAD_JSON" n)" "$name" "payload n"
+    expect_eq "$(field "$PAYLOAD_JSON" p)" 443 "payload p"
+    expect_eq "$(field "$PAYLOAD_JSON" pk)" \
+        "$(conf_value "$root/etc/wireguard/wg-cuven.conf" PrivateKey | wg pubkey)" "payload pk"
+    awk -F '\t' -v n="$name" -v k="$(field "$PAYLOAD_JSON" k)" '$1 == n && $7 == k { f = 1 } END { exit !f }' \
+        "$root/etc/cuven/codes" || fail "codes lacks $name with the payload's secret"
+    grep -q " # $name\$" "$root/etc/cuven/enroll-keys" || fail "enroll-keys lacks the key of $name"
+    if grep -rqF -- "$(field "$PAYLOAD_JSON" k)" "$root/etc/cuven/enroll-keys" "$root/var" "$STUB_LOG"; then
+        fail "the code secret is outside the codes file"
+    fi
+}
+
+# code_window prints the seconds between a code's creation and the end of its
+# window, or "-".
+code_window() {
+    local until created
+    IFS=$'\t' read -r _ _ _ _ until created _ < <(awk -F '\t' -v n="$1" '$1 == n' "$root/etc/cuven/codes")
+    if [[ $until == - ]]; then
+        printf -- '-\n'
+        return
+    fi
+    printf '%s\n' "$(($(date -u -d "$until" +%s) - $(date -u -d "$created" +%s)))"
+}
+
+# seed_device adds a device of code $1 the way the enrollment helper does and
+# prints its name.
+seed_device() {
+    local code=$1 used k name n=2 private public file
+    used=$(awk -F '\t' -v c="$code" '$1 == c { print $4 }' "$root/etc/cuven/codes")
+    k=$((used + 1))
+    while awk -F '\t' -v n="$code.$k" '$1 == n { f = 1 } END { exit !f }' "$root/etc/cuven/clients"; do
+        k=$((k + 1))
+    done
+    name=$code.$k
+    while grep -q $'\t'"10\\.66\\.66\\.$n"$'\t' "$root/etc/cuven/clients"; do
+        n=$((n + 1))
+    done
+    private=$(wg genkey)
+    public=$(wg pubkey <<<"$private")
+    printf '\n[Peer]\n# Client = %s\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 10.66.66.%s/32\n' \
+        "$name" "$public" "$(wg genpsk)" "$n" >>"$root/etc/wireguard/wg-cuven.conf"
+    printf '%s\t%s\t10.66.66.%s\t-\t2026-11-30T18:41:11Z\t%s\tiPhone\n' "$name" "$public" "$n" "$code" \
+        >>"$root/etc/cuven/clients"
+    printf '%s # %s\n' "$("$relay" -generate-key)" "$name" >>"$root/etc/cuven/relay-keys"
+    printf '%s\t10.66.66.%s/32\n' "$public" "$n" >>"$STUB_STATE/peers"
+    file=$root/etc/cuven/codes
+    awk -F '\t' -v OFS='\t' -v c="$code" '$1 == c { $4 = $4 + 1 } 1' "$file" >"$env/codes.new"
+    cat "$env/codes.new" >"$file"
+    printf '%s\n' "$name"
+}
+
+device_key() {
+    awk -F '\t' -v n="$1" '$1 == n { print $2 }' "$root/etc/cuven/clients"
+}
+
+test_installer_first_code() {
+    new_env first-code
+    expect_status 0 install_cuven --host 203.0.113.10
+    expect_grep '^qrencode -t ANSIUTF8 -l L$' "$STUB_LOG"
+    expect_grep '\[QR code\]' "$env/out"
+    expect_no_grep 'CUVEN1:' "$env/out"
+    expect_no_grep 'CUVEN1:' "$env/err"
+    expect_no_grep 'CUVEN1:' "$STUB_LOG"
+    expect_grep '^Multi-device code home: up to 5 devices; new devices can join until [0-9-]{10} [0-9:]{5} UTC\.$' "$env/err"
+    expect_grep 'Every device that$' "$env/err"
+    expect_grep '^Cuven Solomon is installed' "$env/err"
+    check_enroll_payload "$(cat "$STUB_STATE/qr-input")" home
+    expect_eq "$(field "$PAYLOAD_JSON" h)" 203.0.113.10 "payload h"
+    expect_eq "$(field "$PAYLOAD_JSON" pin)" "$("$relay" -print-pin -tls-cert "$root/etc/cuven/tls/cert.pem")" "payload pin"
+    expect_grep $'^home\topen\t5\t0\t' "$root/etc/cuven/codes"
+    expect_eq "$(code_window home)" 604800 "default window"
+    expect_eq "$(grep -cv '^#' "$root/etc/cuven/clients")" 0 "clients"
+    # The code alone starts the relay.
+    expect_grep '^systemctl start cuven-relay.service$' "$STUB_LOG"
+    [[ -e $STUB_STATE/active/cuven-relay.service ]] || fail "the relay is not running for the code"
+    expect_no_secrets "$(field "$PAYLOAD_JSON" k)"
+
+    new_env first-code-options
+    expect_status 0 install_cuven --host 203.0.113.10 --name family --devices 3 --expires 1h
+    expect_grep $'^family\topen\t3\t0\t' "$root/etc/cuven/codes"
+    expect_eq "$(code_window family)" 3600 "--expires 1h"
+    check_enroll_payload "$(cat "$STUB_STATE/qr-input")" family
+
+    new_env first-code-never
+    expect_status 0 install_cuven --host 203.0.113.10 --expires never --devices 253
+    expect_grep $'^home\topen\t253\t0\t-\t' "$root/etc/cuven/codes"
+
+    new_env first-single
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    check_payload "$(cat "$STUB_STATE/qr-input")" iphone 10.66.66.2
+    expect_eq "$(grep -cv '^#' "$root/etc/cuven/codes")" 0 "codes"
+
+    local bad
+    for bad in "--devices 0" "--devices 254" "--devices x" "--expires 0d" "--expires 366d" "--expires 8761h" \
+        "--expires 1w" "--expires=" "--name fa.mily" "--name abcdefghijklmnopqrstuvwxy" "--single-device --devices 3" \
+        "--single-device --expires 1d" "--single-device=1"; do
+        # shellcheck disable=SC2086 # The options are split on purpose.
+        expect_status 2 bash "$vps/cuven-install.sh" $bad
+        expect_grep '^error: ' "$env/err"
+    done
+    expect_status 0 bash "$vps/cuven-install.sh" --help
+    expect_grep 'Cuven Solomon' "$env/out"
+    expect_grep '--single-device' "$env/out"
+}
+
+test_upgrade_creates_no_code() {
+    new_env upgrade
+    expect_status 0 install_cuven --host 203.0.113.10
+    cp "$root/etc/cuven/codes" "$env/codes.before"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven
+    cmp -s "$env/codes.before" "$root/etc/cuven/codes" || fail "an upgrade changed the codes"
+    expect_grep 'nothing new was added' "$env/err"
+    expect_no_grep '^qrencode' "$STUB_LOG"
+    expect_grep '^systemctl restart cuven-relay.service$' "$STUB_LOG"
+    # --name adds a new code on an upgrade; a name in use adds nothing.
+    expect_status 0 install_cuven --name office --devices 2
+    expect_grep $'^office\topen\t2\t0\t' "$root/etc/cuven/codes"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --name office
+    expect_grep 'office already exists' "$env/err"
+    expect_no_grep '^qrencode' "$STUB_LOG"
+    expect_eq "$(grep -cv '^#' "$root/etc/cuven/codes")" 2 "codes after upgrades"
+}
+
+test_codes() {
+    new_env codes
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local payload n
+    : >"$STUB_LOG"
+    expect_status 0 ctl code add family --max 3 --expires 2d --show-text
+    expect_grep '\[QR code\]' "$env/out"
+    payload=$(grep '^CUVEN1:' "$env/out")
+    check_enroll_payload "$payload" family
+    expect_eq "$(cat "$STUB_STATE/qr-input")" "$payload" "QR content"
+    expect_grep '^Multi-device code family: up to 3 devices; new devices can join until ' "$env/err"
+    expect_grep 'cuvenctl code close family$' "$env/err"
+    expect_eq "$(code_window family)" 172800 "--expires 2d"
+    # A key change reloads the running relay.
+    expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
+    expect_no_grep '^systemctl (re)?start cuven-relay' "$STUB_LOG"
+
+    : >"$STUB_LOG"
+    expect_status 0 ctl code show family --payload-only
+    expect_eq "$(cat "$env/out")" "$payload" "code show"
+    expect_no_grep '^systemctl reload' "$STUB_LOG"
+
+    expect_status 0 ctl list
+    expect_grep '^CODE +STATE +DEVICES +NEW DEVICES UNTIL$' "$env/out"
+    expect_grep '^family +open +0/3 +[0-9-]{10} [0-9:]{5} UTC$' "$env/out"
+    expect_grep '^NAME +CODE +MODEL +IPV4 +IPV6 +ADDED +LATEST HANDSHAKE$' "$env/out"
+    expect_grep '^iphone +- +- +10\.66\.66\.2 ' "$env/out"
+    expect_status 0 ctl code list
+    expect_grep '^family +open +0/3 ' "$env/out"
+    expect_no_grep '^iphone' "$env/out"
+
+    expect_status 0 ctl code close family
+    expect_grep 'Code family is closed' "$env/err"
+    expect_grep $'^family\tclosed\t3\t0\t' "$root/etc/cuven/codes"
+    expect_status 0 ctl code list
+    expect_grep '^family +closed +0/3 ' "$env/out"
+    expect_status 0 ctl code open family --max 10 --expires never
+    expect_grep $'^family\topen\t10\t0\t-\t' "$root/etc/cuven/codes"
+    expect_grep 'new devices can join until the code is closed' "$env/err"
+    expect_status 0 ctl code open family --max=4
+    expect_grep $'^family\topen\t4\t0\t-\t' "$root/etc/cuven/codes"
+
+    # Limits and argument errors.
+    expect_status 1 ctl code open family --max 254
+    expect_grep 'max must be from 1 to 253' "$env/err"
+    expect_status 1 ctl code open family --max 0
+    for n in 8761h 0d 366d 1w 0h; do
+        expect_status 1 ctl code add x --expires "$n"
+        expect_grep 'expires must be 1h to 8760h, 1d to 365d or never' "$env/err"
+    done
+    expect_status 0 ctl code add y --expires 8760h --payload-only
+    expect_status 0 ctl code add z --expires 365d --payload-only
+    expect_eq "$(code_window z)" 31536000 "--expires 365d"
+    expect_status 2 ctl code add fa.mily
+    expect_status 2 ctl code add abcdefghijklmnopqrstuvwxy
+    expect_status 2 ctl code add
+    expect_status 2 ctl code add a b
+    expect_status 2 ctl code add a --frobnicate
+    expect_status 2 ctl code add a --max
+    expect_status 2 ctl code add a --show-text --payload-only
+    expect_status 2 ctl code close a --max 3
+    expect_status 2 ctl code revoke a --yes=1
+    expect_status 2 ctl code
+    expect_status 2 ctl code frobnicate
+    expect_status 2 ctl code list extra
+    expect_status 1 ctl code show nope
+    expect_grep 'there is no code named nope \(see cuvenctl list\)' "$env/err"
+    expect_status 1 ctl code close nope
+    expect_grep 'there is no code named nope' "$env/err"
+
+    # --max below the devices already added is refused.
+    seed_device family >/dev/null
+    seed_device family >/dev/null
+    expect_status 1 ctl code open family --max 1
+    expect_grep 'max must be from 2 \(devices already added\) to 253' "$env/err"
+
+    # At most 64 codes.
+    for n in $(seq 4 64); do
+        printf 'c%s\topen\t5\t0\t-\t2026-11-30T10:00:00Z\t%s\n' "$n" "$("$relay" -generate-key)"
+    done >>"$root/etc/cuven/codes"
+    cp "$root/etc/cuven/codes" "$env/codes.before"
+    expect_status 1 ctl code add toomany
+    expect_grep 'at most 64 codes' "$env/err"
+    cmp -s "$env/codes.before" "$root/etc/cuven/codes" || fail "codes changed"
+
+    # Revoking a code needs confirmation; --devices also revokes its devices.
+    expect_status 1 setsid -w "$root/usr/local/sbin/cuvenctl" code revoke family --devices
+    expect_grep 'Delete code family and revoke its 2 devices \(family\.1, family\.2\)\?.*Pass --yes' "$env/err"
+    : >"$STUB_LOG"
+    expect_status 0 ctl code revoke family --devices --yes
+    expect_grep '^Revoked code family: its QR code no longer works, and its 2 devices were disconnected\.$' "$env/err"
+    expect_no_grep $'^family\t' "$root/etc/cuven/codes"
+    expect_no_grep '# family$' "$root/etc/cuven/enroll-keys"
+    expect_no_grep 'family\.' "$root/etc/cuven/clients"
+    expect_no_grep 'family\.' "$root/etc/cuven/relay-keys"
+    expect_no_grep 'Client = family\.' "$root/etc/wireguard/wg-cuven.conf"
+    expect_eq "$(wc -l <"$STUB_STATE/peers")" 1 "peers after code revoke"
+    expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
+    expect_status 1 ctl code revoke family --yes
+    expect_grep 'there is no code named family' "$env/err"
+}
+
+test_device_revoke() {
+    new_env device-revoke
+    expect_status 0 install_cuven --host 203.0.113.10
+    local a b c d e key
+    a=$(seed_device home)
+    b=$(seed_device home)
+    c=$(seed_device home)
+    expect_eq "$a $b $c" "home.1 home.2 home.3" "seeded devices"
+    key=$(device_key "$a")
+    : >"$STUB_LOG"
+    expect_status 0 ctl device revoke "$a"
+    expect_grep '^Revoked home\.1 \(code home\): its WireGuard peer and relay key were removed and its connections$' "$env/err"
+    expect_grep 'This key can no longer join with the code\.' "$env/err"
+    expect_grep 'Anyone who still has the code can add a new device while the code is open and not full' "$env/err"
+    expect_grep 'Code home has used 3 of 5 places \(revoked devices keep their place; --reuse-slot gives it back\)\.' "$env/err"
+    expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
+    expect_no_grep $'^home\\.1\t' "$root/etc/cuven/clients"
+    expect_no_grep '# home\.1$' "$root/etc/cuven/relay-keys"
+    # A base64 key holds + and /, so it is matched as a fixed string.
+    ! grep -qF -- "$key" "$root/etc/wireguard/wg-cuven.conf" || fail "the peer is still in wg-cuven.conf"
+    ! grep -qF -- "$key" "$STUB_STATE/peers" || fail "the peer is still on the interface"
+    expect_eq "$(awk -F '\t' '$3 == "home.1" { print $1 "|" $2 }' "$root/etc/cuven/revoked")" "$key|home" "tombstone"
+    expect_grep $'^home\topen\t5\t3\t' "$root/etc/cuven/codes"
+    expect_status 0 ctl list
+    expect_grep '^home +open +3/5 .*   \(1 revoked\)$' "$env/out"
+    expect_no_grep '^home\.1 ' "$env/out"
+    expect_grep '^home\.2 +home +iPhone ' "$env/out"
+
+    expect_status 0 ctl device revoke "$b" --reuse-slot
+    expect_grep 'Code home has used 2 of 5 places \(the place of home\.2 was given back\)\.' "$env/err"
+    expect_grep $'^home\topen\t5\t2\t' "$root/etc/cuven/codes"
+
+    # remove NAME of a device is device revoke.
+    key=$(device_key "$c")
+    expect_status 0 ctl remove "$c"
+    expect_grep '^Revoked home\.3 \(code home\)' "$env/err"
+    expect_eq "$(awk -F '\t' '$3 == "home.3" { print $1 "|" $2 }' "$root/etc/cuven/revoked")" "$key|home" "tombstone of home.3"
+    d=$(seed_device home)
+    expect_status 0 ctl device revoke "$d" --close-code
+    expect_grep 'Code home is closed, so no new device can join it\.' "$env/err"
+    expect_grep $'^home\tclosed\t' "$root/etc/cuven/codes"
+    expect_eq "$(grep -cv '^#' "$root/etc/cuven/revoked")" 4 "tombstones"
+
+    # Errors.
+    expect_status 1 ctl device revoke nope
+    expect_grep 'there is no device named nope' "$env/err"
+    expect_status 0 ctl add-client phone --payload-only
+    expect_status 1 ctl device revoke phone
+    expect_grep 'phone is a single-device client' "$env/err"
+    expect_status 2 ctl device revoke
+    expect_status 2 ctl device revoke a b
+    expect_status 2 ctl device revoke a --max 3
+    expect_status 2 ctl device
+    expect_status 2 ctl device frobnicate
+
+    # Without a confirmed reload the command fails and says so.
+    e=$(seed_device home)
+    STUB_RELOAD=fail expect_status 1 ctl device revoke "$e"
+    expect_grep 'the relay could not load the new keys and keeps the previous ones' "$env/err"
+    expect_grep 'may still accept its relay key' "$env/err"
+    expect_no_grep '^Revoked' "$env/err"
+}
+
+test_name_namespace() {
+    new_env namespace
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_status 1 ctl code add iphone
+    expect_grep 'the name iphone is already used by a code or a client' "$env/err"
+    expect_status 0 ctl code add family --payload-only
+    expect_status 1 ctl add-client family
+    expect_grep 'the name family is already used by a code or a client' "$env/err"
+    seed_device family >/dev/null
+    expect_status 1 ctl add-client family.1
+    expect_grep 'a client named family\.1 already exists' "$env/err"
+    # Without --devices the devices stay, shown with their revoked code.
+    expect_status 0 ctl code revoke family --yes
+    expect_grep '^Revoked code family: its QR code no longer works\.$' "$env/err"
+    expect_status 0 ctl list
+    expect_grep '^family\.1 +family\* +iPhone ' "$env/out"
+    expect_grep '^\* code revoked$' "$env/out"
+    expect_status 1 ctl code add family
+    expect_grep 'the name family is already used by a code or a client' "$env/err"
+    expect_status 1 ctl add-client family
+    expect_status 0 ctl device revoke family.1
+    expect_grep 'which was revoked earlier' "$env/err"
+    expect_eq "$(grep -cv '^#' "$root/etc/cuven/revoked")" 0 "tombstones of a revoked code"
+    expect_status 0 ctl code add family --payload-only
+}
+
+test_reload_confirm() {
+    new_env reload
+    expect_status 0 install_cuven --host 203.0.113.10
+    : >"$STUB_LOG"
+    expect_status 0 ctl code add a --payload-only
+    expect_grep '^systemctl reload cuven-relay.service$' "$STUB_LOG"
+    expect_no_grep '^systemctl (re)?start cuven-relay' "$STUB_LOG"
+    grep -q " relay-keys=$(sha256sum <"$root/etc/cuven/relay-keys" | cut -d ' ' -f 1) enroll-keys=$(sha256sum <"$root/etc/cuven/enroll-keys" | cut -d ' ' -f 1) " \
+        "$root/var/lib/cuven-relay/reload-status" || fail "the reload status does not hold the current digests"
+
+    STUB_RELOAD=fail expect_status 1 ctl code add b --payload-only
+    expect_grep '^error: the relay could not load the new keys and keeps the previous ones; see: journalctl -u cuven-relay.service$' "$env/err"
+    STUB_RELOAD=none expect_status 1 ctl code add c --payload-only
+    expect_grep '^error: cuven-relay.service did not confirm the change; see: journalctl -u cuven-relay.service$' "$env/err"
+    # A relay that is not running is started, not reloaded.
+    rm "$STUB_STATE/active/cuven-relay.service"
+    : >"$STUB_LOG"
+    expect_status 0 ctl code add d --payload-only
+    expect_grep '^systemctl start cuven-relay.service$' "$STUB_LOG"
+    expect_no_grep '^systemctl reload' "$STUB_LOG"
+    rm "$STUB_STATE/active/cuven-relay.service"
+    STUB_FAIL_RESTART=cuven-relay.service expect_status 1 ctl code revoke d --yes
+    expect_grep 'did not confirm the change' "$env/err"
+}
+
+test_key_file_modes() {
+    new_env key-modes
+    expect_status 0 install_cuven --host 203.0.113.10
+    expect_mode "$root/etc/cuven/relay-keys" 640
+    expect_mode "$root/etc/cuven/enroll-keys" 640
+    expect_mode "$root/etc/cuven/codes" 600
+    expect_mode "$root/etc/cuven/revoked" 600
+    expect_mode "$root/etc/cuven/lock" 600
+    expect_mode "$root/etc/cuven/clients" 600
+    expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
+    # An upgrade from a relay-keys file that the relay user owned with mode 0600.
+    chmod 0600 "$root/etc/cuven/relay-keys"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven
+    expect_mode "$root/etc/cuven/relay-keys" 640
+    expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
+    # cuvenctl and the admin operations keep the modes.
+    expect_status 0 ctl add-client x --payload-only
+    expect_status 0 ctl code add y --payload-only
+    expect_mode "$root/etc/cuven/relay-keys" 640
+    expect_mode "$root/etc/cuven/enroll-keys" 640
+    expect_mode "$root/etc/cuven/codes" 600
+    expect_eq "$(relay_keys "$root/etc/cuven/relay-keys")" 1 "relay keys loaded"
+}
+
+test_txn_recover() {
+    new_env txn
+    expect_status 0 install_cuven --host 203.0.113.10
+    local codes=$root/etc/cuven/codes
+    cp "$codes" "$env/codes.before"
+    mkdir -m 0700 "$root/etc/cuven/.txn" "$root/etc/wireguard/.cuven-txn"
+    cp "$codes" "$root/etc/cuven/.txn/codes"
+    printf '# Cuven Solomon transaction manifest v1\n1\t0600\t%s\t%s\tetc/cuven/codes\tetc/cuven/.txn/codes\n' \
+        "$(id -u)" "$(id -g)" >"$root/etc/cuven/.txn/manifest"
+    printf 'half written\n' >"$codes"
+    expect_status 0 ctl code list
+    expect_grep 'recovered an interrupted change' "$env/err"
+    expect_grep '^home +open +0/5 ' "$env/out"
+    cmp -s "$env/codes.before" "$codes" || fail "codes was not restored"
+    expect_mode "$codes" 600
+    [[ ! -e $root/etc/cuven/.txn && ! -e $root/etc/wireguard/.cuven-txn ]] || fail "the transaction directories are left"
+    # Backups without a manifest are removed and the files stay as they are.
+    mkdir -m 0700 "$root/etc/cuven/.txn"
+    printf 'stale\n' >"$root/etc/cuven/.txn/codes"
+    expect_status 0 ctl list
+    expect_no_grep 'recovered' "$env/err"
+    [[ ! -e $root/etc/cuven/.txn ]] || fail "the leftover backups are left"
+    cmp -s "$env/codes.before" "$codes" || fail "codes changed"
 }
 
 # ---- runner ----------------------------------------------------------------
@@ -712,6 +1191,8 @@ tests=(
     test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
+    test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_reload_confirm test_key_file_modes test_txn_recover
 )
 failed=()
 for test in "${tests[@]}"; do

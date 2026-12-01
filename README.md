@@ -13,7 +13,7 @@ Cuven Solomon 也是本项目自研协议的名称：WireGuard 报文经 Cuven S
 
 DNS 随隧道生效，可选 Cloudflare（默认）、Quad9 或 Google。普通模式下查询经隧道以明文发往所选服务：Cloudflare 1.1.1.1 和 2606:4700:4700::1111，Quad9 9.9.9.9 和 2620:fe::fe，Google 8.8.8.8 和 2001:4860:4860::8888；高安全模式和智能模式使用该服务的 HTTPS DNS。早期版本保存的自定义 DNS 显示为「已保存的自定义 DNS」并继续生效。阻止局域网访问使用 iOS 路由与客户端过滤，仅在隧道期间生效。防绕过使用 iOS 的 `includeAllNetworks`，新配置默认开启，开启始终开启时强制开启，系统定义的流量例外仍适用。无论局域网开关如何，发往环回、未指定地址、链路本地（169.254.0.0/16、fe80::/10，包括 169.254.169.254 这类元数据地址）、组播、广播和 0.0.0.0/8 的报文都在隧道内丢弃，这些 IPv4 地址的 IPv4 映射形式、NAT64 知名前缀 64:ff9b::/96 形式，以及本地用途前缀 64:ff9b:1::/48 中以末 32 位嵌入的形式同样丢弃。隧道接口的占位地址每次启动时随机取自 198.18.0.0/15 和 fd00::/8：HY2 的接口地址都是占位地址；Cuven Solomon 使用配置的隧道地址，只有未配置地址的 IP 家族使用占位地址。未开启始终开启时，导入二维码和修改设置需要先断开连接；开启时连接期间也可以修改，保存后隧道重新启动。 [Apple VPN 路由文档](https://developer.apple.com/documentation/networkextension/routing-your-vpn-network-traffic)
 
-私钥、预共享密钥、封装密钥和 HY2 凭据只来自二维码，保存在共享钥匙串，界面不显示。已保存的凭据只用于扫描时的服务器，不会发往其他服务器。「删除配置和密钥」移除系统 VPN 配置并删除钥匙串中两种协议的全部凭据；系统 VPN 配置已不存在时，应用启动会清理残留的密钥。应用不在前台时整个窗口被只显示标志的遮盖层盖住，包括扫描界面，遮盖层没有动画，应用切换器的截图不会露出设置。
+私钥、预共享密钥、封装密钥和 HY2 凭据只来自二维码，保存在共享钥匙串，界面不显示。已保存的凭据只用于扫描时的服务器，不会发往其他服务器。「删除配置和密钥」移除系统 VPN 配置并删除钥匙串中两种协议的全部凭据，也删除多设备二维码的设备身份密钥；系统 VPN 配置已不存在时，应用启动会清理残留的密钥，多设备二维码的设备身份密钥除外（见「多设备二维码」）。应用不在前台时整个窗口被只显示标志的遮盖层盖住，包括扫描界面，遮盖层没有动画，应用切换器的截图不会露出设置。
 
 ## 界面
 
@@ -70,7 +70,7 @@ DNS 随隧道生效，可选 Cloudflare（默认）、Quad9 或 Google。普通�
 curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-install.sh | sudo bash -s -- [选项]
 ```
 
-脚本只部署 Cuven Solomon 服务端（内核 WireGuard 加 HTTPS/3 模式的 Cuven Solomon 中继 `cuven-wg-relay`），不含 HY2 服务端。它从同一个 Release 下载中继和 `cuvenctl`，按 `SHA256SUMS` 校验 SHA-256 后安装，然后添加第一个客户端并在终端显示二维码，用 Cuven Solomon 的「扫描二维码」扫描即可。不是来自 Release 的副本（例如仓库中的脚本）只在同时给出 `--binary` 和 `--cuvenctl` 时运行。需要内核 WireGuard（Linux 5.6 及以上或移植了 WireGuard 的内核），OpenVZ 和 LXC 类 VPS 通常没有。二维码约 81–93 列宽，终端更窄时会折行而无法扫描，`cuvenctl` 能检测到时会提示。
+脚本只部署 Cuven Solomon 服务端（内核 WireGuard 加 HTTPS/3 模式的 Cuven Solomon 中继 `cuven-wg-relay`），不含 HY2 服务端。它从同一个 Release 下载中继和 `cuvenctl`，按 `SHA256SUMS` 校验 SHA-256 后安装，然后添加第一个多设备二维码（默认名称 `home`）并在终端显示，每台要使用这台服务器的设备都用 Cuven Solomon 的「扫描二维码」扫描它即可，各自登记自己的密钥（见「多设备二维码」）。`--single-device` 改为像以前一样添加一个单设备客户端。不是来自 Release 的副本（例如仓库中的脚本）只在同时给出 `--binary` 和 `--cuvenctl` 时运行。需要内核 WireGuard（Linux 5.6 及以上或移植了 WireGuard 的内核），OpenVZ 和 LXC 类 VPS 通常没有。多设备二维码约 65–77 列宽，单设备客户端的二维码约 81–93 列宽，终端更窄时会折行而无法扫描，`cuvenctl` 能检测到时会提示。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -79,34 +79,48 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--no-domain` | 把使用 `--domain` 的安装改回自签名证书 |
 | `--host IP` | 写入二维码的公网 IPv4 或 IPv6 地址。默认取默认路由网卡的地址；该地址是私有或 CGNAT 地址等找不到公网地址的情况下，才查询 api.ipify.org 或 api64.ipify.org |
 | `--port 端口` | 中继端口，默认 443，不能是 WireGuard 使用的 51820；使用 `--domain` 时必须是 443 |
-| `--name 名称` | 第一个客户端的名称，默认 `iphone`，1–32 个 `A-Z a-z 0-9 . _ -` 字符 |
+| `--name 名称` | 第一个多设备二维码的名称，默认 `home`，1–24 个 `A-Z a-z 0-9 _ -` 字符；与 `--single-device` 同用时是第一个客户端的名称，默认 `iphone`，1–32 个 `A-Z a-z 0-9 . _ -` 字符 |
+| `--devices N` | 第一个多设备二维码最多登记的设备数，1–253，默认 5 |
+| `--expires 时长` | 新设备可以用第一个多设备二维码登记的时长：`1h`–`8760h`、`1d`–`365d` 或 `never`，默认 `7d` |
+| `--single-device` | 添加单设备客户端（`cuvenctl add-client`），不添加多设备二维码 |
 | `--version vX.Y.Z` | 安装指定 Release |
 | `--binary 路径`、`--cuvenctl 路径` | 使用本地文件，不下载 |
 | `--yes` | 不询问确认 |
 
-再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）和全部客户端，省略的选项沿用上次的值。更换端口或在域名与自签名证书之间切换会使已有二维码失效，脚本会先确认，没有终端时需要 `--yes`。
+再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）、全部客户端和多设备二维码，省略的选项沿用上次的值。升级不添加二维码或客户端，除非 `--name` 给出一个还没有使用的名称。更换端口或在域名与自签名证书之间切换会使已有二维码失效，脚本会先确认，没有终端时需要 `--yes`。
 
 安装内容：
 
 - 软件包 wireguard-tools、qrencode、iptables、ca-certificates、curl 和 iproute2，以及 `/usr/local/bin/cuven-wg-relay` 和 `/usr/local/sbin/cuvenctl`。
 - WireGuard 接口 `wg-cuven`（`/etc/wireguard/wg-cuven.conf`，服务 `wg-quick@wg-cuven`）：UDP 51820（已被其他 WireGuard 接口或程序占用时，脚本在写入 Cuven Solomon 的文件和配置前报错退出），MTU 1280，地址 10.66.66.1/24，服务器有全局 IPv6 地址时另加 fd66:66::1/64。
-- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys` 及证书参数，只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。ACME 数据在 `/var/lib/cuven-relay/acme`。
-- `/etc/cuven`：`relay-keys`（0600，属 `cuven-relay`，每行 `<密钥> # <客户端名>`）、`clients`（0600，名称、WireGuard 公钥、地址和添加日期）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem` 和设置文件 `cuven.conf`。
+- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
+- 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven` 和 `/etc/wireguard` 可写，20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
+- `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem` 和设置文件 `cuven.conf`。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
+- 多文件改动按事务进行：先把要改的文件备份到 `/etc/cuven/.txn`（WireGuard 配置备份到 `/etc/wireguard/.cuven-txn`，服务器私钥不离开该目录），写入清单后才改文件，完成后删除备份。改到一半断电或崩溃时，下一次 `cuvenctl` 命令、登记请求或开机时 `wg-quick@wg-cuven` 的 `ExecStartPre=-cuven-wg-relay -enroll-admin recover`（drop-in `/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf`）会恢复原状；恢复失败也不会阻止 WireGuard 启动。
 - `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，并为 QUIC 调大 UDP 缓冲区。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
 
 对外只需开放 UDP 和 TCP 443（或 `--port`），TCP 承载伪装站点和 Let's Encrypt 验证。ufw 或 firewalld 启用时，脚本放行这两个端口，更换端口时关闭旧端口（firewalld 尽力而为）。WireGuard 的 UDP 51820 只接受本机中继经环回发来的报文，其他来源一律丢弃（IPv4 和 IPv6）。`wg-cuven` 启动时把转发和 NAT 规则写入 iptables 链 CUVEN-INPUT、CUVEN-FORWARD 和 CUVEN-POSTROUTING：客户端可以访问互联网，但不能互访，也不能访问 169.254.0.0/16（云元数据地址），外部只有回包能到达客户端。
 
-用 `sudo cuvenctl` 管理客户端：
+用 `sudo cuvenctl` 管理多设备二维码、设备和客户端：
 
 | 命令 | 作用 |
 | --- | --- |
-| `add-client 名称` | 分配 10.66.66.x（启用 IPv6 时另分配 fd66:66::x），生成新密钥，显示一次二维码。`--show-text` 同时输出 `CUVEN1:` 文本，`--payload-only` 只输出文本 |
-| `list` | 名称、地址、添加日期和最近一次握手（`wg-cuven` 未运行时握手显示为 `unknown`） |
-| `remove 名称` | 吊销客户端：删除其 WireGuard Peer 和封装密钥，并重启中继 |
-| `status` | 服务状态、地址和端口、证书（指纹或域名）、客户端和密钥数量、`wg show` |
-| `uninstall [--yes]` | 确认后移除服务、接口、全部密钥和配置、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发到重启前保持开启 |
+| `code add 名称 [--max N] [--expires 时长\|never]` | 添加多设备二维码并显示：最多 N 台设备（1–253，默认 5），新设备可在该时长内登记（`1h`–`8760h` 或 `1d`–`365d`，默认 `7d`）。`--show-text` 同时输出 `CUVEN1:` 文本，`--payload-only` 只输出文本 |
+| `code show 名称` | 再次显示二维码（同样接受 `--show-text`、`--payload-only`） |
+| `code open 名称 [--max N] [--expires 时长\|never]` | 重新开放二维码、延长期限或提高上限；上限不能低于已登记的设备数 |
+| `code close 名称` | 停止接受新设备，已登记的设备照常使用；可再 `code open` |
+| `code revoke 名称 [--devices] [--yes]` | 删除二维码（不可恢复），之后扫描它的设备收到「已吊销」。`--devices` 同时吊销它的全部设备 |
+| `code list` | 只列出多设备二维码 |
+| `device revoke 名称 [--reuse-slot] [--close-code]` | 吊销一台设备：删除其 WireGuard Peer 和封装密钥并断开它的连接，记录这把设备密钥不能再用该二维码登记。`--reuse-slot` 把名额还给二维码，`--close-code` 同时关闭二维码 |
+| `add-client 名称` | 添加单设备客户端：分配 10.66.66.x（启用 IPv6 时另分配 fd66:66::x），生成新密钥，显示一次二维码。`--show-text` 同时输出 `CUVEN1:` 文本，`--payload-only` 只输出文本 |
+| `list` | 多设备二维码（状态 `open`、`closed`、`expired` 或 `full`，已用名额，新设备截止时间，已吊销的设备数），以及客户端和设备的名称、所属二维码、机型、地址、添加日期和最近一次握手（`wg-cuven` 未运行时握手显示为 `unknown`）。已吊销二维码的设备在二维码名后标 `*` |
+| `remove 名称` | 吊销单设备客户端：删除其 WireGuard Peer 和封装密钥；名称是设备时等同 `device revoke` |
+| `status` | 服务和登记助手状态、地址和端口、证书（指纹或域名）、客户端、设备、二维码和密钥数量、`wg show` |
+| `uninstall [--yes]` | 确认后先停止并移除登记助手，再移除服务、接口、全部密钥和配置、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发到重启前保持开启 |
 
-添加或删除客户端会重启中继，已连接的设备会自动重连。删除最后一个客户端后中继停止，下次 `add-client` 时再启动。
+添加或删除客户端不再重启中继，已连接的其他设备不受影响：`cuvenctl` 让中继重新读取密钥文件（`systemctl reload`），并等待中继在 `/var/lib/cuven-relay/reload-status` 中确认读到的正是这些文件（最多 3 秒），没有确认时命令失败并提示查看 `journalctl -u cuven-relay.service`。吊销设备时，只有确认之后才报告“连接已断开”。既没有密钥也没有多设备二维码时中继停止，下次添加时再启动。
+
+最多 253 台设备（含单设备客户端），256 个中继密钥，64 个多设备二维码。
 
 安全说明：
 
@@ -114,7 +128,41 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 - 二维码只显示一次。服务器不保存客户端私钥，只保存所需的公钥、预共享密钥和封装密钥。
 - 二维码丢失或泄露时，用 `cuvenctl remove 名称` 吊销，再添加新客户端。
 - 密钥不出现在命令行参数中。临时文件位于内存中的 `/run`，用后覆盖并删除。只有 `--show-text` 和 `--payload-only` 会输出二维码文本。
-- 最多 32 个客户端，即中继的密钥上限。
+- 多设备二维码不含任何设备的密钥，但持有它的人可以在二维码开放、未满且未过期时登记新设备，同样只发给信任的人（见「多设备二维码」）。
+
+## 多设备二维码
+
+一个多设备二维码（`CUVEN1` 类型 `enroll`）可供多台设备使用：
+
+- 工作方式：每台扫描它的设备用 CryptoKit 生成自己的 WireGuard 密钥，私钥只保存在本机钥匙串，然后经中继向服务器登记（先走 HTTP/3，不通时改用 TCP 备用通道），得到自己的名称（如 `home.1`）、隧道地址、预共享密钥和封装密钥，保存为一个普通的 Cuven Solomon 配置。二维码本身不能连接。登记结果用只有设备和服务器上的登记助手才能算出的密钥加密，中继只转发密文，读不到预共享密钥和封装密钥；登记请求还绑定到本次 TLS 会话，录下来重放也没有用。
+- 上限和期限：每个二维码最多登记 `--max` 台设备（默认 5），新设备只能在期限内（默认 7 天）登记；到期、满额或 `code close` 后已登记的设备照常使用，`code open` 可重新开放。
+- 每台扫描的设备占用一个名额，包括只是试一试的设备；`device revoke --reuse-slot` 可退回名额。同一台设备再次扫描同一个二维码不会占用新名额，得到的是原来的登记（二维码已关闭、过期或满额时也一样），没有变化时不会改动已保存的配置。
+- 「删除配置和密钥」会删除设备身份密钥，之后再扫描会占用一个新名额。应用启动时清理残留密钥不会删除设备身份密钥：重装应用后钥匙串仍在，再次扫描可沿用原来的名额。
+- 旧版应用扫描多设备二维码时提示「二维码中的服务器类型不受支持，请更新 Cuven Solomon。」。
+
+吊销：
+
+| 操作 | 效果 |
+| --- | --- |
+| `device revoke 名称` | 删除该设备的 WireGuard Peer、封装密钥和现有连接，记录这把设备密钥不能再用该二维码登记。名额仍算已用，`--reuse-slot` 退回 |
+| `code close` / `code open` | 停止或恢复接受新设备，已登记的设备不受影响，可随时撤回 |
+| `code revoke` | 删除二维码及其吊销记录，不可恢复；扫描它的设备收到「已吊销」（中继重启前），已登记的设备仍可使用 |
+| `code revoke --devices` | 同时吊销该二维码的全部设备 |
+
+需要说明的是：吊销一台设备只能阻止这把设备密钥，持有二维码的人仍可在二维码开放且未满时登记一台新设备。要彻底阻止，请同时关闭二维码（`code close`，或吊销时加 `--close-code`）。吊销记录按设备公钥的编码记录，真正的上限是名额，而不是吊销记录。
+
+二维码泄露时，持有者可以在二维码满额、关闭或到期前登记设备，但读不到其他设备的密钥，也不能冒充已登记的设备；`cuvenctl list` 能看到这些设备，`device revoke` 可将其移除。默认上限（5 台、7 天）限制了影响范围。
+
+应用在登记期间显示「正在登记设备…」，完成后显示「已登记为 home.1」并保存配置；失败时说明原因，例如二维码已满、已过期、已关闭、已吊销、本设备已被吊销、服务器繁忙或连不上服务器。登记通过单独链接的一个小型 Go 框架（`CuvenEnroll.xcframework`，只在主应用中）完成，因为请求需要绑定 TLS 导出密钥，并与隧道使用同样的 HTTP/3 和 TCP 备用通道握手。
+
+其余已知风险：
+
+- 被修改的应用持有二维码时，设备被吊销后仍可生成新密钥再次登记，只受名额和期限限制。
+- 中继进程内存中有全部中继密钥和二维码的中继密钥。拿到它们的人可以建立中继会话（WireGuard 仍需要设备密钥）并访问登记路径，但不能登记设备（没有登记密钥）、读取预共享密钥（已加密）或改动 WireGuard。
+- 发往未知路径的问候请求（二维码已删除、服务器重装）会把与本次 TLS 会话绑定的认证头转给代理的伪装源站，它在那里没有用处；请求体从不发送。
+- `wg syncconf` 以配置文件为准：不经配置文件、手动加到 `wg-cuven` 的 Peer 会在下一次登记时被移除。
+- 应用多带一个 Go 运行时（小型框架，启动时初始化）。
+- systemd 的 `Type=notify`、`ProtectSystem=strict` 下的套接字权限、`CollectMode` 和 `ProcSubset` 在 CI 的 Ubuntu 24.04 上验证；Debian 11、12 和 Ubuntu 22.04 应手动试装一次。
 
 ## 导入配置
 
@@ -144,7 +192,21 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `rk` | 是 | 封装密钥，规则同上 |
 | `a` | 是 | 1–2 个隧道地址 `ip/前缀`，每种 IP 家族最多一个 |
 
-Go 实现位于 `core/cuvenpayload`，测试向量位于 `core/cuvenpayload/testdata`，iOS 测试使用同一组向量。`cuven-wg-relay -client-payload` 生成二维码文本（见「中继命令行」）。
+多设备二维码（`t` 为 `enroll`）只含以下键，不允许 `psk`、`rk`、`a` 或其他键；旧版应用会因类型不受支持而拒绝：
+
+| 键 | 必填 | 内容 |
+| --- | --- | --- |
+| `v` | 是 | 版本，等于 1 |
+| `t` | 是 | 类型，等于 `enroll` |
+| `n` | 否 | 二维码名称，规则同上 |
+| `h` | 是 | 中继的数值 IPv4 或 IPv6 地址 |
+| `p` | 是 | 中继端口（UDP 和 TCP） |
+| `sni` | 否 | 证书域名 |
+| `pin` | 否 | 证书指纹。`sni` 和 `pin` 至少有一个 |
+| `k` | 是 | 二维码密钥：32 字节随机数，标准 Base64（44 字符），与私钥同样保密 |
+| `pk` | 是 | 服务器 WireGuard 公钥 |
+
+Go 实现位于 `core/cuvenpayload`，测试向量位于 `core/cuvenpayload/testdata`（多设备二维码另见 `core/cuvenenroll/testdata/vectors.json`），iOS 测试使用同一组向量。`cuven-wg-relay -client-payload` 生成二维码文本（见「中继命令行」）。
 
 ## 断线后保持阻断
 
@@ -347,12 +409,14 @@ Cuven Solomon 适配 iPhone Duo（iOS 27.1 及以上）的外屏和内屏：
 
 ### 中继命令行
 
-除下文的伪装站点、限额等参数外，`cuven-wg-relay` 有四个互斥的一次性模式，每个模式不接受与它无关的参数：
+除下文的伪装站点、限额等参数外，`cuven-wg-relay` 有四个互斥的一次性模式和两个内部模式，每个模式不接受与它无关的参数：
 
 - `-generate-key`：输出一个新的封装密钥。
 - `-generate-cert -tls-cert 文件 -tls-key 文件`：写入新的自签名 ECDSA P-256 证书（0644，CN 为 `localhost`，有效期 10 年）和 PKCS#8 私钥（0600），并输出证书指纹。证书默认不含任何名称，可用可重复的 `-cert-ip IP` 和 `-cert-dns 域名` 添加。任一文件已存在时拒绝；`-force` 原子替换两者，替换后的文件属于运行命令的用户，需要时再改属中继用户。
 - `-print-pin -tls-cert 文件`：输出文件中第一张证书（叶证书）的指纹。
 - `-client-payload`：输出一行 `CUVEN1:` 文本。公开值用参数给出：`-payload-host`（数值 IP）、`-payload-port`（默认 443）、`-payload-sni`、`-payload-pin`（两者至少一个）、`-payload-name`、`-payload-address`（可重复）和 `-payload-server-public-key`。密钥只从文件读取：`-payload-private-key-file`、`-payload-preshared-key-file`（可选）和 `-payload-relay-key-file`（只含一个密钥）。密钥文件须为普通文件，不对属组和其他用户开放任何权限，内容为一个标准 Base64 密钥，可带一个换行，`wg genkey`、`wg genpsk` 和 `-generate-key` 的输出都可直接使用。错误信息不包含密钥。
+- `-enroll-helper`（内部）：设备登记助手，由 `cuven-enroll.socket` 为每个连接启动，在标准输入输出上处理一个登记请求，不接受其他参数。
+- `-enroll-admin [-root 目录] [-lock-fd N] 操作 [参数] [名称]`（内部）：`cuvenctl` 用它执行多设备二维码和设备的操作（`recover`、`code-add`、`code-show`、`code-open`、`code-close`、`code-revoke`、`device-revoke`、`code-list`、`list`、`counts`）。`-lock-fd` 是调用方已加锁的 `/etc/cuven/lock` 的描述符，使用前会核对它确实是该文件；`-root` 只供测试使用。
 
 `-tcp-carrier`（默认开启）在 `-tcp-decoy` 的 TCP 端口上提供 TCP 备用通道（见「TCP 备用通道」）。显式写 `-tcp-carrier=true` 却关闭 `-tcp-decoy` 或不带 `-https3` 时报错，默认值不会引起报错。`-cover-max-level`（0–2，默认 2）是中继最多授予的混淆强度，`-cover-max-mbps`（1–10000，默认 32）限制所有会话下行掩护流量的总速率（Mbit/s），两者都需要 `-https3`。一键部署使用这些默认值，安装脚本和服务的命令行不变。
 
@@ -376,9 +440,11 @@ shred -u "$d"/*; rmdir "$d"
 
 ### 中继密钥与连接限制
 
-`-key-file` 每行一个标准 Base64 的 32 字节密钥，`#` 开头的行为注释，最多 32 个。文件不得对属组或其他用户开放任何权限（例如 `0600`）。中继还读取 systemd 凭据 `$CREDENTIALS_DIRECTORY/cuven-relay-key`（格式相同，可用 `LoadCredential=cuven-relay-key:/etc/cuven/relay-keys` 提供）和环境变量 `CUVEN_RELAY_KEY`，几处来源的密钥合并使用。建议每台设备一个密钥：用 `./cuven-wg-relay -generate-key >> relay-keys` 追加，删除对应行并重启中继即可吊销。中继日志不记录密钥和客户端地址。勿把密钥写入仓库。
+`-key-file` 每行一个标准 Base64 的 32 字节密钥，`#` 开头的行为注释，HTTPS 中继最多 256 个，原始 UDP 中继最多 32 个。文件须为普通文件，不得有属组写、执行权限或其他用户的任何权限；属组可读（`0640`）时文件必须属于 root，所以 `root:cuven-relay 0640` 和 `0600` 都可以，`0644` 或属于中继用户的 `0640` 被拒绝。中继还读取 systemd 凭据 `$CREDENTIALS_DIRECTORY/cuven-relay-key`（格式相同，可用 `LoadCredential=cuven-relay-key:/etc/cuven/relay-keys` 提供）和环境变量 `CUVEN_RELAY_KEY`，几处来源的密钥合并使用。建议每台设备一个密钥：用 `./cuven-wg-relay -generate-key >> relay-keys` 追加，删除对应行并重启中继即可吊销。中继日志不记录密钥和客户端地址。勿把密钥写入仓库。
 
-`-max-peers`（默认 64）限制并发会话（HTTP/3 和 TCP 备用通道共用），`-max-peers-per-ip`（默认 4）限制每个 IPv4 地址或 IPv6 /64 的会话和 HTTPS/3 连接数，多台设备共用一个出口地址时需调高。新会话在本机 WireGuard 回复前视为未确认，5 秒内未确认即被清除；会话数满时先清除最早的未确认会话。
+`-enroll-key-file` 列出多设备二维码的密钥（格式和权限规则同 `-key-file`，最多 64 个，需要 `-https3`），`-enroll-socket`（默认 `/run/cuven-enroll.sock`）是登记助手的套接字。同一个密钥不能同时出现在两个文件中；有多设备二维码时可以没有中继密钥，两者都没有时中继拒绝启动。收到 SIGHUP（`systemctl reload`）时中继重新读取两个文件和其他密钥来源，校验通过才替换，已删除密钥的会话立即断开，其他会话不受影响；失败时保留原来的密钥并记录原因。每次启动和重新读取后，中继把结果、两个文件内容的 SHA-256 和密钥数量写入 `$STATE_DIRECTORY/reload-status`（一键部署为 `/var/lib/cuven-relay/reload-status`），`cuvenctl` 据此确认。
+
+`-max-peers`（默认 0：HTTPS 中继为 512，原始 UDP 中继为 64，最多 1024）限制并发会话（HTTP/3 和 TCP 备用通道共用），`-max-peers-per-ip`（默认 16）限制每个 IPv4 地址或 IPv6 /64 的会话和 HTTPS/3 连接数：同一公网 IP 后最多 16 台设备同时连接，家用路由器重启后超出的设备要等旧连接超时（约 30 秒）才能连上。`-max-sessions-per-key`（默认 0 不限，一键部署为 4，需要 `-https3`）限制每个封装密钥的并发会话数，新会话会关闭该密钥最早的会话。新会话在本机 WireGuard 回复前视为未确认，5 秒内未确认即被清除；会话数满时先清除最早的未确认会话。
 
 原始 UDP 中继只用会话自己的密钥解开来自该会话地址的报文。来自其他地址的报文要逐个密钥试解密，新会话和探测还要占用防重放缓存，因此两者都按来源限速：每个 IPv4 地址或 IPv6 /64、每个 IPv4 /24 或 IPv6 /48 以及全体来源各有上限，单个来源用完额度不影响其他来源（速率随 `-max-peers-per-ip` 调整）。某个会话已转发过的 WireGuard 数据从其他地址重放时直接丢弃。WireGuard 已确认的会话，其健康探测使用单独的防重放缓存，每个会话每秒 1 个（可突发 4 个），所以大量重放或新连接不会让已连接的设备探测失败。来源很多的洪泛仍可在持续期间耗尽全体额度，使新设备暂时连不上。
 
@@ -391,7 +457,7 @@ shred -u "$d"/*; rmdir "$d"
   -tls-cert /path/to/fullchain.pem -tls-key /path/to/privkey.pem -decoy-url https://www.example.com
 ```
 
-每个封装密钥对应一个由密钥派生的 CONNECT-UDP 路径。路径或认证不符的请求和其他所有请求都交给伪装站点：`-decoy-url` 反向代理到指定的 http 或 https 源站，`-decoy-dir` 提供静态文件目录（不列出目录），两者都不设时一律返回空 404。`-tcp-decoy` 随 `-https3` 默认开启，在 `-listen` 的同一地址和端口上以 TCP TLS 提供同一伪装站点和 TCP 备用通道，并用 `Alt-Svc` 宣告 HTTP/3，因此需同时开放该端口的 UDP 和 TCP。QUIC 握手空闲 5 秒即放弃。HTTP/3 连接没有进行中的请求 60 秒后被关闭，请求头须在 10 秒内收齐，始终未认证的连接最长保留约 1 小时（±10%），所以浏览伪装站点的访问者不会像早期版本那样在固定的 5 秒后被断开。连接总数不超过 `-max-peers` 加 32，同一 IPv4 /24 或 IPv6 /48 的未认证连接不超过每 IP 上限的 4 倍；通过地址验证的新连接遇到这些上限时，先关闭没有进行中请求的未认证连接（最早的优先），没有时再取代已服务至少 1 秒、仍未认证的最早连接。负载较高或单个地址达到上限时，要求 QUIC 地址验证（Retry）。 [HTTP CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298)
+每个封装密钥对应一个由密钥派生的 CONNECT-UDP 路径。路径或认证不符的请求和其他所有请求都交给伪装站点：`-decoy-url` 反向代理到指定的 http 或 https 源站，`-decoy-dir` 提供静态文件目录（不列出目录），两者都不设时一律返回空 404。`-tcp-decoy` 随 `-https3` 默认开启，在 `-listen` 的同一地址和端口上以 TCP TLS 提供同一伪装站点和 TCP 备用通道，并用 `Alt-Svc` 宣告 HTTP/3，因此需同时开放该端口的 UDP 和 TCP。QUIC 握手空闲 5 秒即放弃。HTTP/3 连接没有进行中的请求 60 秒后被关闭，请求头须在 10 秒内收齐，始终未认证的连接最长保留约 1 小时（±10%），所以浏览伪装站点的访问者不会像早期版本那样在固定的 5 秒后被断开。连接总数不超过 `-max-peers` 加 32，同一 IPv4 /24 或 IPv6 /48 的未认证连接不超过每 IP 上限的 4 倍；通过地址验证的新连接遇到这些上限时，先关闭没有进行中请求的未认证连接（最早的优先），没有时再取代已服务至少 1 秒、仍未认证的最早连接。负载较高或单个地址达到上限时，要求 QUIC 地址验证（Retry）：只有未认证的连接占用了约四分之一的未认证名额后才要求 Retry，已认证的设备不计入，所以大量设备在线时重连无需多一次往返。正在登记的设备的连接短时间内不会被新连接挤掉。 [HTTP CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298)
 
 ### TCP 备用通道
 
@@ -406,7 +472,7 @@ shred -u "$d"/*; rmdir "$d"
 
 新客户端在每个载体请求中带一个会话标识，由封装密钥和 WireGuard 私钥派生，只在 TLS 内发送。同一密钥和标识的新载体通过认证后，中继在 2 秒后关闭旧载体，旧会话的名额随即释放，所以核内重连不会长时间占用两个名额。同一密钥和标识在 60 秒内接管超过 3 次时，中继对它停止接管 10 分钟，其间新旧会话并存，与旧版中继相同。
 
-同一个二维码导入两台设备时，两台设备会互相接管，60 秒内超过 3 次后服务器停止接管 10 分钟。每台设备应使用自己的二维码（`cuvenctl add-client`）。
+同一个单设备二维码导入两台设备时，两台设备会互相接管，60 秒内超过 3 次后服务器停止接管 10 分钟。多台设备请使用多设备二维码（`cuvenctl code add`），或每台设备一个单设备二维码（`cuvenctl add-client`）。
 
 ### 旧版封装
 
@@ -444,7 +510,7 @@ TCP 备用通道使用 uTLS v1.8.2。它是 crypto/tls 的分支，只负责 Cli
 GitHub Actions 的 CI：
 
 - 核心：`go mod verify`、vendor 一致性检查（重新生成 `core/vendor` 后不得有任何差异）、`go test -race`（包括开源许可列表是否过期的检查）、`go vet`、两个命令行工具的构建、固定为 v1.10.0 的 `govulncheck`，以及全部 shell 脚本的 shellcheck。
-- VPS：在 Ubuntu 24.04 上运行部署脚本的测试，再用一键部署脚本真实安装（自签名证书），检查服务和 TCP 443 上的 TLS 伪装站点，用端到端测试经中继连接（HTTPS/3、「强」混淆加神经整形；再阻断本机 UDP 443，经 TCP 备用通道以「平衡」连接），吊销后确认同一二维码在 HTTPS/3 和 TCP 上都被拒绝，最后卸载并确认没有残留。
+- VPS：在 Ubuntu 24.04 上运行部署脚本的测试，再用一键部署脚本真实安装（自签名证书），检查服务和 TCP 443 上的 TLS 伪装站点，用端到端测试经中继连接（HTTPS/3、「强」混淆加神经整形；再阻断本机 UDP 443，经 TCP 备用通道以「平衡」连接），吊销后确认同一二维码在 HTTPS/3 和 TCP 上都被拒绝；然后检查登记助手的权限和沙箱、启动后立即重新加载中继、用一个多设备二维码同时登记并连接两台设备、经 TCP 再次登记、吊销一台设备而另一台保持连接、吊销二维码，最后卸载并确认没有残留。
 - iOS：用 Xcode 27.2 构建设备目标，构建成功后立即打包成未签名 IPA 并上传为构件（不等测试），然后在 iPhone Duo 模拟器（iOS 27.2）上运行单元测试。
 
 推送 `v*` 标签或手动指定标签时，发布工作流构建 Linux amd64 和 arm64 中继、写入版本号的 `cuven-install.sh` 和 `cuvenctl`，生成 `SHA256SUMS` 后发布到 GitHub Release，不需要 macOS 编译机。带后缀的标签（例如 `v1.2.3-rc.1`）发布为预发布版本，不会成为一键部署默认下载的最新版本。Actions 按提交哈希固定，令牌默认只有读取权限，只有发布任务可写入 Release。互操作测试使用的官方 Hysteria 二进制按版本和 SHA-256 校验。
@@ -462,7 +528,7 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 `core/wg/integration_test.go` 在进程内把客户端、两种载体、中继和流量混淆放在一起测试：HTTPS/3 上的「强」和神经整形、不授予掩护的中继、阻断 QUIC 后改用 TCP 再切回、「强」下切换载体时报文保持顺序，以及核内重连后的会话接管。
 
-`bash scripts/vps/test/run.sh` 在假根目录中用替身命令测试安装脚本和 `cuvenctl`，不需要 root、systemd 或网络。在已部署的服务器上可运行端到端测试：它解码二维码文本，经 HTTPS/3 中继建立隧道，ping 10.66.66.1（有 IPv6 地址时还有 fd66:66::1），并经隧道以 TCP 和 TLS 访问中继的伪装站点。`CUVEN_E2E_EXPECT=revoked` 改为要求中继拒绝该密钥（错误包装 `wg.ErrRelayRejected`）；没有密钥时中继会停止，所以吊销检查时还需另有一个客户端。另有四个变量：
+`bash scripts/vps/test/run.sh` 在假根目录中用替身命令测试安装脚本和 `cuvenctl`（包括多设备二维码、设备吊销、名称冲突、重新加载确认、密钥文件权限和事务恢复），不需要 root、systemd 或网络。在已部署的服务器上可运行端到端测试：它解码二维码文本，经 HTTPS/3 中继建立隧道，ping 10.66.66.1（有 IPv6 地址时还有 fd66:66::1），并经隧道以 TCP 和 TLS 访问中继的伪装站点。`CUVEN_E2E_EXPECT=revoked` 改为要求中继拒绝该密钥（错误包装 `wg.ErrRelayRejected`）；既没有密钥也没有多设备二维码时中继会停止，所以吊销检查时还需另有一个客户端或二维码。另有五个变量：
 
 | 变量 | 取值 | 作用 |
 | --- | --- | --- |
@@ -470,7 +536,18 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 | `CUVEN_E2E_WANT_CARRIER` | 空、`https3`、`tcp` | 连接后要求使用该载体 |
 | `CUVEN_E2E_OBFUSCATION` | `0`（默认）、`1`、`2` | 混淆强度；为 1 或 2 时要求中继授予同一强度，为 2 时要求 15 秒内收到中继的掩护流量 |
 | `CUVEN_E2E_SHAPING` | 空、`neural` | 使用神经网络报文大小整形 |
+| `CUVEN_E2E_HOLD_FILE` | 文件路径 | 连接检查后输出 `holding the tunnel` 并保持隧道，直到该文件出现（最多 3 分钟），3 秒后在同一隧道上再次 ping 和访问伪装站点，要求隧道未断开且载体没有重连，用于检查吊销另一台设备不影响本设备 |
 
+多设备二维码的端到端测试 `TestVPSEnrollEndToEnd` 用 `CUVEN_E2E_ENROLL_CODE`（`cuvenctl code add 名称 --payload-only` 的输出）和 `CUVEN_E2E_DEVICE_DIR`（0700 目录，测试在其中保存设备 a 和 b 的私钥、名称和登记得到的 `wg` 二维码文本）运行，`CUVEN_E2E_CARRIER` 同上，`CUVEN_E2E_ENROLL_EXPECT` 选择检查：
+
+| 取值 | 检查 |
+| --- | --- |
+| `enroll`（默认） | a 和 b 同时登记，都是新设备且名称、地址不同；a 再次登记得到相同的结果；第三台设备收到「已满」；然后 a 和 b 同时连接，各自经自己的隧道 ping 并访问伪装站点 |
+| `existing` | a 和 b 再次登记，名称不变 |
+| `device-revoked` | a 被拒绝（设备已吊销），b 照常再次登记 |
+| `code-revoked` | a、b 和一台新设备都收到「已吊销」 |
+
+CI 依次检查：两台设备用同一个二维码同时登记并连接；阻断 UDP 443 后经 TCP 备用通道再次登记；吊销一台设备时另一台保持连接；吊销二维码及其设备。
 在服务器上用 `sudo iptables -I OUTPUT -o lo -p udp --dport 443 -j DROP` 阻断本机的 UDP 443 后以 `CUVEN_E2E_WANT_CARRIER=tcp` 运行，可检查 TCP 备用通道，结束后用 `-D` 删除该规则。
 
 ```sh
@@ -478,6 +555,10 @@ p=$(sudo cuvenctl add-client e2e --payload-only)
 (cd core && CUVEN_E2E_PAYLOAD="$p" go test -count=1 -run TestVPSEndToEnd -v ./wg/)
 sudo cuvenctl remove e2e
 (cd core && CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$p" go test -count=1 -run TestVPSEndToEnd -v ./wg/)
+
+umask 077; c=$(sudo cuvenctl code add family --max 2 --expires 1h --payload-only); d=$(mktemp -d)
+(cd core && CUVEN_E2E_ENROLL_CODE="$c" CUVEN_E2E_DEVICE_DIR="$d" go test -count=1 -run TestVPSEnrollEndToEnd -v ./wg/)
+sudo cuvenctl code revoke family --devices --yes; rm -rf "$d"
 ```
 
 `go test ./cmd/cuven-licenses` 检查 `ios/App/Resources/OpenSourceLicenses.json` 与 `core/vendor` 中链接的模块一致，并检查许可证分类；过期时运行 `scripts/gen-licenses.sh`。
@@ -489,5 +570,13 @@ iOS 单元测试（`CuvenTests`，使用与 Go 相同的 `CUVEN1` 测试向量�
 - 断网期间（扩展已加载 UserNotifications），在 Xcode 中测量隧道扩展的 dirty memory，应远低于 Packet Tunnel 扩展 50 MB 的内存上限。
 - 在控制中心或 iOS“设置”中断开 VPN 时，iOS 报告给扩展的停止原因（`NEProviderStopReason`）。扩展目前把 `.none` 按“被系统断开”处理，发布前据此确认或修改。
 - 应用没有运行时（例如已从多任务界面关闭），扩展发出的通知能否送达。
+
+多设备二维码还有几项只能在真机上确认（不阻止合并）：
+
+- 在 iPhone 上扫描多设备二维码：设备完成登记，得到的配置能连接。
+- 删除并重装应用后再次扫描同一个二维码：沿用原来的名额（钥匙串中的设备身份保留）。
+- 局域网内的服务器会触发本地网络权限提示，并显示更新后的说明。
+- 开启始终开启并已连接时，经隧道登记可以完成；没有变化的再次扫描不会重启隧道。
+- 测量 `CuvenEnroll.xcframework` 带来的应用体积增长。
 
 WireGuard® 是 Jason A. Donenfeld 的注册商标。
