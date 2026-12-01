@@ -1,11 +1,14 @@
 // Package cuvenpayload encodes and decodes the CUVEN1 text carried by the QR
 // code that configures a Cuven WG client (WireGuard over the Cuven HTTPS/3
-// relay).
+// relay), and the multi-device code with which each device registers its own
+// keys.
 //
 // The text is "CUVEN1:" followed by the unpadded base64url encoding of a
-// compact UTF-8 JSON object, at most MaxLength bytes in total. The object holds
-// the client's WireGuard private key, the preshared key and the relay key, so
-// the text is as secret as those keys. Errors never contain field values.
+// compact UTF-8 JSON object, at most MaxLength bytes in total. The "t" field
+// selects the kind. A "wg" object holds the client's WireGuard private key,
+// the preshared key and the relay key, and an "enroll" object holds the code
+// secret, so either text is as secret as those keys. Errors never contain
+// field values.
 package cuvenpayload
 
 import (
@@ -16,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,9 +32,19 @@ const (
 	MaxLength = 2048
 	// Version is the only supported value of the "v" field.
 	Version = 1
-	// TypeWireGuard is the only supported value of the "t" field: Cuven WG
-	// over HTTPS/3.
+	// TypeWireGuard is the "t" value of a Cuven WG client configuration:
+	// Cuven WG over HTTPS/3.
 	TypeWireGuard = "wg"
+	// TypeEnroll is the "t" value of a multi-device code.
+	TypeEnroll = "enroll"
+)
+
+// The keys each kind allows, in encoder order. allKeys is their union: any
+// other key is unknown to every kind.
+var (
+	wireGuardKeys = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "psk", "rk", "a"}
+	enrollKeys    = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk"}
+	allKeys       = wireGuardKeys
 )
 
 // ErrInvalid is wrapped by every error that Encode, Decode and Validate return.
@@ -110,12 +124,64 @@ func redacted(secret string) string {
 	return "<redacted>"
 }
 
+// EnrollPayload is a multi-device code: every device that scans it registers
+// its own keys. The JSON names are the keys of the encoded object, which
+// EncodeEnroll writes in field order. An empty optional field is absent from
+// the encoding. The fields other than CodeSecret follow the rules of the
+// Payload fields of the same name.
+//
+// CodeSecret is as secret as a private key; String and GoString redact it.
+type EnrollPayload struct {
+	// Version must be 1.
+	Version int `json:"v"`
+	// Type must be "enroll".
+	Type string `json:"t"`
+	// Name is the optional display name of the code.
+	Name string `json:"n,omitempty"`
+	// Host is the relay's numeric IPv4 or IPv6 address.
+	Host string `json:"h"`
+	// Port is the relay's UDP and TCP port.
+	Port int `json:"p"`
+	// ServerName is the optional TLS server name.
+	ServerName string `json:"sni,omitempty"`
+	// CertificatePin is the optional leaf certificate pin. ServerName,
+	// CertificatePin or both must be set.
+	CertificatePin string `json:"pin,omitempty"`
+	// CodeSecret is the code secret: 32 random nonzero bytes in padded
+	// standard base64.
+	CodeSecret string `json:"k"`
+	// PeerPublicKey is the server's WireGuard public key.
+	PeerPublicKey string `json:"pk"`
+}
+
+// String describes p without its code secret.
+func (p EnrollPayload) String() string {
+	return fmt.Sprintf("cuvenpayload.EnrollPayload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q}",
+		p.Version, p.Type, p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin,
+		redacted(p.CodeSecret), p.PeerPublicKey)
+}
+
+// GoString describes p without its code secret.
+func (p EnrollPayload) GoString() string { return p.String() }
+
 // Encode validates p and returns its payload text.
 func Encode(p Payload) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
-	data, err := json.Marshal(p)
+	return encodeObject(p)
+}
+
+// EncodeEnroll validates p and returns its payload text.
+func EncodeEnroll(p EnrollPayload) (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	return encodeObject(p)
+}
+
+func encodeObject(object any) (string, error) {
+	data, err := json.Marshal(object)
 	if err != nil {
 		return "", fieldError("", "cannot be encoded as JSON")
 	}
@@ -127,94 +193,141 @@ func Encode(p Payload) (string, error) {
 	return text, nil
 }
 
-// Decode parses and validates a payload text. It accepts only the exact
+// Decode parses and validates a "wg" payload text. It accepts only the exact
 // format: no surrounding white space, no base64 padding, no unknown or
-// duplicate keys and no JSON value of the wrong type.
+// duplicate keys and no JSON value of the wrong type. Any other kind, an
+// "enroll" text included, gives a FieldError for "t".
 func Decode(text string) (Payload, error) {
-	var p Payload
+	fields, _, err := decodeFields(text, TypeWireGuard)
+	defer fields.clear()
+	if err != nil {
+		return Payload{}, err
+	}
+	return decodeWireGuard(fields)
+}
+
+// DecodeEnroll parses and validates an "enroll" payload text with the rules
+// of Decode. Any other kind gives a FieldError for "t".
+func DecodeEnroll(text string) (EnrollPayload, error) {
+	fields, _, err := decodeFields(text, TypeEnroll)
+	defer fields.clear()
+	if err != nil {
+		return EnrollPayload{}, err
+	}
+	return decodeEnroll(fields)
+}
+
+// DecodeAny decodes either kind; the result is a Payload or an EnrollPayload
+// value.
+func DecodeAny(text string) (any, error) {
+	fields, kind, err := decodeFields(text, "")
+	defer fields.clear()
+	if err != nil {
+		return nil, err
+	}
+	if kind == TypeEnroll {
+		p, err := decodeEnroll(fields)
+		if err != nil {
+			return nil, err
+		}
+		return p, nil
+	}
+	p, err := decodeWireGuard(fields)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// rawFields holds the members of a payload object by key, not yet
+// interpreted.
+type rawFields map[string]json.RawMessage
+
+// clear overwrites every value, since some of them are keys.
+func (f rawFields) clear() {
+	for _, raw := range f {
+		clear(raw)
+	}
+}
+
+// decodeFields runs the steps both kinds share, in this order: the text, one
+// flat JSON object without unknown or duplicate keys, "v", "t" and the key
+// set of the kind. kind restricts "t" to one kind; empty allows both. It
+// returns the members and the kind. The caller clears the members, which may
+// be returned with an error.
+func decodeFields(text, kind string) (rawFields, string, error) {
 	if len(text) > MaxLength {
-		return p, fieldError("", fmt.Sprintf("text is longer than %d bytes", MaxLength))
+		return nil, "", fieldError("", fmt.Sprintf("text is longer than %d bytes", MaxLength))
 	}
 	body, ok := strings.CutPrefix(text, Prefix)
 	if !ok {
-		return p, fieldError("", "text does not start with "+Prefix)
+		return nil, "", fieldError("", "text does not start with "+Prefix)
 	}
 	if body == "" {
-		return p, fieldError("", "text has no content after the prefix")
+		return nil, "", fieldError("", "text has no content after the prefix")
 	}
 	// The decoder skips line breaks, so the alphabet is checked first.
 	for i := range len(body) {
 		if !isBase64URL(body[i]) {
-			return p, fieldError("", "content is not unpadded base64url")
+			return nil, "", fieldError("", "content is not unpadded base64url")
 		}
 	}
 	data, err := base64.RawURLEncoding.Strict().DecodeString(body)
 	defer clear(data)
 	if err != nil {
-		return p, fieldError("", "content is not unpadded base64url")
+		return nil, "", fieldError("", "content is not unpadded base64url")
 	}
 	// encoding/json would replace invalid UTF-8 instead of rejecting it.
 	if !utf8.Valid(data) {
-		return p, fieldError("", "content is not valid UTF-8")
+		return nil, "", fieldError("", "content is not valid UTF-8")
 	}
-	present, err := parseObject(data, &p)
+	fields, err := parseObject(data)
 	if err != nil {
-		return Payload{}, err
+		return nil, "", err
 	}
-	// Every present value must be valid, including empty optional strings.
-	for _, key := range []string{"n", "sni", "pin", "psk"} {
-		if present[key] && optionalValue(&p, key) == "" {
-			return Payload{}, fieldError(key, "must not be empty when present")
+	raw, ok := fields["v"]
+	if !ok {
+		return fields, "", fieldError("v", "is required")
+	}
+	if version, err := decodeInteger(raw); err != nil {
+		return fields, "", fieldError("v", err.Error())
+	} else if version != Version {
+		return fields, "", fieldError("v", "must be 1")
+	}
+	raw, ok = fields["t"]
+	if !ok {
+		return fields, "", fieldError("t", "is required")
+	}
+	found, err := decodeString(raw)
+	switch {
+	case err != nil:
+		return fields, "", fieldError("t", err.Error())
+	case kind != "" && found != kind:
+		return fields, "", fieldError("t", fmt.Sprintf("must be %q", kind))
+	case found != TypeWireGuard && found != TypeEnroll:
+		return fields, "", fieldError("t", `must be "wg" or "enroll"`)
+	}
+	allowed := wireGuardKeys
+	if found == TypeEnroll {
+		allowed = enrollKeys
+	}
+	for _, key := range allKeys {
+		if _, present := fields[key]; present && !slices.Contains(allowed, key) {
+			return fields, "", fieldError(key, "is not allowed")
 		}
 	}
-	for _, key := range []string{"v", "t", "h", "p", "k", "pk", "rk", "a"} {
-		if !present[key] {
-			return Payload{}, fieldError(key, "is required")
-		}
-	}
-	if err := p.Validate(); err != nil {
-		return Payload{}, err
-	}
-	return p, nil
+	return fields, found, nil
 }
 
-func optionalValue(p *Payload, key string) string {
-	switch key {
-	case "n":
-		return p.Name
-	case "sni":
-		return p.ServerName
-	case "pin":
-		return p.CertificatePin
-	case "psk":
-		return p.PresharedKey
-	}
-	return ""
-}
-
-// parseObject reads one JSON object with known keys into p and reports which
-// keys were present.
-func parseObject(data []byte, p *Payload) (map[string]bool, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, fieldError("", "content is not a JSON object")
-	}
-	present := make(map[string]bool, 12)
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, fieldError("", "content is not valid JSON")
+// decodeWireGuard decodes and validates the members of a "wg" object.
+func decodeWireGuard(fields rawFields) (Payload, error) {
+	var p Payload
+	for _, key := range wireGuardKeys {
+		raw, present := fields[key]
+		if !present {
+			continue
 		}
-		key, ok := token.(string)
-		if !ok {
-			return nil, fieldError("", "content is not valid JSON")
-		}
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, fieldError("", "content is not valid JSON")
-		}
-		known := true
+		var err error
 		switch key {
 		case "v":
 			p.Version, err = decodeInteger(raw)
@@ -240,28 +353,129 @@ func parseObject(data []byte, p *Payload) (map[string]bool, error) {
 			p.RelayKey, err = decodeString(raw)
 		case "a":
 			p.Addresses, err = decodeStrings(raw)
-		default:
-			known = false
 		}
-		if !known {
-			// The key is not echoed: it is attacker-chosen text.
-			return nil, fieldError("", "content has an unknown key")
-		}
-		if present[key] {
-			return nil, fieldError(key, "appears more than once")
-		}
-		present[key] = true
 		if err != nil {
-			return nil, fieldError(key, err.Error())
+			return Payload{}, fieldError(key, err.Error())
 		}
+	}
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey}
+	if err := checkPresence(fields, wireGuardKeys, optional); err != nil {
+		return Payload{}, err
+	}
+	if err := p.Validate(); err != nil {
+		return Payload{}, err
+	}
+	return p, nil
+}
+
+// decodeEnroll decodes and validates the members of an "enroll" object.
+func decodeEnroll(fields rawFields) (EnrollPayload, error) {
+	var p EnrollPayload
+	for _, key := range enrollKeys {
+		raw, present := fields[key]
+		if !present {
+			continue
+		}
+		var err error
+		switch key {
+		case "v":
+			p.Version, err = decodeInteger(raw)
+		case "t":
+			p.Type, err = decodeString(raw)
+		case "n":
+			p.Name, err = decodeString(raw)
+		case "h":
+			p.Host, err = decodeString(raw)
+		case "p":
+			p.Port, err = decodeInteger(raw)
+		case "sni":
+			p.ServerName, err = decodeString(raw)
+		case "pin":
+			p.CertificatePin, err = decodeString(raw)
+		case "k":
+			p.CodeSecret, err = decodeString(raw)
+		case "pk":
+			p.PeerPublicKey, err = decodeString(raw)
+		}
+		if err != nil {
+			return EnrollPayload{}, fieldError(key, err.Error())
+		}
+	}
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin}
+	if err := checkPresence(fields, enrollKeys, optional); err != nil {
+		return EnrollPayload{}, err
+	}
+	if err := p.Validate(); err != nil {
+		return EnrollPayload{}, err
+	}
+	return p, nil
+}
+
+// checkPresence refuses a present optional member that is empty, since every
+// present value must be valid, and then an absent required one. optional
+// maps the optional keys to their decoded values; the other keys of keys are
+// required.
+func checkPresence(fields rawFields, keys []string, optional map[string]string) error {
+	for _, key := range keys {
+		if value, isOptional := optional[key]; isOptional && value == "" {
+			if _, present := fields[key]; present {
+				return fieldError(key, "must not be empty when present")
+			}
+		}
+	}
+	for _, key := range keys {
+		if _, isOptional := optional[key]; !isOptional {
+			if _, present := fields[key]; !present {
+				return fieldError(key, "is required")
+			}
+		}
+	}
+	return nil
+}
+
+// parseObject reads one JSON object whose keys some kind knows and returns
+// its members, not yet interpreted.
+func parseObject(data []byte) (rawFields, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, fieldError("", "content is not a JSON object")
+	}
+	fields := make(rawFields, len(allKeys))
+	fail := func(key, reason string) (rawFields, error) {
+		fields.clear()
+		return nil, fieldError(key, reason)
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return fail("", "content is not valid JSON")
+		}
+		key, ok := token.(string)
+		if !ok {
+			return fail("", "content is not valid JSON")
+		}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return fail("", "content is not valid JSON")
+		}
+		if !slices.Contains(allKeys, key) {
+			clear(raw)
+			// The key is not echoed: it is attacker-chosen text.
+			return fail("", "content has an unknown key")
+		}
+		if _, duplicate := fields[key]; duplicate {
+			clear(raw)
+			return fail(key, "appears more than once")
+		}
+		fields[key] = raw
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-		return nil, fieldError("", "content is not valid JSON")
+		return fail("", "content is not valid JSON")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, fieldError("", "content has data after the JSON object")
+		return fail("", "content has data after the JSON object")
 	}
-	return present, nil
+	return fields, nil
 }
 
 var (
@@ -328,23 +542,8 @@ func (p Payload) Validate() error {
 	if p.Type != TypeWireGuard {
 		return fieldError("t", `must be "wg"`)
 	}
-	if p.Name != "" && !validName(p.Name) {
-		return fieldError("n", "must be 1 to 32 characters from A-Z, a-z, 0-9, '.', '_' and '-'")
-	}
-	if !validHost(p.Host) {
-		return fieldError("h", "must be a numeric IPv4 or IPv6 address without brackets or zone")
-	}
-	if p.Port < 1 || p.Port > 65535 {
-		return fieldError("p", "must be a port from 1 to 65535")
-	}
-	if p.ServerName != "" && !ValidServerName(p.ServerName) {
-		return fieldError("sni", "must be a lowercase DNS name")
-	}
-	if p.CertificatePin != "" && !validPin(p.CertificatePin) {
-		return fieldError("pin", "must be 64 lowercase hexadecimal digits")
-	}
-	if p.ServerName == "" && p.CertificatePin == "" {
-		return fieldError("", `"sni" or "pin" is required`)
+	if err := validateServer(p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin); err != nil {
+		return err
 	}
 	for _, key := range []struct {
 		name, value string
@@ -364,6 +563,49 @@ func (p Payload) Validate() error {
 	}
 	if !validAddresses(p.Addresses) {
 		return fieldError("a", "must hold one or two ip/prefix tunnel addresses, at most one per address family")
+	}
+	return nil
+}
+
+// Validate checks every field of p. Empty optional fields count as absent.
+func (p EnrollPayload) Validate() error {
+	if p.Version != Version {
+		return fieldError("v", "must be 1")
+	}
+	if p.Type != TypeEnroll {
+		return fieldError("t", `must be "enroll"`)
+	}
+	if err := validateServer(p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin); err != nil {
+		return err
+	}
+	if !ValidKey(p.CodeSecret) {
+		return fieldError("k", "must be a 32-byte nonzero key in padded standard base64")
+	}
+	if !ValidKey(p.PeerPublicKey) {
+		return fieldError("pk", "must be a 32-byte nonzero key in padded standard base64")
+	}
+	return nil
+}
+
+// validateServer checks the fields both kinds share: n, h, p, sni and pin.
+func validateServer(name, host string, port int, serverName, pin string) error {
+	if name != "" && !validName(name) {
+		return fieldError("n", "must be 1 to 32 characters from A-Z, a-z, 0-9, '.', '_' and '-'")
+	}
+	if !validHost(host) {
+		return fieldError("h", "must be a numeric IPv4 or IPv6 address without brackets or zone")
+	}
+	if port < 1 || port > 65535 {
+		return fieldError("p", "must be a port from 1 to 65535")
+	}
+	if serverName != "" && !ValidServerName(serverName) {
+		return fieldError("sni", "must be a lowercase DNS name")
+	}
+	if pin != "" && !validPin(pin) {
+		return fieldError("pin", "must be 64 lowercase hexadecimal digits")
+	}
+	if serverName == "" && pin == "" {
+		return fieldError("", `"sni" or "pin" is required`)
 	}
 	return nil
 }

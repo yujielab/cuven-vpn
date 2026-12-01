@@ -40,6 +40,12 @@ type RelayConfig struct {
 	// Version selects the envelope version. Zero selects version 3. Versions
 	// 1 and 2 exist only for raw UDP relays serving old clients.
 	Version Version
+	// KeyRing supplies the keys of an HTTPS relay; Key and Keys must then be empty. Without it an
+	// HTTPS relay builds a ring from Key and Keys. Raw UDP relays must leave it nil.
+	KeyRing *KeyRing
+	// MaxSessionsPerKey bounds concurrent carrier sessions per relay key; a new session closes
+	// the key's oldest. Zero means unlimited.
+	MaxSessionsPerKey int
 }
 
 func applyRelayDefaults(cfg *RelayConfig) ([][]byte, error) {

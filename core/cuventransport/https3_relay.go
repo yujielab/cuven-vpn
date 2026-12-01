@@ -87,6 +87,9 @@ type HTTPS3Options struct {
 	MaxCoverLevel int
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
+	// Routes, if set, is offered every request that is not an authorized carrier request,
+	// before the decoy. Over TCP only TLS 1.3 connections reach it.
+	Routes RouteHandler
 }
 
 // applyHTTPSDefaults fills in and checks opts.

@@ -49,7 +49,19 @@ const (
 	modeGenerateCert  = "generate-cert"
 	modePrintPin      = "print-pin"
 	modeClientPayload = "client-payload"
+	modeEnrollHelper  = "enroll-helper"
+	modeEnrollAdmin   = "enroll-admin"
 )
+
+// adminOptions are the flags of -enroll-admin.
+type adminOptions struct {
+	// root prefixes every path and makes wg resolve through $PATH (tests
+	// only); empty means "/".
+	root string
+	// lockFD is a descriptor of /etc/cuven/lock that the caller holds
+	// locked, or -1.
+	lockFD int
+}
 
 type relayOptions struct {
 	mode          string
@@ -90,6 +102,12 @@ type relayOptions struct {
 
 	clientPayload bool
 	payload       payloadOptions
+
+	enrollHelper bool
+	enrollAdmin  bool
+	admin        adminOptions
+	// adminArgs are the operation, its flags and its operand.
+	adminArgs []string
 }
 
 // stringList collects the values of a repeatable flag.
@@ -119,6 +137,10 @@ func main() {
 		err = printCertificatePin(opts.certificate, os.Stdout)
 	case modeClientPayload:
 		err = writeClientPayload(opts.payload, os.Stdout)
+	case modeEnrollHelper:
+		err = runEnrollHelper()
+	case modeEnrollAdmin:
+		err = runEnrollAdmin(opts.admin, opts.adminArgs, os.Stdout, os.Stderr)
 	default:
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -171,11 +193,20 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
 
+	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
+		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
+	flags.BoolVar(&opts.enrollAdmin, modeEnrollAdmin, false,
+		"run one device enrollment admin operation for cuvenctl: OP [op flags] [NAME]")
+	flags.StringVar(&opts.admin.root, "root", "", "with -enroll-admin, a directory that prefixes every path (tests only)")
+	flags.IntVar(&opts.admin.lockFD, "lock-fd", -1, "with -enroll-admin, a descriptor of /etc/cuven/lock that the caller holds locked")
+
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
 	err := checkFlags(flags, &opts)
-	if err == nil && flags.NArg() > 0 {
+	if err == nil && opts.mode == modeEnrollAdmin {
+		opts.adminArgs = flags.Args()
+	} else if err == nil && flags.NArg() > 0 {
 		err = fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 	if err != nil {
@@ -197,6 +228,8 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 		{modeGenerateCert, opts.generateCert},
 		{modePrintPin, opts.printPin},
 		{modeClientPayload, opts.clientPayload},
+		{modeEnrollHelper, opts.enrollHelper},
+		{modeEnrollAdmin, opts.enrollAdmin},
 	} {
 		if mode.enabled {
 			modes = append(modes, mode.name)
@@ -241,8 +274,11 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 // Flags not listed configure the relay server.
 func flagModes(name string) []string {
 	switch {
-	case name == modeGenerateKey || name == modeGenerateCert || name == modePrintPin || name == modeClientPayload:
+	case name == modeGenerateKey || name == modeGenerateCert || name == modePrintPin || name == modeClientPayload ||
+		name == modeEnrollHelper || name == modeEnrollAdmin:
 		return nil
+	case name == "root" || name == "lock-fd":
+		return []string{modeEnrollAdmin}
 	case strings.HasPrefix(name, "payload-"):
 		return []string{modeClientPayload}
 	case name == "cert-ip" || name == "cert-dns" || name == "force":

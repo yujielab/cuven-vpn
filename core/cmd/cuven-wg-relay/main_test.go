@@ -209,6 +209,9 @@ func TestFlagModes(t *testing.T) {
 			"-payload-pin", "00", "-payload-name", "n", "-payload-address", "10.66.66.2/32", "-payload-server-public-key", "k",
 			"-payload-private-key-file", "f", "-payload-preshared-key-file", "f", "-payload-relay-key-file", "f",
 		}, modeClientPayload},
+		"enroll helper":     {[]string{"-enroll-helper"}, modeEnrollHelper},
+		"enroll admin":      {[]string{"-enroll-admin", "recover"}, modeEnrollAdmin},
+		"enroll admin root": {[]string{"-enroll-admin", "-root", "/tmp/r", "-lock-fd", "9", "counts"}, modeEnrollAdmin},
 	} {
 		opts, err := parseFlags(test.args, io.Discard)
 		if err != nil || opts.mode != test.mode {
@@ -232,6 +235,13 @@ func TestFlagModes(t *testing.T) {
 		"payload flag while serving":     {[]string{"-payload-host", "203.0.113.10"}, "-payload-host requires -client-payload"},
 		"payload flag with a mode":       {[]string{"-generate-cert", "-payload-pin", "00"}, "-payload-pin requires -client-payload"},
 		"positional argument":            {[]string{"-generate-key", "extra"}, "unexpected argument"},
+		"helper and admin":               {[]string{"-enroll-helper", "-enroll-admin"}, "-enroll-helper and -enroll-admin cannot be combined"},
+		"server flag with the helper":    {[]string{"-enroll-helper", "-listen", ":443"}, "-listen cannot be used with -enroll-helper"},
+		"root with the helper":           {[]string{"-enroll-helper", "-root", "/tmp/r"}, "-root requires -enroll-admin"},
+		"argument with the helper":       {[]string{"-enroll-helper", "recover"}, "unexpected argument"},
+		"root while serving":             {[]string{"-root", "/tmp/r"}, "-root requires -enroll-admin"},
+		"lock fd while serving":          {[]string{"-lock-fd", "9"}, "-lock-fd requires -enroll-admin"},
+		"server flag with admin":         {[]string{"-enroll-admin", "-https3", "recover"}, "-https3 cannot be used with -enroll-admin"},
 	} {
 		var output bytes.Buffer
 		_, err := parseFlags(test.args, &output)
@@ -241,6 +251,24 @@ func TestFlagModes(t *testing.T) {
 		if !strings.Contains(output.String(), test.want) || !strings.Contains(output.String(), "Usage") {
 			t.Fatalf("%s: printed %q", name, output.String())
 		}
+	}
+}
+
+// -enroll-admin passes the operation, its flags and its operand on.
+func TestEnrollAdminArguments(t *testing.T) {
+	opts, err := parseFlags([]string{"-enroll-admin", "-root", "/tmp/r", "-lock-fd", "9", "code-add", "-max", "5", "home"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.admin != (adminOptions{root: "/tmp/r", lockFD: 9}) || strings.Join(opts.adminArgs, " ") != "code-add -max 5 home" {
+		t.Fatalf("admin %+v, arguments %q", opts.admin, opts.adminArgs)
+	}
+	opts, err = parseFlags([]string{"-enroll-admin", "recover"}, io.Discard)
+	if err != nil || opts.admin != (adminOptions{lockFD: -1}) {
+		t.Fatalf("defaults %+v, %v", opts.admin, err)
+	}
+	if opts, err := parseFlags(nil, io.Discard); err != nil || opts.adminArgs != nil {
+		t.Fatalf("serve mode has admin arguments: %v", err)
 	}
 }
 

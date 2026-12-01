@@ -14,7 +14,8 @@ import (
 	"testing"
 )
 
-var update = flag.Bool("update", false, "rewrite testdata/invalid.txt from invalidVectors")
+var update = flag.Bool("update", false,
+	"rewrite testdata/invalid.txt from invalidVectors and testdata/enroll-invalid.txt from invalidEnrollVectors")
 
 // readGolden returns the payload line of testdata/golden.txt and the fields
 // of testdata/golden.json. The Swift tests embed the same line.
@@ -552,6 +553,379 @@ func FuzzDecode(f *testing.F) {
 		}
 		again, err := Decode(encoded)
 		if err != nil || !reflect.DeepEqual(again, p) {
+			t.Fatalf("re-encoding changed the payload: %v", err)
+		}
+	})
+}
+
+// readEnrollGolden returns the payload line of testdata/enroll-golden.txt and
+// the fields of testdata/enroll-golden.json, which is compact. The Swift tests
+// read the same files.
+func readEnrollGolden(t testing.TB) (string, EnrollPayload, []byte) {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("testdata", "enroll-golden.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, ok := strings.CutSuffix(string(text), "\n")
+	if !ok || strings.ContainsAny(line, "\r\n") {
+		t.Fatal("enroll-golden.txt must hold exactly one line")
+	}
+	fields, err := os.ReadFile(filepath.Join("testdata", "enroll-golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact, ok := bytes.CutSuffix(fields, []byte("\n"))
+	if !ok || bytes.ContainsAny(compact, "\r\n") {
+		t.Fatal("enroll-golden.json must hold exactly one line")
+	}
+	var want EnrollPayload
+	decoder := json.NewDecoder(bytes.NewReader(compact))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&want); err != nil {
+		t.Fatal(err)
+	}
+	return line, want, compact
+}
+
+// objectFields splits a compact JSON object into its members.
+func objectFields(t testing.TB, compact []byte) []field {
+	t.Helper()
+	var fields []field
+	decoder := json.NewDecoder(bytes.NewReader(compact))
+	if _, err := decoder.Token(); err != nil {
+		t.Fatal(err)
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		fields = append(fields, field{key.(string), string(raw)})
+	}
+	return fields
+}
+
+func TestEnrollGoldenVector(t *testing.T) {
+	line, want, compact := readEnrollGolden(t)
+	if len(line) != 354 {
+		t.Fatalf("enroll golden text has %d characters, want 354", len(line))
+	}
+	got, err := DecodeEnroll(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded fields differ from enroll-golden.json:\n got %#v\nwant %#v", got, want)
+	}
+	encoded, err := EncodeEnroll(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encoded != line {
+		t.Fatalf("EncodeEnroll does not reproduce enroll-golden.txt:\n got %s\nwant %s", encoded, line)
+	}
+	data, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(line, Prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data, compact) {
+		t.Fatalf("payload JSON differs from enroll-golden.json:\n got %s\nwant %s", data, compact)
+	}
+	value := reflect.ValueOf(want)
+	for i := range value.NumField() {
+		if value.Field(i).IsZero() {
+			t.Fatalf("enroll golden vector leaves %s empty", value.Type().Field(i).Name)
+		}
+	}
+	if fields := objectFields(t, compact); len(fields) != value.NumField() {
+		t.Fatal("enroll-golden.json does not hold every key")
+	}
+}
+
+func TestEnrollMinimalRoundTrip(t *testing.T) {
+	_, golden, _ := readEnrollGolden(t)
+	minimal := EnrollPayload{
+		Version: 1, Type: TypeEnroll, Host: "2001:db8::10", Port: 8443, ServerName: "relay.example.com",
+		CodeSecret: golden.CodeSecret, PeerPublicKey: golden.PeerPublicKey,
+	}
+	text, err := EncodeEnroll(minimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(text, Prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range []string{`"n"`, `"pin"`, " ", "\n"} {
+		if bytes.Contains(data, []byte(absent)) {
+			t.Fatalf("encoding contains %q: %s", absent, data)
+		}
+	}
+	got, err := DecodeEnroll(text)
+	if err != nil || !reflect.DeepEqual(got, minimal) {
+		t.Fatalf("round trip changed the payload: %v\n got %#v\nwant %#v", err, got, minimal)
+	}
+}
+
+// invalidEnrollVectors builds the negative vectors in
+// testdata/enroll-invalid.txt. Each one differs from the enroll golden vector
+// in a single respect.
+func invalidEnrollVectors(t testing.TB) []invalidVector {
+	t.Helper()
+	_, golden, compact := readEnrollGolden(t)
+	base := objectFields(t, compact)
+	label := func(name string) string { return "enroll-" + name }
+	mutated := func(name, key, raw string) invalidVector {
+		return invalidVector{label(name), wrap(object(replaced(base, key, raw))), quoted(key)}
+	}
+	missing := func(key string) invalidVector {
+		return invalidVector{label(key + "-missing"), wrap(object(without(base, key))), quoted(key) + " is required"}
+	}
+	added := func(name, key, raw string) invalidVector {
+		return invalidVector{label(name), wrap(object(append(append([]field(nil), base...), field{key, raw}))), quoted(key) + " is not allowed"}
+	}
+	// Insignificant white space makes the text too long and changes nothing
+	// else.
+	var tooLong string
+	for pad := 0; len(tooLong) <= MaxLength; pad++ {
+		tooLong = wrap("{" + strings.Repeat(" ", pad) + string(compact[1:]))
+	}
+	_, wireGuard, _ := readGolden(t)
+	return []invalidVector{
+		missing("v"), missing("t"), missing("k"), missing("pk"), missing("h"), missing("p"),
+		{label("sni-and-pin-missing"), wrap(object(without(base, "sni", "pin"))), `"sni" or "pin" is required`},
+		added("with-rk", "rk", quoted(wireGuard.RelayKey)),
+		added("with-psk", "psk", quoted(wireGuard.PresharedKey)),
+		added("with-a", "a", `["10.66.66.2/32"]`),
+		{label("unknown-key"), wrap(object(append(append([]field(nil), base...), field{"x", "1"}))), "unknown key"},
+		{label("duplicate-k"), wrap(object(append(append([]field(nil), base...), field{"k", quoted(golden.CodeSecret)}))), `"k" appears more than once`},
+		mutated("k-short", "k", keyOf(bytes.Repeat([]byte{7}, 31))),
+		mutated("k-zero", "k", keyOf(make([]byte, 32))),
+		mutated("k-unpadded", "k", quoted(strings.TrimRight(golden.CodeSecret, "="))),
+		mutated("k-urlsafe-alphabet", "k", quoted(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{0xfb, 0xff}, 16)))),
+		mutated("k-noncanonical", "k", quoted(noncanonical(t, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)), stdAlphabet))),
+		mutated("pk-zero", "pk", keyOf(make([]byte, 32))),
+		mutated("t-uppercase", "t", `"ENROLL"`),
+		mutated("v-2", "v", "2"),
+		mutated("n-empty", "n", `""`),
+		mutated("n-too-long", "n", quoted(strings.Repeat("n", 33))),
+		mutated("h-hostname", "h", `"relay.example.com"`),
+		mutated("pin-uppercase", "pin", quoted(strings.ToUpper(golden.CertificatePin))),
+		mutated("sni-uppercase", "sni", `"Relay.Example.com"`),
+		mutated("p-0", "p", "0"),
+		{label("too-long"), tooLong, "longer than"},
+		{"wg-golden-as-enroll", wrap(object(replaced(goldenFields(t), "t", quoted(TypeEnroll)))), "is not allowed"},
+	}
+}
+
+func formatEnrollVectors(vectors []invalidVector) []byte {
+	var out bytes.Buffer
+	out.WriteString("# Negative vectors for cuvenpayload.DecodeEnroll, generated by\n")
+	out.WriteString("# go test ./cuvenpayload -run TestInvalidEnrollVectors -update\n")
+	out.WriteString("# Each line is a label, a tab and a payload text that must be rejected.\n")
+	out.WriteString("# Each differs from enroll-golden.txt in one respect; see invalidEnrollVectors in payload_test.go.\n")
+	for _, v := range vectors {
+		out.WriteString(v.label + "\t" + v.text + "\n")
+	}
+	return out.Bytes()
+}
+
+func TestInvalidEnrollVectors(t *testing.T) {
+	vectors := invalidEnrollVectors(t)
+	path := filepath.Join("testdata", "enroll-invalid.txt")
+	want := formatEnrollVectors(vectors)
+	if *update {
+		if err := os.WriteFile(path, want, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("testdata/enroll-invalid.txt is out of date; run go test ./cuvenpayload -run TestInvalidEnrollVectors -update")
+	}
+	_, golden, _ := readEnrollGolden(t)
+	labels := map[string]bool{}
+	for _, v := range vectors {
+		if labels[v.label] || strings.ContainsAny(v.label, " \t") {
+			t.Fatalf("label %q is repeated or has white space", v.label)
+		}
+		labels[v.label] = true
+		if strings.ContainsAny(v.text, "\t\r\n") {
+			t.Fatalf("%s: vector text cannot be stored on one line", v.label)
+		}
+		p, err := DecodeEnroll(v.text)
+		if err == nil {
+			t.Errorf("%s: accepted %#v", v.label, p)
+			continue
+		}
+		var fieldErr *FieldError
+		if !errors.Is(err, ErrInvalid) || !errors.As(err, &fieldErr) || !strings.Contains(err.Error(), v.reason) {
+			t.Errorf("%s: error %q does not mention %q", v.label, err, v.reason)
+		}
+		if !reflect.DeepEqual(p, EnrollPayload{}) {
+			t.Errorf("%s: returned fields with an error", v.label)
+		}
+		if strings.Contains(err.Error(), golden.CodeSecret[:16]) {
+			t.Errorf("%s: error exposes the code secret: %v", v.label, err)
+		}
+		if decoded, err := DecodeAny(v.text); err == nil {
+			t.Errorf("%s: DecodeAny accepted %#v", v.label, decoded)
+		}
+	}
+}
+
+// readVectorFile returns the texts of a vector file by label.
+func readVectorFile(t *testing.T, name string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		label, text, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok {
+			t.Fatalf("%s: malformed line %q", name, line)
+		}
+		texts[label] = text
+	}
+	return texts
+}
+
+func TestDecodeKinds(t *testing.T) {
+	wgLine, wgGolden, _ := readGolden(t)
+	enrollLine, enrollGolden, _ := readEnrollGolden(t)
+	var fieldErr *FieldError
+	if p, err := Decode(enrollLine); !errors.As(err, &fieldErr) || fieldErr.Key != "t" || !reflect.DeepEqual(p, Payload{}) {
+		t.Fatalf("Decode of an enroll code: %v", err)
+	}
+	if p, err := DecodeEnroll(wgLine); !errors.As(err, &fieldErr) || fieldErr.Key != "t" || !reflect.DeepEqual(p, EnrollPayload{}) {
+		t.Fatalf("DecodeEnroll of a wg code: %v", err)
+	}
+	if got, err := DecodeAny(wgLine); err != nil || !reflect.DeepEqual(got, wgGolden) {
+		t.Fatalf("DecodeAny of a wg code: %#v, %v", got, err)
+	}
+	if got, err := DecodeAny(enrollLine); err != nil || !reflect.DeepEqual(got, enrollGolden) {
+		t.Fatalf("DecodeAny of an enroll code: %#v, %v", got, err)
+	}
+	// "v" and "t" are checked before the key set, so an old decoder that
+	// knows every enroll key reaches its kind check.
+	for _, other := range []string{"hy2", "WG"} {
+		text := wrap(object(replaced(objectFields(t, []byte(object(goldenFields(t)))), "t", quoted(other))))
+		if _, err := DecodeAny(text); !errors.As(err, &fieldErr) || fieldErr.Key != "t" {
+			t.Fatalf("kind %q: %v", other, err)
+		}
+	}
+	for label, text := range readVectorFile(t, "invalid.txt") {
+		if decoded, err := DecodeAny(text); err == nil {
+			t.Errorf("invalid.txt %s: DecodeAny accepted %#v", label, decoded)
+		}
+	}
+	if texts := readVectorFile(t, "enroll-invalid.txt"); len(texts) != len(invalidEnrollVectors(t)) {
+		t.Fatalf("enroll-invalid.txt holds %d vectors", len(texts))
+	}
+}
+
+// The largest code a server writes (IPv6, pin, a 32-character name, port
+// 65535) must stay a QR code that phones read easily.
+func TestEnrollSizeBudget(t *testing.T) {
+	_, golden, _ := readEnrollGolden(t)
+	largest := golden
+	largest.Name = strings.Repeat("a", 32)
+	largest.Host = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"
+	largest.Port = 65535
+	largest.ServerName = ""
+	text, err := EncodeEnroll(largest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(text) > 400 {
+		t.Fatalf("the largest enroll code has %d characters, more than 400", len(text))
+	}
+}
+
+func TestEncodeEnrollValidates(t *testing.T) {
+	_, golden, _ := readEnrollGolden(t)
+	for name, mutate := range map[string]func(*EnrollPayload){
+		"version 0":           func(p *EnrollPayload) { p.Version = 0 },
+		"wg type":             func(p *EnrollPayload) { p.Type = TypeWireGuard },
+		"name":                func(p *EnrollPayload) { p.Name = "home relay" },
+		"host name":           func(p *EnrollPayload) { p.Host = "relay.example.com" },
+		"port":                func(p *EnrollPayload) { p.Port = 0 },
+		"server name":         func(p *EnrollPayload) { p.ServerName = "Relay.example.com" },
+		"pin":                 func(p *EnrollPayload) { p.CertificatePin = p.CertificatePin[:63] },
+		"neither sni nor pin": func(p *EnrollPayload) { p.ServerName, p.CertificatePin = "", "" },
+		"code secret":         func(p *EnrollPayload) { p.CodeSecret = p.CodeSecret[:43] },
+		"zero code secret":    func(p *EnrollPayload) { p.CodeSecret = base64.StdEncoding.EncodeToString(make([]byte, 32)) },
+		"public key":          func(p *EnrollPayload) { p.PeerPublicKey = "" },
+	} {
+		p := golden
+		mutate(&p)
+		text, err := EncodeEnroll(p)
+		if err == nil {
+			t.Fatalf("%s: encoded an invalid payload %q", name, text)
+		}
+		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), golden.CodeSecret[:16]) {
+			t.Fatalf("%s: error %v", name, err)
+		}
+	}
+}
+
+func TestEnrollFormattingRedactsSecret(t *testing.T) {
+	_, golden, _ := readEnrollGolden(t)
+	for _, text := range []string{
+		fmt.Sprint(golden), fmt.Sprintf("%v %+v %#v %s", golden, golden, golden, golden), fmt.Sprintf("%v", &golden),
+	} {
+		if strings.Contains(text, golden.CodeSecret) || strings.Contains(text, golden.CodeSecret[:16]) {
+			t.Fatalf("formatting exposes the code secret: %s", text)
+		}
+		if !strings.Contains(text, golden.Host) || !strings.Contains(text, golden.PeerPublicKey) {
+			t.Fatalf("formatting hides public fields: %s", text)
+		}
+	}
+}
+
+// FuzzDecodeAny checks that whatever DecodeAny accepts is valid and that its
+// canonical encoding decodes to the same value.
+func FuzzDecodeAny(f *testing.F) {
+	line, _, _ := readEnrollGolden(f)
+	f.Add(line)
+	for _, v := range invalidEnrollVectors(f) {
+		f.Add(v.text)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		decoded, err := DecodeAny(text)
+		if err != nil {
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("error %v does not wrap ErrInvalid", err)
+			}
+			return
+		}
+		var encoded string
+		switch p := decoded.(type) {
+		case Payload:
+			encoded, err = Encode(p)
+		case EnrollPayload:
+			encoded, err = EncodeEnroll(p)
+		default:
+			t.Fatalf("decoded %T", decoded)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := DecodeAny(encoded)
+		if err != nil || !reflect.DeepEqual(again, decoded) {
 			t.Fatalf("re-encoding changed the payload: %v", err)
 		}
 	})
