@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -398,14 +399,15 @@ func TestHTTPS3DecoyDirectory(t *testing.T) {
 	}
 }
 
-// TestHTTPS3PreAuthTimeoutFreesSlots is the regression test for H1: idle
+// TestHTTPS3IdleTimeoutFreesSlots is the regression test for H1: idle
 // unauthenticated QUIC connections used to hold the connection cap forever.
-func TestHTTPS3PreAuthTimeoutFreesSlots(t *testing.T) {
+// The HTTP idle timeout now closes them.
+func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	const preAuth = 2 * time.Second
-	setPreAuthEvictAfter(t, time.Hour) // Isolate the pre-auth timeout from eviction at the budget.
+	setPreAuthEvictAfter(t, time.Hour) // Isolate the idle timeout from eviction at the budget.
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{
-		PreAuthTimeout: preAuth, MaxConnectionsPerIP: 1000, // Isolate the pre-auth timeout from the per-IP limit.
+		IdleTimeout: preAuth, MaxConnectionsPerIP: 1000, // Isolate the idle timeout from the per-IP limit.
 	})
 	budget := defaultMaxPeers + preAuthBudget
 	var held []*quic.Conn
@@ -440,35 +442,58 @@ func TestHTTPS3PreAuthTimeoutFreesSlots(t *testing.T) {
 		select {
 		case <-conn.Context().Done():
 		case <-deadline:
-			t.Fatal("unauthenticated connection outlived the pre-auth timeout")
+			t.Fatal("unauthenticated connection outlived the idle timeout")
 		}
 	}
 	conn := newH3Client(t, f.mustDial(t))
 	stream, codec := authorize(t, conn, key)
 	exchangeProbe(t, stream, codec)
-	time.Sleep(1500 * time.Millisecond) // Authorized connections are not closed.
+	time.Sleep(preAuth + 500*time.Millisecond) // Authorized connections are not closed.
 	if conn.conn.Context().Err() != nil {
-		t.Fatal("authorized connection was closed by the pre-auth timeout")
+		t.Fatal("authorized connection was closed by the idle timeout")
 	}
 	exchangeProbe(t, stream, codec)
 }
 
-func TestHTTPS3PreAuthTimeoutClosesDecoyVisitors(t *testing.T) {
-	f := startHTTPS3Relay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{PreAuthTimeout: 300 * time.Millisecond})
+// A decoy visitor that keeps making requests stays connected well beyond the
+// idle timeout: nothing closes an active connection at a fixed age (O §12.4 a).
+func TestHTTPS3BusyDecoyVisitorStaysConnected(t *testing.T) {
+	const idle = 2 * time.Second
+	f := startHTTPS3Relay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{IdleTimeout: idle})
+	conn := newH3Client(t, f.mustDial(t))
+	for end := time.Now().Add(3 * idle); time.Now().Before(end); time.Sleep(time.Second) {
+		if response, _ := get(t, conn, http.MethodGet, "/"); response.StatusCode != http.StatusNotFound {
+			t.Fatal("decoy did not answer")
+		}
+	}
+	if conn.conn.Context().Err() != nil {
+		t.Fatalf("busy decoy visitor was closed: %v", context.Cause(conn.conn.Context()))
+	}
+}
+
+// An idle decoy visitor is closed by the HTTP idle timer with H3_NO_ERROR, as
+// an ordinary HTTP/3 server does (O §12.4 b).
+func TestHTTPS3IdleDecoyVisitorClosed(t *testing.T) {
+	const idle = 500 * time.Millisecond
+	f := startHTTPS3Relay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{IdleTimeout: idle})
 	conn := newH3Client(t, f.mustDial(t))
 	if response, _ := get(t, conn, http.MethodGet, "/"); response.StatusCode != http.StatusNotFound {
 		t.Fatal("decoy did not answer")
 	}
 	select {
 	case <-conn.conn.Context().Done():
-	case <-time.After(3 * time.Second):
-		t.Fatal("connection with only decoy requests outlived the pre-auth timeout")
+	case <-time.After(idle + 3*time.Second):
+		t.Fatal("idle decoy visitor outlived the idle timeout")
+	}
+	closeErr, ok := errors.AsType[*quic.ApplicationError](context.Cause(conn.conn.Context()))
+	if !ok || !closeErr.Remote || closeErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeNoError) {
+		t.Fatalf("idle visitor closed with %v, want H3_NO_ERROR from the relay", context.Cause(conn.conn.Context()))
 	}
 }
 
 func TestHTTPS3PerIPConnectionLimit(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
-	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{PreAuthTimeout: 10 * time.Second, MaxConnectionsPerIP: 2})
+	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{IdleTimeout: 10 * time.Second, MaxConnectionsPerIP: 2})
 	var conns []*quic.Conn
 	for range 4 {
 		if conn, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
@@ -670,6 +695,49 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	waitAdmissionEmpty(t, a)
 }
 
+// At a full budget a new validated connection evicts an idle unauthorized
+// connection before a busy one, and a busy one when no idle one is old enough
+// (O §12.4 c and d; d is the H1 regression).
+func TestHTTPS3EvictionPrefersIdleConnections(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(3, 10)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted := make(map[*https3Slot]bool)
+	admit := func(ip net.IP) *https3Slot {
+		t.Helper()
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: true})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	serve := func(slot *https3Slot, age time.Duration) {
+		t.Helper()
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+			t.Fatal("served connection refused")
+		}
+	}
+	oldBusy := admit(net.IPv4(192, 0, 2, 1))
+	serve(oldBusy, 4*time.Second)
+	oldBusy.active.Add(1)
+	idle := admit(net.IPv4(198, 51, 100, 1))
+	serve(idle, 2*time.Second)
+	busy := admit(net.IPv4(203, 0, 113, 1))
+	serve(busy, 3*time.Second)
+	busy.active.Add(1)
+	newcomer := admit(net.IPv4(203, 0, 114, 1))
+	if newcomer == nil || !evicted[idle] || evicted[oldBusy] || evicted[busy] {
+		t.Fatal("eviction did not prefer the idle connection over older busy ones")
+	}
+	serve(newcomer, 0) // Idle, but too young to be evicted.
+	if admit(net.IPv4(203, 0, 115, 1)) == nil || !evicted[oldBusy] || evicted[busy] || evicted[newcomer] {
+		t.Fatal("a busy connection was not evicted when no idle one could be")
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+}
+
 // TestHTTPS3EvictsOldestUnauthorizedConnection checks eviction at the budget
 // end to end: a new client gets in while idle connections hold every slot.
 func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
@@ -677,7 +745,7 @@ func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
 	const evictAfter = 1500 * time.Millisecond
 	setPreAuthEvictAfter(t, evictAfter)
 	f := startHTTPS3Relay(t, RelayConfig{Key: key, MaxPeers: 1}, HTTPS3Options{
-		PreAuthTimeout: time.Minute, MaxConnectionsPerIP: 1000,
+		IdleTimeout: time.Minute, MaxConnectionsPerIP: 1000,
 	})
 	budget := 1 + preAuthBudget
 	start := time.Now()
@@ -721,7 +789,7 @@ func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
 // connection stayed open and exempt from the pre-auth timeout.
 func TestHTTPS3FailedConnectClosesConnection(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
-	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{PreAuthTimeout: 300 * time.Millisecond})
+	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{IdleTimeout: 300 * time.Millisecond})
 	for range 3 {
 		client := newH3Client(t, f.mustDial(t))
 		authorization, err := HTTPS3Authorization(key, client.conn.ConnectionState().TLS)
