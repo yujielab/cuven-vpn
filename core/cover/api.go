@@ -2,7 +2,19 @@
 // countermeasures against traffic analysis that the app calls 流量混淆. It
 // imports only the standard library, so every other core package may import
 // it.
+//
+// The package holds the logic that does not depend on a carrier: the levels
+// and their parameters, the client's cover budget, FRONT episodes, the
+// downstream cover request carried in Cover envelopes, flow-blunting
+// decisions, adaptive gap filling, the order-preserving delay line, keeper
+// draws and the recent-size histogram. Every function takes its clock and its
+// random source from the caller, so tests are deterministic.
 package cover
+
+import (
+	"sync"
+	"time"
+)
 
 // Level is the obfuscation level the user chose.
 type Level uint8
@@ -26,6 +38,15 @@ func (l Level) Valid() bool { return l <= Strong }
 // safe for concurrent use. A nil *State gives each tunnel a fresh one.
 type State struct {
 	_ [0]func() // Not comparable; the implementation adds fields.
+
+	mu sync.Mutex
+	// started is set once credit has been initialised to the first C0.
+	started bool
+	// credit is the cover budget in envelope bytes.
+	credit float64
+	// lastConnect is when the last connect episode started.
+	lastConnect time.Time
+	connected   bool
 }
 
 // NewState returns the state for one profile.

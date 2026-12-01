@@ -18,12 +18,21 @@ const (
 func (c *Codec) sealV3(direction Direction, kind Kind, payload []byte, maxWire int) ([]byte, error) {
 	minWire := len(payload) + v3Overhead
 	maxWire = min(max(maxWire, minWire), MaxDatagramSize)
-	policy := c.policy
-	if policy == nil {
-		policy = bucketPolicy{}
-	}
-	size := clampWire(policy.TargetSize(direction, kind, minWire, maxWire), minWire, maxWire)
+	size := clampWire(c.sizePolicy().TargetSize(direction, policyKind(kind), minWire, maxWire), minWire, maxWire)
+	return c.sealV3Size(direction, kind, payload, size)
+}
 
+// sizePolicy returns the configured policy or the bucket policy.
+func (c *Codec) sizePolicy() SizePolicy {
+	if c.policy == nil {
+		return bucketPolicy{}
+	}
+	return c.policy
+}
+
+// sealV3Size seals payload into an envelope of exactly size bytes, which
+// must lie in [len(payload)+v3Overhead, MaxDatagramSize].
+func (c *Codec) sealV3Size(direction Direction, kind Kind, payload []byte, size int) ([]byte, error) {
 	packet := make([]byte, size)
 	nonce := packet[:v3NonceSize]
 	cleartext := packet[v3NonceSize : size-chacha20poly1305.Overhead]
