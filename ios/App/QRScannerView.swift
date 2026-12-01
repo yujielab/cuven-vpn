@@ -230,9 +230,11 @@ struct QRScannerView: View {
     }
 
     /// 「重试」 on the registration card: imports the same code again. The import replaces the
-    /// card's outcome.
+    /// card's outcome. An outcome left from an earlier sheet has no code here, so it goes back to
+    /// the camera instead.
     private func retryRegistration() {
-        guard let code = pendingCode, !working, !finished else { return }
+        guard !working, !finished else { return }
+        guard let code = pendingCode else { return leaveRegistration() }
         submit(code)
     }
 
