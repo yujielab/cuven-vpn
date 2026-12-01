@@ -93,8 +93,8 @@ jobs:
         run: CUVEN_REQUIRE_SHELLCHECK=1 scripts/vps/test/run.sh "$RUNNER_TEMP/cuven-wg-relay"
       - name: Install the server with a self-signed certificate
         run: |
-          # The installer prints the first client's QR code on standard output. The
-          # code holds that client's keys, so only its size goes to the log.
+          # The installer prints the QR code of the first multi-device code (ci) on standard
+          # output. It holds the code secret, so only its size goes to the log.
           size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
             --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
           test "$size" -gt 0
@@ -169,10 +169,11 @@ jobs:
             echo "cuvenctl list still shows e2e" >&2
             exit 1
           fi
-          # The remaining client is listed, so the check above did not pass on an empty list.
+          # The installer's --name ci made the multi-device code ci, which is listed, so the
+          # check above did not pass on an empty list. No device has joined it yet.
           grep -q '^ci ' <<<"$clients"
-          test "$(sudo wg show wg-cuven peers | wc -l)" = 1
-          # The relay keeps running for the remaining client ci.
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 0
+          # The relay keeps running for the code ci alone.
           systemctl is-active --quiet cuven-relay.service
           CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
             go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked.log"
@@ -184,10 +185,110 @@ jobs:
             go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked-tcp.log"
           grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-revoked-tcp.log"
           rm -f "$RUNNER_TEMP/e2e-payload"
+      - name: Check the enrollment helper, key files and sandboxes
+        run: |
+          systemctl is-active --quiet cuven-enroll.socket
+          systemd-analyze verify /etc/systemd/system/cuven-enroll.socket \
+            /etc/systemd/system/cuven-enroll@.service /etc/systemd/system/cuven-relay.service
+          test "$(sudo stat -c '%U:%G %a' /run/cuven-enroll.sock)" = 'root:cuven-relay 660'
+          test "$(sudo stat -c '%U:%G %a' /etc/cuven/relay-keys)" = 'root:cuven-relay 640'
+          test "$(sudo stat -c '%U:%G %a' /etc/cuven/enroll-keys)" = 'root:cuven-relay 640'
+          test "$(sudo stat -c '%U:%G %a' /etc/cuven/codes)" = 'root:root 600'
+          # Pinned to the value measured when this landed (exposure 1.8 with systemd 255), so later
+          # edits cannot loosen the sandbox.
+          sudo systemd-analyze security --no-pager --threshold=18 cuven-enroll@probe.service
+          # "! command" never fails a bash -e step, so each check is an explicit if.
+          if sudo -u cuven-relay cat /etc/wireguard/wg-cuven.conf >/dev/null 2>&1 ||
+            sudo -u cuven-relay cat /etc/cuven/codes >/dev/null 2>&1 ||
+            sudo -u cuven-relay sh -c ': >>/etc/cuven/relay-keys' 2>/dev/null; then
+            echo "the relay user can read or change a file it must not" >&2
+            exit 1
+          fi
+          if sudo -u nobody python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect("/run/cuven-enroll.sock")' 2>/dev/null; then
+            echo "a user outside cuven-relay reached the enrollment helper" >&2
+            exit 1
+          fi
+      - name: Reload the relay right after it starts
+        run: |
+          for _ in 1 2 3 4 5; do
+            sudo systemctl restart cuven-relay.service
+            sudo systemctl reload cuven-relay.service
+          done
+          sleep 1
+          systemctl is-active --quiet cuven-relay.service
+          sudo grep -q ' result=ok ' /var/lib/cuven-relay/reload-status
+      - name: Enroll two devices from one code and connect both at once
+        working-directory: core
+        run: |
+          umask 077
+          # shellcheck disable=SC2024
+          sudo /usr/local/sbin/cuvenctl code add family --max 2 --expires 1h --payload-only >"$RUNNER_TEMP/code"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/code")"
+          grep -q '^CUVEN1:' "$RUNNER_TEMP/code"
+          mkdir -m 0700 "$RUNNER_TEMP/devices"
+          CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/enroll.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/enroll.log"
+          list=$(sudo /usr/local/sbin/cuvenctl list)
+          printf '%s\n' "$list"
+          grep -Eq '^family +full +2/2 ' <<<"$list"
+          test "$(grep -c '^family\.[0-9]' <<<"$list")" = 2
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 2
+      - name: Re-enroll over the TCP carrier with UDP 443 blocked
+        working-directory: core
+        run: |
+          sudo iptables -w -I OUTPUT -o lo -p udp --dport 443 -j DROP
+          trap 'sudo iptables -w -D OUTPUT -o lo -p udp --dport 443 -j DROP' EXIT
+          CUVEN_E2E_CARRIER=tcp CUVEN_E2E_ENROLL_EXPECT=existing CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
+            CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/enroll-tcp.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/enroll-tcp.log"
+      - name: Revoke one device while the other stays connected
+        working-directory: core
+        run: |
+          a=$(cat "$RUNNER_TEMP/devices/a.name")
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/b.payload")" CUVEN_E2E_HOLD_FILE="$RUNNER_TEMP/revoked" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ >"$RUNNER_TEMP/hold.log" 2>&1 &
+          holder=$!
+          for _ in $(seq 1 120); do
+            grep -q 'holding the tunnel' "$RUNNER_TEMP/hold.log" && break
+            sleep 1
+          done
+          grep -q 'holding the tunnel' "$RUNNER_TEMP/hold.log"
+          sudo /usr/local/sbin/cuvenctl device revoke "$a"
+          touch "$RUNNER_TEMP/revoked"
+          wait "$holder" || { cat "$RUNNER_TEMP/hold.log"; exit 1; }
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/hold.log"
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/a.payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/a-revoked.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/a-revoked.log"
+          CUVEN_E2E_ENROLL_EXPECT=device-revoked CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
+            CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/reenroll.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/reenroll.log"
+          list=$(sudo /usr/local/sbin/cuvenctl list)
+          printf '%s\n' "$list"
+          grep -Eq '^family +full +2/2 .*1 revoked' <<<"$list"
+          if grep -q "^$a " <<<"$list"; then
+            echo "cuvenctl list still shows $a" >&2
+            exit 1
+          fi
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 1
+      - name: Revoke the code with its devices
+        working-directory: core
+        run: |
+          sudo /usr/local/sbin/cuvenctl code revoke family --devices --yes
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/b.payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | grep -q -- '--- PASS: TestVPSEndToEnd'
+          CUVEN_E2E_ENROLL_EXPECT=code-revoked CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
+            CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | grep -q -- '--- PASS: TestVPSEnrollEndToEnd'
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 0
+          rm -rf "$RUNNER_TEMP/devices" "$RUNNER_TEMP/code"
       - name: Uninstall and check that nothing is left
         run: |
           sudo /usr/local/sbin/cuvenctl uninstall --yes
-          for unit in cuven-relay.service wg-quick@wg-cuven.service; do
+          for unit in cuven-relay.service wg-quick@wg-cuven.service cuven-enroll.socket; do
             if systemctl is-active --quiet "$unit"; then
               echo "$unit is still active" >&2
               exit 1
@@ -198,6 +299,8 @@ jobs:
             exit 1
           fi
           for path in /etc/cuven /etc/wireguard/wg-cuven.conf /etc/systemd/system/cuven-relay.service \
+            /etc/systemd/system/cuven-enroll.socket /etc/systemd/system/cuven-enroll@.service \
+            /etc/systemd/system/wg-quick@wg-cuven.service.d /run/cuven-enroll.sock /etc/wireguard/.cuven-txn \
             /etc/sysctl.d/99-cuven.conf /var/lib/cuven-relay /usr/local/bin/cuven-wg-relay /usr/local/sbin/cuvenctl; do
             if sudo test -e "$path"; then
               echo "$path is still there" >&2
@@ -218,7 +321,7 @@ jobs:
         if: failure()
         run: |
           sudo systemctl status --no-pager cuven-relay.service wg-quick@wg-cuven.service || true
-          sudo journalctl --no-pager -n 200 -u cuven-relay.service -u wg-quick@wg-cuven.service || true
+          sudo journalctl --no-pager -n 200 -u cuven-relay.service -u wg-quick@wg-cuven.service -u 'cuven-enroll@*' || true
 
   ios:
     name: iOS build and tests

@@ -30,6 +30,29 @@ wg_key() {
     esac
 }
 
+# reload_status writes the line the relay writes after it read its key
+# files. STUB_RELOAD=fail reports a failed reload, STUB_RELOAD=none writes
+# nothing.
+reload_status() {
+    local dir=$CUVEN_TEST_ROOT/var/lib/cuven-relay etc=$CUVEN_TEST_ROOT/etc/cuven relay enroll generation=1
+    [[ ${STUB_RELOAD:-ok} != none ]] || return 0
+    mkdir -p "$dir"
+    relay=$(sha256sum <"$etc/relay-keys" | cut -d ' ' -f 1)
+    enroll=-
+    [[ ! -f $etc/enroll-keys ]] || enroll=$(sha256sum <"$etc/enroll-keys" | cut -d ' ' -f 1)
+    if [[ -f $state/reload-generation ]]; then
+        generation=$(($(<"$state/reload-generation") + 1))
+    fi
+    printf '%s\n' "$generation" >"$state/reload-generation"
+    if [[ ${STUB_RELOAD:-ok} == fail ]]; then
+        printf 'v=1 gen=%s result=failed relay-keys=%s enroll-keys=%s stage=parse\n' "$generation" "$relay" "$enroll" >"$dir/reload-status"
+    else
+        printf 'v=1 gen=%s result=ok relay-keys=%s enroll-keys=%s keys=%s codes=%s\n' "$generation" "$relay" "$enroll" \
+            "$(grep -cv '^#' "$etc/relay-keys" || true)" "$(grep -cv '^#' "$etc/enroll-keys" 2>/dev/null || true)" >"$dir/reload-status"
+    fi
+    printf 'reload-status %s\n' "${STUB_RELOAD:-ok}" >>"$STUB_LOG"
+}
+
 server_private_key() {
     awk '/^PrivateKey *=/ { sub(/^[^=]*= */, ""); print; exit }' "$CUVEN_TEST_ROOT/etc/wireguard/wg-cuven.conf"
 }
@@ -75,6 +98,14 @@ systemctl)
                 exit 1
             fi
             touch "$state/active/$unit"
+            # The relay writes its reload status when it starts.
+            [[ $unit != cuven-relay.service ]] || reload_status
+        done
+        ;;
+    reload)
+        for unit in "${units[@]}"; do
+            [[ -e $state/active/$unit ]] || exit 1
+            [[ $unit != cuven-relay.service ]] || reload_status
         done
         ;;
     stop)
@@ -123,6 +154,19 @@ wg)
         '') echo "interface: wg-cuven" ;;
         *) exit 1 ;;
         esac
+        ;;
+    syncconf)
+        # The configuration arrives on an inherited descriptor
+        # (/proc/self/fd/3), never as a file on disk.
+        [[ ${2:-} == wg-cuven && ${3:-} == /proc/self/fd/3 && -e $state/active/wg-quick@wg-cuven.service ]] || exit 1
+        [[ ${STUB_FAIL_WG_SYNC:-0} == 0 ]] || exit 1
+        awk '
+            function flush() { if (key != "") print key "\t" allowed; key = ""; allowed = "" }
+            /^\[/ { flush() }
+            /^PublicKey = / { key = $3 }
+            /^AllowedIPs = / { sub(/^AllowedIPs = /, ""); gsub(/ /, ""); allowed = $0 }
+            END { flush() }' "$3" >"$state/peers.new"
+        mv "$state/peers.new" "$state/peers"
         ;;
     set)
         [[ ${2:-} == wg-cuven && ${3:-} == peer && -e $state/active/wg-quick@wg-cuven.service ]] || exit 1
