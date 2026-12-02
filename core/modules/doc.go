@@ -13,11 +13,20 @@
 //	                                             tenants, wildcardip .txt (core/exempt/names)
 //	throttle         限速检测参数        params   params.json (core/wg ThrottleParams)            extension
 //
-// The embedded payloads are built-in version 1 of each module and stay compiled in; with no module active,
-// behaviour is exactly as before. The published index lists the same bytes as version 1, so a check reports that
+// The embedded payloads are each module's built-in version (version 1 for all four today) and stay compiled in; with
+// no module active, behaviour is exactly as before. The published index lists the same bytes as version 1, so a check reports that
 // everything is up to date. The fixed security components (certificate pinning, envelope v3, post-quantum key
 // exchange, fail-closed, always-blocked addresses, prevent bypass, LAN blocking, cover traffic) are listed with
 // kind "fixed" and cannot be replaced.
+//
+// # Registration
+//
+// Each module's kind file registers its definition from init (register), under the module's slot in the module
+// registry of core/REGISTRY.md: its kind, its site (app, ext or both), its order key, which orders ModulesList and the
+// exports, and its extension cap. Only ids with a slot can register, so a new module adds its kind file and never
+// edits the definitions, the order or the fixed components. Every definition has its own built-in version
+// (builtinVersion): ModulesList reports it, a fallback returns to it, and a package at or below it is refused as the
+// built-in one (ErrBuiltin).
 //
 // # Trust
 //
@@ -77,7 +86,7 @@
 // nil restores the built-in. The throttle parameters reach a tunnel through wg.Config/healthConfig when it opens;
 // the neural shaper still never runs unshaped: a failed module falls back to built-in version 1, and if even that
 // fails to load the connection fails as before. An active package that fails verification at load falls back to
-// the built-in version and reports it (ListEntry.Notice).
+// the built-in version and reports it (ListEntry.Notice, and ListEntry.Reason with the refusal's code).
 //
 // The tunnel extension has no shared container: the app exports the signed indexes and packages of the active
 // modules the extension uses as one blob (Registry.Export) through the keychain, and the extension re-verifies

@@ -101,6 +101,8 @@ func runDomainRisk(payload any, c Case) CaseResult {
 	return r
 }
 
+func init() { register(domainRiskDefinition()) }
+
 func domainRiskDefinition() *definition {
 	files := append([]string{"model.bin"}, clean.ReferenceFiles...)
 	slices.Sort(files)
@@ -111,7 +113,7 @@ func domainRiskDefinition() *definition {
 		return Case{Name: name, Input: input, Required: true, Expect: "dga"}
 	}
 	return &definition{
-		id: DomainRisk, title: "域名风险模型", kind: KindModel,
+		id: DomainRisk, title: "域名风险模型", kind: KindModel, builtinVersion: 1,
 		notes:   "采集例外网络时，标出像随机生成、仿冒、拼写相近、跟踪和动态域名的名称。只在本机运行。",
 		files:   files,
 		builtin: builtinDomainRisk,

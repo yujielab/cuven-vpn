@@ -106,7 +106,8 @@ func (r *Registry) Import(data []byte) error {
 		if err != nil {
 			fallback := builtinLive(id)
 			fallback.status = StatusFallback
-			fallback.notice = fmt.Sprintf("已启用的版本未通过校验，已改用内置 v%d：%s", BuiltinVersion, err.Error())
+			fallback.notice = fmt.Sprintf("已启用的版本未通过校验，已改用内置 v%d：%s", fallback.number, err.Error())
+			fallback.reason = reasonOf(err)
 			live[id] = fallback
 			problems = append(problems, fmt.Sprintf("%s：%s", definitions[id].title, err.Error()))
 			continue

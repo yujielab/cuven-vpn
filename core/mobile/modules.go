@@ -86,9 +86,12 @@ func marshalJSON(v any, fallback string) string {
 //	 {"id":"certificate-pinning","title":"证书固定","kind":"fixed","group":"传输加密","notes":"…",
 //	  "builtinVersion":0,"activeVersion":0,"stagedVersions":[],"status":"builtin","notice":""},…]
 //
-// The four modules come first, in the order shaper, domain-risk, exemption-guard, throttle; kind is "model",
-// "ruleset" or "params"; status is "builtin", "active" or "fallback"; activeVersion is the version in use (the
-// built-in one unless status is "active"); notice explains a fallback. The eight fixed components follow with kind
+// The four modules come first, in the order shaper, domain-risk, exemption-guard, throttle (the order keys of
+// core/REGISTRY.md); kind is "model", "ruleset" or "params"; builtinVersion is the module's own built-in version;
+// status is "builtin", "active" or "fallback"; activeVersion is the version in use (the built-in one unless status is
+// "active"); notice explains a fallback, and "reason", present only then, names its cause in one stable word (the
+// refusal's code, such as "hash", "signature", "bounds" or "requiredCase", or "verify"; "locked" and "transfer" are
+// reserved for the extension's module transfer). The eight fixed components follow with kind
 // "fixed": their version is the app build. group is the row group of the security component matrix (传输加密, 防泄漏,
 // 隐私, 智能模块). Only the throttle module has "params": its parameters in use with their allowed ranges.
 func ModulesList() string {

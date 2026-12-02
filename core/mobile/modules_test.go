@@ -327,3 +327,17 @@ func must(t *testing.T) func(string, error) string {
 		return s
 	}
 }
+
+// TestModulesListUnchanged compares ModulesList of the built-in registry with its output at 9827cba (stage 11), byte
+// for byte: per-definition built-in versions, self-registration and the reason field change nothing a client reads
+// while every module is on its built-in version.
+func TestModulesListUnchanged(t *testing.T) {
+	useTestModules(t, nil, modulesTestNow)
+	want, err := os.ReadFile(filepath.Join("testdata", "moduleslist-builtin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ModulesList(); got != string(want) {
+		t.Fatalf("ModulesList changed:\n got %s\nwant %s", got, want)
+	}
+}

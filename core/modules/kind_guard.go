@@ -91,6 +91,8 @@ func runGuard(payload any, c Case) CaseResult {
 	return result(pass, output)
 }
 
+func init() { register(guardDefinition()) }
+
 func guardDefinition() *definition {
 	files := slices.Clone(names.ListFiles)
 	slices.Sort(files)
@@ -98,7 +100,7 @@ func guardDefinition() *definition {
 		return Case{Name: name, Input: input, Required: true, Expect: expectDenied}
 	}
 	return &definition{
-		id: ExemptionGuard, title: "例外网络防护名单", kind: KindRuleset,
+		id: ExemptionGuard, title: "例外网络防护名单", kind: KindRuleset, builtinVersion: 1,
 		notes:     "公共 DNS、STUN 和地址回显等服务永远不能设为例外，以免泄露真实地址。更新只能增加条目。",
 		files:     files,
 		extension: true,

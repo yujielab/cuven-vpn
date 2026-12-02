@@ -244,13 +244,15 @@ func runShaper(payload any, c Case) CaseResult {
 	}
 }
 
+func init() { register(shaperDefinition()) }
+
 func shaperDefinition() *definition {
 	trace := func(name, expect string, seed uint64, envelopes int, limit float64) Case {
 		return Case{Name: name, Input: fmt.Sprintf("合成流量 %d 个报文，种子 %d", envelopes, seed), Required: true,
 			Expect: expect, Trace: &TraceCase{Seed: seed, Envelopes: envelopes, Limit: limit}}
 	}
 	return &definition{
-		id: Shaper, title: "神经网络流量整形模型", kind: KindModel,
+		id: Shaper, title: "神经网络流量整形模型", kind: KindModel, builtinVersion: 1,
 		notes:     "实验性：由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。",
 		files:     []string{"model.json"},
 		extension: true,

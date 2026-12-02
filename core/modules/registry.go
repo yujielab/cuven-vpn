@@ -25,6 +25,29 @@ const (
 	StatusFallback = "fallback"
 )
 
+// Reasons (ListEntry.Reason) say in one stable word why a module does not use the version it would otherwise use;
+// the field is absent when there is nothing to explain. A fallback's reason is the Code of the refusal that caused
+// it ("hash", "signature", "unknownKey", "bounds", "requiredCase", "incompatible", "format", "storage", …), or
+// ReasonVerify. core/REGISTRY.md lists them.
+const (
+	// ReasonVerify: verification failed with an error that has no refusal code.
+	ReasonVerify = "verify"
+	// ReasonLocked: the extension started before the first unlock and could not read the module data, so it uses
+	// the built-in versions (KTX, reserved).
+	ReasonLocked = "locked"
+	// ReasonTransfer: the module data did not reach the extension intact (KTX, reserved).
+	ReasonTransfer = "transfer"
+)
+
+// reasonOf returns the reason for a fallback caused by err.
+func reasonOf(err error) string {
+	var refusal *Error
+	if errors.As(err, &refusal) && refusal.Code != "" {
+		return refusal.Code
+	}
+	return ReasonVerify
+}
+
 // Event kinds of the update history.
 const (
 	EventStaged     = "staged"
@@ -111,6 +134,8 @@ type liveModule struct {
 	notes   string
 	status  string
 	notice  string
+	// reason is ListEntry.Reason: empty, or why a fallback happened.
+	reason string
 	// raw holds the signed index, its signature and the package of an active version, for the export.
 	raw *signedPackage
 }
@@ -125,7 +150,8 @@ func newState() state {
 }
 
 func builtinLive(id string) *liveModule {
-	return &liveModule{number: BuiltinVersion, notes: definitions[id].notes, status: StatusBuiltin}
+	def := definitions[id]
+	return &liveModule{number: def.builtinVersion, notes: def.notes, status: StatusBuiltin}
 }
 
 // Open returns a registry. With a directory, it creates it (0700) if needed, reads its state and re-verifies every
@@ -216,11 +242,12 @@ func (r *Registry) loadFiles() error {
 func (r *Registry) fallBack(id string, number int64, err error) {
 	lm := builtinLive(id)
 	lm.status = StatusFallback
-	lm.notice = fmt.Sprintf("已启用的 v%d 未通过校验，已改用内置 v%d：%s", number, BuiltinVersion, err.Error())
+	lm.notice = fmt.Sprintf("已启用的 v%d 未通过校验，已改用内置 v%d：%s", number, lm.number, err.Error())
+	lm.reason = reasonOf(err)
 	r.live[id] = lm
 	delete(r.st.Active, id)
 	delete(r.st.Previous, id)
-	r.record(id, number, BuiltinVersion, EventFallback)
+	r.record(id, number, lm.number, EventFallback)
 }
 
 func (r *Registry) applyAll() {
@@ -296,10 +323,12 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if entry.Size != int64(len(sp.container)) || entry.SHA256 != sha256Hex(sp.container) {
 		return m.ID, nil, ErrHash
 	}
-	if m.Version == BuiltinVersion {
+	// ParsePackage refused unknown ids, so the module has a definition. A version at or below the built-in one is
+	// never used in its place.
+	def := definitions[m.ID]
+	if m.Version <= def.builtinVersion {
 		return m.ID, nil, ErrBuiltin
 	}
-	def := definitions[m.ID]
 	payload, err := def.load(p.payload())
 	if err != nil {
 		return m.ID, nil, err
@@ -551,13 +580,14 @@ func (r *Registry) Stage(id string, number int64, container []byte) error {
 	if r.dir == "" {
 		return ErrNotInitialized
 	}
-	if _, known := definitions[id]; !known {
+	def, known := definitions[id]
+	if !known {
 		return ErrUnknownModule
 	}
 	if number < 1 {
 		return ErrNotInIndex
 	}
-	if number == BuiltinVersion {
+	if number <= def.builtinVersion {
 		return ErrBuiltin
 	}
 	if len(container) > MaxPackageSize {
@@ -758,8 +788,9 @@ func (r *Registry) Rollback(id string) error {
 //	{"id":"shaper","title":"神经网络流量整形模型","kind":"model","group":"智能模块","notes":"…",
 //	 "builtinVersion":1,"activeVersion":2,"stagedVersions":[3],"status":"active","notice":""}
 //
-// activeVersion is the version in use (the built-in one when status is "builtin" or "fallback"); notice explains a
-// fallback. The throttle module adds "params": its parameters in use with their allowed ranges. The fixed security
+// builtinVersion is the module's own built-in version. activeVersion is the version in use (the built-in one when
+// status is "builtin" or "fallback"); notice explains a fallback, and "reason", present only then, names its cause in
+// one stable word (see ReasonVerify). The throttle module adds "params": its parameters in use with their allowed ranges. The fixed security
 // components follow the modules with kind "fixed", status "builtin" and versions 0: their version is the app
 // build. group is the row group of the security component matrix.
 type ListEntry struct {
@@ -773,6 +804,7 @@ type ListEntry struct {
 	StagedVersions []int64 `json:"stagedVersions"`
 	Status         string  `json:"status"`
 	Notice         string  `json:"notice"`
+	Reason         string  `json:"reason,omitempty"`
 	Params         []Param `json:"params,omitempty"`
 }
 
@@ -785,8 +817,8 @@ func (r *Registry) List() []ListEntry {
 		def, lm := definitions[id], r.live[id]
 		entry := ListEntry{
 			ID: id, Title: def.title, Kind: def.kind, Group: GroupModules, Notes: lm.notes,
-			BuiltinVersion: BuiltinVersion, ActiveVersion: lm.number, StagedVersions: []int64{},
-			Status: lm.status, Notice: lm.notice,
+			BuiltinVersion: def.builtinVersion, ActiveVersion: lm.number, StagedVersions: []int64{},
+			Status: lm.status, Notice: lm.notice, Reason: lm.reason,
 		}
 		for _, rec := range r.st.Packages {
 			if rec.ID == id && rec.Staged {
