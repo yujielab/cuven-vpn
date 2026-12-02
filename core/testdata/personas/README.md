@@ -27,7 +27,9 @@ interval; features are what a passive observer reads from the first flight):
 - Oracle of the oracle (DESIGN14 P0): stock quic-go vs Chromium AUC ≥ 0.99 and two halves of the Chromium set
   ≤ 0.53 (mean of 10 random splits). Measured: 1.000, and 0.506.
 - P2 oracle, persona `chromium-158-loopback` vs Chromium, per group. The gate is AUC ≤ 0.55 per group with N ≥ 2000
-  per side; with 60 per side it is a measurement, not the gate. Measured at the time of writing: hello 0.91,
-  transport parameters 1.00, Initial packetization 1.00. The separating features are the known residuals (an 8-byte
-  client SCID, hence initial_source_connection_id and the hello length) and the first-flight shape (packet and
-  PADDING-run counts, the first packet number). The QUIC persona therefore stays off and 实验性.
+  per side; with 60 per side it is a measurement, not the gate. Measured after tuning the persona to these captures
+  (GREASE transport-parameter length 0–10, exactly 2 Initial packets): hello 0.85, transport parameters 1.00,
+  Initial packetization 1.00. What still separates: the 8-byte client SCID (initial_source_connection_id's length,
+  hence the hello length; WP-HOP), the first packet number (Chromium starts at 1, quic-go at 0), the
+  transport-parameter and extension order, and the PADDING/PING counts of the chaos plan. The QUIC persona therefore
+  stays off and 实验性.
