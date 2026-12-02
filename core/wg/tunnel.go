@@ -174,8 +174,8 @@ type healthConfig struct {
 	staleAfter time.Duration
 	// quicIdle and quicKeepAlive configure the HTTPS/3 carrier's QUIC
 	// connection. quic-go closes it when it received nothing for the
-	// smaller of quicIdle and the relay's value, which cuven-wg-relay sets
-	// to its -idle-timeout (60 s by default) but at least 15 s, so the
+	// smaller of quicIdle and the relay's value (30 s with the relay's
+	// server persona, X5 P4b, matching what clients announce), so the
 	// effective timeout is normally 30 s. An idle connection sends a PING
 	// quicKeepAlive after the last packet it received (at most half the
 	// effective timeout). The carrier manager replaces a carrier that
@@ -492,15 +492,19 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if rotator != nil && !cfg.PQPresharedKeyRotation {
 		// A relay may still hold a rotated key for this device from a
 		// session with the switch on: restore the static key when the first
-		// handshake is slow to come.
+		// handshake is slow to come. The goroutine has its own copy of the
+		// keys, since rotator is cleared when Open returns.
+		reverter := *rotator
+		reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
 		go func() {
+			defer reverter.clear()
 			select {
 			case <-time.After(pqRevertAfter):
 			case <-starting.Done():
 				return
 			}
 			if last, err := lastHandshake(dev); err == nil && last == 0 {
-				_ = rotator.revert(starting)
+				_ = reverter.revert(starting)
 			}
 		}()
 	}

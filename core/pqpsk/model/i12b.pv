@@ -45,16 +45,21 @@ const op_rotate: bitstring.
 free static_psk: bitstring [private].
 free dev_sk: exponent [private].
 free srv_sk: exponent [private].
+(* A second device of the same server whose keys (and static PSK) the attacker holds from the start: it must not
+   be able to make the helper set a key for the honest device. *)
+free bad_sk: exponent.
+free bad_psk: bitstring.
 free payload: bitstring [private]. (* What the device sends under PSK' *)
 
 event DeviceRequested(G, bitstring).
 event HelperSet(G, bitstring, bitstring).
 event DeviceUses(G, bitstring, bitstring).
+event BadDevice(G).
 
 (* Secrecy of what travels under PSK', also after the phase 1 compromise: forward secrecy. *)
 query attacker(payload).
 (* The helper sets a key only for a request the device made (no retargeting, no forgery by the relay). *)
-query d: G, ek: bitstring, k: bitstring; event(HelperSet(d, ek, k)) ==> event(DeviceRequested(d, ek)).
+query d: G, ek: bitstring, k: bitstring; event(HelperSet(d, ek, k)) ==> event(DeviceRequested(d, ek)) || event(BadDevice(d)).
 (* The device uses a key only when the helper set the same key for the same request. *)
 query d: G, ek: bitstring, k: bitstring; event(DeviceUses(d, ek, k)) ==> event(HelperSet(d, ek, k)).
 
@@ -73,22 +78,27 @@ let Device(devpk: G, srvpk: G) =
   event DeviceUses(devpk, ek, psk2);
   out(c, senc(payload, psk2)).
 
-let Helper(devpk: G) =
-  in(c, (op: bitstring, d: G, ek: bitstring, proof: bitstring, ekm: bitstring));
-  if op = op_rotate then
-  if d = devpk then
+let Rotate(d: G, psk_d: bitstring, ek: bitstring, proof: bitstring, ekm: bitstring) =
   let dhv = g2b(exp(d, srv_sk)) in
-  if proof = hmac(hkdf(dhv, ekm, label_proof), (op, g2b(d), ek)) then
+  if proof = hmac(hkdf(dhv, ekm, label_proof), (op_rotate, g2b(d), ek)) then
   new r: nonce;
   let ct = encap_ct(ek, r) in
   let ss = encap_ss(ek, r) in
-  let psk2 = hkdf((ss, static_psk, dhv), (ek, ct), label_psk) in
+  let psk2 = hkdf((ss, psk_d, dhv), (ek, ct), label_psk) in
   event HelperSet(d, ek, psk2);
   out(c, (ct, hmac(psk2, label_kc))).
+
+let Helper(devpk: G, badpk: G) =
+  in(c, (op: bitstring, d: G, ek: bitstring, proof: bitstring, ekm: bitstring));
+  if op = op_rotate then
+  if d = devpk then Rotate(d, static_psk, ek, proof, ekm)
+  else if d = badpk then Rotate(d, bad_psk, ek, proof, ekm).
 
 process
   let devpk = exp(g, dev_sk) in
   let srvpk = exp(g, srv_sk) in
+  let badpk = exp(g, bad_sk) in
   out(c, (devpk, srvpk));
-  ( (!Device(devpk, srvpk)) | (!Helper(devpk)) |
+  event BadDevice(badpk);
+  ( (!Device(devpk, srvpk)) | (!Helper(devpk, badpk)) |
     phase 1; out(c, (static_psk, dev_sk, srv_sk)) )

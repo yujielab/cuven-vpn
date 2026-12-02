@@ -145,7 +145,9 @@ func servePQ(ctx context.Context, conn *net.UnixConn, env helperEnv, frame []byt
 	if req, ekm, err := pqpsk.DecodeHelperRequest(frame); err == nil {
 		op = map[byte]string{pqpsk.OpRotate: "rotation", pqpsk.OpRevert: "revert"}[req.Op]
 		s := store.Open(env.paths, env.wg, env.now)
-		if unlock, err := s.Lock(ctx, helperLockWait); err != nil {
+		if refused = s.PQPrecheck(req, ekm); refused != "" {
+			// A bad proof never takes the lock or runs wg.
+		} else if unlock, err := s.Lock(ctx, helperLockWait); err != nil {
 			refused = store.PQRefusedUnavailable
 		} else {
 			ct, refused = s.PQ(ctx, req, ekm)

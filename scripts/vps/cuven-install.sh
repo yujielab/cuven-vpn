@@ -178,7 +178,7 @@ valid_port_range() {
 # when the file does not exist and exits on an invalid file.
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
-    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0
+    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -189,7 +189,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -213,6 +213,7 @@ load_settings() {
         hop_ports) S_HOP_PORTS=$value ;;
         r2_host) S_R2_HOST=$value ;;
         pq_psk) S_PQ_PSK=$value ;;
+        no_server_persona) S_NO_PERSONA=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -361,6 +362,11 @@ Options:
                     WireGuard pre-shared key with ML-KEM-768 (the root
                     enrollment helper sets it, in the kernel only)
   --no-pq-psk       turn the rotation off again (the default)
+  --no-server-persona  escape hatch: the relay answers probes with Go's own
+                    server parameters instead of a mainstream server's
+                    (cuven-wg-relay -server-persona=false); only if a client
+                    misbehaves with the persona
+  --server-persona  back to the persona (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
   --cuvenctl PATH   install this cuvenctl script instead of downloading
@@ -379,7 +385,7 @@ EOF
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -418,7 +424,7 @@ parse_args() {
         --hop-prefix) OPT_HOP_PREFIX=${value,,} ;;
         --hop-ports) OPT_HOP_PORTS=$value ;;
         --r2-host) OPT_R2_HOST=${value,,} ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --server-persona | --no-server-persona | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -430,6 +436,8 @@ parse_args() {
             --no-r2) OPT_NO_R2=1 ;;
             --pq-psk) OPT_PQ_PSK=1 ;;
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
+            --server-persona) OPT_PERSONA=1 ;;
+            --no-server-persona) OPT_NO_PERSONA=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -477,6 +485,7 @@ parse_args() {
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
+    ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
 
@@ -565,6 +574,9 @@ resolve_options() {
         local first=${HOP_PORTS%-*} last=${HOP_PORTS#*-}
         ((PORT < first || PORT > last)) || die "--hop-ports $HOP_PORTS contains the relay port $PORT"
     fi
+    NO_PERSONA=$S_NO_PERSONA
+    ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
+    ((OPT_PERSONA == 0)) || NO_PERSONA=0
     PQ_PSK=$S_PQ_PSK
     ((OPT_PQ_PSK == 0)) || PQ_PSK=1
     ((OPT_NO_PQ_PSK == 0)) || PQ_PSK=0
@@ -837,8 +849,8 @@ write_settings() {
         printf '# Cuven server settings, written by cuven-install.sh and read by cuvenctl.\n'
         printf 'host=%s\nport=%s\ndomain=%s\nipv6=%s\nversion=%s\nfirewall=%s\nfirewalld_masquerade=%s\nquic_bbr=%s\n' \
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
-        printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\n' \
-            "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK"
+        printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
+            "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1170,6 +1182,14 @@ write_unit() {
         arguments+=" -decoy-dir /etc/cuven/decoy"
     elif [[ -n $DECOY_URL ]]; then
         arguments+=" -decoy-url $DECOY_URL"
+    fi
+    # The escape hatch from the relay's server persona (X5 P4b), when the build has it.
+    if ((NO_PERSONA)); then
+        if relay_has_flag server-persona; then
+            arguments+=" -server-persona=false"
+        else
+            warn "this relay build has no server persona; --no-server-persona changes nothing"
+        fi
     fi
     # Post-quantum pre-shared key rotation (D-25, experimental), through the enrollment helper.
     if ((PQ_PSK)); then

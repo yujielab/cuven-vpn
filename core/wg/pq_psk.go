@@ -31,9 +31,11 @@ const (
 	// pqRevertAfter is how long a client without the switch waits for its first handshake before it asks the
 	// relay to restore its static key.
 	pqRevertAfter = 5 * time.Second
-	// pqRotateAttempts bounds the retries of a periodic rotation: a lost answer leaves the relay on a key the
-	// client never saw, and only a new rotation repairs that.
+	// pqRotateAttempts bounds the retries of a periodic rotation, pqRotateBackoff apart: a lost answer leaves
+	// the relay on a key the client never saw, and only a new rotation repairs that; a failure before the
+	// helper changed anything leaves the tunnel working on its current key meanwhile.
 	pqRotateAttempts = 3
+	pqRotateBackoff  = time.Minute
 )
 
 // pqBits returns the positions the client asks for: Config.Negotiate, and pqr on HTTPS carriers. pqr is asked
@@ -80,7 +82,14 @@ func (t *Tunnel) rotatePeriodically(ctx context.Context, r *pqRotator, peer [32]
 		case <-ticker.C:
 		}
 		var err error
-		for range pqRotateAttempts {
+		for attempt := range pqRotateAttempts {
+			if attempt > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(pqRotateBackoff):
+				}
+			}
 			var psk []byte
 			if psk, err = r.rotate(ctx); err == nil {
 				err = setPresharedKey(t.device, peer, psk)

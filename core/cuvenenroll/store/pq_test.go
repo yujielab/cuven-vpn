@@ -259,3 +259,51 @@ func TestStorePQSyncConfKeepsRotated(t *testing.T) {
 		t.Fatal("syncconf changed an unrotated key")
 	}
 }
+
+// TestStorePQFreshRotationKept: another device's request does not revert a key rotated moments ago whose device
+// has not completed its handshake yet (after a server reboot, no peer has one).
+func TestStorePQFreshRotationKept(t *testing.T) {
+	f := newPQFixture(t)
+	ekm := bytes.Repeat([]byte{9}, 32)
+	f.wg.handshakes[f.pub("a")] = time.Time{}
+	psk, refused := f.rotate("a", ekm)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	f.now = f.now.Add(30 * time.Second)
+	if _, refused := f.rotate("b", ekm); refused != "" {
+		t.Fatal(refused)
+	}
+	if !bytes.Equal(f.wg.psks[f.pub("a")], psk) {
+		t.Fatal("another device's request reverted a fresh rotation")
+	}
+	// Once stale (no handshake within pqStaleAfter of the rotation), it is restored.
+	f.now = f.now.Add(6 * time.Minute)
+	if _, refused := f.rotate("b", ekm); refused != "" {
+		t.Fatal(refused)
+	}
+	if !bytes.Equal(f.wg.psks[f.pub("a")], f.static["a"]) {
+		t.Fatal("a stale rotation was kept")
+	}
+}
+
+// TestStorePQRevertLimited: reverts are bounded like rotations.
+func TestStorePQRevertLimited(t *testing.T) {
+	f := newPQFixture(t)
+	ekm := bytes.Repeat([]byte{9}, 32)
+	var device [32]byte
+	copy(device[:], f.peers["a"].PublicKey().Bytes())
+	body, _ := pqpsk.RevertRequest(device, f.dh("a"), ekm)
+	req, _ := pqpsk.ParseRequest(body)
+	for range pqRotateBurst {
+		if _, refused := f.s.PQ(t.Context(), req, ekm); refused != "" {
+			t.Fatal(refused)
+		}
+	}
+	if _, refused := f.s.PQ(t.Context(), req, ekm); refused != PQRefusedRate {
+		t.Fatalf("revert beyond the burst: %q", refused)
+	}
+	if refused := f.s.PQPrecheck(req, bytes.Repeat([]byte{8}, 32)); refused != PQRefusedProof {
+		t.Fatalf("precheck with another exporter: %q", refused)
+	}
+}

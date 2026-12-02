@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -91,12 +90,15 @@ func (s *Store) PQ(ctx context.Context, req pqpsk.Request, ekm []byte) (ct []byt
 	defer s.revertStale(ctx, setter, conf, device)
 	switch req.Op {
 	case pqpsk.OpRevert:
+		if !s.allowPQ(device, pqEventRevert) {
+			return nil, PQRefusedRate
+		}
 		if setter.SetPresharedKey(ctx, device, static) != nil {
 			return nil, PQRefusedUnavailable
 		}
 		return nil, ""
 	case pqpsk.OpRotate:
-		if !s.allowRotation(device) {
+		if !s.allowPQ(device, pqEventRotate) {
 			return nil, PQRefusedRate
 		}
 		ct, psk, err := pqpsk.Encapsulate(req, static, dh)
@@ -110,6 +112,32 @@ func (s *Store) PQ(ctx context.Context, req pqpsk.Request, ekm []byte) (ct []byt
 		return ct, ""
 	}
 	return nil, PQRefusedFormat
+}
+
+// PQPrecheck checks a request's proof without the lock, so requests that fail it never hold the helper's lock or
+// run wg. Store.PQ checks again under the lock. It returns a refusal code or "".
+func (s *Store) PQPrecheck(req pqpsk.Request, ekm []byte) string {
+	data, _, err := s.readFile(relConf, true)
+	if err != nil {
+		return PQRefusedUnavailable
+	}
+	defer clear(data)
+	conf, err := parseConf(data)
+	if err != nil {
+		return PQRefusedUnavailable
+	}
+	if conf.peerByKey(base64.StdEncoding.EncodeToString(req.Device[:])) == nil {
+		return PQRefusedUnknown
+	}
+	dh, err := pqpsk.DH(conf.privateKey, req.Device[:])
+	if err != nil {
+		return PQRefusedProof
+	}
+	defer clear(dh)
+	if !req.Verify(dh, ekm) {
+		return PQRefusedProof
+	}
+	return ""
 }
 
 // staticPSK decodes a peer's configured pre-shared key; nil when it has none.
@@ -137,8 +165,11 @@ func (s *Store) revertStale(ctx context.Context, setter PSKSetter, conf *wgConf,
 		return
 	}
 	now := s.now()
+	events := s.pqEvents()
 	for _, peer := range conf.peers {
-		if peer.publicKey == skip {
+		// A key rotated within pqStaleAfter is fresh even without a handshake yet: its device may still be
+		// connecting (after a server reboot no peer has one).
+		if peer.publicKey == skip || s.pqRecent(events, peer.publicKey, pqEventRotate, pqStaleAfter) > 0 {
 			continue
 		}
 		static, err := staticPSK(peer)
@@ -169,44 +200,74 @@ func pskEqual(a, b []byte) bool {
 	return pqpsk.Equal(a, b)
 }
 
-// allowRotation records a rotation of peer unless pqRotateBurst happened within pqRotateInterval. The record is a tmpfs
-// file of "hash time" lines, so it lasts until reboot only and names no key.
-func (s *Store) allowRotation(peer string) bool {
+// The tmpfs event log: one "id kind unix-time" line per rotation (r) or revert (v), where id is a truncated hash
+// of the peer's public key, kept for pqStaleAfter. It bounds each peer's rotations and reverts, and tells
+// revertStale which keys are fresh. It lasts until reboot only and names no key.
+const (
+	pqEventRotate = "r"
+	pqEventRevert = "v"
+)
+
+type pqEvent struct {
+	id, kind string
+	at       time.Time
+}
+
+func pqPeerID(peer string) string {
 	sum := sha256.Sum256([]byte("pq-rate " + peer))
-	id := hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:8])
+}
+
+// pqEvents reads the log, dropping entries older than pqStaleAfter.
+func (s *Store) pqEvents() []pqEvent {
+	data, err := os.ReadFile(s.paths.path(relPQRate))
+	if err != nil {
+		return nil
+	}
 	now := s.now()
-	path := s.paths.path(relPQRate)
-	var kept []string
-	recent := 0
-	if data, err := os.ReadFile(path); err == nil {
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		for scanner.Scan() {
-			fields := strings.Fields(scanner.Text())
-			if len(fields) != 2 {
-				continue
-			}
-			at, err := strconv.ParseInt(fields[1], 10, 64)
-			if err != nil || now.Sub(time.Unix(at, 0)) >= pqRotateInterval {
-				continue
-			}
-			if fields[0] == id {
-				recent++
-			}
-			kept = append(kept, scanner.Text())
+	var events []pqEvent
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 3 {
+			continue
+		}
+		unix, err := strconv.ParseInt(fields[2], 10, 64)
+		if at := time.Unix(unix, 0); err == nil && now.Sub(at) < pqStaleAfter {
+			events = append(events, pqEvent{id: fields[0], kind: fields[1], at: at})
 		}
 	}
-	if recent >= pqRotateBurst {
+	return events
+}
+
+// pqRecent counts peer's events of kind within d.
+func (s *Store) pqRecent(events []pqEvent, peer, kind string, d time.Duration) int {
+	id, now, n := pqPeerID(peer), s.now(), 0
+	for _, e := range events {
+		if e.id == id && e.kind == kind && now.Sub(e.at) < d {
+			n++
+		}
+	}
+	return n
+}
+
+// allowPQ records an event of kind for peer unless pqRotateBurst of that kind happened within pqRotateInterval.
+// Without the log there is no limit, so a failed write refuses.
+func (s *Store) allowPQ(peer, kind string) bool {
+	events := s.pqEvents()
+	if s.pqRecent(events, peer, kind, pqRotateInterval) >= pqRotateBurst {
 		return false
 	}
-	kept = append(kept, id+" "+strconv.FormatInt(now.Unix(), 10))
+	events = append(events, pqEvent{id: pqPeerID(peer), kind: kind, at: s.now()})
+	var b strings.Builder
+	for _, e := range events {
+		b.WriteString(e.id + " " + e.kind + " " + strconv.FormatInt(e.at.Unix(), 10) + "\n")
+	}
+	path := s.paths.path(relPQRate)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false
 	}
-	if err := os.WriteFile(path, []byte(strings.Join(kept, "\n")+"\n"), 0o600); err != nil {
-		// Without the record there is no limit; refuse rather than allow unbounded rotations.
-		return false
-	}
-	return true
+	return os.WriteFile(path, []byte(b.String()), 0o600) == nil
 }
 
 // keepRotated runs sync with the kernel's rotated keys kept: wg syncconf sets every peer's configured static key,
@@ -237,7 +298,6 @@ func (s *Store) keepRotated(ctx context.Context, sync func() error) error {
 	if err != nil {
 		return nil
 	}
-	var failed error
 	for _, peer := range conf.peers {
 		key, present := before[peer.publicKey]
 		static, err := staticPSK(peer)
@@ -246,9 +306,8 @@ func (s *Store) keepRotated(ctx context.Context, sync func() error) error {
 			continue
 		}
 		clear(static)
-		if err := setter.SetPresharedKey(ctx, peer.publicKey, key); err != nil {
-			failed = errors.New("could not keep a rotated pre-shared key")
-		}
+		// A key that cannot be kept fails nothing else: its device recovers by rotating again.
+		_ = setter.SetPresharedKey(ctx, peer.publicKey, key)
 	}
-	return failed
+	return nil
 }

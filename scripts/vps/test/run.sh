@@ -1050,6 +1050,12 @@ test_pq_psk() {
     expect_no_grep 'pq-psk' "$unit"
     expect_grep '^pq_psk=0$' "$settings"
     expect_status 2 install_cuven --pq-psk --no-pq-psk
+    # The persona escape hatch is recorded; a relay without the flag only warns.
+    expect_status 0 install_cuven --no-server-persona
+    expect_grep '^no_server_persona=1$' "$settings"
+    expect_status 0 install_cuven --server-persona
+    expect_grep '^no_server_persona=0$' "$settings"
+    expect_no_grep 'server-persona' "$unit"
 }
 
 # ---- multi-device codes ------------------------------------------------------

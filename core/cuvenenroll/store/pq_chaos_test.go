@@ -9,8 +9,12 @@ import (
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
 
-// TestStorePQChaos is DESIGN15 I12b's chaos oracle: 1,000 runs, each with one fault at a random step of a
-// rotation, through the real helper code (Store.PQ, keepRotated, revertStale) and the real key schedule. The
+// TestStorePQChaos is a simulation standing in for DESIGN15 I12b's chaos runs: 1,000 runs, each with one fault at
+// a random step of a rotation, through the real helper code (Store.PQ, keepRotated, revertStale) and the real key
+// schedule, with virtual time, one device and a fake wg that never fails. It does not kill processes: the
+// extension, helper and relay restarts of the design's oracle are device and VPS gates, not run here. The 10 s
+// bound assumes the app reconnects once a second; a key reverted while connected takes the tunnel's 200 s stale
+// check to notice. The
 // device follows the extension's policy (wg/pq_psk.go):
 //
 //   - switch on: every connect rotates first; a failed rotation fails the connect, and the next connect, one

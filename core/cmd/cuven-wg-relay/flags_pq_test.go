@@ -43,8 +43,9 @@ func TestPQRotationFlag(t *testing.T) {
 	}
 }
 
-// TestEnrollHelperPQ: the helper answers a rotation line with a PQ answer: a WireGuard without pre-shared key
-// access refuses with "unavailable", a malformed line with "format", and the journal names no key.
+// TestEnrollHelperPQ: the helper answers PQ lines with PQ answers: a device that is not a peer is refused before
+// the lock with "unknown" (a full-size rotation line passes the 4096-byte frame), a malformed line gets "format",
+// and the journal names no key.
 func TestEnrollHelperPQ(t *testing.T) {
 	v := loadEnrollVectors(t)
 	root := enrollRoot(t, v)
@@ -58,11 +59,24 @@ func TestEnrollHelperPQ(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("unavailable") {
+	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("unknown") {
 		t.Fatalf("answer %q: %v", answer, err)
 	}
-	if !strings.Contains(journal, "revert refused: unavailable") || strings.Contains(journal, "AQEB") {
+	if !strings.Contains(journal, "revert refused: unknown") || strings.Contains(journal, "AQEB") {
 		t.Fatalf("journal %q", journal)
+	}
+	rotation, err := pqpsk.NewRotation([32]byte{9}, bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{2}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _ = pqpsk.EncodeHelperRequest(rotation.Body(), bytes.Repeat([]byte{2}, 32))
+	if len(line) < 2500 {
+		t.Fatalf("rotation line of %d bytes", len(line))
+	}
+	answer, journal, _ = helperExchange(t, env, line)
+	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("unknown") ||
+		!strings.Contains(journal, "rotation refused: unknown") {
+		t.Fatalf("full-size rotation: %q %v %q", answer, err, journal)
 	}
 	answer, _, _ = helperExchange(t, env, []byte(pqpsk.HelperFramePrefix+"zz\",\"ekm\":\"00\"}\n"))
 	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("format") {
