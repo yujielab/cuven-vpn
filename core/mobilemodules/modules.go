@@ -82,3 +82,10 @@ func SourceDefault() string {
 	quiet.Silence()
 	return mobile.ModulesSourceDefault()
 }
+
+// ExperimentalList returns the catalogue of 设置 › 通用 › 实验性功能 as JSON (the app shows exactly these features).
+// See mobile.ExperimentalList.
+func ExperimentalList() string {
+	quiet.Silence()
+	return mobile.ExperimentalList()
+}
