@@ -332,6 +332,8 @@ const pqPendingPerBucket = 4
 
 // pqPending is one answered PQInit.
 type pqPending struct {
+	parts   [2][]byte         // The PQInit's fragments as they arrive.
+	round   uint8             // Bits of the fragments received since the last answer: one answer per round.
 	init    [sha256.Size]byte // Digest of the PQInit payload; a retransmission gets the same ack.
 	ack     []byte
 	session *Codec
@@ -495,13 +497,17 @@ func (r *udpRelay) handleSessionOther(now time.Time, remote netip.AddrPort, peer
 	clear(payload[len(dst):])
 }
 
-// respondPQ answers an authentic PQInit from remote, opened by static, with a
-// PQAck under static and keeps the session codec for remote's next envelopes.
-// A retransmitted PQInit (same payload) gets the same PQAck, so the client's
-// keys match whichever copy arrives. New exchanges spend a fresh nonce within
-// the source's insert rate and are bounded by MaxPeers.
-func (r *udpRelay) respondPQ(now time.Time, remote netip.AddrPort, static *Codec, payload, nonce []byte) {
-	digest := sha256.Sum256(payload)
+// respondPQ takes one authentic PQInit fragment from remote, opened by
+// static. Once both fragments are in, it answers with a PQAck under static
+// and keeps the session codec for remote's next envelopes. A retransmitted
+// PQInit (same payload) gets the same PQAck, so the client's keys match
+// whichever copy arrives. Every fragment spends a fresh nonce within the
+// source's insert rate; exchanges in progress are bounded by MaxPeers and per
+// IP bucket, checked before any nonce or ML-KEM work.
+func (r *udpRelay) respondPQ(now time.Time, remote netip.AddrPort, static *Codec, fragment, nonce []byte) {
+	if len(fragment) != PQInitFragmentSize || fragment[0] > 1 {
+		return
+	}
 	pending := r.pq[remote]
 	bucket := ipBucket(remote.Addr())
 	if pending == nil && (len(r.pq) >= r.cfg.MaxPeers || r.pqPerBucket[bucket] >= pqPendingPerBucket) {
@@ -510,16 +516,28 @@ func (r *udpRelay) respondPQ(now time.Time, remote netip.AddrPort, static *Codec
 	if r.sessionProbes.contains(now, nonce) || !r.insertFresh(now, remote, nonce) {
 		return
 	}
-	if pending == nil || pending.init != digest || pending.static != static || !now.Before(pending.expires) {
+	if pending == nil {
+		r.pqPerBucket[bucket]++
+		pending = &pqPending{static: static, expires: now.Add(pqPendingTTL)}
+		r.pq[remote] = pending
+	} else if pending.static != static || !now.Before(pending.expires) {
+		*pending = pqPending{static: static, expires: now.Add(pqPendingTTL)}
+	}
+	pending.parts[fragment[0]] = append(pending.parts[fragment[0]][:0], fragment[1:]...)
+	pending.round |= 1 << fragment[0]
+	if pending.round != 3 {
+		return
+	}
+	pending.round = 0
+	payload := append(append(make([]byte, 0, PQInitSize), pending.parts[0]...), pending.parts[1]...)
+	digest := sha256.Sum256(payload)
+	if pending.ack == nil || pending.init != digest {
 		ack, session, err := RespondPQ(static, payload)
 		if err != nil {
 			return
 		}
-		if pending == nil {
-			r.pqPerBucket[bucket]++
-		}
-		pending = &pqPending{init: digest, ack: ack, session: session, static: static, expires: now.Add(pqPendingTTL)}
-		r.pq[remote] = pending
+		pending.init, pending.ack, pending.session = digest, ack, session
+		pending.expires = now.Add(pqPendingTTL)
 	}
 	// Unpadded, so the PQAck fits a 1232-byte path.
 	if packet, err := static.SealLimit(ServerToClient, PQAck, pending.ack, PQAckWire); err == nil {
@@ -545,7 +563,7 @@ func (r *udpRelay) dropPending(remote netip.AddrPort) {
 // one. It reports whether that codec opened the packet.
 func (r *udpRelay) handlePending(now time.Time, remote netip.AddrPort, packet, dst []byte) bool {
 	pending := r.pq[remote]
-	if pending == nil {
+	if pending == nil || pending.session == nil {
 		return false
 	}
 	if !now.Before(pending.expires) {

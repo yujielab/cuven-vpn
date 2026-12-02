@@ -26,26 +26,30 @@ func pqExchange(t *testing.T, client, relay *Codec) (*Codec, *Codec) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packet, err := client.Seal(ClientToServer, PQInit, init.Payload())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(packet) > MaxDatagramSize || len(packet) < PQInitSize+v3Overhead {
-		t.Fatalf("PQInit envelope %d bytes", len(packet))
-	}
-	kind, payload, err := relay.Open(ClientToServer, packet)
-	if err != nil || kind != PQInit {
-		t.Fatalf("relay opened %v, %v", kind, err)
+	var payload []byte
+	for _, fragment := range init.Fragments() {
+		packet, err := client.SealLimit(ClientToServer, PQInit, fragment, PQInitWire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(packet) != PQInitWire || len(packet) > 1232 {
+			t.Fatalf("PQInit fragment envelope %d bytes", len(packet))
+		}
+		kind, part, err := relay.Open(ClientToServer, packet)
+		if err != nil || kind != PQInit || part[0] != fragment[0] {
+			t.Fatalf("relay opened %v, %v", kind, err)
+		}
+		payload = append(payload, part[1:]...)
 	}
 	ack, relaySession, err := RespondPQ(relay, payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	packet, err = relay.Seal(ServerToClient, PQAck, ack)
+	packet, err := relay.Seal(ServerToClient, PQAck, ack)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kind, payload, err = client.Open(ServerToClient, packet)
+	kind, payload, err := client.Open(ServerToClient, packet)
 	if err != nil || kind != PQAck {
 		t.Fatalf("client opened %v, %v", kind, err)
 	}
@@ -189,7 +193,7 @@ func TestPQKindsRules(t *testing.T) {
 	key := bytes.Repeat([]byte{4}, KeySize)
 	for _, version := range []Version{Version1, Version2} {
 		codec, _ := NewCodecVersion(key, version)
-		if _, err := codec.Seal(ClientToServer, PQInit, make([]byte, PQInitSize)); err == nil {
+		if _, err := codec.Seal(ClientToServer, PQInit, make([]byte, PQInitFragmentSize)); err == nil {
 			t.Fatalf("version %d sealed PQInit", version)
 		}
 	}
@@ -200,9 +204,10 @@ func TestPQKindsRules(t *testing.T) {
 		size int
 		ok   bool
 	}{
-		{ClientToServer, PQInit, PQInitSize, true},
-		{ServerToClient, PQInit, PQInitSize, false},
-		{ClientToServer, PQInit, PQInitSize - 1, false},
+		{ClientToServer, PQInit, PQInitFragmentSize, true},
+		{ServerToClient, PQInit, PQInitFragmentSize, false},
+		{ClientToServer, PQInit, PQInitSize, false},
+		{ClientToServer, PQInit, PQInitFragmentSize - 1, false},
 		{ServerToClient, PQAck, PQAckSize, true},
 		{ClientToServer, PQAck, PQAckSize, false},
 		{ServerToClient, PQAck, PQAckSize + 1, false},
@@ -222,7 +227,7 @@ func TestPQKindsRules(t *testing.T) {
 			}
 		}
 	}
-	if PQInitSize != 1216 || PQAckSize != 1136 || PQInitWire != 1263 || PQAckWire > 1232 {
+	if PQInitSize != 1216 || PQInitFragmentSize != 609 || PQAckSize != 1136 || PQInitWire != 656 || PQAckWire > 1232 {
 		t.Fatalf("sizes %d %d", PQInitSize, PQAckSize)
 	}
 }
@@ -279,6 +284,21 @@ const (
 	pqKATKey  = "49a6a40087abf1406e0362985cd1c29a0c8737c6a87477cd9bef0a461801f0eb"
 )
 
+// sendPQInit sends both fragments of init under codec and returns the second envelope.
+func sendPQInit(t *testing.T, socket *net.UDPConn, remote netip.AddrPort, codec *Codec, init *PQInitiator) []byte {
+	t.Helper()
+	var last []byte
+	for _, fragment := range init.Fragments() {
+		packet, err := codec.SealLimit(ClientToServer, PQInit, fragment, PQInitWire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, socket, remote, packet)
+		last = packet
+	}
+	return last
+}
+
 // pqClientExchange runs the client half against a raw UDP relay at remote from socket.
 func pqClientExchange(t *testing.T, socket *net.UDPConn, remote netip.AddrPort, static *Codec) (*Codec, []byte) {
 	t.Helper()
@@ -286,7 +306,7 @@ func pqClientExchange(t *testing.T, socket *net.UDPConn, remote netip.AddrPort, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, socket, remote, encode(t, static, PQInit, init.Payload()))
+	sendPQInit(t, socket, remote, static, init)
 	kind, ack, err := static.Open(ServerToClient, readPacket(t, socket))
 	if err != nil || kind != PQAck {
 		t.Fatalf("relay answered PQInit with %v, %v", kind, err)
@@ -309,17 +329,14 @@ func TestRelayPQExchange(t *testing.T) {
 
 	// A retransmission (same payload, new envelope) is answered with the same PQAck.
 	init, _ := NewPQInitiator()
-	write(t, client, remote, encode(t, static, PQInit, init.Payload()))
+	sendPQInit(t, client, remote, static, init)
 	_, ack1, _ := static.Open(ServerToClient, readPacket(t, client))
-	write(t, client, remote, encode(t, static, PQInit, init.Payload()))
+	replayed := sendPQInit(t, client, remote, static, init)
 	_, ack2, _ := static.Open(ServerToClient, readPacket(t, client))
 	if !bytes.Equal(ack1, ack2) {
 		t.Fatal("a retransmitted PQInit got a different PQAck")
 	}
 	// The exact same envelope again is a replay: no answer.
-	replayed := encode(t, static, PQInit, init.Payload())
-	write(t, client, remote, replayed)
-	readPacket(t, client)
 	write(t, client, remote, replayed)
 	expectSilence(t, client, "relay answered a replayed PQInit")
 	session, err := init.Finish(static, ack1)
@@ -401,7 +418,7 @@ func TestRelayPQPendingPerSource(t *testing.T) {
 	}
 	init, _ := NewPQInitiator()
 	flood := localSocket(t)
-	write(t, flood, remote, encode(t, static, PQInit, init.Payload()))
+	sendPQInit(t, flood, remote, static, init)
 	expectSilence(t, flood, "one address held more than its share of exchanges")
 	// Its slots free when an exchange completes or after pqPendingTTL.
 }
@@ -413,11 +430,7 @@ func TestRelayPQWireSizes(t *testing.T) {
 	static := testVersionCodec(t, 7, Version3)
 	client := localSocket(t)
 	init, _ := NewPQInitiator()
-	packet, err := static.SealLimit(ClientToServer, PQInit, init.Payload(), PQInitWire)
-	if err != nil || len(packet) != PQInitWire {
-		t.Fatalf("PQInit sealed to %d bytes, %v", len(packet), err)
-	}
-	write(t, client, remote, packet)
+	sendPQInit(t, client, remote, static, init)
 	if ack := readPacket(t, client); len(ack) != PQAckWire || len(ack) > 1232 {
 		t.Fatalf("PQAck of %d bytes", len(ack))
 	}
@@ -429,7 +442,7 @@ func TestRelayPQRejects(t *testing.T) {
 	remote := startRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), Upstream: socketAddr(upstream)})
 	client := localSocket(t)
 	init, _ := NewPQInitiator()
-	write(t, client, remote, encode(t, testVersionCodec(t, 8, Version3), PQInit, init.Payload()))
+	sendPQInit(t, client, remote, testVersionCodec(t, 8, Version3), init)
 	expectSilence(t, client, "relay answered a PQInit under another key")
 	static := testVersionCodec(t, 7, Version3)
 	forged, err := static.sealV3Size(ClientToServer, PQAck, make([]byte, PQAckSize), PQAckSize+v3Overhead)

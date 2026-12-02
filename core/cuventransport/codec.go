@@ -74,7 +74,7 @@ const (
 )
 
 // Envelope kinds after Cover (core/REGISTRY.md; Cover, kind 4, is in cover_codec.go). PQInit (client to relay,
-// exactly PQInitSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
+// one of two fragments of PQInitFragmentSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
 // exchange on raw UDP (pq_raw.go), version 3 only, split so that each fits one envelope. DataReport is still
 // reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
 // after the prs bit (NegPrs) is negotiated.
@@ -271,7 +271,7 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 		return size > 0 && size <= MaxPayloadSize
 	case PQInit:
 		// Version 3 only, like Cover.
-		return direction == ClientToServer && size == PQInitSize
+		return direction == ClientToServer && size == PQInitFragmentSize
 	case PQAck:
 		return direction == ServerToClient && size == PQAckSize
 	default:

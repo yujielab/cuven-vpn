@@ -34,10 +34,12 @@ const (
 	// PQAckSize is the payload of a PQAck envelope: the first pqEchoSize bytes of SHA-256(PQInit payload), an
 	// X25519 public key and an ML-KEM-768 ciphertext. The echo lets a client ignore an ack for another PQInit.
 	PQAckSize = pqEchoSize + 32 + mlkem.CiphertextSize768
-	// PQInitWire and PQAckWire are the envelope sizes the exchange is sealed at: no padding, so the PQAck fits a
-	// 1232-byte path. The PQInit cannot (an ML-KEM-768 key alone is 1184 bytes); paths that drop 1263-byte
-	// datagrams fail closed.
-	PQInitWire = PQInitSize + v3Overhead
+	// PQInitFragmentSize is the payload of one PQInit envelope: a fragment index (0 or 1) and half of the
+	// PQInitSize bytes. Two envelopes carry one PQInit, so each fits a 1232-byte path (ROADMAP16 §1.4).
+	PQInitFragmentSize = 1 + PQInitSize/2
+	// PQInitWire and PQAckWire are the envelope sizes the exchange is sealed at: unpadded, both within a
+	// 1232-byte path.
+	PQInitWire = PQInitFragmentSize + v3Overhead
 	PQAckWire  = PQAckSize + v3Overhead
 
 	pqEchoSize = 16
@@ -84,8 +86,17 @@ func NewPQInitiator() (*PQInitiator, error) {
 	return p, nil
 }
 
-// Payload returns the PQInit payload to seal under the static codec.
+// Payload returns the whole PQInit (PQInitSize bytes); Fragments splits it into the two envelope payloads.
 func (p *PQInitiator) Payload() []byte { return p.payload[:] }
+
+// Fragments returns the payloads of the two PQInit envelopes.
+func (p *PQInitiator) Fragments() [2][]byte { return PQInitFragments(p.payload[:]) }
+
+// PQInitFragments splits a PQInit into its two envelope payloads.
+func PQInitFragments(init []byte) [2][]byte {
+	half := PQInitSize / 2
+	return [2][]byte{append([]byte{0}, init[:half]...), append([]byte{1}, init[half:]...)}
+}
 
 // Answers reports whether ack echoes this initiator's PQInit. A PQAck that does not is for another exchange (a
 // replay, or another client's) and is ignored without ending this one.

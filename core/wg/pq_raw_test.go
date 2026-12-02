@@ -35,33 +35,60 @@ func TestRawUDPPostQuantum(t *testing.T) {
 	}
 }
 
-// TestRawUDPPostQuantumFailsClosed: a relay that never answers PQInit (as every relay before WP-PQ does, since
-// they refuse kind 5) gets no other packet from the client, and Open fails with ErrPostQuantumUnavailable.
-func TestRawUDPPostQuantumFailsClosed(t *testing.T) {
-	env := newTestEnv(t, false, 0)
-	// A front that drops every envelope large enough to be a PQInit and counts what it passes on.
+// lossyFront forwards client datagrams to the relay, dropping those that drop reports, and counts both.
+func lossyFront(t *testing.T, relay *net.UDPAddr, drop func(n int) bool) (*net.UDPConn, *atomic.Int64, *atomic.Int64) {
+	t.Helper()
 	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer front.Close()
-	relay := net.UDPAddrFromAddrPort(env.relayAddr)
+	t.Cleanup(func() { front.Close() })
+	back, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { back.Close() })
 	var passed, dropped atomic.Int64
+	var client atomic.Pointer[net.UDPAddr]
 	go func() {
 		var buf [2048]byte
 		for {
-			n, _, err := front.ReadFromUDPAddrPort(buf[:])
+			n, from, err := front.ReadFromUDP(buf[:])
 			if err != nil {
 				return
 			}
-			if n >= cuventransport.PQInitSize {
+			client.Store(from)
+			if drop(n) {
 				dropped.Add(1)
 				continue
 			}
 			passed.Add(1)
-			_, _ = front.WriteToUDP(buf[:n], relay)
+			_, _ = back.WriteToUDP(buf[:n], relay)
 		}
 	}()
+	go func() {
+		var buf [2048]byte
+		for {
+			n, _, err := back.ReadFromUDP(buf[:])
+			if err != nil {
+				return
+			}
+			if to := client.Load(); to != nil {
+				_, _ = front.WriteToUDP(buf[:n], to)
+			}
+		}
+	}()
+	return front, &passed, &dropped
+}
+
+// TestRawUDPPostQuantumFailsClosed: a relay that never answers PQInit (as every relay before WP-PQ does, since
+// they refuse kind 5) gets no WireGuard packet from the client: only the PQInit fragments and one plain probe,
+// whose answer tells "the relay lacks the exchange" (ErrPostQuantumUnavailable) from an outage.
+func TestRawUDPPostQuantumFailsClosed(t *testing.T) {
+	env := newTestEnv(t, false, 0)
+	// Dropping the fragments by size stands in for an old relay's refusal of kind 5.
+	front, passed, dropped := lossyFront(t, net.UDPAddrFromAddrPort(env.relayAddr),
+		func(n int) bool { return n == cuventransport.PQInitWire })
 	cfg := env.cfg
 	cfg.Endpoint = front.LocalAddr().String()
 	cfg.RawUDPPostQuantum = true
@@ -78,8 +105,31 @@ func TestRawUDPPostQuantumFailsClosed(t *testing.T) {
 	if dropped.Load() == 0 {
 		t.Fatal("the client sent no PQInit")
 	}
-	if n := passed.Load(); n != 0 {
-		t.Fatalf("the client sent %d other packets before a post-quantum key existed", n)
+	// Per carrier attempt: one probe and nothing else.
+	if n, attempts := passed.Load(), dropped.Load()/(2*pqAttempts); n != attempts {
+		t.Fatalf("the client sent %d other packets in %d attempts; only one probe each is allowed", n, attempts)
+	}
+	if last, err := lastHandshake(env.server.dev); err != nil || last != 0 {
+		t.Fatal("WireGuard saw a handshake")
+	}
+}
+
+// TestRawUDPPostQuantumUnreachable: when nothing answers at all, the error is an outage, not a missing feature.
+func TestRawUDPPostQuantumUnreachable(t *testing.T) {
+	env := newTestEnv(t, false, 0)
+	front, _, _ := lossyFront(t, net.UDPAddrFromAddrPort(env.relayAddr), func(int) bool { return true })
+	cfg := env.cfg
+	cfg.Endpoint = front.LocalAddr().String()
+	cfg.RawUDPPostQuantum = true
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	client, err := Open(ctx, cfg, 1280)
+	if err == nil {
+		client.Close()
+		t.Fatal("tunnel opened")
+	}
+	if errors.Is(err, ErrPostQuantumUnavailable) {
+		t.Fatalf("an outage reported as a missing feature: %v", err)
 	}
 }
 

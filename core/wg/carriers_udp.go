@@ -1,7 +1,9 @@
 package wg
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"net"
 	"net/netip"
@@ -82,9 +84,16 @@ func (p udpPending) authorize(ctx context.Context) (carrierConn, *cuventransport
 	return p.carrier, session, nil
 }
 
+// errRelayUnreachable is the raw UDP carrier's error when the relay answered
+// neither the post-quantum exchange nor a plain probe: an outage, not a
+// missing feature.
+var errRelayUnreachable = errors.New("Cuven relay did not answer over UDP")
+
 // exchangePQ runs the I12a exchange on the carrier's socket before any other
 // reader exists and returns the session codec. It fails closed: without a
-// valid PQAck it returns ErrPostQuantumUnavailable.
+// valid PQAck it returns an error and has sent nothing but PQInit fragments
+// and, at the end, one plain probe (no user data) that tells a relay without
+// the exchange (ErrPostQuantumUnavailable) from an unreachable one.
 func (s *udpCarrier) exchangePQ(ctx context.Context) (*cuventransport.Codec, error) {
 	initiator, err := cuventransport.NewPQInitiator()
 	if err != nil {
@@ -93,50 +102,91 @@ func (s *udpCarrier) exchangePQ(ctx context.Context) (*cuventransport.Codec, err
 	defer func() { _ = s.socket.SetReadDeadline(time.Time{}) }()
 	var cleartext [cuventransport.MaxDatagramSize]byte
 	for range pqAttempts {
-		// Unpadded: the smallest datagram that carries the exchange.
-		envelope, err := s.codec.SealLimit(cuventransport.ClientToServer, cuventransport.PQInit, initiator.Payload(),
-			cuventransport.PQInitWire)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Unpadded fragments: the smallest datagrams that carry the exchange, each within a 1232-byte path.
+		for _, fragment := range initiator.Fragments() {
+			envelope, err := s.codec.SealLimit(cuventransport.ClientToServer, cuventransport.PQInit, fragment,
+				cuventransport.PQInitWire)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.writePacket(envelope); err != nil {
+				return nil, err
+			}
+		}
+		payload, err := s.await(ctx, cleartext[:0], cuventransport.PQAck, initiator.Answers)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.writePacket(envelope); err != nil {
-			return nil, err
+		if payload == nil {
+			continue
 		}
-		deadline := time.Now().Add(pqAttemptTimeout)
-		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-			deadline = d
+		session, err := initiator.Finish(s.codec, payload)
+		clear(payload)
+		if err != nil {
+			return nil, ErrPostQuantumUnavailable
 		}
-		if err := s.socket.SetReadDeadline(deadline); err != nil {
-			return nil, err
-		}
-		for {
-			packet, err := s.readPacket()
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				var timeout net.Error
-				if errors.As(err, &timeout) && timeout.Timeout() {
-					break
-				}
-				return nil, err
-			}
-			kind, payload, err := s.codec.OpenTo(cuventransport.ServerToClient, cleartext[:0], packet)
-			if err != nil || kind != cuventransport.PQAck || !initiator.Answers(payload) {
-				// Not an answer to this PQInit: a replayed or another
-				// client's PQAck ends nothing.
-				continue
-			}
-			session, err := initiator.Finish(s.codec, payload)
-			clear(payload)
-			if err != nil {
-				return nil, ErrPostQuantumUnavailable
-			}
-			s.envelopes.Add(1)
-			return session, nil
-		}
+		s.envelopes.Add(1)
+		return session, nil
 	}
-	return nil, ErrPostQuantumUnavailable
+	// No PQAck: does the relay answer at all?
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var token [cuventransport.TokenSize]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return nil, err
+	}
+	probe, err := s.codec.Seal(cuventransport.ClientToServer, cuventransport.Probe, token[:])
+	if err != nil {
+		return nil, err
+	}
+	if err := s.writePacket(probe); err != nil {
+		return nil, err
+	}
+	answer, err := s.await(ctx, cleartext[:0], cuventransport.ProbeAck, func(b []byte) bool {
+		return bytes.Equal(b, token[:])
+	})
+	switch {
+	case err != nil:
+		return nil, err
+	case answer != nil:
+		return nil, ErrPostQuantumUnavailable
+	}
+	return nil, errRelayUnreachable
+}
+
+// await reads envelopes until one of kind that accept takes arrives (its
+// payload) or pqAttemptTimeout passes (nil). Other envelopes are ignored: a
+// replayed or another client's PQAck ends nothing.
+func (s *udpCarrier) await(ctx context.Context, dst []byte, kind cuventransport.Kind, accept func([]byte) bool) ([]byte, error) {
+	deadline := time.Now().Add(pqAttemptTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := s.socket.SetReadDeadline(deadline); err != nil {
+		return nil, err
+	}
+	for {
+		packet, err := s.readPacket()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				return nil, nil
+			}
+			return nil, err
+		}
+		got, payload, err := s.codec.OpenTo(cuventransport.ServerToClient, dst, packet)
+		if err != nil || got != kind || !accept(payload) {
+			continue
+		}
+		return payload, nil
+	}
 }
 
 func (p udpPending) abandon() { _ = p.carrier.Close() }
