@@ -36,16 +36,17 @@ func (st *stash) free() {
 }
 
 // place copies data at offset into the stash's gaps (the first copy wins, as in the server's TCP).
-func (st *stash) place(offset int, data []byte) bool {
+func (st *stash) place(offset int, data []byte) (added, ok bool) {
 	start, end := offset, offset+len(data)
 	if start < 0 || end > stashSize {
-		return false
+		return false, false
 	}
 	pos := start
 	fill := func(from, to int) {
 		if from < to {
 			copy(st.buf[from:to], data[from-start:to-start])
 			st.high = max(st.high, to)
+			added = true
 		}
 	}
 	for _, r := range st.ranges[:st.nranges] {
@@ -80,11 +81,11 @@ func (st *stash) place(offset int, data []byte) bool {
 		out++
 	}
 	if out > maxStashRanges {
-		return false
+		return added, false
 	}
 	copy(st.ranges[:], keep[:out])
 	st.nranges = out
-	return true
+	return added, true
 }
 
 func (st *stash) prefix() int {
@@ -98,9 +99,22 @@ type tcpGate struct {
 	active  atomic.Int32 // stashes in use: the per-packet check reads only this
 	stashes [tcpStashes]stash
 	scratch [stashSize]byte
+	// fresh are flows whose SYN the shield saw and whose stream start (ISN+1) no payload has reached yet: a later
+	// segment that arrives first is placed by its offset from the stream start, so a hello whose first segment comes
+	// last is still judged on that segment (DESIGN13 C3: the server never reads a hello with a hole).
+	fresh  map[uint64]freshFlow
+	freshN atomic.Int32
 }
 
-func (g *tcpGate) init() {}
+type freshFlow struct{ start, at uint32 }
+
+// Fresh-flow bounds.
+const (
+	maxFresh    = 256
+	freshMillis = 10_000
+)
+
+func (g *tcpGate) init() { g.fresh = make(map[uint64]freshFlow, maxFresh) }
 
 func (g *tcpGate) clear() {
 	for i := range g.stashes {
@@ -110,6 +124,13 @@ func (g *tcpGate) clear() {
 	}
 	g.active.Store(0)
 	clear(g.scratch[:])
+	clear(g.fresh)
+	g.freshN.Store(0)
+}
+
+func (g *tcpGate) forget(flow uint64) {
+	delete(g.fresh, flow)
+	g.freshN.Store(int32(len(g.fresh)))
 }
 
 func (g *tcpGate) find(flow uint64) *stash {
@@ -128,7 +149,10 @@ func (g *tcpGate) release(st *stash) {
 
 // flowRing remembers blocked flows for 10 s, so the device's retransmissions of a blocked flow never pass.
 type flowRing struct {
-	n       atomic.Int32
+	n atomic.Int32
+	// last is the time of the newest block: once it is 10 s old every entry has aged, and the per-packet check
+	// stops (the ring is not emptied, only ignored).
+	last    atomic.Uint32
 	entries [blockedFlows]struct {
 		flow uint64
 		at   uint32
@@ -139,9 +163,16 @@ type flowRing struct {
 func (r *flowRing) add(flow uint64, now uint32) {
 	r.entries[r.next].flow, r.entries[r.next].at = flow, now
 	r.next = (r.next + 1) % blockedFlows
+	r.last.Store(max(now, 1))
 	if r.n.Load() < blockedFlows {
 		r.n.Add(1)
 	}
+}
+
+// recent reports whether a block happened in the last 10 s: the one atomic load of the fast path.
+func (r *flowRing) recent(now uint32) bool {
+	last := r.last.Load()
+	return last != 0 && now-last < blockedMillis
 }
 
 func (r *flowRing) has(flow uint64, now uint32) bool {
@@ -160,6 +191,7 @@ func (r *flowRing) clear() {
 	}{}
 	r.next = 0
 	r.n.Store(0)
+	r.last.Store(0)
 }
 
 // looksLikeHello reports whether a TCP payload starts a TLS handshake record holding a ClientHello.
@@ -169,7 +201,7 @@ func looksLikeHello(b []byte) bool {
 
 func (s *Shield) outTCP(p *pkt) Verdict {
 	payload := p.payload()
-	if s.blocked.n.Load() > 0 {
+	if s.blocked.recent(s.now()) {
 		flow := s.flowHash(p)
 		s.mu.Lock()
 		hit := s.blocked.has(flow, s.now())
@@ -181,20 +213,17 @@ func (s *Shield) outTCP(p *pkt) Verdict {
 			return Drop
 		}
 	}
-	stashed := s.tcp.active.Load() > 0
+	if p.flags&(tcpSYN|tcpACK) == tcpSYN {
+		s.noteSYN(p)
+	}
 	if len(payload) == 0 {
-		if stashed && p.flags&(tcpRST|tcpFIN) != 0 {
-			flow := s.flowHash(p)
-			s.mu.Lock()
-			if st := s.tcp.find(flow); st != nil {
-				s.tcp.release(st)
-			}
-			s.mu.Unlock()
+		if p.flags&(tcpRST|tcpFIN) != 0 && (s.tcp.active.Load() > 0 || s.tcp.freshN.Load() > 0) {
+			s.endTCP(p)
 		}
 		return Forward
 	}
-	if stashed {
-		if v, ok := s.continueStash(p); ok {
+	if s.tcp.active.Load() > 0 || s.tcp.freshN.Load() > 0 {
+		if v, ok := s.slowTCP(p); ok {
 			return v
 		}
 	}
@@ -205,6 +234,104 @@ func (s *Shield) outTCP(p *pkt) Verdict {
 		return s.httpFirst(p)
 	}
 	return Forward
+}
+
+// dataSeq is the sequence number of the segment's first payload byte (a SYN carrying data, TCP Fast Open, numbers it
+// one past the ISN).
+func dataSeq(p *pkt) uint32 {
+	if p.flags&tcpSYN != 0 {
+		return p.seq + 1
+	}
+	return p.seq
+}
+
+// noteSYN remembers a device SYN's stream start.
+func (s *Shield) noteSYN(p *pkt) {
+	defer s.guard()
+	flow := s.flowHash(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return
+	}
+	now := s.now()
+	if len(s.tcp.fresh) >= maxFresh {
+		for k, f := range s.tcp.fresh {
+			if now-f.at > freshMillis {
+				delete(s.tcp.fresh, k)
+			}
+		}
+	}
+	if len(s.tcp.fresh) < maxFresh {
+		s.tcp.fresh[flow] = freshFlow{start: p.seq + 1, at: now}
+	}
+	s.tcp.freshN.Store(int32(len(s.tcp.fresh)))
+}
+
+// endTCP forgets a flow's stash and fresh entry on its FIN or RST.
+func (s *Shield) endTCP(p *pkt) {
+	defer s.guard()
+	flow := s.flowHash(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st := s.tcp.find(flow); st != nil {
+		s.tcp.release(st)
+	}
+	s.tcp.forget(flow)
+}
+
+// slowTCP handles a payload segment while stashes or fresh flows exist. ok is false when the segment is the stream
+// start of its flow (or of a flow the shield knows nothing of): the in-order path then judges it.
+func (s *Shield) slowTCP(p *pkt) (v Verdict, ok bool) {
+	defer s.guard()
+	flow := s.flowHash(p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return Forward, true
+	}
+	if st := s.tcp.find(flow); st != nil {
+		return s.stashSegment(st, p), true
+	}
+	f, fresh := s.tcp.fresh[flow]
+	if !fresh {
+		return Forward, false
+	}
+	now := s.now()
+	offset := int(int32(dataSeq(p) - f.start))
+	switch {
+	case now-f.at > freshMillis:
+		s.tcp.forget(flow)
+		return Forward, false
+	case offset == 0:
+		s.tcp.forget(flow) // the stream starts here: the in-order path takes it
+		return Forward, false
+	case offset < 0 || offset+len(p.payload()) > stashSize:
+		return Forward, true
+	}
+	// A later segment before the stream start: hold its bytes (the segment itself passes; the server cannot read
+	// past the hole) until the start arrives.
+	st := s.newStash(flow, f.start)
+	s.tcp.forget(flow)
+	if st == nil {
+		return Forward, true
+	}
+	st.place(offset, p.payload())
+	st.segments = 1
+	return Forward, true
+}
+
+// newStash takes a free stash (expiring old ones first) for flow with stream start base; nil when none is free.
+func (s *Shield) newStash(flow uint64, base uint32) *stash {
+	s.expireStashes()
+	for k := range s.tcp.stashes {
+		if st := &s.tcp.stashes[k]; !st.used {
+			st.used, st.flow, st.base, st.at, st.segments = true, flow, base, s.now(), 0
+			s.tcp.active.Add(1)
+			return st
+		}
+	}
+	return nil
 }
 
 // tlsFirst judges a segment that starts a ClientHello: in place when it holds all of it, else it opens a stash.
@@ -218,6 +345,9 @@ func (s *Shield) tlsFirst(p *pkt) (v Verdict) {
 	defer s.slots.put(i, MaxName)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return Forward
+	}
 	r, info := tlshello.ParseInto(p.payload(), slot, s.tcp.scratch[:])
 	switch r {
 	case tlshello.Done:
@@ -226,67 +356,89 @@ func (s *Shield) tlsFirst(p *pkt) (v Verdict) {
 		s.report.unchecked(GateTLS)
 		return Forward
 	}
-	s.expireStashes()
-	var st *stash
-	for k := range s.tcp.stashes {
-		if !s.tcp.stashes[k].used {
-			st = &s.tcp.stashes[k]
-			break
-		}
-	}
-	if st == nil || len(p.payload()) > stashSize {
+	if len(p.payload()) > stashSize {
 		s.report.unchecked(GateTLS)
 		return Forward
 	}
-	st.used, st.flow, st.base, st.at, st.segments = true, s.flowHash(p), p.seq, s.now(), 1
+	st := s.newStash(s.flowHash(p), dataSeq(p))
+	if st == nil {
+		s.report.unchecked(GateTLS)
+		return Forward
+	}
 	st.place(0, p.payload())
-	s.tcp.active.Add(1)
+	st.segments = 1
 	return Forward
 }
 
-// continueStash places a segment of a stashed flow; ok is false when the flow has no stash.
-func (s *Shield) continueStash(p *pkt) (v Verdict, ok bool) {
-	defer s.guard()
-	flow := s.flowHash(p)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.tcp.find(flow)
-	if st == nil {
-		return Forward, false
-	}
-	offset := int(int32(p.seq - st.base))
-	st.segments++
-	if !st.place(offset, p.payload()) {
-		s.tcp.release(st)
-		s.report.unchecked(GateTLS)
-		return Forward, true
+// stashSegment places a segment of a stashed flow and judges the flow once the stream's first bytes are complete:
+// a ClientHello, or an HTTP/1 head with its Host. Called with s.mu held. Only segments that add bytes count toward
+// the four-segment bound (retransmissions do not).
+func (s *Shield) stashSegment(st *stash, p *pkt) Verdict {
+	offset := int(int32(dataSeq(p) - st.base))
+	added, ok := st.place(offset, p.payload())
+	if added {
+		st.segments++
 	}
 	prefix := st.prefix()
+	head := st.buf[:prefix]
+	hello := prefix > 0 && looksLikeHello(head)
+	switch {
+	case !ok:
+		s.releaseStash(st, hello)
+		return Forward
+	case prefix == 0:
+		if st.segments >= maxStashSegments || s.now()-st.at > stashMillis {
+			s.releaseStash(st, false)
+		}
+		return Forward
+	case !hello && !isHTTPRequest(head):
+		s.releaseStash(st, false) // not a stream the gates read
+		return Forward
+	}
 	slot, i := s.slots.get()
 	if slot == nil {
-		s.tcp.release(st)
-		s.report.unchecked(GateTLS)
-		return Forward, true
+		s.releaseStash(st, true)
+		return Forward
 	}
 	defer s.slots.put(i, MaxName)
-	r, info := tlshello.ParseInto(st.buf[:prefix], slot, s.tcp.scratch[:])
-	switch {
-	case r == tlshello.Done:
+	if hello {
+		r, info := tlshello.ParseInto(head, slot, s.tcp.scratch[:])
+		switch {
+		case r == tlshello.Done:
+			s.tcp.release(st)
+			return s.verdict(GateTLS, p, slot, info.NameLen, info.ECH, info.Size)
+		case r == tlshello.Invalid, st.segments >= maxStashSegments, s.now()-st.at > stashMillis:
+			s.releaseStash(st, true)
+		}
+		return Forward
+	}
+	head = head[:min(len(head), maxHTTPHead)]
+	if host, ok := httpHost(head); ok && len(host) <= MaxName {
+		n := copy(slot[:], host)
 		s.tcp.release(st)
-		return s.verdict(GateTLS, p, slot, info.NameLen, info.ECH, info.Size), true
-	case r == tlshello.Invalid, st.segments >= maxStashSegments, s.now()-st.at > stashMillis:
+		return s.verdict(GateHTTP, p, slot, n, false, len(head))
+	}
+	if headComplete(head) || len(head) == maxHTTPHead || st.segments >= maxStashSegments || s.now()-st.at > stashMillis {
 		s.tcp.release(st)
+		s.report.unchecked(GateHTTP)
+	}
+	return Forward
+}
+
+// releaseStash frees a stash; a stash that held the start of a hello is counted unchecked.
+func (s *Shield) releaseStash(st *stash, hello bool) {
+	s.tcp.release(st)
+	if hello {
 		s.report.unchecked(GateTLS)
 	}
-	return Forward, true
 }
 
 func (s *Shield) expireStashes() {
 	now := s.now()
 	for k := range s.tcp.stashes {
 		if st := &s.tcp.stashes[k]; st.used && now-st.at > stashMillis {
-			s.tcp.release(st)
-			s.report.unchecked(GateTLS)
+			prefix := st.prefix()
+			s.releaseStash(st, prefix > 0 && looksLikeHello(st.buf[:prefix]))
 		}
 	}
 }
@@ -378,7 +530,23 @@ func (s *Shield) httpFirst(p *pkt) (v Verdict) {
 	head = head[:min(len(head), maxHTTPHead)]
 	host, ok := httpHost(head)
 	if !ok {
-		s.report.unchecked(GateHTTP)
+		if headComplete(head) || len(p.payload()) >= maxHTTPHead {
+			s.report.unchecked(GateHTTP)
+			return Forward
+		}
+		// The head continues in later segments: stash it until the Host arrives.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed.Load() {
+			return Forward
+		}
+		st := s.newStash(s.flowHash(p), dataSeq(p))
+		if st == nil {
+			s.report.unchecked(GateHTTP)
+			return Forward
+		}
+		st.place(0, p.payload())
+		st.segments = 1
 		return Forward
 	}
 	slot, i := s.slots.get()
@@ -394,6 +562,9 @@ func (s *Shield) httpFirst(p *pkt) (v Verdict) {
 	n := copy(slot[:], host)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return Forward
+	}
 	return s.verdict(GateHTTP, p, slot, n, false, len(head))
 }
 
@@ -423,13 +594,32 @@ func httpHost(head []byte) ([]byte, bool) {
 	}
 }
 
+// cutCRLF cuts one line ending in CRLF or a bare LF (servers accept both).
 func cutCRLF(b []byte) (line, rest []byte, ok bool) {
-	for i := 0; i+1 < len(b); i++ {
-		if b[i] == '\r' && b[i+1] == '\n' {
-			return b[:i], b[i+2:], true
+	for i := range b {
+		if b[i] == '\n' {
+			line = b[:i]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			return line, b[i+1:], true
 		}
 	}
 	return nil, nil, false
+}
+
+// headComplete reports whether an HTTP/1 head has ended (an empty line).
+func headComplete(head []byte) bool {
+	for rest := head; ; {
+		line, next, ok := cutCRLF(rest)
+		if !ok {
+			return false
+		}
+		if len(line) == 0 && len(rest) != len(head) {
+			return true
+		}
+		rest = next
+	}
 }
 
 func indexByte(b []byte, c byte) int {

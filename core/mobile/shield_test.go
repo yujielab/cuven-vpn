@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/shield"
 )
 
 // clientHelloRecords returns a crypto/tls client's first flight for serverName.
@@ -180,5 +182,67 @@ func TestShieldWithBypass(t *testing.T) {
 	bypass.SetShield(nil)
 	if !bypass.director.Matches("ulogs.umeng.com") {
 		t.Fatal("the carve-out outlived the shield")
+	}
+}
+
+// 高安全模式 forces the in-place DNS layer and the CNAME check off whatever the configuration asks.
+func TestNewShieldStrictOverrides(t *testing.T) {
+	query := bypassTestPacket(netip.MustParseAddrPort("172.16.0.2:53001"), netip.MustParseAddrPort("8.8.8.8:53"), dnsQueryMessage("ulogs.umeng.com"))
+	for mode, want := range map[string]shield.Verdict{"standard": shield.Drop, "smart": shield.Forward, "strict": shield.Forward} {
+		s, err := NewShield(`{"mode":"` + mode + `","dnsInPlace":true,"cname":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.s.Outbound(append([]byte(nil), query...)); got != want {
+			t.Errorf("%s: in-place DNS verdict %v", mode, got)
+		}
+		s.Close()
+	}
+}
+
+// An answer the shield replaces under 例外网络 reaches the device from the layer's resolver, as the reply it replaces
+// would after the exemption rewrite.
+func TestShieldAnswerRewrittenForBypass(t *testing.T) {
+	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bypass.Close()
+	s, err := NewShield(`{"mode":"standard","cname":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	engine, sink := NewEngine(), newQueueTunnel()
+	defer engine.Stop()
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return sink, nil, nil }
+	if err := engine.start(1280, packetPolicy{}, open); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetShield(s)
+	bypass.SetShield(s)
+	bypass.Attach(engine)
+	client := netip.MustParseAddrPort("172.16.0.2:53001")
+	resolver := netip.MustParseAddrPort("198.19.255.9:53")
+	if err := bypass.WriteBatch(encodeTestBatch(bypassTestPacket(client, resolver, dnsQueryMessage("metrics.shop-example.com")))); err != nil {
+		t.Fatal(err)
+	}
+	// The upstream's answer: an alias into Adobe's collection zone.
+	answer := dnsQueryMessage("metrics.shop-example.com")
+	answer[2], answer[3], answer[7] = 0x81, 0x80, 1
+	answer = append(answer, 0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60)
+	target := []byte{8}
+	target = append(target, "customer"...)
+	target = append(target, 2, 's', 'c', 6, 'o', 'm', 't', 'r', 'd', 'c', 3, 'n', 'e', 't', 0)
+	answer = binary.BigEndian.AppendUint16(answer, uint16(len(target)))
+	answer = append(answer, target...)
+	sink.inbound <- bypassTestPacket(netip.MustParseAddrPort("1.1.1.1:53"), client, answer)
+	go engine.ReadBatch() // delivers nothing: the shield drops the answer and queues its own
+	batch, err := s.ReadBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src := netip.AddrFrom4([4]byte(batch[2+12 : 2+16])); src != resolver.Addr() {
+		t.Fatalf("replacement answer from %v, want the layer's resolver", src)
 	}
 }

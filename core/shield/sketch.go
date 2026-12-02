@@ -123,15 +123,18 @@ func (s *Shield) sketchVerdict(gate Gate, p *pkt, name []byte, d Decision, servi
 	case GateHTTP:
 		v.Proto = ProtoHTTP1
 	}
+	observer, featurize := k.observer, k.featurize
 	if name != nil {
 		v.Name = hashName(s.seed, name)
-		if k.featurize != nil {
-			v.FeatureCount = min(k.featurize(name, &v.Features), MaxNameFeatures)
-		}
 	}
-	observer := k.observer
 	flow, proto := v.Flow, v.Proto
-	k.observe(func() { observer.FlowVerdict(v) })
+	// The featurizer runs inside the observer's isolation: a panic in either disables the sketch, never the shield.
+	k.observe(func() {
+		if name != nil && featurize != nil {
+			v.FeatureCount = min(featurize(name, &v.Features), MaxNameFeatures)
+		}
+		observer.FlowVerdict(v)
+	})
 	*v = FlowVerdict{}
 	if !k.on.Load() {
 		return

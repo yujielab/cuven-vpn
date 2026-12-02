@@ -54,7 +54,8 @@ type Shield struct {
 	// Control (C6): pause until (session millis), the remembered and the session's 放行 service ids.
 	pauseUntil atomic.Uint32
 	revision   atomic.Int64
-	allowed    [8192]atomic.Uint64 // bit per service id: 65,536 ids
+	allowed    [1024]atomic.Uint64 // bit per service id: 65,536 ids
+	applyMu    sync.Mutex          // one Apply at a time, so a later revision's 放行 is the one left
 
 	mu       sync.Mutex // the slow paths below
 	tcp      tcpGate
@@ -173,6 +174,8 @@ const MaxPauseSeconds = 600
 // Apply applies a control message; a revision not above the last applied is ignored (higher rev wins). It reports
 // whether the message was applied.
 func (s *Shield) Apply(c Control) bool {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
 	for {
 		last := s.revision.Load()
 		if c.Rev <= last {

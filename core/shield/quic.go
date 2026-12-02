@@ -1,6 +1,7 @@
 package shield
 
 import (
+	"hash/maphash"
 	"sync/atomic"
 
 	"github.com/yujielab/cuven-vpn/core/internal/quicinitial"
@@ -85,11 +86,21 @@ func (s *Shield) outUDP(p *pkt) Verdict {
 
 func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 	defer s.guard()
-	flow := s.flowHash(p)
+	h, ok := quicinitial.ParseLongHeader(p.payload())
+	if !ok || !quicinitial.Supported(h.Version) || h.Type != quicinitial.TypeInitial {
+		return Forward
+	}
+	socket := s.flowHash(p)
+	// A connection is its 4-tuple and its Initial's Destination Connection ID: a second connection on the same
+	// socket pair (a shared QUIC transport) is judged on its own.
+	flow := socket ^ maphash.Bytes(s.seed, h.DCID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return Forward
+	}
 	now := s.now()
-	if s.blocked.n.Load() > 0 && s.blocked.has(flow, now) {
+	if s.blocked.recent(now) && s.blocked.has(socket, now) {
 		return Drop
 	}
 	if s.quic.isDecided(flow, now) {
@@ -127,6 +138,11 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 		}
 		return Forward
 	case quicinitial.More:
+		if slot.a.Datagrams() == 0 {
+			// Authenticated Initials without CRYPTO data (a client's ACKs under the server's connection ID): no
+			// hello to judge.
+			s.quic.release(slot)
+		}
 		return Forward
 	case quicinitial.Invalid:
 		s.quic.release(slot)

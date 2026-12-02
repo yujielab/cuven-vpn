@@ -56,7 +56,7 @@ func (s *Shield) inDNS(p *pkt) (v Verdict) {
 	defer s.slots.put(i, MaxName)
 	var m dnsMessage
 	n, ok := readQuestion(msg, &m, slot)
-	if !ok || !m.response() || m.rcode() != 0 || m.an == 0 || m.compressedQname {
+	if !ok || !m.response() || m.rcode() != 0 || m.an == 0 || m.compressedQname || m.flags&0x0200 != 0 { // TC: pass
 		return Forward
 	}
 	if n = normalize(slot[:n]); n == 0 {
