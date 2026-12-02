@@ -79,6 +79,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesHistory":            func() { ModulesHistory() },
 		"ModulesExportForExtension": func() { _, _ = ModulesExportForExtension() },
 		"ModulesImport":             func() { _ = ModulesImport(nil) },
+		"ModulesImportWithFloor":    func() { _, _ = ModulesImportWithFloor(nil, 0) },
 		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
 	})
 }
