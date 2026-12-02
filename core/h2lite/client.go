@@ -233,9 +233,9 @@ type Stream struct {
 	// Guarded by cc.mu.
 	response   *Response
 	headerDone chan struct{}
-	buf        []byte // received, unread DATA
-	recvEnded  bool   // END_STREAM received
-	err        error  // reset or connection error
+	buf        chunkBuffer // received, unread DATA
+	recvEnded  bool        // END_STREAM received
+	err        error       // reset or connection error
 	sendWindow int64
 	recvLeft   int64
 	recvWindow uint32
@@ -373,10 +373,10 @@ func (s *Stream) Response(ctx context.Context) (*Response, error) {
 func (s *Stream) Read(p []byte) (int, error) {
 	cc := s.cc
 	cc.mu.Lock()
-	for len(s.buf) == 0 && !s.recvEnded && s.err == nil {
+	for s.buf.Len() == 0 && !s.recvEnded && s.err == nil {
 		cc.cond.Wait()
 	}
-	if len(s.buf) == 0 {
+	if s.buf.Len() == 0 {
 		err := s.err
 		if err == nil {
 			err = io.EOF
@@ -384,11 +384,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 		cc.mu.Unlock()
 		return 0, err
 	}
-	n := copy(p, s.buf)
-	s.buf = s.buf[n:]
-	if len(s.buf) == 0 {
-		s.buf = nil
-	}
+	n := s.buf.Read(p)
 	updates := s.creditLocked(uint32(n))
 	cc.mu.Unlock()
 	cc.sendUpdates(updates)
@@ -524,6 +520,7 @@ func (s *Stream) Close() error {
 	if s.err == nil {
 		s.err = ErrStreamClosed
 	}
+	s.buf.Reset()
 	delete(cc.streams, s.id)
 	cc.cond.Broadcast()
 	cc.mu.Unlock()
@@ -953,13 +950,13 @@ func (cc *ClientConn) handleData(f *Frame) error {
 		}
 		cc.recvConn.raised = true
 	}
-	s.buf = append(s.buf, f.Payload...)
+	s.buf.Write(f.Payload)
 	if f.Has(FlagEndStream) {
 		s.recvEnded = true
 	}
 	// Padding is consumed at once.
 	updates = append(updates, s.creditLocked(uint32(f.Padded))...)
-	if s.recvEnded && s.sentEnd && len(s.buf) == 0 {
+	if s.recvEnded && s.sentEnd && s.buf.Len() == 0 {
 		delete(cc.streams, s.id)
 	}
 	cc.cond.Broadcast()

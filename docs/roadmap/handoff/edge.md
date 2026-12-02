@@ -61,6 +61,6 @@ by default once its review findings are closed (it is not an experimental featur
 - `-server-persona` (default on; `=false` restores the old stack values).
 - `-mirage off|compat|strict` (default off). Offer strict only after compat's log line
   「Mirage: N of M relay keys seen with a device token since start」 shows N = M, and say: 「严格模式下，不支持此功能的旧版
-  App 无法通过 TCP 连接；有效的注册码存在期间仍按兼容模式处理。」 QUIC is not covered until quic-go patch 10.
+  App 无法通过 TCP 连接，但仍可用注册码注册新设备。」 QUIC is not covered until quic-go patch 10.
 - `-pad-chain N` (实验性, `-tls-cert` relays only): N = the DER length of the decoy domain's CA chain.
 - `-first-flight-padding` (实验性).
