@@ -610,14 +610,6 @@ struct SettingsView: View {
             LicensesView()
         case .license(let module):
             LicenseDetailView(module: module)
-        case .diagnostics:
-            // 诊断 left 设置 (SPEC11 §1). Still resolved here only while other screens push it;
-            // the shell moves it to 诊断与安全 and retires this route.
-            DiagnosticsView()
-        case .autoConnect, .dns, .obfuscation, .transportPreference, .appearance:
-            // Edited in place on 设置 now (menus, the segmented control and the step slider);
-            // nothing pushes these routes any more.
-            EmptyView()
         }
     }
 }
@@ -646,9 +638,8 @@ extension VPNController {
 }
 
 extension AppRouter {
-    /// Opens 诊断 from a 设置 page (例外网络's signature notices). 诊断 now lives in 诊断与安全
-    /// (SPEC11 §1); the shell owns that route, so this is the one place 设置 names it.
+    /// Opens 诊断 from a 设置 page (例外网络's signature notices): 诊断与安全 › 诊断 (SPEC11 §1).
     func openDiagnosticsFromSettings() {
-        open(.diagnostics)
+        showSecurity(.diagnostics)
     }
 }

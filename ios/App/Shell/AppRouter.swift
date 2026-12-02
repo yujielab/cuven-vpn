@@ -7,22 +7,15 @@ extension Destination {
 }
 
 /// Pushes inside 设置. SettingsView registers `.navigationDestination(for: SettingsRoute.self)`.
+/// The pages 设置 pushes. 自动连接, DNS, 混淆强度, 传输方式 and 外观 are edited in place on 设置
+/// (SPEC11 §2.2), and 诊断 moved to 诊断与安全 (`AppRouter.showSecurity(.diagnostics)`).
 enum SettingsRoute: Hashable {
     case protocolPicker
-    case autoConnect
-    case dns
-    case obfuscation
-    /// 设置 › 传输方式.
-    case transportPreference
     case exemptions
     case exemptionRules
-    case appearance
     case privacy
     case licenses
     case license(String)
-    /// 诊断 moved to 诊断与安全 (SPEC11 §1). The case stays so pushes from older call sites keep
-    /// compiling; `AppRouter.show` and `open` send it to 诊断与安全 › 诊断 instead.
-    case diagnostics
 }
 
 /// Navigation state shared by both shells (tab bar and floating rail), so folding, unfolding,
@@ -71,12 +64,8 @@ final class AppRouter: ObservableObject {
         selection = .security
     }
 
-    /// Selects 设置 and shows one of its pages. 诊断 opens in 诊断与安全.
+    /// Selects 设置 and shows one of its pages.
     func show(_ route: SettingsRoute) {
-        if route == .diagnostics {
-            showSecurity(.diagnostics)
-            return
-        }
         selection = .settings
         var path = NavigationPath()
         path.append(route)
@@ -86,7 +75,7 @@ final class AppRouter: ObservableObject {
     /// Pushes a 设置 page on top of the current one while 设置 is selected, so back returns there;
     /// from another destination it is `show`.
     func open(_ route: SettingsRoute) {
-        guard selection == .settings, route != .diagnostics else {
+        guard selection == .settings else {
             show(route)
             return
         }

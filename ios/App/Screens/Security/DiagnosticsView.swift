@@ -163,23 +163,3 @@ struct DiagnosticsSection: View {
         }
     }
 }
-
-/// 诊断 as a page of its own, for a push of `SettingsRoute.diagnostics` from a screen that still
-/// links there; the app's own links open 诊断与安全 › 诊断 instead (`AppRouter.show`).
-struct DiagnosticsView: View {
-    @State private var model = DiagnosticsModel()
-
-    var body: some View {
-        ScrollView {
-            DiagnosticsSection(model: model)
-                .padding(.top, Space.xs)
-                .padding(.bottom, Layout.pageBottom)
-                .frame(maxWidth: Layout.readableWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-        }
-        .cuvenScreenMargins()
-        .background(PageColor.canvas.ignoresSafeArea())
-        .cuvenSoftScrollEdges()
-        .cuvenPageTitle("诊断")
-    }
-}

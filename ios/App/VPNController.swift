@@ -1931,7 +1931,7 @@ extension VPNController {
     }
 }
 
-// MARK: - 诊断 (设置 › 关于 › 诊断)
+// MARK: - 诊断 (诊断与安全 › 诊断)
 
 extension VPNController {
     /// Block B5: the revisions the running extension acknowledged, against the current ones.

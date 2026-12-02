@@ -1,6 +1,6 @@
 import Foundation
 
-// What 设置 › 关于 › 诊断 shows and what 「复制诊断信息」 copies (RESEARCH7-ipc-verdict §5): the
+// What 诊断与安全 › 诊断 shows and what 「复制诊断信息」 copies (RESEARCH7-ipc-verdict §5): the
 // verdict, then blocks A (signatures), B (message outcomes), C (tunnel and configuration) and D
 // (the statistics mailbox, SPEC8-mailbox, which stands in for the extension heartbeat). One
 // builder makes both, so the copied text is the screen, masked the same way. Pure values,

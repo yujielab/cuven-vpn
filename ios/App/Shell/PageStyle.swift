@@ -5,86 +5,85 @@ import SwiftUI
 // mode, grey inner panels, near-black primary pills, one blue accent. Flat cards: Liquid Glass
 // stays with the system chrome.
 //
-// The colours are VISUAL11 §1.5's, with the same values as the panel tokens of the 设置 redesign
-// (`CuvenColor.panel*` in DesignSystem/Panels), so once both are in one tree these can alias them.
+// The tokens are the panel tokens of the 设置 redesign (`CuvenColor.panel*`, `PanelRadius`,
+// `PanelMetrics` and `PanelMotion` in DesignSystem/Panels): these enums only give them the short
+// names 主屏幕 and 诊断与安全 use, so the app has one set of values.
 
-/// VISUAL11 §1.5 colours: light, dark, light with Increase Contrast, dark with Increase Contrast.
+/// VISUAL11 §1.5 colours (light, dark and both Increase Contrast values live in the panel tokens).
 enum PageColor {
-    static let canvas = CuvenColor.dynamic(0xF4F4F4, 0x000000, 0xEDEDEF, 0x000000)
-    static let card = CuvenColor.dynamic(0xFFFFFF, 0x1C1C1E, 0xFFFFFF, 0x1C1C1E)
+    static var canvas: Color { CuvenColor.panelCanvas }
+    static var card: Color { CuvenColor.panelCard }
     /// Inner panels, grey pills, the segmented track.
-    static let inner = CuvenColor.dynamic(0xF1F1F3, 0x2C2C2E, 0xE6E6E9, 0x3A3A3C)
-    static let hairline = CuvenColor.dynamic(0xE5E5E7, 0x333335, 0xB9BBC0, 0x5A5A5F)
-    static let text = CuvenColor.dynamic(0x151517, 0xF2F2F4, 0x000000, 0xFFFFFF)
-    static let textSecondary = CuvenColor.dynamic(0x55545A, 0xA6A6AD, 0x3A393F, 0xC9C9CF)
-    static let textTertiary = CuvenColor.dynamic(0x6A6970, 0x98989F, 0x4A4950, 0xB5B5BB)
+    static var inner: Color { CuvenColor.panelInner }
+    static var hairline: Color { CuvenColor.panelHairline }
+    static var text: Color { CuvenColor.panelText }
+    static var textSecondary: Color { CuvenColor.panelTextSecondary }
+    static var textTertiary: Color { CuvenColor.panelTextTertiary }
     /// Primary pill fill and its label.
-    static let primary = CuvenColor.dynamic(0x2B2A2F, 0xF2F2F4, 0x000000, 0xFFFFFF)
-    static let onPrimary = CuvenColor.dynamic(0xFFFFFF, 0x151517, 0xFFFFFF, 0x000000)
+    static var primary: Color { CuvenColor.panelPrimary }
+    static var onPrimary: Color { CuvenColor.panelOnPrimary }
     /// The one accent (VISUAL11 C6): checks, selected marks, the tint of system controls.
-    static let accent = CuvenColor.dynamic(0x3769DE, 0x4C82F7, 0x2A56C0, 0x6E9BFA)
+    static var accent: Color { CuvenColor.panelAccent }
     /// Accent text: links, counts, 「正在测速」.
-    static let accentText = CuvenColor.dynamic(0x2A63D3, 0x7FA7FA, 0x1D4DAE, 0xA3C1FC)
+    static var accentText: Color { CuvenColor.panelAccentText }
     /// The selected pill of a segmented control.
-    static let segmentPill = CuvenColor.dynamic(0xFFFFFF, 0x636366, 0xFFFFFF, 0x7C7C80)
+    static var segmentPill: Color { CuvenColor.panelSegmentPill }
     /// Attention strips (amber, VISUAL11 C8).
-    static let warningTint = CuvenColor.dynamic(0xF7F0E1, 0x33270F, 0xF0E4CB, 0x3D2F13)
-    static let warningText = CuvenColor.dynamic(0x7F5E1E, 0xF2C46B, 0x664A14, 0xF8D58F)
+    static var warningTint: Color { CuvenColor.panelWarningTint }
+    static var warningText: Color { CuvenColor.panelWarningText }
     /// A floating toast (dark capsule) and its secondary pill.
-    static let float = CuvenColor.dynamic(0x2B2A2F, 0x3A3A3C, 0x000000, 0x48484A)
-    static let onFloat = CuvenColor.dynamic(0xFFFFFF, 0xF2F2F4, 0xFFFFFF, 0xFFFFFF)
+    static var float: Color { CuvenColor.panelFloat }
+    static var onFloat: Color { CuvenColor.panelOnFloat }
 }
 
 /// VISUAL11 §1.3 radii (all continuous).
 enum PageRadius {
-    static let card: CGFloat = 22
-    static let inner: CGFloat = 16
-    static let strip: CGFloat = 12
-    static let nestedRow: CGFloat = 10
-    static let letterTile: CGFloat = 8
-    static let tag: CGFloat = 7
+    static var card: CGFloat { PanelRadius.card }
+    static var inner: CGFloat { PanelRadius.inner }
+    static var strip: CGFloat { PanelRadius.strip }
+    static var nestedRow: CGFloat { PanelRadius.nestedRow }
+    static var letterTile: CGFloat { PanelRadius.letterTile }
+    static var tag: CGFloat { PanelRadius.tag }
 
-    static var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: card, style: .continuous) }
-    static var innerShape: RoundedRectangle { RoundedRectangle(cornerRadius: inner, style: .continuous) }
-    static var stripShape: RoundedRectangle { RoundedRectangle(cornerRadius: strip, style: .continuous) }
+    static var cardShape: RoundedRectangle { PanelRadius.cardShape }
+    static var innerShape: RoundedRectangle { PanelRadius.innerShape }
+    static var stripShape: RoundedRectangle { PanelRadius.stripShape }
 }
 
 /// VISUAL11 §1.2 spacing on the existing `Space` scale.
 enum PageMetrics {
-    static let cardPadding: CGFloat = Space.m
+    static var cardPadding: CGFloat { PanelMetrics.cardPadding }
     /// The speed test card is airier (F1).
     static let speedCardPadding: CGFloat = Space.l
     /// Hero → next block.
     static let blockGap: CGFloat = Space.xxl
-    static let cardGap: CGFloat = Space.s
-    static let labelToCard: CGFloat = Space.xs
-    static let sectionGap: CGFloat = Space.xl
-    static let rowMinHeight: CGFloat = 52
-    static let rowPadding: CGFloat = Space.s
+    static var cardGap: CGFloat { PanelMetrics.cardGap }
+    static var labelToCard: CGFloat { PanelMetrics.labelToCard }
+    static var sectionGap: CGFloat { PanelMetrics.sectionGap }
+    static var rowMinHeight: CGFloat { PanelMetrics.rowMinHeight }
+    static var rowPadding: CGFloat { PanelMetrics.rowPaddingSingle }
     static let avatar: CGFloat = 44
-    static let letterTile: CGFloat = 32
-    static let pillHeight: CGFloat = 50
-    static let smallPillHeight: CGFloat = 44
-    static let segmentedHeight: CGFloat = 36
-    static let segmentedInset: CGFloat = 3
+    static var letterTile: CGFloat { PanelMetrics.letterTile }
+    static var pillHeight: CGFloat { PanelMetrics.largePillHeight }
+    static var smallPillHeight: CGFloat { PanelMetrics.pillHeight }
 }
 
-/// VISUAL11 §2 motion: the owner's own durations; `smooth` springs have no bounce.
+/// VISUAL11 §2 motion (`PanelMotion`): the owner's own durations; `smooth` springs have no bounce.
 enum PageMotion {
-    static let press = Animation.easeOut(duration: 0.10)
+    static var press: Animation { PanelMotion.pressIn }
     /// The changed glyphs of a number cross-fade.
-    static let tick = Animation.easeOut(duration: 0.12)
-    static let quick = Animation.easeOut(duration: 0.16)
-    static let grow = Animation.easeOut(duration: 0.20)
-    static let expand = Animation.smooth(duration: 0.26)
+    static var tick: Animation { PanelMotion.tick }
+    static var quick: Animation { PanelMotion.quick }
+    static var grow: Animation { PanelMotion.grow }
+    static var expand: Animation { PanelMotion.expand }
     /// The segmented pill slides; a knob glides home.
-    static let glide = Animation.smooth(duration: 0.28)
+    static var glide: Animation { PanelMotion.glide }
     /// A floating toast comes and goes.
-    static let float = Animation.smooth(duration: 0.30)
+    static var float: Animation { PanelMotion.float }
 
     /// `animation`, or the universal 0.2 s fade under Reduce Motion.
     static func adaptive(_ animation: Animation, _ reduceMotion: Bool) -> Animation {
-        reduceMotion ? Motion.reduced : animation
+        PanelMotion.adaptive(animation, reduceMotion)
     }
 }
 

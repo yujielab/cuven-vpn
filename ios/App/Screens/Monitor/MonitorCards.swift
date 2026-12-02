@@ -40,7 +40,7 @@ struct MonitorRealtimeSection: View {
                 if let mailboxLine {
                     // SPEC8-mailbox: the mailbox's state replaces the stale callout; the header pill
                     // still says when reads keep failing.
-                    MonitorMailboxLine(line: mailboxLine) { router.show(.diagnostics) }
+                    MonitorMailboxLine(line: mailboxLine) { router.showSecurity(.diagnostics) }
                         .transition(Motion.insert(reduceMotion))
                 } else if stale {
                     // The reason names only the failure kind (and a system error's domain and code).
@@ -49,7 +49,7 @@ struct MonitorRealtimeSection: View {
                     Callout("暂时读不到隧道统计数据", tone: .neutral,
                             detail: signature ? "签名不允许读取统计" : stats.lastFailure?.reason,
                             actionTitle: signature ? "查看诊断" : nil) {
-                        router.show(.diagnostics)
+                        router.showSecurity(.diagnostics)
                     }
                     .transition(Motion.insert(reduceMotion))
                 }
