@@ -1,0 +1,58 @@
+package cuventransport
+
+import (
+	"testing"
+	"time"
+)
+
+type padToMax struct{}
+
+func (padToMax) TargetSize(_ Direction, _ Kind, _, maxWire int) int { return maxWire }
+
+type padShaper struct{}
+
+func (padShaper) NewSession() SizePolicy { return padToMax{} }
+
+func TestRelayShaperInstall(t *testing.T) {
+	defer SetRelayShaper(nil, 0)
+	if RelayShapeAvailable() || relaySessionPolicy(nil) != nil {
+		t.Fatal("a shaper without -shape")
+	}
+	SetRelayShaper(padShaper{}, 0)
+	p := relaySessionPolicy(nil)
+	if p == nil || p.TargetSize(ServerToClient, Data, 100, 1452) != 1452 {
+		t.Fatal("installed shaper not used")
+	}
+}
+
+// TestRateGate: below the cap the session's channel answers; once a window
+// carries more than the cap, default padding answers until the rate falls.
+func TestRateGate(t *testing.T) {
+	defer SetRelayShaper(nil, 0)
+	SetRelayShaper(padShaper{}, 1) // 125,000 bytes per second
+	clock := time.Unix(100, 0)
+	p := relaySessionPolicy(func() time.Time { return clock })
+	shaped := func() bool {
+		return p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 && p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452
+	}
+	n := 0
+	for range 200 { // 200 x 1452 bytes in one second: over the cap partway
+		clock = clock.Add(time.Millisecond)
+		if p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 {
+			n++
+		}
+	}
+	if n < 80 || n > 90 {
+		t.Fatalf("%d of 200 shaped before the cap (125000/1452 = 86)", n)
+	}
+	// The next window still sees the busy one before it.
+	clock = clock.Add(time.Second)
+	if p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 && p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 && p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 {
+		t.Fatal("shaping resumed right after a window over the cap")
+	}
+	// After two quiet seconds the channel answers again.
+	clock = clock.Add(3 * time.Second)
+	if !shaped() {
+		t.Fatal("shaping did not resume")
+	}
+}
