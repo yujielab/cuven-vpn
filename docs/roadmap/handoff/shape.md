@@ -26,6 +26,12 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
   「仅为本机统计，不代表对抗真实识别系统的效果」. Below 10,000 envelopes: 「统计中（已计 N 个封装）」.
 - Cleared at tunnel close; nothing persisted.
 
-## U2 names (Go: `core/internal/namefeat`)
+## U2 names, stage A (Go: `core/exempt/clean`, `core/mobileexempt`)
 
-- No UI yet: the featurizer is shared plumbing for `domain-risk` and the shield. 例外网络 rows come with the U2 models.
+- `mobileexempt.Clean` output gains `modelUnavailable` (bool). When true, 例外网络 shows one line above the candidates:
+  「随机域名检查不可用」 (the built-in random-name model failed its checks; rules still run).
+- `mobileexempt.Risk(input, exact)` → `{"flags":[{"code":"dga","detail":"bigramNLL"},…],"modelUnavailable":…}` with
+  the same codes as capture candidates (`tracker`, `dynamic`, `lookalike`, `typo`, `dga`). Call it when the user types a
+  rule (show the flag row under the field before saving) and for each saved rule in the list (same risk chips as the
+  capture review). Flags only advise: saving stays allowed.
+- `core/internal/namefeat` is shared plumbing for `domain-risk` and the shield; no UI.
