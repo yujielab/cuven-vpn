@@ -161,3 +161,21 @@ type Resolver interface {
 	Intercept(packet []byte) bool
 	Divert(packet []byte) bool
 }
+
+// NameFilter is the shield as the in-core resolver (core/resolver, dns track) asks it: the resolver imports the shield,
+// never the reverse. A nil filter means encrypted-only: nothing is blocked. *Shield implements it; it counts what it
+// decides in the shield's report (gates dns and cname).
+type NameFilter interface {
+	// Verdict decides a query name (DESIGN13 I6): block is true for a catalogue name not passed by the never-block
+	// floor, this session's hosts, a pause or 放行; service is its catalogue id.
+	Verdict(name []byte) (block bool, service uint16)
+	// AnswerVerdict walks a full DNS response's CNAME chain and HTTPS/SVCB AliasMode targets (C5): block is true when
+	// they reach a listed or cloaking zone and nothing passes it. Truncated, oversized, looping or unreadable
+	// responses, and never-block questions or links, are never blocked.
+	AnswerVerdict(msg []byte) (block bool, service uint16)
+}
+
+// Steerer is C8's steering of apps' own encrypted DNS (DESIGN13 §3.8), implemented by the dns track in
+// core/resolver/steer.go and called by the shield's gates. Its method set is proposed by dns through the lead in W5;
+// until then the shield calls nothing.
+type Steerer interface{}
