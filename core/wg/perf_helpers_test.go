@@ -792,7 +792,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		perfRole("relay", func() {
 			go func() {
 				done <- cuventransport.ServeHTTPSRelay(ctx, relayUDP, relayTCP, serverTLS, serverTLS, relayCfg,
-					cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+					cuventransport.HTTPS3Options{MaxCoverLevel: 2, H2liteRelay: os.Getenv("CUVEN_H2LITE_RELAY") == "1"})
 			}()
 		})
 	}

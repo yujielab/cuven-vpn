@@ -498,6 +498,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
 		FirstFlightPadding: opts.persona.firstFlightPadding,
+		H2liteRelay:        opts.persona.h2lite,
 		MirageReport:       opts.mirage.report,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))

@@ -41,6 +41,8 @@ func tcpStartRelay(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayF
 	}
 	f.udp, f.tcp = udp.LocalAddr().(*net.UDPAddr), tcp.Addr().String()
 	cfg.Upstream = socketAddr(f.upstream)
+	// CUVEN_H2LITE_RELAY=1 runs these tests with h2lite's server on the TCP port.
+	opts.H2liteRelay = opts.H2liteRelay || os.Getenv("CUVEN_H2LITE_RELAY") == "1"
 	f.relay, err = newHTTPSRelay(udp, tcp, f.cert.server, f.cert.server, cfg, opts)
 	if err != nil {
 		t.Fatal(err)

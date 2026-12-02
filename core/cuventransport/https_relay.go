@@ -148,7 +148,7 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay)
 		}()
 	}
 	err := <-results

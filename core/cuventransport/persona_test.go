@@ -43,7 +43,10 @@ func personaResidual(key string) string {
 // reference's Server header; in HTTP/2 SETTINGS the values of MAX_CONCURRENT_STREAMS and INITIAL_WINDOW_SIZE and the
 // NO_RFC7540_PRIORITIES setting, and the connection WINDOW_UPDATE's increment; HTTP/3's MAX_FIELD_SECTION_SIZE value
 // and H3_DATAGRAM.
-func personaNormalize(key, value string) string {
+func personaNormalize(key, value string) string { return personaNormalizeFor(key, value, false) }
+
+// personaNormalizeFor is personaNormalize; with h2lite's relay server only HTTP/2's stream limit stays a residual.
+func personaNormalizeFor(key, value string, h2lite bool) string {
 	value = strings.ReplaceAll(value, `,"server: Caddy"`, "")
 	value = strings.ReplaceAll(value, `"server: Caddy",`, "")
 	var list []string
@@ -56,16 +59,16 @@ func personaNormalize(key, value string) string {
 			var kept []string
 			for _, setting := range strings.Split(strings.TrimPrefix(item, "SETTINGS "), ",") {
 				name, _, _ := strings.Cut(setting, "=")
-				switch name {
-				case "NO_RFC7540_PRIORITIES":
+				switch {
+				case name == "NO_RFC7540_PRIORITIES" && !h2lite:
 					continue
-				case "MAX_CONCURRENT_STREAMS", "INITIAL_WINDOW_SIZE":
+				case name == "MAX_CONCURRENT_STREAMS", name == "INITIAL_WINDOW_SIZE" && !h2lite:
 					setting = name + "=*"
 				}
 				kept = append(kept, setting)
 			}
 			list[i] = "SETTINGS " + strings.Join(kept, ",")
-		case strings.HasPrefix(item, "WINDOW_UPDATE stream=0 "):
+		case strings.HasPrefix(item, "WINDOW_UPDATE stream=0 ") && !h2lite:
 			list[i] = "WINDOW_UPDATE stream=0 increment=*"
 		case key == "/quic/h3_settings" && strings.HasPrefix(item, "0x6="):
 			list[i] = "0x6=*"
@@ -92,12 +95,19 @@ func loadPersona(t *testing.T, data []byte) map[string]string {
 // TestServerPersona is D14-P4b's oracle: every deterministic field a prober sees of the relay (TLS hello matrix,
 // tickets, HTTP/2 and HTTP/1.1 responses, QUIC transport parameters, HTTP/3 SETTINGS and responses) equals the
 // reference server's, except the stated residuals.
-func TestServerPersona(t *testing.T) {
+func TestServerPersona(t *testing.T) { testServerPersona(t, false) }
+
+// TestServerPersonaH2lite: with h2lite's relay server the HTTP/2 opening matches the reference too, all but the
+// stream limit (D14-P5b relay, P4b).
+func TestServerPersonaH2lite(t *testing.T) { testServerPersona(t, true) }
+
+func testServerPersona(t *testing.T, h2lite bool) {
 	reference, err := os.ReadFile("testdata/persona/reference.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := tcpStartRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{DecoyDir: "testdata/persona/site"})
+	f := tcpStartRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)},
+		HTTPS3Options{DecoyDir: "testdata/persona/site", H2liteRelay: h2lite})
 	probed, err := json.Marshal(probeAll(f.tcp, f.udp.String()))
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +125,7 @@ func TestServerPersona(t *testing.T) {
 	})
 	residuals := 0
 	for _, key := range keys {
-		a, b := personaNormalize(key, want[key]), personaNormalize(key, got[key])
+		a, b := personaNormalizeFor(key, want[key], h2lite), personaNormalizeFor(key, got[key], h2lite)
 		why := personaResidual(key)
 		switch {
 		case a != b && why == "":
