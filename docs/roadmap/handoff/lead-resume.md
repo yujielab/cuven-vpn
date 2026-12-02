@@ -77,7 +77,17 @@ resumed (for example because the container was replaced), re-queue its items wit
 - decide 9102ac7 (paused late):
   - 3c381ab, bf863f7 and 9102ac7 (the U3 classifier on tinynn, experimental and shadow only) are pushed but NOT READY. decide's own adversarial review of them was stopped for the pause; it reruns that review and then sends READY.
   - The review in flight covers 6732289 only.
-- hs: no status received before the pause. tlab is paused at d37545f.
+- tlab is paused at d37545f.
+- hs: paused at 4cd25d2, clean. It read the pause message 45 min late.
+  - Done since 463565c, not yet READY:
+    - the ea11bf4 follow-ups, with Hooks on wg/caches.go fa3daf9, wg/tunnel.go b099a20 and REGISTRY b6dd273;
+    - the X0 suite: 60 Chromium 158 QUIC captures, the oracle of the oracle, P2 at N=60 (the persona is still separable, so it stays off), cuven-fpc, and the probe suite with cuven-probe;
+    - patch 9 InitialPacketNumber;
+    - X6 stage 1, off by default.
+  - Its own reviews are partly run. It sends READY after fixing their findings and rerunning the full gate.
+  - Claim to confirm: core/internal/tlshello/extensions.go is in DESIGN14 X0 but not in SESSIONS' hs list.
+  - Patch 15 needs agile's interface: how data datagrams are marked, which pacer applies, and the circuit-breaker parameters. Ask agile on resume.
+  - Mid-run review results (wf_6326e9de-801) were for 463565c; patch 12 CHANGES still apply.
 - edge: paused at 0731c6a, clean.
   - Its pause messages arrived late. After 2b72d05 it pushed the h2lite relay server (-h2lite-relay), the control-frame cap, the X4 shape T Origin Twin and handoff flags; all are experimental.
   - Its own reviews of these were stopped for the pause.
