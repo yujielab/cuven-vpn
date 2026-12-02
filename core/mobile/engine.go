@@ -125,6 +125,9 @@ type Engine struct {
 	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
 	// it every shield slot passes.
 	shield atomic.Pointer[shieldSlot]
+	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
+	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
+	resolverAddrs resolverAddresses
 }
 
 func (e *Engine) rewriteInbound(packet []byte) {
@@ -535,6 +538,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 	ctx, cancel := context.WithCancel(context.Background())
 	e.state = engineStarting
 	e.cancel = cancel
+	policy.resolver = e.resolverAddrs
 	e.mu.Unlock()
 
 	// Set once, so a limit the host app chose later is not overwritten.
