@@ -102,6 +102,9 @@ type clientHelloMsg struct {
 	extensions []uint16
 	// Cuven: cuvenTemplate is the ClientHello template (cuven_hello.go).
 	cuvenTemplate *HelloTemplate
+	// cuvenRetry marks the ClientHello sent after a HelloRetryRequest,
+	// cuvenRetryShare one whose key share the server chose.
+	cuvenRetry, cuvenRetryShare bool
 }
 
 func (m *clientHelloMsg) marshalMsg(echInner bool) ([]byte, error) {

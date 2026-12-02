@@ -276,3 +276,30 @@ func tpOf(t *testing.T, b []byte) map[uint64][]byte {
 	}
 	return out
 }
+
+// version_information names v1 as the chosen version, so a persona that
+// sends it pins the configuration to v1 and refuses one that offers v2.
+func TestVersionInformationPinsV1(t *testing.T) {
+	data, err := os.ReadFile("persona/testdata/chromium-158-loopback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := persona.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Transport.VersionInformation {
+		t.Fatal("the capture persona sends version_information")
+	}
+	o := QUICOptions{Pin: make([]byte, 32), Persona: p}
+	c, err := QUICPersonaConfig(&quic.Config{}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Versions, []quic.Version{quic.Version1}) {
+		t.Fatalf("versions %v", c.Versions)
+	}
+	if _, err := QUICPersonaConfig(&quic.Config{Versions: []quic.Version{quic.Version2, quic.Version1}}, o); err == nil {
+		t.Fatal("a v2 configuration accepted version_information naming v1")
+	}
+}

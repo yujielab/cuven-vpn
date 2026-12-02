@@ -46,6 +46,12 @@ type TemplateExtension struct {
 
 const extensionPadding uint16 = 21
 
+// testingOnlyRelabelSignature, when set, makes a server sign its
+// CertificateVerify (TLS 1.3) or ServerKeyExchange (TLS 1.2) with this scheme,
+// or only label the signature with it when it cannot sign with it (ML-DSA),
+// to test that a client refuses schemes it only advertises.
+var testingOnlyRelabelSignature SignatureScheme
+
 var errTemplate = errors.New("tls: ClientHello template does not fit the handshake")
 
 // IsGREASE reports whether v is an RFC 8701 GREASE value.
@@ -120,6 +126,12 @@ func applyHelloTemplate(hello *clientHelloMsg, t *HelloTemplate) error {
 			hello.extendedMasterSecret = false
 		}
 	}
+	// A template's empty session_ticket asks a TLS 1.2 server for a ticket:
+	// accept it (it is kept only with a session cache, see saveSessionTicket)
+	// rather than fail on a ticket the hello requested.
+	if t.extension(extensionSessionTicket) != nil && slices.Contains(hello.supportedVersions, VersionTLS12) {
+		hello.ticketSupported = true
+	}
 	hello.cuvenTemplate = t
 	return nil
 }
@@ -153,6 +165,18 @@ func (m *clientHelloMsg) marshalTemplate() ([]byte, error) {
 		delete(std, extensionSessionTicket)
 	}
 	placed := map[uint16]bool{}
+	// After a HelloRetryRequest the server's cookie is echoed. A browser
+	// template, taken from first hellos, has no place for it: it goes last,
+	// before pre_shared_key.
+	_, retryCookie := std[extensionCookie]
+	retryCookie = retryCookie && m.cuvenRetry && t.extension(extensionCookie) == nil
+	addRetryCookie := func(exts *cryptobyte.Builder) {
+		if retryCookie {
+			placed[extensionCookie] = true
+			exts.AddUint16(extensionCookie)
+			exts.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) { b.AddBytes(std[extensionCookie]) })
+		}
+	}
 	build := func(padding int) ([]byte, error) {
 		var exts cryptobyte.Builder
 		for i, e := range t.Extensions {
@@ -192,7 +216,7 @@ func (m *clientHelloMsg) marshalTemplate() ([]byte, error) {
 					})
 				})
 			case e.Type == extensionKeyShare:
-				shares, err := templateKeyShares(e.Groups, m.keyShares)
+				shares, err := templateKeyShares(e.Groups, m.keyShares, m.cuvenRetryShare)
 				if err != nil {
 					return nil, err
 				}
@@ -214,6 +238,7 @@ func (m *clientHelloMsg) marshalTemplate() ([]byte, error) {
 				if i != len(t.Extensions)-1 {
 					return nil, errTemplate // pre_shared_key must be last
 				}
+				addRetryCookie(&exts)
 				if body, ok := std[e.Type]; ok {
 					exts.AddUint16(e.Type)
 					exts.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) { b.AddBytes(body) })
@@ -240,6 +265,9 @@ func (m *clientHelloMsg) marshalTemplate() ([]byte, error) {
 					// (no session ticket yet, no cookie): left out.
 				}
 			}
+		}
+		if !placed[extensionPreSharedKey] {
+			addRetryCookie(&exts)
 		}
 		extBytes, err := exts.Bytes()
 		if err != nil {
@@ -318,8 +346,13 @@ func standardExtension(t uint16) bool {
 
 // templateKeyShares orders the generated key shares as the template lists
 // them, with a one-byte GREASE share for each GREASE group. Every generated
-// share must be listed, and only generated shares (or GREASE).
-func templateKeyShares(groups []CurveID, generated []keyShare) ([]keyShare, error) {
+// share must be listed, and only generated shares (or GREASE). After a
+// HelloRetryRequest for a group (retry) only the share the server asked for
+// is sent, without GREASE, as BoringSSL sends it (and as servers require).
+func templateKeyShares(groups []CurveID, generated []keyShare, retry bool) ([]keyShare, error) {
+	if retry {
+		return generated, nil
+	}
 	var out []keyShare
 	used := 0
 	for _, g := range groups {

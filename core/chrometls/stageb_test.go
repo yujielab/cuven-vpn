@@ -243,3 +243,47 @@ func TestClientStageB(t *testing.T) {
 		t.Fatalf("wrong pin: %v", err)
 	}
 }
+
+// TestStageBHelloRetryRequest: a server that only takes P-256 answers the
+// template's first hello with a HelloRetryRequest; the second hello (GREASE
+// share, then the requested one) completes, fresh and resumed.
+func TestStageBHelloRetryRequest(t *testing.T) {
+	config, _, _ := newServerTLS(t)
+	config.CurvePreferences = []tls.CurveID{tls.CurveP256}
+	ln, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveEKM(c)
+		}
+	}()
+	cfg := stageBConfig(t)
+	cfg.ClientSessionCache = cuventls.NewLRUClientSessionCache(4)
+	for i, wantResume := range []bool{false, true} {
+		conn, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := cuventls.Client(conn, cfg)
+		if err := c.HandshakeContext(t.Context()); err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+		s := c.ConnectionState()
+		if s.CurveID != cuventls.CurveP256 || s.DidResume != wantResume {
+			t.Fatalf("connection %d: group %v, resumed %v", i, s.CurveID, s.DidResume)
+		}
+		theirs := make([]byte, 32)
+		ekm, _ := s.ExportKeyingMaterial(testLabel, nil, 32)
+		if _, err := io.ReadFull(c, theirs); err != nil || !bytes.Equal(ekm, theirs) {
+			t.Fatalf("connection %d: exporter %x, server %x (%v)", i, ekm, theirs, err)
+		}
+		c.Close()
+	}
+}

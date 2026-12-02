@@ -450,7 +450,16 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	if p.Initial.SCIDLength != 8 {
 		return nil, errSCID
 	}
+	// version_information names v1 as the chosen version: only a v1-only
+	// configuration may send it (no v2, no version negotiation to another).
+	if p.Transport.VersionInformation && base.Versions != nil &&
+		!slices.Equal(base.Versions, []quic.Version{quic.Version1}) {
+		return nil, errQUICPersona
+	}
 	c := base.Clone()
+	if p.Transport.VersionInformation {
+		c.Versions = []quic.Version{quic.Version1}
+	}
 	o.Persona = p
 	c.ClientTLSDriver = QUICDriver(o)
 	// The persona advertises max_datagram_frame_size (its population does),

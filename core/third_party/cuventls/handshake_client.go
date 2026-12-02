@@ -1075,6 +1075,10 @@ func (hs *clientHandshakeState) saveSessionTicket() error {
 		return nil
 	}
 	c := hs.c
+	// Cuven: a template may request a ticket without a cache to keep it.
+	if c.config.ClientSessionCache == nil || c.config.SessionTicketsDisabled {
+		return nil
+	}
 
 	cacheKey := c.clientSessionCacheKey()
 	if cacheKey == "" {

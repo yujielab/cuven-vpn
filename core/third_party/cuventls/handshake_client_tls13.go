@@ -296,6 +296,7 @@ func (hs *clientHandshakeStateTLS13) processHelloRetryRequest() error {
 		return errors.New("tls: server sent an unnecessary HelloRetryRequest message")
 	}
 
+	hello.cuvenRetry = true // Cuven: the template's second-hello rules
 	if hs.serverHello.cookie != nil {
 		hello.cookie = hs.serverHello.cookie
 	}
@@ -331,6 +332,7 @@ func (hs *clientHandshakeStateTLS13) processHelloRetryRequest() error {
 		}
 		// Do not send the fallback ECDH key share in a HRR response.
 		hello.keyShares = hello.keyShares[:1]
+		hello.cuvenRetryShare = true // Cuven: see templateKeyShares
 	}
 
 	if len(hello.pskIdentities) > 0 {

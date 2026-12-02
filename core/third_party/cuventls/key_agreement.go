@@ -196,6 +196,9 @@ func (ka *ecdheKeyAgreement) generateServerKeyExchange(config *Config, cert *Cer
 		if err != nil {
 			return nil, err
 		}
+		if _, _, err := typeAndHashFromSignatureScheme(testingOnlyRelabelSignature); testingOnlyRelabelSignature != 0 && err == nil {
+			ka.signatureAlgorithm = testingOnlyRelabelSignature // Cuven: test hook, signs with it
+		}
 		sigType, sigHash, err := typeAndHashFromSignatureScheme(ka.signatureAlgorithm)
 		if err != nil {
 			return nil, err
@@ -240,8 +243,12 @@ func (ka *ecdheKeyAgreement) generateServerKeyExchange(config *Config, cert *Cer
 	copy(skx.key, serverECDHEParams)
 	k := skx.key[len(serverECDHEParams):]
 	if ka.version >= VersionTLS12 {
-		k[0] = byte(ka.signatureAlgorithm >> 8)
-		k[1] = byte(ka.signatureAlgorithm)
+		label := ka.signatureAlgorithm
+		if testingOnlyRelabelSignature != 0 { // Cuven: test hook
+			label = testingOnlyRelabelSignature
+		}
+		k[0] = byte(label >> 8)
+		k[1] = byte(label)
 		k = k[2:]
 	}
 	k[0] = byte(len(sig) >> 8)
@@ -333,7 +340,10 @@ func (ka *ecdheKeyAgreement) processServerKeyExchange(config *Config, clientHell
 	var sigType uint8
 	var sigHash crypto.Hash
 	if ka.version >= VersionTLS12 {
-		if !isSupportedSignatureAlgorithm(ka.signatureAlgorithm, clientHello.supportedSignatureAlgorithms) {
+		// Cuven: a template may advertise more than crypto/tls verifies
+		// (SHA-1, ML-DSA): only what it would itself offer for TLS 1.2 counts.
+		if !isSupportedSignatureAlgorithm(ka.signatureAlgorithm, clientHello.supportedSignatureAlgorithms) ||
+			!isSupportedSignatureAlgorithm(ka.signatureAlgorithm, supportedSignatureAlgorithms(VersionTLS12)) {
 			return errors.New("tls: certificate used with invalid signature algorithm")
 		}
 		sigType, sigHash, err = typeAndHashFromSignatureScheme(ka.signatureAlgorithm)

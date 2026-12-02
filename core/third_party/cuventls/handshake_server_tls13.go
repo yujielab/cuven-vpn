@@ -498,6 +498,9 @@ func (hs *serverHandshakeStateTLS13) pickCertificate() error {
 		c.sendAlert(alertHandshakeFailure)
 		return err
 	}
+	if _, _, err := typeAndHashFromSignatureScheme(testingOnlyRelabelSignature); testingOnlyRelabelSignature != 0 && err == nil {
+		hs.sigAlg = testingOnlyRelabelSignature // Cuven: test hook, signs with it
+	}
 	hs.cert = certificate
 
 	return nil
@@ -877,6 +880,9 @@ func (hs *serverHandshakeStateTLS13) sendServerCertificate() error {
 		return errors.New("tls: failed to sign handshake: " + err.Error())
 	}
 	certVerifyMsg.signature = sig
+	if testingOnlyRelabelSignature != 0 { // Cuven: test hook
+		certVerifyMsg.signatureAlgorithm = testingOnlyRelabelSignature
+	}
 
 	if _, err := hs.c.writeHandshakeRecord(certVerifyMsg, hs.transcript); err != nil {
 		return err
