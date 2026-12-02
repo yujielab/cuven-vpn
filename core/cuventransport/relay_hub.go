@@ -53,9 +53,16 @@ type relayHub struct {
 	// tcpCarrier is announced in RelayHeader: the TCP carrier is served on
 	// the relay's TCP port.
 	tcpCarrier bool
+	// speed serves the speed test routes; nil when they are disabled. It is
+	// announced in RelayHeader.
+	speed *speedService
 }
 
 func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) *relayHub {
+	var speed *speedService
+	if !opts.DisableSpeedTest {
+		speed = newSpeedService(ring, tcpCarrier)
+	}
 	return &relayHub{
 		ring:              ring,
 		maxSessionsPerKey: cfg.MaxSessionsPerKey,
@@ -66,6 +73,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		maxCover:          cover.Level(opts.MaxCoverLevel),
 		limiter:           newCoverLimiter(opts.CoverBytesPerSecond),
 		tcpCarrier:        tcpCarrier,
+		speed:             speed,
 	}
 }
 
@@ -106,7 +114,7 @@ func (h *relayHub) negotiate(value string) (ClientFeatures, bool, cover.Level, s
 	if ok {
 		granted = min(cover.Level(client.CoverLevel), h.maxCover)
 	}
-	header := RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted)}.Header()
+	header := RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted), Speed: h.speed != nil}.Header()
 	return client, ok, granted, header
 }
 

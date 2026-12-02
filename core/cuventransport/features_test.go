@@ -23,9 +23,11 @@ func TestFeatureHeadersRoundTrip(t *testing.T) {
 			t.Fatalf("level %d: parsed %+v, %v", level, parsed, ok)
 		}
 		for _, tcp := range []bool{false, true} {
-			relay := RelayFeatures{Present: true, TCP: tcp, Takeover: true, CoverLevel: level}
-			if got := ParseRelayFeatures(relay.Header()); got != relay {
-				t.Fatalf("relay %+v parsed as %+v", relay, got)
+			for _, speed := range []bool{false, true} {
+				relay := RelayFeatures{Present: true, TCP: tcp, Takeover: true, CoverLevel: level, Speed: speed}
+				if got := ParseRelayFeatures(relay.Header()); got != relay {
+					t.Fatalf("relay %+v parsed as %+v", relay, got)
+				}
 			}
 		}
 	}
@@ -69,6 +71,9 @@ func TestFeatureHeadersRejectInvalidValues(t *testing.T) {
 		"v=1, tcp=1, takeover=1, cover=9",
 		"v=1, tcp=1, tcp=1, takeover=1, cover=1",
 		"v=1, tcp=1, cover=1",
+		"v=1, tcp=1, takeover=1, cover=1, speed=2",
+		"v=1, tcp=1, takeover=1, cover=1, speed=",
+		"v=1, tcp=1, takeover=1, cover=1, speed=1, speed=1",
 	} {
 		if f := ParseRelayFeatures(value); f != (RelayFeatures{}) {
 			t.Fatalf("accepted relay header %q as %+v", value, f)
@@ -80,5 +85,23 @@ func TestFeatureHeadersRejectInvalidValues(t *testing.T) {
 	}
 	if f := ParseRelayFeatures("future=1, v=1, tcp=1, takeover=0, cover=0"); !f.Present || !f.TCP || f.Takeover {
 		t.Fatalf("unknown key rejected: %+v", f)
+	}
+}
+
+// A relay from before the speed test sends no speed item: its header still
+// parses, without Speed. A client from before the speed test reads the new
+// header as it read the old one, because unknown items are ignored.
+func TestRelayFeaturesSpeedCompatibility(t *testing.T) {
+	old := ParseRelayFeatures("v=1, tcp=1, takeover=1, cover=2")
+	if want := (RelayFeatures{Present: true, TCP: true, Takeover: true, CoverLevel: 2}); old != want {
+		t.Fatalf("old relay header parsed as %+v", old)
+	}
+	value := RelayFeatures{TCP: true, Takeover: true, CoverLevel: 1, Speed: true}.Header()
+	if value != "v=1, tcp=1, takeover=1, cover=1, speed=1" {
+		t.Fatalf("header %q", value)
+	}
+	items, ok := featureItems(value)
+	if !ok || items["tcp"] != "1" || items["takeover"] != "1" || items["cover"] != "1" {
+		t.Fatalf("an old client's view of %q: %v %v", value, items, ok)
 	}
 }
