@@ -196,8 +196,8 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
 	}
-	tlsState := connection.ConnectionState().TLS
-	authorization, err := cuventransport.HTTPS3Authorization(p.opts.relayKey, tlsState)
+	session := cuventransport.TLSSessionFromQUIC(connection.ConnectionState())
+	authorization, err := cuventransport.HTTPS3AuthorizationSession(p.opts.relayKey, session)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
 	}
@@ -220,7 +220,7 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	}
 	// The codec depends only on the TLS session and the stream, so the early
 	// probe can be sealed before the response.
-	codec, err := cuventransport.NewHTTPS3Codec(p.opts.relayKey, tlsState, stream.StreamID())
+	codec, err := cuventransport.NewHTTPS3CodecSession(p.opts.relayKey, session, stream.StreamID())
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
