@@ -162,8 +162,8 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 	}
 	sent, lost := delta(after.packetsSent, before.packetsSent), delta(after.packetsLost, before.packetsLost)
 	received, missing := delta(after.packetsReceived, before.packetsReceived), delta(after.packetsMissing, before.packetsMissing)
-	upLoss := sent >= h.minPackets && float64(lost) >= h.suspectLoss*float64(sent)
-	downLoss := received >= h.minPackets && float64(missing) >= h.suspectLoss*float64(received+missing)
+	upLoss := sent >= h.minPackets && lost >= h.minLost && float64(lost) >= h.suspectLoss*float64(sent)
+	downLoss := received >= h.minPackets && missing >= h.minLost && float64(missing) >= h.suspectLoss*float64(received+missing)
 	shaped := sent+received >= h.minPackets && after.minRTT > 0 &&
 		after.srtt >= max(2*after.minRTT, after.minRTT+h.shapedDelay)
 	a.loss = upLoss || downLoss
