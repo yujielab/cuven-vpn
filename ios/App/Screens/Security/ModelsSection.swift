@@ -268,7 +268,8 @@ private struct ModuleCard: View {
                 Button {
                     Task { await updater.downloadAndEvaluate(module.id) }
                 } label: {
-                    Text("下载并评测 v\(update.version)")
+                    Text(updater.isStaged(module.id, version: update.version)
+                         ? "查看 v\(update.version) 的评测" : "下载并评测 v\(update.version)")
                 }
                 .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight))
             }

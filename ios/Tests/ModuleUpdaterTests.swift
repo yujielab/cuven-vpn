@@ -338,6 +338,17 @@ final class ModuleUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testAStagedVersionIsEvaluatedAgainWithoutDownloading() async throws {
+        let world = try await World.withCandidate()
+        world.updater.dismiss("shaper")
+        let requests = world.transport.requests.count
+        XCTAssertTrue(world.updater.isStaged("shaper", version: 2))
+        await world.updater.downloadAndEvaluate("shaper")
+        XCTAssertEqual(world.transport.requests.count, requests)
+        XCTAssertEqual(world.updater.comparison(for: "shaper")?.candidate?.version, 2)
+    }
+
+    @MainActor
     func testAStagedCandidateIsEvaluatedAgainAfterARelaunch() async {
         let world = World()
         world.core.listJSON = Self.listJSON(shaperActive: 1, staged: [2])

@@ -219,6 +219,12 @@ final class ModuleUpdater {
     func downloadAndEvaluate(_ id: String) async {
         guard activities[id] == nil, let update = updates[id] else { return }
         failures[id] = nil
+        // Already downloaded and verified (the user said 「暂不」 before): evaluate it again.
+        if isStaged(id, version: update.version) {
+            dismissed.remove(key(id, update.version))
+            await evaluate(id, version: update.version, title: update.title)
+            return
+        }
         guard let source, let index = verifiedIndex,
               let file = ModuleSource.packageFile(id: id, version: update.version, inIndex: index),
               let url = source.packageURL(file: file) else {
@@ -380,4 +386,10 @@ final class ModuleUpdater {
     }
 
     private func key(_ id: String, _ version: Int64) -> String { "\(id)#\(version)" }
+
+    /// `version` of `id` is staged and above the version in use.
+    func isStaged(_ id: String, version: Int64) -> Bool {
+        guard let module = modules.first(where: { $0.id == id }) else { return false }
+        return module.stagedVersions.contains(version) && version > module.activeVersion
+    }
 }
