@@ -74,7 +74,10 @@ resumed (for example because the container was replaced), re-queue its items wit
   - F8: the real stack in the Sim bubble.
   - Hooks: 4e1b157 (netpath/quic.go → agile), 8a7f298 (https{,3}_relay.go → edge), 3f579a7 (relay_hub.go → wire).
   - TR1 stays shadow-only, because 3 of 129 clean windows were flagged.
-- hs, edge and tlab: no status received before the pause.
+- decide 9102ac7 (paused late):
+  - 3c381ab, bf863f7 and 9102ac7 (the U3 classifier on tinynn, experimental and shadow only) are pushed but NOT READY. decide's own adversarial review of them was stopped for the pause; it reruns that review and then sends READY.
+  - The review in flight covers 6732289 only.
+- hs: no status received before the pause. edge sent READY 2b72d05; tlab is paused at d37545f.
 
 ## Results that arrived just before the pause (send them on resume; the tracks were paused)
 
