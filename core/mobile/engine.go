@@ -18,6 +18,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
+	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/shield"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
@@ -180,16 +181,13 @@ type session struct {
 	flows *flowDetector
 	// ackthin, when set, thins the device's pure TCP acknowledgments before they are encrypted (DESIGN14 P7, X8);
 	// nil sends every packet.
-	ackthin *ackThinner
+	ackthin *ackthin.Thinner
 }
 
-// ackThinner holds the ACK-thinning slot of the outbound path until X8 replaces it with core/internal/ackthin's
-// filter, and no session has one before then. It is a concrete type on purpose: calling an interface with the
-// batch would move WriteBatch's packet array to the heap, one allocation per batch (TestWriteBatchDoesNotAllocate).
-type ackThinner struct{}
-
-// Thin returns the packets to send: a subsequence of packets, in the same order, sharing its backing array.
-func (*ackThinner) Thin(packets [][]byte) [][]byte { return packets }
+// ackThinning turns on D14-P7's ACK thinning for the WireGuard carriers of sessions started afterwards. It stays off
+// until its device gate (inner ACK batches on iOS) has run. Nothing sets it yet: WP-APP's core/mobile/experimental.go
+// (same package) is to call ackThinning.Store from its 实验性功能 switch. A change applies from the next session.
+var ackThinning atomic.Bool
 
 // liveTransport is implemented by transports that report their connection's
 // liveness: *hy2.Client and *wg.Tunnel.
@@ -559,6 +557,9 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 	}
 	if policy.filterInbound {
 		live.inbound = newInboundFilter(maxTrackedFlows)
+	}
+	if ackThinning.Load() && carrier != carrierHY2 {
+		live.ackthin = &ackthin.Thinner{}
 	}
 	var count uint64
 	if connection, ok := transport.(liveTransport); ok {

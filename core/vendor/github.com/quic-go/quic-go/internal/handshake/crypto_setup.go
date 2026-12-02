@@ -26,7 +26,13 @@ const clientSessionStateRevision = 5
 
 type cryptoSetup struct {
 	tlsConf *tls.Config
-	conn    *tls.QUICConn
+	conn    quicTLS // Cuven: patch 7, crypto/tls's QUICConn or a client TLS driver
+	// Cuven: driver is the client TLS driver, if any (patch 7).
+	driver TLSDriver
+	// Cuven: program rewrites the client's transport parameters (patch 8);
+	// startErr fails StartHandshake when it refused them.
+	program  func([]byte) ([]byte, error)
+	startErr error
 
 	events []Event
 
@@ -75,6 +81,8 @@ func NewCryptoSetupClient(
 	qlogger qlogwriter.Recorder,
 	logger utils.Logger,
 	version protocol.Version,
+	newDriver func(*tls.Config) (TLSDriver, error), // Cuven: patch 7; nil uses crypto/tls
+	program func([]byte) ([]byte, error), // Cuven: patch 8; nil sends quic-go's encoding
 ) CryptoSetup {
 	cs := newCryptoSetup(
 		connID,
@@ -86,6 +94,24 @@ func NewCryptoSetupClient(
 		version,
 	)
 
+	if newDriver != nil {
+		// Cuven: patch 7. The driver gets the caller's configuration
+		// (it keeps its own session cache) and never does 0-RTT.
+		cs.tlsConf = tlsConf
+		driver, err := newDriver(tlsConf.Clone())
+		if err != nil || driver == nil {
+			if err == nil {
+				err = errors.New("cuven: no TLS driver")
+			}
+			driver = failedDriver{err: err}
+		}
+		cs.driver = driver
+		cs.conn = driverConn{driver}
+		cs.program = program
+		cs.conn.SetTransportParameters(cs.clientTransportParameters())
+		return cs
+	}
+
 	tlsConf = setupConfigForClient(tlsConf)
 	cs.tlsConf = tlsConf
 	cs.allow0RTT = enable0RTT
@@ -94,7 +120,8 @@ func NewCryptoSetupClient(
 		TLSConfig:           tlsConf,
 		EnableSessionEvents: true,
 	})
-	cs.conn.SetTransportParameters(cs.ourParams.Marshal(protocol.PerspectiveClient))
+	cs.program = program
+	cs.conn.SetTransportParameters(cs.clientTransportParameters())
 
 	return cs
 }
@@ -183,7 +210,27 @@ func (h *cryptoSetup) SetLargest1RTTAcked(pn protocol.PacketNumber) error {
 	return h.aead.SetLargestAcked(pn)
 }
 
+// Cuven: clientTransportParameters encodes the client's transport parameters
+// and runs them through the program (patch 8). A refusal is kept for
+// StartHandshake and sends quic-go's own encoding meanwhile, which never
+// reaches the wire because the handshake fails first.
+func (h *cryptoSetup) clientTransportParameters() []byte {
+	params := h.ourParams.Marshal(protocol.PerspectiveClient)
+	if h.program == nil {
+		return params
+	}
+	programmed, err := h.program(params)
+	if err != nil {
+		h.startErr = &qerr.TransportError{ErrorCode: qerr.InternalError, ErrorMessage: "cuven: transport parameter program: " + err.Error()}
+		return params
+	}
+	return programmed
+}
+
 func (h *cryptoSetup) StartHandshake(ctx context.Context) error {
+	if h.startErr != nil { // Cuven: patch 8
+		return h.startErr
+	}
 	err := h.conn.Start(context.WithValue(ctx, QUICVersionContextKey, h.version))
 	if err != nil {
 		return wrapError(err)
@@ -250,6 +297,14 @@ func (h *cryptoSetup) handleEvent(ev tls.QUICEvent) (err error) {
 	case tls.QUICTransportParameters:
 		return h.handleTransportParameters(ev.Data)
 	case tls.QUICTransportParametersRequired:
+		if h.perspective == protocol.PerspectiveClient { // Cuven: patch 8
+			params := h.clientTransportParameters()
+			if h.startErr != nil {
+				return h.startErr
+			}
+			h.conn.SetTransportParameters(params)
+			return nil
+		}
 		h.conn.SetTransportParameters(h.ourParams.Marshal(h.perspective))
 		return nil
 	case tls.QUICRejectedEarlyData:
@@ -695,10 +750,17 @@ func (h *cryptoSetup) maybeDrop0RTTKeys() {
 }
 
 func (h *cryptoSetup) ConnectionState() ConnectionState {
-	return ConnectionState{
+	state := ConnectionState{
 		ConnectionState: h.conn.ConnectionState(),
 		Used0RTT:        h.used0RTT.Load(),
 	}
+	// Cuven: patch 7, the exporter of whichever TLS stack ran.
+	if h.driver != nil {
+		state.Exporter = h.driver.ExportKeyingMaterial
+	} else {
+		state.Exporter = state.ConnectionState.ExportKeyingMaterial
+	}
+	return state
 }
 
 func wrapError(err error) error {

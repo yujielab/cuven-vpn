@@ -22,6 +22,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
@@ -122,7 +123,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
-	qc, err := netpath.DialQUIC(ctx, opts.endpoint, opts.hint, tlsConfig, &quic.Config{
+	quicConfig := &quic.Config{
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -134,7 +135,15 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		MaxIdleTimeout:                 opts.idleTimeout,
 		KeepAlivePeriod:                opts.keepAlive,
 		TokenStore:                     opts.tokenStore,
-	})
+	}
+	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
+	// persona that cannot be applied fails this carrier, never falling back
+	// to a stock QUIC handshake; the TCP carrier remains.
+	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{RootCAs: opts.roots, PinError: errCertificatePin})
+	if err != nil {
+		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
+	}
+	qc, err := netpath.DialQUIC(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
 	}
