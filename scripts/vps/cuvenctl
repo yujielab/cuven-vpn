@@ -28,6 +28,7 @@ export PATH LC_ALL=C
     CTL_BIN=$ROOT/usr/local/sbin/cuvenctl
     CONF_DIR=$ROOT/etc/cuven
     SETTINGS=$CONF_DIR/cuven.conf
+    DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
@@ -141,10 +142,33 @@ valid_domain() {
     ((${#1} <= 253)) && [[ $1 =~ ^($label\.)+$label$ && ! ${1##*.} =~ ^[0-9]+$ ]]
 }
 
+# valid_decoy_url accepts an http or https origin URL without spaces, quotes
+# or shell characters, as cuven-wg-relay -decoy-url takes it.
+valid_decoy_url() {
+    ((${#1} <= 200)) && [[ $1 =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]
+}
+
+# valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
+# such as 2001:db8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+valid_hop_prefix() {
+    local group='[0-9a-f]{1,4}'
+    [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
+}
+
+# valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
+# 4096 ports, without WireGuard's port.
+valid_port_range() {
+    [[ $1 =~ ^([1-9][0-9]{3,4})-([1-9][0-9]{3,4})$ ]] || return 1
+    local first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
+    ((first >= 1024 && first <= last && last <= 65535 && last - first < 4096)) &&
+        ((WG_PORT < first || WG_PORT > last))
+}
+
 # load_settings reads the settings that cuven-install.sh writes. It fails
 # when the file does not exist and exits on an invalid file.
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
+    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST=
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -155,7 +179,11 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
+        hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
+        hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
+        r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         esac
@@ -169,6 +197,11 @@ load_settings() {
         firewall) S_FIREWALL=$value ;;
         firewalld_masquerade) S_MASQUERADE=$value ;;
         quic_bbr) S_QUIC_BBR=$value ;;
+        decoy_dir) S_DECOY_DIR=$value ;;
+        decoy_url) S_DECOY_URL=$value ;;
+        hop_prefix) S_HOP_PREFIX=$value ;;
+        hop_ports) S_HOP_PORTS=$value ;;
+        r2_host) S_R2_HOST=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -939,10 +972,65 @@ firewall_family() {
     "$command" -w -t nat -I POSTROUTING -j CUVEN-POSTROUTING
 }
 
+# firewall_hop sets up or removes DESIGN15 I8's endpoint hopping (installer
+# --hop-prefix, --hop-ports; experimental): the routed IPv6 /64 delivered to
+# this host as a whole (AnyIP), and the UDP port range redirected to the
+# relay port. Scanners see only the relay port on the QR address: on hop
+# addresses and ports, QUIC long-header packets (new connections), TCP, ICMP
+# echo and other UDP ports are dropped; hops are migrations of an existing
+# connection and use short headers only.
+firewall_hop() {
+    local action=$1 ports=$2 prefix=$3
+    firewall_remove_chain iptables raw PREROUTING CUVEN-HOP-RAW
+    firewall_remove_chain iptables nat PREROUTING CUVEN-HOP
+    if ip6tables -w -S INPUT >/dev/null 2>&1; then
+        firewall_remove_chain ip6tables raw PREROUTING CUVEN-HOP-RAW
+    fi
+    # The prefix routed last time, which the settings may no longer name.
+    local applied=$RUN_DIR/cuven-hop-prefix previous=''
+    [[ ! -f $applied ]] || previous=$(<"$applied")
+    for previous in $previous $S_HOP_PREFIX; do
+        valid_hop_prefix "$previous" || continue
+        ip -6 route del local "$previous" dev lo >/dev/null 2>&1 || true
+    done
+    rm -f -- "$applied"
+    [[ $action == up ]] || return 0
+    local port=${S_PORT:-443}
+    if [[ -n $ports ]]; then
+        local range=${ports/-/:}
+        iptables -w -t raw -N CUVEN-HOP-RAW
+        # The first byte of the UDP payload has its top bit set in a QUIC long header.
+        iptables -w -t raw -A CUVEN-HOP-RAW -p udp --dport "$range" -m u32 --u32 "0>>22&0x3C@8>>24&0x80=0x80" -j DROP ||
+            warn "could not drop QUIC long headers on the hop ports (xt_u32 missing?)"
+        iptables -w -t raw -I PREROUTING -j CUVEN-HOP-RAW
+        iptables -w -t nat -N CUVEN-HOP
+        iptables -w -t nat -A CUVEN-HOP -p udp --dport "$range" -j REDIRECT --to-ports "$port"
+        iptables -w -t nat -I PREROUTING -j CUVEN-HOP
+    fi
+    if [[ -n $prefix ]]; then
+        ip -6 route replace local "$prefix" dev lo || warn "could not route $prefix to this host"
+        printf '%s\n' "$prefix" >"$applied" || true
+        ip6tables -w -t raw -N CUVEN-HOP-RAW
+        # The QR address keeps answering as before.
+        if [[ $S_HOST == *:* ]]; then
+            ip6tables -w -t raw -A CUVEN-HOP-RAW -d "$S_HOST" -j RETURN
+        fi
+        ip6tables -w -t raw -A CUVEN-HOP-RAW ! -d "$prefix" -j RETURN
+        ip6tables -w -t raw -A CUVEN-HOP-RAW -p udp --dport "$port" -m u32 --u32 "48>>24&0x80=0x80" -j DROP ||
+            warn "could not drop QUIC long headers on the hop prefix (xt_u32 missing?)"
+        ip6tables -w -t raw -A CUVEN-HOP-RAW -p udp --dport "$port" -j RETURN
+        ip6tables -w -t raw -A CUVEN-HOP-RAW -p icmpv6 --icmpv6-type echo-request -j DROP
+        ip6tables -w -t raw -A CUVEN-HOP-RAW -p tcp -j DROP
+        ip6tables -w -t raw -A CUVEN-HOP-RAW -p udp -j DROP
+        ip6tables -w -t raw -I PREROUTING -j CUVEN-HOP-RAW
+    fi
+}
+
 cmd_firewall() {
     local action=$1
     require_root "firewall-$action"
     load_settings || S_IPV6=0
+    firewall_hop "$action" "$S_HOP_PORTS" "$S_HOP_PREFIX"
     firewall_family iptables "$action" "$NET4.0/24" "$(default_iface 4)"
     if ip6tables -w -S INPUT >/dev/null 2>&1; then
         if ((S_IPV6)); then
@@ -1016,7 +1104,7 @@ cmd_uninstall() {
             remove_secret_file "$file"
         done < <(find "$STATE_DIR" -type f -print0)
     fi
-    rm -rf -- "$CONF_DIR" "$STATE_DIR"
+    rm -rf -- "$DECOY_DEST" "$CONF_DIR" "$STATE_DIR"
     rm -f -- "$SYSCTL_FILE" "$MODULES_FILE"
     if getent passwd "$RELAY_USER" >/dev/null; then
         userdel "$RELAY_USER" >/dev/null 2>&1 || warn "could not delete the user $RELAY_USER"
