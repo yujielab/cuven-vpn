@@ -203,10 +203,14 @@ def macho_imports(path):
     for blob in macho_slices(data):
         if len(blob) < 32 or struct.unpack_from('<I', blob, 0)[0] != 0xfeedfacf:
             raise ValueError('%s is not a 64-bit Mach-O file' % path)
-        ncmds = struct.unpack_from('<I', blob, 16)[0]
-        off = 32
+        ncmds, sizeofcmds = struct.unpack_from('<II', blob, 16)
+        off, end = 32, 32 + sizeofcmds
+        if end > len(blob) or ncmds > sizeofcmds // 8:
+            raise ValueError('%s: load commands do not fit the file' % path)
         for _ in range(ncmds):
             cmd, size = struct.unpack_from('<II', blob, off)
+            if size < 8 or off + size > end:
+                raise ValueError('%s: malformed load command at %d' % (path, off))
             if cmd == LC_SEGMENT_64:
                 nsects = struct.unpack_from('<I', blob, off + 64)[0]
                 for s in range(nsects):
@@ -311,7 +315,11 @@ def check_bundle(kind, bundle):
     if not info.get('CFBundleExecutable') or not os.path.isfile(executable):
         fail('required-reason', '%s: no executable' % label)
         return
-    imports, selectors = macho_imports(executable)
+    try:
+        imports, selectors = macho_imports(executable)
+    except (ValueError, IndexError, struct.error) as e:
+        fail('required-reason', '%s: cannot read the executable: %s' % (label, e))
+        return
 
     used = {}
     for category, spec in CATEGORIES.items():
