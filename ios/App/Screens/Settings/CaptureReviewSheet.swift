@@ -97,7 +97,6 @@ struct CaptureReviewSheet: View {
             Text(riskMessage)
         }
         .interactiveDismissDisabled(adding)
-        .cuvenPrivacyCover()
     }
 
     /// One chip per section that has candidates, with its count.

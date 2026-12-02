@@ -90,7 +90,6 @@ struct QRScannerView: View {
             photo = nil
             Task { await read(item) }
         }
-        .cuvenPrivacyCover()
     }
 
     private var title: String {

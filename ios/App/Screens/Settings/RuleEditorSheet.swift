@@ -108,7 +108,6 @@ struct RuleEditorSheet: View {
         }
         .onAppear { focused = true }
         .interactiveDismissDisabled(saving)
-        .cuvenPrivacyCover()
     }
 
     private var isEditing: Bool {
