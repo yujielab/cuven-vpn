@@ -565,6 +565,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.creationTime = now
 
 	c.receivedPacketHandler = *ackhandler.NewReceivedPacketHandler(c.logger)
+	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
 	c.connState.Version = c.version
@@ -828,6 +829,12 @@ type ConnectionStats struct {
 	// (does not monotonically increase, because packets that are declared lost
 	// can subsequently be received).
 	PacketsLost uint64
+	// PacketsMissing is the number of the peer's 1-RTT packet numbers that a
+	// newer packet skipped and that never arrived later: the receiver's
+	// estimate of loss on the path from the peer, which PacketsLost (the
+	// sender's) does not include. The peer's deliberately skipped packet
+	// numbers count too, a handful per connection. Cuven.
+	PacketsMissing uint64
 }
 
 // ConnectionStats returns statistics about the connection.
@@ -847,6 +854,7 @@ func (c *Conn) ConnectionStats() ConnectionStats {
 		PacketsReceived: c.connStats.PacketsReceived.Load(),
 		BytesLost:       uint64(c.connStats.BytesLost.Load()),
 		PacketsLost:     uint64(c.connStats.PacketsLost.Load()),
+		PacketsMissing:  uint64(max(0, c.connStats.PacketsMissing.Load())), // Cuven
 	}
 }
 

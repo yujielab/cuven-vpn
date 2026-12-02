@@ -361,6 +361,7 @@ func (c *tcpCarrier) stats() carrierStats {
 	if info, ok := c.kernelInfo(); ok {
 		s.srtt, s.rttvar = info.srtt, info.rttvar
 		s.packetsSent, s.packetsLost = info.segmentsOut, info.retransmits
+		s.packetsReceived = info.segmentsIn
 		s.bytesSent, s.bytesReceived = info.bytesSent, info.bytesReceived
 	} else {
 		s.bytesSent, s.bytesReceived = c.counter.written.Load(), c.counter.read.Load()

@@ -2,6 +2,7 @@ package ackhandler
 
 import (
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go/internal/monotime"
@@ -91,6 +92,11 @@ type appDataReceivedPacketTracker struct {
 	largestObserved protocol.PacketNumber
 	ignoreBelow     protocol.PacketNumber
 
+	// Cuven: missing, when set, counts packet numbers skipped by a newer packet,
+	// less those that arrived late; observed is set by the first packet.
+	missing  *atomic.Int64
+	observed bool
+
 	ackQueued bool // true if we need send a new ACK
 
 	ackElicitingPacketsReceivedSinceLastAck int
@@ -110,6 +116,18 @@ func newAppDataReceivedPacketTracker(logger utils.Logger) *appDataReceivedPacket
 func (h *appDataReceivedPacketTracker) ReceivedPacket(pn protocol.PacketNumber, ecn protocol.ECN, rcvTime monotime.Time, ackEliciting bool) error {
 	if err := h.receivedPacketTracker.ReceivedPacket(pn, ecn, ackEliciting); err != nil {
 		return err
+	}
+	// Cuven: the receiver's view of loss on the path from the peer, which the
+	// sender-side PacketsLost never shows.
+	if h.missing != nil {
+		switch {
+		case !h.observed:
+			h.observed = true
+		case pn > h.largestObserved+1:
+			h.missing.Add(int64(pn - h.largestObserved - 1))
+		case pn < h.largestObserved:
+			h.missing.Add(-1)
+		}
 	}
 	if pn >= h.largestObserved {
 		h.largestObserved = pn

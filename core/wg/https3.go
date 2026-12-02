@@ -381,6 +381,7 @@ func (s *https3Carrier) stats() carrierStats {
 	return carrierStats{
 		srtt: stats.SmoothedRTT, rttvar: stats.MeanDeviation, minRTT: stats.MinRTT,
 		packetsSent: stats.PacketsSent, packetsLost: stats.PacketsLost,
+		packetsReceived: stats.PacketsReceived, packetsMissing: stats.PacketsMissing,
 		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
 		queued:      s.queue.Waiting(),
 		keyExchange: s.conn.ConnectionState().TLS.CurveID,

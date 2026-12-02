@@ -988,6 +988,7 @@ func (s perfSnapshot) since(before perfSnapshot, packets uint64, r perfResult) {
 		r["quic_packets_sent"] = perfDelta(s.quic.PacketsSent, before.quic.PacketsSent)
 		r["quic_packets_lost"] = perfDelta(s.quic.PacketsLost, before.quic.PacketsLost)
 		r["quic_packets_received"] = perfDelta(s.quic.PacketsReceived, before.quic.PacketsReceived)
+		r["quic_packets_missing"] = perfDelta(s.quic.PacketsMissing, before.quic.PacketsMissing)
 		r["quic_cwnd_bytes"] = s.quic.CongestionWindow
 		r["quic_srtt_ms"] = perfMs(s.quic.SmoothedRTT)
 		r["quic_min_rtt_ms"] = perfMs(s.quic.MinRTT)

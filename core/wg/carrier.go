@@ -51,6 +51,11 @@ type carrierStats struct {
 	// packetsSent and packetsLost are cumulative transport packets (QUIC
 	// packets, TCP segments).
 	packetsSent, packetsLost uint64
+	// packetsReceived counts transport packets from the relay; packetsMissing
+	// counts the relay's QUIC packets that a newer one skipped and that never
+	// arrived (loss on the path from the relay, which packetsLost does not
+	// show). TCP leaves packetsMissing at zero.
+	packetsReceived, packetsMissing uint64
 	// bytesSent and bytesReceived are cumulative bytes on the wire: QUIC
 	// packets, TCP payload bytes, or UDP payloads.
 	bytesSent, bytesReceived uint64
