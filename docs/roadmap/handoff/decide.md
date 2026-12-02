@@ -24,11 +24,35 @@ site, address, key or traffic content.
 - `StorageManifest.swift` (D13-HARDEN): register it as 「模块索引序号（扩展）」, kind number, cleared by
   「删除配置和密钥」 (clearing is safe: the next import sets it again from the blob).
 
-**What the user sees.** Nothing new. If a stale or replayed module item is refused, the modules it carries show
-「已回落」 with reason `rollback` in 诊断与安全 › 模型, as other refusals do. Suggested notice text, already produced
-by Go: 「更新索引比已接受的版本旧：模块数据比扩展已用过的旧」.
+**What the user sees.** Nothing new in the extension's UI: the extension's module statuses do not travel back to
+the app, so a refusal there (a stale or replayed item, reason `rollback`) is not shown in 诊断与安全 › 模型. What the
+app does show: a version that a newer accepted index no longer lists stays 「已启用」 but gets the notice
+「新的更新索引已撤回 vN：连接时改用内置 v1，请恢复内置版本或启用新版本」 and reason `notInIndex`, because the
+extension refuses it and uses the built-in version.
 
 No other UI changes from N8a. `ModulesList` JSON is unchanged for today's modules.
+
+## N8a contract for KTX (tlab): `Registry.AdmitWithFloor`
+
+Every transfer format admits packages through one function in `core/modules/export.go`:
+
+```go
+type SignedIndex struct{ Index, Sig []byte }          // an index and its detached signature
+type ImportPackage struct{ Index SignedIndex; Data []byte } // a package and the signed index that lists it
+func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, floor uint64) (uint64, error)
+```
+
+- `head` is the app's last accepted index (KTX: carry it signed in CVMX2). With a head it must verify, no package's
+  index may be newer, every package must be listed in it (else that module falls back, `notInIndex`), and a head
+  below `floor` refuses everything (`rollback`).
+- No head: admitted only when `floor` is 0, and the floor stays 0; with `floor` > 0 and any package, everything is
+  refused (`rollback`). The floor comes only from a verified head, never from a manifest or header seq.
+- Packages are verified as in v1 (signature, hash, structure, bounds, proofs re-run after authentication, the
+  extension's required cases only: app-site cases skipped), within the 4 MiB inflated total; caps per module come
+  from `Package.check` (the canonical path: `ParsePackage` refuses an over-cap package).
+- Returns the floor to keep (never lower). No packages: built-ins everywhere, the floor rises to a valid head's seq.
+- It sets the head the registry re-exports. `ImportWithFloor` (v1 blob) decodes and calls it; KTX's commit should do
+  the same and take the floor (`ModulesImportCommitWithFloor`).
 
 ## U3(d): throttle shadow lines in 诊断 (W3, ON, display only)
 

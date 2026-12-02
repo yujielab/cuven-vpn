@@ -280,11 +280,21 @@ func TestProofs(t *testing.T) {
 		"wrong file":      {pkg(monotone, isolation, Proof{File: "a.bin", Claim: "monotone"}), ErrFormat},
 		"other bytes":     {pkg(monotone, Proof{File: "b.cvnn", Claim: "isolation", Result: "10^8 inputs", Digest: ProofDigest("isolation", "10^8 inputs", []byte("other"))}), ErrHash},
 		"changed result":  {pkg(monotone, Proof{File: "b.cvnn", Claim: "isolation", Result: "10^9 inputs", Digest: isolation.Digest}), ErrHash},
-		"cheap re-check":  {pkg(Proof{File: "b.cvnn", Claim: "monotone", Result: "len=0", Digest: ProofDigest("monotone", "len=0", data)}, isolation), ErrBounds},
 	} {
 		if err := checkProofs(def, test.p); !errors.Is(err, test.want) {
 			t.Errorf("%s: %v, want %s", name, err, test.want.Code)
 		}
+	}
+	// A cheap claim is re-run only after authentication (rerunProofs), never in checkProofs.
+	wrong := pkg(Proof{File: "b.cvnn", Claim: "monotone", Result: "len=0", Digest: ProofDigest("monotone", "len=0", data)}, isolation)
+	if err := checkProofs(def, wrong); err != nil {
+		t.Fatalf("checkProofs ran a check: %v", err)
+	}
+	if err := rerunProofs(def, wrong); !errors.Is(err, ErrBounds) {
+		t.Fatalf("cheap re-check: %v", err)
+	}
+	if err := rerunProofs(def, pkg(monotone, isolation)); err != nil {
+		t.Fatal(err)
 	}
 	// Proofs need bounds 2.
 	files := throttleFiles(t, nil)
@@ -361,17 +371,34 @@ func TestImportSeqFloor(t *testing.T) {
 	if kept, err := extension.ImportWithFloor([]byte(`{"v":1,"indexes":[],"packages":[]}`), floor); err != nil || kept != floor {
 		t.Fatalf("an empty blob below the floor: %d, %v", kept, err)
 	}
-	// A blob written before N8a (no head) is judged by its indexes' seqs.
+	// A blob written before N8a (no head) is admitted only before any floor exists, and never raises it.
 	parsed.Head = nil
 	legacy, _ := json.Marshal(parsed)
-	if kept, err := extension.ImportWithFloor(legacy, floor); err != nil || kept != floor {
-		t.Fatalf("a legacy blob: %d, %v", kept, err)
+	if kept, err := extension.ImportWithFloor(legacy, 0); err != nil || kept != 0 || extension.List()[3].ActiveVersion != 3 {
+		t.Fatalf("a legacy blob at floor 0: %d, %v", kept, err)
 	}
+	if kept, err := extension.ImportWithFloor(legacy, floor); !errors.Is(err, ErrRollback) || kept != floor {
+		t.Fatalf("a legacy blob above a floor: %d, %v", kept, err)
+	}
+	// The attack: drop the head and append the newest signed index, which no package references, to the old blob's
+	// indexes. It must not pass the floor, nor bring back the replaced throttle v2.
 	oldParsed.Head = nil
-	legacyOld, _ := json.Marshal(oldParsed)
-	if _, err := extension.ImportWithFloor(legacyOld, floor); !errors.Is(err, ErrRollback) {
-		t.Fatalf("an old legacy blob: %v", err)
+	oldParsed.Indexes = append(oldParsed.Indexes, exportIndex{Index: index, Sig: sig})
+	attack, _ := json.Marshal(oldParsed)
+	if kept, err := extension.ImportWithFloor(attack, floor); !errors.Is(err, ErrRollback) || kept != floor {
+		t.Fatalf("a headless blob with an unreferenced newer index: %d, %v", kept, err)
 	}
+	for _, entry := range extension.List()[:4] {
+		if entry.Status == StatusActive {
+			t.Fatalf("after the attack: %+v", entry)
+		}
+	}
+	// A headless blob never raises the floor, even from 0 with newer indexes inside.
+	if kept, _ := extension.ImportWithFloor(attack, 0); kept != 0 {
+		t.Fatalf("a headless blob raised the floor to %d", kept)
+	}
+	// The newest head with an older package it still lists is admitted (the documented limit); a withdrawn one is not
+	// (TestImportHeadListing).
 	// A forged head is refused.
 	parsed.Head = &exportIndex{Index: index, Sig: append([]byte(nil), sig[:len(sig)-2]...)}
 	forged, _ := json.Marshal(parsed)
@@ -398,6 +425,13 @@ func TestImportHeadListing(t *testing.T) {
 	floor, err := extension.ImportWithFloor(current, 0)
 	if err == nil || floor != 2 {
 		t.Fatalf("withdrawn version: floor %d, %v", floor, err)
+	}
+	// The app says so too: still active (it was activated while listed), with a notice and a reason.
+	if entry := app.List()[3]; entry.Status != StatusActive || entry.Reason != ErrNotInIndex.Code || entry.Notice == "" {
+		t.Fatalf("the app's entry for a withdrawn version: %+v", entry)
+	}
+	if entry := app.List()[0]; entry.Reason != "" {
+		t.Fatalf("a listed version has a reason: %+v", entry)
 	}
 	list := extension.List()
 	if list[3].Status != StatusFallback || list[3].Reason != ErrNotInIndex.Code || list[0].Status != StatusActive {

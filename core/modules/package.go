@@ -207,13 +207,13 @@ func (p *Package) check() error {
 
 // checkProofs checks a package's proofs against its module's proof rules: every proof names a file the package
 // carries and a claim the module defines for it, no claim appears twice, every claim the module requires of a
-// carried file is present, each digest binds its claim, result and the file's bytes, and a claim with a cheap check
-// is re-run here and must give the same result.
+// carried file is present, and each digest binds its claim, result and the file's bytes. It runs no check on the
+// payload: cheap claims are re-run by rerunProofs, only once the package is authenticated.
 func checkProofs(def *definition, p *Package) error {
 	files := p.payload()
 	seen := map[[2]string]bool{}
 	for _, proof := range p.Manifest.Proofs {
-		rule, ok := def.proofRule(proof.File, proof.Claim)
+		_, ok := def.proofRule(proof.File, proof.Claim)
 		data, carried := files[proof.File]
 		key := [2]string{proof.File, proof.Claim}
 		if !ok || !carried || seen[key] || utf8.RuneCountInString(proof.Result) > maxProofResult {
@@ -223,15 +223,26 @@ func checkProofs(def *definition, p *Package) error {
 		if proof.Digest != ProofDigest(proof.Claim, proof.Result, data) {
 			return ErrHash.withf("证明「%s」与文件 %s 不符", proof.Claim, proof.File)
 		}
-		if rule.check != nil {
-			if result, err := rule.check(data); err != nil || result != proof.Result {
-				return ErrBounds.withf("证明「%s」复核未通过", proof.Claim)
-			}
-		}
 	}
 	for _, rule := range def.proofs {
 		if _, carried := files[rule.file]; carried && !seen[[2]string{rule.file, rule.claim}] {
 			return ErrBounds.withf("缺少文件 %s 的证明「%s」", rule.file, rule.claim)
+		}
+	}
+	return nil
+}
+
+// rerunProofs re-runs the cheap proof checks of an authenticated package (its hash matched a signed index entry, or
+// the CLI packs it): each must give the result the package states.
+func rerunProofs(def *definition, p *Package) error {
+	files := p.payload()
+	for _, proof := range p.Manifest.Proofs {
+		rule, _ := def.proofRule(proof.File, proof.Claim)
+		if rule.check == nil {
+			continue
+		}
+		if result, err := rule.check(files[proof.File]); err != nil || result != proof.Result {
+			return ErrBounds.withf("证明「%s」复核未通过", proof.Claim)
 		}
 	}
 	return nil
@@ -345,6 +356,9 @@ func ValidatePackage(p *Package) error {
 		return err
 	}
 	def := definitions[p.Manifest.ID]
+	if err := rerunProofs(def, p); err != nil {
+		return err
+	}
 	payload, err := def.load(p.payload())
 	if err != nil {
 		return err

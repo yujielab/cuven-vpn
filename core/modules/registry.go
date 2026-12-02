@@ -333,6 +333,10 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if m.Version <= def.builtinVersion {
 		return m.ID, nil, ErrBuiltin
 	}
+	// Authenticated from here: the bytes match a signed index entry.
+	if err := rerunProofs(def, p); err != nil {
+		return m.ID, nil, err
+	}
 	payload, err := def.load(p.payload())
 	if err != nil {
 		return m.ID, nil, err
@@ -852,6 +856,14 @@ func (r *Registry) List() []ListEntry {
 			}
 		}
 		slices.Sort(entry.StagedVersions)
+		// A version the last accepted index no longer lists stays active here (it was activated while listed), but
+		// the tunnel extension refuses it and uses the built-in version: say so.
+		if lm.status == StatusActive && r.dir != "" && r.st.Seq > 0 {
+			if rec, ok := r.findRecord(id, lm.number); ok && r.listedInLatest(rec) != nil {
+				entry.Notice = fmt.Sprintf("新的更新索引已撤回 v%d：连接时改用内置 v%d，请恢复内置版本或启用新版本", lm.number, def.builtinVersion)
+				entry.Reason = ErrNotInIndex.Code
+			}
+		}
 		if id == Throttle {
 			if payload, err := r.payload(id, lm); err == nil {
 				entry.Params = throttleParams(payload.(wg.ThrottleParams))

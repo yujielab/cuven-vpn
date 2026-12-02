@@ -6,8 +6,13 @@ import (
 	"strings"
 )
 
-// MaxExportSize bounds the blob ModulesExportForExtension writes and ModulesImport reads.
-const MaxExportSize = 32 << 20
+// MaxExportSize bounds the blob ModulesExportForExtension writes, and MaxImportSize the blob the extension decodes:
+// a legitimate blob holds at most ExtensionTotalInflated of payload, base64-encoded in JSON (4/3), plus its indexes,
+// so 8 MiB is a ceiling no honest blob reaches and a rewritten keychain item cannot make the extension decode more.
+const (
+	MaxExportSize = 8 << 20
+	MaxImportSize = MaxExportSize
+)
 
 // exportBlob is the opaque blob the app hands the tunnel extension through the keychain: the signed indexes and
 // the packages of the active modules the extension uses, and the app's last accepted index (Head). The extension
@@ -94,82 +99,117 @@ func (r *Registry) Import(data []byte) error {
 	return err
 }
 
-// ImportWithFloor replaces the versions in use with the blob's packages, in memory only: each is re-verified
-// (signature, hash, structure, bounds, proofs and the required cases that run in the extension). A module whose
-// package fails uses its built-in version with StatusFallback and a notice; a module the blob does not carry uses its
-// built-in version. An empty blob means built-ins everywhere. The error lists every refusal; the modules that passed
-// are in use either way.
-//
-// floor is the highest head seq the caller imported before (0 for none). The blob's seq is its verified head's, or,
-// in a blob without a head (written before N8a), the highest seq of its verified indexes. With a head, an index
-// newer than the head refuses the blob, and a package the head does not list falls back (reason "notInIndex"). A blob whose seq is below floor is refused whole: every module it carries uses its built-in
-// version with reason "rollback". ImportWithFloor returns the floor the caller keeps from now on: the larger of floor
-// and the blob's seq, or floor unchanged when the blob was refused.
+// ImportWithFloor replaces the versions in use with the blob's packages, in memory only. It decodes the blob and
+// hands its head and packages to AdmitWithFloor, which says what is checked and what floor is returned. A blob
+// larger than MaxImportSize is refused before it is decoded.
 func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
+	if len(data) == 0 {
+		return r.AdmitWithFloor(nil, nil, floor)
+	}
+	if len(data) > MaxImportSize {
+		r.AdmitWithFloor(nil, nil, floor) // built-ins everywhere
+		return floor, ErrTooLarge.with("模块数据")
+	}
+	var blob exportBlob
+	if err := decodeStrict(data, &blob); err != nil || blob.V != 1 {
+		r.AdmitWithFloor(nil, nil, floor)
+		return floor, ErrFormat.with("模块数据")
+	}
+	var head *SignedIndex
+	if blob.Head != nil {
+		head = &SignedIndex{Index: blob.Head.Index, Sig: blob.Head.Sig}
+	}
+	packages := make([]ImportPackage, 0, len(blob.Packages))
+	for _, p := range blob.Packages {
+		if p.Index < 0 || p.Index >= len(blob.Indexes) {
+			r.AdmitWithFloor(nil, nil, floor)
+			return floor, ErrFormat.with("模块数据")
+		}
+		index := blob.Indexes[p.Index]
+		packages = append(packages, ImportPackage{Index: SignedIndex{Index: index.Index, Sig: index.Sig}, Data: p.Data})
+	}
+	return r.AdmitWithFloor(head, packages, floor)
+}
+
+// SignedIndex is an index and its detached signature, as the registry stores them.
+type SignedIndex struct {
+	Index, Sig []byte
+}
+
+// ImportPackage is one package for the extension, with the signed index that lists it.
+type ImportPackage struct {
+	Index SignedIndex
+	Data  []byte
+}
+
+// AdmitWithFloor is the extension's admission of module packages, shared by every transfer format (the v1 blob and
+// KTX): it replaces the versions in use with packages, in memory only, under these rules.
+//
+//   - head is the app's last accepted index, signed. With a head: it must verify, no package's index may be newer
+//     than it, and every package must be listed in it (same id, version and hash), else that package falls back
+//     (reason "notInIndex"). The blob's seq is the head's.
+//   - Without a head (a blob written before N8a): with floor 0 the packages are admitted as before and the floor
+//     stays 0; with floor > 0 and any package, everything is refused (reason "rollback"), since a headless blob could
+//     carry withdrawn versions. A headless blob never raises the floor.
+//   - A seq below floor refuses everything (reason "rollback"); the floor returned is then floor unchanged.
+//   - Each package is verified: signature, hash, structure, bounds, proofs and the required cases that run in the
+//     extension (app-only cases are skipped, decision 29); the inflated total stays within ExtensionTotalInflated.
+//   - A module whose package fails uses its built-in version with StatusFallback and a reason; a module without a
+//     package uses its built-in version. No package at all means built-ins everywhere, whatever the floor.
+//
+// It returns the floor to keep from now on: max(floor, the head's seq), or floor unchanged. The error lists every
+// refusal; the modules that passed are in use either way.
+func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, floor uint64) (uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	live := map[string]*liveModule{}
 	for _, id := range moduleOrder {
 		live[id] = builtinLive(id)
 	}
-	var head *exportIndex
+	var kept *exportIndex
 	defer func() {
 		r.live = live
-		r.head = head
+		r.head = kept
 		r.applyAll()
 	}()
-	if len(data) == 0 {
+	if len(packages) == 0 {
+		// Built-ins everywhere; a valid head still raises the floor.
+		if head != nil {
+			if parsed, err := ParseIndex(head.Index); err == nil && VerifySignature(r.keys, head.Index, head.Sig) == nil {
+				kept = &exportIndex{Index: head.Index, Sig: head.Sig}
+				return max(floor, parsed.Seq), nil
+			}
+		}
 		return floor, nil
 	}
-	if len(data) > MaxExportSize {
-		return floor, ErrTooLarge.with("模块数据")
-	}
-	var blob exportBlob
-	if err := decodeStrict(data, &blob); err != nil || blob.V != 1 {
-		return floor, ErrFormat.with("模块数据")
-	}
-	// The head and every index are verified once, up front: their seqs decide the floor before any package is used.
 	var seq uint64
 	var listed *Index
-	for _, index := range blob.Indexes {
-		if VerifySignature(r.keys, index.Index, index.Sig) == nil {
-			if parsed, err := ParseIndex(index.Index); err == nil {
-				seq = max(seq, parsed.Seq)
+	if head == nil {
+		if floor > 0 {
+			return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据没有头部索引"))
+		}
+	} else {
+		parsed, err := ParseIndex(head.Index)
+		if err != nil || VerifySignature(r.keys, head.Index, head.Sig) != nil {
+			return floor, r.refuseAll(live, packages, ErrSignature.with("模块数据的头部索引"))
+		}
+		for _, p := range packages {
+			if VerifySignature(r.keys, p.Index.Index, p.Index.Sig) != nil {
+				continue // the package fails on its own below
+			}
+			if idx, err := ParseIndex(p.Index.Index); err == nil && idx.Seq > parsed.Seq {
+				return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据的索引晚于其头部"))
 			}
 		}
-	}
-	if blob.Head != nil {
-		parsedHead, err := ParseIndex(blob.Head.Index)
-		if err != nil || VerifySignature(r.keys, blob.Head.Index, blob.Head.Sig) != nil {
-			if len(blob.Packages) == 0 {
-				return floor, nil // Built-ins everywhere; an unusable head changes nothing.
-			}
-			head = nil
-			return floor, r.refuseAll(live, blob, ErrSignature.with("模块数据的索引"))
+		if parsed.Seq < floor {
+			return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据比扩展已用过的旧"))
 		}
-		if parsedHead.Seq < seq {
-			head = nil
-			return floor, r.refuseAll(live, blob, ErrRollback.with("模块数据的索引晚于其头部"))
-		}
-		seq = parsedHead.Seq
-		head = blob.Head
-		listed = parsedHead
-	}
-	if seq < floor && len(blob.Packages) > 0 {
-		// A blob that carries no package means built-ins everywhere, which no floor forbids (a fresh app with no
-		// accepted index exports one).
-		head = nil
-		return floor, r.refuseAll(live, blob, ErrRollback.with("模块数据比扩展已用过的旧"))
+		seq, listed = parsed.Seq, parsed
 	}
 	var problems []string
 	inflated := 0
-	for _, p := range blob.Packages {
-		if p.Index < 0 || p.Index >= len(blob.Indexes) {
-			problems = append(problems, ErrFormat.with("模块数据").Error())
-			continue
-		}
-		index := blob.Indexes[p.Index]
-		id, lm, err := r.verifyPackage(&signedPackage{index: index.Index, sig: index.Sig, container: p.Data}, "", 0, extensionCases)
+	for _, p := range packages {
+		id, lm, err := r.verifyPackage(&signedPackage{index: p.Index.Index, sig: p.Index.Sig, container: p.Data}, "", 0, extensionCases)
 		if _, known := definitions[id]; !known {
 			if err == nil {
 				err = ErrUnknownModule
@@ -195,6 +235,9 @@ func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
 		inflated += lm.inflated
 		live[id] = lm
 	}
+	if head != nil {
+		kept = &exportIndex{Index: head.Index, Sig: head.Sig}
+	}
 	if len(problems) > 0 {
 		return max(floor, seq), errors.New(strings.Join(problems, "；"))
 	}
@@ -210,10 +253,10 @@ func importFallback(id string, err error) *liveModule {
 	return fallback
 }
 
-// refuseAll marks every module the blob carries as fallen back for err, leaving the others on their built-in
-// versions, and returns err.
-func (r *Registry) refuseAll(live map[string]*liveModule, blob exportBlob, err error) error {
-	for _, p := range blob.Packages {
+// refuseAll marks every module the packages carry as fallen back for err, leaving the others on their built-in
+// versions, and returns err. The packages are parsed only to name their modules; nothing in them is used.
+func (r *Registry) refuseAll(live map[string]*liveModule, packages []ImportPackage, err error) error {
+	for _, p := range packages {
 		if pkg, perr := ParsePackage(p.Data); perr == nil {
 			live[pkg.Manifest.ID] = importFallback(pkg.Manifest.ID, err)
 		}
