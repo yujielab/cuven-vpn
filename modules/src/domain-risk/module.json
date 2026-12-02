@@ -1,0 +1,24 @@
+{
+  "id": "domain-risk",
+  "version": 1,
+  "title": "域名风险模型",
+  "kind": "model",
+  "notes": "采集例外网络时，标出像随机生成、仿冒、拼写相近、跟踪和动态域名的名称。只在本机运行。与应用内置的模型相同。",
+  "bounds": 1,
+  "files": {
+    "model.bin": "../../../core/exempt/clean/dga/model.bin",
+    "confusables.txt": "../../../core/exempt/clean/data/confusables.txt",
+    "dynamic.txt": "../../../core/exempt/clean/data/dynamic.txt",
+    "system.txt": "../../../core/exempt/clean/data/system.txt",
+    "trackers.txt": "../../../core/exempt/clean/data/trackers.txt",
+    "wellknown.txt": "../../../core/exempt/clean/data/wellknown.txt"
+  },
+  "cases": [
+    {"name": "广告跟踪域名标为跟踪", "input": "ad.doubleclick.net", "required": true, "expect": "tracker"},
+    {"name": "动态 DNS 标为动态域名", "input": "home.duckdns.org", "required": true, "expect": "dynamic"},
+    {"name": "多一个字母的仿冒标为拼写相近", "input": "gooogle.com", "required": false, "expect": "typo"},
+    {"name": "同形字符仿冒标为仿冒字符", "input": "xn--ggle-55da.com", "required": false, "expect": "lookalike"},
+    {"name": "代码托管网站不标风险", "input": "github.com", "required": false, "expect": "benign"},
+    {"name": "普通天气网站不标风险", "input": "api.weatherstation.net", "required": false, "expect": "benign"}
+  ]
+}
