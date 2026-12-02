@@ -44,20 +44,27 @@ type startPrior struct {
 	set     bool
 	network string
 	class   string
-	caches  *wg.SessionCaches
-	at      time.Time
+	// outcomes is the session's caches, which report what the session found.
+	outcomes outcomeReader
+	at       time.Time
+}
+
+// outcomeReader is *wg.SessionCaches as the prior reads it.
+type outcomeReader interface {
+	NetworkOutcome(network string, since time.Time) string
 }
 
 // notePriorStart records the session's first network and applies a pending presumption to it.
 func (e *Engine) notePriorStart(https3 bool, caches *wg.SessionCaches) {
 	presume := pendingPrior.Swap(false)
-	if !https3 {
+	// U4 is 自动 only: 优先 TCP never runs QUIC first and 仅 HTTPS/3 never TCP, so neither teaches the counts.
+	if !https3 || e.transportPreference() != transportAuto {
 		return
 	}
 	hint := currentHint()
 	p := &e.prior
 	p.mu.Lock()
-	p.set, p.network, p.class, p.caches, p.at = true, hint.Key(), startprior.ClassOf(int(hint.Type)), caches, time.Now()
+	p.set, p.network, p.class, p.outcomes, p.at = true, hint.Key(), startprior.ClassOf(int(hint.Type)), caches, time.Now()
 	p.mu.Unlock()
 	if presume {
 		caches.PresumeTCP(hint.Key(), presumptionLife)
@@ -65,9 +72,10 @@ func (e *Engine) notePriorStart(https3 bool, caches *wg.SessionCaches) {
 }
 
 // CarrierPriorRecord returns state with this engine's session counted under the class of the network it started on:
-// a TCP A/B verdict or a QUIC failure there, or else healthy QUIC for a session of at least five minutes that never
-// fell back to TCP. Anything else (no WireGuard HTTPS/3 session, a short one) returns state unchanged; an invalid
-// state starts again from empty counts. Call it after Stop.
+// a TCP A/B verdict or a QUIC failure found there during this session, else a loss suspicion of the throttle rule,
+// else healthy QUIC for a session of at least five minutes that never fell back to TCP. Anything else (no WireGuard
+// HTTPS/3 session in 自动, a short one) returns state unchanged; an invalid state starts again from empty counts.
+// Call it after Stop.
 func (e *Engine) CarrierPriorRecord(state string) string {
 	quiet()
 	st, err := startprior.Parse(state)
@@ -76,13 +84,13 @@ func (e *Engine) CarrierPriorRecord(state string) string {
 	}
 	p := &e.prior
 	p.mu.Lock()
-	set, network, class, caches, at := p.set, p.network, p.class, p.caches, p.at
+	set, network, class, outcomes, at := p.set, p.network, p.class, p.outcomes, p.at
 	p.mu.Unlock()
 	if !set {
 		return st.String()
 	}
 	outcome := startprior.OutcomeNone
-	switch caches.NetworkOutcome(network) {
+	switch outcomes.NetworkOutcome(network, at) {
 	case "quicFailed":
 		outcome = startprior.OutcomeQUICFailed
 	case "tcpBetter":
@@ -91,9 +99,12 @@ func (e *Engine) CarrierPriorRecord(state string) string {
 		outcome = startprior.OutcomeTCPNoBetter
 	default:
 		e.mu.Lock()
-		fallbacks := e.final.counters.CarrierFallbacks
+		fallbacks, suspicions := e.final.counters.CarrierFallbacks, e.final.shadowSuspicions
 		e.mu.Unlock()
-		if time.Since(at) >= healthySession && fallbacks == 0 {
+		switch {
+		case suspicions > 0:
+			outcome = startprior.OutcomeSuspect
+		case time.Since(at) >= healthySession && fallbacks == 0:
 			outcome = startprior.OutcomeQUICHealthy
 		}
 	}

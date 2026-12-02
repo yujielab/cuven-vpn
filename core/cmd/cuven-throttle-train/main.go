@@ -44,8 +44,8 @@ func main() {
 	}
 	tuned := pathclass.Tune(windows, pathclass.DefaultGrid(), pathclass.Constraint{MaxFalseSuspect: *maxFalse})
 	report := func(name string, r pathclass.Rule, s pathclass.Score) {
-		fmt.Printf("%-3s suspectLoss %.3f minLost %2d minPackets %4d: miss %.3f (%d/%d policed), false suspect %.4f (%d/%d clean), queue moved %d/%d\n",
-			name, r.SuspectLoss, r.MinLost, r.MinPackets, s.MissRate(), s.Missed, s.Policed, s.FalseSuspectRate(), s.FalseSuspect, s.Benign, s.QueueLoss, s.Queue)
+		fmt.Printf("%-3s suspectLoss %.3f minLost %2d minPackets %4d: miss %.3f (%d/%d policed), false suspect %.4f (%d/%d clean), queue moved %d/%d, lossy marked %d/%d\n",
+			name, r.SuspectLoss, r.MinLost, r.MinPackets, s.MissRate(), s.Missed, s.Policed, s.FalseSuspectRate(), s.FalseSuspect, s.Benign, s.QueueLoss, s.Queue, s.LossyLoss, s.Lossy)
 	}
 	report("R1", pathclass.R1, tuned.Baseline)
 	report("TR1", tuned.Rule, tuned.Score)

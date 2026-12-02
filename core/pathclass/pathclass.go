@@ -38,11 +38,13 @@ type Rule struct {
 // R1 is today's rule (core/wg healthConfig.assess with the built-in throttle parameters).
 var R1 = Rule{SuspectLoss: 0.02, MinPackets: 300, ShapedDelay: 100 * time.Millisecond}
 
-// TR1 is the re-tuned rule: cmd/cuven-throttle-train on 81 windows of the real-time harness (TestPerfThrottleWindows,
-// nine cells, 2026-12-02). It catches every window of the four policers (1, 2, 5 and 10 Mbit/s; R1 never acts on the
-// 10 Mbit/s one, whose loss is 1.2–1.3 %) with no suspicion on clean lines or lines with 0.3 % random loss. Its
-// margin is thin: a line with 1 % random loss reads 0.9–1.1 %. The classifier (U3, W4) is what may act inside that
-// band.
+// TR1 is the re-tuned rule: cmd/cuven-throttle-train on testdata/realtime-2026-12-02.jsonl, 81 windows of 10 s from
+// the real-time harness (TestPerfThrottleWindows, nine cells, one run each); TestTR1Reproduces re-derives it. It
+// marks every window of the four policers (1, 2, 5 and 10 Mbit/s; R1 misses all of the 10 Mbit/s one, whose loss
+// is 1.2–1.3 %) and none of the clean or 0.3 %-loss windows. Its margin is thin: a line with 1 % random loss reads
+// 0.9–1.1 %; TR1 marked none of those nine windows, but would mark such a line on a worse run. Like R1 it marks
+// the 3 %-loss line (Score.LossyLoss). TR1 acts only through a throttle module
+// that sets it; built in, it is the shadow candidate. The classifier (U3, W4) is what may act inside that band.
 var TR1 = Rule{SuspectLoss: 0.011, MinPackets: 300, MinLost: 10, ShapedDelay: 100 * time.Millisecond}
 
 // Assess applies r to w exactly as the controller's window assessment does, plus TR1's MinLost.
@@ -86,6 +88,10 @@ type Score struct {
 	Benign, FalseSuspect int
 	// Queue and QueueLoss count queue windows and those marked suspect for loss (a pointless migration).
 	Queue, QueueLoss int
+	// Lossy and LossyLoss count random-loss windows and those marked suspect for loss: not throttling, so a new
+	// source port or an A/B there is wasted (reported, not constrained: a policer and random loss of the same rate
+	// look alike to a threshold rule).
+	Lossy, LossyLoss int
 }
 
 // MissRate is the share of policed windows not marked suspect for loss.
@@ -121,6 +127,11 @@ func Evaluate(r Rule, windows []Labelled) Score {
 			s.Queue++
 			if v.Loss {
 				s.QueueLoss++
+			}
+		case Lossy:
+			s.Lossy++
+			if v.Loss {
+				s.LossyLoss++
 			}
 		}
 	}

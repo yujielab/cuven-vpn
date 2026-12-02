@@ -69,6 +69,9 @@ type carrierMemory struct {
 	presumed      string
 	presumedUntil time.Time
 	presumedSet   bool
+	// impairedAt is when each quicImpaired network was marked, so a session
+	// counts only its own findings (NetworkOutcome).
+	impairedAt map[string]time.Time
 }
 
 // maxPresumption bounds a start presumption (DESIGN12 U4: 2 minutes).
@@ -96,18 +99,20 @@ func (m *carrierMemory) presumedOn(network string, now time.Time) bool {
 	return m.presumedSet && network == m.presumed && now.Before(m.presumedUntil)
 }
 
-// NetworkOutcome is what the caches learned about network, for the start
-// prior's counts: "quicFailed" when QUIC failed there while TCP worked,
-// else the latest TCP A/B verdict ("tcpBetter" or "tcpNoBetter"), else "".
-// A presumption is not an outcome.
-func (c *SessionCaches) NetworkOutcome(network string) string {
+// NetworkOutcome is what the caches learned about network since since, for
+// the start prior's counts: "quicFailed" when QUIC failed there while TCP
+// worked, else the latest TCP A/B verdict ("tcpBetter" or "tcpNoBetter"),
+// else "". Findings from before since (an earlier session of the same
+// profile, which shares these caches) are not reported again. A presumption
+// is not an outcome.
+func (c *SessionCaches) NetworkOutcome(network string, since time.Time) string {
 	m := &c.memory
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.quicImpaired[network] {
+	if m.quicImpaired[network] && !m.impairedAt[network].Before(since) {
 		return "quicFailed"
 	}
-	if v := m.verdicts[network]; v != nil {
+	if v := m.verdicts[network]; v != nil && !v.recordedAt.Before(since) {
 		switch v.kind {
 		case verdictTCPBetter:
 			return "tcpBetter"
@@ -143,6 +148,8 @@ type networkVerdict struct {
 	trialAt time.Time
 	// touched orders the entries for eviction.
 	touched time.Time
+	// recordedAt is when the latest verdict was recorded.
+	recordedAt time.Time
 }
 
 // verdictLifetime is base·2^(count−1), at most limit.
@@ -173,9 +180,14 @@ func (m *carrierMemory) setImpaired(network string, impaired bool) {
 		if m.quicImpaired == nil {
 			m.quicImpaired = map[string]bool{}
 		}
+		if m.impairedAt == nil {
+			m.impairedAt = map[string]time.Time{}
+		}
 		m.quicImpaired[network] = true
+		m.impairedAt[network] = time.Now()
 	} else {
 		delete(m.quicImpaired, network)
+		delete(m.impairedAt, network)
 	}
 }
 
@@ -215,7 +227,7 @@ func (m *carrierMemory) recordVerdict(network string, kind verdictKind, now time
 		v.kind, v.count = kind, 1
 	}
 	life := verdictLifetime(v.count, base, limit)
-	v.until = now.Add(life)
+	v.until, v.recordedAt = now.Add(life), now
 	return life
 }
 

@@ -2,6 +2,7 @@ package pathclass_test
 
 import (
 	"math/rand/v2"
+	"os"
 	"testing"
 	"time"
 
@@ -83,4 +84,30 @@ func TestDetection(t *testing.T) {
 	if got := pathclass.Detection(pathclass.R1, cell[:3]); got != 0 {
 		t.Fatalf("detected at %v", got)
 	}
+}
+
+// TR1 is what the tuner finds on the committed real-time windows.
+func TestTR1Reproduces(t *testing.T) {
+	f, err := os.Open("testdata/realtime-2026-12-02.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	records, err := pathclass.ReadRecords(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var windows []pathclass.Labelled
+	for _, r := range records {
+		windows = append(windows, r.Labelled())
+	}
+	got := pathclass.Tune(windows, pathclass.DefaultGrid(), pathclass.Constraint{MaxFalseSuspect: 0.005})
+	if got.Rule != pathclass.TR1 {
+		t.Fatalf("tuned %+v, TR1 is %+v", got.Rule, pathclass.TR1)
+	}
+	if got.Score.Missed != 0 || got.Score.FalseSuspect != 0 || got.Baseline.Missed == 0 || got.Score.QueueLoss != 0 {
+		t.Fatalf("TR1 %+v, R1 %+v", got.Score, got.Baseline)
+	}
+	t.Logf("%d windows; R1 misses %d/%d policed; TR1 marks %d/%d lossy windows for loss (R1 %d)", len(windows),
+		got.Baseline.Missed, got.Baseline.Policed, got.Score.LossyLoss, got.Score.Lossy, got.Baseline.LossyLoss)
 }

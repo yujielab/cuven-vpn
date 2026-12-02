@@ -143,6 +143,8 @@ type wireTotals struct {
 	counters                 netpath.Counters
 	// The throttle shadow's tally; -1 without a throttle controller.
 	shadowAgree, shadowDiffer, shadowEarlier int64
+	// shadowSuspicions is the throttle rule's suspicion episodes, for the start prior (not in Stats).
+	shadowSuspicions int64
 }
 
 // shadowSource is implemented by *wg.Tunnel: the throttle shadow's tally.
@@ -167,6 +169,7 @@ func (s *session) wireSnapshot() wireTotals {
 	if source, ok := s.tunnel.(shadowSource); ok && s.carrier == carrierHTTPS3 {
 		tally := source.ThrottleShadow()
 		totals.shadowAgree, totals.shadowDiffer, totals.shadowEarlier = tally.Agree, tally.Differ, tally.CandidateEarlier
+		totals.shadowSuspicions = tally.RuleSuspicions
 	}
 	if source, ok := s.transport.(counterSource); ok {
 		totals.counters = source.Counters()

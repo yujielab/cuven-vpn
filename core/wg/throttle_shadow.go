@@ -20,27 +20,33 @@ var shadowCandidate = pathclass.TR1
 type ThrottleShadow struct {
 	// Agree counts A/Bs the rule started that found TCP faster; Differ those that found it not faster.
 	Agree, Differ int64
-	// CandidateEarlier counts A/Bs that found TCP faster where the candidate's suspicion came at least one window
-	// before the rule's; CandidateMissed those where the candidate never suspected.
+	// CandidateEarlier counts A/Bs that found TCP faster where, in the same episode, the candidate's suspicion came
+	// at least one window before the rule's; CandidateMissed those where the candidate had none in the episode.
 	CandidateEarlier, CandidateMissed int64
-	// CandidateSuspicions counts suspicions the candidate had that the rule did not (no label: no A/B followed).
+	// CandidateSuspicions counts episodes in which the candidate suspected and the rule did not (no label).
 	CandidateSuspicions int64
+	// RuleSuspicions counts episodes in which the rule held a suspicion, with or without an A/B after it.
+	RuleSuspicions int64
 }
 
-// throttleShadow is the carrier manager's shadow state.
+// throttleShadow is the carrier manager's shadow state. An episode runs from the first window in which the rule or
+// the candidate holds a suspicion to the first window in which neither does, an A/B outcome, or a forget (a carrier
+// change, a network change or a remedy): leads are only credited within one episode.
 type throttleShadow struct {
 	mu    sync.Mutex
 	tally ThrottleShadow
-	// rule and candidate are the latest windows' verdicts, newest first, of the rule and the candidate.
-	rule, candidate [assessWindows]pathclass.Verdict
-	count           int
-	// windows counts closed windows; ruleAt and candidateAt are the window at which each first held a suspicion
-	// since the last outcome (0: none).
+	// candidate is the candidate's verdicts of the latest windows, newest first; count are valid.
+	candidate [assessWindows]pathclass.Verdict
+	count     int
+	// windows counts closed windows; ruleAt and candidateAt are the window at which each first held a suspicion in
+	// this episode (0: none); counted marks the candidate-only episode as counted.
 	windows, ruleAt, candidateAt int
+	counted                      bool
 }
 
-// observe records one closed QUIC window: the counters at its start and end, its length and the rule's assessment.
-func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Duration, rule assessment) {
+// observe records one closed QUIC window: its counters at start and end, its length, and whether the controller's
+// rule holds a suspicion after it (its own kept windows, so the shadow never disagrees with the controller).
+func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Duration, ruleNow bool) {
 	w := pathclass.Window{
 		Elapsed: elapsed,
 		Sent:    delta(after.packetsSent, before.packetsSent), Lost: delta(after.packetsLost, before.packetsLost),
@@ -50,20 +56,24 @@ func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Durat
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.windows++
-	copy(sh.rule[1:], sh.rule[:assessWindows-1])
 	copy(sh.candidate[1:], sh.candidate[:assessWindows-1])
-	sh.rule[0] = pathclass.Verdict{Suspect: rule.suspect, Loss: rule.loss}
 	sh.candidate[0] = shadowCandidate.Assess(w)
 	sh.count = min(sh.count+1, assessWindows)
-	ruleNow, candidateNow := suspicion(sh.rule[:sh.count]), suspicion(sh.candidate[:sh.count])
+	candidateNow := suspicion(sh.candidate[:sh.count])
+	if !ruleNow && !candidateNow {
+		sh.endEpisode()
+		return
+	}
 	if ruleNow && sh.ruleAt == 0 {
 		sh.ruleAt = sh.windows
+		sh.tally.RuleSuspicions++
 	}
 	if candidateNow && sh.candidateAt == 0 {
 		sh.candidateAt = sh.windows
-		if !ruleNow {
-			sh.tally.CandidateSuspicions++
-		}
+	}
+	if candidateNow && sh.ruleAt == 0 && !sh.counted {
+		sh.tally.CandidateSuspicions++
+		sh.counted = true
 	}
 }
 
@@ -78,7 +88,7 @@ func suspicion(windows []pathclass.Verdict) bool {
 	return n >= suspectWindows
 }
 
-// outcome records the verdict of an A/B the rule started and starts a new episode.
+// outcome records the verdict of an A/B the rule started and ends the episode.
 func (sh *throttleShadow) outcome(tcpBetter bool) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -93,20 +103,22 @@ func (sh *throttleShadow) outcome(tcpBetter bool) {
 	} else {
 		sh.tally.Differ++
 	}
-	sh.reset()
+	sh.endEpisode()
+	sh.count = 0
 }
 
-// reset starts a new episode after an outcome; the tally stays.
-func (sh *throttleShadow) reset() {
-	sh.count, sh.ruleAt, sh.candidateAt = 0, 0, 0
+// endEpisode clears the episode's marks; mu is held.
+func (sh *throttleShadow) endEpisode() {
+	sh.ruleAt, sh.candidateAt, sh.counted = 0, 0, false
 }
 
-// forget drops the kept windows when the controller does (resetWindows: a carrier change or a remedy); the episode
-// goes on, so a suspicion before a new source port still counts for the A/B that follows.
+// forget drops the kept windows and ends the episode whenever the controller drops its windows (a carrier change, a
+// network change, a remedy): what follows is new evidence.
 func (sh *throttleShadow) forget() {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.count = 0
+	sh.endEpisode()
 }
 
 func (sh *throttleShadow) snapshot() ThrottleShadow {
@@ -115,7 +127,7 @@ func (sh *throttleShadow) snapshot() ThrottleShadow {
 	return sh.tally
 }
 
-// ThrottleShadow returns the tunnel's shadow tally; zeros before any A/B.
+// ThrottleShadow returns the tunnel's shadow tally; zeros before any window.
 func (t *Tunnel) ThrottleShadow() ThrottleShadow {
 	if t.mgr == nil {
 		return ThrottleShadow{}

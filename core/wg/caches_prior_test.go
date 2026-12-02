@@ -27,7 +27,7 @@ func TestStartPresumption(t *testing.T) {
 	if kind, n := m.lastVerdict("a"); kind != verdictNone || n != 0 || m.activeVerdict("a", time.Now()) != verdictNone {
 		t.Fatal("a presumption is reported as a verdict")
 	}
-	if c.NetworkOutcome("a") != "" {
+	if c.NetworkOutcome("a", time.Time{}) != "" {
 		t.Fatal("a presumption is an outcome")
 	}
 	m.presumedUntil = time.Now().Add(-time.Second)
@@ -35,10 +35,16 @@ func TestStartPresumption(t *testing.T) {
 		t.Fatal("an expired presumption still holds")
 	}
 	// Outcomes for the counts.
+	before := time.Now()
 	m.recordVerdict("b", verdictTCPNoBetter, time.Now(), time.Minute, time.Hour)
 	m.setImpaired("c", true)
-	if c.NetworkOutcome("b") != "tcpNoBetter" || c.NetworkOutcome("c") != "quicFailed" || c.NetworkOutcome("d") != "" {
+	if c.NetworkOutcome("b", before) != "tcpNoBetter" || c.NetworkOutcome("c", before) != "quicFailed" || c.NetworkOutcome("d", before) != "" {
 		t.Fatal("outcomes")
+	}
+	// A later session does not count them again.
+	later := time.Now().Add(time.Second)
+	if c.NetworkOutcome("b", later) != "" || c.NetworkOutcome("c", later) != "" {
+		t.Fatal("an earlier session's outcome was reported again")
 	}
 	if NewSessionCaches().PresumeTCP("a", 0) {
 		t.Fatal("a zero presumption was accepted")

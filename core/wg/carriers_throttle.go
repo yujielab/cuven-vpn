@@ -181,6 +181,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 	}
 	if t.carrier != ac {
 		t.carrier, t.count = ac, 0
+		m.shadow.forget()
 	}
 	t.base, t.windowAt = ac.conn.stats(), time.Now()
 	t.windowTimer = time.NewTimer(m.health.throttleWindow)
@@ -210,13 +211,14 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	ac := m.current.Load()
 	if ac == nil || ac != t.carrier {
 		t.count = 0
+		m.shadow.forget()
 		return
 	}
 	now := time.Now()
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
-	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.windows[0])
 	t.count = min(t.count+1, assessWindows)
+	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion())
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
 	}
