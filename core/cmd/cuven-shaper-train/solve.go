@@ -19,6 +19,7 @@ import (
 // from the core directory with:
 //
 //	go run ./cmd/cuven-shaper-train -solve -out shaping/channel/builtin.cvch
+//	go run ./cmd/cuven-shaper-train -solve -dir down -out shaping/channel/builtin_down.cvch
 const (
 	solvePackets = 120_000
 	solveExtra   = 0.05
@@ -40,6 +41,7 @@ func runSolve(args []string, stdout, stderr io.Writer) error {
 	limits := flags.String("limits", joinInts(solve.GridLimits), "comma-separated envelope limits")
 	out := flags.String("out", "", "output channel file, or - for standard output (required)")
 	report := flags.String("report", "", "also write the report to this path")
+	dir := flags.String("dir", "up", "direction of the prior: up (client tables) or down (relay tables, U6)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -56,6 +58,14 @@ func runSolve(args []string, stdout, stderr io.Writer) error {
 	if *packets < 1000 || *packets > train.MaxTracePackets || *extra < 0 || *extra > 1 || *beta < 0 || *beta > 1200 {
 		return usage("-packets, -extra or -beta-bp out of range")
 	}
+	direction, dirName := cuventransport.ClientToServer, "upstream"
+	switch *dir {
+	case "up":
+	case "down":
+		direction, dirName = cuventransport.ServerToClient, "downstream"
+	default:
+		return usage("-dir must be up or down")
+	}
 	var grid []int
 	for _, field := range strings.Split(*limits, ",") {
 		v, err := strconv.Atoi(strings.TrimSpace(field))
@@ -68,7 +78,7 @@ func runSolve(args []string, stdout, stderr io.Writer) error {
 	grid = slices.Compact(grid)
 
 	var prior solve.Prior
-	for size, w := range train.LabPrior(*seed, *packets, cuventransport.ClientToServer) {
+	for size, w := range train.LabPrior(*seed, *packets, direction) {
 		prior = append(prior, solve.Atom{Size: size, P: w})
 	}
 	slices.SortFunc(prior, func(a, b solve.Atom) int { return a.Size - b.Size })
@@ -81,8 +91,8 @@ func runSolve(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "cuven-shaper-train -solve: synthetic lab prior (seed %d, %d packets, upstream, cover off/balanced/strong), +%.1f points, beta %d bp\n",
-		*seed, *packets, 100**extra, file.BetaBP)
+	fmt.Fprintf(&text, "cuven-shaper-train -solve: synthetic lab prior (seed %d, %d packets, %s, cover off/balanced/strong), +%.1f points, beta %d bp\n",
+		*seed, *packets, dirName, 100**extra, file.BetaBP)
 	fmt.Fprintf(&text, "%6s %8s %9s %8s %8s %9s %8s %8s %8s\n", "limit", "H(T)", "H(T|D)", "guessD", "padD%", "H(T|W)", "guessW", "padW%", "gap")
 	for i, b := range built {
 		r := b.Quantized

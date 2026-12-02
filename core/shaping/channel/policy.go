@@ -73,29 +73,21 @@ type compiled struct {
 	rows  []alias
 }
 
-// Policy is the U1 size channel as a cuventransport.SizePolicy. It is safe
-// for concurrent use; one policy should serve one tunnel, since its budget
-// is shared by its callers.
-type Policy struct {
+// Tables are compiled channel tables, shared by every session that uses them
+// (a client's tunnel, or each granted session of a relay), with the random
+// stream they all draw from. They are immutable apart from the stream, which
+// a mutex guards.
+type Tables struct {
 	tables []compiled // envelope unit, ascending limit
 	betaBP int
 	digest [32]byte
 
-	lowData   atomic.Bool
-	expensive atomic.Bool
-
-	mu     sync.Mutex
-	rng    *mathrand.ChaCha8
-	credit [2]int64 // per direction, in byte-basis-points (bytes * 10,000)
-
-	draws, lengthened, budgetEmpty atomic.Uint64
+	mu  sync.Mutex
+	rng *mathrand.ChaCha8
 }
 
-var _ cuventransport.SizePolicy = (*Policy)(nil)
-
-// New compiles a validated file into a policy seeded from crypto/rand. Each
-// direction's budget starts full.
-func New(f *File) (*Policy, error) {
+// Compile validates and compiles f, seeding the stream from crypto/rand.
+func Compile(f *File) (*Tables, error) {
 	if f == nil {
 		return nil, errors.New("channel: no file")
 	}
@@ -107,29 +99,64 @@ func New(f *File) (*Policy, error) {
 	if _, err := rand.Read(seed[:]); err != nil {
 		return nil, err
 	}
-	p := newPolicy(f, seed)
-	p.digest = Digest(enc)
+	t := compileSeeded(f, seed)
+	t.digest = Digest(enc)
 	clear(seed[:])
-	return p, nil
+	return t, nil
 }
 
-func newPolicy(f *File, seed [32]byte) *Policy {
-	p := &Policy{betaBP: f.BetaBP, rng: mathrand.NewChaCha8(seed)}
-	for _, t := range f.Tables {
-		if t.Unit != UnitEnvelope {
+func compileSeeded(f *File, seed [32]byte) *Tables {
+	t := &Tables{betaBP: f.BetaBP, rng: mathrand.NewChaCha8(seed)}
+	for _, tb := range f.Tables {
+		if tb.Unit != UnitEnvelope {
 			continue
 		}
-		c := compiled{limit: t.Limit, unit: t.Unit}
-		for _, r := range t.Rows {
+		c := compiled{limit: tb.Limit, unit: tb.Unit}
+		for _, r := range tb.Rows {
 			c.draws = append(c.draws, r.Draw)
 			c.rows = append(c.rows, compile(r))
 		}
-		p.tables = append(p.tables, c)
+		t.tables = append(t.tables, c)
 	}
+	return t
+}
+
+// Policy is the U1 size channel as a cuventransport.SizePolicy: one session's
+// budget over shared Tables (about 64 bytes of its own). It is safe for
+// concurrent use; one policy should serve one tunnel or one relay session,
+// since its budget is shared by its callers.
+type Policy struct {
+	t *Tables
+
+	lowData   atomic.Bool
+	expensive atomic.Bool
+
+	credit [2]int64 // per direction, in byte-basis-points (bytes * 10,000); guarded by t.mu
+
+	draws, lengthened, budgetEmpty atomic.Uint64
+}
+
+var _ cuventransport.SizePolicy = (*Policy)(nil)
+
+// New compiles f into tables of its own and returns a session over them.
+func New(f *File) (*Policy, error) {
+	t, err := Compile(f)
+	if err != nil {
+		return nil, err
+	}
+	return t.NewSession(), nil
+}
+
+// NewSession returns a policy over t whose budget starts full in each
+// direction.
+func (t *Tables) NewSession() *Policy {
+	p := &Policy{t: t}
 	p.credit[0] = BudgetDepth * 10000
 	p.credit[1] = BudgetDepth * 10000
 	return p
 }
+
+func newPolicy(f *File, seed [32]byte) *Policy { return compileSeeded(f, seed).NewSession() }
 
 // SetLowDataMode makes every later choice the identity (exactly default
 // padding) while on.
@@ -154,9 +181,9 @@ func (p *Policy) DrawAndChoose(direction cuventransport.Direction, minWire, maxW
 	if maxWire <= minWire {
 		return minWire, minWire
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	d := cuventransport.BucketSize(p.rng.Uint64(), minWire, maxWire)
+	p.t.mu.Lock()
+	defer p.t.mu.Unlock()
+	d := cuventransport.BucketSize(p.t.rng.Uint64(), minWire, maxWire)
 	return d, p.choose(direction, d, maxWire)
 }
 
@@ -167,12 +194,12 @@ func (p *Policy) DrawAndChoose(direction cuventransport.Direction, minWire, maxW
 // with a row, d is above every grid limit at or below maxWire, the budget
 // cannot pay, Low Data Mode is on, or the direction is invalid.
 func (p *Policy) Choose(direction cuventransport.Direction, d, maxWire int) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.t.mu.Lock()
+	defer p.t.mu.Unlock()
 	return p.choose(direction, d, maxWire)
 }
 
-// choose is Choose with p.mu held.
+// choose is Choose with p.t.mu held.
 func (p *Policy) choose(direction cuventransport.Direction, d, maxWire int) int {
 	if direction > cuventransport.ServerToClient || p.lowData.Load() {
 		return d
@@ -181,7 +208,7 @@ func (p *Policy) choose(direction cuventransport.Direction, d, maxWire int) int 
 	if t == nil || d > t.limit {
 		return d
 	}
-	beta := int64(p.betaBP)
+	beta := int64(p.t.betaBP)
 	if p.expensive.Load() {
 		beta /= 2
 	}
@@ -192,7 +219,7 @@ func (p *Policy) choose(direction cuventransport.Direction, d, maxWire int) int 
 	if !ok {
 		return d
 	}
-	w := t.rows[i].sample(p.rng.Uint64())
+	w := t.rows[i].sample(p.t.rng.Uint64())
 	cost := int64(w-d) * 10000
 	if cost > *c {
 		p.budgetEmpty.Add(1)
@@ -207,9 +234,9 @@ func (p *Policy) choose(direction cuventransport.Direction, d, maxWire int) int 
 
 // table returns the envelope table of the largest limit at or below maxWire.
 func (p *Policy) table(maxWire int) *compiled {
-	for i := len(p.tables) - 1; i >= 0; i-- {
-		if p.tables[i].limit <= maxWire {
-			return &p.tables[i]
+	for i := len(p.t.tables) - 1; i >= 0; i-- {
+		if p.t.tables[i].limit <= maxWire {
+			return &p.t.tables[i]
 		}
 	}
 	return nil
@@ -226,7 +253,7 @@ type Stats struct {
 
 // Stats returns the counters.
 func (p *Policy) Stats() Stats {
-	return Stats{Draws: p.draws.Load(), Lengthened: p.lengthened.Load(), BudgetEmpty: p.budgetEmpty.Load(), Digest: p.digest}
+	return Stats{Draws: p.draws.Load(), Lengthened: p.lengthened.Load(), BudgetEmpty: p.budgetEmpty.Load(), Digest: p.t.digest}
 }
 
 // Quantize turns a solved row (sizes ascending, probabilities summing to

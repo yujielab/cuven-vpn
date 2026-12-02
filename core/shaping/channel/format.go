@@ -320,6 +320,16 @@ func Digest(encoded []byte) [sha256.Size]byte {
 //go:embed builtin.cvch
 var builtinData []byte
 
+//go:embed builtin_down.cvch
+var builtinDownData []byte
+
+// BuiltinDown returns the built-in downstream tables (DESIGN12-U6: the relay's
+// channel, solved on the downstream lab prior) and their encoding.
+func BuiltinDown() (*File, []byte, error) {
+	f, err := Parse(builtinDownData)
+	return f, builtinDownData, err
+}
+
 // Builtin returns the built-in tables (solved by cuven-shaper-train -solve on
 // the synthetic lab prior) and their encoding.
 func Builtin() (*File, []byte, error) {

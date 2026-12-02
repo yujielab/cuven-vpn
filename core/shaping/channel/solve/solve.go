@@ -366,7 +366,8 @@ func (pr *problem) channel(s *state) Channel {
 // SolveForPadding searches Lambda so the channel adds extra (a fraction of
 // mean true bytes, 0.05 for "+5 points") above default padding, within
 // tolerance 0.001, and returns the solve at that Lambda. If even Lambda = 0
-// adds less, that solve is returned.
+// adds less, it returns the cheapest channel found that leaks at most 0.001
+// bit more than the Lambda = 0 solve.
 func SolveForPadding(prior Prior, limit int, extra float64, opt Options) (Result, error) {
 	if math.IsNaN(extra) || extra < 0 {
 		return Result{}, errors.New("solve: extra padding must be non-negative")
@@ -376,8 +377,27 @@ func SolveForPadding(prior Prior, limit int, extra float64, opt Options) (Result
 	o := opt
 	o.Lambda = 0
 	best, err := Solve(prior, limit, o)
-	if err != nil || added(best) <= extra {
+	if err != nil {
 		return best, err
+	}
+	if added(best) <= extra {
+		// Even the least-informative channel is affordable: among channels
+		// that leak at most 0.001 bit more than it, take the one found with
+		// the highest padding price, which pads least.
+		floor := best.Report.IW
+		warm := best.Channel
+		for lambda := 1.0 / 64; lambda <= 64; lambda *= 2 {
+			o.Lambda = lambda
+			r, err := solveFrom(prior, limit, o, warm)
+			if err != nil {
+				return Result{}, err
+			}
+			if r.Report.IW > floor+0.001 {
+				break
+			}
+			best, warm = r, r.Channel
+		}
+		return best, nil
 	}
 	// Grow hi until the padding falls below the target.
 	warm := best.Channel

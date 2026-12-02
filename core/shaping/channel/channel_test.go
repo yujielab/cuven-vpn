@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -345,4 +346,23 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestSessions: sessions over shared tables keep their own budgets and stay
+// small (U6: per-session state <= 128 bytes).
+func TestSessions(t *testing.T) {
+	f, _, err := BuiltinDown()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb := compileSeeded(f, [32]byte{2})
+	a, b := tb.NewSession(), tb.NewSession()
+	a.credit[1] = 0
+	a.Choose(cuventransport.ServerToClient, 96, 1452)
+	if b.credit[1] != BudgetDepth*10000 {
+		t.Fatal("sessions share a budget")
+	}
+	if s := unsafe.Sizeof(Policy{}); s > 128 {
+		t.Fatalf("a session is %d bytes", s)
+	}
 }
