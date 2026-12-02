@@ -938,53 +938,91 @@ func TestCarrierPreferTCPNetworkChange(t *testing.T) {
 	}
 }
 
-// The probation after a return to QUIC belongs to the network it began on:
-// a move to another network ends it without the healthy reset, so that
-// network's verdicts stay.
+// The probation after a return to QUIC belongs to the network it began on.
+// A move to another network ends it without the healthy reset, so that
+// network's verdicts stay, and so do those of the first network, also after
+// a quick trip away and back (handleNetwork ends the probation). A move that
+// does not reach handleNetwork (another network on the same interface) keeps
+// the probation, and healthy() then leaves both networks' verdicts alone.
 func TestCarrierThrottleProbationNetwork(t *testing.T) {
 	health := throttleHealth()
 	health.verdictBase = time.Second
 	health.healthyAfter = 2 * time.Second
-	d := newFailoverDialers(t)
-	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
-	m := failoverManager(t, d, health)
-	runSupervisor(t, m)
 	home := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi, Flags: netpath.FlagIPv4, Network: "home"}
 	office := netpath.Hint{Available: true, Name: "en0", Index: 5, Type: netpath.InterfaceWiFi, Flags: netpath.FlagIPv4, Network: "office"}
-	if !m.networkChanged(home) {
-		t.Fatal("NetworkChanged refused home")
-	}
-	var throttled atomic.Bool
-	throttled.Store(true)
-	drivePath(t, m, func(c *failoverCarrier) pathTick {
-		if c.kind() == CarrierTCP {
-			return clean(30_000)
+	// officeSameInterface is the office reached on home's interface index:
+	// NetworkChanged updates the hint without a carrier move.
+	officeSameInterface := office
+	officeSameInterface.Index = home.Index
+	// probationAtHome returns a manager on QUIC at home in the probation
+	// that followed a TCP better verdict there (×1, expired), with the
+	// office measured long ago: TCP better three times, expired.
+	probationAtHome := func(t *testing.T) *carrierManager {
+		d := newFailoverDialers(t)
+		d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+		m := failoverManager(t, d, health)
+		runSupervisor(t, m)
+		if !m.networkChanged(home) {
+			t.Fatal("NetworkChanged refused home")
 		}
-		if throttled.Load() && m.currentHint().Network == "home" {
-			return uploadLoss(10_000)
+		var throttled atomic.Bool
+		throttled.Store(true)
+		drivePath(t, m, func(c *failoverCarrier) pathTick {
+			if c.kind() == CarrierTCP {
+				return clean(30_000)
+			}
+			if throttled.Load() && m.currentHint().Network == "home" {
+				return uploadLoss(10_000)
+			}
+			return clean(10_000)
+		})
+		waitFor(t, 15*time.Second, "TCP better at home", func() bool {
+			kind, _ := m.caches.memory.lastVerdict(home.Key())
+			return kind == verdictTCPBetter && m.carrier() == CarrierTCP
+		})
+		throttled.Store(false)
+		long := time.Now().Add(-24 * time.Hour)
+		for range 3 {
+			m.caches.memory.recordVerdict(office.Key(), verdictTCPBetter, long, time.Minute, time.Hour)
 		}
-		return clean(10_000)
+		waitFor(t, 10*time.Second, "the upgrade to QUIC at home", func() bool { return m.carrier() == CarrierHTTPS3 })
+		return m
+	}
+	verdictsKept := func(t *testing.T, m *carrierManager) {
+		t.Helper()
+		if kind, count := m.caches.memory.lastVerdict(office.Key()); kind != verdictTCPBetter || count != 3 {
+			t.Fatalf("office verdict %v×%d after home's probation", kind, count)
+		}
+		if kind, count := m.caches.memory.lastVerdict(home.Key()); kind != verdictTCPBetter || count != 1 {
+			t.Fatalf("home verdict %v×%d: the probation ended with the healthy reset", kind, count)
+		}
+		if m.carrier() != CarrierHTTPS3 {
+			t.Fatalf("carrier %v", m.carrier())
+		}
+	}
+	t.Run("another network", func(t *testing.T) {
+		m := probationAtHome(t)
+		m.networkChanged(office)
+		time.Sleep(health.healthyAfter + time.Second)
+		verdictsKept(t, m)
 	})
-	waitFor(t, 15*time.Second, "TCP better at home", func() bool {
-		kind, _ := m.caches.memory.lastVerdict(home.Key())
-		return kind == verdictTCPBetter && m.carrier() == CarrierTCP
+	t.Run("away and back", func(t *testing.T) {
+		// The trip to the office ended home's probation: back home within
+		// healthyAfter, the QUIC time spent partly at the office does not
+		// reset home.
+		m := probationAtHome(t)
+		m.networkChanged(office)
+		time.Sleep(300 * time.Millisecond)
+		m.networkChanged(home)
+		time.Sleep(health.healthyAfter + time.Second)
+		verdictsKept(t, m)
 	})
-	throttled.Store(false)
-	// The office was measured long ago: TCP better three times, expired.
-	long := time.Now().Add(-24 * time.Hour)
-	for range 3 {
-		m.caches.memory.recordVerdict(office.Key(), verdictTCPBetter, long, time.Minute, time.Hour)
-	}
-	waitFor(t, 10*time.Second, "the upgrade to QUIC at home", func() bool { return m.carrier() == CarrierHTTPS3 })
-	m.networkChanged(office)
-	time.Sleep(health.healthyAfter + time.Second)
-	if kind, count := m.caches.memory.lastVerdict(office.Key()); kind != verdictTCPBetter || count != 3 {
-		t.Fatalf("office verdict %v×%d after home's probation", kind, count)
-	}
-	if kind, count := m.caches.memory.lastVerdict(home.Key()); kind != verdictTCPBetter || count != 1 {
-		t.Fatalf("home verdict %v×%d: the probation ended with the healthy reset", kind, count)
-	}
-	if m.carrier() != CarrierHTTPS3 {
-		t.Fatalf("carrier %v at the office", m.carrier())
-	}
+	t.Run("same interface", func(t *testing.T) {
+		m := probationAtHome(t)
+		if !m.networkChanged(officeSameInterface) || m.currentHint().Key() != office.Key() {
+			t.Fatal("NetworkChanged did not take the office")
+		}
+		time.Sleep(health.healthyAfter + time.Second)
+		verdictsKept(t, m)
+	})
 }

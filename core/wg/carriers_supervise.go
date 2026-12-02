@@ -369,13 +369,15 @@ func (m *carrierManager) upgradeTo(ctx context.Context, s *supervisor, want Carr
 		return
 	}
 	m.install(next, swapUpgrade)
-	m.upgraded(s, want)
+	m.upgraded(s, want, hint.Key())
 }
 
 // upgraded starts the probation of a carrier the supervisor returned to, on
-// the current network.
-func (m *carrierManager) upgraded(s *supervisor, kind Carrier) {
-	s.upgradedAt, s.upgradedTo, s.upgradedOn = time.Now(), kind, m.currentHint().Key()
+// network, the key of the path it was dialed on. A network change during
+// the dial then ends the probation in handleNetwork, rather than crediting
+// the new network with it.
+func (m *carrierManager) upgraded(s *supervisor, kind Carrier, network string) {
+	s.upgradedAt, s.upgradedTo, s.upgradedOn = time.Now(), kind, network
 	stopTimer(&s.healthyTimer)
 	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
 }

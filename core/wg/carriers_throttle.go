@@ -332,7 +332,8 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
 		return
 	}
-	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), m.currentHint())
+	hint := m.currentHint()
+	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), hint)
 	if err != nil {
 		return
 	}
@@ -341,5 +342,5 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 		memory.recordVerdict(trial.network, verdictTCPNoBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
 	}
 	t.remedyAt = time.Now()
-	m.upgraded(s, CarrierHTTPS3)
+	m.upgraded(s, CarrierHTTPS3, hint.Key())
 }

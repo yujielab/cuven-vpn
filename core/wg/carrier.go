@@ -49,7 +49,9 @@ var ErrRelayRejected = errors.New("Cuven relay rejected the connection")
 type carrierStats struct {
 	srtt, rttvar, minRTT time.Duration
 	// packetsSent and packetsLost are cumulative transport packets (QUIC
-	// packets, TCP segments).
+	// packets, TCP segments). Without kernel TCP counters, TCP counts the
+	// socket's writes and reads as its packets sent and received instead,
+	// and no losses.
 	packetsSent, packetsLost uint64
 	// packetsReceived counts transport packets from the relay; packetsMissing
 	// counts the relay's QUIC packets that a newer one skipped and that never
