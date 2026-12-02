@@ -45,7 +45,7 @@ func (p *publisher) keys() []TrustedKey { return []TrustedKey{p.key} }
 func (p *publisher) add(id string, number int64, files map[string][]byte, cases []Case) []byte {
 	p.t.Helper()
 	def := definitions[id]
-	pkg, err := NewPackage(Manifest{ID: id, Version: number, Title: def.title, Kind: def.kind, Notes: "测试版本", Bounds: BoundsVersion}, files, cases)
+	pkg, err := NewPackage(Manifest{ID: id, Version: number, Title: def.title, Kind: def.kind, Notes: "测试版本", Bounds: def.maxBounds()}, files, cases)
 	if err != nil {
 		p.t.Fatalf("NewPackage %s v%d: %v", id, number, err)
 	}

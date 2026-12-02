@@ -22,6 +22,28 @@ type throttleFile struct {
 	ShapedDelayMs      int64   `json:"shapedDelayMs"`
 }
 
+// throttleRuleFile is the throttle module's optional rule.json (BoundsVersion 2): the extra parameters of the
+// re-tuned rule TR1 (DESIGN12 U3). Every field is required.
+type throttleRuleFile struct {
+	MinLost uint64 `json:"minLost"`
+}
+
+// throttlePlanFile is the throttle module's optional plan.json (BoundsVersion 2): the remedy table of DESIGN12 U8.
+type throttlePlanFile struct {
+	V     int                `json:"v"`
+	Cells []throttlePlanCell `json:"cells"`
+}
+
+type throttlePlanCell struct {
+	Class         string   `json:"class"`
+	Gain          string   `json:"gain"`
+	Order         []string `json:"order"`
+	ReturnSeconds int64    `json:"returnSeconds"`
+}
+
+// minLostRange is the fixed range of rule.json's minLost (DESIGN12 §5).
+const minLostMin, minLostMax = 5, 50
+
 // Param is one throttle parameter with its allowed range, in display units, for ModulesList.
 type Param struct {
 	Key   string  `json:"key"`
@@ -68,11 +90,14 @@ func checkThrottleBounds(p wg.ThrottleParams) error {
 	return nil
 }
 
-// throttleParams returns p's parameters in display units.
+// throttleParams returns p's parameters in display units; minLost follows only when a module sets it.
 func throttleParams(p wg.ThrottleParams) []Param {
-	params := make([]Param, 0, len(throttleRanges))
+	params := make([]Param, 0, len(throttleRanges)+1)
 	for _, r := range throttleRanges {
 		params = append(params, Param{Key: r.key, Title: r.title, Value: math.Round(r.value(p)*1000) / 1000, Min: r.min, Max: r.max, Unit: r.unit})
+	}
+	if p.MinLost > 0 {
+		params = append(params, Param{Key: "minLost", Title: "最少丢包数", Value: float64(p.MinLost), Min: minLostMin, Max: minLostMax, Unit: "个"})
 	}
 	return params
 }
@@ -102,7 +127,68 @@ func loadThrottle(files map[string][]byte) (any, error) {
 	if err := checkThrottleBounds(p); err != nil {
 		return nil, err
 	}
+	if data, ok := files["rule.json"]; ok {
+		var rule throttleRuleFile
+		if err := decodeStrict(data, &rule); err != nil {
+			return nil, ErrFormat.with("rule.json")
+		}
+		if rule.MinLost < minLostMin || rule.MinLost > minLostMax {
+			return nil, ErrBounds.withf("最少丢包数应在 %d–%d 个之间", minLostMin, minLostMax)
+		}
+		p.MinLost = rule.MinLost
+	}
+	if data, ok := files["plan.json"]; ok {
+		plan, err := decodeRemedyPlan(data)
+		if err != nil {
+			return nil, err
+		}
+		p.Plan = plan
+		if err := p.CheckPlan(); err != nil {
+			return nil, ErrBounds.withf("补救顺序表无效（%v）", err)
+		}
+	}
 	return p, nil
+}
+
+func decodeRemedyPlan(data []byte) (*wg.RemedyPlan, error) {
+	var f throttlePlanFile
+	if err := decodeStrict(data, &f); err != nil || f.V != 1 || len(f.Cells) > wg.MaxPlanCells {
+		return nil, ErrFormat.with("plan.json")
+	}
+	plan := &wg.RemedyPlan{Cells: make([]wg.RemedyCell, 0, len(f.Cells))}
+	for _, c := range f.Cells {
+		// Order lengths and return delays are bounded here, before RemedyPlan.check reads them.
+		if len(c.Order) > 3 || c.ReturnSeconds < 0 || c.ReturnSeconds > 1<<32 {
+			return nil, ErrBounds.with("补救顺序表无效")
+		}
+		cell := wg.RemedyCell{
+			Class: wg.PathClass(c.Class), Gain: wg.GainLevel(c.Gain), Order: make([]wg.Remedy, 0, len(c.Order)),
+			Return: time.Duration(c.ReturnSeconds) * time.Second,
+		}
+		for _, r := range c.Order {
+			cell.Order = append(cell.Order, wg.Remedy(r))
+		}
+		plan.Cells = append(plan.Cells, cell)
+	}
+	return plan, nil
+}
+
+// EncodeThrottleRule returns the throttle module's rule.json with minLost, as the CLI and tests write it.
+func EncodeThrottleRule(minLost uint64) ([]byte, error) {
+	return encodeJSON(throttleRuleFile{MinLost: minLost})
+}
+
+// EncodeRemedyPlan returns plan as the throttle module's plan.json.
+func EncodeRemedyPlan(plan *wg.RemedyPlan) ([]byte, error) {
+	f := throttlePlanFile{V: 1, Cells: []throttlePlanCell{}}
+	for _, c := range plan.Cells {
+		cell := throttlePlanCell{Class: string(c.Class), Gain: string(c.Gain), Order: []string{}, ReturnSeconds: int64(c.Return / time.Second)}
+		for _, r := range c.Order {
+			cell.Order = append(cell.Order, string(r))
+		}
+		f.Cells = append(f.Cells, cell)
+	}
+	return encodeJSON(f)
 }
 
 // EncodeThrottleParams returns p as the throttle module's params.json, as the CLI and tests write it.
@@ -184,8 +270,12 @@ func init() { register(throttleDefinition()) }
 func throttleDefinition() *definition {
 	return &definition{
 		id: Throttle, title: "限速检测参数", kind: KindParams, builtinVersion: 1,
-		notes:     "判断运营商是否限速 QUIC，以及何时换端口或改用 TCP 比较的阈值。",
-		files:     []string{"params.json"},
+		notes: "判断运营商是否限速 QUIC，以及何时换端口或改用 TCP 比较的阈值。",
+		files: []string{"params.json"},
+		// BoundsVersion 2: rule.json (TR1's minLost) and plan.json (U8's remedy table) are optional; DESIGN15's hop
+		// parameters and U3's classifier.cvnn join here when their lanes land.
+		bounds:    2,
+		optional:  []string{"plan.json", "rule.json"},
 		extension: true,
 		builtin:   func() (any, error) { return wg.DefaultThrottleParams(), nil },
 		load:      loadThrottle,

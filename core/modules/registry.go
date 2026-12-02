@@ -92,6 +92,8 @@ type Registry struct {
 	st      state
 	history []event
 	live    map[string]*liveModule
+	// head is the last accepted index of the app's blob, in a registry without a directory that imported one.
+	head *exportIndex
 }
 
 // state is state.json.
@@ -138,6 +140,8 @@ type liveModule struct {
 	reason string
 	// raw holds the signed index, its signature and the package of an active version, for the export.
 	raw *signedPackage
+	// inflated is the active package's payload bytes, which count against the extension's total.
+	inflated int
 }
 
 type signedPackage struct {
@@ -181,7 +185,7 @@ func Open(opts Options) (*Registry, error) {
 			if !ok {
 				continue
 			}
-			lm, err := r.verifyRecord(id, number, true)
+			lm, err := r.verifyRecord(id, number, allCases)
 			if err != nil {
 				r.fallBack(id, number, err)
 				changed = true
@@ -295,7 +299,7 @@ func (r *Registry) liveVersion(id string) (*version, error) {
 // which only limits accepting new indexes), the index entry's size, hash and minCore, the package's format and
 // manifest, the module's bounds and, with cases, its required cases. want is the expected id and version, or
 // empty and 0 for any.
-func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber int64, cases bool) (string, *liveModule, error) {
+func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber int64, cases caseScope) (string, *liveModule, error) {
 	// The package is parsed first, before anything vouches for it, only so that a failure can name its module.
 	p, err := ParsePackage(sp.container)
 	if err != nil {
@@ -333,18 +337,39 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if err != nil {
 		return m.ID, nil, err
 	}
-	lm := &liveModule{number: m.Version, payload: payload, cases: p.Cases, notes: m.Notes, status: StatusActive, raw: sp}
-	if cases {
+	inflated := 0
+	for _, f := range p.Files {
+		inflated += len(f.Data)
+	}
+	lm := &liveModule{number: m.Version, payload: payload, cases: p.Cases, notes: m.Notes, status: StatusActive, raw: sp, inflated: inflated}
+	if cases != noCases {
 		v := &version{number: m.Version, payload: payload, cases: p.Cases}
-		if blocking := failedRequired(def, v, requiredCases(def, v)); len(blocking) > 0 {
+		required := requiredCases(def, v)
+		if cases == extensionCases {
+			required = slices.DeleteFunc(required, func(c Case) bool { return !c.inExtension() })
+		}
+		if blocking := failedRequired(def, v, required); len(blocking) > 0 {
 			return m.ID, nil, requiredCaseError(blocking[0])
 		}
 	}
 	return m.ID, lm, nil
 }
 
+// caseScope says which required cases a verification runs.
+type caseScope int
+
+const (
+	// noCases: signature, hash, structure, bounds and proofs only (staging, evaluation of a staged version).
+	noCases caseScope = iota
+	// allCases: every required case (the app: re-verification at load and rollback).
+	allCases
+	// extensionCases: the required cases that run in the tunnel extension, without the app-only heavy ones whose
+	// bytes the signed hash binds (import, ROADMAP16 decision 29).
+	extensionCases
+)
+
 // verifyRecord reads and verifies the stored package of id and number.
-func (r *Registry) verifyRecord(id string, number int64, cases bool) (*liveModule, error) {
+func (r *Registry) verifyRecord(id string, number int64, cases caseScope) (*liveModule, error) {
 	rec, ok := r.findRecord(id, number)
 	if !ok {
 		return nil, ErrNotStaged
@@ -619,7 +644,7 @@ func (r *Registry) Stage(id string, number int64, container []byte) error {
 	if entry.MinCore > CoreVersion {
 		return ErrIncompatible
 	}
-	if _, _, err := r.verifyPackage(sp, id, number, false); err != nil {
+	if _, _, err := r.verifyPackage(sp, id, number, noCases); err != nil {
 		r.record(id, r.live[id].number, number, EventRefused)
 		return err
 	}
@@ -666,7 +691,7 @@ func (r *Registry) stagedVersion(id string, number int64) (*version, error) {
 	if rec, ok := r.findRecord(id, number); !ok || !rec.Staged {
 		return nil, ErrNotStaged
 	}
-	lm, err := r.verifyRecord(id, number, false)
+	lm, err := r.verifyRecord(id, number, noCases)
 	if err != nil {
 		return nil, err
 	}
@@ -704,7 +729,7 @@ func (r *Registry) Activate(id string, number int64) error {
 	if err != nil {
 		return err
 	}
-	lm, err := r.verifyRecord(id, number, false)
+	lm, err := r.verifyRecord(id, number, noCases)
 	if err != nil {
 		r.record(id, current.number, number, EventRefused)
 		return err
@@ -762,7 +787,7 @@ func (r *Registry) Rollback(id string) error {
 	for len(stack) > 0 {
 		number := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if lm, err := r.verifyRecord(id, number, true); err == nil {
+		if lm, err := r.verifyRecord(id, number, allCases); err == nil {
 			target = lm
 			break
 		}
