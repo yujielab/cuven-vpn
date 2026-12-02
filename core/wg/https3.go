@@ -246,6 +246,12 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 		}
 		if _, err := stream.Write(appendTCPCapsule(envelope)); err != nil {
+			// A relay that refuses the request (a wrong key reaches the
+			// decoy) may stop the stream before the capsule is written: that
+			// is a definite rejection, not a path failure.
+			if se, ok := errors.AsType[*quic.StreamError](err); ok && se.Remote {
+				return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w (%w)", ErrRelayRejected, err)
+			}
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 		}
 	}
