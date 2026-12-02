@@ -1,8 +1,8 @@
 import SwiftUI
 
-// Building blocks shared by the 设置 screens (DESIGN-UI §2.4, SPEC-UI §8.9). Everything here is
-// solid content: no glass. Pages are one readable column (SPEC-UI §8.4: settings are one column
-// of at most 640 pt).
+// The former 设置 building blocks (DESIGN-UI §2.4, SPEC-UI §8.9). 设置 and its pages now use the
+// Panels language (DesignSystem/Panels, SPEC11 §2); these stay for the screens that still use
+// them outside 设置 (诊断 uses SettingsPage and PageLead) until they adopt Panels too.
 
 /// The page every 设置 screen uses: the canvas, one column of at most `Layout.readableWidth`
 /// centered in the space the system bars or the rail leave, the page title (`cuvenPageTitle`) and

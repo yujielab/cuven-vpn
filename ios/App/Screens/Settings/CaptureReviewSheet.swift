@@ -1,18 +1,21 @@
 import SwiftUI
 
-/// 确认例外网络 (DESIGN6-capture §11.5): the cleaned capture. Clean suggestions start checked; flagged ones start
-/// unchecked and say why; risky ones need a confirmation that explains the risk before they can be checked; names
-/// that can never be exempt are listed but cannot be checked. 确认添加 adds the checked rules.
+/// 确认例外网络 (DESIGN6-capture §11.5, SPEC11 §2.2): the cleaned capture. Clean suggestions start checked;
+/// flagged ones start unchecked and say why; risky ones need a confirmation that explains the risk before they
+/// can be checked; names that can never be exempt are listed but cannot be checked. Multi-select chips (R5)
+/// narrow the list by section, and R6's footer holds ✕ 放弃 and ✓ 确认添加, which adds the checked rules.
 struct CaptureReviewSheet: View {
     let result: CaptureCleanResult
 
     @EnvironmentObject private var vpn: VPNController
     @ObservedObject private var capture = ExemptionCapture.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selection: Set<String>
     @State private var riskyPending: CaptureCandidate?
     @State private var adding = false
+    @State private var sections = Set<String>()
 
     init(result: CaptureCleanResult) {
         self.result = result
@@ -23,56 +26,86 @@ struct CaptureReviewSheet: View {
         result.candidates.filter { selection.contains($0.id) && !$0.blocked }.map(\.rule)
     }
 
+    private var shown: [CaptureCandidate] {
+        FilterSelection.apply(result.candidates, selection: sections, key: \.section)
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text(summary)
-                        .cuvenFont(.rowDetail)
-                        .fixedSize(horizontal: false, vertical: true)
+        List {
+            Section {
+                PanelPageHeader("确认例外网络", description: summary)
+                    .listRowInsets(EdgeInsets(top: Space.l, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    MultiFilterPills("按类别筛选", items: sectionItems, selection: $sections)
+                    FilterSummaryRow(shown: shown.count, total: result.candidates.count, unit: "个",
+                                     onClear: sections.isEmpty ? nil : { sections = [] })
                 }
-                ForEach(ExemptionCopy.sections, id: \.key) { section in
-                    let rows = result.candidates.filter { $0.section == section.key }
-                    if !rows.isEmpty {
-                        Section(section.title) {
-                            ForEach(rows) { candidate in
-                                CandidateRow(candidate: candidate, selected: selection.contains(candidate.id)) {
-                                    toggle(candidate)
-                                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            }
+            ForEach(ExemptionCopy.sections, id: \.key) { section in
+                let rows = shown.filter { $0.section == section.key }
+                if !rows.isEmpty {
+                    Section {
+                        ForEach(rows) { candidate in
+                            CandidateRow(candidate: candidate, selected: selection.contains(candidate.id)) {
+                                toggle(candidate)
                             }
+                            .listRowBackground(CuvenColor.panelCard)
                         }
+                    } header: {
+                        Text(section.title)
+                            .font(.subheadline)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                            .textCase(nil)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(CuvenColor.canvas.ignoresSafeArea())
-            .navigationTitle("确认例外网络")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("放弃") { close(adding: []) }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(chosen.isEmpty ? "确认添加" : "确认添加（\(chosen.count)）") { close(adding: chosen) }
-                        .disabled(chosen.isEmpty || adding || chosen.count > result.capacity)
-                }
+        }
+        .animation(PanelMotion.adaptive(PanelMotion.quick, reduceMotion), value: sections)
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(CuvenColor.panelCanvas.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            PanelActionFooter(
+                meta: "已选 \(chosen.count) 个" + (result.capacity < result.candidates.count ? " · 最多 \(result.capacity) 个" : ""),
+                cancelTitle: "放弃",
+                confirmTitle: chosen.isEmpty ? "确认添加" : "确认添加（\(chosen.count)）",
+                confirmImage: "plus",
+                confirmEnabled: !chosen.isEmpty && chosen.count <= result.capacity,
+                busy: adding,
+                onCancel: { close(adding: []) },
+                onConfirm: { close(adding: chosen) }
+            )
+            .padding(.horizontal, PanelMetrics.floatingBarMargin)
+            .padding(.vertical, Space.s)
+            .background(CuvenColor.panelCanvas.ignoresSafeArea())
+        }
+        .alert(
+            "仍要添加 \(riskyPending?.domain ?? "")？",
+            isPresented: Binding(get: { riskyPending != nil }, set: { if !$0 { riskyPending = nil } })
+        ) {
+            Button("仍要添加", role: .destructive) {
+                if let candidate = riskyPending { selection.insert(candidate.id) }
+                riskyPending = nil
             }
-            .alert(
-                "仍要添加 \(riskyPending?.domain ?? "")？",
-                isPresented: Binding(get: { riskyPending != nil }, set: { if !$0 { riskyPending = nil } })
-            ) {
-                Button("仍要添加", role: .destructive) {
-                    if let candidate = riskyPending { selection.insert(candidate.id) }
-                    riskyPending = nil
-                }
-                Button("取消", role: .cancel) { riskyPending = nil }
-            } message: {
-                Text(riskMessage)
-            }
+            Button("取消", role: .cancel) { riskyPending = nil }
+        } message: {
+            Text(riskMessage)
         }
         .interactiveDismissDisabled(adding)
         .cuvenPrivacyCover()
+    }
+
+    /// One chip per section that has candidates, with its count.
+    private var sectionItems: [PanelPillItem<String>] {
+        ExemptionCopy.sections.compactMap { section in
+            let count = result.candidates.filter { $0.section == section.key }.count
+            return count > 0 ? PanelPillItem(section.key, title: section.title, count: count) : nil
+        }
     }
 
     private var summary: String {
@@ -109,7 +142,8 @@ struct CaptureReviewSheet: View {
     }
 }
 
-/// One candidate: a check mark, the rule and why it is flagged.
+/// One candidate: an R4 checkbox (a 「不可添加」 glyph when it can never be exempt), the rule and why it
+/// is flagged.
 private struct CandidateRow: View {
     let candidate: CaptureCandidate
     let selected: Bool
@@ -117,31 +151,44 @@ private struct CandidateRow: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Image(systemName: candidate.blocked ? "nosign" : (selected ? "checkmark.circle.fill" : "circle"))
-                    .foregroundStyle(candidate.blocked ? CuvenColor.textTertiary : (selected ? CuvenColor.accent : CuvenColor.textTertiary))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
+            HStack(alignment: .firstTextBaseline, spacing: PanelMetrics.iconGap) {
+                Group {
+                    if candidate.blocked {
+                        Image(systemName: "nosign")
+                            .font(.body)
+                            .foregroundStyle(CuvenColor.panelTextTertiary)
+                    } else {
+                        PanelCheckbox(selected ? PanelCheckbox.Mark.on : PanelCheckbox.Mark.off)
+                    }
+                }
+                .frame(width: PanelMetrics.iconColumn)
+                .cuvenCenterOnFirstLine(of: .body)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: PanelMetrics.rowTextSpacing) {
                     Text(candidate.domain)
-                        .cuvenFont(.rowTitle)
+                        .font(.body)
+                        .foregroundStyle(candidate.blocked ? CuvenColor.panelTextTertiary : CuvenColor.panelText)
                         .lineLimit(2)
                         .truncationMode(.middle)
                     Text(detail)
-                        .cuvenFont(.rowDetail)
+                        .font(.subheadline)
+                        .foregroundStyle(CuvenColor.panelTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(notes, id: \.self) { note in
                         Label(note.text, systemImage: note.risk ? "exclamationmark.triangle" : "info.circle")
                             .font(.footnote)
-                            .foregroundStyle(note.risk ? StatusTone.warning.text : CuvenColor.textSecondary)
+                            .foregroundStyle(note.risk ? CuvenColor.panelWarningText : CuvenColor.panelTextSecondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(candidate.blocked)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityValue(candidate.blocked ? "不可添加" : (selected ? "已勾选" : "未勾选"))
     }
 
     private var detail: String {
@@ -174,46 +221,62 @@ private struct CandidateRow: View {
     }
 }
 
-/// The bar every tab shows while a capture runs (DESIGN6-capture §11.4): what is captured and 停止.
+/// The bar every tab shows while a capture runs (DESIGN6-capture §11.4): what is captured and 停止. The same
+/// dark floating capsule as the unsaved-changes bar (R4), entering and leaving with `float`.
 struct CaptureBar: View {
     @EnvironmentObject private var vpn: VPNController
     @ObservedObject private var capture = ExemptionCapture.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         ZStack {
             if capture.capturing {
                 bar
-                    .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.panelFloat(reduceMotion))
             }
         }
-        .animation(reduceMotion ? Motion.reduced : Motion.standard, value: capture.capturing)
+        .animation(PanelMotion.adaptive(PanelMotion.float, reduceMotion), value: capture.capturing)
     }
 
     private var bar: some View {
         HStack(spacing: Space.s) {
             Image(systemName: "dot.radiowaves.left.and.right")
-                .foregroundStyle(CuvenColor.accent)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Color.white)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(capture.phase == .stopping ? "正在整理…" : "正在采集")
-                    .cuvenFont(.rowTitle)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.white)
                 Text(progress)
-                    .cuvenFont(.rowDetail)
+                    .font(.subheadline)
                     .monospacedDigit()
+                    .foregroundStyle(Color.white.opacity(0.7))
+                    .contentTransition(.opacity)
             }
             Spacer(minLength: Space.s)
-            Button("停止") {
+            Button {
                 Task { await capture.stop(vpn) }
+            } label: {
+                PanelPillLabel("停止", systemImage: "stop.fill")
             }
-            .buttonStyle(CuvenGlassButtonStyle(prominent: true, fallbackMinHeight: Layout.minTapTarget))
+            .buttonStyle(PanelButtonStyle(kind: .floatPrimary))
             .disabled(capture.phase != .capturing)
         }
-        .padding(.horizontal, Space.m)
-        .padding(.vertical, Space.s)
-        .cuvenGlass(in: Capsule())
-        .padding(.horizontal, Layout.floatingMargin)
-        .padding(.bottom, Space.xs)
+        .padding(.leading, Space.l)
+        .padding(.trailing, 6)
+        .frame(minHeight: PanelMetrics.floatingBarHeight)
+        .background {
+            Capsule()
+                .fill(CuvenColor.panelFloat)
+                .shadow(color: .black.opacity(contrast == .increased ? 0 : (colorScheme == .dark ? 0.5 : 0.18)),
+                        radius: 16, x: 0, y: 8)
+        }
+        .frame(maxWidth: Layout.readableWidth)
+        .padding(.horizontal, PanelMetrics.floatingBarMargin)
+        .padding(.bottom, PanelMetrics.floatingBarBottom)
         .accessibilityElement(children: .combine)
     }
 

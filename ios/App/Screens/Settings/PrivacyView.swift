@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 设置 › 隐私与无日志 (DESIGN-UI §2.4.4, SPEC-UI §9.1): what Cuven Solomon keeps on the device,
-/// what it never collects, and what others can still see. The copy claims no more than README.
+/// 设置 › 通用 › 隐私说明 (DESIGN-UI §2.4.4, SPEC-UI §9.1, SPEC11 §2.2): what Cuven Solomon keeps on the
+/// device, what it never collects, and what others can still see, as one card of statements (no
+/// floating card per row, VISUAL11 M5). The copy claims no more than README.
 struct PrivacyView: View {
     private struct Statement: Identifiable {
         let title: String
@@ -45,24 +46,24 @@ struct PrivacyView: View {
     ]
 
     var body: some View {
-        SettingsPage("隐私与无日志") {
-            VStack(alignment: .leading, spacing: Space.m) {
-                PageLead("Cuven Solomon 不运营服务器，也不收集任何数据。下面列出本机保存了什么，以及其他人仍能看到什么。")
-                VStack(alignment: .leading, spacing: Layout.cardGap) {
-                    ForEach(Self.statements) { statement in
-                        CuvenCard {
-                            VStack(alignment: .leading, spacing: Space.xs) {
-                                Text(statement.title)
-                                    .cuvenFont(.cardTitle, color: CuvenColor.textPrimary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityAddTraits(.isHeader)
-                                Text(statement.text)
-                                    .cuvenFont(.rowDetail)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+        PanelPage("隐私说明", description: "Cuven Solomon 不运营服务器，也不收集任何数据。下面列出本机保存了什么，以及其他人仍能看到什么。") {
+            PanelCard {
+                ForEach(Self.statements) { statement in
+                    VStack(alignment: .leading, spacing: PanelMetrics.rowTextSpacing + 2) {
+                        Text(statement.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(CuvenColor.panelText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(statement.text)
+                            .font(.subheadline)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                            .lineSpacing(Space.hair)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(.vertical, PanelMetrics.rowPaddingDouble + 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panelRow()
                 }
             }
         }
