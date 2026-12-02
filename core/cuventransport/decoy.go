@@ -242,7 +242,7 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 			w.Header().Set("Alt-Svc", altSvc)
 			decoy.ServeHTTP(w, r)
 		}),
-		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams},
+		HTTP2:             tcpHTTP2Config(hub != nil),
 		TLSConfig:         config,
 		ReadHeaderTimeout: decoyReadHeaderTimeout,
 		ReadTimeout:       decoyReadTimeout,

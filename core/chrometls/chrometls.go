@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/http"
 
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -146,17 +147,27 @@ func KeyExchange(c *utls.UConn) tls.CurveID {
 }
 
 // NewHTTP2ClientConn starts HTTP/2 on c: no compression, no idle PINGs,
-// MaxHeaderListSize 262144, StrictMaxConcurrentStreams.
+// MaxHeaderListSize 262144, StrictMaxConcurrentStreams, and a receive window
+// of cuventransport.TCPCarrierWindow per stream and per connection.
 //
 // It writes the connection preface, SETTINGS and WINDOW_UPDATE at once. The
 // SETTINGS frame carries four settings; MaxDecoderHeaderTableSize stays
-// unset because a fifth setting would change the record length.
+// unset because a fifth setting would change the record length. The window
+// changes values only (INITIAL_WINDOW_SIZE and the WINDOW_UPDATE increment).
 func NewHTTP2ClientConn(c *utls.UConn) (*http2.ClientConn, error) {
-	transport := &http2.Transport{
-		DisableCompression:         true,
-		MaxHeaderListSize:          maxHeaderListSize,
-		ReadIdleTimeout:            0,
-		StrictMaxConcurrentStreams: true,
+	// x/net/http2 takes receive windows only from the HTTP2Config of a
+	// net/http Transport. This one only carries them; it never dials.
+	carrier := &http.Transport{HTTP2: &http.HTTP2Config{
+		MaxReceiveBufferPerConnection: cuventransport.TCPCarrierWindow,
+		MaxReceiveBufferPerStream:     cuventransport.TCPCarrierWindow,
+	}}
+	transport, err := http2.ConfigureTransports(carrier)
+	if err != nil {
+		return nil, err
 	}
+	transport.DisableCompression = true
+	transport.MaxHeaderListSize = maxHeaderListSize
+	transport.ReadIdleTimeout = 0
+	transport.StrictMaxConcurrentStreams = true
 	return transport.NewClientConn(c)
 }
