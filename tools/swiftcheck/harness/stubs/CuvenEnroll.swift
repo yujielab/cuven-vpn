@@ -17,7 +17,6 @@ public func MobileexemptCheck(_ input: String?, _ exact: Bool, _ serverHostsJSON
 public func MobileexemptCanonical(_ rulesJSON: String?, _ serverHostsJSON: String?) -> String { "[]" }
 public func MobileexemptMain(_ name: String?) -> String { "" }
 public func MobileexemptClean(_ inputJSON: String?) -> String { "" }
-public func MobileexemptRisk(_ input: String?, _ exact: Bool) -> String { "{\"flags\":[]}" }
 
 // SPEC11 §3.3: core/mobilemodules (the app's binding of the module registry) as gomobile spells it: free
 // functions; an `error` result becomes an NSError** out-parameter, Bool for an error-only result.

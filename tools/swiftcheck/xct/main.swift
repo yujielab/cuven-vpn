@@ -360,10 +360,6 @@ XCTMain([
         ("testClearAndDeletedConfigurationRemoveTheRecord", ComparisonRecordTests.testClearAndDeletedConfigurationRemoveTheRecord),
     ]),
     testCase([
-        ("testDecodesFlagsAndTheUnavailableModel", ExemptionRiskTests.testDecodesFlagsAndTheUnavailableModel),
-        ("testMalformedWarnsAboutNothing", ExemptionRiskTests.testMalformedWarnsAboutNothing),
-    ]),
-    testCase([
         ("testMeterLine", LengthMeterTests.testMeterLine),
         ("testDecodesTheMeterAndChannel", LengthMeterTests.testDecodesTheMeterAndChannel),
         ("testSeqFloorNeverGoesDown", LengthMeterTests.testSeqFloorNeverGoesDown),

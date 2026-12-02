@@ -43,16 +43,6 @@ struct RuleEditorSheet: View {
         return ExemptionValidator.check(trimmed, exact: !includeSubdomains, serverHosts: vpn.exemptionServerHosts)
     }
 
-    /// The core's advisory flags for the rule as typed, computed off the main thread once per rule;
-    /// they warn and never block saving.
-    @State private var risk = ExemptionRisk.none
-
-    /// The rule the flags belong to.
-    private var riskKey: ExemptionRule? {
-        guard let check, check.allowed else { return nil }
-        return check.rule
-    }
-
     /// Where the edited rule would already be covered by another rule.
     private var coveredBy: ExemptionRule? {
         guard let rule = check?.rule else { return nil }
@@ -93,14 +83,6 @@ struct RuleEditorSheet: View {
                     feedback
                         .padding(.horizontal, PanelMetrics.cardPadding)
                         .animation(PanelMotion.adaptive(PanelMotion.quick, reduceMotion), value: check)
-                        .task(id: riskKey) {
-                            guard let rule = riskKey else {
-                                risk = .none
-                                return
-                            }
-                            let next = await Task.detached { ExemptionValidator.risk(rule.domain, exact: rule.exact) }.value
-                            if !Task.isCancelled { risk = next }
-                        }
                 }
             }
             .frame(maxWidth: Layout.readableWidth, alignment: .leading)
@@ -153,15 +135,6 @@ struct RuleEditorSheet: View {
                 if let deferred = deferredNote {
                     Text(deferred)
                         .foregroundStyle(CuvenColor.panelWarningText)
-                }
-                ForEach(risk.flags, id: \.code) { flag in
-                    Label(ExemptionCopy.risk(CaptureCandidate.Flag(code: flag.code, detail: flag.detail)),
-                          systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(CuvenColor.panelWarningText)
-                }
-                if risk.modelUnavailable {
-                    Text(ExemptionRisk.unavailableText)
-                        .foregroundStyle(CuvenColor.panelTextTertiary)
                 }
             }
             .font(.footnote)

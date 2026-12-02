@@ -18,8 +18,6 @@ struct ExemptionRulesView: View {
     @State private var scopes = Set<RuleScope>()
     @State private var titleUnderBar = false
     @State private var barBottom: CGFloat = 0
-    /// The core's advisory flags per saved rule, computed when the rules change.
-    @State private var risks: [String: ExemptionRisk] = [:]
 
     /// The filter chips: what a rule covers.
     enum RuleScope: Hashable, CaseIterable {
@@ -81,7 +79,7 @@ struct ExemptionRulesView: View {
                         Button {
                             editor = .edit(rule)
                         } label: {
-                            RuleRow(rule: rule, risk: risks[rule.id] ?? .none)
+                            RuleRow(rule: rule)
                         }
                         .disabled(editing || applying)
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -157,16 +155,6 @@ struct ExemptionRulesView: View {
         .onChange(of: rules) { _, current in
             selection.formIntersection(current.map(\.id))
         }
-        .task(id: rules) {
-            // Off the main thread: up to 200 model evaluations.
-            let current = rules
-            let next = await Task.detached {
-                var next: [String: ExemptionRisk] = [:]
-                for rule in current { next[rule.id] = ExemptionValidator.risk(rule.domain, exact: rule.exact) }
-                return next
-            }.value
-            if !Task.isCancelled { risks = next }
-        }
         .onChange(of: scopes) { _, _ in
             // Never delete a rule the filter hides.
             selection.formIntersection(shownRules.map(\.id))
@@ -194,11 +182,6 @@ struct ExemptionRulesView: View {
 
     /// Promises that direct connections end at once only while changes reach the extension live.
     private var footer: String {
-        let checkUnavailable = risks.values.contains { $0.modelUnavailable } ? ExemptionRisk.unavailableText + "。" : ""
-        return checkUnavailable + deliveryFooter
-    }
-
-    private var deliveryFooter: String {
         let limit = "最多 \(ExemptionSettings.maxRules) 条。"
         switch ExemptionDelivery.footer(
             liveUnavailable: vpn.exemptionsLiveDeliveryUnavailable,
@@ -219,7 +202,6 @@ struct ExemptionRulesView: View {
 /// One rule: its letter tile, the domain and its scope.
 private struct RuleRow: View {
     let rule: ExemptionRule
-    let risk: ExemptionRisk
 
     var body: some View {
         HStack(alignment: .center, spacing: PanelMetrics.iconGap) {
@@ -241,12 +223,6 @@ private struct RuleRow: View {
                 Text(ExemptionCopy.scope(rule))
                     .font(.subheadline)
                     .foregroundStyle(CuvenColor.panelTextSecondary)
-                if let warning = risk.headline {
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(.subheadline)
-                        .foregroundStyle(CuvenColor.panelWarningText)
-                        .lineLimit(2)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
