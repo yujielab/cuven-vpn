@@ -8,12 +8,13 @@ import SwiftUI
 /// - When a sample arrives only the newest segment grows, from the previous sample to the new one
 ///   (200 ms); everything drawn before stays where it is, so the moment the speed rose stays
 ///   visible. The first sample's dot appears together with the reading (200 ms).
-/// - The y-domain is a "nice" ceiling of 1.25 × the largest sample and only grows; when it grows
-///   the curve rescales in 240 ms (at once under Reduce Motion).
+/// - The y-domain is a "nice" ceiling of 1.1 × the largest sample (VISUAL11 C18) and only grows;
+///   when it grows the curve rescales in 240 ms (at once under Reduce Motion).
+/// - The plot is 0.18 × the width tall, 64–120 pt (VISUAL11 C15), with no axes, grid or legend.
 /// - The p90 line is a grey hairline with 「第 90 百分位」 under its left end; it fades in once the
 ///   engine reports it.
-/// - Before the first sample: the empty axis. When the next test clears the samples, the old curve
-///   fades out (160 ms).
+/// - Before the first sample: one dashed baseline, no p90 and no dots (VISUAL11 §4). When the next
+///   test clears the samples, the old curve fades out (160 ms).
 /// - Reduce Motion: the newest segment fades in instead of growing.
 ///
 /// Hidden from VoiceOver: the reading above it carries the number.
@@ -21,17 +22,22 @@ struct LiveSpeedChart: View {
     private let result: SpeedDirectionResult
     private let tint: Color
     private let fixedHeight: CGFloat?
+    private let fillTop: Double
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .body) private var scaledHeight: CGFloat = 64
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var width: CGFloat = 0
 
-    init(result: SpeedDirectionResult, tint: Color, height: CGFloat? = nil) {
+    /// - Parameter fillTop: the gradient fill's opacity at the top of the plot in light mode
+    ///   (figure 1: 0.55 under 下载, 0.50 under 上传); dark mode uses 0.30.
+    init(result: SpeedDirectionResult, tint: Color, height: CGFloat? = nil, fillTop: Double = 0.55) {
         self.result = result
         self.tint = tint
         self.fixedHeight = height
+        self.fillTop = fillTop
     }
 
-    private var chartHeight: CGFloat { fixedHeight ?? min(scaledHeight, 96) }
+    private var chartHeight: CGFloat { fixedHeight ?? min(max(width * 0.18, 64), 120) }
 
     var body: some View {
         let duration = Self.domain(result)
@@ -39,12 +45,16 @@ struct LiveSpeedChart: View {
             .filter { Double($0.x) <= duration * 1.0001 }
         let yMax = CGFloat(ChartScale.domain(forMaximum: Double(points.map(\.y).max() ?? 0)))
         ZStack(alignment: .topLeading) {
-            // The empty axis: the zero line.
-            Hairline(color: CuvenColor.hairline)
-                .padding(.bottom, ChartMapping.plotInset)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-            if !points.isEmpty {
-                CurveLayers(points: points, duration: duration, yMax: yMax, tint: tint, reduceMotion: reduceMotion)
+            if points.isEmpty {
+                // Before any data: one dashed baseline (VISUAL11 §4, SP10).
+                DashedBaseline()
+                    .padding(.bottom, ChartMapping.plotInset)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .transition(.opacity)
+            } else {
+                CurveLayers(points: points, duration: duration, yMax: yMax, tint: tint,
+                            fillTop: colorScheme == .dark ? 0.30 : fillTop,
+                            lineWidth: colorScheme == .dark ? 2.5 : 2, reduceMotion: reduceMotion)
                     .transition(.opacity)
             }
             if let p90 = result.p90, p90.isFinite, !points.isEmpty {
@@ -54,6 +64,11 @@ struct LiveSpeedChart: View {
         }
         .frame(height: chartHeight)
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            width = newWidth
+        }
         .animation(points.isEmpty ? SpeedMotion.fadeOut : SpeedMotion.appear, value: points.isEmpty)
         .animation(reduceMotion ? SpeedMotion.reduced : SpeedMotion.rescale, value: result.p90 == nil)
         .accessibilityHidden(true)
@@ -73,6 +88,8 @@ private struct CurveLayers: View {
     let duration: Double
     let yMax: CGFloat
     let tint: Color
+    let fillTop: Double
+    let lineWidth: CGFloat
     let reduceMotion: Bool
 
     private var count: CGFloat { CGFloat(points.count) }
@@ -98,13 +115,15 @@ private struct CurveLayers: View {
     private func layers(_ mode: CurveReveal.Mode) -> some View {
         ZStack {
             shape(.area, mode)
+                // Near-linear, as measured on figure 1: the top, about half at the middle, 0 at the
+                // baseline.
                 .fill(LinearGradient(stops: [
-                    .init(color: tint.opacity(0.36), location: 0),
-                    .init(color: tint.opacity(0.12), location: 0.6),
+                    .init(color: tint.opacity(fillTop), location: 0),
+                    .init(color: tint.opacity(fillTop * 0.51), location: 0.5),
                     .init(color: tint.opacity(0), location: 1),
                 ], startPoint: .top, endPoint: .bottom))
             shape(.line, mode)
-                .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
             shape(.dots, mode)
                 .fill(tint)
         }
@@ -214,11 +233,15 @@ private struct PercentileRule: View {
             ZStack(alignment: .topLeading) {
                 RuleShape(value: value, yMax: yMax)
                     .stroke(CuvenColor.speedRule, lineWidth: lineWidth)
+                // Over a fill the caption gets a card-colour backing, so it stays ≥ 4.5:1.
                 Text("第 90 百分位")
-                    .font(.caption2)
+                    .font(.footnote)
                     .foregroundStyle(CuvenColor.textSecondary)
                     .lineLimit(1)
                     .fixedSize()
+                    .padding(.vertical, Space.hair)
+                    .padding(.horizontal, Space.xxs)
+                    .background(PageColor.card.opacity(0.85), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .modifier(RuleCaptionOffset(value: value, yMax: yMax, height: proxy.size.height))
             }
         }
@@ -273,5 +296,28 @@ private struct RuleCaptionOffset: ViewModifier, Animatable {
                 let top = below + dimensions.height > height ? y - Space.hair - dimensions.height : below
                 return -max(0, top)
             }
+    }
+}
+
+/// The empty plot's baseline: 1 px, dash 3, gap 5, in the hairline colour.
+private struct DashedBaseline: View {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let width = HairlineMetrics.width(displayScale: displayScale, contrast: contrast)
+        HorizontalLine()
+            .stroke(PageColor.hairline, style: StrokeStyle(lineWidth: width, dash: [3, 5]))
+            .frame(height: width)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct HorizontalLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
     }
 }

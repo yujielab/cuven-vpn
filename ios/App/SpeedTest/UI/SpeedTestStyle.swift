@@ -13,13 +13,19 @@ extension CuvenColor {
     static let speedDownload = dynamic(0xD9731F, 0xF0974A, 0xA85A12, 0xFFB26B)
     /// 上传 series (figure 1's purple): the curve, its fill, ↑ arrows.
     static let speedUpload = dynamic(0x8A2FC0, 0xB884F0, 0x6E1FA0, 0xCDA6F7)
-    /// The slider's blue (figure 3): its title and the 「正在测速」 label.
-    static let speedAccent = dynamic(0x2F6BD8, 0x7AAAF7, 0x1E54B5, 0x9EC2FA)
-    /// The knob's gradient, light at the top trailing edge to deep at the bottom leading edge.
-    /// The white arrow sits on its middle (≥ 3:1).
-    static let speedKnobLight = dynamic(0x55B9F4, 0x3E9FE0, 0x2F86D6, 0x2F86D6)
-    static let speedKnobDeep = dynamic(0x3D6FE3, 0x2F5BCF, 0x2557C4, 0x2557C4)
-    /// The knob's shadow (a tinted, soft contact shadow).
+    /// The slider's blue (figure 3): its title and the 「正在测速」 label. The page accent's text
+    /// colour (VISUAL11 §1.5 accentBlueText), so the screen keeps one blue.
+    static let speedAccent = PageColor.accentText
+    /// The slider's subtitle: tertiary, 4.5:1 or more at 13 pt (VISUAL11 C2).
+    static let speedSubtitle = PageColor.textTertiary
+    /// The knob (figure 3 sampled, VISUAL11 §1.5): a vertical gradient from the top to the bottom
+    /// colour, with a cyan glow on the trailing side. The white arrow holds ≥ 3:1 on it.
+    static let speedKnobTop = dynamic(0x3A81D3, 0x3A81D3, 0x2A66B5, 0x3A81D3)
+    static let speedKnobBottom = dynamic(0x6294FA, 0x6294FA, 0x4A78DA, 0x6294FA)
+    static let speedKnobGlow = dynamic(0x5FC8F8, 0x5FC8F8, 0x3FA6D8, 0x5FC8F8)
+    /// The knob while the slider is disabled (connecting, reconnecting): flat grey.
+    static let speedKnobDisabled = dynamic(0xC7C7CC, 0x48484A, 0xAEAEB2, 0x5A5A5E)
+    /// The knob's shadow (a tinted, soft contact shadow; black in dark mode).
     static let speedKnobShadow = dynamic(0x1F4FB8, 0x000000, 0x1F4FB8, 0x000000)
     /// The packet loss bar: received (green) and lost (red); white captions ≥ 4.5:1 on green.
     static let lossReceived = dynamic(0x2E7D46, 0x2B7A45, 0x1F6635, 0x226B3A)

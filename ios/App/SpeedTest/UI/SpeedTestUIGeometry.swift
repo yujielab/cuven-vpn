@@ -428,9 +428,11 @@ struct CurveReveal: Equatable {
     }
 }
 
-/// The chart's y-domain: a "nice" ceiling of 1.25 × the largest sample.
+/// The chart's y-domain: a "nice" ceiling on a fine ladder of 1.1 × the largest sample. Figure 1's
+/// curve reaches the top of its plot, so the headroom is 1.1 rather than SPEC10's 1.25 (VISUAL11
+/// C18); the domain still only grows.
 enum ChartScale {
-    static let headroom: Double = 1.25
+    static let headroom: Double = 1.1
     static let ladder: [Double] = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]
     /// The domain before any sample (or when every sample is 0).
     static let emptyDomain: Double = 1

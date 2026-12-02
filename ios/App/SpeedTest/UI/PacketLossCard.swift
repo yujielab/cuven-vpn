@@ -50,7 +50,18 @@ struct PacketLossCard: View {
                 header
                 LossSplitBar(received: result.received, lost: result.lost, reduceMotion: reduceMotion)
                     .padding(.horizontal, Layout.cardPaddingH)
-                    .padding(.bottom, Layout.cardPaddingV)
+                    .padding(.bottom, result.unavailableReason == nil ? Layout.cardPaddingV : Space.xs)
+                if let reason = result.unavailableReason {
+                    // Skipped on purpose (智能模式 and 高安全模式 drop plain DNS): say why instead of
+                    // reading 100 %.
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(CuvenColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, Layout.cardPaddingH)
+                        .padding(.bottom, Layout.cardPaddingV)
+                        .transition(.opacity)
+                }
                 details
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { proxy in
@@ -64,7 +75,9 @@ struct PacketLossCard: View {
                     .accessibilityHidden(!expanded)
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .cuvenSurface(Radius.cardShape)
+            // Figure 2's white box with a hairline, at the panel family's inner radius (VISUAL11 C13).
+            .cuvenSurface(PageRadius.innerShape, fill: PageColor.card)
+            .animation(reduceMotion ? SpeedMotion.reduced : SpeedMotion.appear, value: result.unavailableReason)
         }
     }
 
@@ -132,7 +145,7 @@ struct PacketLossCard: View {
             rowSeparator
             LossDetailRow("丢失", value: lostText)
             rowSeparator
-            LossDetailRow("超时", value: "3 秒")
+            LossDetailRow("超时", value: "\(Int(result.timeout.rounded())) 秒")
             rowSeparator
             LossDetailRow("目标", value: "\(result.target) · \(throughTunnel ? "经隧道" : "直连")",
                           footnote: result.target == PacketLossResult().target ? nil : "1.1.1.1 不可用，改测隧道使用的 DNS 服务器")
@@ -179,7 +192,7 @@ private struct LossSplitBar: View {
                 LossBarPart(fraction: fraction, side: .lost)
                     .fill(CuvenColor.lossLost)
             } else {
-                shape.fill(CuvenColor.sunken)
+                shape.fill(PageColor.inner)
             }
             LossBarCaption(fraction: fraction ?? 1, known: fraction != nil)
                 .padding(.horizontal, Space.xs)

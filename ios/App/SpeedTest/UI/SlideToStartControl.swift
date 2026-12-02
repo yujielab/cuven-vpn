@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// 「滑动以启动」 (SPEC10 figure 3 and §1): a 72 pt capsule (glass on iOS 26, material below) with
-/// a 56 pt blue knob carrying a white arrow, the title in the slider's blue and a subtitle.
+/// 「滑动以启动」 (SPEC10 figure 3 and §1, measured by VISUAL11 C1/C9): an 80 pt solid card-colour
+/// track with 24 pt continuous corners (figure 3 is a white control on grey; no glass), a 52 pt
+/// blue knob 14 pt from the edges carrying a white arrow, the title in the accent blue and a
+/// tertiary subtitle.
 ///
 /// - Press: the knob shrinks to 0.97 within 100 ms and its shadow tightens; the capsule stays.
 /// - Drag: the knob follows the finger exactly; the text in front of it softens glyph by glyph
@@ -44,6 +46,7 @@ struct SlideToStartControl: View {
     private enum KnobGlyph: Hashable { case arrow, ring, check, alert }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var stage: SlideStage = .rest
     /// The knob's offset from rest while it is at rest or being dragged (at the right end the
@@ -58,11 +61,12 @@ struct SlideToStartControl: View {
     @State private var triggerFeedback = 0
     @State private var successFeedback = 0
 
-    private static let height: CGFloat = 72
-    private static let knob: CGFloat = 56
+    private static let height: CGFloat = 80
+    private static let knob: CGFloat = 52
     private static let inset: CGFloat = (height - knob) / 2
+    private static let radius: CGFloat = 24
     /// Knob to text at rest.
-    private static let textGap: CGFloat = Space.m
+    private static let textGap: CGFloat = Space.s
     private static let textLeading: CGFloat = inset + knob + textGap
 
     private var travel: CGFloat {
@@ -86,7 +90,7 @@ struct SlideToStartControl: View {
                 .offset(x: knobOffset)
         }
         .frame(maxWidth: .infinity, minHeight: Self.height, alignment: .leading)
-        .cuvenGlass(in: Capsule())
+        .background { SlideTrackSurface(radius: Self.radius) }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { width in
@@ -128,8 +132,8 @@ struct SlideToStartControl: View {
                 .font(.title3.weight(.medium))
                 .foregroundStyle(isEnabled || stage != .rest ? CuvenColor.speedAccent : CuvenColor.textTertiary)
             GlyphBandText(subtitle, front: front, travelled: knobOffset)
-                .font(.subheadline)
-                .foregroundStyle(CuvenColor.textSecondary)
+                .font(.footnote)
+                .foregroundStyle(CuvenColor.speedSubtitle)
         }
         .padding(.leading, Self.textLeading)
         .padding(.trailing, Space.l)
@@ -170,25 +174,32 @@ struct SlideToStartControl: View {
     // MARK: Knob
 
     private var knob: some View {
-        ZStack {
-            Circle()
-                .fill(LinearGradient(colors: [CuvenColor.speedKnobLight, CuvenColor.speedKnobDeep],
-                                     startPoint: .topTrailing, endPoint: .bottomLeading))
-            // A soft sheen on the upper trailing side (figure 3).
-            Circle()
-                .fill(RadialGradient(colors: [Color.white.opacity(0.32), Color.white.opacity(0)],
-                                     center: UnitPoint(x: 0.72, y: 0.22), startRadius: 0, endRadius: Self.knob * 0.6))
+        let active = canSlide || stage != .rest
+        return ZStack {
+            if active {
+                // Figure 3, sampled (VISUAL11 §1.5): a vertical blue gradient with a cyan glow on
+                // the trailing side.
+                Circle()
+                    .fill(LinearGradient(colors: [CuvenColor.speedKnobTop, CuvenColor.speedKnobBottom],
+                                         startPoint: .top, endPoint: .bottom))
+                Circle()
+                    .fill(RadialGradient(colors: [CuvenColor.speedKnobGlow, CuvenColor.speedKnobGlow.opacity(0)],
+                                         center: UnitPoint(x: 0.92, y: 0.5), startRadius: 0,
+                                         endRadius: Self.knob * 0.55))
+            } else {
+                // Disabled: flat grey, no gradient.
+                Circle()
+                    .fill(CuvenColor.speedKnobDisabled)
+            }
             knobGlyph
         }
         .frame(width: Self.knob, height: Self.knob)
         // Pressed: the contact shadow tightens, like a fingertip pressing the knob.
-        .shadow(color: CuvenColor.speedKnobShadow.opacity(pressed ? 0.34 : 0.24),
-                radius: pressed ? 3 : 7, x: 0, y: pressed ? 1.5 : 4)
+        .shadow(color: active ? CuvenColor.speedKnobShadow.opacity(colorScheme == .dark ? 0.4 : 0.3) : .clear,
+                radius: pressed ? 3 : 5, x: 0, y: pressed ? 2 : (colorScheme == .dark ? 3 : 4))
         .scaleEffect(pressed && !reduceMotion ? SpeedMotionTiming.pressScale : 1)
         .opacity(pressed && reduceMotion ? 0.85 : 1)
         .animation(pressed ? SpeedMotion.press : SpeedMotion.pressRelease, value: pressed)
-        .saturation(canSlide || stage != .rest ? 1 : 0.3)
-        .opacity(canSlide || stage != .rest ? 1 : 0.45)
         .contentShape(Circle())
         .gesture(knobGesture, including: stage == .rest && !isEnabled ? .none : .all)
     }
@@ -198,16 +209,16 @@ struct SlideToStartControl: View {
     private var knobGlyph: some View {
         ZStack {
             Image(systemName: "arrow.right")
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: Self.knob * 0.36, weight: .semibold))
                 .opacity(glyph == .arrow ? 1 : 0)
             ProgressRing(progress: ringProgress)
-                .frame(width: 26, height: 26)
+                .frame(width: Self.knob * 0.7, height: Self.knob * 0.7)
                 .opacity(glyph == .ring ? (stage == .outcome(.stopped) ? 0.55 : 1) : 0)
             Image(systemName: "checkmark")
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: Self.knob * 0.36, weight: .semibold))
                 .opacity(glyph == .check ? 1 : 0)
             Image(systemName: "exclamationmark")
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: Self.knob * 0.36, weight: .semibold))
                 .opacity(glyph == .alert ? 1 : 0)
         }
         .foregroundStyle(Color.white)
@@ -381,5 +392,32 @@ private struct ProgressRing: View {
                 .rotationEffect(.degrees(-90))
         }
         .padding(1.5)
+    }
+}
+
+/// The slider's track (VISUAL11 §1.4): solid card colour with 24 pt continuous corners. Light: a
+/// diffuse shadow below (figure 3's canvas darkens under it). Dark: no shadow and a 1 px white 6 %
+/// rim. Increase Contrast: a border instead of the shadow.
+private struct SlideTrackSurface: View {
+    let radius: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let line = HairlineMetrics.width(displayScale: displayScale, contrast: contrast)
+        shape
+            .fill(PageColor.card)
+            .shadow(color: .black.opacity(colorScheme == .light && contrast != .increased ? 0.06 : 0),
+                    radius: 10, x: 0, y: 6)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(PageColor.hairline, lineWidth: line)
+                } else if colorScheme == .dark {
+                    shape.strokeBorder(Color.white.opacity(0.06), lineWidth: line)
+                }
+            }
     }
 }

@@ -323,9 +323,10 @@ final class SpeedTestUIGeometryTests: XCTestCase {
         XCTAssertEqual(ChartScale.niceCeiling(0), ChartScale.emptyDomain)
         XCTAssertEqual(ChartScale.niceCeiling(.nan), ChartScale.emptyDomain)
 
-        // 1.25 × the largest sample: figure 1's 19.6 Mbps peak gets a 25 Mbps ceiling.
+        // 1.1 × the largest sample (VISUAL11 C18): figure 1's 19.6 Mbps peak gets a 25 Mbps
+        // ceiling, its 5.38 Mbps upload a 6 Mbps one.
         XCTAssertEqual(ChartScale.domain(forMaximum: 19.6), 25, accuracy: 1e-9)
-        XCTAssertEqual(ChartScale.domain(forMaximum: 5.38), 8, accuracy: 1e-9)
+        XCTAssertEqual(ChartScale.domain(forMaximum: 5.38), 6, accuracy: 1e-9)
         XCTAssertEqual(ChartScale.domain(forMaximum: 0), ChartScale.emptyDomain)
 
         // As samples arrive the domain only grows, and it always leaves headroom.
@@ -336,7 +337,7 @@ final class SpeedTestUIGeometryTests: XCTestCase {
             maximum = max(maximum, Double.random(in: 0...900, using: &generator))
             let next = ChartScale.domain(forMaximum: maximum)
             XCTAssertGreaterThanOrEqual(next, domain)
-            XCTAssertGreaterThanOrEqual(next, maximum * 1.25 * (1 - 1e-9))
+            XCTAssertGreaterThanOrEqual(next, maximum * 1.1 * (1 - 1e-9))
             domain = next
         }
     }

@@ -1,22 +1,27 @@
 import NetworkExtension
 import SwiftUI
 
-// 监控 (DESIGN-UI §2.2, amended by SPEC-UI §8.8; layout per GUIDELINES-UI §1.5).
+// 诊断与安全 › 监控 (SPEC11 §1; formerly the 监控 tab, DESIGN-UI §2.2, SPEC-UI §8.8).
 //
-// Three modes: live (connected or reconnecting), connecting, and not connected. In live mode the
-// screen polls the tunnel extension once a second, and only while it is on screen, the scene is
-// active and the tunnel is up; leaving the tab, backgrounding the app or disconnecting cancels the
-// task. The numbers live in child views that read `TunnelStatsModel`, so the 1 s tick never
-// re-renders this view, its scroll container or the scroll-edge blur layer.
+// First this connection's card (the protection summary and the facts the former 连接 page showed
+// in its own cards and tiles), then the live sections. Three modes: live (connected or
+// reconnecting), connecting, and not connected. In live mode the section polls the tunnel
+// extension once a second, and only while it is the visible section of 诊断与安全, the scene is
+// active and the tunnel is up; switching sections or pages, backgrounding the app or disconnecting
+// cancels the task. The numbers live in child views that read `TunnelStatsModel`, so the 1 s tick
+// never re-renders this view.
 //
 // Live sections sit in two equal columns when the measured width holds two Dynamic-Type-scaled
 // `twoColumnMin` columns plus the gutter (GUIDELINES-UI §1.5; left: 实时, 连接, 加密路径; right:
-// 流量构成, 保护); the switch is an AnyLayout, so glyph drawing state and the scroll position
-// survive folding and rotation.
+// 流量构成, 保护); the switch is an AnyLayout, so glyph drawing state survives folding and rotation.
 
-struct MonitorView: View {
+struct MonitorSection: View {
+    /// The content width of the page, for the columns.
+    let availableWidth: CGFloat
+    /// 诊断与安全 is the selected page (the section itself is only built while it is selected).
+    let visible: Bool
+
     @EnvironmentObject private var vpn: VPNController
-    @EnvironmentObject private var router: AppRouter
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -24,40 +29,34 @@ struct MonitorView: View {
 
     /// Minimum width of one column, scaled with the text size (GUIDELINES-UI §1.2 twoColumnMin).
     @ScaledMetric(relativeTo: .body) private var columnMin: CGFloat = Layout.columnMinWidth
-    @State private var contentWidth: CGFloat = 0
 
     private var stats: TunnelStatsModel { TunnelStatsModel.shared }
 
     private var mode: MonitorMode { MonitorMode(vpn.status) }
 
     private var twoColumns: Bool {
-        CuvenColumns.isTwoColumn(width: contentWidth, columnMin: columnMin, dynamicTypeSize: dynamicTypeSize)
+        CuvenColumns.isTwoColumn(width: availableWidth, columnMin: columnMin, dynamicTypeSize: dynamicTypeSize)
     }
 
     /// Polling runs only while all of these hold (DESIGN-UI §6.1, SPEC-UI §10.5).
     private var pollKey: MonitorPollKey {
-        MonitorPollKey(live: mode == .live, active: scenePhase == .active, visible: router.selection == .monitor)
+        MonitorPollKey(live: mode == .live, active: scenePhase == .active, visible: visible)
     }
 
     var body: some View {
         let polls = pollKey.polls
-        ScrollView {
-            VStack(alignment: .leading, spacing: Layout.sectionGap(horizontalSizeClass)) {
-                MonitorStatusPill(mode: mode, reasserting: vpn.status == .reasserting)
-                content
+        VStack(alignment: .leading, spacing: Layout.sectionGap(horizontalSizeClass)) {
+            MonitorStatusPill(mode: mode, reasserting: vpn.status == .reasserting)
+            if vpn.displayedServer != nil {
+                MonitorSessionCard()
+                    .frame(maxWidth: twoColumns ? Layout.readableWidth : .infinity, alignment: .leading)
             }
-            .padding(.top, Layout.pageTop)
-            .padding(.bottom, Layout.pageBottom)
-            .frame(maxWidth: Layout.dashboardWidth, alignment: .leading)
-            .cuvenReadWidth($contentWidth)
-            .frame(maxWidth: .infinity)
+            content
         }
-        .cuvenScreenMargins()
-        .background(CuvenColor.canvas.ignoresSafeArea())
-        .cuvenSoftScrollEdges()
-        .cuvenPageTitle("监控")
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .task(id: pollKey) { [polls] in
-            // Cancelled when the key changes or the view disappears (another tab, background).
+            // Cancelled when the key changes or the view disappears (another section, page or
+            // the background).
             guard polls else { return }
             await TunnelStatsModel.shared.pollLive(VPNController.shared, every: .seconds(1))
         }
@@ -92,7 +91,7 @@ struct MonitorView: View {
         let layout = twoColumns
             ? AnyLayout(HStackLayout(alignment: .top, spacing: Layout.columnGap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: Layout.sectionGap(horizontalSizeClass)))
-        let tileWidth = CuvenColumns.columnWidth(width: contentWidth, twoColumns: twoColumns)
+        let tileWidth = CuvenColumns.columnWidth(width: availableWidth, twoColumns: twoColumns)
         return layout {
             VStack(alignment: .leading, spacing: Layout.sectionGap(horizontalSizeClass)) {
                 MonitorRealtimeSection(availableWidth: tileWidth)
@@ -215,6 +214,61 @@ private struct MonitorStatusPill: View {
             return ("正在连接", .neutral, .connecting)
         case .notConnected:
             return ("未连接", .neutral, .idle)
+        }
+    }
+}
+
+// MARK: - This connection
+
+/// This connection's facts as one card of key/value rows (VISUAL11 §3.2): the protections the
+/// saved configuration turns on, the uptime, the protocol and the carrier. They come from the
+/// controller and the saved profile; the live values are in the sections below.
+private struct MonitorSessionCard: View {
+    @EnvironmentObject private var vpn: VPNController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PageMetrics.labelToCard) {
+            PageSectionLabel("本次连接")
+            VStack(alignment: .leading, spacing: 0) {
+                if let profile = vpn.configuredProfile {
+                    PageValueRow("保护", value: Self.protectionSummary(profile))
+                    PageDivider()
+                }
+                HomeClock { now in
+                    PageValueRow("运行时间", value: HeroUptime.seconds(vpn: vpn, now: now).map { HeroUptime.text(seconds: $0) } ?? "–",
+                                 footnote: HeroUptime.seconds(vpn: vpn, now: now) == nil ? "连接后开始计时" : nil)
+                }
+                if let server = vpn.displayedServer {
+                    PageDivider()
+                    PageValueRow("协议", value: server.transport.title)
+                    PageDivider()
+                    PageValueRow("通道", value: Self.channelTitle(server))
+                }
+            }
+            .padding(.horizontal, PageMetrics.cardPadding)
+            .pageCard(padding: nil)
+        }
+    }
+
+    /// The protections the saved configuration turns on, from the same profile fields the
+    /// configured mode below reads (SPEC-UI §7.8).
+    static func protectionSummary(_ profile: VPNProfile) -> String {
+        var enabled: [String] = []
+        if profile.alwaysOn { enabled.append("断网保护") }
+        if profile.preventsBypass { enabled.append("防绕过") }
+        if profile.strict { enabled.append("加密 DNS") }
+        if profile.blocksLAN { enabled.append("阻止局域网") }
+        if profile.transport == .hy2 && profile.requirePostQuantum { enabled.append("后量子") }
+        guard !enabled.isEmpty else { return "未开启额外保护" }
+        return enabled.joined(separator: "、") + " 已开启"
+    }
+
+    /// The carrier a profile uses (SPEC-UI §7.6 `CarrierLabel.chip`): HTTP/3 over QUIC for Cuven
+    /// Solomon, the legacy raw UDP for early profiles, QUIC for Hysteria 2.
+    static func channelTitle(_ server: ServerDetails) -> String {
+        switch server.transport {
+        case .cuvenWG: server.https3 ? "HTTP/3 · QUIC" : "UDP（旧版）"
+        case .hy2: "QUIC"
         }
     }
 }
