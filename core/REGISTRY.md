@@ -91,14 +91,14 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 4 | BBRv1 congestion control (`CongestionControlBBR`) | — | landed |
 | 5 | `PacketsMissing` | — | landed |
 | 6 | path-migration data race | — | landed |
-| 7 | client TLS driver | X2 | reserved |
-| 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | reserved |
-| 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | reserved |
+| 7 | client TLS driver | X2 | landed |
+| 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
+| 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | landed |
 | 10 | server CRYPTO tap | X2 | reserved |
-| 11 | PacketSizePolicy | X2 | reserved |
+| 11 | PacketSizePolicy | X2 | landed |
 | 12 | careful resume | X2 | reserved |
-| 13 | choreography (was "9b") | X2 | reserved |
-| 14 | monotime pin (tag `sim` only) | X2 | reserved |
+| 13 | choreography (was "9b") | X2 | landed |
+| 14 | monotime pin (tag `sim` only) | X2 | landed |
 | 15 | congestion-control bypass (D15-I14; lands after 12) | WP-CC | reserved |
 | 16 | server TLS driver for cuventls | X1 | reserved |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
