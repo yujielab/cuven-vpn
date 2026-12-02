@@ -64,36 +64,33 @@ final class URLSessionModuleTransport: NSObject, ModuleTransport, URLSessionData
         }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        lock.lock()
-        let cap = transfers[dataTask.taskIdentifier]?.maxBytes ?? 0
-        var failure: ModuleFetchError?
-        if status != 200 {
-            failure = .status(status)
-        } else if response.expectedContentLength > Int64(cap) {
-            failure = .tooLarge
-        }
-        transfers[dataTask.taskIdentifier]?.failure = failure
-        lock.unlock()
-        completionHandler(failure == nil ? .allow : .cancel)
-    }
-
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
-        var exceeded = false
-        if var transfer = transfers[dataTask.taskIdentifier] {
-            transfer.data.append(data)
-            if transfer.data.count > transfer.maxBytes {
-                transfer.failure = .tooLarge
+        var stop = false
+        if var transfer = transfers[dataTask.taskIdentifier], transfer.failure == nil {
+            // The first bytes: an error status or an announced size past the cap ends it at once.
+            if transfer.data.isEmpty, let failure = Self.refusal(dataTask.response, cap: transfer.maxBytes) {
+                transfer.failure = failure
+            } else {
+                transfer.data.append(data)
+                if transfer.data.count > transfer.maxBytes { transfer.failure = .tooLarge }
+            }
+            if transfer.failure != nil {
                 transfer.data = Data()
-                exceeded = true
+                stop = true
             }
             transfers[dataTask.taskIdentifier] = transfer
         }
         lock.unlock()
-        if exceeded { dataTask.cancel() }
+        if stop { dataTask.cancel() }
+    }
+
+    /// A status other than 200, or an announced length above `cap`.
+    private static func refusal(_ response: URLResponse?, cap: Int) -> ModuleFetchError? {
+        guard let http = response as? HTTPURLResponse else { return nil }
+        if http.statusCode != 200 { return .status(http.statusCode) }
+        if http.expectedContentLength > Int64(cap) { return .tooLarge }
+        return nil
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -101,9 +98,9 @@ final class URLSessionModuleTransport: NSObject, ModuleTransport, URLSessionData
         let transfer = transfers.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
         guard let transfer else { return }
-        if let failure = transfer.failure {
+        if let failure = transfer.failure ?? Self.refusal(task.response, cap: transfer.maxBytes) {
             transfer.continuation.resume(throwing: failure)
-        } else if error != nil {
+        } else if error != nil || task.response == nil {
             transfer.continuation.resume(throwing: ModuleFetchError.unreachable)
         } else {
             transfer.continuation.resume(returning: transfer.data)

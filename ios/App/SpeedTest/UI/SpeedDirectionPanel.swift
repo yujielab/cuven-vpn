@@ -37,7 +37,8 @@ struct SpeedDirectionPanel: View {
             DigitTicker(text: result.reading.map(formatMbps), unit: "Mbps", size: direction.readingSize, isLive: isLive)
                 .accessibilityLabel(Text(verbatim: direction.title))
                 .accessibilityAddTraits(isLive ? .updatesFrequently : [])
-            LiveSpeedChart(result: result, tint: direction.tint, fillTop: direction == .download ? 0.55 : 0.50)
+            LiveSpeedChart(result: result, tint: direction.tint, fillTop: direction == .download ? 0.55 : 0.50,
+                           isLive: isLive)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

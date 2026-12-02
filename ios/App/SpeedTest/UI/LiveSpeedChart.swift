@@ -23,6 +23,7 @@ struct LiveSpeedChart: View {
     private let tint: Color
     private let fixedHeight: CGFloat?
     private let fillTop: Double
+    private let isLive: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -30,11 +31,14 @@ struct LiveSpeedChart: View {
 
     /// - Parameter fillTop: the gradient fill's opacity at the top of the plot in light mode
     ///   (figure 1: 0.55 under 下载, 0.50 under 上传); dark mode uses 0.30.
-    init(result: SpeedDirectionResult, tint: Color, height: CGFloat? = nil, fillTop: Double = 0.55) {
+    ///   - isLive: the phase runs, so the growing end carries the live head.
+    init(result: SpeedDirectionResult, tint: Color, height: CGFloat? = nil, fillTop: Double = 0.55,
+         isLive: Bool = false) {
         self.result = result
         self.tint = tint
         self.fixedHeight = height
         self.fillTop = fillTop
+        self.isLive = isLive
     }
 
     private var chartHeight: CGFloat { fixedHeight ?? min(max(width * 0.18, 64), 120) }
@@ -54,7 +58,7 @@ struct LiveSpeedChart: View {
             } else {
                 CurveLayers(points: points, duration: duration, yMax: yMax, tint: tint,
                             fillTop: colorScheme == .dark ? 0.30 : fillTop,
-                            lineWidth: colorScheme == .dark ? 2.5 : 2, reduceMotion: reduceMotion)
+                            lineWidth: colorScheme == .dark ? 2.5 : 2, isLive: isLive, reduceMotion: reduceMotion)
                     .transition(.opacity)
             }
             if let p90 = result.p90, p90.isFinite, !points.isEmpty {
@@ -90,6 +94,7 @@ private struct CurveLayers: View {
     let tint: Color
     let fillTop: Double
     let lineWidth: CGFloat
+    let isLive: Bool
     let reduceMotion: Bool
 
     private var count: CGFloat { CGFloat(points.count) }
@@ -126,11 +131,24 @@ private struct CurveLayers: View {
                 .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
             shape(.dots, mode)
                 .fill(tint)
+            // The live head (VISUAL11 §4, SP6/M14): a 7 pt dot with a 2 pt card-colour ring that
+            // travels with the growing end while the phase runs, and fades when it ends.
+            ZStack {
+                shape(.head, mode, radius: 5.5)
+                    .fill(PageColor.card)
+                shape(.head, mode, radius: 3.5)
+                    .fill(tint)
+            }
+            // Drawn once: on the growing layer, or on the settled one under Reduce Motion.
+            .opacity(isLive && mode == (reduceMotion ? .settled : .grow) ? 1 : 0)
+            .animation(reduceMotion ? SpeedMotion.reduced : SpeedMotion.fadeOut, value: isLive)
         }
     }
 
-    private func shape(_ part: SpeedCurveShape.Part, _ mode: CurveReveal.Mode) -> SpeedCurveShape {
-        SpeedCurveShape(points: points, duration: duration, yMax: yMax, visible: count, part: part, mode: mode)
+    private func shape(_ part: SpeedCurveShape.Part, _ mode: CurveReveal.Mode,
+                       radius: CGFloat = 2.5) -> SpeedCurveShape {
+        SpeedCurveShape(points: points, duration: duration, yMax: yMax, visible: count, part: part, mode: mode,
+                        dotRadius: radius)
     }
 }
 
@@ -153,7 +171,8 @@ private struct NewestSegmentOpacity: ViewModifier, Animatable {
 /// One part of the live curve. `visible` (animatable with `yMax`) says how much is drawn: its
 /// whole part counts the samples reached, its fraction how far the newest segment has grown.
 struct SpeedCurveShape: Shape {
-    enum Part { case line, area, dots }
+    /// `head`: one dot at the growing end (or the newest sample), for the live head.
+    enum Part { case line, area, dots, head }
 
     var points: [CGPoint]
     var duration: Double
@@ -207,6 +226,11 @@ struct SpeedCurveShape: Shape {
             if let scale = reveal.appearingDotScale, let first = screen.first {
                 let radius = dotRadius * scale
                 path.addEllipse(in: CGRect(x: first.x - radius, y: first.y - radius, width: radius * 2, height: radius * 2))
+            }
+        case .head:
+            if let head = reveal.tip ?? reveal.dots.last {
+                path.addEllipse(in: CGRect(x: head.x - dotRadius, y: head.y - dotRadius,
+                                           width: dotRadius * 2, height: dotRadius * 2))
             }
         }
         return path
