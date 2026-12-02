@@ -1,8 +1,11 @@
 package wg
 
 import (
+	"os"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/pathclass"
 )
 
 // shadowWindow is a 10 s window with the given downstream loss in per mille.
@@ -70,6 +73,39 @@ func TestThrottleShadowInTheController(t *testing.T) {
 	})
 	got := m.shadow.snapshot()
 	if got.Agree != 1 || got.Differ != 0 || got.RuleSuspicions < 1 {
+		t.Fatalf("shadow %+v", got)
+	}
+}
+
+// A throttle module's classifier becomes the shadow's candidate: inside the loss band beside R1, it suspects a
+// window R1 does not.
+func TestThrottleShadowClassifier(t *testing.T) {
+	data, err := os.ReadFile("../pathclass/testdata/u3-candidate.cvnn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := pathclass.LoadClassifier(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := DefaultThrottleParams()
+	p.Classifier = c
+	UseThrottle(&p)
+	t.Cleanup(func() { UseThrottle(nil) })
+	m := failoverManager(t, newFailoverDialers(t), throttleHealth())
+	if m.shadow.classifier != c {
+		t.Fatal("the module's classifier is not the shadow's candidate")
+	}
+	// R1-clean windows inside the band with a policer's flat rate: the classifier's suspicion leads the rule's.
+	for range 3 {
+		before, after := shadowWindow(15)
+		after.bytesSent, after.bytesReceived = 1_000_000, 12_000_000
+		m.shadow.observe(before, after, 10*time.Second, false)
+	}
+	m.shadow.observe(carrierStats{}, carrierStats{packetsSent: 3000, packetsReceived: 10000, packetsMissing: 300,
+		bytesSent: 1_000_000, bytesReceived: 12_000_000, srtt: 40 * time.Millisecond, minRTT: 40 * time.Millisecond}, 10*time.Second, true)
+	m.shadow.outcome(true)
+	if got := m.shadow.snapshot(); got.CandidateEarlier != 1 {
 		t.Fatalf("shadow %+v", got)
 	}
 }

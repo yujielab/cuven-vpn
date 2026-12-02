@@ -1,6 +1,7 @@
 package pathclass
 
 import (
+	"math/rand/v2"
 	"os"
 	"sort"
 	"testing"
@@ -100,5 +101,37 @@ func TestGuardedIsOneSided(t *testing.T) {
 	heavy.Missing = 100
 	if !no.Assess([]Window{heavy}).Loss {
 		t.Fatal("the model cleared the rule's verdict")
+	}
+}
+
+// The candidate classifier loads with every proof, and its score never falls when a throttling feature rises.
+func TestClassifierMonotone(t *testing.T) {
+	data, err := os.ReadFile("testdata/u3-candidate.cvnn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadClassifier(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewPCG(5, 6))
+	for range 20000 {
+		var f [SketchSize]int16
+		for i := range f {
+			f[i] = int16(rng.IntN(featureMax + 1))
+		}
+		base := c.Score(f)
+		i := MonotoneFeatures[rng.IntN(len(MonotoneFeatures))]
+		g := f
+		g[i] = int16(min(int(f[i])+1+rng.IntN(1000), featureMax))
+		if c.Score(g) < base {
+			t.Fatalf("raising feature %d lowered the score: %+v", i, f)
+		}
+	}
+	// A damaged file is refused.
+	bad := append([]byte(nil), data...)
+	bad[len(bad)-40] ^= 1
+	if _, err := LoadClassifier(bad); err == nil {
+		t.Fatal("a damaged classifier loaded")
 	}
 }
