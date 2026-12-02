@@ -52,18 +52,52 @@ func quicServer(t *testing.T, config *tls.Config) net.Addr {
 }
 
 func personaQUICConfig(t *testing.T, o QUICOptions) *quic.Config {
-	p, err := o.persona()
+	c, err := QUICPersonaConfig(&quic.Config{EnableDatagrams: true, HandshakeIdleTimeout: 3 * time.Second}, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &quic.Config{
-		ClientTLSDriver:           QUICDriver(o),
-		TransportParameterProgram: TransportProgram(p.Transport, func(b []byte) { rand.Read(b) }),
-		EnableDatagrams:           true,
-		HandshakeIdleTimeout:      3 * time.Second,
-	}
-	ApplyQUICWindows(c, p)
 	return c
+}
+
+// TestQUICPersonaLayout runs the whole persona with a layout of several
+// fragments, shuffled, with PINGs.
+func TestQUICPersonaLayout(t *testing.T) {
+	config, _, pin := newServerTLS(t)
+	addr := quicServer(t, config)
+	p, _ := persona.Builtin()
+	p.Initial = persona.Initial{DCIDLength: 8, SCIDLength: 8, PacketSize: 1250, Fragments: [2]int{3, 6}, Shuffle: true, Pings: [2]int{1, 3}}
+	for range 5 {
+		conn, err := dialQUIC(t, addr, QUICOptions{Pin: pin, Persona: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exporterMatches(t, conn)
+		conn.CloseWithError(0, "")
+	}
+	p.Initial.SCIDLength = 0
+	if _, err := QUICPersonaConfig(&quic.Config{}, QUICOptions{Persona: p}); err == nil {
+		t.Fatal("empty SCID accepted")
+	}
+}
+
+func TestInitialLayoutFor(t *testing.T) {
+	f := InitialLayoutFor(persona.Initial{Fragments: [2]int{2, 5}, Shuffle: true, Pings: [2]int{0, 2}}, func(b []byte) { rand.Read(b) })
+	for _, length := range []int{1, 2, 3, 50, 1100} {
+		for range 200 {
+			l := f(length)
+			n := len(l.Cuts) + 1
+			if n > 5 || len(l.PingsBefore) > 2 || (l.Order != nil && len(l.Order) != n) {
+				t.Fatalf("layout %+v", l)
+			}
+			prev := 0
+			for _, c := range l.Cuts {
+				if c <= prev || c >= length {
+					t.Fatalf("length %d: cuts %v", length, l.Cuts)
+				}
+				prev = c
+			}
+		}
+	}
 }
 
 func dialQUIC(t *testing.T, addr net.Addr, o QUICOptions) (*quic.Conn, error) {
@@ -196,8 +230,13 @@ func encodeParams(params ...rawParam) []byte {
 }
 
 func TestTransportProgram(t *testing.T) {
+	all := []rawParam{{4, []byte{0x44, 0}}, {5, []byte{0x41, 0}}, {6, []byte{0x41, 0}}, {7, []byte{0x41, 0}}, {8, []byte{0}},
+		{9, []byte{3}}, {3, []byte{0x45, 0xac}}, {0x0e, []byte{4}}, {0x20, []byte{0x7f, 0xff}}}
+	windows := persona.Windows{InitialMaxData: 0x400, InitialMaxStreamData: 0x100, InitialMaxStreamsUni: 3,
+		MaxUDPPayloadSize: 1452, ActiveConnectionIDLimit: 4, MaxDatagramFrameSize: 16383}
 	tp := persona.Transport{
-		Order:        []uint64{persona.GreaseID, 0x4752, 4, 0x0f, 1},
+		Order:        []uint64{persona.GreaseID, 0x4752, 4, 0x0f, 1, 5, 6, 7, 8, 9, 3, 0x0e, 0x20},
+		Windows:      windows,
 		GreaseLength: [2]int{2, 2},
 		Opaque:       []persona.Opaque{{ID: 0x4752, Value: "6b3343cf"}},
 	}
@@ -206,19 +245,25 @@ func TestTransportProgram(t *testing.T) {
 			b[i] = 3
 		}
 	})
-	in := encodeParams(rawParam{27 + 31*9, []byte{1}}, rawParam{1, []byte{0x40, 0x10}}, rawParam{4, []byte{0x44, 0}}, rawParam{0x0f, []byte{9, 9}})
+	in := encodeParams(append([]rawParam{{27 + 31*9, []byte{1}}, {1, []byte{0x40, 0x10}}, {0x0f, []byte{9, 9}}}, all[1:]...)...)
+	in = append(encodeParams(all[0]), in...)
 	out, err := program(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := encodeParams(rawParam{27 + 31*3, []byte{3, 3}}, rawParam{0x4752, []byte{0x6b, 0x33, 0x43, 0xcf}},
-		rawParam{4, []byte{0x44, 0}}, rawParam{0x0f, []byte{9, 9}}, rawParam{1, []byte{0x40, 0x10}})
+	want := encodeParams(append([]rawParam{{27 + 31*3, []byte{3, 3}}, {0x4752, []byte{0x6b, 0x33, 0x43, 0xcf}},
+		all[0], {0x0f, []byte{9, 9}}, {1, []byte{0x40, 0x10}}}, all[1:]...)...)
 	if !bytes.Equal(out, want) {
 		t.Fatalf("program wrote %x, want %x", out, want)
 	}
 	// A parameter quic-go writes that the persona does not place is refused.
-	if _, err := program(append(in, encodeParams(rawParam{0x20, []byte{0x40, 0x10}})...)); err == nil {
+	if _, err := program(append(in, encodeParams(rawParam{0x0b, []byte{0x19}})...)); err == nil {
 		t.Fatal("unplaced parameter accepted")
+	}
+	// A semantic value other than the persona's is refused.
+	changed := encodeParams(append([]rawParam{{1, []byte{0x40, 0x10}}, {0x0f, []byte{9, 9}}, {4, []byte{0x44, 1}}}, all[1:]...)...)
+	if _, err := program(changed); err == nil {
+		t.Fatal("initial_max_data other than the persona's accepted")
 	}
 	// A listed parameter quic-go does not write is refused unless it is one
 	// quic-go omits at its default.

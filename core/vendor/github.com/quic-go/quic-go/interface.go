@@ -223,6 +223,21 @@ type Config struct {
 	// and adds opaque ones, and must check that it did nothing else. An
 	// error fails the handshake. Ignored by servers.
 	TransportParameterProgram func(params []byte) ([]byte, error)
+	// Cuven: InitialDestinationConnectionIDLength fixes the length (8–20)
+	// of the random destination connection ID of a client's first Initial;
+	// 0 keeps upstream's random length (patch 9).
+	InitialDestinationConnectionIDLength int
+	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
+	// of each Initial packet: split into fragments, sent in another order,
+	// with PING frames between them (patch 9). It is asked with the data's
+	// length; a layout that does not describe that length is ignored.
+	InitialLayout func(length int) InitialLayout
+	// Cuven: HandshakeSizePolicy pads datagrams that carry a Handshake
+	// packet and no Initial, Handshake PTO probes included (patch 13): the
+	// PADDING goes into the last packet of the datagram, 1-RTT or
+	// Handshake. A Handshake CONNECTION_CLOSE keeps upstream's size, and
+	// datagrams with an Initial are already padded to the Initial size.
+	HandshakeSizePolicy PacketSizePolicy
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -244,6 +259,20 @@ type ClientInfo struct {
 
 // Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
 type ClientTLSDriver = handshake.TLSDriver
+
+// Cuven: InitialLayout lays out the CRYPTO data of one client Initial packet
+// (Config.InitialLayout, patch 9).
+type InitialLayout struct {
+	// Cuts are offsets into the packet's CRYPTO data, strictly increasing
+	// and inside (0, length), where it is split into CRYPTO frames.
+	Cuts []int
+	// Order is a permutation of the len(Cuts)+1 fragments, the order the
+	// frames are written in; nil keeps offset order.
+	Order []int
+	// PingsBefore are positions in the written order (0 to the number of
+	// fragments) before which one PING frame is written each.
+	PingsBefore []int
+}
 
 // Cuven: PacketSizePolicy chooses the size of 1-RTT packets (Config.PacketSizePolicy).
 type PacketSizePolicy interface {

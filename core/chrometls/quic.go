@@ -3,10 +3,12 @@ package chrometls
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"slices"
@@ -230,8 +232,9 @@ func parseTransportParameters(b []byte) ([]rawParam, error) {
 
 func isGreaseParam(id uint64) bool { return id >= 27 && (id-27)%31 == 0 }
 
-// TransportProgram returns quic-go patch 8's program for a persona: it keeps
-// every parameter quic-go wrote byte for byte, drops quic-go's GREASE
+// TransportProgram returns quic-go patch 8's program for a persona: it checks
+// that every semantic value the persona names (Windows) is the one the live
+// configuration wrote, keeps every parameter quic-go wrote byte for byte, drops quic-go's GREASE
 // parameter, and writes the parameters in the persona's order with its own
 // GREASE parameter and opaque values. It refuses (and the handshake fails)
 // when quic-go wrote a parameter the persona's order does not list, or the
@@ -298,6 +301,23 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 		if used != len(written) {
 			return nil, errTransportProgram // quic-go wrote a parameter the persona does not place
 		}
+		// Advertised equals enforced: every semantic value the persona
+		// names must be what the live configuration wrote.
+		w := t.Windows
+		for id, want := range map[uint64]uint64{
+			0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
+			0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize,
+			0x0e: w.ActiveConnectionIDLimit, 0x20: w.MaxDatagramFrameSize,
+		} {
+			got, ok := written[id]
+			if !ok {
+				return nil, errTransportProgram
+			}
+			v, n, err := quicvarint.Parse(got)
+			if err != nil || n != len(got) || v != want {
+				return nil, errTransportProgram
+			}
+		}
 		return out, nil
 	}
 }
@@ -324,4 +344,81 @@ func ApplyQUICWindows(c *quic.Config, p *persona.Spec) {
 		c.MaxIncomingStreams = -1 // quic-go reads 0 as its default of 100
 	}
 	c.MaxIncomingUniStreams = int64(w.InitialMaxStreamsUni)
+}
+
+var errSCID = errors.New("chrometls: the persona's zero-length client connection ID is not supported yet")
+
+// QUICPersonaConfig returns a copy of base with the whole QUIC persona
+// applied, all or nothing (DESIGN14 P2): the TLS driver (patch 7), the
+// transport-parameter program and windows (patch 8), the Initial's DCID
+// length, size and CRYPTO layout (patch 9). The client SCID stays the 8 bytes
+// netpath uses: a persona asking for an empty SCID is refused until the
+// per-socket demultiplexing test (WP-HOP) decides it.
+func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
+	p, err := o.persona()
+	if err != nil {
+		return nil, errQUICPersona
+	}
+	if err := p.Validate(); err != nil {
+		return nil, errQUICPersona
+	}
+	if p.Initial.SCIDLength != 8 {
+		return nil, errSCID
+	}
+	c := base.Clone()
+	c.ClientTLSDriver = QUICDriver(QUICOptions{RootCAs: o.RootCAs, Pin: o.Pin, SessionCache: o.SessionCache, Persona: p})
+	c.TransportParameterProgram = TransportProgram(p.Transport, randomBytes)
+	ApplyQUICWindows(c, p)
+	c.InitialDestinationConnectionIDLength = p.Initial.DCIDLength
+	c.InitialPacketSize = uint16(p.Initial.PacketSize)
+	c.InitialLayout = InitialLayoutFor(p.Initial, randomBytes)
+	return c, nil
+}
+
+func randomBytes(b []byte) {
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand never fails on supported platforms
+	}
+}
+
+// InitialLayoutFor draws a CRYPTO layout per Initial packet from the
+// persona's ranges: a fragment count, cut points and, with Shuffle, an order,
+// and PINGs at random positions. One fragment and no PINGs leaves the packet
+// as quic-go writes it.
+func InitialLayoutFor(in persona.Initial, random func([]byte)) func(int) quic.InitialLayout {
+	draw := func(lo, hi int) int {
+		if hi <= lo {
+			return lo
+		}
+		var b [2]byte
+		random(b[:])
+		return lo + int(binary.BigEndian.Uint16(b[:]))%(hi-lo+1)
+	}
+	return func(length int) quic.InitialLayout {
+		var l quic.InitialLayout
+		n := min(draw(in.Fragments[0], in.Fragments[1]), length)
+		// n-1 distinct cut points in (0, length), sorted.
+		cuts := map[int]bool{}
+		for len(cuts) < n-1 {
+			cuts[draw(1, length-1)] = true
+		}
+		for c := range cuts {
+			l.Cuts = append(l.Cuts, c)
+		}
+		slices.Sort(l.Cuts)
+		if in.Shuffle && n > 1 {
+			l.Order = make([]int, n)
+			for i := range l.Order {
+				l.Order[i] = i
+			}
+			for i := n - 1; i > 0; i-- {
+				j := draw(0, i)
+				l.Order[i], l.Order[j] = l.Order[j], l.Order[i]
+			}
+		}
+		for range draw(in.Pings[0], in.Pings[1]) {
+			l.PingsBefore = append(l.PingsBefore, draw(0, n))
+		}
+		return l
+	}
 }

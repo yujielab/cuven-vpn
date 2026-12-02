@@ -516,7 +516,9 @@ var newClientConnection = func(
 	s.cryptoStreamHandler = cs
 	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen)
 	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
-	packer.sizePolicy = s.config.PacketSizePolicy // Cuven: patch 11
+	packer.sizePolicy = s.config.PacketSizePolicy         // Cuven: patch 11
+	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
+	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
 	s.packer = packer
 	if token != nil {
 		s.packer.SetToken(token.data)

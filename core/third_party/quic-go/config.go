@@ -52,6 +52,10 @@ func validateConfig(config *Config) error {
 	if config.InitialPacketSize > protocol.MaxPacketBufferSize {
 		config.InitialPacketSize = protocol.MaxPacketBufferSize
 	}
+	// Cuven: patch 9.
+	if l := config.InitialDestinationConnectionIDLength; l != 0 && (l < protocol.MinConnectionIDLenInitial || l > protocol.MaxConnIDLen) {
+		return fmt.Errorf("invalid initial destination connection ID length: %d", l)
+	}
 	// check that all QUIC versions are actually supported
 	for _, v := range config.Versions {
 		if !protocol.IsValidVersion(v) {
@@ -109,30 +113,33 @@ func populateConfig(config *Config) *Config {
 		maxIncomingUniStreams = 0
 	}
 	return &Config{
-		GetConfigForClient:               config.GetConfigForClient,
-		Versions:                         versions,
-		HandshakeIdleTimeout:             handshakeIdleTimeout,
-		MaxIdleTimeout:                   idleTimeout,
-		KeepAlivePeriod:                  config.KeepAlivePeriod,
-		InitialStreamReceiveWindow:       initialStreamReceiveWindow,
-		MaxStreamReceiveWindow:           maxStreamReceiveWindow,
-		InitialConnectionReceiveWindow:   initialConnectionReceiveWindow,
-		MaxConnectionReceiveWindow:       maxConnectionReceiveWindow,
-		AllowConnectionWindowIncrease:    config.AllowConnectionWindowIncrease,
-		AllowStreamWindowIncrease:        config.AllowStreamWindowIncrease, // Cuven: see Config.
-		MaxIncomingStreams:               maxIncomingStreams,
-		MaxIncomingUniStreams:            maxIncomingUniStreams,
-		RequireStreamCreditRelease:       config.RequireStreamCreditRelease,
-		TokenStore:                       config.TokenStore,
-		EnableDatagrams:                  config.EnableDatagrams,
-		CongestionControlBBR:             config.CongestionControlBBR,
-		PacketSizePolicy:                 config.PacketSizePolicy,          // Cuven: see Config.
-		ClientTLSDriver:                  config.ClientTLSDriver,           // Cuven: see Config.
-		TransportParameterProgram:        config.TransportParameterProgram, // Cuven: see Config.
-		InitialPacketSize:                config.InitialPacketSize,
-		DisablePathMTUDiscovery:          config.DisablePathMTUDiscovery,
-		EnableStreamResetPartialDelivery: config.EnableStreamResetPartialDelivery,
-		Allow0RTT:                        config.Allow0RTT,
-		Tracer:                           config.Tracer,
+		GetConfigForClient:                   config.GetConfigForClient,
+		Versions:                             versions,
+		HandshakeIdleTimeout:                 handshakeIdleTimeout,
+		MaxIdleTimeout:                       idleTimeout,
+		KeepAlivePeriod:                      config.KeepAlivePeriod,
+		InitialStreamReceiveWindow:           initialStreamReceiveWindow,
+		MaxStreamReceiveWindow:               maxStreamReceiveWindow,
+		InitialConnectionReceiveWindow:       initialConnectionReceiveWindow,
+		MaxConnectionReceiveWindow:           maxConnectionReceiveWindow,
+		AllowConnectionWindowIncrease:        config.AllowConnectionWindowIncrease,
+		AllowStreamWindowIncrease:            config.AllowStreamWindowIncrease, // Cuven: see Config.
+		MaxIncomingStreams:                   maxIncomingStreams,
+		MaxIncomingUniStreams:                maxIncomingUniStreams,
+		RequireStreamCreditRelease:           config.RequireStreamCreditRelease,
+		TokenStore:                           config.TokenStore,
+		EnableDatagrams:                      config.EnableDatagrams,
+		CongestionControlBBR:                 config.CongestionControlBBR,
+		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
+		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
+		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.
+		InitialDestinationConnectionIDLength: config.InitialDestinationConnectionIDLength, // Cuven: see Config.
+		InitialLayout:                        config.InitialLayout,                        // Cuven: see Config.
+		HandshakeSizePolicy:                  config.HandshakeSizePolicy,                  // Cuven: see Config.
+		InitialPacketSize:                    config.InitialPacketSize,
+		DisablePathMTUDiscovery:              config.DisablePathMTUDiscovery,
+		EnableStreamResetPartialDelivery:     config.EnableStreamResetPartialDelivery,
+		Allow0RTT:                            config.Allow0RTT,
+		Tracer:                               config.Tracer,
 	}
 }

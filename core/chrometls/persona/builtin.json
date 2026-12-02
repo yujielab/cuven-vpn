@@ -58,7 +58,7 @@
       "initialMaxStreamsBidi": 0,
       "initialMaxStreamsUni": 8,
       "maxUdpPayloadSize": 1452,
-      "maxDatagramFrameSize": 65535,
+      "maxDatagramFrameSize": 16383,
       "activeConnectionIdLimit": 4
     }
   },
