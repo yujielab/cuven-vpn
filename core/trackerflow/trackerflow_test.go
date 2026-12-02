@@ -1,0 +1,144 @@
+package trackerflow
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/shield"
+)
+
+type always struct{ cat int }
+
+func (a always) Score(*Features) (int, bool) { return a.cat, true }
+
+// beacon plays one small periodic upload to name at time at.
+func beacon(r *Recognizer, flow, name uint64, at uint32) {
+	r.FlowVerdict(&shield.FlowVerdict{Flow: flow, Name: name, Proto: shield.ProtoTLS, Decision: shield.Passed, HelloBytes: 517, AtMillis: at})
+	r.FlowClosed(&shield.FlowClose{Flow: flow, Name: name, Proto: shield.ProtoTLS, Decision: shield.Passed, End: shield.EndFin,
+		FirstUpBytes: 900, FirstDownBytes: 300, UpBytes: 1400, DownBytes: 600, UpPackets: 3, DownPackets: 2, Exchanges: 1, DurationMillis: 300})
+}
+
+func TestOnlyUnlistedForwardedFlows(t *testing.T) {
+	r := New(always{CatAds})
+	beacon(r, 1, 11, 1000)
+	// Listed, blocked, unchecked (no name) and mismatched closes are not counted.
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 2, Name: 12, Decision: shield.Passed, Service: 17})
+	r.FlowClosed(&shield.FlowClose{Flow: 2, Name: 12})
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 3, Name: 13, Decision: shield.Blocked})
+	r.FlowClosed(&shield.FlowClose{Flow: 3, Name: 13})
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 4, Name: 0, Decision: shield.Unchecked})
+	r.FlowClosed(&shield.FlowClose{Flow: 4})
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 5, Name: 15, Decision: shield.Passed})
+	r.FlowClosed(&shield.FlowClose{Flow: 5, Name: 99}) // another name in the same slot: ignored, the slot is kept
+	r.FlowClosed(&shield.FlowClose{Flow: 5, Name: 15}) // the real close: counted
+	counts, scored := r.Counts()
+	if counts[CatAds] != 2 || scored != 2 {
+		t.Fatalf("counts %v scored %d", counts, scored)
+	}
+	r.Clear()
+	if counts, scored := r.Counts(); counts != [Categories]uint64{} || scored != 0 {
+		t.Fatal("Clear kept counts")
+	}
+	// Without a scorer nothing is counted.
+	off := New(nil)
+	beacon(off, 1, 11, 1000)
+	if counts, scored := off.Counts(); counts != [Categories]uint64{} || scored != 0 {
+		t.Fatal("an observer without a scorer counted")
+	}
+}
+
+func TestCadence(t *testing.T) {
+	r := New(nil)
+	var repeats, regular uint8
+	for i := uint32(0); i < 10; i++ {
+		repeats, regular = r.observeName(7, 1000+i*30_000)
+	}
+	if repeats != 10 || regular < 14 {
+		t.Fatalf("periodic: repeats %d regularity %d", repeats, regular)
+	}
+	gaps := []uint32{1000, 90_000, 2_000, 150_000, 500, 60_000, 3_000}
+	at := uint32(0)
+	for _, g := range gaps {
+		at += g
+		repeats, regular = r.observeName(8, at)
+	}
+	if regular > 8 {
+		t.Fatalf("irregular: regularity %d", regular)
+	}
+	// After 10 minutes of silence the entry starts again.
+	if repeats, _ = r.observeName(7, 1000+9*30_000+cadenceAge+1); repeats != 1 {
+		t.Fatalf("aged entry kept %d", repeats)
+	}
+}
+
+func TestShortFlowsPerMinute(t *testing.T) {
+	r := New(nil)
+	for s := uint32(0); s < 30; s++ {
+		r.observeShort(s*1000, true)
+	}
+	if n := r.observeShort(30_000, false); n != 30 {
+		t.Fatalf("%d short flows in the minute", n)
+	}
+	if n := r.observeShort(200_000, false); n != 0 {
+		t.Fatalf("%d short flows after two quiet minutes", n)
+	}
+}
+
+// The rule baseline counts periodic small uploads and not bulk downloads or one-off requests.
+func TestBeaconRule(t *testing.T) {
+	r := New(BeaconRule{})
+	for i := uint32(0); i < 6; i++ {
+		beacon(r, uint64(100+i), 21, 5000+i*60_000)
+	}
+	counts, _ := r.Counts()
+	if counts[CatAnalytics] < 3 {
+		t.Fatalf("periodic beacons counted %d", counts[CatAnalytics])
+	}
+	bulk := New(BeaconRule{})
+	for i := uint32(0); i < 6; i++ {
+		bulk.FlowVerdict(&shield.FlowVerdict{Flow: uint64(200 + i), Name: 22, Decision: shield.Passed, AtMillis: 5000 + i*60_000})
+		bulk.FlowClosed(&shield.FlowClose{Flow: uint64(200 + i), Name: 22, UpBytes: 2000, DownBytes: 5 << 20, Exchanges: 40, DurationMillis: 8000})
+	}
+	if counts, _ := bulk.Counts(); counts[CatAnalytics] != 0 {
+		t.Fatalf("bulk downloads counted %d", counts[CatAnalytics])
+	}
+}
+
+func TestNoAllocations(t *testing.T) {
+	r := New(BeaconRule{})
+	v := &shield.FlowVerdict{Flow: 1, Name: 2, Decision: shield.Passed}
+	c := &shield.FlowClose{Flow: 1, Name: 2, UpBytes: 100, DownBytes: 100}
+	if n := testing.AllocsPerRun(1000, func() { v.AtMillis += 1000; r.FlowVerdict(v); r.FlowClosed(c) }); n != 0 {
+		t.Fatalf("%v allocations per flow", n)
+	}
+}
+
+// trackerflow is a leaf: the standard library without networking, and core/shield's types.
+func TestImports(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", ".").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, dep := range strings.Fields(string(out)) {
+		switch {
+		case dep == "net" || strings.HasPrefix(dep, "net/") || dep == "os/exec" || dep == "crypto/tls":
+			t.Errorf("imports %s", dep)
+		case strings.Contains(dep, "cuven-vpn/core/") && !strings.HasSuffix(dep, "/shield") && !strings.HasSuffix(dep, "/trackerflow") && !strings.HasSuffix(dep, "/tinynn"):
+			t.Errorf("imports %s", dep)
+		}
+	}
+}
+
+// BenchmarkFlow: one verdict and one close. Budget (DESIGN12 §3.3): ≤ 2 µs per flow at close, 0 allocations.
+func BenchmarkFlow(b *testing.B) {
+	r := New(BeaconRule{})
+	v := &shield.FlowVerdict{Flow: 1, Name: 2, Decision: shield.Passed}
+	c := &shield.FlowClose{Flow: 1, Name: 2, UpBytes: 100, DownBytes: 100}
+	b.ReportAllocs()
+	for b.Loop() {
+		v.AtMillis += 1000
+		r.FlowVerdict(v)
+		r.FlowClosed(c)
+	}
+}

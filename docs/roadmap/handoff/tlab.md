@@ -83,3 +83,16 @@ package must match the signed index entry, so a bad delta can only fall back to 
 - Look-alike checks are tested as algorithms (UTS #39 table properties built at test time, fictional names only).
 - `core/exempt/clean/data/uts39/skeleton.txt` is a tool-derived compact table (`cuven-exempt-train -confusables`),
   not the Unicode file; Unicode License v3, notice in the data-source ledger (pending until N6 loads it).
+
+## H-N12-1 `core/trackerflow` (U9b) wiring — shield (CORE-INT), decide (N8), app — W5, 实验性
+
+- **shield, `core/mobile/shield.go`:** when the 实验性功能 switch 「疑似未列出的追踪连接」 is on, create
+  `trackerflow.New(scorer)` per session and call `SetFlowObserver` on the shield; `Clear()` on 「清除」 and at session
+  end; expose `Counts()` (four categories + scored) in the privacy snapshot as counts only. Until a learned scorer
+  ships, pass `nil` (counts nothing) or, for Lab comparison only, `trackerflow.BeaconRule{}` (DESIGN13 C7(b)).
+- **decide, `kind_trackerflow.go` (slot 110, 128 KiB):** the `flow.cvnn` module once N1's tinynn and a model that
+  passes the display gate exist. Not before.
+- **app:** 实验性功能 row 「疑似未列出的追踪连接」 (off by default, forced by no mode); in 隐私报告, one line
+  「疑似未列出的追踪连接 N（估计，未拦截）」 with the README sentence of DESIGN12 §9 (it has false counts).
+- Gate not run: leave-service-out precision ≥ 0.99 on tracker-rich Lab traces and false counts per hour at a real
+  base rate (needs Lab traces from the SDK harness on a Mac).

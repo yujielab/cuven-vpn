@@ -1,0 +1,224 @@
+// Package trackerflow is DESIGN12 U9b: a count-only recogniser of tracker-shaped flows to names that are not in the
+// tracker catalogue, on the shield's per-flow sketch (core/shield FlowObserver, ROADMAP16 decision 24). It never
+// blocks and never sees a name or an address: only the session-keyed hashes and integers the shield hands over.
+// It counts, per category, flows a Scorer calls tracker-shaped: 「疑似未列出的追踪连接 N（估计，未拦截）」.
+//
+// Memory is fixed: 256 open-flow slots and a 256-entry cadence table of keyed name hashes with a 10-minute age,
+// both cleared with the session. Nothing is persisted, nothing goes to Stats beyond the per-category counts.
+//
+// Status: 实验性, off by default and forced by no mode. The learned scorer (a tinynn model, module trackerflow) is
+// not built yet: it needs core/tinynn (N1) and Lab traces for its display gate (leave-service-out precision ≥ 0.99
+// and false counts per hour at a realistic base rate). BeaconRule is DESIGN13 C7(b)'s rule baseline, the rule a
+// model must beat under DESIGN12 rule R.
+package trackerflow
+
+import (
+	"math/bits"
+	"sync"
+
+	"github.com/yujielab/cuven-vpn/core/shield"
+)
+
+// Sizes of the fixed tables.
+const (
+	openSlots    = 256
+	cadenceSlots = 256
+	cadenceAge   = 10 * 60 * 1000 // milliseconds
+	// Categories mirror the catalogue's: 广告, 统计分析, 归因, 指纹与数据平台.
+	Categories = 4
+)
+
+// Category indices.
+const (
+	CatAds = iota
+	CatAnalytics
+	CatAttribution
+	CatFingerprint
+)
+
+// Inputs is the integer feature vector of one closed flow (≤ 64 inputs, DESIGN12 §3.3).
+const Inputs = 16
+
+// Features is what a Scorer sees: integers only, log2-bucketed where a raw size would identify more than its shape.
+type Features struct {
+	Proto, End                uint8
+	Hello, FirstUp, FirstDown uint8 // log2 buckets of bytes
+	Up, Down                  uint8 // log2 buckets of payload bytes
+	UpPackets, DownPackets    uint8 // log2 buckets
+	Exchanges                 uint8 // saturating at 255
+	Duration                  uint8 // log2 bucket of milliseconds
+	RatioUpDown               int8  // log2(up) - log2(down), clamped to ±16
+	Repeats                   uint8 // flows to the same name in the cadence window, saturating
+	Regularity                uint8 // 0..15: how evenly spaced those flows are (15 = perfectly periodic)
+	ShortPerMinute            uint8 // short flows (≤ 3 exchanges, ≤ 2 s) in the last minute, saturating
+	NameFeatures              uint8 // how many hashed name features the verdict carried
+	NameFeatureIndex          [shield.MaxNameFeatures]uint16
+}
+
+// Vector returns the dense inputs in a fixed order.
+func (f *Features) Vector() [Inputs]int32 {
+	return [Inputs]int32{int32(f.Proto), int32(f.End), int32(f.Hello), int32(f.FirstUp), int32(f.FirstDown),
+		int32(f.Up), int32(f.Down), int32(f.UpPackets), int32(f.DownPackets), int32(f.Exchanges), int32(f.Duration),
+		int32(f.RatioUpDown), int32(f.Repeats), int32(f.Regularity), int32(f.ShortPerMinute), int32(f.NameFeatures)}
+}
+
+// Scorer decides whether a closed flow looks like a tracker and which category. It must not allocate or block.
+type Scorer interface {
+	Score(f *Features) (category int, tracker bool)
+}
+
+type openFlow struct {
+	flow, name   uint64
+	at           uint32
+	hello        uint32
+	featureCount uint8
+	features     [shield.MaxNameFeatures]uint16
+	used         bool
+}
+
+type cadence struct {
+	name        uint64
+	first, last uint32
+	count       uint32
+	// sumSq of the gaps' deviation from the mean, in a running form: we keep the sum of gaps and of squared gaps.
+	sumGap, sumGapSq uint64
+}
+
+// Recognizer is a shield.FlowObserver. The zero value is unusable; use New.
+type Recognizer struct {
+	mu      sync.Mutex
+	scorer  Scorer
+	open    [openSlots]openFlow
+	cadence [cadenceSlots]cadence
+	short   [60]uint16 // short flows per second of the last minute, ring by second
+	shortAt uint32     // the second short[...] was last advanced to
+	counts  [Categories]uint64
+	scored  uint64
+	// features is the scratch vector handed to the scorer (under mu), so scoring never allocates.
+	features Features
+}
+
+// New returns a recognizer that counts with scorer. A nil scorer counts nothing (the feature is off).
+func New(scorer Scorer) *Recognizer { return &Recognizer{scorer: scorer} }
+
+var _ shield.FlowObserver = (*Recognizer)(nil)
+
+// FlowVerdict remembers an unlisted, forwarded flow until it closes.
+func (r *Recognizer) FlowVerdict(v *shield.FlowVerdict) {
+	if v.Service != 0 || v.Decision != shield.Passed || v.Name == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	slot := &r.open[v.Flow%openSlots]
+	*slot = openFlow{flow: v.Flow, name: v.Name, at: v.AtMillis, hello: v.HelloBytes, featureCount: min(v.FeatureCount, shield.MaxNameFeatures), features: v.Features, used: true}
+}
+
+// FlowClosed scores a remembered flow and counts it when the scorer calls it tracker-shaped.
+func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	slot := &r.open[c.Flow%openSlots]
+	if !slot.used || slot.flow != c.Flow || slot.name != c.Name {
+		return
+	}
+	o := *slot
+	*slot = openFlow{}
+	end := o.at + c.DurationMillis
+	repeats, regularity := r.observeName(o.name, o.at)
+	short := c.Exchanges <= 3 && c.DurationMillis <= 2000
+	perMinute := r.observeShort(end, short)
+	if r.scorer == nil {
+		return
+	}
+	r.features = Features{
+		Proto: uint8(c.Proto), End: uint8(c.End),
+		Hello: log2(uint64(o.hello)), FirstUp: log2(uint64(c.FirstUpBytes)), FirstDown: log2(uint64(c.FirstDownBytes)),
+		Up: log2(c.UpBytes), Down: log2(c.DownBytes), UpPackets: log2(uint64(c.UpPackets)), DownPackets: log2(uint64(c.DownPackets)),
+		Exchanges: uint8(min(c.Exchanges, 255)), Duration: log2(uint64(c.DurationMillis)),
+		RatioUpDown: int8(max(-16, min(16, int(log2(c.UpBytes))-int(log2(c.DownBytes))))),
+		Repeats:     repeats, Regularity: regularity, ShortPerMinute: perMinute,
+		NameFeatures: o.featureCount, NameFeatureIndex: o.features,
+	}
+	r.scored++
+	if cat, tracker := r.scorer.Score(&r.features); tracker && cat >= 0 && cat < Categories {
+		r.counts[cat]++
+	}
+}
+
+// observeName records a flow to name at time at in the cadence table and returns how many flows to it the window
+// holds and how regular their spacing is (0..15).
+func (r *Recognizer) observeName(name uint64, at uint32) (uint8, uint8) {
+	e := &r.cadence[name%cadenceSlots]
+	if e.name != name || at-e.last > cadenceAge || at < e.last {
+		*e = cadence{name: name, first: at, last: at, count: 1}
+		return 1, 0
+	}
+	gap := uint64(at - e.last)
+	e.sumGap += gap
+	e.sumGapSq += gap * gap
+	e.last = at
+	e.count++
+	gaps := uint64(e.count - 1)
+	if gaps < 2 || e.sumGap == 0 {
+		return uint8(min(e.count, 255)), 0
+	}
+	// Coefficient of variation of the gaps: var/mean² = (n·Σg² − (Σg)²) / (Σg)². 0 is perfectly periodic.
+	sum := e.sumGap
+	num := gaps*e.sumGapSq - sum*sum
+	if gaps*e.sumGapSq < sum*sum {
+		num = 0
+	}
+	cv16 := num * 16 / (sum * sum) // 16 × CV², integer
+	return uint8(min(e.count, 255)), uint8(15 - min(cv16, 15))
+}
+
+// observeShort advances the per-second ring to now and counts a short flow; it returns the short flows of the last
+// minute.
+func (r *Recognizer) observeShort(nowMillis uint32, short bool) uint8 {
+	now := nowMillis / 1000
+	if now > r.shortAt {
+		steps := min(now-r.shortAt, 60)
+		for i := uint32(1); i <= steps; i++ {
+			r.short[(r.shortAt+i)%60] = 0
+		}
+		r.shortAt = now
+	}
+	if short {
+		r.short[now%60]++
+	}
+	total := 0
+	for _, n := range r.short {
+		total += int(n)
+	}
+	return uint8(min(total, 255))
+}
+
+// Counts returns the per-category counts of this session and how many flows were scored.
+func (r *Recognizer) Counts() (counts [Categories]uint64, scored uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.counts, r.scored
+}
+
+// Clear forgets everything: open flows, cadence, counts (「清除」 and session end).
+func (r *Recognizer) Clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.open = [openSlots]openFlow{}
+	r.cadence = [cadenceSlots]cadence{}
+	r.short = [60]uint16{}
+	r.shortAt, r.counts, r.scored = 0, [Categories]uint64{}, 0
+}
+
+func log2(v uint64) uint8 { return uint8(bits.Len64(v)) }
+
+// BeaconRule is DESIGN13 C7(b)'s rule baseline: a server flight of at most 2 KiB, a client sending at least as much
+// as the server, at most 3 exchanges after the handshake, and a name contacted at least three times at a regular
+// cadence in the window. It calls such flows analytics.
+type BeaconRule struct{}
+
+// Score implements Scorer.
+func (BeaconRule) Score(f *Features) (int, bool) {
+	return CatAnalytics, f.Down <= 11 && f.RatioUpDown >= 0 && f.Exchanges <= 3 && f.Repeats >= 3 && f.Regularity >= 12
+}
