@@ -70,6 +70,7 @@ type Shield struct {
 	sketch   sketch
 	suspect  suspectState
 	resolver atomic.Pointer[resolverSlot]
+	steer    atomic.Pointer[steerSlot]
 
 	devMu  sync.Mutex
 	dev    [][]byte
@@ -129,6 +130,8 @@ func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata
 		return Allowed, m.service, m.category
 	case s.isAllowed(m.service):
 		return Allowed, m.service, m.category
+	case !m.verified:
+		return Observed, m.service, m.category // documented evidence only: counted, never blocked
 	}
 	category := m.category
 	if !m.listed {

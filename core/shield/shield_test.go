@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
-
-	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 )
 
 func TestTLSBlockOneSegment(t *testing.T) {
@@ -333,7 +331,7 @@ func TestFaultPasses(t *testing.T) {
 	if v := s.Outbound(seg); v != Forward || !s.fault.Load() {
 		t.Fatal("no fault")
 	}
-	s.set.Store(NewSet(trackerdata.Builtin(), 1, nil))
+	s.set.Store(NewSet(promoted(), 1, nil))
 	if v := s.Outbound(seg); v != Forward || seg[20+13] != tcpACK || s.Stats().State != "fault" {
 		t.Fatal("a faulted shield still judges")
 	}
@@ -388,7 +386,7 @@ var codes = map[string]bool{
 	"blocked": true, "allowed": true, "unchecked": true, "on": true, "paused": true, "fault": true, "service": true,
 	"gate": true, "category": true, "agoSeconds": true, "tls": true, "quic": true, "http": true, "dns": true,
 	"cname": true, "ads": true, "analytics": true, "attribution": true, "fingerprint": true, "cloaked": true,
-	"lookalike": true, "suspect": true,
+	"lookalike": true, "suspect": true, "observed": true,
 }
 
 func TestRecentRingAges(t *testing.T) {
@@ -475,5 +473,32 @@ func TestFastPathAllocations(t *testing.T) {
 	name := []byte("a.example.com") // names live in the shield's slots, never per call
 	if a := testing.AllocsPerRun(1000, func() { s.Outbound(data); s.Inbound(in); s.Decide(name) }); a != 0 {
 		t.Fatalf("%v allocations", a)
+	}
+}
+
+// The built-in catalogue blocks only Lab-verified services; documented ones are observed (counted, never blocked).
+func TestDocumentedCountsOnly(t *testing.T) {
+	s := New(Config{DNSInPlace: true})
+	documented := tcpPacket(device4, server4, 57000, 443, 1, 1, tcpACK, realHello(t, "inapps.appsflyer.com", false))
+	if v := s.Outbound(documented); v != Forward || documented[20+13] != tcpACK {
+		t.Fatal("a documented entry blocked")
+	}
+	verified := tcpPacket(device4, server4, 57001, 443, 1, 1, tcpACK, realHello(t, "logx.optimizely.com", false))
+	if s.Outbound(verified); verified[20+13]&tcpRST == 0 {
+		t.Fatal("a verified entry passed")
+	}
+	g := s.Stats().Gates["tls"]
+	if g.Observed != 1 || g.Blocked != 1 {
+		t.Fatalf("%+v", g)
+	}
+	if !s.Listed([]byte("inapps.appsflyer.com")) {
+		t.Fatal("a documented name may be exempt (it must stay in the tunnel)")
+	}
+	query := []byte{0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 6, 'i', 'n', 'a', 'p', 'p', 's', 9, 'a', 'p', 'p', 's', 'f', 'l', 'y', 'e', 'r', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
+	if s.Outbound(udpPacket(device4, []byte{8, 8, 8, 8}, 57002, 53, query)) != Forward || s.Stats().Gates["dns"].Observed != 1 {
+		t.Fatal("a documented name answered in place")
+	}
+	if block, _ := s.Verdict([]byte("inapps.appsflyer.com")); block {
+		t.Fatal("NameFilter blocked a documented name")
 	}
 }

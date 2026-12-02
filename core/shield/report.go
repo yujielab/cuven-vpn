@@ -32,7 +32,7 @@ const (
 )
 
 type gateCounters struct {
-	checked, blocked, allowed, unchecked atomic.Uint64
+	checked, blocked, allowed, unchecked, observed atomic.Uint64
 }
 
 // ringEntry is one recent block: catalogue codes and a time, never a name or an address.
@@ -63,6 +63,7 @@ type report struct {
 func (r *report) checked(g Gate)   { r.gates[g].checked.Add(1) }
 func (r *report) unchecked(g Gate) { r.gates[g].unchecked.Add(1) }
 func (r *report) allowed(g Gate)   { r.gates[g].allowed.Add(1) }
+func (r *report) observed(g Gate)  { r.gates[g].observed.Add(1) }
 
 func (r *report) blocked(g Gate, service uint16, category trackerdata.Category, now uint32) {
 	r.gates[g].blocked.Add(1)
@@ -86,6 +87,7 @@ func (r *report) clear() {
 		g.blocked.Store(0)
 		g.allowed.Store(0)
 		g.unchecked.Store(0)
+		g.observed.Store(0)
 	}
 	for i := range r.categories {
 		r.categories[i].Store(0)
@@ -107,6 +109,8 @@ type GateStats struct {
 	Blocked   uint64 `json:"blocked"`
 	Allowed   uint64 `json:"allowed"`
 	Unchecked uint64 `json:"unchecked"`
+	// Observed counts listed names with documented evidence only: 「疑似追踪（未核实）」, never blocked.
+	Observed uint64 `json:"observed"`
 }
 
 // Stats is the report as the extension hands it to the app (TunnelStatsSnapshot's privacy field) and, unchanged, to
@@ -150,7 +154,7 @@ func (r *report) stats(s *Stats) {
 	s.Gates = make(map[string]GateStats, gateCount)
 	for i := range r.gates {
 		g := &r.gates[i]
-		s.Gates[gateCodes[i]] = GateStats{g.checked.Load(), g.blocked.Load(), g.allowed.Load(), g.unchecked.Load()}
+		s.Gates[gateCodes[i]] = GateStats{g.checked.Load(), g.blocked.Load(), g.allowed.Load(), g.unchecked.Load(), g.observed.Load()}
 	}
 	s.Categories = map[string]uint64{}
 	for c := trackerdata.Ads; c <= trackerdata.Suspect; c++ {

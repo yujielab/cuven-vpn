@@ -216,6 +216,14 @@ func (s *Shield) outTCP(p *pkt) Verdict {
 		}
 	}
 	if p.flags&(tcpSYN|tcpACK) == tcpSYN {
+		if st := s.steerer(); st != nil {
+			st.FlowStarted()
+			if st.RefusePort(p.dport) {
+				s.report.ownDNS.Add(1)
+				s.toDevice(resetToDevice(p))
+				return Drop
+			}
+		}
 		s.noteSYN(p)
 	}
 	if len(payload) == 0 {
@@ -473,14 +481,29 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 		s.suspectVerdict(p, name, decision)
 	}
 	switch decision {
+	case Observed:
+		s.report.observed(gate)
+		return Forward
 	case Allowed:
 		s.report.allowed(gate)
 		return Forward
 	case Blocked:
+		s.report.blocked(gate, service, category, s.now())
 	default:
-		return Forward
+		// C8: an app's own DoH or HTTPDNS endpoint, refused while the steering is armed (dns track decides).
+		st := s.steerer()
+		if st == nil || never || !st.RefuseListed(name) {
+			return Forward
+		}
+		s.report.ownDNS.Add(1)
 	}
-	s.report.blocked(gate, service, category, s.now())
+	return s.reset(p)
+}
+
+// reset ends the flow of p, which must not reach the server: a TCP segment is rewritten into a reset toward the
+// server and the device gets a reset; a UDP datagram is dropped and the device gets a port unreachable. The flow is
+// remembered for 10 s. Called with s.mu held.
+func (s *Shield) reset(p *pkt) Verdict {
 	s.blocked.add(s.flowHash(p), s.now())
 	if p.proto == protoUDP {
 		s.toDevice(unreachableToDevice(p))
@@ -675,4 +698,22 @@ func stripPort(b []byte) []byte {
 		return b[:c]
 	}
 	return b
+}
+
+type steerSlot struct{ s Steerer }
+
+// SetSteerer attaches C8's Steerer (nil detaches it: today's behaviour).
+func (s *Shield) SetSteerer(st Steerer) {
+	if st == nil {
+		s.steer.Store(nil)
+		return
+	}
+	s.steer.Store(&steerSlot{st})
+}
+
+func (s *Shield) steerer() Steerer {
+	if slot := s.steer.Load(); slot != nil {
+		return slot.s
+	}
+	return nil
 }

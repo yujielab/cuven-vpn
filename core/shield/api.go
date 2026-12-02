@@ -78,6 +78,9 @@ const (
 	Allowed
 	// Unchecked: no name could be read; the flow passed (I2).
 	Unchecked
+	// Observed: the name is listed with documented evidence only (not verified by the Tracker Lab): counted as
+	// 「疑似追踪（未核实）」, never blocked.
+	Observed
 )
 
 // End says how a flow ended.
@@ -175,7 +178,12 @@ type NameFilter interface {
 	AnswerVerdict(msg []byte) (block bool, service uint16)
 }
 
-// Steerer is C8's steering of apps' own encrypted DNS (DESIGN13 §3.8), implemented by the dns track in
-// core/resolver/steer.go and called by the shield's gates. Its method set is proposed by dns through the lead in W5;
-// until then the shield calls nothing.
-type Steerer interface{}
+// Steerer is C8's decision (DESIGN13 §3.8): steering apps' own encrypted DNS back to the system resolver. The dns
+// track implements it in core/resolver/steer.go (arming, the self-disarming valve, counts); the shield owns what is
+// listed and the reset. core/mobile hands it over through the hooks composer. Called on the gate's goroutines; must
+// not block or allocate. A nil Steerer is today's behaviour, byte for byte.
+type Steerer interface {
+	FlowStarted()                  // every new device flow the gate sees (feeds the self-disarming valve)
+	RefusePort(port uint16) bool   // new TCP/UDP flow to port (true only for 853 while armed)
+	RefuseListed(name []byte) bool // name (SNI, QUIC, HTTP Host; lowercase, no trailing dot) is on tracker-core's DoH/HTTPDNS lists; false for Private Relay, the session's DoH host, or when disarmed
+}

@@ -2,7 +2,9 @@ package shield
 
 import (
 	"crypto/tls"
+
 	"encoding/binary"
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 	"net"
 	"testing"
 	"time"
@@ -73,9 +75,23 @@ func realHello(t testing.TB, serverName string, postQuantum bool) []byte {
 	}
 }
 
-// testShield returns a shield with a controllable clock (milliseconds).
+// promoted returns the built-in catalogue with every service promoted to the verified tier, for tests of the
+// blocking paths (the built-in itself blocks only what the Tracker Lab verified).
+func promoted() *trackerdata.Catalog {
+	c := *trackerdata.Builtin()
+	c.Services = append([]trackerdata.Service(nil), c.Services...)
+	for i := range c.Services {
+		c.Services[i].Tier = trackerdata.TierVerified
+	}
+	return &c
+}
+
+// testShield returns a shield with a controllable clock (milliseconds); without a catalogue it uses promoted().
 func testShield(t testing.TB, config Config) (*Shield, *uint32) {
 	t.Helper()
+	if config.Catalog == nil {
+		config.Catalog, config.Version = promoted(), 1
+	}
 	s := New(config)
 	now := new(uint32)
 	*now = 1000

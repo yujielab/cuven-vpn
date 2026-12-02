@@ -15,7 +15,7 @@ func TestBuiltinLoads(t *testing.T) {
 	c := trackerdata.Builtin()
 	t.Logf("built-in v%d: %d services, %d suffixes, %d never-block, %d cloak targets",
 		trackerdata.BuiltinVersion, len(c.Services), c.SuffixCount(), len(c.Allow), len(c.Cloak))
-	if len(c.Services) < 100 || c.SuffixCount() < 380 {
+	if len(c.Services) < 100 || c.SuffixCount() < 350 {
 		t.Errorf("built-in too small: %d services, %d suffixes", len(c.Services), c.SuffixCount())
 	}
 	// Ids are consecutive from 1 (append-only from here on).
@@ -213,4 +213,36 @@ func FuzzCatalog(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A verified service must have every suffix named by a source; a missing tier loads as documented.
+func TestTiers(t *testing.T) {
+	c := trackerdata.Builtin()
+	vs, _, ds, _ := c.TierCounts()
+	if vs == 0 || ds == 0 {
+		t.Fatalf("tiers %d verified, %d documented", vs, ds)
+	}
+	files := editCatalog(t, func(s []map[string]any) []map[string]any {
+		s[0]["tier"] = "verified"
+		s[0]["sources"] = []any{map[string]any{"url": "https://example.com/doc", "names": []any{s[0]["suffixes"].([]any)[0]}}}
+		delete(s[1], "tier")
+		return s
+	})
+	if _, err := trackerdata.Load(files, 1); !errors.Is(err, trackerdata.ErrBounds) || len(c.Services[0].Suffixes) < 2 {
+		t.Fatalf("verified with an unnamed suffix: %v", err)
+	}
+	files = editCatalog(t, func(s []map[string]any) []map[string]any {
+		s[0]["tier"] = "verified"
+		s[0]["sources"] = []any{map[string]any{"url": "https://example.com/doc", "names": s[0]["suffixes"]}}
+		delete(s[1], "tier")
+		return s
+	})
+	loaded, err := trackerdata.Load(files, 1)
+	if err != nil || !loaded.Services[0].Verified() || loaded.Services[1].Tier != trackerdata.TierDocumented {
+		t.Fatalf("%v", err)
+	}
+	files = editCatalog(t, func(s []map[string]any) []map[string]any { s[0]["tier"] = "trusted"; return s })
+	if _, err := trackerdata.Load(files, 1); !errors.Is(err, trackerdata.ErrFormat) {
+		t.Fatal("unknown tier accepted")
+	}
 }

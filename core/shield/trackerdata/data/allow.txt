@@ -84,6 +84,8 @@ m.stripe.network
 m.stripe.com
 checkout.stripe.com
 hooks.stripe.com
+# In-app purchases and subscriptions (RevenueCat SDK; Tracker Lab never-block evidence)
+api.revenuecat.com
 paypal.com
 paypalobjects.com
 braintreegateway.com

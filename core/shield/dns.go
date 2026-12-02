@@ -29,6 +29,9 @@ func (s *Shield) outDNS(p *pkt) (v Verdict) {
 	decision, service, category := s.Decide(slot[:n])
 	s.report.checked(GateDNS)
 	switch decision {
+	case Observed:
+		s.report.observed(GateDNS)
+		return Forward
 	case Allowed:
 		s.report.allowed(GateDNS)
 		return Forward
@@ -59,7 +62,11 @@ func (s *Shield) inDNS(p *pkt) (v Verdict) {
 		return Forward
 	}
 	s.report.checked(GateCNAME)
-	if decision == Allowed {
+	switch decision {
+	case Observed:
+		s.report.observed(GateCNAME)
+		return Forward
+	case Allowed:
 		s.report.allowed(GateCNAME)
 		return Forward
 	}
@@ -163,6 +170,8 @@ func (s *Shield) Verdict(name []byte) (block bool, service uint16) {
 	decision, service, category := s.Decide(slot[:n])
 	s.report.checked(GateDNS)
 	switch decision {
+	case Observed:
+		s.report.observed(GateDNS)
 	case Allowed:
 		s.report.allowed(GateDNS)
 	case Blocked:
@@ -185,6 +194,8 @@ func (s *Shield) AnswerVerdict(msg []byte) (block bool, service uint16) {
 	}
 	s.report.checked(GateCNAME)
 	switch decision {
+	case Observed:
+		s.report.observed(GateCNAME)
 	case Allowed:
 		s.report.allowed(GateCNAME)
 	case Blocked:

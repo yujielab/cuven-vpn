@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/shield"
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 )
 
 // clientHelloRecords returns a crypto/tls client's first flight for serverName.
@@ -51,6 +52,18 @@ func tlsSegment(srcPort uint16, payload []byte) []byte {
 	return testIPv4("172.16.0.2", "93.184.216.34", protocolTCP, tcp)
 }
 
+// usePromotedCatalog makes new shields start with the built-in catalogue promoted to the verified tier, for tests of
+// the blocking paths (the built-in blocks only Lab-verified services).
+func usePromotedCatalog(t *testing.T) {
+	c := *trackerdata.Builtin()
+	c.Services = append([]trackerdata.Service(nil), c.Services...)
+	for i := range c.Services {
+		c.Services[i].Tier = trackerdata.TierVerified
+	}
+	shield.UseCatalog(&c, 1)
+	t.Cleanup(func() { shield.UseCatalog(nil, 0) })
+}
+
 func TestNewShieldConfig(t *testing.T) {
 	for _, bad := range []string{"", "{", `{"mode":"fast"}`, `{"mode":"standard","sessionHosts":` + strings.Repeat(`"a",`, 70) + `"a"]}`} {
 		if _, err := NewShield(bad); err == nil {
@@ -70,6 +83,7 @@ func TestNewShieldConfig(t *testing.T) {
 // The shield on the engine's path: a hello for a listed name reaches the tunnel only as a reset of the same length,
 // the device gets a reset through ReadBatch, and the report counts it.
 func TestShieldOnEngine(t *testing.T) {
+	usePromotedCatalog(t)
 	s, err := NewShield(`{"mode":"standard","sessionHosts":["relay.example.net"]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +159,7 @@ func TestShieldOnEngine(t *testing.T) {
 // With 例外网络: a listed name is never exempt even when a rule covers it, and a query for it to the layer's resolver
 // gets the blocked answer from that resolver (NOERROR, no records).
 func TestShieldWithBypass(t *testing.T) {
+	usePromotedCatalog(t)
 	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`)
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +202,7 @@ func TestShieldWithBypass(t *testing.T) {
 
 // 高安全模式 forces the in-place DNS layer and the CNAME check off whatever the configuration asks.
 func TestNewShieldStrictOverrides(t *testing.T) {
+	usePromotedCatalog(t)
 	query := bypassTestPacket(netip.MustParseAddrPort("172.16.0.2:53001"), netip.MustParseAddrPort("8.8.8.8:53"), dnsQueryMessage("ulogs.umeng.com"))
 	for mode, want := range map[string]shield.Verdict{"standard": shield.Drop, "smart": shield.Forward, "strict": shield.Forward} {
 		s, err := NewShield(`{"mode":"` + mode + `","dnsInPlace":true,"cname":true}`)
@@ -203,6 +219,7 @@ func TestNewShieldStrictOverrides(t *testing.T) {
 // An answer the shield replaces under 例外网络 reaches the device from the layer's resolver, as the reply it replaces
 // would after the exemption rewrite.
 func TestShieldAnswerRewrittenForBypass(t *testing.T) {
+	usePromotedCatalog(t)
 	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`)
 	if err != nil {
 		t.Fatal(err)
@@ -238,9 +255,19 @@ func TestShieldAnswerRewrittenForBypass(t *testing.T) {
 	answer = append(answer, target...)
 	sink.inbound <- bypassTestPacket(netip.MustParseAddrPort("1.1.1.1:53"), client, answer)
 	go engine.ReadBatch() // delivers nothing: the shield drops the answer and queues its own
-	batch, err := s.ReadBatch()
-	if err != nil {
-		t.Fatal(err)
+	got := make(chan []byte, 1)
+	go func() {
+		b, _ := s.ReadBatch()
+		got <- b
+	}()
+	var batch []byte
+	select {
+	case batch = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no replacement answer")
+	}
+	if len(batch) < 2+16 {
+		t.Fatal("empty batch")
 	}
 	if src := netip.AddrFrom4([4]byte(batch[2+12 : 2+16])); src != resolver.Addr() {
 		t.Fatalf("replacement answer from %v, want the layer's resolver", src)

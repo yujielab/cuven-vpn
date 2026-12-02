@@ -89,13 +89,30 @@ type Service struct {
 	Evidence string   `json:"evidence"`
 	Breaks   string   `json:"breaks"`
 	Ack      bool     `json:"ack"`
-	// Verified is set only by the Tracker Lab's evidence verifier (tlab track): its evidence URL was fetched and
-	// names the suffixes. Entries compiled from vendor documentation by hand start unverified; the README states how
-	// many are verified.
-	Verified bool `json:"verified"`
+	// Tier is the evidence tier: "verified" (the Tracker Lab's verifier found every suffix named in Sources) or
+	// "documented" (vendor documentation that names no host, or hosts broader than it names). A missing tier loads
+	// as documented. Verified services block; documented ones are counted only (「疑似追踪（未核实）」).
+	Tier string `json:"tier"`
+	// Sources are the pinned pages and the names each one shows; a verified service's every suffix is among them.
+	Sources []Source `json:"sources,omitempty"`
 	// Category is Cat parsed.
 	Category Category `json:"-"`
 }
+
+// Evidence tiers.
+const (
+	TierVerified   = "verified"
+	TierDocumented = "documented"
+)
+
+// Source is one evidence page and the names it shows.
+type Source struct {
+	URL   string   `json:"url"`
+	Names []string `json:"names"`
+}
+
+// Verified reports whether the service blocks.
+func (s *Service) Verified() bool { return s.Tier == TierVerified }
 
 // CloakTarget is a zone a vendor tells customers to alias their own subdomain to.
 type CloakTarget struct {
@@ -123,15 +140,18 @@ func (c *Catalog) Service(id uint16) *Service {
 	return &c.Services[i]
 }
 
-// VerifiedCount returns the number of services whose evidence the Lab verified.
-func (c *Catalog) VerifiedCount() int {
-	n := 0
+// TierCounts returns the services and suffixes per tier: what blocks (verified) and what is counted only.
+func (c *Catalog) TierCounts() (verifiedServices, verifiedSuffixes, documentedServices, documentedSuffixes int) {
 	for _, s := range c.Services {
-		if s.Verified {
-			n++
+		if s.Verified() {
+			verifiedServices++
+			verifiedSuffixes += len(s.Suffixes)
+		} else {
+			documentedServices++
+			documentedSuffixes += len(s.Suffixes)
 		}
 	}
-	return n
+	return
 }
 
 // SuffixCount returns the number of catalogue suffixes.
@@ -221,6 +241,28 @@ func Load(files map[string][]byte, bounds int) (*Catalog, error) {
 		s.Category = cat
 		if s.Ack {
 			return nil, boundsf("service %d: ack needs lab evidence (bounds v2 and a lab id)", s.ID)
+		}
+		switch s.Tier {
+		case "":
+			s.Tier = TierDocumented
+		case TierDocumented:
+		case TierVerified:
+			named := map[string]bool{}
+			for _, src := range s.Sources {
+				if !strings.HasPrefix(src.URL, "https://") {
+					return nil, formatf("service %d: source URL", s.ID)
+				}
+				for _, n := range src.Names {
+					named[n] = true
+				}
+			}
+			for _, suffix := range s.Suffixes {
+				if !named[suffix] {
+					return nil, boundsf("service %d is verified but no source names %s", s.ID, suffix)
+				}
+			}
+		default:
+			return nil, formatf("service %d: tier %q", s.ID, s.Tier)
 		}
 		if len(s.Suffixes) == 0 {
 			return nil, formatf("service %d: no suffixes", s.ID)

@@ -61,7 +61,7 @@ func residualNames(t *testing.T) int {
 	clear(tag[:]) // from here on the tag exists only masked, and in the buffers under test
 	// Canary names: "<tag><4 digits>.c.cnry-trk.example" (blocked) and "<tag><4 digits>.c.cnry-ok.example" (passed).
 	catalog := &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 1, Name: "canary", Cat: "analytics",
-		Category: trackerdata.Analytics, Suffixes: []string{"cnry-trk.example"}}},
+		Category: trackerdata.Analytics, Suffixes: []string{"cnry-trk.example"}, Tier: trackerdata.TierVerified}},
 		Cloak: []trackerdata.CloakTarget{{Suffix: "cnry-cloak.example", Service: 1}}}
 	brands, err := ParseBrands([]byte("zvorkel zvorkel.example\n"))
 	if err != nil {

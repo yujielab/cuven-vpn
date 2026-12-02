@@ -19,6 +19,7 @@ type setEntry struct {
 	hash     uint64
 	service  uint16
 	kind     uint8
+	verified bool // the service's evidence tier is verified: it blocks (else it is counted only)
 	category trackerdata.Category
 }
 
@@ -36,31 +37,31 @@ type Set struct {
 // never be blocked: DESIGN13 I6).
 func NewSet(c *trackerdata.Catalog, version int, session []string) *Set {
 	s := &Set{seed: maphash.MakeSeed(), Version: version, services: len(c.Services)}
-	add := func(name string, kind uint8, service uint16, category trackerdata.Category) {
+	add := func(name string, kind uint8, service uint16, category trackerdata.Category, verified bool) {
 		buf := []byte(name)
 		n := normalize(buf)
 		if n == 0 {
 			return
 		}
-		s.entries = append(s.entries, setEntry{hash: hashName(s.seed, buf[:n]), service: service, kind: kind, category: category})
+		s.entries = append(s.entries, setEntry{hash: hashName(s.seed, buf[:n]), service: service, kind: kind, category: category, verified: verified})
 	}
 	for _, svc := range c.Services {
 		for _, suffix := range svc.Suffixes {
-			add(suffix, kindListed, svc.ID, svc.Category)
+			add(suffix, kindListed, svc.ID, svc.Category, svc.Verified())
 		}
 	}
 	for _, t := range c.Cloak {
-		category := trackerdata.Cloaked
-		add(t.Suffix, kindCloak, t.Service, category)
+		svc := c.Service(t.Service)
+		add(t.Suffix, kindCloak, t.Service, trackerdata.Cloaked, svc != nil && svc.Verified())
 	}
 	for _, name := range trackerdata.NeverBlock {
-		add(name, kindNever, 0, 0)
+		add(name, kindNever, 0, 0, false)
 	}
 	for _, name := range c.Allow {
-		add(name, kindNever, 0, 0)
+		add(name, kindNever, 0, 0, false)
 	}
 	for _, name := range session {
-		add(name, kindNever, 0, 0)
+		add(name, kindNever, 0, 0, false)
 	}
 	slices.SortFunc(s.entries, func(a, b setEntry) int { return cmp.Compare(a.hash, b.hash) })
 	// Merge entries for the same suffix (a name both cloak target and listed keeps both kinds).
@@ -69,7 +70,7 @@ func NewSet(c *trackerdata.Catalog, version int, session []string) *Set {
 		if n := len(out); n > 0 && out[n-1].hash == e.hash {
 			out[n-1].kind |= e.kind
 			if out[n-1].service == 0 {
-				out[n-1].service, out[n-1].category = e.service, e.category
+				out[n-1].service, out[n-1].category, out[n-1].verified = e.service, e.category, e.verified
 			}
 			continue
 		}
@@ -103,6 +104,7 @@ type match struct {
 	never    bool
 	listed   bool
 	cloak    bool
+	verified bool // the matched service's evidence tier is verified
 	service  uint16
 	category trackerdata.Category
 }
@@ -120,12 +122,12 @@ func (s *Set) lookup(name []byte) match {
 			m.never = true
 		}
 		if e.kind&kindListed != 0 && !m.listed {
-			m.listed, m.service, m.category = true, e.service, e.category
+			m.listed, m.service, m.category, m.verified = true, e.service, e.category, e.verified
 		}
 		if e.kind&kindCloak != 0 && !m.cloak {
 			m.cloak = true
 			if !m.listed {
-				m.service = e.service
+				m.service, m.verified = e.service, e.verified
 			}
 		}
 	}

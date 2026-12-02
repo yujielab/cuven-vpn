@@ -77,6 +77,13 @@ func (s *Shield) outUDP(p *pkt) Verdict {
 	if p.dport == 53 && s.config.DNSInPlace {
 		return s.outDNS(p)
 	}
+	if p.dport == 853 { // DNS over QUIC: C8 refuses the port while armed
+		if st := s.steerer(); st != nil && st.RefusePort(853) {
+			s.report.ownDNS.Add(1)
+			s.toDevice(unreachableToDevice(p))
+			return Drop
+		}
+	}
 	payload := p.payload()
 	if len(payload) < minInitialDatagram || payload[0]&0x80 == 0 {
 		return Forward
@@ -130,6 +137,9 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 		}
 		slot.used, slot.flow, slot.at = true, flow, now
 		s.quic.active.Add(1)
+		if st := s.steerer(); st != nil {
+			st.FlowStarted() // a new QUIC connection
+		}
 	}
 	switch s.quic.opener.Open(p.payload(), &slot.a) {
 	case quicinitial.NotInitial, quicinitial.OtherConnection:
