@@ -20,5 +20,6 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"History":            func() { History() },
 		"ExportForExtension": func() { _, _ = ExportForExtension() },
 		"SourceDefault":      func() { SourceDefault() },
+		"TransferManifest":   func() { _, _ = TransferManifest(nil, 1) },
 	})
 }

@@ -243,6 +243,32 @@ func TestModulesFlow(t *testing.T) {
 	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
 		t.Fatal("a fresh registry did not start on built-ins")
 	}
+	// The KTX path: the manifest and the chunks, one at a time, as the extension reads them from the keychain.
+	manifest, err := ModulesTransferManifest(blob, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ModulesImportBegin([]byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
+	for off := 0; off < len(blob); off += modules.TransferChunk {
+		if err := ModulesImportChunk(blob[off:min(off+modules.TransferChunk, len(blob))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ModulesImportCommit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := wg.CurrentThrottleParams(); got != params {
+		t.Fatalf("throttle parameters after the chunked import %+v", got)
+	}
+	if err := ModulesImportCommit(); err == nil {
+		t.Fatal("a second commit without a transfer imported")
+	}
+	ModulesImportUnavailable("locked")
+	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() || !strings.Contains(ModulesList(), `"reason":"locked"`) {
+		t.Fatal("a locked extension kept the module")
+	}
 	if err := ModulesImport(blob); err != nil {
 		t.Fatal(err)
 	}
@@ -282,8 +308,8 @@ func TestModulesFlow(t *testing.T) {
 		t.Fatal("rollback left the shaper module in use")
 	}
 	empty, err := ModulesExportForExtension()
-	if err != nil || !strings.Contains(string(empty), `"packages": []`) {
-		t.Fatalf("export of built-ins %s, %v", empty, err)
+	if err != nil || !modules.IsContainerV2(empty) || len(empty) > 64 {
+		t.Fatalf("export of built-ins %d bytes, %v", len(empty), err)
 	}
 }
 

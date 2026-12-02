@@ -80,5 +80,10 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesExportForExtension": func() { _, _ = ModulesExportForExtension() },
 		"ModulesImport":             func() { _ = ModulesImport(nil) },
 		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
+		"ModulesTransferManifest":   func() { _, _ = ModulesTransferManifest(nil, 1) },
+		"ModulesImportBegin":        func() { _ = ModulesImportBegin(nil) },
+		"ModulesImportChunk":        func() { _ = ModulesImportChunk(nil) },
+		"ModulesImportCommit":       func() { _ = ModulesImportCommit() },
+		"ModulesImportUnavailable":  func() { ModulesImportUnavailable("locked") },
 	})
 }
