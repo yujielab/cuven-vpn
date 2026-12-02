@@ -32,9 +32,9 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
 }
 
 /// While Cuven Solomon is in front its own screens show the state, so a status notice only goes
-/// to Notification Center (no banner, no sound). Opening a notice shows 连接, where the hero and
-/// its callouts explain the state (始终开启已暂停 offers 恢复 there). iOS's 「Cuven Solomon 通知
-/// 设置」 link opens 设置 › 通用 › 通知.
+/// to Notification Center (no banner, no sound). Opening a notice shows 主屏幕, where the
+/// connection card and its callouts explain the state (始终开启已暂停 offers 恢复 there). iOS's
+/// 「Cuven Solomon 通知设置」 link opens 设置 › 通知.
 final class ShellNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -51,8 +51,8 @@ final class ShellNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
     ) {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             Task { @MainActor in
-                AppRouter.shared.popToRoot(.connection)
-                AppRouter.shared.select(.connection)
+                AppRouter.shared.popToRoot(.home)
+                AppRouter.shared.select(.home)
             }
         }
         completionHandler()

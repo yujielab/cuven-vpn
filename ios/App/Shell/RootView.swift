@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The app's root. It owns the navigation chrome, keeps the controller in step with iOS (the
 /// lifecycle the former single-screen app had), and hosts what every destination shares: the
-/// scanner sheet, the 外观 setting and the privacy cover. The always-on disconnect confirmation
+/// scanner sheet, 主屏幕's server sheet, the 外观 setting and the privacy cover. Three pages
+/// (SPEC11 §1): 主屏幕, 诊断与安全 and 设置; the app opens on 主屏幕. The always-on disconnect confirmation
 /// is anchored to the connect control that asks for it (GUIDELINES-UI §6.3).
 ///
 /// Chrome (iPhone Duo HIG; GUIDELINES-UI §0.1 and §2.3):
@@ -44,16 +45,22 @@ private struct ShellRoot: View {
 
     var body: some View {
         shell
-            .background(CuvenColor.canvas.ignoresSafeArea())
-            .sheet(item: $router.scanRole) { role in
-                QRScannerView(role: role) { code in
-                    await vpn.importCode(code, role: role)
-                }
-                .environmentObject(vpn)
-                .environmentObject(router)
-                .environment(router)
-                .tint(CuvenColor.accent)
-                .cuvenAppearance()
+            .background(PageColor.canvas.ignoresSafeArea())
+            // One presenter for the scanner at a time: the root, or the server sheet while that
+            // is open (a sheet cannot be presented from under another one).
+            .sheet(item: rootScanRole) { role in
+                scanner(role)
+            }
+            .sheet(isPresented: $router.showsServers) {
+                ServerSheet()
+                    .environmentObject(vpn)
+                    .environmentObject(router)
+                    .environment(router)
+                    .tint(PageColor.accent)
+                    .cuvenAppearance()
+                    .sheet(item: $router.scanRole) { role in
+                        scanner(role)
+                    }
             }
             // The cleaned capture opens over any tab (DESIGN6-capture §11.5).
             .sheet(isPresented: Binding(
@@ -67,13 +74,21 @@ private struct ShellRoot: View {
                 if let result = capture.result {
                     CaptureReviewSheet(result: result)
                         .environmentObject(vpn)
-                        .tint(CuvenColor.accent)
+                        .tint(PageColor.accent)
                         .cuvenAppearance()
                 }
             }
             .task {
                 await vpn.load()
                 await capture.restore(vpn)
+                // The registry re-verifies the active modules; the extension's copy follows it.
+                await ModuleUpdater.shared.load()
+                await ModuleUpdater.shared.syncExtension()
+            }
+            .onChange(of: vpn.hasSavedConfiguration) { _, saved in
+                // A first saved server brings the shared keychain group the extension reads.
+                guard saved else { return }
+                Task { await ModuleUpdater.shared.syncExtension() }
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
@@ -91,12 +106,33 @@ private struct ShellRoot: View {
             .cuvenAppearance()
             // Outermost, after every animation, so the app switcher never sees a half-faded cover.
             .cuvenPrivacyCover()
-            .tint(CuvenColor.accent)
+            // One accent on all three pages (VISUAL11 C6).
+            .tint(PageColor.accent)
             .environmentObject(vpn)
             .environmentObject(router)
             .environment(router)
             // Pages pick their title style from it (`cuvenPageTitle`).
             .environment(\.cuvenSystemBarPlacement, barPlacement)
+    }
+
+    /// The scanner role for the root's presenter: nil while the server sheet is up, which then
+    /// presents the scanner itself.
+    private var rootScanRole: Binding<ScanRole?> {
+        Binding(
+            get: { router.showsServers ? nil : router.scanRole },
+            set: { router.scanRole = $0 }
+        )
+    }
+
+    private func scanner(_ role: ScanRole) -> some View {
+        QRScannerView(role: role) { code in
+            await vpn.importCode(code, role: role)
+        }
+        .environmentObject(vpn)
+        .environmentObject(router)
+        .environment(router)
+        .tint(PageColor.accent)
+        .cuvenAppearance()
     }
 
     // MARK: Shell
@@ -125,26 +161,26 @@ private struct ShellRoot: View {
                     .padding(.trailing, Layout.floatingMargin)
             }
         }
+        .background {
+            // ⌘1–⌘3 with the tab bar too (the rail's items carry their own).
+            if !rail {
+                ShellKeyboardShortcuts(selection: $router.selection)
+            }
+        }
     }
 
     @ViewBuilder
     private func stack(for destination: Destination) -> some View {
         switch destination {
-        case .connection:
-            NavigationStack(path: $router.connectionPath) {
+        case .home:
+            NavigationStack(path: $router.homePath) {
                 HomeView()
             }
             .modifier(CaptureBarHost())
-        case .monitor:
-            NavigationStack(path: $router.monitorPath) {
-                MonitorView()
+        case .security:
+            NavigationStack(path: $router.securityPath) {
+                SecurityView()
             }
-            .modifier(CaptureBarHost())
-        case .servers:
-            NavigationStack(path: $router.serversPath) {
-                ServersView()
-            }
-            .modifier(SaveBarHost())
             .modifier(CaptureBarHost())
         case .settings:
             NavigationStack(path: $router.settingsPath) {
@@ -187,5 +223,27 @@ private struct ShellRoot: View {
         if vpn.error != nil { return RailStatus(glyph: .failed, label: "连接失败") }
         if vpn.savedAlwaysOn { return RailStatus(glyph: .idle, label: "等待自动连接") }
         return RailStatus(glyph: .idle, label: "未连接")
+    }
+}
+
+/// Invisible buttons that give the three destinations ⌘1–⌘3 while the system tab bar is shown
+/// (the floating rail's items carry the same shortcuts). They take no space and are hidden from
+/// VoiceOver; the shortcuts show in the hardware keyboard's ⌘ overlay.
+private struct ShellKeyboardShortcuts: View {
+    @Binding var selection: Destination
+
+    var body: some View {
+        ZStack {
+            ForEach(Destination.allCases) { destination in
+                Button(destination.title) {
+                    selection = destination
+                }
+                .keyboardShortcut(destination.keyEquivalent, modifiers: .command)
+            }
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 /// The floating vertical rail, used only on regular width where the system says it draws no
 /// vertical bar (iOS 27.1+, `toolbarVerticalEdge == nil`); RootView hides the system tab bar
 /// there. A 72 pt glass capsule holds a status glyph (information only, never a control), a
-/// hairline and the four destinations as 52 pt circles at inset 10, so the selection circle is
+/// hairline and the three destinations as 52 pt circles at inset 10, so the selection circle is
 /// concentric with the capsule. The selection is a tinted glass circle that morphs from item to
 /// item (`glassEffectID` on iOS 26+, matched geometry before that); the selected symbol is
 /// filled.
@@ -39,7 +39,7 @@ struct FloatingRail: View {
             .padding(.vertical, Layout.railInset)
             .frame(width: Layout.railWidth)
             .cuvenGlass(in: Capsule(), interactive: true)
-            // Also glides when a screen changes the selection (for example 保护状态 → 监控).
+            // Also glides when a screen changes the selection (for example 查看诊断 → 诊断与安全).
             .animation(reduceMotion ? nil : Motion.snappy, value: selection)
         }
         .accessibilityElement(children: .contain)
@@ -65,13 +65,13 @@ struct FloatingRail: View {
             Image(systemName: destination.systemImage)
                 .font(.system(size: Layout.railSymbolSize))
                 .symbolVariant(isSelected ? .fill : .none)
-                .foregroundStyle(isSelected ? CuvenColor.accent : CuvenColor.textSecondary)
+                .foregroundStyle(isSelected ? PageColor.accent : CuvenColor.textSecondary)
                 .cuvenOpticalOffset(destination.systemImage, size: Layout.railSymbolSize)
                 .frame(width: Layout.railItem, height: Layout.railItem)
                 .background {
                     if isSelected {
                         Color.clear
-                            .cuvenGlass(in: Circle(), interactive: true, tint: CuvenColor.accent.opacity(0.18))
+                            .cuvenGlass(in: Circle(), interactive: true, tint: PageColor.accent.opacity(0.18))
                             .cuvenGlassID("rail.selection", in: selectionSpace)
                     }
                 }

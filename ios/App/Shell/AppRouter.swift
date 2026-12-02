@@ -1,42 +1,9 @@
 import Observation
 import SwiftUI
 
-/// The four top-level destinations, in tab bar and rail order.
-enum Destination: String, CaseIterable, Identifiable, Hashable {
-    case connection
-    case monitor
-    case servers
-    case settings
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .connection: "连接"
-        case .monitor: "监控"
-        case .servers: "服务器"
-        case .settings: "设置"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .connection: "shield.lefthalf.filled"
-        case .monitor: "waveform.path.ecg"
-        case .servers: "server.rack"
-        case .settings: "gearshape"
-        }
-    }
-
-    /// ⌘1–⌘4 on the floating rail.
-    var keyEquivalent: KeyEquivalent {
-        switch self {
-        case .connection: "1"
-        case .monitor: "2"
-        case .servers: "3"
-        case .settings: "4"
-        }
-    }
+extension Destination {
+    /// ⌘1–⌘3 on the floating rail and, with the tab bar, from the hardware keyboard.
+    var keyEquivalent: KeyEquivalent { KeyEquivalent(shortcutDigit) }
 }
 
 /// Pushes inside 设置. SettingsView registers `.navigationDestination(for: SettingsRoute.self)`.
@@ -53,14 +20,15 @@ enum SettingsRoute: Hashable {
     case privacy
     case licenses
     case license(String)
-    /// 设置 › 关于 › 诊断.
+    /// 诊断 moved to 诊断与安全 (SPEC11 §1). The case stays so pushes from older call sites keep
+    /// compiling; `AppRouter.show` and `open` send it to 诊断与安全 › 诊断 instead.
     case diagnostics
 }
 
 /// Navigation state shared by both shells (tab bar and floating rail), so folding, unfolding,
 /// rotating or resizing keeps the selected destination and every destination's pushes. It also
-/// owns the presentations that every screen shares: the QR scanner sheet and the always-on
-/// disconnect confirmation, both hosted by RootView.
+/// owns the presentations that every screen shares: the QR scanner sheet, the server sheet of
+/// 主屏幕 and the always-on disconnect confirmation, all hosted by RootView.
 ///
 /// Screens can read it either way: `@EnvironmentObject var router: AppRouter` or
 /// `@Environment(AppRouter.self) var router`. RootView injects both. Views track only the
@@ -72,14 +40,19 @@ final class AppRouter: ObservableObject {
     /// The one router of the app. The notification delegate routes through it as well.
     static let shared = AppRouter()
 
-    var selection: Destination = .connection
+    var selection: Destination = .launch
 
     // Each destination's NavigationStack path. RootView owns the stacks.
-    var connectionPath = NavigationPath()
-    var monitorPath = NavigationPath()
-    var serversPath = NavigationPath()
+    var homePath = NavigationPath()
+    var securityPath = NavigationPath()
     var settingsPath = NavigationPath()
 
+    /// A section of 诊断与安全 to show, set by a link from elsewhere (for example 「查看诊断」 on
+    /// 监控's stale callout). The page takes it into its own stored selection and clears it.
+    var requestedSecuritySection: SecuritySection?
+
+    /// Presents 主屏幕's server sheet while true.
+    var showsServers = false
     /// Presents the scanner sheet while non-nil.
     var scanRole: ScanRole?
     /// Presents 「断开并关闭始终开启？」.
@@ -91,8 +64,19 @@ final class AppRouter: ObservableObject {
         selection = destination
     }
 
-    /// Selects 设置 and shows one of its pages.
+    /// Selects 诊断与安全 on one of its sections.
+    func showSecurity(_ section: SecuritySection) {
+        requestedSecuritySection = section
+        securityPath = NavigationPath()
+        selection = .security
+    }
+
+    /// Selects 设置 and shows one of its pages. 诊断 opens in 诊断与安全.
     func show(_ route: SettingsRoute) {
+        if route == .diagnostics {
+            showSecurity(.diagnostics)
+            return
+        }
         selection = .settings
         var path = NavigationPath()
         path.append(route)
@@ -102,7 +86,7 @@ final class AppRouter: ObservableObject {
     /// Pushes a 设置 page on top of the current one while 设置 is selected, so back returns there;
     /// from another destination it is `show`.
     func open(_ route: SettingsRoute) {
-        guard selection == .settings else {
+        guard selection == .settings, route != .diagnostics else {
             show(route)
             return
         }
@@ -111,15 +95,21 @@ final class AppRouter: ObservableObject {
 
     func popToRoot(_ destination: Destination) {
         switch destination {
-        case .connection: connectionPath = NavigationPath()
-        case .monitor: monitorPath = NavigationPath()
-        case .servers: serversPath = NavigationPath()
+        case .home: homePath = NavigationPath()
+        case .security: securityPath = NavigationPath()
         case .settings: settingsPath = NavigationPath()
         }
     }
 
+    /// Opens 主屏幕's server sheet (the current-server card).
+    func showServerList() {
+        selection = .home
+        showsServers = true
+    }
+
     /// Opens the scanner for a primary or an alternate code. The controller re-checks
-    /// `canEdit` when the code is imported.
+    /// `canEdit` when the code is imported. RootView presents it over the server sheet while that
+    /// is open, so the two never compete for one presenter.
     func scan(_ role: ScanRole) {
         guard scanRole == nil else { return }
         scanRole = role
