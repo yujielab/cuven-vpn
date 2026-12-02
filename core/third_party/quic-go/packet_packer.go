@@ -668,7 +668,28 @@ func (p *packetPacker) maybeGetCryptoPacket(
 		}
 		planned := p.planQueue[0]
 		if planned.length > maxPacketSize {
-			return hdr, pl // cannot happen: the plan was cut to this room
+			// The room shrank after the plan was cut (a Retry token, a
+			// longer DCID): give up the plan and send the rest of the
+			// ClientHello in order, split to fit, rather than stall.
+			for _, rest := range p.planQueue {
+				for _, f := range rest.frames {
+					if cf, ok := f.Frame.(*wire.CryptoFrame); ok {
+						p.retransmissionQueue.addInitial(cf)
+					}
+				}
+			}
+			p.planQueue = nil
+			for {
+				frame := p.retransmissionQueue.GetFrame(encLevel, maxPacketSize, v)
+				if frame == nil {
+					break
+				}
+				pl.frames = append(pl.frames, ackhandler.Frame{Frame: frame, Handler: p.retransmissionQueue.AckHandler(encLevel)})
+				frameLen := frame.Length(v)
+				pl.length += frameLen
+				maxPacketSize -= frameLen
+			}
+			return hdr, pl
 		}
 		p.planQueue = p.planQueue[1:]
 		planned.ack = pl.ack
@@ -737,7 +758,7 @@ func (p *packetPacker) buildPlan(cf *wire.CryptoFrame, room protocol.ByteCount, 
 			var f wire.Frame
 			switch it.Kind {
 			case InitialCrypto:
-				if it.Length <= 0 || it.Offset < 0 || it.Offset+it.Length > len(data) {
+				if it.Length <= 0 || it.Offset < 0 || it.Offset > len(data) || it.Length > len(data)-it.Offset {
 					ok = false
 					break
 				}

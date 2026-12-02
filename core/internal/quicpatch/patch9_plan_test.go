@@ -1,10 +1,15 @@
 package quicpatch
 
 import (
+	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/qlog"
 )
 
 // chromiumLikePlan cuts the ClientHello into six pieces and spreads them
@@ -105,5 +110,32 @@ func TestInitialPlanInvalidFallsBack(t *testing.T) {
 		if s := summary(fs); s != "_ C0 " && s != "C0 " {
 			t.Fatalf("%s: first Initial %q, want in-order data", name, s)
 		}
+	}
+}
+
+// TestInitialPlanQlog: the plan's PADDING and fill runs are not qlog frames;
+// a qlog trace of a planned flight must not crash the writer.
+func TestInitialPlanQlog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("QLOGDIR", dir)
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn, _ := dial(t, server, &quic.Config{
+		EnableDatagrams: true, InitialPacketSize: 1250, InitialPlan: chromiumLikePlan,
+		Tracer: qlog.DefaultConnectionTracer,
+	})
+	exchange(t, conn, 4<<10, 1, 100)
+	conn.CloseWithError(0, "")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		files, _ := filepath.Glob(filepath.Join(dir, "*client*"))
+		if len(files) > 0 {
+			if data, _ := os.ReadFile(files[0]); bytes.Contains(data, []byte("connection_closed")) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no complete client qlog")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -39,7 +39,10 @@ type quicTLS interface {
 	Close() error
 }
 
-var errDriverSession = errors.New("cuven: the TLS driver emitted a session event")
+var (
+	errDriverSession   = errors.New("cuven: the TLS driver emitted a session event")
+	errDriverEarlyData = errors.New("cuven: the server TLS driver accepted 0-RTT")
+)
 
 // driverConn adapts a TLSDriver. Session events from a driver are a bug and
 // fail the handshake.
@@ -89,6 +92,11 @@ func (d serverDriverConn) NextEvent() tls.QUICEvent {
 	ev := d.ServerTLSDriver.NextEvent()
 	if ev.Kind == tls.QUICResumeSession || ev.Kind == tls.QUICStoreSession {
 		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverSession}
+	}
+	if ev.Kind == tls.QUICSetReadSecret && ev.Level == tls.QUICEncryptionLevelEarly {
+		// Never 0-RTT, whatever ticket the driver accepted: quic-go's own
+		// 0-RTT checks run on the session events, which a driver never sends.
+		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverEarlyData}
 	}
 	return ev
 }
