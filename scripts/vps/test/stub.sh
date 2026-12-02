@@ -300,7 +300,51 @@ chown)
         done
     fi
     ;;
-sysctl | modprobe | timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
+modprobe)
+    # STUB_BBR=module: tcp_bbr is a module that modprobe loads into the fake
+    # kernel under $CUVEN_TEST_ROOT. Otherwise there is no such module.
+    if [[ ${1:-} == tcp_bbr ]]; then
+        [[ ${STUB_BBR:-} == module ]] || exit 1
+        available=$CUVEN_TEST_ROOT/proc/sys/net/ipv4/tcp_available_congestion_control
+        mkdir -p "${available%/*}" "$CUVEN_TEST_ROOT/sys/module/tcp_bbr"
+        list=$(cat "$available" 2>/dev/null || echo reno cubic)
+        [[ " $list " == *" bbr "* ]] || list+=' bbr'
+        printf '%s
+' "$list" >"$available"
+        echo live >"$CUVEN_TEST_ROOT/sys/module/tcp_bbr/initstate"
+    fi
+    ;;
+sysctl)
+    # sysctl -q -p FILE writes FILE's values to the fake /proc/sys under
+    # $CUVEN_TEST_ROOT, as the kernel would; an allowed congestion control
+    # that is not available fails, as it does in Linux. STUB_SYSCTL=readonly
+    # fails like a container's read-only /proc/sys.
+    if [[ ${STUB_SYSCTL:-} == readonly ]]; then
+        echo 'sysctl: permission denied on key "net.ipv4.ip_forward"' >&2
+        exit 255
+    fi
+    [[ ${1:-} == -q && ${2:-} == -p && -f ${3:-} ]] || exit 1
+    status=0
+    while IFS= read -r line; do
+        [[ -n $line && $line != '#'* ]] || continue
+        key=${line%% = *} value=${line#* = }
+        path=$CUVEN_TEST_ROOT/proc/sys/${key//.//}
+        if [[ $key == net.ipv4.tcp_allowed_congestion_control ]]; then
+            available=$(cat "$CUVEN_TEST_ROOT/proc/sys/net/ipv4/tcp_available_congestion_control" 2>/dev/null || true)
+            for name in $value; do
+                if [[ " $available " != *" $name "* ]]; then
+                    echo "sysctl: setting key \"$key\": No such file or directory" >&2
+                    status=255
+                    continue 2
+                fi
+            done
+        fi
+        mkdir -p "${path%/*}"
+        printf '%s\n' "$value" >"$path"
+    done <"$3"
+    exit "$status"
+    ;;
+timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
 *)
     echo "stub: unknown command $name" >&2
     exit 1

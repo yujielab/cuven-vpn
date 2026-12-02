@@ -46,6 +46,7 @@ export PATH LC_ALL=C
     ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
     WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
+    MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
     STATE_DIR=$ROOT/var/lib/cuven-relay
     RUN_DIR=$ROOT/run
 
@@ -143,7 +144,7 @@ valid_domain() {
 # load_settings reads the settings that cuven-install.sh writes. It fails
 # when the file does not exist and exits on an invalid file.
 load_settings() {
-    S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0
+    S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -154,7 +155,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         esac
@@ -167,6 +168,7 @@ load_settings() {
         version) S_VERSION=$value ;;
         firewall) S_FIREWALL=$value ;;
         firewalld_masquerade) S_MASQUERADE=$value ;;
+        quic_bbr) S_QUIC_BBR=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -1015,7 +1017,7 @@ cmd_uninstall() {
         done < <(find "$STATE_DIR" -type f -print0)
     fi
     rm -rf -- "$CONF_DIR" "$STATE_DIR"
-    rm -f -- "$SYSCTL_FILE"
+    rm -f -- "$SYSCTL_FILE" "$MODULES_FILE"
     if getent passwd "$RELAY_USER" >/dev/null; then
         userdel "$RELAY_USER" >/dev/null 2>&1 || warn "could not delete the user $RELAY_USER"
     fi
@@ -1023,7 +1025,7 @@ cmd_uninstall() {
         groupdel "$RELAY_USER" >/dev/null 2>&1 || true
     fi
     rm -f -- "$RELAY_BIN" "$CTL_BIN" "$RUN_DIR/cuvenctl.lock"
-    log "Cuven Solomon was removed. The packages wireguard-tools and qrencode were kept, and IP forwarding stays on until the next reboot."
+    log "Cuven Solomon was removed. The packages wireguard-tools and qrencode were kept, and IP forwarding and the network tuning stay until the next reboot."
 }
 
 main() {
