@@ -7,6 +7,7 @@
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab check URL NAME…  # does a page name these hosts?
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab ct ZONE          # CT candidates below a vendor zone
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab export DIR       # catalog.json and allow.txt for the shield
+//	go run -tags trackerlab ./cmd/cuven-tracker-lab audit-shield [PATH] # verify shield/trackerdata's evidence
 //
 // Paths are relative to core/.
 package main
@@ -45,6 +46,8 @@ func main() {
 		err = ct(os.Args[2:])
 	case "export":
 		err = export(os.Args[2:])
+	case "audit-shield":
+		err = auditShield(os.Args[2:])
 	default:
 		usage()
 	}
@@ -55,7 +58,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cuven-tracker-lab lint | verify | check URL NAME… | ct ZONE | export DIR")
+	fmt.Fprintln(os.Stderr, "usage: cuven-tracker-lab lint | verify | check URL NAME… | ct ZONE | export DIR | audit-shield [PATH]")
 	os.Exit(2)
 }
 
@@ -171,4 +174,36 @@ func export(args []string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(args[0], "allow.txt"), allow, 0o644)
+}
+
+const auditPath = "internal/trackerlab/data/shield-audit.json"
+
+func auditShield(args []string) error {
+	path := "shield/trackerdata/data/catalog.json"
+	if len(args) == 1 {
+		path = args[0]
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	sc, err := trackerlab.ParseShieldCatalog(data)
+	if err != nil {
+		return err
+	}
+	lab, _, err := load()
+	if err != nil {
+		return err
+	}
+	report := trackerlab.NewVerifier().AuditShield(context.Background(), sc, lab)
+	out, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(auditPath, append(out, '\n'), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("%d services, %d suffixes: %d suffixes verified, %d services fully verified, %d evidence pages unreachable\n",
+		report.Services, report.Suffixes, report.VerifiedSuffixes, report.FullyVerifiedServices, report.UnreachableEvidence)
+	return nil
 }

@@ -329,3 +329,29 @@ func FuzzParseCT(f *testing.F) {
 		ParseNever(body)
 	})
 }
+
+func TestAuditShield(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/docs" {
+			fmt.Fprint(w, "send events to collect.vendor.example")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	v := &Verifier{Client: server.Client(), Interval: 0, Now: time.Now, sleep: func(time.Duration) {}}
+	sc := &ShieldCatalog{V: 1, Services: []ShieldService{
+		{ID: 1, Name: "A", Suffixes: []string{"collect.vendor.example", "vendor.example"}, Evidence: server.URL + "/docs"},
+		{ID: 2, Name: "B", Suffixes: []string{"api.other.example"}, Evidence: server.URL + "/gone"},
+	}}
+	lab := &Catalog{V: 1, Services: []Service{{ID: 9, Name: "L", Suffixes: []string{"x.vendor.example"},
+		Evidence: []Evidence{{URL: "https://lab.example/src", Covers: []string{"x.vendor.example"}}}}}}
+	r := v.AuditShield(context.Background(), sc, lab)
+	if r.Services != 2 || r.Suffixes != 3 || r.VerifiedSuffixes != 1 || r.FullyVerifiedServices != 0 || r.UnreachableEvidence != 1 {
+		t.Fatalf("%+v", r)
+	}
+	a := r.Entries[0]
+	if !slices.Equal(a.Verified, []string{"collect.vendor.example"}) || !slices.Equal(a.Unverified, []string{"vendor.example"}) || a.Lab["x.vendor.example"] == "" {
+		t.Fatalf("%+v", a)
+	}
+}

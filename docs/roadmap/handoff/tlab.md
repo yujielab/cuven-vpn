@@ -96,3 +96,26 @@ package must match the signed index entry, so a bad delta can only fall back to 
   「疑似未列出的追踪连接 N（估计，未拦截）」 with the README sentence of DESIGN12 §9 (it has false counts).
 - Gate not run: leave-service-out precision ≥ 0.99 on tracker-rich Lab traces and false counts per hour at a real
   base rate (needs Lab traces from the SDK harness on a Mac).
+
+## H-LAB-1 Evidence audit of shield's tracker-core v1 (`core/shield/trackerdata`, shield track)
+
+`cuven-tracker-lab audit-shield` fetched every service's evidence URL on `claude/r16-shield` @ 8d72c18 and looked
+for each suffix in the page's visible text (or, for source files, code outside comments), as a whole name or a
+wildcard zone. Full per-name result: `core/internal/trackerlab/data/shield-audit.json`.
+
+- 117 services, 390 suffixes: **10 verified**, 1 service fully verified.
+- 32 evidence pages do not load as cited (403, 404, or a redirect to another host or to http):
+  services 8, 13, 17, 18, 19, 22, 23, 24, 27, 29, 30, 34, 35, 37, 42, 44, 45, 46, 53, 56, 62, 74, 75, 81, 83, 93, 99, 100, 105, 106, 110, 114.
+- Most reachable pages are product or documentation landing pages that never name the hosts; several list a zone
+  (e.g. `doubleclick.net`) where the vendor's page names only specific hosts — the suffix is broader than the evidence.
+- **Safety flag:** service 15 (Adjust) lists `gdpr.*.adjust.com`. Those hosts carry users' GDPR forget-me requests;
+  blocking them stops a privacy request. The Lab's own catalogue leaves `gdpr`, `consent` and `ssrv` (purchase
+  verification) out on purpose. Recommend removing them (shield's decision).
+- Suggested rule for shield: an entry ships only with an evidence page that names it (the Lab's `verify` must pass);
+  until then mark the unverified names, or move them to a separate unverified list that is not built in.
+
+**Hook patch** `docs/roadmap/handoff/patches/tlab-shield-trackerdata.patch` (against `claude/r16-shield` @ 8d72c18,
+`git am`): Adjust (15) gains the three Lab-verified analytics/subscription hosts it lacks; new services 118–121
+(PostHog, TikTok Business SDK, Optimizely, Chartboost Mediation) with commit-pinned SDK evidence; `allow.txt` gains
+`api.revenuecat.com`. shield/trackerdata tests pass with it. `TestFastPathAllocations` in core/shield fails on that
+branch head with or without the patch (pre-existing).
