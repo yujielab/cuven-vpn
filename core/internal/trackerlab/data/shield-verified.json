@@ -65,6 +65,18 @@
       ]
     },
     {
+      "id": 10,
+      "name": "Pinterest Tag",
+      "sources": [
+        {
+          "url": "https://help.pinterest.com/en-gb/business/article/pinterest-tag-parameters-and-cookies",
+          "covers": [
+            "ct.pinterest.com"
+          ]
+        }
+      ]
+    },
+    {
       "id": 16,
       "name": "Kochava",
       "sources": [
@@ -268,6 +280,32 @@
       "note": "cloudflareinsights.com covers static.cloudflareinsights.com (beacon script) and the collection path."
     },
     {
+      "id": 69,
+      "name": "Simple Analytics",
+      "sources": [
+        {
+          "url": "https://docs.simpleanalytics.com/csp",
+          "covers": [
+            "queue.simpleanalyticscdn.com",
+            "scripts.simpleanalyticscdn.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 71,
+      "name": "Parse.ly",
+      "sources": [
+        {
+          "url": "https://docs.parse.ly/privacy/content-security-policy/",
+          "covers": [
+            "cdn.parsely.com",
+            "p1.parsely.com"
+          ]
+        }
+      ]
+    },
+    {
       "id": 79,
       "name": "Tealium",
       "sources": [
@@ -342,6 +380,19 @@
           "covers": [
             "cdn.taboola.com",
             "trc.taboola.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 92,
+      "name": "The Trade Desk",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/ttdBidAdapter.js",
+          "covers": [
+            "direct.adsrvr.org",
+            "match.adsrvr.org"
           ]
         }
       ]
@@ -465,6 +516,18 @@
           "covers": [
             "d.adroll.com",
             "s.adroll.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "name": "ID5",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/id5IdSystem.js",
+          "covers": [
+            "id5-sync.com"
           ]
         }
       ]
