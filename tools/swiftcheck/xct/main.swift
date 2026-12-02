@@ -363,6 +363,11 @@ XCTMain([
         ("testMalformedWarnsAboutNothing", ExemptionRiskTests.testMalformedWarnsAboutNothing),
     ]),
     testCase([
+        ("testMeterLine", LengthMeterTests.testMeterLine),
+        ("testDecodesTheMeterAndChannel", LengthMeterTests.testDecodesTheMeterAndChannel),
+        ("testSeqFloorNeverGoesDown", LengthMeterTests.testSeqFloorNeverGoesDown),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),
