@@ -172,7 +172,13 @@ func (p *https3Pending) abandon() {
 // relay's answer. A status other than 200 wraps ErrRelayRejected. On any
 // error the connection is closed.
 func (p *https3Pending) authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error) {
-	carrier, codec, err := p.connect(ctx)
+	return p.authorizeWithProbe(ctx, nil)
+}
+
+// authorizeWithProbe is authorize, with a Probe envelope carrying token sent
+// as a capsule right behind the request headers (earlyProber).
+func (p *https3Pending) authorizeWithProbe(ctx context.Context, token []byte) (carrierConn, *cuventransport.Codec, error) {
+	carrier, codec, err := p.connect(ctx, token)
 	if err != nil {
 		p.abandon()
 		return nil, nil, err
@@ -180,7 +186,7 @@ func (p *https3Pending) authorize(ctx context.Context) (carrierConn, *cuventrans
 	return carrier, codec, nil
 }
 
-func (p *https3Pending) connect(ctx context.Context) (*https3Carrier, *cuventransport.Codec, error) {
+func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
 	stopCancellation := context.AfterFunc(ctx, func() {
 		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
@@ -212,8 +218,27 @@ func (p *https3Pending) connect(ctx context.Context) (*https3Carrier, *cuventran
 			"User-Agent": []string{""},
 		},
 	}
+	// The codec depends only on the TLS session and the stream, so the early
+	// probe can be sealed before the response.
+	codec, err := cuventransport.NewHTTPS3Codec(p.opts.relayKey, tlsState, stream.StreamID())
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+	}
+	codec = codec.WithSizePolicy(p.opts.policy)
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
+	}
+	if probe != nil {
+		// A capsule, never a datagram: datagrams that arrive before the relay
+		// knows the stream are dropped (http3/conn.go), while the stream keeps
+		// the capsule until the relay has authorized the request and reads it.
+		envelope, err := codec.SealLimit(cuventransport.ClientToServer, cuventransport.Probe, probe, cuventransport.MaxDatagramSize)
+		if err != nil {
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
+		}
+		if _, err := stream.Write(appendTCPCapsule(envelope)); err != nil {
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
+		}
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
@@ -228,11 +253,6 @@ func (p *https3Pending) connect(ctx context.Context) (*https3Carrier, *cuventran
 	if strings.TrimSpace(response.Header.Get(http3.CapsuleProtocolHeader)) != cuventransport.ConnectUDPCapsuleValue {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 relay did not negotiate the capsule protocol: %w", ErrRelayRejected)
 	}
-	codec, err := cuventransport.NewHTTPS3Codec(p.opts.relayKey, tlsState, stream.StreamID())
-	if err != nil {
-		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
-	}
-	codec = codec.WithSizePolicy(p.opts.policy)
 	if !stopCancellation() {
 		return nil, nil, ctx.Err()
 	}

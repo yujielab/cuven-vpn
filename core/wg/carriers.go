@@ -41,6 +41,17 @@ type pendingCarrier interface {
 	abandon()
 }
 
+// earlyProber is a pendingCarrier that can send the first relay probe in its
+// request body, right behind the request headers (RFC 9298 §5: a client may
+// send optimistically). The relay reads the body only once it has authorized
+// the request, so the ProbeAck comes back with the response, one round trip
+// sooner than a probe sent after it. A relay that rejects the request never
+// reads it.
+type earlyProber interface {
+	pendingCarrier
+	authorizeWithProbe(ctx context.Context, token []byte) (carrierConn, *cuventransport.Codec, error)
+}
+
 // carrierDialers run phase 1 of each carrier; tests replace them.
 type carrierDialers struct {
 	quic func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error)
@@ -436,21 +447,35 @@ var _ coverLink = (*carrierManager)(nil)
 
 // probeOn sends probes on ac every 350 ms until one is acknowledged.
 func (m *carrierManager) probeOn(ctx context.Context, ac *activeCarrier) error {
-	var token [cuventransport.TokenSize]byte
+	token, ack, done := m.newProbeWaiter()
+	defer done()
+	return m.awaitProbe(ctx, ac, token, ack, false)
+}
+
+// newProbeWaiter registers a fresh probe token; done unregisters it.
+func (m *carrierManager) newProbeWaiter() (token [cuventransport.TokenSize]byte, ack chan struct{}, done func()) {
 	_, _ = rand.Read(token[:]) // crypto/rand.Read never returns an error.
-	ack := make(chan struct{})
+	ack = make(chan struct{})
 	m.waitMu.Lock()
 	m.waiters[token] = ack
 	m.waitMu.Unlock()
-	defer func() {
+	return token, ack, func() {
 		m.waitMu.Lock()
 		delete(m.waiters, token)
 		m.waitMu.Unlock()
-	}()
+	}
+}
+
+// awaitProbe waits for the acknowledgment of token on ac, sending the probe
+// every 350 ms; sent means the first one already went out (early probe).
+func (m *carrierManager) awaitProbe(ctx context.Context, ac *activeCarrier, token [cuventransport.TokenSize]byte,
+	ack chan struct{}, sent bool) error {
 	retry := time.NewTicker(350 * time.Millisecond)
 	defer retry.Stop()
 	for {
-		if _, err := m.send(ac, cuventransport.Probe, token[:]); errors.Is(err, net.ErrClosed) || errors.Is(err, errNoCarrier) {
+		if sent {
+			sent = false
+		} else if _, err := m.send(ac, cuventransport.Probe, token[:]); errors.Is(err, net.ErrClosed) || errors.Is(err, errNoCarrier) {
 			return fmt.Errorf("Cuven relay probe: %w", err)
 		}
 		select {

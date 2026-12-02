@@ -1,6 +1,7 @@
 package wg
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -319,5 +320,55 @@ func TestHTTPS3WritesNeverBlock(t *testing.T) {
 	}
 	if carrier.writeCover(envelope) {
 		t.Fatal("cover accepted after close")
+	}
+}
+
+// The first relay probe rides in the request body (earlyProber): the relay
+// reads it once it has authorized the request and acknowledges it, with no
+// probe ever sent as a datagram.
+func TestHTTPS3EarlyProbe(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pending, err := dialHTTPS3(ctx, https3Options{
+		endpoint:    env.endpoint,
+		authority:   env.cfg.Endpoint,
+		serverName:  testServerName,
+		roots:       env.roots,
+		relayKey:    env.relayKey,
+		idleTimeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prober earlyProber = pending
+	token := make([]byte, cuventransport.TokenSize)
+	token[0] = 0x5a
+	conn, codec, err := prober.authorizeWithProbe(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	read := make(chan []byte, 1)
+	go func() {
+		for {
+			packet, err := conn.readPacket()
+			if err != nil {
+				close(read)
+				return
+			}
+			if kind, payload, err := codec.Open(cuventransport.ServerToClient, packet); err == nil && kind == cuventransport.ProbeAck {
+				read <- payload
+				return
+			}
+		}
+	}()
+	select {
+	case payload, ok := <-read:
+		if !ok || !bytes.Equal(payload, token) {
+			t.Fatalf("relay acknowledged %x (open %v), want %x", payload, ok, token)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay never acknowledged the early probe")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
@@ -277,10 +278,21 @@ func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoin
 	return m.dial.tcp(ctx, endpoint, hint)
 }
 
-// finish runs phase 2: authorization, then one relay probe.
+// finish runs phase 2: authorization, then one relay probe. A carrier that
+// can sends the probe in its request body (earlyProber).
 func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*activeCarrier, error) {
+	token, ack, done := m.newProbeWaiter()
+	defer done()
 	authorizeCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
-	conn, codec, err := pending.authorize(authorizeCtx)
+	var conn carrierConn
+	var codec *cuventransport.Codec
+	var err error
+	early, sent := pending.(earlyProber)
+	if sent {
+		conn, codec, err = early.authorizeWithProbe(authorizeCtx, token[:])
+	} else {
+		conn, codec, err = pending.authorize(authorizeCtx)
+	}
 	cancel()
 	if err != nil {
 		return nil, err
@@ -288,7 +300,7 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	ac := &activeCarrier{conn: conn, codec: codec}
 	go m.pump(ac)
 	probeCtx, cancel := context.WithTimeout(ctx, relayTimeout)
-	err = m.probeOn(probeCtx, ac)
+	err = m.awaitProbe(probeCtx, ac, token, ack, sent)
 	cancel()
 	if err != nil {
 		_ = conn.Close()
