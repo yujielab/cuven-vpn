@@ -110,12 +110,6 @@ struct HomeSpeedSlider: View {
                 PanelFootnote("低数据模式下已降低用量上限")
             }
         }
-        // 对比测试 records the relay segment's download once it is measured.
-        .onChange(of: snapshot.phase) { previous, _ in
-            if previous == .relay, let mbps = model.snapshot.relay?.downloadMbps {
-                ComparisonRecorder.shared.observe(relayMbps: mbps)
-            }
-        }
     }
 
     private func start() {

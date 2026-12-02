@@ -17,7 +17,8 @@ import (
 
 // experiment is one row of the 实验性功能 page.
 type experiment struct {
-	// ID is stable: the app saves it in the VPN configuration and the extension passes it back.
+	// ID is stable: the app saves it in the VPN configuration and the extension passes it back. An id is never
+	// reused for another feature, even after its feature is withdrawn: a saved configuration may still name it.
 	ID string `json:"id"`
 	// Title is the row's label; Detail its one-line description.
 	Title  string `json:"title"`

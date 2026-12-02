@@ -11,13 +11,14 @@ import SwiftUI
 struct ExperimentalView: View {
     @EnvironmentObject private var vpn: VPNController
 
-    /// Read once: the list is part of the build.
-    @State private var features = ExperimentalCatalog.decode(ExperimentalCore.list())
+    private var features: [ExperimentalFeature] { ExperimentalCatalog.current }
 
     var body: some View {
         PanelPage("实验性功能",
-                  description: "尚在验证的功能，默认全部关闭。效果只在实验室里测过；每项的 ⓘ 说明它在内存里保留什么。") {
-            if let reason = vpn.editBlockReason, vpn.settingsRowLock != .none {
+                  description: "尚在验证的功能，默认全部关闭，效果尚未在实际网络中验证。每项的 ⓘ 说明它在内存里保留什么。") {
+            if vpn.loaded && vpn.server == nil {
+                PanelBanner("扫描二维码后可开启实验性功能。", title: "尚未添加服务器", glyph: .symbol("qrcode"))
+            } else if let reason = vpn.editBlockReason, vpn.settingsRowLock != .none {
                 let (title, text) = SettingsView.splitFirstSentence(reason)
                 PanelBanner(text, title: title,
                             glyph: vpn.settingsRowLock == .locked ? .symbol("lock.fill") : .progress)

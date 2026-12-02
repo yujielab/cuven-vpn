@@ -5,11 +5,16 @@ import UniformTypeIdentifiers
 /// 实验性功能 › 对比测试 (ROADMAP16 §4, field A/B protocol). Before a run: the features that can
 /// take part. During a run: which arm the next connection uses, what is still needed, the per-arm
 /// table, 拷贝 and 结束对比. The table is in memory only (ComparisonRecorder).
+extension ComparisonRecorder {
+    /// The app's one recorder, following the app's speed test.
+    static let shared = ComparisonRecorder(speedTest: .shared)
+}
+
 struct ComparisonView: View {
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var features = ExperimentalCatalog.decode(ExperimentalCore.list())
+    private var features: [ExperimentalFeature] { ExperimentalCatalog.current }
     @State private var copied = false
     @State private var confirmsEnd = false
 
@@ -64,7 +69,7 @@ struct ComparisonView: View {
                 } else {
                     ForEach(candidates) { feature in
                         PanelButtonRow(feature.title, description: feature.detail) {
-                            recorder.begin(feature)
+                            if let saved = vpn.configuredProfile { recorder.begin(feature, saved: saved) }
                         }
                     }
                 }
@@ -77,30 +82,43 @@ struct ComparisonView: View {
     private func runningSection(_ run: ComparisonRun) -> some View {
         PanelSection("进行中") {
             PanelCard {
-                PanelRow(PanelRowText(title: run.featureTitle,
-                                      description: run.remainingText ?? "已达到要求，可以拷贝结果。")) {
-                    PanelStatusPill(run.isComplete ? "已完成" : "当前 \(run.arm.rawValue.uppercased())",
-                                    tone: run.isComplete ? .success : .neutral,
+                PanelRow(PanelRowText(title: run.featureTitle, description: statusLine(run),
+                                      descriptionTone: recorder.paused ? .warning : nil)) {
+                    PanelStatusPill(pillText(run), tone: run.isComplete ? .success : .neutral,
                                     systemImage: run.isComplete ? "checkmark" : nil)
                 }
-                PanelRow(PanelRowText(title: "下一次连接",
-                                      description: "只统计从应用发起的连接；在主屏幕测速会记录到中继的速度。")) {
-                    PanelValueText(nextArmText(run))
+                if !recorder.paused {
+                    PanelRow(PanelRowText(title: "下一次连接",
+                                          description: "只统计从应用发起的连接；在主屏幕测速会记录到中继的速度。")) {
+                        PanelValueText(nextArmText(run))
+                    }
                 }
             }
         }
     }
 
-    /// The arm the next app-started connection gets, as the run would decide it now.
+    private func statusLine(_ run: ComparisonRun) -> String {
+        if recorder.paused { return "设置在对比开始后有改动，已停止统计。拷贝结果后结束对比，再重新开始。" }
+        return run.remainingText ?? "已达到要求，可以拷贝结果。"
+    }
+
+    private func pillText(_ run: ComparisonRun) -> String {
+        if run.isComplete { return "已完成" }
+        return recorder.paused ? "已暂停" : "当前 \(run.arm.rawValue.uppercased())"
+    }
+
+    /// The arm the next app-started connection gets, and when it changes: 「A · 14:32 起换为 B」.
+    /// A clock time, so the text never goes stale while the page stays open.
     private func nextArmText(_ run: ComparisonRun) -> String {
-        var probe = run
         let now = Date()
-        return probe.start(at: now, day: ComparisonRun.day(of: now)).title
+        let next = run.nextArm(at: now)
+        guard let change = run.armChange(after: now) else { return next.title }
+        return "\(next.rawValue.uppercased()) · \(change.formatted(date: .omitted, time: .shortened)) 起换为 \(next.other.rawValue.uppercased())"
     }
 
     private func tableSection(_ run: ComparisonRun) -> some View {
         let rows = run.rows
-        return PanelSection("结果") {
+        return PanelSection("结果", footnote: "TCP 切换只在「监控」页打开时读取。") {
             PanelCard(.content) {
                 Grid(alignment: .leading, horizontalSpacing: Space.m, verticalSpacing: Space.s) {
                     GridRow {

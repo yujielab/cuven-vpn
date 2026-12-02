@@ -569,7 +569,10 @@ struct SettingsView: View {
     /// 实验性功能: the value counts the switches on in the draft; a changed one carries the dot.
     private var experimentalRow: some View {
         let values = vpn.settingsDraftValues
-        let on = values.experiments.count + (values.shaping ? 1 : 0)
+        let on = ExperimentalCatalog.onCount(
+            ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
+            in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode)
+        )
         return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
                             value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,
                             changed: changed(.shaping) || changed(.experiments))

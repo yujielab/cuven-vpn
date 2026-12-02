@@ -380,7 +380,7 @@ final class VPNController: ObservableObject {
         }
         switch next {
         case .connected:
-            if previous != next { ComparisonRecorder.shared.connected() }
+            ComparisonRecorder.shared.connected(since: connectedDate)
             connectionRequested = true
             error = nil
             queryActiveTransport()
@@ -388,7 +388,8 @@ final class VPNController: ObservableObject {
             Task { await self.resendExemptionsIfNeeded() }
         case .disconnected, .invalid:
             if previous != next {
-                ComparisonRecorder.shared.ended(requestedByApp: appStopRequestedAt != nil || applyingSettings)
+                let appStopped = appStopRequestedAt.map { Date().timeIntervalSince($0) <= Self.appStopWindow } ?? false
+                ComparisonRecorder.shared.ended(requestedByApp: appStopped || applyingSettings)
             }
             // No running extension holds what the app sent any more.
             extensionPreferencesRevision = 0
@@ -794,10 +795,15 @@ final class VPNController: ObservableObject {
         // Starts the app makes itself report their failures in the app, not as notifications.
         var options: [String: NSObject] = [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
         // 对比测试: arm B turns its feature on for this connection only.
-        if let experiments = ComparisonRecorder.shared.experimentsForAppStart() {
+        if let experiments = ComparisonRecorder.shared.experimentsForAppStart(saved: savedProfile) {
             options[TunnelConfiguration.experimentsKey] = experiments as NSString
         }
-        try manager.connection.startVPNTunnel(options: options)
+        do {
+            try manager.connection.startVPNTunnel(options: options)
+        } catch {
+            ComparisonRecorder.shared.cancelAppStart()
+            throw error
+        }
         connectionRequested = true
         let observed = manager.connection.status
         if observed == .invalid || observed == .disconnected {

@@ -28,10 +28,10 @@ enum ExperimentalStart {
         }
     }
 
-    /// The core's `ExperimentalSet` argument for a connection: the saved ids, then the option's.
-    static func coreArgument(saved: [String], option: Any?) -> String {
-        var seen = Set<String>()
-        return (saved + ids(fromOption: option)).filter { seen.insert($0).inserted }.joined(separator: ",")
+    /// The core's `ExperimentalSet` arguments for a connection: the saved ids and the option's arm
+    /// ids, kept apart so the core can hold arm ids to its stricter rule.
+    static func coreArguments(saved: [String], option: Any?) -> (saved: String, arm: String) {
+        (saved.joined(separator: ","), ids(fromOption: option).joined(separator: ","))
     }
 
     private static func isTokenScalar(_ scalar: Unicode.Scalar) -> Bool {

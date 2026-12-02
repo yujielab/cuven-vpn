@@ -25,6 +25,9 @@ final class SpeedTestModel {
     @ObservationIgnored private var publisher: Task<Void, Never>?
     /// Counts the tests started, so a test that ends late does not end the next one.
     @ObservationIgnored private var runs = 0
+    /// Called with the relay segment's download when a test ends with that segment finished
+    /// (对比测试 records it); never for a stopped or failed segment.
+    @ObservationIgnored var onRelayFinished: ((Double) -> Void)?
 
     init(network: SpeedTestNetwork, plan: SpeedTestPlan = .standard, publishInterval: TimeInterval = 0.05) {
         self.network = network
@@ -103,7 +106,11 @@ final class SpeedTestModel {
         runner = nil
         relayRunner = nil
         self.recorder = nil
-        assign(recorder.snapshot)
+        let snapshot = recorder.snapshot
+        assign(snapshot)
+        if let relay = snapshot.relay, relay.status == .finished, let mbps = relay.downloadMbps {
+            onRelayFinished?(mbps)
+        }
     }
 
     /// Observation tracks `snapshot` as a whole, so it is assigned only when it changed.

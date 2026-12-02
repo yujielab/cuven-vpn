@@ -96,6 +96,17 @@ enum ExperimentalCatalog {
         return ("需要" + names.joined(separator: "和") + "。").replacingOccurrences(of: " 。", with: "。")
     }
 
+    /// How many switches of the page are on with `configuration`: a saved id the catalogue does not
+    /// list (saved by a newer app) or whose requirements are not met is not counted, since the core
+    /// leaves it off. `shaping` is the profile's own field, already made effective.
+    static func onCount(_ features: [ExperimentalFeature], experiments: Set<String>, shaping: Bool,
+                        in configuration: Configuration) -> Int {
+        features.filter { feature in
+            let on = feature.profile ? (feature.id == "shaping" && shaping) : experiments.contains(feature.id)
+            return on && unavailableReason(feature, in: configuration) == nil
+        }.count
+    }
+
     /// The features 对比测试 can offer: comparable, never fail-closed, available with the saved
     /// configuration and not already on in it (arm A must be today's behaviour).
     static func comparable(_ features: [ExperimentalFeature], saved: Configuration?,

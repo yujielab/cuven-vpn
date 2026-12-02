@@ -25,7 +25,7 @@ enum ComparisonArm: String, Codable, CaseIterable, Sendable {
 
 /// One arm's results.
 struct ComparisonTally: Equatable, Codable, Sendable {
-    /// Times this arm was entered (an alternation).
+    /// Times this arm was entered and at least one of its connections came up (an alternation).
     var periods = 0
     /// Connections the app started in this arm.
     var connections = 0
@@ -35,11 +35,12 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     var drops = 0
     /// Start to connected, per connection that came up (the newest `sampleLimit`).
     var handshakeMillis: [Int] = []
-    /// Carrier switches (TCP fallback and back) seen in the connection statistics.
+    /// Swaps from HTTPS/3 to the TCP carrier, as far as the statistics were read (only while 监控
+    /// is open).
     var tcpSwitches: Int64 = 0
     /// Relay-segment speed test results in Mbit/s (the newest `sampleLimit`).
     var relayMbps: [Double] = []
-    /// The days this arm ran, as day numbers; only how many there are is shown.
+    /// The days a connection of this arm came up, as day numbers; only how many is shown.
     var days: Set<Int> = []
 
     static let sampleLimit = 64
@@ -80,6 +81,8 @@ struct ComparisonRun: Equatable, Codable, Sendable {
     private(set) var arm: ComparisonArm
     /// When the current arm began; nil before the first connection.
     private(set) var armSince: Date?
+    /// A connection of the current arm came up, so the arm's period counts.
+    private(set) var armCounted = false
     private(set) var tallies: [ComparisonArm: ComparisonTally]
     /// The connection being tracked.
     private(set) var pending: Pending?
@@ -107,25 +110,45 @@ struct ComparisonRun: Equatable, Codable, Sendable {
     mutating func start(at now: Date, day: Int) -> ComparisonArm {
         if pending != nil { end(at: now, requestedByApp: false) }
         if let since = armSince {
-            if now.timeIntervalSince(since) >= Self.minimumArmInterval {
+            // An arm changes only after one of its connections came up.
+            if armCounted && now.timeIntervalSince(since) >= Self.minimumArmInterval {
                 arm = arm.other
                 armSince = now
-                tallies[arm, default: ComparisonTally()].periods += 1
+                armCounted = false
             }
         } else {
             armSince = now
-            tallies[arm, default: ComparisonTally()].periods += 1
         }
         tallies[arm, default: ComparisonTally()].connections += 1
-        tallies[arm, default: ComparisonTally()].days.insert(day)
         pending = Pending(arm: arm, startedAt: now)
         return arm
     }
 
-    /// The tracked connection came up.
-    mutating func connected(at now: Date) {
+    /// The arm `start(at:day:)` would choose now, without starting anything.
+    func nextArm(at now: Date) -> ComparisonArm {
+        guard let since = armSince, armCounted, now.timeIntervalSince(since) >= Self.minimumArmInterval else {
+            return arm
+        }
+        return arm.other
+    }
+
+    /// When the next connection may use the other arm; nil when it already would, or before an
+    /// arm counts.
+    func armChange(after now: Date) -> Date? {
+        guard let since = armSince, armCounted else { return nil }
+        let change = since + Self.minimumArmInterval
+        return change > now ? change : nil
+    }
+
+    /// The tracked connection came up on `day`.
+    mutating func connected(at now: Date, day: Int) {
         guard var current = pending, current.connectedAt == nil else { return }
         current.connectedAt = now
+        if current.arm == arm && !armCounted {
+            armCounted = true
+            tallies[arm, default: ComparisonTally()].periods += 1
+        }
+        tallies[current.arm, default: ComparisonTally()].days.insert(day)
         tallies[current.arm, default: ComparisonTally()]
             .append(handshake: Int((now.timeIntervalSince(current.startedAt) * 1000).rounded()))
         pending = current

@@ -8,3 +8,8 @@ enum ExperimentalCore {
         MobilemodulesExperimentalList()
     }
 }
+
+extension ExperimentalCatalog {
+    /// This build's catalogue, read once: it is part of the build.
+    @MainActor static let current = decode(ExperimentalCore.list())
+}
