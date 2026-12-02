@@ -49,3 +49,24 @@ func TestClean(t *testing.T) {
 		t.Fatalf("malformed input: %s", got)
 	}
 }
+
+func TestRisk(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		exact bool
+		want  string
+	}{
+		{"adjust.com", false, `{"flags":[{"code":"tracker"}]}`},
+		{"*.home.3322.org", true, `{"flags":[{"code":"dynamic"}]}`},
+		{"example.com", false, `{"flags":[]}`},
+		{"com", false, `{"flags":[]}`},
+		{"not a name", false, `{"flags":[]}`},
+	} {
+		if got := Risk(tc.input, tc.exact); got != tc.want {
+			t.Errorf("Risk(%q) = %s, want %s", tc.input, got, tc.want)
+		}
+	}
+	if got := Risk("xk7qz9vbw2mtp4rj.com", false); !strings.Contains(got, `"code":"dga"`) {
+		t.Errorf("random-looking label not flagged: %s", got)
+	}
+}
