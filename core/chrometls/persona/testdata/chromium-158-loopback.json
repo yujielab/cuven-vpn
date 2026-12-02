@@ -265,6 +265,7 @@
  },
  "initial": {
   "dcidLength": 8,
+  "firstPacketNumber": 1,
   "scidLength": 8,
   "packetSize": 1250,
   "fragments": [

@@ -527,6 +527,7 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	c.TransportParameterProgram = TransportProgram(p.Transport, randomBytes)
 	ApplyQUICWindows(c, p)
 	c.InitialDestinationConnectionIDLength = p.Initial.DCIDLength
+	c.InitialPacketNumber = p.Initial.FirstPacketNumber
 	c.InitialPacketSize = uint16(p.Initial.PacketSize)
 	if p.Initial.Chaos != nil {
 		c.InitialPlan = InitialPlanFor(*p.Initial.Chaos, randomBytes)

@@ -30,6 +30,7 @@ func hkdfLabel(secret []byte, label string, length int) []byte {
 // initialPacket is a client Initial, decrypted.
 type initialPacket struct {
 	dcid    []byte
+	number  uint64
 	payload []byte
 }
 
@@ -89,7 +90,7 @@ func openClientInitialWith(d, keyDCID []byte) (*initialPacket, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &initialPacket{dcid: dcid, payload: plain}, nil
+	return &initialPacket{dcid: dcid, number: pn, payload: plain}, nil
 }
 
 // frame is one frame of an Initial payload: CRYPTO (offset, length), PING or PADDING.

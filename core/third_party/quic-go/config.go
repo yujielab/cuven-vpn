@@ -56,6 +56,9 @@ func validateConfig(config *Config) error {
 	if l := config.InitialDestinationConnectionIDLength; l != 0 && (l < protocol.MinConnectionIDLenInitial || l > protocol.MaxConnIDLen) {
 		return fmt.Errorf("invalid initial destination connection ID length: %d", l)
 	}
+	if n := config.InitialPacketNumber; n < 0 || n > 16 {
+		return fmt.Errorf("invalid initial packet number: %d", n)
+	}
 	// check that all QUIC versions are actually supported
 	for _, v := range config.Versions {
 		if !protocol.IsValidVersion(v) {
@@ -134,6 +137,7 @@ func populateConfig(config *Config) *Config {
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.
 		InitialDestinationConnectionIDLength: config.InitialDestinationConnectionIDLength, // Cuven: see Config.
+		InitialPacketNumber:                  config.InitialPacketNumber,                  // Cuven: see Config.
 		InitialLayout:                        config.InitialLayout,                        // Cuven: see Config.
 		DisableClientHelloScrambling:         config.DisableClientHelloScrambling,         // Cuven: see Config.
 		InitialPlan:                          config.InitialPlan,                          // Cuven: see Config.

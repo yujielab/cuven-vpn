@@ -24,7 +24,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 	note := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
 
 	// Packetization.
-	sizes, dcids, scids := map[int]int{}, map[int]int{}, map[int]int{}
+	sizes, dcids, scids, firstPNs := map[int]int{}, map[int]int{}, map[int]int{}, map[int]int{}
 	var packets, pieces, pings, paddings, padLen, greaseLen []int
 	for _, f := range flights {
 		for _, n := range f.Datagrams {
@@ -32,6 +32,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		}
 		dcids[len(f.Packets[0].DCID)]++
 		scids[len(f.Packets[0].SCID)]++
+		firstPNs[int(f.Packets[0].Number)]++
 		packets = append(packets, len(f.Packets))
 		for _, frames := range f.Frames {
 			var crypto, ping int
@@ -70,6 +71,11 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		out.Initial.DCIDLength = n
 	} else {
 		note("first DCID lengths vary (%v): dcidLength kept at %d", dcids, out.Initial.DCIDLength)
+	}
+	if n, ok := only(firstPNs); ok {
+		out.Initial.FirstPacketNumber = n
+	} else {
+		note("first packet numbers vary (%v): firstPacketNumber kept at %d", firstPNs, out.Initial.FirstPacketNumber)
 	}
 	if n, ok := only(scids); !ok || n != out.Initial.SCIDLength {
 		note("client SCID lengths %v, persona %d (residual: an empty SCID waits for WP-HOP)", scids, out.Initial.SCIDLength)

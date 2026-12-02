@@ -576,6 +576,8 @@ func (i *Initial) validate() error {
 		return errorf("fragments 应在 1–16 之间")
 	case i.Pings[0] < 0 || i.Pings[1] < i.Pings[0] || i.Pings[1] > 8:
 		return errorf("pings 应在 0–8 之间")
+	case i.FirstPacketNumber < 0 || i.FirstPacketNumber > 16:
+		return errorf("firstPacketNumber 应在 0–16 之间")
 	}
 	if c := i.Chaos; c != nil {
 		in := func(r [2]int, lo, hi int) bool { return r[0] >= lo && r[1] >= r[0] && r[1] <= hi }

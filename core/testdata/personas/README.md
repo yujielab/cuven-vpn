@@ -28,10 +28,11 @@ interval; features are what a passive observer reads from the first flight):
   ≤ 0.53 (mean of 10 random splits). Measured: 1.000, and 0.506.
 - P2 oracle, persona `chromium-158-loopback` vs Chromium, per group. The gate is AUC ≤ 0.55 per group with N ≥ 2000
   per side; with 60 per side it is a measurement, not the gate. Measured after compiling the persona from these captures
-  with `cuven-fpc` (2 Initial packets, the chaos plan's measured ranges, GREASE transport-parameter length 0–15):
+  with `cuven-fpc` (2 Initial packets, first packet number 1, the chaos plan's measured ranges, GREASE transport-parameter length
+  0–15):
   hello 0.85–0.90 (it varies with the persona's random draws), transport parameters 1.00, Initial packetization
   1.00. What still separates: the 8-byte client SCID (initial_source_connection_id's length,
-  hence the hello length; WP-HOP), the first packet number (Chromium starts at 1, quic-go at 0), the
+  hence the hello length; WP-HOP), the
   transport-parameter and extension order, and the PADDING/PING counts of the chaos plan. The QUIC persona therefore
   stays off and 实验性.
 

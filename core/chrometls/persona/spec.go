@@ -191,6 +191,8 @@ type Windows struct {
 // Initial is the client's CID and Initial shape (quic-go patches 9 and 13).
 type Initial struct {
 	DCIDLength int `json:"dcidLength"` // 8–20
+	// FirstPacketNumber is the packet number of the client's first Initial (0–16; Chromium 158 sends 1).
+	FirstPacketNumber int `json:"firstPacketNumber,omitempty"`
 	SCIDLength int `json:"scidLength"` // 0 or 8
 	// PacketSize is the size of every Initial datagram, 1200–1452.
 	PacketSize int `json:"packetSize"`

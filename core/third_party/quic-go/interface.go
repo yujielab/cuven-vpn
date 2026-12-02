@@ -229,6 +229,10 @@ type Config struct {
 	// of the random destination connection ID of a client's first Initial;
 	// 0 keeps upstream's random length (patch 9).
 	InitialDestinationConnectionIDLength int
+	// Cuven: InitialPacketNumber is the packet number of a client's first
+	// packet (0–16; upstream: 0). quic-go numbers all spaces from one
+	// counter, so later packets follow it (patch 9).
+	InitialPacketNumber int
 	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
 	// of each Initial packet: split into fragments, sent in another order,
 	// with PING frames between them (patch 9). It is asked with the data's
