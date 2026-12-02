@@ -41,10 +41,17 @@ func ConnectUDPPathForKey(key []byte) string {
 // HTTPS3Authorization returns the CONNECT-UDP bearer value for one TLS session.
 // The relay key itself is never sent in HTTP headers.
 func HTTPS3Authorization(key []byte, state tls.ConnectionState) (string, error) {
+	return HTTPS3AuthorizationSession(key, TLSSessionFromState(state))
+}
+
+// HTTPS3AuthorizationSession is HTTPS3Authorization for any TLS stack that
+// fills a TLSSession (crypto/tls, a persona driver). A session without an
+// exporter fails.
+func HTTPS3AuthorizationSession(key []byte, s TLSSession) (string, error) {
 	if err := validateKey(key); err != nil {
 		return "", err
 	}
-	material, err := exportHTTPS3Key(state, "EXPORTER-Cuven-HTTP3-Authorization", nil)
+	material, err := exportHTTPS3Key(s, "EXPORTER-Cuven-HTTP3-Authorization", nil)
 	if err != nil {
 		return "", err
 	}
@@ -57,12 +64,18 @@ func HTTPS3Authorization(key []byte, state tls.ConnectionState) (string, error) 
 // version 3 envelopes cannot be reused on another stream or on the raw UDP
 // relay.
 func NewHTTPS3Codec(key []byte, state tls.ConnectionState, streamID quic.StreamID) (*Codec, error) {
+	return NewHTTPS3CodecSession(key, TLSSessionFromState(state), streamID)
+}
+
+// NewHTTPS3CodecSession is NewHTTPS3Codec for any TLS stack that fills a
+// TLSSession. A session without an exporter fails.
+func NewHTTPS3CodecSession(key []byte, s TLSSession, streamID quic.StreamID) (*Codec, error) {
 	if err := validateKey(key); err != nil {
 		return nil, err
 	}
 	var stream [8]byte
 	binary.BigEndian.PutUint64(stream[:], uint64(streamID))
-	material, err := exportHTTPS3Key(state, "EXPORTER-Cuven-HTTP3-WireGuard", stream[:])
+	material, err := exportHTTPS3Key(s, "EXPORTER-Cuven-HTTP3-WireGuard", stream[:])
 	if err != nil {
 		return nil, err
 	}
@@ -74,11 +87,28 @@ func NewHTTPS3Codec(key []byte, state tls.ConnectionState, streamID quic.StreamI
 	return NewCodecVersion(derived, Version3)
 }
 
-func exportHTTPS3Key(state tls.ConnectionState, label string, context []byte) ([]byte, error) {
-	if !state.HandshakeComplete || state.Version != tls.VersionTLS13 || state.NegotiatedProtocol != http3.NextProtoH3 {
-		return nil, errors.New("Cuven CONNECT-UDP requires an authenticated HTTP/3 TLS session")
+// TLSSessionFromQUIC returns the exporter view of a QUIC connection's TLS
+// session.
+func TLSSessionFromQUIC(s quic.ConnectionState) TLSSession {
+	return TLSSessionFromState(s.TLS)
+}
+
+var errHTTPS3Session = errors.New("Cuven CONNECT-UDP requires an authenticated HTTP/3 TLS session")
+
+func exportHTTPS3Key(s TLSSession, label string, context []byte) ([]byte, error) {
+	if !s.HandshakeComplete || s.Version != tls.VersionTLS13 || s.NegotiatedProtocol != http3.NextProtoH3 ||
+		s.ExportKeyingMaterial == nil {
+		return nil, errHTTPS3Session
 	}
-	return state.ExportKeyingMaterial(label, context, KeySize)
+	material, err := s.ExportKeyingMaterial(label, context, KeySize)
+	if err != nil {
+		return nil, err
+	}
+	if len(material) != KeySize {
+		clear(material)
+		return nil, errHTTPS3Session
+	}
+	return material, nil
 }
 
 // SendConnectUDP sends a context-zero HTTP Datagram. If path MTU is too small,

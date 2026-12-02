@@ -202,6 +202,14 @@ type Config struct {
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.
 	CongestionControlBBR bool
+	// Cuven: PacketSizePolicy, if set, chooses the wire size of every 1-RTT
+	// packet this side sends alone in a datagram (data, ACK-only, PTO
+	// probes and CONNECTION_CLOSE); a 1-RTT packet coalesced behind a
+	// long-header packet during the handshake, path MTU probes and path
+	// probes keep upstream's size. The packer pads with PADDING frames up to
+	// the size it returns. Nil, or a policy that returns the size it is
+	// given, leaves packets exactly as upstream.
+	PacketSizePolicy PacketSizePolicy
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -219,6 +227,22 @@ type ClientInfo struct {
 	// The Retry mechanism costs one network roundtrip and is only used when
 	// [Transport.VerifySourceAddress] requests it.
 	AddrVerified bool
+}
+
+// Cuven: PacketSizePolicy chooses the size of 1-RTT packets (Config.PacketSizePolicy).
+type PacketSizePolicy interface {
+	// PacketSize returns the wire size, in bytes and including the AEAD tag,
+	// that a 1-RTT packet of unpadded wire size size should be sent with.
+	// ackOnly says the packet carries nothing but an ACK frame. The packer
+	// never shrinks a packet and never exceeds max, so a result outside
+	// [size, max] is clamped. It runs on the connection's run loop for every
+	// packet: it must be fast and must not block or call into the connection.
+	// One policy value is shared by every connection of a Config, so it must
+	// be safe for concurrent use. ACK-only packets are not congestion
+	// controlled (they are not ack-eliciting and are sent even when the
+	// congestion window is full), so bytes a policy adds to them bypass
+	// congestion control; a policy should pad them sparingly.
+	PacketSize(size, max int, ackOnly bool) int
 }
 
 // ConnectionState records basic details about a QUIC connection.

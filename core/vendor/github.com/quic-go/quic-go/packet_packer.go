@@ -145,6 +145,9 @@ type packetPacker struct {
 
 	numNonAckElicitingAcks int
 	qlogger                qlogwriter.Recorder
+
+	// Cuven: sizePolicy is Config.PacketSizePolicy (patch 11); nil pads nothing.
+	sizePolicy PacketSizePolicy
 }
 
 var _ packer = &packetPacker{}
@@ -288,7 +291,12 @@ func (p *packetPacker) packConnectionClose(
 			continue
 		}
 		if encLevel == protocol.Encryption1RTT {
-			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], 0, maxPacketSize, sealers[i], false, v)
+			// Cuven: patch 11 pads a 1-RTT CONNECTION_CLOSE alone in its datagram.
+			var padding protocol.ByteCount
+			if p.sizePolicy != nil && numLongHdrPackets == 0 {
+				padding = p.policyPadding(size, maxPacketSize, payloads[i])
+			}
+			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], padding, maxPacketSize, sealers[i], false, v)
 			if err != nil {
 				return nil, err
 			}
@@ -476,7 +484,12 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		}
 		packet.longHdrPackets = append(packet.longHdrPackets, longHdrPacket)
 	} else if oneRTTPayload.length > 0 {
-		shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, kp, oneRTTPayload, 0, maxSize, oneRTTSealer, false, v)
+		// Cuven: patch 11 pads a 1-RTT packet that has the datagram to itself.
+		var padding protocol.ByteCount
+		if p.sizePolicy != nil && len(packet.longHdrPackets) == 0 {
+			padding = p.policyPadding(size, maxSize, oneRTTPayload)
+		}
+		shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, kp, oneRTTPayload, padding, maxSize, oneRTTSealer, false, v)
 		if err != nil {
 			return nil, err
 		}
@@ -519,7 +532,27 @@ func (p *packetPacker) appendPacket(
 	}
 	kp := sealer.KeyPhase()
 
-	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, 0, maxPacketSize, sealer, false, v)
+	// Cuven: patch 11, the packet size policy pads 1-RTT packets.
+	var padding protocol.ByteCount
+	if p.sizePolicy != nil {
+		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
+	}
+	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
+}
+
+// Cuven: policyPadding asks the packet size policy (patch 11) for the wire
+// size of a 1-RTT packet of the given size and returns the PADDING it needs,
+// clamped so that the packet neither shrinks nor exceeds maxPacketSize.
+func (p *packetPacker) policyPadding(size, maxPacketSize protocol.ByteCount, pl payload) protocol.ByteCount {
+	if size >= maxPacketSize {
+		return 0
+	}
+	ackOnly := pl.ack != nil && len(pl.frames) == 0 && len(pl.streamFrames) == 0
+	target := protocol.ByteCount(p.sizePolicy.PacketSize(int(size), int(maxPacketSize), ackOnly))
+	if target <= size {
+		return 0
+	}
+	return min(target, maxPacketSize) - size
 }
 
 func (p *packetPacker) maybeGetCryptoPacket(
@@ -862,9 +895,14 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 		pl.frames = append(pl.frames, ackhandler.Frame{Frame: ping, Handler: emptyHandler{}})
 		pl.length += ping.Length(v)
 	}
+	// Cuven: patch 11 pads probe packets like every other 1-RTT packet.
+	var padding protocol.ByteCount
+	if p.sizePolicy != nil {
+		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(s.Overhead()), maxPacketSize, pl)
+	}
 	buffer := udp.GetPacketBuffer()
 	packet := &coalescedPacket{buffer: buffer}
-	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, 0, maxPacketSize, s, false, v)
+	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, maxPacketSize, s, false, v)
 	if err != nil {
 		return nil, err
 	}
