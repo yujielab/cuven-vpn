@@ -240,6 +240,15 @@ type Config struct {
 	// Handshake. A Handshake CONNECTION_CLOSE keeps upstream's size, and
 	// datagrams with an Initial are already padded to the Initial size.
 	HandshakeSizePolicy PacketSizePolicy
+	// Cuven: ServerHelloTap, if set on a server, is given the complete first
+	// ClientHello (the Initial CRYPTO data, before the TLS stack sees it)
+	// and decides once which tls.Config the connection uses and whether its
+	// transport parameters offer DATAGRAM frames (patch 10). It replaces
+	// GetConfigForClient's tls.Config choice for that connection. An error
+	// closes the connection with CONNECTION_REFUSED. It runs on the
+	// connection's run loop: it must be fast and must not block. Ignored by
+	// clients.
+	ServerHelloTap func(info *ClientInfo, hello []byte) (ServerHelloDecision, error)
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -261,6 +270,16 @@ type ClientInfo struct {
 
 // Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
 type ClientTLSDriver = handshake.TLSDriver
+
+// Cuven: ServerHelloDecision is what Config.ServerHelloTap chose (patch 10).
+type ServerHelloDecision struct {
+	// TLSConfig is the server configuration of the connection; nil keeps
+	// the listener's.
+	TLSConfig *tls.Config
+	// NoDatagrams omits max_datagram_frame_size from the server's transport
+	// parameters (an identity that does not offer datagrams).
+	NoDatagrams bool
+}
 
 // Cuven: InitialLayout lays out the CRYPTO data of one client Initial packet
 // (Config.InitialLayout, patch 9).

@@ -365,6 +365,15 @@ var newConnection = func(
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveServer)
 	}
+	// Cuven: patch 10, the ClientHello tap.
+	var tap func([]byte) (*tls.Config, bool, error)
+	if hook := conf.ServerHelloTap; hook != nil {
+		info := &ClientInfo{RemoteAddr: conn.RemoteAddr(), AddrVerified: clientAddressValidated}
+		tap = func(hello []byte) (*tls.Config, bool, error) {
+			d, err := hook(info, hello)
+			return d.TLSConfig, d.NoDatagrams, err
+		}
+	}
 	cs := handshake.NewCryptoSetupServer(
 		clientDestConnID,
 		conn.LocalAddr(),
@@ -376,6 +385,7 @@ var newConnection = func(
 		s.qlogger,
 		logger,
 		s.version,
+		tap,
 	)
 	s.cryptoStreamHandler = cs
 	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)

@@ -94,7 +94,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 7 | client TLS driver | X2 | landed |
 | 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
 | 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | landed |
-| 10 | server CRYPTO tap | X2 | reserved |
+| 10 | server CRYPTO tap | X2 | landed |
 | 11 | PacketSizePolicy | X2 | landed |
 | 12 | careful resume | X2 | reserved |
 | 13 | choreography (was "9b") | X2 | landed |

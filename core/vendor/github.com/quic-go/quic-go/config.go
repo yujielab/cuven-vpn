@@ -136,6 +136,7 @@ func populateConfig(config *Config) *Config {
 		InitialDestinationConnectionIDLength: config.InitialDestinationConnectionIDLength, // Cuven: see Config.
 		InitialLayout:                        config.InitialLayout,                        // Cuven: see Config.
 		HandshakeSizePolicy:                  config.HandshakeSizePolicy,                  // Cuven: see Config.
+		ServerHelloTap:                       config.ServerHelloTap,                       // Cuven: see Config.
 		InitialPacketSize:                    config.InitialPacketSize,
 		DisablePathMTUDiscovery:              config.DisablePathMTUDiscovery,
 		EnableStreamResetPartialDelivery:     config.EnableStreamResetPartialDelivery,
