@@ -104,6 +104,13 @@ resumed (for example because the container was replaced), re-queue its items wit
     - The handoff's rebindBlock wording is wrong.
   - Lead decision for the shield/dns composition: one model, composerOf(e). shield's SetShield goes through composerOf(e).setInner, and shield.SetResolver is dropped. The Steerer/Steering signatures need an adapter in core/mobile. Keep both director.go fields at merge.
 
+- decide bf863f7 (new READY): N8 kind_shaper v2, channel.cvch at bounds 2.
+  - Its question: which shaping mode returns shaping.NewProvable()?
+  - Lead answer, to send on resume:
+    - Replace mode 1, as DESIGN12 U1 stage 1 says ('replaces the v1 network inside 报文大小整形（实验性）'). The tables carry a proof that the v1 network lacks.
+    - The mode stays 实验性, with the unmet best-guess gate (0.463 > 0.43) stated in the copy.
+    - Wire it after W1's FLOOR merges, and fail the connection if even the built-in tables fail.
+
 ## Not in git
 
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
