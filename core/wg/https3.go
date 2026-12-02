@@ -22,10 +22,12 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
+	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
 // datagramLimitLifetime is how long a learned QUIC datagram limit is kept
@@ -45,6 +47,22 @@ const (
 	quicReceiveQueue = 1024
 )
 
+// personaCaches resume the HTTP/3 carrier's QUIC persona handshake (uTLS,
+// or cuventls in stage B), in memory only. They are kept apart from the TCP
+// carrier's uTLS cache so TCP and QUIC tickets are never offered on each
+// other's carrier.
+type personaCaches struct {
+	utls   utls.ClientSessionCache
+	stageB cuventls.ClientSessionCache
+}
+
+func newPersonaCaches() personaCaches {
+	return personaCaches{
+		utls:   utls.NewLRUClientSessionCache(sessionCacheSize),
+		stageB: cuventls.NewLRUClientSessionCache(sessionCacheSize),
+	}
+}
+
 type https3Options struct {
 	endpoint   netip.AddrPort
 	authority  string
@@ -63,7 +81,10 @@ type https3Options struct {
 	// on reconnects; both are shared per profile and may be nil.
 	sessionCache tls.ClientSessionCache
 	tokenStore   quic.TokenStore
-	client       cuventransport.ClientFeatures
+	// persona resumes the QUIC persona's handshake; per profile, its
+	// caches may be nil.
+	persona personaCaches
+	client  cuventransport.ClientFeatures
 }
 
 // https3Pending is a QUIC connection after phase 1 (handshake and the
@@ -139,7 +160,10 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
 	// to a stock QUIC handshake; the TCP carrier remains.
-	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{RootCAs: opts.roots, PinError: errCertificatePin, Resume: true})
+	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{
+		RootCAs: opts.roots, PinError: errCertificatePin,
+		SessionCache: opts.persona.utls, StageBCache: opts.persona.stageB,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
 	}

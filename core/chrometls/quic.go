@@ -27,15 +27,14 @@ import (
 // TransportParameterProgram and the windows (ApplyQUICWindows) from one
 // persona, or none of them.
 type QUICOptions struct {
-	RootCAs      *x509.CertPool          // nil: system roots; ignored with Pin
-	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
-	SessionCache utls.ClientSessionCache // nil: no resumption (see Resume)
-	Persona      *persona.Spec           // nil: the built-in
-	// Resume, with SessionCache nil, resumes from a process-wide in-memory
-	// cache scoped to this relay's pin (or roots and name): only the tunnel
-	// carrier sets it, so enrollment and speed test sessions are never
-	// linked to it, as on the stock path.
-	Resume bool
+	RootCAs *x509.CertPool // nil: system roots; ignored with Pin
+	Pin     []byte         // SHA-256 of the leaf DER; when set it alone authenticates
+	// SessionCache resumes uTLS sessions; nil: no resumption. Only the
+	// tunnel carrier passes one (its profile's, never persisted), so
+	// enrollment and speed test sessions are never linked to it, as on the
+	// stock path. ActiveQUICConfig scopes it to the relay's pin.
+	SessionCache utls.ClientSessionCache
+	Persona      *persona.Spec // nil: the built-in
 	// StageB runs the handshake on cuventls instead of uTLS (experimental);
 	// StageBCache is its session cache (nil: no resumption).
 	StageB      bool
@@ -524,10 +523,6 @@ func InitialLayoutFor(in persona.Initial, random func([]byte)) func(int) quic.In
 		return l
 	}
 }
-
-// newSessionCache is the in-memory uTLS session cache of persona QUIC
-// carriers: never persisted, bounded.
-func newSessionCache() utls.ClientSessionCache { return utls.NewLRUClientSessionCache(32) }
 
 // scopedCache keys a shared cache by a scope as well as uTLS's key (the
 // server name), so relays that share a name never share tickets.

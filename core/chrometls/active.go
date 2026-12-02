@@ -14,12 +14,10 @@ import (
 // (DESIGN14 P2) or as 实验性. While it is off, the HTTP/3 carrier, enrollment
 // and the speed test handshake exactly as before.
 var (
-	active  atomic.Pointer[persona.Spec]
-	quicOn  atomic.Bool
-	quicTLS = newSessionCache()
+	active atomic.Pointer[persona.Spec]
+	quicOn atomic.Bool
 	// stageB selects cuventls for the QUIC persona (off: uTLS).
-	stageB    atomic.Bool
-	stageBTLS = cuventls.NewLRUClientSessionCache(32)
+	stageB atomic.Bool
 )
 
 // SetQUICStageB makes the QUIC persona run on Cuven's own TLS stack
@@ -68,14 +66,16 @@ func ActiveQUICConfig(base *quic.Config, pin []byte, o QUICOptions) (c *quic.Con
 	}
 	o.Pin = pin
 	o.Persona = p
-	if o.SessionCache == nil && o.Resume {
-		o.SessionCache = scopedCache{inner: quicTLS, scope: pinScope(pin)}
+	if o.SessionCache != nil {
+		o.SessionCache = scopedCache{inner: o.SessionCache, scope: pinScope(pin)}
 	}
 	if stageB.Load() {
 		o.StageB = true
-		if o.StageBCache == nil && o.Resume {
-			o.StageBCache = scopedStageBCache{inner: stageBTLS, scope: pinScope(pin)}
+		if o.StageBCache != nil {
+			o.StageBCache = scopedStageBCache{inner: o.StageBCache, scope: pinScope(pin)}
 		}
+	} else {
+		o.StageBCache = nil
 	}
 	c, err = QUICPersonaConfig(base, o)
 	if err != nil {
