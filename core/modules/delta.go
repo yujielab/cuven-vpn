@@ -22,7 +22,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sort"
 	"sync"
 )
@@ -355,36 +354,57 @@ func rawForm(p *Package) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// fromRawForm rebuilds a package container (EncodePackage's bytes) from its raw form.
-func fromRawForm(raw []byte) ([]byte, error) {
+// maxRawHeader bounds the JSON header of a raw form: the manifest and up to maxCases cases.
+const maxRawHeader = 1 << 20
+
+// payloadLimit is the most payload a package of module id may carry: its extension cap for a module the extension
+// uses, MaxPackageSize otherwise.
+func payloadLimit(id string) int {
+	if s, ok := slots[id]; ok && s.site != SiteApp {
+		return s.capKiB << 10
+	}
+	return MaxPackageSize
+}
+
+// fromRawForm rebuilds a package container (EncodePackage's bytes) from its raw form. It refuses, before building
+// anything, a payload above the module's limit or above budget bytes.
+func fromRawForm(raw []byte, budget int) (string, []byte, error) {
 	r := deltaReader{data: raw}
-	header, ok := r.bytes(MaxPackageSize)
+	header, ok := r.bytes(maxRawHeader)
 	if !ok {
-		return nil, ErrFormat.with("模块包")
+		return "", nil, ErrFormat.with("模块包")
 	}
 	var h rawHeader
 	if err := decodeStrict(header, &h); err != nil || len(h.Files) > maxPackageFiles {
-		return nil, ErrFormat.with("模块包")
+		return "", nil, ErrFormat.with("模块包")
+	}
+	total := 0
+	for _, f := range h.Files {
+		if f.Size < 0 || f.Size > len(r.data)-r.pos-total {
+			return "", nil, ErrFormat.with("模块包")
+		}
+		total += f.Size
+	}
+	if total > payloadLimit(h.Manifest.ID) || total > budget {
+		return h.Manifest.ID, nil, ErrTooLarge.with("隧道扩展的模块上限")
 	}
 	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: h.Manifest, Cases: h.Cases}
 	if p.Cases == nil {
 		p.Cases = []Case{}
 	}
 	for _, f := range h.Files {
-		if f.Size < 0 || f.Size > len(r.data)-r.pos {
-			return nil, ErrFormat.with("模块包")
-		}
-		data := slices.Clone(r.data[r.pos : r.pos+f.Size])
+		data := r.data[r.pos : r.pos+f.Size : r.pos+f.Size]
 		r.pos += f.Size
 		p.Files = append(p.Files, File{Name: f.Name, SHA256: sha256Hex(data), Data: data})
 	}
 	if r.more() {
-		return nil, ErrFormat.with("模块包")
+		return h.Manifest.ID, nil, ErrFormat.with("模块包")
 	}
 	if err := p.check(); err != nil {
-		return nil, err
+		return h.Manifest.ID, nil, err
 	}
-	return EncodePackage(p)
+	container, err := EncodePackage(p)
+	return h.Manifest.ID, container, err
 }
 
 // errNotCanonical: the package is not in EncodePackage's layout, so its raw form does not rebuild the same bytes.
@@ -400,7 +420,7 @@ func packageRaw(container []byte) (*Package, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	again, err := fromRawForm(raw)
+	_, again, err := fromRawForm(raw, MaxPackageSize)
 	if err != nil || !bytes.Equal(again, container) {
 		return nil, nil, errNotCanonical
 	}
@@ -431,8 +451,14 @@ func MakePackageDelta(container []byte) ([]byte, error) {
 
 // ApplyPackageDelta rebuilds an encoded package from a CVPD1 delta and its module's built-in payload, and checks
 // the result against the container digest the delta names. It returns the module id with the package. The caller
-// still verifies the package against a signed index.
+// still verifies the package against a signed index. The result's payload is bounded by the module's extension cap.
 func ApplyPackageDelta(delta []byte) (string, []byte, error) {
+	return applyPackageDelta(delta, MaxPackageSize)
+}
+
+// applyPackageDelta is ApplyPackageDelta with a payload budget: the delta may not produce more than the module's
+// cap or budget bytes of payload, checked before the result is allocated.
+func applyPackageDelta(delta []byte, budget int) (string, []byte, error) {
 	r := deltaReader{data: delta}
 	if !r.magic(packageDeltaMagic) {
 		return "", nil, ErrDelta.with("格式")
@@ -449,11 +475,12 @@ func ApplyPackageDelta(delta []byte) (string, []byte, error) {
 	if !ok {
 		return string(id), nil, ErrDelta.with("这个模块不支持增量更新")
 	}
-	raw, err := ApplyDelta(base, r.data[r.pos:], MaxDeltaOutput)
+	limit := min(payloadLimit(string(id)), budget)
+	raw, err := ApplyDelta(base, r.data[r.pos:], min(limit+maxRawHeader, MaxDeltaOutput))
 	if err != nil {
 		return string(id), nil, err
 	}
-	container, err := fromRawForm(raw)
+	_, container, err := fromRawForm(raw, limit)
 	if err != nil {
 		return string(id), nil, err
 	}

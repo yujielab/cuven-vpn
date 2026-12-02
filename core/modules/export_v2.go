@@ -6,8 +6,10 @@ package modules
 //
 //   - CVMX2, a binary container: a small header, then one DEFLATE stream of length-prefixed indexes, signatures and
 //     packages. A package travels in its raw form (files as raw bytes, no base64), as a delta against its module's
-//     built-in payload when that is smaller (delta.go), or, for a package not in the stable layout, as its exact
-//     bytes. Inflation is capped before anything is allocated.
+//     built-in payload when the module registered one (delta.go; none does yet: tracker-core will) and the delta is
+//     smaller, or, for a package not in the stable layout, as its exact bytes. The inflated body grows only with
+//     what the stream really holds, up to the announced size; each package's payload is checked against its module
+//     cap and the remaining total before it is rebuilt.
 //   - Chunking for the keychain: the app cuts the container into 16 KiB chunks and writes them to the A or B slot
 //     with a manifest (TransferManifest) holding every chunk's SHA-256, the total SHA-256, the size, a generation and
 //     the index seq. The extension hands the chunks to a Receiver one at a time; the container exists once, in Go.
@@ -26,6 +28,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -50,20 +53,27 @@ const (
 	formExact = 2 // the package's bytes as signed
 )
 
+// extensionTotalInflated is ExtensionTotalInflated; tests lower it.
+var extensionTotalInflated = ExtensionTotalInflated
+
 // IsContainerV2 reports whether data is a CVMX2 container rather than a v1 JSON blob.
 func IsContainerV2(data []byte) bool { return bytes.HasPrefix(data, []byte(ContainerV2Magic)) }
 
 // ExportV2 returns the CVMX2 container for the tunnel extension: the same modules as Export (every active module
-// the extension uses, with the signed index that lists it), each in its smallest form. It refuses with ErrTooLarge
-// when a module exceeds its extension cap or the container exceeds the extension totals.
+// the extension uses, with the signed index that lists it), each in its smallest form. A module above its extension
+// cap, or one that would take the container past the inflated total, is left out, so the extension uses its
+// built-in version and the others still arrive (Activate refuses such versions; this covers ones activated before
+// the caps). It refuses with ErrTooLarge only when the compressed container exceeds its total.
 func (r *Registry) ExportV2() ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.exportV2(r.live)
+	data, _, err := r.exportV2(r.live)
+	return data, err
 }
 
-// exportV2 builds the container for live. r.mu is held.
-func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, error) {
+// exportV2 builds the container for live and returns the ids it left out. r.mu is held.
+func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, []string, error) {
+	var skipped []string
 	var indexes []exportIndex
 	type entry struct {
 		form  byte
@@ -79,6 +89,11 @@ func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, error) {
 		if !definitions[id].extension || lm.status != StatusActive || lm.raw == nil {
 			continue
 		}
+		form, data, size, err := smallestForm(lm.raw.container)
+		if err != nil || checkModuleCap(id, size) != nil || inflated+size > extensionTotalInflated {
+			skipped = append(skipped, id)
+			continue
+		}
 		position, ok := positions[lm.raw.seq]
 		if !ok {
 			position = len(indexes)
@@ -86,18 +101,8 @@ func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, error) {
 			indexes = append(indexes, exportIndex{Index: lm.raw.index, Sig: lm.raw.sig})
 		}
 		seq = max(seq, lm.raw.seq)
-		form, data, size, err := smallestForm(lm.raw.container)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkModuleCap(id, size); err != nil {
-			return nil, err
-		}
 		inflated += size
 		packages = append(packages, entry{form, position, data})
-	}
-	if inflated > ExtensionTotalInflated {
-		return nil, ErrTooLarge.with("隧道扩展的模块总量")
 	}
 	var body bytes.Buffer
 	writeUvarint(&body, uint64(len(indexes)))
@@ -115,7 +120,7 @@ func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, error) {
 		body.Write(p.data)
 	}
 	if body.Len() > maxBody {
-		return nil, ErrTooLarge.with("隧道扩展的模块总量")
+		return nil, skipped, ErrTooLarge.with("隧道扩展的模块总量")
 	}
 	var out bytes.Buffer
 	out.WriteString(ContainerV2Magic)
@@ -128,9 +133,9 @@ func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, error) {
 	w.Write(body.Bytes())
 	w.Close()
 	if out.Len() > ExtensionTotalCompressed {
-		return nil, ErrTooLarge.with("隧道扩展的模块总量")
+		return nil, skipped, ErrTooLarge.with("隧道扩展的模块总量")
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), skipped, nil
 }
 
 // smallestForm returns the form a package travels in, its bytes and its inflated payload size (the sum of its
@@ -171,19 +176,30 @@ func checkModuleCap(id string, size int) error {
 }
 
 // fitsExtension reports whether the extension can carry lm as module id next to the other modules in use: its own
-// cap and the totals. ModulesActivate calls it, so an activation never produces an export the extension refuses.
-// r.mu is held.
+// cap and the totals. ModulesActivate calls it, so an activated version always reaches the extension. Another
+// module already left out of the export (above its cap) does not block this one. r.mu is held.
 func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 	if !definitions[id].extension {
 		return nil
+	}
+	if _, _, size, err := smallestForm(lm.raw.container); err != nil {
+		return err
+	} else if err := checkModuleCap(id, size); err != nil {
+		return err
 	}
 	live := make(map[string]*liveModule, len(r.live))
 	for k, v := range r.live {
 		live[k] = v
 	}
 	live[id] = lm
-	_, err := r.exportV2(live)
-	return err
+	_, skipped, err := r.exportV2(live)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(skipped, id) {
+		return ErrTooLarge.with("隧道扩展的模块总量")
+	}
+	return nil
 }
 
 // importV2 is Import for a CVMX2 container. r.mu is not held.
@@ -264,19 +280,21 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 	if size > maxBody {
 		return nil, ErrTooLarge.with("模块数据")
 	}
-	body := make([]byte, size)
+	// The body grows with what actually inflates, never past the announced size plus one byte, so neither a lying
+	// header nor an inflation bomb allocates more than the stream really holds, up to the cap.
 	// bytes.Reader is an io.ByteReader, so flate reads no byte past the end of its stream.
 	compressed := bytes.NewReader(data[containerHeader:])
 	zr := flate.NewReader(compressed)
-	if _, err := io.ReadFull(zr, body); err != nil {
+	var inflatedBody bytes.Buffer
+	if _, err := inflatedBody.ReadFrom(io.LimitReader(zr, int64(size)+1)); err != nil {
 		return nil, refuse
 	}
-	// The stream must end exactly here: no extra inflated byte (an inflation bomb stops at the cap) and nothing
-	// after the DEFLATE stream.
+	// The stream must end exactly at the announced size, with nothing after the DEFLATE stream.
 	var extra [1]byte
-	if n, err := zr.Read(extra[:]); n != 0 || err != io.EOF || compressed.Len() != 0 {
+	if n, err := zr.Read(extra[:]); inflatedBody.Len() != int(size) || n != 0 || err != io.EOF || compressed.Len() != 0 {
 		return nil, refuse
 	}
+	body := inflatedBody.Bytes()
 	r := deltaReader{data: body}
 	count, ok := r.uvarint()
 	if !ok || count > MaxIndexEntries {
@@ -305,13 +323,14 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 			return nil, refuse
 		}
 		p := containerPackage{sp: signedPackage{index: indexes[position].Index, sig: indexes[position].Sig}}
+		budget := extensionTotalInflated - inflated
 		var container []byte
 		var err error
 		switch form {
 		case formRaw:
-			container, err = fromRawForm(blob)
+			p.id, container, err = fromRawForm(blob, budget)
 		case formDelta:
-			p.id, container, err = ApplyPackageDelta(blob)
+			p.id, container, err = applyPackageDelta(blob, budget)
 		case formExact:
 			container = bytes.Clone(blob)
 		default:
@@ -321,17 +340,21 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 			var pkg *Package
 			if pkg, err = ParsePackage(container); err == nil {
 				p.id, p.size = pkg.Manifest.ID, payloadSize(pkg)
-				inflated += p.size
+				if err = checkModuleCap(p.id, p.size); err == nil && p.size > budget {
+					err = ErrTooLarge.with("隧道扩展的模块总量")
+				}
 			}
+		}
+		if err == nil {
+			inflated += p.size
+		} else {
+			container = nil
 		}
 		p.sp.container, p.err = container, err
 		out = append(out, p)
 	}
 	if r.more() {
 		return nil, refuse
-	}
-	if inflated > ExtensionTotalInflated {
-		return nil, ErrTooLarge.with("隧道扩展的模块总量")
 	}
 	return out, nil
 }

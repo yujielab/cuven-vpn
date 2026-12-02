@@ -8,7 +8,8 @@ the streaming calls in `core/mobile/modules.go`).
 ### What changed in Go (already compatible with today's Swift)
 
 - `ModulesExportForExtension` (`MobilemodulesExportForExtension` in the app) now returns a **CVMX2 container**
-  (binary, DEFLATE, packages as raw bytes or deltas). `ModulesImport` accepts both CVMX2 and the old v1 JSON. So
+  (binary, DEFLATE, packages as raw bytes; as deltas once a module registers a delta base, see H-KTX-2). A module
+  above its extension cap is left out of the export (the extension uses its built-in), never the whole export. `ModulesImport` accepts both CVMX2 and the old v1 JSON. So
   today's single-item writer (`ModuleKeychainItem`, account `active`) keeps working unchanged until ModuleTransfer
   lands; it simply writes the smaller container.
 - New in the app binding (`mobilemodules`): `MobilemodulesTransferManifest(container, gen) -> String` (JSON).
@@ -56,7 +57,8 @@ A crash at any point leaves `head` naming a complete slot (the old one until ste
 ### Tests the app track owns (Linux XCTest, memory store)
 
 - E2 enumeration on the real `KeychainChunkStore` with a crash injected after every SecItem call (12 crash points ×
-  interleavings): 0 mixed imports, 0 needless fallbacks. The Go analogue is `TestTransferEnumeration`.
+  interleavings): 0 mixed imports, 0 needless fallbacks. Go has only an in-memory model of the protocol
+  (`TestTransferEnumeration`) and the Receiver's digest checks; E2 itself is the Swift test.
 - `removeAll` deletes `A.*`, `B.*`, `head`, `active`.
 - Device gate G10 (not runnable here): 1 MiB module, 100 activate/rollback/connect cycles, ≤ 50 ms import.
 
@@ -68,5 +70,8 @@ ModulesList already carries `reason`; 模型 rows should show 「隧道扩展启
 ## H-KTX-2 delta base for `tracker-core` (shield track, D13-MODULE, `core/modules/kind_tracker.go`)
 
 One line in the kind's `init`, after `register(...)`: `registerDeltaBase(TrackerCore, <func returning the built-in
-payload files by name>)`. Then a tracker-core update travels through the keychain (and can be published) as a
-CVPD1 delta of a few KB against built-in v1; the reconstructed package is still verified against the signed index.
+payload files by name>)`. Then a tracker-core update travels through the keychain as a CVPD1 delta of a few KB
+against built-in v1; the reconstructed package is still verified against the signed index. Publishing deltas for
+download (an index entry naming a delta file) is not built: it needs an `IndexEntry` field (decide track) and the
+app's updater; DESIGN13's "signed delta" is met indirectly — the delta's own digest is unsigned, but the rebuilt
+package must match the signed index entry, so a bad delta can only fall back to the built-in.

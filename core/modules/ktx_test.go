@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -138,6 +139,20 @@ func TestPackageDelta(t *testing.T) {
 	id, got, err := ApplyPackageDelta(delta)
 	if err != nil || id != ExemptionGuard || !bytes.Equal(got, container) {
 		t.Fatalf("delta digest equality: %v", err)
+	}
+	// A delta whose result names a payload far above the guard's 64 KiB cap is refused before the result exists.
+	base, _ := deltaBase(ExemptionGuard)
+	var huge bytes.Buffer
+	huge.WriteString(packageDeltaMagic)
+	writeUvarint(&huge, uint64(len(ExemptionGuard)))
+	huge.WriteString(ExemptionGuard)
+	huge.Write(make([]byte, 32))
+	target := append([]byte{0x40}, []byte(`{"manifest":{"id":"exemption-guard"},"files":[{"name":"stun.txt","size":8000000}],"cases":[]}`)...)
+	target[0] = byte(len(target) - 1)
+	target = append(target, make([]byte, 8_000_000)...)
+	huge.Write(MakeDelta(base, target))
+	if _, _, err := ApplyPackageDelta(huge.Bytes()); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a delta above the module cap: %v", err)
 	}
 	// A module without a base, and a package not in the stable layout, have no delta.
 	if _, err := MakePackageDelta(pub.add(Throttle, 2, throttleFiles(t, nil), nil)); err == nil {
@@ -308,20 +323,42 @@ func TestInflationBomb(t *testing.T) {
 	if _, err := decodeContainerV2(c.Bytes()); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("oversized header: %v", err)
 	}
-	// A stream that inflates past what the header announces stops at the header's length.
-	c.Reset()
-	c.WriteString(ContainerV2Magic)
-	c.WriteByte(0)
-	binary.BigEndian.PutUint32(fixed[8:], 1000)
-	c.Write(fixed[:])
-	w, _ := flate.NewWriter(&c, flate.BestCompression)
-	w.Write(make([]byte, 64<<20))
-	w.Close()
-	if c.Len() > ExtensionTotalCompressed {
-		t.Fatalf("bomb is %d bytes", c.Len())
+	// A valid empty body ("no indexes, no packages") followed by more inflated bytes than the header announces, and
+	// one shorter than it announces: both refused.
+	container := func(announced uint32, body []byte) []byte {
+		var c bytes.Buffer
+		c.WriteString(ContainerV2Magic)
+		c.WriteByte(0)
+		var fixed [12]byte
+		binary.BigEndian.PutUint32(fixed[8:], announced)
+		c.Write(fixed[:])
+		w, _ := flate.NewWriter(&c, flate.BestCompression)
+		w.Write(body)
+		w.Close()
+		return c.Bytes()
 	}
-	if _, err := decodeContainerV2(c.Bytes()); err == nil {
-		t.Fatal("bomb accepted")
+	if _, err := decodeContainerV2(container(2, []byte{0, 0})); err != nil {
+		t.Fatalf("the empty container: %v", err)
+	}
+	bomb := container(2, append([]byte{0, 0}, make([]byte, 64<<20)...))
+	if len(bomb) > ExtensionTotalCompressed {
+		t.Fatalf("bomb is %d bytes", len(bomb))
+	}
+	for name, bad := range map[string][]byte{"bomb": bomb, "short": container(1000, []byte{0, 0})} {
+		if _, err := decodeContainerV2(bad); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	// A header announcing the largest body over a tiny stream allocates about what the stream holds.
+	lying := container(maxBody, []byte{0, 0})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range 10 {
+		decodeContainerV2(lying)
+	}
+	runtime.ReadMemStats(&after)
+	if per := (after.TotalAlloc - before.TotalAlloc) / 10; per > 256<<10 {
+		t.Fatalf("a lying header cost %d bytes per decode", per)
 	}
 	// Larger than the compressed total: refused unread.
 	if _, err := decodeContainerV2(make([]byte, ExtensionTotalCompressed+1)); !errors.Is(err, ErrTooLarge) {
@@ -344,7 +381,7 @@ func TestExtensionCaps(t *testing.T) {
 	big := throttleFiles(t, nil)
 	big["params.json"] = append(bytes.TrimRight(big["params.json"], "\n}"), []byte(strings.Repeat(" ", 40<<10)+"}\n")...)
 	if _, err := loadThrottle(big); err != nil {
-		t.Skipf("throttle parameters cannot be padded: %v", err)
+		t.Fatalf("throttle parameters cannot be padded: %v", err)
 	}
 	pub.add(Throttle, 2, big, nil)
 	r := openRegistry(t, pub)
@@ -408,6 +445,30 @@ func TestTransferChunks(t *testing.T) {
 	if _, err := rc.Container(); err == nil {
 		t.Fatal("an empty transfer returned a container")
 	}
+	// Several chunks: a missing one and two swapped ones are refused.
+	long := bytes.Repeat([]byte("0123456789"), 4*TransferChunk/10)
+	lm, _ := NewTransferManifest(long, 4)
+	le, _ := EncodeTransferManifest(lm)
+	chunks := [][]byte{long[:TransferChunk], long[TransferChunk : 2*TransferChunk], long[2*TransferChunk : 3*TransferChunk], long[3*TransferChunk:]}
+	rc, _ = NewReceiver(le)
+	if rc.Add(chunks[0]) != nil || rc.Add(chunks[2]) == nil {
+		t.Fatal("a missing chunk was not noticed")
+	}
+	distinct := bytes.Clone(long)
+	distinct[TransferChunk] = 'x'
+	dm, _ := NewTransferManifest(distinct, 5)
+	de, _ := EncodeTransferManifest(dm)
+	rc, _ = NewReceiver(de)
+	if rc.Add(distinct[:TransferChunk]) != nil || rc.Add(distinct[2*TransferChunk:3*TransferChunk]) == nil {
+		t.Fatal("a reordered chunk was accepted")
+	}
+	rc, _ = NewReceiver(le)
+	for _, c := range chunks[:3] {
+		rc.Add(c)
+	}
+	if _, err := rc.Container(); err == nil {
+		t.Fatal("a transfer without its last chunk returned a container")
+	}
 	// Manifests out of bounds.
 	for name, bad := range map[string]func(*TransferManifest){
 		"size":    func(m *TransferManifest) { m.Size = ExtensionTotalCompressed + 1 },
@@ -457,9 +518,10 @@ func TestImportUnavailable(t *testing.T) {
 	}
 }
 
-// TestTransferEnumeration is DESIGN13's E2 in Go: a writer fills the inactive slot chunk by chunk, writes its
-// manifest and flips head, while a reader starts at every step of every write. Whatever it reads is either the old
-// container, the new one, or a refusal followed by a retry from head that succeeds; never a mixed container.
+// TestTransferEnumeration models the A/B protocol of the handoff in memory (it is not DESIGN13's E2, which runs on
+// the real KeychainChunkStore in Swift): a writer fills the inactive slot chunk by chunk, writes its manifest and
+// flips head; a reader that starts at any step of the write reads the old container or the new one, never a mixed
+// one, and a slot read half-written under the old manifest is refused by the chunk digests.
 func TestTransferEnumeration(t *testing.T) {
 	old := bytes.Repeat([]byte("old!"), 9000)   // 3 chunks
 	next := bytes.Repeat([]byte("new?"), 13000) // 4 chunks
@@ -535,6 +597,21 @@ func TestTransferEnumeration(t *testing.T) {
 }
 
 func FuzzDelta(f *testing.F) {
+	// A guard base, so that package deltas reach fromRawForm and the caps.
+	guardBase := map[string][]byte{"resolvers.txt": []byte("dns.example\n"), "stun.txt": []byte("stun.example\n")}
+	registerDeltaBase(ExemptionGuard, func() map[string][]byte { return guardBase })
+	f.Cleanup(func() {
+		deltaBasesMu.Lock()
+		delete(deltaBases, ExemptionGuard)
+		deltaBasesMu.Unlock()
+	})
+	var seed bytes.Buffer
+	seed.WriteString(packageDeltaMagic)
+	writeUvarint(&seed, uint64(len(ExemptionGuard)))
+	seed.WriteString(ExemptionGuard)
+	seed.Write(make([]byte, 32))
+	seed.Write(MakeDelta(baseForm(guardBase), []byte("\x02{}")))
+	f.Add(seed.Bytes())
 	base := bytes.Repeat([]byte("cuven-ktx-base-0123456789"), 40)
 	f.Add(MakeDelta(base, base))
 	f.Add(MakeDelta(base, append(bytes.Clone(base[:100]), "inserted"...)))
@@ -618,5 +695,56 @@ func BenchmarkImportV1(b *testing.B) {
 		if err := extension.Import(blob); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// The inflated total: an export leaves out what does not fit (later modules in order), the others still arrive;
+// Activate refuses a version that would not fit; the extension refuses a container whose packages exceed it.
+func TestExtensionTotals(t *testing.T) {
+	resetConsumers(t)
+	pub, app := fourModules(t, false)
+	full, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := extensionTotalInflated
+	t.Cleanup(func() { extensionTotalInflated = saved })
+	sizes := map[string]int{}
+	for _, id := range []string{Shaper, ExemptionGuard, Throttle} {
+		_, _, size, err := smallestForm(pub.packages[packageName(id, 2)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes[id] = size
+	}
+	// Room for the shaper and the guard, not the throttle parameters.
+	extensionTotalInflated = sizes[Shaper] + sizes[ExemptionGuard] + sizes[Throttle] - 1
+	small, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension, err := importAll(t, pub, small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := extension.List()
+	if list[0].Status != StatusActive || list[2].Status != StatusActive || list[3].Status != StatusBuiltin {
+		t.Fatalf("after a partial export: %+v %+v %+v", list[0], list[2], list[3])
+	}
+	// The full container no longer fits: the throttle package is refused, the others are in use.
+	extension, err = importAll(t, pub, full)
+	if err == nil {
+		t.Fatal("a container above the total was accepted")
+	}
+	list = extension.List()
+	if list[3].Status != StatusFallback || list[3].Reason != ErrTooLarge.Code || list[0].Status != StatusActive {
+		t.Fatalf("after a container above the total: %+v %+v", list[3], list[0])
+	}
+	// Activation of a version that would not fit is refused.
+	app.mu.Lock()
+	err = app.fitsExtension(Throttle, app.live[Throttle])
+	app.mu.Unlock()
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("fitsExtension above the total: %v", err)
 	}
 }
