@@ -33,6 +33,17 @@ Config JSON:
   2606:4700:4700::1001); 9.9.9.9 → `https://dns.quad9.net/dns-query` (9.9.9.9, 149.112.112.112, 2620:fe::fe,
   2620:fe::9); 8.8.8.8 → `https://dns.google/dns-query` (8.8.8.8, 8.8.4.4, 2001:4860:4860::8888,
   2001:4860:4860::8844).
+- Optional, each off unless set (all 实验性 rows on 实验性功能 except the probe):
+  - `probeKey` (base64 of the mailbox key K) + `probeZone` (chosen by G12): the authenticated 「DNS 路径自检」. The app
+    asks TXT `hex(nonce‖tag).ns.zone` through the system resolver and checks the TXT answer; derivation and a test
+    vector in `core/resolver/probe.go` / `probe_test.go` (`TestProbeVector`, cross-checked in Python).
+  - `rebindBlock`: 「局域网重绑定防护」 blocks instead of only counting (标准 with LAN allowed only; refused otherwise).
+  - `steer`: 「让应用的 DNS 也经过拦截」 (C8). It arms only after the probe passed this session; any path change
+    disarms it.
+  - `discover`: 标准 with a custom plain server: RFC 9462 verified discovery inside the tunnel; `dnsPath` becomes
+    `core-doh` once a designation passes.
+  - `spread`: `[{"doh","bootstrap"}, …]` up to three more presets for 「分散解析」 (not 高安全模式).
+  - `accept`: C10 接收即丢弃 for entries tracker-core flags `ack:true` (not 高安全模式).
 - `r4`: one random address 198.19.255.R per session (R 1–254, not the 例外网络 resolver's). `r6`: in the tunnel's ULA
   prefix, not the device's own address.
 
@@ -62,6 +73,9 @@ LatencyP50Ms,LatencyP95Ms},"shadow":{Compared,Agreed,RCodeDiffer,TypeDiffer,Syst
 WarmP50Ms,WarmP95Ms,ColdP50Ms,ColdCount},"doh":{Exchanges,Failures,Dials,DialFailures,Resumed,Retries},
 "stack":{Sent,Diverted,OutputErrors}}` — integers and fixed words only, never a name or an address.
 
+New counts in `StatsJSON`: `resolver.Probes`, `resolver.Rebind`, `resolver.Adopted`, and `steering`
+(`{State: 0 armed, 1 off, 2 unproven, 3 valve; RefusedPort, RefusedName, Valve}`).
+
 ## 4. UI (诊断, copy in Chinese)
 
 - 诊断 › 「解析对比」 (RS1, only while the shadow runs): 「对比 N 次，一致 x%」, 「加密解析额外耗时：中位 +a 毫秒，
@@ -70,6 +84,10 @@ WarmP50Ms,WarmP95Ms,ColdP50Ms,ColdCount},"doh":{Exchanges,Failures,Dials,DialFai
 - 「本次连接」 card: 「DNS：加密（经隧道）」 for `core-doh`; 「DNS：明文（经隧道，加密失败时的后备）」 when
   `Fallback` > 0 in 标准; 「DNS：系统加密」 for `os-doh`.
 - 实验性功能 row 「加密解析对比（实验性）」 = RS1 in 标准.
+- 实验性功能 rows: 「局域网重绑定防护（实验性）」 (footnote: 「公共域名只解析到局域网地址时不予解析；路由器管理页等常见
+  名称除外」), 「让应用的 DNS 也经过拦截（实验性）」 (status line from `steering.State`: 已启用 / 等待自检 / 已自动停用),
+  「分散解析（实验性）」 (「每家服务商只看到约 1/k 的域名」), 「对少数明文统计地址回复“已收到”（实验性）」.
+- 隐私报告: 「局域网重绑定 N 次」 from `resolver.Rebind`.
 
 ## 5. Not run here (device gates)
 
