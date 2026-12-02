@@ -217,6 +217,8 @@ func TestConfigValidation(t *testing.T) {
 		{"UDP with HTTPS/3", func(c *Config) { c.HTTPS3 = true; c.Carriers = []Carrier{CarrierUDP} }, 1280, "UDP carrier"},
 		{"no carriers", func(c *Config) { c.Carriers = []Carrier{} }, 1280, "at least one"},
 		{"unknown carrier", func(c *Config) { c.Carriers = []Carrier{CarrierNone} }, 1280, "unknown Cuven carrier"},
+		{"duplicate carrier", func(c *Config) { c.HTTPS3 = true; c.Carriers = []Carrier{CarrierTCP, CarrierHTTPS3, CarrierTCP} }, 1280, "listed twice"},
+		{"duplicate UDP carrier", func(c *Config) { c.Carriers = []Carrier{CarrierUDP, CarrierUDP} }, 1280, "listed twice"},
 		{"obfuscation level", func(c *Config) { c.Obfuscation = 3 }, 1280, "obfuscation"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

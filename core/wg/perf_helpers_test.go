@@ -634,6 +634,31 @@ type perfPath struct {
 	// Without it the client reaches the relay's sockets directly.
 	impaired bool
 	up, down perfImpair
+	// tcpUp and tcpDown, when set, replace up and down on the TCP proxy, so
+	// the HTTPS/3 and TCP carriers cross different paths.
+	tcpUp, tcpDown *perfImpair
+	// carriers, when set, is Config.Carriers instead of [carrier]; the
+	// tunnel must still start on carrier.
+	carriers []Carrier
+}
+
+func (p perfPath) carrierList() []Carrier {
+	if p.carriers != nil {
+		return p.carriers
+	}
+	return []Carrier{p.carrier}
+}
+
+// tcpImpairs returns the impairments of the TCP proxy.
+func (p perfPath) tcpImpairs() (up, down perfImpair) {
+	up, down = p.up, p.down
+	if p.tcpUp != nil {
+		up = *p.tcpUp
+	}
+	if p.tcpDown != nil {
+		down = *p.tcpDown
+	}
+	return up, down
 }
 
 func (p perfPath) name() string {
@@ -726,7 +751,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		PresharedKey:  base64.StdEncoding.EncodeToString(psk),
 		TransportKey:  base64.StdEncoding.EncodeToString(relayKey),
 		ServerName:    testServerName,
-		Carriers:      []Carrier{p.carrier},
+		Carriers:      p.carrierList(),
 		Obfuscation:   p.level,
 	}
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: env.server.addr, MaxPeersPerIP: 64}
@@ -757,7 +782,8 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 			}
 			frontUDP, frontTCP := itestListenPair(t)
 			env.fwd = perfForward(t, frontUDP, relayUDP.LocalAddr().(*net.UDPAddr).AddrPort(), p.up, p.down)
-			env.proxy = perfProxy(t, frontTCP, relayTCP.Addr().String(), p.up, p.down)
+			tcpUp, tcpDown := p.tcpImpairs()
+			env.proxy = perfProxy(t, frontTCP, relayTCP.Addr().String(), tcpUp, tcpDown)
 			endpoint = frontTCP.Addr().(*net.TCPAddr).AddrPort()
 		} else {
 			relayUDP, relayTCP = itestListenPair(t)
