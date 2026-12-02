@@ -368,6 +368,8 @@ type ShieldService struct {
 	Ack      bool           `json:"ack"`
 	Tier     string         `json:"tier,omitempty"`
 	Sources  []ShieldSource `json:"sources,omitempty"`
+	// Documented are a verified service's count-only names: shield names no source shows yet.
+	Documented []string `json:"documented,omitempty"`
 }
 
 // ShieldSource is one evidence page and the names it shows, in the shield's format.

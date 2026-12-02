@@ -193,3 +193,15 @@ to the hosts their sources name; nothing else is dropped; must-block and never-b
 Held (a promotion would drop names that are documented but unverified, losing even their counts): 1, 3, 20, 51,
 54, 55, 56, 57, 60, 61, 63, 79, 80, 87, 88, 94, 95, 98 — waiting for a decision (see the message to the lead); 2 is
 held because its zone googleadservices.com is on shield's must-block floor.
+
+### H-LAB-2 batch 2 patch
+
+`docs/roadmap/handoff/patches/tlab-shield-verified-batch2.patch` (`git am` on `claude/r16-shield` @ 9ba8e10): 21
+services become tier verified with their unverified names kept as `documented` (count-only): Google Analytics,
+Pinterest, Unity Ads, GrowingIO, Mixpanel (all 5 names verified), Amplitude, Segment, mParticle, Yandex Metrica,
+AppMetrica, FullStory, Simple Analytics, Parse.ly, Tealium, Criteo, Taboola, The Trade Desk, PubMatic, Magnite,
+Teads, ID5. shield/... tests pass. Held: 1 (its must-block zones doubleclick.net and googlesyndication.com are not
+named by a source, and must-block names stay blocking), 2 (lead decision: unchanged), 80 Adobe (promoting it would
+make edge.adobedc.net count-only, and shield's TestCNAMECloaking expects a chain into edge.adobedc.net to be
+blocked; Adobe's Web SDK CSP page names only the zone `*.adobedc.net`, which by the Lab's rule does not verify a
+host inside it).

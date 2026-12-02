@@ -79,7 +79,7 @@ func LintMap(m *ShieldMap, sc *ShieldCatalog, never []string) []string {
 				add("map service %d: %v", ms.ID, err)
 			}
 			inside := false
-			for _, suffix := range s.Suffixes {
+			for _, suffix := range append(append([]string(nil), s.Suffixes...), s.Documented...) {
 				if covers(suffix, n) {
 					inside = true
 				}
@@ -122,15 +122,16 @@ var shieldMustBlock = []string{
 
 // Promotion is what Promote changed in one service.
 type Promotion struct {
-	ID      uint16
-	Name    string
-	Names   []string // the verified names now blocked
-	Dropped []string // shield names no source shows, removed from the service
+	ID         uint16
+	Name       string
+	Names      []string // the verified names now blocked
+	Documented []string // shield names no source shows: kept, count-only
 }
 
 // Promote rewrites the shield's catalog.json (one service per line, as shield writes it) so that every mapped
-// service becomes tier verified with exactly its verified names, its sources and the first source as evidence. Other
-// lines are left byte for byte. It returns the new file and what changed.
+// service becomes tier verified: its verified names block (suffixes), every other name it had stays as a
+// count-only documented name, its sources are listed and the first is its evidence. Other lines are left byte for
+// byte. A must-block name (shield's floor) is never moved to documented. It returns the new file and what changed.
 func Promote(catalog []byte, m *ShieldMap) ([]byte, []Promotion, error) {
 	byID := map[uint16]*MappedService{}
 	for i := range m.Services {
@@ -153,15 +154,16 @@ func Promote(catalog []byte, m *ShieldMap) ([]byte, []Promotion, error) {
 		}
 		verified := ms.Verified()
 		p := Promotion{ID: s.ID, Name: s.Name, Names: verified}
-		for _, n := range s.Suffixes {
-			if !containsString(verified, n) {
+		for _, n := range append(append([]string(nil), s.Suffixes...), s.Documented...) {
+			if !containsString(verified, n) && !containsString(p.Documented, n) {
 				if containsString(shieldMustBlock, n) {
-					return nil, nil, fmt.Errorf("service %d: promotion would drop must-block %s", s.ID, n)
+					return nil, nil, fmt.Errorf("service %d: promotion would move must-block %s out of the blocking names", s.ID, n)
 				}
-				p.Dropped = append(p.Dropped, n)
+				p.Documented = append(p.Documented, n)
 			}
 		}
 		s.Suffixes = verified
+		s.Documented = p.Documented
 		s.Evidence = ms.Sources[0].URL
 		s.Tier = "verified"
 		s.Sources = nil

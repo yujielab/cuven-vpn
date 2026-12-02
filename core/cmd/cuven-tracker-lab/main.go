@@ -339,8 +339,8 @@ func promote(args []string) error {
 	}
 	for _, p := range done {
 		fmt.Printf("%d %s: verified %s", p.ID, p.Name, strings.Join(p.Names, " "))
-		if len(p.Dropped) > 0 {
-			fmt.Printf("; dropped %s", strings.Join(p.Dropped, " "))
+		if len(p.Documented) > 0 {
+			fmt.Printf("; documented %s", strings.Join(p.Documented, " "))
 		}
 		fmt.Println()
 	}
