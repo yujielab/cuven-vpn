@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"golang.zx2c4.com/wireguard/device"
 )
@@ -98,7 +99,7 @@ func perfHTTPS3Writer(tb testing.TB) (perfQueued, *perfDatagramSink) {
 	ctx, cancel := context.WithCancel(context.Background())
 	carrier := &https3Carrier{
 		writer: newDatagramLimiter(sink, 0),
-		queue:  newSendQueue(quicDataQueue, quicCoverQueue),
+		queue:  sendq.New(quicDataQueue, quicCoverQueue),
 		ctx:    ctx, cancel: cancel,
 	}
 	done := make(chan struct{})
@@ -246,7 +247,7 @@ func TestPerfAllocs(t *testing.T) {
 	m3, _ := perfManager(t, carrier)
 	r["manager_send_https3_queue"] = testing.AllocsPerRun(1000, func() {
 		m3.sendWireGuard([][]byte{message})
-		for carrier.carrier.queue.waiting() {
+		for carrier.carrier.queue.Waiting() {
 			runtime.Gosched()
 		}
 	})

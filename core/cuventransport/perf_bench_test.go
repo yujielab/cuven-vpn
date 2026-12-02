@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -68,7 +69,7 @@ func BenchmarkPerfRelayDownstream(b *testing.B) {
 		}
 	})
 	b.Run("h2", func(b *testing.B) {
-		conn := &h2EnvelopeConn{queue: newCapsuleQueue(), done: make(chan struct{})}
+		conn := &h2EnvelopeConn{queue: sendq.New(h2DataQueue, h2CoverQueue), done: make(chan struct{})}
 		session := &hubSession{conn: conn, codec: codec}
 		buf := make([]byte, 0, h2WriteBuffer)
 		b.SetBytes(int64(len(message)))
@@ -78,8 +79,8 @@ func BenchmarkPerfRelayDownstream(b *testing.B) {
 				b.Fatal(err)
 			}
 			// What the writer goroutine takes off the queue.
-			buf, _ = conn.queue.next(buf[:0], h2WriteBuffer, conn.done)
-			conn.queue.written()
+			buf, _ = conn.queue.Next(buf[:0], h2WriteBuffer, conn.done)
+			conn.queue.Written()
 		}
 	})
 }
@@ -128,13 +129,13 @@ func TestPerfRelayAllocs(t *testing.T) {
 	message := perfRelayMessage()
 	session := &hubSession{conn: perfH3Conn{&perfSink{}}, codec: codec}
 	down := testing.AllocsPerRun(1000, func() { _ = session.sendData(message) })
-	conn := &h2EnvelopeConn{queue: newCapsuleQueue(), done: make(chan struct{})}
+	conn := &h2EnvelopeConn{queue: sendq.New(h2DataQueue, h2CoverQueue), done: make(chan struct{})}
 	h2 := &hubSession{conn: conn, codec: codec}
 	buf := make([]byte, 0, h2WriteBuffer)
 	downH2 := testing.AllocsPerRun(1000, func() {
 		_ = h2.sendData(message)
-		buf, _ = conn.queue.next(buf[:0], h2WriteBuffer, conn.done)
-		conn.queue.written()
+		buf, _ = conn.queue.Next(buf[:0], h2WriteBuffer, conn.done)
+		conn.queue.Written()
 	})
 	envelope, _ := codec.SealLimit(ClientToServer, Data, message, MaxDatagramSize)
 	var cleartext [MaxDatagramSize]byte

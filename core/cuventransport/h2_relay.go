@@ -15,14 +15,16 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
 const (
 	// h2WriteBuffer bounds one coalesced write of capsules (C §4).
 	h2WriteBuffer = 16 << 10
 	// h2DataQueue and h2CoverQueue bound the envelopes waiting for the
-	// writer; cover is written only while no data waits.
-	h2DataQueue  = 64
+	// writer; CoDel keeps the data queue from standing (internal/sendq), and
+	// cover is written only while no data waits.
+	h2DataQueue  = 1024
 	h2CoverQueue = 4
 )
 
@@ -109,7 +111,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	carrier := &h2EnvelopeConn{
 		w: w, controller: controller, body: r.Body, conn: state.conn,
-		tcp: tcpConnOf(state.conn), queue: newCapsuleQueue(), done: make(chan struct{}),
+		tcp: tcpConnOf(state.conn), queue: sendq.New(h2DataQueue, h2CoverQueue), done: make(chan struct{}),
 	}
 	h.runSession(ctx, cancel, carrier, codec, granted)
 	return true
@@ -130,7 +132,7 @@ type h2EnvelopeConn struct {
 	body       io.Reader
 	conn       net.Conn
 	tcp        *net.TCPConn // For the kernel's RTT; nil when unknown.
-	queue      *capsuleQueue
+	queue      *sendq.Queue
 	done       chan struct{}
 	closed     sync.Once
 	minRTT     atomic.Int64
@@ -166,17 +168,24 @@ read:
 // into one Write and Flush of at most h2WriteBuffer bytes.
 func (c *h2EnvelopeConn) writeLoop() {
 	buf := make([]byte, 0, h2WriteBuffer)
+	var rttUpdated time.Time
 	for {
 		var ok bool
-		buf, ok = c.queue.next(buf[:0], h2WriteBuffer, c.done)
+		buf, ok = c.queue.Next(buf[:0], h2WriteBuffer, c.done)
 		if !ok {
 			return
+		}
+		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = now
+			if rtt, known := tcpSmoothedRTT(c.tcp); known {
+				c.queue.SetRTT(rtt)
+			}
 		}
 		_, err := c.w.Write(buf)
 		if err == nil {
 			err = c.controller.Flush()
 		}
-		c.queue.written()
+		c.queue.Written()
 		if err != nil {
 			return
 		}
@@ -192,7 +201,7 @@ func (c *h2EnvelopeConn) send(envelope []byte) error {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return errFrame
 	}
-	c.queue.pushData(appendDatagramCapsule(nil, envelope)) // Dropped when full.
+	c.queue.PushData(appendDatagramCapsule(nil, envelope)) // Dropped when full.
 	return nil
 }
 
@@ -205,13 +214,13 @@ func (c *h2EnvelopeConn) sendCover(envelope []byte) bool {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return false
 	}
-	return c.queue.pushCover(appendDatagramCapsule(nil, envelope))
+	return c.queue.PushCover(appendDatagramCapsule(nil, envelope))
 }
 
 func (c *h2EnvelopeConn) maxEnvelope() int { return MaxDatagramSize }
 
 func (c *h2EnvelopeConn) busy() bool {
-	if c.queue.waiting() {
+	if c.queue.Waiting() {
 		return true
 	}
 	srtt, ok := tcpSmoothedRTT(c.tcp)
@@ -248,103 +257,4 @@ func tcpConnOf(conn net.Conn) *net.TCPConn {
 		}
 	}
 	return nil
-}
-
-// capsuleQueue holds the capsules waiting for one carrier writer: up to
-// h2DataQueue data capsules and h2CoverQueue cover capsules. A full queue
-// drops the new capsule. Cover is taken only while no data waits.
-type capsuleQueue struct {
-	mu          sync.Mutex
-	data        [][]byte
-	cover       [][]byte
-	writingData bool
-	wake        chan struct{}
-}
-
-func newCapsuleQueue() *capsuleQueue {
-	return &capsuleQueue{wake: make(chan struct{}, 1)}
-}
-
-func (q *capsuleQueue) pushData(capsule []byte) bool {
-	return q.push(&q.data, h2DataQueue, capsule)
-}
-
-func (q *capsuleQueue) pushCover(capsule []byte) bool {
-	return q.push(&q.cover, h2CoverQueue, capsule)
-}
-
-func (q *capsuleQueue) push(queue *[][]byte, limit int, capsule []byte) bool {
-	q.mu.Lock()
-	if len(*queue) >= limit {
-		q.mu.Unlock()
-		return false
-	}
-	*queue = append(*queue, capsule)
-	q.mu.Unlock()
-	select {
-	case q.wake <- struct{}{}:
-	default:
-	}
-	return true
-}
-
-// next waits until capsules are queued, then appends to buf as many as fit
-// in limit bytes (at least one): data in order, then cover if no data is
-// left. It reports false once done is closed.
-func (q *capsuleQueue) next(buf []byte, limit int, done <-chan struct{}) ([]byte, bool) {
-	for {
-		select {
-		case <-done:
-			return buf, false
-		default:
-		}
-		q.mu.Lock()
-		buf = takeCapsules(&q.data, buf, limit)
-		q.writingData = len(buf) > 0
-		if len(q.data) == 0 {
-			buf = takeCapsules(&q.cover, buf, limit)
-		}
-		q.mu.Unlock()
-		if len(buf) > 0 {
-			return buf, true
-		}
-		select {
-		case <-q.wake:
-		case <-done:
-			return buf, false
-		}
-	}
-}
-
-// takeCapsules moves capsules from the front of queue to buf while they fit
-// in limit; the first one always fits an empty buf.
-func takeCapsules(queue *[][]byte, buf []byte, limit int) []byte {
-	taken := 0
-	for _, capsule := range *queue {
-		if len(buf) > 0 && len(buf)+len(capsule) > limit {
-			break
-		}
-		buf = append(buf, capsule...)
-		taken++
-	}
-	if taken > 0 {
-		rest := copy(*queue, (*queue)[taken:])
-		clear((*queue)[rest:])
-		*queue = (*queue)[:rest]
-	}
-	return buf
-}
-
-// written reports that the buffer from next was written.
-func (q *capsuleQueue) written() {
-	q.mu.Lock()
-	q.writingData = false
-	q.mu.Unlock()
-}
-
-// waiting reports data capsules queued or being written.
-func (q *capsuleQueue) waiting() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.writingData || len(q.data) > 0
 }

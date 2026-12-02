@@ -13,7 +13,10 @@ import (
 
 const (
 	packetBatchSize = 8
-	packetQueueSize = 128
+	// packetQueueSize bounds each direction between the app's packet flow and
+	// wireguard-go. 128 dropped uplink bursts (BENCH7); a full queue still
+	// drops, as a network interface does.
+	packetQueueSize = 512
 )
 
 type memoryTUN struct {

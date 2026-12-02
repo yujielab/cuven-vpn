@@ -24,6 +24,11 @@ import (
 // retireDelay is how long a replaced carrier stays open for packets in flight.
 const retireDelay = 2 * time.Second
 
+// sinkQueueSize bounds the envelopes waiting for WireGuard's receive loop.
+// Bursts arrive faster than one scheduling slice (BENCH7), so it is as large
+// as the carriers' receive queues.
+const sinkQueueSize = 1024
+
 var errNoCarrier = errors.New("Cuven relay carrier is reconnecting")
 
 // pendingCarrier is a carrier after phase 1 (TCP and TLS, or the QUIC
@@ -144,7 +149,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		endpoint:     endpoints[0],
 		caches:       caches,
 		health:       health,
-		sink:         make(chan inboundItem, packetQueueSize),
+		sink:         make(chan inboundItem, sinkQueueSize),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),

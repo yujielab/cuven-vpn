@@ -20,6 +20,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -440,7 +441,7 @@ func TestTCPCarrierRequestAndIdle(t *testing.T) {
 // is written only once no data waits (C T12).
 func TestTCPCarrierCoverQueue(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	carrier := &tcpCarrier{ctx: ctx, cancel: cancel, queue: newSendQueue(tcpDataQueue, tcpCoverQueue), incoming: make(chan []byte, 1), counter: &countingConn{}}
+	carrier := &tcpCarrier{ctx: ctx, cancel: cancel, queue: sendq.New(tcpDataQueue, tcpCoverQueue), incoming: make(chan []byte, 1), counter: &countingConn{}}
 	defer carrier.Close()
 	reader, writer := io.Pipe()
 	go carrier.writeLoop(writer)
@@ -449,11 +450,7 @@ func TestTCPCarrierCoverQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The writer now blocks on the pipe with the first envelope.
-	dataQueued := func() int {
-		carrier.queue.mu.Lock()
-		defer carrier.queue.mu.Unlock()
-		return len(carrier.queue.data)
-	}
+	dataQueued := carrier.queue.DataQueued
 	for deadline := time.Now().Add(time.Second); dataQueued() > 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("writer did not take the first envelope")
@@ -464,7 +461,7 @@ func TestTCPCarrierCoverQueue(t *testing.T) {
 			t.Fatal("cover refused below the queue limit")
 		}
 	}
-	if carrier.writeCover(envelope(0xcf)) || carrier.queue.coverQueued() != tcpCoverQueue {
+	if carrier.writeCover(envelope(0xcf)) || carrier.queue.CoverQueued() != tcpCoverQueue {
 		t.Fatal("cover queue holds more than four")
 	}
 	for value := byte(2); value <= 4; value++ {
@@ -488,16 +485,24 @@ func TestTCPCarrierCoverQueue(t *testing.T) {
 	if want := []byte{1, 2, 3, 4, 0xc0, 0xc1, 0xc2, 0xc3}; !bytes.Equal(order, want) {
 		t.Fatalf("written in order %x, want %x", order, want)
 	}
-	// Data that arrives while cover waits still goes first.
-	carrier.queue.mu.Lock()
-	carrier.queue.cover = append(carrier.queue.cover, appendTCPCapsule(envelope(0xc4)))
-	carrier.queue.data = append(carrier.queue.data, appendTCPCapsule(envelope(5)))
-	carrier.queue.mu.Unlock()
-	select {
-	case carrier.queue.wake <- struct{}{}:
-	default:
+	// Data that arrives while cover waits still goes first: the writer is
+	// busy with envelope 6 (nobody reads the pipe) while cover and then data
+	// are queued behind it.
+	if err := carrier.writePacket(envelope(6)); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []byte{5, 0xc4} {
+	for deadline := time.Now().Add(time.Second); dataQueued() > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("writer did not take envelope 6")
+		}
+	}
+	if !carrier.writeCover(envelope(0xc4)) {
+		t.Fatal("cover refused")
+	}
+	if err := carrier.writePacket(envelope(5)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []byte{6, 5, 0xc4} {
 		packet, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
 		if err != nil || packet[0] != want {
 			t.Fatalf("got %x, want %x first", packet[0], want)

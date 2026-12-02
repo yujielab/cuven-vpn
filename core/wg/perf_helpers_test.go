@@ -27,6 +27,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -1037,13 +1038,7 @@ func (e *perfEnv) gauges() *perfGauges {
 	if mgr := e.client.mgr; mgr != nil {
 		add("client_sink", func() int { return len(mgr.sink) })
 	}
-	queueLen := func(q *sendQueue) func() int {
-		return func() int {
-			q.mu.Lock()
-			defer q.mu.Unlock()
-			return len(q.data)
-		}
-	}
+	queueLen := func(q *sendq.Queue) func() int { return q.DataQueued }
 	switch carrier := e.carrierConn().(type) {
 	case *https3Carrier:
 		add("carrier_send_queue", queueLen(carrier.queue))

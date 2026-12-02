@@ -19,6 +19,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
 const (
@@ -30,6 +31,10 @@ const (
 	https3HandshakeIdleTimeout = 5 * time.Second
 	// https3IdleTimeout is the shortest QUIC idle timeout.
 	https3IdleTimeout = 15 * time.Second
+	// h3DataQueue and h3CoverQueue bound the envelopes waiting for a
+	// session's writer goroutine; CoDel keeps the data queue from standing.
+	h3DataQueue  = 1024
+	h3CoverQueue = 4
 	// defaultPreAuthMaxAge closes a connection that is still unauthorized
 	// this long (±10 %) after HTTP/3 starts serving it, only as a backstop:
 	// the HTTP idle timeout closes idle visitors much earlier.
@@ -572,7 +577,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// closes it.
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
-		conn: conn, stream: stream, slot: slot,
+		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
 		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4))},
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -607,7 +612,12 @@ type h3EnvelopeConn struct {
 	conn   *quic.Conn
 	stream *http3.Stream
 	writer *limitedDatagramWriter
-	slot   *https3Slot
+	// queue holds the envelopes for the writer goroutine. quic-go blocks
+	// SendDatagram once 32 datagrams wait, so writing from the session's
+	// loops would stall them; through the queue a congested client path
+	// drops early (CoDel) instead, and the upstream socket is always read.
+	queue *sendq.Queue
+	slot  *https3Slot
 	// migrationChecked is when the client's address was last checked, in
 	// Unix nanoseconds.
 	migrationChecked atomic.Int64
@@ -617,6 +627,9 @@ type h3EnvelopeConn struct {
 func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var writer sync.WaitGroup
+	writer.Go(func() { c.writeLoop(ctx.Done()) })
+	defer writer.Wait()
 	var capsules sync.WaitGroup
 	capsules.Go(func() {
 		defer cancel()
@@ -664,19 +677,54 @@ func (c *h3EnvelopeConn) received() {
 	c.slot.migrate(c.conn.RemoteAddr())
 }
 
-func (c *h3EnvelopeConn) send(envelope []byte) error { return SendConnectUDP(c.writer, envelope) }
+// send queues envelope for the writer goroutine; a full queue drops it. The
+// connection keeps envelope.
+func (c *h3EnvelopeConn) send(envelope []byte) error {
+	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return errFrame
+	}
+	c.queue.PushData(envelope) // Dropped when full.
+	return nil
+}
 
+// sendCover queues envelope behind any data; it reports false when the cover
+// queue is full. The connection keeps envelope.
 func (c *h3EnvelopeConn) sendCover(envelope []byte) bool {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return false
 	}
-	// Context ID 0, then the envelope; never a capsule.
-	return c.writer.SendDatagram(append([]byte{0}, envelope...)) == nil
+	return c.queue.PushCover(envelope)
+}
+
+// writeLoop hands the queued envelopes to quic-go, data first, until done.
+func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
+	var datagram [1 + MaxDatagramSize]byte
+	var rttUpdated time.Time
+	for {
+		envelope, cover, ok := c.queue.Pop(done)
+		if !ok {
+			return
+		}
+		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = now
+			c.queue.SetRTT(c.conn.ConnectionStats().SmoothedRTT)
+		}
+		if cover {
+			// Context ID 0, then the envelope; never a capsule.
+			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
+		} else {
+			_ = SendConnectUDP(c.writer, envelope)
+		}
+		c.queue.Written()
+	}
 }
 
 func (c *h3EnvelopeConn) maxEnvelope() int { return c.writer.maxEnvelope(time.Now()) }
 
 func (c *h3EnvelopeConn) busy() bool {
+	if c.queue.Waiting() {
+		return true
+	}
 	stats := c.conn.ConnectionStats()
 	return cover.Congested(stats.SmoothedRTT, stats.MinRTT)
 }
@@ -694,8 +742,8 @@ func (c *h3EnvelopeConn) reject(code http3.ErrCode) {
 
 // limitedDatagramWriter remembers the largest envelope the QUIC connection
 // accepted as a datagram, so padding does not push packets onto the stream.
-// Writes are serialized by the caller, except unreliable cover datagrams;
-// maxEnvelope may run concurrently.
+// Writes come from the connection's writer goroutine only; maxEnvelope may
+// run concurrently.
 type limitedDatagramWriter struct {
 	stream *http3.Stream
 	prefix int // Quarter stream ID and context ID bytes in each datagram.

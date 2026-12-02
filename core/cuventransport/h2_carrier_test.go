@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/quic-go/quic-go/http3"
 )
@@ -103,63 +105,67 @@ func TestAppendDatagramCapsule(t *testing.T) {
 }
 
 // The relay's writer queue: data first, cover only while no data waits, at
-// most four cover capsules, and coalesced writes of at most 16 KiB.
+// most four cover capsules, and coalesced writes of at most 16 KiB. The clock
+// is frozen, so CoDel (internal/sendq) never drops here.
 func TestCapsuleQueue(t *testing.T) {
-	q := newCapsuleQueue()
+	q := sendq.New(h2DataQueue, h2CoverQueue)
+	frozen := time.Now()
+	q.SetClock(func() time.Time { return frozen })
 	done := make(chan struct{})
 	capsule := func(value byte, size int) []byte { return bytes.Repeat([]byte{value}, size) }
 	for i := range h2CoverQueue {
-		if !q.pushCover(capsule(byte(0xc0+i), 10)) {
+		if !q.PushCover(capsule(byte(0xc0+i), 10)) {
 			t.Fatal("cover queue refused below its limit")
 		}
 	}
-	if q.pushCover(capsule(0xcf, 10)) {
+	if q.PushCover(capsule(0xcf, 10)) {
 		t.Fatal("cover queue holds more than four")
 	}
 	for i := range h2DataQueue {
-		if !q.pushData(capsule(byte(i), 1000)) {
+		// Data bytes stay below 0x80, so they never look like the cover's 0xc0-0xc3.
+		if !q.PushData(capsule(byte(i%0x80), 1000)) {
 			t.Fatal("data queue refused below its limit")
 		}
 	}
-	if q.pushData(capsule(0xff, 10)) || !q.waiting() {
-		t.Fatal("data queue holds more than 64")
+	if q.PushData(capsule(0xff, 10)) || !q.Waiting() {
+		t.Fatalf("data queue holds more than %d", h2DataQueue)
 	}
 	var written []byte
 	writes := 0
-	for q.waiting() || len(q.cover) > 0 {
-		buf, ok := q.next(nil, h2WriteBuffer, done)
+	for q.Waiting() || q.CoverQueued() > 0 {
+		buf, ok := q.Next(nil, h2WriteBuffer, done)
 		if !ok || len(buf) > h2WriteBuffer {
 			t.Fatalf("write of %d bytes", len(buf))
 		}
 		// Cover only once no data remains queued: here in the last write.
-		if cover := bytes.IndexByte(buf, 0xc0); cover >= 0 && q.waiting() && len(q.data) > 0 {
+		if cover := bytes.IndexByte(buf, 0xc0); cover >= 0 && q.DataQueued() > 0 {
 			t.Fatal("cover written while data waited")
 		}
 		written = append(written, buf...)
 		writes++
-		q.written()
+		q.Written()
 	}
-	if writes != 4 || len(written) != h2DataQueue*1000+40 {
-		t.Fatalf("%d writes of %d bytes, want 4 of %d", writes, len(written), h2DataQueue*1000+40)
+	if want := h2DataQueue / 16; writes != want || len(written) != h2DataQueue*1000+40 {
+		t.Fatalf("%d writes of %d bytes, want %d of %d", writes, len(written), want, h2DataQueue*1000+40)
 	}
 	if cover := written[h2DataQueue*1000:]; cover[0] != 0xc0 || cover[39] != 0xc3 || bytes.ContainsAny(written[:h2DataQueue*1000], "\xc0\xc1\xc2\xc3") {
 		t.Fatal("cover was not written after all data, in order")
 	}
 	// While data is still queued after a full write, cover waits.
 	for i := range 20 {
-		q.pushData(capsule(byte(i), 1000))
+		q.PushData(capsule(byte(i), 1000))
 	}
-	q.pushCover(capsule(0xc0, 10))
-	if buf, _ := q.next(nil, h2WriteBuffer, done); len(buf) != 16000 || bytes.IndexByte(buf, 0xc0) >= 0 {
+	q.PushCover(capsule(0xc0, 10))
+	if buf, _ := q.Next(nil, h2WriteBuffer, done); len(buf) != 16000 || bytes.IndexByte(buf, 0xc0) >= 0 {
 		t.Fatalf("first write of %d bytes carried cover", len(buf))
 	}
-	q.written()
-	if buf, _ := q.next(nil, h2WriteBuffer, done); len(buf) != 4010 || buf[4000] != 0xc0 {
+	q.Written()
+	if buf, _ := q.Next(nil, h2WriteBuffer, done); len(buf) != 4010 || buf[4000] != 0xc0 {
 		t.Fatalf("second write of %d bytes", len(buf))
 	}
-	q.written()
+	q.Written()
 	close(done)
-	if _, ok := q.next(nil, h2WriteBuffer, done); ok {
+	if _, ok := q.Next(nil, h2WriteBuffer, done); ok {
 		t.Fatal("next returned after done")
 	}
 }

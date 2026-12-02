@@ -12,8 +12,12 @@ import (
 const (
 	// relayIncomingQueue holds envelopes from one client between the
 	// carrier's readers and the session loop; cover requests arrive there
-	// too.
-	relayIncomingQueue = 64
+	// too. Bursts arrive faster than one scheduling slice; 64 dropped a
+	// share of them (BENCH7).
+	relayIncomingQueue = 1024
+	// relayUpstreamReadBuffer is the socket receive buffer of a session's
+	// connection to WireGuard.
+	relayUpstreamReadBuffer = 4 << 20
 	// takeoverLimit is how many takeovers of one key and session ID the
 	// relay performs within takeoverWindow before it suspends takeover for
 	// them: one QR code imported on two devices would otherwise make them
@@ -235,6 +239,11 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				if err != nil {
 					return
 				}
+				// Room for a burst from WireGuard while this session's
+				// goroutine is not scheduled; the default dropped most of a
+				// downstream flood in the kernel (BENCH7). The kernel caps it
+				// at net.core.rmem_max, which the installer raises.
+				_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
 				upstream := peer
 				workers.Go(func() {
 					defer cancel()

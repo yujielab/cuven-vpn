@@ -23,6 +23,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
@@ -36,9 +37,11 @@ const quicHandshakeIdle = 3 * time.Second
 
 // quicDataQueue and quicCoverQueue bound the envelopes waiting for the
 // HTTPS/3 carrier's writer, as tcpDataQueue and tcpCoverQueue do for TCP.
+// quicReceiveQueue holds received envelopes; a full queue drops.
 const (
-	quicDataQueue  = 64
-	quicCoverQueue = 4
+	quicDataQueue    = 1024
+	quicCoverQueue   = 4
+	quicReceiveQueue = 1024
 )
 
 type https3Options struct {
@@ -83,7 +86,7 @@ type https3Carrier struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	incoming chan []byte
-	queue    *sendQueue
+	queue    *sendq.Queue
 	// writeMu is held while the writer goroutine writes an envelope.
 	writeMu sync.Mutex
 	close   sync.Once
@@ -238,9 +241,9 @@ func (p *https3Pending) connect(ctx context.Context) (*https3Carrier, *cuventran
 	carrier := &https3Carrier{
 		qc: p.qc, conn: connection, stream: stream,
 		writer:   newDatagramLimiter(stream, stream.StreamID()),
-		queue:    newSendQueue(quicDataQueue, quicCoverQueue),
+		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader)),
-		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, packetQueueSize),
+		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 	}
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
@@ -303,7 +306,7 @@ func (s *https3Carrier) writePacket(envelope []byte) error {
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
 	}
-	s.queue.pushData(envelope) // Dropped when full.
+	s.queue.PushData(envelope) // Dropped when full.
 	return nil
 }
 
@@ -313,7 +316,7 @@ func (s *https3Carrier) writeCover(envelope []byte) bool {
 	if s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return false
 	}
-	return s.queue.pushCover(envelope)
+	return s.queue.PushCover(envelope)
 }
 
 // writeLoop hands the queued envelopes to quic-go, data first, until the
@@ -325,10 +328,15 @@ func (s *https3Carrier) writeCover(envelope []byte) bool {
 // not stale and seconds late.
 func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
+	var rttUpdated time.Time
 	for {
-		envelope, cover, ok := s.queue.pop(s.ctx.Done())
+		envelope, cover, ok := s.queue.Pop(s.ctx.Done())
 		if !ok {
 			return
+		}
+		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = now
+			s.queue.SetRTT(s.conn.ConnectionStats().SmoothedRTT)
 		}
 		s.writeMu.Lock()
 		if cover {
@@ -340,7 +348,7 @@ func (s *https3Carrier) writeLoop() {
 			_ = cuventransport.SendConnectUDP(s.writer, envelope)
 		}
 		s.writeMu.Unlock()
-		s.queue.written()
+		s.queue.Written()
 	}
 }
 
@@ -354,7 +362,7 @@ func (s *https3Carrier) stats() carrierStats {
 		srtt: stats.SmoothedRTT, rttvar: stats.MeanDeviation, minRTT: stats.MinRTT,
 		packetsSent: stats.PacketsSent, packetsLost: stats.PacketsLost,
 		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
-		queued:      s.queue.waiting(),
+		queued:      s.queue.Waiting(),
 		keyExchange: s.conn.ConnectionState().TLS.CurveID,
 	}
 }

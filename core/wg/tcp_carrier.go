@@ -23,6 +23,7 @@ import (
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"golang.org/x/net/http2"
 )
@@ -75,12 +76,14 @@ const (
 	// tcpWriteBuffer bounds one coalesced write of capsules.
 	tcpWriteBuffer = 16 << 10
 	// tcpDataQueue and tcpCoverQueue bound the envelopes waiting for the
-	// writer: a full queue drops the new envelope, and cover is written
-	// only while no data waits.
-	tcpDataQueue  = 64
+	// writer: a full queue drops the new envelope, CoDel keeps the data
+	// queue from standing (internal/sendq), and cover is written only while
+	// no data waits.
+	tcpDataQueue  = 1024
 	tcpCoverQueue = 4
-	// tcpReceiveQueue holds received envelopes; a full queue drops.
-	tcpReceiveQueue = 128
+	// tcpReceiveQueue holds received envelopes; a full queue drops. Bursts
+	// faster than one scheduling slice need the room (BENCH7).
+	tcpReceiveQueue = 1024
 	// A connection that lost the carrier race stays open, idle, for a
 	// random time in [tcpAbandonMin, tcpAbandonMax), as a browser's
 	// spare connection would.
@@ -118,7 +121,7 @@ type tcpCarrier struct {
 
 	features atomic.Pointer[cuventransport.RelayFeatures]
 	incoming chan []byte
-	queue    *sendQueue
+	queue    *sendq.Queue
 	minRTT   atomic.Int64 // Smallest kernel SRTT seen.
 	received atomic.Uint64
 }
@@ -155,7 +158,7 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 	return &tcpCarrier{
 		opts: o, tcp: conn, counter: counter, tls: client, keyExchange: chrometls.KeyExchange(client),
 		ctx: carrierCtx, cancel: cancel,
-		incoming: make(chan []byte, tcpReceiveQueue), queue: newSendQueue(tcpDataQueue, tcpCoverQueue),
+		incoming: make(chan []byte, tcpReceiveQueue), queue: sendq.New(tcpDataQueue, tcpCoverQueue),
 	}, nil
 }
 
@@ -284,14 +287,21 @@ func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 func (c *tcpCarrier) writeLoop(body *io.PipeWriter) {
 	defer c.Close()
 	buf := make([]byte, 0, tcpWriteBuffer)
+	var rttUpdated time.Time
 	for {
 		var ok bool
-		buf, ok = c.queue.next(buf[:0], tcpWriteBuffer, c.ctx.Done())
+		buf, ok = c.queue.Next(buf[:0], tcpWriteBuffer, c.ctx.Done())
 		if !ok {
 			return
 		}
+		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = now
+			if info, known := c.kernelInfo(); known {
+				c.queue.SetRTT(info.srtt)
+			}
+		}
 		_, err := body.Write(buf)
-		c.queue.written()
+		c.queue.Written()
 		if err != nil {
 			return
 		}
@@ -323,7 +333,7 @@ func (c *tcpCarrier) writePacket(envelope []byte) error {
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven TCP carrier: invalid envelope size")
 	}
-	c.queue.pushData(appendTCPCapsule(envelope)) // Dropped when full.
+	c.queue.PushData(appendTCPCapsule(envelope)) // Dropped when full.
 	return nil
 }
 
@@ -331,7 +341,7 @@ func (c *tcpCarrier) writeCover(envelope []byte) bool {
 	if c.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return false
 	}
-	return c.queue.pushCover(appendTCPCapsule(envelope))
+	return c.queue.PushCover(appendTCPCapsule(envelope))
 }
 
 // appendTCPCapsule frames envelope as an RFC 9297 DATAGRAM capsule (type 0,
@@ -347,7 +357,7 @@ func appendTCPCapsule(envelope []byte) []byte {
 func (c *tcpCarrier) maxEnvelope() int { return cuventransport.MaxDatagramSize }
 
 func (c *tcpCarrier) stats() carrierStats {
-	s := carrierStats{queued: c.queue.waiting(), keyExchange: c.keyExchange}
+	s := carrierStats{queued: c.queue.Waiting(), keyExchange: c.keyExchange}
 	if info, ok := c.kernelInfo(); ok {
 		s.srtt, s.rttvar = info.srtt, info.rttvar
 		s.packetsSent, s.packetsLost = info.segmentsOut, info.retransmits
