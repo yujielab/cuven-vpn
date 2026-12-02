@@ -36,6 +36,10 @@ const (
 	CatFingerprint
 )
 
+// maxGaps bounds the gaps a cadence entry accumulates, so the integer sums cannot overflow: gaps are at most
+// cadenceAge (6·10^5 ms), so 255 · 255 · (6·10^5)² · 16 < 2^64.
+const maxGaps = 255
+
 // Inputs is the integer feature vector of one closed flow (≤ 64 inputs, DESIGN12 §3.3).
 const Inputs = 16
 
@@ -79,21 +83,24 @@ type openFlow struct {
 type cadence struct {
 	name        uint64
 	first, last uint32
-	count       uint32
+	count, gaps uint32
 	// sumSq of the gaps' deviation from the mean, in a running form: we keep the sum of gaps and of squared gaps.
 	sumGap, sumGapSq uint64
 }
 
 // Recognizer is a shield.FlowObserver. The zero value is unusable; use New.
 type Recognizer struct {
-	mu      sync.Mutex
-	scorer  Scorer
-	open    [openSlots]openFlow
-	cadence [cadenceSlots]cadence
-	short   [60]uint16 // short flows per second of the last minute, ring by second
-	shortAt uint32     // the second short[...] was last advanced to
-	counts  [Categories]uint64
-	scored  uint64
+	mu        sync.Mutex
+	scorer    Scorer
+	open      [openSlots]openFlow
+	cadence   [cadenceSlots]cadence
+	short     [60]uint16 // short flows per second of the last minute, ring by second
+	shortPos  uint32     // the ring's current second
+	shortLast uint32     // the clock (milliseconds) the ring was last advanced at
+	shortAcc  uint32     // milliseconds not yet a whole second
+	shortSeen bool
+	counts    [Categories]uint64
+	scored    uint64
 	// features is the scratch vector handed to the scorer (under mu), so scoring never allocates.
 	features Features
 }
@@ -110,6 +117,8 @@ func (r *Recognizer) FlowVerdict(v *shield.FlowVerdict) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// A slot holds one open flow; a second flow hashing to the same slot replaces it, and the first is then never
+	// scored (an undercount, never a wrong count).
 	slot := &r.open[v.Flow%openSlots]
 	*slot = openFlow{flow: v.Flow, name: v.Name, at: v.AtMillis, hello: v.HelloBytes, featureCount: min(v.FeatureCount, shield.MaxNameFeatures), features: v.Features, used: true}
 }
@@ -124,8 +133,10 @@ func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
 	}
 	o := *slot
 	*slot = openFlow{}
+	// Cadence and the short-flow ring run on close times, the order the shield reports flows in. The clock is the
+	// shield's uint32 milliseconds; every difference below is taken modulo 2^32, so it survives the wrap at ~49 days.
 	end := o.at + c.DurationMillis
-	repeats, regularity := r.observeName(o.name, o.at)
+	repeats, regularity := r.observeName(o.name, end)
 	short := c.Exchanges <= 3 && c.DurationMillis <= 2000
 	perMinute := r.observeShort(end, short)
 	if r.scorer == nil {
@@ -146,46 +157,61 @@ func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
 	}
 }
 
-// observeName records a flow to name at time at in the cadence table and returns how many flows to it the window
-// holds and how regular their spacing is (0..15).
+// observeName records a flow to name closing at time at in the cadence table and returns how many flows to it the
+// current window holds and how regular their spacing is (0..15). A window lasts at most cadenceAge from its first
+// flow; an entry idle for cadenceAge, or older, starts a new window. A flow reported out of order (earlier than the
+// last) counts as a repeat without a gap.
 func (r *Recognizer) observeName(name uint64, at uint32) (uint8, uint8) {
 	e := &r.cadence[name%cadenceSlots]
-	if e.name != name || at-e.last > cadenceAge || at < e.last {
+	since := int64(int32(at - e.last))
+	if e.name != name || e.count == 0 || uint32(at-e.first) > cadenceAge || since > cadenceAge {
 		*e = cadence{name: name, first: at, last: at, count: 1}
 		return 1, 0
 	}
-	gap := uint64(at - e.last)
-	e.sumGap += gap
-	e.sumGapSq += gap * gap
-	e.last = at
-	e.count++
-	gaps := uint64(e.count - 1)
+	if e.count < 255 {
+		e.count++
+	}
+	if since > 0 {
+		e.last = at
+		if e.gaps < maxGaps {
+			gap := uint64(since)
+			e.sumGap += gap
+			e.sumGapSq += gap * gap
+			e.gaps++
+		}
+	}
+	gaps := uint64(e.gaps)
 	if gaps < 2 || e.sumGap == 0 {
-		return uint8(min(e.count, 255)), 0
+		return uint8(e.count), 0
 	}
 	// Coefficient of variation of the gaps: var/mean² = (n·Σg² − (Σg)²) / (Σg)². 0 is perfectly periodic.
 	sum := e.sumGap
-	num := gaps*e.sumGapSq - sum*sum
-	if gaps*e.sumGapSq < sum*sum {
-		num = 0
+	var num uint64
+	if gaps*e.sumGapSq > sum*sum {
+		num = gaps*e.sumGapSq - sum*sum
 	}
 	cv16 := num * 16 / (sum * sum) // 16 × CV², integer
-	return uint8(min(e.count, 255)), uint8(15 - min(cv16, 15))
+	return uint8(e.count), uint8(15 - min(cv16, 15))
 }
 
-// observeShort advances the per-second ring to now and counts a short flow; it returns the short flows of the last
-// minute.
+// observeShort advances the per-second ring to nowMillis and counts a short flow; it returns the short flows of
+// the last minute. A clock that steps back advances nothing.
 func (r *Recognizer) observeShort(nowMillis uint32, short bool) uint8 {
-	now := nowMillis / 1000
-	if now > r.shortAt {
-		steps := min(now-r.shortAt, 60)
-		for i := uint32(1); i <= steps; i++ {
-			r.short[(r.shortAt+i)%60] = 0
-		}
-		r.shortAt = now
+	if !r.shortSeen {
+		r.shortSeen, r.shortLast = true, nowMillis
 	}
-	if short {
-		r.short[now%60]++
+	if d := int32(nowMillis - r.shortLast); d > 0 {
+		r.shortLast = nowMillis
+		r.shortAcc += uint32(d)
+		steps := r.shortAcc / 1000
+		r.shortAcc %= 1000
+		for i := uint32(0); i < min(steps, 60); i++ {
+			r.shortPos = (r.shortPos + 1) % 60
+			r.short[r.shortPos] = 0
+		}
+	}
+	if short && r.short[r.shortPos] < 0xffff {
+		r.short[r.shortPos]++
 	}
 	total := 0
 	for _, n := range r.short {
@@ -208,7 +234,9 @@ func (r *Recognizer) Clear() {
 	r.open = [openSlots]openFlow{}
 	r.cadence = [cadenceSlots]cadence{}
 	r.short = [60]uint16{}
-	r.shortAt, r.counts, r.scored = 0, [Categories]uint64{}, 0
+	r.shortPos, r.shortLast, r.shortAcc, r.shortSeen = 0, 0, 0, false
+	r.counts, r.scored = [Categories]uint64{}, 0
+	r.features = Features{}
 }
 
 func log2(v uint64) uint8 { return uint8(bits.Len64(v)) }

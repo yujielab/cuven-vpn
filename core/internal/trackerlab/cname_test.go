@@ -49,10 +49,11 @@ func TestCrawl(t *testing.T) {
 		"loop2.site.example":     "loop.site.example",
 		"www.site.example":       "site.cdn.example",
 		"collect.vendor.example": "edge.vendor.example",
+		"eu.vendor.example":      "collect.vendor.example",
 	}, map[string]string{"alias.site.example": "collect.vendor.example"})
 	var slept time.Duration
 	found, failed := Crawl(context.Background(), c, ask,
-		[]string{"metrics.site.example", "two.site.example", "loop.site.example", "www.site.example", "alias.site.example", "collect.vendor.example", "bad name"},
+		[]string{"metrics.site.example", "two.site.example", "loop.site.example", "www.site.example", "alias.site.example", "collect.vendor.example", "eu.vendor.example", "bad name"},
 		time.Second, func(d time.Duration) { slept += d })
 	got := map[string]uint16{}
 	for _, f := range found {
@@ -64,8 +65,36 @@ func TestCrawl(t *testing.T) {
 	if !strings.Contains(failed["loop.site.example"], "loop") || failed["bad name"] == "" || len(failed) != 2 {
 		t.Fatalf("failed %v", failed)
 	}
-	if slept != 6*time.Second {
-		t.Fatalf("slept %v", slept)
+	// One interval between any two queries, not between names.
+	if slept < 10*time.Second {
+		t.Fatalf("slept %v: the limit is per query", slept)
+	}
+	// Exactly eight links are fine; a ninth is refused.
+	eight := map[string]string{}
+	for i := 0; i < 8; i++ {
+		eight[strings.Repeat("a", i+1)+".chain.example"] = strings.Repeat("a", i+2) + ".chain.example"
+	}
+	if chain, err := Chain(context.Background(), fakeDNS(t, eight, nil), "a.chain.example"); err != nil || len(chain) != 8 {
+		t.Fatalf("eight links: %v %v", chain, err)
+	}
+	// A truncated answer is a failure, not "no alias"; so is an answer to another question.
+	truncated := func(ctx context.Context, q []byte) ([]byte, error) {
+		r, err := ask(ctx, q)
+		r[2] |= 0x02
+		return r, err
+	}
+	if _, err := Chain(context.Background(), truncated, "metrics.site.example"); err == nil {
+		t.Fatal("a truncated answer was read as an answer")
+	}
+	other := func(ctx context.Context, q []byte) ([]byte, error) {
+		var m dnsmessage.Message
+		m.Unpack(q)
+		m.Questions[0].Name = dnsmessage.MustNewName("other.site.example.")
+		q2, _ := m.Pack()
+		return ask(ctx, q2)
+	}
+	if _, err := Chain(context.Background(), other, "metrics.site.example"); err == nil {
+		t.Fatal("an answer to another question was accepted")
 	}
 	// A chain longer than eight links is refused.
 	long := map[string]string{}

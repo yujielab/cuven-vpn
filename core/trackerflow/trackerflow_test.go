@@ -142,3 +142,72 @@ func BenchmarkFlow(b *testing.B) {
 		r.FlowClosed(c)
 	}
 }
+
+// Review cases: out-of-order closes, the uint32 clock wrap, the window, irregular traffic, Clear, slot collisions.
+func TestEdgeCases(t *testing.T) {
+	r := New(nil)
+	// Two parallel connections to one name: the newer closes first; the older close must not reset the cadence.
+	for i := uint32(0); i < 6; i++ {
+		r.observeName(9, 10_000+i*30_000)
+	}
+	if repeats, _ := r.observeName(9, 10_000+4*30_000+5); repeats != 7 {
+		t.Fatalf("an out-of-order close reset the cadence: %d", repeats)
+	}
+	// The window is at most cadenceAge from its first flow, even with no idle gap.
+	w := New(nil)
+	var repeats uint8
+	for i := uint32(0); i <= 30; i++ {
+		repeats, _ = w.observeName(3, i*30_000)
+	}
+	if repeats > 21 {
+		t.Fatalf("the window grew past ten minutes: %d repeats", repeats)
+	}
+	// Across the clock wrap, cadence and the short-flow ring keep working.
+	wrap := New(nil)
+	start := uint32(0xffffffff - 100_000)
+	var regular uint8
+	for i := uint32(0); i < 8; i++ {
+		repeats, regular = wrap.observeName(4, start+i*30_000)
+	}
+	if repeats != 8 || regular < 14 {
+		t.Fatalf("across the wrap: repeats %d regularity %d", repeats, regular)
+	}
+	var n uint8
+	for s := uint32(0); s < 300; s++ {
+		n = wrap.observeShort(start+s*1000, true)
+	}
+	if n < 59 || n > 61 {
+		t.Fatalf("short flows per minute across the wrap: %d", n)
+	}
+	// Very irregular traffic never looks periodic, however long it runs.
+	irr := New(nil)
+	at := uint32(0)
+	for i := 0; i < 7000; i++ {
+		if i%2 == 0 {
+			at += 1
+		} else {
+			at += 599_000
+		}
+		_, regular = irr.observeName(5, at)
+		if regular >= 12 && i > 4 {
+			t.Fatalf("irregular traffic scored %d at flow %d", regular, i)
+		}
+	}
+	// Clear wipes the scorer's scratch too.
+	c := New(always{CatAds})
+	c.FlowVerdict(&shield.FlowVerdict{Flow: 1, Name: 2, Decision: shield.Passed, FeatureCount: 1, Features: [shield.MaxNameFeatures]uint16{42}})
+	c.FlowClosed(&shield.FlowClose{Flow: 1, Name: 2})
+	c.Clear()
+	if c.features != (Features{}) {
+		t.Fatal("Clear kept the last flow's features")
+	}
+	// Two open flows in one slot: the later replaces the earlier, which is then never scored (an undercount).
+	col := New(always{CatAds})
+	col.FlowVerdict(&shield.FlowVerdict{Flow: 1, Name: 2, Decision: shield.Passed})
+	col.FlowVerdict(&shield.FlowVerdict{Flow: 1 + openSlots, Name: 3, Decision: shield.Passed})
+	col.FlowClosed(&shield.FlowClose{Flow: 1, Name: 2})
+	col.FlowClosed(&shield.FlowClose{Flow: 1 + openSlots, Name: 3})
+	if _, scored := col.Counts(); scored != 1 {
+		t.Fatalf("collision: scored %d", scored)
+	}
+}

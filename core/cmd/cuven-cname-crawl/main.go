@@ -23,7 +23,7 @@ import (
 
 func main() {
 	resolver := flag.String("resolver", "9.9.9.9:53", "resolver to ask (host:port, UDP)")
-	rate := flag.Float64("rate", 5, "names per second, at most 20")
+	rate := flag.Float64("rate", 5, "DNS queries per second, at most 20")
 	catalogPath := flag.String("catalog", "internal/trackerlab/data/catalog.json", "catalogue (relative to core/)")
 	flag.Parse()
 	if *rate <= 0 || *rate > 20 {
