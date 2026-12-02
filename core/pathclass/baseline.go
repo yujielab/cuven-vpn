@@ -45,7 +45,7 @@ func (l Linear) Monotone() bool {
 // Guarded is the rule with the classifier's one-sided addition.
 type Guarded struct {
 	Rule  Rule
-	Model Linear
+	Model Scorer
 	// BandLow is the lowest loss ratio the model may act on (DESIGN12: 1 %).
 	BandLow float64
 }
@@ -64,7 +64,7 @@ func (g Guarded) Assess(windows []Window) Verdict {
 		r := float64(lost) / float64(total)
 		return r >= g.BandLow && r < g.Rule.SuspectLoss
 	}
-	if (inBand(w.Lost, w.Sent) || inBand(w.Missing, w.Received+w.Missing)) && g.Model.Score(Sketch(windows)) > 0 {
+	if (inBand(w.Lost, w.Sent) || inBand(w.Missing, w.Received+w.Missing)) && g.Model.Suspect(Sketch(windows)) {
 		v.Loss, v.Suspect = true, true
 	}
 	return v

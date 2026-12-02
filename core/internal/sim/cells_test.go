@@ -38,7 +38,7 @@ func TestCellsR1(t *testing.T) {
 
 // TestPathSim writes the Sim's labelled windows of every cell over CUVEN_SIM_SEEDS seeds (default 3) to the file
 // CUVEN_SIM_OUT as pathclass records, for cmd/cuven-throttle-train; CUVEN_SIM_STACK=1 runs them on the real stack
-// (RunStack). (Go runs synctest bubbles only under testing,
+// (RunStack); CUVEN_SIM_LIBRARY=train or held runs the training or held-out half of Library instead of Cells. (Go runs synctest bubbles only under testing,
 // so the path simulator is this test rather than a command.)
 func TestPathSim(t *testing.T) {
 	out := os.Getenv("CUVEN_SIM_OUT")
@@ -55,7 +55,14 @@ func TestPathSim(t *testing.T) {
 	}
 	defer file.Close()
 	encoder := json.NewEncoder(file)
-	for _, cell := range Cells() {
+	cells := Cells()
+	switch os.Getenv("CUVEN_SIM_LIBRARY") {
+	case "train":
+		cells = Library(false)
+	case "held":
+		cells = Library(true)
+	}
+	for _, cell := range cells {
 		for seed := range seeds {
 			run, source := Run, "sim"
 			if os.Getenv("CUVEN_SIM_STACK") == "1" {

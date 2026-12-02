@@ -16,13 +16,33 @@ import (
 	"sort"
 
 	"github.com/yujielab/cuven-vpn/core/pathclass"
+	"github.com/yujielab/cuven-vpn/core/tinynn"
 )
 
 func main() {
 	maxFalse := flag.Float64("max-false", 0.005, "the largest false-suspect rate on clean windows TR1 may have")
 	source := flag.String("source", "", "use only records from this source (sim, sim-stack or realtime)")
 	eval := flag.String("eval", "", "held-out records: score R1, the shipped TR1 and the baseline trained on the inputs")
+	classifier := flag.String("classifier", "", "train the U3 classifier on the inputs, write its CVNN1 file here and score it on -eval")
 	flag.Parse()
+	if *classifier != "" {
+		_, data, err := trainClassifier(readAll(flag.Args(), *source), *maxFalse)
+		if err != nil {
+			fail(err)
+		}
+		c, err := pathclass.LoadClassifier(data)
+		if err != nil {
+			fail(fmt.Errorf("the exported classifier does not load: %w", err))
+		}
+		if err := os.WriteFile(*classifier, data, 0o644); err != nil {
+			fail(err)
+		}
+		fmt.Printf("classifier: %d bytes, digest %x\n", len(data), tinynn.Digest(data))
+		if *eval != "" {
+			evaluateClassifier(c, readAll([]string{*eval}, ""))
+		}
+		return
+	}
 	if *eval != "" {
 		evaluate(readAll(flag.Args(), *source), readAll([]string{*eval}, ""))
 		return

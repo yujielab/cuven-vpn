@@ -1,6 +1,7 @@
 // Package pathclass is the throttle path lab's runtime half (DESIGN12 U3, N3): the integer sketch of one closed
-// assessment window, the rules that read it (R1, today's thresholds, and TR1, the re-tuned rule) and the metrics the
-// lab scores them with. It is a leaf: standard library only, no clock, socket, timer or storage. The Cuven Sim
+// assessment window, the rules that read it (R1, today's thresholds, and TR1, the re-tuned rule), the U3 classifier
+// and the metrics the lab scores them with. It is a leaf: the standard library and core/tinynn (itself a
+// standard-library leaf) only; no clock, socket, timer or storage. The Cuven Sim
 // (core/internal/sim, tag sim) produces labelled windows; cmd/cuven-throttle-train tunes TR1 on them.
 package pathclass
 

@@ -6,6 +6,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/pathclass"
+	"github.com/yujielab/cuven-vpn/core/tinynn"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -138,6 +140,13 @@ func loadThrottle(files map[string][]byte) (any, error) {
 		}
 		p.MinLost = rule.MinLost
 	}
+	if data, ok := files["classifier.cvnn"]; ok {
+		c, err := pathclass.LoadClassifier(data)
+		if err != nil {
+			return nil, ErrBounds.with("classifier.cvnn：" + err.Error())
+		}
+		p.Classifier = c
+	}
 	if data, ok := files["plan.json"]; ok {
 		plan, err := decodeRemedyPlan(data)
 		if err != nil {
@@ -172,6 +181,19 @@ func decodeRemedyPlan(data []byte) (*wg.RemedyPlan, error) {
 		plan.Cells = append(plan.Cells, cell)
 	}
 	return plan, nil
+}
+
+// classifierProof is the claim on classifier.cvnn: tinynn's load-time proofs (canonical encoding, caps, sign masks,
+// the monotone suspect score, interval bounds, self-tests) pass for the throttle site over the window sketch. The
+// device re-runs them (LoadClassifier) after authentication.
+const classifierProof = "monotone suspect score over the window sketch"
+
+func checkClassifierProof(data []byte) (string, error) {
+	if _, err := pathclass.LoadClassifier(data); err != nil {
+		return "", err
+	}
+	digest := tinynn.Digest(data)
+	return fmt.Sprintf("digest %x", digest[:8]), nil
 }
 
 // EncodeThrottleRule returns the throttle module's rule.json with minLost, as the CLI and tests write it.
@@ -273,10 +295,11 @@ func throttleDefinition() *definition {
 		id: Throttle, title: "限速检测参数", kind: KindParams, builtinVersion: 1,
 		notes: "判断运营商是否限速 QUIC，以及何时换端口或改用 TCP 比较的阈值。",
 		files: []string{"params.json"},
-		// BoundsVersion 2: rule.json (TR1's minLost) and plan.json (U8's remedy table) are optional; DESIGN15's hop
-		// parameters and U3's classifier.cvnn join here when their lanes land.
+		// BoundsVersion 2: rule.json (TR1's minLost), plan.json (U8's remedy table) and classifier.cvnn (U3, EXP: the
+		// throttle shadow's candidate) are optional; DESIGN15's hop parameters join here when their lane lands.
 		bounds:    2,
-		optional:  []string{"plan.json", "rule.json"},
+		optional:  []string{"classifier.cvnn", "plan.json", "rule.json"},
+		proofs:    []proofRule{{file: "classifier.cvnn", claim: classifierProof, check: checkClassifierProof}},
 		extension: true,
 		builtin:   func() (any, error) { return wg.DefaultThrottleParams(), nil },
 		load:      loadThrottle,
