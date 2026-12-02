@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
@@ -50,4 +51,31 @@ func (t *Tunnel) Counters() netpath.Counters {
 
 func clampCounter(u uint64) int64 {
 	return int64(min(u, 1<<63-1))
+}
+
+// DataReport is the tunnel's per-direction report of non-payload bytes by
+// source (cover/budget.go, ROADMAP16 decision 33): what the 混淆强度 hint
+// totals. Counters only; nothing per packet.
+type DataReport struct {
+	// Up and Down are bytes per cover.Source.
+	Up, Down                   [cover.NumSources]uint64
+	PayloadUp, PayloadDown     uint64
+	OverTodayUp, OverTodayDown float64 // Bytes of post-stage-11 sources per payload byte.
+}
+
+// DataReport returns the report, all zero at 关闭 (no obfuscation). It never
+// blocks and is safe to call concurrently with every other method.
+func (t *Tunnel) DataReport() DataReport {
+	l := t.obf.dataLedger()
+	var r DataReport
+	if l == nil {
+		return r
+	}
+	for src := range cover.NumSources {
+		r.Up[src] = l.Bytes(cover.Upstream, src)
+		r.Down[src] = l.Bytes(cover.Downstream, src)
+	}
+	r.PayloadUp, r.PayloadDown = l.Payload(cover.Upstream), l.Payload(cover.Downstream)
+	r.OverTodayUp, r.OverTodayDown = l.OverToday(cover.Upstream), l.OverToday(cover.Downstream)
+	return r
 }
