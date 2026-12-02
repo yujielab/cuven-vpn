@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -185,7 +186,11 @@ func helperExchange(t *testing.T, env helperEnv, input []byte) (answer, journal 
 	env.journal = &log
 	done := make(chan error, 1)
 	go func() { done <- serveHelper(context.Background(), conn.(*net.UnixConn), env) }()
-	if _, writeErr := clientFile.Write(input); writeErr != nil && len(input) < 100_000 {
+	// A helper that refuses the peer, or stops reading an oversized frame, may close its end
+	// before the write completes: the write then fails with EPIPE or ECONNRESET, and the answer
+	// (none) and serveHelper's error are what the caller checks.
+	if _, writeErr := clientFile.Write(input); writeErr != nil && len(input) < 100_000 &&
+		!errors.Is(writeErr, syscall.EPIPE) && !errors.Is(writeErr, syscall.ECONNRESET) {
 		t.Fatal(writeErr)
 	}
 	syscall.Shutdown(fds[1], syscall.SHUT_WR)
