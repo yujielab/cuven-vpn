@@ -280,4 +280,116 @@ final class ModuleTransferTests: XCTestCase {
         sink.commit()
         XCTAssertEqual(delivered, [Data([3, 4])])
     }
+
+    // MARK: Review findings (writer safety, retries)
+
+    /// Passes calls through to a fake store, after `hook` sees the account; can fail one head read.
+    final class Probe: ModuleAccountStore {
+        let inner: FakeAccounts
+        var unreadableHeadOnce = false
+        var hook: ((String) -> Void)?
+        init(_ inner: FakeAccounts) { self.inner = inner }
+        func read(_ account: String, maxBytes: Int) -> ModuleAccountRead {
+            hook?(account)
+            if account == "head" && unreadableHeadOnce {
+                unreadableHeadOnce = false
+                return .unreadable
+            }
+            return inner.read(account, maxBytes: maxBytes)
+        }
+        func write(_ data: Data, to account: String) -> Bool { inner.write(data, to: account) }
+        func delete(_ account: String) { inner.delete(account) }
+    }
+
+    func testTwoWritesDuringOneReadStillGiveOneGeneration() {
+        for trigger in ["A.m", "A.0", "A.1", "A.2"] {
+            let fake = FakeAccounts()
+            XCTAssertTrue(ModuleTransfer.write(Self.blob(3 * Self.chunk, seed: 1), to: fake))
+            let store = Probe(fake)
+            var fired = false
+            let n1 = Self.blob(3 * Self.chunk, seed: 2), n2 = Self.blob(3 * Self.chunk, seed: 3)
+            store.hook = { account in
+                guard !fired, account == trigger else { return }
+                fired = true
+                XCTAssertTrue(ModuleTransfer.write(n1, to: fake))
+                XCTAssertTrue(ModuleTransfer.write(n2, to: fake))
+            }
+            let sink = Sink()
+            XCTAssertEqual(ModuleTransfer.read(from: store, into: sink), .transferred(3 * Self.chunk), trigger)
+            XCTAssertTrue(sink.committed.last == n1 || sink.committed.last == n2, trigger)
+        }
+    }
+
+    func testAManifestMissingMidWriteIsRetriedNotBuiltIns() {
+        let fake = FakeAccounts()
+        XCTAssertTrue(ModuleTransfer.write(Data(repeating: 1, count: Self.chunk), to: fake))
+        let store = Probe(fake)
+        var fired = false
+        store.hook = { account in
+            guard !fired, account == "A.m" else { return }
+            fired = true
+            XCTAssertTrue(ModuleTransfer.write(Data(repeating: 2, count: Self.chunk), to: fake))
+            fake.items["A.m"] = nil // the next write of A is under way
+        }
+        let sink = Sink()
+        XCTAssertEqual(ModuleTransfer.read(from: store, into: sink), .transferred(Self.chunk))
+        XCTAssertEqual(sink.committed.last, Data(repeating: 2, count: Self.chunk))
+    }
+
+    func testRetriesAreBounded() {
+        // Every attempt finds a missing manifest: exactly maxAttempts head reads, then 「transfer」.
+        let fake = FakeAccounts()
+        XCTAssertTrue(ModuleTransfer.write(Self.blob(10, seed: 1), to: fake))
+        fake.items["A.m"] = nil
+        let store = Probe(fake)
+        var heads = 0
+        store.hook = { if $0 == "head" { heads += 1 } }
+        XCTAssertEqual(ModuleTransfer.read(from: store, into: Sink()), .failed)
+        XCTAssertEqual(heads, ModuleTransfer.maxAttempts)
+    }
+
+    func testWriterNeverGuessesTheLiveSlot() throws {
+        let fake = FakeAccounts()
+        let live = Self.blob(2 * Self.chunk, seed: 7)
+        XCTAssertTrue(ModuleTransfer.write(live, to: fake))
+        let store = Probe(fake)
+        store.unreadableHeadOnce = true
+        XCTAssertFalse(ModuleTransfer.write(Self.blob(2 * Self.chunk, seed: 9), to: store))
+        XCTAssertEqual(readBack(fake).1, live)
+        for head in [#"{"v":1,"gen":9223372036854775807,"slot":"A"}"#, #"{"v":2,"gen":1,"slot":"A"}"#,
+                     #"{"v":1,"gen":-1,"slot":"A"}"#, "{"] {
+            fake.items["head"] = Data(head.utf8)
+            XCTAssertFalse(ModuleTransfer.write(Data([1]), to: fake), head)
+        }
+        fake.locked = true
+        fake.items["head"] = nil
+        XCTAssertFalse(ModuleTransfer.write(Data([1]), to: fake))
+    }
+
+    func testNoStaleChunksSurviveACrash() {
+        let fake = FakeAccounts()
+        XCTAssertTrue(ModuleTransfer.write(Data(repeating: 1, count: 6 * Self.chunk), to: fake)) // A
+        XCTAssertTrue(ModuleTransfer.write(Data(repeating: 2, count: Self.chunk), to: fake)) // B
+        fake.crashAfter = fake.calls + 4 // head, A.m read, A.m delete, one chunk
+        _ = ModuleTransfer.write(Data(repeating: 3, count: Self.chunk), to: fake)
+        fake.crashAfter = nil
+        XCTAssertTrue(ModuleTransfer.write(Data(repeating: 3, count: Self.chunk), to: fake)) // B
+        XCTAssertTrue(ModuleTransfer.write(Data(repeating: 4, count: Self.chunk), to: fake)) // A
+        XCTAssertEqual(Set(fake.items.keys), ["head", "A.m", "A.0", "B.m", "B.0"])
+    }
+
+    func testLockedDuringChunksIsLocked() {
+        let fake = FakeAccounts()
+        XCTAssertTrue(ModuleTransfer.write(Self.blob(2 * Self.chunk, seed: 3), to: fake))
+        let store = Probe(fake)
+        store.hook = { if $0 == "A.1" { fake.locked = true } }
+        XCTAssertEqual(ModuleTransfer.read(from: store, into: Sink()), .locked)
+    }
+
+    func testManifestCarriesSeq() throws {
+        let fake = FakeAccounts()
+        XCTAssertTrue(ModuleTransfer.write(Self.blob(5, seed: 1), seq: 42, to: fake))
+        let manifest = try JSONDecoder().decode(ModuleTransferManifest.self, from: XCTUnwrap(fake.items["A.m"]))
+        XCTAssertEqual(manifest.seq, 42)
+    }
 }

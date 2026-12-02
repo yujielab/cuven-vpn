@@ -27,8 +27,13 @@ extension TunnelConfiguration {
     /// The bytes per chunk item.
     static let moduleChunkBytes = 16 << 10
     /// The largest transfer either side accepts: the extension's 2 MiB compressed module cap plus
-    /// headroom for a v1 export (base64 JSON). Checked before any allocation.
+    /// headroom for a v1 export (base64 JSON). The reader checks it against the manifest before it
+    /// reads a chunk; the keychain itself copies an item whole, so each read is bounded only by
+    /// what writers of the access group (this app) put there.
     static let maxModuleTransferBytes = 3 << 20
+    /// The largest v1 item the extension reads (an earlier app's export): the same bound, inside the
+    /// extension's memory budget, instead of the app's 32 MiB.
+    static let maxLegacyModuleBlobBytes = maxModuleTransferBytes
 }
 
 /// One keychain account of the module service, as KTX uses it. `KeychainModuleAccounts` is the
@@ -70,6 +75,9 @@ struct ModuleTransferHead: Codable, Equatable, Sendable {
 struct ModuleTransferManifest: Codable, Equatable, Sendable {
     var v = 1
     var gen: Int64
+    /// The signed index's seq of the export (decision 28: the KTX manifest carries seq, for the
+    /// extension's anti-rollback floor); 0 when unknown.
+    var seq: Int64 = 0
     var size: Int
     /// Lowercase hex SHA-256 of the whole blob.
     var total: String
@@ -125,14 +133,25 @@ enum ModuleTransfer {
     // MARK: Writer (app)
 
     /// Writes `blob` as the next generation and flips `head` to it. Returns false, with the
-    /// generation `head` names untouched, when a keychain call fails. An empty blob (built-ins
-    /// everywhere) is written as such, so the extension stops using the previous generation.
+    /// generation `head` names untouched, when a keychain call fails or `head` cannot be read (the
+    /// writer never guesses which slot is live). An empty blob (built-ins everywhere) is written as
+    /// such, so the extension stops using the previous generation. Not reentrant: the app runs one
+    /// delivery at a time (ModuleUpdater's delivery chain).
     @discardableResult
-    static func write(_ blob: Data, to store: ModuleAccountStore) -> Bool {
+    static func write(_ blob: Data, seq: Int64 = 0, to store: ModuleAccountStore) -> Bool {
         guard blob.count <= TunnelConfiguration.maxModuleTransferBytes else { return false }
-        let head = readHead(store)
-        let slot = head?.slot.other ?? .a
-        let gen = (head?.gen ?? 0) + 1
+        let slot: ModuleSlot
+        let gen: Int64
+        switch store.read(TunnelConfiguration.moduleHeadAccount, maxBytes: ModuleTransferHead.maxBytes) {
+        case .missing:
+            (slot, gen) = (.a, 1)
+        case .data(let data):
+            guard let head = try? JSONDecoder().decode(ModuleTransferHead.self, from: data), head.v == 1,
+                  head.gen >= 0, head.gen < Int64.max else { return false }
+            (slot, gen) = (head.slot.other, head.gen + 1)
+        case .locked, .unreadable:
+            return false
+        }
         // The slot's previous manifest says how many of its chunk items may remain.
         let previous = readManifest(slot, store)
         // The manifest goes first: a slot without a valid manifest is never read, so the chunks
@@ -149,11 +168,19 @@ enum ModuleTransfer {
             index += 1
             offset = end
         }
-        for stale in index..<max(index, previous?.chunks.count ?? 0) {
+        // Chunks of an earlier, longer generation. The manifest says how many; after a crash that
+        // took the manifest, the slot is probed until its first missing chunk.
+        let known = previous?.chunks.count ?? 0
+        var stale = index
+        while stale < TunnelConfiguration.maxModuleTransferBytes / TunnelConfiguration.moduleChunkBytes + 1 {
+            if stale >= known, store.read(slot.chunk(stale), maxBytes: TunnelConfiguration.moduleChunkBytes) == .missing {
+                break
+            }
             store.delete(slot.chunk(stale))
+            stale += 1
         }
         // An empty blob gets a manifest too: a missing manifest only ever means a write in progress.
-        let manifest = ModuleTransferManifest(gen: gen, size: blob.count, total: hex(SHA256.hash(data: blob)),
+        let manifest = ModuleTransferManifest(gen: gen, seq: seq, size: blob.count, total: hex(SHA256.hash(data: blob)),
                                               chunks: digests)
         guard let data = try? JSONEncoder().encode(manifest), store.write(data, to: slot.manifest) else {
             return false
@@ -206,8 +233,12 @@ enum ModuleTransfer {
         var total = SHA256()
         for (index, digest) in manifest.chunks.enumerated() {
             let length = manifest.length(of: index)
-            guard case .data(let chunk) = store.read(head.slot.chunk(index), maxBytes: length),
-                  chunk.count == length, hex(SHA256.hash(data: chunk)) == digest else {
+            let read = store.read(head.slot.chunk(index), maxBytes: length)
+            if read == .locked {
+                sink.abort()
+                return .locked
+            }
+            guard case .data(let chunk) = read, chunk.count == length, hex(SHA256.hash(data: chunk)) == digest else {
                 sink.abort()
                 return nil
             }
@@ -223,17 +254,11 @@ enum ModuleTransfer {
     }
 
     private static func readLegacy(_ store: ModuleAccountStore) -> ReadOutcome {
-        switch store.read(TunnelConfiguration.moduleAccount, maxBytes: TunnelConfiguration.maxModuleBlobBytes) {
+        switch store.read(TunnelConfiguration.moduleAccount, maxBytes: TunnelConfiguration.maxLegacyModuleBlobBytes) {
         case .data(let data): return .legacy(data)
         case .missing, .unreadable: return .legacy(nil)
         case .locked: return .locked
         }
-    }
-
-    private static func readHead(_ store: ModuleAccountStore) -> ModuleTransferHead? {
-        guard case .data(let data) = store.read(TunnelConfiguration.moduleHeadAccount,
-                                                maxBytes: ModuleTransferHead.maxBytes) else { return nil }
-        return try? JSONDecoder().decode(ModuleTransferHead.self, from: data)
     }
 
     private static func readManifest(_ slot: ModuleSlot, _ store: ModuleAccountStore) -> ModuleTransferManifest? {
