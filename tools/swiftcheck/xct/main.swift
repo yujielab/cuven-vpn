@@ -342,6 +342,7 @@ XCTMain([
         ("testNoStaleChunksSurviveACrash", ModuleTransferTests.testNoStaleChunksSurviveACrash),
         ("testLockedDuringChunksIsLocked", ModuleTransferTests.testLockedDuringChunksIsLocked),
         ("testManifestCarriesSeq", ModuleTransferTests.testManifestCarriesSeq),
+        ("testAnUnusableHeadIsRecoveredWithoutTouchingTheNewestSlot", ModuleTransferTests.testAnUnusableHeadIsRecoveredWithoutTouchingTheNewestSlot),
     ]),
     testCase([
         ("testNothingIsCountedWithoutARun", ComparisonRecorderTests.testNothingIsCountedWithoutARun),
