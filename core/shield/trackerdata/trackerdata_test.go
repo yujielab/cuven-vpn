@@ -284,3 +284,38 @@ func TestDocumentedNamesInVerifiedService(t *testing.T) {
 		}
 	}
 }
+
+// A source name "*.zone" verifies the suffix zone and the names inside it, not a sibling or a parent zone.
+func TestTiersZoneWildcard(t *testing.T) {
+	load := func(names []any, suffixes []any) error {
+		_, err := trackerdata.Load(editCatalog(t, func(s []map[string]any) []map[string]any {
+			s[0]["tier"] = "verified"
+			s[0]["suffixes"] = suffixes
+			s[0]["sources"] = []any{map[string]any{"url": "https://example.com/csp", "names": names}}
+			return s
+		}), 1)
+		return err
+	}
+	keep := func(extra ...any) []any {
+		// Service 0 keeps its own names (the must-block floor holds); they are named explicitly.
+		c := trackerdata.Builtin()
+		out := []any{}
+		for _, n := range c.Services[0].Suffixes {
+			out = append(out, n)
+		}
+		return append(out, extra...)
+	}
+	named := keep()
+	if err := load(append(named, "*.collect-test.com"), keep("collect-test.com", "edge.collect-test.com")); err != nil {
+		t.Fatalf("zone and a name inside it: %v", err)
+	}
+	if err := load(append(named, "*.collect-test.com"), keep("other-test.com")); !errors.Is(err, trackerdata.ErrBounds) {
+		t.Fatalf("a sibling zone verified: %v", err)
+	}
+	if err := load(append(named, "*.edge.collect-test.com"), keep("collect-test.com")); !errors.Is(err, trackerdata.ErrBounds) {
+		t.Fatalf("a parent zone verified: %v", err)
+	}
+	if err := load(append(named, "*.*.collect-test.com"), keep("collect-test.com")); !errors.Is(err, trackerdata.ErrFormat) {
+		t.Fatalf("a malformed zone: %v", err)
+	}
+}

@@ -253,17 +253,37 @@ func Load(files map[string][]byte, bounds int) (*Catalog, error) {
 			s.Tier = TierDocumented
 		case TierDocumented:
 		case TierVerified:
-			named := map[string]bool{}
+			// A source name "*.zone" (the vendor's own documentation naming its SDK's collection domain as a zone)
+			// verifies the suffix zone and every name inside it (lead decision).
+			named, zones := map[string]bool{}, map[string]bool{}
 			for _, src := range s.Sources {
 				if !strings.HasPrefix(src.URL, "https://") {
 					return nil, formatf("service %d: source URL", s.ID)
 				}
 				for _, n := range src.Names {
+					if zone, ok := strings.CutPrefix(n, "*."); ok {
+						if !ValidName(zone) {
+							return nil, formatf("service %d: source zone %q", s.ID, n)
+						}
+						zones[zone] = true
+						continue
+					}
 					named[n] = true
 				}
 			}
+			covered := func(name string) bool {
+				if named[name] {
+					return true
+				}
+				for parent := range Suffixes(name) {
+					if zones[parent] {
+						return true
+					}
+				}
+				return false
+			}
 			for _, suffix := range s.Suffixes {
-				if !named[suffix] {
+				if !covered(suffix) {
 					return nil, boundsf("service %d is verified but no source names %s", s.ID, suffix)
 				}
 			}
