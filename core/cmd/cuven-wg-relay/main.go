@@ -375,6 +375,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		if opts.maxSessionsPerKeySet {
 			return errors.New("-max-sessions-per-key requires -https3")
 		}
+		if opts.bbr {
+			return errors.New("-bbr requires -https3")
+		}
 	}
 	if opts.enrollSocketSet && opts.enrollKeyFile == "" {
 		return errors.New("-enroll-socket requires -enroll-key-file")
@@ -497,7 +500,7 @@ func run(ctx context.Context, opts relayOptions) error {
 			conn.Close()
 			return err
 		}
-		tcp, err = net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(udpPort)))
+		tcp, err = listenTCP(ctx, net.JoinHostPort(host, strconv.Itoa(udpPort)))
 		if err != nil {
 			conn.Close()
 			return fmt.Errorf("-tcp-decoy: %w", err)
@@ -508,6 +511,11 @@ func run(ctx context.Context, opts relayOptions) error {
 		log.Printf("HTTPS decoy listening on TCP %s", tcp.Addr())
 		if opts.tcpCarrier {
 			log.Printf("Cuven TCP carrier (HTTP/2) served on the same TCP port")
+		}
+		if socket, ok := tcp.(syscall.Conn); ok {
+			if name := congestionControl(socket); name != "" {
+				log.Printf("TCP congestion control of the TCP port: %s", name)
+			}
 		}
 	}
 	if opts.enrollKeyFile != "" {

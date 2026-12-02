@@ -406,6 +406,7 @@ func TestCarrierAndCoverFlags(t *testing.T) {
 		"cover rate too high":   {[]string{"-https3", "-cover-max-mbps", "10001"}, "-cover-max-mbps must be"},
 		"level without h3":      {[]string{"-cover-max-level", "1"}, "require -https3"},
 		"rate without h3":       {[]string{"-cover-max-mbps", "8"}, "require -https3"},
+		"bbr without h3":        {[]string{"-bbr"}, "-bbr requires -https3"},
 	} {
 		opts, err := parseFlags(test.args, io.Discard)
 		if err != nil {
@@ -426,6 +427,7 @@ func TestRunStartsAndStops(t *testing.T) {
 		"raw v3":     {"-listen", "127.0.0.1:0", "-key-file", keyFile},
 		"raw legacy": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-envelope-version", "1"},
 		"https3":     {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key},
+		"https3 bbr": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key, "-bbr"},
 		"https3 udp": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key, "-tcp-decoy=false"},
 		"https3 decoy only": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-https3", "-tls-cert", cert, "-tls-key", key,
 			"-tcp-carrier=false", "-cover-max-level", "0", "-cover-max-mbps", "1"},
