@@ -148,6 +148,13 @@
           "covers": [
             "cdn.mxpnl.com"
           ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-android/aea7a2c93e20d616b8cbcf7d2d950aa61257c31d/session-replay/src/main/java/com/mixpanel/android/sessionreplay/utils/Constants.kt",
+          "covers": [
+            "api-eu.mixpanel.com",
+            "api-in.mixpanel.com"
+          ]
         }
       ]
     },
@@ -160,6 +167,19 @@
           "covers": [
             "api.eu.amplitude.com",
             "api2.amplitude.com"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/amplitude/Amplitude-TypeScript/79460d3982f3a3a39d7256969c59c913c39a1cf6/packages/session-replay-browser/src/constants.ts",
+          "covers": [
+            "api-sr.amplitude.com",
+            "api-sr.eu.amplitude.com"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/amplitude/Amplitude-TypeScript/79460d3982f3a3a39d7256969c59c913c39a1cf6/packages/analytics-core/src/messenger/constants.ts",
+          "covers": [
+            "cdn.amplitude.com"
           ]
         }
       ]

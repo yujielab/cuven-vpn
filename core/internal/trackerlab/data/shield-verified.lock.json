@@ -9,7 +9,7 @@
   },
   {
     "url": "https://developers.google.com/tag-platform/security/guides/csp",
-    "sha256": "8f9ddf5467df31a096fe91cde5bb5dda80c83230f41751bace128b5b02eda716",
+    "sha256": "f85472cf3d664afe1580678b62c35a0ef7f60300de9f825c5dd8192fdf2d42be",
     "fetched": "2026-12-02",
     "found": {
       "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
@@ -78,7 +78,7 @@
   },
   {
     "url": "https://help.pinterest.com/en-gb/business/article/pinterest-tag-parameters-and-cookies",
-    "sha256": "f022ad0193ba101346272966fd4784f4fc83607ea58aa6ac79237d00433cd46d",
+    "sha256": "e49d1f92c24a3d0ed7c7c0776fdf13f8cb3c69e5afe73f7ecee63e10c614f947",
     "fetched": "2026-12-02",
     "found": {
       "ct.pinterest.com": "ie needs to be present for a request to ct.pinterest.com to result in a _pinterest_ct_rt cookie"
@@ -86,7 +86,7 @@
   },
   {
     "url": "https://knowledge.hubspot.com/domains-and-urls/ssl-and-domain-security-in-hubspot",
-    "sha256": "5097e95e8fc89aa8bd5e4f698b8284034f3d8f4de97af10cdae8116c528a61cf",
+    "sha256": "7f6aa17aec7538204c4cf61c965a33eabb5c60ecaf441b538420d0347b7efef4",
     "fetched": "2026-12-02",
     "found": {
       "hs-analytics.net": "rc Ads *.hs-analytics.net script-src\u0026nbsp; Analy"
@@ -94,7 +94,7 @@
   },
   {
     "url": "https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_proc_uetv2addtag",
-    "sha256": "bfa2af5ecbb6ce3a9c5e47672404f8e597198068366cf7ec84faa40679233b5b",
+    "sha256": "3e72df90a98eee17d621feb5d29e12a44054b799995d0289af1d962c6c5fb7c7",
     "fetched": "2026-12-02",
     "found": {
       "bat.bing.com": ".bing\" (the one that looks like \"http://bat.bing.com/action/0?ti=...\"). This request tells M"
@@ -102,7 +102,7 @@
   },
   {
     "url": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
-    "sha256": "7b9bf3364a90069d244c83aee98bca5bda0fa951e2f61de89ac48993c0427d4e",
+    "sha256": "b36a655a18dfe32787a5f030ff07048aec9b4f7941862a557804618e2b5cf208",
     "fetched": "2026-12-02",
     "found": {
       "clarity.ms": "Example: default-src 'self' https://*.clarity.ms https://c.bing.com 'unsafe-inline';"
@@ -135,6 +135,23 @@
     }
   },
   {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-TypeScript/79460d3982f3a3a39d7256969c59c913c39a1cf6/packages/analytics-core/src/messenger/constants.ts",
+    "sha256": "43f5da10eab938da9d22253ffa59674c243dc5cfec4038c12326ba68eb9c28a9",
+    "fetched": "2026-12-02",
+    "found": {
+      "cdn.amplitude.com": "ACKGROUND_CAPTURE_SCRIPT_URL = 'https://cdn.amplitude.com/libs/background-capture-1.1.0.js.gz';"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-TypeScript/79460d3982f3a3a39d7256969c59c913c39a1cf6/packages/session-replay-browser/src/constants.ts",
+    "sha256": "30d1e4f329333aa3d890ac4b7657c9af384988b61d4169eafe8b3452d79fa5b1",
+    "fetched": "2026-12-02",
+    "found": {
+      "api-sr.amplitude.com": "st SESSION_REPLAY_SERVER_URL = 'https://api-sr.amplitude.com/sessions/v2/track'; export const SESSIO",
+      "api-sr.eu.amplitude.com": "const SESSION_REPLAY_EU_URL = 'https://api-sr.eu.amplitude.com/sessions/v2/track'; export const SESSIO"
+    }
+  },
+  {
     "url": "https://raw.githubusercontent.com/appmetrica/appmetrica-sdk-ios/eee0c5e5f00921c0e1512fb017d8bcd878830655/AppMetricaCore/Sources/Configuration/AMAMetricaInMemoryConfiguration.m",
     "sha256": "618bb4381d50412dd8479648c910785c7d4af873bc18bcbdb34d86783ca1d8ee",
     "fetched": "2026-12-02",
@@ -148,6 +165,15 @@
     "fetched": "2026-12-02",
     "found": {
       "napi.growingio.com": "ultDataCollectionServerHost = @\"https://napi.growingio.com\"; NSString *const kGrowingDefaultDeepLi"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-android/aea7a2c93e20d616b8cbcf7d2d950aa61257c31d/session-replay/src/main/java/com/mixpanel/android/sessionreplay/utils/Constants.kt",
+    "sha256": "2a943bc174d591a6e341e27d0d88a5f8fdde3a2b5bc53d9541849f30b7b640b8",
+    "fetched": "2026-12-02",
+    "found": {
+      "api-eu.mixpanel.com": "com\" const val EU = \"https://api-eu.mixpanel.com\" const val IN = \"https://api",
+      "api-in.mixpanel.com": "com\" const val IN = \"https://api-in.mixpanel.com\" } internal object EndPoints { c"
     }
   },
   {
@@ -341,7 +367,7 @@
   },
   {
     "url": "https://www.linkedin.com/help/lms/answer/a425696",
-    "sha256": "b529767027dfc130909650d657e82763e92a53180664015bd41552f1f3ea0565",
+    "sha256": "65ac3d90349744e996868eba8772bea9edb1f535ba8085d6f7673093f9f61fd3",
     "fetched": "2026-12-02",
     "found": {
       "px.ads.linkedin.com": "px.ads.linkedin.com",
@@ -350,7 +376,7 @@
   },
   {
     "url": "https://yandex.ru/support/metrica/en/code/install-counter-csp",
-    "sha256": "e85e850bd59ae967a02770268f0c0f20af8be978cd501a17c1f30ada9aed4203",
+    "sha256": "9c8a45efde08fa5710e0f34b5ed94889a022a7100f44a7be20205f9381b199d3",
     "fetched": "2026-12-02",
     "found": {
       "mc.yandex.com": "ndex.by https://mc.yandex.co.il https://mc.yandex.com https://mc.yandex.com.am https://mc.yan",
