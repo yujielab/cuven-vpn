@@ -33,6 +33,8 @@ type supervisor struct {
 	upgradedOn   string
 
 	throttle throttleState
+	// arbiter decides and budgets every carrier change (carriers_throttle.go).
+	arbiter arbiter
 }
 
 func timerC(t *time.Timer) <-chan time.Time {
@@ -52,7 +54,7 @@ func stopTimer(t **time.Timer) {
 // supervise handles stalls, network changes, dead carriers, throttling and
 // upgrades until ctx ends.
 func (m *carrierManager) supervise(ctx context.Context) {
-	s := &supervisor{upgradeBackoff: m.health.upgradeAfter}
+	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter()}
 	defer func() {
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
@@ -76,7 +78,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 				m.relapse(s)
 			}
-			m.recover(ctx)
+			m.recover(ctx, s)
 		case <-m.stallCh:
 			m.handleStall(ctx, s)
 		case <-m.checkCh:
@@ -139,7 +141,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 		m.relapse(s)
 	}
-	m.recover(ctx)
+	m.recover(ctx, s)
 }
 
 // handleNetwork moves the carrier to the path NetworkChanged reported. The
@@ -163,7 +165,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	}
 	ac := m.current.Load()
 	if ac == nil {
-		m.recover(ctx)
+		m.recover(ctx, s)
 		return
 	}
 	now := time.Now()
@@ -181,7 +183,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 			return
 		}
 	}
-	m.recover(ctx)
+	m.recover(ctx, s)
 }
 
 // migrate moves ac to a new socket on hint's path. Every call is counted on
@@ -195,7 +197,7 @@ func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint ne
 // recover races for a new carrier, keeping the current one while it lives,
 // with backoff between attempts, until the outage budget is spent while a
 // path is usable; the tunnel then fails.
-func (m *carrierManager) recover(ctx context.Context) {
+func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 	budget := m.health.outage
 	var online time.Duration
 	mark := time.Now()
@@ -227,6 +229,7 @@ func (m *carrierManager) recover(ctx context.Context) {
 		cancel()
 		if err == nil {
 			m.install(ac, swapReconnect)
+			s.arbiter.record(time.Now(), remedyReturn, causeForced, m.currentHint().Key())
 			// Stalls reported meanwhile were about the old carrier.
 			drain(m.stallCh)
 			drain(m.checkCh)
@@ -369,6 +372,7 @@ func (m *carrierManager) upgradeTo(ctx context.Context, s *supervisor, want Carr
 		return
 	}
 	m.install(next, swapUpgrade)
+	s.arbiter.record(time.Now(), remedyReturn, causeForced, hint.Key())
 	m.upgraded(s, want, hint.Key())
 }
 
