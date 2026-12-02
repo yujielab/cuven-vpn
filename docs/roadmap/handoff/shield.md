@@ -1,0 +1,64 @@
+# Handoff: shield track → app (D13-EXT, 隐私报告 UI) and lead (docs)
+
+Track **shield**, branch `claude/r16-shield`. Go API landed in `core/mobile/shield.go`; everything below is what the
+extension and the app need to wire 追踪器拦截 (DESIGN13 C3–C6) and its report. Nothing here changes the wire, the relay
+or the QR code.
+
+## 1. Extension wiring (D13-EXT, `ios/Tunnel/PacketTunnelProvider.swift`)
+
+| When | Call | Notes |
+|---|---|---|
+| `begin`, switch on | `MobileNewShield(configJSON)` | JSON below; keep the object for the whole session, like `Bypass` |
+| each engine creation, before `start…` | `engine.setShield(shield)` | the shield outlives engines |
+| `makeBypass` (例外网络 on) | `bypass.setShield(shield)` | a listed name is never exempt; the layer's resolver answers blocked names |
+| always while running | a reader loop `shield.readBatch()` → `packetFlow.writePackets` | mirrors `readFromBypass`; returns an error once closed |
+| provider message / 统计中转 | `shield.statsJSON()` into `TunnelStatsSnapshot.privacy` | counts and catalogue service ids only (D-09) |
+| provider message only | `shield.recentJSON()` | D-12 ring: ≤ 32 blocks, ≤ 10 min; never over the 统计中转 |
+| app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear}`; higher `rev` wins |
+| `stopTunnel` | `engine.setShield(nil)`, `bypass.setShield(nil)`, `shield.close()` | wipes counters and session sets |
+
+`configJSON`:
+
+```json
+{"mode":"standard|smart|strict","dnsInPlace":true,"cname":true,"sessionHosts":["relay host","DoH host","raw.githubusercontent.com"]}
+```
+
+- `mode`: `strict` = 高安全模式 (no pause, remembered 放行 ignored, only `session` 放行 applies).
+- `dnsInPlace`: only honoured in `standard` (v1 mechanism A: port-53 queries for listed names answered NODATA).
+- `cname`: ignored in `strict`. Set it where the in-place layer serves (标准).
+- `sessionHosts`: ≤ 64; the relay host(s), the profile's DoH host, the module source and the speed-test host. They are
+  never blocked even if a catalogue update listed them.
+
+Default of the switch (D-11, accepted recommendation): ON; **off and labelled 实验 in profiles with 防止应用绕过 VPN off**
+until device gate G1 has run. 高安全模式: not locked (D-10 needs G1–G4, G9).
+
+## 2. Report JSON (`statsJSON`)
+
+```json
+{"v":1,"state":"on|paused|fault","strict":false,"version":1,"services":117,
+ "gates":{"tls":{"checked":0,"blocked":0,"allowed":0,"unchecked":0},"quic":{…},"http":{…},"dns":{…},"cname":{…}},
+ "categories":{"ads":0,"analytics":0,"attribution":0,"fingerprint":0,"cloaked":0},
+ "byService":[[17,3]],"uncheckedECH":0,"ownDNS":0,"pauseSeconds":0,"revision":0}
+```
+
+`recentJSON`: `[{"service":17,"gate":"tls","category":"attribution","agoSeconds":12}]`, newest first.
+
+Service names for ids come from the catalogue the app has (built-in `core/shield/trackerdata/data/catalog.json` or
+the active `tracker-core` module); a Go accessor for the app side lands with D13-MODULE.
+
+## 3. 隐私报告 UI (Chinese copy, DESIGN13 §3.6 and §10)
+
+- 监控 card 「隐私报告」: total blocked this connection (sum of `gates.*.blocked`), the category line
+  (广告 / 统计分析 / 归因 / 指纹与数据平台 / 伪装), button 「暂停 10 分钟」 (hidden when `strict`).
+- Tap → list of services (from `byService`) with 「放行」 (control `allowed`; in 高安全模式 `session`, copy 「仅本次连接」).
+- Lines: 「未核对」 = Σ `unchecked`; coverage per layer = checked ÷ (checked + unchecked);
+  「疑似 ECH 隐藏」 = `uncheckedECH`.
+- States: 未连接, 已关闭, 「本次连接尚未拦截」 (zero), 「已暂停（剩余 N 秒）」, 「出现故障，已全部放行」 (`fault`).
+- ⓘ limits text: 「次数是被重置的连接和被拒绝的查询的次数：应用重试会多计，系统缓存会少计；它不是“被阻止的追踪器数量”，零次也不代表没有追踪。」
+- 设置 › 隐私与流量: one `PanelToggleRow` 「追踪器拦截」 (staged VPN edit through the SaveBar; pause and 放行 apply live).
+
+## 4. Not run here (device gates)
+
+G1 (blocked answer and iOS retry outside the tunnel), G3 (apps fail fast on RST/ICMP), G4 (memory with every EXP
+on), G7 (control over the 统计中转), G8 (owner's sign-in, payment and Chinese apps with the list), G14 (log silence).
+The QUIC detail text stays 实验性 until the device unchecked share is measured.
