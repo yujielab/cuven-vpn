@@ -359,6 +359,68 @@ final class ModuleUpdaterTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewEvaluatesAPendingVersionWithoutDownloading() async throws {
+        let world = try await World.withCandidate()
+        world.updater.dismiss("shaper")
+        let requests = world.transport.requests.count
+        await world.updater.review("shaper", version: 2)
+        XCTAssertEqual(world.updater.comparison(for: "shaper")?.candidate?.version, 2)
+        XCTAssertEqual(world.transport.requests.count, requests, "a staged version is never fetched again")
+        // A version that is not staged is not evaluated.
+        world.updater.dismiss("shaper")
+        let evaluations = world.core.calls(named: "evaluate")
+        await world.updater.review("shaper", version: 3)
+        XCTAssertEqual(world.core.calls(named: "evaluate"), evaluations)
+        XCTAssertNil(world.updater.comparison(for: "shaper"))
+    }
+
+    /// The 模型 card draws the core's comparison through the Panels CompareCard: the decoded
+    /// comparison maps to exactly what the card decodes from the same JSON.
+    func testTheComparisonMapsOntoTheCompareCard() throws {
+        for blocking in [[], ["必需用例「fixed」未通过"]] {
+            let json = Self.comparisonJSON(blocking: blocking)
+            let comparison = try XCTUnwrap(ModuleJSON.decode(ModuleComparison.self, from: json))
+            let card = CompareCardModel(comparison)
+            XCTAssertEqual(card, CompareCardModel.decode(json))
+            XCTAssertEqual(card.deltaText, "+25 分")
+            XCTAssertEqual(card.count(.changed), 2)
+            XCTAssertEqual(card.count(.failing), 2)
+            XCTAssertEqual(card.blocking, blocking)
+        }
+        let liveOnly = #"{"id":"shaper","title":"神经网络流量整形模型","live":{"version":1,"label":"v1 · 使用中","passed":4,"total":4,"avgScore":1},"deltaPoints":0,"cases":[{"name":"a","input":"","required":true,"live":{"pass":true,"score":1,"output":""}}],"blocking":[]}"#
+        let card = CompareCardModel(try XCTUnwrap(ModuleJSON.decode(ModuleComparison.self, from: liveOnly)))
+        XCTAssertEqual(card, CompareCardModel.decode(liveOnly))
+        XCTAssertNil(card.candidate)
+        XCTAssertNil(card.deltaText, "one score card, no delta")
+        XCTAssertEqual(card.cases.first?.change, .unchangedPass)
+    }
+
+    func testEventTagsAndTimes() throws {
+        let staged = ModuleEvent(moduleID: "shaper", title: "神经网络流量整形模型", from: 1, to: 2, kind: .staged, at: nil)
+        XCTAssertEqual(staged.tagText(pending: true), "待处理")
+        XCTAssertEqual(staged.tagText(pending: false), "已下载")
+        XCTAssertEqual(ModuleEvent(moduleID: "x", title: "", from: 1, to: 2, kind: .activated, at: nil).tagText(pending: false), "已启用")
+        XCTAssertEqual(ModuleEvent(moduleID: "x", title: "", from: 2, to: 1, kind: .rolledBack, at: nil).tagText(pending: false), "已回退")
+        XCTAssertEqual(ModuleEvent(moduleID: "x", title: "", from: 1, to: 2, kind: .refused, at: nil).tagText(pending: false), "已拒绝")
+        XCTAssertEqual(ModuleEvent(moduleID: "x", title: "", from: 2, to: 1, kind: .fallback, at: nil).tagText(pending: false), "已回落")
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 15)))
+        let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12, minute: 48)))
+        let earlier = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 9, minute: 5)))
+        let lastYear = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 1, day: 3, hour: 23, minute: 59)))
+        XCTAssertEqual(ModuleText.time(today, now: now, calendar: calendar), "今天 12:48")
+        XCTAssertEqual(ModuleText.time(earlier, now: now, calendar: calendar), "11月30日 09:05")
+        XCTAssertEqual(ModuleText.time(lastYear, now: now, calendar: calendar), "2025年1月3日 23:59")
+        let event = ModuleEvent(moduleID: "shaper", title: "", from: 1, to: 2, kind: .activated, at: today)
+        XCTAssertEqual(ModuleText.meta(event, now: now, calendar: calendar), "v1 → v2 · 今天 12:48")
+        XCTAssertEqual(ModuleText.meta(staged), "v1 → v2")
+        XCTAssertEqual(ModuleText.symbol(.model), "brain")
+        XCTAssertEqual(ModuleText.symbol(.params), "slider.horizontal.3")
+    }
+
+    @MainActor
     func testARegistryProblemIsShown() async {
         let world = World()
         world.core.initializeError = ModuleCoreError("模块状态无法读取，已恢复内置版本")

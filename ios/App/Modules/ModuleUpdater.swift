@@ -326,6 +326,16 @@ final class ModuleUpdater {
         comparisons[id] = nil
     }
 
+    /// 「查看评测」 on a pending history entry: evaluates a version that is already downloaded and
+    /// staged again (after 「暂不」 or a relaunch), without fetching anything.
+    func review(_ id: String, version: Int64) async {
+        guard activities[id] == nil, isStaged(id, version: version) else { return }
+        dismissed.remove(key(id, version))
+        failures[id] = nil
+        let title = modules.first(where: { $0.id == id })?.title ?? id
+        await evaluate(id, version: version, title: title)
+    }
+
     /// 「恢复内置版本」 and ↶ 撤销: back to the previous active version or the built-in one.
     func rollback(_ id: String) async {
         guard activities[id] == nil, let module = modules.first(where: { $0.id == id }),

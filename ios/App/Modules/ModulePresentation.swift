@@ -48,3 +48,71 @@ enum ParamFormat {
         return "\(sign)\(whole).\(fraction < 10 ? "0" : "")\(fraction)"
     }
 }
+
+extension CompareCardModel {
+    /// The card of a decoded `ModulesEvaluate` comparison (SPEC11 §3.4): the same scores, cases and
+    /// blocking reasons; a change the core did not name is derived from the two results.
+    init(_ comparison: ModuleComparison) {
+        func column(_ score: ModuleComparison.Score) -> Column {
+            Column(version: Int(score.version), label: score.label, passed: score.passed, total: score.total,
+                   avgScore: score.avgScore)
+        }
+        func result(_ outcome: ModuleComparison.Outcome) -> Result {
+            Result(pass: outcome.pass, score: outcome.score, output: outcome.output)
+        }
+        func change(_ change: ModuleComparison.Change?) -> Change? {
+            switch change {
+            case .fixed: .fixed
+            case .regressed: .regressed
+            case .unchangedPass: .unchangedPass
+            case .unchangedFail: .unchangedFail
+            case .other, nil: nil
+            }
+        }
+        self.init(
+            id: comparison.id,
+            title: comparison.title,
+            live: column(comparison.live),
+            candidate: comparison.candidate.map(column),
+            cases: comparison.cases.map {
+                Case(name: $0.name, input: $0.input, required: $0.required, live: result($0.live),
+                     candidate: $0.candidate.map(result), change: change($0.change))
+            },
+            blocking: comparison.blocking,
+            deltaPoints: comparison.deltaPoints
+        )
+    }
+}
+
+/// Times and symbols of 诊断与安全 › 模型.
+enum ModuleText {
+    /// 「今天 12:48」, or the date and time.
+    static func time(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        if calendar.isDate(date, inSameDayAs: now) {
+            formatter.dateFormat = "HH:mm"
+            return "今天 " + formatter.string(from: date)
+        }
+        formatter.dateFormat = calendar.isDate(date, equalTo: now, toGranularity: .year) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// 「v1 → v2 · 今天 12:48」.
+    static func meta(_ event: ModuleEvent, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let at = event.at else { return event.versionsText }
+        return "\(event.versionsText) · \(time(at, now: now, calendar: calendar))"
+    }
+
+    /// The SF Symbol of a module's card tile, by kind.
+    static func symbol(_ kind: ModuleEntry.Kind) -> String {
+        switch kind {
+        case .model: "brain"
+        case .ruleset: "list.bullet.rectangle"
+        case .params: "slider.horizontal.3"
+        case .fixed, .other: "shield"
+        }
+    }
+}

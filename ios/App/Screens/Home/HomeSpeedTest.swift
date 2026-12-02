@@ -20,10 +20,51 @@ struct HomeSpeedTestCard: View {
                 .padding(.top, 28)
             SpeedMetricsRow(snapshot: snapshot, formatMilliseconds: { SpeedFormat.milliseconds($0) })
                 .padding(.top, Space.xxl)
+            if let relay = snapshot.relay {
+                RelaySegmentLine(relay: relay, snapshot: snapshot)
+                    .padding(.top, Space.m)
+                    .transition(.opacity)
+            }
             PacketLossCard(snapshot: snapshot, formatMilliseconds: { SpeedFormat.milliseconds($0) })
                 .padding(.top, 28)
         }
         .pageCard(padding: PageMetrics.speedCardPadding)
+        .animation(PageMotion.quick, value: snapshot.relay == nil)
+    }
+}
+
+/// The quiet lines under the metrics row (SPEC11 §5): 「到中继 ↓ 48.2 · ↑ 12.1 Mbps · 38 ms」 with
+/// ⓘ, then 「瓶颈在中继到互联网」 or 「瓶颈在手机到中继」 when one part of the path is clearly the
+/// slower one. An older relay reads 「更新服务器后可测到中继的速度」. Values cross-fade as they change.
+struct RelaySegmentLine: View {
+    let relay: RelaySegmentResult
+    let snapshot: SpeedTestSnapshot
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let line = RelaySegmentText.line(relay)
+        let detail = RelaySegmentText.detail(relay, snapshot)
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(line)
+                    .monospacedDigit()
+                    .contentTransition(.opacity)
+                if let detail {
+                    Text(detail)
+                        .transition(.opacity)
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(PageColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(RelaySegmentText.spoken(relay) + (detail.map { "，\($0)" } ?? "")))
+            SpeedInfoButton(.relay)
+        }
+        .animation(PageMotion.adaptive(PageMotion.tick, reduceMotion), value: line)
+        .animation(PageMotion.adaptive(PageMotion.quick, reduceMotion), value: detail)
     }
 }
 
@@ -59,7 +100,9 @@ struct HomeSpeedSlider: View {
         let throughTunnel = vpn.status == .connected
         // 智能模式 and 高安全模式 drop plain DNS in the core, so packet loss is skipped with a reason.
         let strict = vpn.configuredProfile.map { $0.smartMode || $0.highSecurity } ?? false
-        model.start(throughTunnel: throughTunnel, blocksPlainDNS: strict)
+        // Through a Cuven Solomon HTTPS relay, the phone → relay segment runs first (SPEC11 §5).
+        model.start(throughTunnel: throughTunnel, blocksPlainDNS: strict,
+                    relay: throughTunnel ? vpn.relaySpeedRequest() : nil)
     }
 }
 

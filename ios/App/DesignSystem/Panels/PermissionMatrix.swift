@@ -1,54 +1,5 @@
 import SwiftUI
 
-/// The rows, groups and columns of a permission matrix.
-struct PermissionMatrixModel {
-    struct Column: Identifiable {
-        let id: String
-        /// The short header (「标准」「智能」「高安全」).
-        let title: String
-        /// What VoiceOver reads (「智能模式」).
-        let spokenTitle: String
-
-        init(_ id: String, title: String, spokenTitle: String? = nil) {
-            self.id = id
-            self.title = title
-            self.spokenTitle = spokenTitle ?? title
-        }
-    }
-
-    struct Row: Identifiable {
-        let id: String
-        let title: String
-        var subtitle: String?
-        /// Cells by column id; a missing cell does not apply.
-        var cells: [String: MatrixCellState]
-
-        func cell(_ column: String) -> MatrixCellState { cells[column] ?? .unavailable }
-    }
-
-    struct Group: Identifiable {
-        let id: String
-        let title: String
-        var rows: [Row]
-    }
-
-    var columns: [Column]
-    var groups: [Group]
-
-    var rows: [Row] { groups.flatMap(\.rows) }
-
-    func cells(column: String) -> [MatrixCellState] {
-        rows.map { $0.cell(column) }
-    }
-
-    func cells(group: Group, column: String) -> [MatrixCellState] {
-        group.rows.map { $0.cell(column) }
-    }
-
-    /// The changed-dot key of a cell.
-    static func key(row: String, column: String) -> String { row + "|" + column }
-}
-
 /// The permission matrix of R4: a header, column headers with 「n / m」 and a tri-state column
 /// checkbox, grey group rows (no zebra, SD3), rows with wrapping titles and 44 pt cells holding 22 pt
 /// boxes (blue ✓, grey enforced ✓, –, empty), full-width hairlines and an amber dot that pops in
@@ -60,6 +11,9 @@ struct PermissionMatrix: View {
     private let model: PermissionMatrixModel
     private let changed: Set<String>
     private let showsLegend: Bool
+    /// The column the current configuration uses: its header is emphasized and the single-column
+    /// layout opens on it.
+    private let currentColumn: String?
     private let onToggle: ((_ row: String, _ column: String) -> Void)?
     private let onToggleColumn: ((_ column: String) -> Void)?
     private let onSelectRow: ((_ row: String) -> Void)?
@@ -70,7 +24,7 @@ struct PermissionMatrix: View {
     @ScaledMetric(relativeTo: .footnote) private var columnWidth: CGFloat = 64
 
     init(_ title: String, subtitle: String? = nil, model: PermissionMatrixModel, changed: Set<String> = [],
-         showsLegend: Bool = true,
+         showsLegend: Bool = true, currentColumn: String? = nil,
          onToggle: ((_ row: String, _ column: String) -> Void)? = nil,
          onToggleColumn: ((_ column: String) -> Void)? = nil,
          onSelectRow: ((_ row: String) -> Void)? = nil) {
@@ -79,6 +33,7 @@ struct PermissionMatrix: View {
         self.model = model
         self.changed = changed
         self.showsLegend = showsLegend
+        self.currentColumn = currentColumn
         self.onToggle = onToggle
         self.onToggleColumn = onToggleColumn
         self.onSelectRow = onSelectRow
@@ -167,10 +122,11 @@ struct PermissionMatrix: View {
             ForEach(model.columns) { column in
                 let cells = model.cells(column: column.id)
                 let count = MatrixMath.count(cells)
+                let isCurrent = currentColumn == nil || column.id == currentColumn
                 VStack(spacing: 2) {
                     Text(column.title)
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(CuvenColor.panelText)
+                        .foregroundStyle(isCurrent ? CuvenColor.panelText : CuvenColor.panelTextSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                     Text(verbatim: "\(count.on)/\(count.total)")
@@ -185,7 +141,7 @@ struct PermissionMatrix: View {
                 }
                 .frame(width: columnWidth)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(column.spokenTitle)
+                .accessibilityLabel(column.spokenTitle + (currentColumn == column.id ? "，当前" : ""))
                 .accessibilityValue("\(count.total) 项中 \(count.on) 项开启")
             }
         }
@@ -306,7 +262,9 @@ struct PermissionMatrix: View {
     // MARK: Accessibility sizes
 
     private var selectedColumn: String {
-        model.columns.contains(where: { $0.id == focusedColumn }) ? focusedColumn : (model.columns.first?.id ?? "")
+        if model.columns.contains(where: { $0.id == focusedColumn }) { return focusedColumn }
+        if let currentColumn, model.columns.contains(where: { $0.id == currentColumn }) { return currentColumn }
+        return model.columns.first?.id ?? ""
     }
 
     private var singleColumn: some View {

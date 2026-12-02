@@ -1,7 +1,7 @@
 import Foundation
 
 // The pure logic behind the Panels components: slider mapping and snapping, matrix tri-state
-// math, filter and pill selection, letter tiles, the word-and-character atoms of an event card's
+// math and the permission matrix model, filter and pill selection, letter tiles, the word-and-character atoms of an event card's
 // text and the CompareCard model. Foundation only, so the Linux XCTests run it
 // (Tests/PanelLogicTests.swift).
 
@@ -160,6 +160,55 @@ enum MatrixMath {
                                        baseline: [Key: MatrixCellState]) -> Set<Key> {
         Set(cells.compactMap { key, state in baseline[key] == state ? nil : key })
     }
+}
+
+/// The rows, groups and columns of a permission matrix.
+struct PermissionMatrixModel {
+    struct Column: Identifiable {
+        let id: String
+        /// The short header (「标准」「智能」「高安全」).
+        let title: String
+        /// What VoiceOver reads (「智能模式」).
+        let spokenTitle: String
+
+        init(_ id: String, title: String, spokenTitle: String? = nil) {
+            self.id = id
+            self.title = title
+            self.spokenTitle = spokenTitle ?? title
+        }
+    }
+
+    struct Row: Identifiable {
+        let id: String
+        let title: String
+        var subtitle: String?
+        /// Cells by column id; a missing cell does not apply.
+        var cells: [String: MatrixCellState]
+
+        func cell(_ column: String) -> MatrixCellState { cells[column] ?? .unavailable }
+    }
+
+    struct Group: Identifiable {
+        let id: String
+        let title: String
+        var rows: [Row]
+    }
+
+    var columns: [Column]
+    var groups: [Group]
+
+    var rows: [Row] { groups.flatMap(\.rows) }
+
+    func cells(column: String) -> [MatrixCellState] {
+        rows.map { $0.cell(column) }
+    }
+
+    func cells(group: Group, column: String) -> [MatrixCellState] {
+        group.rows.map { $0.cell(column) }
+    }
+
+    /// The changed-dot key of a cell.
+    static func key(row: String, column: String) -> String { row + "|" + column }
 }
 
 // MARK: - Filter pills and segmented pills (R1, R3, R5)

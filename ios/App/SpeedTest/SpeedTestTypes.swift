@@ -3,16 +3,17 @@ import Foundation
 // The contract between the speed test engine and 测速 (SPEC10 §2). Foundation only: these values
 // are pure, compared by value, and live in memory only.
 
-/// Where a speed test is. The order is latency, download, upload, packet loss.
+/// Where a speed test is. The order is the relay segment (SPEC11 §5, only through a Cuven Solomon
+/// HTTPS relay), latency, download, upload, packet loss.
 enum SpeedTestPhase: Equatable, Sendable {
-    case idle, latency, download, upload, packetLoss, finished, stopped
+    case idle, relay, latency, download, upload, packetLoss, finished, stopped
     /// The test ended early; the message is Chinese UI text, such as 「无法连接测速服务器」.
     case failed(String)
 
     /// A measurement is in progress.
     var isRunning: Bool {
         switch self {
-        case .latency, .download, .upload, .packetLoss: true
+        case .relay, .latency, .download, .upload, .packetLoss: true
         case .idle, .finished, .stopped, .failed: false
         }
     }
@@ -83,6 +84,9 @@ struct SpeedTestSnapshot: Equatable, Sendable {
     var throughTunnel: Bool
     /// Counts the tests started by the model; a new value means a new run, for transitions.
     var run: Int = 0
+    /// The phone → relay segment (SPEC11 §5); nil when the test has none (Hysteria 2, the raw UDP
+    /// relay, disconnected), so 主屏幕 shows no line for it.
+    var relay: RelaySegmentResult? = nil
 }
 
 extension SpeedTestSnapshot {

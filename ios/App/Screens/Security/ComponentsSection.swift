@@ -1,173 +1,221 @@
 import SwiftUI
 
-// 诊断与安全 › 安全组件 (SPEC11 §3.5): the security components and the replaceable modules,
-// grouped as the core groups them (传输加密, 防泄漏, 隐私, 智能模块), each with its version: the
-// app build for the fixed components, 内置 v1 or 已启用 vN for the modules. The throttle module
-// shows each parameter inside its allowed range, read-only. Editing settings stays in 设置.
-//
-// This is the plain list. The ref-R4 matrix (rows by component, columns 标准 / 智能模式 / 高安全模式,
-// locked and blue checks) is drawn by the panel components of the 设置 redesign once they are in
-// the same tree; `ModuleEntry.group` already carries its row groups.
+// 诊断与安全 › 安全组件 (SPEC11 §3.5, VISUAL11 §3.2, refs R4, SD3, SD4, M6, M11): a quiet 「n / m 项已
+// 启用」 for the mode in use, then the read-only permission matrix: the components by group in rows,
+// 标准 / 智能 / 高安全 in columns, grey checks where a mode (or the app itself) enforces a protection,
+// blue checks where the user's own settings turn it on. Tapping a row pushes its detail. Editing
+// stays in 设置; the matrix says so. No score ring, no zebra rows, one banner at most.
+
+/// The pages 诊断与安全 pushes.
+enum SecurityRoute: Hashable {
+    /// A security component or module, by its core id.
+    case component(String)
+}
 
 struct ComponentsSection: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var expanded: String?
+    @EnvironmentObject private var vpn: VPNController
+    @EnvironmentObject private var router: AppRouter
 
     private var modules: ModuleUpdater { ModuleUpdater.shared }
 
     var body: some View {
-        let groups = ComponentGroups.make(modules.modules)
-        VStack(alignment: .leading, spacing: PageMetrics.sectionGap) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("各组件的版本和状态")
-                    .font(.headline)
-                    .foregroundStyle(PageColor.text)
-                Spacer(minLength: Space.s)
-                Text("在设置中修改")
-                    .font(.footnote)
-                    .foregroundStyle(PageColor.textTertiary)
-            }
-            if groups.isEmpty {
-                HStack(spacing: Space.s) {
-                    ProgressView()
-                    Text("正在读取安全组件…")
-                        .font(.subheadline)
-                        .foregroundStyle(PageColor.textSecondary)
+        VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
+            if let profile = vpn.configuredProfile, !modules.modules.isEmpty {
+                let groups = SecurityMatrix.groups(entries: modules.modules, profile: profile)
+                let mode = SecurityMode(profile: profile)
+                if let banner = fallbackBanner {
+                    banner
                 }
-                .pageCard()
-            }
-            ForEach(groups, id: \.title) { group in
-                VStack(alignment: .leading, spacing: PageMetrics.labelToCard) {
-                    PageSectionLabel(group.title)
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(group.entries.enumerated()), id: \.element.id) { index, entry in
-                            if index > 0 { PageDivider() }
-                            row(entry)
-                        }
-                    }
-                    .padding(.horizontal, PageMetrics.cardPadding)
-                    .pageCard(padding: nil)
-                }
+                summary(groups, mode: mode)
+                PermissionMatrix(
+                    "安全组件",
+                    subtitle: "各模式下的保护 · 在设置中修改",
+                    model: SecurityMatrix.model(groups),
+                    currentColumn: mode.rawValue,
+                    onSelectRow: { id in router.securityPath.append(SecurityRoute.component(id)) }
+                )
+            } else if vpn.configuredProfile == nil {
+                emptyState
+            } else {
+                loadingState
             }
         }
-        .animation(PageMotion.adaptive(PageMotion.expand, reduceMotion), value: expanded)
         .task { await modules.load() }
     }
 
-    private func row(_ entry: ModuleEntry) -> some View {
-        let isExpanded = expanded == entry.id
-        return VStack(alignment: .leading, spacing: 0) {
+    // MARK: Pieces
+
+    /// 「11 / 12 项已启用」 with only the number in the success colour (VISUAL11 §3.2, SD1), and the
+    /// mode it counts.
+    private func summary(_ groups: [SecurityMatrixGroup], mode: SecurityMode) -> some View {
+        let count = SecurityMatrix.summary(groups, mode: mode)
+        return VStack(alignment: .leading, spacing: Space.xxs) {
+            (Text(verbatim: "\(count.on) / \(count.total)").foregroundStyle(CuvenColor.successText)
+                + Text(" 项已启用").foregroundStyle(CuvenColor.panelText))
+                .font(.headline.monospacedDigit())
+            Text("当前为\(mode.title)")
+                .font(.footnote)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+        }
+        .padding(.horizontal, Space.xxs)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// One banner, only when a downloaded module failed verification and the built-in one is in
+    /// use: the protection is weaker than what was activated (M7, never one per row).
+    private var fallbackBanner: PanelBanner? {
+        let fallbacks = SecurityMatrix.fallbacks(modules.modules)
+        guard !fallbacks.isEmpty else { return nil }
+        let title = fallbacks.count == 1 ? "\(fallbacks[0].title)已回落到内置版本" : "\(fallbacks.count) 个模块已回落到内置版本"
+        return PanelBanner(
+            "启用的版本未通过本机校验，正在使用内置版本。",
+            title: title,
+            glyph: .symbol("exclamationmark.triangle.fill"),
+            actionTitle: "查看模型",
+            action: { router.showSecurity(.models) }
+        )
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("尚未添加服务器")
+                .font(.headline)
+                .foregroundStyle(CuvenColor.panelText)
+            Text("扫描服务器二维码后，这里显示各模式下的保护。")
+                .font(.subheadline)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             Button {
-                expanded = isExpanded ? nil : entry.id
+                router.scan(.primary)
             } label: {
-                HStack(alignment: .center, spacing: Space.s) {
-                    VStack(alignment: .leading, spacing: Space.hair) {
-                        Text(entry.title)
-                            .font(.body)
-                            .foregroundStyle(PageColor.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(versionText(entry))
-                            .font(.subheadline)
-                            .foregroundStyle(entry.status == .fallback ? PageColor.warningText : PageColor.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.down")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(PageColor.textTertiary)
-                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                        .accessibilityHidden(true)
-                }
-                .padding(.vertical, PageMetrics.rowPadding)
-                .frame(minHeight: PageMetrics.rowMinHeight)
-                .contentShape(Rectangle())
+                PanelPillLabel("扫描二维码", systemImage: "qrcode.viewfinder")
             }
-            .buttonStyle(.plain)
-            .accessibilityHint(isExpanded ? "收起说明" : "展开说明")
-            if isExpanded {
-                detail(entry)
-                    .padding(.bottom, PageMetrics.rowPadding)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
+            .buttonStyle(PanelButtonStyle(kind: .grey))
+            .padding(.top, Space.xs)
         }
-        .clipped()
+        .padding(PanelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panelSurface(PanelRadius.cardShape)
     }
 
-    private func detail(_ entry: ModuleEntry) -> some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            if !entry.notes.isEmpty {
-                Text(entry.notes)
+    private var loadingState: some View {
+        HStack(spacing: Space.s) {
+            ProgressView()
+            Text("正在读取安全组件…")
+                .font(.subheadline)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+        }
+        .padding(PanelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .panelSurface(PanelRadius.cardShape)
+    }
+}
+
+// MARK: - Detail
+
+/// A component's page (VISUAL11 §3.2): its description, its version (the app build for a fixed
+/// component; 内置 / 已启用 for a module), what each mode does with it, and for 限速检测参数 each
+/// parameter inside its allowed range, read-only (R7).
+struct ComponentDetailView: View {
+    let id: String
+
+    @EnvironmentObject private var vpn: VPNController
+    @EnvironmentObject private var router: AppRouter
+
+    private var modules: ModuleUpdater { ModuleUpdater.shared }
+    private var entry: ModuleEntry? { modules.modules.first { $0.id == id } }
+
+    var body: some View {
+        if let entry {
+            PanelPage(entry.title, eyebrow: entry.group, description: entry.notes, level: .sub) {
+                if entry.status == .fallback {
+                    PanelStrip(entry.notice.isEmpty ? "启用的版本未通过本机校验，正在使用内置版本" : entry.notice,
+                               tone: .warning)
+                }
+            } content: {
+                PanelSection("版本") {
+                    PanelCard {
+                        if entry.isReplaceable {
+                            PanelRow(PanelRowText(title: "使用中")) { PanelValueText(inUse(entry)) }
+                            PanelRow(PanelRowText(title: "内置版本")) { PanelValueText("v\(entry.builtinVersion)") }
+                        } else {
+                            PanelRow(PanelRowText(title: "版本")) { PanelValueText("随应用版本 \(Self.appVersion)") }
+                            PanelRow(PanelRowText(title: "可以更新", description: "编译在应用中，随应用更新")) {
+                                PanelValueText("否")
+                            }
+                        }
+                    }
+                }
+                if let profile = vpn.configuredProfile {
+                    PanelSection("各模式", footnote: "在设置中修改。") {
+                        PanelCard {
+                            ForEach(SecurityMode.allCases) { mode in
+                                let state = SecurityMatrix.cell(entry, mode: mode, profile: profile)
+                                PanelRow(PanelRowText(title: mode.title)) {
+                                    HStack(spacing: Space.xs) {
+                                        Text(Self.word(state))
+                                            .font(.body)
+                                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                                        if state.applies {
+                                            PanelCheckbox(state)
+                                        }
+                                    }
+                                }
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                }
+                if !entry.params.isEmpty {
+                    PanelSection(footnote: "更新只能在这些范围内调整参数。") {
+                        InspectorCard("限速检测参数") {
+                            ForEach(entry.params) { param in
+                                FillSliderRow(param.title, readOnlyValue: param.value, in: Self.range(param)) {
+                                    ParamFormat.value($0, unit: param.unit)
+                                }
+                            }
+                        }
+                    }
+                }
+                if entry.isReplaceable {
+                    PanelCard {
+                        PanelButtonRow("在「模型」中检查更新", description: "下载、评测、启用或恢复内置版本") {
+                            router.showSecurity(.models)
+                        }
+                    }
+                }
+            }
+        } else {
+            PanelPage("安全组件", level: .sub) {
+                Text("找不到这个组件。")
                     .font(.subheadline)
-                    .foregroundStyle(PageColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !entry.notice.isEmpty {
-                PageStrip(text: entry.notice, tone: .warning, systemImage: "exclamationmark.triangle")
-            }
-            if !entry.params.isEmpty {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    ForEach(entry.params) { param in
-                        ParamRangeRow(param: param)
-                    }
-                }
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
             }
         }
     }
 
-    private func versionText(_ entry: ModuleEntry) -> String {
-        switch entry.kind {
-        case .fixed:
-            return "随应用版本 \(Self.appVersion) · 不可替换"
-        default:
-            switch entry.status {
-            case .fallback: return "已回落到内置 v\(entry.builtinVersion)"
-            default: return entry.versionChip
-            }
+    private func inUse(_ entry: ModuleEntry) -> String {
+        switch entry.status {
+        case .fallback: "内置 v\(entry.builtinVersion)（已回落）"
+        default: entry.versionChip
         }
+    }
+
+    private static func word(_ state: MatrixCellState) -> String {
+        switch state {
+        case .locked: "已强制"
+        case .on: "已开启"
+        case .off: "未开启"
+        case .unavailable: "不适用"
+        }
+    }
+
+    /// The allowed range; a degenerate one still draws.
+    private static func range(_ param: ModuleParam) -> ClosedRange<Double> {
+        param.max > param.min ? param.min...param.max : param.min...(param.min + 1)
     }
 
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
-    }
-}
-
-/// One throttle parameter (ref R7, read-only): a grey row filled up to the value's place in its
-/// allowed range, the name on the left and the value on the right, the range's ends below. Never
-/// adjustable here: VoiceOver reads it as static text.
-struct ParamRangeRow: View {
-    let param: ModuleParam
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            ZStack(alignment: .leading) {
-                GeometryReader { proxy in
-                    RoundedRectangle(cornerRadius: PageRadius.nestedRow, style: .continuous)
-                        .fill(PageColor.hairline)
-                        .frame(width: proxy.size.width * param.fraction)
-                }
-                HStack {
-                    Text(param.title)
-                        .font(.subheadline)
-                        .foregroundStyle(PageColor.text)
-                    Spacer(minLength: Space.s)
-                    Text(ParamFormat.value(param.value, unit: param.unit))
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(PageColor.text)
-                }
-                .padding(.horizontal, Space.s)
-            }
-            .frame(minHeight: Layout.minTapTarget)
-            .background(PageColor.inner, in: RoundedRectangle(cornerRadius: PageRadius.nestedRow, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: PageRadius.nestedRow, style: .continuous))
-            HStack {
-                Text(ParamFormat.value(param.min, unit: param.unit))
-                Spacer()
-                Text(ParamFormat.value(param.max, unit: param.unit))
-            }
-            .font(.caption)
-            .foregroundStyle(PageColor.textTertiary)
-            .padding(.horizontal, Space.xxs)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(ParamFormat.spoken(param)))
     }
 }

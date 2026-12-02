@@ -1,10 +1,11 @@
 import SwiftUI
 
-// 诊断与安全 (SPEC11 §1, VISUAL11 §3.2): a title with one line of description, then a pill
-// segmented control (ref R1: a grey track with a white selected pill that slides) over four
-// sections — 监控, 诊断, 安全组件 and 模型. The last section is remembered per scene
-// (`@SceneStorage`). Switching sections cross-fades (no horizontal slide); 监控 polls the tunnel
-// only while it is the visible section.
+// 诊断与安全 (SPEC11 §1, VISUAL11 §3.2): the panel page header (a 28 pt title and one line of
+// description; the inline bar title fades in once it scrolls away), 16 pt, then the pill segmented
+// control (ref R1: a grey track with a white selected pill that slides) over four sections —
+// 监控, 诊断, 安全组件 and 模型. The last section is remembered per scene (`@SceneStorage`).
+// Switching sections cross-fades (no horizontal slide); 监控 polls the tunnel only while it is the
+// visible section.
 
 struct SecurityView: View {
     @EnvironmentObject private var vpn: VPNController
@@ -14,6 +15,9 @@ struct SecurityView: View {
     @SceneStorage("cuven.security.section") private var storedSection = SecuritySection.initial.rawValue
     @State private var contentWidth: CGFloat = 0
     @State private var diagnostics = DiagnosticsModel()
+    @State private var toast: PanelToastContent?
+    @State private var titleUnderBar = false
+    @State private var barBottom: CGFloat = 0
 
     private var section: SecuritySection { SecuritySection.restored(storedSection) }
     private var modules: ModuleUpdater { ModuleUpdater.shared }
@@ -22,10 +26,9 @@ struct SecurityView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
                 VStack(alignment: .leading, spacing: Space.m) {
-                    Text("连接的实时状态、签名检查、安全组件和模型更新。只在本机读取。")
-                        .font(.subheadline)
-                        .foregroundStyle(PageColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    PanelPageHeader("诊断与安全", description: "连接状态、签名检查、安全组件和模型更新，只在本机读取。",
+                                    level: .root)
+                        .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
                     PillSegmentedControl(
                         "分区",
                         items: SecuritySection.allCases.map { item in
@@ -43,9 +46,19 @@ struct SecurityView: View {
             .frame(maxWidth: .infinity)
         }
         .cuvenScreenMargins()
+        .panelReportsBarBottom($barBottom)
         .background(PageColor.canvas.ignoresSafeArea())
         .cuvenSoftScrollEdges()
-        .cuvenPageTitle("诊断与安全")
+        .modifier(PanelInlineTitle(title: "诊断与安全", shown: titleUnderBar))
+        .panelToast($toast)
+        .onChange(of: modules.applied?.serial) { _, _ in
+            showApplied()
+        }
+        .navigationDestination(for: SecurityRoute.self) { route in
+            switch route {
+            case .component(let id): ComponentDetailView(id: id)
+            }
+        }
         .onAppear(perform: takeRequestedSection)
         .onChange(of: router.requestedSecuritySection) { _, _ in
             takeRequestedSection()
@@ -86,6 +99,19 @@ struct SecurityView: View {
         case .monitor, .components:
             return nil
         }
+    }
+
+    /// After 启用 or 撤销 on 模型: a floating toast (VISUAL11 M10) 「已启用 … v2 · 下次连接生效」, with
+    /// 「立即重新连接」 when the controller can restart the tunnel with traffic blocked.
+    private func showApplied() {
+        guard let applied = modules.applied else { return }
+        modules.dismissApplied()
+        let reconnect = applied.delivery == .delivered ? vpn.moduleReconnect : nil
+        toast = PanelToastContent(
+            "\(applied.headline) · \(applied.detail)",
+            actionTitle: reconnect == nil ? nil : "立即重新连接",
+            action: reconnect.map { restart in { Task { await restart() } } }
+        )
     }
 
     /// A link from elsewhere (「查看诊断」) chose a section.

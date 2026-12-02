@@ -1,63 +1,65 @@
 import SwiftUI
 
-// 诊断与安全 › 模型 (SPEC11 §3.5, VISUAL11 §3.2): neural networks and module updates.
+// 诊断与安全 › 模型 (SPEC11 §3.5, VISUAL11 §3.2, refs R1–R3, R7, ST6, M8–M10, SD5): neural networks
+// and module updates.
 //
-// - The source card: 模块来源 (host only), 上次检查 and 「检查更新」, the only thing that fetches
-//   anything; then a result line that is never blank (已是最新 / 有 N 个更新 / 模块源暂不可用 ·
-//   HTTP 404).
-// - One card per module: title, version chip (内置 v1 / 已启用 v2), status, notes; 「下载并评测」
-//   when a newer version is published; the comparison when a candidate is staged, with 「启用 vN」
-//   (dark primary) and 「暂不」; 「恢复内置版本」 when a downloaded version is in use.
-// - 更新记录: filter pills 待处理 / 已处理 / 全部 and one card per event, with ↶ 撤销 on the current
-//   activation only.
-// - After 启用 or 撤销: 「下次连接生效」, and 「立即重新连接」 when the controller can restart the
-//   tunnel with traffic blocked.
-//
-// The comparison here is the compact form; the ref-R1/R2 CompareCard of the 设置 redesign's panel
-// components draws `ModuleComparison` in full once both are in one tree.
+// - The update card (InspectorCard, R7): the source host and the last check as grey inner rows, then
+//   the full-width grey 「检查更新」 pill, the only thing here that fetches anything, then a result
+//   line that is never blank (已是最新 / 有 N 个更新 / 模块源暂不可用 · HTTP 404).
+// - One card per module: title, version chip (内置 v1 / 已启用 v2), status, notes clamped to two
+//   lines; 「下载并评测」 in the action slot, which turns into 正在下载 / 正在评测 in place; ↻ 恢复
+//   内置版本 when a downloaded version is in use. While a candidate waits for a decision the card
+//   becomes its CompareCard (R1, R2) with 「暂不」 and 「启用 vN」; a blocking reason is never hidden.
+// - 更新记录 (R3): single-select pills 待处理 / 已处理 / 全部, one event card per entry, ↶ 撤销
+//   only on the activation in use (SD5).
+// - After 启用 or 撤销, SecurityView floats a toast (M10): 「… · 下次连接生效」 with 「立即重新连接」
+//   when the controller can restart the tunnel with traffic blocked.
 
 struct ModelsSection: View {
-    @EnvironmentObject private var vpn: VPNController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var historyFilter: ModuleHistoryFilter = .pending
+    @State private var historyFilter: ModuleHistoryFilter = .all
+    @State private var choseFilter = false
 
     private var updater: ModuleUpdater { ModuleUpdater.shared }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PageMetrics.sectionGap) {
-            if let applied = updater.applied {
-                appliedStrip(applied)
-                    .transition(.opacity)
-            }
-            sourceCard
+        VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
             if let problem = updater.setupProblem {
-                PageStrip(text: problem, tone: .warning, systemImage: "exclamationmark.triangle")
+                PanelStrip(problem, tone: .warning)
             }
-            VStack(alignment: .leading, spacing: PageMetrics.cardGap) {
-                ForEach(updater.replaceable) { module in
-                    ModuleCard(module: module)
+            updateCard
+            if !updater.replaceable.isEmpty {
+                VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
+                    PanelSectionLabel("模块")
+                    VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
+                        ForEach(updater.replaceable) { module in
+                            ModuleCard(module: module)
+                        }
+                    }
                 }
             }
-            historySection
-            Text("只下载经过签名的数据（模型权重、名单和参数），从不下载代码。只在你轻点「检查更新」时连接模块来源；已连接 VPN 时经隧道。启用的版本保存在本机，可随时恢复内置版本。")
-                .font(.footnote)
-                .foregroundStyle(PageColor.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Space.xxs)
+            historyList
+            PanelFootnote("只下载经过签名的数据（模型权重、名单和参数），从不下载代码。只在你轻点「检查更新」或「下载并评测」时联网；已连接 VPN 时经隧道。启用的版本保存在本机，可随时恢复内置版本。")
         }
-        .animation(PageMotion.adaptive(PageMotion.float, reduceMotion), value: updater.applied)
-        .task { await updater.load() }
+        .task { await loadAndPickFilter() }
     }
 
-    // MARK: Source
+    /// Loads the registry; the history opens on 待处理 when something waits for a decision.
+    @MainActor
+    private func loadAndPickFilter() async {
+        await updater.load()
+        let modules = updater.modules
+        if !choseFilter, updater.history.contains(where: { ModuleHistoryFilter.isPending($0, modules: modules) }) {
+            historyFilter = .pending
+        }
+    }
 
-    private var sourceCard: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            VStack(alignment: .leading, spacing: 0) {
-                PageValueRow("模块来源", value: updater.source?.host ?? "无效")
-                PageDivider()
-                PageValueRow("上次检查", value: updater.lastChecked.map(Self.checkedText) ?? "从未检查")
-            }
+    // MARK: Update card
+
+    private var updateCard: some View {
+        InspectorCard("模块更新") {
+            InspectorValueRow("来源", value: updater.source?.host ?? "无效")
+            InspectorValueRow("上次检查", value: updater.lastChecked.map { ModuleText.time($0) } ?? "从未检查")
             Button {
                 Task { await updater.checkForUpdates() }
             } label: {
@@ -71,145 +73,145 @@ struct ModelsSection: View {
                     }
                 }
             }
-            .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight))
+            .buttonStyle(PanelButtonStyle(kind: .grey, fullWidth: true))
             .disabled(updater.check.isChecking)
-            if let line = checkLine {
-                Label(line.text, systemImage: line.symbol)
-                    .font(.subheadline)
-                    .foregroundStyle(line.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity)
-            }
+            .padding(.top, Space.xxs)
+            resultLine
+                .padding(.horizontal, Space.xxs)
+                .padding(.bottom, Space.xxs)
         }
-        .pageCard()
-        .animation(PageMotion.adaptive(PageMotion.grow, reduceMotion), value: updater.check)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: updater.check)
     }
 
-    private var checkLine: (text: String, symbol: String, color: Color)? {
-        switch updater.check {
-        case .never, .checking:
-            return nil
+    /// Never blank (VISUAL11 §3.2): what the last check found, or when the page goes online.
+    private var resultLine: some View {
+        let line = Self.resultLine(updater.check)
+        return Label {
+            Text(line.text)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: line.symbol)
+        }
+        .font(.subheadline)
+        .foregroundStyle(line.color)
+        .contentTransition(.opacity)
+        .accessibilityElement(children: .combine)
+    }
+
+    static func resultLine(_ check: ModuleUpdater.CheckState) -> (text: String, symbol: String, color: Color) {
+        switch check {
+        case .never:
+            return ("轻点「检查更新」时才会联网", "network", CuvenColor.panelTextTertiary)
+        case .checking:
+            return ("正在下载签名的索引", "arrow.down.circle", CuvenColor.panelTextSecondary)
         case .upToDate:
             return ("已是最新", "checkmark.circle.fill", CuvenColor.successText)
         case .updates(let count):
-            return ("有 \(count) 个更新", "arrow.down.circle", PageColor.accentText)
+            return ("有 \(count) 个更新", "arrow.down.circle.fill", CuvenColor.panelAccentText)
         case .unavailable(let message):
-            return (message, "exclamationmark.triangle", PageColor.warningText)
+            return (message, "exclamationmark.triangle.fill", CuvenColor.panelWarningText)
         case .rejected(let message):
-            return ("更新索引未通过校验：\(message)", "xmark.shield", CuvenColor.criticalText)
-        }
-    }
-
-    /// 「今天 12:48」 or the date.
-    static func checkedText(_ date: Date) -> String {
-        let time = date.formatted(date: .omitted, time: .shortened)
-        return Calendar.current.isDateInToday(date) ? "今天 \(time)" : date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    // MARK: Applied
-
-    private func appliedStrip(_ applied: ModuleUpdater.Applied) -> some View {
-        let reconnect = vpn.moduleReconnect
-        return HStack(alignment: .center, spacing: Space.s) {
-            VStack(alignment: .leading, spacing: Space.hair) {
-                Text(applied.headline)
-                    .font(.body.weight(.medium))
-                Text(applied.detail)
-                    .font(.subheadline)
-                    .opacity(0.8)
-            }
-            .foregroundStyle(PageColor.onFloat)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let reconnect, applied.delivery == .delivered {
-                Button("立即重新连接") {
-                    updater.dismissApplied()
-                    Task { await reconnect() }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(PageColor.float)
-                .padding(.horizontal, Space.s)
-                .frame(minHeight: 36)
-                .background(PageColor.onFloat, in: Capsule(style: .continuous))
-                .buttonStyle(.plain)
-            }
-            Button {
-                updater.dismissApplied()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(PageColor.onFloat.opacity(0.8))
-                    .frame(width: Layout.minTapTarget, height: Layout.minTapTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
-        }
-        .padding(.leading, Space.m)
-        .padding(.vertical, Space.xs)
-        .background(PageColor.float, in: RoundedRectangle(cornerRadius: PageRadius.inner, style: .continuous))
-        .accessibilityElement(children: .contain)
-        .onAppear {
-            SpeedAnnouncer.announcePolitely("\(applied.headline)，\(applied.detail)")
+            return ("更新索引未通过校验：\(message)", "xmark.shield.fill", CuvenColor.criticalText)
         }
     }
 
     // MARK: History
 
-    private var historySection: some View {
-        let events = historyFilter.apply(updater.history, modules: updater.modules)
-        return VStack(alignment: .leading, spacing: PageMetrics.labelToCard) {
-            PageSectionLabel("更新记录")
-            HStack(spacing: Space.xs) {
-                ForEach(ModuleHistoryFilter.allCases, id: \.self) { filter in
-                    filterPill(filter)
-                }
-            }
-            .padding(.bottom, Space.xxs)
-            if events.isEmpty {
-                Text("还没有更新记录")
-                    .font(.subheadline)
-                    .foregroundStyle(PageColor.textTertiary)
-                    .frame(maxWidth: .infinity, minHeight: 88)
-                    .pageCard(padding: nil)
-            } else {
-                VStack(alignment: .leading, spacing: PageMetrics.cardGap) {
-                    ForEach(events) { event in
-                        ModuleEventCard(event: event,
-                                        undoable: ModuleHistoryFilter.undoableActivation(
-                                            for: event, in: updater.history, modules: updater.modules))
-                    }
-                }
-            }
-        }
+    private var historyList: some View {
+        let modules = updater.modules
+        let history = updater.history
+        let events = historyFilter.apply(history, modules: modules)
+        let pending = ModuleHistoryFilter.pending.apply(history, modules: modules).count
+        return PanelEventList(
+            events.map { panelEvent($0, history: history, modules: modules) },
+            title: "更新记录",
+            subtitle: pending > 0 ? "\(pending) 个待处理 · 只记模块、版本和时间" : "只记模块、版本和时间",
+            symbol: "clock.arrow.circlepath",
+            filters: ModuleHistoryFilter.allCases.map {
+                PanelPillItem($0, title: $0.title, count: $0.apply(history, modules: modules).count)
+            },
+            filter: Binding(get: { historyFilter }, set: { historyFilter = $0; choseFilter = true }),
+            emptyText: historyFilter == .pending ? "没有待处理的版本" : "还没有更新记录"
+        )
     }
 
-    private func filterPill(_ filter: ModuleHistoryFilter) -> some View {
-        let selected = historyFilter == filter
-        return Button {
-            withAnimation(reduceMotion ? nil : PageMotion.quick) { historyFilter = filter }
-        } label: {
-            Text(filter.title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(selected ? PageColor.onPrimary : PageColor.text)
-                .padding(.horizontal, Space.s)
-                .frame(minHeight: 30)
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(selected ? PageColor.primary : Color.clear)
-                }
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(selected ? Color.clear : PageColor.hairline, lineWidth: 1)
-                }
-                .frame(minHeight: Layout.minTapTarget)
-                .contentShape(Rectangle())
+    private func panelEvent(_ event: ModuleEvent, history: [ModuleEvent], modules: [ModuleEntry]) -> PanelEvent {
+        let pending = ModuleHistoryFilter.isPending(event, modules: modules)
+        let undoable = ModuleHistoryFilter.undoableActivation(for: event, in: history, modules: modules)
+        var card = PanelEvent(id: event.id, title: event.title, meta: ModuleText.meta(event))
+        if let text = event.tagText(pending: pending) {
+            card.tag = (text, Self.tagStyle(event.kind, pending: pending))
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        let busy = updater.activities[event.moduleID] != nil
+        if undoable, !busy {
+            card.undo = PanelEvent.Action("撤销", systemImage: "arrow.uturn.backward") {
+                Task { await updater.rollback(event.moduleID) }
+            }
+        } else if event.kind == .activated, !undoable {
+            // Superseded: a flat chip, never an undo (SD5).
+            card.settledNote = "v\(event.to)"
+        }
+        if pending, updater.comparison(for: event.moduleID) == nil, !busy {
+            card.leadingAction = PanelEvent.Action("查看评测", systemImage: "chart.bar.xaxis") {
+                Task { await updater.review(event.moduleID, version: event.to) }
+            }
+        }
+        return card
+    }
+
+    private static func tagStyle(_ kind: ModuleEvent.Kind, pending: Bool) -> PanelTag.Style {
+        switch kind {
+        case .activated: .success
+        case .rolledBack: .outline
+        case .refused: .critical
+        case .fallback: .warning
+        case .staged: pending ? .warning : .neutral
+        case .other: .neutral
+        }
     }
 }
 
-/// One replaceable module (VISUAL11 §3.2 模型 › Module card).
+/// A static inner row of an inspector card (R7): the label on the left, the value on the right,
+/// on `panelInner` with the nested radius.
+private struct InspectorValueRow: View {
+    let title: String
+    let value: String
+
+    init(_ title: String, value: String) {
+        self.title = title
+        self.value = value
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s) {
+                Text(title)
+                    .foregroundStyle(CuvenColor.panelText)
+                Spacer(minLength: Space.s)
+                Text(value)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title)
+                    .foregroundStyle(CuvenColor.panelText)
+                Text(value)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .monospacedDigit()
+            }
+            .padding(.vertical, Space.xs)
+        }
+        .font(.body)
+        .padding(.horizontal, Space.m)
+        .frame(maxWidth: .infinity, minHeight: PanelMetrics.fillRowHeight, alignment: .leading)
+        .background(CuvenColor.panelInner, in: PanelRadius.nestedRowShape)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One replaceable module (VISUAL11 §3.2 模型 › module card), or its CompareCard while a staged
+/// candidate waits for a decision.
 private struct ModuleCard: View {
     let module: ModuleEntry
 
@@ -220,76 +222,123 @@ private struct ModuleCard: View {
 
     var body: some View {
         let activity = updater.activities[module.id]
+        VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
+            if let failure = updater.failures[module.id] {
+                PanelStrip(failure, tone: .critical)
+            }
+            if let comparison = updater.comparison(for: module.id), let candidate = comparison.candidate,
+               activity == nil || activity == .activating {
+                CompareCard(
+                    CompareCardModel(comparison),
+                    symbol: ModuleText.symbol(module.kind),
+                    activateTitle: "启用 v\(candidate.version)",
+                    activating: activity == .activating,
+                    onActivate: { Task { await updater.activate(module.id) } },
+                    onDecline: { updater.dismiss(module.id) }
+                )
+                .transition(.opacity)
+            } else {
+                card(activity)
+                    .transition(.opacity)
+            }
+        }
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: activity)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: updater.comparison(for: module.id))
+    }
+
+    private func card(_ activity: ModuleUpdater.Activity?) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Text(module.title)
                     .font(.headline)
-                    .foregroundStyle(PageColor.text)
+                    .foregroundStyle(CuvenColor.panelText)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: Space.xs)
-                ServerTag(ServerTag.Content(text: module.versionChip, tone: module.isOnDownloadedVersion ? .success : .accent))
+                PanelTag(module.versionChip, style: module.isOnDownloadedVersion ? .success : .neutral)
             }
             Text(statusText)
                 .font(.subheadline)
-                .foregroundStyle(PageColor.textSecondary)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             if !module.notes.isEmpty {
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    Text(module.notes)
-                        .font(.subheadline)
-                        .foregroundStyle(PageColor.textSecondary)
-                        .lineLimit(showsAllNotes ? nil : 2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !showsAllNotes, module.notes.count > 60 {
-                        Button("更多") { showsAllNotes = true }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(PageColor.accentText)
-                            .buttonStyle(.plain)
-                    }
-                }
+                notes
             }
-            if module.status == .fallback, !module.notice.isEmpty {
-                PageStrip(text: module.notice, tone: .warning, systemImage: "exclamationmark.triangle")
+            if module.status == .fallback {
+                PanelStrip(module.notice.isEmpty ? "启用的版本未通过校验，正在使用内置版本" : module.notice, tone: .warning)
             }
-            if let failure = updater.failures[module.id] {
-                PageStrip(text: failure, tone: .critical, systemImage: "xmark.octagon")
-            }
-            if let activity {
-                HStack(spacing: Space.xs) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(Self.activityText(activity))
-                        .font(.subheadline)
-                        .foregroundStyle(PageColor.textSecondary)
+            actions(activity)
+        }
+        .padding(PanelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panelSurface(PanelRadius.cardShape)
+    }
+
+    private var notes: some View {
+        VStack(alignment: .leading, spacing: Space.hair) {
+            Text(module.notes)
+                .font(.subheadline)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .lineLimit(showsAllNotes ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !showsAllNotes, module.notes.count > 48 {
+                Button("更多") {
+                    withAnimation(PanelMotion.adaptive(PanelMotion.expand, reduceMotion)) { showsAllNotes = true }
                 }
-                .frame(minHeight: PageMetrics.smallPillHeight)
-            } else if let comparison = updater.comparison(for: module.id) {
-                ModuleComparisonView(comparison: comparison)
-            } else if let update = updater.updates[module.id] {
-                Button {
-                    Task { await updater.downloadAndEvaluate(module.id) }
-                } label: {
-                    Text(updater.isStaged(module.id, version: update.version)
-                         ? "查看 v\(update.version) 的评测" : "下载并评测 v\(update.version)")
-                }
-                .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight))
-            }
-            if module.isOnDownloadedVersion, activity == nil {
-                Button {
-                    Task { await updater.rollback(module.id) }
-                } label: {
-                    Label("恢复内置版本", systemImage: "arrow.counterclockwise")
-                }
-                .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CuvenColor.panelAccentText)
+                .buttonStyle(.plain)
+                .frame(minHeight: PanelMetrics.minTapTarget)
+                .contentShape(Rectangle())
             }
         }
-        .pageCard()
-        .animation(PageMotion.adaptive(PageMotion.grow, reduceMotion), value: activity)
+    }
+
+    /// The action slot: progress in place of the pill while something runs (VISUAL11 §3.2).
+    @ViewBuilder
+    private func actions(_ activity: ModuleUpdater.Activity?) -> some View {
+        if let activity {
+            HStack(spacing: Space.xs) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(Self.activityText(activity))
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+            }
+            .frame(minHeight: PanelMetrics.pillHeight)
+            .accessibilityElement(children: .combine)
+        } else {
+            let update = updater.updates[module.id]
+            if update != nil || module.isOnDownloadedVersion {
+                HStack(spacing: Space.s) {
+                    if let update {
+                        Button {
+                            Task { await updater.downloadAndEvaluate(module.id) }
+                        } label: {
+                            PanelPillLabel(updater.isStaged(module.id, version: update.version)
+                                           ? "查看 v\(update.version) 的评测" : "下载并评测 v\(update.version)",
+                                           systemImage: "arrow.down.circle")
+                        }
+                        .buttonStyle(PanelButtonStyle(kind: .grey))
+                    }
+                    if module.isOnDownloadedVersion {
+                        Button {
+                            Task { await updater.rollback(module.id) }
+                        } label: {
+                            PanelPillLabel("恢复内置版本", systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(PanelButtonStyle(kind: .grey))
+                    }
+                }
+                .padding(.top, Space.xxs)
+            }
+        }
     }
 
     private var statusText: String {
         switch module.status {
-        case .active: "使用下载的 v\(module.activeVersion)"
-        case .fallback: "已启用的版本未通过校验，正在使用内置 v\(module.builtinVersion)"
+        case .active where module.isOnDownloadedVersion: "使用下载的 v\(module.activeVersion)"
+        case .fallback: "正在使用内置 v\(module.builtinVersion)"
         default: "使用内置版本"
         }
     }
@@ -304,150 +353,10 @@ private struct ModuleCard: View {
     }
 }
 
-/// The comparison of a staged candidate in compact form: the two scores, the delta, what blocks
-/// activation, and the changed cases, then 「暂不」 and 「启用 vN」.
-private struct ModuleComparisonView: View {
-    let comparison: ModuleComparison
-
-    private var updater: ModuleUpdater { ModuleUpdater.shared }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(scopeLine)
-                    .font(.subheadline)
-                    .foregroundStyle(PageColor.textSecondary)
-                Spacer(minLength: Space.xs)
-                ServerTag(ServerTag.Content(text: comparison.deltaText,
-                                            tone: comparison.deltaPoints > 0 ? .success : (comparison.deltaPoints < 0 ? .warning : .accent)))
-            }
-            HStack(alignment: .center, spacing: Space.s) {
-                scoreCard(comparison.live)
-                if let candidate = comparison.candidate {
-                    Image(systemName: "arrow.right")
-                        .font(.footnote)
-                        .foregroundStyle(PageColor.textTertiary)
-                        .accessibilityHidden(true)
-                    scoreCard(candidate)
-                }
-            }
-            let changed = comparison.cases(.changed)
-            if !changed.isEmpty {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    ForEach(Array(changed.enumerated()), id: \.offset) { _, item in
-                        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                            Text(item.name)
-                                .font(.subheadline)
-                                .foregroundStyle(PageColor.text)
-                            Spacer(minLength: Space.xs)
-                            Text(item.change == .fixed ? "v\(comparison.candidate?.version ?? 0) 已修复" : "v\(comparison.candidate?.version ?? 0) 退步")
-                                .font(.footnote)
-                                .foregroundStyle(item.change == .fixed ? CuvenColor.successText : CuvenColor.criticalText)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-            if let reason = comparison.blocking.first {
-                // Never hidden: why 启用 is disabled.
-                Text(reason)
-                    .font(.footnote)
-                    .foregroundStyle(CuvenColor.criticalText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: Space.s) {
-                Button("暂不") {
-                    updater.dismiss(comparison.id)
-                }
-                .buttonStyle(PagePillStyle(kind: .secondary))
-                Button("启用 v\(comparison.candidate?.version ?? 0)") {
-                    Task { await updater.activate(comparison.id) }
-                }
-                .buttonStyle(PagePillStyle(kind: .primary))
-                .disabled(!comparison.canActivate)
-            }
-        }
-    }
-
-    private var scopeLine: String {
-        guard let candidate = comparison.candidate else { return "v\(comparison.live.version)" }
-        return "v\(comparison.live.version) 与 v\(candidate.version) · 同样 \(comparison.cases.count) 个用例"
-    }
-
-    private func scoreCard(_ score: ModuleComparison.Score) -> some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(score.label)
-                .font(.footnote)
-                .foregroundStyle(PageColor.textSecondary)
-            Text("\(Int((score.passRate * 100).rounded()))%")
-                .font(.title2.weight(.medium).monospacedDigit())
-                .foregroundStyle(PageColor.text)
-            Text("\(score.passed)/\(score.total) 通过 · 平均 \(ParamFormat.trimmed(score.avgScore))")
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(PageColor.textSecondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .pageInner(padding: Space.s)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(score.label)，\(score.total) 个中通过 \(score.passed) 个，平均 \(ParamFormat.trimmed(score.avgScore))"))
-    }
-}
-
-/// One history event (ref R3): module, from → to, time, a tag, and ↶ 撤销 on the activation in use.
-private struct ModuleEventCard: View {
-    let event: ModuleEvent
-    let undoable: Bool
-
-    private var updater: ModuleUpdater { ModuleUpdater.shared }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Text(event.title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(PageColor.text)
-                Spacer(minLength: Space.xs)
-                if let tag = event.kind.tag {
-                    ServerTag(ServerTag.Content(text: tag, tone: tone))
-                }
-            }
-            Text(metaLine)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(PageColor.textSecondary)
-            if undoable {
-                Button {
-                    Task { await updater.rollback(event.moduleID) }
-                } label: {
-                    Label("撤销", systemImage: "arrow.uturn.backward")
-                }
-                .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
-                .disabled(updater.activities[event.moduleID] != nil)
-            }
-        }
-        .pageCard()
-        .accessibilityElement(children: .contain)
-    }
-
-    private var metaLine: String {
-        guard let at = event.at else { return event.versionsText }
-        return "\(event.versionsText) · \(ModelsSection.checkedText(at))"
-    }
-
-    private var tone: ServerTag.Content.Tone {
-        switch event.kind {
-        case .activated: .success
-        case .refused, .fallback: .warning
-        default: .accent
-        }
-    }
-}
-
 extension VPNController {
-    /// 「立即重新连接」 after a module change (SPEC11 §3.5), or nil when it cannot be offered.
-    ///
-    /// It must keep traffic blocked while the tunnel restarts: that is the always-on restart the
-    /// controller runs when it saves settings while connected, which is private to
-    /// VPNController.swift. Until the controller exposes it (for a running tunnel with 始终开启
-    /// saved), the page says 「下次连接生效」 only.
-    var moduleReconnect: (() async -> Void)? { nil }
+    /// 「立即重新连接」 after a module change (SPEC11 §3.5), or nil when it cannot be offered: only the
+    /// restart that keeps traffic blocked (a running always-on tunnel) is.
+    var moduleReconnect: (() async -> Void)? {
+        canRestartToApplyModules ? { await self.restartToApplyModules() } : nil
+    }
 }

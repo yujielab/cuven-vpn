@@ -441,6 +441,13 @@ struct ModuleEvent: Decodable, Equatable, Sendable, Identifiable {
 
     /// 「v1 → v2」.
     var versionsText: String { from == to ? "v\(to)" : "v\(from) → v\(to)" }
+
+    /// The tag on the event's card: a staged version reads 「待处理」 only while it still waits for
+    /// a decision, and 「已下载」 once it was activated, superseded or rolled away.
+    func tagText(pending: Bool) -> String? {
+        if kind == .staged { return pending ? "待处理" : "已下载" }
+        return kind.tag
+    }
 }
 
 /// The 更新记录 filter (SPEC11 §3.5): 待处理 (staged, undecided) / 已处理 / 全部.

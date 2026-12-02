@@ -23,12 +23,16 @@ struct SpeedTestState: Sendable {
     private var loadedSamples: [Double] = []
     private var tracker: PacketLossTracker?
     private let querySize = Int64(DNSProbePacket.query(id: 0).count)
+    /// The test starts with the relay segment (SPEC11 §5).
+    private let withRelay: Bool
 
-    init(run: Int, throughTunnel: Bool, plan: SpeedTestPlan) {
+    init(run: Int, throughTunnel: Bool, plan: SpeedTestPlan, relay: Bool = false) {
         self.plan = plan
+        withRelay = relay
         snapshot = SpeedTestSnapshot(throughTunnel: throughTunnel, plannedDuration: plan.phaseDuration)
         snapshot.run = run
-        snapshot.phase = .latency
+        snapshot.phase = relay ? .relay : .latency
+        snapshot.relay = relay ? RelaySegmentResult() : nil
         snapshot.packetLoss = PacketLossResult(
             total: plan.packetCount, target: plan.packetTarget.label, timeout: plan.packetTimeout
         )
@@ -39,6 +43,30 @@ struct SpeedTestState: Sendable {
         guard !isClosed else { return }
         plan = plan.applying(cost)
         snapshot.limitedByDataMode = plan.limitedByDataMode
+    }
+
+    // MARK: Relay segment (SPEC11 §5)
+
+    /// A snapshot of the core's relay test; its bytes count toward 「本次测速用量」.
+    mutating func recordRelay(_ relaySnapshot: RelaySegmentSnapshot) {
+        guard !isClosed, snapshot.phase == .relay, var relay = snapshot.relay else { return }
+        let before = relay.bytesUsed
+        relay.apply(relaySnapshot)
+        snapshot.bytesUsed += max(0, relay.bytesUsed - before)
+        snapshot.relay = relay
+        moveProgress(relaySnapshot.progress)
+    }
+
+    /// The segment is over (`failure` when it could not run at all); the Cloudflare test follows.
+    mutating func endRelay(_ failure: RelaySegmentResult.Status?) {
+        guard !isClosed, snapshot.phase == .relay else { return }
+        if let failure {
+            snapshot.relay?.status = failure
+        } else if snapshot.relay?.status == .measuring {
+            snapshot.relay?.status = .stopped
+        }
+        snapshot.phase = .latency
+        moveProgress(0)
     }
 
     // MARK: Latency
@@ -174,7 +202,11 @@ struct SpeedTestState: Sendable {
     /// The test stopped (`message` nil) or failed; everything measured so far stays.
     mutating func close(failure message: String?) {
         guard !isClosed else { return }
-        if !latencyEnded {
+        if snapshot.relay?.status == .measuring {
+            snapshot.relay?.status = .stopped
+        }
+        // Stopped during the relay segment: the Cloudflare figures were never measured.
+        if snapshot.phase != .relay, !latencyEnded {
             publishLatency()
         }
         if direction != nil {
@@ -226,7 +258,7 @@ struct SpeedTestState: Sendable {
 
     /// Progress never moves back.
     private mutating func moveProgress(_ fraction: Double) {
-        guard let value = SpeedTestPlan.progress(snapshot.phase, fraction: fraction) else { return }
+        guard let value = SpeedTestPlan.progress(snapshot.phase, fraction: fraction, withRelay: withRelay) else { return }
         snapshot.progress = max(snapshot.progress, value)
     }
 }

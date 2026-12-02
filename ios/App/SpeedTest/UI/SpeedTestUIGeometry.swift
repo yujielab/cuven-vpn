@@ -139,7 +139,7 @@ enum SlideStage: Equatable, Sendable {
     /// control that appears after a test shows the rest state with 「滑动以重新测速」.
     func next(for phase: SpeedTestPhase) -> SlideStage {
         switch phase {
-        case .latency, .download, .upload, .packetLoss:
+        case .relay, .latency, .download, .upload, .packetLoss:
             return .running
         case .finished:
             return self == .running ? .outcome(.finished) : self
@@ -190,7 +190,7 @@ extension SlideStage {
     /// A test is in progress.
     static func isTesting(_ phase: SpeedTestPhase) -> Bool {
         switch phase {
-        case .latency, .download, .upload, .packetLoss: return true
+        case .relay, .latency, .download, .upload, .packetLoss: return true
         case .idle, .finished, .stopped, .failed: return false
         }
     }
@@ -204,6 +204,7 @@ extension SlideStage {
     static func announcement(for phase: SpeedTestPhase) -> String? {
         switch phase {
         case .idle: return nil
+        case .relay: return "正在测到中继的速度"
         case .latency: return "正在测延迟"
         case .download: return "正在测下载速度"
         case .upload: return "正在测上传速度"
@@ -690,6 +691,8 @@ enum SpeedInfoTopic: Equatable {
     case download, upload, latency, jitter
     /// `target` is the packet loss target the engine reports (normally 1.1.1.1:53).
     case packetLoss(target: String)
+    /// The phone → relay segment (SPEC11 §5).
+    case relay
 
     var title: String {
         switch self {
@@ -698,6 +701,7 @@ enum SpeedInfoTopic: Equatable {
         case .latency: return "延迟"
         case .jitter: return "抖动"
         case .packetLoss: return "丢包"
+        case .relay: return "到中继"
         }
     }
 
@@ -719,6 +723,8 @@ enum SpeedInfoTopic: Equatable {
         case .packetLoss(let target):
             return "向 \(target) 发送 1,000 个小 UDP 包（DNS 查询），每秒 100 个；"
                 + "3 秒内没有收到回应的包记为丢失。丢包率是丢失数占已测包数的比例。"
+        case .relay:
+            return RelaySegmentText.explanation
         }
     }
 }

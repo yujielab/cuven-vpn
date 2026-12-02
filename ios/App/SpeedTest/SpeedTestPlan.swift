@@ -82,7 +82,7 @@ struct SpeedTestPlan: Equatable, Sendable {
     static func progress(_ phase: SpeedTestPhase, fraction: Double) -> Double? {
         let index: Int
         switch phase {
-        case .idle: return 0
+        case .idle, .relay: return 0
         case .finished: return 1
         case .stopped, .failed: return nil
         case .latency: index = 0
@@ -93,6 +93,21 @@ struct SpeedTestPlan: Equatable, Sendable {
         let before = progressWeights[..<index].reduce(0, +)
         let share = progressWeights[index] * min(max(fraction.isFinite ? fraction : 0, 0), 1)
         return min(1, before + share)
+    }
+
+    /// The share of the ring a relay segment takes when the test has one (about 21 s of about
+    /// 56 s); the Cloudflare phases share the rest in their usual proportions.
+    static let relayShare = 0.35
+
+    /// Overall progress of a test that starts with the relay segment: `fraction` of the segment
+    /// done while it runs, then the Cloudflare progress scaled into the rest.
+    static func progress(_ phase: SpeedTestPhase, fraction: Double, withRelay: Bool) -> Double? {
+        guard withRelay else { return progress(phase, fraction: fraction) }
+        if phase == .relay {
+            return relayShare * min(max(fraction.isFinite ? fraction : 0, 0), 1)
+        }
+        guard let base = progress(phase, fraction: fraction) else { return nil }
+        return phase == .idle ? 0 : relayShare + (1 - relayShare) * base
     }
 
     // MARK: Endpoints

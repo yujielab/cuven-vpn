@@ -20,6 +20,7 @@ final class SpeedTestModel {
     @ObservationIgnored private let publishInterval: TimeInterval
     @ObservationIgnored private var recorder: SpeedTestRecorder?
     @ObservationIgnored private var runner: SpeedTestRunner?
+    @ObservationIgnored private var relayRunner: RelaySegmentRunner?
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var publisher: Task<Void, Never>?
     /// Counts the tests started, so a test that ends late does not end the next one.
@@ -40,19 +41,28 @@ final class SpeedTestModel {
     ///   - throughTunnel: the VPN is connected, so the test's traffic goes through the tunnel.
     ///   - blocksPlainDNS: the connected profile is in 智能模式 or 高安全模式, whose core drops
     ///     plain DNS; packet loss is then skipped with a reason instead of reading 100 %.
-    func start(throughTunnel: Bool, blocksPlainDNS: Bool = false) {
+    ///   - relay: the phone → relay segment to measure first (SPEC11 §5), only through the
+    ///     tunnel to a Cuven Solomon HTTPS relay.
+    func start(throughTunnel: Bool, blocksPlainDNS: Bool = false, relay: RelaySegmentRequest? = nil) {
         guard recorder == nil else { return }
         runs += 1
         let run = runs
-        let recorder = SpeedTestRecorder(SpeedTestState(run: run, throughTunnel: throughTunnel, plan: plan))
+        let relay = throughTunnel ? relay : nil
+        let recorder = SpeedTestRecorder(SpeedTestState(run: run, throughTunnel: throughTunnel, plan: plan,
+                                                        relay: relay != nil))
         let runner = SpeedTestRunner(
             network: network, recorder: recorder, blocksPlainDNS: throughTunnel && blocksPlainDNS
         )
+        let relayRunner = relay.map { RelaySegmentRunner(request: $0, network: network, recorder: recorder) }
         self.recorder = recorder
         self.runner = runner
+        self.relayRunner = relayRunner
         assign(recorder.snapshot)
         // Off the main actor: the runner's work never waits for the UI.
         runTask = Task.detached { [weak self] in
+            if let relayRunner {
+                await relayRunner.run()
+            }
             await runner.run()
             await self?.runEnded(run)
         }
@@ -70,6 +80,7 @@ final class SpeedTestModel {
     func stop() {
         guard let recorder, let runner else { return }
         recorder.update { $0.close(failure: nil) }
+        relayRunner?.cancel()
         runner.cancel()
         runTask?.cancel()
         end(recorder)
@@ -90,6 +101,7 @@ final class SpeedTestModel {
         publisher = nil
         runTask = nil
         runner = nil
+        relayRunner = nil
         self.recorder = nil
         assign(recorder.snapshot)
     }
