@@ -418,7 +418,8 @@ final class VPNController: ObservableObject {
     private func queryActiveTransport() {
         guard let session = manager?.connection as? NETunnelProviderSession else { return }
         let message = Data(AppMessageRoute.activeTransportName.utf8)
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             let outcome = await providerRequest(message, timeout: .seconds(2)) { [weak self] late in
                 Task { @MainActor in self?.applyActiveTransport(late, session: session) }
             }
