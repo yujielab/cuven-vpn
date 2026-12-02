@@ -174,3 +174,26 @@ func FuzzOf(f *testing.F) {
 		}
 	})
 }
+
+func TestOfLabel(t *testing.T) {
+	var f, g Features
+	OfLabel(&f, []byte("Example"))
+	OfLabel(&g, []byte("example"))
+	if f.Count == 0 || f != g {
+		t.Fatal("case changes label features")
+	}
+	for _, bad := range []string{"", "a.b", strings.Repeat("a", 64), "ä"} {
+		OfLabel(&f, []byte(bad))
+		if f.Count != 0 {
+			t.Errorf("%q gives features", bad)
+		}
+	}
+	OfLabel(&f, []byte("abcdefghijklmnopqrstuvwxyz0123456789"))
+	if f.Count != MaxFeatures || !slices.IsSorted(f.Slice()) {
+		t.Fatalf("long label: %d features", f.Count)
+	}
+	name := []byte("examplelabel")
+	if n := testing.AllocsPerRun(1000, func() { OfLabel(&f, name) }); n != 0 {
+		t.Fatalf("%v allocs", n)
+	}
+}
