@@ -24,38 +24,20 @@
       "cat": "ads",
       "suffixes": [
         "g.doubleclick.net",
-        "googleadservices.com",
-        "googlesyndication.com"
+        "pagead2.googlesyndication.com",
+        "www.googleadservices.com"
       ],
       "evidence": [
         {
           "url": "https://developers.google.com/tag-platform/security/guides/csp",
           "covers": [
             "g.doubleclick.net",
-            "googleadservices.com",
-            "googlesyndication.com"
+            "pagead2.googlesyndication.com",
+            "www.googleadservices.com"
           ]
         }
       ],
-      "breaks": "网页和应用内的 Google 广告不显示。",
-      "ack": false
-    },
-    {
-      "id": 3,
-      "name": "Google Tag Manager",
-      "cat": "analytics",
-      "suffixes": [
-        "googletagmanager.com"
-      ],
-      "evidence": [
-        {
-          "url": "https://developers.google.com/tag-platform/security/guides/csp",
-          "covers": [
-            "googletagmanager.com"
-          ]
-        }
-      ],
-      "breaks": "少数网页通过它加载的非统计脚本也不再加载。",
+      "breaks": "网页和应用内的 Google 广告不显示；点击搜索结果中的广告链接无法跳转。",
       "ack": false
     },
     {
@@ -79,6 +61,7 @@
           ]
         }
       ],
+      "breaks": "带归因参数的延迟深度链接（安装后首次打开跳转到指定页面）不再生效。",
       "ack": false
     },
     {
@@ -86,14 +69,12 @@
       "name": "Mixpanel",
       "cat": "analytics",
       "suffixes": [
-        "api-backup.mixpanel.com",
         "api.mixpanel.com"
       ],
       "evidence": [
         {
           "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-swift/4f706844ae5e588e9f74bfba4bbf6e72d01ce77a/Sources/Network.swift",
           "covers": [
-            "api-backup.mixpanel.com",
             "api.mixpanel.com"
           ]
         }
@@ -124,18 +105,17 @@
       "name": "Segment",
       "cat": "fingerprint",
       "suffixes": [
-        "api.segment.io",
-        "cdn-settings.segment.com"
+        "api.segment.io"
       ],
       "evidence": [
         {
           "url": "https://raw.githubusercontent.com/segmentio/analytics-swift/8a56244d3a0c7b8880cdc0046ebf99f830f4a554/Sources/Segment/Utilities/Networking/HTTPClient.swift",
           "covers": [
-            "api.segment.io",
-            "cdn-settings.segment.com"
+            "api.segment.io"
           ]
         }
       ],
+      "breaks": "经 Segment 云端转发的其他服务（可能包括推送令牌同步）也收不到数据。",
       "ack": false
     },
     {
@@ -143,18 +123,17 @@
       "name": "PostHog",
       "cat": "analytics",
       "suffixes": [
-        "eu.i.posthog.com",
         "us.i.posthog.com"
       ],
       "evidence": [
         {
           "url": "https://raw.githubusercontent.com/PostHog/posthog-ios/25822f8f7c82f49a1a1d0a862812a5191ae7360c/PostHog/PostHogConfig.swift",
           "covers": [
-            "eu.i.posthog.com",
             "us.i.posthog.com"
           ]
         }
       ],
+      "breaks": "同一主机还提供功能开关；依赖它的应用改用默认设置。",
       "ack": false
     },
     {
@@ -172,6 +151,7 @@
           ]
         }
       ],
+      "breaks": "TikTok 广告带来的延迟深度链接不再生效。",
       "ack": false
     },
     {

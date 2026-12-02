@@ -169,7 +169,8 @@ func TestFindName(t *testing.T) {
 		`send to "https://collect.vendor.example/v1"`: true,
 		`collect.vendor.example.`:                     true,
 		`*.collect.vendor.example`:                    true,
-		`api.collect.vendor.example`:                  true,
+		`api.collect.vendor.example`:                  false,
+		`https://*.collect.vendor.example/x`:          true,
 		`notcollect.vendor.example`:                   false,
 		`collect.vendor.example-cdn.net`:              false,
 		`collect.vendor.examples`:                     false,
@@ -197,8 +198,23 @@ func TestVisibleText(t *testing.T) {
 	if _, ok := FindName(text, "collect.vendor.example"); !ok {
 		t.Error("visible name not found")
 	}
-	if VisibleText([]byte("plain collect.vendor.example"), "text/plain") != "plain collect.vendor.example" {
-		t.Error("plain text changed")
+	// A bare "<" opens no tag and hides nothing.
+	if _, ok := FindName(VisibleText([]byte(`<p>if a < b then collect.vendor.example > c</p>`), "text/html"), "collect.vendor.example"); !ok {
+		t.Error("a bare < hid the name")
+	}
+	// Source code: names in comments are not evidence; names in code and string literals are.
+	src := "// default: comment-only.vendor.example\n/* block-only.vendor.example\n * star-only.vendor.example */\n" +
+		"# hash-only.vendor.example\n#define HOST @\"define.vendor.example\"\nlet host = \"https://collect.vendor.example\" // trailing-only.vendor.example\n"
+	text = VisibleText([]byte(src), "text/plain")
+	for _, hidden := range []string{"comment-only.vendor.example", "block-only.vendor.example", "star-only.vendor.example", "hash-only.vendor.example", "trailing-only.vendor.example"} {
+		if _, ok := FindName(text, hidden); ok {
+			t.Errorf("%s in a comment counted as evidence", hidden)
+		}
+	}
+	for _, code := range []string{"collect.vendor.example", "define.vendor.example"} {
+		if _, ok := FindName(text, code); !ok {
+			t.Errorf("the code's host %s was not found", code)
+		}
 	}
 }
 
@@ -213,6 +229,8 @@ func TestVerifier(t *testing.T) {
 		case "/ok":
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprint(w, `<p>Endpoint: collect.vendor.example</p><script>other.vendor.example</script>`)
+		case "/redirect-http":
+			http.Redirect(w, r, "http://docs.vendor.example/ok", http.StatusFound)
 		case "/big":
 			w.Write(make([]byte, maxEvidencePage+10))
 		default:
@@ -222,7 +240,9 @@ func TestVerifier(t *testing.T) {
 	defer server.Close()
 	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	var slept time.Duration
-	v := &Verifier{Client: server.Client(), Interval: 2 * time.Second, Now: func() time.Time { return now }, sleep: func(d time.Duration) { slept += d }}
+	client := server.Client()
+	client.CheckRedirect = sameHostHTTPS
+	v := &Verifier{Client: client, Interval: 2 * time.Second, Now: func() time.Time { return now }, sleep: func(d time.Duration) { slept += d }}
 	ctx := context.Background()
 	rec := v.Verify(ctx, server.URL+"/ok", []string{"collect.vendor.example", "other.vendor.example"})
 	if rec.Error != "" || rec.Found["collect.vendor.example"] == "" || !slices.Equal(rec.Missing, []string{"other.vendor.example"}) || rec.Fetched != "2026-12-02" {
@@ -237,7 +257,10 @@ func TestVerifier(t *testing.T) {
 	if rec = v.Verify(ctx, "http://docs.vendor.example/", []string{"collect.vendor.example"}); rec.Error == "" {
 		t.Fatal("plain http verified")
 	}
-	if slept < 4*time.Second || hits != 3 {
+	if rec = v.Verify(ctx, server.URL+"/redirect-http", []string{"collect.vendor.example"}); rec.Error == "" {
+		t.Fatal("a redirect to plain http verified")
+	}
+	if slept < 6*time.Second || hits != 4 {
 		t.Fatalf("rate limit: slept %v over %d requests", slept, hits)
 	}
 }

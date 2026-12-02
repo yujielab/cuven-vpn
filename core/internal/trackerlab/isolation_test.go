@@ -1,22 +1,30 @@
 package trackerlab
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
 )
 
-// TestLabNeverLinked is the CI proof of DESIGN13 §3.2: even with the trackerlab tag set, no package the app or the
-// tunnel extension links depends on the Lab; without the tag the Lab compiles to this documentation only.
+// TestLabNeverLinked is the CI proof of DESIGN13 §3.2: for the host and for iOS (the gomobile target), with or
+// without the trackerlab tag, no package the app or the tunnel extension links depends on the Lab; without the tag
+// the Lab compiles to this documentation only.
 func TestLabNeverLinked(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go is not on PATH")
 	}
 	bound := []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilespeed", "./mobilemodules"}
-	for _, tags := range []string{"", "trackerlab"} {
-		args := append([]string{"list", "-deps", "-tags", tags}, bound...)
+	// The host build and the real one (gomobile bind -target=ios: GOOS=ios, cgo on), with and without the tag.
+	type build struct{ tags, goos string }
+	for _, b := range []build{{"", ""}, {"trackerlab", ""}, {"", "ios"}, {"trackerlab", "ios"}} {
+		tags := b.tags + "/" + b.goos
+		args := append([]string{"list", "-deps", "-tags", b.tags}, bound...)
 		cmd := exec.Command("go", args...)
 		cmd.Dir = "../.."
+		if b.goos != "" {
+			cmd.Env = append(os.Environ(), "GOOS="+b.goos, "GOARCH=arm64", "CGO_ENABLED=1")
+		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("go list: %v\n%s", err, out)

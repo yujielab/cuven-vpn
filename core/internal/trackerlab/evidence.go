@@ -43,9 +43,17 @@ type Verifier struct {
 	sleep    func(time.Duration)
 }
 
-// NewVerifier returns a verifier with a 30 s timeout and one request per 2 s per host.
+// NewVerifier returns a verifier with a 30 s timeout and one request per 2 s per host. It follows a redirect only to
+// https on the same host, so the page verified is the vendor's own.
 func NewVerifier() *Verifier {
-	return &Verifier{Client: &http.Client{Timeout: 30 * time.Second}, Interval: 2 * time.Second, Now: time.Now}
+	return &Verifier{Client: &http.Client{Timeout: 30 * time.Second, CheckRedirect: sameHostHTTPS}, Interval: 2 * time.Second, Now: time.Now}
+}
+
+func sameHostHTTPS(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("redirect to %s refused", req.URL.Redacted())
+	}
+	return nil
 }
 
 func (v *Verifier) wait(host string) {
@@ -109,7 +117,7 @@ func (v *Verifier) Verify(ctx context.Context, rawURL string, covers []string) E
 }
 
 // FindName finds name in page as a whole host name (not part of a longer label: the characters around it are not
-// letters, digits, hyphens or a dot that continues a name to the left) and returns a short quote around it.
+// letters, digits, hyphens or dots; "*." on the left is allowed) and returns a short quote around it.
 // HTML-escaped and JSON-escaped dots ("&#46;", ".") are not decoded: a page must spell the name.
 func FindName(page, name string) (string, bool) {
 	if name == "" {
@@ -123,10 +131,10 @@ func FindName(page, name string) (string, bool) {
 		}
 		i += from
 		j := i + len(name)
+		// The name must stand alone or as the zone of a wildcard ("*.example.com" names every host of the zone). A
+		// longer host ("a.example.com") does not name example.com: it says nothing about the rest of the zone.
 		leftOK := i == 0 || !hostByte(lower[i-1])
-		// A dot on the left is fine (a subdomain of name is named, which names name too: "a.b.example.com" shows
-		// the vendor's zone "example.com"); a letter, digit or hyphen is not.
-		if i > 0 && lower[i-1] == '.' {
+		if i >= 2 && lower[i-1] == '.' && lower[i-2] == '*' {
 			leftOK = true
 		}
 		rightOK := j == len(lower) || !hostByte(lower[j]) || (lower[j] == '.' && (j+1 == len(lower) || !hostByte(lower[j+1])))
@@ -144,8 +152,9 @@ func FindName(page, name string) (string, bool) {
 // is not evidence.
 func VisibleText(body []byte, contentType string) string {
 	page := string(body)
-	if !strings.Contains(strings.ToLower(contentType), "html") && !strings.HasPrefix(strings.TrimSpace(strings.ToLower(page)), "<!doctype html") && !strings.HasPrefix(strings.TrimSpace(strings.ToLower(page)), "<html") {
-		return page
+	head := asciiLower(strings.TrimSpace(page[:min(len(page), 512)]))
+	if !strings.Contains(asciiLower(contentType), "html") && !strings.HasPrefix(head, "<!doctype html") && !strings.HasPrefix(head, "<html") {
+		return withoutComments(page)
 	}
 	lower := asciiLower(page)
 	var out strings.Builder
@@ -158,7 +167,13 @@ func VisibleText(body []byte, contentType string) string {
 	}
 	for i := 0; i < len(page); {
 		switch {
-		case page[i] != '<':
+		case page[i] != '<' || i+1 == len(page) || !(isLetter(lower[i+1]) || lower[i+1] == '/' || lower[i+1] == '!' || lower[i+1] == '?'):
+			// Text, including a bare "<" that opens no tag.
+			if page[i] == '<' {
+				out.WriteByte('<')
+				i++
+				continue
+			}
 			j := strings.IndexByte(page[i:], '<')
 			if j < 0 {
 				j = len(page) - i
@@ -183,6 +198,31 @@ func VisibleText(body []byte, contentType string) string {
 		}
 	}
 	return out.String()
+}
+
+// withoutComments drops source-code comments from a plain-text page, so a host named only in a comment (an example
+// in documentation of an option, say) is not evidence of what the code does: lines starting with //, /*, * or #,
+// "# " and the rest of a line after " //" (a "//" after whitespace; "https://" keeps its colon). Block comments that
+// span lines are dropped line by line through their "*" prefixes, as Go, Swift, Objective-C and Java format them.
+func withoutComments(page string) string {
+	lines := strings.Split(page, "\n")
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		// "#" starts a comment in shell, Python and Ruby only when a space or another "#" follows; "#define" and
+		// "#import" are C code.
+		hash := strings.HasPrefix(t, "#") && (len(t) == 1 || t[1] == ' ' || t[1] == '#' || t[1] == '\t')
+		if strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || hash {
+			lines[i] = ""
+			continue
+		}
+		for _, marker := range []string{" //", "\t//"} {
+			if j := strings.Index(line, marker); j >= 0 {
+				line = line[:j]
+			}
+		}
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // asciiLower lowercases ASCII letters only, so byte offsets in the result are offsets in s.

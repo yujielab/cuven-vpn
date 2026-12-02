@@ -62,8 +62,9 @@ type Evidence struct {
 	Covers []string `json:"covers"`
 }
 
-// NeverList is data/never.json: names that must never be blocked (sign-in, payment, push, captcha, crash
-// reporting, the app's own infrastructure), each with the documentation that shows the SDK needs it.
+// NeverList is data/never.json: names that must never be blocked (sign-in, payment and purchases, push, deep links,
+// crash reporting), each with a vendor source that names it. Captcha and the app's own hosts (relay, module source,
+// speed test, DoH presets) are never-block in the shield's code, not here.
 type NeverList struct {
 	V       int         `json:"v"`
 	Entries []NeverName `json:"entries"`
@@ -313,8 +314,8 @@ func Export(c *Catalog, never *NeverList) (catalog []byte, allow []byte, err err
 		return nil, nil, err
 	}
 	var a bytes.Buffer
-	a.WriteString("# Never-block names (Cuven Tracker Lab, data/never.json): sign-in, payment, push, captcha and the\n")
-	a.WriteString("# app's own infrastructure. No catalogue entry may cover one.\n")
+	a.WriteString("# Never-block names (Cuven Tracker Lab, data/never.json): sign-in, payment and purchases, push, deep\n")
+	a.WriteString("# links and crash reporting. No catalogue entry may cover one.\n")
 	allowNames := make([]string, 0)
 	if never != nil {
 		for _, n := range never.Entries {

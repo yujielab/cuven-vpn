@@ -1,14 +1,13 @@
 [
   {
     "url": "https://developers.google.com/tag-platform/security/guides/csp",
-    "sha256": "11a9d2cfef517f3b0cd10475737e46eb32ba2b4a8b09f98c7cdfbc2cc93b05af",
+    "sha256": "613b0132eecbfede068026c9655594e666989555181e81172f339beddb8739ba",
     "fetched": "2026-12-02",
     "found": {
       "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
       "google-analytics.com": "ps://www.googletagmanager.com https://*.google-analytics.com https://*.google.com https://*.google.\u0026",
-      "googleadservices.com": "://www.googletagmanager.com https://www.googleadservices.com https://www.google.com img-src",
-      "googlesyndication.com": "s://*.g.doubleclick.net https://pagead2.googlesyndication.com frame-src https://www.googl",
-      "googletagmanager.com": "'+l:'';j.async=true;j.src= 'https://www.googletagmanager.com/gtm.js?id='+i+dl;var n=d.querySelector("
+      "pagead2.googlesyndication.com": "gt; https://*.g.doubleclick.net https://pagead2.googlesyndication.com frame-src https://www.googl",
+      "www.googleadservices.com": "ttps://www.googletagmanager.com https://www.googleadservices.com https://www.google.com img-src"
     }
   },
   {
@@ -33,8 +32,7 @@
     "sha256": "fa6ed48b6529ada4af9f82a63a6912f690233c69a708dba032abcd09d9de87cd",
     "fetched": "2026-12-02",
     "found": {
-      "eu.i.posthog.com": "projects. /// /// Use `\"https://eu.i.posthog.com\"` for EU Cloud projects. public sta",
-      "us.i.posthog.com": "atic let defaultHost: String = \"https://us.i.posthog.com\" #if os(iOS) /// When set,"
+      "us.i.posthog.com": "atic let defaultHost: String = \"https://us.i.posthog.com\" #if os(iOS) @"
     }
   },
   {
@@ -120,7 +118,6 @@
     "sha256": "05006350add9a0f30fea98930c70e6439133208710bebf54664f397739e2b812",
     "fetched": "2026-12-02",
     "found": {
-      "api-backup.mixpanel.com": "pHost` is treated as a host name (e.g. \"api-backup.mixpanel.com\"), mirroring the /// Android SDK's",
       "api.mixpanel.com": "tatic let DefaultMixpanelAPI = \"https://api.mixpanel.com\" static func buildURL(base: String"
     }
   },
@@ -137,8 +134,7 @@
     "sha256": "522182b69fe58d96392eaf31c314379bd5ae35ff98d8498a6bce290455213300",
     "fetched": "2026-12-02",
     "found": {
-      "api.segment.io": "private static let defaultAPIHost = \"api.segment.io/v1\" private static let defaultCDNHo",
-      "cdn-settings.segment.com": "private static let defaultCDNHost = \"cdn-settings.segment.com/v1\" internal var session: any HTTP"
+      "api.segment.io": "private static let defaultAPIHost = \"api.segment.io/v1\" private static let defaultCDNHo"
     }
   },
   {
@@ -146,7 +142,7 @@
     "sha256": "9c88a0ee7c2b9ef9bdf4fcaefab24ee3e0cff474b83384ae271d1ac4cffa6218",
     "fetched": "2026-12-02",
     "found": {
-      "api.stripe.com": "dive\" private let APIBaseURL = \"https://api.stripe.com/v1\" // MARK: Modern bindings extension"
+      "api.stripe.com": "dive\" private let APIBaseURL = \"https://api.stripe.com/v1\" extension STPAPIClient {"
     }
   },
   {
@@ -154,7 +150,7 @@
     "sha256": "22d66eb4d3ae915208c189f12bb804181168ac9e6fa569a538fe558bd444c982",
     "fetched": "2026-12-02",
     "found": {
-      "analytics.us.tiktok.com": "fault API domain _apiDomain = @\"analytics.us.tiktok.com\"; _configTimeoutInterval = 2;"
+      "analytics.us.tiktok.com": "sion = @\"v1.2\"; _apiDomain = @\"analytics.us.tiktok.com\"; _configTimeoutInterval = 2;"
     }
   }
 ]
