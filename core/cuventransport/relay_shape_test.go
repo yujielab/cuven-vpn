@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"testing"
 	"time"
+	"unsafe"
 )
 
 type padToMax struct{}
@@ -15,11 +16,14 @@ func (padShaper) NewSession() SizePolicy { return padToMax{} }
 
 func TestRelayShaperInstall(t *testing.T) {
 	defer SetRelayShaper(nil, 0)
-	if RelayShapeAvailable() || relaySessionPolicy(nil) != nil {
+	if RelayShapeAvailable() || relaySessionPolicy(shpBit) != nil {
 		t.Fatal("a shaper without -shape")
 	}
 	SetRelayShaper(padShaper{}, 0)
-	p := relaySessionPolicy(nil)
+	if relaySessionPolicy(0) != nil || relaySessionPolicy(^shpBit) != nil {
+		t.Fatal("a shaped session without the shp grant")
+	}
+	p := relaySessionPolicy(shpBit)
 	if p == nil || p.TargetSize(ServerToClient, Data, 100, 1452) != 1452 {
 		t.Fatal("installed shaper not used")
 	}
@@ -29,9 +33,9 @@ func TestRelayShaperInstall(t *testing.T) {
 // carries more than the cap, default padding answers until the rate falls.
 func TestRateGate(t *testing.T) {
 	defer SetRelayShaper(nil, 0)
-	SetRelayShaper(padShaper{}, 1) // 125,000 bytes per second
 	clock := time.Unix(100, 0)
-	p := relaySessionPolicy(func() time.Time { return clock })
+	setRelayShaper(padShaper{}, 1, func() time.Time { return clock }) // 125,000 bytes per second
+	p := relaySessionPolicy(shpBit)
 	shaped := func() bool {
 		return p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 && p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452
 	}
@@ -54,5 +58,11 @@ func TestRateGate(t *testing.T) {
 	clock = clock.Add(3 * time.Second)
 	if !shaped() {
 		t.Fatal("shaping did not resume")
+	}
+}
+
+func TestRateGateSize(t *testing.T) {
+	if s := unsafe.Sizeof(rateGated{}); s > 64 {
+		t.Fatalf("rateGated is %d bytes", s)
 	}
 }

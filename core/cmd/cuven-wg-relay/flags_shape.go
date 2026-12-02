@@ -19,7 +19,7 @@ type shapeOptions struct {
 }
 
 func (o *shapeOptions) register(flags *flag.FlagSet) {
-	flags.BoolVar(&o.enabled, "shape", false, "experimental: offer downstream size shaping (provable channel) to clients that ask for it")
+	flags.BoolVar(&o.enabled, "shape", false, "experimental: downstream size shaping (provable channel); no effect until clients can negotiate shp")
 	flags.IntVar(&o.maxMbps, "shape-max-mbps", 200, "per-session downstream rate above which shaping pauses (0: no cap)")
 }
 

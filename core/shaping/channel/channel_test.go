@@ -362,7 +362,7 @@ func TestSessions(t *testing.T) {
 	if b.credit[1] != BudgetDepth*10000 {
 		t.Fatal("sessions share a budget")
 	}
-	if s := unsafe.Sizeof(Policy{}); s > 128 {
+	if s := unsafe.Sizeof(Policy{}); s > 64 {
 		t.Fatalf("a session is %d bytes", s)
 	}
 }
@@ -405,4 +405,18 @@ func TestIsolationThroughDrawAndChoose(t *testing.T) {
 	if a.credit != b.credit || a.Stats() != b.Stats() {
 		t.Fatal("budgets diverged")
 	}
+}
+
+// BenchmarkSharedTablesParallel measures relay sessions contending on the
+// one Tables mutex (U6 CPU line: <= 3 % of a core per 100 Mbit/s, about
+// 8,600 full envelopes per second).
+func BenchmarkSharedTablesParallel(b *testing.B) {
+	f, _, _ := BuiltinDown()
+	tb := compileSeeded(f, [32]byte{3})
+	b.RunParallel(func(pb *testing.PB) {
+		p := tb.NewSession()
+		for pb.Next() {
+			p.TargetSize(cuventransport.ServerToClient, cuventransport.Data, 1300, 1452)
+		}
+	})
 }
