@@ -64,3 +64,9 @@ by default once its review findings are closed (it is not an experimental featur
   App 无法通过 TCP 连接，但仍可用注册码注册新设备。」 QUIC is not covered until quic-go patch 10.
 - `-pad-chain N` (实验性, `-tls-cert` relays only): N = the DER length of the decoy domain's CA chain.
 - `-first-flight-padding` (实验性).
+- `-h2lite-relay` (实验性): the relay's TCP carrier is served by Cuven's own HTTP/2 server (same SETTINGS as the
+  persona reference).
+- `-twin-listen ADDR -twin-origin HOST:PORT` (实验性, Origin Twin, needs `-acme-domain`): a second address the
+  domain's DNS points to; devices with a Mirage token reach the relay there and everyone else reaches the operator's
+  own website unchanged. The relay refuses to start unless the origin's certificate covers the domain. Installer
+  copy: 「孪生模式：访客看到的是你自己的网站，设备照常连接。需要你已有一个使用同一域名证书的网站。」
