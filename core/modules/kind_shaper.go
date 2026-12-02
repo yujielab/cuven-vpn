@@ -12,13 +12,17 @@ import (
 	"github.com/yujielab/cuven-vpn/core/shaping"
 )
 
-// Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace):
+// Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace). The cases judge the model file, so
+// they run the bare network at the true sizes (shaping.Simulator.TargetSize, as the trainer evaluates it). In the
+// tunnel shaping.Neural asks the same network at the default bucket draw and never goes below that draw (the interim
+// floor, identical for every version), which adds padding: on these traces about 29 % of the unpadded bytes against
+// the bare network's 18-20 %.
 //   - "bounds": every size lies within the envelope's [minWire, maxWire];
 //   - "deterministic": a second run with the same seed chooses the same sizes;
-//   - "finite": the network never produces an unusable output (which would hand the envelope to the default policy);
-//   - "overhead": the padding adds at most Trace.Limit of the unpadded bytes;
-//   - "padding": at least Trace.Limit of the envelopes that have room are padded, so a neural-shaping profile never
-//     runs effectively unshaped.
+//   - "finite": the network never produces an unusable output (which would hand the envelope to the bucket draw);
+//   - "overhead": the bare network's padding adds at most Trace.Limit of the unpadded bytes;
+//   - "padding": at least Trace.Limit of the envelopes that have room are padded by the bare network. (In the tunnel
+//     the floor already pads every envelope at least as the default policy does.)
 const (
 	expectBounds        = "bounds"
 	expectDeterministic = "deterministic"
@@ -253,7 +257,7 @@ func shaperDefinition() *definition {
 	}
 	return &definition{
 		id: Shaper, title: "神经网络流量整形模型", kind: KindModel, builtinVersion: 1,
-		notes:     "实验性：由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。",
+		notes:     "实验性：先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否在此基础上加大，报文不会小于默认填充；不改变时序和包数，效果未经验证。",
 		files:     []string{"model.json"},
 		extension: true,
 		builtin: func() (any, error) {
