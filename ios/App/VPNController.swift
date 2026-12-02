@@ -736,7 +736,8 @@ final class VPNController: ObservableObject {
     /// restart that keeps traffic blocked is offered, the same one a save while connected runs (始终开启
     /// saved and not paused, on-demand on, so iOS blocks traffic until the tunnel is back).
     var canRestartToApplyModules: Bool {
-        guard canEdit, tunnelRunning, savedAlwaysOn, !autoConnectPaused, let manager else { return false }
+        guard canEdit, status == .connected || status == .reasserting, savedAlwaysOn, !autoConnectPaused,
+              let manager else { return false }
         return manager.isOnDemandEnabled
     }
 
@@ -938,6 +939,9 @@ final class VPNController: ObservableObject {
         // which this app cannot see, still refers to them.
         for reference in references { KeychainCredential.remove(reference: reference) }
         KeychainMailboxStore.removeAll()
+        // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
+        // writes it again when a server is saved.
+        ModuleKeychainItem.removeAll()
         let ownTag = KeychainCredential.ownerTag
         do {
             try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }

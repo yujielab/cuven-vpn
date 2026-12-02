@@ -294,8 +294,8 @@ struct StackedBar: View {
 
 // MARK: - Throughput chart
 
-/// Upload and download rates over the last samples (Swift Charts): two 2 pt lines (上传 indigo,
-/// 下载 teal) with a 10 % wash under 下载, recessive dashed gridlines, three y ticks on the
+/// Upload and download rates over the last samples (Swift Charts): two 2 pt lines (上传 purple,
+/// 下载 orange, the speed test's colours) with a 10 % wash under 下载, recessive dashed gridlines, three y ticks on the
 /// trailing side, no x labels, a two-item legend. Redrawn every second, never animated. Hidden
 /// from VoiceOver (the stat tiles carry the numbers); hide it yourself at accessibility text
 /// sizes. Fewer than two samples show 「正在收集数据…」.
@@ -494,11 +494,11 @@ struct FlowDiagram: View {
             ZStack {
                 Circle().fill(CuvenColor.sunken)
                 if emphasized {
-                    Circle().strokeBorder(CuvenColor.accent, lineWidth: 1.5)
+                    Circle().strokeBorder(CuvenColor.panelAccent, lineWidth: 1.5)
                 }
                 Image(systemName: symbol)
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(emphasized ? CuvenColor.accent : CuvenColor.textSecondary)
+                    .foregroundStyle(emphasized ? CuvenColor.panelAccent : CuvenColor.textSecondary)
             }
             .frame(width: Keyline.iconWell, height: Keyline.iconWell)
             Text(label)
@@ -514,7 +514,7 @@ struct FlowDiagram: View {
         VStack(spacing: Space.xs) {
             ZStack {
                 FlowLine()
-                    .stroke(encrypted ? CuvenColor.accent : CuvenColor.textTertiary,
+                    .stroke(encrypted ? CuvenColor.panelAccent : CuvenColor.textTertiary,
                             style: StrokeStyle(lineWidth: encrypted ? 2 : 1.5, lineCap: .round,
                                                dash: encrypted ? [] : [3, 4]))
                 if encrypted {
@@ -538,13 +538,13 @@ struct FlowDiagram: View {
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(CuvenColor.onAccent)
             .frame(width: 20, height: 20)
-            .background(CuvenColor.accent, in: Circle())
+            .background(CuvenColor.panelAccent, in: Circle())
     }
 
     private func key(encrypted: Bool, text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             FlowLine()
-                .stroke(encrypted ? CuvenColor.accent : CuvenColor.textTertiary,
+                .stroke(encrypted ? CuvenColor.panelAccent : CuvenColor.textTertiary,
                         style: StrokeStyle(lineWidth: encrypted ? 2 : 1.5, lineCap: .round,
                                            dash: encrypted ? [] : [3, 4]))
                 .frame(width: 20, height: 8)
@@ -552,7 +552,7 @@ struct FlowDiagram: View {
             if encrypted {
                 Image(systemName: "lock.fill")
                     .font(.caption2)
-                    .foregroundStyle(CuvenColor.accent)
+                    .foregroundStyle(CuvenColor.panelAccent)
             }
             Text(text)
                 .font(.caption)

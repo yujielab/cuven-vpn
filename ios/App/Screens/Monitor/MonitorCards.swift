@@ -591,11 +591,9 @@ struct MonitorNotConnectedCard: View {
         } label: {
             label(model)
         }
-        if model.style == .prominent {
-            button.buttonStyle(CuvenPrimaryButtonStyle(minHeight: MonitorLayout.inCardButtonHeight))
-        } else {
-            button.buttonStyle(CuvenOutlineButtonStyle(minHeight: MonitorLayout.inCardButtonHeight, text: .button))
-        }
+        // The panel pills of the three pages: dark primary, or grey (VISUAL11 §1.5, one accent).
+        button.buttonStyle(PanelButtonStyle(kind: model.style == .prominent ? .primary : .grey,
+                                            height: PanelMetrics.largePillHeight, fullWidth: true))
     }
 
     /// The glyph sits in a fixed box and the title blur-swaps, so the button never changes size.

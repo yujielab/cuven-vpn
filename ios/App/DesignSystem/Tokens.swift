@@ -57,9 +57,10 @@ enum CuvenColor {
     static let dataPadding = dynamic(0x5B63D3, 0x8A92F0, 0x4A52C0, 0xA3AAF7)
     static let dataCover = dynamic(0xB5740F, 0xC28A2A, 0x94600B, 0xD9A445)
     static let dataOverhead = dynamic(0xC2497A, 0xE0759F, 0xA63A66, 0xEE92B6)
-    /// Throughput chart: 下载 uses the payload teal, 上传 the indigo slot (§2.2 a).
-    static let dataDownload = dataPayload
-    static let dataUpload = dataPadding
+    /// Throughput chart: 下载 and 上传 in the speed test's orange and purple, so each direction keeps
+    /// one colour across the app (VISUAL11 §1.5; teal stays in the traffic-composition data only).
+    static var dataDownload: Color { speedDownload }
+    static var dataUpload: Color { speedUpload }
 
     /// A color with light, dark, light-HC and dark-HC variants given as 0xRRGGBB.
     static func dynamic(_ light: UInt32, _ dark: UInt32, _ lightHC: UInt32, _ darkHC: UInt32) -> Color {

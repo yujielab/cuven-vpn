@@ -1,8 +1,8 @@
 import Foundation
 
 // The pure logic behind the Panels components: slider mapping and snapping, matrix tri-state
-// math and the permission matrix model, filter and pill selection, letter tiles, the word-and-character atoms of an event card's
-// text and the CompareCard model. Foundation only, so the Linux XCTests run it
+// math and the permission matrix model, filter and pill selection, letter tiles, the
+// word-and-character atoms of an event card's text and the CompareCard model. Foundation only, so the Linux XCTests run it
 // (Tests/PanelLogicTests.swift).
 
 // MARK: - Step slider (R6)
