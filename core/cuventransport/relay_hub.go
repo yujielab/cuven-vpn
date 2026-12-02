@@ -169,7 +169,12 @@ func (h *relayHub) negotiate(value string) (ClientFeatures, bool, grant, relayHe
 		relay: RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted.cover), Speed: h.speed != nil}.Header(),
 	}
 	if ok && client.Negotiates {
-		granted.bits = client.Bits & h.negotiation.Offer &^ 1
+		offer := h.negotiation.Offer
+		if RelayShapeAvailable() {
+			// DESIGN12-U6: a relay started with -shape offers downstream size shaping.
+			offer = offer.With(NegShp)
+		}
+		granted.bits = client.Bits & offer &^ 1
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
 	return client, ok, granted, headers
@@ -264,6 +269,13 @@ func (s *hubSession) busy() bool { return s.conn.busy() }
 // carrier's connection. Replays need no relay-side cache: the codec key is
 // unique to the stream or connection, and QUIC and TLS discard duplicates.
 func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, conn envelopeConn, codec *Codec, granted grant) {
+	if granted.bits.Has(NegShp) {
+		// Only a session whose client asked for shp, on a relay with a shaper: its downstream envelopes follow
+		// the provable size channel (relay_shape.go); every other session keeps the default padding.
+		if policy := relaySessionPolicy(nil); policy != nil {
+			codec = codec.WithSizePolicy(policy)
+		}
+	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	var workers sync.WaitGroup

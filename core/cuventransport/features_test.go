@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestFeatureHeadersRoundTrip(t *testing.T) {
@@ -540,4 +541,53 @@ func FuzzParseRelayExtras(f *testing.F) {
 			t.Fatalf("%q → %+v → %q → %+v", value, e, header, again)
 		}
 	})
+}
+
+// fullShaper pads every downstream envelope to the largest size it may have: a policy no default padding produces
+// for a small frame, so the test can see which sessions it applies to.
+type fullShaper struct{}
+
+func (fullShaper) NewSession() SizePolicy { return fullPolicy{} }
+
+type fullPolicy struct{}
+
+func (fullPolicy) TargetSize(_ Direction, _ Kind, _, maxWire int) int { return maxWire }
+
+// TestShapeGrant: a relay with a shaper grants shp only to a client that asked for it, and shapes only that
+// session; a relay without one grants nothing (new client × old relay, old client × new relay, new × new).
+func TestShapeGrant(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	asking := ClientFeatures{SessionID: [SessionIDSize]byte{1}, Bits: NegSetOf(NegShp)}.Header()
+	notAsking := ClientFeatures{SessionID: [SessionIDSize]byte{2}}.Header()
+	old := "v=1, sid=" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, SessionIDSize)) + ", cover=0"
+	downstreamSize := func(f *tcpRelayFixture, features string) (int, string) {
+		stream := f.dialTCP(t).open(t, key, features)
+		stream.send(t, Data, wireGuardData(1))
+		_, peer := read(t, f.upstream)
+		write(t, f.upstream, peer, wireGuardData(2))
+		select {
+		case envelope := <-stream.received:
+			return len(envelope), stream.response.Header.Get(RelayXHeader)
+		case <-time.After(3 * time.Second):
+			t.Fatal("no downstream envelope")
+		}
+		return 0, ""
+	}
+	// Without a shaper (an old relay, or -shape off): nothing granted, default padding.
+	SetRelayShaper(nil, 0)
+	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	if size, x := downstreamSize(f, asking); size == MaxDatagramSize || ParseRelayExtras(x).Granted.Has(NegShp) {
+		t.Fatalf("no shaper: size %d, Relay-X %q", size, x)
+	}
+	SetRelayShaper(fullShaper{}, 0)
+	defer SetRelayShaper(nil, 0)
+	f = tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	if size, x := downstreamSize(f, asking); size != MaxDatagramSize || !ParseRelayExtras(x).Granted.Has(NegShp) {
+		t.Fatalf("asking client: size %d, Relay-X %q", size, x)
+	}
+	for name, features := range map[string]string{"not asking": notAsking, "old client": old} {
+		if size, x := downstreamSize(f, features); size == MaxDatagramSize || ParseRelayExtras(x).Granted.Has(NegShp) {
+			t.Fatalf("%s: size %d, Relay-X %q", name, size, x)
+		}
+	}
 }

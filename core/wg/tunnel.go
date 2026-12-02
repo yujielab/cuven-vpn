@@ -103,6 +103,11 @@ type Config struct {
 	// PSKEpoch is the pqe item: the epoch of the post-quantum pre-shared
 	// key, zero for the static key.
 	PSKEpoch uint32
+	// DownstreamShaping asks HTTPS relays for DESIGN12-U6 (NEG bit shp,
+	// 下行整形, behind the 「报文与时序整形」 switch): a relay started with
+	// -shape then sizes its downstream envelopes with the provable channel.
+	// Tunnel.RelayGranted reports whether it did (已授予/未授予).
+	DownstreamShaping bool
 	// RawUDPPostQuantum turns on DESIGN15 I12a for the raw UDP carrier
 	// (后量子前向安全, 实验性): before any WireGuard packet the client and
 	// the relay agree a session key with X25519 and ML-KEM-768, and the

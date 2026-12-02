@@ -42,10 +42,14 @@ const (
 // for even with the switch off, so a client learns whether the relay serves rotations and can ask it to restore
 // a static key.
 func pqBits(cfg Config) cuventransport.NegSet {
-	if cfg.HTTPS3 {
-		return cfg.Negotiate.With(cuventransport.NegPQR)
+	bits := cfg.Negotiate
+	if cfg.DownstreamShaping {
+		bits = bits.With(cuventransport.NegShp)
 	}
-	return cfg.Negotiate
+	if cfg.HTTPS3 {
+		bits = bits.With(cuventransport.NegPQR)
+	}
+	return bits
 }
 
 // newPQRotator prepares rotations for the tunnel's peer.
