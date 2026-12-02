@@ -74,7 +74,24 @@ resumed (for example because the container was replaced), re-queue its items wit
   - F8: the real stack in the Sim bubble.
   - Hooks: 4e1b157 (netpath/quic.go → agile), 8a7f298 (https{,3}_relay.go → edge), 3f579a7 (relay_hub.go → wire).
   - TR1 stays shadow-only, because 3 of 129 clean windows were flagged.
-- hs, edge and tlab: no status received before the pause.
+- decide 9102ac7 (paused late):
+  - 3c381ab, bf863f7 and 9102ac7 (the U3 classifier on tinynn, experimental and shadow only) are pushed but NOT READY. decide's own adversarial review of them was stopped for the pause; it reruns that review and then sends READY.
+  - The review in flight covers 6732289 only.
+- tlab is paused at d37545f.
+- hs: paused at 4cd25d2, clean. It read the pause message 45 min late.
+  - Done since 463565c, not yet READY:
+    - the ea11bf4 follow-ups, with Hooks on wg/caches.go fa3daf9, wg/tunnel.go b099a20 and REGISTRY b6dd273;
+    - the X0 suite: 60 Chromium 158 QUIC captures, the oracle of the oracle, P2 at N=60 (the persona is still separable, so it stays off), cuven-fpc, and the probe suite with cuven-probe;
+    - patch 9 InitialPacketNumber;
+    - X6 stage 1, off by default.
+  - Its own reviews are partly run. It sends READY after fixing their findings and rerunning the full gate.
+  - Claim to confirm: core/internal/tlshello/extensions.go is in DESIGN14 X0 but not in SESSIONS' hs list.
+  - Patch 15 needs agile's interface: how data datagrams are marked, which pacer applies, and the circuit-breaker parameters. Ask agile on resume.
+  - Mid-run review results (wf_6326e9de-801) were for 463565c; patch 12 CHANGES still apply.
+- edge: paused at 0731c6a, clean.
+  - Its pause messages arrived late. After 2b72d05 it pushed the h2lite relay server (-h2lite-relay), the control-frame cap, the X4 shape T Origin Twin and handoff flags; all are experimental.
+  - Its own reviews of these were stopped for the pause.
+  - Its plan after resume: merge dev, then the 665f02b CHANGES, the ackthin minors and the review fixes, then one fresh READY.
 
 ## Results that arrived just before the pause (send them on resume; the tracks were paused)
 
@@ -104,6 +121,39 @@ resumed (for example because the container was replaced), re-queue its items wit
     - The handoff's rebindBlock wording is wrong.
   - Lead decision for the shield/dns composition: one model, composerOf(e). shield's SetShield goes through composerOf(e).setInner, and shield.SetResolver is dropped. The Steerer/Steering signatures need an adapter in core/mobile. Keep both director.go fields at merge.
 
+- decide bf863f7 (new READY): N8 kind_shaper v2, channel.cvch at bounds 2.
+  - Its question: which shaping mode returns shaping.NewProvable()?
+  - Lead answer, to send on resume:
+    - Replace mode 1, as DESIGN12 U1 stage 1 says ('replaces the v1 network inside 报文大小整形（实验性）'). The tables carry a proof that the v1 network lacks.
+    - The mode stays 实验性, with the unmet best-guess gate (0.463 > 0.43) stated in the copy.
+    - Wire it after W1's FLOOR merges, and fail the connection if even the built-in tables fail.
+
+- edge 2b72d05 (new READY): h2lite (X3), Mirage TCP (X4), P4c, P5c and the P6 rotation core. All are off; the rotation oracle fails until patch 12.
+  - The 665f02b CHANGES were re-sent at the pause; the first send had used a wrong session id.
+  - Review 2b72d05 together with those fixes after resume.
+  - X7 stays with edge (SESSIONS corrected).
+  - Forward edge's Mirage note to hs: the client hook order, and always send a key share for the relay's first group, so that an HRR cannot let a replayer finish TLS.
+  - CI note: the BENCH7 200 ms/20 Mbit TCP cell is bimodal on x/net and h2lite alike.
+
+## Partial results of run wf_6326e9de-801, stopped at the pause (3 of 8 done; the full text is in its journal)
+
+- agile 5bdf95f, both lenses, is CHANGES.
+  - BLOCKER: the v0 cover API (AGF, NewAGF, Offsets, PlanEpisode, Events, PlanBlunt, BluntClass, FlowLimiter, EpisodeClass) moved into a _test.go file. shape's core/shaping/train/cover.go (WithCover, on dev) still calls it, so the merge breaks the build. agile must keep the API, or shape must move to the machine API first.
+  - IMPORTANT, netpath/release.go:29: retired-socket release is live with hopping off. Every Migrate closes the old socket after 3 s, and only open sockets count toward MaxPaths. That changes the shipping behaviour.
+  - IMPORTANT, cover/validate.go:82: machine bounds don't stop a near-spin. Gap fillers bypass MinTimer (Base down to 100 µs, an infinity bin of 0).
+  - IMPORTANT, cover/machine_test.go:120: the golden traces and the equivalence test never reach blunt-v1's per-second cap (OpRate/FlowLimiter).
+- hs.quic 463565c is CHANGES.
+  - IMPORTANT, patch 12: the safe retreat can leave the window at the full jumped size after a loss, twice the draft's limit.
+  - IMPORTANT, patch 12: it still jumps after congestion seen during the handshake.
+  - Not yet known: the hs.tls, shield, decide, shape and wire.lab results; re-queue them if the run can't be resumed.
+- CI on 0f09f03: Core tests failed on the TestHandshakeSizePolicy flake, from hs's patch 13 test merged in ea11bf4. hs's fix is in 463565c/565aa27, under review. A PR comment explains it.
+  - Check in review that hs's change from `d.size != target` to `d.size < target` is not a loosening; a padded Handshake datagram may legitimately be larger.
+
 ## Not in git
+
+- The W1 integration is the local branch wf16/w1 at 4f65357. It is not pushed: only this branch may be pushed. Its
+  review had started (the app and security lenses were running) and was stopped. If the container was replaced, W1
+  has to be rebuilt with tools/lead/wf-wave.js.
+- The Proton research (run wf_c36489a6-43d) had finished all four sweeps and one fact-check; resume it, or re-run it.
 
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
