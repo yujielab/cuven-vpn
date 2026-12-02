@@ -55,10 +55,13 @@ struct RelaySpeedTarget: Equatable, Sendable {
 
     /// The segment applies to a Cuven Solomon profile on its HTTPS relay (HTTPS/3 camouflage, which
     /// smart mode always uses) while the tunnel runs it; Hysteria 2, the raw UDP relay and a
-    /// disconnected tunnel have no segment (and no line).
-    static func make(profile: VPNProfile, connected: Bool, activeTransport: VPNTransport?) -> RelaySpeedTarget? {
-        guard connected, profile.transport == .cuvenWG, (activeTransport ?? profile.transport) == .cuvenWG,
-              profile.https3Camouflage else { return nil }
+    /// disconnected tunnel have no segment (and no line). Neither has a tunnel whose protocol is
+    /// unknown (automatic fallback, and the extension did not say): it may run the alternate, and
+    /// the segment would measure and name a relay that carries nothing.
+    static func make(profile: VPNProfile, connected: Bool, activeTransport: VPNTransport?,
+                     transportUnknown: Bool = false) -> RelaySpeedTarget? {
+        guard connected, !transportUnknown, profile.transport == .cuvenWG,
+              (activeTransport ?? profile.transport) == .cuvenWG, profile.https3Camouflage else { return nil }
         return RelaySpeedTarget(endpoint: profile.endpoint, serverName: profile.serverName, pin: profile.certificatePin,
                                 carrier: profile.prefersTCPCarrier ? .tcp : .https3)
     }
@@ -218,15 +221,15 @@ enum RelayBottleneck: Equatable, Sendable {
     }
 
     /// The download decides (it is the page's main reading); the upload when download says nothing.
+    /// Only a full-path reading whose phase ran to its end counts: a test stopped or failed during
+    /// a phase keeps a partial reading (slow start included), which proves nothing.
     static func judge(_ relay: RelaySegmentResult, _ snapshot: SpeedTestSnapshot) -> RelayBottleneck? {
         guard relay.status == .finished else { return nil }
-        // The full path's download is final once its phase is over.
-        let downloadDone = ![.relay, .latency, .download].contains(snapshot.phase)
-        let uploadDone = downloadDone && snapshot.phase != .upload
-        if downloadDone, let verdict = judge(segment: relay.downloadMbps, fullPath: snapshot.download.reading) {
+        if snapshot.downloadComplete,
+           let verdict = judge(segment: relay.downloadMbps, fullPath: snapshot.download.reading) {
             return verdict
         }
-        if uploadDone {
+        if snapshot.downloadComplete, snapshot.uploadComplete {
             return judge(segment: relay.uploadMbps, fullPath: snapshot.upload.reading)
         }
         return nil
@@ -238,10 +241,25 @@ enum RelaySegmentText {
     /// 「到中继 ↓ 48.2 · ↑ 12.1 Mbps · 38 ms」; 「–」 where nothing is measured yet. nil when the
     /// segment has no line of values (old relay: see `line`).
     static func values(_ relay: RelaySegmentResult) -> String {
-        let down = relay.downloadMbps.map(SpeedFormat.mbps) ?? "–"
-        let up = relay.uploadMbps.map(SpeedFormat.mbps) ?? "–"
-        let latency = relay.latencyMs.map(SpeedFormat.milliseconds) ?? "–"
-        return "到中继 ↓ \(down) · ↑ \(up) Mbps · \(latency) ms"
+        let numbers = numbers(relay)
+        return "到中继 ↓ \(numbers.down) · ↑ \(numbers.up) Mbps · \(numbers.latency) ms"
+    }
+
+    /// The three numbers of the values line, 「–」 where nothing is measured yet, so the page can
+    /// tick only them and keep the words around them still.
+    static func numbers(_ relay: RelaySegmentResult) -> (down: String, up: String, latency: String) {
+        (relay.downloadMbps.map(SpeedFormat.mbps) ?? "–",
+         relay.uploadMbps.map(SpeedFormat.mbps) ?? "–",
+         relay.latencyMs.map(SpeedFormat.milliseconds) ?? "–")
+    }
+
+    /// The first line shows the values (rather than a reason).
+    static func showsValues(_ relay: RelaySegmentResult) -> Bool {
+        switch relay.status {
+        case .unsupported: false
+        case .failed where !relay.hasValues: false
+        default: true
+        }
     }
 
     /// The first line: the values, or why there are none.

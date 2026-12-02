@@ -239,3 +239,53 @@ struct PanelInfoButton: View {
         }
     }
 }
+
+// MARK: - Status card
+
+/// An 88 pt card that stands in for a section's content (VISUAL11 §3.2): a spinner and one line
+/// while it loads, or a glyph, a title and one line when it cannot be shown.
+struct PanelStatusCard: View {
+    enum Glyph: Hashable {
+        case progress
+        case symbol(String)
+    }
+
+    private let glyph: Glyph
+    private let title: String?
+    private let text: String
+
+    init(_ text: String, title: String? = nil, glyph: Glyph = .progress) {
+        self.glyph = glyph
+        self.title = title
+        self.text = text
+    }
+
+    var body: some View {
+        HStack(alignment: title == nil ? .center : .firstTextBaseline, spacing: Space.s) {
+            switch glyph {
+            case .progress:
+                ProgressView()
+            case .symbol(let name):
+                Image(systemName: name)
+                    .font(.body)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                if let title {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(CuvenColor.panelText)
+                }
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(PanelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .panelSurface(PanelRadius.cardShape)
+        .accessibilityElement(children: .combine)
+    }
+}

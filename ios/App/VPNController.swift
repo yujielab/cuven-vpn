@@ -719,9 +719,12 @@ final class VPNController: ObservableObject {
     /// automatic-fallback server, whichever runs). The relay key stays in the keychain until the
     /// segment starts; it is read then, passed to the core once and never logged.
     func relaySpeedRequest() -> RelaySegmentRequest? {
-        guard (activeTransport ?? savedProfile?.transport) == .cuvenWG, let enrollment = enrollments[.cuvenWG],
+        // A running protocol the controller does not know is never assumed to be the primary.
+        guard !activeTransportUnknown, (activeTransport ?? savedProfile?.transport) == .cuvenWG,
+              let enrollment = enrollments[.cuvenWG],
               let target = RelaySpeedTarget.make(profile: enrollment.profile, connected: status == .connected,
-                                                 activeTransport: activeTransport),
+                                                 activeTransport: activeTransport,
+                                                 transportUnknown: activeTransportUnknown),
               let client = LiveRelaySpeedClient() else { return nil }
         let reference = enrollment.reference
         return RelaySegmentRequest(client: client) { limited in

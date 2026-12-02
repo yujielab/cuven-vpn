@@ -3,8 +3,16 @@ import SwiftUI
 /// The permission matrix of R4: a header, column headers with 「n / m」 and a tri-state column
 /// checkbox, grey group rows (no zebra, SD3), rows with wrapping titles and 44 pt cells holding 22 pt
 /// boxes (blue ✓, grey enforced ✓, –, empty), full-width hairlines and an amber dot that pops in
-/// on modified cells. Without `onToggle` it is read-only (诊断与安全 › 安全组件). At accessibility
-/// text sizes a column picker over one column replaces the grid (VISUAL11 SD4).
+/// on modified cells.
+///
+/// Without `onToggle` and `onToggleColumn` it is read-only (诊断与安全 › 安全组件): every mark is
+/// drawn at full strength as a plain mark, not a disabled control, and the column and group
+/// boxes, which would only bulk-edit, are left out (「n / m」 stays). With `onSelectRow` each row is
+/// then one button, title and cells, with a trailing chevron.
+///
+/// When the title column would get narrower than about five glyphs of body text (accessibility
+/// sizes, or large text on a narrow phone), a mode picker over one column replaces the grid
+/// (VISUAL11 SD4), so titles never wrap a glyph or two per line.
 struct PermissionMatrix: View {
     private let title: String
     private let subtitle: String?
@@ -19,9 +27,13 @@ struct PermissionMatrix: View {
     private let onSelectRow: ((_ row: String) -> Void)?
 
     @State private var focusedColumn: String = ""
+    @State private var width: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .footnote) private var columnWidth: CGFloat = 64
+    @ScaledMetric(relativeTo: .footnote) private var scaledColumnWidth: CGFloat = 64
+    /// The narrowest title column the grid accepts: about five glyphs of body text.
+    @ScaledMetric(relativeTo: .body) private var minTitleWidth: CGFloat = 80
+    @ScaledMetric(relativeTo: .footnote) private var chevronSize: CGFloat = 13
 
     init(_ title: String, subtitle: String? = nil, model: PermissionMatrixModel, changed: Set<String> = [],
          showsLegend: Bool = true, currentColumn: String? = nil,
@@ -39,17 +51,40 @@ struct PermissionMatrix: View {
         self.onSelectRow = onSelectRow
     }
 
+    private var isReadOnly: Bool { onToggle == nil && onToggleColumn == nil }
+    /// Read-only rows that push a detail: one button per row, with a chevron.
+    private var showsDisclosure: Bool { isReadOnly && onSelectRow != nil }
+    /// A column holds its short title (「高安全」) and a 44 pt cell; more only wastes the title's room.
+    private var columnWidth: CGFloat { min(scaledColumnWidth, 76) }
+    private var disclosureWidth: CGFloat { showsDisclosure ? chevronSize + Space.xxs : 0 }
+    private static let leadingInset = PanelMetrics.cardPadding
+    private static let trailingInset = Space.xs
+
+    /// The grid while its title column keeps `minTitleWidth`; one column otherwise.
+    private var usesSingleColumn: Bool {
+        if dynamicTypeSize.isAccessibilitySize { return true }
+        guard width > 0 else { return false }
+        let titleWidth = width - Self.leadingInset - Self.trailingInset - disclosureWidth
+            - columnWidth * CGFloat(model.columns.count)
+        return titleWidth < minTitleWidth
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
                 .padding(PanelMetrics.cardPadding)
-            if dynamicTypeSize.isAccessibilitySize {
+            if usesSingleColumn {
                 singleColumn
             } else {
                 grid
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { value in
+            width = value
+        }
         .panelSurface(PanelRadius.cardShape)
     }
 
@@ -105,7 +140,7 @@ struct PermissionMatrix: View {
                 groupRow(group)
                 PanelDivider()
                 ForEach(group.rows) { row in
-                    matrixRow(row)
+                    matrixRow(row, columns: model.columns)
                     PanelDivider()
                 }
             }
@@ -134,19 +169,23 @@ struct PermissionMatrix: View {
                         .foregroundStyle(CuvenColor.panelTextSecondary)
                         .contentTransition(.opacity)
                         .animation(PanelMotion.adaptive(PanelMotion.tick, reduceMotion), value: count.on)
-                    checkbox(PanelCheckbox(MatrixMath.triState(cells), locked: MatrixMath.isLocked(cells))) {
-                        onToggleColumn?(column.id)
+                    // The column box bulk-edits; a read-only matrix has nothing to edit.
+                    if !isReadOnly {
+                        checkbox(PanelCheckbox(MatrixMath.triState(cells), locked: MatrixMath.isLocked(cells))) {
+                            onToggleColumn?(column.id)
+                        }
+                        .disabled(onToggleColumn == nil || MatrixMath.isLocked(cells))
                     }
-                    .disabled(onToggleColumn == nil || MatrixMath.isLocked(cells))
                 }
                 .frame(width: columnWidth)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(column.spokenTitle + (currentColumn == column.id ? "，当前" : ""))
                 .accessibilityValue("\(count.total) 项中 \(count.on) 项开启")
             }
+            disclosureSpacer
         }
-        .padding(.leading, PanelMetrics.cardPadding)
-        .padding(.trailing, Space.xs)
+        .padding(.leading, Self.leadingInset)
+        .padding(.trailing, Self.trailingInset)
         .padding(.vertical, Space.s)
     }
 
@@ -157,36 +196,59 @@ struct PermissionMatrix: View {
                 .foregroundStyle(CuvenColor.panelTextSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(model.columns) { column in
-                let cells = model.cells(group: group, column: column.id)
-                checkbox(PanelCheckbox(MatrixMath.triState(cells), locked: MatrixMath.isLocked(cells))) {}
-                    .disabled(true)
-                    .frame(width: columnWidth)
-                    .accessibilityHidden(true)
+            // The group's tri-state marks summarize for editing; read-only, the rows say it all.
+            if !isReadOnly {
+                ForEach(model.columns) { column in
+                    let cells = model.cells(group: group, column: column.id)
+                    PanelCheckbox(MatrixMath.triState(cells), locked: MatrixMath.isLocked(cells))
+                        .frame(width: columnWidth, height: PanelMetrics.minTapTarget)
+                        .accessibilityHidden(true)
+                }
             }
         }
-        .padding(.leading, PanelMetrics.cardPadding)
-        .padding(.trailing, Space.xs)
+        .padding(.leading, Self.leadingInset)
+        .padding(.trailing, Self.trailingInset)
         .frame(minHeight: 40)
         .background(CuvenColor.panelInner)
     }
 
-    private func matrixRow(_ row: PermissionMatrixModel.Row) -> some View {
-        HStack(alignment: .center, spacing: 0) {
+    /// One row over `columns`: in a read-only matrix with `onSelectRow`, title and cells are one
+    /// button with a trailing chevron and a highlight from edge to edge.
+    @ViewBuilder
+    private func matrixRow(_ row: PermissionMatrixModel.Row, columns: [PermissionMatrixModel.Column]) -> some View {
+        let content = HStack(alignment: .center, spacing: 0) {
             rowTitle(row)
-            ForEach(model.columns) { column in
+            ForEach(columns) { column in
                 cell(row: row, column: column)
                     .frame(width: columnWidth)
             }
+            if showsDisclosure {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: chevronSize, weight: .semibold))
+                    .foregroundStyle(CuvenColor.panelTextTertiary)
+                    .frame(width: disclosureWidth, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.leading, PanelMetrics.cardPadding)
-        .padding(.trailing, Space.xs)
+        .padding(.leading, Self.leadingInset)
+        .padding(.trailing, Self.trailingInset)
         .frame(minHeight: PanelMetrics.rowMinHeight)
+        if showsDisclosure, let onSelectRow {
+            Button {
+                onSelectRow(row.id)
+            } label: {
+                content
+            }
+            .buttonStyle(PanelRowButtonStyle(bleed: 0))
+            .accessibilityLabel(spokenRow(row, columns: columns))
+            .accessibilityHint("查看详情")
+        } else {
+            content
+        }
     }
 
-    @ViewBuilder
     private func rowTitle(_ row: PermissionMatrixModel.Row) -> some View {
-        let label = VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(row.title)
                 .font(.body)
                 .foregroundStyle(CuvenColor.panelText)
@@ -201,44 +263,44 @@ struct PermissionMatrix: View {
         .padding(.vertical, Space.s)
         .padding(.trailing, Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        if let onSelectRow {
-            Button {
-                onSelectRow(row.id)
-            } label: {
-                label.contentShape(Rectangle())
-            }
-            .buttonStyle(PanelRowButtonStyle())
-            .accessibilityHint("查看详情")
-        } else {
-            label
+    }
+
+    @ViewBuilder
+    private var disclosureSpacer: some View {
+        if showsDisclosure {
+            Color.clear.frame(width: disclosureWidth, height: 1)
         }
     }
 
     private func cell(row: PermissionMatrixModel.Row, column: PermissionMatrixModel.Column) -> some View {
         let state = row.cell(column.id)
         let key = PermissionMatrixModel.key(row: row.id, column: column.id)
+        let editable = onToggle != nil && state.isEditable
         return Group {
-            if state.applies {
+            if !state.applies {
+                Color.clear.frame(width: PanelMetrics.checkbox, height: PanelMetrics.checkbox)
+            } else if onToggle == nil {
+                // Read-only: the mark itself, at full strength, never a disabled control.
+                PanelCheckbox(state)
+                    .frame(width: PanelMetrics.minTapTarget, height: PanelMetrics.minTapTarget)
+            } else {
+                // Editable matrix: a locked cell keeps the dimmed control, which says it cannot change.
                 checkbox(PanelCheckbox(state)) {
                     onToggle?(row.id, column.id)
                 }
-                .disabled(onToggle == nil || !state.isEditable)
+                .disabled(!state.isEditable)
                 .overlay(alignment: .center) {
                     PanelChangedDot(visible: changed.contains(key))
                         .offset(x: PanelMetrics.checkbox / 2, y: -PanelMetrics.checkbox / 2)
                 }
-            } else {
-                Color.clear.frame(width: PanelMetrics.checkbox, height: PanelMetrics.checkbox)
             }
         }
         .frame(minWidth: PanelMetrics.minTapTarget, minHeight: PanelMetrics.minTapTarget)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(column.spokenTitle)，\(row.title)")
         .accessibilityValue(spoken(state) + (changed.contains(key) ? "，未保存" : ""))
-        .accessibilityAddTraits(onToggle != nil && state.isEditable ? .isButton : [])
-        .accessibilityAction {
-            if state.isEditable { onToggle?(row.id, column.id) }
-        }
+        .accessibilityAddTraits(editable ? .isButton : [])
+        .modifier(MatrixCellAction(enabled: editable) { onToggle?(row.id, column.id) })
     }
 
     private func checkbox(_ box: PanelCheckbox, action: @escaping () -> Void) -> some View {
@@ -257,6 +319,16 @@ struct PermissionMatrix: View {
         case .locked: "已强制"
         case .unavailable: "不适用"
         }
+    }
+
+    /// A row button's label: 「后量子加密，标准模式：未开启，智能模式：已强制，…」.
+    private func spokenRow(_ row: PermissionMatrixModel.Row, columns: [PermissionMatrixModel.Column]) -> String {
+        var parts = [row.title]
+        if let subtitle = row.subtitle { parts.append(subtitle) }
+        for column in columns {
+            parts.append("\(column.spokenTitle)：\(spoken(row.cell(column.id)))")
+        }
+        return parts.joined(separator: "，")
     }
 
     // MARK: Accessibility sizes
@@ -288,15 +360,25 @@ struct PermissionMatrix: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(group.rows) { row in
                     if let column = model.columns.first(where: { $0.id == selectedColumn }) {
-                        HStack(spacing: Space.s) {
-                            rowTitle(row)
-                            cell(row: row, column: column)
-                        }
-                        .padding(.horizontal, PanelMetrics.cardPadding)
+                        matrixRow(row, columns: [column])
                         PanelDivider()
                     }
                 }
             }
+        }
+    }
+}
+
+/// The cell's VoiceOver action, only where activating it does something.
+private struct MatrixCellAction: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.accessibilityAction { action() }
+        } else {
+            content
         }
     }
 }

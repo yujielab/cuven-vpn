@@ -10,6 +10,8 @@ import SwiftUI
 enum SecurityRoute: Hashable {
     /// A security component or module, by its core id.
     case component(String)
+    /// 诊断 › 详细信息: the raw diagnostics blocks and 复制诊断信息.
+    case diagnosticsDetails
 }
 
 struct ComponentsSection: View {
@@ -36,8 +38,12 @@ struct ComponentsSection: View {
                 )
             } else if vpn.configuredProfile == nil {
                 emptyState
+            } else if modules.loaded {
+                // The registry answered, but with nothing the matrix can show.
+                PanelStatusCard(modules.setupProblem ?? "模块目录无法读取，重新打开应用后再试。",
+                                title: "无法读取安全组件", glyph: .symbol("exclamationmark.triangle"))
             } else {
-                loadingState
+                PanelStatusCard("正在读取安全组件…")
             }
         }
         .task { await modules.load() }
@@ -45,19 +51,20 @@ struct ComponentsSection: View {
 
     // MARK: Pieces
 
-    /// 「11 / 12 项已启用」 with only the number in the success colour (VISUAL11 §3.2, SD1), and the
-    /// mode it counts.
+    /// 「11 / 12 项已启用」 (VISUAL11 §3.2, SD1): only the number is coloured, and only in success
+    /// when every protection is on; then the mode it counts.
     private func summary(_ groups: [SecurityMatrixGroup], mode: SecurityMode) -> some View {
         let count = SecurityMatrix.summary(groups, mode: mode)
         return VStack(alignment: .leading, spacing: Space.xxs) {
-            (Text(verbatim: "\(count.on) / \(count.total)").foregroundStyle(CuvenColor.successText)
+            (Text(verbatim: "\(count.on) / \(count.total)")
+                .foregroundStyle(count.on == count.total ? CuvenColor.successText : CuvenColor.panelText)
                 + Text(" 项已启用").foregroundStyle(CuvenColor.panelText))
                 .font(.headline.monospacedDigit())
-            Text("当前为\(mode.title)")
+            Text("当前模式：\(mode.title)")
                 .font(.footnote)
                 .foregroundStyle(CuvenColor.panelTextSecondary)
         }
-        .padding(.horizontal, Space.xxs)
+        .padding(.horizontal, PanelMetrics.cardPadding)
         .accessibilityElement(children: .combine)
     }
 
@@ -98,17 +105,6 @@ struct ComponentsSection: View {
         .panelSurface(PanelRadius.cardShape)
     }
 
-    private var loadingState: some View {
-        HStack(spacing: Space.s) {
-            ProgressView()
-            Text("正在读取安全组件…")
-                .font(.subheadline)
-                .foregroundStyle(CuvenColor.panelTextSecondary)
-        }
-        .padding(PanelMetrics.cardPadding)
-        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-        .panelSurface(PanelRadius.cardShape)
-    }
 }
 
 // MARK: - Detail
@@ -137,12 +133,11 @@ struct ComponentDetailView: View {
                     PanelCard {
                         if entry.isReplaceable {
                             PanelRow(PanelRowText(title: "使用中")) { PanelValueText(inUse(entry)) }
-                            PanelRow(PanelRowText(title: "内置版本")) { PanelValueText("v\(entry.builtinVersion)") }
+                            if entry.isOnDownloadedVersion {
+                                PanelRow(PanelRowText(title: "内置版本")) { PanelValueText("v\(entry.builtinVersion)") }
+                            }
                         } else {
                             PanelRow(PanelRowText(title: "版本")) { PanelValueText("随应用版本 \(Self.appVersion)") }
-                            PanelRow(PanelRowText(title: "可以更新", description: "编译在应用中，随应用更新")) {
-                                PanelValueText("否")
-                            }
                         }
                     }
                 }
@@ -168,7 +163,7 @@ struct ComponentDetailView: View {
                 }
                 if !entry.params.isEmpty {
                     PanelSection(footnote: "更新只能在这些范围内调整参数。") {
-                        InspectorCard("限速检测参数") {
+                        InspectorCard("参数范围") {
                             ForEach(entry.params) { param in
                                 FillSliderRow(param.title, readOnlyValue: param.value, in: Self.range(param)) {
                                     ParamFormat.value($0, unit: param.unit)

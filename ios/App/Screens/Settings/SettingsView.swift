@@ -439,12 +439,12 @@ struct SettingsView: View {
         }
     }
 
-    /// Inside smart mode's 「已包含」: enforced for Hysteria 2, not applicable to Cuven Solomon.
+    /// Inside smart mode's 「已包含」: enforced for Hysteria 2. Cuven Solomon's line does not list it
+    /// (TLS 1.3 negotiates it), so its expansion does not show it either.
     @ViewBuilder
     private var postQuantumIncluded: some View {
-        switch vpn.transport {
-        case .hy2: includedRow("后量子加密", by: "由智能模式启用")
-        case .cuvenWG: postQuantumNotApplicable
+        if vpn.transport == .hy2 {
+            includedRow("后量子加密", by: "由智能模式启用")
         }
     }
 

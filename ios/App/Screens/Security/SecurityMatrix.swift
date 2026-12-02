@@ -27,7 +27,7 @@ enum SecurityMode: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .standard: "标准"
+        case .standard: "标准模式"
         case .smart: "智能模式"
         case .high: "高安全模式"
         }

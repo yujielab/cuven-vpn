@@ -60,7 +60,7 @@ final class ModuleUpdater {
         var detail: String {
             switch delivery {
             case .delivered, .deferred: "下次连接生效"
-            case .failed: "未能交给隧道扩展，下次打开应用时重试"
+            case .failed: "还没有交给隧道扩展"
             }
         }
     }
@@ -77,6 +77,10 @@ final class ModuleUpdater {
     /// The last refusal per module (download, verification, activation), in the core's words.
     private(set) var failures: [String: String] = [:]
     private(set) var applied: Applied?
+    /// Modules whose last activation or rollback has not reached the extension: the keychain
+    /// refused the export, so the next connection still uses the versions delivered before. Cleared
+    /// once a later delivery succeeds.
+    private(set) var undelivered: Set<String> = []
     /// The registry could not open its directory or reset its state; nil when fine.
     private(set) var setupProblem: String?
     private(set) var loaded = false
@@ -93,6 +97,9 @@ final class ModuleUpdater {
     /// Candidates the user answered 「暂不」 for in this run ("id#version").
     @ObservationIgnored private var dismissed: Set<String> = []
     @ObservationIgnored private var loading: Task<Void, Never>?
+    /// The last delivery to the extension; each one waits for the one before it, so an older
+    /// export never lands after a newer one.
+    @ObservationIgnored private var lastDelivery: Task<ModuleDeliveryResult, Never>?
     @ObservationIgnored private var appliedSerial = 0
 
     init(core: ModuleCore, transport: ModuleTransport, delivery: ModuleExtensionDelivery,
@@ -313,6 +320,7 @@ final class ModuleUpdater {
         updates[id] = nil
         await refresh()
         let delivery = await syncExtension()
+        if delivery == .failed { undelivered.insert(id) }
         announce(Applied(moduleID: id, title: comparison.title, version: version, kind: .activated,
                          delivery: delivery, serial: 0))
         recount()
@@ -359,6 +367,7 @@ final class ModuleUpdater {
         }
         await refresh()
         let delivery = await syncExtension()
+        if delivery == .failed { undelivered.insert(id) }
         let version = modules.first(where: { $0.id == id })?.activeVersion ?? module.builtinVersion
         announce(Applied(moduleID: id, title: module.title, version: version, kind: .rolledBack,
                          delivery: delivery, serial: 0))
@@ -371,13 +380,29 @@ final class ModuleUpdater {
     // MARK: Extension
 
     /// Writes the core's export for the extension into the keychain. Called after an activation
-    /// or a rollback, at launch and when a server is saved, so the extension's copy follows the app.
+    /// or a rollback, at launch, when a server is saved and from 「重试」, so the extension's copy
+    /// follows the app.
+    ///
+    /// It opens the registry first: before `ModulesInit` the core holds built-ins only, and that
+    /// export would replace the extension's copy with nothing. Deliveries run one after another, and
+    /// each exports when its turn comes, so the item always ends with the newest state.
     @discardableResult
     func syncExtension() async -> ModuleDeliveryResult {
+        await load()
+        let previous = lastDelivery
         let core = core
-        let blob: Data? = await Task.detached { try? core.exportForExtension() }.value
-        guard let blob else { return .failed }
-        return await delivery.deliver(blob)
+        let delivery = delivery
+        let task = Task { @MainActor () -> ModuleDeliveryResult in
+            _ = await previous?.value
+            let blob: Data? = await Task.detached { try? core.exportForExtension() }.value
+            guard let blob else { return .failed }
+            return await delivery.deliver(blob)
+        }
+        lastDelivery = task
+        let result = await task.value
+        // The export carries every module, so one that lands brings all earlier changes along.
+        if result != .failed { undelivered.removeAll() }
+        return result
     }
 
     // MARK: Helpers

@@ -52,7 +52,7 @@ final class SecurityMatrixTests: XCTestCase {
         XCTAssertEqual(SecurityMode(profile: try Self.cuven(high: true)), .high)
         XCTAssertEqual(SecurityMode(profile: try Self.cuven(smart: true, high: true)), .smart, "smart mode wins")
         XCTAssertEqual(SecurityMode.allCases.map(\.shortTitle), ["标准", "智能", "高安全"])
-        XCTAssertEqual(SecurityMode.allCases.map(\.title), ["标准", "智能模式", "高安全模式"])
+        XCTAssertEqual(SecurityMode.allCases.map(\.title), ["标准模式", "智能模式", "高安全模式"])
     }
 
     func testStrictModesEnforceLANBlockingAndBypassPrevention() throws {
@@ -127,7 +127,7 @@ final class SecurityMatrixTests: XCTestCase {
         XCTAssertEqual(standard.on, 9)
         let model = SecurityMatrix.model(groups)
         XCTAssertEqual(model.columns.map(\.id), ["standard", "smart", "high"])
-        XCTAssertEqual(model.columns.map(\.spokenTitle), ["标准", "智能模式", "高安全模式"])
+        XCTAssertEqual(model.columns.map(\.spokenTitle), ["标准模式", "智能模式", "高安全模式"])
         XCTAssertEqual(MatrixMath.count(model.cells(column: "smart")).on, 11)
     }
 

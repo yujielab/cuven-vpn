@@ -316,12 +316,38 @@ final class ModuleUpdaterTests: XCTestCase {
         XCTAssertEqual(world.core.calls(named: "rollback"), 1)
     }
 
+    /// The keychain refused the export: the toast says so, and the module stays marked until a
+    /// later delivery (「重试」, or any other) lands.
     @MainActor
-    func testAFailedDeliverySaysSo() async throws {
+    func testAFailedDeliverySaysSoUntilOneLands() async throws {
         let world = try await World.withCandidate()
         world.delivery.result = .failed
         await world.updater.activate("shaper")
-        XCTAssertEqual(world.updater.applied?.detail, "未能交给隧道扩展，下次打开应用时重试")
+        XCTAssertEqual(world.updater.applied?.detail, "还没有交给隧道扩展")
+        XCTAssertEqual(world.updater.applied?.delivery, .failed)
+        XCTAssertEqual(world.updater.undelivered, ["shaper"])
+        await world.updater.syncExtension()
+        XCTAssertEqual(world.updater.undelivered, ["shaper"], "still refused")
+        world.delivery.result = .delivered
+        await world.updater.syncExtension()
+        XCTAssertTrue(world.updater.undelivered.isEmpty)
+        XCTAssertEqual(world.delivery.blobs.count, 3)
+    }
+
+    /// At launch a delivery may be asked for before the registry is open; it waits for the open,
+    /// so it never exports the core's built-ins over the extension's copy, and deliveries asked for
+    /// together run one after another.
+    @MainActor
+    func testADeliveryWaitsForTheRegistry() async throws {
+        let world = World()
+        async let first = world.updater.syncExtension()
+        async let second = world.updater.syncExtension()
+        let results = await [first, second]
+        XCTAssertEqual(results, [.delivered, .delivered])
+        let order = world.core.orderedCalls.filter { $0 == "initialize" || $0 == "export" }
+        XCTAssertEqual(order, ["initialize", "export", "export"])
+        XCTAssertEqual(world.delivery.blobs.count, 2)
+        XCTAssertTrue(world.updater.loaded)
     }
 
     @MainActor
@@ -485,6 +511,12 @@ final class ModuleUpdaterTests: XCTestCase {
         var onStage: (@Sendable () -> Void)?
         var onActivate: (@Sendable () -> Void)?
         var onRollback: (@Sendable () -> Void)?
+
+        var orderedCalls: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _calls
+        }
 
         func calls(named name: String) -> Int {
             lock.lock()

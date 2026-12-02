@@ -35,7 +35,9 @@ struct HomeSpeedTestCard: View {
 
 /// The quiet lines under the metrics row (SPEC11 §5): 「到中继 ↓ 48.2 · ↑ 12.1 Mbps · 38 ms」 with
 /// ⓘ, then 「瓶颈在中继到互联网」 or 「瓶颈在手机到中继」 when one part of the path is clearly the
-/// slower one. An older relay reads 「更新服务器后可测到中继的速度」. Values cross-fade as they change.
+/// slower one. An older relay reads 「更新服务器后可测到中继的速度」. Only the changed digits of the
+/// three numbers cross-fade (`tick`); the words stay still. Where the line does not fit on one
+/// row, it wraps as plain text.
 struct RelaySegmentLine: View {
     let relay: RelaySegmentResult
     let snapshot: SpeedTestSnapshot
@@ -47,9 +49,26 @@ struct RelaySegmentLine: View {
         let detail = RelaySegmentText.detail(relay, snapshot)
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(line)
-                    .monospacedDigit()
-                    .contentTransition(.opacity)
+                if RelaySegmentText.showsValues(relay) {
+                    let numbers = RelaySegmentText.numbers(relay)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            Text("到中继 ↓ ")
+                            TickText(numbers.down)
+                            Text(" · ↑ ")
+                            TickText(numbers.up)
+                            Text(" Mbps · ")
+                            TickText(numbers.latency)
+                            Text(" ms")
+                        }
+                        .fixedSize()
+                        Text(line)
+                            .monospacedDigit()
+                    }
+                } else {
+                    Text(line)
+                        .transition(.opacity)
+                }
                 if let detail {
                     Text(detail)
                         .transition(.opacity)
@@ -63,7 +82,7 @@ struct RelaySegmentLine: View {
             .accessibilityLabel(Text(RelaySegmentText.spoken(relay) + (detail.map { "，\($0)" } ?? "")))
             SpeedInfoButton(.relay)
         }
-        .animation(PageMotion.adaptive(PageMotion.tick, reduceMotion), value: line)
+        .animation(PageMotion.adaptive(PageMotion.quick, reduceMotion), value: RelaySegmentText.showsValues(relay))
         .animation(PageMotion.adaptive(PageMotion.quick, reduceMotion), value: detail)
     }
 }
@@ -88,10 +107,7 @@ struct HomeSpeedSlider: View {
                 onStart: start, onStop: { model.stop() }
             )
             if snapshot.limitedByDataMode {
-                Text("低数据模式下已降低用量上限")
-                    .font(.footnote)
-                    .foregroundStyle(PageColor.textSecondary)
-                    .padding(.horizontal, Space.xxs)
+                PanelFootnote("低数据模式下已降低用量上限")
             }
         }
     }

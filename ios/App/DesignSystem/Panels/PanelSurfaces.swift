@@ -369,13 +369,17 @@ private struct PanelRowSeparators: ViewModifier {
 /// Rows inside a panel card: the row keeps its own colors and shows an immediate grey highlight,
 /// edge to edge of the card, while pressed.
 struct PanelRowButtonStyle: ButtonStyle {
+    /// How far the highlight reaches past the label on each side: the card padding for a row whose
+    /// label sits inside it, zero for a label that spans the card edge to edge.
+    var bleed: CGFloat = PanelMetrics.cardPadding
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .contentShape(Rectangle())
             .background {
                 Rectangle()
                     .fill(CuvenColor.panelInner.opacity(configuration.isPressed ? 1 : 0))
-                    .padding(.horizontal, -PanelMetrics.cardPadding)
+                    .padding(.horizontal, -bleed)
                     .transaction { $0.animation = nil }
             }
     }

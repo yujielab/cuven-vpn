@@ -54,6 +54,8 @@ final class RelaySegmentTests: XCTestCase {
         XCTAssertNil(RelaySpeedTarget.make(profile: try VPNProfile(host: "203.0.113.8"), connected: true, activeTransport: .hy2))
         XCTAssertEqual(RelaySpeedTarget.make(profile: try Self.cuven(preference: .preferTCP), connected: true,
                                              activeTransport: nil)?.carrier, .tcp)
+        XCTAssertNil(RelaySpeedTarget.make(profile: profile, connected: true, activeTransport: nil, transportUnknown: true),
+                     "automatic fallback with an unknown running protocol: no segment, as for Hysteria 2")
     }
 
     // MARK: Snapshots and lines
@@ -133,10 +135,12 @@ final class RelaySegmentTests: XCTestCase {
             XCTAssertNil(RelayBottleneck.judge(relay, snapshot), "\(phase)")
         }
         snapshot.phase = .upload
+        snapshot.downloadComplete = true
         XCTAssertEqual(RelayBottleneck.judge(relay, snapshot), .relayToInternet, "the download decides")
         snapshot.download.reading = 75
         XCTAssertNil(RelayBottleneck.judge(relay, snapshot), "inconclusive download, upload still running")
         snapshot.phase = .finished
+        snapshot.uploadComplete = true
         XCTAssertEqual(RelayBottleneck.judge(relay, snapshot), .phoneToRelay, "then the upload says it")
         XCTAssertEqual(RelaySegmentText.detail(relay, snapshot), "瓶颈在手机到中继")
         XCTAssertNil(RelayBottleneck.judge(RelaySegmentResult(status: .stopped, downloadMbps: 100), snapshot),
@@ -149,6 +153,72 @@ final class RelaySegmentTests: XCTestCase {
         XCTAssertEqual(SpeedTestPlan.progress(.finished, fraction: 0, withRelay: true), 1)
         XCTAssertNil(SpeedTestPlan.progress(.stopped, fraction: 0, withRelay: true))
         XCTAssertEqual(SpeedTestPlan.progress(.latency, fraction: 1, withRelay: false), SpeedTestPlan.progress(.latency, fraction: 1))
+        // A segment that ended early leaves the Cloudflare phases the rest of the ring.
+        XCTAssertEqual(SpeedTestPlan.progress(.latency, fraction: 0, withRelay: true, relayEnd: 0.02)!, 0.02, accuracy: 1e-12)
+        let half = SpeedTestPlan.progress(.upload, fraction: 0.5)!
+        XCTAssertEqual(SpeedTestPlan.progress(.upload, fraction: 0.5, withRelay: true, relayEnd: 0.1)!, 0.1 + 0.9 * half,
+                       accuracy: 1e-12)
+    }
+
+    /// An older relay answers its first request with unsupported: the ring does not jump, and the
+    /// line goes straight to 「更新服务器后可测到中继的速度」 without a line of dashes before it.
+    func testAnUnsupportedSegmentCostsTheRingNothing() {
+        var state = SpeedTestState(run: 1, throughTunnel: true, plan: .standard, relay: true)
+        XCTAssertEqual(state.snapshot.phase, .relay)
+        XCTAssertNil(state.snapshot.relay, "no line before the segment says something")
+        state.recordRelay(RelaySegmentSnapshot(phase: "latency", progress: 0.01))
+        XCTAssertNil(state.snapshot.relay, "still nothing measured")
+        state.recordRelay(RelaySegmentSnapshot(phase: "failed", progress: 0.01, error: "unsupported"))
+        XCTAssertEqual(state.snapshot.relay?.status, .unsupported)
+        state.endRelay(nil)
+        XCTAssertEqual(state.snapshot.phase, .latency)
+        XCTAssertLessThan(state.snapshot.progress, 0.01, "no fake progress")
+        state.recordLatency(nil)
+        XCTAssertGreaterThan(state.snapshot.progress, 0.0035)
+        XCTAssertLessThan(state.snapshot.progress, 0.05)
+    }
+
+    /// A stopped or failed Cloudflare phase keeps its partial reading, which names no bottleneck;
+    /// a stop after both directions ran to their end keeps the verdict.
+    func testAPartialReadingNamesNoBottleneck() {
+        func measured(stopIn phase: SpeedTestPhase, failure: String?) -> SpeedTestState {
+            var state = SpeedTestState(run: 1, throughTunnel: true, plan: .standard, relay: true)
+            state.recordRelay(RelaySegmentSnapshot(phase: "finished", progress: 1, latencyMs: 30, download: 100,
+                                                   upload: 100))
+            state.endRelay(nil)
+            state.recordLatency(nil)
+            state.recordLatency(20)
+            state.endLatency()
+            state.beginDirection(.download)
+            // 20 Mbps: 250 kB every 0.1 s, for 2 s before a stop or for the whole phase.
+            let steps = phase == .download ? 20 : 100
+            for step in 0..<steps {
+                state.recordBytes(250_000, at: Double(step) * 0.1)
+            }
+            if phase != .download {
+                state.tick(at: 10.5)
+                state.endDirection()
+                state.beginDirection(.upload)
+                for step in 0..<100 {
+                    state.recordBytes(250_000, at: 20 + Double(step) * 0.1)
+                }
+                state.tick(at: 30.5)
+                state.endDirection()
+                state.beginPacketLoss()
+            }
+            state.close(failure: failure)
+            return state
+        }
+        for failure in [nil, "无法连接测速服务器"] {
+            let early = measured(stopIn: .download, failure: failure)
+            XCTAssertNotNil(early.snapshot.download.reading)
+            XCTAssertFalse(early.snapshot.downloadComplete)
+            XCTAssertNil(RelayBottleneck.judge(early.snapshot.relay!, early.snapshot), "\(String(describing: failure))")
+            let late = measured(stopIn: .packetLoss, failure: failure)
+            XCTAssertTrue(late.snapshot.downloadComplete)
+            XCTAssertTrue(late.snapshot.uploadComplete)
+            XCTAssertEqual(RelayBottleneck.judge(late.snapshot.relay!, late.snapshot), .relayToInternet)
+        }
     }
 
     // MARK: Model
@@ -201,7 +271,7 @@ final class RelaySegmentTests: XCTestCase {
                              limited: limited).json()
         })
         XCTAssertEqual(model.snapshot.phase, .relay)
-        XCTAssertEqual(model.snapshot.relay?.status, .measuring)
+        XCTAssertNil(model.snapshot.relay, "no line until the segment says something")
         try await waitUntil { !model.isRunning }
 
         let snapshot = model.snapshot

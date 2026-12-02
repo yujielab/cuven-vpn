@@ -676,8 +676,7 @@ struct CountPill: View {
                     .imageScale(.small)
                     .accessibilityHidden(true)
             }
-            Text(value, format: .number)
-                .cuvenNumeric(Double(value))
+            TickText(value.formatted(.number))
         }
         .cuvenFont(.pill, color: CuvenColor.neutralText)
         .padding(.leading, systemImage == nil ? Space.xs : 6)
@@ -801,7 +800,7 @@ struct DashedCard<Content: View>: View {
 // MARK: - Key-value row
 
 /// A spec-table row: key on the content keyline (K2), value right-aligned on the trailing keyline
-/// (K4) with tabular digits (rolling numbers when `numericValue` is given), optional footnote
+/// (K4) with tabular digits (only the changed glyphs cross-fade when `numericValue` is given), optional footnote
 /// under the value. Min 44 pt, 12 pt top and bottom. When the pair does not fit on one line the
 /// value goes under the key, both on K2. Read as one element.
 struct KeyValueRow: View {
@@ -844,11 +843,17 @@ struct KeyValueRow: View {
 
     private func valueStack(_ alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(CuvenColor.textPrimary)
-                .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
-                .cuvenNumeric(numericValue)
+            // A live number ticks only its changed glyphs; other values wrap as text.
+            if numericValue != nil {
+                TickValue(value)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.textPrimary)
+            } else {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.textPrimary)
+                    .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
+            }
             if let footnote {
                 Text(footnote)
                     .cuvenFont(.caption)

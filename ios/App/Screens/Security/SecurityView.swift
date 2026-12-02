@@ -26,7 +26,7 @@ struct SecurityView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
                 VStack(alignment: .leading, spacing: Space.m) {
-                    PanelPageHeader("诊断与安全", description: "连接状态、签名检查、安全组件和模型更新，只在本机读取。",
+                    PanelPageHeader("诊断与安全", description: "连接、诊断、安全组件和模型",
                                     level: .root)
                         .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
                     PillSegmentedControl(
@@ -57,6 +57,7 @@ struct SecurityView: View {
         .navigationDestination(for: SecurityRoute.self) { route in
             switch route {
             case .component(let id): ComponentDetailView(id: id)
+            case .diagnosticsDetails: DiagnosticsDetailView(model: diagnostics)
             }
         }
         .onAppear(perform: takeRequestedSection)
@@ -102,10 +103,22 @@ struct SecurityView: View {
     }
 
     /// After 启用 or 撤销 on 模型: a floating toast (VISUAL11 M10) 「已启用 … v2 · 下次连接生效」, with
-    /// 「立即重新连接」 when the controller can restart the tunnel with traffic blocked.
+    /// 「立即重新连接」 when the controller can restart the tunnel with traffic blocked. When the
+    /// keychain refused the export, a warning toast that stays, with 「重试」; the module card keeps
+    /// the same warning until a delivery succeeds.
     private func showApplied() {
         guard let applied = modules.applied else { return }
         modules.dismissApplied()
+        if applied.delivery == .failed {
+            let updater = modules
+            toast = PanelToastContent(
+                "\(applied.headline) · \(applied.detail)",
+                tone: .warning,
+                actionTitle: "重试",
+                action: { Task { await updater.syncExtension() } }
+            )
+            return
+        }
         let reconnect = applied.delivery == .delivered ? vpn.moduleReconnect : nil
         toast = PanelToastContent(
             "\(applied.headline) · \(applied.detail)",

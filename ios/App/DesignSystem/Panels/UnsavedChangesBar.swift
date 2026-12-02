@@ -30,8 +30,6 @@ struct UnsavedChangesBar: View {
     private let onSave: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(message: String, saveTitle: String, saveState: PanelSaveState = .idle, showsDiscard: Bool = true,
@@ -183,11 +181,23 @@ struct UnsavedChangesBar: View {
         .accessibilityValue(saveState == .saving ? "正在保存" : "")
     }
 
-    /// The bar's fill: `panelFloat` with a soft shadow (18 % light, 50 % dark, none under Increase
-    /// Contrast) and, in dark mode, a 1 px white 12 % rim fading down from the top edge.
     private func surface<S: InsettableShape>(_ shape: S) -> some View {
+        PanelFloatSurface(shape: shape)
+    }
+}
+
+/// The fill of the floating bar and of toasts (VISUAL11 §1.4): `panelFloat` with a soft shadow
+/// (18 % light, 50 % dark, none under Increase Contrast) and, in dark mode, a 1 px white 12 % rim
+/// fading down from the top edge.
+struct PanelFloatSurface<S: InsettableShape>: View {
+    let shape: S
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
         let dark = colorScheme == .dark
-        return shape
+        shape
             .fill(CuvenColor.panelFloat)
             .overlay {
                 if dark {
@@ -214,30 +224,44 @@ extension AnyTransition {
 
 /// What a toast says and offers: 「已启用 v2 · 下次连接生效」 with 「立即重新连接」.
 struct PanelToastContent: Identifiable, Equatable {
+    enum Tone: Equatable {
+        case neutral
+        /// Something did not happen: a warning glyph before the message, and the toast stays
+        /// until it is closed or its action runs.
+        case warning
+    }
+
     let id = UUID()
     let message: String
     var actionTitle: String?
     var action: (() -> Void)?
+    var tone: Tone
 
-    init(_ message: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+    init(_ message: String, tone: Tone = .neutral, actionTitle: String? = nil, action: (() -> Void)? = nil) {
         self.message = message
+        self.tone = tone
         self.actionTitle = actionTitle
         self.action = action
     }
+
+    /// A warning toast never leaves by itself.
+    var dismissesItself: Bool { tone == .neutral }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
 /// The floating bar's dark capsule as a short-lived toast: the message in white and an optional
 /// white pill. It enters and leaves with `float`, is announced, and dismisses itself after 4 s —
-/// but not while VoiceOver runs, where it waits for the action or a tap on ✕.
+/// but not while VoiceOver runs, where it waits for the action or a tap on ✕. A warning toast
+/// starts with a warning glyph and stays until it is closed or its action runs.
 private struct PanelToastHost: ViewModifier {
     @Binding var toast: PanelToastContent?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
+
+    /// The dark-mode warning text, which reads on the dark capsule in either scheme (8.6:1).
+    private static let warningGlyph = Color(red: 0xF2 / 255, green: 0xC4 / 255, blue: 0x6B / 255)
 
     func body(content: Content) -> some View {
         content.cuvenBottomBar(spacing: 0) {
@@ -247,7 +271,7 @@ private struct PanelToastHost: ViewModifier {
                         .transition(.panelFloat(reduceMotion))
                         .task(id: current.id) {
                             UIAccessibility.post(notification: .announcement, argument: current.message)
-                            guard !voiceOver else { return }
+                            guard !voiceOver, current.dismissesItself else { return }
                             try? await Task.sleep(nanoseconds: 4_000_000_000)
                             if toast?.id == current.id { toast = nil }
                         }
@@ -259,6 +283,12 @@ private struct PanelToastHost: ViewModifier {
 
     private func bar(_ current: PanelToastContent) -> some View {
         HStack(spacing: Space.s) {
+            if current.tone == .warning {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.body)
+                    .foregroundStyle(Self.warningGlyph)
+                    .accessibilityHidden(true)
+            }
             Text(current.message)
                 .font(.body.weight(.medium))
                 .foregroundStyle(Color.white)
@@ -274,7 +304,7 @@ private struct PanelToastHost: ViewModifier {
                 .buttonStyle(PanelButtonStyle(kind: .floatPrimary))
                 .fixedSize()
             }
-            if voiceOver || current.actionTitle == nil {
+            if voiceOver || current.actionTitle == nil || !current.dismissesItself {
                 Button {
                     toast = nil
                 } label: {
@@ -292,10 +322,8 @@ private struct PanelToastHost: ViewModifier {
         .padding(.trailing, 6)
         .frame(minHeight: PanelMetrics.floatingBarHeight)
         .background {
-            RoundedRectangle(cornerRadius: PanelMetrics.floatingBarHeight / 2, style: .continuous)
-                .fill(CuvenColor.panelFloat)
-                .shadow(color: .black.opacity(contrast == .increased ? 0 : (colorScheme == .dark ? 0.5 : 0.18)),
-                        radius: 16, x: 0, y: 8)
+            PanelFloatSurface(shape: RoundedRectangle(cornerRadius: PanelMetrics.floatingBarHeight / 2,
+                                                      style: .continuous))
         }
         .frame(maxWidth: Layout.readableWidth)
         .padding(.horizontal, PanelMetrics.floatingBarMargin)

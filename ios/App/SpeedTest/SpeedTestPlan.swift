@@ -99,15 +99,19 @@ struct SpeedTestPlan: Equatable, Sendable {
     /// 56 s); the Cloudflare phases share the rest in their usual proportions.
     static let relayShare = 0.35
 
-    /// Overall progress of a test that starts with the relay segment: `fraction` of the segment
-    /// done while it runs, then the Cloudflare progress scaled into the rest.
-    static func progress(_ phase: SpeedTestPhase, fraction: Double, withRelay: Bool) -> Double? {
+    /// Overall progress of a test that starts with the relay segment: `fraction` of the segment's
+    /// share while it runs, then the Cloudflare progress scaled from `relayEnd`, the progress the
+    /// segment actually reached, to 1. A segment that ends at its first request (an older relay,
+    /// busy, over budget) therefore costs the ring nothing instead of a jump with nothing measured.
+    static func progress(_ phase: SpeedTestPhase, fraction: Double, withRelay: Bool,
+                         relayEnd: Double = relayShare) -> Double? {
         guard withRelay else { return progress(phase, fraction: fraction) }
         if phase == .relay {
             return relayShare * min(max(fraction.isFinite ? fraction : 0, 0), 1)
         }
         guard let base = progress(phase, fraction: fraction) else { return nil }
-        return phase == .idle ? 0 : relayShare + (1 - relayShare) * base
+        let start = min(max(relayEnd.isFinite ? relayEnd : 0, 0), relayShare)
+        return phase == .idle ? 0 : start + (1 - start) * base
     }
 
     // MARK: Endpoints

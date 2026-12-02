@@ -325,14 +325,7 @@ struct ConnectionCard: View {
             Button {
                 perform(model.action)
             } label: {
-                HStack(spacing: Space.xs) {
-                    if let symbol = actionSymbol(model, retry: retry) {
-                        Image(systemName: symbol)
-                            .accessibilityHidden(true)
-                    }
-                    Text(retry ? "重试" : model.title)
-                        .lineLimit(2)
-                }
+                PanelPillLabel(retry ? "重试" : model.title, systemImage: actionSymbol(model, retry: retry))
             }
             .buttonStyle(PagePillStyle(kind: model.style == .prominent && !retry ? .primary : .secondary))
             .disabled(!model.enabled)
@@ -353,7 +346,7 @@ struct ConnectionCard: View {
                     .font(.footnote)
                     .foregroundStyle(PageColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Space.xxs)
+                    .padding(.horizontal, PanelMetrics.cardPadding)
                     .id(footnote)
                     .transition(.opacity)
                     .accessibilityHidden(!model.enabled)
@@ -388,34 +381,4 @@ private struct ConnectionStrips: Equatable {
     let pendingSave: String?
 
     var isEmpty: Bool { !paused && error == nil && notice == nil && pendingSave == nil }
-}
-
-/// A changing number such as the uptime (VISUAL11 `tick`): monospaced digits in fixed slots, and
-/// only the characters that changed cross-fade in 120 ms (no rolling).
-struct TickText: View {
-    let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(text.enumerated()), id: \.offset) { _, character in
-                ZStack {
-                    if character.isNumber {
-                        Text(verbatim: "0").hidden()
-                    }
-                    Text(verbatim: String(character))
-                        .id(character)
-                        .transition(.opacity)
-                }
-                .animation(PageMotion.tick, value: character)
-            }
-        }
-        .monospacedDigit()
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: text))
-    }
 }

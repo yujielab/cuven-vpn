@@ -18,16 +18,18 @@ enum CuvenColor {
     // Surfaces (the page background is always explicit, under the safe area).
     static let canvas = dynamic(0xF5F6F7, 0x0B0D0F, 0xEEF0F2, 0x000000)
     static let surface = dynamic(0xFFFFFF, 0x15181B, 0xFFFFFF, 0x121417)
-    static let surfaceStrip = dynamic(0xF0F2F3, 0x1B1F23, 0xE8EBEE, 0x1A1E22)
-    static let sunken = dynamic(0xEDEFF1, 0x22272C, 0xE3E6E9, 0x2A3036)
-    static let hairline = dynamic(0xE3E6E8, 0x2A2F35, 0xB9C0C6, 0x4A525A)
+    // The app is now the three panel pages, so the wells, dividers and text that legacy
+    // components (监控's cards, charts and rows) still name are the panel values: one neutral
+    // palette inside the neutral panel cards, in every mode (VISUAL11 §1.5).
+    static let surfaceStrip = panelInner
+    static let sunken = panelInner
+    static let hairline = panelHairline
     static let borderStrong = dynamic(0xCDD2D6, 0x3A4148, 0x8E979F, 0x6B747C)
 
-    // Text. textTertiary is retuned (CRITIQUE-UI I11, GUIDELINES-UI §4.3) so it passes 4.5:1 on
-    // canvas, surface, strips and chips in all four modes, not only on surface.
-    static let textPrimary = dynamic(0x111417, 0xF2F4F5, 0x000000, 0xFFFFFF)
-    static let textSecondary = dynamic(0x5B636B, 0xA3ACB4, 0x3F464D, 0xC5CCD2)
-    static let textTertiary = dynamic(0x646C74, 0x87919A, 0x4F575E, 0xA3ACB4)
+    // Text: the panel text roles, each ≥ 4.5:1 on card and inner panel in all four modes.
+    static let textPrimary = panelText
+    static let textSecondary = panelTextSecondary
+    static let textTertiary = panelTextTertiary
 
     // Cuven teal: toggles, prominent buttons, links, checkmarks.
     static let accent = dynamic(0x0C7A68, 0x2BC2A6, 0x095F51, 0x4FD6BC)

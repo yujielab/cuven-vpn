@@ -3,8 +3,8 @@ import SwiftUI
 
 // 诊断与安全 › 监控 (SPEC11 §1; formerly the 监控 tab, DESIGN-UI §2.2, SPEC-UI §8.8).
 //
-// First this connection's card (the protection summary and the facts the former 连接 page showed
-// in its own cards and tiles), then the live sections. Three modes: live (connected or
+// First this connection's card (the facts the former 连接 page showed in its own tiles), then the
+// live sections, whose 保护 card lists the protections. Three modes: live (connected or
 // reconnecting), connecting, and not connected. In live mode the section polls the tunnel
 // extension once a second, and only while it is the visible section of 诊断与安全, the scene is
 // active and the tunnel is up; switching sections or pages, backgrounding the app or disconnecting
@@ -107,9 +107,11 @@ struct MonitorSection: View {
         }
     }
 
+    /// Not connected: the live chart's place with 「未连接 · 连接后显示实时数据」 and the configured
+    /// protections. Connecting stays on 主屏幕.
     private var notConnectedSections: some View {
         VStack(alignment: .leading, spacing: Layout.sectionGap(horizontalSizeClass)) {
-            MonitorNotConnectedCard()
+            MonitorIdleChart()
             if let summary = configuredProtection {
                 MonitorProtectionCard(summary: summary)
             }
@@ -220,26 +222,25 @@ private struct MonitorStatusPill: View {
 
 // MARK: - This connection
 
-/// This connection's facts as one card of key/value rows (VISUAL11 §3.2): the protections the
-/// saved configuration turns on, the uptime, the protocol and the carrier. They come from the
-/// controller and the saved profile; the live values are in the sections below.
+/// This connection's facts as one card of key/value rows (VISUAL11 §3.2): the uptime while the
+/// tunnel runs, the protocol and the carrier. They come from the controller and the saved profile;
+/// the protections are the 保护 card below, and the live values the sections around it.
 private struct MonitorSessionCard: View {
     @EnvironmentObject private var vpn: VPNController
 
     var body: some View {
+        let live = MonitorMode(vpn.status) == .live
         VStack(alignment: .leading, spacing: PageMetrics.labelToCard) {
             PageSectionLabel("本次连接")
             VStack(alignment: .leading, spacing: 0) {
-                if let profile = vpn.configuredProfile {
-                    PageValueRow("保护", value: Self.protectionSummary(profile))
-                    PageDivider()
-                }
-                HomeClock { now in
-                    PageValueRow("运行时间", value: HeroUptime.seconds(vpn: vpn, now: now).map { HeroUptime.text(seconds: $0) } ?? "–",
-                                 footnote: HeroUptime.seconds(vpn: vpn, now: now) == nil ? "连接后开始计时" : nil)
+                if live {
+                    HomeClock { now in
+                        PageValueRow("运行时间",
+                                     value: HeroUptime.seconds(vpn: vpn, now: now).map { HeroUptime.text(seconds: $0) } ?? "–")
+                    }
                 }
                 if let server = vpn.displayedServer {
-                    PageDivider()
+                    if live { PageDivider() }
                     PageValueRow("协议", value: server.transport.title)
                     PageDivider()
                     PageValueRow("通道", value: Self.channelTitle(server))
@@ -250,19 +251,6 @@ private struct MonitorSessionCard: View {
         }
     }
 
-    /// The protections the saved configuration turns on, from the same profile fields the
-    /// configured mode below reads (SPEC-UI §7.8).
-    static func protectionSummary(_ profile: VPNProfile) -> String {
-        var enabled: [String] = []
-        if profile.alwaysOn { enabled.append("断网保护") }
-        if profile.preventsBypass { enabled.append("防绕过") }
-        if profile.strict { enabled.append("加密 DNS") }
-        if profile.blocksLAN { enabled.append("阻止局域网") }
-        if profile.transport == .hy2 && profile.requirePostQuantum { enabled.append("后量子") }
-        guard !enabled.isEmpty else { return "未开启额外保护" }
-        return enabled.joined(separator: "、") + " 已开启"
-    }
-
     /// The carrier a profile uses (SPEC-UI §7.6 `CarrierLabel.chip`): HTTP/3 over QUIC for Cuven
     /// Solomon, the legacy raw UDP for early profiles, QUIC for Hysteria 2.
     static func channelTitle(_ server: ServerDetails) -> String {
@@ -270,5 +258,45 @@ private struct MonitorSessionCard: View {
         case .cuvenWG: server.https3 ? "HTTP/3 · QUIC" : "UDP（旧版）"
         case .hy2: "QUIC"
         }
+    }
+}
+
+// MARK: - Not connected
+
+/// The live chart's place while the tunnel is down (VISUAL11 §3.2, SP10): the 实时 label, then a
+/// card that keeps a plot's height with a dashed baseline and 「未连接 · 连接后显示实时数据」. No
+/// value reads 0 and no second connect button: connecting is 主屏幕's.
+private struct MonitorIdleChart: View {
+    @ScaledMetric(relativeTo: .body) private var plotHeight: CGFloat = 72
+
+    var body: some View {
+        PanelSection("实时") {
+            ZStack(alignment: .bottom) {
+                Text("未连接 · 连接后显示实时数据")
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                MonitorDashedBaseline()
+                    .stroke(CuvenColor.panelHairline, style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
+                    .frame(height: 1)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: plotHeight)
+            .padding(PanelMetrics.cardPadding)
+            .frame(maxWidth: .infinity)
+            .panelSurface(PanelRadius.cardShape)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct MonitorDashedBaseline: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
     }
 }

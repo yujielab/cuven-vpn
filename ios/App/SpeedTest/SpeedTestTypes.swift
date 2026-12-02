@@ -85,8 +85,13 @@ struct SpeedTestSnapshot: Equatable, Sendable {
     /// Counts the tests started by the model; a new value means a new run, for transitions.
     var run: Int = 0
     /// The phone → relay segment (SPEC11 §5); nil when the test has none (Hysteria 2, the raw UDP
-    /// relay, disconnected), so 主屏幕 shows no line for it.
+    /// relay, disconnected), so 主屏幕 shows no line for it, and also until the segment has a value
+    /// or a definite outcome, so no line of dashes flashes before 「更新服务器后可测到中继的速度」.
     var relay: RelaySegmentResult? = nil
+    /// The download or upload ran to its end (by time or at its cap), so its reading is final. A
+    /// stop or a failure during the phase never sets it.
+    var downloadComplete = false
+    var uploadComplete = false
 }
 
 extension SpeedTestSnapshot {

@@ -104,11 +104,7 @@ struct HomeView: View {
                 ServerSummaryCard(server: server)
             } else if vpn.loaded {
                 // The QR code is the only way in; say what it holds.
-                Text("支持 CUVEN1 二维码和 hysteria2:// 链接，也可以从照片或截图识别。Cuven Solomon 没有账号和文本输入；二维码含连接密钥，请像密码一样保管。")
-                    .font(.footnote)
-                    .foregroundStyle(PageColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Space.xxs)
+                PanelFootnote("支持 CUVEN1 二维码和 hysteria2:// 链接，也可以从照片或截图识别。Cuven Solomon 没有账号和文本输入；二维码含连接密钥，请像密码一样保管。")
             }
         }
     }

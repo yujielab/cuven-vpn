@@ -4,16 +4,20 @@ import SwiftUI
 // and module updates.
 //
 // - The update card (InspectorCard, R7): the source host and the last check as grey inner rows, then
-//   the full-width grey 「检查更新」 pill, the only thing here that fetches anything, then a result
-//   line that is never blank (已是最新 / 有 N 个更新 / 模块源暂不可用 · HTTP 404).
-// - One card per module: title, version chip (内置 v1 / 已启用 v2), status, notes clamped to two
-//   lines; 「下载并评测」 in the action slot, which turns into 正在下载 / 正在评测 in place; ↻ 恢复
-//   内置版本 when a downloaded version is in use. While a candidate waits for a decision the card
-//   becomes its CompareCard (R1, R2) with 「暂不」 and 「启用 vN」; a blocking reason is never hidden.
+//   the full-width grey 「检查更新」 pill, the only thing here that fetches anything, then, once a
+//   check ran, a result line that is never blank (已是最新 / 有 N 个更新 / 模块源暂不可用 · HTTP 404).
+// - Until the registry opens, one 88 pt card 「正在读取模块…」 stands in for the modules and history.
+// - One card per module: title, version chip (内置 v1 / 已启用 v2), when a downloaded version was
+//   switched to, notes clamped to two lines; 「下载并评测」 in the action slot, which turns into
+//   正在下载 / 正在评测 in place; ↻ 恢复内置版本 when a downloaded version is in use. A fallback, or a
+//   change the keychain refused to hand to the extension (with 「重试」), is a warning strip. While a
+//   candidate waits for a decision the card becomes its CompareCard (R1, R2) with 「暂不」 and
+//   「启用 vN」; a blocking reason is never hidden.
 // - 更新记录 (R3): single-select pills 待处理 / 已处理 / 全部, one event card per entry, ↶ 撤销
 //   only on the activation in use (SD5).
 // - After 启用 or 撤销, SecurityView floats a toast (M10): 「… · 下次连接生效」 with 「立即重新连接」
-//   when the controller can restart the tunnel with traffic blocked.
+//   when the controller can restart the tunnel with traffic blocked, or a warning toast that stays,
+//   with 「重试」, when the extension could not be handed the change.
 
 struct ModelsSection: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -28,17 +32,23 @@ struct ModelsSection: View {
                 PanelStrip(problem, tone: .warning)
             }
             updateCard
-            if !updater.replaceable.isEmpty {
-                VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
-                    PanelSectionLabel("模块")
-                    VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
-                        ForEach(updater.replaceable) { module in
-                            ModuleCard(module: module)
+            if !updater.loaded {
+                // Until the registry opens, neither the modules nor the history are known: no
+                // empty history flashes before the real one.
+                PanelStatusCard("正在读取模块…")
+            } else {
+                if !updater.replaceable.isEmpty {
+                    VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
+                        PanelSectionLabel("模块")
+                        VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
+                            ForEach(updater.replaceable) { module in
+                                ModuleCard(module: module)
+                            }
                         }
                     }
                 }
+                historyList
             }
-            historyList
             PanelFootnote("只下载经过签名的数据（模型权重、名单和参数），从不下载代码。只在你轻点「检查更新」或「下载并评测」时联网；已连接 VPN 时经隧道。启用的版本保存在本机，可随时恢复内置版本。")
         }
         .task { await loadAndPickFilter() }
@@ -76,14 +86,18 @@ struct ModelsSection: View {
             .buttonStyle(PanelButtonStyle(kind: .grey, fullWidth: true))
             .disabled(updater.check.isChecking)
             .padding(.top, Space.xxs)
-            resultLine
-                .padding(.horizontal, Space.xxs)
-                .padding(.bottom, Space.xxs)
+            // Before the first check 上次检查 already says 从未检查; after it the line is never blank.
+            if updater.check != .never {
+                resultLine
+                    .padding(.horizontal, Space.xxs)
+                    .padding(.bottom, Space.xxs)
+                    .transition(.opacity)
+            }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: updater.check)
     }
 
-    /// Never blank (VISUAL11 §3.2): what the last check found, or when the page goes online.
+    /// Never blank once a check ran (VISUAL11 §3.2): what the last check found.
     private var resultLine: some View {
         let line = Self.resultLine(updater.check)
         return Label {
@@ -255,17 +269,25 @@ private struct ModuleCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: Space.xs)
-                PanelTag(module.versionChip, style: module.isOnDownloadedVersion ? .success : .neutral)
+                PanelTag(module.versionChip, style: chipStyle)
             }
-            Text(statusText)
-                .font(.subheadline)
-                .foregroundStyle(CuvenColor.panelTextSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            // The chip says which version is in use; a line only adds where a version came from.
+            if let statusText {
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !module.notes.isEmpty {
                 notes
             }
             if module.status == .fallback {
                 PanelStrip(module.notice.isEmpty ? "启用的版本未通过校验，正在使用内置版本" : module.notice, tone: .warning)
+            }
+            if undelivered {
+                PanelStrip("还没有交给隧道扩展，下次连接仍用之前的版本", tone: .warning, actionTitle: "重试") {
+                    Task { await updater.syncExtension() }
+                }
             }
             actions(activity)
         }
@@ -335,12 +357,25 @@ private struct ModuleCard: View {
         }
     }
 
-    private var statusText: String {
-        switch module.status {
-        case .active where module.isOnDownloadedVersion: "使用下载的 v\(module.activeVersion)"
-        case .fallback: "正在使用内置 v\(module.builtinVersion)"
-        default: "使用内置版本"
-        }
+    /// The module's last change has not reached the tunnel extension (the keychain refused it).
+    private var undelivered: Bool { updater.undelivered.contains(module.id) }
+
+    /// 已启用 v2 in success only once the extension has it; the built-in chip stays neutral.
+    private var chipStyle: PanelTag.Style {
+        guard module.isOnDownloadedVersion else { return .neutral }
+        return undelivered ? .warning : .success
+    }
+
+    /// When the downloaded version in use was switched to (「今天 12:48 启用」), which the chip does
+    /// not say. Nothing for the built-in version, whose chip says it all, nor for a fallback, which
+    /// is its warning strip.
+    private var statusText: String? {
+        guard module.status == .active, module.isOnDownloadedVersion, !undelivered,
+              let event = updater.history.first(where: {
+                  $0.moduleID == module.id && $0.to == module.activeVersion && ($0.kind == .activated || $0.kind == .rolledBack)
+              }),
+              let at = event.at else { return nil }
+        return ModuleText.time(at) + (event.kind == .activated ? " 启用" : " 撤销后恢复")
     }
 
     static func activityText(_ activity: ModuleUpdater.Activity) -> String {

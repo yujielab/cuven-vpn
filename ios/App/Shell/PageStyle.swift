@@ -7,7 +7,9 @@ import SwiftUI
 //
 // The tokens are the panel tokens of the 设置 redesign (`CuvenColor.panel*`, `PanelRadius`,
 // `PanelMetrics` and `PanelMotion` in DesignSystem/Panels): these enums only give them the short
-// names 主屏幕 and 诊断与安全 use, so the app has one set of values.
+// names 主屏幕 and 诊断与安全 use, so the app has one set of values. The pills, strips, section
+// labels and dividers below are thin wrappers over the Panel components, so every page draws them
+// with the same metrics and on the same keyline as 设置.
 
 /// VISUAL11 §1.5 colours (light, dark and both Increase Contrast values live in the panel tokens).
 enum PageColor {
@@ -136,9 +138,8 @@ private struct PageCardModifier: ViewModifier {
 
 // MARK: - Pills
 
-/// The panel pills (VISUAL11 §1.5, refs R1–R6): a near-black primary pill with a white label, a
-/// grey secondary pill, both capsules with semibold labels. The press scales to 0.97 in 100 ms
-/// (no scale under Reduce Motion); colours never animate on press.
+/// The panel pills (VISUAL11 §1.5, refs R1–R6): the near-black primary pill or the grey one of
+/// `PanelButtonStyle`, at the height and width a page asks for. Labels use `PanelPillLabel`.
 struct PagePillStyle: ButtonStyle {
     enum Kind {
         case primary, secondary
@@ -148,34 +149,9 @@ struct PagePillStyle: ButtonStyle {
     var height: CGFloat = PageMetrics.pillHeight
     var fullWidth = true
 
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
-        return configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(kind == .primary ? PageColor.onPrimary : PageColor.text)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Space.l)
-            .padding(.vertical, Space.xxs)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: height)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(kind == .primary ? PageColor.primary : PageColor.inner)
-                    .shadow(color: .black.opacity(kind == .primary && colorScheme == .light && isEnabled ? 0.16 : 0),
-                            radius: 4, x: 0, y: 2)
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .fill(Color.black.opacity(pressed ? 0.06 : 0))
-                    .transaction { $0.animation = nil }
-            }
-            .opacity(isEnabled ? 1 : 0.4)
-            .contentShape(Capsule(style: .continuous))
-            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-            .animation(pressed ? PageMotion.press : Motion.pressOut, value: pressed)
+        PanelButtonStyle(kind: kind == .primary ? .primary : .grey, height: height, fullWidth: fullWidth)
+            .makeBody(configuration: configuration)
     }
 }
 
@@ -195,7 +171,8 @@ struct PageCardButtonStyle: ButtonStyle {
 
 // MARK: - Small pieces
 
-/// A small grey label above a card (`.subheadline`, secondary), aligned with the card's text.
+/// A small grey label above a card: `PanelSectionLabel`, on the card's text inset, with an
+/// optional quiet trailing note.
 struct PageSectionLabel: View {
     let title: String
     var trailing: String?
@@ -206,24 +183,18 @@ struct PageSectionLabel: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(PageColor.textSecondary)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: Space.s)
+        PanelSectionLabel(title) {
             if let trailing {
                 Text(trailing)
                     .font(.footnote)
                     .foregroundStyle(PageColor.textTertiary)
             }
         }
-        .padding(.horizontal, Space.xxs)
     }
 }
 
-/// An inline tint strip inside a card (VISUAL11 §3.1 callouts): a leading symbol, the text and an
-/// optional trailing text button. 12 pt corners; never floating.
+/// An inline tint strip inside a card (VISUAL11 §3.1 callouts): `PanelStrip` with a leading
+/// symbol, the text and an optional trailing action. 12 pt corners; never floating.
 struct PageStrip: View {
     enum Tone {
         case warning, critical, accent, neutral
@@ -236,47 +207,16 @@ struct PageStrip: View {
     var action: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-            Image(systemName: systemImage)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(foreground)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(.subheadline)
-                .foregroundStyle(foreground)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(foreground)
-                    .buttonStyle(.plain)
-                    .frame(minHeight: Layout.minTapTarget)
-                    .contentShape(Rectangle())
-            }
-        }
-        .padding(.horizontal, Space.s)
-        .padding(.vertical, actionTitle == nil ? Space.s : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(background, in: PageRadius.stripShape)
-        .accessibilityElement(children: .combine)
+        PanelStrip(text, tone: panelTone, systemImage: systemImage,
+                   actionTitle: action == nil ? nil : actionTitle, action: action)
     }
 
-    private var foreground: Color {
+    private var panelTone: PanelStrip.Tone {
         switch tone {
-        case .warning: PageColor.warningText
-        case .critical: CuvenColor.criticalText
-        case .accent: PageColor.accentText
-        case .neutral: PageColor.textSecondary
-        }
-    }
-
-    private var background: Color {
-        switch tone {
-        case .warning: PageColor.warningTint
-        case .critical: CuvenColor.criticalBG
-        case .accent: PageColor.accent.opacity(0.10)
-        case .neutral: PageColor.inner
+        case .warning: .warning
+        case .critical: .critical
+        case .accent: .accent
+        case .neutral: .neutral
         }
     }
 }
@@ -334,12 +274,12 @@ struct PageValueRow: View {
     }
 }
 
-/// A 1 px divider inset from the leading text keyline.
+/// A 1 px divider (`PanelDivider`) inset from the leading text keyline.
 struct PageDivider: View {
     var leading: CGFloat = 0
 
     var body: some View {
-        Hairline(color: PageColor.hairline)
+        PanelDivider()
             .padding(.leading, leading)
     }
 }

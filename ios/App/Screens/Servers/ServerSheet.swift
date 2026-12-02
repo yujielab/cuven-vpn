@@ -142,7 +142,7 @@ struct ServerSheet: View {
             Button {
                 router.scan(.primary)
             } label: {
-                Label("扫描二维码", systemImage: "qrcode.viewfinder")
+                PanelPillLabel("扫描二维码", systemImage: "qrcode.viewfinder")
             }
             .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight))
             .disabled(!vpn.canEdit)
@@ -152,7 +152,7 @@ struct ServerSheet: View {
                     .font(.footnote)
                     .foregroundStyle(PageColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Space.xxs)
+                    .padding(.horizontal, PanelMetrics.cardPadding)
                     .accessibilityHidden(true)
             }
         }
@@ -167,7 +167,7 @@ struct ServerSheet: View {
             Button {
                 router.scan(.primary)
             } label: {
-                Label("扫描二维码", systemImage: "qrcode.viewfinder")
+                PanelPillLabel("扫描二维码", systemImage: "qrcode.viewfinder")
             }
             .buttonStyle(PagePillStyle(kind: .primary))
             .disabled(!vpn.canEdit)
@@ -194,7 +194,7 @@ struct ServerSheet: View {
                 Button(role: .destructive) {
                     confirmsDeletion = true
                 } label: {
-                    Label("删除", systemImage: "trash")
+                    PanelPillLabel("删除", systemImage: "trash")
                         .foregroundStyle(CuvenColor.criticalText)
                 }
                 .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
@@ -382,7 +382,7 @@ private struct ServerSheetRow: View {
             Button {
                 router.scan(role)
             } label: {
-                Label("重新扫描", systemImage: "arrow.clockwise")
+                PanelPillLabel("重新扫描", systemImage: "arrow.clockwise")
             }
             .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
             .disabled(!rescanEnabled)

@@ -36,15 +36,21 @@ struct MetricValue: View {
         }
     }
 
+    @ViewBuilder
     private var number: some View {
         // Condensed numerals only: a value without a number (a protocol name) keeps the
-        // standard width.
-        Text(value)
-            .cuvenFont(numericValue == nil && style == .metricL ? .metricText : style)
-            .foregroundStyle(CuvenColor.textPrimary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .cuvenNumeric(numericValue)
+        // standard width. A live number ticks only its changed glyphs.
+        if numericValue != nil {
+            TickValue(value)
+                .cuvenFont(style)
+                .foregroundStyle(CuvenColor.textPrimary)
+        } else {
+            Text(value)
+                .cuvenFont(style == .metricL ? .metricText : style)
+                .foregroundStyle(CuvenColor.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
     }
 
     @ViewBuilder
@@ -194,12 +200,18 @@ struct LegendRow: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    @ViewBuilder
     private var valueText: some View {
-        Text(value)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(CuvenColor.textPrimary)
-            .lineLimit(1)
-            .cuvenNumeric(numericValue)
+        if numericValue != nil {
+            TickValue(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CuvenColor.textPrimary)
+        } else {
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CuvenColor.textPrimary)
+                .lineLimit(1)
+        }
     }
 }
 
