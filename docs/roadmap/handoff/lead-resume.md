@@ -111,6 +111,13 @@ resumed (for example because the container was replaced), re-queue its items wit
     - The mode stays 实验性, with the unmet best-guess gate (0.463 > 0.43) stated in the copy.
     - Wire it after W1's FLOOR merges, and fail the connection if even the built-in tables fail.
 
+- edge 2b72d05 (new READY): h2lite (X3), Mirage TCP (X4), P4c, P5c and the P6 rotation core. All are off; the rotation oracle fails until patch 12.
+  - The 665f02b CHANGES were re-sent at the pause; the first send had used a wrong session id.
+  - Review 2b72d05 together with those fixes after resume.
+  - X7 stays with edge (SESSIONS corrected).
+  - Forward edge's Mirage note to hs: the client hook order, and always send a key share for the relay's first group, so that an HRR cannot let a replayer finish TLS.
+  - CI note: the BENCH7 200 ms/20 Mbit TCP cell is bimodal on x/net and h2lite alike.
+
 ## Not in git
 
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
