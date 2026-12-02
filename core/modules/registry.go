@@ -33,9 +33,9 @@ const (
 	// ReasonVerify: verification failed with an error that has no refusal code.
 	ReasonVerify = "verify"
 	// ReasonLocked: the extension started before the first unlock and could not read the module data, so it uses
-	// the built-in versions (KTX, reserved).
+	// the built-in versions (KTX).
 	ReasonLocked = "locked"
-	// ReasonTransfer: the module data did not reach the extension intact (KTX, reserved).
+	// ReasonTransfer: the module data did not reach the extension intact (KTX).
 	ReasonTransfer = "transfer"
 )
 
@@ -706,6 +706,10 @@ func (r *Registry) Activate(id string, number int64) error {
 	}
 	lm, err := r.verifyRecord(id, number, false)
 	if err != nil {
+		r.record(id, current.number, number, EventRefused)
+		return err
+	}
+	if err := r.fitsExtension(id, lm); err != nil {
 		r.record(id, current.number, number, EventRefused)
 		return err
 	}
