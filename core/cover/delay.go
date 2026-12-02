@@ -10,36 +10,63 @@ import (
 // DelayQueue is the most packets a delay line holds; Push blocks beyond it.
 const DelayQueue = 256
 
+// MaxRelease is the longest a real packet waits in a delay line before its
+// order is enforced (ROADMAP16 decision 13: at most 20 ms, at 强 only).
+const MaxRelease = 20 * time.Millisecond
+
+// ReleaseSource is the one decision of how long a real packet waits before it
+// leaves (ROADMAP16 decision 13). The built-in source is UniformRelease, the
+// jitter of 强; DESIGN12-U7's release model plugs in here when it is on. A
+// delay line clamps every decision to [0, MaxRelease], whatever the source.
+// Delay is called with the line's lock held, one packet at a time.
+type ReleaseSource interface {
+	Delay(now time.Time, size int) time.Duration
+}
+
+// UniformRelease draws a delay uniformly from [0, Max].
+type UniformRelease struct {
+	Max  time.Duration
+	Rand *rand.Rand
+}
+
+// Delay implements ReleaseSource.
+func (u *UniformRelease) Delay(time.Time, int) time.Duration { return Uniform(u.Rand, 0, u.Max) }
+
 type delayed struct {
 	at      time.Time
 	payload []byte
 }
 
 // DelayLine is the order-preserving jitter of 强: packet i leaves at
-// max(release(i-1), arrival(i) + U[0, max]), so order is kept, each packet
-// waits at most max longer than the one before it, and throughput is
-// unchanged. It holds at most DelayQueue packets; Push blocks while it is
+// max(release(i-1), arrival(i) + delay(i)), where its ReleaseSource decides
+// delay(i) in [0, MaxRelease], so order is kept, each packet waits at most
+// MaxRelease longer than the one before it, and throughput is unchanged. It holds at most DelayQueue packets; Push blocks while it is
 // full, so real data is delayed, never dropped. It is safe for concurrent
 // use.
 type DelayLine struct {
-	max   time.Duration
+	src   ReleaseSource
 	slots chan struct{}
 	done  chan struct{}
 	wake  chan struct{}
 
 	mu        sync.Mutex
-	rng       *rand.Rand
 	queue     []delayed
 	last      time.Time
 	closed    bool
 	closeOnce sync.Once
 }
 
-// NewDelayLine returns a delay line adding up to max; r is owned by it.
-func NewDelayLine(max time.Duration, r *rand.Rand) *DelayLine {
+// NewDelayLine returns a delay line adding up to limit (at most MaxRelease)
+// with uniform jitter; r is owned by it.
+func NewDelayLine(limit time.Duration, r *rand.Rand) *DelayLine {
+	return NewDelayLineFrom(&UniformRelease{Max: min(limit, MaxRelease), Rand: r})
+}
+
+// NewDelayLineFrom returns a delay line whose delays src decides; src is
+// owned by it.
+func NewDelayLineFrom(src ReleaseSource) *DelayLine {
 	return &DelayLine{
-		max:   max,
-		rng:   r,
+		src:   src,
 		slots: make(chan struct{}, DelayQueue),
 		done:  make(chan struct{}),
 		wake:  make(chan struct{}, 1),
@@ -64,7 +91,7 @@ func (d *DelayLine) Push(now time.Time, payload []byte) bool {
 		d.mu.Unlock()
 		return false
 	}
-	at := now.Add(Uniform(d.rng, 0, d.max))
+	at := now.Add(min(max(d.src.Delay(now, len(payload)), 0), MaxRelease))
 	if at.Before(d.last) {
 		at = d.last
 	}

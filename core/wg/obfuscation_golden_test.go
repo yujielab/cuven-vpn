@@ -282,3 +282,39 @@ func TestCoverGoldenClient(t *testing.T) {
 		})
 	}
 }
+
+// TestCoverLedgerMatchesCounters: the data ledger splits exactly the cover bytes the engine counts into keepers and
+// machines, and counts size-policy padding apart from payload.
+func TestCoverLedgerMatchesCounters(t *testing.T) {
+	o, link, clock := coverSetup(t, cover.Strong, nil, CarrierHTTPS3, cover.Strong, 5)
+	o.carrierUp(false)
+	for i := range 200 {
+		coverDrive(o, clock, clock.Now().Add(time.Duration(i%7)*700*time.Millisecond))
+		msg := coverTransportMessage(byte(i), 40+i*5)
+		link.sendData(msg)
+		o.receivedData(len(msg)+coverOverhead+16, msg)
+		o.receivedCover(300)
+	}
+	coverDrive(o, clock, clock.Now().Add(2*time.Minute)) // Long enough for the QUIC keeper.
+	l := o.dataLedger()
+	sent, received := o.coverBytes()
+	if up := l.Bytes(cover.Upstream, cover.SourceKeeper) + l.Bytes(cover.Upstream, cover.SourceCMR); up != sent || up == 0 {
+		t.Fatalf("ledger upstream cover %d, engine %d", up, sent)
+	}
+	if l.Bytes(cover.Upstream, cover.SourceKeeper) == 0 || l.Bytes(cover.Upstream, cover.SourceCMR) == 0 {
+		t.Fatal("keepers or machines missing from the ledger")
+	}
+	if down := l.Bytes(cover.Downstream, cover.SourceCMR); down != received {
+		t.Fatalf("ledger downstream cover %d, engine %d", down, received)
+	}
+	if l.Bytes(cover.Downstream, cover.SourceSize) != 200*16 {
+		t.Fatalf("downstream size padding %d", l.Bytes(cover.Downstream, cover.SourceSize))
+	}
+	if l.OverToday(cover.Upstream) != 0 || !l.WithinCap(cover.Off) {
+		t.Fatal("today's sources count against the cap")
+	}
+	var nilObf *clientObfuscation
+	if nilObf.dataLedger() != nil {
+		t.Fatal("level 0 has a ledger")
+	}
+}

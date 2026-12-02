@@ -60,7 +60,7 @@ func coverGoldenRelayRun(t testing.TB, level cover.Level, seed uint64) string {
 		t.Fatal("no relay cover")
 	}
 	c.now = clock.Now
-	c.rng = cover.SeededRand(seed)
+	c.setRand(cover.SeededRand(seed))
 	if c.delay != nil {
 		c.delay = cover.NewDelayLine(c.params.MaxJitter, cover.SeededRand(seed+1000))
 	}

@@ -72,12 +72,15 @@ type heldKeepalive struct {
 
 // relayCover is the relay half of traffic obfuscation for one authorized
 // carrier session: it executes the client's downstream cover requests, and at
-// level 2 fills gaps and jitters downstream packets. All methods accept a nil
-// receiver, which means level 0.
+// level 2 fills gaps and jitters downstream packets. The engine (caps, the
+// operator's limit, keepalive delays, the delay line) is fixed; the requests
+// and the gap filler are the relay's built-in cover machines v1 (core/cover).
+// All methods accept a nil receiver, which means level 0.
 type relayCover struct {
 	_ [0]func()
 
 	params  cover.RelayParams
+	profile cover.Profile
 	out     coverOutput
 	limiter *coverLimiter
 	now     func() time.Time
@@ -92,7 +95,8 @@ type relayCover struct {
 	keepalives []heldKeepalive
 	lastHeld   time.Time
 	sizes      cover.Sizes
-	agf        *cover.AGF // Level 2 only.
+	machines   *cover.Runtime // Draws from rng.
+	push       func(cover.Event)
 	packets    cover.Bucket
 	bytes      cover.Bucket
 	delay      *cover.DelayLine // Level 2 only.
@@ -104,23 +108,29 @@ func newRelayCover(granted cover.Level, out coverOutput, limiter *coverLimiter) 
 		return nil
 	}
 	p := cover.Relay(granted)
+	profile, _ := cover.RelayProfile(granted)
 	c := &relayCover{
 		params:  p,
+		profile: profile,
 		out:     out,
 		limiter: limiter,
 		now:     time.Now,
 		wake:    make(chan struct{}, 1),
-		rng:     cover.NewRand(),
 		packets: cover.NewBucket(float64(p.PacketsPerSecond)),
 		bytes:   cover.NewBucket(float64(p.BytesPerSecond)),
 	}
-	if p.AGF {
-		c.agf = cover.NewAGF()
-	}
+	c.push = func(e cover.Event) { c.schedule.Push(e) }
+	c.setRand(cover.NewRand())
 	if p.MaxJitter > 0 {
 		c.delay = cover.NewDelayLine(p.MaxJitter, cover.NewRand())
 	}
 	return c
+}
+
+// setRand makes r the source of the machines and the engine's draws.
+func (c *relayCover) setRand(r *rand.Rand) {
+	c.rng = r
+	c.machines = cover.NewRuntime(cover.BuiltinRelay(), r, c.now(), nil)
 }
 
 func (c *relayCover) poke() {
@@ -183,17 +193,14 @@ func (c *relayCover) request(body []byte) {
 	}
 	now := c.now()
 	c.mu.Lock()
-	count := min(req.Count, c.params.MaxCount, c.params.MaxOutstanding-c.schedule.Len())
-	if count <= 0 {
-		c.mu.Unlock()
-		return
-	}
-	start := now.Add(min(req.Delay, c.params.MaxDelay))
-	for _, offset := range cover.Offsets(c.rng, count, min(req.Window, c.params.MaxWindow)) {
-		c.schedule.Push(cover.Event{At: start.Add(offset), Class: req.Mix.Class(c.rng)})
-	}
+	woke := c.machines.Dispatch(cover.EvRequest, c.profile, now, cover.Inputs{
+		Room:     c.params.MaxOutstanding - c.schedule.Len(),
+		ReqCount: req.Count, ReqWindow: req.Window, ReqDelay: req.Delay, ReqMix: req.Mix,
+	}, c.push)
 	c.mu.Unlock()
-	c.poke()
+	if woke {
+		c.poke()
+	}
 }
 
 // downstream reports whether it took over sending payload, a WireGuard
@@ -244,15 +251,13 @@ func (c *relayCover) release(payload []byte) {
 
 // realSent records a real packet on the gap filler's timeline.
 func (c *relayCover) realSent() {
-	if c.agf == nil {
+	if !c.params.AGF {
 		return
 	}
 	c.mu.Lock()
-	idle := c.agf.State() == cover.AGFIdle
-	c.agf.Real(c.rng, c.now())
-	_, armed := c.agf.Deadline()
+	woke := c.machines.Dispatch(cover.EvRealSent, c.profile, c.now(), cover.Inputs{}, c.push)
 	c.mu.Unlock()
-	if idle && armed {
+	if woke {
 		c.poke()
 	}
 }
@@ -269,10 +274,9 @@ func (c *relayCover) step(now time.Time) time.Time {
 	if len(c.keepalives) == 0 {
 		c.keepalives = nil
 	}
-	if c.agf != nil && c.agf.Fire(c.rng, now) {
-		// The gap filler's dummy is paced like any other cover.
-		c.schedule.Push(cover.Event{At: now, Class: cover.ClassReal})
-	}
+	// A due machine timer (the gap filler of 强) schedules its dummy now; it
+	// is paced like any other cover.
+	c.machines.Dispatch(cover.EvTimer, c.profile, now, cover.Inputs{Room: c.params.MaxOutstanding - c.schedule.Len()}, c.push)
 	dummies := c.schedule.Due(now, c.params.MicroBurst, cover.BurstSpacing)
 	c.mu.Unlock()
 
@@ -304,9 +308,7 @@ func (c *relayCover) step(now time.Time) time.Time {
 	if len(c.keepalives) > 0 {
 		earliest(c.keepalives[0].at, true)
 	}
-	if c.agf != nil {
-		earliest(c.agf.Deadline())
-	}
+	earliest(c.machines.Deadline(c.profile))
 	earliest(c.schedule.Next())
 	return next
 }

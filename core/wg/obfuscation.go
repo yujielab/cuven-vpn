@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,13 +51,14 @@ const (
 	maxScheduledCover = 2048
 )
 
-// minIdleGap is the shortest idle gap of any level.
-var minIdleGap = cover.Client(cover.Strong, false, false).IdleGap
-
 // clientObfuscation is the client half of traffic obfuscation for one Cuven
-// WG tunnel: keepers that replace the fixed keepalives, cover episodes, flow
-// blunting and, at level 2, gap filling and the delay line. All methods accept
-// a nil receiver, which means level 0 and changes nothing.
+// WG tunnel. It is the fixed cover engine of ROADMAP16 decision 11: the
+// keepers that replace the fixed keepalives, the budget, the caps, yielding
+// under congestion, pacing and, at level 2, the delay line. When cover is
+// scheduled is decided by cover machines (core/cover, the Cuven Machine
+// Runtime): the built-in machines v1 are the FRONT episodes, flow blunting
+// and, at level 2, gap filling of earlier stages. All methods accept a nil
+// receiver, which means level 0 and changes nothing.
 //
 // One goroutine (run) owns the timers. The data path only updates atomics,
 // except when it starts an episode or a gap-filling burst, so the keepers
@@ -78,6 +78,8 @@ type clientObfuscation struct {
 	running atomic.Bool
 
 	coverSent, coverReceived atomic.Uint64
+	// ledger tags the tunnel's non-payload bytes by source (cover/budget.go).
+	ledger cover.Ledger
 	// unearned holds real Data envelope bytes not yet credited to the
 	// budget; credit is only spent by the run loop, so it folds them in
 	// first.
@@ -92,13 +94,12 @@ type clientObfuscation struct {
 	mu           sync.Mutex
 	rng          *rand.Rand
 	schedule     cover.Schedule
-	sizes        cover.Sizes // Upstream real sizes.
-	agf          *cover.AGF  // Level 2 only.
+	sizes        cover.Sizes    // Upstream real sizes.
+	machines     *cover.Runtime // The cover machines; they draw from rng.
+	push         func(cover.Event)
 	capLevel     cover.Level
 	packets      cover.Bucket
 	bytes        cover.Bucket
-	flows        cover.FlowLimiter
-	lastEpisode  time.Time // Last after-idle episode.
 	startupUntil time.Time
 	wgDelay      time.Duration
 	wgAttempt    int64 // Tick of the keeper's last keepalive.
@@ -140,8 +141,9 @@ func newClientObfuscationWith(level cover.Level, state *cover.State, cost func()
 	o.wgDelay = cover.WGKeepalive(rng)
 	o.quicDelay = cover.QUICKeeper(rng)
 	o.quicAttempt = o.epoch
+	o.push = func(e cover.Event) { o.schedule.Push(e) }
+	o.machines = cover.NewRuntime(cover.BuiltinClient(), rng, o.epoch, state.ConnectEpisode)
 	if level == cover.Strong {
-		o.agf = cover.NewAGF()
 		o.delay = cover.NewDelayLine(cover.Client(cover.Strong, false, false).MaxJitter,
 			rand.New(rand.NewChaCha8(seedFrom(rng))))
 	}
@@ -162,12 +164,23 @@ func (o *clientObfuscation) at(tick int64) time.Time { return o.epoch.Add(time.D
 
 // params returns the parameters on the current path.
 func (o *clientObfuscation) params() cover.ClientParams {
+	p, _ := o.current()
+	return p
+}
+
+// current returns the parameters on the current path and the machines'
+// profile, from one reading of the path's cost.
+func (o *clientObfuscation) current() (cover.ClientParams, cover.Profile) {
 	var expensive, constrained bool
 	if o.cost != nil {
 		expensive, constrained = o.cost()
 	}
-	return cover.Client(o.level, expensive, constrained)
+	profile, _ := cover.ClientProfile(o.level, expensive, constrained)
+	return cover.Client(o.level, expensive, constrained), profile
 }
+
+// room is how many more events the schedule accepts. The caller holds mu.
+func (o *clientObfuscation) room() int { return maxScheduledCover - o.schedule.Len() }
 
 // setCaps resets the upstream caps when the effective level changes. The
 // caller holds mu, or owns o exclusively.
@@ -247,6 +260,8 @@ func (o *clientObfuscation) sentData(wire int, msg []byte) {
 	now := o.clock()
 	t := o.tick(now)
 	o.unearned.Add(uint64(max(wire, 0)))
+	o.ledger.AddPayload(cover.Upstream, len(msg))
+	o.ledger.Add(cover.Upstream, cover.SourceSize, wire-len(msg)-coverOverhead)
 	o.lastWG.Store(t)
 	// Any authenticated send also deletes wireguard-go's passive timer.
 	o.passiveFrom.Store(0)
@@ -254,15 +269,10 @@ func (o *clientObfuscation) sentData(wire int, msg []byte) {
 		return
 	}
 	o.realData(now, t)
-	wake := false
+	_, profile := o.current()
 	o.mu.Lock()
 	o.sizes.Observe(now, len(msg))
-	if o.agf != nil && o.params().AGF {
-		idle := o.agf.State() == cover.AGFIdle
-		o.agf.Real(o.rng, now)
-		_, armed := o.agf.Deadline()
-		wake = idle && armed
-	}
+	wake := o.machines.Dispatch(cover.EvRealSent, profile, now, cover.Inputs{Room: o.room()}, o.push)
 	o.mu.Unlock()
 	if wake {
 		o.poke()
@@ -278,6 +288,8 @@ func (o *clientObfuscation) receivedData(wire int, msg []byte) {
 	now := o.clock()
 	t := o.tick(now)
 	o.unearned.Add(uint64(max(wire, 0)))
+	o.ledger.AddPayload(cover.Downstream, len(msg))
+	o.ledger.Add(cover.Downstream, cover.SourceSize, wire-len(msg)-coverOverhead)
 	o.lastWG.Store(t)
 	if isWireGuardKeepalive(msg) {
 		return
@@ -296,6 +308,7 @@ func (o *clientObfuscation) receivedCover(wire int) {
 		return
 	}
 	o.coverReceived.Add(uint64(max(wire, 0)))
+	o.ledger.Add(cover.Downstream, cover.SourceCMR, wire)
 }
 
 // carrierUp reports a newly authorized carrier. reconnect is false for the
@@ -307,12 +320,10 @@ func (o *clientObfuscation) carrierUp(reconnect bool) {
 	}
 	_ = reconnect // Both start a connect episode, within the profile's rate limit.
 	now := o.clock()
-	p := o.params()
+	_, profile := o.current()
 	o.mu.Lock()
 	o.startupUntil = now.Add(cover.StartupPeriod)
-	if o.schedule.Len() < maxScheduledCover && o.state.ConnectEpisode(now) {
-		o.scheduleEpisode(now, p)
-	}
+	o.machines.Dispatch(cover.EvCarrierUp, profile, now, cover.Inputs{Room: o.room()}, o.push)
 	o.mu.Unlock()
 	o.poke()
 }
@@ -323,28 +334,24 @@ func (o *clientObfuscation) flowStarted(innerRTT time.Duration) {
 		return
 	}
 	now := o.clock()
-	p := o.params()
+	_, profile := o.current()
 	srtt := o.link.stats().srtt
 	o.mu.Lock()
-	scheduled := false
-	if o.schedule.Len() < maxScheduledCover && o.flows.Admit(o.rng, now, p) {
-		b := cover.PlanBlunt(o.rng, p, srtt, innerRTT)
-		offsets := make([]time.Duration, b.Up)
-		classes := make([]cover.Class, b.Up)
-		for i := range offsets {
-			offsets[i] = cover.Uniform(o.rng, 0, b.UpWindow)
-			classes[i] = cover.BluntClass(o.rng)
-		}
-		slices.Sort(offsets)
-		for _, e := range cover.Events(o.rng, now, offsets, classes, b.Request) {
-			o.schedule.Push(e)
-		}
-		scheduled = true
-	}
+	scheduled := o.machines.Dispatch(cover.EvFlowStart, profile, now,
+		cover.Inputs{Room: o.room(), SRTT: srtt, InnerRTT: innerRTT}, o.push)
 	o.mu.Unlock()
 	if scheduled {
 		o.poke()
 	}
+}
+
+// dataLedger returns the tunnel's per-source report of non-payload bytes, or
+// nil at level 0.
+func (o *clientObfuscation) dataLedger() *cover.Ledger {
+	if o == nil {
+		return nil
+	}
+	return &o.ledger
 }
 
 // coverBytes returns the cover envelope bytes sent and received so far.
@@ -355,34 +362,19 @@ func (o *clientObfuscation) coverBytes() (sent, received uint64) {
 	return o.coverSent.Load(), o.coverReceived.Load()
 }
 
-// realData starts an after-idle episode when real data follows a long
-// enough silence.
+// realData raises EvIdleEnd when real data follows a long enough silence:
+// the built-in FRONT machine starts an after-idle episode.
 func (o *clientObfuscation) realData(now time.Time, t int64) {
 	silence := time.Duration(t - o.lastReal.Swap(t))
-	if silence < minIdleGap {
+	if silence < cover.IdleEventFloor {
 		return
 	}
-	p := o.params()
-	if silence < p.IdleGap {
-		return
-	}
+	_, profile := o.current()
 	o.mu.Lock()
-	if (!o.lastEpisode.IsZero() && now.Sub(o.lastEpisode) < p.EpisodeSpacing) || o.schedule.Len() >= maxScheduledCover {
-		o.mu.Unlock()
-		return
-	}
-	o.lastEpisode = now
-	o.scheduleEpisode(now, p)
+	woke := o.machines.Dispatch(cover.EvIdleEnd, profile, now, cover.Inputs{Room: o.room(), Silence: silence}, o.push)
 	o.mu.Unlock()
-	o.poke()
-}
-
-// scheduleEpisode schedules a FRONT episode starting at now. The caller holds
-// mu.
-func (o *clientObfuscation) scheduleEpisode(now time.Time, p cover.ClientParams) {
-	e := cover.PlanEpisode(o.rng, p)
-	for _, ev := range cover.Events(o.rng, now, e.Offsets, e.Classes, e.Request) {
-		o.schedule.Push(ev)
+	if woke {
+		o.poke()
 	}
 }
 
@@ -395,10 +387,10 @@ func (o *clientObfuscation) earn(p cover.ClientParams) {
 
 // step does whatever is due at now and returns the next deadline.
 func (o *clientObfuscation) step(now time.Time) time.Time {
-	p := o.params()
+	p, profile := o.current()
 	o.keepers(now)
-	o.sendDue(now, p)
-	return o.deadline(p)
+	o.sendDue(now, p, profile)
+	return o.deadline(profile)
 }
 
 // keepers runs the WireGuard keeper, its passive pre-emption and, on
@@ -446,6 +438,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 		// gating: they replace quic-go's PING.
 		if wire, ok := o.link.sendCover(cover.PlainBody(), quicDataLen); ok {
 			o.coverSent.Add(uint64(wire))
+			o.ledger.Add(cover.Upstream, cover.SourceKeeper, wire)
 		}
 	}
 }
@@ -453,7 +446,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 // sendDue sends the gap filler's dummy and the scheduled cover that is due,
 // within the budget, the caps and the pacing, unless the carrier is
 // congested.
-func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams) {
+func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams, profile cover.Profile) {
 	relay := o.link.relayCoverLevel()
 	o.mu.Lock()
 	o.setCaps(p)
@@ -464,10 +457,9 @@ func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams) {
 	if now.Before(o.startupUntil) {
 		burst, gap = 1, cover.StartupGap(o.rng)
 	}
-	if o.agf != nil && p.AGF && o.agf.Fire(o.rng, now) {
-		// The gap filler's dummy is paced like any other cover.
-		o.schedule.Push(cover.Event{At: now, Class: cover.ClassReal})
-	}
+	// A due machine timer (the gap filler of 强) schedules its dummy now; it
+	// is paced like any other cover.
+	o.machines.Dispatch(cover.EvTimer, profile, now, cover.Inputs{Room: o.room()}, o.push)
 	events := o.schedule.Due(now, burst, gap)
 	o.mu.Unlock()
 	// The raw UDP carrier cannot negotiate cover: it gets the keepers only.
@@ -514,11 +506,12 @@ func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams) {
 		}
 		o.state.Refund(p, bound-min(wire, bound))
 		o.coverSent.Add(uint64(wire))
+		o.ledger.Add(cover.Upstream, cover.SourceCMR, wire)
 	}
 }
 
 // deadline returns when the loop must run next.
-func (o *clientObfuscation) deadline(p cover.ClientParams) time.Time {
+func (o *clientObfuscation) deadline(profile cover.Profile) time.Time {
 	activity := o.link.lastActivity()
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -532,9 +525,7 @@ func (o *clientObfuscation) deadline(p cover.ClientParams) time.Time {
 		earliest(o.at(o.passiveFor).Add(o.passiveDelay), true)
 	}
 	earliest(laterOf(activity, o.quicAttempt).Add(o.quicDelay), true)
-	if o.agf != nil && p.AGF {
-		earliest(o.agf.Deadline())
-	}
+	earliest(o.machines.Deadline(profile))
 	earliest(o.schedule.Next())
 	return next
 }
