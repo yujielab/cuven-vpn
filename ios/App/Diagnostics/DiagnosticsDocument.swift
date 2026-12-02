@@ -132,7 +132,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
     }
 
     /// Under rule 2: 监控 reads its statistics through the mailbox although messages are refused.
-    static let mailboxNote = "统计已改用备用通道。"
+    static let mailboxNote = "统计已改用钥匙串中转。"
 
     static func make(_ facts: DiagnosticsFacts) -> DiagnosticsDocument {
         let mask = IdentifierMask(
@@ -146,7 +146,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
                 ?? [Row(key: "隧道扩展", value: "未在 PlugIns 中找到", mark: .fail)]),
             Section(title: "B. 消息（本次运行，只在内存中）", rows: messageRows(facts)),
             Section(title: "C. 隧道与配置", rows: connectionRows(facts)),
-            Section(title: "D. 扩展心跳（备用通道）", rows: mailboxRows(facts)),
+            Section(title: "D. 扩展心跳（统计中转）", rows: mailboxRows(facts)),
         ]
         for index in sections.indices {
             sections[index].rows = sections[index].rows.map { row in
@@ -462,15 +462,15 @@ struct DiagnosticsDocument: Equatable, Sendable {
         let tally = state.tally
         var rows: [Row]
         if !state.keyConfigured {
-            rows = [Row(key: "备用通道密钥", value: "未配置", mark: .warn, footnote: "断开 VPN 后重新连接一次即可配置")]
+            rows = [Row(key: "统计中转密钥", value: "未配置", mark: .warn, footnote: "断开 VPN 后重新连接一次即可配置")]
         } else if state.keyAwaitsReconnect {
-            rows = [Row(key: "备用通道密钥", value: "已配置 · 隧道尚未使用", mark: .warn,
+            rows = [Row(key: "统计中转密钥", value: "已配置 · 隧道尚未使用", mark: .warn,
                         footnote: "密钥在本次连接之后写入；断开 VPN 后重新连接一次")]
         } else {
-            rows = [Row(key: "备用通道密钥", value: "已配置", mark: .pass)]
+            rows = [Row(key: "统计中转密钥", value: "已配置", mark: .pass)]
         }
         guard !tally.unused else {
-            rows.append(Row(key: "备用通道", value: "本次运行未使用", footnote: "「监控」收不到隧道扩展的回复时使用"))
+            rows.append(Row(key: "统计中转", value: "本次运行未使用", footnote: "「监控」收不到隧道扩展的回复时使用"))
             return rows
         }
         var requests = "写入 \(tally.requestsWritten)"
