@@ -1,6 +1,7 @@
 // Package skeleton computes UTS #39 confusable skeletons of IDN labels for the look-alike shield (DESIGN13 C9): two
 // labels with the same skeleton look alike. It decodes Punycode (RFC 3492) itself and maps code points through a
-// table generated from Unicode's confusables.txt (Unicode License v3; notice in this directory), so the shield needs
+// table generated from Unicode's confusables.txt (SPDX Unicode-3.0, https://www.unicode.org/license.txt; the licence
+// page lists it), so the shield needs
 // no normalization library: the table already holds, per code point, NFD(map(NFD(c))).
 //
 // The package imports only the standard library and allocates nothing at run time; callers pass their own buffers

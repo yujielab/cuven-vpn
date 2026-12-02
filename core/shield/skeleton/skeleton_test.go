@@ -120,32 +120,34 @@ func skel(t *testing.T, label string) string {
 	return string(AppendASCII(nil, []byte(ascii)))
 }
 
+// Skeleton properties on fictional words only (no real brand is paired with a variant): letters from other scripts
+// that confusables.txt maps to Latin letters take the Latin skeleton; a mark that is not mapped keeps a label
+// distinct; different words keep different skeletons.
 func TestSkeletons(t *testing.T) {
 	if Len() < 5000 {
 		t.Fatalf("%d mapped code points", Len())
 	}
 	for _, tc := range [][2]string{
-		{"раураl", "paypal"}, // Cyrillic р, а, у
-		{"аррlе", "apple"},   // Cyrillic а, р, е
-		{"gооgle", "google"}, // Cyrillic о
-		{"аlipay", "alipay"}, // Cyrillic а
-		{"paypa1", "paypal"}, // digit one
-		{"ícbc", "icbc"},     // a mark falls away? no: í stays distinct
+		{"zvоrkel", "zvorkel"}, // U+043E CYRILLIC SMALL LETTER O
+		{"qαntrix", "qantrix"}, // U+03B1 GREEK SMALL LETTER ALPHA
+		{"m1rvob", "mlrvob"},   // DIGIT ONE
 	} {
-		got, want := skel(t, tc[0]), skel(t, tc[1])
-		if tc[0] == "ícbc" {
-			if got == want {
-				t.Errorf("%q and %q should differ", tc[0], tc[1])
-			}
-			continue
-		}
-		if got != want {
+		if got, want := skel(t, tc[0]), skel(t, tc[1]); got != want {
 			t.Errorf("skeleton(%q) = %q, skeleton(%q) = %q", tc[0], got, tc[1], want)
 		}
 	}
-	if skel(t, "example") == skel(t, "examples") {
+	if skel(t, "zvörkel") == skel(t, "zvorkel") {
+		t.Error("an unmapped mark was dropped")
+	}
+	if skel(t, "zvorkel") == skel(t, "zvorkels") {
 		t.Error("different labels share a skeleton")
 	}
+	// Every mapped code point's skeleton is valid UTF-8 and differs from the code point itself.
+	Each(func(r rune, sk []byte) {
+		if !utf8.Valid(sk) || string(sk) == string(r) {
+			t.Fatalf("U+%04X: %q", r, sk)
+		}
+	})
 }
 
 // RFC 3492 §7.1 sample strings, and agreement with x/net/idna on random labels.
