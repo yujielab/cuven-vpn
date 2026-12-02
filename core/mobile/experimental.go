@@ -65,10 +65,13 @@ const (
 	experimentNeedsSmart  = "smart"  // 智能模式
 	experimentNeedsHTTPS3 = "https3" // Cuven Solomon over the HTTPS/3 carrier
 	experimentNeedsRawUDP = "rawudp" // Cuven Solomon over raw UDP
+	// experimentHighSecurity is a condition, never a requirement: 高安全模式 is on, so no 对比测试 arm is accepted.
+	experimentHighSecurity = "high"
 )
 
 var experimentConditions = map[string]bool{
 	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
+	experimentHighSecurity: true,
 }
 
 // experimentNoRelayBit marks a feature the relay does not take part in.
@@ -141,13 +144,13 @@ func ExperimentalList() string {
 // other one off, calling each feature's switch. The tunnel extension calls it before the engine starts, and the app
 // at launch and after each save (enrollment and the relay speed test run in the app process). saved holds the ids
 // (comma-separated) of the saved configuration; arm the ids 对比测试's arm B adds to this connection only;
-// conditions the requirement keys the configuration meets ("cuven,smart,https3"). The core enforces the rules itself
-// rather than trust the app:
+// conditions the keys the configuration meets ("cuven,smart,https3", plus "high" in 高安全模式). The core enforces the
+// rules itself rather than trust the app:
 //   - unknown ids (saved by a newer app), unwired features and features carried in a field of their own are ignored,
 //     so an id can never turn on something this build does not have;
 //   - a feature whose requirements the configuration does not meet stays off;
-//   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, so an A/B arm
-//     cannot make a connection stricter or weaker than the user chose.
+//   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, and never in
+//     高安全模式, so an A/B arm cannot make a connection stricter or weaker than the user chose.
 //
 // It returns the ids now on, comma-separated in catalogue order.
 func ExperimentalSet(saved, arm, conditions string) string {
@@ -167,7 +170,7 @@ func ExperimentalSet(saved, arm, conditions string) string {
 		if e.Profile || !e.listed() {
 			continue
 		}
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed)
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed && !met[experimentHighSecurity])
 		enabled := wanted && experimentMeets(e, met)
 		(*e.apply)(enabled)
 		if enabled {

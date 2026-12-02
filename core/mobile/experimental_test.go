@@ -38,6 +38,15 @@ func TestExperimentalListShape(t *testing.T) {
 		if e.Profile && e.apply != nil {
 			t.Errorf("%s: a profile feature has a seam", e.ID)
 		}
+		// Its field is the same in both arms, so arm B would be arm A.
+		if e.Profile && e.Comparable {
+			t.Errorf("%s: a profile feature cannot take part in 对比测试", e.ID)
+		}
+		for _, need := range e.Requires {
+			if need == experimentHighSecurity {
+				t.Errorf("%s: 高安全模式 is a condition, never a requirement", e.ID)
+			}
+		}
 	}
 	sections := map[string]bool{experimentSectionConnection: true, experimentSectionPrivacy: true, experimentSectionDiagnosis: true}
 	needs := experimentConditions
@@ -136,6 +145,9 @@ func TestExperimentalSet(t *testing.T) {
 	// An arm adds only comparable features that never fail closed, under the same requirements.
 	if got := ExperimentalSet("", "a,b,strict,smart-only", "cuven"); got != "a" {
 		t.Fatalf("arm turned on %q, want only the comparable one", got)
+	}
+	if got := ExperimentalSet("b", "a", "cuven,high"); got != "b" {
+		t.Fatalf("高安全模式: on = %q, want the saved feature and no arm", got)
 	}
 	if got := ExperimentalSet("strict", "", ""); got != "strict" {
 		t.Fatalf("a saved fail-closed feature is the user's choice: on = %q", got)
