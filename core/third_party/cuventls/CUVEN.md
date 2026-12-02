@@ -1,0 +1,49 @@
+# cuventls: Cuven's fork of Go's crypto/tls
+
+DESIGN14 P1 stage B (D15-I3 stage 2), steward X1. This directory is Go 1.26.11's `src/crypto/tls` (BSD licence, see
+LICENSE), package `cuventls`, inside the core module. It exists so that Cuven has one auditable TLS state machine for the
+client and the relay, with the hooks a persona and Mirage need, and so that the third-party presets of uTLS can go. It is
+**not used by any carrier yet**: it ships experimental per carrier, and becomes the default only after the gates below.
+
+## How it was made
+
+1. The non-test files of `src/crypto/tls` from the Go toolchain named in `UPSTREAM.txt` (one SHA-256 per file), without
+   `generate_cert.go`, `defaults_boring.go` and `defaults_fips140.go`.
+2. `crypto/internal/fips140/tls13` and `tls12` copied to `internal/tls13` and `internal/tls12`, on the public
+   `crypto/hkdf` and `crypto/hmac` (the FIPS service-indicator calls removed).
+3. Imports a package outside GOROOT cannot use are replaced by `cuven_shims.go`, keeping crypto/tls's defaults:
+   - `internal/godebug`: every setting reads as unset, so the defaults are fixed (no GODEBUG knobs);
+   - `crypto/tls/internal/fips140tls`: FIPS 140-3 mode is never required (cuventls has no FIPS mode);
+   - `crypto/internal/boring`: never enabled; `internal/byteorder`: encoding/binary;
+   - `internal/cpu`: `golang.org/x/sys/cpu` (AES-GCM hardware detection for suite order);
+   - `crypto/internal/fips140/aes/gcm`'s TLS wrappers: `cipher.NewGCM` (the wrappers only enforce FIPS nonce rules;
+     the record layer's own sequence numbers make nonces unique).
+4. `//go:linkname` push directives removed; package renamed.
+
+## Tests
+
+Go's own crypto/tls tests run against the fork (`go test ./third_party/cuventls`), with the recorded handshakes in
+`testdata`. Not carried over: `fips140_test.go` (no FIPS mode), `bogo_shim_test.go` (the BoringSSL BoGo runner needs
+the network; BoGo-style interop is a separate stage B gate, not run yet), `link_test.go` and `example_test.go`. Cases
+that flip a GODEBUG setting are skipped (no GODEBUG knobs), as are FIPS-mode subtests and the two that need external
+network.
+
+`TestUpstreamUnchanged` fails when the toolchain's crypto/tls differs from `UPSTREAM.txt`: a Go security release that
+touches crypto/tls fails CI until the fork is redone.
+
+## Cuven changes
+
+None yet beyond the mechanics above. Planned, each marked `// Cuven:` and listed here: the persona ClientHello template
+hook, record cut and record padding control, an explicit exporter for QUIC, client_random control (Mirage), a buffer
+zeroing option and a DoH-usable client configuration (ROADMAP16 decision 26), and the server hooks P4 needs
+(NewSessionTicket count). quic-go patch 16 will drive it as the relay's server TLS stack.
+
+## Gates before any carrier uses it by default (ROADMAP16 W6)
+
+Full crypto/tls test suite (here), BoGo-style interop (not run), byte parity with the persona (not run), the Go
+security-release check (here), then uTLS is removed.
+
+## Updating
+
+When `TestUpstreamUnchanged` fails: copy the new `src/crypto/tls` the same way (steps 1–4), re-apply every `// Cuven:`
+change, refresh `UPSTREAM.txt`, run the tests.
