@@ -714,6 +714,46 @@ final class VPNController: ObservableObject {
         }
     }
 
+    /// The relay segment of 测速 (SPEC11 §5) for the tunnel running now, or nil when there is none:
+    /// only a connected Cuven Solomon tunnel on its HTTPS relay has one (the primary or the
+    /// automatic-fallback server, whichever runs). The relay key stays in the keychain until the
+    /// segment starts; it is read then, passed to the core once and never logged.
+    func relaySpeedRequest() -> RelaySegmentRequest? {
+        // A running protocol the controller does not know is never assumed to be the primary.
+        guard !activeTransportUnknown, (activeTransport ?? savedProfile?.transport) == .cuvenWG,
+              let enrollment = enrollments[.cuvenWG],
+              let target = RelaySpeedTarget.make(profile: enrollment.profile, connected: status == .connected,
+                                                 activeTransport: activeTransport,
+                                                 transportUnknown: activeTransportUnknown),
+              let client = LiveRelaySpeedClient() else { return nil }
+        let reference = enrollment.reference
+        return RelaySegmentRequest(client: client) { limited in
+            guard let credential = try? WireGuardCredential.decode(KeychainCredential.load(reference: reference)) else {
+                return nil
+            }
+            return target.params(relayKey: credential.relayKey, limited: limited).json()
+        }
+    }
+
+    /// 「立即重新连接」 after a module change (SPEC11 §3.5) can run: the tunnel is up and only a
+    /// restart that keeps traffic blocked is offered, the same one a save while connected runs (始终开启
+    /// saved and not paused, on-demand on, so iOS blocks traffic until the tunnel is back).
+    var canRestartToApplyModules: Bool {
+        guard canEdit, status == .connected || status == .reasserting, savedAlwaysOn, !autoConnectPaused,
+              let manager else { return false }
+        return manager.isOnDemandEnabled
+    }
+
+    /// Restarts the running always-on tunnel so the extension imports the modules the app just
+    /// handed it. Nothing else changes; without 始终开启 the modules apply at the next connection.
+    func restartToApplyModules() async {
+        guard canRestartToApplyModules, let manager else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        await restartTunnel(manager)
+    }
+
     /// Turns on-demand on again after iOS turned it off, for example because the VPN was
     /// disconnected in Settings, and connects. The saved settings stay as they are.
     func resumeOnDemand() async {
@@ -902,6 +942,9 @@ final class VPNController: ObservableObject {
         // which this app cannot see, still refers to them.
         for reference in references { KeychainCredential.remove(reference: reference) }
         KeychainMailboxStore.removeAll()
+        // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
+        // writes it again when a server is saved.
+        ModuleKeychainItem.removeAll()
         let ownTag = KeychainCredential.ownerTag
         do {
             try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }
@@ -1931,7 +1974,7 @@ extension VPNController {
     }
 }
 
-// MARK: - 诊断 (设置 › 关于 › 诊断)
+// MARK: - 诊断 (诊断与安全 › 诊断)
 
 extension VPNController {
     /// Block B5: the revisions the running extension acknowledged, against the current ones.

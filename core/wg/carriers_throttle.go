@@ -26,6 +26,11 @@ import (
 //
 // Its verdicts live in carrierMemory, per network (netpath.Hint.Key), in
 // memory only; nothing is persisted or logged.
+//
+// assessMinPackets, suspectLoss, shapedDelay and trialGain are the built-in
+// values of the healthConfig fields minPackets, suspectLoss, shapedDelay and
+// trialGain, which the throttle module (ThrottleParams) may replace within
+// its fixed ranges, as it may the windows, dwell, trial and verdict lives.
 const (
 	// assessMinPackets is how many packets a window needs in a direction
 	// before its loss ratio counts, and how many packets, sent and received,
@@ -141,11 +146,12 @@ func delta(after, before uint64) uint64 {
 
 // assess closes one window of a carrier of kind from the counters at its
 // start and end. Only QUIC windows can be suspect: lost upload packets or
-// missing download packets of at least suspectLoss over at least
-// assessMinPackets (a policer or a lossy path), or an SRTT at the end of at
-// least max(2·MinRTT, MinRTT + shapedDelay) with assessMinPackets packets in
-// either direction (a shaper).
-func assess(kind Carrier, before, after carrierStats, elapsed time.Duration) assessment {
+// missing download packets of at least h.suspectLoss over at least
+// h.minPackets (a policer or a lossy path), or an SRTT at the end of at
+// least max(2·MinRTT, MinRTT + h.shapedDelay) with h.minPackets packets in
+// either direction (a shaper). The defaults are suspectLoss,
+// assessMinPackets and shapedDelay.
+func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed time.Duration) assessment {
 	var a assessment
 	if elapsed > 0 {
 		bytes := delta(after.bytesSent, before.bytesSent) + delta(after.bytesReceived, before.bytesReceived)
@@ -156,10 +162,10 @@ func assess(kind Carrier, before, after carrierStats, elapsed time.Duration) ass
 	}
 	sent, lost := delta(after.packetsSent, before.packetsSent), delta(after.packetsLost, before.packetsLost)
 	received, missing := delta(after.packetsReceived, before.packetsReceived), delta(after.packetsMissing, before.packetsMissing)
-	upLoss := sent >= assessMinPackets && float64(lost) >= suspectLoss*float64(sent)
-	downLoss := received >= assessMinPackets && float64(missing) >= suspectLoss*float64(received+missing)
-	shaped := sent+received >= assessMinPackets && after.minRTT > 0 &&
-		after.srtt >= max(2*after.minRTT, after.minRTT+shapedDelay)
+	upLoss := sent >= h.minPackets && float64(lost) >= h.suspectLoss*float64(sent)
+	downLoss := received >= h.minPackets && float64(missing) >= h.suspectLoss*float64(received+missing)
+	shaped := sent+received >= h.minPackets && after.minRTT > 0 &&
+		after.srtt >= max(2*after.minRTT, after.minRTT+h.shapedDelay)
 	a.loss = upLoss || downLoss
 	a.suspect = a.loss || shaped
 	return a
@@ -207,7 +213,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	}
 	now := time.Now()
 	copy(t.windows[1:], t.windows[:assessWindows-1])
-	t.windows[0] = assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
+	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
@@ -306,11 +312,11 @@ func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint ne
 }
 
 // endTrial compares TCP's rate over the trial with QUIC's in the suspect
-// windows: TCP stays if it is at least trialGain times faster, and the
+// windows: TCP stays if it is at least health.trialGain times faster, and the
 // network gets a TCP better verdict, which marks it impaired until it
 // expires. Otherwise the tunnel returns to QUIC and the network gets a TCP
 // no better verdict; if QUIC cannot be reached, TCP stays without a verdict.
-// A trial below assessMinPackets packets, sent and received, measured the
+// A trial below health.minPackets packets, sent and received, measured the
 // demand of the apps rather than TCP's capacity: the tunnel returns to QUIC
 // and nothing is recorded. A trial whose TCP carrier was replaced meanwhile
 // records nothing.
@@ -325,10 +331,10 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	}
 	now := time.Now()
 	stats := ac.conn.stats()
-	rate := assess(CarrierTCP, trial.base, stats, now.Sub(trial.start)).rate
-	measured := delta(stats.packetsSent, trial.base.packetsSent)+delta(stats.packetsReceived, trial.base.packetsReceived) >= assessMinPackets
+	rate := m.health.assess(CarrierTCP, trial.base, stats, now.Sub(trial.start)).rate
+	measured := delta(stats.packetsSent, trial.base.packetsSent)+delta(stats.packetsReceived, trial.base.packetsReceived) >= m.health.minPackets
 	memory := &m.caches.memory
-	if measured && rate >= trialGain*trial.baseline {
+	if measured && rate >= m.health.trialGain*trial.baseline {
 		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
 		return
 	}

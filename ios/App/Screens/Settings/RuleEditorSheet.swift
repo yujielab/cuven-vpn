@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// 添加规则 / 编辑规则 (DESIGN6-capture §11.7). The only text field in the app: connection details and keys
-/// still come only from QR codes, but a domain the user wants to exempt is typed or pasted here. Input is
-/// checked live by the core's validator (the same one the tunnel applies), and a rule that can never be
-/// added says why.
+/// 添加规则 / 编辑规则 (DESIGN6-capture §11.7, SPEC11 §2.2). The only text field in the app: connection
+/// details and keys still come only from QR codes, but a domain the user wants to exempt is typed or
+/// pasted here. Input is checked live by the core's validator (the same one the tunnel applies), and a
+/// rule that can never be added says why. R6's footer holds ✕ 取消 and ✓ 保存; it rides above the
+/// keyboard.
 struct RuleEditorSheet: View {
     enum Mode: Identifiable, Hashable {
         case add
@@ -21,6 +22,7 @@ struct RuleEditorSheet: View {
 
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
 
     @State private var input = ""
@@ -53,39 +55,59 @@ struct RuleEditorSheet: View {
         } ?? others.first { $0 == rule }
     }
 
+    private var canSave: Bool {
+        check?.allowed == true && !saving && !vpn.exemptionsUpdating && !vpn.applyingSettings
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("例如 bank.example.com", text: $input)
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .focused($focused)
-                        .onSubmit(save)
-                    Toggle("包含所有子域名", isOn: $includeSubdomains)
-                        .tint(CuvenColor.accent)
-                } footer: {
-                    footer
+        ScrollView {
+            VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
+                PanelPageHeader(isEditing ? "编辑规则" : "添加规则", description: "规则里的域名不经过 VPN，直接连接。")
+                VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
+                    PanelCard {
+                        TextField("例如 bank.example.com", text: $input)
+                            .font(.body)
+                            .foregroundStyle(CuvenColor.panelText)
+                            .keyboardType(.URL)
+                            .textContentType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .focused($focused)
+                            .onSubmit(save)
+                            .padding(.vertical, PanelMetrics.rowPaddingDouble)
+                            .frame(minHeight: PanelMetrics.rowMinHeight)
+                            .panelRow()
+                        PanelToggleRow("包含所有子域名", isOn: $includeSubdomains)
+                    }
+                    feedback
+                        .padding(.horizontal, PanelMetrics.cardPadding)
+                        .animation(PanelMotion.adaptive(PanelMotion.quick, reduceMotion), value: check)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(CuvenColor.canvas.ignoresSafeArea())
-            .navigationTitle(isEditing ? "编辑规则" : "添加规则")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save)
-                        .disabled(check?.allowed != true || saving || vpn.exemptionsUpdating || vpn.applyingSettings)
-                }
-            }
-            .onAppear { focused = true }
+            .frame(maxWidth: Layout.readableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.top, Space.xl)
+            .padding(.bottom, Space.xl)
         }
+        .cuvenScreenMargins()
+        // Dragging the form down puts the keyboard away, so the footer is never trapped behind it.
+        .scrollDismissesKeyboard(.interactively)
+        .background(CuvenColor.panelCanvas.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            PanelActionFooter(
+                meta: "\(vpn.exemptions.rules.count) / \(ExemptionSettings.maxRules) 条",
+                confirmEnabled: canSave,
+                busy: saving,
+                onCancel: { dismiss() },
+                onConfirm: save
+            )
+            .padding(.horizontal, PanelMetrics.floatingBarMargin)
+            .padding(.vertical, Space.s)
+            .background(CuvenColor.panelCanvas.ignoresSafeArea())
+        }
+        .onAppear { focused = true }
+        .interactiveDismissDisabled(saving)
         .cuvenPrivacyCover()
     }
 
@@ -94,25 +116,34 @@ struct RuleEditorSheet: View {
         return false
     }
 
+    /// The validator's verdict under the card: why it cannot be added, or what it will cover.
     @ViewBuilder
-    private var footer: some View {
+    private var feedback: some View {
         if let check, let reason = check.reason {
             Label(reason, systemImage: "xmark.octagon")
-                .foregroundStyle(StatusTone.critical.text)
+                .font(.footnote)
+                .foregroundStyle(CuvenColor.criticalText)
+                .fixedSize(horizontal: false, vertical: true)
         } else if let check, check.allowed {
             VStack(alignment: .leading, spacing: Space.xxs) {
                 Text(check.exact ? "只有 \(check.domain) 直接连接。" : "\(check.domain) 及其所有子域名直接连接。")
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
                 if let other = coveredBy {
                     Text(other == check.rule ? "这条规则已经存在。" : "已被规则 \(other.domain) 覆盖，保存后会合并。")
-                        .foregroundStyle(StatusTone.warning.text)
+                        .foregroundStyle(CuvenColor.panelWarningText)
                 }
                 if let deferred = deferredNote {
                     Text(deferred)
-                        .foregroundStyle(StatusTone.warning.text)
+                        .foregroundStyle(CuvenColor.panelWarningText)
                 }
             }
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
         } else {
             Text("可以粘贴网址，会自动取出域名。以 *. 开头表示包含所有子域名。")
+                .font(.footnote)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -119,6 +119,7 @@ func populateConfig(config *Config) *Config {
 		InitialConnectionReceiveWindow:   initialConnectionReceiveWindow,
 		MaxConnectionReceiveWindow:       maxConnectionReceiveWindow,
 		AllowConnectionWindowIncrease:    config.AllowConnectionWindowIncrease,
+		AllowStreamWindowIncrease:        config.AllowStreamWindowIncrease, // Cuven: see Config.
 		MaxIncomingStreams:               maxIncomingStreams,
 		MaxIncomingUniStreams:            maxIncomingUniStreams,
 		RequireStreamCreditRelease:       config.RequireStreamCreditRelease,

@@ -153,6 +153,14 @@ type Config struct {
 	// To avoid deadlocks, it is not valid to call other functions on the connection or on streams
 	// in this callback.
 	AllowConnectionWindowIncrease func(conn *Conn, delta uint64) bool
+	// Cuven: AllowStreamWindowIncrease is called every time a stream's flow
+	// controller attempts to increase its receive window, with the size it
+	// would grow to. If set, the caller can prevent the increase. Upstream
+	// lets every stream window grow to MaxStreamReceiveWindow unchecked, so
+	// a server could not keep a large MaxStreamReceiveWindow for some
+	// connections only. The same deadlock rule as for
+	// AllowConnectionWindowIncrease applies.
+	AllowStreamWindowIncrease func(conn *Conn, size uint64) bool
 	// MaxIncomingStreams is the maximum number of concurrent bidirectional streams that a peer is allowed to open.
 	// If not set, it will default to 100.
 	// If set to a negative value, it doesn't allow any bidirectional streams.

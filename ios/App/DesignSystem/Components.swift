@@ -119,10 +119,10 @@ private struct RowAwareBody: ViewModifier {
 
 // MARK: - Card
 
-/// Solid content card: surface, Radius.card (20), hairline ring and no shadow (e1), and the scroll
-/// depth cue. With a header: a 40 pt gray strip with the header on K2 in the strip label style,
-/// the accessory trailing on K4 (it wraps under the header when there is no room), a hairline
-/// under it.
+/// Solid content card in the panel language of the three pages (SPEC11, VISUAL11 §1): the panel
+/// card surface (22 pt continuous radius, hairline, the soft light-mode shadow) and the scroll
+/// depth cue. With a header: the card title in `.headline` on K2, the accessory trailing on K4 (it
+/// wraps under the header when there is no room); no strip, no divider (R1, R4).
 struct CuvenCard<Content: View, Accessory: View>: View {
     private let header: String?
     private let accessory: Accessory
@@ -147,7 +147,7 @@ struct CuvenCard<Content: View, Accessory: View>: View {
                                    rowsVertical: Space.xxs))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cuvenSurface(Radius.cardShape)
+        .panelSurface(PanelRadius.cardShape)
         .cuvenScrollDepth()
     }
 }
@@ -175,17 +175,16 @@ private struct CardHeaderStrip<Accessory: View>: View {
             }
         }
         .padding(.horizontal, Layout.cardPaddingH)
-        .padding(.vertical, Space.xs)
-        .frame(maxWidth: .infinity, minHeight: Layout.stripHeight, alignment: .leading)
-        .background(CuvenColor.surfaceStrip)
-        .overlay(alignment: .bottom) { Hairline() }
+        .padding(.top, Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 
     private var titleText: some View {
         Text(title)
-            .cuvenFont(.stripLabel)
+            .font(.headline)
+            .foregroundStyle(CuvenColor.panelText)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -677,8 +676,7 @@ struct CountPill: View {
                     .imageScale(.small)
                     .accessibilityHidden(true)
             }
-            Text(value, format: .number)
-                .cuvenNumeric(Double(value))
+            TickText(value.formatted(.number))
         }
         .cuvenFont(.pill, color: CuvenColor.neutralText)
         .padding(.leading, systemImage == nil ? Space.xs : 6)
@@ -802,7 +800,7 @@ struct DashedCard<Content: View>: View {
 // MARK: - Key-value row
 
 /// A spec-table row: key on the content keyline (K2), value right-aligned on the trailing keyline
-/// (K4) with tabular digits (rolling numbers when `numericValue` is given), optional footnote
+/// (K4) with tabular digits (only the changed glyphs cross-fade when `numericValue` is given), optional footnote
 /// under the value. Min 44 pt, 12 pt top and bottom. When the pair does not fit on one line the
 /// value goes under the key, both on K2. Read as one element.
 struct KeyValueRow: View {
@@ -845,11 +843,17 @@ struct KeyValueRow: View {
 
     private func valueStack(_ alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(CuvenColor.textPrimary)
-                .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
-                .cuvenNumeric(numericValue)
+            // A live number ticks only its changed glyphs; other values wrap as text.
+            if numericValue != nil {
+                TickValue(value)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.textPrimary)
+            } else {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.textPrimary)
+                    .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
+            }
             if let footnote {
                 Text(footnote)
                     .cuvenFont(.caption)

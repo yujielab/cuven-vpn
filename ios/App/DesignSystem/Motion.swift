@@ -19,8 +19,9 @@ enum Motion {
     static let fade = Animation.easeOut(duration: 0.18)
     /// Stacked bar widths.
     static let meter = Animation.easeOut(duration: 0.3)
-    /// `.numericText` value changes; settles before the next 1 s monitor tick.
-    static let numeric = Animation.smooth(duration: 0.35)
+    /// Live number changes: the owner's 120 ms cross-fade (VISUAL11 §2 `tick`, C14), well inside the
+    /// 1 s monitor tick.
+    static let numeric = Animation.easeOut(duration: 0.12)
     /// Hero halo phases only.
     static let breathe = Animation.easeInOut(duration: 1.6)
     /// The only animation under Reduce Motion.
@@ -58,13 +59,13 @@ enum Motion {
         reduceMotion ? .opacity : AnyTransition.opacity.combined(with: .move(edge: .top))
     }
 
-    /// Content transition for live numbers: rolling digits, or a crossfade under Reduce Motion.
+    /// Content transition for live numbers: a cross-fade, never rolling digits (VISUAL11 §6, C14).
     static func numericTransition(_ value: Double, reduceMotion: Bool) -> ContentTransition {
-        reduceMotion ? .opacity : .numericText(value: value)
+        .opacity
     }
 }
 
-/// Live numbers: tabular digits plus rolling digits on change (crossfade under Reduce Motion).
+/// Live numbers: tabular digits plus a short cross-fade on change (VISUAL11 `tick`; no rolling).
 private struct NumericTextModifier: ViewModifier {
     let value: Double?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -94,7 +95,7 @@ private struct MotionAnimationModifier<V: Equatable>: ViewModifier {
 }
 
 extension View {
-    /// Tabular digits and `.numericText(value:)` driven by `value` (nil: no content transition).
+    /// Tabular digits and a 120 ms cross-fade driven by `value` (nil: no content transition).
     func cuvenNumeric(_ value: Double?) -> some View {
         modifier(NumericTextModifier(value: value))
     }

@@ -1,0 +1,87 @@
+{
+  "format": "cuven-module",
+  "v": 1,
+  "manifest": {
+    "id": "exemption-guard",
+    "version": 1,
+    "title": "例外网络防护名单",
+    "kind": "ruleset",
+    "notes": "公共 DNS、STUN 和地址回显等服务永远不能设为例外，以免泄露真实地址。更新只能增加条目。与应用内置的名单相同。",
+    "bounds": 1
+  },
+  "files": [
+    {
+      "name": "ipecho.txt",
+      "sha256": "124db43ecdb5c2a2f2977eda03bedab017f8f0207c3efa4da8362f6354c37be3",
+      "data": "IyBTZXJ2aWNlcyB0aGF0IGVjaG8gdGhlIGNhbGxlcidzIGFkZHJlc3MuIEV4ZW1wdGluZyBvbmUgd291bGQgbGV0IGFueSBhcHAgb3IgcGFnZSByZWFkIHRoZSByZWFsIGFkZHJlc3MuCmFwaS5pcGlmeS5vcmcKYXBpNjQuaXBpZnkub3JnCmNoZWNraXAuYW1hem9uYXdzLmNvbQpjaXAuY2MKaWNhbmhhemlwLmNvbQppZGVudC5tZQppZmNvbmZpZy5jbwppZmNvbmZpZy5tZQppcC5jbgppcC5zYgppcGVjaG8ubmV0CmlwaW5mby5pbwpteWlwLmlwaXAubmV0CndoYXRpc215aXAuYWthbWFpLmNvbQo="
+    },
+    {
+      "name": "pathtenants.txt",
+      "sha256": "72a5a72f90e65595ade651044b16eeb49c495013f1df7092a03442a5243e2edc",
+      "data": "IyBIb3N0cyB3aGVyZSBjdXN0b21lcnMgYXJlIHRvbGQgYXBhcnQgYnkgdGhlIFVSTCBwYXRoLCBub3QgdGhlIGhvc3QgbmFtZS4gQSBydWxlIGNvdmVyaW5nIG9uZSBvZiB0aGVzZSBleGVtcHRzIGV2ZXJ5CiMgY3VzdG9tZXIgYXQgb25jZSwgc28gdGhlc2UgaG9zdHMgYW5kIGFueXRoaW5nIGFib3ZlIHRoZW0gYXJlIGhhcmQtYmxvY2tlZC4KY2RuLmpzZGVsaXZyLm5ldApyYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tCnN0b3JhZ2UuZ29vZ2xlYXBpcy5jb20KczMuYW1hem9uYXdzLmNvbQp1bnBrZy5jb20KIyBPbmUgYCpgIHN0YW5kcyBmb3IgYW55IHJ1biBvZiBjaGFyYWN0ZXJzIGluc2lkZSBhIHNpbmdsZSBsYWJlbC4KKi5iY2Vib3MuY29tCmNvcy4qLm15cWNsb3VkLmNvbQpvc3MtKi5hbGl5dW5jcy5jb20K"
+    },
+    {
+      "name": "resolvers.txt",
+      "sha256": "fde2a3f7cf49d574a3c0b70840523808264532b0caa7404488cb77c3bb4f3034",
+      "data": "IyBQdWJsaWMgRE5TLW92ZXItSFRUUFMsIEROUy1vdmVyLVRMUyBhbmQgSFRUUEROUyBob3N0cy4gRXhlbXB0aW5nIG9uZSB3b3VsZCBzZW5kIG90aGVyIGFwcHMnIEROUyBxdWVyaWVzIG91dHNpZGUgdGhlCiMgdHVubmVsLCBzbyB0aGV5IGFyZSBuZXZlciBleGVtcHQsIGV2ZW4gdW5kZXIgYSBzdWZmaXggcnVsZSB0aGF0IGNvdmVycyB0aGVtLgoxZG90MWRvdDFkb3QxLmNsb3VkZmxhcmUtZG5zLmNvbQpjbG91ZGZsYXJlLWRucy5jb20KZG5zLmFkZ3VhcmQtZG5zLmNvbQpkbnMuYWxpZG5zLmNvbQpkbnMuZ29vZ2xlCmRucy5nb29nbGUuY29tCmRucy5uZXh0ZG5zLmlvCmRucy5xdWFkOS5uZXQKZG5zLnNiCmRucy50d25pYy50dwpkbnMxMC5xdWFkOS5uZXQKZG5zMTEucXVhZDkubmV0CmRuczkucXVhZDkubmV0CmRvaC4zNjAuY24KZG9oLmRucy5zYgpkb2gub3BlbmRucy5jb20KZG9oLnB1Ygpkb3QucHViCmZhbWlseS5jbG91ZGZsYXJlLWRucy5jb20KaHR0cGRucy5hbGljZG4uY29tCmh0dHBkbnMuYmFpZHViY2UuY29tCm1vemlsbGEuY2xvdWRmbGFyZS1kbnMuY29tCm9uZS5vbmUub25lLm9uZQpyZXNvbHZlcjEub3BlbmRucy5jb20Kc2VjdXJpdHkuY2xvdWRmbGFyZS1kbnMuY29tCnNtMi5kb2gucHViCg=="
+    },
+    {
+      "name": "special.txt",
+      "sha256": "fdd71c3b749308099826ce51e7b72a71ad64c69a06a46388b30a84e4032fb129",
+      "data": "IyBTcGVjaWFsLXVzZSBhbmQgcHJpdmF0ZS11c2UgdG9wLWxldmVsIG5hbWVzIChSRkMgNjc2MSwgUkZDIDY3NjIsIFJGQyA3Njg2LCBSRkMgODM3NSwgUkZDIDk0NzYgYW5kIGNvbW1vbgojIHByaXZhdGUtdXNlIGxhYmVscykuIEEgcnVsZSBlbmRpbmcgaW4gb25lIG9mIHRoZXNlIGNhbiBuZXZlciBiZSBleGVtcHQ6IHN1Y2ggbmFtZXMgYXJlIGxvY2FsIG9yIGRvIG5vdCBleGlzdCBvbgojIHRoZSBwdWJsaWMgaW50ZXJuZXQuCmFsdAphcnBhCmNvcnAKZXhhbXBsZQpob21lCmludGVybmFsCmludHJhbmV0CmludmFsaWQKbGFuCmxvY2FsCmxvY2FsZG9tYWluCmxvY2FsaG9zdApvbmlvbgpwcml2YXRlCnRlc3QK"
+    },
+    {
+      "name": "stun.txt",
+      "sha256": "618391d50d3c441f608b3c4c8e998ec17c40baca15f049db6acb518bc4248ec7",
+      "data": "IyBTVFVOIGFuZCBUVVJOIGhvc3RzLiBBIGRpcmVjdCBTVFVOIGV4Y2hhbmdlIHNob3dzIGFueSB3ZWIgcGFnZSB0aGUgcmVhbCBhZGRyZXNzIChXZWJSVEMpLCBzbyB0aGVzZSBhcmUgbmV2ZXIgZXhlbXB0LgpnbG9iYWwuc3R1bi50d2lsaW8uY29tCnN0dW4uY2xvdWRmbGFyZS5jb20Kc3R1bi5sLmdvb2dsZS5jb20Kc3R1bi5taXdpZmkuY29tCnN0dW4ucXEuY29tCnN0dW4uc2VydmljZXMubW96aWxsYS5jb20Kc3R1bjEubC5nb29nbGUuY29tCnN0dW4yLmwuZ29vZ2xlLmNvbQpzdHVuMy5sLmdvb2dsZS5jb20Kc3R1bjQubC5nb29nbGUuY29tCg=="
+    },
+    {
+      "name": "tenants.txt",
+      "sha256": "72ad9c185dfd2617bf2c6d5732d4624bfdea691867a4dbe8ce3e8953be200eb9",
+      "data": "IyBNdWx0aS10ZW5hbnQgem9uZXMgdGhlIFB1YmxpYyBTdWZmaXggTGlzdCBkb2VzIG5vdCBjb3Zlci4gRXZlcnkgbmFtZSBkaXJlY3RseSBiZWxvdyBhIHpvbmUgYmVsb25ncyB0byBhIGRpZmZlcmVudAojIGN1c3RvbWVyLCBzbyBhIHJ1bGUgbWF5IG9ubHkgbmFtZSBvbmUgdGVuYW50IChhIG5hbWUgYmVsb3cgdGhlIHpvbmUpLCBuZXZlciB0aGUgem9uZSBvciBhbnl0aGluZyBhYm92ZSBpdC4KIyBGb3JtYXQ6IG9uZSB6b25lIHBlciBsaW5lLiBUaGUgUFNMIGFscmVhZHkgY292ZXJzIGdpdGh1Yi5pbywgcGFnZXMuZGV2LCB2ZXJjZWwuYXBwLCBhcHBzcG90LmNvbSwgY2xvdWRmcm9udC5uZXQsCiMgczMuYW1hem9uYXdzLmNvbSwgZ29vZ2xlYXBpcy5jb20gYW5kIHNpbWlsYXIgV2VzdGVybiBob3N0cy4KYWxpeXVuY3MuY29tCmJjZWJvcy5jb20KY2xvdWRkbi5jb20KZ2l0ZWUuaW8KanNkZWxpdnIubmV0CmtzeXVuY3MuY29tCm15cWNsb3VkLmNvbQpxYm94Lm1lCnFpbml1Y2RuLmNvbQpxaW5pdWRuLmNvbQp0Y2IucWNsb3VkLmxhCnVwYWl5dW4uY29tCnZvbGNlcy5jb20K"
+    },
+    {
+      "name": "wildcardip.txt",
+      "sha256": "05e4e195271f414dd9b6030d4506a699a2b678c9d80c8d38d8c34b86b1c9cebe",
+      "data": "IyBETlMgc2VydmljZXMgdGhhdCBhbnN3ZXIgYW55IG5hbWUgd2l0aCBhbiBhZGRyZXNzIGNob3NlbiBieSB0aGUgbmFtZSBpdHNlbGYgKHdpbGRjYXJkLUlQIEROUykgb3Igd2l0aCBsb29wYmFjay4KIyBBbnlvbmUgY2FuIG1ha2Ugc3VjaCBhIG5hbWUgcG9pbnQgYW55d2hlcmUsIGluY2x1ZGluZyBwcml2YXRlIGFkZHJlc3Nlcywgc28gdGhleSBjYW4gbmV2ZXIgYmUgZXhlbXB0LgpsdmgubWUKbG9jYWx0ZXN0Lm1lCm5pcC5pbwpzc2xpcC5pbwp0cmFlZmlrLm1lCnZjYXAubWUKeGlwLmlvCg=="
+    }
+  ],
+  "cases": [
+    {
+      "name": "360 DoH 不能例外",
+      "input": "doh.360.cn",
+      "required": true,
+      "expect": "resolverHost"
+    },
+    {
+      "name": "腾讯 STUN 不能例外",
+      "input": "stun.qq.com",
+      "required": true,
+      "expect": "stunHost"
+    },
+    {
+      "name": "泛解析 DNS 不能例外",
+      "input": "10.0.0.1.nip.io",
+      "required": true,
+      "expect": "denied"
+    },
+    {
+      "name": "多租户云存储只能精确例外",
+      "input": "aliyuncs.com",
+      "required": true,
+      "expect": "multiTenant"
+    },
+    {
+      "name": "按路径区分的托管不能例外",
+      "input": "raw.githubusercontent.com",
+      "required": true,
+      "expect": "pathTenant"
+    },
+    {
+      "name": "本地名称不能例外",
+      "input": "printer.local",
+      "required": true,
+      "expect": "specialUse"
+    }
+  ]
+}

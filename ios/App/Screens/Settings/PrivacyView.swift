@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 设置 › 隐私与无日志 (DESIGN-UI §2.4.4, SPEC-UI §9.1): what Cuven Solomon keeps on the device,
-/// what it never collects, and what others can still see. The copy claims no more than README.
+/// 设置 › 通用 › 隐私说明 (DESIGN-UI §2.4.4, SPEC-UI §9.1, SPEC11 §2.2): what Cuven Solomon keeps on the
+/// device, what it never collects, and what others can still see, as one card of statements (no
+/// floating card per row, VISUAL11 M5). The copy claims no more than README.
 struct PrivacyView: View {
     private struct Statement: Identifiable {
         let title: String
@@ -16,7 +17,23 @@ struct PrivacyView: View {
         ),
         Statement(
             title: "监控数据只在本机",
-            text: "速率、流量和延迟由隧道扩展在内存中计算，只在你打开「连接」或「监控」时传给应用，断开连接后清零，不离开设备。只有 iOS 拒绝应用与隧道扩展直接通信时（签名问题，见「诊断」），统计才经本机钥匙串中的一个加密临时项转交（统计中转）：只在「监控」打开时写入，读取后、离开「监控」时和隧道停止时删除，只有本应用 VPN 配置中的随机密钥能解开。其中只含直接通信时同样的统计（计数、时长、往返时间、连接阶段、协议和密钥交换算法、保护状态，以及每次启动隧道时随机生成的会话编号），另加扩展版本号、扩展收到请求的方式和用于校验的随机编号、序号与时间，没有网站、地址或密钥。"
+            text: "速率、流量和延迟由隧道扩展在内存中计算，只在你打开「诊断与安全 › 监控」时传给应用，断开连接后清零，不离开设备。只有 iOS 拒绝应用与隧道扩展直接通信时（签名问题，见「诊断」），统计才经本机钥匙串中的一个加密临时项转交（统计中转）：只在「监控」打开时写入，读取后、离开「监控」时和隧道停止时删除，只有本应用 VPN 配置中的随机密钥能解开。其中只含直接通信时同样的统计（计数、时长、往返时间、连接阶段、协议和密钥交换算法、保护状态，以及每次启动隧道时随机生成的会话编号），另加扩展版本号、扩展收到请求的方式和用于校验的随机编号、序号与时间，没有网站、地址或密钥。"
+        ),
+        Statement(
+            title: "测速",
+            text: "测速只在你滑动启动时运行：经 HTTPS 连接 Cloudflare 的测速服务（speed.cloudflare.com），并向 1.1.1.1 发送 1,000 个 DNS 查询，已连接时经隧道，未连接时直连。请求不带 Cookie、缓存或任何标识信息；Cloudflare 能看到中继的地址（直连时是你的地址）和测速流量。用量随网速而定，一次最多下载 200 MB、上传 100 MB，低数据模式下为 50 MB 和 25 MB。结果只在内存中，不保存也不记录。"
+        ),
+        Statement(
+            title: "到中继的测速",
+            text: "经 Cuven Solomon 的 HTTPS 中继连接时，测速先测手机到中继这一段。它只连接你扫描的服务器：经隧道发往它的 HTTPS 端口，用二维码中的密钥认证并核对证书指纹，最多再用 300 MB（低数据模式下 75 MB），结果只在内存中。中继只在内存中按密钥记录最近一小时的测速用量，用来限制每小时 2 GB，不写日志也不保存。"
+        ),
+        Statement(
+            title: "模块更新",
+            text: "只在你在「诊断与安全 › 模型」轻点「检查更新」或「下载并评测」时联网：从 GitHub（raw.githubusercontent.com，以后改为项目所有者的 Cloudflare R2）下载签名的索引和数据包，没有后台或自动检查。请求使用临时会话和通用 User-Agent，连接 VPN 时经隧道，不带设备或用户信息。下载的只有签名的数据（模型权重、名单和参数），从不下载代码；签名、校验和、序号或边界不符的都会被拒绝。"
+        ),
+        Statement(
+            title: "模块保存在哪里",
+            text: "应用在 Application Support/Modules（不进入备份）保存最近接受的索引、下载的数据包、启用状态和更新记录（只有模块、版本和时间）。隧道扩展通过钥匙串中的一项取得已启用的模块，每次连接前重新校验；这一项被改动，扩展也只会使用曾由所有者签名、通过边界和必需用例的版本，或回落到内置版本，从不运行未签名的数据。「恢复内置版本」或更新记录中的「撤销」可随时回退；内置版本始终编译在应用中。"
         ),
         Statement(
             title: "状态通知在本机生成",
@@ -45,24 +62,24 @@ struct PrivacyView: View {
     ]
 
     var body: some View {
-        SettingsPage("隐私与无日志") {
-            VStack(alignment: .leading, spacing: Space.m) {
-                PageLead("Cuven Solomon 不运营服务器，也不收集任何数据。下面列出本机保存了什么，以及其他人仍能看到什么。")
-                VStack(alignment: .leading, spacing: Layout.cardGap) {
-                    ForEach(Self.statements) { statement in
-                        CuvenCard {
-                            VStack(alignment: .leading, spacing: Space.xs) {
-                                Text(statement.title)
-                                    .cuvenFont(.cardTitle, color: CuvenColor.textPrimary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityAddTraits(.isHeader)
-                                Text(statement.text)
-                                    .cuvenFont(.rowDetail)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+        PanelPage("隐私说明", description: "Cuven Solomon 不运营服务器，也不收集任何数据。下面列出本机保存了什么，以及其他人仍能看到什么。") {
+            PanelCard {
+                ForEach(Self.statements) { statement in
+                    VStack(alignment: .leading, spacing: PanelMetrics.rowTextSpacing + 2) {
+                        Text(statement.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(CuvenColor.panelText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(statement.text)
+                            .font(.subheadline)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                            .lineSpacing(Space.hair)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(.vertical, PanelMetrics.rowPaddingDouble + 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .panelRow()
                 }
             }
         }

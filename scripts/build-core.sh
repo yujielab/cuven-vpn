@@ -45,14 +45,16 @@ go install -mod=vendor golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/
 # go.sum (-mod=mod adds about 100 lines to go.sum on `go list -m all`).
 go mod download
 go mod verify
-# CuvenCore (./mobile) goes into the tunnel extension. CuvenEnroll (./mobileenroll and the
-# 例外网络 rule validator ./mobileexempt), the
-# device registration client of multi-device codes, goes into the app only. Both are bound with
-# the same flags, and both are built before either replaces its copy in Vendor/.
+# CuvenCore (./mobile) goes into the tunnel extension. CuvenEnroll goes into the app only: the
+# device registration client of multi-device codes (./mobileenroll), the 例外网络 rule validator
+# (./mobileexempt), the relay speed test client (./mobilespeed) and the module registry
+# (./mobilemodules, which shares one Go runtime with ./mobileexempt so that an activated module
+# changes its checks at once). Both are bound with the same flags, and both are built before
+# either replaces its copy in Vendor/.
 GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
     -o "$build_dir/CuvenCore.xcframework" ./mobile
 GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
-    -o "$build_dir/CuvenEnroll.xcframework" ./mobileenroll ./mobileexempt
+    -o "$build_dir/CuvenEnroll.xcframework" ./mobileenroll ./mobileexempt ./mobilespeed ./mobilemodules
 
 for name in CuvenCore CuvenEnroll; do
     framework="$vendor_dir/$name.xcframework"

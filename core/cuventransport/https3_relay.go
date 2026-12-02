@@ -55,6 +55,16 @@ const (
 	// migrationCheckInterval is how often a session checks, on received
 	// traffic, whether its client moved to another address.
 	migrationCheckInterval = time.Second
+	// https3InitialConnectionWindow and https3ConnectionWindow are the
+	// initial and largest QUIC receive window of a connection, and so bound
+	// what its streams hold together: a connection that carries an
+	// authorized speed test upload may grow to speedReceiveWindow instead
+	// (allowWindowIncrease). Stream windows start at 64 KiB and grow to
+	// https3StreamWindow, or to speedReceiveWindow on such a connection
+	// (allowStreamWindowIncrease).
+	https3InitialConnectionWindow = 128 << 10
+	https3ConnectionWindow        = 512 << 10
+	https3StreamWindow            = 256 << 10
 )
 
 var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
@@ -104,6 +114,13 @@ type HTTPS3Options struct {
 	// Routes, if set, is offered every request that is not an authorized carrier request,
 	// before the decoy. Over TCP only TLS 1.3 connections reach it.
 	Routes RouteHandler
+	// SpeedTest serves the speed test routes of every relay key (speed.go, SpeedPathForKey)
+	// on HTTP/3 and, with the TCP carrier, on the TCP port, and announces them with speed=1
+	// in RelayHeader. Without it those requests get the decoy, as before the routes, and the
+	// relay's headers are unchanged. With it, only a connection that carries an authorized
+	// speed test upload may grow its QUIC receive windows past those of a relay without the
+	// option; every other connection, an unauthenticated one included, sees the same windows.
+	SpeedTest bool
 }
 
 // applyHTTPSDefaults fills in and checks opts.
@@ -136,9 +153,10 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 	return ServeHTTPSRelay(ctx, conn, nil, tlsConfig, nil, cfg, opts)
 }
 
-// serveHTTP3 serves HTTP/3 on conn: CONNECT-UDP for the hub's keys, then
-// opts.Routes, then the decoy for every other request. Each key has its own
-// request path from ConnectUDPPathForKey.
+// serveHTTP3 serves HTTP/3 on conn: CONNECT-UDP for the hub's keys, then the
+// hub's speed test routes, then opts.Routes, then the decoy for every other
+// request. Each key has its own request paths from ConnectUDPPathForKey and
+// SpeedPathForKey.
 //
 // At most MaxPeers authorized connections and 32 further connections are
 // admitted, and at most 32 + min(64, MaxPeers/8) unauthorized ones. A
@@ -169,18 +187,7 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	// (0.5-RTT), so a client can send its request one round trip earlier.
 	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
 	// promoted once the handshake has validated its address (serve).
-	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), &quic.Config{
-		EnableDatagrams:                true,
-		CongestionControlBBR:           opts.BBRCongestionControl,
-		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
-		MaxIdleTimeout:                 max(https3IdleTimeout, cfg.IdleTimeout),
-		MaxIncomingStreams:             16,
-		MaxIncomingUniStreams:          8,
-		InitialStreamReceiveWindow:     64 * 1024,
-		MaxStreamReceiveWindow:         256 * 1024,
-		InitialConnectionReceiveWindow: 128 * 1024,
-		MaxConnectionReceiveWindow:     512 * 1024,
-	})
+	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), https3QUICConfig(cfg, opts))
 	if err != nil {
 		return err
 	}
@@ -202,6 +209,35 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	err = server.ServeListener(quicListener)
 	server.Close()
 	return relayReadError(ctx, err)
+}
+
+// https3QUICConfig returns the QUIC configuration of the relay's listener.
+func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
+	config := &quic.Config{
+		EnableDatagrams:                true,
+		CongestionControlBBR:           opts.BBRCongestionControl,
+		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
+		MaxIdleTimeout:                 max(https3IdleTimeout, cfg.IdleTimeout),
+		MaxIncomingStreams:             16,
+		MaxIncomingUniStreams:          8,
+		InitialStreamReceiveWindow:     64 * 1024,
+		MaxStreamReceiveWindow:         https3StreamWindow,
+		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
+		MaxConnectionReceiveWindow:     https3ConnectionWindow,
+	}
+	if opts.SpeedTest {
+		// Windows may grow up to speedReceiveWindow, but only on a
+		// connection that carries an authorized speed test upload: every
+		// other connection, the decoy's visitors and probers included, keeps
+		// the stream and connection windows of a relay without the speed
+		// test (allowStreamWindowIncrease, allowWindowIncrease), so the
+		// option adds nothing an unauthenticated peer can measure.
+		config.MaxStreamReceiveWindow = speedReceiveWindow
+		config.MaxConnectionReceiveWindow = speedReceiveWindow
+		config.AllowConnectionWindowIncrease = allowWindowIncrease
+		config.AllowStreamWindowIncrease = allowStreamWindowIncrease
+	}
+	return config
 }
 
 // https3Admission bounds QUIC connections in total, per IP and per network.
@@ -262,6 +298,54 @@ type https3Slot struct {
 	// promote runs once: it waits for the handshake, then records that HTTP/3
 	// serves the connection (admission.promote). Set before HTTP/3 serves it.
 	promote func() bool
+	// window is the connection's QUIC receive window so far, minus
+	// https3InitialConnectionWindow (allowWindowIncrease).
+	window atomic.Uint64
+	// speedUpload is set once the connection carries an authorized speed
+	// test upload; its receive window may then grow to speedReceiveWindow.
+	speedUpload atomic.Bool
+}
+
+// allowWindowIncrease is quic-go's AllowConnectionWindowIncrease for the
+// relay's connections: a connection's receive window may grow to
+// https3ConnectionWindow, as before the speed test, or to
+// speedReceiveWindow once it carries an authorized speed test upload, so the
+// relay's window does not cap the upload it measures. A connection without a
+// slot keeps its initial window. It must not call into conn.
+func allowWindowIncrease(conn *quic.Conn, delta uint64) bool {
+	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
+	return slot != nil && slot.growWindow(delta)
+}
+
+// allowStreamWindowIncrease is quic-go's AllowStreamWindowIncrease (a Cuven
+// patch, third_party/quic-go/CUVEN.md) for the relay's connections: a
+// stream's receive window may grow to https3StreamWindow, as before the speed
+// test, and past it only on a connection that carries an authorized speed
+// test upload. It must not call into conn.
+func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
+	if size <= https3StreamWindow {
+		return true
+	}
+	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
+	return slot != nil && slot.speedUpload.Load()
+}
+
+// growWindow records that the connection's receive window grows by delta,
+// unless that takes it past its limit.
+func (s *https3Slot) growWindow(delta uint64) bool {
+	limit := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
+	if s.speedUpload.Load() {
+		limit = speedReceiveWindow - https3InitialConnectionWindow
+	}
+	for {
+		grown := s.window.Load()
+		if delta > limit-grown {
+			return false
+		}
+		if s.window.CompareAndSwap(grown, grown+delta) {
+			return true
+		}
+	}
 }
 
 // unauthorizedLocked returns the number of connections without a session.
@@ -546,13 +630,14 @@ type https3Relay struct {
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
-// then the relay's routes, then the decoy.
+// then an authorized speed test request, then the relay's routes, then the
+// decoy.
 func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot); slot != nil {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) {
+	if h.serveConnectUDP(w, r) || h.hub.speed.serve(w, r) {
 		return
 	}
 	// The TCP decoy's read and write timeouts, so a slow request cannot

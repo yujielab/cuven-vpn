@@ -51,9 +51,41 @@ type Neural struct {
 
 var _ cuventransport.SizePolicy = (*Neural)(nil)
 
-// NewNeural returns a policy using the embedded default model. The default
-// model is a synthetic demonstration; see the package documentation.
+// activeModel is the model UseModel set.
+var activeModel atomic.Pointer[Model]
+
+// UseModel makes a private copy of m the model NewNeural uses; nil restores
+// the embedded default. It returns an error, and changes nothing, when m is
+// invalid. The module registry calls it when the active shaper module
+// changes; a policy that already exists keeps its model.
+func UseModel(m *Model) error {
+	if m == nil {
+		activeModel.Store(nil)
+		return nil
+	}
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	activeModel.Store(m.Clone())
+	return nil
+}
+
+// ModelInUse returns a copy of the model NewNeural uses now: the one UseModel
+// set, or the embedded default.
+func ModelInUse() (*Model, error) {
+	if m := activeModel.Load(); m != nil {
+		return m.Clone(), nil
+	}
+	return DefaultModel()
+}
+
+// NewNeural returns a policy using the model UseModel set, or else the
+// embedded default model. The default model is a synthetic demonstration;
+// see the package documentation.
 func NewNeural() (*Neural, error) {
+	if m := activeModel.Load(); m != nil {
+		return NewNeuralFromModel(m)
+	}
 	m, err := loadDefaultModel()
 	if err != nil {
 		return nil, err

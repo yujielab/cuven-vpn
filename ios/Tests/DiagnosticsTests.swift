@@ -517,4 +517,35 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(CredentialCleanup.orphanedReferences(removed: [[stuck, primary], [primary]], kept: [stuck]), [primary])
         XCTAssertEqual(CredentialCleanup.orphanedReferences(removed: [], kept: [kept]), [])
     }
+
+    // MARK: 诊断's grouping (DiagnosticsChecks)
+
+    /// Problems once, failures first; passing checks apart; rows without a mark only on 详细信息;
+    /// a key shared by two blocks names its block.
+    func testChecksShowEachProblemOnceAndNameSharedKeys() {
+        typealias Row = DiagnosticsDocument.Row
+        let document = DiagnosticsDocument(verdict: .healthy, sections: [
+            .init(title: "A. 应用签名", rows: [Row(key: "团队", value: "AB…45", mark: .pass),
+                                           Row(key: "标识符", value: "dev.cuven.vpn")]),
+            .init(title: "A. 隧道扩展签名", rows: [Row(key: "团队", value: "XY…99", mark: .warn)]),
+            .init(title: "D. 扩展心跳（统计中转）", rows: [
+                Row(key: "统计中转密钥", value: "未配置", mark: .warn, footnote: "断开 VPN 后重新连接一次即可配置"),
+                Row(key: "签名解析", value: "无法读取", mark: .fail),
+            ]),
+        ], verdictNote: nil)
+        let issues = DiagnosticsChecks.issues(document)
+        XCTAssertEqual(issues.map(\.title), ["签名解析", "隧道扩展签名 · 团队", "统计中转密钥"])
+        XCTAssertEqual(issues[2].hint, "未配置 · 断开 VPN 后重新连接一次即可配置")
+        XCTAssertEqual(Set(issues.map(\.id)).count, issues.count)
+        XCTAssertEqual(DiagnosticsChecks.passing(document).map(\.title), ["应用签名 · 团队"])
+        XCTAssertEqual(DiagnosticsChecks.headline(document), document.verdictLine, "not 全部正常 with problems")
+        XCTAssertEqual(DiagnosticsChecks.shortTitle("B. 消息（本次运行，只在内存中）"), "消息")
+        XCTAssertEqual(DiagnosticsChecks.shortTitle("C. 隧道与配置"), "隧道与配置")
+
+        let clean = DiagnosticsDocument(verdict: .healthy, sections: [
+            .init(title: "A. 应用签名", rows: [Row(key: "签名解析", value: "已读取", mark: .pass)]),
+        ], verdictNote: nil)
+        XCTAssertTrue(DiagnosticsChecks.issues(clean).isEmpty)
+        XCTAssertEqual(DiagnosticsChecks.headline(clean), DiagnosticsVerdict.healthy.level == .ok ? "全部正常" : clean.verdictLine)
+    }
 }

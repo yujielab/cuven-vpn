@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// 例外网络 › 例外规则 (DESIGN6-capture §11.6): every rule, with swipe to delete, tap to edit, multi-select
-/// delete in edit mode and 添加. A system `List`, so swipe actions, edit mode and VoiceOver actions behave
-/// as everywhere in iOS. Changes reach the running tunnel at once; when they cannot (the signature refuses
-/// messages), a removed or changed rule restarts an always-on tunnel, and otherwise the page says the
-/// tunnel keeps the old rules until the next connection.
+/// 例外网络 › 例外规则 (DESIGN6-capture §11.6, SPEC11 §2.2): every rule as an R5 letter-tile row, with
+/// multi-select filter chips by scope and a 「n / m 条 · 清除」 summary; swipe to delete, tap to
+/// edit, multi-select delete in edit mode and 添加. A system `List`, so swipe actions, edit mode and
+/// VoiceOver actions behave as everywhere in iOS; it wears the panel canvas and card colours.
+/// Changes reach the running tunnel at once; when they cannot (the signature refuses messages), a
+/// removed or changed rule restarts an always-on tunnel, and otherwise the page says the tunnel
+/// keeps the old rules until the next connection. Tiles are letters: favicons are never fetched.
 struct ExemptionRulesView: View {
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.editMode) private var editMode
@@ -13,8 +15,28 @@ struct ExemptionRulesView: View {
     @State private var selection = Set<String>()
     @State private var editor: RuleEditorSheet.Mode?
     @State private var confirmsBulkDelete = false
+    @State private var scopes = Set<RuleScope>()
+    @State private var titleUnderBar = false
+    @State private var barBottom: CGFloat = 0
+
+    /// The filter chips: what a rule covers.
+    enum RuleScope: Hashable, CaseIterable {
+        case subdomains, exact
+
+        var title: String {
+            switch self {
+            case .subdomains: "含子域名"
+            case .exact: "仅此域名"
+            }
+        }
+
+        init(_ rule: ExemptionRule) {
+            self = rule.exact ? .exact : .subdomains
+        }
+    }
 
     private var rules: [ExemptionRule] { vpn.exemptions.rules }
+    private var shownRules: [ExemptionRule] { FilterSelection.apply(rules, selection: scopes, key: RuleScope.init) }
     private var editing: Bool { editMode?.wrappedValue.isEditing == true }
     /// A change is still being delivered, or the tunnel restarts with it: the next one waits.
     private var applying: Bool { vpn.exemptionsUpdating || vpn.applyingSettings }
@@ -22,6 +44,13 @@ struct ExemptionRulesView: View {
     var body: some View {
         let messagesFailing = ProviderMessageLog.shared.allFailed
         List(selection: $selection) {
+            Section {
+                PanelPageHeader("例外规则", description: "规则里的域名不经过 VPN，直接连接。")
+                    .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
+                    .listRowInsets(EdgeInsets(top: Space.xs, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .selectionDisabled()
+            }
             if vpn.exemptionsDeliveryDeferred {
                 Section {
                     ExemptionsDeferredCallout()
@@ -32,17 +61,21 @@ struct ExemptionRulesView: View {
             }
             if rules.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: Space.s) {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
                         Text("还没有例外规则")
-                            .cuvenFont(.rowTitle)
+                            .font(.body)
+                            .foregroundStyle(CuvenColor.panelText)
                         Text("点右上角「添加」输入域名，例如 bank.example.com。规则默认包含所有子域名。")
-                            .cuvenFont(.rowDetail)
+                            .font(.subheadline)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.vertical, Space.s)
+                    .listRowBackground(CuvenColor.panelCard)
                 }
             } else {
                 Section {
-                    ForEach(rules) { rule in
+                    ForEach(shownRules) { rule in
                         Button {
                             editor = .edit(rule)
                         } label: {
@@ -57,23 +90,29 @@ struct ExemptionRulesView: View {
                             }
                             .disabled(applying)
                         }
+                        .listRowBackground(CuvenColor.panelCard)
                         .tag(rule.id)
                     }
+                } header: {
+                    filters
                 } footer: {
                     Text(footer)
+                        .font(.footnote)
+                        .foregroundStyle(CuvenColor.panelTextSecondary)
                 }
             }
         }
-        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.exemptionsDeliveryDeferred)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: vpn.exemptionsDeliveryDeferred)
+        .animation(PanelMotion.adaptive(PanelMotion.quick, reduceMotion), value: scopes)
         .task(id: messagesFailing) {
             // The signature is read once per process, and only once messages keep failing.
             if messagesFailing { await SigningState.shared.load() }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(CuvenColor.canvas.ignoresSafeArea())
-        .navigationTitle("例外规则")
-        .navigationBarTitleDisplayMode(.inline)
+        .panelReportsBarBottom($barBottom)
+        .background(CuvenColor.panelCanvas.ignoresSafeArea())
+        .modifier(PanelInlineTitle(title: "例外规则", shown: titleUnderBar))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !rules.isEmpty { EditButton() }
@@ -116,6 +155,29 @@ struct ExemptionRulesView: View {
         .onChange(of: rules) { _, current in
             selection.formIntersection(current.map(\.id))
         }
+        .onChange(of: scopes) { _, _ in
+            // Never delete a rule the filter hides.
+            selection.formIntersection(shownRules.map(\.id))
+        }
+    }
+
+    /// R5's chips and summary, above the rules.
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            MultiFilterPills(
+                "按范围筛选",
+                items: RuleScope.allCases.map { scope in
+                    PanelPillItem(scope, title: scope.title, count: rules.filter { RuleScope($0) == scope }.count)
+                },
+                selection: $scopes
+            )
+            FilterSummaryRow(
+                shown: shownRules.count, total: rules.count, unit: "条",
+                onClear: scopes.isEmpty ? nil : { scopes = [] }
+            )
+        }
+        .textCase(nil)
+        .padding(.bottom, Space.xxs)
     }
 
     /// Promises that direct connections end at once only while changes reach the extension live.
@@ -137,20 +199,34 @@ struct ExemptionRulesView: View {
     }
 }
 
-/// One rule: the domain and its scope.
+/// One rule: its letter tile, the domain and its scope.
 private struct RuleRow: View {
     let rule: ExemptionRule
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
-            Text(rule.domain)
-                .cuvenFont(.rowTitle)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Text(ExemptionCopy.scope(rule))
-                .cuvenFont(.rowDetail)
+        HStack(alignment: .center, spacing: PanelMetrics.iconGap) {
+            Text(verbatim: LetterTile.letter(for: rule.domain))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .frame(width: PanelMetrics.letterTile, height: PanelMetrics.letterTile)
+                .background(CuvenColor.panelCard,
+                            in: RoundedRectangle(cornerRadius: PanelRadius.letterTile, style: .continuous))
+                .cuvenHairlineRing(RoundedRectangle(cornerRadius: PanelRadius.letterTile, style: .continuous),
+                                   color: CuvenColor.panelHairline)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rule.domain)
+                    .font(.body)
+                    .foregroundStyle(CuvenColor.panelText)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Text(ExemptionCopy.scope(rule))
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityHint("编辑规则")

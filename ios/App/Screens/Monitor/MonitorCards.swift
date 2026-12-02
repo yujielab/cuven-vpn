@@ -40,7 +40,7 @@ struct MonitorRealtimeSection: View {
                 if let mailboxLine {
                     // SPEC8-mailbox: the mailbox's state replaces the stale callout; the header pill
                     // still says when reads keep failing.
-                    MonitorMailboxLine(line: mailboxLine) { router.show(.diagnostics) }
+                    MonitorMailboxLine(line: mailboxLine) { router.showSecurity(.diagnostics) }
                         .transition(Motion.insert(reduceMotion))
                 } else if stale {
                     // The reason names only the failure kind (and a system error's domain and code).
@@ -49,7 +49,7 @@ struct MonitorRealtimeSection: View {
                     Callout("暂时读不到隧道统计数据", tone: .neutral,
                             detail: signature ? "签名不允许读取统计" : stats.lastFailure?.reason,
                             actionTitle: signature ? "查看诊断" : nil) {
-                        router.show(.diagnostics)
+                        router.showSecurity(.diagnostics)
                     }
                     .transition(Motion.insert(reduceMotion))
                 }
@@ -542,76 +542,6 @@ struct MonitorConnectingCard: View {
             }
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// Screenshot 3's pattern: a title, why the page is empty, and one in-card primary button with
-/// the same action and rules as the 连接 control (连接, 保存并连接 or 扫描二维码). A disabled
-/// button shows its reason under it and as its VoiceOver hint.
-struct MonitorNotConnectedCard: View {
-    @EnvironmentObject private var vpn: VPNController
-    @EnvironmentObject private var router: AppRouter
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .body) private var glyphBox: CGFloat = 20
-
-    var body: some View {
-        let model = HeroConnectModel.make(vpn, heroGlyph: .idle)
-        CuvenCard {
-            VStack(alignment: .leading, spacing: Space.m) {
-                VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
-                    Text("Cuven Solomon 未连接")
-                        .cuvenFont(.cardTitle)
-                        .foregroundStyle(CuvenColor.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("连接后在这里查看实时速率、延迟和保护状态。数据只在本机计算，不保存，也不离开设备。")
-                        .cuvenFont(.rowDetail)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    styledButton(model)
-                        .disabled(!model.enabled)
-                        .accessibilityHint(model.enabled ? "" : (model.footnote ?? ""))
-                    if let footnote = model.footnote {
-                        Text(footnote)
-                            .cuvenFont(.reason)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityHidden(!model.enabled)
-                    }
-                }
-                .animation(reduceMotion ? Motion.reduced : Motion.standard, value: model.footnote)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func styledButton(_ model: HeroConnectModel) -> some View {
-        let button = Button {
-            model.action.run(vpn: vpn, router: router)
-        } label: {
-            label(model)
-        }
-        if model.style == .prominent {
-            button.buttonStyle(CuvenPrimaryButtonStyle(minHeight: MonitorLayout.inCardButtonHeight))
-        } else {
-            button.buttonStyle(CuvenOutlineButtonStyle(minHeight: MonitorLayout.inCardButtonHeight, text: .button))
-        }
-    }
-
-    /// The glyph sits in a fixed box and the title blur-swaps, so the button never changes size.
-    private func label(_ model: HeroConnectModel) -> some View {
-        HStack(spacing: Space.xs) {
-            StatusGlyph(model.glyph, size: min(glyphBox, MonitorLayout.cardGlyphCap),
-                        tint: model.style == .prominent ? CuvenColor.onAccent : CuvenColor.textSecondary)
-            ZStack {
-                Text(model.title)
-                    .lineLimit(2)
-                    .id(model.title)
-                    .transition(Motion.swap(reduceMotion))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .animation(reduceMotion ? Motion.reduced : Motion.standard, value: model.title)
     }
 }
 

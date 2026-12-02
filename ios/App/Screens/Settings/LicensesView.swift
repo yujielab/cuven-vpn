@@ -62,22 +62,18 @@ struct LicensesView: View {
     @State private var loading = Loading.loading
 
     var body: some View {
-        SettingsPage("开源许可") {
-            VStack(alignment: .leading, spacing: Space.m) {
-                PageLead("Cuven Solomon 使用的开源组件及其许可证。")
-                switch loading {
-                case .loading:
-                    EmptyView()
-                case .failed:
-                    Callout("许可证列表不可用。", tone: .neutral)
-                case .loaded(let components):
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        CuvenCard {
-                            ForEach(components) { component in
-                                LicenseRow(component: component)
-                            }
+        PanelPage("开源许可", description: "Cuven Solomon 使用的开源组件及其许可证。") {
+            switch loading {
+            case .loading:
+                PanelBanner("正在读取许可证列表…", glyph: .progress)
+            case .failed:
+                PanelStrip("许可证列表不可用。", tone: .neutral)
+            case .loaded(let components):
+                PanelSection(footnote: "以上组件编入 Cuven Solomon 隧道扩展。仅用于构建的工具（如 golang.org/x/tools）未包含在应用中。WireGuard® 是 Jason A. Donenfeld 的注册商标。") {
+                    PanelCard {
+                        ForEach(components) { component in
+                            LicenseRow(component: component)
                         }
-                        SettingsFootnote("以上组件编入 Cuven Solomon 隧道扩展。仅用于构建的工具（如 golang.org/x/tools）未包含在应用中。WireGuard® 是 Jason A. Donenfeld 的注册商标。")
                     }
                 }
             }
@@ -98,47 +94,33 @@ private struct LicenseRow: View {
 
     var body: some View {
         NavigationLink(value: SettingsRoute.license(component.module)) {
-            HStack(alignment: .center, spacing: Layout.controlGap) {
-                VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
+            HStack(alignment: .center, spacing: PanelMetrics.controlGap) {
+                VStack(alignment: .leading, spacing: PanelMetrics.rowTextSpacing) {
                     Text(component.name)
-                        .cuvenFont(.rowTitle, color: CuvenColor.textPrimary)
+                        .font(.body)
+                        .foregroundStyle(CuvenColor.panelText)
                         .fixedSize(horizontal: false, vertical: true)
                     if component.module != component.name.lowercased() {
                         Text(component.module)
                             .font(.caption.monospaced())
-                            .foregroundStyle(CuvenColor.textTertiary)
+                            .foregroundStyle(CuvenColor.panelTextTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    LicenseChips(component: component)
-                        .padding(.top, Layout.chipTopGap - Layout.rowTextSpacing)
+                    Text("\(component.version) · \(component.licenseTitle)")
+                        .font(.subheadline)
+                        .foregroundStyle(CuvenColor.panelTextSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                CuvenChevron()
+                PanelRowChevron(kind: .push)
             }
-            .padding(.vertical, Layout.rowPaddingV)
-            .frame(maxWidth: .infinity, minHeight: Layout.rowMinHeight, alignment: .leading)
-            .cuvenCardRow()
+            .padding(.vertical, PanelMetrics.rowPaddingDouble)
+            .frame(maxWidth: .infinity, minHeight: PanelMetrics.rowMinHeight, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .panelRow()
         }
-        .buttonStyle(CuvenRowButtonStyle())
-    }
-}
-
-/// Version and license chips; they wrap under each other when the row is narrow.
-private struct LicenseChips: View {
-    let component: OpenSourceLicenseList.Component
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.xs) {
-                ValueChip(component.version)
-                ValueChip(component.licenseTitle)
-            }
-            VStack(alignment: .leading, spacing: Space.xs) {
-                ValueChip(component.version)
-                ValueChip(component.licenseTitle)
-            }
-        }
+        .buttonStyle(PanelRowButtonStyle())
     }
 }
 
@@ -150,24 +132,23 @@ struct LicenseDetailView: View {
     @State private var failed = false
 
     var body: some View {
-        SettingsPage(component?.name ?? Self.lastElement(module)) {
+        PanelPage(component?.name ?? Self.lastElement(module),
+                  description: component.map { "\($0.version) · \($0.licenseTitle)" }) {
             if let component {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    Text(component.module)
-                        .font(.subheadline.monospaced())
-                        .foregroundStyle(CuvenColor.textSecondary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    LicenseChips(component: component)
-                }
+                Text(component.module)
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, PanelMetrics.cardPadding)
                 ForEach(component.files, id: \.name) { file in
-                    CardSection(file.name) {
-                        CuvenCard {
+                    PanelSection(file.name) {
+                        PanelCard(.content) {
                             // Reflowed prose reads better proportional than in the monospaced
                             // face the hard-wrapped original needed.
                             Text(LicenseText.reflowed(file.text))
                                 .font(.footnote)
-                                .foregroundStyle(CuvenColor.textPrimary)
+                                .foregroundStyle(CuvenColor.panelText)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,7 +156,7 @@ struct LicenseDetailView: View {
                     }
                 }
             } else if failed {
-                Callout("许可证列表不可用。", tone: .neutral)
+                PanelStrip("许可证列表不可用。", tone: .neutral)
             }
         }
         .task {
