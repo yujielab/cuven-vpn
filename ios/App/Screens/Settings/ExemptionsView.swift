@@ -1,49 +1,53 @@
 import SwiftUI
 
-/// 设置 › 隐私与流量 › 例外网络 (DESIGN6-capture §11.3): the master switch, the rules link and what an
-/// exemption means. Not part of the VPN draft: nothing here needs the SaveBar, and a QR code never
-/// locks it. In 高安全模式 the switch is off and disabled, and the rules stay but do nothing.
+/// 设置 › 隐私与流量 › 例外网络 (DESIGN6-capture §11.3, SPEC11 §2.2): the master switch, the rules
+/// (R5 letter-tile rows, 「+N 条更多」), 自动采集 and what an exemption means. Not part of the VPN
+/// draft: nothing here needs the floating bar, and a QR code never locks it. In 高安全模式 the
+/// switch is off and disabled, and the rules stay but do nothing.
 struct ExemptionsView: View {
     @EnvironmentObject private var vpn: VPNController
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var capture = ExemptionCapture.shared
 
     /// Confirmation before a switch change restarts the running tunnel.
     @State private var confirmsRestart: Bool?
 
+    /// Rules shown before 「+N 条更多」.
+    private static let previewCount = 3
+
     var body: some View {
-        SettingsPage("例外网络") {
-            PageLead("例外网络里的网站和应用不经过 VPN，直接连接。适合在 VPN 下无法使用的银行、支付或本地服务。")
-            callouts
-            CardSection {
-                CuvenCard {
-                    SettingToggleRow(
-                        "例外网络",
-                        description: "开启后，规则里的域名直接连接；其他流量照常经过 VPN。",
-                        isOn: switchBinding,
-                        reason: vpn.exemptionsSwitchBlockReason
-                    )
-                    .disabled(vpn.exemptionsSwitchBlockReason != nil || vpn.exemptionsUpdating)
-                    SettingLinkRow(
-                        "例外规则",
-                        description: rulesDescription,
-                        chip: ValueChip(vpn.exemptions.rules.isEmpty ? "无" : "\(vpn.exemptions.rules.count) 条",
-                                        tone: vpn.exemptions.rules.isEmpty ? .off : .neutral),
-                        value: SettingsRoute.exemptionRules
-                    )
-                }
+        PanelPage("例外网络", description: "这些网站和应用不经过 VPN，直接连接。") {
+            banners
+        } content: {
+            PanelCard {
+                PanelToggleRow(
+                    "例外网络",
+                    description: "开启后，规则里的域名直接连接；其他流量照常经过 VPN",
+                    isOn: switchBinding,
+                    lock: vpn.exemptionsUpdating ? .busy : .none,
+                    disabledReason: vpn.exemptionsSwitchBlockReason
+                )
             }
+            rulesSection
             captureSection
-            CardSection("须知") {
-                CuvenCard {
+            PanelSection("须知") {
+                PanelCard {
                     ForEach(Self.facts, id: \.self) { fact in
-                        CardNoteRow(fact)
+                        Text(fact)
+                            .font(.subheadline)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, PanelMetrics.rowPaddingSingle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .panelRow()
                     }
                 }
             }
         }
-        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.exemptionsNotice)
-        .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: vpn.exemptionsDeliveryDeferred)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: vpn.exemptionsNotice)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: vpn.exemptionsDeliveryDeferred)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: capture.phase)
         .alert(
             confirmsRestart == true ? "开启例外网络？" : "关闭例外网络？",
             isPresented: Binding(get: { confirmsRestart != nil }, set: { if !$0 { confirmsRestart = nil } })
@@ -59,47 +63,118 @@ struct ExemptionsView: View {
         }
     }
 
-    @ObservedObject private var capture = ExemptionCapture.shared
+    // MARK: Banners
 
-    /// 自动采集 (DESIGN6-capture §11.3): start a capture, use the app or site that fails over the VPN, then stop;
-    /// the cleaned names come up for review.
+    @ViewBuilder
+    private var banners: some View {
+        if vpn.exemptionsDeliveryDeferred {
+            ExemptionsDeferredCallout()
+                .transition(.opacity)
+        }
+        if let notice = vpn.exemptionsNotice {
+            PanelStrip(notice, tone: .neutral, actionTitle: "知道了") {
+                vpn.dismissExemptionsNotice()
+            }
+            .transition(.opacity)
+        }
+        if !vpn.exemptionsAllowed {
+            PanelBanner("高安全模式下例外网络不生效：所有流量都必须经过 VPN。规则会保留，离开高安全模式后可以重新开启。",
+                        glyph: .symbol("lock.fill"))
+        } else if vpn.exemptions.enabled && vpn.exemptions.rules.isEmpty {
+            PanelStrip("还没有规则。添加规则后，规则里的域名才会直接连接。", tone: .accent, systemImage: "plus.circle")
+        }
+    }
+
+    // MARK: Rules (R5)
+
+    private var rulesSection: some View {
+        let rules = vpn.exemptions.rules
+        return VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
+            PanelSectionLabel("例外规则") {
+                if !rules.isEmpty {
+                    Text("\(rules.count) 条")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(CuvenColor.panelTextSecondary)
+                }
+            }
+            PanelCard {
+                if rules.isEmpty {
+                    PanelLinkRow("添加规则", description: "添加、修改或删除直接连接的域名", route: SettingsRoute.exemptionRules)
+                } else {
+                    ForEach(rules.prefix(Self.previewCount)) { rule in
+                        NavigationLink(value: SettingsRoute.exemptionRules) {
+                            IconTileRow(rule.domain, subtitle: ExemptionCopy.scope(rule),
+                                        tile: .letter(LetterTile.letter(for: rule.domain))) {
+                                PanelRowChevron(kind: .push)
+                            }
+                        }
+                        .buttonStyle(PanelRowButtonStyle())
+                        .accessibilityHint("管理例外规则")
+                    }
+                    NavigationLink(value: SettingsRoute.exemptionRules) {
+                        PanelMoreRow(text: rules.count > Self.previewCount
+                            ? "+\(rules.count - Self.previewCount) 条更多"
+                            : "管理规则")
+                    }
+                    .buttonStyle(PanelRowButtonStyle())
+                }
+            }
+        }
+    }
+
+    // MARK: 自动采集 (DESIGN6-capture §11.3)
+
+    /// Start a capture, use the app or site that fails over the VPN, then stop; the cleaned
+    /// names come up for review.
     private var captureSection: some View {
-        CardSection("自动采集") {
-            CuvenCard {
+        PanelSection("自动采集") {
+            PanelCard(.content) {
                 VStack(alignment: .leading, spacing: Space.s) {
                     Text(captureText)
-                        .cuvenFont(.rowDetail)
+                        .font(.subheadline)
+                        .foregroundStyle(CuvenColor.panelTextSecondary)
+                        .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                     if case .failed(let text) = capture.phase {
                         if text == ExemptionCapture.signatureText {
-                            Callout(text, tone: .warning, actionTitle: "查看诊断") {
+                            PanelStrip(text, tone: .warning, actionTitle: "查看诊断") {
                                 capture.dismissFailure()
-                                router.open(.diagnostics)
+                                router.openDiagnostics()
                             }
                         } else {
-                            Callout(text, tone: .warning, actionTitle: "知道了") { capture.dismissFailure() }
+                            PanelStrip(text, tone: .warning, actionTitle: "知道了") { capture.dismissFailure() }
                         }
                     }
                     HStack(spacing: Space.s) {
                         if capture.capturing {
-                            Button("停止采集") { Task { await capture.stop(vpn) } }
-                                .buttonStyle(CuvenPrimaryButtonStyle())
-                                .disabled(capture.phase != .capturing)
+                            Button {
+                                Task { await capture.stop(vpn) }
+                            } label: {
+                                PanelPillLabel("停止采集", systemImage: "stop.fill")
+                            }
+                            .buttonStyle(PanelButtonStyle(kind: .primary))
+                            .disabled(capture.phase != .capturing)
                             Button("取消") { Task { await capture.cancel(vpn) } }
-                                .buttonStyle(CuvenOutlineButtonStyle())
+                                .buttonStyle(PanelButtonStyle(kind: .secondary))
                         } else {
-                            Button("开始采集") { Task { await capture.start(vpn) } }
-                                .buttonStyle(CuvenPrimaryButtonStyle())
-                                .disabled(capture.startBlockReason(vpn) != nil)
+                            Button {
+                                Task { await capture.start(vpn) }
+                            } label: {
+                                PanelPillLabel("开始采集", systemImage: "dot.radiowaves.left.and.right")
+                            }
+                            .buttonStyle(PanelButtonStyle(kind: .primary))
+                            .disabled(capture.startBlockReason(vpn) != nil)
                         }
                     }
+                    .padding(.top, Space.xxs)
                     if !capture.capturing, let reason = capture.startBlockReason(vpn) {
                         Text(reason)
-                            .cuvenFont(.reason)
+                            .font(.footnote)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.vertical, Layout.rowPaddingV)
-                .cuvenCardRow()
             }
         }
     }
@@ -116,35 +191,7 @@ struct ExemptionsView: View {
         }
     }
 
-    @ViewBuilder
-    private var callouts: some View {
-        if vpn.exemptionsDeliveryDeferred {
-            ExemptionsDeferredCallout()
-                .transition(Motion.insert(reduceMotion))
-        }
-        if let notice = vpn.exemptionsNotice {
-            Callout(notice, tone: .neutral, systemImage: "info.circle", actionTitle: "知道了") {
-                vpn.dismissExemptionsNotice()
-            }
-            .transition(Motion.insert(reduceMotion))
-        }
-        if !vpn.exemptionsAllowed {
-            Callout(
-                "高安全模式下例外网络不生效：所有流量都必须经过 VPN。规则会保留，离开高安全模式后可以重新开启。",
-                tone: .neutral, systemImage: "lock"
-            )
-        } else if vpn.exemptions.enabled && vpn.exemptions.rules.isEmpty {
-            Callout("还没有规则。添加规则后，规则里的域名才会直接连接。", tone: .accent, systemImage: "plus.circle")
-        }
-    }
-
-    private var rulesDescription: String {
-        if vpn.exemptions.rules.isEmpty {
-            return "添加、修改或删除直接连接的域名。"
-        }
-        let shown = vpn.exemptions.rules.prefix(3).map(\.domain).joined(separator: "、")
-        return vpn.exemptions.rules.count > 3 ? "\(shown) 等" : shown
-    }
+    // MARK: Switch
 
     private var switchBinding: Binding<Bool> {
         Binding(
@@ -177,12 +224,12 @@ struct ExemptionsDeferredCallout: View {
 
     var body: some View {
         if SigningState.shared.blocksMessages {
-            Callout(VPNController.exemptionsDeferredNotice, tone: .warning, detail: "当前签名不允许应用与隧道扩展通信。",
-                    actionTitle: "查看诊断") {
-                router.open(.diagnostics)
+            PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning,
+                       detail: "当前签名不允许应用与隧道扩展通信。", actionTitle: "查看诊断") {
+                router.openDiagnostics()
             }
         } else {
-            Callout(VPNController.exemptionsDeferredNotice, tone: .warning, actionTitle: "知道了") {
+            PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning, actionTitle: "知道了") {
                 vpn.dismissExemptionsDeferral()
             }
         }

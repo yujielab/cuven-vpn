@@ -52,10 +52,33 @@ struct NotificationSettingsView: View {
     private static let masterOffHint = "先开启「状态通知」。"
 
     var body: some View {
-        SettingsPage("通知") {
-            masterSection
-            kindsSection
-            lockScreenSection
+        PanelPage("通知", description: "连接出现问题时提醒你，即使应用没有打开。") {
+            systemBanner
+        } content: {
+            PanelCard {
+                PanelToggleRow(
+                    "状态通知",
+                    description: "即使 Cuven Solomon 没有打开，也会在连接出现问题时提醒你。",
+                    isOn: masterBinding,
+                    lock: updating ? .busy : .none
+                )
+            }
+            PanelSection("提醒类型", footnote: "同一时间只保留一条 Cuven Solomon 状态通知，状态变化时原地更新，连接恢复后自动清除。短暂中断不会提醒，频繁中断时后续更新改为静默。") {
+                PanelCard {
+                    ForEach(Array(Self.kinds.enumerated()), id: \.element.kind) { index, item in
+                        kindRow(item, index: index)
+                    }
+                }
+            }
+            PanelSection("锁屏与隐私", footnote: "通知由本机的隧道扩展生成，不经过推送服务或任何服务器，内容不含服务器地址、名称或密钥。") {
+                PanelCard {
+                    systemSettingRow("锁屏预览", description: "建议选「解锁时」：锁屏只显示「状态有更新」。", value: previewsTitle)
+                    if system.timeSensitive != .notSupported {
+                        systemSettingRow("时间敏感通知", description: "断开后流量不经 VPN 时，可在专注模式下仍然提醒。",
+                                         value: system.timeSensitive == .enabled ? "开" : "关")
+                    }
+                }
+            }
         }
         .task { await vpn.refreshNotificationSettings() }
         .onChange(of: scenePhase) { _, phase in
@@ -86,129 +109,62 @@ struct NotificationSettingsView: View {
     private var enabled: Bool { vpn.notificationPreferences.enabled }
     private var denied: Bool { system.authorization == .denied }
 
-    // MARK: Sections
+    // MARK: Banners
 
-    private var masterSection: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            CuvenCard {
-                SettingToggleRow(
-                    "状态通知",
-                    description: "即使 Cuven Solomon 没有打开，也会在连接出现问题时提醒你。",
-                    isOn: masterBinding
-                )
-                .disabled(updating)
-            }
-            if denied {
-                Callout("通知已在系统设置中关闭。打开后，Cuven Solomon 会按下面的设置提醒你。",
-                        tone: .warning, systemImage: "bell.slash",
-                        actionTitle: "打开系统设置", action: openNotificationSettings)
-            } else if enabled && system.canPost && system.allLocationsOff {
-                Callout("iOS 设置中关闭了 Cuven Solomon 通知的所有显示位置。",
-                        tone: .warning, systemImage: "bell.slash",
-                        actionTitle: "打开系统设置", action: openNotificationSettings)
-            }
-        }
-    }
-
-    private var kindsSection: some View {
-        CardSection("提醒类型") {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                CuvenCard {
-                    ForEach(Array(Self.kinds.enumerated()), id: \.element.kind) { index, item in
-                        kindRow(item, index: index)
-                    }
-                }
-                SettingsFootnote("同一时间只保留一条 Cuven Solomon 状态通知，状态变化时原地更新，连接恢复后自动清除。短暂中断不会提醒，频繁中断时后续更新改为静默。")
-            }
-        }
-    }
-
-    private var lockScreenSection: some View {
-        CardSection("锁屏与隐私") {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                CuvenCard {
-                    systemSettingRow(
-                        "锁屏预览",
-                        description: "建议选「解锁时」：锁屏只显示「状态有更新」。",
-                        chip: ValueChip(previewsTitle)
-                    )
-                    if system.timeSensitive != .notSupported {
-                        systemSettingRow(
-                            "时间敏感通知",
-                            description: "断开后流量不经 VPN 时，可在专注模式下仍然提醒。",
-                            chip: system.timeSensitive == .enabled ? ValueChip("开") : ValueChip("关", tone: .off)
-                        )
-                    }
-                }
-                SettingsFootnote("通知由本机的隧道扩展生成，不经过推送服务或任何服务器，内容不含服务器地址、名称或密钥。")
-            }
+    @ViewBuilder
+    private var systemBanner: some View {
+        if denied {
+            PanelStrip("通知已在系统设置中关闭。打开后，Cuven Solomon 会按下面的设置提醒你。",
+                       tone: .warning, systemImage: "bell.slash",
+                       actionTitle: "打开系统设置", action: openNotificationSettings)
+        } else if enabled && system.canPost && system.allLocationsOff {
+            PanelStrip("iOS 设置中关闭了 Cuven Solomon 通知的所有显示位置。",
+                       tone: .warning, systemImage: "bell.slash",
+                       actionTitle: "打开系统设置", action: openNotificationSettings)
         }
     }
 
     // MARK: Rows
 
-    @ViewBuilder
+    /// The glyph in the 28 pt icon column, then title and description on the text keyline, and
+    /// the switch. The glyphs draw themselves with a small stagger, as a grid (BRIEF-UI addendum 3).
     private func kindRow(_ item: KindItem, index: Int) -> some View {
-        if denied {
-            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                kindLabel(item, index: index, active: false)
+        let active = enabled && !denied
+        return HStack(alignment: .center, spacing: PanelMetrics.controlGap) {
+            HStack(alignment: .firstTextBaseline, spacing: PanelMetrics.iconGap) {
+                StatusGlyph(item.glyph, size: min(glyphSize, Layout.iconGlyphCap), tint: CuvenColor.panelTextSecondary,
+                            drawDelay: Double(index) * GlyphTiming.stagger)
+                    .frame(width: PanelMetrics.iconColumn)
+                    .cuvenCenterOnFirstLine(of: .body)
+                PanelRowText(title: item.title, description: item.detail, hidesTextFromAccessibility: !denied)
+            }
+            .opacity(active ? 1 : 0.45)
+            if denied {
                 Text("已在系统设置中关闭")
-                    .cuvenFont(.caption)
+                    .font(.footnote)
+                    .foregroundStyle(CuvenColor.panelTextTertiary)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Toggle(isOn: kindBinding(item.kind)) { Text(item.title) }
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(CuvenColor.panelToggle)
+                    .disabled(!enabled || updating)
+                    .accessibilityHint(enabled ? item.detail : Self.masterOffHint)
             }
-            .padding(.vertical, Layout.rowPaddingV)
-            .frame(maxWidth: .infinity, minHeight: Layout.rowMinHeight, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .cuvenCardRow(separatorInset: Keyline.textAfterIcon)
-        } else {
-            Toggle(isOn: kindBinding(item.kind)) {
-                kindLabel(item, index: index, active: enabled)
-            }
-            .toggleStyle(.switch)
-            .tint(CuvenColor.accent)
-            .disabled(!enabled || updating)
-            .padding(.vertical, Layout.rowPaddingV)
-            .frame(maxWidth: .infinity, minHeight: Layout.rowMinHeight, alignment: .leading)
-            .accessibilityHint(enabled ? String() : Self.masterOffHint)
-            .cuvenCardRow(separatorInset: Keyline.textAfterIcon)
         }
-    }
-
-    /// The glyph in the icon column, then title and description on the text-after-icon keyline.
-    /// The glyphs draw themselves with a small stagger, as a grid (BRIEF-UI addendum 3).
-    private func kindLabel(_ item: KindItem, index: Int, active: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Keyline.iconGap) {
-            StatusGlyph(item.glyph, size: min(glyphSize, Layout.iconGlyphCap), tint: CuvenColor.textSecondary,
-                        drawDelay: Double(index) * GlyphTiming.stagger)
-                .cuvenIconColumn()
-                .cuvenCenterOnFirstLine(of: .body)
-            VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
-                Text(item.title)
-                    .cuvenFont(.rowTitle, color: CuvenColor.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(item.detail)
-                    .cuvenFont(.rowDetail)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .opacity(active ? 1 : 0.45)
+        .padding(.vertical, PanelMetrics.rowPaddingDouble)
+        .frame(maxWidth: .infinity, minHeight: PanelMetrics.rowMinHeight, alignment: .leading)
+        .accessibilityElement(children: denied ? .combine : .contain)
+        .panelRow(leadingInset: PanelMetrics.textAfterIcon)
     }
 
     /// A row that shows an iOS setting and opens Cuven Solomon's page in iOS Settings.
-    private func systemSettingRow(_ title: String, description: String, chip: ValueChip) -> some View {
-        Button(action: openNotificationSettings) {
-            SettingRow(title, description: description, chip: chip) {
-                Image(systemName: "arrow.up.forward")
-                    .font(.footnote.weight(.semibold))
-                    .imageScale(.small)
-                    .foregroundStyle(CuvenColor.textTertiary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .buttonStyle(CuvenRowButtonStyle())
-        .accessibilityHint("在 iOS 设置中打开 Cuven Solomon 的通知设置。")
+    private func systemSettingRow(_ title: String, description: String, value: String) -> some View {
+        PanelButtonRow(title, description: description, value: value, chevron: .external,
+                       action: openNotificationSettings)
+            .accessibilityHint("在 iOS 设置中打开 Cuven Solomon 的通知设置。")
     }
 
     private var previewsTitle: String {
