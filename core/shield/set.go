@@ -131,3 +131,14 @@ func (s *Set) lookup(name []byte) match {
 	}
 	return m
 }
+
+// Classify reports what the set says about a normalized name, without a session's pause or 放行: listed (a catalogue
+// suffix covers it and no never-block one does), cloaked (it lies in a CNAME-cloaking target zone) and the service.
+// The module cases use it.
+func (s *Set) Classify(name []byte) (listed, cloaked bool, service uint16) {
+	m := s.lookup(name)
+	if m.never {
+		return false, false, 0
+	}
+	return m.listed, m.cloak, m.service
+}
