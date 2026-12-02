@@ -62,6 +62,7 @@ var (
 
 // NewBypass starts the exemption layer from configJSON (see bypassConfig). It has no rules until SetRules.
 func NewBypass(configJSON string) (*Bypass, error) {
+	quiet()
 	var config bypassConfig
 	if len(configJSON) > 16<<10 || json.Unmarshal([]byte(configJSON), &config) != nil {
 		return nil, errBypassConfig
@@ -100,12 +101,14 @@ func NewBypass(configJSON string) (*Bypass, error) {
 // {"v":1,"op":"start"|"status"|"stop"|"result"|"discard","id":"…"}. The reply is always JSON. Captured names
 // stay in memory until discard, 10 minutes after stop, or the end of the session.
 func (b *Bypass) Capture(requestJSON string) string {
+	quiet()
 	return b.recorder.Handle(requestJSON)
 }
 
 // SetRules applies the app's exemption settings JSON. Settings that are switched off clear the rules. Invalid
 // rules are dropped (RuleCount tells how many are in effect); malformed JSON is an error and changes nothing.
 func (b *Bypass) SetRules(settingsJSON string) error {
+	quiet()
 	var settings exemptionSettings
 	if len(settingsJSON) > 64<<10 || json.Unmarshal([]byte(settingsJSON), &settings) != nil || settings.V != 1 {
 		return errBypassSettings
@@ -119,16 +122,26 @@ func (b *Bypass) SetRules(settingsJSON string) error {
 }
 
 // RuleCount returns how many rules are in effect.
-func (b *Bypass) RuleCount() int64 { return int64(b.director.Stats().Rules) }
+func (b *Bypass) RuleCount() int64 {
+	quiet()
+	return int64(b.director.Stats().Rules)
+}
 
 // Revision returns the revision of the settings in effect.
-func (b *Bypass) Revision() int64 { return b.director.Revision() }
+func (b *Bypass) Revision() int64 {
+	quiet()
+	return b.director.Revision()
+}
 
 // HasRules reports whether any rule is in effect.
-func (b *Bypass) HasRules() bool { return b.director.HasRules() }
+func (b *Bypass) HasRules() bool {
+	quiet()
+	return b.director.HasRules()
+}
 
 // Attach makes e carry the non-exempt packets. Detach (or Attach with a stopped engine) blocks them instead.
 func (b *Bypass) Attach(e *Engine) {
+	quiet()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.engine != nil && b.engine != e {
@@ -160,17 +173,22 @@ func (b *Bypass) Attach(e *Engine) {
 }
 
 // Detach blocks non-exempt packets (reconnecting, fail-closed); exempt names keep working.
-func (b *Bypass) Detach() { b.Attach(nil) }
+func (b *Bypass) Detach() {
+	quiet()
+	b.Attach(nil)
+}
 
 // NetworkChanged records the physical path for the direct flows, with the arguments of Engine.NetworkChanged and
 // the identity SetNetworkIdentity set last.
 func (b *Bypass) NetworkChanged(available bool, interfaceName string, interfaceIndex, interfaceType, flags int64) {
+	quiet()
 	recordHint(available, interfaceName, interfaceIndex, interfaceType, flags)
 }
 
 // WriteBatch takes the system's packets in the engine's batch format. It returns an error for a malformed batch,
 // or when the attached engine fails (the caller then reconnects, as with Engine.WriteBatch).
 func (b *Bypass) WriteBatch(batch []byte) error {
+	quiet()
 	var packets [maxBatchPackets][]byte
 	count, err := decodeBatch(batch, b.mtu, &packets)
 	if err != nil {
@@ -182,6 +200,7 @@ func (b *Bypass) WriteBatch(batch []byte) error {
 // ReadBatch blocks for the layer's next packets for the system (DNS answers, direct flows) and returns up to 64 in
 // the batch format. It returns an error once the layer is closed.
 func (b *Bypass) ReadBatch() ([]byte, error) {
+	quiet()
 	first, err := b.director.ReadPacket(context.Background())
 	if err != nil {
 		return nil, errBypassClosed
@@ -201,6 +220,7 @@ func (b *Bypass) ReadBatch() ([]byte, error) {
 
 // StatsJSON returns the layer's counters as JSON; they never contain a name or an address.
 func (b *Bypass) StatsJSON() string {
+	quiet()
 	data, err := json.Marshal(b.director.Stats())
 	if err != nil {
 		return "{}"
@@ -210,6 +230,7 @@ func (b *Bypass) StatsJSON() string {
 
 // Close ends every direct flow and stops the layer. ReadBatch then returns an error.
 func (b *Bypass) Close() {
+	quiet()
 	b.Attach(nil)
 	b.director.SetTap(nil)
 	b.recorder.Close()
