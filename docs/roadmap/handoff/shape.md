@@ -39,3 +39,23 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
   rule (show the flag row under the field before saving) and for each saved rule in the list (same risk chips as the
   capture review). Flags only advise: saving stays allowed.
 - `core/internal/namefeat` is shared plumbing for `domain-risk` and the shield; no UI.
+
+## U2 models (W4): result recorded, rules-only
+
+- `cmd/cuven-names-train` (namefeat.OfLabel → tinynn sparse, 16 hidden, union with today's rule; thresholds chosen on
+  validation only). Held out (Majestic split seed 1, 177,143 test labels; 10,000 synthetic-val labels from
+  cuven-exempt-train's existing generators):
+  - today's rule: false flags 0.67 % (1,179), synthetic recall 0.912 ± 0.006 (syllables 0.624);
+  - candidate + rule: false flags 0.71 % (1,250), synthetic recall 0.955 ± 0.004 (syllables 0.825, no generator worse).
+- Verdict by rule R: **does not ship** (false flags above today's beyond the interval). U2 stays rules-only for W4.
+- A future round needs a fresh, untouched test split (a later Majestic snapshot, or eval5's real families) and a
+  threshold rule registered before the run. eval5, `.cn` and curated bank sets were not run here.
+
+## Ledger figures for REGISTRY §1.7 (lead copies)
+
+- CPU, D12: U1 TargetSize 54 ns per envelope (draw + channel), U10 meter 19 ns per envelope (linux/amd64 Xeon); U7
+  release 0.5 µs per packet (EXP, 强 only).
+- Relay, U6: 54 ns per envelope single session; 115 ns/op with 4 sessions contending on the shared Tables mutex
+  (4 cores) ≈ 0.1 % of a core per 100 Mbit/s (line: 3 %). Per-session state 56 B (Policy) + 56 B (rate gate).
+- Memory, D12: U1 tables 1.1 KiB file, U10 meter ≈ 2.5 KB per direction; tinynn load 0.08 ms typical, 2.8 ms for a
+  cap-size trackerflow file.
