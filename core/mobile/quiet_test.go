@@ -49,6 +49,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 			engine.CheckConnection()
 		},
 		"Engine.Stats":       func() { engine.Stats() },
+		"ReadMemory":         func() { ReadMemory() },
 		"SetNetworkIdentity": func() { SetNetworkIdentity("") },
 
 		"NewBypass":             func() { _, _ = NewBypass("not json") },

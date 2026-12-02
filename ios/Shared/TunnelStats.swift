@@ -1,9 +1,10 @@
 import Foundation
 
 /// The traffic monitor's view of the running tunnel, read with `cuven.stats.v1`. It carries no
-/// address, host name, key or flow detail, and neither side logs it. Neither side stores it either,
-/// except when iOS refuses the app's provider messages: then the extension passes it to 监控 as a
-/// sealed keychain item (Mailbox.swift), only while 监控 asks, deleted after reading and at stop.
+/// address, host name, key or flow detail (the extension's memory figures are numbers too), and
+/// neither side logs it. Neither side stores it either, except when iOS refuses the app's provider
+/// messages: then the extension passes it to 监控 as a sealed keychain item (Mailbox.swift), only
+/// while 监控 asks, deleted after reading and at stop.
 struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     static let message = "cuven.stats.v1"
     static var messageData: Data { Data(message.utf8) }
@@ -31,8 +32,13 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         var systemServices: Bool
         var blockLAN: Bool
         var strictInbound: Bool
-        /// "https" | "tunnel"
+        /// "https" | "tunnel": "https" only while iOS itself encrypts the system's DNS (`dnsPath`
+        /// os-doh). Before the first network settings are installed, what the start installs.
         var dns: String
+        /// How the system's DNS leaves the device, from the settings the extension installed: a
+        /// `TunnelDNSPath` raw value, "os-doh" | "core-plain" | "plain" (DESIGN13 adds "core-doh" and
+        /// "core-dot", so the app reads it as a string). nil from an extension that predates it.
+        var dnsPath: String?
         /// "required" | "negotiated" | "classical" | "notApplicable" | "unknown"
         var postQuantum: String
         /// The effective `ObfuscationLevel` raw value: "off" | "balanced" | "strong". Strong runs
@@ -79,9 +85,136 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     var migrations: Int64?
     /// Swaps from HTTPS/3 to the TCP carrier.
     var carrierFallbacks: Int64?
+    /// The extension's memory when the reply was made; nil from an extension that predates it, or
+    /// when neither the system nor the core reported a figure.
+    var memory: Memory?
+
+    /// The extension's memory for 诊断 › 扩展资源 and the ROADMAP16 §1.7 ledgers, in bytes. Numbers
+    /// only. A value is nil when the system or the core did not report it.
+    struct Memory: Codable, Equatable, Sendable {
+        /// `phys_footprint`: what iOS counts against the extension's memory limit (the dirty and
+        /// compressed memory of the whole process: the Go core, Swift and the system's frameworks).
+        var footprint: Int64?
+        /// The highest footprint since the extension process started (the kernel's ledger peak, so
+        /// it also catches spikes between replies); never below `footprint`.
+        var peak: Int64?
+        /// How much more the extension may use before iOS ends it for memory; nil when the system
+        /// names no limit.
+        var available: Int64?
+        /// The Go core's heap that its last garbage collection found live (`ReadMemory` in
+        /// core/mobile); 0 before the first collection.
+        var goHeap: Int64?
+
+        /// ROADMAP16 §1.7 (core/REGISTRY.md ledgers): the extension's footprint stays at or below
+        /// 40 MiB (p99), and the live Go heap at or below 24 MiB.
+        static let footprintCeiling: Int64 = 40 << 20
+        static let goHeapCeiling: Int64 = 24 << 20
+    }
 
     var phaseValue: Phase? { Phase(rawValue: phase) }
     var transportValue: VPNTransport? { VPNTransport(rawValue: transport) }
+}
+
+extension TunnelStatsSnapshot.Protection {
+    /// nil for a value this version does not know, or from an extension that predates it.
+    var dnsPathValue: TunnelDNSPath? { dnsPath.flatMap(TunnelDNSPath.init(rawValue:)) }
+}
+
+// MARK: - DNS as installed (extension side)
+
+/// How the system's DNS queries leave the device while the tunnel runs, as the extension installed
+/// it (DESIGN13 §3.4 `dnsPath`; its resolver stages add core-doh and core-dot).
+enum TunnelDNSPath: String, Codable, Equatable, Sendable, CaseIterable {
+    /// iOS sends DNS over HTTPS to the profile's resolver (`NEDNSOverHTTPSSettings`), inside the
+    /// tunnel: neither the network nor the server reads the names.
+    case osDoH = "os-doh"
+    /// The system asks the 例外网络 layer's resolver in the extension. It resolves exempt names
+    /// outside the tunnel and forwards every other query as plain DNS, inside the tunnel, to the
+    /// profile's first IPv4 DNS server; after the server it travels in clear.
+    case corePlain = "core-plain"
+    /// The system sends plain DNS to the profile's DNS servers, inside the tunnel; after the server
+    /// it travels in clear.
+    case plain
+
+    /// `Protection.dns`: "https" only when iOS itself encrypts the queries.
+    var protectionDNS: String { self == .osDoH ? "https" : "tunnel" }
+}
+
+/// The DNS settings of the tunnel's network settings, decided in this one place, so the path the
+/// extension reports is the one it installed (D13-TRUTH: 智能模式 with 例外网络 installs the
+/// plain resolver, never DNS over HTTPS).
+enum TunnelDNSChoice: Equatable, Sendable {
+    /// The 例外网络 layer's synthetic resolver address.
+    case exemptionResolver(String)
+    /// DNS over HTTPS at `url`, bootstrapped from `servers`.
+    case https(url: URL, servers: [String])
+    /// Plain DNS to `servers`.
+    case plain(servers: [String])
+
+    /// The 例外网络 resolver whenever the session has one, because it must see every query; else
+    /// DNS over HTTPS when the plan has a URL (高安全模式 and 智能模式); else plain DNS.
+    init(resolver: String?, dohURL: URL?, servers: [String]) {
+        if let resolver {
+            self = .exemptionResolver(resolver)
+        } else if let dohURL {
+            self = .https(url: dohURL, servers: servers)
+        } else {
+            self = .plain(servers: servers)
+        }
+    }
+
+    init(plan: TunnelNetworkPlan, resolver: String?) {
+        self.init(resolver: resolver, dohURL: plan.dnsOverHTTPSURL, servers: plan.dnsServers)
+    }
+
+    var path: TunnelDNSPath {
+        switch self {
+        case .exemptionResolver: .corePlain
+        case .https: .osDoH
+        case .plain: .plain
+        }
+    }
+}
+
+// MARK: - Memory (extension side)
+
+/// One `task_info(TASK_VM_INFO)` reply as plain values (the call is in StatsBoard.swift). The kernel
+/// fills the structure up to `filledWords` 32-bit words; an older kernel fills fewer revisions, so a
+/// field counts only when it ends within them.
+struct TaskVMReading: Equatable, Sendable {
+    struct Field: Equatable, Sendable {
+        var value: Int64
+        /// 32-bit words of `task_vm_info` through the end of the field.
+        var end: UInt32
+    }
+
+    var filledWords: UInt32
+    /// `phys_footprint` (revision 1).
+    var footprint: Field
+    /// `ledger_phys_footprint_peak` (revision 3).
+    var peak: Field
+    /// `limit_bytes_remaining` (revision 4); 0 when the process has no limit.
+    var available: Field
+
+    /// The field's value when the kernel filled it and it is positive.
+    func value(_ field: Field) -> Int64? {
+        field.end <= filledWords && field.value > 0 ? field.value : nil
+    }
+}
+
+extension TunnelStatsSnapshot.Memory {
+    /// From the kernel's reply (nil when `task_info` failed) and the core's live heap (nil when not
+    /// read). nil when neither reported a figure.
+    static func make(task: TaskVMReading?, goHeapLive: Int64?) -> Self? {
+        let footprint = task.flatMap { $0.value($0.footprint) }
+        let recordedPeak = task.flatMap { $0.value($0.peak) }
+        // The ledger peak is never below the footprint; a late read must not show it so.
+        let peak = recordedPeak.map { max($0, footprint ?? 0) }
+        let available = task.flatMap { $0.value($0.available) }
+        let goHeap = goHeapLive.flatMap { $0 >= 0 ? $0 : nil }
+        guard footprint != nil || peak != nil || available != nil || goHeap != nil else { return nil }
+        return Self(footprint: footprint, peak: peak, available: available, goHeap: goHeap)
+    }
 }
 
 /// The reply to `cuven.stats.v1` when the extension has no snapshot to give, for example
@@ -247,7 +380,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var systemServices: Bool
     var blockLAN: Bool
     var strictInbound: Bool
-    var dnsOverHTTPS: Bool
+    /// The DNS the extension installed (before the first install, the one the start installs).
+    var dnsPath: TunnelDNSPath
     var requirePostQuantum: Bool
     var ipv4Tunneled: Bool
     var ipv6Tunneled: Bool
@@ -259,7 +393,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
 
 extension TunnelStatsSnapshot {
     static func make(
-        facts: TunnelStatsFacts, retired: CoreTotals, live: CoreStatsValues?, uptimeMillis: Int64
+        facts: TunnelStatsFacts, retired: CoreTotals, live: CoreStatsValues?, uptimeMillis: Int64,
+        memory: Memory? = nil
     ) -> TunnelStatsSnapshot {
         let totals = retired.adding(live)
         let carrier = live.flatMap { $0.carrier.isEmpty ? nil : $0.carrier }
@@ -310,7 +445,8 @@ extension TunnelStatsSnapshot {
                 systemServices: facts.systemServices,
                 blockLAN: facts.blockLAN,
                 strictInbound: facts.strictInbound,
-                dns: facts.dnsOverHTTPS ? "https" : "tunnel",
+                dns: facts.dnsPath.protectionDNS,
+                dnsPath: facts.dnsPath.rawValue,
                 postQuantum: postQuantum,
                 obfuscation: facts.obfuscation,
                 relayCover: facts.relayCover,
@@ -319,7 +455,8 @@ extension TunnelStatsSnapshot {
             ),
             carrierReconnects: totals.carrierReconnects,
             migrations: totals.pathMigrations,
-            carrierFallbacks: totals.carrierFallbacks
+            carrierFallbacks: totals.carrierFallbacks,
+            memory: memory
         )
     }
 }

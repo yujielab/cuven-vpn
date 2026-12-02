@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"io"
 	"math"
+	"runtime"
+	"runtime/metrics"
 	"sync"
 	"testing"
 	"time"
@@ -235,5 +237,73 @@ func TestStatsConcurrentWithStop(t *testing.T) {
 	readers.Wait()
 	if stats := engine.Stats(); stats.Carrier != "https3" || stats.WireBytesSent != 10 || stats.SmoothedRTTMillis != -1 {
 		t.Fatalf("Stats() after Stop = %+v", *stats)
+	}
+}
+
+// TestReadMemoryTracksTheLiveHeap is the memory instrument's oracle on the Go side: the figure 诊断 › 扩展资源
+// shows is the heap the collector found live, it grows by what the core keeps reachable and falls when that is
+// released, and it is there without an engine.
+func TestReadMemoryTracksTheLiveHeap(t *testing.T) {
+	// The runtime still publishes the metric, as a uint64: a renamed one would read 0 for ever.
+	found := false
+	for _, description := range metrics.All() {
+		if description.Name == liveHeapMetric {
+			found = description.Kind == metrics.KindUint64 && !description.Cumulative
+		}
+	}
+	if !found {
+		t.Fatalf("runtime/metrics has no uint64 gauge %s", liveHeapMetric)
+	}
+
+	const held = 24 << 20
+	runtime.GC()
+	before := ReadMemory()
+	if before == nil || before.GoHeapLive <= 0 {
+		t.Fatalf("ReadMemory() after a collection = %+v, want a positive live heap", before)
+	}
+	keep := make([]byte, held)
+	for i := range keep {
+		keep[i] = byte(i)
+	}
+	runtime.GC()
+	holding := ReadMemory().GoHeapLive
+	runtime.KeepAlive(keep)
+	if holding < before.GoHeapLive+held*9/10 {
+		t.Fatalf("live heap %d while holding %d bytes, want at least %d", holding, held, before.GoHeapLive+held*9/10)
+	}
+	keep = nil
+	runtime.GC()
+	if released := ReadMemory().GoHeapLive; released > holding-held*9/10 {
+		t.Fatalf("live heap %d after releasing %d bytes, was %d", released, held, holding)
+	}
+}
+
+// TestReadMemoryConcurrent reads the figures from many goroutines while others allocate, as the extension's
+// replies and mailbox queues may (under -race).
+func TestReadMemoryConcurrent(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var sink [][]byte
+			for range 200 {
+				if memory := ReadMemory(); memory == nil || memory.GoHeapLive < 0 {
+					t.Error("ReadMemory() returned nil or a negative heap")
+					return
+				}
+				sink = append(sink, make([]byte, 4096))
+			}
+			runtime.KeepAlive(sink)
+		}()
+	}
+	wg.Wait()
+}
+
+// BenchmarkReadMemory: the cost of one figure per 监控 second, off the packet path.
+func BenchmarkReadMemory(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		ReadMemory()
 	}
 }

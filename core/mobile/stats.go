@@ -3,6 +3,7 @@ package mobile
 import (
 	"crypto/tls"
 	"math"
+	"runtime/metrics"
 	"sync/atomic"
 	"time"
 
@@ -77,6 +78,33 @@ func (e *Engine) Stats() *Stats {
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	return stats
+}
+
+// Memory is the Go runtime's share of the extension's memory, for 诊断 › 扩展资源 (ROADMAP16 §1.7: live Go
+// heap ≤ 24 MiB). It belongs to the process, not to an engine, so it is read with ReadMemory and stays
+// readable between connections. Numbers only.
+type Memory struct {
+	// GoHeapLive is the heap, in bytes, that the last garbage collection found live (runtime/metrics
+	// /gc/heap/live:bytes): objects reachable at its mark phase, without the garbage allocated since. 0
+	// before the first collection.
+	GoHeapLive int64
+}
+
+// liveHeapMetric is the runtime/metrics name behind Memory.GoHeapLive.
+const liveHeapMetric = "/gc/heap/live:bytes"
+
+// ReadMemory returns the Go runtime's memory figures. It never returns nil, never blocks on the network,
+// does not stop the world (one runtime/metrics read of a value the collector keeps) and is safe to call
+// from any thread, with or without an engine.
+func ReadMemory() *Memory {
+	quiet()
+	sample := []metrics.Sample{{Name: liveHeapMetric}}
+	metrics.Read(sample)
+	memory := &Memory{}
+	if sample[0].Value.Kind() == metrics.KindUint64 {
+		memory.GoHeapLive = clamp(sample[0].Value.Uint64())
+	}
+	return memory
 }
 
 // Carrier names reported in Stats.Carrier.
