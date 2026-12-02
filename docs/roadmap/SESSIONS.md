@@ -116,6 +116,15 @@ The **lead** session integrates everything into the development branch and ships
 
 A file not listed belongs to the first track that needs it. Say so in your READY message, and the lead confirms.
 
+**Confirmed claims (lead):**
+- wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`.
+- edge: `wg/ackthin_perf_test.go`.
+- hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`.
+- shield: `mobile/shield_test.go`, `modules/kind_tracker_test.go`.
+- dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`.
+- tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings
+  that the content rules below forbid). Keep merging the development branch into yours as usual; never rewrite history.
+
 ## Session ids (for send_message)
 
 | Track | Session |

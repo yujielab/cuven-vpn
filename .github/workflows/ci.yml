@@ -57,6 +57,12 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
+      - name: Rebuild every shipped model and the built-in shaping tables, and compare them byte for byte
+        env:
+          CUVEN_SHAPER_REPRODUCE: "1"
+        run: |
+          go run ./cmd/cuven-nn verify --rebuild -all
+          go test -count=1 -run '^TestBuiltinChannelIsReproducible$' ./cmd/cuven-shaper-train
       - name: Check for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Check the shell scripts with shellcheck
@@ -345,6 +351,14 @@ jobs:
           echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  xcodegen.zip' | shasum -a 256 -c
           unzip -q xcodegen.zip
           echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Check that models and shaping tables rebuild identically on darwin/arm64
+        working-directory: core
+        env:
+          CUVEN_SHAPER_REPRODUCE: "1"
+        run: |
+          go run ./cmd/cuven-nn verify --rebuild -all
+          go test -count=1 -run '^(TestBuiltinTables|TestBuiltinDownTables|TestBuiltinChannelIsReproducible)$' \
+            ./shaping/channel/solve ./cmd/cuven-shaper-train
       - name: Generate the Xcode project
         run: |
           xcodebuild -version
