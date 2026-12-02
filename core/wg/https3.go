@@ -157,6 +157,9 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		KeepAlivePeriod:                opts.keepAlive,
 		TokenStore:                     opts.tokenStore,
 	}
+	if WireShaping() { // DESIGN14 P5a, experimental: see wireshape.go
+		quicConfig.PacketSizePolicy = cuventransport.NewWirePolicy()
+	}
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
 	// to a stock QUIC handshake; the TCP carrier remains.

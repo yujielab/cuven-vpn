@@ -17,6 +17,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
@@ -405,4 +406,15 @@ func TestHTTPS3EarlyProbeWrongKey(t *testing.T) {
 			t.Fatalf("wrong key: %v, want ErrRelayRejected", err)
 		}
 	}
+}
+
+// With wire shaping on, the HTTP/3 carrier still connects, authorizes and
+// carries the early probe, with and without the QUIC persona.
+func TestHTTPS3WireShaping(t *testing.T) {
+	SetWireShaping(true)
+	t.Cleanup(func() { SetWireShaping(false) })
+	t.Run("stock", TestHTTPS3EarlyProbe)
+	chrometls.SetQUICPersona(true)
+	t.Cleanup(func() { chrometls.SetQUICPersona(false) })
+	t.Run("persona", TestHTTPS3EarlyProbe)
 }
