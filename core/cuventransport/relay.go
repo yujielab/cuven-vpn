@@ -268,6 +268,7 @@ func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
 		r.codecs = append(r.codecs, codec)
 	}
 	r.pq = make(map[netip.AddrPort]*pqPending)
+	r.pqPerBucket = make(map[netip.Addr]int)
 	if cfg.Version < Version3 {
 		// Separate rings, so session data cannot push probe nonces out.
 		r.legacyProbes = newReplayCache(replayCapacity)
@@ -298,7 +299,14 @@ type udpRelay struct {
 	// for addresses whose next envelopes use the new session key, at most
 	// MaxPeers, each for pqPendingTTL. Memory only.
 	pq map[netip.AddrPort]*pqPending
+	// pqPerBucket counts the entries of pq per IPv4 address or IPv6 /64, at
+	// most pqPendingPerBucket each, so one source cannot fill pq.
+	pqPerBucket map[netip.Addr]int
 }
+
+// pqPendingPerBucket bounds the answered exchanges of one IP bucket. A client
+// runs one at a time; a few devices may share an address.
+const pqPendingPerBucket = 4
 
 // pqPending is one answered PQInit.
 type pqPending struct {
@@ -444,17 +452,18 @@ func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *rel
 
 // handleSessionOther handles a packet from a session's address that the
 // session's codec cannot open: the first envelope under the key of an
-// exchange answered since (the session moves to it), or, for a session on a
-// post-quantum key, an envelope under the static key it came from (a PQInit
-// of a new exchange, or a client that restarted without one: the session
-// ends and the envelope is handled as from a new address).
+// exchange answered since (the session moves to it) or, for a session on a
+// post-quantum key, a PQInit under the static key it came from (a new
+// exchange). Nothing else under the static key ends a post-quantum session:
+// static envelopes are easy to replay from another address, so a client that
+// restarts without the exchange is served once the session idles out.
 func (r *udpRelay) handleSessionOther(now time.Time, remote netip.AddrPort, peer *relayPeer, packet, dst []byte) {
 	if r.handlePending(now, remote, packet, dst) || peer.static == peer.codec ||
 		!r.trials.allow(now, remote.Addr(), 1) {
 		return
 	}
 	kind, payload, err := peer.static.OpenTo(ClientToServer, dst, packet)
-	if err != nil || kind == Cover || kind == PQAck {
+	if err != nil {
 		return
 	}
 	if kind == PQInit {
@@ -462,8 +471,6 @@ func (r *udpRelay) handleSessionOther(now time.Time, remote netip.AddrPort, peer
 		return
 	}
 	clear(payload[len(dst):])
-	r.remove(remote)
-	r.handle(now, remote, packet, dst)
 }
 
 // respondPQ answers an authentic PQInit from remote, opened by static, with a
@@ -473,23 +480,40 @@ func (r *udpRelay) handleSessionOther(now time.Time, remote netip.AddrPort, peer
 // the source's insert rate and are bounded by MaxPeers.
 func (r *udpRelay) respondPQ(now time.Time, remote netip.AddrPort, static *Codec, payload, nonce []byte) {
 	digest := sha256.Sum256(payload)
+	pending := r.pq[remote]
+	bucket := ipBucket(remote.Addr())
+	if pending == nil && (len(r.pq) >= r.cfg.MaxPeers || r.pqPerBucket[bucket] >= pqPendingPerBucket) {
+		return
+	}
 	if r.sessionProbes.contains(now, nonce) || !r.insertFresh(now, remote, nonce) {
 		return
 	}
-	pending := r.pq[remote]
 	if pending == nil || pending.init != digest || pending.static != static || !now.Before(pending.expires) {
-		if pending == nil && len(r.pq) >= r.cfg.MaxPeers {
-			return
-		}
 		ack, session, err := RespondPQ(static, payload)
 		if err != nil {
 			return
 		}
+		if pending == nil {
+			r.pqPerBucket[bucket]++
+		}
 		pending = &pqPending{init: digest, ack: ack, session: session, static: static, expires: now.Add(pqPendingTTL)}
 		r.pq[remote] = pending
 	}
-	if packet, err := static.Seal(ServerToClient, PQAck, pending.ack); err == nil {
+	// Unpadded, so the PQAck fits a 1232-byte path.
+	if packet, err := static.SealLimit(ServerToClient, PQAck, pending.ack, PQAckWire); err == nil {
 		_, _ = r.listener.WriteToUDPAddrPort(packet, remote)
+	}
+}
+
+// dropPending forgets remote's answered exchange.
+func (r *udpRelay) dropPending(remote netip.AddrPort) {
+	if _, ok := r.pq[remote]; !ok {
+		return
+	}
+	delete(r.pq, remote)
+	bucket := ipBucket(remote.Addr())
+	if r.pqPerBucket[bucket]--; r.pqPerBucket[bucket] <= 0 {
+		delete(r.pqPerBucket, bucket)
 	}
 }
 
@@ -503,7 +527,7 @@ func (r *udpRelay) handlePending(now time.Time, remote netip.AddrPort, packet, d
 		return false
 	}
 	if !now.Before(pending.expires) {
-		delete(r.pq, remote)
+		r.dropPending(remote)
 		return false
 	}
 	kind, payload, err := pending.session.OpenTo(ClientToServer, dst, packet)
@@ -517,13 +541,19 @@ func (r *udpRelay) handlePending(now time.Time, remote netip.AddrPort, packet, d
 			r.acknowledge(pending.session, payload, remote)
 		}
 	case kind == Data && isWireGuardFrame(payload) && !r.replaysSession(payload):
+		// The nonce is spent before the address's old session goes, so a
+		// refused envelope ends nothing; removing that session frees its
+		// slot for the new one.
+		if !r.insertFresh(now, remote, nonce) {
+			return true
+		}
 		if r.peers[remote] != nil {
 			r.remove(remote)
 		}
-		if !r.canAdmit(remote) || !r.insertFresh(now, remote, nonce) {
+		if !r.canAdmit(remote) {
 			return true
 		}
-		delete(r.pq, remote)
+		r.dropPending(remote)
 		if peer := r.admit(now, remote, pending.session, pending.static); peer != nil {
 			r.forward(now, peer, payload)
 		}
@@ -651,7 +681,7 @@ func (r *udpRelay) findUnconfirmed(bucket netip.Addr, sameIP bool) netip.AddrPor
 func (r *udpRelay) sweep(now time.Time) {
 	for remote, pending := range r.pq {
 		if !now.Before(pending.expires) {
-			delete(r.pq, remote)
+			r.dropPending(remote)
 		}
 	}
 	for remote, peer := range r.peers {

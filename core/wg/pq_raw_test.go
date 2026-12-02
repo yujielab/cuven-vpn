@@ -25,8 +25,13 @@ func TestRawUDPPostQuantum(t *testing.T) {
 	}
 	defer client.Close()
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
-	if ac := client.mgr.current.Load(); ac == nil || !ac.codec.PQSession() {
+	ac := client.mgr.current.Load()
+	if ac == nil || !ac.codec.PQSession() {
 		t.Fatal("the raw UDP carrier does not run on a post-quantum session key")
+	}
+	// The relay knows the session key only at this address, so the carrier is replaced, never moved.
+	if err := ac.conn.migrate(ctx, client.mgr.currentHint()); !errors.Is(err, errPQNoMigration) {
+		t.Fatalf("migrate: %v", err)
 	}
 }
 

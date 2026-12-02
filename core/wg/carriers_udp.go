@@ -23,6 +23,11 @@ type udpCarrier struct {
 	// envelopes counts authenticated envelopes from the relay; the bind
 	// adds them.
 	envelopes atomic.Uint64
+	// pq is set once the carrier runs on a post-quantum session key: the
+	// relay knows that key only at this socket's address, so the carrier
+	// never moves (migrate fails, and the manager dials a new carrier with
+	// a new exchange).
+	pq atomic.Bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -73,6 +78,7 @@ func (p udpPending) authorize(ctx context.Context) (carrierConn, *cuventransport
 		_ = p.carrier.Close()
 		return nil, nil, err
 	}
+	p.carrier.pq.Store(true)
 	return p.carrier, session, nil
 }
 
@@ -87,7 +93,9 @@ func (s *udpCarrier) exchangePQ(ctx context.Context) (*cuventransport.Codec, err
 	defer func() { _ = s.socket.SetReadDeadline(time.Time{}) }()
 	var cleartext [cuventransport.MaxDatagramSize]byte
 	for range pqAttempts {
-		envelope, err := s.codec.Seal(cuventransport.ClientToServer, cuventransport.PQInit, initiator.Payload())
+		// Unpadded: the smallest datagram that carries the exchange.
+		envelope, err := s.codec.SealLimit(cuventransport.ClientToServer, cuventransport.PQInit, initiator.Payload(),
+			cuventransport.PQInitWire)
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +122,9 @@ func (s *udpCarrier) exchangePQ(ctx context.Context) (*cuventransport.Codec, err
 				return nil, err
 			}
 			kind, payload, err := s.codec.OpenTo(cuventransport.ServerToClient, cleartext[:0], packet)
-			if err != nil || kind != cuventransport.PQAck {
+			if err != nil || kind != cuventransport.PQAck || !initiator.Answers(payload) {
+				// Not an answer to this PQInit: a replayed or another
+				// client's PQAck ends nothing.
 				continue
 			}
 			session, err := initiator.Finish(s.codec, payload)
@@ -174,9 +184,16 @@ func (s *udpCarrier) relayFeatures() cuventransport.RelayFeatures {
 	return cuventransport.RelayFeatures{}
 }
 
+// errPQNoMigration makes the manager replace a post-quantum raw UDP carrier
+// instead of moving it to a new socket.
+var errPQNoMigration = errors.New("a post-quantum raw UDP carrier is replaced, not migrated")
+
 func (s *udpCarrier) migrate(_ context.Context, hint netpath.Hint) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
+	}
+	if s.pq.Load() {
+		return errPQNoMigration
 	}
 	return s.socket.Swap(hint)
 }

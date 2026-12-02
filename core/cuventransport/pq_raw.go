@@ -20,17 +20,27 @@ import (
 //	k    = HKDF-SHA256(ikm = root ‖ ss_x25519 ‖ ss_mlkem, salt = SHA-256(PQInit ‖ PQAck), info = "cuven/v4")
 //
 // and carry the session's envelopes with a version 3 codec of k. The static key authenticates the exchange (only
-// a key holder can seal PQInit or PQAck); k stays secret against an attacker who later learns rk unless both
-// X25519 and ML-KEM-768 are broken, and against a quantum attacker who records today unless ML-KEM-768 is. The
-// salt binds k to the exact exchange. Nothing is stored: the client and the relay keep k in memory for the
+// a key holder can seal PQInit or PQAck, so a holder of rk can also act as an active man in the middle, as it
+// always could); k stays secret against a passive recorder who later learns rk unless both X25519 and ML-KEM-768
+// are broken, and against a quantum recorder unless ML-KEM-768 is. The salt binds k to the exact exchange. This
+// protects the envelope layer (what the relay key hid); the inner WireGuard is still classical X25519 plus its
+// static pre-shared key until I12b rotates that key. Nothing is stored: the client and the relay keep k in memory for the
 // session only. Old relays refuse kind 5 like any unknown kind: the envelope is dropped after decryption, before
 // any session or nonce state is touched, so a client simply sees no PQAck.
 
 const (
 	// PQInitSize is the payload of a PQInit envelope: an X25519 public key and an ML-KEM-768 encapsulation key.
 	PQInitSize = 32 + mlkem.EncapsulationKeySize768
-	// PQAckSize is the payload of a PQAck envelope: an X25519 public key and an ML-KEM-768 ciphertext.
-	PQAckSize = 32 + mlkem.CiphertextSize768
+	// PQAckSize is the payload of a PQAck envelope: the first pqEchoSize bytes of SHA-256(PQInit payload), an
+	// X25519 public key and an ML-KEM-768 ciphertext. The echo lets a client ignore an ack for another PQInit.
+	PQAckSize = pqEchoSize + 32 + mlkem.CiphertextSize768
+	// PQInitWire and PQAckWire are the envelope sizes the exchange is sealed at: no padding, so the PQAck fits a
+	// 1232-byte path. The PQInit cannot (an ML-KEM-768 key alone is 1184 bytes); paths that drop 1263-byte
+	// datagrams fail closed.
+	PQInitWire = PQInitSize + v3Overhead
+	PQAckWire  = PQAckSize + v3Overhead
+
+	pqEchoSize = 16
 
 	pqLabel = "cuven/v4"
 )
@@ -49,7 +59,8 @@ func pqRoot(key []byte) ([KeySize]byte, error) {
 	return root, nil
 }
 
-// PQInitiator is the client half of one exchange. It is not safe for concurrent use; Finish clears it.
+// PQInitiator is the client half of one exchange. It is not safe for concurrent use. Finish drops its private
+// keys (the Go APIs cannot zero them; they are garbage collected).
 type PQInitiator struct {
 	x       *ecdh.PrivateKey
 	dk      *mlkem.DecapsulationKey768
@@ -76,17 +87,24 @@ func NewPQInitiator() (*PQInitiator, error) {
 // Payload returns the PQInit payload to seal under the static codec.
 func (p *PQInitiator) Payload() []byte { return p.payload[:] }
 
+// Answers reports whether ack echoes this initiator's PQInit. A PQAck that does not is for another exchange (a
+// replay, or another client's) and is ignored without ending this one.
+func (p *PQInitiator) Answers(ack []byte) bool {
+	echo := pqEcho(p.payload[:])
+	return len(ack) == PQAckSize && subtle.ConstantTimeCompare(ack[:pqEchoSize], echo[:]) == 1
+}
+
 // Finish completes the exchange with the payload of the relay's PQAck, which static (the codec of the relay key
-// that sealed PQInit) has opened, and returns the session codec. It can be called once; the private keys are
-// dropped either way.
+// that sealed PQInit) has opened, and returns the session codec. It succeeds once; the private keys are dropped.
 func (p *PQInitiator) Finish(static *Codec, ack []byte) (*Codec, error) {
-	if p.done || static == nil || !static.pqReady || len(ack) != PQAckSize {
+	if p.done || static == nil || !static.pqReady || !p.Answers(ack) {
 		return nil, errPQ
 	}
 	p.done = true
 	x, dk := p.x, p.dk
 	p.x, p.dk = nil, nil
-	peer, err := ecdh.X25519().NewPublicKey(ack[:32])
+	body := ack[pqEchoSize:]
+	peer, err := ecdh.X25519().NewPublicKey(body[:32])
 	if err != nil {
 		return nil, errPQ
 	}
@@ -95,7 +113,7 @@ func (p *PQInitiator) Finish(static *Codec, ack []byte) (*Codec, error) {
 		return nil, errPQ
 	}
 	defer clear(ssX)
-	ssM, err := dk.Decapsulate(ack[32:])
+	ssM, err := dk.Decapsulate(body[32:])
 	if err != nil {
 		return nil, errPQ
 	}
@@ -130,13 +148,20 @@ func RespondPQ(static *Codec, init []byte) (ack []byte, session *Codec, err erro
 	ssM, ciphertext := ek.Encapsulate()
 	defer clear(ssM)
 	ack = make([]byte, PQAckSize)
-	copy(ack[:32], x.PublicKey().Bytes())
-	copy(ack[32:], ciphertext)
+	echo := pqEcho(init)
+	copy(ack, echo[:])
+	copy(ack[pqEchoSize:], x.PublicKey().Bytes())
+	copy(ack[pqEchoSize+32:], ciphertext)
 	session, err = pqSessionCodec(static, ssX, ssM, init, ack)
 	if err != nil {
 		return nil, nil, err
 	}
 	return ack, session, nil
+}
+
+func pqEcho(init []byte) [pqEchoSize]byte {
+	sum := sha256.Sum256(init)
+	return [pqEchoSize]byte(sum[:pqEchoSize])
 }
 
 // pqSessionCodec derives k and returns its version 3 codec, with static's size policy.

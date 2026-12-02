@@ -66,8 +66,8 @@ semantics are otherwise unchanged.
 | 2 | `Probe` | client → relay | — | landed |
 | 3 | `ProbeAck` | relay → client | — | landed |
 | 4 | `Cover` | both, version 3 only | WP-CMR | landed |
-| 5 | `PQInit` | client → relay, exactly 1216 B (X25519 + ML-KEM-768 key), version 3 only (D15-I12a) | WP-PQ | landed |
-| 6 | `PQAck` | relay → client, exactly 1120 B (X25519 + ML-KEM-768 ciphertext), version 3 only | WP-PQ | landed |
+| 5 | `PQInit` | client → relay, exactly 1216 B (X25519 + ML-KEM-768 key), version 3 only, sealed unpadded (1263 B: no 1232 B path carries it) (D15-I12a) | WP-PQ | landed |
+| 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
 
 ## 3. Cover body flags (constants: `cover/request.go`)
