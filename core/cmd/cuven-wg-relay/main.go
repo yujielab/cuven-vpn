@@ -425,6 +425,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	if err := opts.mirage.check(opts.tcpDecoy); err != nil {
 		return err
 	}
+	if err := opts.persona.check(opts.acmeDomain); err != nil {
+		return err
+	}
 
 	var quicTLS, tcpTLS *tls.Config
 	var certificates *acmeCertificates

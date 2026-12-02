@@ -1,13 +1,17 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"strconv"
 )
 
 // personaOptions holds the server-persona flag (DESIGN14 P4b, X5; cuventransport/persona.go).
 type personaOptions struct {
 	off bool
+	// padChain is P4c's target chain length in bytes (0: off; 实验性).
+	padChain int
 }
 
 func (p *personaOptions) register(flags *flag.FlagSet) {
@@ -18,4 +22,18 @@ func (p *personaOptions) register(flags *flag.FlagSet) {
 		p.off = !on
 		return err
 	})
+	flags.IntVar(&p.padChain, "pad-chain", 0, "with -https3 and -tls-cert, append a padding certificate after the "+
+		"pinned leaf so the chain is this many DER bytes, e.g. the length of the decoy domain's CA chain "+
+		"(experimental; the pin and saved QR codes are unchanged; 0 is off)")
+}
+
+// check validates -pad-chain against the certificate source: a CA chain from ACME needs no padding.
+func (p *personaOptions) check(acmeDomain string) error {
+	switch {
+	case p.padChain < 0 || p.padChain > maxPadChain:
+		return fmt.Errorf("-pad-chain must be between 0 and %d", maxPadChain)
+	case p.padChain > 0 && acmeDomain != "":
+		return errors.New("-pad-chain applies to a -tls-cert certificate, not to -acme-domain")
+	}
+	return nil
 }
