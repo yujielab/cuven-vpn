@@ -239,6 +239,16 @@ type Config struct {
 	// is sent in offset order, as one fragment per packet. A layout turns
 	// the scrambling off as well.
 	DisableClientHelloScrambling bool
+	// Cuven: InitialPlan, if set on a client, lays out the whole first
+	// flight (patch 9): it is asked once with the ClientHello's length and
+	// the CRYPTO payload room of one Initial packet, and returns the items of
+	// each Initial packet in order (CRYPTO ranges of the ClientHello, PINGs,
+	// PADDING runs, at most one fill run per packet that takes what the
+	// packet's size leaves). The CRYPTO ranges must cover the ClientHello
+	// exactly once; a plan that does not is replaced by quic-go's own
+	// in-order packets. Retransmissions are packed as upstream. It replaces
+	// InitialLayout and upstream's ClientHello scrambling.
+	InitialPlan func(helloLength, maxPayload int) [][]InitialItem
 	// Cuven: HandshakeSizePolicy pads datagrams that carry a Handshake
 	// packet and no Initial, Handshake PTO probes included (patch 13): the
 	// PADDING goes into the last packet of the datagram, 1-RTT or
@@ -307,6 +317,26 @@ type ServerHelloDecision struct {
 	// (patch 16); TLSConfig is then unused.
 	Driver ServerTLSDriver
 }
+
+// Cuven: InitialItem is one frame of a planned Initial packet (Config.InitialPlan, patch 9).
+type InitialItem struct {
+	Kind InitialItemKind
+	// Offset and Length: the ClientHello range of a CRYPTO item, or the
+	// length of a PADDING run.
+	Offset, Length int
+}
+
+// Cuven: InitialItemKind is the kind of an InitialItem.
+type InitialItemKind uint8
+
+const (
+	InitialCrypto InitialItemKind = iota + 1
+	InitialPing
+	InitialPadding
+	// InitialFill is a PADDING run that takes whatever room the packet's
+	// size leaves; without one the room goes before the frames, as upstream.
+	InitialFill
+)
 
 // Cuven: InitialLayout lays out the CRYPTO data of one client Initial packet
 // (Config.InitialLayout, patch 9).

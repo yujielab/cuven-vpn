@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -361,5 +362,58 @@ func TestTransportProgramChromiumFeatures(t *testing.T) {
 	tp.Windows.MaxUDPPayloadSize = 1400
 	if _, err := TransportProgram(tp, func(b []byte) { rand.Read(b) })(encodeParams(all...)); err == nil {
 		t.Fatal("smaller max_udp_payload_size accepted")
+	}
+}
+
+// TestInitialPlanFor checks drawn plans: the pieces cover the ClientHello
+// exactly once, every packet fits its room with the frame headers, counts
+// stay in the persona's ranges, and plans differ between connections.
+func TestInitialPlanFor(t *testing.T) {
+	c := persona.Chaos{Packets: [2]int{2, 3}, Pieces: [2]int{3, 10}, Pings: [2]int{1, 6}, Paddings: [2]int{1, 4}, PaddingLength: [2]int{1, 270}}
+	plan := InitialPlanFor(c, func(b []byte) { rand.Read(b) })
+	seen := map[string]bool{}
+	for _, n := range []int{300, 1695, 1729} {
+		for range 300 {
+			p := plan(n, 1180)
+			if p == nil {
+				t.Fatalf("n %d: no plan", n)
+			}
+			covered := make([]int, n)
+			key := ""
+			for _, packet := range p {
+				used, pings, pads, fills := 0, 0, 0, 0
+				for _, it := range packet {
+					switch it.Kind {
+					case quic.InitialCrypto:
+						used += it.Length + 7
+						for i := it.Offset; i < it.Offset+it.Length; i++ {
+							covered[i]++
+						}
+						key += fmt.Sprint(it.Offset, ",")
+					case quic.InitialPing:
+						used++
+						pings++
+					case quic.InitialPadding:
+						used += it.Length
+						pads++
+					case quic.InitialFill:
+						fills++
+					}
+				}
+				if used > 1180 || fills != 1 || pings < 1 || pings > 6 || pads < 1 || pads > 4 {
+					t.Fatalf("packet uses %d bytes, %d fills, %d pings, %d paddings", used, fills, pings, pads)
+				}
+				key += "|"
+			}
+			for i, k := range covered {
+				if k != 1 {
+					t.Fatalf("n %d: byte %d covered %d times", n, i, k)
+				}
+			}
+			seen[key] = true
+		}
+	}
+	if len(seen) < 800 {
+		t.Fatalf("only %d distinct plans of 900", len(seen))
 	}
 }

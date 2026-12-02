@@ -9,5 +9,7 @@
 - `chromium-158-loopback.json`: a persona compiled from them. TCP and QUIC hellos match extension for extension; the
   QUIC transport parameters match Chromium's set and values except two residuals: the client source connection ID
   is 8 bytes (Chromium's is empty; needs WP-HOP's demultiplexing) and max_idle_timeout stays Cuven's dead-path
-  value. The Initial packetization (Chromium's chaos protection across packets), record sizing, the HTTP/2 first
+  value. Its first flight is a chaos plan drawn per connection from ranges read off the captured Initials (2–3 packets of
+  1250 B, 3–10 CRYPTO pieces, 1–6 PINGs and 1–4 PADDING runs per packet); the ranges come from a handful of
+  connections, not a measured distribution. Record sizing, the HTTP/2 first
   flight and carrier timing are not matched yet and keep today's values. Experimental: the built-in is unchanged.

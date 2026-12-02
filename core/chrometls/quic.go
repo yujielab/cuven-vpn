@@ -461,7 +461,9 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	ApplyQUICWindows(c, p)
 	c.InitialDestinationConnectionIDLength = p.Initial.DCIDLength
 	c.InitialPacketSize = uint16(p.Initial.PacketSize)
-	if p.Initial.Fragments[1] > 1 || p.Initial.Pings[1] > 0 {
+	if p.Initial.Chaos != nil {
+		c.InitialPlan = InitialPlanFor(*p.Initial.Chaos, randomBytes)
+	} else if p.Initial.Fragments[1] > 1 || p.Initial.Pings[1] > 0 {
 		c.InitialLayout = InitialLayoutFor(p.Initial, randomBytes)
 	} else {
 		// One fragment and no PINGs: the ClientHello in offset order, without
@@ -542,4 +544,108 @@ func (c scopedCache) Put(key string, s *utls.ClientSessionState) { c.inner.Put(c
 func pinScope(pin []byte) string {
 	digest := sha256.Sum256(pin)
 	return hex.EncodeToString(digest[:8]) + "|"
+}
+
+// InitialPlanFor draws a first-flight plan (quic-go patch 9's InitialPlan)
+// from the persona's chaos ranges: the ClientHello cut into pieces spread
+// over the packets in random order, PINGs and PADDING runs between them, and
+// one fill run per packet at a random place. It returns nil (quic-go then
+// sends the ClientHello in order) when no drawing fits after a few tries.
+func InitialPlanFor(c persona.Chaos, random func([]byte)) func(int, int) [][]quic.InitialItem {
+	draw := func(lo, hi int) int {
+		if hi <= lo {
+			return lo
+		}
+		var b [2]byte
+		random(b[:])
+		return lo + int(binary.BigEndian.Uint16(b[:]))%(hi-lo+1)
+	}
+	const frameHeader = 1 + 4 + 2 // CRYPTO type, offset and length varints at most
+	return func(n, room int) [][]quic.InitialItem {
+		for try := 0; try < 16; try++ {
+			if plan := drawPlan(c, n, room, frameHeader, draw); plan != nil {
+				return plan
+			}
+		}
+		return nil
+	}
+}
+
+func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][]quic.InitialItem {
+	packets := draw(c.Packets[0], c.Packets[1])
+	type slot struct {
+		items  []quic.InitialItem
+		pieces int
+		free   int
+	}
+	slots := make([]slot, packets)
+	total := 0
+	for i := range slots {
+		s := &slots[i]
+		s.pieces = draw(c.Pieces[0], c.Pieces[1])
+		total += s.pieces
+		s.free = room
+		for range draw(c.Pings[0], c.Pings[1]) {
+			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPing})
+			s.free--
+		}
+		for range draw(c.Paddings[0], c.Paddings[1]) {
+			l := draw(c.PaddingLength[0], c.PaddingLength[1])
+			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPadding, Length: l})
+			s.free -= l
+		}
+		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialFill})
+	}
+	if total > n {
+		total = n
+	}
+	// total-1 distinct cut points split the ClientHello into pieces.
+	cuts := map[int]bool{}
+	for k := 0; len(cuts) < total-1 && k < 64*total; k++ {
+		cuts[draw(1, n-1)] = true
+	}
+	bounds := []int{0}
+	for x := range cuts {
+		bounds = append(bounds, x)
+	}
+	bounds = append(bounds, n)
+	slices.Sort(bounds)
+	pieces := make([][2]int, 0, len(bounds)-1)
+	for i := 1; i < len(bounds); i++ {
+		pieces = append(pieces, [2]int{bounds[i-1], bounds[i] - bounds[i-1]})
+	}
+	// Shuffle the pieces, then place each in a random packet with room.
+	for i := len(pieces) - 1; i > 0; i-- {
+		j := draw(0, i)
+		pieces[i], pieces[j] = pieces[j], pieces[i]
+	}
+	for _, p := range pieces {
+		start := draw(0, packets-1)
+		placed := false
+		for k := 0; k < packets; k++ {
+			s := &slots[(start+k)%packets]
+			if s.free >= p[1]+header {
+				s.items = append(s.items, quic.InitialItem{Kind: quic.InitialCrypto, Offset: p[0], Length: p[1]})
+				s.free -= p[1] + header
+				placed = true
+				break
+			}
+		}
+		if !placed {
+			return nil
+		}
+	}
+	plan := make([][]quic.InitialItem, 0, packets)
+	for _, s := range slots {
+		if s.free < 0 {
+			return nil
+		}
+		items := s.items
+		for i := len(items) - 1; i > 0; i-- {
+			j := draw(0, i)
+			items[i], items[j] = items[j], items[i]
+		}
+		plan = append(plan, items)
+	}
+	return plan
 }

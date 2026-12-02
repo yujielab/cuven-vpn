@@ -200,6 +200,22 @@ type Initial struct {
 	Shuffle   bool   `json:"shuffle"`
 	// Pings bounds the PING frames interleaved with the fragments.
 	Pings [2]int `json:"pings"`
+	// Chaos, when set, replaces Fragments, Shuffle and Pings: the whole
+	// first flight is laid out across packets as Chromium does it (quic-go
+	// patch 9's InitialPlan), each range drawn per connection.
+	Chaos *Chaos `json:"chaos,omitempty"`
+}
+
+// Chaos describes a first flight spread over several Initial packets: the
+// ClientHello cut into pieces placed in any packet in any order, with PINGs
+// and PADDING runs between them and the rest of each packet's room as one
+// more PADDING run at a random place.
+type Chaos struct {
+	Packets       [2]int `json:"packets"`       // Initial packets in the first flight
+	Pieces        [2]int `json:"pieces"`        // CRYPTO pieces per packet
+	Pings         [2]int `json:"pings"`         // PINGs per packet
+	Paddings      [2]int `json:"paddings"`      // PADDING runs per packet, besides the fill
+	PaddingLength [2]int `json:"paddingLength"` // bytes per PADDING run
 }
 
 // H2 is the HTTP/2 first flight (DESIGN14 P5b, h2lite).

@@ -275,7 +275,29 @@
   "pings": [
    0,
    0
-  ]
+  ],
+  "chaos": {
+   "packets": [
+    2,
+    3
+   ],
+   "pieces": [
+    3,
+    10
+   ],
+   "pings": [
+    1,
+    6
+   ],
+   "paddings": [
+    1,
+    4
+   ],
+   "paddingLength": [
+    1,
+    270
+   ]
+  }
  },
  "h2": {
   "settings": [
