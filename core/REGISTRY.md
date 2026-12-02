@@ -152,7 +152,7 @@ carriers: raw UDP has no exporter.
 | `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum key | WP-PQ | reserved |
 | `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | WP-PQ | reserved |
 | `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | D13-REPORT | reserved |
-| `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | reserved |
+| `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | landed |
 
 ## 7. Modules (constants: `modules/definitions.go`, `slots`)
 

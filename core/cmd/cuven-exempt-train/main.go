@@ -41,7 +41,24 @@ func main() {
 	modelOut := flag.String("model", "exempt/clean/dga/model.bin", "where to write the model")
 	listOut := flag.String("wellknown", "exempt/clean/data/wellknown.txt", "where to write the well-known list")
 	seed := flag.Uint64("seed", 1, "seed of the split and the generators")
+	confusables := flag.String("confusables", "", "path of Unicode's confusables.txt: write only the UTS #39 skeleton table")
 	flag.Parse()
+	if *confusables != "" {
+		src, err := os.Open(*confusables)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer src.Close()
+		table, n, err := buildConfusables(src)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := writeFile(confusablesOut, table); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%d mappings, %d bytes\n", n, len(table))
+		return
+	}
 	if *majestic == "" {
 		log.Fatal("missing -majestic")
 	}

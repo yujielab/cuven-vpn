@@ -1,0 +1,89 @@
+# Brands and the registrable domains that own them (DESIGN12 U2, DESIGN13 C9; one source for domain-risk and
+# tracker-core). A name whose label or skeleton equals a brand, on a registrable domain not listed here, is a
+# look-alike candidate. Compiled by the project from each brand's own sites; only domains the brand itself operates.
+# Format: brand<TAB>category<TAB>owner registrable domains, space-separated. Categories: bank, pay, gov, service.
+# Brands are ASCII labels of at least four characters (shorter ones match too much). At most 1,024 rows.
+12306	gov	12306.cn
+abchina	bank	abchina.com abchina.com.cn
+adobe	service	adobe.com adobe.io
+airbnb	service	airbnb.com airbnb.cn
+alibaba	service	alibaba.com alibaba-inc.com alibabagroup.com 1688.com
+alipay	pay	alipay.com alipay.cn alipayobjects.com antgroup.com
+aliyun	service	aliyun.com alibabacloud.com
+amazon	service	amazon.com amazon.cn amazon.co.jp amazon.co.uk amazon.de amazon.fr amazonaws.com
+americanexpress	pay	americanexpress.com aexp.com
+apple	service	apple.com apple.com.cn icloud.com
+baidu	service	baidu.com baidu.cn bdstatic.com
+bankcomm	bank	bankcomm.com
+bankofchina	bank	boc.cn bankofchina.com
+bankofamerica	bank	bankofamerica.com bofa.com
+barclays	bank	barclays.com barclays.co.uk
+bilibili	service	bilibili.com bilibili.cn hdslb.com
+binance	pay	binance.com
+booking	service	booking.com
+bytedance	service	bytedance.com
+chase	bank	chase.com jpmorganchase.com
+chinatax	gov	chinatax.gov.cn
+citi	bank	citi.com citibank.com citigroup.com
+citibank	bank	citibank.com citi.com
+chinaconstructionbank	bank	ccb.com ccb.cn
+cmbchina	bank	cmbchina.com
+coinbase	pay	coinbase.com
+ctrip	service	ctrip.com trip.com
+dianping	service	dianping.com
+discord	service	discord.com discord.gg discordapp.com
+douban	service	douban.com
+douyin	service	douyin.com douyinpic.com
+dropbox	service	dropbox.com
+ebay	service	ebay.com ebay.co.uk ebay.de
+eleme	service	ele.me
+facebook	service	facebook.com fb.com fbcdn.net
+github	service	github.com
+gmail	service	gmail.com google.com
+google	service	google.com google.cn gstatic.com youtube.com
+hsbc	bank	hsbc.com hsbc.com.cn hsbc.co.uk hsbc.com.hk
+huawei	service	huawei.com hicloud.com vmall.com
+icbc	bank	icbc.com.cn icbc.com
+icloud	service	icloud.com apple.com
+instagram	service	instagram.com cdninstagram.com
+iqiyi	service	iqiyi.com qiyi.com
+jingdong	service	jd.com
+kuaishou	service	kuaishou.com
+linkedin	service	linkedin.com licdn.com
+mastercard	pay	mastercard.com mastercard.us
+meituan	service	meituan.com meituan.net
+microsoft	service	microsoft.com live.com office.com outlook.com microsoftonline.com azure.com
+netease	service	netease.com 163.com 126.com
+netflix	service	netflix.com nflxvideo.net
+openai	service	openai.com chatgpt.com
+outlook	service	outlook.com microsoft.com live.com
+paypal	pay	paypal.com paypal.cn paypalobjects.com
+pinduoduo	service	pinduoduo.com yangkeduo.com
+psbc	bank	psbc.com
+reddit	service	reddit.com redd.it
+samsung	service	samsung.com
+santander	bank	santander.com santander.co.uk
+sina	service	sina.com.cn sina.cn weibo.com
+spdb	bank	spdb.com.cn
+spotify	service	spotify.com
+steam	service	steampowered.com steamcommunity.com
+stripe	pay	stripe.com
+taobao	service	taobao.com tmall.com alicdn.com
+telegram	service	telegram.org t.me
+tencent	service	tencent.com qq.com
+tiktok	service	tiktok.com tiktokv.com
+tmall	service	tmall.com taobao.com
+twitter	service	twitter.com x.com twimg.com
+unionpay	pay	unionpay.com 95516.com
+visa	pay	visa.com visa.com.cn
+wechat	service	wechat.com qq.com
+weibo	service	weibo.com weibo.cn sina.com.cn
+weixin	service	wechat.com qq.com
+wellsfargo	bank	wellsfargo.com wf.com
+whatsapp	service	whatsapp.com whatsapp.net
+xiaomi	service	xiaomi.com mi.com
+xiaohongshu	service	xiaohongshu.com xhscdn.com
+yahoo	service	yahoo.com yahoo.co.jp
+youku	service	youku.com
+youtube	service	youtube.com youtu.be ytimg.com google.com
+zhihu	service	zhihu.com zhimg.com
