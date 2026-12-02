@@ -78,7 +78,7 @@ final class TunnelMailbox: @unchecked Sendable {
             publish()
         case .ended:
             stopPublishing()
-        case .idle, .continuing:
+        case .idle, .continuing, .unavailable:
             break
         }
     }
@@ -89,6 +89,9 @@ final class TunnelMailbox: @unchecked Sendable {
         switch responder.check(store, cipher: cipher, trigger: responder.trigger ?? .poll, now: Date()) {
         case .started, .renewed, .continuing:
             publish()
+        case .unavailable:
+            // The keychain could not be read this second: try again on the next tick.
+            break
         case .ended, .idle:
             stopPublishing()
         }

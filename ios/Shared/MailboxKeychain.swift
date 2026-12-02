@@ -22,12 +22,19 @@ final class KeychainMailboxStore: MailboxStore, @unchecked Sendable {
         ]
     }
 
-    func read(_ account: MailboxAccount) -> Data? {
+    /// A keychain status other than success or "not found".
+    struct ReadError: Error {
+        let status: OSStatus
+    }
+
+    func read(_ account: MailboxAccount) throws -> Data? {
         var query = query(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw ReadError(status: status) }
         return result as? Data
     }
 

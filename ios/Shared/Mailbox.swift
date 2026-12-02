@@ -54,7 +54,9 @@ protocol MailboxCipher: Sendable {
 
 /// Where the two items live: the keychain (`KeychainMailboxStore`), or memory in tests.
 protocol MailboxStore: AnyObject {
-    func read(_ account: MailboxAccount) -> Data?
+    /// The item, or nil when there is none. Throws when the store could not be read, which is not
+    /// the same as an absent item.
+    func read(_ account: MailboxAccount) throws -> Data?
     /// Replaces the item in place, or adds it. Returns whether it was written.
     @discardableResult func write(_ data: Data, to account: MailboxAccount) -> Bool
     func delete(_ account: MailboxAccount)
@@ -212,6 +214,9 @@ struct MailboxResponder: Sendable {
         /// The request was withdrawn, expired, or replaced by one that is not valid: both items
         /// are deleted.
         case ended
+        /// The store could not be read while an unexpired request holds: the request stays in
+        /// effect and this tick writes nothing.
+        case unavailable
     }
 
     /// What one snapshot carries besides the request's nonce.
@@ -247,7 +252,17 @@ struct MailboxResponder: Sendable {
     /// A tampered, expired or replayed request is deleted together with the snapshot.
     mutating func check(_ store: MailboxStore, cipher: MailboxCipher, trigger: MailboxTrigger, now: Date) -> Check {
         let wasPublishing = isPublishing
-        guard let data = store.read(.request) else {
+        let read: Data?
+        do {
+            read = try store.read(.request)
+        } catch {
+            // A keychain error is not a withdrawal: keep the request until it expires.
+            if let request, request.isValid(at: now) { return .unavailable }
+            guard wasPublishing else { return .idle }
+            clear(store)
+            return .ended
+        }
+        guard let data = read else {
             guard wasPublishing else { return .idle }
             // The app withdrew it: 监控 closed.
             clear(store)
@@ -350,7 +365,8 @@ struct MailboxReader: Sendable {
     /// Reads the snapshot and deletes it: every snapshot is read once, and one that is ignored is
     /// gone as well.
     mutating func read(_ store: MailboxStore, cipher: MailboxCipher, now: Date) -> Read {
-        guard let data = store.read(.snapshot) else { return .empty }
+        // A store that cannot be read counts as no snapshot yet.
+        guard let data = try? store.read(.snapshot) else { return .empty }
         store.delete(.snapshot)
         guard let snapshot: MailboxSnapshot = Mailbox.open(data, as: .snapshot, using: cipher),
               snapshot.v == Mailbox.version else { return .rejected(.unreadable) }

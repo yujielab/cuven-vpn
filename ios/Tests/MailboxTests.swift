@@ -11,8 +11,14 @@ final class MailboxTests: XCTestCase {
     private final class MemoryStore: MailboxStore {
         var items: [MailboxAccount: Data] = [:]
         var refusesWrites = false
+        var failsReads = false
 
-        func read(_ account: MailboxAccount) -> Data? { items[account] }
+        struct ReadFailure: Error {}
+
+        func read(_ account: MailboxAccount) throws -> Data? {
+            guard !failsReads else { throw ReadFailure() }
+            return items[account]
+        }
 
         func write(_ data: Data, to account: MailboxAccount) -> Bool {
             guard !refusesWrites else { return false }
@@ -210,6 +216,40 @@ final class MailboxTests: XCTestCase {
         guard case .accepted = reader.read(store, cipher: cipher, now: now.addingTimeInterval(10)) else {
             return XCTFail("the snapshot for the renewed request should be accepted")
         }
+    }
+
+    /// A keychain error is not a withdrawal: the request and the waiting snapshot stay, the tick
+    /// writes nothing, and the answer resumes when the store can be read again. Past the request's
+    /// expiry the error ends it as an expiry would.
+    func testExtensionKeepsTheRequestThroughReadErrors() throws {
+        let store = MemoryStore()
+        var reader = MailboxReader()
+        var responder = MailboxResponder(build: "89")
+        // Nothing in effect yet: an error is just no request.
+        store.failsReads = true
+        XCTAssertEqual(responder.check(store, cipher: cipher, trigger: .poll, now: now), .idle)
+        store.failsReads = false
+
+        reader.renew(store, cipher: cipher, now: now)
+        XCTAssertEqual(responder.check(store, cipher: cipher, trigger: .poll, now: now), .started)
+        responder.publish(payload(), to: store, cipher: cipher, now: now)
+
+        store.failsReads = true
+        XCTAssertEqual(responder.check(store, cipher: cipher, trigger: .poll, now: now.addingTimeInterval(1)), .unavailable)
+        XCTAssertNotNil(store.items[.request], "a read error must not delete the app's request")
+        XCTAssertNotNil(store.items[.snapshot])
+        XCTAssertTrue(responder.isPublishing)
+        // The app cannot read either: no snapshot yet, and nothing deleted.
+        XCTAssertEqual(reader.read(store, cipher: cipher, now: now.addingTimeInterval(1)), .empty)
+        XCTAssertNotNil(store.items[.snapshot])
+
+        store.failsReads = false
+        XCTAssertEqual(responder.check(store, cipher: cipher, trigger: .poll, now: now.addingTimeInterval(2)), .continuing)
+
+        store.failsReads = true
+        XCTAssertEqual(responder.check(store, cipher: cipher, trigger: .poll, now: now.addingTimeInterval(31)), .ended)
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertFalse(responder.isPublishing)
     }
 
     func testExtensionDropsExpiredTamperedAndReplayedRequests() throws {
