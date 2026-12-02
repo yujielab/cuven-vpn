@@ -177,3 +177,17 @@ func TestRetiredSocketsAreReleased(t *testing.T) {
 		}
 	}
 }
+
+func TestHopSecret(t *testing.T) {
+	day := time.Date(2026, 12, 2, 23, 59, 0, 0, time.UTC)
+	a := HopSecret([]byte("relay key"), day)
+	if len(a) != 32 || string(HopSecret([]byte("relay key"), day.Add(-time.Hour))) != string(a) {
+		t.Fatal("not stable within a day")
+	}
+	if string(HopSecret([]byte("relay key"), day.Add(2*time.Minute))) == string(a) {
+		t.Fatal("same secret the next day")
+	}
+	if string(HopSecret([]byte("other key"), day)) == string(a) || HopSecret(nil, day) != nil {
+		t.Fatal("key does not matter")
+	}
+}

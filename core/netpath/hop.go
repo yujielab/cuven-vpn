@@ -1,11 +1,13 @@
 package netpath
 
 import (
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"time"
 
 	"golang.org/x/net/ipv4"
 )
@@ -22,7 +24,22 @@ import (
 // quic-go sends there to the hop target, and the source of what arrives from the target back to the QR address,
 // so quic-go's path state stays on one remote while the packets use another.
 
-// HopAddress returns hop address i in prefix (a /64, or longer prefixes keep their own bits): the prefix's first
+// HopSecret is the relay's hop secret for the UTC day of now: HKDF-SHA256 of the relay's TLS private key bytes
+// with info "cuven/hop" ‖ YYYYMMDD. It is relay-wide (every device gets the same one, so it identifies none),
+// stable across restarts without new storage, and changes daily. It returns nil for an empty key.
+func HopSecret(key []byte, now time.Time) []byte {
+	if len(key) == 0 {
+		return nil
+	}
+	info := "cuven/hop" + now.UTC().Format("20060102")
+	secret, err := hkdf.Key(sha256.New, key, nil, info, 32)
+	if err != nil {
+		return nil
+	}
+	return secret
+}
+
+// HopAddress returns hop address i in prefix (at most 64 bits, normally the relay's /64): the prefix's first
 // 64 bits followed by the first 8 bytes of HMAC-SHA256(secret, "hop" ‖ i). It returns the zero Addr when prefix is
 // not an IPv6 prefix of at most 64 bits or secret is empty.
 func HopAddress(prefix netip.Prefix, secret []byte, i uint32) netip.Addr {
