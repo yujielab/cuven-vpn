@@ -42,10 +42,14 @@ struct DiagnosticsSection: View {
                 if !passing.isEmpty {
                     passingCard(passing)
                 }
-                PanelCard {
+            }
+            PanelCard {
+                if model.document != nil {
                     PanelLinkRow("详细信息", description: "签名、消息、隧道和统计中转的原始结果",
                                  route: SecurityRoute.diagnosticsDetails)
                 }
+                PanelLinkRow("本机保存的内容", description: "核对本机实际保存的数据是否与声明一致",
+                             route: SecurityRoute.storedData)
             }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: model.document)
