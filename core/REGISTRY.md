@@ -204,8 +204,8 @@ of the refusal that caused it.
 | `builtin` | refusal code: at or below the built-in version | landed |
 | `storage` | refusal code | landed |
 | `verify` | verification failed with an error that has no code | landed |
-| `locked` | the extension started before the first unlock and uses built-ins (KTX) | reserved |
-| `transfer` | the module data did not reach the extension intact (KTX) | reserved |
+| `locked` | the extension started before the first unlock and uses built-ins (KTX) | landed |
+| `transfer` | the module data did not reach the extension intact (KTX) | landed |
 
 ## 9. Security matrix rows (constants: `modules/definitions.go`, `fixedComponents` and `reservedRows`; N8)
 

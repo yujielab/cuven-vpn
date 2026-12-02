@@ -237,7 +237,7 @@ func TestRegistryUnique(t *testing.T) {
 
 	t.Run("reasons", func(t *testing.T) {
 		codes := refusalCodes(t)
-		want := map[string]string{modules.ReasonVerify: "landed", modules.ReasonLocked: "reserved", modules.ReasonTransfer: "reserved"}
+		want := map[string]string{modules.ReasonVerify: "landed", modules.ReasonLocked: "landed", modules.ReasonTransfer: "landed"}
 		for _, c := range codes {
 			want[c] = "landed"
 		}
