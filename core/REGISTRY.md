@@ -70,6 +70,9 @@ semantics are otherwise unchanged.
 | 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
 
+DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
+(N10, reserved until `prs` is granted). New TLV types are added here before first use.
+
 ## 3. Cover body flags (constants: `cover/request.go`)
 
 No new Mix value: DESIGN14 P8 is a built-in CMR machine, and old relays simply never answer a fragment.
@@ -257,7 +260,7 @@ TestInboundSlotOrder).
   → `tunnel.WritePacket`. The core's own client stack (`writeCore`) skips `Intercept` and `Outbound`.
 - **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → flow
   detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
-- Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`ackThinner`), N5 (policy lines of
+- Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
   the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
 
 ## 11. Ledgers (lead-owned)

@@ -13,5 +13,6 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Canonical": func() { Canonical("[]", "[]") },
 		"Main":      func() { Main("www.example.com") },
 		"Clean":     func() { Clean("{}") },
+		"Risk":      func() { Risk("example.com", false) },
 	})
 }
