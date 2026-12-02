@@ -82,11 +82,15 @@ const experimentShaping = "shaping"
 // lists them by order.
 var experiments = []experiment{
 	{
-		ID:          experimentShaping,
-		Title:       "报文大小整形",
-		Detail:      "神经网络决定填充大小；模型无法加载时连接失败",
-		Info:        "由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。模型无法加载时连接失败。",
-		Memory:      "不保留任何数据：只读取内置或已启用的整形模型。",
+		ID:     experimentShaping,
+		Title:  "报文大小整形",
+		Detail: "部分封装按随机表加长，从不变短；无法加载时连接失败",
+		Info: "报文大小整形（实验性）先按默认的桶填充选出每个封装的大小，再按一张预先算好的随机表把其中一部分再加长（从不变短）。" +
+			"选择只依据默认填充选出的大小和已经发出的大小，不读取封装的真实长度和类型，所以按数学构造，它透露的长度信息不会多于默认填充。" +
+			"在我们的合成上行负载上，单个封装真实长度的剩余不确定性由约 1.40 比特提高到约 1.78 比特，代价是上行字节平均多约 5%" +
+			"（上限为默认填充字节的约 6%）。这一保证针对封装长度：在 HTTPS/3 上多个封装会合进一个 QUIC 包，那里的效果是测出来的，" +
+			"不是证明的。它不改变时序、包数和总流量。对真实流量识别系统的效果未经验证。整形表无法加载时连接失败。",
+		Memory:      "只在内存里保留本次连接已发出的长度统计，断开即清除。",
 		Section:     experimentSectionConnection,
 		Requires:    []string{experimentNeedsCuven, experimentNeedsSmart},
 		RelayBit:    experimentNoRelayBit,
