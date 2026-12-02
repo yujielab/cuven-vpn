@@ -182,7 +182,8 @@ type session struct {
 }
 
 // ackThinning turns on D14-P7's ACK thinning for the WireGuard carriers of sessions started afterwards. It stays off
-// until its device gate (inner ACK batches on iOS) has run; WP-APP's 实验性功能 page may set it.
+// until its device gate (inner ACK batches on iOS) has run. Nothing sets it yet: WP-APP's core/mobile/experimental.go
+// (same package) is to call ackThinning.Store from its 实验性功能 switch. A change applies from the next session.
 var ackThinning atomic.Bool
 
 // liveTransport is implemented by transports that report their connection's
