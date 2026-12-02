@@ -133,6 +133,7 @@ type relayOptions struct {
 	acmeDirectorySet bool
 
 	generateCert bool
+	persona      personaOptions
 	printPin     bool
 	force        bool
 	certIPs      stringList
@@ -241,6 +242,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
+	opts.persona.register(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
 		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
@@ -480,7 +482,8 @@ func run(ctx context.Context, opts relayOptions) error {
 		BBRCongestionControl: opts.bbr,
 		// The app's speed test of the segment to this relay, for each key
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
-		SpeedTest: true,
+		SpeedTest:       true,
+		NoServerPersona: opts.persona.off,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
 	if opts.enrollKeyFile != "" {

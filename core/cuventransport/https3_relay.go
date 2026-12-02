@@ -121,6 +121,10 @@ type HTTPS3Options struct {
 	// speed test upload may grow its QUIC receive windows past those of a relay without the
 	// option; every other connection, an unauthenticated one included, sees the same windows.
 	SpeedTest bool
+	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, TLS 1.3 only
+	// on the TCP port, Go's default groups, the static decoy of net/http's file server, QUIC idle timeout
+	// max(15 s, IdleTimeout), 16 bidirectional and 8 unidirectional streams and an 8 KiB HTTP/3 header limit.
+	NoServerPersona bool
 }
 
 // applyHTTPSDefaults fills in and checks opts.
@@ -183,6 +187,9 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	defer transport.Close()
 	quicTLS := tlsConfig.Clone()
 	quicTLS.MinVersion = tls.VersionTLS13
+	if !opts.NoServerPersona {
+		personaTLS(quicTLS, false)
+	}
 	// ListenEarly: the relay's HTTP/3 SETTINGS go out with its first flight
 	// (0.5-RTT), so a client can send its request one round trip earlier.
 	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
@@ -196,7 +203,7 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	server := &http3.Server{
 		Handler:           http.HandlerFunc(relay.serveHTTP),
 		EnableDatagrams:   true,
-		MaxHeaderBytes:    8192,
+		MaxHeaderBytes:    h3HeaderBytes(opts),
 		ReadHeaderTimeout: decoyReadHeaderTimeout,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
@@ -209,6 +216,14 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	err = server.ServeListener(quicListener)
 	server.Close()
 	return relayReadError(ctx, err)
+}
+
+// h3HeaderBytes is the HTTP/3 header limit the relay announces (SETTINGS_MAX_FIELD_SECTION_SIZE).
+func h3HeaderBytes(opts HTTPS3Options) int {
+	if opts.NoServerPersona {
+		return 8192
+	}
+	return personaH3HeaderBytes
 }
 
 // https3QUICConfig returns the QUIC configuration of the relay's listener.
@@ -224,6 +239,11 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		MaxStreamReceiveWindow:         https3StreamWindow,
 		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
 		MaxConnectionReceiveWindow:     https3ConnectionWindow,
+	}
+	if !opts.NoServerPersona {
+		config.MaxIdleTimeout = personaQUICIdleTimeout
+		config.MaxIncomingStreams = personaQUICStreams
+		config.MaxIncomingUniStreams = personaQUICStreams
 	}
 	if opts.SpeedTest {
 		// Windows may grow up to speedReceiveWindow, but only on a

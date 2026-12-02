@@ -91,6 +91,10 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 			return nil, nil, fmt.Errorf("decoy directory: %w", err)
 		}
 		release = func() { root.Close() }
+		if !opts.NoServerPersona {
+			handler = dropBody(personaStatic(decoyFS{root.FS()}).ServeHTTP)
+			break
+		}
 		files := http.FileServerFS(decoyFS{root.FS()})
 		handler = dropBody(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -386,7 +390,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 	}
 	defer release()
 	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
-	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission)
+	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona)
 }
 
 // serveTCP serves the relay's TCP port, whose connections admission bounds:
@@ -397,11 +401,18 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 // A carrier-shaped request that is not admitted never reaches the routes. It
 // gets the decoy like any other request, whose proxy strips the carrier
 // headers, so a prober sees the same answer as without them.
+//
+// With persona (D14-P4b, persona.go) the port also accepts TLS 1.2 with the
+// reference's suites and groups; only TLS 1.3 connections reach the carrier,
+// the speed test and the routes, so TLS 1.2 only ever gets the decoy.
 func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
-	decoy http.Handler, h3Port int, admission *tcpAdmission) error {
-	altSvc := fmt.Sprintf(`h3=":%d"; ma=86400`, h3Port)
+	decoy http.Handler, h3Port int, admission *tcpAdmission, persona bool) error {
+	altSvc := personaAltSvc(h3Port, persona)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
+	if persona {
+		personaTLS(config, true)
+	}
 	config.NextProtos = []string{"h2", "http/1.1"}
 	if slices.Contains(tlsConfig.NextProtos, acmeTLSProtocol) {
 		config.NextProtos = append(config.NextProtos, acmeTLSProtocol)
@@ -412,11 +423,11 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 				state.slot.active.Add(1)
 				defer state.slot.active.Add(-1)
 			}
-			if hub != nil && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
+			tls13 := r.TLS != nil && r.TLS.Version == tls.VersionTLS13
+			if hub != nil && tls13 && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
 				return
 			}
-			if routes != nil && !isCarrierShaped(r) && r.TLS != nil && r.TLS.Version == tls.VersionTLS13 &&
-				routes.ServeRoute(w, r) {
+			if routes != nil && !isCarrierShaped(r) && tls13 && routes.ServeRoute(w, r) {
 				return
 			}
 			w.Header().Set("Alt-Svc", altSvc)
