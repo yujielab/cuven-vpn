@@ -1,0 +1,27 @@
+# quic-go, patched for Cuven Solomon
+
+This directory is quic-go v0.66.0 (module `github.com/quic-go/quic-go`, MIT licence, see LICENSE) with a few small
+patches. `core/go.mod` replaces the upstream module with it, and `go mod vendor` copies it into `core/vendor`, so CI's
+vendor check keeps the two in sync.
+
+## How it was made
+
+1. The non-test files of the verified module from the Go module cache
+   (`go mod download github.com/quic-go/quic-go@v0.66.0`, hash `h1:NCsBBGZrI2HZC6aKt4I89T5i4Crt39EYNqkh0w2Wgmg=`),
+   without `integrationtests`, `interop`, `example`, `internal/mocks`, `testutils`, `testdata` and `assets`.
+   The first commit that adds this directory leaves `core/vendor` byte for byte as it was.
+2. The patches below, each in its own commit and marked `// Cuven:` in the source.
+
+## Patches
+
+| # | File | Change | Why |
+|---|---|---|---|
+| 1 | `datagram_queue.go` | receive queue 128 → 1024 DATAGRAM frames | a burst of datagrams faster than one scheduler slice dropped 0.3–0.8 % of a tunnel's packets (BENCH7) |
+| 2 | `http3/state_tracking_stream.go` | per-stream datagram queue 32 → 1024 | the same, one level up |
+
+## Updating
+
+Upstream security fixes do not reach this copy by themselves, and govulncheck cannot match a replaced module to
+advisories. When quic-go releases a fix: copy the new version the same way, re-apply the patches (search for
+`// Cuven:`), run `go mod vendor`, the core tests and the performance harness (`CUVEN_PERF=1`, core/wg/perf_test.go).
+Watch https://github.com/quic-go/quic-go/security/advisories.

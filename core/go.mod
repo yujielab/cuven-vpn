@@ -34,3 +34,5 @@ tool (
 	golang.org/x/mobile/cmd/gobind
 	golang.org/x/mobile/cmd/gomobile
 )
+
+replace github.com/quic-go/quic-go v0.66.0 => ./third_party/quic-go
