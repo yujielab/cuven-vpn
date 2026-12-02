@@ -122,7 +122,7 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(cycle(&run, at: t0 + 1200, day: 2), .a)
         XCTAssertEqual(run.tally(.a).periods, 2)
         XCTAssertEqual(run.tally(.b).periods, 1)
-        XCTAssertEqual(run.tally(.a).days, [1, 2])
+        XCTAssertEqual(run.tally(.a).dayCount, 2)
         XCTAssertEqual(run.tally(.a).connections, 3)
     }
 
@@ -134,7 +134,7 @@ final class ExperimentalTests: XCTestCase {
         run.end(at: t0 + 701, requestedByApp: true) // cancelled
         XCTAssertNil(run.armChange(after: t0 + 701))
         XCTAssertEqual(run.tally(.a).periods, 0)
-        XCTAssertEqual(run.tally(.a).days, [], "a day counts only with a connection that came up")
+        XCTAssertEqual(run.tally(.a).dayCount, 0, "a day counts only with a connection that came up")
         XCTAssertEqual(run.tally(.a).connections, 1)
         XCTAssertEqual(run.tally(.a).failures, 1)
     }

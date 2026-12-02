@@ -4,10 +4,11 @@ import UniformTypeIdentifiers
 
 /// 实验性功能 › 对比测试 (ROADMAP16 §4, field A/B protocol). Before a run: the features that can
 /// take part. During a run: which arm the next connection uses, what is still needed, the per-arm
-/// table, 拷贝 and 结束对比. The table is in memory only (ComparisonRecorder).
+/// table, 拷贝 and 结束对比. The table holds counts and durations only (ComparisonRecorder).
 extension ComparisonRecorder {
-    /// The app's one recorder, following the app's speed test.
-    static let shared = ComparisonRecorder(speedTest: .shared)
+    /// The app's one recorder, following the app's speed test, kept in Application Support.
+    static let shared = ComparisonRecorder(speedTest: .shared, store: ComparisonFileStore(),
+                                           catalogue: ExperimentalCatalog.current)
 }
 
 struct ComparisonView: View {
@@ -44,7 +45,7 @@ struct ComparisonView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("表格会被清除。需要结果请先拷贝。")
+            Text("表格会从本机删除。需要结果请先拷贝。")
         }
     }
 

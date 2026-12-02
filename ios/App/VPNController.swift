@@ -106,7 +106,10 @@ final class VPNController: ObservableObject {
         let reference: Data
     }
 
-    private var savedProfile: VPNProfile?
+    private var savedProfile: VPNProfile? {
+        // 对比测试 belongs to one saved configuration.
+        didSet { ComparisonRecorder.shared.configurationSaved(savedProfile) }
+    }
     private var savedAutomaticFallback = false
     private var enrollments: [VPNTransport: Enrollment] = [:]
     private var connectionRequested = false
@@ -960,6 +963,8 @@ final class VPNController: ObservableObject {
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
+        // 对比测试's record (counts only), with the configuration it belonged to.
+        ComparisonRecorder.shared.clear()
         let ownTag = KeychainCredential.ownerTag
         do {
             try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }

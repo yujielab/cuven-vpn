@@ -343,6 +343,13 @@ XCTMain([
         ("testDigestFollowsEverySavedField", ComparisonRecorderTests.testDigestFollowsEverySavedField),
     ]),
     testCase([
+        ("testTheRecordHoldsNoTextButTheFeatureID", ComparisonRecordTests.testTheRecordHoldsNoTextButTheFeatureID),
+        ("testARelaunchRestoresTheTable", ComparisonRecordTests.testARelaunchRestoresTheTable),
+        ("testARecordForAnUnknownOrMalformedFeatureIsRemoved", ComparisonRecordTests.testARecordForAnUnknownOrMalformedFeatureIsRemoved),
+        ("testRelaunchAdoptsTheConfigurationThenPausesOnAChange", ComparisonRecordTests.testRelaunchAdoptsTheConfigurationThenPausesOnAChange),
+        ("testClearAndDeletedConfigurationRemoveTheRecord", ComparisonRecordTests.testClearAndDeletedConfigurationRemoveTheRecord),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),

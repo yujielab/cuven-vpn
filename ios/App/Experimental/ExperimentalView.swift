@@ -39,7 +39,7 @@ struct ExperimentalView: View {
                     }
                 }
             }
-            PanelSection("对比", footnote: "结果只在本机内存里，不会上传。") {
+            PanelSection("对比", footnote: "只保存次数和时长，留在本机，不会上传。") {
                 PanelCard {
                     PanelLinkRow("对比测试", description: "轮流使用现状和所选功能，比较连接结果",
                                  value: comparisonValue, route: SettingsRoute.comparison)

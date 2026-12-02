@@ -4,7 +4,9 @@ import Foundation
 // arm B (one experimental feature) at the connections it starts, at most one change per 10
 // minutes, and keeps a per-arm table: connections, failures, drops, handshake time, TCP switches
 // and relay-segment speed. Nothing is uploaded; the owner copies the table by hand. The table
-// holds counts and durations only: no server, address, site, key or time of day.
+// holds counts and durations only: no server, address, site, key or time of day. Between launches
+// it is kept as a `ComparisonRecord` (the feature id and the per-arm aggregates; the lead approved
+// this storage for the multi-day protocol, 2026-12-02).
 // Foundation only, so the Linux XCTests run it (Tests/ExperimentalTests.swift).
 
 enum ComparisonArm: String, Codable, CaseIterable, Sendable {
@@ -40,8 +42,16 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     var tcpSwitches: Int64 = 0
     /// Relay-segment speed test results in Mbit/s (the newest `sampleLimit`).
     var relayMbps: [Double] = []
-    /// The days a connection of this arm came up, as day numbers; only how many is shown.
-    var days: Set<Int> = []
+    /// On how many days a connection of this arm came up.
+    var dayCount = 0
+    /// The day number of the latest of those days, so a day is counted once.
+    var lastDay: Int?
+
+    mutating func count(day: Int) {
+        guard day != lastDay else { return }
+        dayCount += 1
+        lastDay = day
+    }
 
     static let sampleLimit = 64
 
@@ -68,7 +78,7 @@ struct ComparisonTally: Equatable, Codable, Sendable {
 }
 
 /// A running comparison of one feature.
-struct ComparisonRun: Equatable, Codable, Sendable {
+struct ComparisonRun: Equatable, Sendable {
     /// At most one change of arm per this many seconds.
     static let minimumArmInterval: TimeInterval = 600
     /// The protocol asks for this many alternations per arm …
@@ -87,7 +97,7 @@ struct ComparisonRun: Equatable, Codable, Sendable {
     /// The connection being tracked.
     private(set) var pending: Pending?
 
-    struct Pending: Equatable, Codable, Sendable {
+    struct Pending: Equatable, Sendable {
         let arm: ComparisonArm
         let startedAt: Date
         var connectedAt: Date?
@@ -100,6 +110,24 @@ struct ComparisonRun: Equatable, Codable, Sendable {
         featureTitle = feature.title
         arm = .a
         tallies = [.a: ComparisonTally(), .b: ComparisonTally()]
+    }
+
+    /// The run of a stored record, for `feature` (whose id the record names), at `now`. The record
+    /// keeps no time: the current arm counts as begun now, so it changes 10 minutes later at the
+    /// earliest, and no connection is being tracked.
+    init?(record: ComparisonRecord, feature: ExperimentalFeature, now: Date) {
+        guard record.v == ComparisonRecord.version, record.feature == feature.id else { return nil }
+        featureID = feature.id
+        featureTitle = feature.title
+        arm = record.armB ? .b : .a
+        armSince = now
+        armCounted = record.armCounted
+        tallies = [.a: record.a, .b: record.b]
+    }
+
+    /// What is kept between launches.
+    var record: ComparisonRecord {
+        ComparisonRecord(feature: featureID, armB: arm == .b, armCounted: armCounted, a: tally(.a), b: tally(.b))
     }
 
     func tally(_ arm: ComparisonArm) -> ComparisonTally { tallies[arm] ?? ComparisonTally() }
@@ -148,7 +176,7 @@ struct ComparisonRun: Equatable, Codable, Sendable {
             armCounted = true
             tallies[arm, default: ComparisonTally()].periods += 1
         }
-        tallies[current.arm, default: ComparisonTally()].days.insert(day)
+        tallies[current.arm, default: ComparisonTally()].count(day: day)
         tallies[current.arm, default: ComparisonTally()]
             .append(handshake: Int((now.timeIntervalSince(current.startedAt) * 1000).rounded()))
         pending = current
@@ -188,7 +216,7 @@ struct ComparisonRun: Equatable, Codable, Sendable {
     /// Both arms reached the protocol's alternations and days.
     var isComplete: Bool {
         ComparisonArm.allCases.allSatisfy {
-            tally($0).periods >= Self.requiredPeriods && tally($0).days.count >= Self.requiredDays
+            tally($0).periods >= Self.requiredPeriods && tally($0).dayCount >= Self.requiredDays
         }
     }
 
@@ -199,7 +227,7 @@ struct ComparisonRun: Equatable, Codable, Sendable {
             let left = Self.requiredPeriods - tally(arm).periods
             return left > 0 ? "\(arm.rawValue.uppercased()) \(left) 轮" : nil
         }
-        let days = ComparisonArm.allCases.map { tally($0).days.count }.min() ?? 0
+        let days = ComparisonArm.allCases.map { tally($0).dayCount }.min() ?? 0
         var text = parts.isEmpty ? "" : "还需 " + parts.joined(separator: "、")
         if days < Self.requiredDays {
             text += (text.isEmpty ? "还需" : "，") + "在至少 \(Self.requiredDays) 天里进行"
@@ -227,7 +255,7 @@ struct ComparisonRun: Equatable, Codable, Sendable {
             Row(title: "握手中位数", a: ms(a.medianHandshakeMillis), b: ms(b.medianHandshakeMillis)),
             Row(title: "TCP 切换", a: "\(a.tcpSwitches)", b: "\(b.tcpSwitches)"),
             Row(title: "中转测速中位数", a: mbps(a.medianRelayMbps), b: mbps(b.medianRelayMbps)),
-            Row(title: "天数", a: "\(a.days.count)", b: "\(b.days.count)"),
+            Row(title: "天数", a: "\(a.dayCount)", b: "\(b.dayCount)"),
         ]
     }
 
@@ -248,5 +276,29 @@ struct ComparisonRun: Equatable, Codable, Sendable {
     /// without keeping dates.
     static func day(of date: Date, calendar: Calendar = .current) -> Int {
         calendar.ordinality(of: .day, in: .era, for: date) ?? 0
+    }
+}
+
+/// 对比测试 as kept between launches: the feature id, the current arm and the per-arm aggregates.
+/// The id is its only text; there is no name, address, key, time or traffic content.
+struct ComparisonRecord: Codable, Equatable, Sendable {
+    static let version = 1
+
+    var v = Self.version
+    var feature: String
+    var armB: Bool
+    var armCounted: Bool
+    /// The configuration changed during the run; it counts nothing more.
+    var paused = false
+    var a: ComparisonTally
+    var b: ComparisonTally
+
+    /// Encoded form; nil only if encoding fails.
+    var encoded: Data? { try? JSONEncoder().encode(self) }
+
+    /// A stored record, or nil when it is malformed, of another version, or larger than expected.
+    static func decode(_ data: Data) -> ComparisonRecord? {
+        guard data.count <= 16 << 10 else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 }
