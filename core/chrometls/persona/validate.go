@@ -630,3 +630,20 @@ func (h *H2) validate() error {
 	}
 	return nil
 }
+
+// Range is a closed range [min, max]. Its JSON form is an array of exactly two
+// integers: encoding/json would silently zero-fill or drop elements of a
+// fixed array, so a range of another length is refused.
+type Range [2]int
+
+func (r *Range) UnmarshalJSON(data []byte) error {
+	var v []int
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v) != 2 {
+		return errorf("范围必须是两个整数")
+	}
+	copy(r[:], v)
+	return nil
+}

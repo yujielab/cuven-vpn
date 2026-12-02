@@ -2,6 +2,7 @@ package persona
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,9 @@ func TestDecodeIsStrict(t *testing.T) {
 		"duplicate key": strings.Replace(string(good), `"grammar": 1,`, `"grammar": 1, "name": "x",`, 1),
 		"key case":      strings.Replace(string(good), `"tcp":`, `"TCP":`, 1),
 		"escaped key":   strings.Replace(string(good), `"tcp":`, `"\u0074cp":`, 1),
+		"short range":   strings.Replace(string(good), `"greaseLength": [0, 16]`, `"greaseLength": [16]`, 1),
+		"long range":    strings.Replace(string(good), `"fragments": [1, 1]`, `"fragments": [1, 1, 9]`, 1),
+		"null range":    strings.Replace(string(good), `"pings": [0, 0]`, `"pings": null`, 1),
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -160,6 +164,11 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 func FuzzParse(f *testing.F) {
 	f.Add(BuiltinJSON())
 	f.Add([]byte(`{"grammar":1}`))
+	f.Add([]byte(strings.Replace(string(BuiltinJSON()), `"fragments": [1, 1]`, `"fragments": [1, 1, 9]`, 1)))
+	f.Add([]byte(strings.Replace(string(BuiltinJSON()), `"greaseLength": [0, 16]`, `"greaseLength": [16]`, 1)))
+	if chromium, err := os.ReadFile("testdata/chromium-158-loopback.json"); err == nil {
+		f.Add(chromium)
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, err := Parse(data)
 		if err != nil {

@@ -142,7 +142,7 @@ type Transport struct {
 	Order []uint64 `json:"order"`
 	// GreaseLength bounds the GREASE parameter's random value length;
 	// both zero sends an empty value.
-	GreaseLength [2]int `json:"greaseLength"`
+	GreaseLength Range `json:"greaseLength"`
 	// Opaque parameters, sent as given, from a closed set of ids.
 	Opaque  []Opaque `json:"opaque,omitempty"`
 	Windows Windows  `json:"windows"`
@@ -196,10 +196,10 @@ type Initial struct {
 	PacketSize int `json:"packetSize"`
 	// Fragments bounds the CRYPTO frames the ClientHello is split into
 	// (one count drawn uniformly per handshake); Shuffle permutes them.
-	Fragments [2]int `json:"fragments"`
-	Shuffle   bool   `json:"shuffle"`
+	Fragments Range `json:"fragments"`
+	Shuffle   bool  `json:"shuffle"`
 	// Pings bounds the PING frames interleaved with the fragments.
-	Pings [2]int `json:"pings"`
+	Pings Range `json:"pings"`
 	// Chaos, when set, replaces Fragments, Shuffle and Pings: the whole
 	// first flight is laid out across packets as Chromium does it (quic-go
 	// patch 9's InitialPlan), each range drawn per connection.
@@ -211,11 +211,11 @@ type Initial struct {
 // and PADDING runs between them and the rest of each packet's room as one
 // more PADDING run at a random place.
 type Chaos struct {
-	Packets       [2]int `json:"packets"`       // Initial packets in the first flight
-	Pieces        [2]int `json:"pieces"`        // CRYPTO pieces per packet
-	Pings         [2]int `json:"pings"`         // PINGs per packet
-	Paddings      [2]int `json:"paddings"`      // PADDING runs per packet, besides the fill
-	PaddingLength [2]int `json:"paddingLength"` // bytes per PADDING run
+	Packets       Range `json:"packets"`       // Initial packets in the first flight
+	Pieces        Range `json:"pieces"`        // CRYPTO pieces per packet
+	Pings         Range `json:"pings"`         // PINGs per packet
+	Paddings      Range `json:"paddings"`      // PADDING runs per packet, besides the fill
+	PaddingLength Range `json:"paddingLength"` // bytes per PADDING run
 }
 
 // H2 is the HTTP/2 first flight (DESIGN14 P5b, h2lite).
