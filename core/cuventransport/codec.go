@@ -73,10 +73,11 @@ const (
 	ProbeAck
 )
 
-// Reserved envelope kinds (core/REGISTRY.md; Cover, kind 4, is in cover_codec.go). validPayload refuses them, so
-// no codec seals or opens one before the lane that owns it lands. PQInit and PQAck carry the post-quantum exchange
-// (WP-PQ), split so that each fits a 1232-byte path. DataReport is a Data envelope whose padding holds one TLV, in
-// both directions, sent only after the prs bit (NegPrs) is negotiated.
+// Envelope kinds after Cover (core/REGISTRY.md; Cover, kind 4, is in cover_codec.go). PQInit (client to relay,
+// exactly PQInitSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
+// exchange on raw UDP (pq_raw.go), version 3 only, split so that each fits one envelope. DataReport is still
+// reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
+// after the prs bit (NegPrs) is negotiated.
 const (
 	PQInit     Kind = 5
 	PQAck      Kind = 6
@@ -97,6 +98,12 @@ type Codec struct {
 	version Version
 	policy  SizePolicy       // Version 3 only; nil selects DefaultSizePolicy.
 	now     func() time.Time // Tests replace the clock; nil means time.Now.
+	// pqRoot is the static half of the I12a hybrid schedule (pq_raw.go), set
+	// when pqReady: version 3 codecs of a relay key.
+	pqRoot  [KeySize]byte
+	pqReady bool
+	// pqSession marks the codec of a session key from that exchange.
+	pqSession bool
 }
 
 // NewCodec returns a version 3 codec.
@@ -120,6 +127,13 @@ func NewCodecVersion(key []byte, version Version) (*Codec, error) {
 		return nil, errVersion
 	}
 	c := &Codec{version: version}
+	if version == Version3 {
+		root, err := pqRoot(key)
+		if err != nil {
+			return nil, err
+		}
+		c.pqRoot, c.pqReady = root, true
+	}
 	for direction, label := range []string{"client-to-server", "server-to-client"} {
 		derived, err := hkdf.Key(sha256.New, key, nil, domain+label, KeySize)
 		if err != nil {
@@ -167,7 +181,7 @@ func (c *Codec) SealLimit(direction Direction, kind Kind, payload []byte, maxWir
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
-	if !validPayload(direction, kind, len(payload)) || (kind == Cover && c.version != Version3) {
+	if !validPayload(direction, kind, len(payload)) || (v3Only(kind) && c.version != Version3) {
 		return nil, errFrame
 	}
 	switch c.version {
@@ -208,8 +222,8 @@ func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []
 		return c.openV3(direction, dst, packet)
 	case Version2:
 		kind, payload, err := c.openV2(direction, dst, packet)
-		if err == nil && kind == Cover {
-			// Cover exists only in version 3.
+		if err == nil && v3Only(kind) {
+			// Cover and the post-quantum exchange exist only in version 3.
 			clear(payload[len(dst):])
 			return 0, nil, errFrame
 		}
@@ -219,7 +233,7 @@ func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []
 		return 0, nil, errFrame
 	}
 	kind := Kind(packet[kindOffset])
-	if kind == Cover || !validPayload(direction, kind, len(packet)-Overhead) {
+	if v3Only(kind) || !validPayload(direction, kind, len(packet)-Overhead) {
 		return 0, nil, errFrame
 	}
 	payload, err := c.keys[direction].Open(dst, packet[nonceStart:headerSize], packet[headerSize:], packet[:headerSize])
@@ -255,7 +269,15 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 	case Cover:
 		// Both directions. Codecs of versions 1 and 2 reject it separately.
 		return size > 0 && size <= MaxPayloadSize
+	case PQInit:
+		// Version 3 only, like Cover.
+		return direction == ClientToServer && size == PQInitSize
+	case PQAck:
+		return direction == ServerToClient && size == PQAckSize
 	default:
 		return false
 	}
 }
+
+// v3Only reports whether kind exists only in version 3 envelopes.
+func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck }

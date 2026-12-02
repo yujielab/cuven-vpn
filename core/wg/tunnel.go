@@ -103,6 +103,13 @@ type Config struct {
 	// PSKEpoch is the pqe item: the epoch of the post-quantum pre-shared
 	// key, zero for the static key.
 	PSKEpoch uint32
+	// RawUDPPostQuantum turns on DESIGN15 I12a for the raw UDP carrier
+	// (后量子前向安全, 实验性): before any WireGuard packet the client and
+	// the relay agree a session key with X25519 and ML-KEM-768, and the
+	// carrier fails closed (ErrPostQuantumUnavailable) when the relay
+	// completes no exchange. It does nothing on HTTPS carriers, whose
+	// envelope key already comes from the hybrid TLS exporter.
+	RawUDPPostQuantum bool
 }
 
 // carriers validates Carriers and applies its default.
@@ -409,7 +416,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			if err != nil {
 				return nil, err
 			}
-			return udpPending{carrier}, nil
+			return udpPending{carrier: carrier, pq: cfg.RawUDPPostQuantum}, nil
 		},
 	}
 	if dialers != nil {

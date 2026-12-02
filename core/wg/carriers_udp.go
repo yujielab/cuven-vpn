@@ -2,10 +2,12 @@ package wg
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/netpath"
@@ -43,11 +45,88 @@ func dialUDPCarrier(endpoint netip.AddrPort, hint netpath.Hint, codec *cuventran
 	}, nil
 }
 
-// udpPending is a raw UDP carrier before its probe; it needs no handshake.
-type udpPending struct{ carrier *udpCarrier }
+// udpPending is a raw UDP carrier before its probe. It needs no handshake,
+// unless pq asks for DESIGN15 I12a's post-quantum exchange.
+type udpPending struct {
+	carrier *udpCarrier
+	pq      bool
+}
 
-func (p udpPending) authorize(context.Context) (carrierConn, *cuventransport.Codec, error) {
-	return p.carrier, p.carrier.codec, nil
+// ErrPostQuantumUnavailable is returned when 后量子前向安全 is on and the raw
+// UDP relay completed no post-quantum exchange: an older relay, or a path
+// that loses the large PQInit envelope. Nothing is sent in the meantime.
+var ErrPostQuantumUnavailable = errors.New("Cuven relay completed no post-quantum key exchange")
+
+// pqAttempts and pqAttemptTimeout bound the exchange: a lost PQInit or PQAck
+// is retransmitted (same payload, so the relay answers with the same PQAck).
+const (
+	pqAttempts       = 4
+	pqAttemptTimeout = 750 * time.Millisecond
+)
+
+func (p udpPending) authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error) {
+	if !p.pq {
+		return p.carrier, p.carrier.codec, nil
+	}
+	session, err := p.carrier.exchangePQ(ctx)
+	if err != nil {
+		_ = p.carrier.Close()
+		return nil, nil, err
+	}
+	return p.carrier, session, nil
+}
+
+// exchangePQ runs the I12a exchange on the carrier's socket before any other
+// reader exists and returns the session codec. It fails closed: without a
+// valid PQAck it returns ErrPostQuantumUnavailable.
+func (s *udpCarrier) exchangePQ(ctx context.Context) (*cuventransport.Codec, error) {
+	initiator, err := cuventransport.NewPQInitiator()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = s.socket.SetReadDeadline(time.Time{}) }()
+	var cleartext [cuventransport.MaxDatagramSize]byte
+	for range pqAttempts {
+		envelope, err := s.codec.Seal(cuventransport.ClientToServer, cuventransport.PQInit, initiator.Payload())
+		if err != nil {
+			return nil, err
+		}
+		if err := s.writePacket(envelope); err != nil {
+			return nil, err
+		}
+		deadline := time.Now().Add(pqAttemptTimeout)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		if err := s.socket.SetReadDeadline(deadline); err != nil {
+			return nil, err
+		}
+		for {
+			packet, err := s.readPacket()
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				var timeout net.Error
+				if errors.As(err, &timeout) && timeout.Timeout() {
+					break
+				}
+				return nil, err
+			}
+			kind, payload, err := s.codec.OpenTo(cuventransport.ServerToClient, cleartext[:0], packet)
+			if err != nil || kind != cuventransport.PQAck {
+				continue
+			}
+			session, err := initiator.Finish(s.codec, payload)
+			clear(payload)
+			if err != nil {
+				return nil, ErrPostQuantumUnavailable
+			}
+			s.envelopes.Add(1)
+			return session, nil
+		}
+	}
+	return nil, ErrPostQuantumUnavailable
 }
 
 func (p udpPending) abandon() { _ = p.carrier.Close() }

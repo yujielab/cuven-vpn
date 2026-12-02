@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,6 +24,9 @@ const (
 
 // Tests shorten these.
 var (
+	// pqPendingTTL is how long an answered PQInit waits for the client's
+	// first envelope under the new key.
+	pqPendingTTL       = 10 * time.Second
 	unconfirmedPeerTTL = 5 * time.Second
 	relaySweepInterval = time.Second
 )
@@ -263,6 +267,7 @@ func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
 		}
 		r.codecs = append(r.codecs, codec)
 	}
+	r.pq = make(map[netip.AddrPort]*pqPending)
 	if cfg.Version < Version3 {
 		// Separate rings, so session data cannot push probe nonces out.
 		r.legacyProbes = newReplayCache(replayCapacity)
@@ -289,6 +294,19 @@ type udpRelay struct {
 	legacyData    *replayCache   // Version 1 and 2 only.
 	workerSlots   chan struct{}
 	workers       sync.WaitGroup
+	// pq holds the post-quantum exchanges (DESIGN15 I12a, pq_raw.go) answered
+	// for addresses whose next envelopes use the new session key, at most
+	// MaxPeers, each for pqPendingTTL. Memory only.
+	pq map[netip.AddrPort]*pqPending
+}
+
+// pqPending is one answered PQInit.
+type pqPending struct {
+	init    [sha256.Size]byte // Digest of the PQInit payload; a retransmission gets the same ack.
+	ack     []byte
+	session *Codec
+	static  *Codec
+	expires time.Time
 }
 
 // close stops every session. The listener must already be closed or
@@ -336,18 +354,25 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 		r.handleSession(now, remote, peer, packet, dst)
 		return
 	}
+	if r.handlePending(now, remote, packet, dst) {
+		return
+	}
 	// Trial decryption costs one AEAD operation per key, so it is limited
 	// before any key is tried.
 	if !r.trials.allow(now, remote.Addr(), float64(len(r.codecs))) {
 		return
 	}
 	codec, kind, payload, ok := r.open(dst, packet)
-	if !ok || kind == Cover {
+	if !ok || kind == Cover || kind == PQAck {
 		// The raw carrier never negotiates cover: drop it before any
 		// session state or nonce is touched.
 		return
 	}
 	nonce := codec.nonce(packet)
+	if kind == PQInit {
+		r.respondPQ(now, remote, codec, payload, nonce)
+		return
+	}
 	if kind == Probe {
 		if r.legacyProbes != nil && !r.legacyProbes.add(nonce) {
 			return
@@ -367,7 +392,7 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 	if !r.canAdmit(remote) || !r.insertFresh(now, remote, nonce) {
 		return
 	}
-	if peer = r.admit(now, remote, codec); peer != nil {
+	if peer = r.admit(now, remote, codec, codec); peer != nil {
 		r.forward(now, peer, payload)
 	}
 }
@@ -376,10 +401,20 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 // A session keeps the key that created it, so no other key is tried.
 func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *relayPeer, packet, dst []byte) {
 	kind, payload, err := peer.codec.OpenTo(ClientToServer, dst, packet)
-	if err != nil || kind == Cover {
+	if err != nil {
+		r.handleSessionOther(now, remote, peer, packet, dst)
+		return
+	}
+	if kind == Cover || kind == PQAck {
 		return
 	}
 	nonce := peer.codec.nonce(packet)
+	if kind == PQInit {
+		if !peer.codec.PQSession() {
+			r.respondPQ(now, remote, peer.codec, payload, nonce)
+		}
+		return
+	}
 	if kind == Probe {
 		if r.legacyProbes != nil && !r.legacyProbes.add(nonce) {
 			return
@@ -405,6 +440,95 @@ func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *rel
 		return
 	}
 	r.forward(now, peer, payload)
+}
+
+// handleSessionOther handles a packet from a session's address that the
+// session's codec cannot open: the first envelope under the key of an
+// exchange answered since (the session moves to it), or, for a session on a
+// post-quantum key, an envelope under the static key it came from (a PQInit
+// of a new exchange, or a client that restarted without one: the session
+// ends and the envelope is handled as from a new address).
+func (r *udpRelay) handleSessionOther(now time.Time, remote netip.AddrPort, peer *relayPeer, packet, dst []byte) {
+	if r.handlePending(now, remote, packet, dst) || peer.static == peer.codec ||
+		!r.trials.allow(now, remote.Addr(), 1) {
+		return
+	}
+	kind, payload, err := peer.static.OpenTo(ClientToServer, dst, packet)
+	if err != nil || kind == Cover || kind == PQAck {
+		return
+	}
+	if kind == PQInit {
+		r.respondPQ(now, remote, peer.static, payload, peer.static.nonce(packet))
+		return
+	}
+	clear(payload[len(dst):])
+	r.remove(remote)
+	r.handle(now, remote, packet, dst)
+}
+
+// respondPQ answers an authentic PQInit from remote, opened by static, with a
+// PQAck under static and keeps the session codec for remote's next envelopes.
+// A retransmitted PQInit (same payload) gets the same PQAck, so the client's
+// keys match whichever copy arrives. New exchanges spend a fresh nonce within
+// the source's insert rate and are bounded by MaxPeers.
+func (r *udpRelay) respondPQ(now time.Time, remote netip.AddrPort, static *Codec, payload, nonce []byte) {
+	digest := sha256.Sum256(payload)
+	if r.sessionProbes.contains(now, nonce) || !r.insertFresh(now, remote, nonce) {
+		return
+	}
+	pending := r.pq[remote]
+	if pending == nil || pending.init != digest || pending.static != static || !now.Before(pending.expires) {
+		if pending == nil && len(r.pq) >= r.cfg.MaxPeers {
+			return
+		}
+		ack, session, err := RespondPQ(static, payload)
+		if err != nil {
+			return
+		}
+		pending = &pqPending{init: digest, ack: ack, session: session, static: static, expires: now.Add(pqPendingTTL)}
+		r.pq[remote] = pending
+	}
+	if packet, err := static.Seal(ServerToClient, PQAck, pending.ack); err == nil {
+		_, _ = r.listener.WriteToUDPAddrPort(packet, remote)
+	}
+}
+
+// handlePending opens packet with the session codec of remote's answered
+// exchange, if any, and handles it: a probe is acknowledged, WireGuard data
+// starts a session on the new key, replacing remote's session on the old
+// one. It reports whether that codec opened the packet.
+func (r *udpRelay) handlePending(now time.Time, remote netip.AddrPort, packet, dst []byte) bool {
+	pending := r.pq[remote]
+	if pending == nil {
+		return false
+	}
+	if !now.Before(pending.expires) {
+		delete(r.pq, remote)
+		return false
+	}
+	kind, payload, err := pending.session.OpenTo(ClientToServer, dst, packet)
+	if err != nil {
+		return false
+	}
+	nonce := pending.session.nonce(packet)
+	switch {
+	case kind == Probe:
+		if !r.sessionProbes.contains(now, nonce) && r.insertFresh(now, remote, nonce) {
+			r.acknowledge(pending.session, payload, remote)
+		}
+	case kind == Data && isWireGuardFrame(payload) && !r.replaysSession(payload):
+		if r.peers[remote] != nil {
+			r.remove(remote)
+		}
+		if !r.canAdmit(remote) || !r.insertFresh(now, remote, nonce) {
+			return true
+		}
+		delete(r.pq, remote)
+		if peer := r.admit(now, remote, pending.session, pending.static); peer != nil {
+			r.forward(now, peer, payload)
+		}
+	}
+	return true
 }
 
 // insertFresh records a new nonce in the shared freshness cache, within the
@@ -469,7 +593,9 @@ func (r *udpRelay) canAdmit(remote netip.AddrPort) bool {
 
 // admit creates a session for remote, evicting the oldest unconfirmed session
 // of the same IP or, at the global limit, of any IP when needed.
-func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec *Codec) *relayPeer {
+// admit starts a session of remote on codec; static is the relay key's codec
+// it came from, codec itself unless codec holds a post-quantum session key.
+func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Codec) *relayPeer {
 	bucket := ipBucket(remote.Addr())
 	if r.perIP[bucket] >= r.cfg.MaxPeersPerIP && !r.evictUnconfirmed(bucket, true) {
 		return nil
@@ -487,7 +613,7 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec *Codec) *re
 		<-r.workerSlots
 		return nil
 	}
-	peer := &relayPeer{conn: conn, codec: codec, bucket: bucket, created: now, lastActive: now}
+	peer := &relayPeer{conn: conn, codec: codec, static: static, bucket: bucket, created: now, lastActive: now}
 	r.peers[remote] = peer
 	r.perIP[bucket]++
 	r.workers.Go(func() {
@@ -523,6 +649,11 @@ func (r *udpRelay) findUnconfirmed(bucket netip.Addr, sameIP bool) netip.AddrPor
 }
 
 func (r *udpRelay) sweep(now time.Time) {
+	for remote, pending := range r.pq {
+		if !now.Before(pending.expires) {
+			delete(r.pq, remote)
+		}
+	}
 	for remote, peer := range r.peers {
 		if peer.closed.Load() || now.Sub(peer.lastActive) >= r.cfg.IdleTimeout ||
 			(!peer.confirmed.Load() && now.Sub(peer.created) >= unconfirmedPeerTTL) {
@@ -554,6 +685,7 @@ func relayReadError(ctx context.Context, err error) error {
 type relayPeer struct {
 	conn       *net.UDPConn
 	codec      *Codec
+	static     *Codec // The relay key's codec; codec unless the session runs on a post-quantum key.
 	bucket     netip.Addr
 	created    time.Time
 	lastActive time.Time

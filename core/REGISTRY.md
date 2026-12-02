@@ -66,8 +66,8 @@ semantics are otherwise unchanged.
 | 2 | `Probe` | client → relay | — | landed |
 | 3 | `ProbeAck` | relay → client | — | landed |
 | 4 | `Cover` | both, version 3 only | WP-CMR | landed |
-| 5 | `PQInit` | client → relay; split from PQAck so each fits a 1232 B path | WP-PQ | reserved |
-| 6 | `PQAck` | relay → client | WP-PQ | reserved |
+| 5 | `PQInit` | client → relay, exactly 1216 B (X25519 + ML-KEM-768 key), version 3 only (D15-I12a) | WP-PQ | landed |
+| 6 | `PQAck` | relay → client, exactly 1120 B (X25519 + ML-KEM-768 ciphertext), version 3 only | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
 
 ## 3. Cover body flags (constants: `cover/request.go`)
@@ -161,7 +161,7 @@ carriers: raw UDP has no exporter.
 | `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | WP-BULLETIN | reserved |
 | `cuven/bulletin-name` | HMAC label of a bulletin's object name | WP-BULLETIN | reserved |
 | `cuven/bulletin-sig/v1` | signature context of bulletins, with their own key id | WP-BULLETIN | reserved |
-| `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum key | WP-PQ | reserved |
+| `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum schedule (root from rk, then the session key) | `cuventransport/pq_raw.go` | landed |
 | `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | WP-PQ | reserved |
 | `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | D13-REPORT | reserved |
 | `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | reserved |
