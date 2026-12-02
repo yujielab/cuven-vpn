@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/doh/dohtest"
-	"github.com/yujielab/cuven-vpn/core/resolver"
 	"github.com/yujielab/cuven-vpn/core/tunnel/tunneltest"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -303,7 +302,8 @@ func (rig *resolverRig) egress(strict bool) (doh int) {
 
 type panicFilter struct{}
 
-func (panicFilter) Verdict([]byte) resolver.Verdict { panic("injected") }
+func (panicFilter) Verdict([]byte) (bool, uint16)       { panic("injected") }
+func (panicFilter) AnswerVerdict([]byte) (bool, uint16) { panic("injected") }
 
 // TestNoResolverEgress is DESIGN13 I7: in every mode, and under every injected fault, no packet to the resolver's
 // addresses reaches tunnel.WritePacket, and in the strict modes the resolver sends nothing to port 53 or 853. A

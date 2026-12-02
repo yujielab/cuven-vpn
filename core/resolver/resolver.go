@@ -39,17 +39,15 @@ type AsyncUpstream interface {
 	ExchangeAsync(query, buf []byte, done func(answer []byte, err error))
 }
 
-// Verdict is the DNS layer's decision on a name.
-type Verdict struct {
-	Block bool
-	// Service is the tracker catalogue's id of a blocked name, for the report.
-	Service uint16
-}
-
-// Filter is the shield's decision on a name (DESIGN13 I6, one Decide): name is lowercase, without the trailing dot,
-// in a slot zeroed after the call; the filter must not keep it.
+// Filter is the shield's DNS-layer decision, the same shape as shield.NameFilter in core/shield/api.go (the shield
+// stewards that contract; this local copy is replaced by it when the seam lands, ROADMAP16 lead decision of
+// 2026-12-02). Verdict decides a question's name (lowercase, no trailing dot, in a slot zeroed after the call; the
+// filter must not keep it); AnswerVerdict decides a whole upstream answer (the CNAME and HTTPS/SVCB alias walk,
+// DESIGN13 C5). service is the tracker catalogue's id of a blocked name, for the report. A nil filter blocks nothing:
+// the resolver is then encrypted-only.
 type Filter interface {
-	Verdict(name []byte) Verdict
+	Verdict(name []byte) (block bool, service uint16)
+	AnswerVerdict(msg []byte) (block bool, service uint16)
 }
 
 // Config configures a Resolver.
@@ -344,7 +342,7 @@ func (r *Resolver) local(j *job, to replier) bool {
 		if slot == nil {
 			return false
 		}
-		if v := slot.f.Verdict(name); !v.Block {
+		if block, _ := slot.f.Verdict(name); !block {
 			return false
 		}
 		r.stats.blocked.Add(1)
@@ -422,6 +420,18 @@ func (r *Resolver) answer(j *job, limit int, to replier, answer []byte, err erro
 	}
 	if err == nil {
 		err = parse(answer, &j.am)
+	}
+	if err == nil && j.am.h.rcode == rcodeNoError {
+		if slot := r.filter.Load(); slot != nil {
+			if block, _ := slot.f.AnswerVerdict(answer); block {
+				// An alias into a listed name (CNAME cloaking): the blocked answer, as for a listed question.
+				j.am.q.name.wipe()
+				r.stats.blocked.Add(1)
+				j.out = appendLocal(j.out[:0], j.msg, &j.m, rcodeNoError, nil)
+				to.reply(r, j.out)
+				return
+			}
+		}
 	}
 	if err == nil {
 		var truncated, passed bool

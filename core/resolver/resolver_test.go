@@ -117,16 +117,21 @@ type testFilter struct {
 	block map[string]bool
 	mu    sync.Mutex
 	seen  [][]byte // the name slices the filter was handed, to check they are zeroed after
+	cloak func(answer []byte) bool
 }
 
-func (f *testFilter) Verdict(name []byte) Verdict {
+func (f *testFilter) AnswerVerdict(msg []byte) (bool, uint16) {
+	return f.cloak != nil && f.cloak(msg), 18
+}
+
+func (f *testFilter) Verdict(name []byte) (bool, uint16) {
 	f.mu.Lock()
 	f.seen = append(f.seen, name)
 	f.mu.Unlock()
 	if f.block[string(name)] {
-		return Verdict{Block: true, Service: 17}
+		return true, 17
 	}
-	return Verdict{}
+	return false, 0
 }
 
 // TestBlockedAnswer: a blocked name gets NOERROR with no records and the synthetic SOA for every type, and never
@@ -290,7 +295,8 @@ func fragment(p []byte) []byte {
 
 type panicFilter struct{}
 
-func (panicFilter) Verdict([]byte) Verdict { panic("filter bug") }
+func (panicFilter) Verdict([]byte) (bool, uint16)       { panic("filter bug") }
+func (panicFilter) AnswerVerdict([]byte) (bool, uint16) { panic("filter bug") }
 
 // TestFaultFailsClosed: a panic moves the resolver to the fault state, reported, and from then on every packet to a
 // served address is still taken and dropped.
@@ -416,5 +422,16 @@ func BenchmarkQuery(b *testing.B) {
 		r.Intercept(packet)
 		p, _ := r.Next(ctx)
 		clear(p)
+	}
+}
+
+// TestAnswerVerdict: an upstream answer the filter's alias walk blocks (CNAME cloaking) reaches the client as the
+// blocked answer.
+func TestAnswerVerdict(t *testing.T) {
+	f := &testFilter{cloak: func([]byte) bool { return true }}
+	r := newTest(t, &fakeUpstream{}, func(c *Config) { c.Filter = f })
+	a := parseMsg(t, ask(t, r, client, r4, clientQuery{id: 41, name: "metrics.shop.example.", qtype: dnsmessage.TypeA}.build(t), wait))
+	if len(a.Answers) != 0 || len(a.Authorities) != 1 || a.Header.ID != 41 || r.Stats().Blocked != 1 {
+		t.Fatalf("cloaked answer %+v", a)
 	}
 }
