@@ -48,6 +48,9 @@ type Impairment struct {
 	// (bytes) cannot pay for, before the queue: a per-flow policer.
 	PolicerBps   int64
 	PolicerBurst int
+	// Jitter adds a uniform extra delay in [0, Jitter) to each packet, never reordering (a packet never arrives
+	// before the one sent ahead of it).
+	Jitter time.Duration
 }
 
 // Packet is one datagram on the path.
@@ -72,15 +75,32 @@ type link struct {
 	freeAt   time.Time // when the bottleneck finishes the last queued packet
 	tokens   float64
 	tokensAt time.Time
-	stats    Stats
+	// lastArrive keeps jittered packets in order.
+	lastArrive time.Time
+	stats      Stats
 }
 
 func newLink(imp Impairment, seed uint64, deliver func(Packet)) *link {
+	return &link{imp: withQueue(imp), rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), deliver: deliver, tokens: float64(imp.PolicerBurst)}
+}
+
+// withQueue fills in the default queue of one bandwidth-delay product, at least 64 KiB.
+func withQueue(imp Impairment) Impairment {
 	if imp.QueueBytes == 0 && imp.RateBps > 0 {
 		bdp := int(imp.RateBps / 8 * int64(2*imp.Delay) / int64(time.Second))
 		imp.QueueBytes = max(bdp, 64<<10)
 	}
-	return &link{imp: imp, rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), deliver: deliver, tokens: float64(imp.PolicerBurst)}
+	return imp
+}
+
+// set changes the link's impairment from now on; packets already queued keep their schedule.
+func (l *link) set(imp Impairment) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if imp.PolicerBps > 0 && l.imp.PolicerBps == 0 {
+		l.tokens, l.tokensAt = float64(imp.PolicerBurst), time.Time{}
+	}
+	l.imp = withQueue(imp)
 }
 
 // send takes a packet into the link. Timers carry it: under synctest they run on virtual time.
@@ -129,6 +149,13 @@ func (l *link) send(p Packet) {
 	} else {
 		arrive = now.Add(l.imp.Delay)
 	}
+	if l.imp.Jitter > 0 {
+		arrive = arrive.Add(time.Duration(l.rng.Int64N(int64(l.imp.Jitter))))
+		if arrive.Before(l.lastArrive) {
+			arrive = l.lastArrive
+		}
+		l.lastArrive = arrive
+	}
 	l.mu.Unlock()
 	time.AfterFunc(arrive.Sub(now), func() {
 		l.mu.Lock()
@@ -160,6 +187,12 @@ func NewPath(up, down Impairment, seed uint64) *Path {
 	p.up = newLink(up, seed, func(pk Packet) { p.ends[1].arrive(pk) })
 	p.down = newLink(down, seed+1, func(pk Packet) { p.ends[0].arrive(pk) })
 	return p
+}
+
+// Set changes the impairments from now on (a time-varying cell).
+func (p *Path) Set(up, down Impairment) {
+	p.up.set(up)
+	p.down.set(down)
 }
 
 // Endpoint returns endpoint i (0 the client, 1 the relay).

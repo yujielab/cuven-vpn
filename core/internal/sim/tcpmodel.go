@@ -5,14 +5,23 @@ package sim
 import (
 	"encoding/binary"
 	"math"
+	"net"
 	"time"
 )
 
+// peerOf returns the address a conn of the model writes to: its RemoteAddr.
+func peerOf(c net.PacketConn) net.Addr {
+	if r, ok := c.(interface{ RemoteAddr() net.Addr }); ok {
+		return r.RemoteAddr()
+	}
+	return nil
+}
+
 // The TCP model stands in for gVisor's TCP in the bubble (spike result, TestSpikeGVisorDurability): a segment-level
 // sender and receiver with SACK loss recovery (an RFC 6675 scoreboard, three SACK blocks per ACK), Karn's RTT
-// samples, RFC 6298 retransmission timeouts and either Reno or CUBIC (RFC 9438, with a HyStart-style delay exit from
+// samples, delayed ACKs, RFC 6298 retransmission timeouts and either Reno or CUBIC (RFC 9438, with a HyStart-style delay exit from
 // slow start) window growth, running over the same Path as QUIC, so a TCP A/B label sees the same policer, queue and
-// loss. It is a model of a kernel TCP, not one: no delayed ACKs, no pacing, no receive window limit, no RACK. Its calibration against the real-time harness's kernel TCP cells is part of the Sim rows (F8), not of
+// loss. It is a model of a kernel TCP, not one: no pacing, no receive window limit, no RACK. Its calibration against the real-time harness's kernel TCP cells is part of the Sim rows (F8), not of
 // the spike.
 
 // CC is a congestion controller of the TCP model.
@@ -33,6 +42,8 @@ type TCPOptions struct {
 	CC  CC
 	// InitialWindow is in segments; 0 selects 10 (RFC 6928).
 	InitialWindow int
+	// Deadline, when not zero, ends the transfer after that much virtual time, delivered or not.
+	Deadline time.Duration
 	// Trace, when not nil, is called after every ACK and timeout with the virtual time since the start, the
 	// window and the segments delivered in order so far.
 	Trace func(at time.Duration, cwnd float64, delivered uint32)
@@ -40,7 +51,9 @@ type TCPOptions struct {
 
 // TCPResult reports one transfer.
 type TCPResult struct {
+	// Bytes is the payload delivered in order; Partial marks a transfer the deadline ended.
 	Bytes       int64
+	Partial     bool
 	Duration    time.Duration
 	Retransmits int
 	Timeouts    int
@@ -73,6 +86,13 @@ const (
 // bubble, and returns when the client has every byte. It owns both endpoints' reads while it runs; close the
 // endpoints afterwards to end its readers.
 func TCPDownload(path *Path, opts TCPOptions) TCPResult {
+	return TCPTransfer(path.Endpoint(0), path.Endpoint(1), opts)
+}
+
+// TCPTransfer runs one TCP transfer from sender to receiver, each a net.PacketConn whose WriteTo reaches the other
+// (its RemoteAddr when it has one): a Path's endpoints, or two ends of a tunnel (DatagramConn). It returns when the
+// receiver has every byte; close both conns afterwards to end its readers.
+func TCPTransfer(receiver, sender net.PacketConn, opts TCPOptions) TCPResult {
 	if opts.MSS == 0 {
 		opts.MSS = 1400
 	}
@@ -82,33 +102,49 @@ func TCPDownload(path *Path, opts TCPOptions) TCPResult {
 	total := uint32((opts.Bytes + int64(opts.MSS) - 1) / int64(opts.MSS))
 	done := make(chan time.Time, 1)
 	stop := make(chan struct{})
-	go tcpReceive(path.Endpoint(0), total, done, stop)
-	result := tcpSend(path.Endpoint(1), total, opts, done, stop)
-	result.Bytes = int64(total) * int64(opts.MSS)
+	go tcpReceive(receiver, total, done, stop)
+	result := tcpSend(sender, total, opts, done, stop)
+	if !result.Partial {
+		result.Bytes = int64(total) * int64(opts.MSS)
+	}
 	return result
 }
 
-// tcpReceive acknowledges every segment: the cumulative ack and up to three SACK blocks, the lowest above it.
-func tcpReceive(end *Endpoint, total uint32, done chan<- time.Time, stop <-chan struct{}) {
-	have := make([]bool, total)
+// delayedAck is the receiver's delayed-ACK timer (Linux's minimum, 40 ms).
+const delayedAck = 40 * time.Millisecond
+
+// tcpReceive acknowledges like a kernel receiver with delayed ACKs: every second in-order segment, at once for a
+// segment out of order or one that fills a hole, and otherwise within delayedAck. An ACK carries the cumulative ack
+// and up to three SACK blocks, the lowest above it.
+func tcpReceive(end net.PacketConn, total uint32, done chan<- time.Time, stop <-chan struct{}) {
+	segs := make(chan uint32, 1024)
+	go func() {
+		defer close(segs)
+		buf := make([]byte, 2048)
+		for {
+			n, _, err := end.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < segHdr || buf[0] != segData {
+				continue
+			}
+			select {
+			case segs <- binary.BigEndian.Uint32(buf[1:]):
+			case <-stop:
+				return
+			}
+		}
+	}()
+	var have []bool // grows with the highest segment seen
 	var next, highest uint32
-	buf := make([]byte, 2048)
 	ack := make([]byte, ackSize)
-	for {
-		n, _, err := end.ReadFrom(buf)
-		if err != nil {
-			return
-		}
-		if n < segHdr || buf[0] != segData {
-			continue
-		}
-		if seq := binary.BigEndian.Uint32(buf[1:]); seq < total {
-			have[seq] = true
-			highest = max(highest, seq+1)
-		}
-		for next < total && have[next] {
-			next++
-		}
+	pending := 0
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	sendAck := func() {
+		pending = 0
+		timer.Stop()
 		ack[0] = segAck
 		binary.BigEndian.PutUint32(ack[1:], next)
 		blocks := 0
@@ -127,17 +163,45 @@ func tcpReceive(end *Endpoint, total uint32, done chan<- time.Time, stop <-chan 
 			seq = end
 		}
 		ack[5] = byte(blocks)
-		_, _ = end.WriteTo(ack[:segHdr+blocks*8], end.RemoteAddr())
-		if next == total {
-			select {
-			case done <- time.Now():
-			default:
-			}
-		}
+		_, _ = end.WriteTo(ack[:segHdr+blocks*8], peerOf(end))
+	}
+	for {
 		select {
 		case <-stop:
 			return
-		default:
+		case <-timer.C:
+			if pending > 0 {
+				sendAck()
+			}
+			continue
+		case seq, ok := <-segs:
+			if !ok {
+				return
+			}
+			if seq >= total {
+				continue
+			}
+			if int(seq) >= len(have) {
+				have = append(have, make([]bool, int(seq)+1-len(have)+len(have)/2)...)
+			}
+			inOrder := seq == next && highest <= next
+			have[seq] = true
+			highest = max(highest, seq+1)
+			for next < total && int(next) < len(have) && have[next] {
+				next++
+			}
+			pending++
+			if !inOrder || pending >= 2 || next == total {
+				sendAck()
+			} else if pending == 1 {
+				timer.Reset(delayedAck)
+			}
+			if next == total {
+				select {
+				case done <- time.Now():
+				default:
+				}
+			}
 		}
 	}
 }
@@ -186,11 +250,10 @@ type sender struct {
 	result    TCPResult
 }
 
-func tcpSend(end *Endpoint, total uint32, opts TCPOptions, done <-chan time.Time, stop chan struct{}) TCPResult {
+func tcpSend(end net.PacketConn, total uint32, opts TCPOptions, done <-chan time.Time, stop chan struct{}) TCPResult {
 	s := &sender{
 		opts: opts, total: total, cwnd: float64(opts.InitialWindow), ssthresh: math.Inf(1), rto: time.Second,
-		sacked: make([]bool, total), retxEpoch: make([]uint32, total), everRetx: make([]bool, total),
-		sentAt: make([]time.Time, total), epoch: 1, recover: -1,
+		epoch: 1, recover: -1,
 	}
 	acks := make(chan ackInfo, 1024)
 	go func() {
@@ -218,9 +281,10 @@ func tcpSend(end *Endpoint, total uint32, opts TCPOptions, done <-chan time.Time
 	segment := make([]byte, segHdr+opts.MSS)
 	segment[0] = segData
 	send := func(seq uint32) {
+		s.ensure(seq)
 		binary.BigEndian.PutUint32(segment[1:], seq)
 		binary.BigEndian.PutUint32(segment[5:], total)
-		_, _ = end.WriteTo(segment, end.RemoteAddr())
+		_, _ = end.WriteTo(segment, peerOf(end))
 		if !s.sentAt[seq].IsZero() {
 			s.everRetx[seq] = true
 			s.retxEpoch[seq] = s.epoch
@@ -241,6 +305,12 @@ func tcpSend(end *Endpoint, total uint32, opts TCPOptions, done <-chan time.Time
 		}
 	}
 	start := time.Now()
+	var deadline <-chan time.Time
+	if opts.Deadline > 0 {
+		t := time.NewTimer(opts.Deadline)
+		defer t.Stop()
+		deadline = t.C
+	}
 	for {
 		armed := s.una < s.next
 		s.transmit(send)
@@ -251,6 +321,12 @@ func tcpSend(end *Endpoint, total uint32, opts TCPOptions, done <-chan time.Time
 		case at := <-done:
 			close(stop)
 			s.result.Duration = at.Sub(start)
+			return s.result
+		case at := <-deadline:
+			close(stop)
+			s.result.Duration = at.Sub(start)
+			s.result.Bytes = int64(s.una) * int64(opts.MSS)
+			s.result.Partial = true
 			return s.result
 		case a, ok := <-acks:
 			if !ok {
@@ -271,6 +347,19 @@ func tcpSend(end *Endpoint, total uint32, opts TCPOptions, done <-chan time.Time
 			rearm()
 		}
 	}
+}
+
+// ensure grows the per-segment state to hold seq: a long transfer that a deadline ends never allocates its whole
+// length.
+func (s *sender) ensure(seq uint32) {
+	if int(seq) < len(s.sentAt) {
+		return
+	}
+	n := int(seq) + 1 + len(s.sentAt)/2
+	s.sacked = append(s.sacked, make([]bool, n-len(s.sacked))...)
+	s.retxEpoch = append(s.retxEpoch, make([]uint32, n-len(s.retxEpoch))...)
+	s.everRetx = append(s.everRetx, make([]bool, n-len(s.everRetx))...)
+	s.sentAt = append(s.sentAt, make([]time.Time, n-len(s.sentAt))...)
 }
 
 // lost reports whether the unSACKed segment seq is lost: dupThresh segments are SACKed above it, or a timeout

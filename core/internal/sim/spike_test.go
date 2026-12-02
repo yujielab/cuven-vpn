@@ -4,14 +4,9 @@ package sim
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"io"
 	"math"
-	"math/big"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,27 +14,13 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// testTLS returns a server and a client config with a fresh self-signed certificate, valid across the bubble's
-// virtual epoch (synctest starts its clock at 2000-01-01).
+// testTLS returns the cell runner's self-signed configs.
 func testTLS(t *testing.T) (*tls.Config, *tls.Config) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	server, client, err := SelfSigned()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), DNSNames: []string{"relay.sim"},
-		NotBefore: time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC), NotAfter: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, _ := x509.ParseCertificate(der)
-	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	server := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, NextProtos: []string{"sim"}}
-	client := &tls.Config{RootCAs: pool, ServerName: "relay.sim", NextProtos: []string{"sim"}}
 	return server, client
 }
 
