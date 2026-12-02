@@ -60,6 +60,62 @@ type carrierMemory struct {
 	// verdicts are the throttle controller's findings per network
 	// (netpath.Hint.Key).
 	verdicts map[string]*networkVerdict
+	// presumed is the network a start prior (DESIGN12 U4, core/startprior)
+	// presumed TCP on, until presumedUntil; presumedSet makes it once per
+	// caches (first network only). A presumption is a distinct kind: it
+	// makes the network impaired (TCP first) and holds the return to QUIC,
+	// but it is never a verdict, so it is never reported as TCP better and
+	// the relapse branch of the throttle controller cannot pin TCP on it.
+	presumed      string
+	presumedUntil time.Time
+	presumedSet   bool
+}
+
+// maxPresumption bounds a start presumption (DESIGN12 U4: 2 minutes).
+const maxPresumption = 2 * time.Minute
+
+// PresumeTCP makes network start on TCP and stay there for d (at most two
+// minutes) unless evidence says otherwise: a start prior's guess. It acts
+// only once per caches, for the first network asked, and returns whether
+// it did. Carrier selection honours it only in 自动 (both carriers allowed).
+func (c *SessionCaches) PresumeTCP(network string, d time.Duration) bool {
+	m := &c.memory
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.presumedSet || d <= 0 {
+		return false
+	}
+	m.presumedSet = true
+	m.presumed, m.presumedUntil = network, time.Now().Add(min(d, maxPresumption))
+	return true
+}
+
+// presumedOn reports whether a start presumption holds network at now;
+// m.mu is held.
+func (m *carrierMemory) presumedOn(network string, now time.Time) bool {
+	return m.presumedSet && network == m.presumed && now.Before(m.presumedUntil)
+}
+
+// NetworkOutcome is what the caches learned about network, for the start
+// prior's counts: "quicFailed" when QUIC failed there while TCP worked,
+// else the latest TCP A/B verdict ("tcpBetter" or "tcpNoBetter"), else "".
+// A presumption is not an outcome.
+func (c *SessionCaches) NetworkOutcome(network string) string {
+	m := &c.memory
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.quicImpaired[network] {
+		return "quicFailed"
+	}
+	if v := m.verdicts[network]; v != nil {
+		switch v.kind {
+		case verdictTCPBetter:
+			return "tcpBetter"
+		case verdictTCPNoBetter:
+			return "tcpNoBetter"
+		}
+	}
+	return ""
 }
 
 // verdictKind is what a TCP A/B of the throttle controller found.
@@ -101,12 +157,13 @@ func verdictLifetime(count int, base, limit time.Duration) time.Duration {
 func (m *carrierMemory) impaired(network string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.quicImpaired[network] {
+	now := time.Now()
+	if m.quicImpaired[network] || m.presumedOn(network, now) {
 		return true
 	}
 	// A TCP better verdict marks the network impaired until it expires.
 	v := m.verdicts[network]
-	return v != nil && v.kind == verdictTCPBetter && time.Now().Before(v.until)
+	return v != nil && v.kind == verdictTCPBetter && now.Before(v.until)
 }
 
 func (m *carrierMemory) setImpaired(network string, impaired bool) {
@@ -183,15 +240,21 @@ func (m *carrierMemory) lastVerdict(network string) (verdictKind, int) {
 	return verdictNone, 0
 }
 
-// tcpBetterUntil returns when the TCP better verdict on network expires, or
-// the zero time without one.
+// tcpBetterUntil returns when the return to QUIC on network may come: the
+// expiry of its TCP better verdict or of a start presumption on it,
+// whichever is later, or the zero time without either. The supervisor's
+// upgrade timer is its only reader; verdict logic reads the verdicts.
 func (m *carrierMemory) tcpBetterUntil(network string) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var until time.Time
 	if v := m.verdicts[network]; v != nil && v.kind == verdictTCPBetter {
-		return v.until
+		until = v.until
 	}
-	return time.Time{}
+	if m.presumedSet && network == m.presumed && m.presumedUntil.After(until) {
+		until = m.presumedUntil
+	}
+	return until
 }
 
 // startTrial reports whether a TCP A/B may start on network at now, at most

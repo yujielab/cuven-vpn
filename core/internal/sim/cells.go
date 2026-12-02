@@ -155,7 +155,7 @@ func Run(t *testing.T, cell Cell, seed uint64) []pathclass.Labelled {
 			defer close(work)
 			switch cell.Workload {
 			case Bulk:
-				TCPTransfer(recv, send, TCPOptions{Bytes: 1 << 40, MSS: 1100, CC: Cubic, Deadline: cell.Duration})
+				TCPTransfer(recv, send, TCPOptions{Bytes: 1 << 40, MSS: innerMSS, CC: innerCC, Deadline: cell.Duration})
 			case AppLimited:
 				appLimited(recv, send, cell.RateBps, cell.Duration)
 			}
@@ -220,3 +220,10 @@ func (w Workload) String() string {
 	}
 	return fmt.Sprintf("workload(%d)", int(w))
 }
+
+// The inner TCP of the cells: gVisor's defaults in the real-time harness (Reno with SACK), and segments that fit one
+// QUIC DATAGRAM before path MTU discovery raises the limit.
+var (
+	innerCC  = Reno
+	innerMSS = 1150
+)

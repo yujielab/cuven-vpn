@@ -125,6 +125,9 @@ type Engine struct {
 	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
 	// it every shield slot passes.
 	shield atomic.Pointer[shieldSlot]
+	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
+	// started on, its caches and its start.
+	prior startPrior
 }
 
 func (e *Engine) rewriteInbound(packet []byte) {
@@ -447,6 +450,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 		label = "cuven/wg/https3"
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
+	e.notePriorStart(https3, caches.wg)
 	return e.startCarrier(carrier, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
