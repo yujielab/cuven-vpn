@@ -68,8 +68,15 @@ func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tl
 // ErrMigrationUnsupported when the path cannot reach the server's family,
 // when MaxPaths sockets are open or when the connection refuses a new path.
 // When the probe fails the connection stays on its current path.
+//
+// A connection on a hop stays on that hop; when hint's path cannot reach the
+// hop's family it returns to the dialed remote.
 func (c *QUICConn) Migrate(ctx context.Context, hint Hint) error {
-	return c.migrate(ctx, hint, c.remote)
+	target := c.Target()
+	if !hint.Supports(target.Addr()) {
+		target = c.remote
+	}
+	return c.migrate(ctx, hint, target)
 }
 
 // Hop moves the connection, like Migrate, to a new socket whose packets go to
@@ -79,7 +86,9 @@ func (c *QUICConn) Migrate(ctx context.Context, hint Hint) error {
 // on its current path.
 func (c *QUICConn) Hop(ctx context.Context, hint Hint, target netip.AddrPort) error {
 	target = netip.AddrPortFrom(target.Addr().Unmap(), target.Port())
-	if !target.IsValid() || target.Port() == 0 {
+	// The hop must share the dialed remote's family: quic-go chooses socket
+	// options (ECN) by the remote it knows.
+	if !target.IsValid() || target.Port() == 0 || target.Addr().Is4() != c.remote.Addr().Is4() {
 		return ErrMigrationUnsupported
 	}
 	return c.migrate(ctx, hint, target)

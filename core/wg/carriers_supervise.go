@@ -187,8 +187,8 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 }
 
 // migrate moves ac to a new socket on hint's path. Every call is counted on
-// ac: on QUIC it may leave a socket open, and the connection opens at most
-// netpath.MaxPaths.
+// ac (controllerMigrations); netpath keeps at most netpath.MaxPaths sockets
+// open and releases retired ones.
 func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
 	ac.migrateCalls++
 	return ac.conn.migrate(ctx, hint)

@@ -18,7 +18,8 @@ import (
 // prefix) or a REDIRECT-ed UDP port range (to :443) is reachable at many addresses. The relay advertises a
 // relay-wide hop secret for the day; hop i is a pure function of it, so the client keeps nothing beyond memory and
 // no hop identifies a device. Every hop is a real QUIC path (AddPath, Probe, Switch): a fresh connection ID per
-// 4-tuple (RFC 9000 §9.5), with the socket's DF, PMTUD, GSO and ECN kept.
+// 4-tuple (RFC 9000 §9.5), with the socket's DF, PMTUD, GSO and ECN kept (a hop keeps the dialed address's
+// family).
 //
 // The QUIC connection keeps the relay's QR address as its remote. A hop socket rewrites the destination of what
 // quic-go sends there to the hop target, and the source of what arrives from the target back to the QR address,

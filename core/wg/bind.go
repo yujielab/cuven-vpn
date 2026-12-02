@@ -86,6 +86,9 @@ func (b *relayBind) Send(buffers [][]byte, endpoint conn.Endpoint) error {
 	if !open {
 		return net.ErrClosed
 	}
+	// A carrier installed between this check and the send may also carry the
+	// initiation; the held copy then goes in the next flight, which
+	// WireGuard's timestamp check makes harmless.
 	if b.opening != nil && b.mgr.current.Load() == nil {
 		for _, msg := range buffers {
 			b.opening.hold(msg)

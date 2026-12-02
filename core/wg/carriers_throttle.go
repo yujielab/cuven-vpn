@@ -13,8 +13,9 @@ import (
 //
 //  1. a new source port (QUIC migration to a fresh socket), only when a
 //     suspect window lost packets, tried at most once per carrier per
-//     health.verdictBase, and never into the last of the connection's
-//     netpath.MaxPaths sockets, which stays for a network change;
+//     health.verdictBase, and at most controllerMigrations times per carrier
+//     (netpath releases retired sockets; the bound keeps the controller's
+//     share of migrations what it was);
 //  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
 //     and stays only if it moved at least trialGain times QUIC's rate; a
 //     trial below assessMinPackets packets records no verdict.
@@ -50,9 +51,8 @@ const (
 	// trialGain is how much faster TCP must be to stay after an A/B.
 	trialGain = 1.5
 	// controllerMigrations bounds the controller's migrate calls on one
-	// carrier, counted with the supervisor's other ones: each may leave a
-	// socket open, and the last of netpath.MaxPaths stays for a network
-	// change or a stall.
+	// carrier, counted with the supervisor's other ones (stage 11's bound,
+	// kept although netpath now releases retired sockets).
 	controllerMigrations = netpath.MaxPaths - 2
 )
 
@@ -241,8 +241,11 @@ func (m *carrierManager) mayMigrate(t *throttleState, ac *activeCarrier, now tim
 // order of stages 7–11), and admit holds every change to the hard budgets:
 //
 //   - the relay's takeover damper: at most arbiterTakeovers new carriers a
-//     minute (cuventransport/relay_hub.go suspends takeover beyond it), so the
-//     arbiter never asks for one the relay would refuse;
+//     minute (cuventransport/relay_hub.go suspends takeover beyond it), for
+//     every change a model, a rotation or a hop asks for. Changes the throttle
+//     windows ask for (causeMeasured) keep stage 11's own spacing (switchDwell,
+//     at least 30 s by the throttle module's range) and are recorded but not
+//     refused, so with hopping off every decision is today's;
 //   - a hop and a rotation never share a minute;
 //   - changes a model caused (DESIGN12-U3) at most arbiterModelPerHour per
 //     network per hour.
@@ -314,9 +317,11 @@ const (
 	arbiterTakeovers = 3
 	// arbiterModelPerHour bounds the changes models cause on one network.
 	arbiterModelPerHour = 2
-	// arbiterHistory is how many changes the arbiter remembers; at least
-	// arbiterTakeovers + arbiterModelPerHour per network that matter.
+	// arbiterHistory is how many changes the arbiter remembers. The model
+	// budget has its own ring (modelHistory), so no flood of other changes
+	// can evict a model-caused one within its hour.
 	arbiterHistory = 32
+	modelHistory   = 16
 )
 
 // remedyTable is the order in which applicable remedies are tried. The
@@ -407,6 +412,9 @@ type arbiter struct {
 	cureSeen int
 	history  [arbiterHistory]arbiterEvent
 	next     int
+	// models are the model-caused changes, a ring of their own.
+	models    [modelHistory]arbiterEvent
+	nextModel int
 }
 
 func newArbiter() arbiter { return arbiter{table: builtinRemedyTable} }
@@ -428,7 +436,7 @@ func (a *arbiter) admit(now time.Time, kind remedyKind, cause remedyCause, netwo
 	if cause == causeForced {
 		return true
 	}
-	if kind.takeover() && a.count(now, time.Minute, func(e arbiterEvent) bool { return e.kind.takeover() }) >= arbiterTakeovers {
+	if cause != causeMeasured && kind.takeover() && a.count(now, time.Minute, func(e arbiterEvent) bool { return e.kind.takeover() }) >= arbiterTakeovers {
 		return false
 	}
 	if kind.hop() || kind == remedyRotate {
@@ -438,10 +446,16 @@ func (a *arbiter) admit(now time.Time, kind remedyKind, cause remedyCause, netwo
 			return false
 		}
 	}
-	if cause == causeModel && a.count(now, time.Hour, func(e arbiterEvent) bool {
-		return e.cause == causeModel && e.network == network
-	}) >= arbiterModelPerHour {
-		return false
+	if cause == causeModel {
+		n := 0
+		for _, e := range a.models {
+			if !e.at.IsZero() && now.Sub(e.at) < time.Hour && e.network == network {
+				n++
+			}
+		}
+		if n >= arbiterModelPerHour {
+			return false
+		}
 	}
 	return true
 }
@@ -472,8 +486,13 @@ func (a *arbiter) judged(suspect bool) {
 
 // record notes a change that happened at now.
 func (a *arbiter) record(now time.Time, kind remedyKind, cause remedyCause, network string) {
-	a.history[a.next] = arbiterEvent{at: now, kind: kind, cause: cause, network: network}
+	e := arbiterEvent{at: now, kind: kind, cause: cause, network: network}
+	a.history[a.next] = e
 	a.next = (a.next + 1) % arbiterHistory
+	if cause == causeModel {
+		a.models[a.nextModel] = e
+		a.nextModel = (a.nextModel + 1) % modelHistory
+	}
 }
 
 // remedy acts on a suspicion on the QUIC carrier ac through the arbiter.
@@ -747,12 +766,11 @@ func (e *mechanismEstimate) infer(network string) mechanism {
 	return best
 }
 
-// table returns base for network without the ladder remedies known not to
-// cure it there: tried at least twice and cured at most a third of the time
-// by the estimate's count, or cheaper than the estimated mechanism's cure
-// and failed more often than not. A remedy that failed only once is tried
-// again, so one misread outcome cannot lock a cheaper cure out. Unknown
-// keeps base.
+// table returns base for network without the ladder remedies cheaper than
+// the estimated mechanism's cure that were tried there at least twice and
+// cured at most a third of the time. A remedy that failed only once is tried
+// again, so one misread outcome cannot lock a cheaper cure out; the TCP A/B
+// is never dropped (its verdicts decide). Unknown keeps base.
 func (e *mechanismEstimate) table(network string, base remedyTable) remedyTable {
 	n := e.nets[network]
 	m := e.infer(network)

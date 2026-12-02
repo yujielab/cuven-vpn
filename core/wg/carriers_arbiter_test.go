@@ -55,18 +55,22 @@ func TestArbiterPlanIsTodaysOrder(t *testing.T) {
 func TestArbiterBudgets(t *testing.T) {
 	a := newArbiter()
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	// The takeover damper: three new carriers a minute, forced ones counted.
+	// The takeover damper: three new carriers a minute, forced ones counted, for changes models, rotations and
+	// hops ask for; the throttle windows' own changes keep stage 11's spacing and are never refused.
 	a.record(t0, remedyReturn, causeForced, "n")
 	a.record(t0.Add(time.Second), remedyTrialTCP, causeMeasured, "n")
-	if !a.admit(t0.Add(2*time.Second), remedyVerdictTCP, causeMeasured, "n") {
+	if !a.admit(t0.Add(2*time.Second), remedyRotate, causeRotation, "n") {
 		t.Fatal("third takeover refused")
 	}
-	a.record(t0.Add(2*time.Second), remedyVerdictTCP, causeMeasured, "n")
-	if a.admit(t0.Add(3*time.Second), remedyRotate, causeRotation, "n") {
+	a.record(t0.Add(2*time.Second), remedyRotate, causeRotation, "n")
+	if a.admit(t0.Add(3*time.Second), remedyRotate, causeRotation, "n") || a.admit(t0.Add(3*time.Second), remedyVerdictTCP, causeModel, "m") {
 		t.Fatal("fourth takeover in a minute admitted")
 	}
-	if !a.admit(t0.Add(3*time.Second), remedySourcePort, causeMeasured, "n") {
-		t.Fatal("a migration is not a takeover")
+	if !a.admit(t0.Add(3*time.Second), remedyTrialTCP, causeMeasured, "n") {
+		t.Fatal("a measured remedy was refused: decisions differ from stage 11")
+	}
+	if a.admit(t0.Add(3*time.Second), remedyHopPort, causeModel, "n") {
+		t.Fatal("a hop within a minute of a rotation")
 	}
 	if !a.admit(t0.Add(3*time.Second), remedyReturn, causeForced, "n") {
 		t.Fatal("a forced change was refused")
@@ -97,11 +101,17 @@ func TestArbiterBudgets(t *testing.T) {
 	if !c.admit(t0.Add(61*time.Minute), remedySourcePort, causeModel, "a") {
 		t.Fatal("model cap does not expire")
 	}
-	// The history is a bounded ring.
+	// A flood of other changes does not evict a model-caused one within its hour.
+	d := newArbiter()
+	d.record(t0, remedySourcePort, causeModel, "a")
+	d.record(t0, remedySourcePort, causeModel, "a")
 	for i := range 3 * arbiterHistory {
-		c.record(t0.Add(2*time.Hour+time.Duration(i)*time.Hour), remedySourcePort, causeMeasured, "a")
+		d.record(t0.Add(time.Duration(i)*time.Second), remedyReturn, causeForced, "a")
 	}
-	if c.next >= arbiterHistory {
+	if d.admit(t0.Add(30*time.Minute), remedySourcePort, causeModel, "a") {
+		t.Fatal("model budget lost to other changes")
+	}
+	if d.next >= arbiterHistory || d.nextModel >= modelHistory {
 		t.Fatal("ring overflow")
 	}
 }

@@ -37,7 +37,11 @@ func Simulate(set *Set, seed uint64, events int, p Profile) SimResult {
 		binary.BigEndian.PutUint64(buf[:], uint64(e.At.Sub(epoch)))
 		h.Write(buf[:])
 		h.Write([]byte{byte(e.Class)})
-		binary.BigEndian.PutUint64(buf[:], uint64(e.Request.Count)<<48|uint64(e.Request.Window)>>16)
+		binary.BigEndian.PutUint64(buf[:], uint64(e.Request.Count))
+		h.Write(buf[:])
+		binary.BigEndian.PutUint64(buf[:], uint64(e.Request.Window))
+		h.Write(buf[:])
+		binary.BigEndian.PutUint64(buf[:], uint64(e.Request.Delay))
 		h.Write(buf[:])
 	}
 	now := epoch

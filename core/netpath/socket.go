@@ -152,7 +152,7 @@ func (c *pathConn) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int, int, erro
 		return len(b), len(oob), nil
 	}
 	n, oobn, err := c.raw.WriteMsgUDP(b, oob, addr)
-	if err != nil && pathGone(err) {
+	if err != nil && (pathGone(err) || c.released.Load()) {
 		c.writeFailed()
 		return len(b), len(oob), nil
 	}
@@ -164,7 +164,7 @@ func (c *pathConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return len(b), nil
 	}
 	n, err := c.raw.WriteTo(b, addr)
-	if err != nil && pathGone(err) {
+	if err != nil && (pathGone(err) || c.released.Load()) {
 		c.writeFailed()
 		return len(b), nil
 	}
@@ -176,7 +176,7 @@ func (c *pathConn) Write(b []byte) (int, error) {
 		return len(b), nil
 	}
 	n, err := c.raw.Write(b)
-	if err != nil && pathGone(err) {
+	if err != nil && (pathGone(err) || c.released.Load()) {
 		c.writeFailed()
 		return len(b), nil
 	}

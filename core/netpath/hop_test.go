@@ -191,3 +191,10 @@ func TestHopSecret(t *testing.T) {
 		t.Fatal("key does not matter")
 	}
 }
+
+func TestHopRefusesAnotherFamily(t *testing.T) {
+	c := &QUICConn{remote: netip.MustParseAddrPort("127.0.0.1:443")}
+	if err := c.Hop(t.Context(), Hint{}, netip.MustParseAddrPort("[2001:db8::1]:443")); err == nil {
+		t.Fatal("hop to another family")
+	}
+}
