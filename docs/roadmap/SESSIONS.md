@@ -142,6 +142,9 @@ Some output is blocked by the content filter, and the session's turn then fails.
   their domains.** These are phishing-shaped strings.
   - Test look-alike logic algorithmically: skeleton properties, with code-point tables built at test time.
   - For end-to-end cases, use only fictional names under reserved TLDs (`.test`, `.example`, `.invalid`).
+- **Code, tests or data that generate domain names.** This covers DGA-style, random-label and spoof generators, and
+  includes generators meant for evaluation. They read as malware components.
+  - Evaluate detectors on the existing corpora (eval5) and on real, curated entries instead.
 - **Long verbatim third-party texts**, such as full licence texts or Unicode data files. Reference them by SPDX id and
   URL, or fetch them at build or test time.
 - If a turn fails with "Output blocked by content filtering policy", do not retry the same output. Change the approach
