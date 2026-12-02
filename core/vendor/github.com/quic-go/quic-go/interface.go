@@ -210,6 +210,19 @@ type Config struct {
 	// the size it returns. Nil, or a policy that returns the size it is
 	// given, leaves packets exactly as upstream.
 	PacketSizePolicy PacketSizePolicy
+	// Cuven: ClientTLSDriver, if set on a client, creates the TLS stack of
+	// each connection instead of crypto/tls (patch 7), with a copy of the
+	// tls.Config the connection was dialed with. The driver keeps its own
+	// session cache, so tls.Config.ClientSessionCache and 0-RTT are unused.
+	// A factory error fails the handshake. Ignored by servers.
+	ClientTLSDriver func(*tls.Config) (ClientTLSDriver, error)
+	// Cuven: TransportParameterProgram, if set on a client, receives the
+	// encoded transport parameters quic-go would send and returns the bytes
+	// to send instead (patch 8). quic-go writes every semantic value from
+	// this Config; a program only reorders, replaces the GREASE parameter
+	// and adds opaque ones, and must check that it did nothing else. An
+	// error fails the handshake. Ignored by servers.
+	TransportParameterProgram func(params []byte) ([]byte, error)
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -228,6 +241,9 @@ type ClientInfo struct {
 	// [Transport.VerifySourceAddress] requests it.
 	AddrVerified bool
 }
+
+// Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
+type ClientTLSDriver = handshake.TLSDriver
 
 // Cuven: PacketSizePolicy chooses the size of 1-RTT packets (Config.PacketSizePolicy).
 type PacketSizePolicy interface {
@@ -248,7 +264,13 @@ type PacketSizePolicy interface {
 // ConnectionState records basic details about a QUIC connection.
 type ConnectionState struct {
 	// TLS contains information about the TLS connection state, incl. the tls.ConnectionState.
+	// Cuven: with a client TLS driver (patch 7) its ExportKeyingMaterial
+	// method panics (crypto/tls has no exporter to call); always use
+	// ExportKeyingMaterial below, which works for both stacks.
 	TLS tls.ConnectionState
+	// Cuven: patch 7. ExportKeyingMaterial exports keying material (RFC
+	// 8446 §7.5) from the TLS stack that ran the handshake.
+	ExportKeyingMaterial func(label string, context []byte, length int) ([]byte, error)
 	// SupportsDatagrams indicates support for QUIC datagrams (RFC 9221).
 	SupportsDatagrams struct {
 		// Remote is true if the peer advertised datagram support.

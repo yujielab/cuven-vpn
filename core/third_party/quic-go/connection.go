@@ -510,6 +510,8 @@ var newClientConnection = func(
 		s.qlogger,
 		logger,
 		s.version,
+		conf.ClientTLSDriver,           // Cuven: patch 7
+		conf.TransportParameterProgram, // Cuven: patch 8
 	)
 	s.cryptoStreamHandler = cs
 	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen)
@@ -779,6 +781,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 
 	cs := c.cryptoStreamHandler.ConnectionState()
 	c.connState.TLS = cs.ConnectionState
+	c.connState.ExportKeyingMaterial = cs.Exporter // Cuven: patch 7
 	c.connState.Used0RTT = cs.Used0RTT
 	if p := c.peerParams.Load(); p != nil {
 		c.connState.SupportsDatagrams.Remote = p.MaxDatagramFrameSize > 0

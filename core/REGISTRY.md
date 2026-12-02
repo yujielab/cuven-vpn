@@ -91,8 +91,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 4 | BBRv1 congestion control (`CongestionControlBBR`) | — | landed |
 | 5 | `PacketsMissing` | — | landed |
 | 6 | path-migration data race | — | landed |
-| 7 | client TLS driver | X2 | reserved |
-| 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | reserved |
+| 7 | client TLS driver | X2 | landed |
+| 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
 | 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | reserved |
 | 10 | server CRYPTO tap | X2 | reserved |
 | 11 | PacketSizePolicy | X2 | landed |
