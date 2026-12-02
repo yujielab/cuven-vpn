@@ -90,6 +90,20 @@ resumed (for example because the container was replaced), re-queue its items wit
     - swiftcheck harness conflicts are expected in the Security.swift stubs.
     - edge's ackThinning seam can land now: `setACKThinning = ackThinning.Store`.
 
+- dns fad05f9 is CHANGES (2 lenses; run wf_0eb76ada-b07, full text in its journal).
+  - IMPORTANT, mobile/resolver.go:517: the new Close order closes DoH before the core resolver. In 标准, in-flight queries then fall back to plain DNS after Close; the probe showed leaks in 4 of 15 rounds. Fix: close res and shadow right after cancel and before the DoH clients, keep stack.Close and Detach last, and add the probe as a test.
+  - IMPORTANT, mobile/resolver.go:590: after RFC 9462 discovery upgrades the upstream, 标准 loses its plain fallback. A DoH failure becomes SERVFAIL, which contradicts the comment and DESIGN13. Fix: keep the fallback in the upstream slot and add a test.
+  - IMPORTANT, resolver.go:492: the rebind guard and the C8 steering feed have no test. The commit claims a TestRebindGuard that does not exist. Fix: add the tests and correct the claim.
+  - Minors:
+    - The memory bound is about 2 MiB against the 1 MiB line. Fix: one shared DoH budget per resolver, plus a real-DoH flood test.
+    - Tests are missing for Close/linger, ReadBatch drop and the tcpterm panic paths, and the tcpDevice helper wraps at 65535.
+    - DDR hints are unfiltered. Fix: keep global unicast only, at most 4 per family, and reject IP-literal targets.
+    - C10 tombs are uncapped.
+    - The tomb ACK carries no TCP timestamps.
+    - A failing spread shard falls back to the primary provider in plain.
+    - The handoff's rebindBlock wording is wrong.
+  - Lead decision for the shield/dns composition: one model, composerOf(e). shield's SetShield goes through composerOf(e).setInner, and shield.SetResolver is dropped. The Steerer/Steering signatures need an adapter in core/mobile. Keep both director.go fields at merge.
+
 ## Not in git
 
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
