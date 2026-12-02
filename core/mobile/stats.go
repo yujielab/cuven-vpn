@@ -51,6 +51,7 @@ type Stats struct {
 // (zeros, with RTT -1, before Start), never blocks on the network, and is safe
 // to call concurrently with every other method, including Stop.
 func (e *Engine) Stats() *Stats {
+	quiet()
 	stats := &Stats{
 		PayloadBytesSent:       e.payload.bytesSent.Load(),
 		PayloadBytesReceived:   e.payload.bytesReceived.Load(),

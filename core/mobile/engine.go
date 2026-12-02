@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/shaping"
+	"github.com/yujielab/cuven-vpn/core/shield"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
@@ -120,12 +122,36 @@ type Engine struct {
 	transport int64
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
 	inbound atomic.Pointer[func([]byte)]
+	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
+	// it every shield slot passes.
+	shield atomic.Pointer[shieldSlot]
 }
 
 func (e *Engine) rewriteInbound(packet []byte) {
 	if hook := e.inbound.Load(); hook != nil {
 		(*hook)(packet)
 	}
+}
+
+// shieldSlot holds the shield's hooks for the atomic pointer.
+type shieldSlot struct{ hooks shield.Hooks }
+
+// setShield attaches the shield's hooks to the packet path, or detaches them with nil. The exported SetShield of
+// D13-CORE-INT calls it (DESIGN13 §3.3).
+func (e *Engine) setShield(hooks shield.Hooks) {
+	if hooks == nil {
+		e.shield.Store(nil)
+		return
+	}
+	e.shield.Store(&shieldSlot{hooks: hooks})
+}
+
+// shieldHooks returns the attached hooks, or nil.
+func (e *Engine) shieldHooks() shield.Hooks {
+	if slot := e.shield.Load(); slot != nil {
+		return slot.hooks
+	}
+	return nil
 }
 
 type session struct {
@@ -149,7 +175,18 @@ type session struct {
 	keyExchange string
 	// flows finds new inner flows for the obfuscation; nil at level 0.
 	flows *flowDetector
+	// ackthin, when set, thins the device's pure TCP acknowledgments before they are encrypted (DESIGN14 P7, X8);
+	// nil sends every packet.
+	ackthin *ackThinner
 }
+
+// ackThinner holds the ACK-thinning slot of the outbound path until X8 replaces it with core/internal/ackthin's
+// filter, and no session has one before then. It is a concrete type on purpose: calling an interface with the
+// batch would move WriteBatch's packet array to the heap, one allocation per batch (TestWriteBatchDoesNotAllocate).
+type ackThinner struct{}
+
+// Thin returns the packets to send: a subsequence of packets, in the same order, sharing its backing array.
+func (*ackThinner) Thin(packets [][]byte) [][]byte { return packets }
 
 // liveTransport is implemented by transports that report their connection's
 // liveness: *hy2.Client and *wg.Tunnel.
@@ -166,6 +203,51 @@ type packetPolicy struct {
 	blockPlainDNS bool
 	// filterInbound admits inbound packets only for flows the device opened.
 	filterInbound bool
+	// resolver holds the shield resolver's addresses while a resolver stage serves: packets to them never enter
+	// the tunnel, in every mode, with or without a shield (DESIGN13 I7). D13-CORE-INT sets it; empty, it drops
+	// nothing.
+	resolver resolverAddresses
+}
+
+// resolverAddresses are the shield resolver's addresses: r4 in 198.19.255.0/24 and r6 in the tunnel's ULA prefix
+// (DESIGN13 §3.4). The zero value holds none.
+type resolverAddresses struct {
+	v4         [4]byte
+	v6         [16]byte
+	has4, has6 bool
+	// any is has4 || has6: the one field the per-packet check reads while no resolver serves.
+	any bool
+}
+
+// newResolverAddresses returns the addresses r4 and r6; an invalid or wrong-family address is left out.
+func newResolverAddresses(r4, r6 netip.Addr) resolverAddresses {
+	var r resolverAddresses
+	if r4.Is4() {
+		r.v4, r.has4 = r4.As4(), true
+	}
+	if r6.Is6() && !r6.Is4In6() {
+		r.v6, r.has6 = r6.As16(), true
+	}
+	r.any = r.has4 || r.has6
+	return r
+}
+
+// drops reports whether packet is addressed to the resolver, including r4 written as an IPv4-mapped IPv6 address.
+// It inlines to one test while no resolver serves.
+func (r *resolverAddresses) drops(packet []byte) bool { return r.any && r.match(packet) }
+
+func (r *resolverAddresses) match(packet []byte) bool {
+	switch {
+	case len(packet) >= 20 && packet[0]>>4 == 4:
+		return r.has4 && [4]byte(packet[16:20]) == r.v4
+	case len(packet) >= 40 && packet[0]>>4 == 6:
+		dst := [16]byte(packet[24:40])
+		if r.has6 && dst == r.v6 {
+			return true
+		}
+		return r.has4 && netip.AddrFrom16(dst).Unmap() == netip.AddrFrom4(r.v4)
+	}
+	return false
 }
 
 type packetTunnel interface {
@@ -178,12 +260,16 @@ type packetTunnel interface {
 // NewEngine constructs an idle packet engine for the native tunnel provider.
 // Its obfuscation level is 1 (balanced) until SetObfuscationLevel, and its
 // transport preference 0 (automatic) until SetTransportPreference.
-func NewEngine() *Engine { return &Engine{level: cover.Balanced} }
+func NewEngine() *Engine {
+	quiet()
+	return &Engine{level: cover.Balanced}
+}
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
 // StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
 // for other values and once the engine has started.
 func (e *Engine) SetObfuscationLevel(level int64) error {
+	quiet()
 	if level < 0 || level > int64(cover.Strong) {
 		return errInvalidLevel
 	}
@@ -200,6 +286,7 @@ func (e *Engine) SetObfuscationLevel(level int64) error {
 // the engine is not running, 0 when the server sends no cover (an older Cuven relay,
 // Hysteria 2, or level 0), else 1 or 2.
 func (e *Engine) RelayCoverLevel() int64 {
+	quiet()
 	live := e.current()
 	if live == nil || !live.running() {
 		return -1
@@ -226,6 +313,7 @@ func (e *Engine) obfuscationLevel() cover.Level {
 // HTTPS/3 only, which never uses TCP. A new engine uses 0. Raw UDP profiles and Hysteria 2 ignore it. It returns an
 // error for other values and once the engine has started.
 func (e *Engine) SetTransportPreference(preference int64) error {
+	quiet()
 	if preference < transportAuto || preference > transportHTTPS3Only {
 		return errInvalidTransport
 	}
@@ -273,6 +361,7 @@ func preferredCarriers(preference int64, https3 bool) []wg.Carrier {
 // reports are dropped in every mode, and blockLAN rejects the rest of the
 // local ranges.
 func (e *Engine) Start(address, auth, serverName, certificatePin string, receiveBytesPerSecond, mtu int64, requirePostQuantum, blockLAN, highSecurity bool) error {
+	quiet()
 	if receiveBytesPerSecond < 0 {
 		return errInvalidRate
 	}
@@ -337,6 +426,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 // default bucket padding, 1 for the experimental neural shaper, which fails
 // the start if its model cannot be loaded.
 func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKey, transportKey string, mtu int64, blockLAN, highSecurity, https3 bool, serverName, certificatePin string, shaping int64) error {
+	quiet()
 	pin, err := parseCertificatePin(certificatePin)
 	if err != nil {
 		return err
@@ -496,6 +586,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 // followed by the packet bytes. It validates the framing before injecting
 // packets, and drops packets the session policy rejects.
 func (e *Engine) WriteBatch(batch []byte) error {
+	quiet()
 	live := e.current()
 	if live == nil {
 		return errEngineInactive
@@ -509,21 +600,70 @@ func (e *Engine) WriteBatch(batch []byte) error {
 	return e.writePackets(live, packets[:count], false)
 }
 
-// writePackets sends decoded packets the session policy allows. forwardedDNS marks DNS queries the exemption
-// resolver forwards to the profile's DNS server: they skip only the block on plain DNS, which exists for apps that
-// bypass the system resolver.
+// packetOrigin says where outbound packets come from, which decides the slots they pass.
+type packetOrigin uint8
+
+const (
+	// originDevice: the device, through WriteBatch or the exemption layer.
+	originDevice packetOrigin = iota
+	// originForwardedDNS: DNS queries the exemption resolver forwards to the profile's DNS server. They skip only
+	// the block on plain DNS, which exists for apps that bypass the system resolver.
+	originForwardedDNS
+	// originCore: the core's own client stack (the shield resolver's upstream connections). The policy and
+	// connection tracking apply; Intercept and the gates do not.
+	originCore
+)
+
+// writePackets sends decoded device packets; forwardedDNS marks the exemption resolver's forwarded queries.
 func (e *Engine) writePackets(live *session, packets [][]byte, forwardedDNS bool) error {
+	origin := originDevice
+	if forwardedDNS {
+		origin = originForwardedDNS
+	}
+	return e.writeFrom(live, packets, origin)
+}
+
+// writeCore sends packets of the core's own client stack into the tunnel (DESIGN13 §2.1, D13-RESOLVE).
+func (e *Engine) writeCore(packets [][]byte) error {
+	live := e.current()
+	if live == nil {
+		return errEngineInactive
+	}
+	return e.writeFrom(live, packets, originCore)
+}
+
+// writeFrom runs the outbound slots in the order ROADMAP16 decision 7 fixes, and sends what is left:
+//
+//	Intercept → packet policy (drops the resolver's addresses) → shield Outbound → connection tracking →
+//	flow detector → ACK thinning → tunnel
+//
+// Empty slots pass every packet. Later lanes fill them (D13-CORE-INT the shield, X8 ACK thinning) without moving them.
+func (e *Engine) writeFrom(live *session, packets [][]byte, origin packetOrigin) error {
+	var hooks shield.Hooks
+	if origin != originCore {
+		hooks = e.shieldHooks()
+	}
 	allowed := packets[:0]
 	for _, packet := range packets {
-		if live.policy.allowsForwarded(packet, forwardedDNS) {
-			allowed = append(allowed, packet)
+		if hooks != nil && hooks.Intercept(packet) {
+			continue
 		}
+		if !live.policy.allowsForwarded(packet, origin == originForwardedDNS) {
+			continue
+		}
+		if hooks != nil && hooks.Outbound(packet) == shield.Drop {
+			continue
+		}
+		allowed = append(allowed, packet)
 	}
 	// Track flows before sending, so a fast reply cannot precede its flow.
 	if live.inbound != nil {
 		live.inbound.recordOutbound(allowed)
 	}
 	live.flows.outbound(allowed)
+	if live.ackthin != nil {
+		allowed = live.ackthin.Thin(allowed)
+	}
 	var sent, sentBytes int64
 	for _, packet := range allowed {
 		if err := live.tunnel.WritePacket(packet); err != nil {
@@ -551,6 +691,8 @@ func (p packetPolicy) allowsForwarded(packet []byte, forwardedDNS bool) bool {
 		return false
 	case p.blockPlainDNS && !forwardedDNS && tunnel.RejectPlainDNS(packet):
 		return false
+	case p.resolver.drops(packet):
+		return false
 	default:
 		return true
 	}
@@ -558,7 +700,7 @@ func (p packetPolicy) allowsForwarded(packet []byte, forwardedDNS bool) bool {
 
 // ReadBatch blocks for one packet, then drains immediately available packets
 // up to the batch limit. A single native reader preserves packet order.
-// Packets the inbound filter drops are skipped; the batch is never empty.
+// Packets the inbound slots drop are skipped; the batch is never empty.
 //
 // ReadBatch and WriteBatch return an error once the connection has failed,
 // and the caller should then Stop the engine and connect a new one. The
@@ -567,6 +709,7 @@ func (p packetPolicy) allowsForwarded(packet []byte, forwardedDNS bool) bool {
 // while a network was usable, when the HY2 server rejects the credential, or
 // when the WireGuard peer completed no handshake for 200 s.
 func (e *Engine) ReadBatch() ([]byte, error) {
+	quiet()
 	live := e.current()
 	if live == nil {
 		return nil, errEngineInactive
@@ -579,9 +722,7 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if live.admit(packet) {
-			live.flows.inbound(packet)
-			e.rewriteInbound(packet)
+		if e.deliver(live, packet) {
 			packets[0] = packet
 			count = 1
 		}
@@ -592,11 +733,9 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		if packet == nil {
 			break
 		}
-		if !live.admit(packet) {
+		if !e.deliver(live, packet) {
 			continue
 		}
-		live.flows.inbound(packet)
-		e.rewriteInbound(packet)
 		packets[count] = packet
 		count++
 		size += packetHeaderLen + len(packet)
@@ -610,9 +749,32 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 	return batch, nil
 }
 
+// deliver runs the inbound slots in the order ROADMAP16 decision 7 fixes and reports whether packet goes to the
+// device:
+//
+//	inbound filter → shield Divert (the core stack's replies) → flow detector → shield Inbound → exemption rewrite
+//
+// Empty slots pass every packet; D13-CORE-INT fills the shield's.
+func (e *Engine) deliver(live *session, packet []byte) bool {
+	if !live.admit(packet) {
+		return false
+	}
+	hooks := e.shieldHooks()
+	if hooks != nil && hooks.Divert(packet) {
+		return false
+	}
+	live.flows.inbound(packet)
+	if hooks != nil && hooks.Inbound(packet) == shield.Drop {
+		return false
+	}
+	e.rewriteInbound(packet)
+	return true
+}
+
 // Stop cancels startup and pending packet reads, then closes the transport and
 // packet stack. Once stopped, the engine cannot be restarted.
 func (e *Engine) Stop() {
+	quiet()
 	e.mu.Lock()
 	cancel, live := e.cancel, e.live
 	if live != nil {
@@ -648,6 +810,7 @@ func (e *Engine) Stop() {
 // 5 s higher than the true idle time. Time spent asleep counts. IdleSeconds
 // is cheap and does not block.
 func (e *Engine) IdleSeconds() int64 {
+	quiet()
 	live := e.current()
 	if live == nil {
 		return -1

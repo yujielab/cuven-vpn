@@ -66,6 +66,7 @@ var (
 // reports, so a change of identity alone never moves a carrier. The extension leaves it unchanged while no path is
 // usable, so a short outage on one network keeps that network's key.
 func SetNetworkIdentity(identity string) {
+	quiet()
 	if identity == "" {
 		networkIdentity.Store(nil)
 		return
@@ -124,6 +125,7 @@ type connectionChecker interface {
 // its server's address family on the new path; the caller then restarts the engine as
 // before. The path carries the identity SetNetworkIdentity set last.
 func (e *Engine) NetworkChanged(available bool, interfaceName string, interfaceIndex, interfaceType, flags int64) bool {
+	quiet()
 	hint := recordHint(available, interfaceName, interfaceIndex, interfaceType, flags)
 	live := e.current()
 	if live == nil || !live.running() {
@@ -159,6 +161,7 @@ func parseHint(available bool, name string, index, kind, flags int64) netpath.Hi
 // recovers by itself if the probe is not answered (Cuven WG), and false when the caller
 // should judge liveness from IdleSeconds (HY2, or not running).
 func (e *Engine) CheckConnection() bool {
+	quiet()
 	live := e.current()
 	if live == nil || !live.running() {
 		return false

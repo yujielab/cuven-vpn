@@ -1,5 +1,8 @@
 // Package tlshello reads the server name (SNI) from the first bytes a TLS client sends. The exemption guard and
-// capture share it.
+// capture share it, and the shield's gates (core/shield) will. Parse reads TLS records, as a TCP stream carries them;
+// ParseHandshake reads the handshake layer itself, as the CRYPTO frames of a QUIC Initial carry it (RFC 9001 §4).
+//
+// The package imports only the standard library and never opens a socket or a file (core/shield's TestShieldImports).
 package tlshello
 
 import "encoding/binary"
@@ -16,7 +19,7 @@ const (
 	Invalid
 )
 
-// MaxHello bounds the ClientHello size Parse accepts.
+// MaxHello bounds the ClientHello size Parse and ParseHandshake accept.
 const MaxHello = 16 << 10
 
 // Parse reassembles the first handshake message across TLS records and returns its SNI once complete.
@@ -43,6 +46,12 @@ func Parse(data []byte) (Result, string) {
 			break
 		}
 	}
+	return ParseHandshake(handshake)
+}
+
+// ParseHandshake reads a ClientHello from the handshake layer: a handshake message header (type 1, a 24-bit length)
+// and its body, without TLS records, and returns its SNI once complete. Bytes after the message are ignored.
+func ParseHandshake(handshake []byte) (Result, string) {
 	if len(handshake) < 4 {
 		return More, ""
 	}

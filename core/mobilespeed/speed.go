@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/yujielab/cuven-vpn/core/cuvenpayload"
+	"github.com/yujielab/cuven-vpn/core/internal/quiet"
 	"github.com/yujielab/cuven-vpn/core/speedtest"
 )
 
@@ -35,6 +36,7 @@ type RelaySpeedTest struct {
 
 // NewRelaySpeedTest returns a RelaySpeedTest that has not started.
 func NewRelaySpeedTest() *RelaySpeedTest {
+	quiet.Silence()
 	t := &RelaySpeedTest{}
 	t.init()
 	return t
@@ -59,6 +61,7 @@ func (t *RelaySpeedTest) init() {
 // 50 MB down and 25 MB up). The relay key is used for this test only and
 // cleared when it ends.
 func (t *RelaySpeedTest) Start(paramsJSON string) error {
+	quiet.Silence()
 	t.init()
 	params, err := parseParams([]byte(paramsJSON))
 	defer clear(params.RelayKey)
@@ -88,6 +91,7 @@ func (t *RelaySpeedTest) Start(paramsJSON string) error {
 // "budget"). "unsupported" means the relay does not offer the speed test:
 // it is older, or holds another key.
 func (t *RelaySpeedTest) Snapshot() string {
+	quiet.Silence()
 	t.init()
 	data, err := json.Marshal(t.test.Snapshot())
 	if err != nil {
@@ -100,6 +104,7 @@ func (t *RelaySpeedTest) Snapshot() string {
 // result so far, and its connections are closed in the background. It does
 // nothing when no test runs.
 func (t *RelaySpeedTest) Stop() {
+	quiet.Silence()
 	t.init()
 	t.test.Stop()
 }

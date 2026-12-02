@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/exempt/internal/tlshello"
 	"github.com/yujielab/cuven-vpn/core/exempt/names"
+	"github.com/yujielab/cuven-vpn/core/internal/tlshello"
 )
 
 // The guard holds a direct TCP flow's first client bytes until they show which host the connection is for. A TLS

@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/exempt/internal/tlshello"
+	"github.com/yujielab/cuven-vpn/core/internal/tlshello"
 )
 
 // A ClientHello with post-quantum key shares is larger than one segment (MSS 1240), and Chrome shuffles its
