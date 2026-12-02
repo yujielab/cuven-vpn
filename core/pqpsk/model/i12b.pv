@@ -1,0 +1,94 @@
+(* DESIGN15 I12b (WP-PQ): ProVerif model of the post-quantum WireGuard pre-shared key rotation (package pqpsk).
+
+   Run: proverif i12b.pv. Expected: every query "is true".
+
+   Parties: the device (client) with WireGuard key dev_sk, the root helper with the server's WireGuard key
+   srv_sk, both holding the peer's static pre-shared key. The relay is the network: the attacker carries, drops,
+   replays and forges every message and chooses the TLS exporter EKM (a compromised relay, or hop A of chain mode,
+   knows it). The ML-KEM-768 decapsulation key is drawn fresh per rotation and never leaves the device.
+
+   Phase 0 is the rotation. Phase 1 is the "QR, keychain or VPS-disk compromise" of DESIGN15 §3.6: the attacker
+   learns the static pre-shared key and both long-term WireGuard keys. The WireGuard handshake that proves
+   knowledge of PSK' is modelled as key confirmation: the helper's MAC under PSK', which the device checks before
+   it sends anything under PSK'. *)
+
+free c: channel.
+
+type exponent.
+type G.
+type kemsk.
+type nonce.
+
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ML-KEM as an ideal KEM. *)
+fun kpk(kemsk): bitstring.
+fun encap_ct(bitstring, nonce): bitstring.
+fun encap_ss(bitstring, nonce): bitstring.
+reduc forall sk: kemsk, r: nonce; decap(sk, encap_ct(kpk(sk), r)) = encap_ss(kpk(sk), r).
+
+(* HKDF-SHA256(ikm, salt, info) and HMAC-SHA256 as random oracles. *)
+fun hkdf(bitstring, bitstring, bitstring): bitstring.
+fun hmac(bitstring, bitstring): bitstring.
+fun g2b(G): bitstring [data].
+
+fun senc(bitstring, bitstring): bitstring.
+reduc forall m: bitstring, k: bitstring; sdec(senc(m, k), k) = m.
+
+const label_psk: bitstring.   (* "cuven/pq-psk" *)
+const label_proof: bitstring. (* "cuven/pq-psk/proof" *)
+const label_kc: bitstring.    (* key confirmation: the WireGuard handshake *)
+const op_rotate: bitstring.
+
+free static_psk: bitstring [private].
+free dev_sk: exponent [private].
+free srv_sk: exponent [private].
+free payload: bitstring [private]. (* What the device sends under PSK' *)
+
+event DeviceRequested(G, bitstring).
+event HelperSet(G, bitstring, bitstring).
+event DeviceUses(G, bitstring, bitstring).
+
+(* Secrecy of what travels under PSK', also after the phase 1 compromise: forward secrecy. *)
+query attacker(payload).
+(* The helper sets a key only for a request the device made (no retargeting, no forgery by the relay). *)
+query d: G, ek: bitstring, k: bitstring; event(HelperSet(d, ek, k)) ==> event(DeviceRequested(d, ek)).
+(* The device uses a key only when the helper set the same key for the same request. *)
+query d: G, ek: bitstring, k: bitstring; event(DeviceUses(d, ek, k)) ==> event(HelperSet(d, ek, k)).
+
+let Device(devpk: G, srvpk: G) =
+  in(c, ekm: bitstring);
+  new dk: kemsk;
+  let ek = kpk(dk) in
+  let dhv = g2b(exp(srvpk, dev_sk)) in
+  let proof = hmac(hkdf(dhv, ekm, label_proof), (op_rotate, g2b(devpk), ek)) in
+  event DeviceRequested(devpk, ek);
+  out(c, (op_rotate, devpk, ek, proof));
+  in(c, (ct: bitstring, kc: bitstring));
+  let ss = decap(dk, ct) in
+  let psk2 = hkdf((ss, static_psk, dhv), (ek, ct), label_psk) in
+  if kc = hmac(psk2, label_kc) then
+  event DeviceUses(devpk, ek, psk2);
+  out(c, senc(payload, psk2)).
+
+let Helper(devpk: G) =
+  in(c, (op: bitstring, d: G, ek: bitstring, proof: bitstring, ekm: bitstring));
+  if op = op_rotate then
+  if d = devpk then
+  let dhv = g2b(exp(d, srv_sk)) in
+  if proof = hmac(hkdf(dhv, ekm, label_proof), (op, g2b(d), ek)) then
+  new r: nonce;
+  let ct = encap_ct(ek, r) in
+  let ss = encap_ss(ek, r) in
+  let psk2 = hkdf((ss, static_psk, dhv), (ek, ct), label_psk) in
+  event HelperSet(d, ek, psk2);
+  out(c, (ct, hmac(psk2, label_kc))).
+
+process
+  let devpk = exp(g, dev_sk) in
+  let srvpk = exp(g, srv_sk) in
+  out(c, (devpk, srvpk));
+  ( (!Device(devpk, srvpk)) | (!Helper(devpk)) |
+    phase 1; out(c, (static_psk, dev_sk, srv_sk)) )

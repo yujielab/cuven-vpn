@@ -162,7 +162,10 @@ carriers: raw UDP has no exporter.
 | `cuven/bulletin-name` | HMAC label of a bulletin's object name | WP-BULLETIN | reserved |
 | `cuven/bulletin-sig/v1` | signature context of bulletins, with their own key id | WP-BULLETIN | reserved |
 | `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum schedule (root from rk, then the session key) | `cuventransport/pq_raw.go` | landed |
-| `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | WP-PQ | reserved |
+| `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | `pqpsk/pqpsk.go` | landed |
+| `cuven/pq-psk/proof` | HKDF info of D15-I12b's proof key (from the device/server DH, salted with the EKM) | `pqpsk/pqpsk.go` | landed |
+| `cuven/pq-path` | HMAC label of D15-I12b's rotation route path | `cuventransport/routes_pq.go` | landed |
+| `EXPORTER-Cuven-PQ-PSK` | TLS exporter binding a D15-I12b request to its connection | `pqpsk/pqpsk.go` | landed |
 | `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | D13-REPORT | reserved |
 | `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | reserved |
 

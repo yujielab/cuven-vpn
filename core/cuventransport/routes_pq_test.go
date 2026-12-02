@@ -1,0 +1,85 @@
+package cuventransport
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/pqpsk"
+)
+
+type pqTestHelper struct {
+	calls atomic.Int32
+	err   error
+}
+
+func (h *pqTestHelper) PQ(_ context.Context, body, ekm []byte) ([]byte, error) {
+	h.calls.Add(1)
+	if len(ekm) != pqpsk.EKMSize || (len(body) != pqpsk.RotateSize && len(body) != pqpsk.RevertSize) {
+		return nil, pqpsk.Refusal("format")
+	}
+	if h.err != nil {
+		return nil, h.err
+	}
+	return bytes.Repeat([]byte{5}, pqpsk.CTSize), nil
+}
+
+// TestPQRoutes: only an authorized POST of a well-formed body on a key's rotation path reaches the helper; every
+// other request gets what a relay without rotation gives (the decoy's 404).
+func TestPQRoutes(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	ring, err := NewKeyRing([][]byte{key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := &pqTestHelper{}
+	f := tcpStartRelay(t, RelayConfig{KeyRing: ring}, HTTPS3Options{Routes: NewPQRoutes(ring, helper, nil)})
+	revert := append([]byte{pqpsk.OpRevert}, make([]byte, pqpsk.RevertSize-1)...)
+	send := func(path string, authorized bool, body []byte) int {
+		client := f.dialTCP(t)
+		header := http.Header{}
+		if authorized {
+			// The carrier's bearer, without the carrier's capsule header.
+			header.Set("Authorization", client.carrierHeader(t, key, "").Get("Authorization"))
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://relay.test"+path,
+			bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header = header
+		response, err := client.http.RoundTrip(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	path := PQPathForKey(key)
+	if code := send(path, true, revert); code != http.StatusOK || helper.calls.Load() != 1 {
+		t.Fatalf("authorized revert: HTTP %d, %d calls", code, helper.calls.Load())
+	}
+	for name, c := range map[string]struct {
+		path       string
+		authorized bool
+	}{"no bearer": {path, false}, "other path": {PQPathForKey(bytes.Repeat([]byte{8}, KeySize)), true}} {
+		if code := send(c.path, c.authorized, revert); code != http.StatusNotFound {
+			t.Fatalf("%s: HTTP %d", name, code)
+		}
+	}
+	if code := send(path, true, revert[:10]); code != http.StatusBadRequest {
+		t.Fatalf("short body: HTTP %d", code)
+	}
+	if helper.calls.Load() != 1 {
+		t.Fatalf("%d helper calls", helper.calls.Load())
+	}
+	for err, want := range map[error]int{pqpsk.Refusal("rate"): http.StatusTooManyRequests,
+		pqpsk.Refusal("proof"): http.StatusForbidden, pqpsk.ErrUnavailable: http.StatusServiceUnavailable} {
+		helper.err = err
+		if code := send(path, true, revert); code != want {
+			t.Fatalf("%v: HTTP %d, want %d", err, code, want)
+		}
+	}
+}

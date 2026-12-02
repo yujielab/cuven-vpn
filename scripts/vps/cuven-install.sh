@@ -178,7 +178,7 @@ valid_port_range() {
 # when the file does not exist and exits on an invalid file.
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
-    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST=
+    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -189,7 +189,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -212,6 +212,7 @@ load_settings() {
         hop_prefix) S_HOP_PREFIX=$value ;;
         hop_ports) S_HOP_PORTS=$value ;;
         r2_host) S_R2_HOST=$value ;;
+        pq_psk) S_PQ_PSK=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -356,6 +357,10 @@ Options:
                     endpoint bulletins (实验性); the app keeps loading modules
                     from GitHub until you switch it
   --no-r2           forget the R2 hostname
+  --pq-psk          experimental: let clients with 后量子前向安全 rotate their
+                    WireGuard pre-shared key with ML-KEM-768 (the root
+                    enrollment helper sets it, in the kernel only)
+  --no-pq-psk       turn the rotation off again (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
   --cuvenctl PATH   install this cuvenctl script instead of downloading
@@ -374,6 +379,7 @@ EOF
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -412,7 +418,7 @@ parse_args() {
         --hop-prefix) OPT_HOP_PREFIX=${value,,} ;;
         --hop-ports) OPT_HOP_PORTS=$value ;;
         --r2-host) OPT_R2_HOST=${value,,} ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -422,6 +428,8 @@ parse_args() {
             --no-decoy) OPT_NO_DECOY=1 ;;
             --no-hop) OPT_NO_HOP=1 ;;
             --no-r2) OPT_NO_R2=1 ;;
+            --pq-psk) OPT_PQ_PSK=1 ;;
+            --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -468,6 +476,7 @@ parse_args() {
     [[ -z $OPT_HOP_PORTS ]] || valid_port_range "$OPT_HOP_PORTS" ||
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
+    ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
 
@@ -556,6 +565,9 @@ resolve_options() {
         local first=${HOP_PORTS%-*} last=${HOP_PORTS#*-}
         ((PORT < first || PORT > last)) || die "--hop-ports $HOP_PORTS contains the relay port $PORT"
     fi
+    PQ_PSK=$S_PQ_PSK
+    ((OPT_PQ_PSK == 0)) || PQ_PSK=1
+    ((OPT_NO_PQ_PSK == 0)) || PQ_PSK=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -825,8 +837,8 @@ write_settings() {
         printf '# Cuven server settings, written by cuven-install.sh and read by cuvenctl.\n'
         printf 'host=%s\nport=%s\ndomain=%s\nipv6=%s\nversion=%s\nfirewall=%s\nfirewalld_masquerade=%s\nquic_bbr=%s\n' \
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
-        printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\n' \
-            "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST"
+        printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\n' \
+            "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1159,6 +1171,14 @@ write_unit() {
     elif [[ -n $DECOY_URL ]]; then
         arguments+=" -decoy-url $DECOY_URL"
     fi
+    # Post-quantum pre-shared key rotation (D-25, experimental), through the enrollment helper.
+    if ((PQ_PSK)); then
+        if relay_has_flag pq-psk-rotation; then
+            arguments+=" -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock"
+        else
+            warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
+        fi
+    fi
     # Endpoint hopping (R-07, experimental): the system part is cuvenctl
     # firewall-up's; the relay offers it only when its build has the flags.
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
@@ -1265,6 +1285,10 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
 ProtectSystem=strict
 ReadWritePaths=-/etc/cuven -/etc/wireguard
+# The post-quantum key rotation's rate limit (tmpfs: kept between instances, gone at reboot).
+RuntimeDirectory=cuven-pq
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -1440,6 +1464,9 @@ main() {
     fi
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
         log "Endpoint hopping (experimental): ${HOP_PREFIX:-no IPv6 prefix}, ${HOP_PORTS:-no port range}; --no-hop removes it."
+    fi
+    if ((PQ_PSK)); then
+        log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."
     fi
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."

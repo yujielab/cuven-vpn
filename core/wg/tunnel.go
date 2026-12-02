@@ -110,6 +110,14 @@ type Config struct {
 	// completes no exchange. It does nothing on HTTPS carriers, whose
 	// envelope key already comes from the hybrid TLS exporter.
 	RawUDPPostQuantum bool
+	// PQPresharedKeyRotation turns on DESIGN15 I12b for HTTPS carriers
+	// (后量子前向安全, 实验性): before the first WireGuard handshake, and
+	// every two hours, the client and the relay's root helper rotate the
+	// peer's pre-shared key with ML-KEM-768 (package pqpsk). It fails
+	// closed: against a relay that does not grant pqr, or when the rotation
+	// fails, Open returns ErrPostQuantumUnavailable and nothing is sent
+	// inside the tunnel. It requires HTTPS3.
+	PQPresharedKeyRotation bool
 }
 
 // carriers validates Carriers and applies its default.
@@ -367,7 +375,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	features := cuventransport.ClientFeatures{
 		SessionID:     carrierSessionID(relayKey, &keys.private),
 		CoverLevel:    int(cfg.Obfuscation),
-		Bits:          cfg.Negotiate &^ 1,
+		Bits:          pqBits(cfg) &^ 1,
 		MachineDigest: cfg.MachineDigest,
 		PSKEpoch:      cfg.PSKEpoch,
 	}
@@ -448,6 +456,26 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	var rotator *pqRotator
+	if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
+		if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
+			return nil, err
+		}
+		defer rotator.clear()
+	}
+	if cfg.PQPresharedKeyRotation {
+		// Fail closed: no rotation, no WireGuard packet.
+		if rotator == nil {
+			return nil, errPQRotation
+		}
+		psk, err := rotator.rotate(starting)
+		if err != nil {
+			return nil, errors.Join(ErrPostQuantumUnavailable, err)
+		}
+		copy(keys.preshared[:], psk)
+		clear(psk)
+		keys.hasPSK = true
+	}
 	go obf.run(lifetime)
 	// Adding the peer with a persistent keepalive sends the first
 	// handshake now, over the carrier.
@@ -461,6 +489,21 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			peer.SendKeepalive()
 		}
 	}
+	if rotator != nil && !cfg.PQPresharedKeyRotation {
+		// A relay may still hold a rotated key for this device from a
+		// session with the switch on: restore the static key when the first
+		// handshake is slow to come.
+		go func() {
+			select {
+			case <-time.After(pqRevertAfter):
+			case <-starting.Done():
+				return
+			}
+			if last, err := lastHandshake(dev); err == nil && last == 0 {
+				_ = rotator.revert(starting)
+			}
+		}()
+	}
 	watch, err := waitForHandshake(starting, dev)
 	if err != nil {
 		return nil, err
@@ -472,6 +515,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		t.device.Close()
 	}
 	applied = true
+	if cfg.PQPresharedKeyRotation {
+		periodic := *rotator
+		periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+		go t.rotatePeriodically(lifetime, &periodic, keys.public)
+	}
 	go m.supervise(lifetime)
 	go t.monitor(lifetime, watch)
 	if m.allowed[CarrierUDP] {

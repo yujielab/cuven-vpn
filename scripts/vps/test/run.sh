@@ -1035,6 +1035,23 @@ test_r2() {
     expect_status 2 install_cuven --r2-host 'bad host'
 }
 
+# --pq-psk passes -pq-psk-rotation when the relay build has it; the helper unit
+# gets its tmpfs runtime directory either way.
+test_pq_psk() {
+    new_env pq-psk
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --pq-psk
+    expect_grep '^pq_psk=1$' "$settings"
+    expect_grep ' -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock' "$unit"
+    expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
+    expect_status 0 install_cuven
+    expect_grep ' -pq-psk-rotation' "$unit"
+    expect_status 0 install_cuven --no-pq-psk
+    expect_no_grep 'pq-psk' "$unit"
+    expect_grep '^pq_psk=0$' "$settings"
+    expect_status 2 install_cuven --pq-psk --no-pq-psk
+}
+
 # ---- multi-device codes ------------------------------------------------------
 
 # check_enroll_units checks the enrollment helper's units and the wg-quick
@@ -1508,7 +1525,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_decoy test_hop test_r2 test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

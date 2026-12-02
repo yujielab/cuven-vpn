@@ -13,6 +13,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cuvenenroll"
 	"github.com/yujielab/cuven-vpn/core/cuvenenroll/store"
+	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
 
 // The time limits of the helper (§8.3).
@@ -83,6 +84,9 @@ func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
 	}
 	frame, readErr := readHelperFrame(conn)
 	defer clear(frame)
+	if readErr == nil && bytes.HasPrefix(frame, []byte(pqpsk.HelperFramePrefix)) {
+		return servePQ(ctx, conn, env, frame)
+	}
 
 	resp := cuvenenroll.HelperResponse{Error: cuvenenroll.ErrBadRequest}
 	var info store.EnrollInfo
@@ -130,6 +134,37 @@ func journalLine(resp cuvenenroll.HelperResponse, info store.EnrollInfo) string 
 		line += " (" + info.Err.Error() + ")"
 	}
 	return line
+}
+
+// servePQ answers one DESIGN15 I12b rotation or revert request (pqpsk). The journal line names the operation
+// and the outcome only.
+func servePQ(ctx context.Context, conn *net.UnixConn, env helperEnv, frame []byte) error {
+	var ct []byte
+	refused := store.PQRefusedFormat
+	op := "request"
+	if req, ekm, err := pqpsk.DecodeHelperRequest(frame); err == nil {
+		op = map[byte]string{pqpsk.OpRotate: "rotation", pqpsk.OpRevert: "revert"}[req.Op]
+		s := store.Open(env.paths, env.wg, env.now)
+		if unlock, err := s.Lock(ctx, helperLockWait); err != nil {
+			refused = store.PQRefusedUnavailable
+		} else {
+			ct, refused = s.PQ(ctx, req, ekm)
+			unlock()
+		}
+		clear(ekm)
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(helperReadTimeout)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(pqpsk.EncodeHelperResponse(ct, refused)); err != nil {
+		return errors.New("-enroll-helper: could not send the answer")
+	}
+	if refused == "" {
+		fmt.Fprintf(env.journal, "post-quantum pre-shared key %s done\n", op)
+	} else {
+		fmt.Fprintf(env.journal, "post-quantum pre-shared key %s refused: %s\n", op, refused)
+	}
+	return nil
 }
 
 var errHelperFrame = errors.New("malformed request")

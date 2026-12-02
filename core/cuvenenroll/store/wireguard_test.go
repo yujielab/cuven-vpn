@@ -34,7 +34,18 @@ case "$1 $3" in
 	[ -f "$state" ] || exit 0
 	awk '/^PublicKey/ { print $3 "\t0" }' "$state"
 	exit 0 ;;
+"show preshared-keys")
+	[ -f "$state.psk" ] && cat "$state.psk"
+	exit 0 ;;
 esac
+if [ "$1 $2 $3 $5" = "set wg-cuven peer preshared-key" ]; then
+	# Records "PEER KEY" lines; the key comes from the pipe or /dev/null.
+	key=$(cat "$6")
+	[ -n "$key" ] || key="(none)"
+	printf '%s\t%s\n' "$4" "$key" >>"$state.psk"
+	echo "$*" >>"$state.args"
+	exit 0
+fi
 if [ "$1" = syncconf ]; then
 	cat /proc/self/fd/3 >"$state.new" && mv "$state.new" "$state" || exit 1
 	if [ -n "$FAKEWG_HANG" ] && [ ! -e "$state.hung" ]; then
@@ -63,6 +74,28 @@ func scriptWG(t *testing.T) (WireGuard, string) {
 	t.Setenv("FAKEWG_DOWN", "")
 	t.Setenv("FAKEWG_HANG", "")
 	return ExecWireGuard(path), state
+}
+
+// TestExecWireGuardPresharedKeys: keys go through a pipe, never on the command line, and are read back.
+func TestExecWireGuardPresharedKeys(t *testing.T) {
+	wg, state := scriptWG(t)
+	setter := wg.(PSKSetter)
+	peer := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	key := bytes.Repeat([]byte{7}, 32)
+	if err := setter.SetPresharedKey(context.Background(), peer, key); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := setter.PresharedKeys(context.Background())
+	if err != nil || !bytes.Equal(keys[peer], key) {
+		t.Fatalf("read back %v, %v", keys, err)
+	}
+	args, _ := os.ReadFile(state + ".args")
+	if !bytes.Contains(args, []byte("/proc/self/fd/3")) || bytes.Contains(args, []byte("BwcH")) {
+		t.Fatalf("wg set arguments %q", args)
+	}
+	if err := setter.SetPresharedKey(context.Background(), "not a key", key); err == nil {
+		t.Fatal("an invalid peer was passed to wg")
+	}
 }
 
 // Only wg's definite answers make the interface down; a failed wg run is an

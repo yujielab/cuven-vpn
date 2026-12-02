@@ -71,10 +71,22 @@ type Negotiation struct {
 	// only x. It runs concurrently for concurrent sessions. Extensions that
 	// add items chain it: each calls the Extras it found and adds its own.
 	Extras func(granted NegSet) RelayExtras
+	// Routes wrap the relay's route handler, in order, for extensions that
+	// serve routes of their own (WP-PQ's rotation route). Each returns a
+	// handler that offers what it does not serve to next.
+	Routes []func(ring *KeyRing, next RouteHandler) RouteHandler
+}
+
+// WrapRoutes applies n.Routes to next.
+func (n Negotiation) WrapRoutes(ring *KeyRing, next RouteHandler) RouteHandler {
+	for _, wrap := range n.Routes {
+		next = wrap(ring, next)
+	}
+	return next
 }
 
 // IsZero reports whether n offers nothing.
-func (n Negotiation) IsZero() bool { return n.Offer == 0 && n.Extras == nil }
+func (n Negotiation) IsZero() bool { return n.Offer == 0 && n.Extras == nil && len(n.Routes) == 0 }
 
 // applyRelayDefaults fills in and checks cfg. Without a KeyRing it returns
 // the merged keys of a raw UDP relay (1 to 32); with one it skips key handling
