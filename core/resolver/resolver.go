@@ -69,6 +69,11 @@ type Config struct {
 	// Probe, when set, answers the authenticated DNS path probe (C6); every other name under its zone goes on as
 	// usual.
 	Probe *Probe
+	// Steering, when set, is C8's decision (实验性): the resolver tells it about system queries and passed probes.
+	Steering *Steering
+	// Rebind is the 局域网重绑定防护 mode: the zero value counts private-only answers; RebindBlock (实验性, only
+	// where the device may reach its LAN) answers them with no data.
+	Rebind RebindMode
 }
 
 const (
@@ -89,6 +94,7 @@ type Resolver struct {
 	addrs  [maxAddresses]netip.Addr
 	naddrs int
 	filter atomic.Pointer[filterSlot]
+	up     atomic.Pointer[upstreamSlot]
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -105,6 +111,24 @@ type Resolver struct {
 }
 
 type filterSlot struct{ f Filter }
+
+// upstreamSlot is the upstream in use; SetUpstream replaces it (RFC 9462 discovery upgrades a plain upstream).
+type upstreamSlot struct {
+	up        Upstream
+	encrypted bool
+}
+
+func (r *Resolver) upstream() *upstreamSlot { return r.up.Load() }
+
+// SetUpstream replaces the upstream for the queries that start from now on; encrypted says whether it is.
+func (r *Resolver) SetUpstream(up Upstream, encrypted bool) {
+	if up != nil {
+		r.up.Store(&upstreamSlot{up: up, encrypted: encrypted})
+	}
+}
+
+// Encrypted reports whether the upstream in use is encrypted.
+func (r *Resolver) Encrypted() bool { return r.upstream().encrypted }
 
 // New returns a resolver.
 func New(cfg Config) (*Resolver, error) {
@@ -123,6 +147,7 @@ func New(cfg Config) (*Resolver, error) {
 		r.naddrs++
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted})
 	r.tcp = newTerminator(r)
 	if cfg.Filter != nil {
 		r.SetFilter(cfg.Filter)
@@ -253,6 +278,9 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		return false
 	}
 	r.stats.queries.Add(1)
+	if st := r.cfg.Steering; st != nil {
+		st.SystemQuery(time.Now())
+	}
 	j := jobs.Get().(*job)
 	j.msg = append(j.msg[:0], msg...)
 	if h.opcode != 0 {
@@ -294,7 +322,7 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		j.release()
 		return false
 	}
-	if async, ok := r.cfg.Upstream.(AsyncUpstream); ok {
+	if async, ok := r.upstream().up.(AsyncUpstream); ok {
 		r.startAsync(async, j, limit, to)
 		return true
 	}
@@ -326,6 +354,9 @@ func (r *Resolver) local(j *job, to replier) bool {
 		var text [16]byte
 		if r.cfg.Probe.answer(name, &text) {
 			r.stats.probes.Add(1)
+			if st := r.cfg.Steering; st != nil {
+				st.ProbePassed(time.Now()) // the system's DNS demonstrably reaches this resolver
+			}
 			r.stats.local.Add(1)
 			j.out = appendTXT(j.out[:0], j.msg, &j.m, text[:])
 			to.reply(r, j.out)
@@ -345,7 +376,7 @@ func (r *Resolver) local(j *job, to replier) bool {
 	case localNXDomain:
 		rcode = rcodeNXDomain
 	case localResolverArpa:
-		if !r.cfg.Encrypted {
+		if !r.upstream().encrypted {
 			return false
 		}
 	default:
@@ -370,7 +401,7 @@ func (r *Resolver) exchange(j *job, limit int, to replier) {
 	defer cancel()
 	j.query = prepareQuery(j.query[:0], j.msg, &j.m)
 	start := time.Now()
-	answer, err := r.cfg.Upstream.Exchange(ctx, j.query, nil)
+	answer, err := r.upstream().up.Exchange(ctx, j.query, nil)
 	if err == nil {
 		r.stats.latency.observe(time.Since(start))
 	} else {
@@ -432,6 +463,16 @@ func (r *Resolver) answer(j *job, limit int, to replier, answer []byte, err erro
 	}
 	if err == nil {
 		err = parse(answer, &j.am)
+	}
+	if err == nil && j.am.h.rcode == rcodeNoError && r.cfg.Rebind != RebindOff && privateOnly(answer, &j.am) &&
+		!rebindAllowed(j.am.q.name.bytes()) {
+		r.stats.rebind.Add(1)
+		if r.cfg.Rebind == RebindBlock {
+			j.am.q.name.wipe()
+			j.out = appendLocal(j.out[:0], j.msg, &j.m, rcodeNoError, nil)
+			to.reply(r, j.out)
+			return
+		}
 	}
 	if err == nil && j.am.h.rcode == rcodeNoError {
 		if slot := r.filter.Load(); slot != nil {

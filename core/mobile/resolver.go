@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/doh"
 	"github.com/yujielab/cuven-vpn/core/exempt"
@@ -44,6 +45,11 @@ type Resolver struct {
 	plain  *doh.Plain
 	res    *resolver.Resolver // serve stage
 	shadow *resolver.Shadow   // shadow stage
+	// steering is C8's decision when the switch is on.
+	steering *resolver.Steering
+	// discovered is the DoH client RFC 9462 discovery verified; discovering is set once discovery started.
+	discovered  atomic.Pointer[doh.Client]
+	discovering atomic.Bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -77,6 +83,12 @@ type resolverConfig struct {
 	// ProbeKey (base64, the mailbox key K) and ProbeZone enable the authenticated DNS path probe (C6) while serving.
 	ProbeKey  string `json:"probeKey"`
 	ProbeZone string `json:"probeZone"`
+	// RebindBlock turns 局域网重绑定防护 from counting to blocking (实验性; 标准 with LAN allowed only).
+	RebindBlock bool `json:"rebindBlock"`
+	// Steer arms C8's decision (实验性 「让应用的 DNS 也经过拦截」); the shield's gate consults it.
+	Steer bool `json:"steer"`
+	// Discover asks a custom plain server for a designated DoH resolver (RFC 9462, verified; 标准, no "doh").
+	Discover bool `json:"discover"`
 }
 
 // resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
@@ -165,6 +177,23 @@ func NewResolver(configJSON string) (*Resolver, error) {
 			}
 		}
 		rc := resolver.Config{Addresses: addrs, Strict: strict}
+		if cfg.RebindBlock {
+			if strict {
+				return fail()
+			}
+			rc.Rebind = resolver.RebindBlock
+		}
+		if cfg.Steer {
+			var own []string
+			if r.doh != nil {
+				own = append(own, r.doh.Endpoint().Host)
+			}
+			r.steering = resolver.NewSteering(true, own...)
+			rc.Steering = r.steering
+		}
+		if cfg.Discover && (strict || cfg.DoH != "" || r.plain == nil) {
+			return fail()
+		}
 		if cfg.ProbeKey != "" || cfg.ProbeZone != "" {
 			key, err := base64.StdEncoding.DecodeString(cfg.ProbeKey)
 			if err != nil {
@@ -240,6 +269,9 @@ func (r *Resolver) Attach(e *Engine) {
 	r.mu.Unlock()
 	if old != nil && old != e {
 		composerOf(old).resolver.CompareAndSwap(r, nil)
+	}
+	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
+		go r.discover()
 	}
 	if e != nil {
 		composerOf(e).resolver.Store(r)
@@ -336,6 +368,12 @@ func (r *Resolver) NetworkChanged() {
 	if r.doh != nil {
 		r.doh.Reset()
 	}
+	if c := r.discovered.Load(); c != nil {
+		c.Reset()
+	}
+	if r.steering != nil {
+		r.steering.NetworkChanged()
+	}
 }
 
 // resolverStats is StatsJSON's shape: counts and states only.
@@ -347,6 +385,7 @@ type resolverStats struct {
 	Resolver *resolver.Stats       `json:"resolver,omitempty"`
 	Shadow   *resolver.ShadowStats `json:"shadow,omitempty"`
 	DoH      *doh.Stats            `json:"doh,omitempty"`
+	Steering *resolver.SteerStats  `json:"steering,omitempty"`
 	Stack    tunnel.ClientCounters `json:"stack"`
 }
 
@@ -359,7 +398,7 @@ func (r *Resolver) StatsJSON() string {
 		s := r.res.Stats()
 		out.Resolver, out.Fault = &s, s.Faulted
 		out.DNSPath = "core-plain"
-		if r.doh != nil {
+		if r.res.Encrypted() {
 			out.DNSPath = "core-doh"
 		}
 	}
@@ -367,9 +406,13 @@ func (r *Resolver) StatsJSON() string {
 		s := r.shadow.Stats()
 		out.Shadow = &s
 	}
-	if r.doh != nil {
-		s := r.doh.Stats()
+	if c := r.dohClient(); c != nil {
+		s := c.Stats()
 		out.DoH = &s
+	}
+	if r.steering != nil {
+		s := r.steering.Stats()
+		out.Steering = &s
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
@@ -397,8 +440,50 @@ func (r *Resolver) Close() {
 	if r.doh != nil {
 		r.doh.Close()
 	}
+	if c := r.discovered.Swap(nil); c != nil {
+		c.Close()
+	}
 	r.stack.Close()
 }
+
+// dohClient returns the DoH client in use: the configured one, or the one discovery verified.
+func (r *Resolver) dohClient() *doh.Client {
+	if r.doh != nil {
+		return r.doh
+	}
+	return r.discovered.Load()
+}
+
+// discover runs RFC 9462 verified discovery once: the plain server's designations in priority order, each accepted
+// only after one exchange over it succeeded with a certificate covering the plain server's address. The first that
+// passes becomes the upstream (core-doh); the plain server stays the fallback. Nothing changes when none passes.
+func (r *Resolver) discover() {
+	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
+	defer cancel()
+	designations, err := doh.Discover(ctx, r.plain)
+	if err != nil {
+		return
+	}
+	for _, d := range designations {
+		client, err := doh.New(doh.Config{URL: d.URL, Bootstrap: d.Bootstrap, Stack: r.stack, RootCAs: resolverRootCAs, VerifyIP: d.VerifyIP})
+		if err != nil {
+			continue
+		}
+		if _, err := client.Exchange(ctx, discoveryCheck, nil); err != nil {
+			client.Close()
+			continue
+		}
+		if r.closed.Load() || !r.discovered.CompareAndSwap(nil, client) {
+			client.Close()
+			return
+		}
+		r.res.SetUpstream(client, true)
+		return
+	}
+}
+
+// discoveryCheck is the query that proves a designated resolver works: SOA of the root, ID 0.
+var discoveryCheck = []byte{0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 1}
 
 // composedHooks is the engine's one shield slot holding both the resolver's hooks (Intercept of its addresses,
 // Divert of the client stack's replies, the shadow's observations) and the shield's (D13-CORE-INT's SetShield gives

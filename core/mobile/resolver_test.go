@@ -652,3 +652,86 @@ func TestResolverProbe(t *testing.T) {
 	}
 	rig.egress(true)
 }
+
+// answerDDR answers _dns.resolver.arpa SVCB with one DoH designation (dns.test, hint 192.0.2.1) and anything else
+// like answerA.
+func answerDDR(query []byte) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(query)
+	if err != nil {
+		return nil
+	}
+	q, err := p.Question()
+	if err != nil {
+		return nil
+	}
+	if q.Type != dnsmessage.TypeSVCB || q.Name.String() != "_dns.resolver.arpa." {
+		return answerA(query)
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+	_ = b.StartQuestions()
+	_ = b.Question(q)
+	_ = b.StartAnswers()
+	_ = b.SVCBResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.SVCBResource{
+		Priority: 1, Target: dnsmessage.MustNewName("dns.test."), Params: []dnsmessage.SVCParam{
+			{Key: dnsmessage.SVCParamALPN, Value: []byte{2, 'h', '2'}},
+			{Key: dnsmessage.SVCParamIPv4Hint, Value: []byte{192, 0, 2, 1}},
+			{Key: dnsmessage.SVCParamDOHPath, Value: []byte("/dns-query{?dns}")}}})
+	msg, _ := b.Finish()
+	return msg
+}
+
+// TestResolverDiscovery: 标准 with a custom plain server asks it for a designated resolver (RFC 9462) inside the
+// tunnel and upgrades to DoH only when the designated resolver's certificate covers the plain server's address.
+func TestResolverDiscovery(t *testing.T) {
+	pool, _ := dohtest.Cert(t)
+	saved := resolverRootCAs
+	resolverRootCAs = pool
+	defer func() { resolverRootCAs = saved }()
+	for _, c := range []struct {
+		plain    netip.Addr
+		upgraded bool
+	}{
+		{dohServer, true}, // the certificate covers 192.0.2.1
+		{plainDNS, false}, // it does not cover 192.0.2.53
+	} {
+		peer := tunneltest.NewPeer(t, dohServer, plainDNS)
+		tun := &peerTunnel{peer: peer, closed: make(chan struct{})}
+		dohtest.Serve(t, peer, dohServer, answerA)
+		dohtest.ServePlain(t, peer, c.plain, answerDDR)
+		res, err := NewResolver(fmt.Sprintf(`{"stage":"serve","mode":"standard","plain":%q,"discover":true,"r4":"198.19.255.53","local4":"10.7.0.2"}`, c.plain))
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := NewEngine()
+		open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+		if err := engine.start(1280, packetPolicy{}, open); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				if _, err := engine.ReadBatch(); err != nil {
+					return
+				}
+			}
+		}()
+		res.Attach(engine)
+		var stats resolverStats
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = json.Unmarshal([]byte(res.StatsJSON()), &stats)
+			if stats.DNSPath == "core-doh" {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got := stats.DNSPath == "core-doh"; got != c.upgraded {
+			t.Errorf("plain %s: path %s", c.plain, stats.DNSPath)
+		}
+		res.Close()
+		engine.Stop()
+	}
+	if _, err := NewResolver(`{"stage":"serve","mode":"smart","plain":"192.0.2.53","discover":true,"r4":"198.19.255.53","local4":"10.7.0.2"}`); err == nil {
+		t.Error("discovery accepted in a strict mode")
+	}
+}
