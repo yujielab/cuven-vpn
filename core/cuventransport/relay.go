@@ -63,7 +63,9 @@ type Negotiation struct {
 	// Extras returns the optional RelayXHeader items for one authorized
 	// session that was granted granted (never empty: Extras is not called
 	// for a session granted nothing). Its Present and Granted fields are
-	// ignored. Nil sends only x.
+	// ignored, and items of positions not granted are dropped. Nil sends
+	// only x. It runs concurrently for concurrent sessions. Extensions that
+	// add items chain it: each calls the Extras it found and adds its own.
 	Extras func(granted NegSet) RelayExtras
 }
 

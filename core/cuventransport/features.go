@@ -33,8 +33,9 @@ const (
 	SessionIDSize = 16
 	// MaxCoverLevel is the highest obfuscation level the protocol defines.
 	MaxCoverLevel = 2
-	// RelayXHeader carries the relay's WP-NEG items, on the same responses
-	// as RelayHeader and only to clients that sent the x item: "v=1,
+	// RelayXHeader carries the relay's WP-NEG items, on the authorized 200
+	// responses of the carriers (never on the speed test answers) and only
+	// to clients that sent the x item: "v=1,
 	// x=<16 hex>" followed by the optional items of RelayExtras. RelayHeader
 	// stays frozen as of stage 11, so old clients, which drop every feature
 	// when it exceeds 256 bytes, never see a new item.
@@ -233,25 +234,17 @@ func ParseClientFeatures(value string) (ClientFeatures, bool) {
 	if f.CoverLevel, ok = parseCoverLevel(items["cover"]); !ok {
 		return ClientFeatures{}, false
 	}
-	// The WP-NEG items come together or not at all; a client from before
-	// them sends none.
-	x, hasX := items["x"]
-	cm, hasCM := items["cm"]
-	pqe, hasPQE := items["pqe"]
-	switch {
-	case !hasX && !hasCM && !hasPQE:
-		return f, true
-	case !hasX || !hasCM || !hasPQE:
-		return ClientFeatures{}, false
-	}
-	bits, okX := parseNegSet(x)
-	okCM := parseFixedHex(f.MachineDigest[:], cm)
+	// The WP-NEG items count only together and valid; otherwise the client
+	// is treated as one from before them (no Relay-X, nothing granted),
+	// while its session id and level still count as they always did.
+	bits, okX := parseNegSet(items["x"])
+	var digest [MachineDigestSize]byte
+	okCM := parseFixedHex(digest[:], items["cm"])
 	var epoch [4]byte
-	okPQE := parseFixedHex(epoch[:], pqe)
-	if !okX || !okCM || !okPQE {
-		return ClientFeatures{}, false
+	okPQE := parseFixedHex(epoch[:], items["pqe"])
+	if okX && okCM && okPQE {
+		f.Negotiates, f.Bits, f.MachineDigest, f.PSKEpoch = true, bits, digest, binary.BigEndian.Uint32(epoch[:])
 	}
-	f.Negotiates, f.Bits, f.PSKEpoch = true, bits, binary.BigEndian.Uint32(epoch[:])
 	return f, true
 }
 
@@ -294,8 +287,24 @@ func ParseRelayHeaders(header http.Header, client ClientFeatures) RelayFeatures 
 	if values := header.Values(RelayXHeader); len(values) == 1 {
 		f.X = ParseRelayExtras(values[0])
 		f.X.Granted &= client.Bits
+		f.X.dropUngranted()
 	}
 	return f
+}
+
+// dropUngranted clears the optional items whose position e does not grant:
+// hs, he, v6p and hr belong to hop, hops to ch, cg to cmr. tw has no position
+// (it is DESIGN14 P3's endpoint) and stays.
+func (e *RelayExtras) dropUngranted() {
+	if !e.Granted.Has(NegHop) {
+		e.HopSecret, e.HopEpoch, e.V6Prefix, e.HopPorts = [HopSecretSize]byte{}, 0, netip.Prefix{}, PortRange{}
+	}
+	if !e.Granted.Has(NegCH) {
+		e.Hops = 0
+	}
+	if !e.Granted.Has(NegCMR) {
+		e.CoverGrant = 0
+	}
 }
 
 // featureItems splits "key=value, key=value". It fails when the value is too
@@ -498,13 +507,18 @@ func ParseRelayExtras(value string) RelayExtras {
 
 func validV6Prefix(p netip.Prefix) bool {
 	return p.IsValid() && p.Addr().Is6() && !p.Addr().Is4In6() && p.Addr().Zone() == "" && p.Bits() == 64 &&
-		p.Masked() == p
+		p.Masked() == p && routable(p.Addr())
+}
+
+// routable refuses addresses a relay can never be reached at: unspecified, loopback, multicast and link-local.
+func routable(a netip.Addr) bool {
+	return !a.IsUnspecified() && !a.IsLoopback() && !a.IsMulticast() && !a.IsLinkLocalUnicast()
 }
 
 func validPortRange(r PortRange) bool { return r.First != 0 && r.First <= r.Last }
 
 func validTwin(a netip.AddrPort) bool {
-	return a.IsValid() && a.Port() != 0 && a.Addr().Zone() == "" && !a.Addr().Is4In6()
+	return a.IsValid() && a.Port() != 0 && a.Addr().Zone() == "" && !a.Addr().Is4In6() && routable(a.Addr())
 }
 
 // formatNegSet writes s as 16 lowercase hex digits.

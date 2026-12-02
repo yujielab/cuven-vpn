@@ -244,11 +244,15 @@ func TestClientHeaderRejectsInvalidNegotiationItems(t *testing.T) {
 		base + x + ", cm=00000000000000g0" + pqe,
 		base + x + cm + ", pqe=0000000",
 		base + x + cm + ", pqe=",
-		base + x + x + cm + pqe,
 	} {
-		if f, ok := ParseClientFeatures(value); ok {
-			t.Fatalf("accepted %q as %+v", value, f)
+		// The header stays valid, as an old client's: session id and level count, nothing is negotiated.
+		if f, ok := ParseClientFeatures(value); !ok || f.Negotiates || f.Bits != 0 || f.CoverLevel != 1 {
+			t.Fatalf("parsed %q as %+v, %v", value, f, ok)
 		}
+	}
+	// A repeated key voids the whole header, as it always has.
+	if f, ok := ParseClientFeatures(base + x + x + cm + pqe); ok {
+		t.Fatalf("repeated x accepted as %+v", f)
 	}
 	// Position 0 is never read.
 	if f, ok := ParseClientFeatures(base + ", x=0000000000000001" + cm + pqe); !ok || f.Bits != 0 {
@@ -264,11 +268,11 @@ func widestRelayExtras() RelayExtras {
 	}
 	return RelayExtras{
 		Present: true, Granted: ^NegSet(0) &^ 1, HopSecret: secret, HopEpoch: ^uint32(0),
-		V6Prefix:   netip.MustParsePrefix("ffff:ffff:ffff:ffff::/64"),
+		V6Prefix:   netip.MustParsePrefix("efff:ffff:ffff:ffff::/64"),
 		HopPorts:   PortRange{First: 65535, Last: 65535},
 		Hops:       9,
 		CoverGrant: ^uint32(0),
-		Twin:       netip.MustParseAddrPort("[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535"),
+		Twin:       netip.MustParseAddrPort("[efff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535"),
 	}
 }
 
@@ -342,6 +346,11 @@ func TestRelayExtrasRoundTripAndRejects(t *testing.T) {
 		x + ", tw=[::ffff:192.0.2.1]:443",
 		x + ", tw=[fe80::1%eth0]:443",
 		x + ", tw=example.com:443",
+		x + ", tw=0.0.0.0:443",
+		x + ", tw=127.0.0.1:443",
+		x + ", tw=[ff02::1]:443",
+		x + ", v6p=::/64",
+		x + ", v6p=fe80::/64",
 		x + ", x=0000000000000080",
 		x + ", pad=" + strings.Repeat("y", MaxRelayXHeader),
 	} {
@@ -363,11 +372,17 @@ func TestParseRelayHeadersLimitsGrants(t *testing.T) {
 	header.Set(RelayHeader, relay)
 	header.Set(RelayXHeader, RelayExtras{Granted: NegSetOf(NegHop, NegCH, NegTCC), Hops: 2}.Header())
 	f := ParseRelayHeaders(header, client)
-	if !f.Present || !f.X.Present || f.X.Granted != NegSetOf(NegHop) || f.X.Hops != 2 {
+	if !f.Present || !f.X.Present || f.X.Granted != NegSetOf(NegHop) || f.X.Hops != 0 {
 		t.Fatalf("parsed %+v", f)
 	}
 	if !f.Granted(NegHop) || f.Granted(NegCH) || f.Granted(NegPQR) {
 		t.Fatalf("grants %v", f.X.Granted)
+	}
+	// Items of positions the client never asked for are dropped with them.
+	header.Set(RelayXHeader, RelayExtras{Granted: NegSetOf(NegCH, NegCMR), Hops: 2, CoverGrant: 5,
+		HopPorts: PortRange{1, 2}}.Header())
+	if f := ParseRelayHeaders(header, client); f.X.Hops != 0 || f.X.CoverGrant != 0 || !f.X.HopPorts.IsZero() {
+		t.Fatalf("ungranted items kept: %+v", f.X)
 	}
 	// An old relay: no Relay-X, nothing granted.
 	old := http.Header{}
@@ -432,7 +447,7 @@ func TestRelayNegotiationGrants(t *testing.T) {
 	for _, test := range []struct {
 		name, features, wantX string
 	}{
-		{"asking", asking, RelayExtras{Granted: NegSetOf(NegHop), Hops: 2}.Header()},
+		{"asking", asking, RelayExtras{Granted: NegSetOf(NegHop)}.Header()},
 		{"asking nothing", none, "v=1, x=0000000000000000"},
 		{"old client", old, ""},
 		{"invalid", "v=1, sid=bad, cover=2", ""},
@@ -464,12 +479,14 @@ func TestRelayNegotiationGrants(t *testing.T) {
 	}
 }
 
-// TestRelayNegotiationOversizedExtras falls back to x alone when an extension's items would exceed the budget.
-func TestRelayNegotiationOversizedExtras(t *testing.T) {
-	got := relayExtrasHeader(Negotiation{Extras: func(NegSet) RelayExtras { return widestRelayExtras() }},
-		NegSetOf(NegHop))
-	if len(got) > MaxRelayXHeader || ParseRelayExtras(got).Granted != NegSetOf(NegHop) {
-		t.Fatalf("%q", got)
+// TestRelayNegotiationDropsUngrantedItems: an extension's items for positions the session was not granted never
+// reach the client.
+func TestRelayNegotiationDropsUngrantedItems(t *testing.T) {
+	got := ParseRelayExtras(relayExtrasHeader(Negotiation{Extras: func(NegSet) RelayExtras { return widestRelayExtras() }},
+		NegSetOf(NegCH)))
+	want := RelayExtras{Present: true, Granted: NegSetOf(NegCH), Hops: 9, Twin: widestRelayExtras().Twin}
+	if got != want {
+		t.Fatalf("got %+v", got)
 	}
 }
 

@@ -18,15 +18,18 @@ Statuses: **landed** (in use today), **reserved** (assigned, not used yet), **fr
 Header items (landed with WP-NEG, W2). `Cuven-Relay` is frozen as of stage 11: `v`, `tcp`, `takeover`, `cover`,
 `speed`. `Cuven-Client` keeps one length per client version (< 256 B; 95 B since WP-NEG, `TestClientHeaderFixedLength`):
 `v`, `sid`, `cover`, then, always sent, `x=<16 hex>` (the bits below, lowercase, big-endian, bit 0 never set),
-`cm=<16 hex>` (cover-machine digest, zeros = built-in) and `pqe=<8 hex>` (PSK epoch, zero = static PSK); the three come
-together or not at all. Relays from `caa0d38` on read the new header exactly as the old one
+`cm=<16 hex>` (cover-machine digest, zeros = built-in) and `pqe=<8 hex>` (PSK epoch, zero = static PSK); they count
+only all three together and valid, else the relay treats the client as one from before WP-NEG (session id and level
+still count). Relays from `caa0d38` on read the new header exactly as the old one
 (`TestOldRelaysReadNewClientHeader` runs their parser). Relay items go only in `Cuven-Relay-X` (≤ 512 B; every key at
 maximum width is 203 B, `TestRelayXMaximumWidth`), sent only to a client that sent `x`, only next to `Cuven-Relay`:
 `v=1`, `x=<16 hex>` (granted bits, same positions, always a subset of the client's), then the optional items, each
 present only with a value: `hs=<43 base64url>` (32-byte hop secret), `he=<8 hex>` (hop epoch, UTC day), `v6p=<IPv6
 /64>` (canonical, masked), `hr=<first>-<last>` (decimal UDP ports), `hops=<1-9>`, `cg=<8 hex>` (cover grant, kbit/s),
-`tw=<address:port>` (twin address). Any invalid item voids the whole `Cuven-Relay-X`, which then grants nothing;
-unknown items are ignored. Relay flags that offer a position live in `cmd/cuven-wg-relay/flags_<wp>.go` and register
+`tw=<address:port>` (twin address); addresses must be routable (not unspecified, loopback, multicast or link-local).
+Items belong to a position and are dropped, on both ends, when it is not granted: `hs`, `he`, `v6p`, `hr` to `hop`,
+`hops` to `ch`, `cg` to `cmr`; `tw` has none. Any invalid item voids the whole `Cuven-Relay-X`, which then grants
+nothing; unknown items are ignored. Relay flags that offer a position live in `cmd/cuven-wg-relay/flags_<wp>.go` and register
 with `registerRelayExtension` (`flags.go`), which refuses positions owned by another extension. DESIGN14 P5c's
 random-length response header is `Cuven-Relay-P`, outside the 512 B budget. Anything sent before a relay header is
 seen ships only after the compatibility matrix proves today's relays unaffected, else only to relays remembered in

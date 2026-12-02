@@ -154,18 +154,17 @@ func (h *relayHub) negotiate(value string) (ClientFeatures, bool, grant, relayHe
 }
 
 // relayExtrasHeader formats the RelayXHeader value of a session granted
-// bits. Should the items ever exceed MaxRelayXHeader, only x is sent, which a
-// client always parses.
+// bits. Items whose position was not granted are dropped. Every item has a
+// fixed maximum width, so the value never exceeds MaxRelayXHeader
+// (TestRelayXMaximumWidth).
 func relayExtrasHeader(n Negotiation, bits NegSet) string {
 	var extras RelayExtras
 	if n.Extras != nil && bits != 0 {
 		extras = n.Extras(bits)
 	}
 	extras.Granted = bits
-	if value := extras.Header(); len(value) <= MaxRelayXHeader {
-		return value
-	}
-	return RelayExtras{Granted: bits}.Header()
+	extras.dropUngranted()
+	return extras.Header()
 }
 
 // claim registers the lease of an authorized session of entry's key (SPEC4
