@@ -16,26 +16,26 @@ const SketchSize = 20
 // Feature indices. The monotone ones (more evidence of throttling never lowers the suspect score) are listed in
 // MonotoneFeatures.
 const (
-	FUpLossPermille     = iota // lost / sent, ‰, this window
-	FDownLossPermille          // missing / (received + missing), ‰
-	FUpLost                    // log2(lost + 1), Q8
-	FDownMissing               // log2(missing + 1), Q8
-	FPrevDownLoss              // FDownLossPermille of the window before
-	FPrev2DownLoss             // and the one before that
-	FPrevUpLoss                // FUpLossPermille of the window before
-	FLossWindows               // windows of the three with any loss in either direction
-	FRateLog                   // log2(bytes per second + 1), Q8
-	FRateFlat                  // 1024 − |rate − previous rate| / max(rate, previous) × 1024 (flat rate: a policer)
-	FRateFlat2                 // the same against the window before the previous
-	FQueueMs                   // SRTT − MinRTT, ms
-	FQueueRatio                // SRTT / MinRTT, Q8
-	FMinRTTMs                  // MinRTT, ms
-	FSentLog                   // log2(sent + 1), Q8
-	FReceivedLog               // log2(received + 1), Q8
-	FAckRatio                  // sent / received, Q8 (asymmetry of a download)
-	FPrevQueueMs               // FQueueMs of the window before
-	FQueueGrowthMs             // FQueueMs − FPrevQueueMs, offset by 1024
-	FWindowsSeen               // windows available, 1–3
+	FUpLossPermille   = iota // lost / sent, ‰, this window
+	FDownLossPermille        // missing / (received + missing), ‰
+	FUpLost                  // log2(lost + 1), Q8
+	FDownMissing             // log2(missing + 1), Q8
+	FPrevDownLoss            // FDownLossPermille of the window before
+	FPrev2DownLoss           // and the one before that
+	FPrevUpLoss              // FUpLossPermille of the window before
+	FLossWindows             // windows of the three with any loss in either direction
+	FRateLog                 // log2(bytes per second + 1), Q8
+	FRateFlat                // 1024 − |rate − previous rate| / max(rate, previous) × 1024 (flat rate: a policer)
+	FRateFlat2               // the same against the window before the previous
+	FQueueMs                 // SRTT − MinRTT, ms
+	FQueueRatio              // SRTT / MinRTT, Q8
+	FMinRTTMs                // MinRTT, ms
+	FSentLog                 // log2(sent + 1), Q8
+	FReceivedLog             // log2(received + 1), Q8
+	FAckRatio                // sent / received, Q8 (asymmetry of a download)
+	FPrevQueueMs             // FQueueMs of the window before
+	FQueueGrowthMs           // FQueueMs − FPrevQueueMs, offset by 1024
+	FWindowsSeen             // windows available, 1–3
 )
 
 // MonotoneFeatures are the inputs a classifier's suspect score must be non-decreasing in (sign-constrained weights,
