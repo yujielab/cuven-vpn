@@ -216,9 +216,18 @@ func tlsLevel(l utls.QUICEncryptionLevel) tls.QUICEncryptionLevel {
 func (d *uquicDriver) HandleData(level tls.QUICEncryptionLevel, data []byte) error {
 	if level == tls.QUICEncryptionLevelInitial && d.group.Load() == 0 && len(d.initial) < maxServerHello {
 		d.initial = append(d.initial, data...)
-		if g, ok := serverHelloGroup(d.initial); ok {
-			d.group.Store(uint32(g))
-			d.initial = nil
+		for {
+			g, n := serverHelloGroup(d.initial)
+			if g != 0 {
+				d.group.Store(uint32(g))
+				d.initial = nil
+			}
+			if n == 0 {
+				break
+			}
+			// A whole message without a group (a cookie-only
+			// HelloRetryRequest): the ServerHello follows it.
+			d.initial = d.initial[n:]
 		}
 	}
 	var l utls.QUICEncryptionLevel
@@ -253,33 +262,36 @@ func (d *uquicDriver) ConnectionState() tls.ConnectionState {
 // maxServerHello bounds the Initial-level data buffered for the ServerHello.
 const maxServerHello = 4096
 
-// serverHelloGroup returns the group of a whole ServerHello's key_share at
-// the start of b; ok is false while it is incomplete or if it is malformed.
-func serverHelloGroup(b []byte) (group uint16, ok bool) {
+// serverHelloGroup reads the ServerHello (or HelloRetryRequest) at the start
+// of b. It returns the group of its key_share, or 0 while the message is
+// incomplete or if it is malformed; skip is the message's length when it is
+// whole but carries no group, so the caller can read the next one.
+func serverHelloGroup(b []byte) (group uint16, skip int) {
 	s := cryptobyte.String(b)
 	var typ uint8
 	var body cryptobyte.String
 	if !s.ReadUint8(&typ) || typ != 2 || !s.ReadUint24LengthPrefixed(&body) {
-		return 0, false
+		return 0, 0
 	}
+	whole := len(b) - len(s)
 	var sessionID, exts cryptobyte.String
 	var suite uint16
 	var compression uint8
 	if !body.Skip(2+32) || !body.ReadUint8LengthPrefixed(&sessionID) || !body.ReadUint16(&suite) ||
 		!body.ReadUint8(&compression) || !body.ReadUint16LengthPrefixed(&exts) {
-		return 0, false
+		return 0, 0
 	}
 	for !exts.Empty() {
 		var typ uint16
 		var data cryptobyte.String
 		if !exts.ReadUint16(&typ) || !exts.ReadUint16LengthPrefixed(&data) {
-			return 0, false
+			return 0, 0
 		}
-		if typ == 51 && data.ReadUint16(&group) {
-			return group, group != 0
+		if typ == 51 && data.ReadUint16(&group) && group != 0 {
+			return group, 0
 		}
 	}
-	return 0, false
+	return 0, whole
 }
 
 func (d *uquicDriver) ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error) {

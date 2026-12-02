@@ -264,6 +264,8 @@ func loopbackQUIC(p *persona.Spec) error {
 		return err
 	}
 	server := &quic.Transport{Conn: udp}
+	// A Transport closes only a socket it created itself.
+	defer udp.Close()
 	defer server.Close()
 	ln, err := server.Listen(config, &quic.Config{EnableDatagrams: true})
 	if err != nil {
@@ -293,8 +295,11 @@ func loopbackQUIC(p *persona.Spec) error {
 			}()
 		}
 	}()
-	dial := func(pin []byte) (*quic.Conn, *quic.Transport, error) {
-		qc, err := chrometls.QUICPersonaConfig(&quic.Config{HandshakeIdleTimeout: loopbackTimeout}, chrometls.QUICOptions{Pin: pin, Persona: p})
+	// dial returns the connection and a function that closes it, its
+	// transport and its socket.
+	dial := func(pin []byte) (*quic.Conn, func(), error) {
+		qc, err := chrometls.QUICPersonaConfig(&quic.Config{HandshakeIdleTimeout: loopbackTimeout},
+			chrometls.QUICOptions{Pin: pin, Persona: p, PinError: errLoopbackPin})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -308,16 +313,20 @@ func loopbackQUIC(p *persona.Spec) error {
 		conn, err := t.Dial(ctx, udp.LocalAddr(), &tls.Config{ServerName: "127.0.0.1", NextProtos: []string{"h3"}}, qc)
 		if err != nil {
 			t.Close()
+			socket.Close()
 			return nil, nil, err
 		}
-		return conn, t, nil
+		return conn, func() {
+			conn.CloseWithError(0, "")
+			t.Close()
+			socket.Close()
+		}, nil
 	}
-	conn, t, err := dial(s.pin)
+	conn, closeConn, err := dial(s.pin)
 	if err != nil {
 		return errors.New("HTTPS/3 握手失败")
 	}
-	defer t.Close()
-	defer conn.CloseWithError(0, "")
+	defer closeConn()
 	ctx, cancel := context.WithTimeout(context.Background(), loopbackTimeout)
 	defer cancel()
 	stream, err := conn.OpenStreamSync(ctx)
@@ -338,13 +347,18 @@ func loopbackQUIC(p *persona.Spec) error {
 	}
 	wrong := bytes.Clone(s.pin)
 	wrong[0] ^= 1
-	if conn, t, err := dial(wrong); err == nil {
-		conn.CloseWithError(0, "")
-		t.Close()
+	_, closeWrong, err := dial(wrong)
+	if err == nil {
+		closeWrong()
 		return errors.New("HTTPS/3 接受了不匹配的证书")
+	}
+	if !errors.Is(err, errLoopbackPin) {
+		return errors.New("HTTPS/3 证书不匹配时没有报告指纹错误")
 	}
 	return nil
 }
+
+var errLoopbackPin = errors.New("fingerprint: certificate pin mismatch")
 
 func fingerprintDefinition() *definition {
 	return &definition{

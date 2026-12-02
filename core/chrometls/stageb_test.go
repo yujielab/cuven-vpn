@@ -245,8 +245,8 @@ func TestClientStageB(t *testing.T) {
 }
 
 // TestStageBHelloRetryRequest: a server that only takes P-256 answers the
-// template's first hello with a HelloRetryRequest; the second hello (GREASE
-// share, then the requested one) completes, fresh and resumed.
+// template's first hello with a HelloRetryRequest; the second hello (only the
+// requested share, as BoringSSL sends it) completes, fresh and resumed.
 func TestStageBHelloRetryRequest(t *testing.T) {
 	config, _, _ := newServerTLS(t)
 	config.CurvePreferences = []tls.CurveID{tls.CurveP256}

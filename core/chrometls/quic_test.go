@@ -431,16 +431,22 @@ func TestServerHelloGroup(t *testing.T) {
 	body = append(body, byte(len(exts)>>8), byte(len(exts)))
 	body = append(body, exts...)
 	msg := append([]byte{2, 0, byte(len(body) >> 8), byte(len(body))}, body...)
-	if g, ok := serverHelloGroup(msg); !ok || g != 29 {
-		t.Fatalf("group %d %v", g, ok)
+	if g, skip := serverHelloGroup(msg); g != 29 || skip != 0 {
+		t.Fatalf("group %d, skip %d", g, skip)
 	}
 	for n := range len(msg) {
-		if _, ok := serverHelloGroup(msg[:n]); ok {
-			t.Fatalf("truncated at %d: accepted", n)
+		if g, skip := serverHelloGroup(msg[:n]); g != 0 || skip != 0 {
+			t.Fatalf("truncated at %d: group %d, skip %d", n, g, skip)
 		}
 	}
+	// A cookie-only HelloRetryRequest is skipped whole.
+	hrr := append([]byte{}, msg...)
+	copy(hrr[4+2+32+4+2+6:], []byte{0, 44}) // key_share becomes cookie
+	if g, skip := serverHelloGroup(hrr); g != 0 || skip != len(hrr) {
+		t.Fatalf("cookie-only: group %d, skip %d", g, skip)
+	}
 	msg[0] = 1
-	if _, ok := serverHelloGroup(msg); ok {
+	if g, skip := serverHelloGroup(msg); g != 0 || skip != 0 {
 		t.Fatal("not a ServerHello: accepted")
 	}
 }
