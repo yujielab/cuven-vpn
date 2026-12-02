@@ -228,13 +228,20 @@ func (c *Client) exchange(ctx context.Context, query, buf []byte) ([]byte, error
 // otherwise, and for the one retry on a fresh connection, it runs on a goroutine of its own.
 func (c *Client) ExchangeAsync(query, buf []byte, done func(answer []byte, err error)) {
 	c.stats.exchanges.Add(1)
+	// One time bound for the whole exchange, the retry included.
+	deadline := time.Now().Add(c.timeout)
+	later := func() {
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		defer cancel()
+		done(c.exchange(ctx, query, buf))
+	}
 	if s := c.ready(); s != nil {
 		err := s.Start(query, buf, c.timeout, func(answer []byte, err error) {
 			switch {
 			case errors.Is(err, ErrSessionClosed):
 				c.drop(s)
 				c.stats.retries.Add(1)
-				go func() { done(c.exchange(context.Background(), query, buf)) }()
+				go later()
 				return
 			case err != nil:
 				c.stats.failures.Add(1)
@@ -248,7 +255,7 @@ func (c *Client) ExchangeAsync(query, buf []byte, done func(answer []byte, err e
 			return
 		}
 	}
-	go func() { done(c.exchange(context.Background(), query, buf)) }()
+	go later()
 }
 
 // ready returns the open session if it can take a query now, without dialing or waiting.

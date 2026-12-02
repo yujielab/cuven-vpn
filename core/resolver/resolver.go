@@ -272,6 +272,17 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 	if limit == clientLimitUDP {
 		limit = clientLimit(&j.m)
 	}
+	if j.m.opt.present && j.m.opt.version != 0 {
+		// RFC 6891 §6.1.3: an EDNS version we do not speak gets BADVERS (extended RCODE 16) with our version 0.
+		j.m.q.name.wipe()
+		r.stats.local.Add(1)
+		j.out = appendError(j.out[:0], j.msg, j.m.h, rcodeNoError, &j.m)
+		j.out = appendOPT(j.out, upstreamUDPSize, 1, 0, 0, nil)
+		j.out[11] = 1
+		to.reply(r, j.out)
+		j.release()
+		return true
+	}
 	if r.local(j, to) {
 		j.release()
 		return true
@@ -386,7 +397,8 @@ func (r *Resolver) startAsync(up AsyncUpstream, j *job, limit int, to replier) {
 				r.stats.fallback.Add(1)
 				go func() {
 					defer r.finishJob(j)
-					ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
+					// exchangeTimeout bounds the whole query, the upstream's attempt included.
+					ctx, cancel := context.WithDeadline(r.ctx, start.Add(exchangeTimeout))
 					defer cancel()
 					answer, err := r.cfg.Fallback.Exchange(ctx, j.query, nil)
 					r.answerSafe(j, limit, to, answer, err)

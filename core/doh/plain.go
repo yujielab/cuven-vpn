@@ -78,6 +78,7 @@ func (p *Plain) udp(ctx context.Context, wire, buf []byte, id uint16) ([]byte, e
 	for {
 		n, err := conn.Read(answer)
 		if err != nil {
+			clear(answer)
 			return nil, err
 		}
 		// A stray datagram is skipped; only the answer with our ID ends the wait.
@@ -116,9 +117,11 @@ func (p *Plain) tcp(ctx context.Context, wire, buf []byte, id uint16) ([]byte, e
 	}
 	answer = answer[:n]
 	if _, err := io.ReadFull(conn, answer); err != nil {
+		clear(answer)
 		return nil, err
 	}
 	if n < 12 || binary.BigEndian.Uint16(answer) != id {
+		clear(answer)
 		return nil, errPlainAnswer
 	}
 	return answer, nil

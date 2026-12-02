@@ -1,0 +1,83 @@
+package doh
+
+// Regression tests from the adversarial review of the dns track (findings 1 and 2).
+
+import (
+	"context"
+	"io"
+	"net"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestEarlyAnswerEndsTheWriter(t *testing.T) {
+	client, server := net.Pipe()
+	var dataFrames atomic.Int64
+	go func() {
+		preface := make([]byte, len(clientPreface))
+		io.ReadFull(server, preface)
+		go server.Write(frame(frameSettings, 0, 0, appendSetting(nil, settingInitialWindowSize, 0)))
+		var head [frameHeaderLen]byte
+		for {
+			if _, err := io.ReadFull(server, head[:]); err != nil {
+				return
+			}
+			n := int64(head[0])<<16 | int64(head[1])<<8 | int64(head[2])
+			io.CopyN(io.Discard, server, n)
+			switch head[3] {
+			case frameHeaders:
+				go server.Write(frame(frameHeaders, flagEndHeaders|flagEndStream, 1, headerBlock(":status", "400")))
+			case frameData:
+				dataFrames.Add(1)
+			}
+		}
+	}()
+	s, err := NewSession(client, "dns.test", "/dns-query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // let SETTINGS land
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	res := make(chan error, 1)
+	go func() { _, err := s.Exchange(ctx, query(1, 40), nil); res <- err }()
+	select {
+	case err := <-res:
+		t.Logf("exchange err: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Errorf("Exchange did not return 2s after its 1s timeout")
+	}
+	t.Logf("DATA frames sent: %d", dataFrames.Load())
+	if dataFrames.Load() > 10 {
+		t.Errorf("writer spins writing empty DATA frames: %d", dataFrames.Load())
+	}
+}
+func TestStartNeverBlocks(t *testing.T) {
+	client, server := net.Pipe()
+	go func() {
+		// Read exactly the preface + SETTINGS + WINDOW_UPDATE, then stop reading: writes stall.
+		io.CopyN(io.Discard, server, int64(len(clientPreface)+9+24+9+4))
+	}()
+	s, err := NewSession(client, "dns.test", "/dns-query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := query(1, 40)
+	delivered := make(chan error, 1000)
+	started := 0
+	for i := 0; i < 200; i++ {
+		ok := make(chan error, 1)
+		go func() { ok <- s.Start(q, nil, 50*time.Millisecond, func(_ []byte, err error) { delivered <- err }) }()
+		select {
+		case err := <-ok:
+			if err == nil {
+				started++
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("Start blocked (started %d, delivered %d)", started, len(delivered))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("started %d delivered %d", started, len(delivered))
+}

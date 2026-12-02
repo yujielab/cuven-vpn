@@ -269,8 +269,9 @@ func (r *Resolver) Detach() {
 	}
 }
 
-// AttachExemptions hands the exemption layer's plain-forwarded queries to the resolver (RS3, serve stage only);
-// nil restores the plain forward. The resolver must serve the exemption resolver's address (config "exempt").
+// AttachExemptions hands the exemption layer's plain-forwarded queries to the resolver (RS3, serve stage only).
+// nil takes the resolver off the layer: in 标准 the plain forward returns, in the strict modes those queries are
+// dropped (never sent in clear). The resolver must serve the exemption resolver's address (config "exempt").
 func (r *Resolver) AttachExemptions(b *Bypass) {
 	quiet()
 	r.mu.Lock()
@@ -278,7 +279,7 @@ func (r *Resolver) AttachExemptions(b *Bypass) {
 	r.bypass = b
 	r.mu.Unlock()
 	if old != nil && old != b {
-		old.director.SetUpstream(nil)
+		r.releaseExemptions(old)
 	}
 	if b == nil || r.res == nil {
 		return
@@ -288,6 +289,17 @@ func (r *Resolver) AttachExemptions(b *Bypass) {
 		res.Take(packet)
 		return true
 	})
+}
+
+// releaseExemptions takes the resolver off an exemption layer. In 标准 the plain forward returns (today's
+// behaviour); in the strict modes a query that cannot go over DoH must not go in clear either, so the layer then
+// drops its non-exempt queries until the next connection restores the DNS settings (fail closed, as RS3 promises).
+func (r *Resolver) releaseExemptions(b *Bypass) {
+	if r.cfg.Mode == "standard" || r.res == nil {
+		b.director.SetUpstream(nil)
+		return
+	}
+	b.director.SetUpstream(func([]byte) bool { return true })
 }
 
 // ReadBatch blocks for the resolver's next packets toward the system (DNS answers, the TCP terminator's segments)

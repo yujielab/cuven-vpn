@@ -76,14 +76,30 @@ func TestAnswerFidelity(t *testing.T) {
 	if a.Header.RCode != dnsmessage.RCodeServerFailure {
 		t.Errorf("extended RCODE to a plain client: %v", a.Header.RCode)
 	}
-	// An OPT record that is not last passes as sent (counted), the rest intact.
-	up.answer = func(q []byte) ([]byte, error) {
-		return buildAnswer(q, answerSpec{records: 1, optFirst: true, pad: true})
-	}
+	// An OPT record before A glue is moved last and cleaned (no padding), the glue intact; a client without EDNS
+	// gets no OPT record at all.
+	up.answer = func(q []byte) ([]byte, error) { return buildAnswer(q, answerSpec{records: 1, optFirst: true, pad: true}) }
 	a = parseMsg(t, ask(t, r, client, r4, clientQuery{id: 5, name: "example.com.", qtype: dnsmessage.TypeA, edns: true}.build(t), wait))
-	if len(a.Answers) != 1 || len(a.Additionals) != 2 || r.Stats().OPTPassed != 1 {
+	opt = findOPT(a)
+	if len(a.Answers) != 1 || len(a.Additionals) != 2 || opt == nil || hasOption(opt, optionPadding) ||
+		a.Additionals[1].Header.Type != dnsmessage.TypeOPT || r.Stats().OPTPassed != 0 {
 		t.Errorf("OPT not last: %+v, stats %+v", a.Additionals, r.Stats())
 	}
+	a = parseMsg(t, ask(t, r, client, r4, clientQuery{id: 6, name: "example.com.", qtype: dnsmessage.TypeA}.build(t), wait))
+	if len(a.Additionals) != 1 || findOPT(a) != nil {
+		t.Errorf("OPT not last, plain client: %+v", a.Additionals)
+	}
+	// A client speaking an EDNS version we do not gets BADVERS.
+	a = parseMsg(t, ask(t, r, client, r4, badVersion(t), wait))
+	if opt := findOPT(a); opt == nil || opt.Header.ExtendedRCode(a.Header.RCode) != dnsmessage.RCode(16) {
+		t.Errorf("BADVERS: %+v", a)
+	}
+}
+
+func badVersion(t *testing.T) []byte {
+	msg := clientQuery{id: 7, name: "example.com.", qtype: dnsmessage.TypeA, edns: true}.build(t)
+	msg[len(msg)-5] = 1 // the OPT record's version byte (second TTL byte); no options follow
+	return msg
 }
 
 // TestTruncation: TC=1 with the question only when the answer exceeds the client's UDP limit.

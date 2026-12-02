@@ -276,7 +276,8 @@ func (c *Client) DialTCP(ctx context.Context, remote netip.AddrPort) (net.Conn, 
 		return nil, err
 	}
 	if dialErr != nil {
-		c.release(index, owner, 0)
+		// A SYN went out: a late SYN-ACK must still be the stack's, never the device's.
+		c.release(index, owner, clientTimeWait)
 		return nil, dialErr
 	}
 	return &clientTCPConn{TCPConn: conn, client: c, index: index, owner: owner}, nil

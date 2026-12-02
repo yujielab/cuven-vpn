@@ -473,8 +473,40 @@ func TestResolverExemptionsRS3(t *testing.T) {
 	if rig.egress(true) == 0 {
 		t.Fatal("no DoH packet")
 	}
-	// Detached from the exemption layer, the plain forward returns (today's behaviour).
+	// Taken off the layer (or closed) in a strict mode, the non-exempt queries are dropped, never sent in clear.
 	res.AttachExemptions(nil)
+	if err := bypass.WriteBatch(encodeTestBatch(query)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if rig.plain.Load() != 0 {
+		t.Fatal("a strict mode fell back to the plain forward")
+	}
+	res.AttachExemptions(bypass)
+	res.Close()
+	if err := bypass.WriteBatch(encodeTestBatch(query)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if rig.plain.Load() != 0 {
+		t.Fatal("closing the resolver in a strict mode restored the plain forward")
+	}
+	rig.egress(true)
+}
+
+// TestResolverExemptionsStandardRelease: in 标准, taking the resolver off the exemption layer restores today's plain
+// forward inside the tunnel.
+func TestResolverExemptionsStandardRelease(t *testing.T) {
+	rig := newResolverRig(t, "standard", false)
+	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["192.0.2.53"],"ipv4":true,"mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bypass.Close()
+	bypass.Attach(rig.engine)
+	rig.res.AttachExemptions(bypass)
+	rig.res.AttachExemptions(nil)
+	query := appendTestUDP(netip.AddrPortFrom(deviceAddr, 51112), netip.AddrPortFrom(netip.MustParseAddr("198.19.255.9"), 53), dnsQuery(t, 78, "www.example.com."))
 	if err := bypass.WriteBatch(encodeTestBatch(query)); err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +515,7 @@ func TestResolverExemptionsRS3(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if rig.plain.Load() == 0 {
-		t.Fatal("the plain forward did not return after AttachExemptions(nil)")
+		t.Fatal("标准 did not restore the plain forward")
 	}
 }
 

@@ -91,9 +91,10 @@ func restoreAnswer(b []byte, msg []byte, cm *message, answer []byte, am *message
 	switch {
 	case !am.opt.present:
 		b = append(b, answer...)
-	case am.optLast:
-		// Everything before the OPT record, then the OPT record the client should see.
+	case am.optLast || trailingRecordsMovable(answer, am):
+		// Everything but the OPT record, then the OPT record the client should see (last).
 		b = append(b, answer[:am.opt.start]...)
+		b = append(b, answer[am.opt.end:]...)
 		ar := binary.BigEndian.Uint16(answer[10:]) - 1
 		if cm.opt.present {
 			b = appendOPT(b, am.opt.udpSize, am.opt.extRCode, am.opt.version, am.opt.flags, nil)
@@ -127,9 +128,46 @@ func restoreAnswer(b []byte, msg []byte, cm *message, answer []byte, am *message
 		if !am.opt.present {
 			size = upstreamUDPSize // the server spoke no EDNS
 		}
-		b = appendOPT(b, size, 0, 0, cm.opt.flags&0x8000, nil)
+		b = appendOPT(b, size, am.opt.extRCode, 0, cm.opt.flags&0x8000, nil)
 	}
 	return b, true, passed, nil
+}
+
+// trailingRecordsMovable reports whether the records after a non-final OPT record can move up by the OPT record's
+// length: each is an A or AAAA record (no name in its data) whose owner name points, if at all, only before the OPT
+// record. Then removing the OPT record breaks no compression pointer.
+func trailingRecordsMovable(msg []byte, m *message) bool {
+	for off := m.opt.end; off < len(msg); {
+		for p := off; ; {
+			if p >= len(msg) {
+				return false
+			}
+			c := int(msg[p])
+			if c&0xc0 == 0xc0 {
+				if p+2 > len(msg) || int(binary.BigEndian.Uint16(msg[p:])&0x3fff) >= m.opt.start {
+					return false
+				}
+				off = p + 2
+				break
+			}
+			if c&0xc0 != 0 {
+				return false
+			}
+			if c == 0 {
+				off = p + 1
+				break
+			}
+			p += 1 + c
+		}
+		if off+10 > len(msg) {
+			return false
+		}
+		if t := binary.BigEndian.Uint16(msg[off:]); t != typeA && t != typeAAAA {
+			return false
+		}
+		off += 10 + int(binary.BigEndian.Uint16(msg[off+8:]))
+	}
+	return true
 }
 
 // appendOptionsWithout appends the RDATA options to the OPT record that ends b, leaving out the options of code

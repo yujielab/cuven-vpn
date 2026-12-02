@@ -54,15 +54,17 @@ type tcpConn struct {
 	// Send side: sndUna is the first unacknowledged byte, at sbuf[0]; sndNxt the next to send. iss is our initial
 	// sequence number. finQueued: our FIN follows the data in sbuf.
 	iss, sndUna, sndNxt uint32
-	sbuf                []byte
-	peerWindow          uint32
-	mss                 int
-	finQueued, finSent  bool
-	pending             int // queries sent to the resolver and not yet answered
-	retries             int
-	timer               *time.Timer
-	lastActive          time.Time
-	closed              bool
+	// sndMax is the highest sequence number sent so far.
+	sndMax             uint32
+	sbuf               []byte
+	peerWindow         uint32
+	mss                int
+	finQueued, finSent bool
+	pending            int // queries sent to the resolver and not yet answered
+	retries            int
+	timer              *time.Timer
+	lastActive         time.Time
+	closed             bool
 }
 
 type terminator struct {
@@ -127,7 +129,7 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 			return
 		}
 		c = &tcpConn{key: key, rcvNxt: seq + 1, iss: rand.Uint32(), peerWindow: window, mss: synMSS(tcp, p.src.Is4()), lastActive: time.Now()}
-		c.sndUna, c.sndNxt = c.iss, c.iss+1
+		c.sndUna, c.sndNxt, c.sndMax = c.iss, c.iss+1, c.iss+1
 		t.conns[key] = c
 		t.r.stats.tcpConns.Add(1)
 		t.sendSynAck(c)
@@ -146,8 +148,9 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 	if flags&tcpACK == 0 {
 		return
 	}
-	// Acknowledgment.
-	if seqLT(c.sndNxt, ack) {
+	// Acknowledgment: anything up to the highest byte ever sent (sndMax, which a go-back retransmission does not
+	// lower) is valid.
+	if seqLT(c.sndMax, ack) {
 		t.emitAck(c) // acknowledges what we never sent
 		return
 	}
@@ -165,6 +168,9 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 		clear(c.sbuf[:data])
 		c.sbuf = c.sbuf[data:]
 		c.sndUna = ack
+		if seqLT(c.sndNxt, ack) {
+			c.sndNxt = ack // a late ACK for data sent before a go-back retransmission
+		}
 		c.retries = 0
 	}
 	c.peerWindow = window
@@ -182,6 +188,9 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 			c.rbuf = append(c.rbuf, p.payload...)
 			c.rcvNxt += uint32(len(p.payload))
 			queries = t.frame(c)
+			if c.closed {
+				return queries // framing broken: frame reset the connection
+			}
 		}
 		if flags&tcpFIN != 0 {
 			c.rcvNxt++
@@ -191,7 +200,7 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 		}
 		t.emitAck(c)
 	}
-	if c.state == stateFinSent && c.sndUna == c.sndNxt {
+	if c.state == stateFinSent && c.finSent && c.sndUna == c.sndMax {
 		t.remove(c) // our FIN is acknowledged
 		return
 	}
@@ -310,6 +319,11 @@ func (t *terminator) flush(c *tcpConn) {
 		c.sndNxt += uint32(n)
 		sent += n
 	}
+	defer func() {
+		if seqLT(c.sndMax, c.sndNxt) {
+			c.sndMax = c.sndNxt
+		}
+	}()
 	if c.finQueued && !c.finSent && sent == len(c.sbuf) {
 		t.emit(c.key, c.sndNxt, c.rcvNxt, tcpFIN|tcpACK, nil)
 		c.sndNxt++

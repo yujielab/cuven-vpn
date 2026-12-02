@@ -72,6 +72,8 @@ var (
 	ErrSessionClosed = errors.New("doh: HTTP/2 session closed")
 	errProtocol      = errors.New("doh: HTTP/2 protocol error")
 	errTooLarge      = errors.New("doh: message too large")
+	// errStreamDone: the stream finished while its request was being sent.
+	errStreamDone = errors.New("doh: stream finished")
 )
 
 // StatusError is a response whose status or content type is not a DNS answer.
@@ -105,6 +107,8 @@ type stream struct {
 	// sending: the writer is reading body; a stream finished meanwhile is delivered (deferred) once it stops, so
 	// done never runs while the session still reads the caller's bytes.
 	sending, deferred bool
+	// headersSent: the peer has seen the stream; only then may it be reset.
+	headersSent bool
 }
 
 // Session is one HTTP/2 connection carrying DNS exchanges. Its methods are safe for concurrent use.
@@ -132,11 +136,12 @@ type Session struct {
 	closed      bool
 	err         error
 	lastUse     time.Time
-	// queued are opened streams the writer has not sent yet; ready are finished streams whose done has not run.
-	queued map[*stream]struct{}
-	ready  []*stream
-	sendq  chan *stream
-	stop   chan struct{}
+	// ready are finished streams whose done has not run.
+	// pending are opened streams the writer has not taken yet, in order; wake tells the writer there are some.
+	pending []*stream
+	ready   []*stream
+	wake    chan struct{}
+	stop    chan struct{}
 
 	decoder *hpack.Decoder
 	cur     *stream // stream whose header block is being assembled
@@ -156,7 +161,7 @@ func NewSession(conn io.ReadWriteCloser, authority, path string) (*Session, erro
 		streams: make(map[uint32]*stream), nextID: 1,
 		peerMax: 100, peerWindow: defaultWindow, peerFrame: defaultFrameSize, connSend: defaultWindow,
 		wbuf: make([]byte, 0, frameHeaderLen+defaultFrameSize), readerr: make(chan struct{}),
-		lastUse: time.Now(), queued: make(map[*stream]struct{}), sendq: make(chan *stream, maxStreams),
+		lastUse: time.Now(), wake: make(chan struct{}, 1),
 		stop: make(chan struct{}),
 	}
 	s.cond = sync.NewCond(&s.mu)
@@ -253,6 +258,10 @@ func (s *Session) Start(query, buf []byte, timeout time.Duration, done func(out 
 		return errBusy
 	}
 	st := s.enqueueLocked(query, buf[:0], done)
+	if st == nil {
+		s.mu.Unlock()
+		return errBusy
+	}
 	st.timer = time.AfterFunc(timeout, func() { s.abandon(st, context.DeadlineExceeded) })
 	s.mu.Unlock()
 	return nil
@@ -274,21 +283,32 @@ func (s *Session) open(ctx context.Context, query, out []byte, done func([]byte,
 			return nil, ErrSessionClosed
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case uint32(s.active) < min(s.peerMax, maxStreams):
+		case uint32(s.active) < min(s.peerMax, maxStreams) && len(s.pending) < maxPending:
 			return s.enqueueLocked(query, out, done), nil
 		}
 		s.cond.Wait()
 	}
 }
 
-// enqueueLocked takes a slot and queues a new stream for the writer; the caller holds mu and checked the limit. The
-// queue holds maxStreams, at least the number of slots, so the send never blocks.
+// maxPending bounds the writer's queue. Streams that timed out while queued give their slot back but stay queued
+// until the writer skips them; with the writer stalled on a dead connection, this bound makes new exchanges busy
+// instead of growing the queue.
+const maxPending = 2 * maxStreams
+
+// enqueueLocked takes a slot and queues a new stream for the writer, or returns nil when the queue is full; the
+// caller holds mu and checked the concurrency limit. It never blocks.
 func (s *Session) enqueueLocked(query, out []byte, done func([]byte, error)) *stream {
+	if len(s.pending) >= maxPending {
+		return nil
+	}
 	s.active++
 	s.lastUse = time.Now()
 	st := &stream{out: out, body: query, done: done}
-	s.queued[st] = struct{}{}
-	s.sendq <- st
+	s.pending = append(s.pending, st)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 	return st
 }
 
@@ -299,9 +319,17 @@ func (s *Session) writeLoop() {
 		select {
 		case <-s.stop:
 			return
-		case st := <-s.sendq:
+		case <-s.wake:
+		}
+		for {
 			s.mu.Lock()
-			delete(s.queued, st)
+			if len(s.pending) == 0 {
+				s.mu.Unlock()
+				break
+			}
+			st := s.pending[0]
+			s.pending[0] = nil
+			s.pending = s.pending[1:]
 			if s.closed || s.goAway || st.finished || s.nextID > maxWindow-2 {
 				if !st.finished {
 					s.complete(st, ErrSessionClosed)
@@ -322,7 +350,7 @@ func (s *Session) writeLoop() {
 				s.ready = append(s.ready, st)
 			}
 			s.mu.Unlock()
-			if err != nil {
+			if err != nil && !errors.Is(err, errStreamDone) {
 				s.abandon(st, err)
 			} else {
 				s.deliver()
@@ -350,6 +378,15 @@ func (s *Session) send(st *stream) error {
 		}
 	}
 	block := s.encBuf.Bytes()
+	// A stream that finished meanwhile (a timeout) is never opened on the wire, so it never needs a reset.
+	s.mu.Lock()
+	if st.finished {
+		s.mu.Unlock()
+		s.writeMu.Unlock()
+		return errStreamDone
+	}
+	st.headersSent = true
+	s.mu.Unlock()
 	s.wbuf = appendFrameHeader(s.wbuf[:0], len(block), frameHeaders, flagEndHeaders, st.id)
 	s.wbuf = append(s.wbuf, block...)
 	err := s.write(s.wbuf)
@@ -391,7 +428,7 @@ func (s *Session) credit(st *stream, want int) (int, error) {
 		case s.closed:
 			return 0, ErrSessionClosed
 		case st.finished:
-			return 0, st.err
+			return 0, errStreamDone // answered, reset or timed out: the rest of the body is not needed
 		}
 		n := min(int64(want), st.sendWindow, s.connSend, int64(s.peerFrame))
 		if n > 0 {
@@ -415,13 +452,15 @@ func (s *Session) write(b []byte) error {
 // abandon ends a stream with err (a timeout or a cancel) and resets it if the peer has seen it.
 func (s *Session) abandon(st *stream, err error) {
 	s.mu.Lock()
-	live := st.id != 0 && s.streams[st.id] == st
+	live := st.headersSent && s.streams[st.id] == st
 	finished := st.finished
 	if !finished {
 		s.complete(st, err)
 	}
 	closed := s.closed
 	s.mu.Unlock()
+	// The result first: a stalled write must not delay it.
+	s.deliver()
 	if !finished && live && !closed {
 		s.writeMu.Lock()
 		b := appendFrameHeader(s.wbuf[:0], 4, frameRSTStream, 0, st.id)
@@ -429,7 +468,6 @@ func (s *Session) abandon(st *stream, err error) {
 		_ = s.write(s.wbuf)
 		s.writeMu.Unlock()
 	}
-	s.deliver()
 }
 
 // complete finishes st with err: it leaves the stream table, returns its slot and waits in ready for deliver. The
@@ -497,9 +535,10 @@ func (s *Session) fail(err error) {
 	for _, st := range s.streams {
 		s.complete(st, ErrSessionClosed)
 	}
-	for st := range s.queued {
+	for _, st := range s.pending {
 		s.complete(st, ErrSessionClosed)
 	}
+	s.pending = nil
 	close(s.stop)
 	s.cond.Broadcast()
 	s.mu.Unlock()
