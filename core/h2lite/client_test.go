@@ -251,3 +251,44 @@ func TestClientFirstFlight(t *testing.T) {
 		t.Fatalf("first flight %v\nwant %s", kinds, want)
 	}
 }
+
+// TestRoundTrip drives h2lite through net/http's client API, as the enrollment client, the speed test and DoH do.
+func TestRoundTrip(t *testing.T) {
+	addr := startServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "%s %s %s %d %s", r.Method, r.URL.RequestURI(), r.Header.Get("X-A"), r.ContentLength, body)
+	}), nil)
+	cc := dialClient(t, addr, DefaultClientConfig(1<<20))
+	client := &http.Client{Transport: cc}
+	resp, err := client.Post("https://relay.test/p?q=1", "text/plain", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/plain" || string(body) != "POST /p?q=1  7 payload" {
+		t.Fatalf("%d %v %q", resp.StatusCode, resp.Header, body)
+	}
+	request, _ := http.NewRequest("GET", "https://relay.test/", nil)
+	request.Header.Set("X-A", "b")
+	resp, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "GET / b 0 " {
+		t.Fatalf("%q", body)
+	}
+	// A cancelled request ends its stream, not the connection.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request, _ = http.NewRequestWithContext(ctx, "GET", "https://relay.test/", nil)
+	if _, err := client.Do(request); err == nil {
+		t.Fatal("a cancelled request succeeded")
+	}
+	if _, err := client.Get("https://relay.test/again"); err != nil {
+		t.Fatal(err)
+	}
+}

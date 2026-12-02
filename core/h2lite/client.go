@@ -29,18 +29,24 @@ type ClientConfig struct {
 	Indexing Indexing
 	// MaxHeaderListSize bounds a response's decoded header list (default 64 KiB).
 	MaxHeaderListSize uint32
+	// SplitFirstFlight writes the preface, SETTINGS and WINDOW_UPDATE in one write and the first HEADERS in the next
+	// (two TLS records), as x/net does; otherwise all four go in one write.
+	SplitFirstFlight bool
 }
 
-// DefaultClientConfig returns the settings chrometls.NewHTTP2ClientConn sent through x/net, so a carrier on h2lite
-// looks the same as before on the wire: ENABLE_PUSH 0, INITIAL_WINDOW_SIZE window, MAX_FRAME_SIZE 16384 not sent,
-// MAX_HEADER_LIST_SIZE 262144 and the connection window raised to window.
+// DefaultClientConfig returns the opening chrometls.NewHTTP2ClientConn sent through x/net, so a carrier on h2lite is
+// byte-for-byte the same length on the wire: SETTINGS ENABLE_PUSH 0, INITIAL_WINDOW_SIZE window, MAX_FRAME_SIZE 16384,
+// MAX_HEADER_LIST_SIZE 262144; a connection WINDOW_UPDATE of window; the preface, SETTINGS and WINDOW_UPDATE in one
+// write and the HEADERS in the next.
 func DefaultClientConfig(window uint32) ClientConfig {
 	return ClientConfig{
 		Settings: []Setting{
-			{SettingEnablePush, 0}, {SettingInitialWindowSize, window}, {SettingMaxHeaderListSize, 262144},
+			{SettingEnablePush, 0}, {SettingInitialWindowSize, window}, {SettingMaxFrameSize, DefaultMaxFrameSize},
+			{SettingMaxHeaderListSize, 262144},
 		},
-		ConnWindowUpdate:  window - 65535,
+		ConnWindowUpdate:  window,
 		MaxHeaderListSize: 262144,
+		SplitFirstFlight:  true,
 	}
 }
 
@@ -315,6 +321,12 @@ func (cc *ClientConn) NewStream(ctx context.Context, req Request) (*Stream, erro
 		if cc.cfg.ConnWindowUpdate > 0 {
 			buf = AppendWindowUpdate(buf, 0, cc.cfg.ConnWindowUpdate)
 		}
+	}
+	if first && cc.cfg.SplitFirstFlight {
+		if err := cc.writeLocked(buf); err != nil {
+			return nil, err
+		}
+		buf = cc.wbuf[:0]
 	}
 	block := cc.encoder.AppendBlock(nil, fields)
 	buf = AppendHeaders(buf, s.id, block, req.EndStream, req.Pad, maxFrame)
@@ -618,7 +630,9 @@ func (cc *ClientConn) serve(fr *FrameReader) error {
 			}
 			return err
 		}
-		if first && (f.Type != FrameSettings || f.Has(FlagAck)) {
+		// RFC 9113 §3.4 wants the server's SETTINGS first; like x/net, any SETTINGS frame (an early ACK included) is
+		// accepted, so minimal servers that acknowledge before sending their own still work.
+		if first && f.Type != FrameSettings {
 			return protocolError("the server's first frame is not SETTINGS")
 		}
 		first = false

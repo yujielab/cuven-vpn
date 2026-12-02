@@ -23,9 +23,9 @@ import (
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/h2lite"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
-	"golang.org/x/net/http2"
 )
 
 // tcpDialOptions configures one TCP carrier connection. The carrier manager
@@ -115,9 +115,10 @@ type tcpCarrier struct {
 	cancel context.CancelFunc
 	closed sync.Once
 
-	mu     sync.Mutex // Guards client and body.
-	client *http2.ClientConn
-	body   *io.PipeWriter
+	mu     sync.Mutex // Guards client and closeBody.
+	client io.Closer  // *h2lite.ClientConn or x/net's *http2.ClientConn
+	// closeBody ends the request body (the upstream half of the stream).
+	closeBody func()
 
 	features atomic.Pointer[cuventransport.RelayFeatures]
 	incoming chan []byte
@@ -187,13 +188,16 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 	if err != nil {
 		return nil, &tcpStageError{stage: "session key", err: err}
 	}
+	if tcpCarrierH2lite.Load() {
+		return c.requestH2lite(ctx, authorization, codec)
+	}
 	client, err := chrometls.NewHTTP2ClientConn(c.tls)
 	if err != nil {
 		return nil, &tcpStageError{stage: "HTTP/2", err: err}
 	}
 	body, bodyWriter := io.Pipe()
 	c.mu.Lock()
-	c.client, c.body = client, bodyWriter
+	c.client, c.closeBody = client, func() { _ = bodyWriter.CloseWithError(net.ErrClosed) }
 	c.mu.Unlock()
 	if c.ctx.Err() != nil {
 		return nil, net.ErrClosed
@@ -264,6 +268,67 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 	return codec.WithSizePolicy(c.opts.policy), nil
 }
 
+// tcpCarrierH2lite selects h2lite (Cuven's own HTTP/2, DESIGN15 I1) for the carrier's HTTP/2 layer instead of
+// x/net. Its first flight is byte-for-byte the length of x/net's (TestTCPCarrierH2liteFirstFlight); x/net stays as
+// the fallback until the h2lite oracle has passed everywhere.
+var tcpCarrierH2lite atomic.Bool
+
+// requestH2lite is request's HTTP/2 layer on h2lite: the same request, settings and windows as x/net's.
+func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, codec *cuventransport.Codec) (*cuventransport.Codec, error) {
+	client := h2lite.NewClientConn(c.tls, h2lite.DefaultClientConfig(cuventransport.TCPCarrierWindow))
+	c.mu.Lock()
+	c.client = client
+	c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		client.Close()
+		return nil, net.ErrClosed
+	}
+	stream, err := client.NewStream(ctx, h2lite.Request{
+		Method: http.MethodPost, Scheme: "https", Authority: c.opts.authority,
+		Path: cuventransport.StreamPathForKey(c.opts.relayKey),
+		// x/net's order: these four in its map order are equal in length; User-Agent "" is omitted as x/net does.
+		Header: []h2lite.HeaderField{
+			{Name: "authorization", Value: authorization},
+			{Name: "capsule-protocol", Value: cuventransport.ConnectUDPCapsuleValue},
+			{Name: "content-type", Value: "application/octet-stream"},
+			{Name: "cuven-client", Value: c.opts.client.Header()},
+		},
+	})
+	if err != nil {
+		return nil, &tcpStageError{stage: "request", err: err}
+	}
+	c.mu.Lock()
+	c.closeBody = func() { _ = stream.Close() }
+	c.mu.Unlock()
+	response, err := stream.Response(ctx)
+	if err != nil {
+		stream.Close()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errTCPCarrierNoResponse
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &tcpStageError{stage: "request", err: err}
+	}
+	switch {
+	case response.Status == http.StatusServiceUnavailable:
+		stream.Close()
+		return nil, errTCPCarrierBusy
+	case response.Status != http.StatusOK:
+		stream.Close()
+		return nil, fmt.Errorf("%w (HTTP %d)", errTCPCarrierRejected, response.Status)
+	case strings.TrimSpace(response.Get("capsule-protocol")) != cuventransport.ConnectUDPCapsuleValue:
+		stream.Close()
+		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
+	}
+	features := cuventransport.ParseRelayFeatures(response.Get(strings.ToLower(cuventransport.RelayHeader)))
+	c.features.Store(&features)
+	go c.readLoop(stream)
+	go c.writeLoop(stream)
+	return codec.WithSizePolicy(c.opts.policy), nil
+}
+
 // readLoop queues the envelopes of the response body until the stream ends.
 func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 	defer c.Close()
@@ -284,7 +349,7 @@ func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 
 // writeLoop writes the queued capsules to the request body: data first,
 // with the backlog coalesced into one write of at most tcpWriteBuffer bytes.
-func (c *tcpCarrier) writeLoop(body *io.PipeWriter) {
+func (c *tcpCarrier) writeLoop(body io.Writer) {
 	defer c.Close()
 	buf := make([]byte, 0, tcpWriteBuffer)
 	var rttUpdated time.Time
@@ -430,10 +495,10 @@ func (c *tcpCarrier) Close() error {
 	c.closed.Do(func() {
 		c.cancel()
 		c.mu.Lock()
-		body, client := c.body, c.client
+		closeBody, client := c.closeBody, c.client
 		c.mu.Unlock()
-		if body != nil {
-			_ = body.CloseWithError(net.ErrClosed)
+		if closeBody != nil {
+			closeBody()
 		}
 		if client != nil {
 			_ = client.Close()
