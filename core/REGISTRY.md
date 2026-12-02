@@ -100,7 +100,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 13 | choreography (was "9b") | X2 | landed |
 | 14 | monotime pin (tag `sim` only) | X2 | landed |
 | 15 | congestion-control bypass (D15-I14; lands after 12) | WP-CC | reserved |
-| 16 | server TLS driver for cuventls | X1 | reserved |
+| 16 | server TLS driver for cuventls | X1 | landed |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
 | 18 | stream-window hook (`AllowStreamWindowIncrease`; stage 11, numbered 7 before W0) | — | landed |
 | 19–99 | — | — | free |

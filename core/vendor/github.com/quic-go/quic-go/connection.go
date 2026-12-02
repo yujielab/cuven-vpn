@@ -365,14 +365,18 @@ var newConnection = func(
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveServer)
 	}
-	// Cuven: patch 10, the ClientHello tap.
-	var tap func([]byte) (*tls.Config, bool, error)
+	// Cuven: patch 10, the ClientHello tap; patch 16, the server TLS driver.
+	info := &ClientInfo{RemoteAddr: conn.RemoteAddr(), AddrVerified: clientAddressValidated}
+	var tap func([]byte) (handshake.ServerChoice, error)
 	if hook := conf.ServerHelloTap; hook != nil {
-		info := &ClientInfo{RemoteAddr: conn.RemoteAddr(), AddrVerified: clientAddressValidated}
-		tap = func(hello []byte) (*tls.Config, bool, error) {
+		tap = func(hello []byte) (handshake.ServerChoice, error) {
 			d, err := hook(info, hello)
-			return d.TLSConfig, d.NoDatagrams, err
+			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
 		}
+	}
+	var newDriver func() (handshake.ServerTLSDriver, error)
+	if factory := conf.ServerTLSDriver; factory != nil && tap == nil {
+		newDriver = func() (handshake.ServerTLSDriver, error) { return factory(info) }
 	}
 	cs := handshake.NewCryptoSetupServer(
 		clientDestConnID,
@@ -386,6 +390,7 @@ var newConnection = func(
 		logger,
 		s.version,
 		tap,
+		newDriver,
 	)
 	s.cryptoStreamHandler = cs
 	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)

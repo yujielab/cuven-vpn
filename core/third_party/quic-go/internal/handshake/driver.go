@@ -70,3 +70,39 @@ func (failedDriver) SetTransportParameters([]byte)                              
 func (failedDriver) ConnectionState() tls.ConnectionState                       { return tls.ConnectionState{} }
 func (f failedDriver) ExportKeyingMaterial(string, []byte, int) ([]byte, error) { return nil, f.err }
 func (failedDriver) Close() error                                               { return nil }
+
+// Cuven: patch 16, the server TLS driver.
+//
+// ServerTLSDriver runs the server side of the handshake in place of
+// crypto/tls's QUICConn (cuventls on the relay). It handles session
+// resumption itself and never accepts 0-RTT: it never emits
+// QUICResumeSession or QUICStoreSession. SendSessionTicket sends one
+// NewSessionTicket carrying quic-go's extra data.
+type ServerTLSDriver interface {
+	TLSDriver
+	SendSessionTicket(earlyData bool, extra [][]byte) error
+}
+
+type serverDriverConn struct{ ServerTLSDriver }
+
+func (d serverDriverConn) NextEvent() tls.QUICEvent {
+	ev := d.ServerTLSDriver.NextEvent()
+	if ev.Kind == tls.QUICResumeSession || ev.Kind == tls.QUICStoreSession {
+		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverSession}
+	}
+	return ev
+}
+
+func (serverDriverConn) StoreSession(*tls.SessionState) error { return errDriverSession }
+
+func (d serverDriverConn) SendSessionTicket(o tls.QUICSessionTicketOptions) error {
+	return d.ServerTLSDriver.SendSessionTicket(false, o.Extra) // never 0-RTT
+}
+
+// ServerChoice is what patch 10's tap decided for a connection: a tls.Config
+// for crypto/tls, or a server driver (patch 16), and the datagram offer.
+type ServerChoice struct {
+	Config      *tls.Config
+	Driver      ServerTLSDriver
+	NoDatagrams bool
+}

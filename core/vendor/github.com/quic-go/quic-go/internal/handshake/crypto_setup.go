@@ -35,7 +35,7 @@ type cryptoSetup struct {
 	startErr error
 	// Cuven: patch 10, the server's ClientHello tap. Until it ran, conn is
 	// nil and startCtx holds StartHandshake's context.
-	tap                   func([]byte) (*tls.Config, bool, error)
+	tap                   func([]byte) (ServerChoice, error)
 	tapBuf                []byte
 	startCtx              context.Context
 	localAddr, remoteAddr net.Addr
@@ -143,7 +143,8 @@ func NewCryptoSetupServer(
 	qlogger qlogwriter.Recorder,
 	logger utils.Logger,
 	version protocol.Version,
-	tap func(hello []byte) (*tls.Config, bool, error), // Cuven: patch 10; nil: upstream
+	tap func(hello []byte) (ServerChoice, error), // Cuven: patch 10; nil: upstream
+	newDriver func() (ServerTLSDriver, error), // Cuven: patch 16; nil: crypto/tls
 ) CryptoSetup {
 	cs := newCryptoSetup(
 		connID,
@@ -165,12 +166,33 @@ func NewCryptoSetupServer(
 		return cs
 	}
 
+	if newDriver != nil {
+		// Cuven: patch 16. A factory error fails the handshake at its start.
+		cs.tlsConf = tlsConf
+		driver, err := newDriver()
+		if err != nil || driver == nil {
+			if err == nil {
+				err = errors.New("cuven: no TLS driver")
+			}
+			cs.startErr = &qerr.TransportError{ErrorCode: qerr.InternalError, ErrorMessage: "cuven: server TLS driver"}
+			driver = failedServerDriver{failedDriver{err: err}}
+		}
+		cs.driver = driver
+		cs.conn = serverDriverConn{driver}
+		return cs
+	}
+
 	tlsConf = setupConfigForServer(tlsConf, localAddr, remoteAddr)
 
 	cs.tlsConf = tlsConf
 	cs.conn = tls.QUICServer(getQUICConfig(tlsConf, localAddr, remoteAddr))
 	return cs
 }
+
+// failedServerDriver stands in for a server driver whose factory failed.
+type failedServerDriver struct{ failedDriver }
+
+func (f failedServerDriver) SendSessionTicket(bool, [][]byte) error { return f.err }
 
 func newCryptoSetup(
 	connID protocol.ConnectionID,
@@ -298,15 +320,21 @@ func (h *cryptoSetup) startFromHello(hello []byte, encLevel protocol.EncryptionL
 	if h.startCtx == nil {
 		return &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, ErrorMessage: "cuven: no ClientHello"}
 	}
-	conf, noDatagrams, err := h.tap(hello)
+	choice, err := h.tap(hello)
 	if err != nil {
 		return &qerr.TransportError{ErrorCode: qerr.ConnectionRefused, ErrorMessage: "cuven: refused"}
 	}
+	if choice.NoDatagrams {
+		h.ourParams.MaxDatagramFrameSize = protocol.InvalidByteCount
+	}
+	if choice.Driver != nil { // Cuven: patch 16 through the tap
+		h.driver = choice.Driver
+		h.conn = serverDriverConn{choice.Driver}
+		return h.start(h.startCtx)
+	}
+	conf := choice.Config
 	if conf == nil {
 		conf = h.tlsConf
-	}
-	if noDatagrams {
-		h.ourParams.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
 	h.tlsConf = setupConfigForServer(conf, h.localAddr, h.remoteAddr)
 	h.conn = tls.QUICServer(getQUICConfig(h.tlsConf, h.localAddr, h.remoteAddr))

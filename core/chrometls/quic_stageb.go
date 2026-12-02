@@ -150,3 +150,21 @@ func (d *cuvenQUICDriver) ExportKeyingMaterial(label string, context []byte, len
 	}
 	return s.ExportKeyingMaterial(label, context, length)
 }
+
+// ServerQUICDrivers returns a factory of quic-go server TLS drivers (patch
+// 16) running cuventls with config, for the relay. The configuration is
+// copied once, so all connections share its session ticket keys. No driver
+// accepts 0-RTT (session events are off).
+func ServerQUICDrivers(config *cuventls.Config) func() quic.ServerTLSDriver {
+	config = config.Clone()
+	config.MinVersion = cuventls.VersionTLS13
+	return func() quic.ServerTLSDriver {
+		return &cuvenQUICServerDriver{cuvenQUICDriver{conn: cuventls.QUICServer(&cuventls.QUICConfig{TLSConfig: config})}}
+	}
+}
+
+type cuvenQUICServerDriver struct{ cuvenQUICDriver }
+
+func (d *cuvenQUICServerDriver) SendSessionTicket(earlyData bool, extra [][]byte) error {
+	return cuvenError(d.conn.SendSessionTicket(cuventls.QUICSessionTicketOptions{EarlyData: false, Extra: extra}))
+}

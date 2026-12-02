@@ -263,6 +263,12 @@ type Config struct {
 	// them is acknowledged, retreats to what was delivered since the jump.
 	// NewReno only; BBR ignores it. Ignored by servers.
 	CarefulResume func() (cwnd uint64, rtt time.Duration, ok bool)
+	// Cuven: ServerTLSDriver, if set on a server, creates each connection's
+	// TLS stack instead of crypto/tls (patch 16): the relay's cuventls. The
+	// driver never accepts 0-RTT. A factory error closes the connection.
+	// ServerHelloTap's choice, when set, takes precedence. Ignored by
+	// clients.
+	ServerTLSDriver func(info *ClientInfo) (ServerTLSDriver, error)
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -285,6 +291,10 @@ type ClientInfo struct {
 // Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
 type ClientTLSDriver = handshake.TLSDriver
 
+// Cuven: ServerTLSDriver is a server TLS stack for patch 16
+// (Config.ServerTLSDriver, ServerHelloDecision.Driver).
+type ServerTLSDriver = handshake.ServerTLSDriver
+
 // Cuven: ServerHelloDecision is what Config.ServerHelloTap chose (patch 10).
 type ServerHelloDecision struct {
 	// TLSConfig is the server configuration of the connection; nil keeps
@@ -293,6 +303,9 @@ type ServerHelloDecision struct {
 	// NoDatagrams omits max_datagram_frame_size from the server's transport
 	// parameters (an identity that does not offer datagrams).
 	NoDatagrams bool
+	// Driver, if set, runs this connection's TLS instead of crypto/tls
+	// (patch 16); TLSConfig is then unused.
+	Driver ServerTLSDriver
 }
 
 // Cuven: InitialLayout lays out the CRYPTO data of one client Initial packet
