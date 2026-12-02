@@ -123,6 +123,7 @@ type relayOptions struct {
 	coverMaxLevel    int
 	coverMaxLevelSet bool
 	coverMaxMbps     int
+	bbr              bool
 	coverMaxMbpsSet  bool
 
 	acmeDomain       string
@@ -211,6 +212,8 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.BoolVar(&opts.tcpDecoy, "tcp-decoy", true, "with -https3, also serve the decoy over TLS on TCP at the -listen address")
 	flags.BoolVar(&opts.tcpCarrier, "tcp-carrier", true,
 		"with -https3 and -tcp-decoy, also serve the Cuven TCP carrier (HTTP/2) on the TCP port, for networks that block UDP")
+	flags.BoolVar(&opts.bbr, "bbr", false,
+		"with -https3, send with BBR instead of NewReno (experimental: lower queueing delay under random loss, slower on clean paths)")
 	flags.IntVar(&opts.coverMaxLevel, "cover-max-level", cuventransport.MaxCoverLevel,
 		"with -https3, the highest traffic obfuscation level granted to clients, 0 (none) to 2")
 	flags.IntVar(&opts.coverMaxMbps, "cover-max-mbps", defaultCoverMbps,
@@ -470,7 +473,8 @@ func run(ctx context.Context, opts relayOptions) error {
 	https3 := cuventransport.HTTPS3Options{
 		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
-		CoverBytesPerSecond: opts.coverMaxMbps * 1_000_000 / 8,
+		CoverBytesPerSecond:  opts.coverMaxMbps * 1_000_000 / 8,
+		BBRCongestionControl: opts.bbr,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
 	if opts.enrollKeyFile != "" {

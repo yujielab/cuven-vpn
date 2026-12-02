@@ -221,6 +221,19 @@ func TestIntegrationTCPFallback(t *testing.T) {
 	})
 }
 
+// The relay's experimental BBR sender (HTTPS3Options.BBRCongestionControl,
+// the local quic-go's congestion/bbr) carries the tunnel both ways.
+func TestIntegrationRelayBBR(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{BBRCongestionControl: true})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	client := itestOpen(t, ctx, env.cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	app, _ := itestConnect(t, env, client)
+	itestEcho(t, ctx, app.dial(t, ctx), 1<<20)
+	itestOpenUntilEnd(t, client)
+}
+
 // 4. 强 plus a forced carrier swap while traffic flows (C T6): packets keep
 // their order in both directions, nothing written to the dead carrier arrives
 // late on the new one, the inner TCP stream arrives intact and the tunnel

@@ -92,6 +92,13 @@ type HTTPS3Options struct {
 	DisableTCPCarrier bool
 	// MaxCoverLevel is the highest cover level granted, 0..2. Zero grants none.
 	MaxCoverLevel int
+	// BBRCongestionControl sends with BBR (the local quic-go's port of
+	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
+	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
+	// 343 -> 105 ms) but slowed clean and rate-limited paths, because its
+	// pacing holds back the inner TCP's ramp-up. It changes nothing on the
+	// wire.
+	BBRCongestionControl bool
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
 	// Routes, if set, is offered every request that is not an authorized carrier request,
@@ -160,6 +167,7 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	quicTLS.MinVersion = tls.VersionTLS13
 	quicListener, err := transport.Listen(http3.ConfigureTLSConfig(quicTLS), &quic.Config{
 		EnableDatagrams:                true,
+		CongestionControlBBR:           opts.BBRCongestionControl,
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
 		MaxIdleTimeout:                 max(https3IdleTimeout, cfg.IdleTimeout),
 		MaxIncomingStreams:             16,
