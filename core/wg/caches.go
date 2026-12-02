@@ -30,6 +30,7 @@ type SessionCaches struct {
 	quicTLS tls.ClientSessionCache
 	tokens  quic.TokenStore
 	utls    utls.ClientSessionCache
+	persona personaCaches
 	cover   *cover.State
 	memory  carrierMemory
 }
@@ -40,6 +41,7 @@ func NewSessionCaches() *SessionCaches {
 		quicTLS: tls.NewLRUClientSessionCache(sessionCacheSize),
 		tokens:  quic.NewLRUTokenStore(sessionCacheSize, sessionCacheSize),
 		utls:    utls.NewLRUClientSessionCache(sessionCacheSize),
+		persona: newPersonaCaches(),
 		cover:   cover.NewState(),
 		memory:  carrierMemory{quicImpaired: map[string]bool{}, verdicts: map[string]*networkVerdict{}},
 	}
