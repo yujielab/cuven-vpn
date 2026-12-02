@@ -16,9 +16,9 @@ type mirageOptions struct {
 
 func (m *mirageOptions) register(flags *flag.FlagSet) {
 	flags.Func("mirage", "with -https3 and the TCP decoy, Mirage on the TCP port (experimental): off (default); "+
-		"compat checks ClientHellos for device tokens and only counts which keys were seen; strict sends "+
-		"connections without a token to the decoy only (old apps cannot connect over TCP; offer it only once compat "+
-		"shows every key covered)", func(value string) error {
+		"compat checks ClientHellos for device tokens and only counts which keys were seen; strict sends TCP "+
+		"connections without a token to the decoy and the enrollment routes only (old apps cannot connect over "+
+		"TCP; the QUIC port is not covered yet; offer it only once compat shows every key covered)", func(value string) error {
 		switch value {
 		case "off":
 			m.mode = cuventransport.MirageOff

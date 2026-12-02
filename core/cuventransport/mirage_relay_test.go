@@ -159,20 +159,126 @@ func TestMirageStrictProberSeesNoCarrier(t *testing.T) {
 	}
 }
 
-// fakeRoutes is an enrollment router with n open codes.
-type fakeRoutes struct{ n int }
+// fakeRoutes serves one enrollment path, as cuvenenroll's router serves a code's path.
+type fakeRoutes struct{}
 
-func (fakeRoutes) ServeRoute(http.ResponseWriter, *http.Request) bool { return false }
-func (r fakeRoutes) Len() int                                         { return r.n }
+func (fakeRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path != "/enroll-code-path" {
+		return false
+	}
+	w.WriteHeader(http.StatusAccepted)
+	return true
+}
 
-func TestMirageStrictWhileEnrollmentOpen(t *testing.T) {
+// TestMirageStrictKeepsEnrollment: without a token, strict still serves the enrollment routes (so an app without
+// Mirage can enroll) but never the carrier.
+func TestMirageStrictKeepsEnrollment(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, Routes: fakeRoutes{n: 1}})
-	if status := mirageCarrier(t, mirageDial(t, f.tcp, f.cert, nil), key); status != http.StatusOK {
-		t.Fatalf("strict with an open code behaves as compat, got HTTP %d", status)
+	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, Routes: fakeRoutes{}})
+	conn := mirageDial(t, f.tcp, f.cert, nil)
+	if status := mirageCarrier(t, conn, key); status != http.StatusNotFound {
+		t.Fatalf("strict without a token: carrier HTTP %d", status)
 	}
-	closed := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, Routes: fakeRoutes{n: 0}})
-	if status := mirageCarrier(t, mirageDial(t, closed.tcp, closed.cert, nil), key); status != http.StatusNotFound {
-		t.Fatalf("strict without an open code, got HTTP %d", status)
+	client, err := (&http2.Transport{}).NewClientConn(mirageDial(t, f.tcp, f.cert, nil))
+	if err != nil {
+		t.Fatal(err)
 	}
+	request, _ := http.NewRequest(http.MethodPost, "https://relay.test/enroll-code-path", nil)
+	response, err := client.RoundTrip(request)
+	if err != nil || response.StatusCode != http.StatusAccepted {
+		t.Fatalf("strict without a token: enrollment route %v %v", response, err)
+	}
+	response.Body.Close()
+}
+
+// TestMirageSilentClientTimeout: a client that never sends its ClientHello is closed when it would be without Mirage
+// (the peek and the handshake share one budget).
+func TestMirageSilentClientTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the handshake timeout")
+	}
+	key := bytes.Repeat([]byte{7}, KeySize)
+	measure := func(opts HTTPS3Options) chan time.Duration {
+		f := tcpStartRelay(t, RelayConfig{Key: key}, opts)
+		result := make(chan time.Duration, 1)
+		go func() {
+			conn, err := net.Dial("tcp4", f.tcp)
+			if err != nil {
+				result <- 0
+				return
+			}
+			defer conn.Close()
+			start := time.Now()
+			conn.SetReadDeadline(start.Add(30 * time.Second))
+			conn.Read(make([]byte, 1))
+			result <- time.Since(start)
+		}()
+		return result
+	}
+	off, strict := measure(HTTPS3Options{}), measure(HTTPS3Options{Mirage: MirageStrict})
+	a, b := <-off, <-strict
+	if b > a+time.Second || b < a-time.Second {
+		t.Fatalf("a silent client was closed after %v with Mirage, %v without", b, a)
+	}
+}
+
+// flakyListener returns one temporary error, then the real listener's connections.
+type flakyListener struct {
+	net.Listener
+	failed bool
+}
+
+type temporaryError struct{}
+
+func (temporaryError) Error() string   { return "too many open files" }
+func (temporaryError) Timeout() bool   { return false }
+func (temporaryError) Temporary() bool { return true }
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if !l.failed {
+		l.failed = true
+		return nil, temporaryError{}
+	}
+	return l.Listener.Accept()
+}
+
+// TestMirageSplitSurvivesTemporaryErrors: a temporary Accept error (EMFILE) is waited out, not fatal for the port.
+func TestMirageSplitSurvivesTemporaryErrors(t *testing.T) {
+	inner, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	split := newMirageSplit(&flakyListener{Listener: inner}, newMirageRouter(MirageCompat, mustRing(t)))
+	defer split.Close()
+	go func() {
+		if conn, err := net.Dial("tcp4", inner.Addr().String()); err == nil {
+			conn.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
+			time.Sleep(time.Second)
+			conn.Close()
+		}
+	}()
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := split.relay.Accept()
+		if conn != nil {
+			conn.Close()
+		}
+		accepted <- err
+	}()
+	select {
+	case err := <-accepted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("no connection after a temporary Accept error")
+	}
+}
+
+func mustRing(t *testing.T) *KeyRing {
+	ring, err := NewKeyRing([][]byte{bytes.Repeat([]byte{7}, KeySize)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ring
 }

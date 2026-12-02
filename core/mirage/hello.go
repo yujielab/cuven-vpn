@@ -112,10 +112,12 @@ func truncation(hs []byte) (int, error) {
 func ReadClientHello(r io.Reader) (raw, handshake []byte, err error) {
 	var header [5]byte
 	for {
-		if _, err := io.ReadFull(r, header[:]); err != nil {
+		// Every byte read goes into raw, also on an error, so the server it is replayed to sees the stream unchanged.
+		n, err := io.ReadFull(r, header[:])
+		raw = append(raw, header[:n]...)
+		if err != nil {
 			return raw, nil, err
 		}
-		raw = append(raw, header[:]...)
 		length := int(header[3])<<8 | int(header[4])
 		if header[0] != 22 || header[1] != 3 || header[2] > 4 || length == 0 || length > 1<<14 ||
 			len(handshake)+length > MaxHello+4 {
@@ -123,8 +125,8 @@ func ReadClientHello(r io.Reader) (raw, handshake []byte, err error) {
 		}
 		start := len(raw)
 		raw = append(raw, make([]byte, length)...)
-		if _, err := io.ReadFull(r, raw[start:]); err != nil {
-			return raw[:start], nil, err
+		if n, err := io.ReadFull(r, raw[start:]); err != nil {
+			return raw[:start+n], nil, err
 		}
 		handshake = append(handshake, raw[start:]...)
 		if len(handshake) >= 4 {

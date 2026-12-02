@@ -421,6 +421,7 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 		config.NextProtos = append(config.NextProtos, acmeTLSProtocol)
 	}
 	newServer := func(hub *relayHub, routes RouteHandler) *http.Server {
+		config := config.Clone() // each server configures its own copy (http2ConfigureServer writes to it)
 		return &http.Server{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if state, _ := r.Context().Value(h2ConnKey{}).(*h2ConnState); state != nil && state.slot != nil {
@@ -453,12 +454,12 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 	server := newServer(hub, routes)
 	var listener net.Listener = &limitListener{Listener: ln, admission: admission}
 	if router != nil && router.mode != MirageOff {
-		// Mirage (P3): the decoy-only server has no carrier, speed test or routes, and the stack values of a server
-		// without the carrier (no 8 MiB windows).
+		// Mirage (P3): the decoy-only server has no carrier or speed test and the stack values of a server without the
+		// carrier (no 8 MiB windows); it keeps the code-authenticated enrollment routes.
 		split := newMirageSplit(listener, router)
 		defer split.Close()
 		listener = split.relay
-		decoyServer := newServer(nil, nil)
+		decoyServer := newServer(nil, routes)
 		stopDecoy := context.AfterFunc(ctx, func() { decoyServer.Close() })
 		defer stopDecoy()
 		defer decoyServer.Close()
@@ -663,7 +664,28 @@ type limitConn struct {
 	slot *tcpSlot
 	// prefix holds bytes already read from Conn (Mirage's ClientHello peek), returned first.
 	prefix []byte
+	// deadlineCap, when set, clamps deadlines until a zero deadline is set (the end of the TLS handshake): the
+	// handshake keeps the time budget the peek started.
+	deadlineCap time.Time
 }
+
+func (c *limitConn) clamp(t time.Time) time.Time {
+	if c.deadlineCap.IsZero() {
+		return t
+	}
+	if t.IsZero() {
+		c.deadlineCap = time.Time{}
+		return t
+	}
+	if t.After(c.deadlineCap) {
+		return c.deadlineCap
+	}
+	return t
+}
+
+func (c *limitConn) SetDeadline(t time.Time) error      { return c.Conn.SetDeadline(c.clamp(t)) }
+func (c *limitConn) SetReadDeadline(t time.Time) error  { return c.Conn.SetReadDeadline(c.clamp(t)) }
+func (c *limitConn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(c.clamp(t)) }
 
 func (c *limitConn) Read(p []byte) (int, error) {
 	if len(c.prefix) > 0 {

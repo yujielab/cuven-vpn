@@ -135,10 +135,12 @@ func TestTokenIgnoresBinders(t *testing.T) {
 	if !v.Verify(signed, now).Valid || !v.Verify(rebound, now).Valid {
 		t.Fatal("the binders changed the token")
 	}
-	identity := bytes.Clone(signed)
-	identity[len(identity)-38] ^= 1 // the PSK identity is covered
-	if v.Verify(identity, now).Valid {
-		t.Fatal("the PSK identity is not covered")
+	for name, offset := range map[string]int{"identity": len(signed) - 40, "obfuscated_ticket_age": len(signed) - 38} {
+		changed := bytes.Clone(signed)
+		changed[offset] ^= 1
+		if v.Verify(changed, now).Valid {
+			t.Fatalf("the PSK %s is not covered", name)
+		}
 	}
 }
 
@@ -199,6 +201,14 @@ func TestReadClientHelloRejects(t *testing.T) {
 	var split []byte
 	for i := 0; i < len(hello); i += 100 {
 		split = append(split, record(22, hello[i:min(i+100, len(hello))])...)
+	}
+	// A stream cut inside a record: every byte read is returned.
+	cut := split[:len(split)-3]
+	if raw, _, err := ReadClientHello(bytes.NewReader(cut)); err == nil || !bytes.Equal(raw, cut) {
+		t.Fatalf("cut stream: %v, returned %d of %d bytes", err, len(raw), len(cut))
+	}
+	if raw, _, _ := ReadClientHello(bytes.NewReader(split[:3])); !bytes.Equal(raw, split[:3]) {
+		t.Fatal("cut header: bytes lost")
 	}
 	reader := bytes.NewReader(append(bytes.Clone(split), 0xee))
 	raw, got, err := ReadClientHello(reader)

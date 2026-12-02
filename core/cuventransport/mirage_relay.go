@@ -18,9 +18,10 @@ const (
 	// MirageCompat: every TCP connection's ClientHello is checked for a device token and counted, in memory, per
 	// relay key; nothing is routed differently. It shows whether every key's devices send tokens.
 	MirageCompat
-	// MirageStrict: a TCP connection whose ClientHello carries no valid token reaches a decoy-only server (no carrier,
-	// no speed test, no routes); one with a valid token, replayed or not, reaches the relay. While an enrollment code
-	// is open strict behaves as compat, so an app without Mirage can still enroll.
+	// MirageStrict: a TCP connection whose ClientHello carries no valid token reaches a decoy-only server, which has
+	// no carrier and no speed test but keeps the enrollment routes (their paths are code-authenticated and anything
+	// else gets the decoy), so an app without Mirage can always enroll and nothing a prober sees changes when a code
+	// opens or closes; one with a valid token, replayed or not, reaches the relay.
 	MirageStrict
 )
 
@@ -29,27 +30,32 @@ var miragePeekTimeout = decoyReadHeaderTimeout
 
 // mirageRouter checks ClientHellos against the relay's keys and remembers which keys were seen with a valid token.
 type mirageRouter struct {
-	mode   MirageMode
-	ring   *KeyRing
-	routes RouteHandler
-	now    func() time.Time
+	mode MirageMode
+	ring *KeyRing
+	now  func() time.Time
 	// report, when set, is called (in its own goroutine) each time another relay key is first seen with a token.
 	report func(MirageCoverage)
 
-	mu       sync.Mutex
-	table    *keyTable // the key table the verifier was built from
-	verifier mirage.Verifier
-	entries  []*keyEntry
-	seen     map[*keyEntry]bool
+	mu    sync.Mutex
+	table *keyTable // the key table the current snapshot was built from
+	snap  *mirageSnapshot
+	seen  map[*keyEntry]bool
 
 	valid, invalid atomic.Uint64
 }
 
-func newMirageRouter(mode MirageMode, ring *KeyRing, routes RouteHandler) *mirageRouter {
-	return &mirageRouter{mode: mode, ring: ring, routes: routes, now: time.Now, seen: make(map[*keyEntry]bool)}
+func newMirageRouter(mode MirageMode, ring *KeyRing) *mirageRouter {
+	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool)}
 }
 
-// refreshLocked rebuilds the verifier when the key ring was replaced.
+// mirageSnapshot is a verifier with the key entries in the same order, so a verdict's index names the right entry
+// even while a reload builds the next snapshot.
+type mirageSnapshot struct {
+	verifier mirage.Verifier
+	entries  []*keyEntry
+}
+
+// refreshLocked rebuilds the snapshot when the key ring was replaced.
 func (m *mirageRouter) refreshLocked() {
 	table := m.ring.current()
 	if table == m.table {
@@ -70,8 +76,9 @@ func (m *mirageRouter) refreshLocked() {
 		keys = append(keys, k)
 		entries = append(entries, entry)
 	}
-	m.verifier.SetKeys(keys)
-	m.table, m.entries = table, entries
+	snap := &mirageSnapshot{entries: entries}
+	snap.verifier.SetKeys(keys)
+	m.table, m.snap = table, snap
 	// Forget keys that left the ring.
 	present := make(map[*keyEntry]bool, len(entries))
 	for _, e := range entries {
@@ -88,9 +95,10 @@ func (m *mirageRouter) refreshLocked() {
 func (m *mirageRouter) check(hello []byte) bool {
 	m.mu.Lock()
 	m.refreshLocked()
-	entries := m.entries
+	snap := m.snap
 	m.mu.Unlock()
-	verdict := m.verifier.Verify(hello, m.now())
+	verdict := snap.verifier.Verify(hello, m.now())
+	entries := snap.entries
 	if !verdict.Valid {
 		m.invalid.Add(1)
 		return false
@@ -120,22 +128,12 @@ func (m *mirageRouter) coverage() MirageCoverage {
 	defer m.mu.Unlock()
 	m.refreshLocked()
 	covered := 0
-	for _, e := range m.entries {
+	for _, e := range m.snap.entries {
 		if m.seen[e] {
 			covered++
 		}
 	}
-	return MirageCoverage{Covered: covered, Keys: len(m.entries), Valid: m.valid.Load(), Invalid: m.invalid.Load()}
-}
-
-// enrollmentOpen reports whether an enrollment code is open (the routes hold a code).
-func (m *mirageRouter) enrollmentOpen() bool {
-	if m.routes == nil {
-		return false
-	}
-	codes, ok := m.routes.(interface{ Len() int })
-	// Routes that cannot tell are treated as open: strict then never locks a device out of enrollment.
-	return !ok || codes.Len() > 0
+	return MirageCoverage{Covered: covered, Keys: len(m.snap.entries), Valid: m.valid.Load(), Invalid: m.invalid.Load()}
 }
 
 // toDecoy decides one connection: true sends it to the decoy-only server.
@@ -144,7 +142,7 @@ func (m *mirageRouter) toDecoy(hello []byte, helloErr error) bool {
 	if helloErr != nil {
 		m.invalid.Add(1)
 	}
-	return m.mode == MirageStrict && !valid && !m.enrollmentOpen()
+	return m.mode == MirageStrict && !valid
 }
 
 // mirageSplit reads each admitted connection's ClientHello and hands the connection, with what was read replayed, to
@@ -164,26 +162,43 @@ func newMirageSplit(inner net.Listener, router *mirageRouter) *mirageSplit {
 }
 
 func (s *mirageSplit) run() {
+	var backoff time.Duration
 	for {
 		conn, err := s.inner.Accept()
 		if err != nil {
+			// A temporary error (EMFILE, ENFILE) is waited out, as http.Server does, instead of ending the port.
+			if ne, ok := err.(net.Error); ok && ne.Temporary() { //nolint:staticcheck // http.Server's own test
+				backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+				select {
+				case <-time.After(backoff):
+					continue
+				case <-s.relay.done:
+					return
+				}
+			}
 			s.relay.fail(err)
 			s.decoy.fail(err)
 			return
 		}
+		backoff = 0
 		go s.route(conn)
 	}
 }
 
 func (s *mirageSplit) route(conn net.Conn) {
-	_ = conn.SetReadDeadline(time.Now().Add(miragePeekTimeout))
+	budget := time.Now().Add(miragePeekTimeout)
+	_ = conn.SetReadDeadline(budget)
 	raw, hello, err := mirage.ReadClientHello(conn)
 	_ = conn.SetReadDeadline(time.Time{})
-	if lc, ok := conn.(*limitConn); ok {
-		lc.prefix = raw
-	} else {
-		conn = &limitConn{Conn: conn, prefix: raw}
+	lc, ok := conn.(*limitConn)
+	if !ok {
+		lc = &limitConn{Conn: conn}
+		conn = lc
 	}
+	lc.prefix = raw
+	// The peek spent part of the handshake's time: the server's TLS handshake deadline may not end later than the
+	// peek's, so a silent or slow client is closed when it would have been without Mirage.
+	lc.deadlineCap = budget
 	// Whatever was read goes to the chosen server, which answers a malformed or non-TLS start exactly as it would
 	// have without Mirage.
 	target := s.relay
