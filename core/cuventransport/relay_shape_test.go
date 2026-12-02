@@ -32,7 +32,9 @@ func TestRateGate(t *testing.T) {
 	SetRelayShaper(padShaper{}, 1) // 125,000 bytes per second
 	clock := time.Unix(100, 0)
 	p := relaySessionPolicy(func() time.Time { return clock })
-	shaped := func() bool { return p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 && p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 }
+	shaped := func() bool {
+		return p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 && p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452
+	}
 	n := 0
 	for range 200 { // 200 x 1452 bytes in one second: over the cap partway
 		clock = clock.Add(time.Millisecond)
