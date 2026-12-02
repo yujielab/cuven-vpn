@@ -54,7 +54,8 @@ struct ExperimentalView: View {
     }
 
     private var configuration: ExperimentalCatalog.Configuration {
-        ExperimentalCatalog.Configuration(transport: vpn.server == nil ? nil : vpn.transport, smartMode: vpn.smartMode)
+        ExperimentalCatalog.Configuration(transport: vpn.server == nil ? nil : vpn.transport, smartMode: vpn.smartMode,
+                                          https3: vpn.server?.https3 == true)
     }
 
     private var changedIDs: Set<String> {

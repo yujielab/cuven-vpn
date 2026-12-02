@@ -108,7 +108,11 @@ final class VPNController: ObservableObject {
 
     private var savedProfile: VPNProfile? {
         // 对比测试 belongs to one saved configuration.
-        didSet { ComparisonRecorder.shared.configurationSaved(savedProfile) }
+        didSet {
+            ComparisonRecorder.shared.configurationSaved(savedProfile)
+            // The app process dials too (enrollment, the relay speed test).
+            ExperimentalCore.apply(savedProfile)
+        }
     }
     private var savedAutomaticFallback = false
     private var enrollments: [VPNTransport: Enrollment] = [:]

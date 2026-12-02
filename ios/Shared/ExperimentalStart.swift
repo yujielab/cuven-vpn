@@ -28,10 +28,29 @@ enum ExperimentalStart {
         }
     }
 
-    /// The core's `ExperimentalSet` arguments for a connection: the saved ids and the option's arm
-    /// ids, kept apart so the core can hold arm ids to its stricter rule.
-    static func coreArguments(saved: [String], option: Any?) -> (saved: String, arm: String) {
-        (saved.joined(separator: ","), ids(fromOption: option).joined(separator: ","))
+    /// The core's `ExperimentalSet` arguments for a connection with `profile`: the saved ids, the
+    /// option's arm ids (kept apart so the core can hold them to its stricter rule) and the
+    /// conditions the profile meets.
+    static func coreArguments(profile: VPNProfile, option: Any?) -> (saved: String, arm: String, conditions: String) {
+        (profile.experiments.joined(separator: ","), ids(fromOption: option).joined(separator: ","),
+         conditions(profile).joined(separator: ","))
+    }
+
+    /// The requirement keys of core/mobile/experimental.go that a configuration meets: "cuven"
+    /// (Cuven Solomon), "smart" (智能模式), and the carrier, "https3" or "rawudp". `https3` is the
+    /// server code's HTTPS/3 requirement; smart mode always uses that carrier.
+    static func conditions(transport: VPNTransport?, smartMode: Bool, https3: Bool) -> [String] {
+        var keys: [String] = []
+        if transport == .cuvenWG {
+            keys.append("cuven")
+            keys.append(smartMode || https3 ? "https3" : "rawudp")
+        }
+        if smartMode { keys.append("smart") }
+        return keys
+    }
+
+    static func conditions(_ profile: VPNProfile) -> [String] {
+        conditions(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage)
     }
 
     private static func isTokenScalar(_ scalar: Unicode.Scalar) -> Bool {

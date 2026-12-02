@@ -71,22 +71,45 @@ enum ExperimentalCatalog {
     struct Configuration: Equatable, Sendable {
         var transport: VPNTransport?
         var smartMode: Bool
+        /// The server code requires the HTTPS/3 carrier (smart mode always uses it).
+        var https3 = false
+
+        init(transport: VPNTransport?, smartMode: Bool, https3: Bool = false) {
+            self.transport = transport
+            self.smartMode = smartMode
+            self.https3 = https3
+        }
+
+        init(profile: VPNProfile) {
+            self.init(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage)
+        }
+
+        var conditions: Set<String> {
+            Set(ExperimentalStart.conditions(transport: transport, smartMode: smartMode, https3: https3))
+        }
     }
 
     /// Why `feature` cannot be on with `configuration` (「需要 Cuven Solomon 和智能模式。」), or nil.
     /// An unknown requirement keeps the feature unavailable: a newer core may need something this
     /// app cannot check.
     static func unavailableReason(_ feature: ExperimentalFeature, in configuration: Configuration) -> String? {
+        let met = configuration.conditions
         var missing: [String] = []
         for need in feature.requires {
+            let name: String
             switch need {
-            case "cuven":
-                if configuration.transport != .cuvenWG { missing.append("Cuven Solomon") }
-            case "smart":
-                if !configuration.smartMode { missing.append("智能模式") }
-            default:
-                return "需要更新应用。"
+            case "cuven": name = "Cuven Solomon"
+            case "smart": name = "智能模式"
+            case "https3": name = "HTTPS/3 通道"
+            case "rawudp": name = "UDP 通道"
+            default: return "需要更新应用。"
             }
+            if !met.contains(need) && !missing.contains(name) { missing.append(name) }
+        }
+        // Cuven Solomon is implied by its carriers.
+        if missing.count > 1, missing.contains("Cuven Solomon"),
+           missing.contains("HTTPS/3 通道") || missing.contains("UDP 通道") {
+            missing.removeAll { $0 == "Cuven Solomon" }
         }
         guard !missing.isEmpty else { return nil }
         // A Latin name is set off from the Chinese around it by spaces, never before 「。」.

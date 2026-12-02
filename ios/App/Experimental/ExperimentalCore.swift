@@ -7,6 +7,17 @@ enum ExperimentalCore {
     static func list() -> String {
         MobilemodulesExperimentalList()
     }
+
+    /// Sets the switches of the app process (enrollment and the relay speed test dial here) to the
+    /// saved configuration's; none without one.
+    static func apply(_ profile: VPNProfile?) {
+        guard let profile else {
+            _ = MobilemodulesExperimentalSet("", "")
+            return
+        }
+        _ = MobilemodulesExperimentalSet(profile.experiments.joined(separator: ","),
+                                         ExperimentalStart.conditions(profile).joined(separator: ","))
+    }
 }
 
 extension ExperimentalCatalog {

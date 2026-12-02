@@ -53,7 +53,7 @@ struct ComparisonView: View {
 
     private var saved: ExperimentalCatalog.Configuration? {
         vpn.configuredProfile.map {
-            ExperimentalCatalog.Configuration(transport: $0.transport, smartMode: $0.smartMode)
+            ExperimentalCatalog.Configuration(profile: $0)
         }
     }
 

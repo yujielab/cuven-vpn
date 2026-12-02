@@ -259,10 +259,33 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(ExperimentalStart.ids(fromOption: nil), [])
         XCTAssertEqual(ExperimentalStart.ids(fromOption: 7), [])
         XCTAssertEqual(ExperimentalStart.ids(fromOption: String(repeating: "a,", count: 300)), [], "too long")
-        let args = ExperimentalStart.coreArguments(saved: ["hop", "rot"], option: "x-1,bad id")
+    }
+
+    func testCoreArgumentsAndConditions() throws {
+        let hy2 = try VPNProfile(host: "203.0.113.1", experiments: ["hop", "rot"])
+        let args = ExperimentalStart.coreArguments(profile: hy2, option: "x-1,bad id")
         XCTAssertEqual(args.saved, "hop,rot")
         XCTAssertEqual(args.arm, "x-1", "arm ids stay apart for the core's stricter rule")
-        XCTAssertEqual(ExperimentalStart.coreArguments(saved: [], option: nil).arm, "")
+        XCTAssertEqual(args.conditions, "")
+        XCTAssertEqual(ExperimentalStart.coreArguments(profile: hy2, option: nil).arm, "")
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: true, https3: false),
+                       ["cuven", "https3", "smart"], "smart mode always uses HTTPS/3")
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: true), ["cuven", "https3"])
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: false), ["cuven", "rawudp"])
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: true, https3: false), ["smart"])
+    }
+
+    func testCarrierRequirements() {
+        typealias C = ExperimentalCatalog.Configuration
+        let persona = Self.feature("p", requires: ["cuven", "https3"])
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(persona, in: C(transport: .cuvenWG, smartMode: false, https3: true)))
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(persona, in: C(transport: .cuvenWG, smartMode: false)),
+                       "需要 HTTPS/3 通道。")
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(persona, in: C(transport: .hy2, smartMode: false)),
+                       "需要 HTTPS/3 通道。", "Cuven Solomon is implied by its carrier")
+        let pq = Self.feature("q", requires: ["cuven", "rawudp"])
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(pq, in: C(transport: .cuvenWG, smartMode: false)))
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(pq, in: C(transport: .cuvenWG, smartMode: true)), "需要 UDP 通道。")
     }
 
     func testProfileKeepsAValidSortedList() throws {

@@ -315,6 +315,8 @@ XCTMain([
         ("testReportHoldsOnlyCountsAndDurations", ExperimentalTests.testReportHoldsOnlyCountsAndDurations),
         ("testDayNumbersAreConsecutiveAcrossDaylightSaving", ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving),
         ("testStartOptionIDs", ExperimentalTests.testStartOptionIDs),
+        ("testCoreArgumentsAndConditions", ExperimentalTests.testCoreArgumentsAndConditions),
+        ("testCarrierRequirements", ExperimentalTests.testCarrierRequirements),
         ("testProfileKeepsAValidSortedList", ExperimentalTests.testProfileKeepsAValidSortedList),
         ("testOldProfilesLoadWithoutExperiments", ExperimentalTests.testOldProfilesLoadWithoutExperiments),
         ("testSettingsChangesCountExperiments", ExperimentalTests.testSettingsChangesCountExperiments),
