@@ -48,8 +48,10 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},
-		"Engine.Stats":       func() { engine.Stats() },
-		"SetNetworkIdentity": func() { SetNetworkIdentity("") },
+		"Engine.Stats":              func() { engine.Stats() },
+		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
+		"SetNetworkIdentity":        func() { SetNetworkIdentity("") },
+		"CarrierPriorApply":         func() { CarrierPriorApply("") },
 
 		"NewBypass":             func() { _, _ = NewBypass("not json") },
 		"Bypass.Capture":        func() { shared.Capture(`{"v":1,"op":"status"}`) },
