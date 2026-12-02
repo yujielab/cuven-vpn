@@ -263,10 +263,13 @@ against its allotment. Memory in MiB only.
 | total steady | 4.0 | — | — |
 | peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
+| W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 
 Ceilings: `phys_footprint` p99 ≤ 40 MiB; live Go heap ≤ 24 MiB (the core's soft limit is 32 MiB). Rules: no P6
 rotation while the capsule fallback is active; utls or cuventls and x/net or h2lite are never both instantiated for
-one connection; hop sockets keep default socket buffers until measured. B0: not measured yet (needs a device).
+one connection; hop sockets keep default socket buffers until measured. B0: not measured yet (needs a device); since W1
+it is read on the device in 诊断 › 扩展资源 (footprint, ledger peak, headroom to the system limit, live Go heap), whose
+拷贝 text the owner sends back.
 
 ### 11.2 CPU (µs per packet at 平衡, against BENCH7's 36 µs)
 
@@ -280,6 +283,7 @@ one connection; hop sockets keep default socket buffers until measured. B0: not 
 | reserve | 0.1 | — | — |
 | total | 1.8 | — | 5 % of 36 µs |
 | W0 contracts | 0 | ≤ 0.003 | empty slots and `quiet()`: BenchmarkEngineWriteBatch/ReadBatch within one standard deviation of 9827cba |
+| W1 floor | 0 | 0 | the interim floor costs what the v1 network did (2.1–2.5 µs per upstream envelope, 0 allocs, BenchmarkNeuralTargetSize), only under the opt-in EXP switch; replaced by U1 in W3 |
 
 ### 11.3 Data (per direction; `cover/budget.go`, WP-CMR)
 

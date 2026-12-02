@@ -166,7 +166,6 @@ URLSESSION_FILES = re.compile(r'^ios/App/SpeedTest/[^/]+\.swift$|^ios/App/Module
 TEXT_SELECTION_FILES = {
     'ios/App/Screens/Settings/LicensesView.swift',  # licence texts
     'ios/App/Screens/Settings/SettingsView.swift',  # the version number
-    'ios/App/DesignSystem/Panels/CompareCard.swift',  # module case output
 }
 STORAGE_MANIFEST = 'ios/Shared/StorageManifest.swift'
 

@@ -76,6 +76,24 @@ jobs:
             fi
           done
 
+  privacy:
+    # DESIGN13 H10: the privacy gate's own oracle, then its source checks on this tree. The bundle
+    # checks need the built IPA and run in the iOS job.
+    name: Privacy gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: The gate fails every must-fail fixture and passes the compliant one
+        run: bash scripts/privacy-gate-fixtures/run.sh
+      - name: The gate's source checks on this tree
+        run: |
+          # The compliant fixture bundle stands in for the IPA, so only the src-* checks say
+          # anything about this tree here.
+          work="$(mktemp -d)"
+          python3 -I scripts/privacy-gate-fixtures/make-fixture.py "$PWD" scripts/privacy-gate-fixtures "$work"
+          bash scripts/privacy-gate.sh --source "$PWD" "$work/good/Cuven.ipa"
+
   vps-e2e:
     name: VPS install and end-to-end test
     runs-on: ubuntu-24.04
@@ -375,6 +393,9 @@ jobs:
             Cuven-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
+      # After the upload, so a failing gate still leaves the IPA to inspect.
+      - name: Privacy gate on the built IPA
+        run: bash scripts/privacy-gate.sh Cuven-unsigned.ipa
       - name: List the available simulators
         run: xcrun simctl list devices available
       # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
