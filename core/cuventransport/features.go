@@ -2,6 +2,10 @@ package cuventransport
 
 import (
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -14,7 +18,10 @@ import (
 const (
 	// ClientHeader is sent on every carrier request, with a value of fixed
 	// length, so the size of the encrypted request does not reveal the
-	// level: "v=1, sid=<22 base64url characters>, cover=<0|1|2>".
+	// level or the requests: "v=1, sid=<22 base64url characters>,
+	// cover=<0|1|2>, x=<16 hex>, cm=<16 hex>, pqe=<8 hex>" (95 characters).
+	// Clients before WP-NEG sent only the first three items (40 characters);
+	// every relay since stage 1 ignores items it does not read.
 	ClientHeader = "Cuven-Client"
 	// RelayHeader is sent on every authorized 200 response of a carrier and
 	// on every authorized answer of the speed test routes:
@@ -26,8 +33,21 @@ const (
 	SessionIDSize = 16
 	// MaxCoverLevel is the highest obfuscation level the protocol defines.
 	MaxCoverLevel = 2
+	// RelayXHeader carries the relay's WP-NEG items, on the same responses
+	// as RelayHeader and only to clients that sent the x item: "v=1,
+	// x=<16 hex>" followed by the optional items of RelayExtras. RelayHeader
+	// stays frozen as of stage 11, so old clients, which drop every feature
+	// when it exceeds 256 bytes, never see a new item.
+	RelayXHeader = "Cuven-Relay-X"
 	// maxFeatureHeader bounds the header values the parsers accept.
 	maxFeatureHeader = 256
+	// MaxRelayXHeader bounds RelayXHeader values. Every item at its widest
+	// stays well inside it (TestRelayXMaximumWidth).
+	MaxRelayXHeader = 512
+	// MachineDigestSize is the length of ClientFeatures.MachineDigest.
+	MachineDigestSize = 8
+	// HopSecretSize is the length of RelayExtras.HopSecret.
+	HopSecretSize = 32
 )
 
 // NegBit is a position in the 64-bit negotiation sets of WP-NEG: the x=<16 hex> item a client adds to ClientHeader
@@ -70,6 +90,58 @@ func (b NegBit) String() string {
 	return ""
 }
 
+// NegSet is a 64-bit negotiation set: bit b is position b of core/REGISTRY.md §1. A client's set says what it
+// supports or asks for; a relay's says what it grants, always a subset of what the client asked for.
+type NegSet uint64
+
+// NegSetOf returns the set of the given positions. Positions outside 1..MaxNegBit are ignored.
+func NegSetOf(bits ...NegBit) NegSet {
+	var s NegSet
+	for _, b := range bits {
+		s = s.With(b)
+	}
+	return s
+}
+
+// Has reports whether s holds b. Position 0 and positions above MaxNegBit are never held.
+func (s NegSet) Has(b NegBit) bool { return b != 0 && b <= MaxNegBit && s&(1<<b) != 0 }
+
+// With returns s with b added. Position 0 and positions above MaxNegBit are ignored.
+func (s NegSet) With(b NegBit) NegSet {
+	if b == 0 || b > MaxNegBit {
+		return s
+	}
+	return s | 1<<b
+}
+
+// Bits returns the positions s holds, in ascending order, without position 0.
+func (s NegSet) Bits() []NegBit {
+	var bits []NegBit
+	for b := NegBit(1); b <= MaxNegBit; b++ {
+		if s.Has(b) {
+			bits = append(bits, b)
+		}
+	}
+	return bits
+}
+
+// String names the positions of s, separated by '+' ("hop+pqr"); an unassigned position is written as its
+// number. The empty set is "-".
+func (s NegSet) String() string {
+	var names []string
+	for _, b := range s.Bits() {
+		if name := b.String(); name != "" {
+			names = append(names, name)
+		} else {
+			names = append(names, strconv.Itoa(int(b)))
+		}
+	}
+	if len(names) == 0 {
+		return "-"
+	}
+	return strings.Join(names, "+")
+}
+
 // ClientFeatures is the value of ClientHeader.
 type ClientFeatures struct {
 	// SessionID identifies one device configuration. An authorized carrier
@@ -79,6 +151,19 @@ type ClientFeatures struct {
 	// CoverLevel is the obfuscation level the client asks the relay for,
 	// from 0 to MaxCoverLevel.
 	CoverLevel int
+	// Negotiates is true when the parsed header carried the WP-NEG items
+	// (x, cm, pqe): the client reads RelayXHeader. Header always sends them,
+	// whatever this field says.
+	Negotiates bool
+	// Bits is the x item: the WP-NEG positions the client supports or asks
+	// for. Position 0 is never sent.
+	Bits NegSet
+	// MachineDigest is the cm item: the digest of the client's cover
+	// machine definitions, all zero for the built-in machines (WP-CMR).
+	MachineDigest [MachineDigestSize]byte
+	// PSKEpoch is the pqe item: the epoch of the client's post-quantum
+	// WireGuard pre-shared key, zero for the static key (WP-PQ, I12b).
+	PSKEpoch uint32
 }
 
 // RelayFeatures is the value of RelayHeader. The zero value describes a relay
@@ -97,12 +182,27 @@ type RelayFeatures struct {
 	// (SpeedPathForKey) on its HTTPS ports. A relay without them, older or
 	// not, sends no speed item, which parses as false.
 	Speed bool
+	// X is the relay's RelayXHeader, read only by ParseRelayHeaders. Its
+	// zero value describes a relay that sent none, such as one from before
+	// WP-NEG: it grants nothing.
+	X RelayExtras
 }
 
-// Header formats f. Levels outside [0, MaxCoverLevel] are clamped.
+// Granted reports whether the relay granted position b. A relay without
+// RelayXHeader grants nothing.
+func (f RelayFeatures) Granted(b NegBit) bool { return f.Present && f.X.Present && f.X.Granted.Has(b) }
+
+// Header formats f. Levels outside [0, MaxCoverLevel] are clamped. The
+// WP-NEG items are always sent, at fixed width, so every request of one
+// client version has the same length (TestClientHeaderFixedLength).
 func (f ClientFeatures) Header() string {
+	var pqe [4]byte
+	binary.BigEndian.PutUint32(pqe[:], f.PSKEpoch)
 	return "v=1, sid=" + base64.RawURLEncoding.EncodeToString(f.SessionID[:]) +
-		", cover=" + strconv.Itoa(clampCoverLevel(f.CoverLevel))
+		", cover=" + strconv.Itoa(clampCoverLevel(f.CoverLevel)) +
+		", x=" + formatNegSet(f.Bits&^1) +
+		", cm=" + hex.EncodeToString(f.MachineDigest[:]) +
+		", pqe=" + hex.EncodeToString(pqe[:])
 }
 
 // Header formats f. Present is implied. The speed item is sent only when
@@ -133,6 +233,25 @@ func ParseClientFeatures(value string) (ClientFeatures, bool) {
 	if f.CoverLevel, ok = parseCoverLevel(items["cover"]); !ok {
 		return ClientFeatures{}, false
 	}
+	// The WP-NEG items come together or not at all; a client from before
+	// them sends none.
+	x, hasX := items["x"]
+	cm, hasCM := items["cm"]
+	pqe, hasPQE := items["pqe"]
+	switch {
+	case !hasX && !hasCM && !hasPQE:
+		return f, true
+	case !hasX || !hasCM || !hasPQE:
+		return ClientFeatures{}, false
+	}
+	bits, okX := parseNegSet(x)
+	okCM := parseFixedHex(f.MachineDigest[:], cm)
+	var epoch [4]byte
+	okPQE := parseFixedHex(epoch[:], pqe)
+	if !okX || !okCM || !okPQE {
+		return ClientFeatures{}, false
+	}
+	f.Negotiates, f.Bits, f.PSKEpoch = true, bits, binary.BigEndian.Uint32(epoch[:])
 	return f, true
 }
 
@@ -164,12 +283,31 @@ func ParseRelayFeatures(value string) RelayFeatures {
 	return f
 }
 
+// ParseRelayHeaders parses the relay's RelayHeader and, when that is valid,
+// its RelayXHeader. The granted set is limited to what client asked for, so a
+// relay can never switch on something the client did not request.
+func ParseRelayHeaders(header http.Header, client ClientFeatures) RelayFeatures {
+	f := ParseRelayFeatures(header.Get(RelayHeader))
+	if !f.Present {
+		return RelayFeatures{}
+	}
+	if values := header.Values(RelayXHeader); len(values) == 1 {
+		f.X = ParseRelayExtras(values[0])
+		f.X.Granted &= client.Bits
+	}
+	return f
+}
+
 // featureItems splits "key=value, key=value". It fails when the value is too
 // long, an item has no '=' or an empty key, a key repeats, or the version is
 // not 1. Keys the caller does not read are ignored, so later versions can add
 // items.
 func featureItems(value string) (map[string]string, bool) {
-	if value == "" || len(value) > maxFeatureHeader {
+	return featureItemsLimit(value, maxFeatureHeader)
+}
+
+func featureItemsLimit(value string, limit int) (map[string]string, bool) {
+	if value == "" || len(value) > limit {
 		return nil, false
 	}
 	items := make(map[string]string, 4)
@@ -213,4 +351,208 @@ func featureBit(b bool) string {
 
 func clampCoverLevel(level int) int {
 	return min(max(level, 0), MaxCoverLevel)
+}
+
+// PortRange is an inclusive UDP port range, First ≤ Last.
+type PortRange struct{ First, Last uint16 }
+
+// IsZero reports whether r is unset.
+func (r PortRange) IsZero() bool { return r == PortRange{} }
+
+// RelayExtras is the value of RelayXHeader. The zero value describes a relay
+// that sent none: it grants nothing. Items other than x are optional and
+// belong to the work package of their position; a relay sends one only when
+// it has a value for it.
+type RelayExtras struct {
+	// Present is true when the response carried a valid RelayXHeader.
+	Present bool
+	// Granted is the x item: the positions the relay grants, limited by
+	// ParseRelayHeaders to those the client asked for.
+	Granted NegSet
+	// HopSecret is the hs item, 32 bytes in base64url: the relay-wide daily
+	// hop secret of DESIGN15 I8 (WP-HOP). All zero means absent.
+	HopSecret [HopSecretSize]byte
+	// HopEpoch is the he item, 8 hex: the UTC day HopSecret belongs to.
+	HopEpoch uint32
+	// V6Prefix is the v6p item: the relay's routed IPv6 /64 for AnyIP hops.
+	// The zero Prefix means absent.
+	V6Prefix netip.Prefix
+	// HopPorts is the hr item, "first-last": the UDP port range redirected
+	// to the relay's port. The zero range means absent.
+	HopPorts PortRange
+	// Hops is the hops item, 1 to 9: how many relays the path crosses, for
+	// display (DESIGN15 I13). Zero means absent.
+	Hops int
+	// CoverGrant is the cg item, 8 hex: the downstream cover rate the relay
+	// lets this session's machines spend, in kbit/s (WP-CMR). Zero means
+	// absent.
+	CoverGrant uint32
+	// Twin is the tw item: the address of the relay's Origin Twin endpoint
+	// (DESIGN14 P3 shape T). The zero AddrPort means absent.
+	Twin netip.AddrPort
+}
+
+// Header formats e. Present is implied. Invalid optional items (a prefix that
+// is not a masked IPv6 /64, an empty or reversed range, hops outside 1..9, a
+// twin without a port) are left out.
+func (e RelayExtras) Header() string {
+	var b strings.Builder
+	b.WriteString("v=1, x=")
+	b.WriteString(formatNegSet(e.Granted &^ 1))
+	if e.HopSecret != ([HopSecretSize]byte{}) {
+		b.WriteString(", hs=")
+		b.WriteString(base64.RawURLEncoding.EncodeToString(e.HopSecret[:]))
+	}
+	if e.HopEpoch != 0 {
+		var epoch [4]byte
+		binary.BigEndian.PutUint32(epoch[:], e.HopEpoch)
+		b.WriteString(", he=")
+		b.WriteString(hex.EncodeToString(epoch[:]))
+	}
+	if validV6Prefix(e.V6Prefix) {
+		b.WriteString(", v6p=")
+		b.WriteString(e.V6Prefix.String())
+	}
+	if validPortRange(e.HopPorts) {
+		b.WriteString(", hr=")
+		b.WriteString(strconv.Itoa(int(e.HopPorts.First)) + "-" + strconv.Itoa(int(e.HopPorts.Last)))
+	}
+	if e.Hops >= 1 && e.Hops <= 9 {
+		b.WriteString(", hops=")
+		b.WriteString(strconv.Itoa(e.Hops))
+	}
+	if e.CoverGrant != 0 {
+		var grant [4]byte
+		binary.BigEndian.PutUint32(grant[:], e.CoverGrant)
+		b.WriteString(", cg=")
+		b.WriteString(hex.EncodeToString(grant[:]))
+	}
+	if validTwin(e.Twin) {
+		b.WriteString(", tw=")
+		b.WriteString(e.Twin.String())
+	}
+	return b.String()
+}
+
+// ParseRelayExtras parses a RelayXHeader value. An absent or invalid value,
+// or one with any invalid item, gives the zero RelayExtras: the client then
+// uses nothing the relay offered, which is today's behaviour. Unknown items
+// are ignored.
+func ParseRelayExtras(value string) RelayExtras {
+	items, ok := featureItemsLimit(value, MaxRelayXHeader)
+	if !ok {
+		return RelayExtras{}
+	}
+	e := RelayExtras{Present: true}
+	if e.Granted, ok = parseNegSet(items["x"]); !ok {
+		return RelayExtras{}
+	}
+	if v, present := items["hs"]; present {
+		secret, err := base64.RawURLEncoding.Strict().DecodeString(v)
+		if err != nil || len(secret) != HopSecretSize || [HopSecretSize]byte(secret) == ([HopSecretSize]byte{}) {
+			return RelayExtras{}
+		}
+		e.HopSecret = [HopSecretSize]byte(secret)
+	}
+	if v, present := items["he"]; present {
+		if e.HopEpoch, ok = parseUint32Hex(v); !ok || e.HopEpoch == 0 {
+			return RelayExtras{}
+		}
+	}
+	if v, present := items["v6p"]; present {
+		prefix, err := netip.ParsePrefix(v)
+		if err != nil || !validV6Prefix(prefix) || prefix.String() != v {
+			return RelayExtras{}
+		}
+		e.V6Prefix = prefix
+	}
+	if v, present := items["hr"]; present {
+		first, last, cut := strings.Cut(v, "-")
+		a, errA := parsePort(first)
+		z, errZ := parsePort(last)
+		e.HopPorts = PortRange{First: a, Last: z}
+		if !cut || !errA || !errZ || !validPortRange(e.HopPorts) {
+			return RelayExtras{}
+		}
+	}
+	if v, present := items["hops"]; present {
+		if len(v) != 1 || v[0] < '1' || v[0] > '9' {
+			return RelayExtras{}
+		}
+		e.Hops = int(v[0] - '0')
+	}
+	if v, present := items["cg"]; present {
+		if e.CoverGrant, ok = parseUint32Hex(v); !ok || e.CoverGrant == 0 {
+			return RelayExtras{}
+		}
+	}
+	if v, present := items["tw"]; present {
+		twin, err := netip.ParseAddrPort(v)
+		if err != nil || !validTwin(twin) || twin.String() != v {
+			return RelayExtras{}
+		}
+		e.Twin = twin
+	}
+	return e
+}
+
+func validV6Prefix(p netip.Prefix) bool {
+	return p.IsValid() && p.Addr().Is6() && !p.Addr().Is4In6() && p.Addr().Zone() == "" && p.Bits() == 64 &&
+		p.Masked() == p
+}
+
+func validPortRange(r PortRange) bool { return r.First != 0 && r.First <= r.Last }
+
+func validTwin(a netip.AddrPort) bool {
+	return a.IsValid() && a.Port() != 0 && a.Addr().Zone() == "" && !a.Addr().Is4In6()
+}
+
+// formatNegSet writes s as 16 lowercase hex digits.
+func formatNegSet(s NegSet) string {
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], uint64(s))
+	return hex.EncodeToString(b[:])
+}
+
+// parseNegSet reads 16 lowercase hex digits. Position 0 is dropped.
+func parseNegSet(value string) (NegSet, bool) {
+	var b [8]byte
+	if !parseFixedHex(b[:], value) {
+		return 0, false
+	}
+	return NegSet(binary.BigEndian.Uint64(b[:])) &^ 1, true
+}
+
+func parseUint32Hex(value string) (uint32, bool) {
+	var b [4]byte
+	if !parseFixedHex(b[:], value) {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(b[:]), true
+}
+
+// parseFixedHex fills dst from exactly 2·len(dst) lowercase hex digits.
+func parseFixedHex(dst []byte, value string) bool {
+	if len(value) != 2*len(dst) {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if c := value[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	_, err := hex.Decode(dst, []byte(value))
+	return err == nil
+}
+
+// parsePort reads a decimal port 1..65535 without sign or leading zero.
+func parsePort(value string) (uint16, bool) {
+	if value == "" || len(value) > 5 || value[0] == '0' {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || n == 0 {
+		return 0, false
+	}
+	return uint16(n), true
 }

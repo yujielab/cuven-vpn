@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"context"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 
@@ -56,6 +57,31 @@ type relayHub struct {
 	// speed serves the speed test routes; nil when they are disabled. It is
 	// announced in RelayHeader.
 	speed *speedService
+	// negotiation is the relay's WP-NEG offer.
+	negotiation Negotiation
+}
+
+// grant is what negotiate granted one carrier session.
+type grant struct {
+	// cover is the granted cover level.
+	cover cover.Level
+	// bits are the granted WP-NEG positions: those the client asked for and
+	// the relay offers.
+	bits NegSet
+}
+
+// relayHeaders are the response headers negotiate chose for one session.
+type relayHeaders struct {
+	relay string // RelayHeader, always sent.
+	x     string // RelayXHeader; empty for a client from before WP-NEG.
+}
+
+// set writes the headers to h.
+func (r relayHeaders) set(h http.Header) {
+	h.Set(RelayHeader, r.relay)
+	if r.x != "" {
+		h.Set(RelayXHeader, r.x)
+	}
 }
 
 func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) *relayHub {
@@ -74,6 +100,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		limiter:           newCoverLimiter(opts.CoverBytesPerSecond),
 		tcpCarrier:        tcpCarrier,
 		speed:             speed,
+		negotiation:       cfg.Negotiation,
 	}
 }
 
@@ -106,16 +133,39 @@ func (h *relayHub) acquire() bool {
 func (h *relayHub) release() { <-h.slots }
 
 // negotiate reads the client's ClientHeader value and returns it, whether it
-// was valid, the granted cover level and the RelayHeader value. An absent or
-// invalid header means an old client: no takeover and level 0.
-func (h *relayHub) negotiate(value string) (ClientFeatures, bool, cover.Level, string) {
+// was valid, the grant and the response headers. An absent or invalid header
+// means an old client: no takeover, level 0, nothing granted and no
+// RelayXHeader. A client that sent the WP-NEG items gets RelayXHeader with
+// the positions it asked for that the relay offers.
+func (h *relayHub) negotiate(value string) (ClientFeatures, bool, grant, relayHeaders) {
 	client, ok := ParseClientFeatures(value)
-	granted := cover.Off
+	var granted grant
 	if ok {
-		granted = min(cover.Level(client.CoverLevel), h.maxCover)
+		granted.cover = min(cover.Level(client.CoverLevel), h.maxCover)
 	}
-	header := RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted), Speed: h.speed != nil}.Header()
-	return client, ok, granted, header
+	headers := relayHeaders{
+		relay: RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted.cover), Speed: h.speed != nil}.Header(),
+	}
+	if ok && client.Negotiates {
+		granted.bits = client.Bits & h.negotiation.Offer &^ 1
+		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
+	}
+	return client, ok, granted, headers
+}
+
+// relayExtrasHeader formats the RelayXHeader value of a session granted
+// bits. Should the items ever exceed MaxRelayXHeader, only x is sent, which a
+// client always parses.
+func relayExtrasHeader(n Negotiation, bits NegSet) string {
+	var extras RelayExtras
+	if n.Extras != nil && bits != 0 {
+		extras = n.Extras(bits)
+	}
+	extras.Granted = bits
+	if value := extras.Header(); len(value) <= MaxRelayXHeader {
+		return value
+	}
+	return RelayExtras{Granted: bits}.Header()
 }
 
 // claim registers the lease of an authorized session of entry's key (SPEC4
@@ -154,6 +204,9 @@ type envelopeConn interface {
 type hubSession struct {
 	conn  envelopeConn
 	codec *Codec
+	// granted holds the WP-NEG positions this session was granted, for the
+	// session's features (WP-PQ, N10, WP-CHAIN) to consult.
+	granted NegSet
 	// sendMu serializes sends, so QUIC capsule fallbacks never interleave.
 	sendMu sync.Mutex
 }
@@ -189,9 +242,9 @@ func (s *hubSession) busy() bool { return s.conn.busy() }
 // the first one), or ctx ends. cancel cancels ctx. Every exit closes the
 // carrier's connection. Replays need no relay-side cache: the codec key is
 // unique to the stream or connection, and QUIC and TLS discard duplicates.
-func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, conn envelopeConn, codec *Codec, granted cover.Level) {
-	session := &hubSession{conn: conn, codec: codec}
-	rc := newRelayCover(granted, session, h.limiter)
+func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, conn envelopeConn, codec *Codec, granted grant) {
+	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	rc := newRelayCover(granted.cover, session, h.limiter)
 	var workers sync.WaitGroup
 	var peer *net.UDPConn
 	defer func() {

@@ -92,6 +92,17 @@ type Config struct {
 	// nil selects the parameters UseThrottle set, or DefaultThrottleParams.
 	// Open rejects parameters the controller cannot work with.
 	Throttle *ThrottleParams
+	// Negotiate holds the WP-NEG positions the client asks HTTPS relays for
+	// (ClientFeatures.Bits). A relay grants at most these; the carriers'
+	// relay features report what it granted. Zero asks for nothing, which
+	// behaves exactly as before WP-NEG.
+	Negotiate cuventransport.NegSet
+	// MachineDigest is the cm item: the digest of the client's cover
+	// machine definitions, zero for the built-in machines.
+	MachineDigest [cuventransport.MachineDigestSize]byte
+	// PSKEpoch is the pqe item: the epoch of the post-quantum pre-shared
+	// key, zero for the static key.
+	PSKEpoch uint32
 }
 
 // carriers validates Carriers and applies its default.
@@ -347,8 +358,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		quicKeepAlive, persistentKeepalive = 0, 0
 	}
 	features := cuventransport.ClientFeatures{
-		SessionID:  carrierSessionID(relayKey, &keys.private),
-		CoverLevel: int(cfg.Obfuscation),
+		SessionID:     carrierSessionID(relayKey, &keys.private),
+		CoverLevel:    int(cfg.Obfuscation),
+		Bits:          cfg.Negotiate &^ 1,
+		MachineDigest: cfg.MachineDigest,
+		PSKEpoch:      cfg.PSKEpoch,
 	}
 	m.dial = carrierDialers{
 		quic: func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
@@ -877,6 +891,23 @@ func (t *Tunnel) RelayCoverLevel() cover.Level {
 		return cover.Off
 	}
 	return t.mgr.relayCoverLevel()
+}
+
+// RelayGranted returns the WP-NEG positions the relay granted the current
+// carrier: empty without one, on raw UDP and against a relay from before
+// WP-NEG. It is always a subset of Config.Negotiate.
+func (t *Tunnel) RelayGranted() cuventransport.NegSet {
+	if t.mgr == nil {
+		return 0
+	}
+	ac := t.mgr.current.Load()
+	if ac == nil {
+		return 0
+	}
+	if features := ac.conn.relayFeatures(); features.Present && features.X.Present {
+		return features.X.Granted
+	}
+	return 0
 }
 
 // FlowStarted reports a new inner flow to the obfuscation; innerRTT is 0

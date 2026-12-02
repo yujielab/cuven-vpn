@@ -48,7 +48,27 @@ type RelayConfig struct {
 	// MaxSessionsPerKey bounds concurrent carrier sessions per relay key; a new session closes
 	// the key's oldest. Zero means unlimited.
 	MaxSessionsPerKey int
+	// Negotiation is what an HTTPS relay offers through WP-NEG. The zero
+	// value offers nothing: the relay then answers a negotiating client with
+	// "x=0000000000000000" and behaves exactly as before WP-NEG. Raw UDP
+	// relays have no headers and must leave it zero.
+	Negotiation Negotiation
 }
+
+// Negotiation is a relay's WP-NEG offer (ROADMAP16 §1.3).
+type Negotiation struct {
+	// Offer holds the positions the relay grants when a client asks for
+	// them. Position 0 must be clear.
+	Offer NegSet
+	// Extras returns the optional RelayXHeader items for one authorized
+	// session that was granted granted (never empty: Extras is not called
+	// for a session granted nothing). Its Present and Granted fields are
+	// ignored. Nil sends only x.
+	Extras func(granted NegSet) RelayExtras
+}
+
+// IsZero reports whether n offers nothing.
+func (n Negotiation) IsZero() bool { return n.Offer == 0 && n.Extras == nil }
 
 // applyRelayDefaults fills in and checks cfg. Without a KeyRing it returns
 // the merged keys of a raw UDP relay (1 to 32); with one it skips key handling
@@ -80,6 +100,9 @@ func applyRelayDefaults(cfg *RelayConfig) ([][]byte, error) {
 	}
 	if cfg.Version == 0 {
 		cfg.Version = Version3
+	}
+	if cfg.Negotiation.Offer&1 != 0 {
+		return nil, errors.New("relay negotiation offer holds position 0")
 	}
 	if cfg.KeyRing != nil {
 		if cfg.Key != nil || len(cfg.Keys) != 0 {
@@ -197,6 +220,9 @@ func ServeRelay(ctx context.Context, listener *net.UDPConn, cfg RelayConfig) err
 func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
 	if cfg.KeyRing != nil {
 		return nil, errors.New("a raw UDP relay takes no key ring")
+	}
+	if !cfg.Negotiation.IsZero() {
+		return nil, errors.New("a raw UDP relay has no headers to negotiate in")
 	}
 	keys, err := applyRelayDefaults(&cfg)
 	if err != nil {

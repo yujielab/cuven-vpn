@@ -15,13 +15,22 @@ Statuses: **landed** (in use today), **reserved** (assigned, not used yet), **fr
 
 ## 1. Negotiation (WP-NEG; constants: `cuventransport/features.go`, `NegBit`)
 
-Header items. `Cuven-Relay` is frozen as of stage 11: `v`, `tcp`, `takeover`, `cover`, `speed`. `Cuven-Client`
-keeps one length per client version (< 256 B): today `v`, `sid`, `cover`; reserved, fixed width, always sent by new
-clients: `x=<16 hex>` (the bits below), `cm=<16 hex>` (cover-machine digest, zeros = built-in), `pqe=<8 hex>` (PSK
-epoch). Relay items go only in `Cuven-Relay-X` (≤ 512 B, tested with every key at maximum width): `x` (granted bits,
-same positions), `hs`, `he`, `v6p`, `hr`, `hops`, `cg`, `tw` (twin address). DESIGN14 P5c's random-length response
-header is `Cuven-Relay-P`, outside the 512 B budget. Anything sent before a relay header is seen ships only after the
-compatibility matrix proves today's relays unaffected, else only to relays remembered in memory (ROADMAP16 §1.3).
+Header items (landed with WP-NEG, W2). `Cuven-Relay` is frozen as of stage 11: `v`, `tcp`, `takeover`, `cover`,
+`speed`. `Cuven-Client` keeps one length per client version (< 256 B; 95 B since WP-NEG, `TestClientHeaderFixedLength`):
+`v`, `sid`, `cover`, then, always sent, `x=<16 hex>` (the bits below, lowercase, big-endian, bit 0 never set),
+`cm=<16 hex>` (cover-machine digest, zeros = built-in) and `pqe=<8 hex>` (PSK epoch, zero = static PSK); the three come
+together or not at all. Relays from `caa0d38` on read the new header exactly as the old one
+(`TestOldRelaysReadNewClientHeader` runs their parser). Relay items go only in `Cuven-Relay-X` (≤ 512 B; every key at
+maximum width is 203 B, `TestRelayXMaximumWidth`), sent only to a client that sent `x`, only next to `Cuven-Relay`:
+`v=1`, `x=<16 hex>` (granted bits, same positions, always a subset of the client's), then the optional items, each
+present only with a value: `hs=<43 base64url>` (32-byte hop secret), `he=<8 hex>` (hop epoch, UTC day), `v6p=<IPv6
+/64>` (canonical, masked), `hr=<first>-<last>` (decimal UDP ports), `hops=<1-9>`, `cg=<8 hex>` (cover grant, kbit/s),
+`tw=<address:port>` (twin address). Any invalid item voids the whole `Cuven-Relay-X`, which then grants nothing;
+unknown items are ignored. Relay flags that offer a position live in `cmd/cuven-wg-relay/flags_<wp>.go` and register
+with `registerRelayExtension` (`flags.go`), which refuses positions owned by another extension. DESIGN14 P5c's
+random-length response header is `Cuven-Relay-P`, outside the 512 B budget. Anything sent before a relay header is
+seen ships only after the compatibility matrix proves today's relays unaffected, else only to relays remembered in
+memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane first grants it.
 
 <!-- table:neg -->
 | Bit | Name | Item | Owner | Status |
