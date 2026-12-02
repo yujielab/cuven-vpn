@@ -10,8 +10,13 @@
 // option other than NOP, EOL and timestamps (so never a SACK block). A candidate is dropped only when the nearest later
 // candidate of the same flow (addresses and ports) in the batch, with no other TCP packet of that flow in between, has
 // the same sequence number, the same window, the same IP traffic class, the same option layout (timestamp values may
-// differ) and a strictly higher acknowledgment number in serial arithmetic (RFC 1982). Duplicate ACKs, which signal
-// loss to the sender, are therefore never touched, nor are window updates. Non-TCP packets pass untouched.
+// differ) and a strictly higher acknowledgment number in serial arithmetic (RFC 1982). Any TCP packet of the flow
+// that is not a candidate (data, flags, SACK, CE, IP options) is a barrier no drop crosses, and a packet that may be
+// TCP but whose flow cannot be read (a non-first IPv4 fragment, an IPv6 extension header) is a barrier for every flow.
+// A duplicate ACK, one whose acknowledgment number equals that of the flow's previous candidate in the batch, is never
+// dropped, so a run of duplicates reaches the sender whole; window updates are never dropped either. Duplicates that
+// continue a run from an earlier batch are not known (no state is kept between batches); a sender with SACK, every
+// current stack, sends its duplicates with SACK blocks, which are never candidates. Non-TCP packets pass untouched.
 //
 // The idea is learned from CAKE's ack-filter (Høiland-Jørgensen et al., 2018); this is an in-house implementation that
 // shares no code with it. It keeps no state between batches, stores nothing, and allocates nothing.
@@ -82,44 +87,134 @@ func (t *Thinner) Thin(packets [][]byte) [][]byte {
 	return packets[:kept]
 }
 
+// Packet classes for thinWindow.
+const (
+	classOther   = iota // not TCP: ignored
+	classAck            // a candidate pure ACK
+	classFlow           // another TCP packet of a readable flow: a barrier for that flow
+	classBarrier        // possibly TCP, flow unreadable: a barrier for every flow
+)
+
+// classify returns a packet's class and, for classAck and classFlow, the offset of its TCP header.
+func classify(packet []byte) (int, int) {
+	if l4, ok := tcpOffset(packet); ok {
+		if _, pure := pureAck(packet, l4); pure {
+			return classAck, l4
+		}
+		return classFlow, l4
+	}
+	if len(packet) == 0 {
+		return classOther, 0
+	}
+	switch packet[0] >> 4 {
+	case 4:
+		if len(packet) < 20 || packet[9] != 6 {
+			return classOther, 0
+		}
+		header := int(packet[0]&0x0f) * 4
+		if binary.BigEndian.Uint16(packet[6:8])&0x1fff != 0 || header < 20 || len(packet) < header+4 {
+			return classBarrier, 0
+		}
+		return classFlow, header
+	case 6:
+		if len(packet) < 40 {
+			return classBarrier, 0
+		}
+		switch packet[6] {
+		case 6:
+			if len(packet) < 44 {
+				return classBarrier, 0
+			}
+			return classFlow, 40
+		case 0, 43, 44, 50, 51, 60, 135, 139, 140, 253, 254: // extension headers (RFC 8200 §4, IANA)
+			return classBarrier, 0
+		}
+		return classOther, 0
+	}
+	return classOther, 0
+}
+
+// flowTable holds, per flow, one packet of that flow (with its TCP offset).
+type flowTable struct {
+	entries [window]ack
+	n       int
+}
+
+func (f *flowTable) find(packet []byte, l4 int) int {
+	for j := 0; j < f.n; j++ {
+		if sameFlow(f.entries[j].packet, f.entries[j].l4, packet, l4) {
+			return j
+		}
+	}
+	return -1
+}
+
+func (f *flowTable) remove(slot int) {
+	f.n--
+	f.entries[slot] = f.entries[f.n]
+	f.entries[f.n] = ack{}
+}
+
+func (f *flowTable) set(slot int, a ack) {
+	if slot < 0 {
+		slot = f.n
+		f.n++
+	}
+	f.entries[slot] = a
+}
+
+func (f *flowTable) reset() {
+	clear(f.entries[:f.n])
+	f.n = 0
+}
+
 // thinWindow returns a bit mask of the packets (at most 64) to drop.
 func thinWindow(packets [][]byte) uint64 {
-	// latest holds, per flow seen so far in the backward scan, the nearest later pure ACK that was kept. A flow whose
-	// nearest later TCP packet is not a pure ACK has no entry.
-	var latest [window]ack
-	flows := 0
+	var classes [window]uint8
+	var offsets [window]uint8
+	// Forward: the duplicates, which are never dropped.
+	var duplicate uint64
+	var table flowTable
+	for i, packet := range packets {
+		class, l4 := classify(packet)
+		classes[i], offsets[i] = uint8(class), uint8(l4)
+		switch class {
+		case classBarrier:
+			table.reset()
+		case classFlow:
+			if slot := table.find(packet, l4); slot >= 0 {
+				table.remove(slot)
+			}
+		case classAck:
+			current, _ := pureAck(packet, l4)
+			slot := table.find(packet, l4)
+			if slot >= 0 && table.entries[slot].ack == current.ack {
+				duplicate |= 1 << i
+			}
+			table.set(slot, current)
+		}
+	}
+	// Backward: table holds, per flow, the nearest later candidate that was kept; a barrier empties it.
+	table.reset()
 	var mask uint64
 	for i := len(packets) - 1; i >= 0; i-- {
-		packet := packets[i]
-		l4, ok := tcpOffset(packet)
-		if !ok {
-			continue
-		}
-		slot := -1
-		for j := 0; j < flows; j++ {
-			if sameFlow(latest[j].packet, latest[j].l4, packet, l4) {
-				slot = j
-				break
+		packet, l4 := packets[i], int(offsets[i])
+		switch classes[i] {
+		case classBarrier:
+			table.reset()
+		case classFlow:
+			if slot := table.find(packet, l4); slot >= 0 {
+				table.remove(slot)
 			}
-		}
-		current, pure := pureAck(packet, l4)
-		if !pure {
-			if slot >= 0 {
-				flows--
-				latest[slot] = latest[flows]
-				latest[flows] = ack{}
+		case classAck:
+			current, _ := pureAck(packet, l4)
+			slot := table.find(packet, l4)
+			if slot >= 0 && duplicate&(1<<i) == 0 && supersedes(&table.entries[slot], &current) {
+				mask |= 1 << i
+				continue
 			}
-			continue
+			table.set(slot, current)
 		}
-		if slot >= 0 && supersedes(&latest[slot], &current) {
-			mask |= 1 << i
-			continue
-		}
-		if slot < 0 {
-			slot = flows
-			flows++
-		}
-		latest[slot] = current
 	}
 	return mask
 }
@@ -191,19 +286,17 @@ func pureAck(packet []byte, l4 int) (ack, bool) {
 	}, true
 }
 
-// sameFlow reports whether two TCP packets share addresses and ports.
+// sameFlow reports whether two TCP packets, with their TCP headers at al4 and bl4, share IP version, addresses and
+// ports.
 func sameFlow(a []byte, al4 int, b []byte, bl4 int) bool {
-	if al4 != bl4 {
+	if a[0]>>4 != b[0]>>4 {
 		return false
 	}
-	addresses := 12 // IPv4 source and destination
-	if al4 == 40 {
-		addresses = 8 // IPv6
+	addresses, end := 12, 20 // IPv4 source and destination
+	if a[0]>>4 == 6 {
+		addresses, end = 8, 40
 	}
-	if string(a[addresses:al4]) != string(b[addresses:bl4]) {
-		return false
-	}
-	return string(a[al4:al4+4]) == string(b[bl4:bl4+4])
+	return string(a[addresses:end]) == string(b[addresses:end]) && string(a[al4:al4+4]) == string(b[bl4:bl4+4])
 }
 
 // supersedes reports whether later, a kept pure ACK of the same flow, makes earlier redundant.

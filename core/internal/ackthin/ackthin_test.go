@@ -246,7 +246,21 @@ func randomBatch(r *rand.Rand, n int) [][]byte {
 		if r.IntN(4) == 0 {
 			s.timestamps = &[2]uint32{uint32(i), 7}
 		}
-		switch r.IntN(12) {
+		if s.v6 && r.IntN(6) == 0 {
+			s.tos = byte(r.IntN(4)) << 2
+		}
+		if r.IntN(10) == 0 {
+			s.options = [][]byte{{1, 1, 1, 1}, {0, 0, 0, 0}, {1, 0, 0, 0}}[r.IntN(3)]
+		}
+		if r.IntN(16) == 0 {
+			acks[s.sport] -= uint32(r.IntN(2)) << 31
+			s.ack = acks[s.sport]
+		}
+		switch r.IntN(14) {
+		case 12:
+			s.ipOptions = true
+		case 13:
+			s.fragment = 1
 		case 0:
 			s.payload = 1 + r.IntN(100)
 		case 1:
@@ -266,54 +280,164 @@ func randomBatch(r *rand.Rand, n int) [][]byte {
 	return batch
 }
 
-// check verifies the safety properties of one thinning: the output is a subsequence of the input in order; every
-// dropped packet is a pure ACK; the nearest later TCP packet of its flow in its window is a kept pure ACK with the same
-// sequence number, window and option layout and a strictly higher acknowledgment number.
+// The reference rule below shares no code with the package: its own parsers, its own supersede test. check holds
+// Thin's output to it.
+
+// refFlow reads the flow of any packet that may be TCP: ok is false for non-TCP, unknown is set when it may be TCP
+// but its flow cannot be read (then it is a barrier for every flow).
+func refFlow(p []byte) (key string, ok, unknown bool) {
+	if len(p) == 0 {
+		return "", false, false
+	}
+	switch p[0] >> 4 {
+	case 4:
+		if len(p) < 20 || p[9] != 6 {
+			return "", false, false
+		}
+		ihl := int(p[0]&15) * 4
+		if ihl < 20 || len(p) < ihl+4 || binary.BigEndian.Uint16(p[6:8])&0x1fff != 0 {
+			return "", false, true
+		}
+		return "4" + string(p[12:20]) + string(p[ihl:ihl+4]), true, false
+	case 6:
+		if len(p) < 40 {
+			return "", false, true
+		}
+		switch p[6] {
+		case 6:
+			if len(p) < 44 {
+				return "", false, true
+			}
+			return "6" + string(p[8:40]) + string(p[40:44]), true, false
+		case 0, 43, 44, 50, 51, 60, 135, 139, 140, 253, 254:
+			return "", false, true
+		}
+	}
+	return "", false, false
+}
+
+type refAck struct {
+	seq, ack uint32
+	window   uint16
+	class    byte
+	layout   string // options with timestamp values removed
+	length   int
+}
+
+// refPure parses a candidate pure ACK.
+func refPure(p []byte) (refAck, bool) {
+	var r refAck
+	var l4 int
+	if len(p) < 20 {
+		return r, false
+	}
+	switch p[0] >> 4 {
+	case 4:
+		if p[0]&15 != 5 || p[9] != 6 || int(binary.BigEndian.Uint16(p[2:])) != len(p) ||
+			binary.BigEndian.Uint16(p[6:])&0x3fff != 0 || p[1]&3 == 3 {
+			return r, false
+		}
+		l4, r.class = 20, p[1]
+	case 6:
+		if len(p) < 40 || p[6] != 6 || int(binary.BigEndian.Uint16(p[4:]))+40 != len(p) {
+			return r, false
+		}
+		l4, r.class = 40, p[0]<<4|p[1]>>4
+		if r.class&3 == 3 {
+			return r, false
+		}
+	default:
+		return r, false
+	}
+	tcp := p[l4:]
+	if len(tcp) < 20 || int(tcp[12]>>4)*4 != len(tcp) || tcp[12]&15 != 0 || tcp[13] != 0x10 {
+		return r, false
+	}
+	var layout []byte
+	for o := tcp[20:]; len(o) > 0; {
+		switch {
+		case o[0] == 0:
+			layout = append(layout, o...)
+			o = nil
+		case o[0] == 1:
+			layout, o = append(layout, 1), o[1:]
+		case o[0] == 8 && len(o) >= 10 && o[1] == 10:
+			layout, o = append(layout, 8, 10), o[10:]
+		default:
+			return r, false
+		}
+	}
+	r.seq, r.ack = binary.BigEndian.Uint32(tcp[4:]), binary.BigEndian.Uint32(tcp[8:])
+	r.window, r.layout, r.length = binary.BigEndian.Uint16(tcp[14:]), string(layout), len(p)
+	return r, true
+}
+
+// check verifies one thinning against the reference rule: the output is an ordered subsequence of the input with
+// every packet unchanged; every dropped packet is a candidate pure ACK, not a duplicate of the flow's previous
+// candidate in its window, whose nearest later kept same-flow candidate, with no other packet of the flow and no
+// unknown-flow barrier in between, has the same sequence number, window, traffic class, option layout and length and
+// a strictly higher acknowledgment number.
 func check(t *testing.T, in, out [][]byte) {
 	t.Helper()
-	keptAt := map[*byte]bool{}
+	kept := map[*byte]bool{}
 	j := 0
 	for _, p := range out {
 		for j < len(in) && &in[j][0] != &p[0] {
 			j++
 		}
-		if j == len(in) {
-			t.Fatal("output is not an ordered subsequence of the input")
+		if j == len(in) || len(in[j]) != len(p) {
+			t.Fatal("output is not an ordered subsequence of unchanged input packets")
 		}
-		keptAt[&p[0]] = true
+		kept[&p[0]] = true
 		j++
 	}
 	for i, p := range in {
-		if keptAt[&p[0]] {
+		if kept[&p[0]] {
 			continue
 		}
-		l4, ok := tcpOffset(p)
+		mine, ok := refPure(p)
 		if !ok {
-			t.Fatalf("dropped non-TCP packet %d", i)
+			t.Fatalf("dropped packet %d that is not a candidate pure ACK: %x", i, p)
 		}
-		mine, isPure := pureAck(p, l4)
-		if !isPure {
-			t.Fatalf("dropped packet %d that is not a pure ACK", i)
-		}
-		end := (i/window + 1) * window
-		found := false
-		for k := i + 1; k < min(end, len(in)); k++ {
-			l, ok := tcpOffset(in[k])
-			if !ok || !sameFlow(p, l4, in[k], l) {
+		key, _, _ := refFlow(p)
+		start := i / window * window
+		end := min(start+window, len(in))
+		// Not a duplicate: the previous same-flow packet in the window, with no barrier between, is not a candidate
+		// with the same ack.
+		for k := i - 1; k >= start; k-- {
+			other, ok, unknown := refFlow(in[k])
+			if unknown {
+				break
+			}
+			if !ok || other != key {
 				continue
 			}
-			other, isPure := pureAck(in[k], l)
-			if !isPure {
-				t.Fatalf("dropped packet %d across a non-ACK segment of its flow at %d", i, k)
+			if previous, pure := refPure(in[k]); pure && previous.ack == mine.ack {
+				t.Fatalf("dropped duplicate ACK %d (same ack as %d)", i, k)
 			}
-			if !keptAt[&in[k][0]] {
-				continue // itself superseded later; the chain ends at a kept one
+			break
+		}
+		found := false
+		for k := i + 1; k < end && !found; k++ {
+			other, ok, unknown := refFlow(in[k])
+			if unknown {
+				t.Fatalf("dropped packet %d across an unknown-flow packet %d", i, k)
 			}
-			if !supersedes(&other, &mine) {
+			if !ok || other != key {
+				continue
+			}
+			later, pure := refPure(in[k])
+			if !pure {
+				t.Fatalf("dropped packet %d across a same-flow TCP packet %d", i, k)
+			}
+			if !kept[&in[k][0]] {
+				continue // itself superseded; the chain ends at a kept one
+			}
+			if later.seq != mine.seq || later.window != mine.window || later.class != mine.class ||
+				later.layout != mine.layout || later.length != mine.length || int32(later.ack-mine.ack) <= 0 {
 				t.Fatalf("dropped packet %d, but the kept ACK %d does not supersede it", i, k)
 			}
 			found = true
-			break
 		}
 		if !found {
 			t.Fatalf("dropped packet %d with no later kept ACK of its flow", i)
@@ -376,4 +500,49 @@ func BenchmarkThin(b *testing.B) {
 		new(Thinner).Thin(batch)
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*64), "ns/packet")
+}
+
+func TestThinBarriers(t *testing.T) {
+	ce := pure(1500)
+	ce.seq, ce.payload, ce.tos = 50, 10, 3
+	rst := pure(1000)
+	rst.flags, rst.ipOptions = 0x04, true
+	fragment := pure(1000)
+	fragment.fragment = 5
+	v6ext := build(tcpSpec{v6: true, src: 9, dst: 9, flags: 0x10})
+	v6ext[6] = 0 // a hop-by-hop header in front: the flow cannot be read
+	otherFlowCE := ce
+	otherFlowCE.sport = 7000
+	for name, middle := range map[string][]byte{
+		"CE data segment of the flow": build(ce),
+		"RST with IP options":         build(rst),
+		"non-first fragment":          build(fragment),
+		"IPv6 extension header":       v6ext,
+	} {
+		if got := thin(build(pure(1000)), middle, build(pure(2000))); !slices.Equal(got, []int{0, 1, 2}) {
+			t.Errorf("%s: kept %v, want all three", name, got)
+		}
+	}
+	if got := thin(build(pure(1000)), build(otherFlowCE), build(pure(2000))); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("another flow's CE segment: kept %v, want [1 2]", got)
+	}
+}
+
+func TestThinKeepsDuplicateRuns(t *testing.T) {
+	if got := thin(build(pure(1000)), build(pure(1000)), build(pure(1000)), build(pure(2000))); !slices.Equal(got, []int{0, 1, 2, 3}) {
+		t.Fatalf("kept %v, want every ACK of the duplicate run", got)
+	}
+	// After the run, superseded ACKs go again.
+	if got := thin(build(pure(500)), build(pure(1000)), build(pure(1000)), build(pure(2000))); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("kept %v, want [1 2 3]", got)
+	}
+}
+
+func TestThinIPv6TrafficClass(t *testing.T) {
+	a, b := pure(1000), pure(2000)
+	a.v6, b.v6 = true, true
+	a.tos = 0x20
+	if got := thin(build(a), build(b)); !slices.Equal(got, []int{0, 1}) {
+		t.Fatalf("kept %v, want both", got)
+	}
 }
