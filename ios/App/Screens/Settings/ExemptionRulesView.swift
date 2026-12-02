@@ -158,9 +158,14 @@ struct ExemptionRulesView: View {
             selection.formIntersection(current.map(\.id))
         }
         .task(id: rules) {
-            var next: [String: ExemptionRisk] = [:]
-            for rule in rules { next[rule.id] = ExemptionValidator.risk(rule.domain, exact: rule.exact) }
-            risks = next
+            // Off the main thread: up to 200 model evaluations.
+            let current = rules
+            let next = await Task.detached {
+                var next: [String: ExemptionRisk] = [:]
+                for rule in current { next[rule.id] = ExemptionValidator.risk(rule.domain, exact: rule.exact) }
+                return next
+            }.value
+            if !Task.isCancelled { risks = next }
         }
         .onChange(of: scopes) { _, _ in
             // Never delete a rule the filter hides.

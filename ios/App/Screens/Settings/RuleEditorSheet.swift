@@ -43,10 +43,14 @@ struct RuleEditorSheet: View {
         return ExemptionValidator.check(trimmed, exact: !includeSubdomains, serverHosts: vpn.exemptionServerHosts)
     }
 
-    /// The core's advisory flags for the rule as typed; they warn and never block saving.
-    private var risk: ExemptionRisk {
-        guard let check, check.allowed else { return .none }
-        return ExemptionValidator.risk(check.domain, exact: check.exact)
+    /// The core's advisory flags for the rule as typed, computed off the main thread once per rule;
+    /// they warn and never block saving.
+    @State private var risk = ExemptionRisk.none
+
+    /// The rule the flags belong to.
+    private var riskKey: ExemptionRule? {
+        guard let check, check.allowed else { return nil }
+        return check.rule
     }
 
     /// Where the edited rule would already be covered by another rule.
@@ -89,6 +93,14 @@ struct RuleEditorSheet: View {
                     feedback
                         .padding(.horizontal, PanelMetrics.cardPadding)
                         .animation(PanelMotion.adaptive(PanelMotion.quick, reduceMotion), value: check)
+                        .task(id: riskKey) {
+                            guard let rule = riskKey else {
+                                risk = .none
+                                return
+                            }
+                            let next = await Task.detached { ExemptionValidator.risk(rule.domain, exact: rule.exact) }.value
+                            if !Task.isCancelled { risk = next }
+                        }
                 }
             }
             .frame(maxWidth: Layout.readableWidth, alignment: .leading)
@@ -142,7 +154,6 @@ struct RuleEditorSheet: View {
                     Text(deferred)
                         .foregroundStyle(CuvenColor.panelWarningText)
                 }
-                let risk = self.risk
                 ForEach(risk.flags, id: \.code) { flag in
                     Label(ExemptionCopy.risk(CaptureCandidate.Flag(code: flag.code, detail: flag.detail)),
                           systemImage: "exclamationmark.triangle")
