@@ -368,6 +368,15 @@ XCTMain([
         ("testSeqFloorNeverGoesDown", LengthMeterTests.testSeqFloorNeverGoesDown),
     ]),
     testCase([
+        ("testSettingsCodec", PrivacyReportTests.testSettingsCodec),
+        ("testControlCapsThePause", PrivacyReportTests.testControlCapsThePause),
+        ("testReportDecoding", PrivacyReportTests.testReportDecoding),
+        ("testCardWhileBlocking", PrivacyReportTests.testCardWhileBlocking),
+        ("testStrictModeNeverPausesOrRemembers", PrivacyReportTests.testStrictModeNeverPausesOrRemembers),
+        ("testStates", PrivacyReportTests.testStates),
+        ("testDelivery", PrivacyReportTests.testDelivery),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),
