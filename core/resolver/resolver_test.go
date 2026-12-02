@@ -78,7 +78,9 @@ func TestAnswerFidelity(t *testing.T) {
 	}
 	// An OPT record before A glue is moved last and cleaned (no padding), the glue intact; a client without EDNS
 	// gets no OPT record at all.
-	up.answer = func(q []byte) ([]byte, error) { return buildAnswer(q, answerSpec{records: 1, optFirst: true, pad: true}) }
+	up.answer = func(q []byte) ([]byte, error) {
+		return buildAnswer(q, answerSpec{records: 1, optFirst: true, pad: true})
+	}
 	a = parseMsg(t, ask(t, r, client, r4, clientQuery{id: 5, name: "example.com.", qtype: dnsmessage.TypeA, edns: true}.build(t), wait))
 	opt = findOPT(a)
 	if len(a.Answers) != 1 || len(a.Additionals) != 2 || opt == nil || hasOption(opt, optionPadding) ||
