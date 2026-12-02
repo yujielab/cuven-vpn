@@ -2,6 +2,8 @@ package mobile
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -41,8 +43,18 @@ func resetHint(t *testing.T) {
 	t.Cleanup(func() { lastHint.Store(previous) })
 }
 
+// resetNetworkIdentity starts a test without a network identity and restores
+// the previous one afterwards.
+func resetNetworkIdentity(t *testing.T) {
+	t.Helper()
+	previous := networkIdentity.Load()
+	networkIdentity.Store(nil)
+	t.Cleanup(func() { networkIdentity.Store(previous) })
+}
+
 func TestNetworkChangedIdleEngineRecordsHint(t *testing.T) {
 	resetHint(t)
+	resetNetworkIdentity(t)
 	engine := NewEngine()
 	if engine.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4|netpath.FlagIPv6) {
 		t.Fatal("an idle engine handled a network change")
@@ -142,6 +154,124 @@ func TestNetworkChangedRunningEngine(t *testing.T) {
 	}
 }
 
+func TestNetworkDigest(t *testing.T) {
+	identities := []string{"192.168.1.1", "192.168.0.1", "10.0.0.1", "fe80::1%en0", "2001:db8::1"}
+	seen := map[string]string{}
+	for _, identity := range identities {
+		digest := networkDigest(identity)
+		if len(digest) != networkDigestLength {
+			t.Fatalf("digest of %q has %d characters", identity, len(digest))
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			t.Fatalf("digest of %q is not hexadecimal: %q", identity, digest)
+		}
+		if strings.Contains(digest, identity) {
+			t.Fatalf("digest %q contains its input", digest)
+		}
+		// The same identity gives the same digest within the process.
+		if again := networkDigest(identity); again != digest {
+			t.Fatalf("digest of %q changed from %q to %q", identity, digest, again)
+		}
+		if other, ok := seen[digest]; ok {
+			t.Fatalf("%q and %q share the digest %q", other, identity, digest)
+		}
+		seen[digest] = identity
+	}
+	// The digest is salted: it is not the plain SHA-256 prefix of the input.
+	plain := sha256Hex("192.168.1.1")[:networkDigestLength]
+	if networkDigest("192.168.1.1") == plain {
+		t.Fatal("the digest is not salted")
+	}
+	if len(networkSalt()) != networkSaltSize || string(networkSalt()) != string(networkSalt()) {
+		t.Fatal("the salt is not 32 bytes made once")
+	}
+}
+
+func TestSetNetworkIdentity(t *testing.T) {
+	resetNetworkIdentity(t)
+	if currentNetwork() != "" {
+		t.Fatal("a network identity is set before SetNetworkIdentity")
+	}
+	SetNetworkIdentity("192.168.1.1")
+	home := currentNetwork()
+	if home != networkDigest("192.168.1.1") || strings.Contains(home, "192.168") {
+		t.Fatalf("stored %q", home)
+	}
+	SetNetworkIdentity("192.168.1.1")
+	if currentNetwork() != home {
+		t.Fatal("the same identity gave another digest")
+	}
+	SetNetworkIdentity("10.0.0.1")
+	if office := currentNetwork(); office == home || office == "" {
+		t.Fatalf("another identity stored %q", office)
+	}
+	SetNetworkIdentity("")
+	if currentNetwork() != "" {
+		t.Fatal("an empty identity did not clear it")
+	}
+}
+
+func TestNetworkChangedUsesLatestIdentity(t *testing.T) {
+	resetHint(t)
+	resetNetworkIdentity(t)
+	stack := &pathTunnel{accept: true}
+	var started wg.Config
+	hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+		started = cfg
+		return stack, nil
+	})
+	engine := NewEngine()
+	defer engine.Stop()
+
+	// The identity set before the first report reaches the first start.
+	SetNetworkIdentity("192.168.1.1")
+	home := networkDigest("192.168.1.1")
+	if engine.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4) {
+		t.Fatal("an idle engine handled a network change")
+	}
+	if got := currentHint(); got.Network != home || got.Key() != "1/en0/"+home {
+		t.Fatalf("recorded %+v, key %q", got, got.Key())
+	}
+	if err := engine.StartWireGuard("192.0.2.1:443", "private", "public", "", "relay", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if started.Hint.Network != home {
+		t.Fatalf("the first start got network %q, want %q", started.Hint.Network, home)
+	}
+
+	// Another network on the same interface reaches the running transport.
+	SetNetworkIdentity("10.0.0.1")
+	office := networkDigest("10.0.0.1")
+	if !engine.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4) {
+		t.Fatal("the running engine did not handle the change")
+	}
+	SetNetworkIdentity("")
+	if !engine.NetworkChanged(true, "pdp_ip0", 9, 2, netpath.FlagIPv4) {
+		t.Fatal("the running engine did not handle the change")
+	}
+	if len(stack.hints) != 2 || stack.hints[0].Network != office || stack.hints[1].Network != "" ||
+		stack.hints[1].Key() != "2/pdp_ip0" || !stack.hints[0].SameInterface(started.Hint) {
+		t.Fatalf("transport saw %+v", stack.hints)
+	}
+	for _, hint := range stack.hints {
+		if strings.Contains(hint.Key(), "10.0.0.1") || strings.Contains(hint.Key(), "192.168") {
+			t.Fatalf("key %q contains an address", hint.Key())
+		}
+	}
+
+	// The exemption layer records the identity too.
+	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"ipv6":false,"mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bypass.Close()
+	SetNetworkIdentity("172.16.0.1")
+	bypass.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4)
+	if got := currentHint(); got.Network != networkDigest("172.16.0.1") || got.Name != "en0" {
+		t.Fatalf("Bypass recorded %+v", got)
+	}
+}
+
 func TestSetObfuscationLevel(t *testing.T) {
 	engine := NewEngine()
 	if engine.obfuscationLevel() != cover.Balanced {
@@ -174,4 +304,9 @@ func TestProfileCaches(t *testing.T) {
 	if cachesFor("test", []byte("a"), secretDigest("key")) == a {
 		t.Fatal("the cache keeps more than four profiles")
 	}
+}
+
+func sha256Hex(text string) string {
+	digest := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(digest[:])
 }

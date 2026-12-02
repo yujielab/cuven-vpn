@@ -376,6 +376,126 @@ func TestWireGuardPinRequiresHTTPS3(t *testing.T) {
 	}
 }
 
+func TestSetTransportPreference(t *testing.T) {
+	engine := NewEngine()
+	if got := engine.transportPreference(); got != transportAuto {
+		t.Fatalf("new engine transport preference %d", got)
+	}
+	for _, preference := range []int64{-1, 3, 100} {
+		if err := engine.SetTransportPreference(preference); !errors.Is(err, errInvalidTransport) {
+			t.Fatalf("preference %d returned %v", preference, err)
+		}
+	}
+	if got := engine.transportPreference(); got != transportAuto {
+		t.Fatalf("a rejected preference changed it to %d", got)
+	}
+	for _, preference := range []int64{transportPreferTCP, transportHTTPS3Only, transportAuto, transportHTTPS3Only} {
+		if err := engine.SetTransportPreference(preference); err != nil || engine.transportPreference() != preference {
+			t.Fatalf("preference %d: %v, now %d", preference, err, engine.transportPreference())
+		}
+	}
+
+	// A started or stopped engine refuses it, like SetObfuscationLevel.
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return &recordingTunnel{}, nil })
+	if err := engine.StartWireGuard("192.0.2.1:443", "private", "public", "", "relay", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SetTransportPreference(transportPreferTCP); !errors.Is(err, errEngineUsed) {
+		t.Fatalf("SetTransportPreference after start returned %v", err)
+	}
+	engine.Stop()
+	if err := engine.SetTransportPreference(transportAuto); !errors.Is(err, errEngineUsed) {
+		t.Fatalf("SetTransportPreference after Stop returned %v", err)
+	}
+	if got := engine.transportPreference(); got != transportHTTPS3Only {
+		t.Fatalf("a refused preference changed it to %d", got)
+	}
+}
+
+func TestPreferredCarriers(t *testing.T) {
+	for _, test := range []struct {
+		preference int64
+		https3     bool
+		want       []wg.Carrier
+	}{
+		{transportAuto, true, nil},
+		{transportPreferTCP, true, []wg.Carrier{wg.CarrierTCP, wg.CarrierHTTPS3}},
+		{transportHTTPS3Only, true, []wg.Carrier{wg.CarrierHTTPS3}},
+		// Raw UDP keeps its only carrier whatever the preference.
+		{transportAuto, false, nil},
+		{transportPreferTCP, false, nil},
+		{transportHTTPS3Only, false, nil},
+	} {
+		if got := preferredCarriers(test.preference, test.https3); !slices.Equal(got, test.want) || (got == nil) != (test.want == nil) {
+			t.Errorf("preferredCarriers(%d, %v) = %v, want %v", test.preference, test.https3, got, test.want)
+		}
+	}
+}
+
+// TestStartWireGuardTransportPreference checks the wg.Config each preference
+// produces, without a relay.
+func TestStartWireGuardTransportPreference(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		preference int64
+		set        bool
+		https3     bool
+		want       []wg.Carrier
+	}{
+		{name: "new engine", https3: true},
+		{name: "automatic", preference: transportAuto, set: true, https3: true},
+		{name: "TCP first", preference: transportPreferTCP, set: true, https3: true, want: []wg.Carrier{wg.CarrierTCP, wg.CarrierHTTPS3}},
+		{name: "HTTPS/3 only", preference: transportHTTPS3Only, set: true, https3: true, want: []wg.Carrier{wg.CarrierHTTPS3}},
+		{name: "raw UDP ignores TCP first", preference: transportPreferTCP, set: true},
+		{name: "raw UDP ignores HTTPS/3 only", preference: transportHTTPS3Only, set: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got wg.Config
+			opened := false
+			hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+				got, opened = cfg, true
+				return &recordingTunnel{}, nil
+			})
+			engine := NewEngine()
+			defer engine.Stop()
+			if test.set {
+				if err := engine.SetTransportPreference(test.preference); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := engine.StartWireGuard("192.0.2.1:443", "private", "public", "", "relay", 1280, false, false, test.https3, "", "", 0); err != nil {
+				t.Fatal(err)
+			}
+			if !opened || got.HTTPS3 != test.https3 || !slices.Equal(got.Carriers, test.want) || (got.Carriers == nil) != (test.want == nil) {
+				t.Fatalf("wg.Config HTTPS3 %v, carriers %v; want %v", got.HTTPS3, got.Carriers, test.want)
+			}
+		})
+	}
+}
+
+func TestStartIgnoresTransportPreference(t *testing.T) {
+	refused := errors.New("test dial refused")
+	dialed := 0
+	restore := dialHY2Session
+	dialHY2Session = func(context.Context, hy2.Config) (*hy2.Session, error) {
+		dialed++
+		return nil, refused
+	}
+	t.Cleanup(func() { dialHY2Session = restore })
+	for _, preference := range []int64{transportPreferTCP, transportHTTPS3Only} {
+		engine := NewEngine()
+		if err := engine.SetTransportPreference(preference); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Start("192.0.2.1:443", "secret", "hy2.example", "", 0, 1380, false, false, false); !errors.Is(err, refused) {
+			t.Fatalf("Start with preference %d returned %v", preference, err)
+		}
+	}
+	if dialed != 2 {
+		t.Fatalf("dialed %d times, want 2", dialed)
+	}
+}
+
 func TestStartPassesCertificatePin(t *testing.T) {
 	digest := sha256.Sum256([]byte("hy2 certificate"))
 	var got []hy2.Config

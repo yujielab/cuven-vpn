@@ -1,9 +1,11 @@
 package mobile
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
 	"sync"
 	"sync/atomic"
 
@@ -19,6 +21,11 @@ const (
 	// profileCacheSize bounds the profiles whose session caches the process
 	// keeps.
 	profileCacheSize = 4
+	// networkSaltSize and networkDigestLength shape the digest that
+	// SetNetworkIdentity keeps: SHA-256 with a salt of 32 random bytes,
+	// truncated to 16 hexadecimal digits.
+	networkSaltSize     = 32
+	networkDigestLength = 16
 )
 
 // lastHint is the latest path NetworkChanged reported, for every engine of
@@ -32,6 +39,62 @@ func currentHint() netpath.Hint {
 		return *hint
 	}
 	return netpath.Hint{}
+}
+
+var (
+	// networkSalt is made on first use and kept for the life of the
+	// process: one network has one digest within a process, and digests
+	// cannot be compared across processes or devices.
+	networkSalt = sync.OnceValue(func() []byte {
+		salt := make([]byte, networkSaltSize)
+		// crypto/rand.Read never returns an error; it crashes the
+		// program instead.
+		_, _ = rand.Read(salt)
+		return salt
+	})
+	// networkIdentity is the digest of the latest identity
+	// SetNetworkIdentity received, or nil when there is none.
+	networkIdentity atomic.Pointer[string]
+)
+
+// SetNetworkIdentity identifies the network the device uses now, so carrier memory can tell two networks on one
+// interface apart (home and office Wi-Fi, both en0). The extension passes the default gateway's address, or ""
+// when the path has none; an empty identity clears it. Only a digest is kept: the first 16 hexadecimal digits of
+// SHA-256(salt ‖ identity), where the salt is 32 random bytes made once per process. The identity itself is never
+// stored, logged or returned. NetworkChanged and Bypass.NetworkChanged copy the digest into the path they record,
+// so the caller sets the identity first; a change of identity alone never moves a carrier.
+func SetNetworkIdentity(identity string) {
+	if identity == "" {
+		networkIdentity.Store(nil)
+		return
+	}
+	digest := networkDigest(identity)
+	networkIdentity.Store(&digest)
+}
+
+// networkDigest is the salted, truncated digest SetNetworkIdentity keeps.
+func networkDigest(identity string) string {
+	h := sha256.New()
+	h.Write(networkSalt())
+	h.Write([]byte(identity))
+	return hex.EncodeToString(h.Sum(nil))[:networkDigestLength]
+}
+
+// currentNetwork returns the digest of the latest network identity, or "".
+func currentNetwork() string {
+	if digest := networkIdentity.Load(); digest != nil {
+		return *digest
+	}
+	return ""
+}
+
+// recordHint builds the path NetworkChanged's arguments describe, with the
+// latest network identity, and makes it the path the next start binds to.
+func recordHint(available bool, name string, index, kind, flags int64) netpath.Hint {
+	hint := parseHint(available, name, index, kind, flags)
+	hint.Network = currentNetwork()
+	lastHint.Store(&hint)
+	return hint
 }
 
 // pathAware is implemented by transports that follow network changes in
@@ -54,12 +117,12 @@ type connectionChecker interface {
 // The engine remembers the latest path even when it is not running, and the next Start or
 // StartWireGuard binds its first sockets to it. It returns true when a running engine
 // handles the change in place (QUIC migration, an HY2 socket swap, a carrier reconnect in
-// the core, a pause while no path is available, or only a cost change). It returns false
-// when the engine is not running, has failed, or cannot reach its server's address family
-// on the new path; the caller then restarts the engine as before.
+// the core, a pause while no path is available, or only a cost or network identity
+// change). It returns false when the engine is not running, has failed, or cannot reach
+// its server's address family on the new path; the caller then restarts the engine as
+// before. The path carries the identity SetNetworkIdentity set last.
 func (e *Engine) NetworkChanged(available bool, interfaceName string, interfaceIndex, interfaceType, flags int64) bool {
-	hint := parseHint(available, interfaceName, interfaceIndex, interfaceType, flags)
-	lastHint.Store(&hint)
+	hint := recordHint(available, interfaceName, interfaceIndex, interfaceType, flags)
 	live := e.current()
 	if live == nil || !live.running() {
 		return false

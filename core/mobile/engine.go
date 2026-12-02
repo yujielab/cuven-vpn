@@ -52,15 +52,23 @@ const (
 	shapingNeural int64 = 1 // experimental shaping.Neural with the embedded model
 )
 
+// Values of SetTransportPreference (传输方式).
+const (
+	transportAuto       int64 = 0 // 自动: HTTPS/3 first, TCP when the core finds it better
+	transportPreferTCP  int64 = 1 // 优先 TCP: TCP first, HTTPS/3 only when TCP fails
+	transportHTTPS3Only int64 = 2 // 仅 HTTPS/3: never TCP
+)
+
 var (
-	errEngineUsed     = errors.New("packet engine has already been used")
-	errEngineInactive = errors.New("packet engine is inactive")
-	errInvalidBatch   = errors.New("invalid packet batch")
-	errInvalidRate    = errors.New("HY2 receive rate must be nonnegative")
-	errInvalidMTU     = errors.New("tunnel MTU must be between 1280 and 9000")
-	errInvalidPin     = errors.New("certificate pin must be a SHA-256 fingerprint of 64 hexadecimal characters")
-	errInvalidShaping = errors.New("unknown traffic shaping mode")
-	errInvalidLevel   = errors.New("obfuscation level must be 0, 1 or 2")
+	errEngineUsed       = errors.New("packet engine has already been used")
+	errEngineInactive   = errors.New("packet engine is inactive")
+	errInvalidBatch     = errors.New("invalid packet batch")
+	errInvalidRate      = errors.New("HY2 receive rate must be nonnegative")
+	errInvalidMTU       = errors.New("tunnel MTU must be between 1280 and 9000")
+	errInvalidPin       = errors.New("certificate pin must be a SHA-256 fingerprint of 64 hexadecimal characters")
+	errInvalidShaping   = errors.New("unknown traffic shaping mode")
+	errInvalidLevel     = errors.New("obfuscation level must be 0, 1 or 2")
+	errInvalidTransport = errors.New("transport preference must be 0, 1 or 2")
 )
 
 // These hooks let tests observe the transport configuration without a server.
@@ -106,6 +114,10 @@ type Engine struct {
 	final   wireTotals
 	// level is the obfuscation level for the next start.
 	level cover.Level
+	// transport is the transport preference for the next StartWireGuard
+	// with HTTPS/3: transportAuto, transportPreferTCP or
+	// transportHTTPS3Only.
+	transport int64
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
 	inbound atomic.Pointer[func([]byte)]
 }
@@ -164,7 +176,8 @@ type packetTunnel interface {
 }
 
 // NewEngine constructs an idle packet engine for the native tunnel provider.
-// Its obfuscation level is 1 (balanced) until SetObfuscationLevel.
+// Its obfuscation level is 1 (balanced) until SetObfuscationLevel, and its
+// transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine { return &Engine{level: cover.Balanced} }
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
@@ -206,6 +219,47 @@ func (e *Engine) obfuscationLevel() cover.Level {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.level
+}
+
+// SetTransportPreference selects the carriers of the next StartWireGuard with HTTPS/3 (传输方式): 0 automatic, which
+// starts on HTTPS/3 and lets the core move to TCP 443; 1 TCP first, which uses HTTPS/3 only when TCP fails; 2
+// HTTPS/3 only, which never uses TCP. A new engine uses 0. Raw UDP profiles and Hysteria 2 ignore it. It returns an
+// error for other values and once the engine has started.
+func (e *Engine) SetTransportPreference(preference int64) error {
+	if preference < transportAuto || preference > transportHTTPS3Only {
+		return errInvalidTransport
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.transport = preference
+	return nil
+}
+
+// transportPreference returns the preference chosen for the next start.
+func (e *Engine) transportPreference() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.transport
+}
+
+// preferredCarriers maps a transport preference to wg.Config.Carriers, in
+// order of preference. Nil keeps the core's default, [HTTPS3, TCP] with
+// HTTPS/3; raw UDP always uses its default.
+func preferredCarriers(preference int64, https3 bool) []wg.Carrier {
+	if !https3 {
+		return nil
+	}
+	switch preference {
+	case transportPreferTCP:
+		return []wg.Carrier{wg.CarrierTCP, wg.CarrierHTTPS3}
+	case transportHTTPS3Only:
+		return []wg.Carrier{wg.CarrierHTTPS3}
+	default:
+		return nil
+	}
 }
 
 // Start establishes the Hysteria 2 transport and initializes the IP stack.
@@ -297,6 +351,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 		carrier = carrierHTTPS3
 	}
 	level := e.obfuscationLevel()
+	carriers := preferredCarriers(e.transportPreference(), https3)
 	label := "cuven/wg/udp"
 	if https3 {
 		label = "cuven/wg/https3"
@@ -313,6 +368,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			ServerName:     serverName,
 			CertificatePin: pin,
 			SizePolicy:     sizePolicy,
+			Carriers:       carriers,
 			Hint:           currentHint(),
 			SessionCaches:  caches.wg,
 			Obfuscation:    level,
