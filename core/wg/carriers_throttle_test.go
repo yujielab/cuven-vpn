@@ -2,6 +2,7 @@ package wg
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,6 +193,13 @@ func TestCarrierThrottleTCPNoBetter(t *testing.T) {
 	if m.caches.memory.impaired(netpath.Hint{}.Key()) {
 		t.Fatal("a TCP no better verdict marked the network impaired")
 	}
+	// Neither QUIC carrier can migrate: the controller tried each once, not
+	// once per suspect window.
+	for i, quic := range quicCarriers(d) {
+		if n := len(quic.migrations()); n != 1 {
+			t.Fatalf("QUIC carrier %d: %d migrate calls", i, n)
+		}
+	}
 }
 
 // A new source port cures a per-flow policer: the windows after it are clean
@@ -345,6 +353,169 @@ func TestCarrierThrottleHealthyResets(t *testing.T) {
 	})
 	if m.carrier() != CarrierHTTPS3 || m.caches.memory.impaired(netpath.Hint{}.Key()) {
 		t.Fatalf("carrier %v, impaired %v", m.carrier(), m.caches.memory.impaired(netpath.Hint{}.Key()))
+	}
+}
+
+// A QUIC carrier that replaces TCP through a reconnect is measured like any
+// other: the sends TCP saw do not keep its windows from arming.
+func TestCarrierThrottleAfterReconnect(t *testing.T) {
+	// start runs the tunnel on TCP (QUIC failing at first) with traffic on
+	// it, then lets QUIC connect again.
+	start := func(t *testing.T) (*failoverDialers, *carrierManager) {
+		health := throttleHealth()
+		health.upgradeAfter = time.Hour // QUIC comes back only by reconnect
+		d := newFailoverDialers(t)
+		d.set(CarrierHTTPS3, failoverBehavior{fail: true})
+		m := failoverManager(t, d, health)
+		runSupervisor(t, m)
+		if m.carrier() != CarrierTCP {
+			t.Fatalf("started on %v", m.carrier())
+		}
+		drivePath(t, m, byKind(uploadLoss(10_000), clean(30_000)))
+		waitFor(t, 5*time.Second, "sends on TCP", func() bool { return m.sendSeen.Load() })
+		time.Sleep(300 * time.Millisecond)
+		d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+		return d, m
+	}
+	// controlled waits for the controller on the QUIC carrier the reconnect
+	// installed: a new source port, then a TCP A/B that keeps TCP.
+	controlled := func(t *testing.T, d *failoverDialers, m *carrierManager, network string) {
+		waitFor(t, 10*time.Second, "QUIC by reconnect", func() bool { return m.carrier() == CarrierHTTPS3 })
+		waitFor(t, 15*time.Second, "a new source port", func() bool {
+			quic := quicCarriers(d)
+			return len(quic) == 1 && len(quic[0].migrations()) == 1
+		})
+		waitFor(t, 15*time.Second, "a TCP better verdict", func() bool {
+			kind, _ := m.caches.memory.lastVerdict(network)
+			return kind == verdictTCPBetter
+		})
+		if m.carrier() != CarrierTCP || m.migrations.Load() != 1 || m.fallbacks.Load() != 1 {
+			t.Fatalf("carrier %v, %d migrations, %d fallbacks", m.carrier(), m.migrations.Load(), m.fallbacks.Load())
+		}
+	}
+	t.Run("carrier death", func(t *testing.T) {
+		d, m := start(t)
+		// TCP dies and its TCP-first redial fails, so QUIC wins the reconnect.
+		d.set(CarrierTCP, failoverBehavior{fail: true})
+		_ = m.current.Load().conn.Close()
+		waitFor(t, 10*time.Second, "QUIC by reconnect", func() bool { return m.carrier() == CarrierHTTPS3 })
+		d.set(CarrierTCP, failoverBehavior{})
+		controlled(t, d, m, netpath.Hint{}.Key())
+	})
+	t.Run("network change", func(t *testing.T) {
+		d, m := start(t)
+		// TCP cannot migrate, so the move to a new network reconnects, and
+		// the race starts with QUIC there.
+		wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi}
+		if !m.networkChanged(wifi) {
+			t.Fatal("NetworkChanged refused the new network")
+		}
+		controlled(t, d, m, wifi.Key())
+	})
+}
+
+// The probation after a return to QUIC: a suspicion that a new source port
+// cures still reaches the healthy reset, while one that persists keeps the
+// network's verdicts until it ends.
+func TestCarrierThrottleProbation(t *testing.T) {
+	network := netpath.Hint{}.Key()
+	t.Run("cured by a new source port", func(t *testing.T) {
+		health := throttleHealth()
+		health.switchDwell = 300 * time.Millisecond
+		health.healthyAfter = 1500 * time.Millisecond
+		d := newFailoverDialers(t)
+		d.set(CarrierHTTPS3, failoverBehavior{fail: true})
+		m := failoverManager(t, d, health)
+		runSupervisor(t, m)
+		if m.carrier() != CarrierTCP || !m.caches.memory.impaired(network) {
+			t.Fatalf("started on %v, impaired %v", m.carrier(), m.caches.memory.impaired(network))
+		}
+		// A per-flow policer on QUIC until its first new source port.
+		drivePath(t, m, func(c *failoverCarrier) pathTick {
+			switch {
+			case c.kind() == CarrierTCP:
+				return clean(30_000)
+			case len(c.migrations()) > 0:
+				return clean(10_000)
+			}
+			return uploadLoss(10_000)
+		})
+		d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+		waitFor(t, 5*time.Second, "the upgrade to QUIC", func() bool { return m.carrier() == CarrierHTTPS3 })
+		waitFor(t, 15*time.Second, "the new source port", func() bool { return m.migrations.Load() == 1 })
+		waitFor(t, 10*time.Second, "the healthy reset", func() bool { return !m.caches.memory.impaired(network) })
+		if m.carrier() != CarrierHTTPS3 || m.migrations.Load() != 1 || d.count(CarrierTCP) != 1 {
+			t.Fatalf("carrier %v, %d migrations, TCP dialed %d times", m.carrier(), m.migrations.Load(), d.count(CarrierTCP))
+		}
+	})
+	t.Run("persistent suspicion", func(t *testing.T) {
+		health := throttleHealth()
+		health.switchDwell = 300 * time.Millisecond
+		health.healthyAfter = time.Second
+		d := newFailoverDialers(t)
+		m := failoverManager(t, d, health)
+		runSupervisor(t, m)
+		var throttled atomic.Bool
+		throttled.Store(true)
+		// TCP no faster than throttled QUIC.
+		drivePath(t, m, func(c *failoverCarrier) pathTick {
+			if c.kind() == CarrierHTTPS3 && throttled.Load() {
+				return uploadLoss(10_000)
+			}
+			return clean(10_000)
+		})
+		waitFor(t, 15*time.Second, "a TCP no better verdict", func() bool {
+			kind, _ := verdictOf(m)
+			return kind == verdictTCPNoBetter
+		})
+		waitFor(t, 5*time.Second, "the return to QUIC", func() bool { return m.carrier() == CarrierHTTPS3 })
+		// Three healthyAfter of suspicion on QUIC: no healthy reset.
+		time.Sleep(3 * health.healthyAfter)
+		if kind, count := verdictOf(m); kind != verdictTCPNoBetter || count != 1 {
+			t.Fatalf("verdict %v×%d during the suspicion", kind, count)
+		}
+		// The suspicion ends: healthyAfter later, the verdicts are forgotten.
+		throttled.Store(false)
+		waitFor(t, 10*time.Second, "the healthy reset", func() bool {
+			kind, count := verdictOf(m)
+			return kind == verdictNone && count == 0
+		})
+		if m.carrier() != CarrierHTTPS3 || d.count(CarrierTCP) != 1 {
+			t.Fatalf("carrier %v, TCP dialed %d times", m.carrier(), d.count(CarrierTCP))
+		}
+	})
+}
+
+// The controller leaves the last of netpath.MaxPaths sockets for a network
+// change: 仅 HTTPS/3 under a suspicion that new source ports do not cure.
+func TestCarrierThrottleKeepsAPath(t *testing.T) {
+	health := throttleHealth()
+	health.switchDwell = 200 * time.Millisecond
+	health.verdictBase = 200 * time.Millisecond
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, health)
+	m.allowed[CarrierTCP] = false
+	m.setCarriers([]Carrier{CarrierHTTPS3})
+	runSupervisor(t, m)
+	drivePath(t, m, byKind(uploadLoss(10_000), clean(30_000)))
+	waitFor(t, 15*time.Second, "the controller's new source ports", func() bool {
+		return m.migrations.Load() == controllerMigrations
+	})
+	time.Sleep(time.Second) // five more dwells of suspicion
+	if n := m.migrations.Load(); n != controllerMigrations {
+		t.Fatalf("%d migrations, want %d", n, controllerMigrations)
+	}
+	wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi}
+	if !m.networkChanged(wifi) {
+		t.Fatal("NetworkChanged refused the new network")
+	}
+	waitFor(t, 5*time.Second, "the network change's migration", func() bool {
+		return m.migrations.Load() == controllerMigrations+1
+	})
+	quic := quicCarriers(d)
+	if len(quic) != 1 || len(quic[0].migrations()) != controllerMigrations+1 || m.reconnects.Load() != 0 {
+		t.Fatalf("%d QUIC carriers, %d migrate calls, %d reconnects", len(quic), len(quic[0].migrations()), m.reconnects.Load())
 	}
 }
 

@@ -11,8 +11,10 @@ import (
 // when it looks throttled, tries remedies cheapest first, each measured
 // against the windows before it (RESEARCH7-throttle §3.3):
 //
-//  1. a new source port (QUIC migration to a fresh socket), at most once per
-//     carrier per health.verdictBase;
+//  1. a new source port (QUIC migration to a fresh socket), tried at most
+//     once per carrier per health.verdictBase, and never into the last of
+//     the connection's netpath.MaxPaths sockets, which stays for a network
+//     change;
 //  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
 //     and stays only if it moved at least trialGain times QUIC's rate.
 //
@@ -35,6 +37,11 @@ const (
 	suspectWindows = 2
 	// trialGain is how much faster TCP must be to stay after an A/B.
 	trialGain = 1.5
+	// controllerMigrations bounds the controller's migrate calls on one
+	// carrier, counted with the supervisor's other ones: each may leave a
+	// socket open, and the last of netpath.MaxPaths stays for a network
+	// change or a stall.
+	controllerMigrations = netpath.MaxPaths - 2
 )
 
 // assessment is one closed window.
@@ -57,8 +64,9 @@ type throttleState struct {
 	count   int
 	// remedyAt is when the controller last acted.
 	remedyAt time.Time
-	// migrated is the carrier the controller last moved to a new source
-	// port, at migratedAt.
+	// migrated is the carrier the controller last tried to move to a new
+	// source port, at migratedAt; a failed try counts, so a carrier that
+	// cannot migrate is not asked again every window.
 	migrated   *activeCarrier
 	migratedAt time.Time
 	// trial is the TCP A/B in progress, which trialTimer ends.
@@ -191,6 +199,13 @@ func (m *carrierManager) tcpRemedy(now time.Time) bool {
 	return m.preferred == CarrierHTTPS3 && m.allowed[CarrierTCP] && !m.caches.memory.tcpUnsupported(now)
 }
 
+// mayMigrate reports whether remedy 1 may move ac to a new source port: not
+// tried on ac within verdictBase, and a socket left for a network change.
+func (m *carrierManager) mayMigrate(t *throttleState, ac *activeCarrier, now time.Time) bool {
+	return (t.migrated != ac || now.Sub(t.migratedAt) >= m.health.verdictBase) &&
+		ac.migrateCalls < controllerMigrations
+}
+
 // remedy acts on a suspicion on the QUIC carrier ac, unless a carrier change
 // or a remedy happened within switchDwell.
 func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCarrier, now time.Time) {
@@ -202,26 +217,31 @@ func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCa
 	network := hint.Key()
 	memory := &m.caches.memory
 	probation := !s.upgradedAt.IsZero() && s.upgradedTo == CarrierHTTPS3
-	m.relapse(s)
 	tcp := m.tcpRemedy(now)
 	if kind, _ := memory.lastVerdict(network); probation && tcp && kind == verdictTCPBetter {
 		// QUIC looks throttled again soon after the upgrade that followed a
-		// TCP better verdict: back to TCP without a new A/B, and the next
-		// verdict lives twice as long.
+		// TCP better verdict: a relapse, back to TCP without a new A/B, and
+		// the next verdict lives twice as long.
+		m.relapse(s)
 		if m.switchToTCP(ctx, s, hint) != nil {
 			memory.recordVerdict(network, verdictTCPBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
 		}
 		return
 	}
-	if t.migrated != ac || now.Sub(t.migratedAt) >= m.health.verdictBase {
-		if err := ac.conn.migrate(ctx, hint); err == nil {
+	// The healthy reset waits healthyAfter from this suspicion; a move to
+	// TCP below ends the probation instead (switchToTCP).
+	m.restartProbation(s)
+	if m.mayMigrate(t, ac, now) {
+		t.migrated, t.migratedAt = ac, now
+		if err := m.migrate(ctx, ac, hint); err == nil {
 			m.migrations.Add(1)
-			t.migrated, t.migratedAt, t.remedyAt = ac, now, time.Now()
+			t.remedyAt = time.Now()
 			m.resetWindows(s)
 			return
 		}
-		// Six sockets used, or migration unsupported: TCP at once.
 	}
+	// No new source port (tried within verdictBase, no socket to spare, or
+	// migration failed or unsupported): TCP at once.
 	if !tcp || memory.activeVerdict(network, now) == verdictTCPNoBetter ||
 		!memory.startTrial(network, now, m.health.verdictBase) {
 		return
@@ -235,8 +255,9 @@ func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCa
 	t.trialTimer = time.NewTimer(m.health.trialWindow)
 }
 
-// switchToTCP brings TCP up beside QUIC and installs it as a trial. It
-// returns the TCP carrier, or nil when TCP could not be reached.
+// switchToTCP brings TCP up beside QUIC and installs it as a trial, which
+// ends a probation on QUIC as a relapse. It returns the TCP carrier, or nil
+// when TCP could not be reached.
 func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint netpath.Hint) *activeCarrier {
 	s.throttle.remedyAt = time.Now()
 	tcp, err := m.tryCarrier(ctx, CarrierTCP, m.currentEndpoint(), hint)
@@ -247,6 +268,7 @@ func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint ne
 		return nil
 	}
 	m.install(tcp, swapTrial)
+	m.relapse(s)
 	m.resetWindows(s)
 	return tcp
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 const maxUpgradeBackoff = 10 * time.Minute
@@ -121,7 +123,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		return
 	}
 	if ac.conn.kind() == CarrierHTTPS3 {
-		if err := ac.conn.migrate(ctx, m.currentHint()); err == nil {
+		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
 			m.migrations.Add(1)
 			// The throttle windows measured the stalled path.
 			m.pathChanged(s)
@@ -149,13 +151,21 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	}
 	switch ac.conn.kind() {
 	case CarrierHTTPS3, CarrierUDP:
-		if err := ac.conn.migrate(ctx, m.currentHint()); err == nil {
+		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
 			m.migrations.Add(1)
 			m.pathChanged(s)
 			return
 		}
 	}
 	m.recover(ctx)
+}
+
+// migrate moves ac to a new socket on hint's path. Every call is counted on
+// ac: on QUIC it may leave a socket open, and the connection opens at most
+// netpath.MaxPaths.
+func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
+	ac.migrateCalls++
+	return ac.conn.migrate(ctx, hint)
 }
 
 // recover races for a new carrier, keeping the current one while it lives,
@@ -242,14 +252,26 @@ func (m *carrierManager) failTunnel(err error) {
 	}
 }
 
-// relapse records that the preferred carrier failed, or QUIC looked
-// throttled, soon after a return to it: the doubled upgrade backoff then
-// stays.
+// relapse records that the preferred carrier failed soon after a return to
+// it, or that the throttle controller left QUIC for TCP: the doubled upgrade
+// backoff then stays, and the network's memory is not reset.
 func (m *carrierManager) relapse(s *supervisor) {
 	if !s.upgradedAt.IsZero() {
 		stopTimer(&s.healthyTimer)
 		s.upgradedAt = time.Time{}
 	}
+}
+
+// restartProbation starts the probation of a return to QUIC over when the
+// throttle controller acted on a suspicion without leaving QUIC: a period
+// with a suspicion is not healthy, but QUIC that a new source port cured
+// still reaches the healthy reset, healthyAfter after the last suspicion.
+func (m *carrierManager) restartProbation(s *supervisor) {
+	if s.upgradedAt.IsZero() || s.upgradedTo != CarrierHTTPS3 {
+		return
+	}
+	stopTimer(&s.healthyTimer)
+	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
 }
 
 // scheduleUpgrade arms the return to the preferred carrier: QUIC in 自动,
@@ -319,16 +341,16 @@ func (m *carrierManager) tryUpgrade(ctx context.Context, s *supervisor) {
 
 // upgraded starts the probation of a carrier the supervisor returned to.
 func (m *carrierManager) upgraded(s *supervisor, kind Carrier) {
-	m.sendSeen.Store(false)
 	s.upgradedAt, s.upgradedTo = time.Now(), kind
 	stopTimer(&s.healthyTimer)
 	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
 }
 
-// healthy ends a probation without a relapse: the upgrade backoff resets
-// and, after a return to QUIC, the network's impairment and the throttle
-// controller's verdicts there are forgotten (Chromium's reset of a broken
-// alternative service).
+// healthy ends a probation without a relapse, and on QUIC without a
+// suspicion the throttle controller acted on in its last healthyAfter: the
+// upgrade backoff resets and, after a return to QUIC, the network's
+// impairment and the throttle controller's verdicts there are forgotten
+// (Chromium's reset of a broken alternative service).
 func (m *carrierManager) healthy(s *supervisor) {
 	s.healthyTimer = nil
 	s.upgradedAt = time.Time{}
