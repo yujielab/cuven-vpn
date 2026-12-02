@@ -14,6 +14,9 @@ vendor check keeps the two in sync.
 
 ## Patches
 
+Numbers are assigned in core/REGISTRY.md, which reserves 7 to 16 for planned patches. The stream-window hook
+landed in stage 11 as 7 and was renumbered 18 in W0, because 7 was already reserved for the client TLS driver.
+
 | # | File | Change | Why |
 |---|---|---|---|
 | 1 | `datagram_queue.go` | receive queue 128 → 1024 DATAGRAM frames | a burst of datagrams faster than one scheduler slice dropped 0.3–0.8 % of a tunnel's packets (BENCH7) |
@@ -22,6 +25,8 @@ vendor check keeps the two in sync.
 | 4 | `internal/congestion/bbr/*` (new), `internal/congestion/interface.go`, `internal/ackhandler/sent_packet_handler.go`, `interface.go`, `config.go`, `connection.go` | `Config.CongestionControlBBR` selects BBRv1 instead of NewReno; the ack handler reports bytes in flight at send time and one event per ACK with what it acknowledged and declared lost (`SendAlgorithmEx`) | the BBR sender is Hysteria 2 v2.14.0's port of Chromium's BBRv1 (MIT, `internal/congestion/bbr/LICENSE-hysteria.md`), adapted to v0.66's interface, with debug output and environment variables removed. Experimental, off unless the relay is started with `-bbr`: in BENCH7 it cut queueing delay under random loss but slowed clean and rate-limited paths |
 | 5 | `internal/ackhandler/received_packet_tracker.go`, `received_packet_handler.go`, `internal/utils/connstats.go`, `connection.go` | `ConnectionStats.PacketsMissing`: the peer's 1-RTT packet numbers that a newer packet skipped and that never arrived later | the receiver's view of loss on the path from the peer. `PacketsLost` is the sender's view only, so a client never saw throttling or loss on the download direction (RESEARCH7-throttle §1.6); the carrier controller in core/wg needs both. On an emulated 1 % loss path it reads 1.1 % |
 | 6 | `connection.go` | `switchToNewPath` replaces `c.conn` under `connStateMutex`, and `LocalAddr`/`RemoteAddr` read it under the same lock (`ConnectionState` already did) | upstream data race: path migration rewrote `c.conn` on the run loop while another goroutine read it through `ConnectionState`, `LocalAddr` or `RemoteAddr`; the race detector caught it in core/wg's migration test once the carrier controller read stats right after a migration |
+| 17 | `internal/utils/log.go`, `internal/udp/conn.go`, `internal/udp/conn_oob.go`, `qlogwriter/writer.go`, `qlog/qlog_dir.go`, `cuven_log.go` (new) | every message the fork writes through the standard logger goes through `utils.Printf` or `utils.Fatalf`; `SilenceLogs()` turns all of them off for the rest of the process, and `LogsSilenced()` reports it | the gomobile frameworks send Go's standard logger to os_log; core/internal/quiet points it at io.Discard at every exported entry and also calls `SilenceLogs`, so the fork stays silent even if something points the standard logger elsewhere again (DESIGN13 H1). A process that never calls it, such as the relay, logs as upstream. The warning for an invalid `QUIC_GO_LOG_LEVEL` is printed at package initialization, before any call; Cuven never sets that variable |
+| 18 | `interface.go`, `config.go`, `connection.go` | `Config.AllowStreamWindowIncrease(conn, size)`: each stream's flow controller asks it before auto-tuning grows the stream's receive window to `size` | upstream lets every stream window grow to `MaxStreamReceiveWindow` unchecked (only the connection window has a hook). The relay raises that maximum for speed test uploads, and without the hook every connection, an unauthenticated prober's included, saw stream credit far past the 256 KiB of a relay without the speed test (core/cuventransport, `allowStreamWindowIncrease`) |
 
 ## Updating
 

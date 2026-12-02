@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log"
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go/internal/utils"
 	"github.com/quic-go/quic-go/qlogwriter/jsontext"
 )
 
@@ -152,7 +152,7 @@ func (t *FileSeq) Run() {
 					t.encodeEvent(e)
 				default:
 					if t.encodeErr != nil {
-						log.Printf("exporting qlog failed: %s\n", t.encodeErr)
+						utils.Printf("exporting qlog failed: %s\n", t.encodeErr) // Cuven: patch 17
 					}
 					return
 				}

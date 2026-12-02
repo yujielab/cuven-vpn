@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -90,7 +91,37 @@ func (l *defaultLogger) logMessage(format string, args ...any) {
 	if len(l.prefix) > 0 {
 		pre += l.prefix + " "
 	}
-	log.Printf(pre+format, args...)
+	Printf(pre+format, args...)
+}
+
+// Cuven: patch 17. Every message quic-go writes through the process's standard logger goes through Printf or
+// Fatalf, so Silence turns all of them off at once: the logger above, the UDP buffer warnings and the qlog messages.
+// A process that never calls Silence (the relay) logs exactly as upstream. The warning readLoggingEnv prints for an
+// invalid QUIC_GO_LOG_LEVEL is written at package initialization, before anything can call Silence; Cuven never
+// sets that variable.
+var silenced atomic.Bool
+
+// Silence stops every message quic-go writes through the standard logger, for the rest of the process.
+func Silence() { silenced.Store(true) }
+
+// Silenced reports whether Silence was called.
+func Silenced() bool { return silenced.Load() }
+
+// Printf is log.Printf unless Silence was called.
+func Printf(format string, args ...any) {
+	if silenced.Load() {
+		return
+	}
+	_ = log.Output(2, fmt.Sprintf(format, args...))
+}
+
+// Fatalf is log.Fatalf, without the message once Silence was called: it still ends the process.
+func Fatalf(format string, args ...any) {
+	if silenced.Load() {
+		os.Exit(1)
+	}
+	_ = log.Output(2, fmt.Sprintf(format, args...))
+	os.Exit(1)
 }
 
 func (l *defaultLogger) WithPrefix(prefix string) Logger {

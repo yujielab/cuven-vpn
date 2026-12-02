@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 
@@ -29,7 +28,7 @@ func DefaultConnectionTracer(_ context.Context, isClient bool, connID Connection
 	}
 	if _, err := os.Stat(qlogDir); os.IsNotExist(err) {
 		if err := os.MkdirAll(qlogDir, 0o755); err != nil {
-			log.Fatalf("failed to create qlog dir %s: %v", qlogDir, err)
+			utils.Fatalf("failed to create qlog dir %s: %v", qlogDir, err) // Cuven: patch 17
 		}
 	}
 	label := "server"
@@ -39,7 +38,7 @@ func DefaultConnectionTracer(_ context.Context, isClient bool, connID Connection
 	path := fmt.Sprintf("%s/%s_%s.sqlog", strings.TrimRight(qlogDir, "/"), connID, label)
 	f, err := os.Create(path)
 	if err != nil {
-		log.Printf("Failed to create qlog file %s: %s", path, err.Error())
+		utils.Printf("Failed to create qlog file %s: %s", path, err.Error()) // Cuven: patch 17
 		return nil
 	}
 	fileSeq := qlogwriter.NewConnectionFileSeq(

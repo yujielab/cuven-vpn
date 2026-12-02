@@ -2,7 +2,6 @@ package udp
 
 import (
 	"io"
-	"log"
 	"net"
 	"os"
 	"strconv"
@@ -76,7 +75,7 @@ func Wrap(pc net.PacketConn) (Conn, error) {
 				if disable, _ := strconv.ParseBool(os.Getenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING")); disable {
 					return
 				}
-				log.Printf("%s. See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.", err)
+				utils.Printf("%s. See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.", err) // Cuven: patch 17
 			})
 		}
 	}
@@ -86,7 +85,7 @@ func Wrap(pc net.PacketConn) (Conn, error) {
 				if disable, _ := strconv.ParseBool(os.Getenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING")); disable {
 					return
 				}
-				log.Printf("%s. See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.", err)
+				utils.Printf("%s. See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.", err) // Cuven: patch 17
 			})
 		}
 	}
