@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"sort"
 	"strings"
 	"sync"
 )
@@ -29,8 +30,8 @@ type experiment struct {
 	Memory string `json:"memory"`
 	// Section groups the rows: 连接, 隐私 or 诊断.
 	Section string `json:"section"`
-	// Requires lists the conditions the saved configuration must meet: "cuven" (Cuven Solomon), "smart" (智能模式).
-	// The app shows the row off and explains why while one is missing.
+	// Requires lists the conditions the saved configuration must meet (experimentNeeds…). The app shows the row off
+	// and explains why while one is missing; ExperimentalSet keeps the feature off.
 	Requires []string `json:"requires"`
 	// RelayBit is the negotiation bit the relay must grant (core/REGISTRY.md NEG bits), or -1 when the feature needs
 	// nothing from the relay.
@@ -43,6 +44,12 @@ type experiment struct {
 	// Profile is true for a feature the configuration carries in its own field (the extension passes it to the
 	// engine as a start parameter) rather than through ExperimentalSet.
 	Profile bool `json:"profile"`
+
+	// order places the row on the page (ascending).
+	order int
+	// apply points at the feature's switch: the seam its owning code fills in (see experimental_*.go). A feature is
+	// listed only once *apply is set, so the page never shows a switch that does nothing. Profile features have none.
+	apply *func(on bool)
 }
 
 // Sections of the page, in order.
@@ -52,11 +59,17 @@ const (
 	experimentSectionDiagnosis  = "诊断"
 )
 
-// Requirement keys.
+// Requirement keys, and the conditions ExperimentalSet receives.
 const (
-	experimentNeedsCuven = "cuven"
-	experimentNeedsSmart = "smart"
+	experimentNeedsCuven  = "cuven"  // Cuven Solomon (WireGuard), not Hysteria 2
+	experimentNeedsSmart  = "smart"  // 智能模式
+	experimentNeedsHTTPS3 = "https3" // Cuven Solomon over the HTTPS/3 carrier
+	experimentNeedsRawUDP = "rawudp" // Cuven Solomon over raw UDP
 )
+
+var experimentConditions = map[string]bool{
+	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
+}
 
 // experimentNoRelayBit marks a feature the relay does not take part in.
 const experimentNoRelayBit = -1
@@ -65,7 +78,8 @@ const experimentNoRelayBit = -1
 // experimentalShaping). It moved here from 隐私与流量 with decision 30.
 const experimentShaping = "shaping"
 
-// experiments is the catalogue, in page order.
+// experiments is the catalogue. Features register themselves (registerExperiment) from their own files; the page
+// lists them by order.
 var experiments = []experiment{
 	{
 		ID:          experimentShaping,
@@ -78,7 +92,19 @@ var experiments = []experiment{
 		RelayBit:    experimentNoRelayBit,
 		FailsClosed: true,
 		Profile:     true,
+		order:       10,
 	},
+}
+
+// registerExperiment adds a feature to the catalogue, from an init function.
+func registerExperiment(e experiment) {
+	experiments = append(experiments, e)
+	sort.SliceStable(experiments, func(i, j int) bool { return experiments[i].order < experiments[j].order })
+}
+
+// listed reports whether the page shows e: a profile feature, or one whose switch is wired.
+func (e experiment) listed() bool {
+	return e.Profile || (e.apply != nil && *e.apply != nil)
 }
 
 // experimentsActive holds the ids the extension set for this connection.
@@ -92,35 +118,53 @@ var (
 //	[{"id":"shaping","title":"报文大小整形","detail":"…","info":"…","memory":"…","section":"连接",
 //	  "requires":["cuven","smart"],"relayBit":-1,"failsClosed":true,"comparable":false,"profile":true}]
 //
-// It lists only features whose code is in this build.
+// It lists only features whose code is in this build and wired.
 func ExperimentalList() string {
 	quiet()
-	return marshalJSON(experiments, "[]")
+	listed := []experiment{}
+	for _, e := range experiments {
+		if e.listed() {
+			listed = append(listed, e)
+		}
+	}
+	return marshalJSON(listed, "[]")
 }
 
 // ExperimentalSet turns on, for the connection about to start, exactly the features it accepts and turns every
-// other one off. The tunnel extension calls it before the engine starts with saved, the ids (comma-separated) of the
-// saved configuration, and arm, the ids 对比测试's arm B adds to this connection only; cuven and smart describe the
-// configuration (Cuven Solomon, 智能模式). The core enforces the rules itself rather than trust the app:
-//   - unknown ids (saved by a newer app) and features carried in a field of their own are ignored, so an id can never
-//     turn on something this build does not have;
+// other one off, calling each feature's switch. The tunnel extension calls it before the engine starts, and the app
+// at launch and after each save (enrollment and the relay speed test run in the app process). saved holds the ids
+// (comma-separated) of the saved configuration; arm the ids 对比测试's arm B adds to this connection only;
+// conditions the requirement keys the configuration meets ("cuven,smart,https3"). The core enforces the rules itself
+// rather than trust the app:
+//   - unknown ids (saved by a newer app), unwired features and features carried in a field of their own are ignored,
+//     so an id can never turn on something this build does not have;
 //   - a feature whose requirements the configuration does not meet stays off;
 //   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, so an A/B arm
 //     cannot make a connection stricter or weaker than the user chose.
 //
 // It returns the ids now on, comma-separated in catalogue order.
-func ExperimentalSet(saved, arm string, cuven, smart bool) string {
+func ExperimentalSet(saved, arm, conditions string) string {
 	quiet()
 	fromSaved, fromArm := experimentIDs(saved), experimentIDs(arm)
+	met := map[string]bool{}
+	for c := range experimentIDs(conditions) {
+		if experimentConditions[c] {
+			met[c] = true
+		}
+	}
 	active := map[string]bool{}
 	var on []string
 	for _, e := range experiments {
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed)
-		if !wanted || e.Profile || !experimentMeets(e, cuven, smart) {
+		if e.Profile || !e.listed() {
 			continue
 		}
-		active[e.ID] = true
-		on = append(on, e.ID)
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed)
+		enabled := wanted && experimentMeets(e, met)
+		(*e.apply)(enabled)
+		if enabled {
+			active[e.ID] = true
+			on = append(on, e.ID)
+		}
 	}
 	experimentsMu.Lock()
 	experimentsActive = active
@@ -140,11 +184,9 @@ func experimentIDs(list string) map[string]bool {
 
 // experimentMeets reports whether the configuration meets every requirement of e. An unknown requirement is never
 // met.
-func experimentMeets(e experiment, cuven, smart bool) bool {
+func experimentMeets(e experiment, met map[string]bool) bool {
 	for _, need := range e.Requires {
-		switch {
-		case need == experimentNeedsCuven && cuven, need == experimentNeedsSmart && smart:
-		default:
+		if !met[need] {
 			return false
 		}
 	}
@@ -152,8 +194,7 @@ func experimentMeets(e experiment, cuven, smart bool) bool {
 }
 
 // experimentOn reports whether the extension turned the feature on for this connection. Code that wires an EXP
-// feature asks here (or receives the answer through the engine's start options) and keeps today's behaviour when it
-// is off.
+// feature asks here (or receives the answer through its switch) and keeps today's behaviour when it is off.
 func experimentOn(id string) bool {
 	experimentsMu.RLock()
 	defer experimentsMu.RUnlock()

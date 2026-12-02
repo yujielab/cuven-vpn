@@ -27,11 +27,17 @@ func TestExperimentalListShape(t *testing.T) {
 	if err := json.Unmarshal([]byte(ExperimentalList()), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != len(experiments) || len(list) == 0 {
-		t.Fatalf("listed %d of %d features", len(list), len(experiments))
+	listed := 0
+	for _, e := range experiments {
+		if e.listed() {
+			listed++
+		}
+	}
+	if len(list) != listed || len(list) == 0 {
+		t.Fatalf("listed %d of %d wired features", len(list), listed)
 	}
 	sections := map[string]bool{experimentSectionConnection: true, experimentSectionPrivacy: true, experimentSectionDiagnosis: true}
-	needs := map[string]bool{experimentNeedsCuven: true, experimentNeedsSmart: true}
+	needs := experimentConditions
 	seen := map[string]bool{}
 	for _, e := range list {
 		if e.ID == "" || strings.ContainsAny(e.ID, ", ") || seen[e.ID] {
@@ -77,49 +83,57 @@ func TestExperimentalSet(t *testing.T) {
 	saved := experiments
 	t.Cleanup(func() {
 		experiments = saved
-		ExperimentalSet("", "", false, false)
+		ExperimentalSet("", "", "")
 	})
+	switches := map[string]bool{}
+	seam := func(id string) *func(bool) {
+		f := func(on bool) { switches[id] = on }
+		return &f
+	}
+	var unwired func(bool)
 	experiments = append([]experiment{
-		{ID: "a", RelayBit: experimentNoRelayBit, Comparable: true},
-		{ID: "b", RelayBit: experimentNoRelayBit},
-		{ID: "strict", RelayBit: experimentNoRelayBit, FailsClosed: true},
-		{ID: "smart-only", RelayBit: experimentNoRelayBit, Requires: []string{experimentNeedsSmart}, Comparable: true},
-		{ID: "cuven-only", RelayBit: experimentNoRelayBit, Requires: []string{experimentNeedsCuven}},
-		{ID: "newer-need", RelayBit: experimentNoRelayBit, Requires: []string{"ipv6"}},
+		{ID: "a", RelayBit: experimentNoRelayBit, Comparable: true, apply: seam("a")},
+		{ID: "b", RelayBit: experimentNoRelayBit, apply: seam("b")},
+		{ID: "strict", RelayBit: experimentNoRelayBit, FailsClosed: true, apply: seam("strict")},
+		{ID: "smart-only", RelayBit: experimentNoRelayBit, Requires: []string{experimentNeedsSmart}, Comparable: true,
+			apply: seam("smart-only")},
+		{ID: "cuven-only", RelayBit: experimentNoRelayBit, Requires: []string{experimentNeedsCuven}, apply: seam("cuven-only")},
+		{ID: "newer-need", RelayBit: experimentNoRelayBit, Requires: []string{"ipv6"}, apply: seam("newer-need")},
+		{ID: "unwired", RelayBit: experimentNoRelayBit, Comparable: true, apply: &unwired},
 	}, saved...)
 
-	if got := ExperimentalSet(" b ,a,,newer-app-feature,"+experimentShaping, "", true, true); got != "a,b" {
-		t.Fatalf("on = %q, want catalogue order without unknown or profile ids", got)
+	if got := ExperimentalSet(" b ,a,,newer-app-feature,unwired,"+experimentShaping, "", "cuven,smart"); got != "a,b" {
+		t.Fatalf("on = %q, want catalogue order without unknown, unwired or profile ids", got)
 	}
-	if !experimentOn("a") || !experimentOn("b") {
+	if !experimentOn("a") || !experimentOn("b") || !switches["a"] || !switches["b"] {
 		t.Fatal("named features are off")
 	}
-	if experimentOn("newer-app-feature") || experimentOn(experimentShaping) {
-		t.Fatal("an unknown or profile-carried id was turned on")
+	if experimentOn("newer-app-feature") || experimentOn(experimentShaping) || experimentOn("unwired") {
+		t.Fatal("an unknown, unwired or profile-carried id was turned on")
 	}
-	// Each call replaces the whole set: a feature is on only for the connection it was started with.
-	if got := ExperimentalSet("b", "", false, false); got != "b" || experimentOn("a") {
-		t.Fatalf("on = %q, a still on = %v", got, experimentOn("a"))
+	if strings.Contains(ExperimentalList(), `"unwired"`) {
+		t.Fatal("an unwired feature is listed")
 	}
-	if got := ExperimentalSet("", "", true, true); got != "" || experimentOn("b") {
+	// Each call replaces the whole set and turns every switch off that it does not turn on.
+	if got := ExperimentalSet("b", "", ""); got != "b" || experimentOn("a") || switches["a"] {
+		t.Fatalf("on = %q, a still on = %v / %v", got, experimentOn("a"), switches["a"])
+	}
+	if got := ExperimentalSet("", "", "cuven,smart"); got != "" || experimentOn("b") || switches["b"] {
 		t.Fatalf("empty set left %q on", got)
 	}
-	// Requirements are enforced here, whatever the app saved.
-	for _, c := range []struct {
-		cuven, smart bool
-		want         string
-	}{
-		{false, false, ""}, {true, false, "cuven-only"}, {false, true, "smart-only"}, {true, true, "smart-only,cuven-only"},
+	// Requirements are enforced here, whatever the app saved; unknown conditions are ignored.
+	for conditions, want := range map[string]string{
+		"": "", "cuven": "cuven-only", "smart": "smart-only", "cuven,smart": "smart-only,cuven-only", "ipv6": "",
 	} {
-		if got := ExperimentalSet("smart-only,cuven-only,newer-need", "", c.cuven, c.smart); got != c.want {
-			t.Errorf("cuven=%v smart=%v: on = %q, want %q", c.cuven, c.smart, got, c.want)
+		if got := ExperimentalSet("smart-only,cuven-only,newer-need", "", conditions); got != want {
+			t.Errorf("conditions %q: on = %q, want %q", conditions, got, want)
 		}
 	}
 	// An arm adds only comparable features that never fail closed, under the same requirements.
-	if got := ExperimentalSet("", "a,b,strict,smart-only", true, false); got != "a" {
+	if got := ExperimentalSet("", "a,b,strict,smart-only", "cuven"); got != "a" {
 		t.Fatalf("arm turned on %q, want only the comparable one", got)
 	}
-	if got := ExperimentalSet("strict", "", true, true); got != "strict" {
+	if got := ExperimentalSet("strict", "", ""); got != "strict" {
 		t.Fatalf("a saved fail-closed feature is the user's choice: on = %q", got)
 	}
 }
