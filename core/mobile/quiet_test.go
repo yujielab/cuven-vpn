@@ -70,7 +70,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Bypass.Close":     func() { newBypass().Close() },
 
 		"ExperimentalList": func() { ExperimentalList() },
-		"ExperimentalSet":  func() { ExperimentalSet("", "", false, false) },
+		"ExperimentalSet":  func() { ExperimentalSet("", "", "") },
 
 		"ModulesInit":               func() { _ = ModulesInit("") },
 		"ModulesList":               func() { ModulesList() },
