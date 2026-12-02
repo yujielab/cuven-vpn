@@ -525,6 +525,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		log.Printf("device enrollment enabled for %d code(s)", len(set.enroll))
 	}
 	log.Printf("Traffic obfuscation: cover level up to %d, at most %d Mbit/s of cover in total", opts.coverMaxLevel, opts.coverMaxMbps)
+	if warning := decoyWarning(opts); warning != "" {
+		log.Print(warning)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if tcp != nil && certificates != nil {
@@ -538,6 +541,22 @@ func run(ctx context.Context, opts relayOptions) error {
 	go reloader.serveHangups(ctx, hangups)
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
+}
+
+// noDecoyWarning is logged at start by an HTTPS relay without a decoy site
+// (DESIGN14 P4a). It is only a log line: nothing on the wire changes, and the
+// Cuven-Relay header stays frozen (TestRelayHeaderFrozen in cuventransport).
+const noDecoyWarning = "warning: no decoy site is configured (-decoy-url or -decoy-dir): every request that is not an " +
+	"authorized Cuven carrier gets an empty 404 from a server that announces HTTP/3, which an active prober can tell " +
+	"apart from an ordinary website; proxy a site you control with -decoy-url or serve one with -decoy-dir"
+
+// decoyWarning returns noDecoyWarning for an HTTPS relay with neither
+// -decoy-url nor -decoy-dir, and "" otherwise. A raw UDP relay has no decoy.
+func decoyWarning(opts relayOptions) string {
+	if !opts.https3 || opts.decoyURL != "" || opts.decoyDir != "" {
+		return ""
+	}
+	return noDecoyWarning
 }
 
 // notifyReady tells systemd that the relay serves (Type=notify).
