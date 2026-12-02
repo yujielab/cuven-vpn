@@ -1,6 +1,8 @@
 package ackhandler
 
 import (
+	"time"
+
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/wire"
@@ -36,4 +38,7 @@ type SentPacketHandler interface {
 	OnLossDetectionTimeout(now monotime.Time) error
 
 	MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount)
+	// Cuven: SetCarefulResume arms patch 12 on the congestion controller, if
+	// it supports careful resume (NewReno; not BBR).
+	SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration)
 }

@@ -249,6 +249,15 @@ type Config struct {
 	// connection's run loop: it must be fast and must not block. Ignored by
 	// clients.
 	ServerHelloTap func(info *ClientInfo, hello []byte) (ServerHelloDecision, error)
+	// Cuven: CarefulResume, if set on a client, is asked once when the
+	// connection starts for the congestion window (bytes) and smoothed RTT a
+	// previous connection on the same path measured, typically the one this
+	// connection replaces (patch 12, draft-ietf-tsvwg-careful-resume). When
+	// the first RTT sample is within a factor of two of rtt, the window jumps
+	// to half of cwnd; a loss of a packet sent after the jump, before one of
+	// them is acknowledged, retreats to what was delivered since the jump.
+	// NewReno only; BBR ignores it. Ignored by servers.
+	CarefulResume func() (cwnd uint64, rtt time.Duration, ok bool)
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool

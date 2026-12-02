@@ -96,7 +96,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | landed |
 | 10 | server CRYPTO tap | X2 | landed |
 | 11 | PacketSizePolicy | X2 | landed |
-| 12 | careful resume | X2 | reserved |
+| 12 | careful resume | X2 | landed |
 | 13 | choreography (was "9b") | X2 | landed |
 | 14 | monotime pin (tag `sim` only) | X2 | landed |
 | 15 | congestion-control bypass (D15-I14; lands after 12) | WP-CC | reserved |

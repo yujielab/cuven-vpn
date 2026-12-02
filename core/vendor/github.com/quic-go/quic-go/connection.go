@@ -482,6 +482,11 @@ var newClientConnection = func(
 		s.logger,
 		s.config.CongestionControlBBR,
 	)
+	if resume := s.config.CarefulResume; resume != nil { // Cuven: patch 12
+		if cwnd, rtt, ok := resume(); ok {
+			s.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
+	}
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	params := &wire.TransportParameters{
 		InitialMaxStreamDataBidiRemote: protocol.ByteCount(s.config.InitialStreamReceiveWindow),

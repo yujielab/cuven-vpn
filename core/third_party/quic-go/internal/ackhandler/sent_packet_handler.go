@@ -106,6 +106,9 @@ type sentPacketHandler struct {
 	peerAddressValidated bool
 
 	handshakeConfirmed bool
+	// Cuven: patch 12, careful resume waiting for the handshake to be confirmed.
+	resumeCwnd protocol.ByteCount
+	resumeRTT  time.Duration
 
 	ignorePacketsBelow func(protocol.PacketNumber)
 
@@ -263,6 +266,7 @@ func (h *sentPacketHandler) DropPackets(encLevel protocol.EncryptionLevel, now m
 		// Dropping the handshake packet number space means that the handshake is confirmed,
 		// see section 4.9.2 of RFC 9001.
 		h.handshakeConfirmed = true
+		h.armCarefulResume() // Cuven: patch 12
 		h.handshakePackets = nil
 	case protocol.Encryption0RTT:
 		// This function is only called when 0-RTT is rejected,
@@ -1307,6 +1311,27 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	}
 	h.qlogRecoveryParametersSet(true)
 	h.setLossDetectionTimer(now)
+}
+
+// Cuven: SetCarefulResume arms careful resume (patch 12) when the congestion
+// controller supports it.
+// It takes effect once the handshake is confirmed: until then packet numbers
+// of three spaces mix in the controller, and the jump belongs to 1-RTT data.
+func (h *sentPacketHandler) SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration) {
+	h.resumeCwnd, h.resumeRTT = cwnd, rtt
+	if h.handshakeConfirmed {
+		h.armCarefulResume()
+	}
+}
+
+func (h *sentPacketHandler) armCarefulResume() {
+	if h.resumeRTT <= 0 {
+		return
+	}
+	if cr, ok := h.congestion.(congestion.CarefulResumer); ok {
+		cr.SetCarefulResume(h.resumeCwnd, h.resumeRTT)
+	}
+	h.resumeRTT = 0
 }
 
 // Cuven: newCongestionSender returns BBR (internal/congestion/bbr) or quic-go's
