@@ -1,0 +1,145 @@
+import SwiftUI
+
+// 隐私报告 and 追踪器拦截 (DESIGN13 §3.6, ROADMAP16 W3): the 监控 card, the report page and the 设置
+// row. They show `PrivacyReportCard` (State/PrivacyReportModel.swift) and call back for pause and
+// 放行; the controller delivers those to the extension. Shown only while `CoreFeatures.trackerShield`
+// is on, which waits for shield's core and the extension wiring.
+
+/// 监控 › 隐私报告: the count, the category line, 「暂停 10 分钟」 and the way into the page.
+struct PrivacyReportCardView: View {
+    let card: PrivacyReportCard
+    /// 「未送达，下次连接生效」 after a change the extension has not confirmed.
+    var deliveryNote: String?
+    let onPause: () -> Void
+    let onOpen: () -> Void
+
+    var body: some View {
+        CuvenCard("隐私报告", accessory: {
+            MonitorStatePill(text: pillText, tone: tone, glyph: glyph)
+        }) {
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(card.headline)
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(CuvenColor.panelText)
+                        .contentTransition(.numericText())
+                    if let line = card.categoryLine {
+                        Text(line)
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("查看按服务商的拦截次数")
+            if let hint = card.hint {
+                PanelFootnote(hint)
+            }
+            if let deliveryNote {
+                PanelFootnote(deliveryNote)
+            }
+            if card.canPause {
+                Button(action: onPause) {
+                    PanelPillLabel("暂停 10 分钟", systemImage: "pause")
+                }
+                .buttonStyle(PanelButtonStyle(kind: .grey))
+                .padding(.top, Space.xs)
+            }
+        }
+    }
+
+    private var pillText: String {
+        switch card.state {
+        case .on: "拦截中"
+        case .off: "已关闭"
+        case .paused: "已暂停"
+        case .fault: "出错"
+        case .disconnected: "未连接"
+        }
+    }
+
+    private var tone: StatusTone {
+        switch card.state {
+        case .on: .success
+        case .paused: .warning
+        case .fault: .critical
+        case .off, .disconnected: .neutral
+        }
+    }
+
+    private var glyph: GlyphState? {
+        switch card.state {
+        case .on: .done
+        case .paused: .paused
+        case .fault: .failed
+        case .off, .disconnected: nil
+        }
+    }
+}
+
+/// The report page: services by blocks with 放行, then the checks and the limits.
+struct PrivacyReportView: View {
+    let card: PrivacyReportCard
+    /// Lets a service through (or blocks it again); remembered unless in 高安全模式.
+    let onAllow: (_ service: Int, _ allowed: Bool) -> Void
+
+    private static let limits = "次数只保存在隧道扩展的内存里，断开即清零，不记录你访问的域名。次数是被重置的连接和被拒绝的查询："
+        + "应用重试会多计，系统缓存会少计；它不是“被阻止的追踪器数量”，零次也不代表没有追踪。应用无法知道请求来自哪个 App。"
+
+    var body: some View {
+        PanelPage("隐私报告", description: card.headline) {
+            EmptyView()
+        } content: {
+            if !card.services.isEmpty {
+                PanelSection("服务商", footnote: card.remembersAllowed
+                             ? "放行会被记住，约一分钟内生效。"
+                             : "高安全模式下，放行只对本次连接有效。") {
+                    PanelCard {
+                        ForEach(card.services, id: \.id) { service in
+                            PanelToggleRow(
+                                service.name,
+                                description: "\(service.category) · \(service.blocked) 次",
+                                isOn: Binding(get: { service.allowed }, set: { onAllow(service.id, $0) })
+                            )
+                            .accessibilityLabel("放行 \(service.name)")
+                        }
+                    }
+                }
+            }
+            PanelSection("核对", footnote: Self.limits) {
+                PanelCard {
+                    PanelRow(PanelRowText(title: "系统 DNS 经本机解析")) {
+                        PanelValueText(card.dnsPathValue)
+                    }
+                    if let line = card.coverageLine {
+                        PanelRow(PanelRowText(title: line))
+                    }
+                    if let line = card.uncheckedLine {
+                        PanelRow(PanelRowText(title: line))
+                    }
+                    if let line = card.ownDNSLine {
+                        PanelRow(PanelRowText(title: line))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 设置 › 隐私与流量 › 追踪器拦截: one switch (DESIGN13 §3.6); its EXP companions live on 实验性功能.
+struct TrackerShieldRow: View {
+    @Binding var isOn: Bool
+    var lock: PanelRowLock = .none
+
+    static let info = "开启后，VPN 连接期间按名称拦截名单内的第三方广告、统计、归因和指纹服务器，并把系统 DNS 加密后经隧道发出，全部在本机完成。"
+        + "它看不到 HTTPS 的内容，拦不住网站或应用经自己的服务器进行的追踪；使用 ECH、固定 IP 或名单之外的服务器的连接不会被拦截。VPN 断开后不再生效。"
+
+    var body: some View {
+        PanelToggleRow("追踪器拦截", description: "拦截名单内的广告、统计、归因和指纹服务器", info: Self.info,
+                       isOn: $isOn, lock: lock)
+    }
+}
