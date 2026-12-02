@@ -17,19 +17,27 @@ type perfThrottleCell struct {
 }
 
 // perfThrottleCells polices the UDP carrier to 2 Mbit/s with an 8 KiB bucket
-// in both directions while TCP passes at 50 Mbit/s, and the same 40 ms path
-// without the policer, both in 自动 (Config.Carriers nil-equivalent).
+// in both directions while TCP passes at 50 Mbit/s, the same 40 ms path
+// without the policer, and a path that is not throttled but bloated: UDP and
+// TCP both behind 20 Mbit/s, UDP with a 250 ms queue (a loaded LTE cell or a
+// DSL uplink), where the controller must not move QUIC to a new source port
+// and runs at most one TCP A/B per verdict; all in 自动 (Config.Carriers
+// nil-equivalent).
 func perfThrottleCells() []perfThrottleCell {
 	const rtt = 40 * time.Millisecond
 	policed := perfImpair{delay: rtt / 2, rate: 2_000_000, burst: 8 << 10}
 	tcp := perfImpair{delay: rtt / 2, rate: 50_000_000}
 	open := perfImpair{delay: rtt / 2}
+	bloat := perfImpair{delay: rtt / 2, rate: 20_000_000, queue: 250 * time.Millisecond}
+	bloatTCP := perfImpair{delay: rtt / 2, rate: 20_000_000}
 	auto := []Carrier{CarrierHTTPS3, CarrierTCP}
 	cells := []perfThrottleCell{
 		{"udp-policed-2mbit", perfPath{carrier: CarrierHTTPS3, carriers: auto, impaired: true,
 			up: policed, down: policed, tcpUp: &tcp, tcpDown: &tcp}},
 		{"clean", perfPath{carrier: CarrierHTTPS3, carriers: auto, impaired: true,
 			up: open, down: open, tcpUp: &tcp, tcpDown: &tcp}},
+		{"bloat-20mbit-250ms", perfPath{carrier: CarrierHTTPS3, carriers: auto, impaired: true,
+			up: bloat, down: bloat, tcpUp: &bloatTCP, tcpDown: &bloatTCP}},
 	}
 	list := os.Getenv("CUVEN_PERF_CELLS")
 	if list == "" {

@@ -11,18 +11,25 @@ import (
 // when it looks throttled, tries remedies cheapest first, each measured
 // against the windows before it (RESEARCH7-throttle §3.3):
 //
-//  1. a new source port (QUIC migration to a fresh socket), tried at most
-//     once per carrier per health.verdictBase, and never into the last of
-//     the connection's netpath.MaxPaths sockets, which stays for a network
-//     change;
+//  1. a new source port (QUIC migration to a fresh socket), only when a
+//     suspect window lost packets, tried at most once per carrier per
+//     health.verdictBase, and never into the last of the connection's
+//     netpath.MaxPaths sockets, which stays for a network change;
 //  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
-//     and stays only if it moved at least trialGain times QUIC's rate.
+//     and stays only if it moved at least trialGain times QUIC's rate; a
+//     trial below assessMinPackets packets records no verdict.
+//
+// A suspicion from RTT inflation alone skips remedy 1: a new 5-tuple cures a
+// per-flow policer, which shows as loss, but not a standing queue (a shaper,
+// or an ordinary bloated LTE or DSL link under a bulk transfer), and the
+// migration itself resets the congestion controller at both ends.
 //
 // Its verdicts live in carrierMemory, per network (netpath.Hint.Key), in
 // memory only; nothing is persisted or logged.
 const (
 	// assessMinPackets is how many packets a window needs in a direction
-	// before its loss ratio counts.
+	// before its loss ratio counts, and how many packets, sent and received,
+	// a TCP A/B needs before it records a verdict.
 	assessMinPackets = 300
 	// suspectLoss is the loss ratio, in either direction, of a suspect
 	// window: a policer shows 1–3 %, random loss of a few percent already
@@ -47,6 +54,9 @@ const (
 // assessment is one closed window.
 type assessment struct {
 	suspect bool
+	// loss is set when the window is suspect for its loss, in either
+	// direction, and not only for its RTT.
+	loss bool
 	// rate is the bytes per second on the wire, both directions.
 	rate float64
 }
@@ -95,6 +105,16 @@ func (t *throttleState) suspicion() bool {
 	return suspect >= suspectWindows
 }
 
+// lossy reports whether a kept window is suspect for its loss.
+func (t *throttleState) lossy() bool {
+	for _, w := range t.windows[:t.count] {
+		if w.loss {
+			return true
+		}
+	}
+	return false
+}
+
 // suspectRate is the mean rate of the suspect windows.
 func (t *throttleState) suspectRate() float64 {
 	var sum float64
@@ -140,7 +160,8 @@ func assess(kind Carrier, before, after carrierStats, elapsed time.Duration) ass
 	downLoss := received >= assessMinPackets && float64(missing) >= suspectLoss*float64(received+missing)
 	shaped := sent+received >= assessMinPackets && after.minRTT > 0 &&
 		after.srtt >= max(2*after.minRTT, after.minRTT+shapedDelay)
-	a.suspect = upLoss || downLoss || shaped
+	a.loss = upLoss || downLoss
+	a.suspect = a.loss || shaped
 	return a
 }
 
@@ -216,9 +237,10 @@ func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCa
 	hint := m.currentHint()
 	network := hint.Key()
 	memory := &m.caches.memory
-	probation := !s.upgradedAt.IsZero() && s.upgradedTo == CarrierHTTPS3
+	// A probation belongs to the network it began on (upgradedOn).
+	probation := !s.upgradedAt.IsZero() && s.upgradedTo == CarrierHTTPS3 && s.upgradedOn == network
 	tcp := m.tcpRemedy(now)
-	if kind, _ := memory.lastVerdict(network); probation && tcp && kind == verdictTCPBetter {
+	if kind, _ := memory.lastVerdict(s.upgradedOn); probation && tcp && kind == verdictTCPBetter {
 		// QUIC looks throttled again soon after the upgrade that followed a
 		// TCP better verdict: a relapse, back to TCP without a new A/B, and
 		// the next verdict lives twice as long.
@@ -228,10 +250,20 @@ func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCa
 		}
 		return
 	}
+	if tcp && memory.activeVerdict(network, now) == verdictTCPBetter {
+		// The network's TCP better verdict is in force, yet the tunnel is on
+		// QUIC (it reached the network by a migration, for example): back
+		// to TCP without a new source port or an A/B, and nothing new is
+		// recorded.
+		m.switchToTCP(ctx, s, hint)
+		return
+	}
 	// The healthy reset waits healthyAfter from this suspicion; a move to
 	// TCP below ends the probation instead (switchToTCP).
 	m.restartProbation(s)
-	if m.mayMigrate(t, ac, now) {
+	// A new source port only for loss: RTT inflation alone is a queue, which
+	// a new 5-tuple does not drain.
+	if t.lossy() && m.mayMigrate(t, ac, now) {
 		t.migrated, t.migratedAt = ac, now
 		if err := m.migrate(ctx, ac, hint); err == nil {
 			m.migrations.Add(1)
@@ -240,8 +272,8 @@ func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCa
 			return
 		}
 	}
-	// No new source port (tried within verdictBase, no socket to spare, or
-	// migration failed or unsupported): TCP at once.
+	// No new source port (no loss, tried within verdictBase, no socket to
+	// spare, or migration failed or unsupported): TCP at once.
 	if !tcp || memory.activeVerdict(network, now) == verdictTCPNoBetter ||
 		!memory.startTrial(network, now, m.health.verdictBase) {
 		return
@@ -278,7 +310,10 @@ func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint ne
 // network gets a TCP better verdict, which marks it impaired until it
 // expires. Otherwise the tunnel returns to QUIC and the network gets a TCP
 // no better verdict; if QUIC cannot be reached, TCP stays without a verdict.
-// A trial whose TCP carrier was replaced meanwhile records nothing.
+// A trial below assessMinPackets packets, sent and received, measured the
+// demand of the apps rather than TCP's capacity: the tunnel returns to QUIC
+// and nothing is recorded. A trial whose TCP carrier was replaced meanwhile
+// records nothing.
 func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	t := &s.throttle
 	t.trialTimer = nil
@@ -289,9 +324,11 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 		return
 	}
 	now := time.Now()
-	rate := assess(CarrierTCP, trial.base, ac.conn.stats(), now.Sub(trial.start)).rate
+	stats := ac.conn.stats()
+	rate := assess(CarrierTCP, trial.base, stats, now.Sub(trial.start)).rate
+	measured := delta(stats.packetsSent, trial.base.packetsSent)+delta(stats.packetsReceived, trial.base.packetsReceived) >= assessMinPackets
 	memory := &m.caches.memory
-	if rate >= trialGain*trial.baseline {
+	if measured && rate >= trialGain*trial.baseline {
 		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
 		return
 	}
@@ -300,7 +337,9 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 		return
 	}
 	m.install(quic, swapUpgrade)
-	memory.recordVerdict(trial.network, verdictTCPNoBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+	if measured {
+		memory.recordVerdict(trial.network, verdictTCPNoBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+	}
 	t.remedyAt = time.Now()
 	m.upgraded(s, CarrierHTTPS3)
 }

@@ -24,10 +24,13 @@ type supervisor struct {
 	upgradeTimer   *time.Timer
 	upgradeBackoff time.Duration
 	// healthyTimer ends the probation after a return to the preferred
-	// carrier, which began at upgradedAt with that carrier.
+	// carrier, which began at upgradedAt with that carrier on the network
+	// upgradedOn (netpath.Hint.Key). The probation belongs to that network:
+	// a move to another one ends it without the healthy reset.
 	healthyTimer *time.Timer
 	upgradedAt   time.Time
 	upgradedTo   Carrier
+	upgradedOn   string
 
 	throttle throttleState
 }
@@ -139,21 +142,42 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	m.recover(ctx)
 }
 
-// handleNetwork moves the carrier to the path NetworkChanged reported.
+// handleNetwork moves the carrier to the path NetworkChanged reported. The
+// upgrade backoff was evidence about the old network, so it starts over, and
+// a probation that began on another network ends without the healthy reset.
+//
+// QUIC migrates to the new path, except in 自动 onto a network whose TCP
+// better verdict is in force: the race then starts TCP there (connect),
+// keeping QUIC until TCP is installed and falling back to QUIC if TCP fails.
+// In 优先 TCP on QUIC, TCP is tried on the new network right after the
+// migration; a failure backs off from upgradeAfter.
 func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
+	stopTimer(&s.upgradeTimer)
+	s.upgradeBackoff = m.health.upgradeAfter
 	if !m.pathUsable() {
 		return
+	}
+	hint := m.currentHint()
+	if s.upgradedOn != hint.Key() {
+		m.endProbation(s)
 	}
 	ac := m.current.Load()
 	if ac == nil {
 		m.recover(ctx)
 		return
 	}
-	switch ac.conn.kind() {
-	case CarrierHTTPS3, CarrierUDP:
-		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
+	now := time.Now()
+	switch kind := ac.conn.kind(); {
+	case kind == CarrierHTTPS3 && m.tcpRemedy(now) &&
+		m.caches.memory.activeVerdict(hint.Key(), now) == verdictTCPBetter:
+		m.pathChanged(s)
+	case kind == CarrierHTTPS3 || kind == CarrierUDP:
+		if err := m.migrate(ctx, ac, hint); err == nil {
 			m.migrations.Add(1)
 			m.pathChanged(s)
+			if want := m.preferredCarrier(now); s.throttle.trial == nil && m.returnable(kind, want) {
+				m.upgradeTo(ctx, s, want, hint)
+			}
 			return
 		}
 	}
@@ -255,7 +279,10 @@ func (m *carrierManager) failTunnel(err error) {
 // relapse records that the preferred carrier failed soon after a return to
 // it, or that the throttle controller left QUIC for TCP: the doubled upgrade
 // backoff then stays, and the network's memory is not reset.
-func (m *carrierManager) relapse(s *supervisor) {
+func (m *carrierManager) relapse(s *supervisor) { m.endProbation(s) }
+
+// endProbation ends a probation, if any, without the healthy reset.
+func (m *carrierManager) endProbation(s *supervisor) {
 	if !s.upgradedAt.IsZero() {
 		stopTimer(&s.healthyTimer)
 		s.upgradedAt = time.Time{}
@@ -328,6 +355,12 @@ func (m *carrierManager) tryUpgrade(ctx context.Context, s *supervisor) {
 		}
 	}
 	s.upgradeBackoff = min(2*s.upgradeBackoff, maxUpgradeBackoff)
+	m.upgradeTo(ctx, s, want, hint)
+}
+
+// upgradeTo runs both phases of want beside the current carrier on hint's
+// path and swaps to it on success.
+func (m *carrierManager) upgradeTo(ctx context.Context, s *supervisor, want Carrier, hint netpath.Hint) {
 	next, err := m.tryCarrier(ctx, want, m.currentEndpoint(), hint)
 	if err != nil {
 		if want == CarrierTCP && rejectedOrSilent(err) {
@@ -339,25 +372,28 @@ func (m *carrierManager) tryUpgrade(ctx context.Context, s *supervisor) {
 	m.upgraded(s, want)
 }
 
-// upgraded starts the probation of a carrier the supervisor returned to.
+// upgraded starts the probation of a carrier the supervisor returned to, on
+// the current network.
 func (m *carrierManager) upgraded(s *supervisor, kind Carrier) {
-	s.upgradedAt, s.upgradedTo = time.Now(), kind
+	s.upgradedAt, s.upgradedTo, s.upgradedOn = time.Now(), kind, m.currentHint().Key()
 	stopTimer(&s.healthyTimer)
 	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
 }
 
 // healthy ends a probation without a relapse, and on QUIC without a
 // suspicion the throttle controller acted on in its last healthyAfter: the
-// upgrade backoff resets and, after a return to QUIC, the network's
-// impairment and the throttle controller's verdicts there are forgotten
-// (Chromium's reset of a broken alternative service).
+// upgrade backoff resets and, after a return to QUIC, the impairment and the
+// throttle controller's verdicts of the network the probation began on are
+// forgotten (Chromium's reset of a broken alternative service). That is only
+// done while the tunnel is still on that network: a move that bypassed
+// handleNetwork (during a reconnect) must not credit one network with QUIC
+// time spent partly on another.
 func (m *carrierManager) healthy(s *supervisor) {
 	s.healthyTimer = nil
 	s.upgradedAt = time.Time{}
 	s.upgradeBackoff = m.health.upgradeAfter
-	if s.upgradedTo == CarrierHTTPS3 {
-		network := m.currentHint().Key()
-		m.caches.memory.setImpaired(network, false)
-		m.caches.memory.clearVerdicts(network)
+	if s.upgradedTo == CarrierHTTPS3 && m.currentHint().Key() == s.upgradedOn {
+		m.caches.memory.setImpaired(s.upgradedOn, false)
+		m.caches.memory.clearVerdicts(s.upgradedOn)
 	}
 }
