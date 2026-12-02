@@ -22,6 +22,8 @@ struct SettingsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
+    /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
+    @SceneRedaction private var redaction
 
     @State private var included = PanelDisclosureState()
     @State private var selectionHaptics = 0
@@ -51,7 +53,7 @@ struct SettingsView: View {
 
     /// 「CUVEN SOLOMON · 东京」: whose settings these are, or the page's name before a scan.
     private var eyebrow: String {
-        "Cuven Solomon · " + (vpn.server.map(\.displayName) ?? "设置")
+        "Cuven Solomon · " + (vpn.server.map { redaction.serverName($0.displayName) } ?? "设置")
     }
 
     /// How the VPN rows' controls behave now.
