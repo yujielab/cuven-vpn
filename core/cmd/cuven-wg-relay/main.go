@@ -502,6 +502,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		reloader.router = router
 		https3.Routes = router
 	}
+	https3.Routes = config.Negotiation.WrapRoutes(ring, https3.Routes)
 	udpPort := conn.LocalAddr().(*net.UDPAddr).Port
 	var tcp net.Listener
 	if opts.tcpDecoy {
