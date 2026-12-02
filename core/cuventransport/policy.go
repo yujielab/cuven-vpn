@@ -35,10 +35,24 @@ func DefaultSizePolicy() SizePolicy {
 }
 
 func (bucketPolicy) TargetSize(_ Direction, _ Kind, minWire, maxWire int) int {
+	return BucketSize(randomUint64(), minWire, maxWire)
+}
+
+// WireBuckets returns a copy of the envelope lengths the default policy pads
+// to, in ascending order.
+func WireBuckets() []int { return append([]int(nil), wireBuckets[:]...) }
+
+// BucketSize is the default policy's draw for one uniformly random 64-bit
+// word: the smallest bucket in [minWire, maxWire], or with probability 1/4
+// (random&3 == 0) the next larger bucket when it also fits; when no bucket
+// fits, minWire plus (random>>2) modulo min(32, maxWire-minWire)+1 bytes. It
+// returns minWire when maxWire <= minWire. The provable size channel
+// (core/shaping/channel) draws this first and post-processes the result, so
+// its exact distribution is part of that channel's guarantee.
+func BucketSize(random uint64, minWire, maxWire int) int {
 	if maxWire <= minWire {
 		return minWire
 	}
-	random := randomUint64()
 	for i, bucket := range wireBuckets {
 		if bucket < minWire {
 			continue
