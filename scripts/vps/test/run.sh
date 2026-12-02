@@ -834,7 +834,8 @@ test_tuning() {
 }
 
 # Values above the targets are never lowered, a qdisc someone chose stays,
-# and built-in BBR needs no module file.
+# and built-in BBR needs no module file. Values that already equal the
+# targets are written too, so that they survive a reboot.
 test_tuning_raise_only() {
     new_env tuning-raise-only
     fake_sysctl net.core.rmem_max 67108864
@@ -848,11 +849,56 @@ test_tuning_raise_only() {
     fake_sysctl net.core.default_qdisc cake
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     local file=$root/etc/sysctl.d/99-cuven.conf
-    expect_no_grep 'rmem|wmem_max|slow_start|congestion|qdisc' "$file"
-    expect_lines "$file" 'net.ipv4.tcp_wmem = 8192 65536 16777216'
+    expect_no_grep 'rmem|qdisc' "$file"
+    expect_lines "$file" 'net.core.wmem_max = 16777216' 'net.ipv4.tcp_wmem = 8192 65536 16777216' \
+        'net.ipv4.tcp_slow_start_after_idle = 0' 'net.ipv4.tcp_allowed_congestion_control = reno bbr'
     expect_no_grep '^modprobe' "$STUB_LOG"
     [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "a module file for built-in BBR"
     expect_grep "BBR for the relay's TCP port \(other programs keep bbr\)" "$env/err"
+}
+
+# cuvenctl uninstall removes the files but the kernel keeps their values until
+# the next reboot. Installing again before that writes the same files: values
+# that equal the targets must not read as the host's own, or the next reboot
+# would lose them while the summary says they apply.
+test_tuning_after_uninstall() {
+    new_env tuning-after-uninstall
+    stock_kernel
+    export STUB_BBR=module
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf
+    cp "$file" "$env/sysctl.first"
+    cp "$modules" "$env/modules.first"
+    expect_status 0 ctl uninstall --yes
+    [[ ! -e $file && ! -e $modules ]] || fail "uninstall left the tuning files"
+    expect_eq "$(cat "$root/proc/sys/net/core/rmem_max")" 16777216 "rmem_max after uninstall"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    cmp -s "$file" "$env/sysctl.first" ||
+        fail "installing after uninstall wrote a different $file:" "$(diff "$env/sysctl.first" "$file" || true)"
+    cmp -s "$modules" "$env/modules.first" ||
+        fail "installing after uninstall wrote a different $modules:" "$(diff "$env/modules.first" "$modules" || true)"
+    expect_grep "Network tuning .*: socket buffer limits of at least 16 MiB, no TCP slow start after idle, BBR for the relay's TCP port \(other programs keep cubic\)\.$" \
+        "$env/err"
+}
+
+# The allowed list is written whole and the kernel refuses all of it at boot
+# when one of its algorithms is missing, so every listed algorithm that is a
+# loadable module is loaded at boot too; built-in ones need nothing.
+test_tuning_module_algorithms() {
+    new_env tuning-module-algorithms
+    stock_kernel
+    export STUB_BBR=module
+    # htcp: a module someone loaded and allowed at runtime only. cubic is
+    # built in; its parameters still show under /sys/module.
+    fake_sysctl net.ipv4.tcp_available_congestion_control 'reno cubic htcp'
+    fake_sysctl net.ipv4.tcp_allowed_congestion_control 'reno cubic htcp'
+    mkdir -p "$root/sys/module/tcp_htcp" "$root/sys/module/tcp_cubic/parameters"
+    echo live >"$root/sys/module/tcp_htcp/initstate"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf
+    expect_lines "$file" 'net.ipv4.tcp_allowed_congestion_control = reno cubic htcp bbr'
+    expect_eq "$(grep -v '^#' "$modules" | tr '\n' ' ')" 'tcp_htcp tcp_bbr ' "modules loaded at boot"
+    expect_mode "$modules" 644
 }
 
 # Without BBR the rest still applies, and a module file of an earlier run
@@ -1376,8 +1422,8 @@ tests=(
     test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
-    test_tuning test_tuning_raise_only test_tuning_without_bbr test_quic_bbr
-    test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
+    test_tuning_without_bbr test_quic_bbr test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

@@ -110,7 +110,7 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 - 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven` 和 `/etc/wireguard` 可写，20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
 - `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem` 和设置文件 `cuven.conf`。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
 - 多文件改动按事务进行：先把要改的文件备份到 `/etc/cuven/.txn`（WireGuard 配置备份到 `/etc/wireguard/.cuven-txn`，服务器私钥不离开该目录），写入清单后才改文件，完成后删除备份。改到一半断电或崩溃时，下一次 `cuvenctl` 命令、登记请求或开机时 `wg-quick@wg-cuven` 的 `ExecStartPre=-cuven-wg-relay -enroll-admin recover`（drop-in `/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf`）会恢复原状；恢复失败也不会阻止 WireGuard 启动。
-- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，以及「网络调优」中的设置；内核的 BBR 是模块时另写 `/etc/modules-load.d/cuven.conf`，开机时先加载它。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
+- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，以及「网络调优」中的设置；允许的拥塞控制算法（如 BBR）是内核模块时另写 `/etc/modules-load.d/cuven.conf`，开机时先加载它们。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
 
 对外只需开放 UDP 和 TCP 443（或 `--port`），TCP 承载伪装站点和 Let's Encrypt 验证。ufw 或 firewalld 启用时，脚本放行这两个端口，更换端口时关闭旧端口（firewalld 尽力而为）。WireGuard 的 UDP 51820 只接受本机中继经环回发来的报文，其他来源一律丢弃（IPv4 和 IPv6）。`wg-cuven` 启动时把转发和 NAT 规则写入 iptables 链 CUVEN-INPUT、CUVEN-FORWARD 和 CUVEN-POSTROUTING：客户端可以访问互联网，但不能互访，也不能访问 169.254.0.0/16（云元数据地址），外部只有回包能到达客户端。
 
@@ -147,13 +147,13 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 
 TCP 备用通道的下载由服务器内核的 TCP 发送，上传受中继的 HTTP/2 窗口限制。安装脚本每次运行都做以下调整，并尽量不改变服务器上其他程序的行为：
 
-- BBR：中继在自己的 TCP 端口上选用 BBR（套接字选项 `TCP_CONGESTION`，接受的连接沿用它），其他程序仍用系统默认的拥塞控制（通常是 CUBIC）。在丢包的长距离线路上 CUBIC 会把速率降得很低，BBR 不会。中继以普通用户运行，只能选用 `net.ipv4.tcp_allowed_congestion_control` 列出的算法，所以脚本把 `bbr` 加进这个列表：只是允许选用，不改默认值。BBR 是内核模块时脚本加载它，并写入 `/etc/modules-load.d/cuven.conf`，开机时在应用 sysctl 之前加载。默认队列规则是发行版默认的 `pfifo_fast` 或 `fq_codel` 时改为 `fq`，由它控制 BBR 的发送节奏；它只对之后建立的网卡生效，也就是下次开机起，在此之前 Linux 4.13 及以上的内核由 TCP 自己控制节奏。其他队列规则保持不变。内核没有 BBR 时中继照常使用系统默认值，中继启动时在日志中记录 TCP 端口实际使用的拥塞控制。
+- BBR：中继在自己的 TCP 端口上选用 BBR（套接字选项 `TCP_CONGESTION`，接受的连接沿用它），其他程序仍用系统默认的拥塞控制（通常是 CUBIC）。在丢包的长距离线路上 CUBIC 会把速率降得很低，BBR 不会。中继以普通用户运行，只能选用 `net.ipv4.tcp_allowed_congestion_control` 列出的算法，所以脚本把 `bbr` 加进这个列表：只是允许选用，不改默认值。这个设置是整个列表，脚本写入的是服务器当前允许的全部算法加上 `bbr`；以后在别处修改这个列表时请再运行一次脚本，否则开机时以 `99-cuven.conf` 为准。BBR 是内核模块时脚本加载它；列表中的算法凡是内核模块（包括 BBR）都写入 `/etc/modules-load.d/cuven.conf`，开机时在应用 sysctl 之前加载，因为缺少其中任何一个，内核都会拒绝整个列表。默认队列规则是发行版默认的 `pfifo_fast` 或 `fq_codel` 时改为 `fq`，由它控制 BBR 的发送节奏；它只对之后建立的网卡生效，也就是下次开机起，在此之前 Linux 4.13 及以上的内核由 TCP 自己控制节奏。其他队列规则保持不变。内核没有 BBR 时中继照常使用系统默认值，中继启动时在日志中记录 TCP 端口实际使用的拥塞控制。
 - 缓冲区上限：`net.core.rmem_max`、`net.core.wmem_max` 以及 `net.ipv4.tcp_rmem`、`net.ipv4.tcp_wmem` 的最大值提高到 16 MiB，足够 TCP 在 300 毫秒往返时达到约 100 Mbit/s，也满足 QUIC 要求的 7 MiB UDP 缓冲区。只提高不降低：服务器原有的值更大时保持不变。
 - `net.ipv4.tcp_slow_start_after_idle = 0`：TCP 备用通道停顿片刻后不必从慢启动重新开始。
 - HTTP/2 窗口：中继和客户端为 TCP 备用通道的每条流和每个连接各给 8 MiB 流量控制窗口。原来中继用 Go 的默认值 1 MiB，上传在 200 毫秒往返时最多约 42 Mbit/s；8 MiB 在 300 毫秒往返时约 224 Mbit/s。窗口同时限制一个连接最多积压多少未读数据（iOS 扩展的内存有限，中继最多有 512 个 TCP 连接）。窗口由 SETTINGS 和 WINDOW_UPDATE 协商，新旧客户端和中继可以任意搭配，旧的一端按原来的窗口。
 - 不改的：系统默认的拥塞控制；`TCP_NOTSENT_LOWAT`，中继已为自己的连接设为 16 KiB，未发出的数据留在中继的队列里，由中继决定先发数据还是掩护流量。中继按 cgroup 的 CPU 限额决定并行线程数（Go 1.25 起的默认行为），容器 VPS 无需设置 `GOMAXPROCS`。
 
-已经由脚本写过的值在再次运行时保留。安装结束时的摘要说明哪些设置已生效；容器等内核设置只读的环境中脚本给出警告并继续，中继使用系统原有的设置。查看：`sysctl net.ipv4.tcp_allowed_congestion_control net.core.default_qdisc`，以及 `ss -ti 'sport = :443'` 中各连接显示的 `bbr`。撤销：删除 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`（`cuvenctl uninstall` 会删除它们）后重启服务器，已生效的值在重启前保持。再次运行脚本会重新写入这两个文件。
+内核当前已经是目标值时脚本也照样写入（例如 `cuvenctl uninstall` 后未重启就重新安装，内核里还是上次的值），重启后不会丢失；这不会降低任何值。安装结束时的摘要说明哪些设置已生效；容器等内核设置只读的环境中脚本给出警告并继续，中继使用系统原有的设置。查看：`sysctl net.ipv4.tcp_allowed_congestion_control net.core.default_qdisc`，以及 `ss -ti 'sport = :443'` 中各连接显示的 `bbr`。撤销：删除 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`（`cuvenctl uninstall` 会删除它们）后重启服务器，已生效的值在重启前保持。再次运行脚本会重新写入这两个文件。
 
 QUIC 载体默认仍用 NewReno，`--quic-bbr` 是实验选项（见上表）。
 

@@ -756,18 +756,13 @@ sysctl_value() {
     printf '%s\n' "${fields[*]}"
 }
 
-# previous_setting succeeds when the existing $SYSCTL_FILE sets a key. The
-# host then shows the value an earlier run set, which a re-run must keep.
-previous_setting() {
-    [[ -f $SYSCTL_FILE ]] &&
-        awk -v key="$1" '$1 == key && $2 == "=" { found = 1 } END { exit !found }' "$SYSCTL_FILE"
-}
-
 # raise_setting prints "KEY = VALUE" with the last field of KEY raised to
-# TARGET when the host's is lower, or equal because an earlier run set it. It
-# never lowers a value: a host with more keeps its own. The other fields of
-# a triple (tcp_rmem: min default max) keep the host's values; an unreadable
-# triple is left alone, an unreadable single value is raised.
+# TARGET when the host's is lower or equal. An equal value is written too: it
+# may be one Cuven set at runtime, by an earlier run or before cuvenctl
+# uninstall removed its file, and only the file brings it back after a
+# reboot. It never lowers a value: a host with more keeps its own. The other
+# fields of a triple (tcp_rmem: min default max) keep the host's values; an
+# unreadable triple is left alone, an unreadable single value is raised.
 raise_setting() {
     local key=$1 target=$2 value fields=() last
     value=$(sysctl_value "$key") || value=''
@@ -778,7 +773,7 @@ raise_setting() {
     fi
     last=${fields[${#fields[@]} - 1]}
     [[ $last =~ ^[0-9]+$ ]] || return 0
-    if ((last < target)) || { ((last == target)) && previous_setting "$key"; }; then
+    if ((last <= target)); then
         fields[${#fields[@]} - 1]=$target
         printf '%s = %s\n' "$key" "${fields[*]}"
     fi
@@ -786,6 +781,21 @@ raise_setting() {
 
 # has_word succeeds when the space-separated list $1 contains the word $2.
 has_word() { [[ " $1 " == *" $2 "* ]]; }
+
+# congestion_modules prints the module of every congestion control in the
+# space-separated list $1 that is a loadable module (tcp_NAME with an
+# initstate under /sys/module); built-in ones need none. The kernel refuses
+# a whole tcp_allowed_congestion_control list when one name in it is not
+# loaded, and it does not load modules for the list.
+congestion_modules() {
+    local names=() name
+    read -r -a names <<<"$1"
+    for name in "${names[@]}"; do
+        if [[ $name =~ ^[A-Za-z0-9_]+$ && -e $SYS_MODULES/tcp_$name/initstate ]]; then
+            printf 'tcp_%s\n' "$name"
+        fi
+    done
+}
 
 # setup_sysctl writes $SYSCTL_FILE: forwarding for wg-cuven, and tuning for
 # the relay that other programs on the server barely notice. The relay sets
@@ -795,43 +805,42 @@ has_word() { [[ " $1 " == *" $2 "* ]]; }
 # too. TCP_NOTSENT_LOWAT is left alone: the relay sets 16 KiB on its own
 # connections. Where /proc/sys is read-only, as in containers, it warns and
 # continues. TUNING describes the result for the summary.
+#
+# Every setting goes into the file even when the kernel already has its value:
+# the kernel may have it only at runtime (cuvenctl uninstall leaves the values
+# until the next reboot), and only the file keeps it after a reboot. None of
+# this lowers a value or replaces a setting someone chose.
 setup_sysctl() {
-    local accept_ra='' buffers='' slow_start=0 allowed='' qdisc default_cc bbr=0 module=0 fq=0 applied=1
+    local accept_ra='' buffers='' allowed='' modules='' qdisc default_cc bbr=0 fq=0 applied=1
     if ((IPV6)) && [[ -n $EGRESS6 ]]; then
         # A path, not a dotted name: interface names can contain dots.
         accept_ra=$(cat "$PROC_SYS/net/ipv6/conf/$EGRESS6/accept_ra" 2>/dev/null || true)
     fi
-    # Every decision reads the previous file, so all are made before it is
-    # replaced.
     buffers=$(
         raise_setting net.core.rmem_max "$BUFFER_MAX"
         raise_setting net.core.wmem_max "$BUFFER_MAX"
         raise_setting net.ipv4.tcp_rmem "$BUFFER_MAX"
         raise_setting net.ipv4.tcp_wmem "$BUFFER_MAX"
     )
-    if [[ $(sysctl_value net.ipv4.tcp_slow_start_after_idle || true) != 0 ]] ||
-        previous_setting net.ipv4.tcp_slow_start_after_idle; then
-        slow_start=1
-    fi
     has_word "$(sysctl_value net.ipv4.tcp_available_congestion_control || true)" bbr ||
         modprobe tcp_bbr 2>/dev/null || true
     qdisc=$(sysctl_value net.core.default_qdisc || true)
     if has_word "$(sysctl_value net.ipv4.tcp_available_congestion_control || true)" bbr; then
         bbr=1
-        # A loadable module must be loaded at boot, before systemd-sysctl
-        # allows it.
-        [[ ! -e $SYS_MODULES/tcp_bbr/initstate ]] || module=1
+        # The host's list with bbr added, written even when it already has
+        # bbr: a list set only at runtime is gone after a reboot.
         allowed=$(sysctl_value net.ipv4.tcp_allowed_congestion_control || true)
         if [[ -n $allowed ]] && ! has_word "$allowed" bbr; then
             allowed+=' bbr'
-        elif ! previous_setting net.ipv4.tcp_allowed_congestion_control; then
-            allowed=''
         fi
+        # Every algorithm of the list that is a loadable module, bbr's
+        # included, must be loaded at boot before systemd-sysctl applies the
+        # list, or the kernel refuses all of it.
+        modules=$(congestion_modules "${allowed:-bbr}")
         # Only the distributions' defaults give way, not a qdisc someone chose.
-        if [[ $qdisc == pfifo_fast || $qdisc == fq_codel ]] ||
-            { [[ $qdisc == fq ]] && previous_setting net.core.default_qdisc; }; then
-            fq=1
-        fi
+        case $qdisc in
+        pfifo_fast | fq_codel | fq) fq=1 ;;
+        esac
     fi
     {
         printf '# Written by cuven-install.sh: forwarding for the Cuven WireGuard tunnel (wg-cuven)\n'
@@ -849,10 +858,8 @@ setup_sysctl() {
             printf '# at 300 ms and covers the 7 MiB UDP buffers of QUIC.\n'
             printf '%s\n' "$buffers"
         fi
-        if ((slow_start)); then
-            printf '# A TCP carrier that pauses keeps its sending rate.\n'
-            printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
-        fi
+        printf '# A TCP carrier that pauses keeps its sending rate.\n'
+        printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
         if [[ -n $allowed ]]; then
             printf '# The relay chooses BBR for its own TCP sockets; other programs keep the default.\n'
             printf 'net.ipv4.tcp_allowed_congestion_control = %s\n' "$allowed"
@@ -862,10 +869,14 @@ setup_sysctl() {
             printf 'net.core.default_qdisc = fq\n'
         fi
     } | write_file "$SYSCTL_FILE" 0644 root:root || die "could not write $SYSCTL_FILE"
-    if ((module)); then
+    if [[ -n $modules ]]; then
         mkdir -p "${MODULES_FILE%/*}"
-        printf '# Written by cuven-install.sh: BBR for the Cuven relay, loaded before %s applies.\ntcp_bbr\n' \
-            "${SYSCTL_FILE##*/}" | write_file "$MODULES_FILE" 0644 root:root || die "could not write $MODULES_FILE"
+        {
+            printf '# Written by cuven-install.sh: the congestion controls that %s allows (tcp_bbr for\n' \
+                "${SYSCTL_FILE##*/}"
+            printf '# the Cuven relay), loaded before it applies. cuvenctl uninstall removes this file.\n'
+            printf '%s\n' "$modules"
+        } | write_file "$MODULES_FILE" 0644 root:root || die "could not write $MODULES_FILE"
     else
         rm -f -- "$MODULES_FILE"
     fi
