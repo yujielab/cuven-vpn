@@ -302,8 +302,7 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 		return Forward
 	}
 	name := slot[:n]
-	m := s.set.Load().lookup(name)
-	decision, service, category := s.decideMatch(m, false)
+	decision, service, category := s.decideName(name)
 	s.report.checked(gate)
 	if ech && decision == Passed && s.echPublic(name) {
 		s.report.uncheckedECH.Add(1)

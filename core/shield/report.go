@@ -47,7 +47,7 @@ type ringEntry struct {
 // the extension's memory and is wiped by Clear and at Close.
 type report struct {
 	gates      [gateCount]gateCounters
-	categories [trackerdata.Cloaked + 1]atomic.Uint64
+	categories [trackerdata.Lookalike + 1]atomic.Uint64
 	services   [maxReportedService]atomic.Uint32
 	// uncheckedECH counts hellos with ECH whose outer name was a public name seen this session (C-a).
 	uncheckedECH atomic.Uint64
@@ -151,7 +151,7 @@ func (r *report) stats(s *Stats) {
 		s.Gates[gateCodes[i]] = GateStats{g.checked.Load(), g.blocked.Load(), g.allowed.Load(), g.unchecked.Load()}
 	}
 	s.Categories = map[string]uint64{}
-	for c := trackerdata.Ads; c <= trackerdata.Cloaked; c++ {
+	for c := trackerdata.Ads; c <= trackerdata.Lookalike; c++ {
 		s.Categories[c.Code()] = r.categories[c].Load()
 	}
 	s.ByService = [][2]uint64{}

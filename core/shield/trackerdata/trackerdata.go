@@ -50,6 +50,8 @@ const (
 	Fingerprint
 	// Cloaked counts hits on a site's own subdomain aliased to a vendor (C5); never a catalogue category.
 	Cloaked
+	// Lookalike counts IDN look-alikes of brands (C9); never a catalogue category.
+	Lookalike
 )
 
 // Categories in report order; the strings are the catalogue's and the report's codes.
@@ -68,6 +70,8 @@ func (c Category) Code() string {
 		return "fingerprint"
 	case Cloaked:
 		return "cloaked"
+	case Lookalike:
+		return "lookalike"
 	}
 	return ""
 }

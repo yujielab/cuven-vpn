@@ -22,6 +22,8 @@ type Config struct {
 	CNAME bool
 	// SessionHosts are this session's own hosts (relay, DoH, module source, speed test): never blocked.
 	SessionHosts []string
+	// Brands, when set, turns on the IDN look-alike block (C9 (1), 实验性): nil is off.
+	Brands *Brands
 	// Catalog and Version: the tracker-core payload in force; nil means the built-in.
 	Catalog *trackerdata.Catalog
 	Version int
@@ -44,6 +46,7 @@ type Shield struct {
 	seed   maphash.Seed  // the session key of flow and name hashes (I8)
 	slots  nameSlots
 	report report
+	look   lookalikeScratch
 
 	fault  atomic.Bool
 	closed atomic.Bool
@@ -103,8 +106,7 @@ func (s *Shield) active() bool { return !s.fault.Load() && !s.closed.Load() }
 // this session's hosts → Allowed when also listed, else Passed; pause → Allowed; 放行 → Allowed; catalogue hit →
 // Blocked; anything else Passed. name must be normalized (lowercase, no trailing dot).
 func (s *Shield) Decide(name []byte) (Decision, uint16, trackerdata.Category) {
-	m := s.set.Load().lookup(name)
-	return s.decideMatch(m, false)
+	return s.decideName(name)
 }
 
 func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata.Category) {
@@ -124,6 +126,22 @@ func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata
 		category = trackerdata.Cloaked
 	}
 	return Blocked, m.service, category
+}
+
+// decideName is Decide plus the look-alike check (C9 (1), when on): an unlisted name that looks like a brand on a
+// domain the brand does not own is Blocked, category lookalike, service 0; a pause still passes it.
+func (s *Shield) decideName(name []byte) (Decision, uint16, trackerdata.Category) {
+	decision, service, category := s.decideMatch(s.set.Load().lookup(name), false)
+	if decision != Passed || s.config.Brands == nil {
+		return decision, service, category
+	}
+	if _, hit := s.config.Brands.lookalike(name, &s.look); !hit {
+		return decision, service, category
+	}
+	if !s.config.Strict && s.now() < s.pauseUntil.Load() {
+		return Allowed, 0, trackerdata.Lookalike
+	}
+	return Blocked, 0, trackerdata.Lookalike
 }
 
 // Listed reports whether the catalogue lists name, whatever a pause or 放行 says: the 例外网络 carve-out (a listed
