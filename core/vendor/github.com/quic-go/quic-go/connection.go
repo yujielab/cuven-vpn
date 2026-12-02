@@ -378,7 +378,9 @@ var newConnection = func(
 		s.version,
 	)
 	s.cryptoStreamHandler = cs
-	s.packer = newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
+	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
+	packer.sizePolicy = s.config.PacketSizePolicy // Cuven: patch 11
+	s.packer = packer
 	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen)
 	return w
 }
@@ -508,10 +510,20 @@ var newClientConnection = func(
 		s.qlogger,
 		logger,
 		s.version,
+		conf.ClientTLSDriver,           // Cuven: patch 7
+		conf.TransportParameterProgram, // Cuven: patch 8
 	)
 	s.cryptoStreamHandler = cs
 	s.unpacker = newPacketUnpacker(cs, s.srcConnIDLen)
-	s.packer = newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
+	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
+	packer.sizePolicy = s.config.PacketSizePolicy         // Cuven: patch 11
+	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
+	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
+	if s.config.InitialLayout != nil {
+		// Cuven: patch 9, the layout replaces upstream's ClientHello scrambling.
+		s.cryptoStreamManager.initialStream.scramble = false
+	}
+	s.packer = packer
 	if token != nil {
 		s.packer.SetToken(token.data)
 	}
@@ -775,6 +787,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 
 	cs := c.cryptoStreamHandler.ConnectionState()
 	c.connState.TLS = cs.ConnectionState
+	c.connState.ExportKeyingMaterial = cs.Exporter // Cuven: patch 7
 	c.connState.Used0RTT = cs.Used0RTT
 	if p := c.peerParams.Load(); p != nil {
 		c.connState.SupportsDatagrams.Remote = p.MaxDatagramFrameSize > 0

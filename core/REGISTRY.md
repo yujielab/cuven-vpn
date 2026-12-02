@@ -58,6 +58,9 @@ semantics are otherwise unchanged.
 | 6 | `PQAck` | relay → client | WP-PQ | reserved |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
 
+DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
+(N10, reserved until `prs` is granted). New TLV types are added here before first use.
+
 ## 3. Cover body flags (constants: `cover/request.go`)
 
 No new Mix value: DESIGN14 P8 is a built-in CMR machine, and old relays simply never answer a fragment.
@@ -91,14 +94,14 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 4 | BBRv1 congestion control (`CongestionControlBBR`) | — | landed |
 | 5 | `PacketsMissing` | — | landed |
 | 6 | path-migration data race | — | landed |
-| 7 | client TLS driver | X2 | reserved |
-| 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | reserved |
-| 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | reserved |
+| 7 | client TLS driver | X2 | landed |
+| 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
+| 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | landed |
 | 10 | server CRYPTO tap | X2 | reserved |
-| 11 | PacketSizePolicy | X2 | reserved |
+| 11 | PacketSizePolicy | X2 | landed |
 | 12 | careful resume | X2 | reserved |
-| 13 | choreography (was "9b") | X2 | reserved |
-| 14 | monotime pin (tag `sim` only) | X2 | reserved |
+| 13 | choreography (was "9b") | X2 | landed |
+| 14 | monotime pin (tag `sim` only) | X2 | landed |
 | 15 | congestion-control bypass (D15-I14; lands after 12) | WP-CC | reserved |
 | 16 | server TLS driver for cuventls | X1 | reserved |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
@@ -242,7 +245,7 @@ TestInboundSlotOrder).
   → `tunnel.WritePacket`. The core's own client stack (`writeCore`) skips `Intercept` and `Outbound`.
 - **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → flow
   detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
-- Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`ackThinner`), N5 (policy lines of
+- Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
   the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
 
 ## 11. Ledgers (lead-owned)

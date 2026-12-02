@@ -6,7 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 	"github.com/yujielab/cuven-vpn/core/shaping/internal/feature"
 )
 

@@ -95,6 +95,7 @@ type adminOptions struct {
 }
 
 type relayOptions struct {
+	shape         shapeOptions // DESIGN12-U6 (flags_shape.go)
 	mode          string
 	listen        string
 	upstream      string
@@ -183,7 +184,9 @@ func main() {
 	default:
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		err = run(ctx, opts)
+		if err = opts.shape.install(); err == nil {
+			err = run(ctx, opts)
+		}
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -194,6 +197,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	var opts relayOptions
 	flags := flag.NewFlagSet("cuven-wg-relay", flag.ContinueOnError)
 	flags.SetOutput(output)
+	opts.shape.register(flags)
 	flags.StringVar(&opts.listen, "listen", ":51821", "UDP listen address; with -tcp-decoy also the TCP address")
 	flags.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
 	flags.IntVar(&opts.maxPeers, "max-peers", 0, "maximum concurrent upstream sessions, 1 to 1024; 0 selects 512 with -https3 and 64 without")
