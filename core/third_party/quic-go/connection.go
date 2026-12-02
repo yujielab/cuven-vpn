@@ -3087,7 +3087,7 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 			initialSendWindow = p.InitialMaxStreamDataBidiLocal
 		}
 	}
-	return newStreamFlowController(
+	fc := newStreamFlowController(
 		id,
 		c.connFlowController,
 		protocol.ByteCount(c.config.InitialStreamReceiveWindow),
@@ -3096,6 +3096,15 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 		c.rttStats,
 		c.logger,
 	)
+	// Cuven: consult Config.AllowStreamWindowIncrease with the size the
+	// stream's window would grow to. maybeAdjustWindowSize calls this with
+	// fc.mutex held, so reading receiveWindowSize here is safe.
+	if allow := c.config.AllowStreamWindowIncrease; allow != nil {
+		fc.allowWindowIncrease = func(delta protocol.ByteCount) bool {
+			return allow(c, uint64(fc.receiveWindowSize+delta))
+		}
+	}
+	return fc
 }
 
 // scheduleSending signals that we have data for sending

@@ -18,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/qlog"
+	"github.com/quic-go/quic-go/qlogwriter"
 )
 
 // speedClient sends speed test requests over one connection to the relay.
@@ -569,17 +572,19 @@ func TestSpeedAnswersStop(t *testing.T) {
 	}
 }
 
-// The connection window stays at 512 KiB unless the connection carries an
-// authorized speed test upload; without the speed test the relay's windows
-// are those from before it.
+// The connection window stays at 512 KiB, and stream windows at 256 KiB,
+// unless the connection carries an authorized speed test upload; without the
+// speed test the relay's windows are those from before it.
 func TestSpeedReceiveWindow(t *testing.T) {
 	old := https3QUICConfig(RelayConfig{}, HTTPS3Options{})
 	if old.MaxStreamReceiveWindow != 256<<10 || old.MaxConnectionReceiveWindow != 512<<10 ||
-		old.InitialConnectionReceiveWindow != 128<<10 || old.AllowConnectionWindowIncrease != nil {
+		old.InitialConnectionReceiveWindow != 128<<10 || old.AllowConnectionWindowIncrease != nil ||
+		old.AllowStreamWindowIncrease != nil {
 		t.Fatalf("windows without the speed test: %+v", old)
 	}
 	speed := https3QUICConfig(RelayConfig{}, HTTPS3Options{SpeedTest: true})
-	if speed.MaxConnectionReceiveWindow != speedReceiveWindow || speed.AllowConnectionWindowIncrease == nil {
+	if speed.MaxConnectionReceiveWindow != speedReceiveWindow || speed.AllowConnectionWindowIncrease == nil ||
+		speed.AllowStreamWindowIncrease == nil {
 		t.Fatalf("windows with the speed test: %+v", speed)
 	}
 	var slot https3Slot
@@ -619,6 +624,109 @@ func TestSpeedUploadWindowGrows(t *testing.T) {
 	f.relay.admission.mu.Unlock()
 	if grown+https3InitialConnectionWindow <= https3ConnectionWindow {
 		t.Fatalf("the upload's connection window grew by %d bytes only", grown)
+	}
+}
+
+// streamCreditTracer records, per stream, the largest MAX_STREAM_DATA a QUIC
+// client receives from the relay.
+type streamCreditTracer struct {
+	mu     sync.Mutex
+	credit map[quic.StreamID]uint64
+}
+
+func (s *streamCreditTracer) AddProducer() qlogwriter.Recorder { return s }
+func (s *streamCreditTracer) Close() error                     { return nil }
+
+func (s *streamCreditTracer) RecordEvent(event qlogwriter.Event) {
+	received, ok := event.(qlog.PacketReceived)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, frame := range received.Frames {
+		if f, ok := frame.Frame.(*qlog.MaxStreamDataFrame); ok {
+			s.credit[f.StreamID] = max(s.credit[f.StreamID], uint64(f.MaximumStreamData))
+		}
+	}
+}
+
+func (s *streamCreditTracer) largest(id quic.StreamID) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.credit[id]
+}
+
+// An unauthenticated upload to the decoy sees the same stream window with the
+// speed test as without it: the relay grants stream credit past
+// https3StreamWindow only on a connection that carries an authorized speed
+// test upload, so the option adds nothing an active prober can measure. The
+// upload is large and the path slow enough that quic-go's auto-tuning would
+// otherwise grow the stream's window to well past 512 KiB.
+func TestSpeedDecoyUploadStreamWindow(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer origin.Close()
+	key := bytes.Repeat([]byte{7}, KeySize)
+	const size = 1000 << 10
+	for _, speed := range []bool{true, false} {
+		f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{DecoyURL: origin.URL, SpeedTest: speed})
+		proxy := newDelayProxy(t, f.udp, 10*time.Millisecond)
+		tracer := &streamCreditTracer{credit: make(map[quic.StreamID]uint64)}
+		socket := localSocket(t)
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(ctx, proxy, f.cert.client(http3.NextProtoH3), &quic.Config{
+			EnableDatagrams: true, MaxIdleTimeout: 30 * time.Second,
+			Tracer: func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace {
+				return tracer
+			},
+		})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseWithError(0, "") })
+		client := newH3Client(t, conn)
+		c := speedClient{name: "HTTP/3", rt: client.http}
+		response := c.send(t, http.MethodPost, "/upload/form", http.Header{}, bytes.NewReader(make([]byte, size)), size)
+		io.Copy(io.Discard, response.Body)
+		if response.StatusCode != http.StatusNotFound {
+			t.Fatalf("speed test %v: the decoy answered HTTP %d", speed, response.StatusCode)
+		}
+		// The request is the client's first bidirectional stream. Its bytes
+		// are the body plus the HEADERS frame and the DATA frame headers.
+		const framing = 16 << 10
+		if credit := tracer.largest(0); credit == 0 || credit > size+framing+https3StreamWindow {
+			t.Fatalf("speed test %v: the relay granted stream credit up to %d bytes for a %d byte upload", speed, credit, size)
+		}
+		if speed {
+			// The same relay lets a speed test upload's streams grow.
+			f.relay.admission.mu.Lock()
+			var slot *https3Slot
+			for s := range f.relay.admission.slots {
+				slot = s
+			}
+			f.relay.admission.mu.Unlock()
+			var served *quic.Conn
+			if slot != nil {
+				served = slot.connection()
+			}
+			if served == nil {
+				t.Fatal("no served connection")
+			}
+			if !allowStreamWindowIncrease(served, https3StreamWindow) ||
+				allowStreamWindowIncrease(served, https3StreamWindow+1) {
+				t.Fatal("an unauthorized connection's stream window is not bounded by https3StreamWindow")
+			}
+			slot.speedUpload.Store(true)
+			if !allowStreamWindowIncrease(served, speedReceiveWindow) {
+				t.Fatal("a speed test upload's stream window cannot grow")
+			}
+		}
 	}
 }
 

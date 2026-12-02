@@ -59,9 +59,12 @@ const (
 	// initial and largest QUIC receive window of a connection, and so bound
 	// what its streams hold together: a connection that carries an
 	// authorized speed test upload may grow to speedReceiveWindow instead
-	// (allowWindowIncrease). Stream windows start at 64 KiB.
+	// (allowWindowIncrease). Stream windows start at 64 KiB and grow to
+	// https3StreamWindow, or to speedReceiveWindow on such a connection
+	// (allowStreamWindowIncrease).
 	https3InitialConnectionWindow = 128 << 10
 	https3ConnectionWindow        = 512 << 10
+	https3StreamWindow            = 256 << 10
 )
 
 var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
@@ -114,7 +117,9 @@ type HTTPS3Options struct {
 	// SpeedTest serves the speed test routes of every relay key (speed.go, SpeedPathForKey)
 	// on HTTP/3 and, with the TCP carrier, on the TCP port, and announces them with speed=1
 	// in RelayHeader. Without it those requests get the decoy, as before the routes, and the
-	// relay's headers and QUIC receive windows are unchanged.
+	// relay's headers are unchanged. With it, only a connection that carries an authorized
+	// speed test upload may grow its QUIC receive windows past those of a relay without the
+	// option; every other connection, an unauthenticated one included, sees the same windows.
 	SpeedTest bool
 }
 
@@ -216,18 +221,21 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		MaxIncomingStreams:             16,
 		MaxIncomingUniStreams:          8,
 		InitialStreamReceiveWindow:     64 * 1024,
-		MaxStreamReceiveWindow:         256 * 1024,
+		MaxStreamReceiveWindow:         https3StreamWindow,
 		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
 		MaxConnectionReceiveWindow:     https3ConnectionWindow,
 	}
 	if opts.SpeedTest {
-		// Stream windows may grow up to speedReceiveWindow, but
-		// allowWindowIncrease keeps the connection window, which bounds
-		// them together, at https3ConnectionWindow except for a speed test
-		// upload.
+		// Windows may grow up to speedReceiveWindow, but only on a
+		// connection that carries an authorized speed test upload: every
+		// other connection, the decoy's visitors and probers included, keeps
+		// the stream and connection windows of a relay without the speed
+		// test (allowStreamWindowIncrease, allowWindowIncrease), so the
+		// option adds nothing an unauthenticated peer can measure.
 		config.MaxStreamReceiveWindow = speedReceiveWindow
 		config.MaxConnectionReceiveWindow = speedReceiveWindow
 		config.AllowConnectionWindowIncrease = allowWindowIncrease
+		config.AllowStreamWindowIncrease = allowStreamWindowIncrease
 	}
 	return config
 }
@@ -307,6 +315,19 @@ type https3Slot struct {
 func allowWindowIncrease(conn *quic.Conn, delta uint64) bool {
 	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
 	return slot != nil && slot.growWindow(delta)
+}
+
+// allowStreamWindowIncrease is quic-go's AllowStreamWindowIncrease (a Cuven
+// patch, third_party/quic-go/CUVEN.md) for the relay's connections: a
+// stream's receive window may grow to https3StreamWindow, as before the speed
+// test, and past it only on a connection that carries an authorized speed
+// test upload. It must not call into conn.
+func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
+	if size <= https3StreamWindow {
+		return true
+	}
+	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
+	return slot != nil && slot.speedUpload.Load()
 }
 
 // growWindow records that the connection's receive window grows by delta,
