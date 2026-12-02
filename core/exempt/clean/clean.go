@@ -6,7 +6,6 @@
 package clean
 
 import (
-	"bufio"
 	"embed"
 	"sort"
 	"strings"
@@ -313,13 +312,7 @@ func risks(l *lists, domain string, exact bool, members []capture.Observation) [
 	if l.wellKnown[registrable] {
 		return flags
 	}
-	label := registrable
-	if i := strings.IndexByte(label, '.'); i >= 0 {
-		label = label[:i]
-	}
-	if exact {
-		label = domain[:strings.IndexByte(domain+".", '.')]
-	}
+	label := scoredLabel(domain, registrable, exact)
 	if strings.HasPrefix(label, "xn--") {
 		if target, ok := l.lookalike(label); ok {
 			flags = append(flags, Flag{Code: "lookalike", Detail: target})
@@ -335,6 +328,15 @@ func risks(l *lists, domain string, exact bool, members []capture.Observation) [
 		flags = append(flags, Flag{Code: "typo", Detail: target})
 	}
 	return flags
+}
+
+// scoredLabel is the label of a candidate that the DGA model, the typo and the look-alike checks score: the first
+// label of its registrable domain, or of the name itself for an exact rule.
+func scoredLabel(domain, registrable string, exact bool) string {
+	if exact {
+		return domain[:strings.IndexByte(domain+".", '.')]
+	}
+	return registrable[:strings.IndexByte(registrable+".", '.')]
 }
 
 func abnormalShape(name, registrable string) bool {
@@ -385,64 +387,72 @@ type lists struct {
 	skeletons  map[string]string // ASCII skeleton of a well-known label -> its registrable domain
 }
 
-var (
-	listsOnce sync.Once
-	loaded    *lists
-)
-
+// load returns the reference data in effect (UseReference).
 func load() *lists {
-	listsOnce.Do(func() {
-		model, _ := dga.Default()
-		l := &lists{
-			model:      model,
-			wellKnown:  map[string]bool{},
-			labels:     map[string]string{},
-			trackers:   set(read("data/trackers.txt")),
-			dynamic:    set(read("data/dynamic.txt")),
-			system:     set(read("data/system.txt")),
-			confusable: map[rune]string{},
-			typoIndex:  map[string][]string{},
-			targets:    map[string]bool{},
-			skeletons:  map[string]string{},
+	if r := activeReference.Load(); r != nil {
+		return r.l
+	}
+	return builtinLists()
+}
+
+var builtinLists = sync.OnceValue(func() *lists {
+	model, _ := dga.Default()
+	return buildLists(model, func(file string) []string { return read("data/" + file) })
+})
+
+// buildLists prepares the reference data from the model and the list files that read returns.
+func buildLists(model *dga.Model, read func(file string) []string) *lists {
+	l := &lists{
+		model:      model,
+		wellKnown:  map[string]bool{},
+		labels:     map[string]string{},
+		trackers:   set(read("trackers.txt")),
+		dynamic:    set(read("dynamic.txt")),
+		system:     set(read("system.txt")),
+		confusable: map[rune]string{},
+		typoIndex:  map[string][]string{},
+		targets:    map[string]bool{},
+		skeletons:  map[string]string{},
+	}
+	for i, domain := range read("wellknown.txt") {
+		l.wellKnown[domain] = true
+		label := domain[:strings.IndexByte(domain+".", '.')]
+		if _, seen := l.labels[label]; !seen {
+			l.labels[label] = domain
 		}
-		for i, domain := range read("data/wellknown.txt") {
-			l.wellKnown[domain] = true
-			label := domain[:strings.IndexByte(domain+".", '.')]
-			if _, seen := l.labels[label]; !seen {
-				l.labels[label] = domain
-			}
-			if _, seen := l.skeletons[asciiSkeleton(label)]; !seen {
-				l.skeletons[asciiSkeleton(label)] = domain
-			}
-			if i < typoTargets && len(label) >= minTypoLength && !l.targets[label] {
-				l.targets[label] = true
-				for _, d := range deletions(label) {
-					l.typoIndex[d] = append(l.typoIndex[d], label)
-				}
+		if _, seen := l.skeletons[asciiSkeleton(label)]; !seen {
+			l.skeletons[asciiSkeleton(label)] = domain
+		}
+		if i < typoTargets && len(label) >= minTypoLength && !l.targets[label] {
+			l.targets[label] = true
+			for _, d := range deletions(label) {
+				l.typoIndex[d] = append(l.typoIndex[d], label)
 			}
 		}
-		for _, line := range read("data/confusables.txt") {
-			parts := strings.Split(line, "\t")
-			runes := []rune(parts[0])
-			if len(parts) == 2 && len(runes) == 1 {
-				l.confusable[runes[0]] = parts[1]
-			}
+	}
+	for _, line := range read("confusables.txt") {
+		parts := strings.Split(line, "\t")
+		runes := []rune(parts[0])
+		if len(parts) == 2 && len(runes) == 1 {
+			l.confusable[runes[0]] = parts[1]
 		}
-		loaded = l
-	})
-	return loaded
+	}
+	return l
 }
 
 func read(path string) []string {
-	file, err := data.Open(path)
+	content, err := data.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	defer file.Close()
+	return lines(content)
+}
+
+// lines returns the lines of a list file, trimmed, without blank lines and lines starting with #.
+func lines(content []byte) []string {
 	var out []string
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

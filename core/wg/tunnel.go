@@ -88,6 +88,10 @@ type Config struct {
 	SessionCaches *SessionCaches
 	// Obfuscation is the traffic obfuscation level; the zero value is cover.Off.
 	Obfuscation cover.Level
+	// Throttle, when set, replaces the throttle controller's parameters;
+	// nil selects the parameters UseThrottle set, or DefaultThrottleParams.
+	// Open rejects parameters the controller cannot work with.
+	Throttle *ThrottleParams
 }
 
 // carriers validates Carriers and applies its default.
@@ -188,6 +192,13 @@ type healthConfig struct {
 	// in a row lives verdictBase·2^(n−1), at most verdictMax.
 	verdictBase time.Duration
 	verdictMax  time.Duration
+	// suspectLoss, minPackets, shapedDelay and trialGain are the throttle
+	// controller's thresholds (carriers_throttle.go); the defaults are the
+	// constants of the same names.
+	suspectLoss float64
+	minPackets  uint64
+	shapedDelay time.Duration
+	trialGain   float64
 }
 
 var defaultHealth = healthConfig{
@@ -206,6 +217,10 @@ var defaultHealth = healthConfig{
 	trialWindow:    15 * time.Second,
 	verdictBase:    5 * time.Minute,
 	verdictMax:     2 * time.Hour,
+	suspectLoss:    suspectLoss,
+	minPackets:     assessMinPackets,
+	shapedDelay:    shapedDelay,
+	trialGain:      trialGain,
 }
 
 type Tunnel struct {
@@ -251,6 +266,10 @@ func open(ctx context.Context, cfg Config, mtu int, health healthConfig) (*Tunne
 func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dialers *carrierDialers) (*Tunnel, error) {
 	if mtu < 1280 || mtu > wireGuardMTU {
 		return nil, fmt.Errorf("Cuven tunnel MTU must be between 1280 and %d", wireGuardMTU)
+	}
+	health, err := cfg.throttleHealth(health)
+	if err != nil {
+		return nil, err
 	}
 	if len(cfg.CertificatePin) != 0 {
 		if !cfg.HTTPS3 {

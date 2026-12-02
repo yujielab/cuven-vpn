@@ -238,7 +238,7 @@ func (m *Model) UnmarshalBinary(data []byte) error {
 		return errModel
 	}
 	r := bytes.NewReader(data[len(magic):])
-	if _, err := r.Read(m.Bigram[:]); err != nil {
+	if n, err := r.Read(m.Bigram[:]); err != nil || n != len(m.Bigram) {
 		return errModel
 	}
 	if n, err := r.Read(m.Trigram[:]); err != nil || n != len(m.Trigram) {
@@ -266,6 +266,37 @@ func (m *Model) UnmarshalBinary(data []byte) error {
 		return errModel
 	}
 	return nil
+}
+
+// encodedSize is the size of an encoding without its metadata; MaxMetaSize bounds the metadata.
+const (
+	encodedSize = len(magic) + V*V + V*V*V + (FeatureCount+2)*8 + 3*FeatureCount*8
+	MaxMetaSize = 64 << 10
+)
+
+// Load decodes and checks an encoded model, such as the domain-risk module's model.bin: the exact layout, at most
+// MaxMetaSize bytes of metadata, and finite weights, means and scales with no negative scale.
+func Load(data []byte) (*Model, error) {
+	if len(data) < encodedSize || len(data) > encodedSize+MaxMetaSize {
+		return nil, errModel
+	}
+	m := &Model{}
+	if err := m.UnmarshalBinary(data); err != nil {
+		return nil, err
+	}
+	for _, set := range [][FeatureCount]float64{m.Weights, m.Means, m.Scales} {
+		for _, v := range set {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, errModel
+			}
+		}
+	}
+	for _, scale := range m.Scales {
+		if scale < 0 {
+			return nil, errModel
+		}
+	}
+	return m, nil
 }
 
 //go:embed model.bin
