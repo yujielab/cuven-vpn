@@ -97,9 +97,17 @@ func TestThrottleOptionalFields(t *testing.T) {
 	if _, ok := p.Plan.Lookup(wg.ClassHeld, wg.GainAny); ok {
 		t.Fatal("a class without cells has a cell")
 	}
-	// Not in effect yet, so not shown: the list equals today's.
-	if len(throttleParams(p)) != len(throttleRanges) {
-		t.Fatal("minLost listed before the controller reads it")
+	params := throttleParams(p)
+	if last := params[len(params)-1]; last.Key != "minLost" || last.Value != 12 || last.Min != minLostMin || last.Max != minLostMax {
+		t.Fatalf("minLost param %+v", last)
+	}
+	if len(throttleParams(wg.DefaultThrottleParams())) != len(throttleRanges) {
+		t.Fatal("minLost listed without a module setting it")
+	}
+	// The controller reads it: 7 of 300 lost is suspect under R1, not with minLost 12.
+	w := wg.WindowSample{PacketsSent: 300, PacketsLost: 7, PacketsReceived: 300, Elapsed: 10 * time.Second}
+	if !wg.AssessWindow(wg.DefaultThrottleParams(), w).Loss || wg.AssessWindow(p, w).Loss {
+		t.Fatal("minLost is not in effect")
 	}
 
 	bad := func(name string, mutate func(files map[string][]byte)) {

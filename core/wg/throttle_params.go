@@ -36,8 +36,7 @@ type ThrottleParams struct {
 	ShapedDelay time.Duration
 	// MinLost (DESIGN12 TR1, throttle module BoundsVersion 2) is the number
 	// of lost packets a window needs, besides MinPackets, before its loss
-	// counts; 0 keeps today's rule. Carried and range-checked now; the
-	// controller reads it once TR1 lands (W3).
+	// counts; 0 keeps today's rule.
 	MinLost uint64
 	// Plan (DESIGN12 U8) is the remedy table: the first-remedy order and the
 	// return delay per belief cell. Carried and checked only: the controller
@@ -233,6 +232,7 @@ func (h healthConfig) withThrottle(p ThrottleParams) healthConfig {
 	h.verdictBase = p.VerdictBase
 	h.verdictMax = p.VerdictMax
 	h.minPackets = p.MinPackets
+	h.minLost = p.MinLost
 	h.shapedDelay = p.ShapedDelay
 	return h
 }

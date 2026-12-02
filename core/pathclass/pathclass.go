@@ -38,6 +38,13 @@ type Rule struct {
 // R1 is today's rule (core/wg healthConfig.assess with the built-in throttle parameters).
 var R1 = Rule{SuspectLoss: 0.02, MinPackets: 300, ShapedDelay: 100 * time.Millisecond}
 
+// TR1 is the re-tuned rule: cmd/cuven-throttle-train on 81 windows of the real-time harness (TestPerfThrottleWindows,
+// nine cells, 2026-12-02). It catches every window of the four policers (1, 2, 5 and 10 Mbit/s; R1 never acts on the
+// 10 Mbit/s one, whose loss is 1.2–1.3 %) with no suspicion on clean lines or lines with 0.3 % random loss. Its
+// margin is thin: a line with 1 % random loss reads 0.9–1.1 %. The classifier (U3, W4) is what may act inside that
+// band.
+var TR1 = Rule{SuspectLoss: 0.011, MinPackets: 300, MinLost: 10, ShapedDelay: 100 * time.Millisecond}
+
 // Assess applies r to w exactly as the controller's window assessment does, plus TR1's MinLost.
 func (r Rule) Assess(w Window) Verdict {
 	upLoss := w.Sent >= r.MinPackets && w.Lost >= r.MinLost && float64(w.Lost) >= r.SuspectLoss*float64(w.Sent)

@@ -22,11 +22,18 @@ func TestR1MatchesTheController(t *testing.T) {
 			SRTT: time.Duration(rng.Int64N(500)) * time.Millisecond, MinRTT: time.Duration(rng.Int64N(200)) * time.Millisecond,
 		}
 		w.Lost, w.Missing = rng.Uint64N(w.Sent/10+1), rng.Uint64N(w.Received/10+1)
-		got := pathclass.R1.Assess(w)
-		want := wg.AssessWindow(p, wg.WindowSample{PacketsSent: w.Sent, PacketsLost: w.Lost, PacketsReceived: w.Received,
-			PacketsMissing: w.Missing, SRTT: w.SRTT, MinRTT: w.MinRTT, Elapsed: w.Elapsed})
+		sample := wg.WindowSample{PacketsSent: w.Sent, PacketsLost: w.Lost, PacketsReceived: w.Received,
+			PacketsMissing: w.Missing, SRTT: w.SRTT, MinRTT: w.MinRTT, Elapsed: w.Elapsed}
+		got, want := pathclass.R1.Assess(w), wg.AssessWindow(p, sample)
 		if got.Suspect != want.Suspect || got.Loss != want.Loss {
 			t.Fatalf("%+v: R1 %+v, controller %+v", w, got, want)
+		}
+		// And TR1, with the controller given the same parameters.
+		tr1 := pathclass.TR1
+		q := p
+		q.SuspectLoss, q.MinLost = tr1.SuspectLoss, tr1.MinLost
+		if got, want := tr1.Assess(w), wg.AssessWindow(q, sample); got.Suspect != want.Suspect || got.Loss != want.Loss {
+			t.Fatalf("%+v: TR1 %+v, controller %+v", w, got, want)
 		}
 	}
 }

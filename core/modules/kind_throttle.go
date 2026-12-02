@@ -90,12 +90,15 @@ func checkThrottleBounds(p wg.ThrottleParams) error {
 	return nil
 }
 
-// throttleParams returns p's parameters in display units. minLost and the remedy plan are not listed: the controller
-// does not read them until TR1 and U8 land, and the matrix shows only what is in effect.
+// throttleParams returns p's parameters in display units; minLost (TR1) follows when a module sets it. The remedy
+// plan is not listed: the controller does not read it until U8 lands, and the matrix shows only what is in effect.
 func throttleParams(p wg.ThrottleParams) []Param {
-	params := make([]Param, 0, len(throttleRanges))
+	params := make([]Param, 0, len(throttleRanges)+1)
 	for _, r := range throttleRanges {
 		params = append(params, Param{Key: r.key, Title: r.title, Value: math.Round(r.value(p)*1000) / 1000, Min: r.min, Max: r.max, Unit: r.unit})
+	}
+	if p.MinLost > 0 {
+		params = append(params, Param{Key: "minLost", Title: "最少丢包数", Value: float64(p.MinLost), Min: minLostMin, Max: minLostMax, Unit: "个"})
 	}
 	return params
 }

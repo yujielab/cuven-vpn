@@ -13,9 +13,8 @@ import (
 // counting how often it saw the suspicion first on a network where TCP then proved faster (「候选模型（未启用）：提前
 // 识别 n 次」). Nothing is persisted, sent or logged; the counts end with the tunnel. Display only.
 
-// shadowCandidate is the candidate rule: TR1 as the path lab tuned it on the real-time harness (R1's thresholds with
-// the loss threshold at 1.1 % and at least 10 lost packets). It never acts.
-var shadowCandidate = pathclass.Rule{SuspectLoss: 0.011, MinPackets: 300, MinLost: 10, ShapedDelay: 100 * time.Millisecond}
+// shadowCandidate is the candidate rule: TR1 as the path lab tuned it on the real-time harness. It never acts.
+var shadowCandidate = pathclass.TR1
 
 // ThrottleShadow is the shadow's tally for one tunnel.
 type ThrottleShadow struct {

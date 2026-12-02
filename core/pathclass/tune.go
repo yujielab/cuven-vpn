@@ -61,6 +61,9 @@ func Tune(windows []Labelled, g Grid, c Constraint) Tuned {
 	return best
 }
 
+// better orders candidates: fewer misses, then fewer false suspicions; among rules the windows cannot tell apart,
+// the larger loss threshold (the conservative one), then MinLost and MinPackets closest to their design values
+// (DESIGN12 U3: MinLost ≈ 10; R1's 300 packets), so that thin data does not push them to a grid edge.
 func better(s Score, r Rule, bs Score, br Rule) bool {
 	if s.Missed != bs.Missed {
 		return s.Missed < bs.Missed
@@ -71,10 +74,20 @@ func better(s Score, r Rule, bs Score, br Rule) bool {
 	if r.SuspectLoss != br.SuspectLoss {
 		return r.SuspectLoss > br.SuspectLoss
 	}
-	if r.MinLost != br.MinLost {
-		return r.MinLost > br.MinLost
+	if d, bd := distance(r.MinLost, designMinLost), distance(br.MinLost, designMinLost); d != bd {
+		return d < bd
 	}
-	return r.MinPackets > br.MinPackets
+	return distance(r.MinPackets, R1.MinPackets) < distance(br.MinPackets, R1.MinPackets)
+}
+
+// designMinLost is DESIGN12 U3's MinLost.
+const designMinLost = 10
+
+func distance(a, b uint64) uint64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
 }
 
 // Detection is when a cell's throttling is first acted on: the end of the first window after which the controller's
