@@ -3,6 +3,7 @@
 package monotime
 
 import (
+	"math"
 	"sync/atomic"
 	"time"
 )
@@ -34,8 +35,11 @@ func now() Time {
 }
 
 // toTime and fromTime convert between wall-clock deadlines and the pinned
-// clock by their distance from now, so a deadline set with time.Now() plus
-// a duration fires that duration later on the pinned clock.
+// clock by their distance from now, so a deadline set with time.Now() plus a
+// duration fires that duration later on the pinned clock when it is offset
+// from the real one. Under a scaled pinned clock the two drift apart: the
+// timer still fires on the real clock, while a deadline checked early (on
+// other data) is compared in pinned time.
 func toTime(t Time) time.Time {
 	if pinned.Load() == nil {
 		return start.Add(time.Duration(t))
@@ -47,5 +51,9 @@ func fromTime(t time.Time) Time {
 	if pinned.Load() == nil {
 		return Time(t.Sub(start).Nanoseconds())
 	}
-	return now() + Time(time.Until(t))
+	n, d := now(), Time(time.Until(t))
+	if d > 0 && n > math.MaxInt64-d {
+		return Time(math.MaxInt64) // saturate, as time.Until does
+	}
+	return n + d
 }

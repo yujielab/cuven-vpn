@@ -41,17 +41,25 @@ type quicTLS interface {
 
 var (
 	errDriverSession   = errors.New("cuven: the TLS driver emitted a session event")
-	errDriverEarlyData = errors.New("cuven: the server TLS driver accepted 0-RTT")
+	errDriverEarlyData = errors.New("cuven: a TLS driver set 0-RTT keys")
 )
 
 // driverConn adapts a TLSDriver. Session events from a driver are a bug and
 // fail the handshake.
 type driverConn struct{ TLSDriver }
 
-func (d driverConn) NextEvent() tls.QUICEvent {
-	ev := d.TLSDriver.NextEvent()
+func (d driverConn) NextEvent() tls.QUICEvent { return checkDriverEvent(d.TLSDriver.NextEvent()) }
+
+// checkDriverEvent turns what a driver must never emit into an error event:
+// session events, and 0-RTT keys in either direction (never 0-RTT, whatever
+// the driver's TLS stack accepted; quic-go's own 0-RTT checks run on the
+// session events, which a driver never sends).
+func checkDriverEvent(ev tls.QUICEvent) tls.QUICEvent {
 	if ev.Kind == tls.QUICResumeSession || ev.Kind == tls.QUICStoreSession {
 		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverSession}
+	}
+	if (ev.Kind == tls.QUICSetReadSecret || ev.Kind == tls.QUICSetWriteSecret) && ev.Level == tls.QUICEncryptionLevelEarly {
+		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverEarlyData}
 	}
 	return ev
 }
@@ -89,16 +97,7 @@ type ServerTLSDriver interface {
 type serverDriverConn struct{ ServerTLSDriver }
 
 func (d serverDriverConn) NextEvent() tls.QUICEvent {
-	ev := d.ServerTLSDriver.NextEvent()
-	if ev.Kind == tls.QUICResumeSession || ev.Kind == tls.QUICStoreSession {
-		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverSession}
-	}
-	if ev.Kind == tls.QUICSetReadSecret && ev.Level == tls.QUICEncryptionLevelEarly {
-		// Never 0-RTT, whatever ticket the driver accepted: quic-go's own
-		// 0-RTT checks run on the session events, which a driver never sends.
-		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverEarlyData}
-	}
-	return ev
+	return checkDriverEvent(d.ServerTLSDriver.NextEvent())
 }
 
 func (serverDriverConn) StoreSession(*tls.SessionState) error { return errDriverSession }
