@@ -70,3 +70,46 @@ func TestOpeningSchedulerCoalescesOnlyToGrantingRelays(t *testing.T) {
 		t.Fatalf("remembered %d relays", len(o.granted))
 	}
 }
+
+func TestMorphPlan(t *testing.T) {
+	if p, err := newMorphPlan(nil, nil, ""); p != nil || err == nil {
+		t.Fatal("morph without a template")
+	}
+	if (&FlightTemplate{Records: []FlightRecord{{Up: true, Size: 0}}}).Validate() == nil ||
+		(&FlightTemplate{Records: make([]FlightRecord, maxFlightRecords+1)}).Validate() == nil ||
+		(&FlightTemplate{Records: []FlightRecord{{Size: 5}}, MaxExtra: maxMorphExtra + 1}).Validate() == nil {
+		t.Fatal("invalid template accepted")
+	}
+	tmpl := &FlightTemplate{MaxExtra: 50, Records: []FlightRecord{
+		{Up: true, Size: 600}, {Up: false, Size: 4000}, {Up: true, Size: 120}, {Up: false, Size: 1400},
+	}}
+	if a, b := flightVariation([]byte("pin"), "a.example"), flightVariation([]byte("pin"), "b.example"); a == b || a < 900 || a > 1100 {
+		t.Fatalf("variation %d %d", a, b)
+	}
+	p, err := newMorphPlan(tmpl, []byte("pin"), "relay.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := p.variation
+	sent := []struct {
+		up         bool
+		size, want int
+	}{
+		{true, 500, 600 * v / 1000},    // Padded up to the template (within 50 % of 500).
+		{false, 3000, 4000 * v / 1000}, // Within 50 % of 3500.
+		{true, 200, 200},               // Larger than the template: unchanged.
+		{false, 100, 100},              // The budget is spent: unchanged.
+		{true, 50, 50},                 // Past the template: unchanged.
+	}
+	base := 0
+	for i, s := range sent {
+		got := p.Next(s.up, s.size)
+		if got < s.size || got != s.want {
+			t.Fatalf("record %d: %d, want %d", i, got, s.want)
+		}
+		base += s.size
+	}
+	if p.Added() > base*tmpl.MaxExtra/100 {
+		t.Fatalf("added %d over a budget of %d", p.Added(), base*tmpl.MaxExtra/100)
+	}
+}

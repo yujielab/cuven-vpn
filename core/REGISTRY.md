@@ -144,7 +144,7 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | X4 | reserved |
-| `cuven/flight` | HMAC label varying D15-I2a's flight per relay | WP-OPEN | reserved |
+| `cuven/flight` | HMAC label varying D15-I2a's flight per relay (key pin ‖ host) | `wg/opening_morph.go` | landed |
 | `cuven/hop` | HKDF info prefix of D15-I8's daily hop secret (+ UTC `YYYYMMDD`) | `netpath/hop.go` | landed |
 | `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | WP-BULLETIN | reserved |
 | `cuven/bulletin-name` | HMAC label of a bulletin's object name | WP-BULLETIN | reserved |
