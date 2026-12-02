@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"hash"
 	"io"
 	"time"
 )
@@ -64,24 +65,32 @@ func NewKey(rk []byte) (*Key, error) {
 	return k, nil
 }
 
-// prefilterByte returns the prefilter byte for n[1..15].
-func (k *Key) prefilterByte(tail []byte) byte {
-	var in, out [aes.BlockSize]byte
+// prefilterByte returns the prefilter byte for n[1..15]. scratch (32 bytes) is reused across keys: arrays passed
+// through cipher.Block's interface escape to the heap, so per-call arrays would cost two allocations per key.
+func (k *Key) prefilterByte(tail []byte, scratch []byte) byte {
+	in, out := scratch[:aes.BlockSize], scratch[aes.BlockSize:2*aes.BlockSize]
 	copy(in[:15], tail)
-	k.pf.Encrypt(out[:], in[:])
+	in[15] = 0
+	k.pf.Encrypt(out, in)
 	return out[0]
 }
 
 func (k *Key) tag(minute int64, n []byte, digest *[sha256.Size]byte) [16]byte {
-	mac := hmac.New(sha256.New, k.mac[:])
-	mac.Write([]byte{'t'})
-	var m [8]byte
-	binary.BigEndian.PutUint64(m[:], uint64(minute))
-	mac.Write(m[:])
+	return k.tagWith(hmac.New(sha256.New, k.mac[:]), minute, n, digest)
+}
+
+// tagWith computes the tag with mac, a keyed HMAC that is reset first (so one HMAC serves all minutes of a check).
+func (k *Key) tagWith(mac hash.Hash, minute int64, n []byte, digest *[sha256.Size]byte) [16]byte {
+	mac.Reset()
+	var head [9]byte
+	head[0] = 't'
+	binary.BigEndian.PutUint64(head[1:], uint64(minute))
+	mac.Write(head[:])
 	mac.Write(n)
 	mac.Write(digest[:])
+	var sum [sha256.Size]byte
 	var t [16]byte
-	copy(t[:], mac.Sum(nil))
+	copy(t[:], mac.Sum(sum[:0]))
 	return t
 }
 
@@ -94,7 +103,7 @@ func (k *Key) Random(digest [sha256.Size]byte, now time.Time, rand io.Reader) ([
 	if _, err := io.ReadFull(rand, r[1:16]); err != nil {
 		return r, err
 	}
-	r[0] = k.prefilterByte(r[1:16])
+	r[0] = k.prefilterByte(r[1:16], make([]byte, 2*aes.BlockSize))
 	t := k.tag(Minute(now), r[:16], &digest)
 	copy(r[16:], t[:])
 	return r, nil
@@ -102,7 +111,11 @@ func (k *Key) Random(digest [sha256.Size]byte, now time.Time, rand io.Reader) ([
 
 // Passes reports whether random passes this key's prefilter (one AES block; 1 in 256 random values pass).
 func (k *Key) Passes(random []byte) bool {
-	return len(random) == RandomSize && random[0] == k.prefilterByte(random[1:16])
+	return k.passes(random, make([]byte, 2*aes.BlockSize))
+}
+
+func (k *Key) passes(random, scratch []byte) bool {
+	return len(random) == RandomSize && random[0] == k.prefilterByte(random[1:16], scratch)
 }
 
 // Valid reports whether random carries this key's token for digest within Skew minutes of now. It does not run the
@@ -113,8 +126,9 @@ func (k *Key) Valid(random []byte, digest [sha256.Size]byte, now time.Time) bool
 	}
 	minute := Minute(now)
 	valid := false
+	mac := hmac.New(sha256.New, k.mac[:])
 	for d := int64(-Skew); d <= Skew; d++ {
-		t := k.tag(minute+d, random[:16], &digest)
+		t := k.tagWith(mac, minute+d, random[:16], &digest)
 		// Constant time per minute; the loop always runs all five.
 		if hmac.Equal(t[:], random[16:]) {
 			valid = true

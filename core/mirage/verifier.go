@@ -43,8 +43,9 @@ func (v *Verifier) Verify(handshake []byte, now time.Time) Verdict {
 	if keys == nil {
 		return Verdict{Key: -1}
 	}
+	scratch := make([]byte, 32)
 	for i, k := range *keys {
-		if k.Passes(random) && k.Valid(random, digest, now) {
+		if k.passes(random, scratch) && k.Valid(random, digest, now) {
 			return Verdict{Valid: true, Key: i}
 		}
 	}
