@@ -61,12 +61,21 @@ struct PillSegmentedControl<Value: Hashable>: View {
     }
 
     private var track: some View {
-        HStack(spacing: 0) {
-            ForEach(items) { item in
-                segment(item)
-            }
-            if distribution == .leading {
-                Spacer(minLength: 0)
+        Group {
+            switch distribution {
+            case .equal:
+                PanelEqualWidthStack {
+                    ForEach(items) { item in
+                        segment(item)
+                    }
+                }
+            case .leading:
+                HStack(spacing: 0) {
+                    ForEach(items) { item in
+                        segment(item)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(PanelMetrics.segmentedInset)
@@ -96,7 +105,7 @@ struct PillSegmentedControl<Value: Hashable>: View {
             }
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, Space.m - 2)
+            .padding(.horizontal, Space.s)
             .frame(maxWidth: distribution == .equal ? .infinity : nil,
                    minHeight: PanelMetrics.segmentedHeight - 2 * PanelMetrics.segmentedInset)
             .background {

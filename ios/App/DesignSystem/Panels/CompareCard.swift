@@ -174,13 +174,15 @@ struct CompareCard: View {
     // MARK: Rows
 
     private var rows: some View {
-        let cases = Array(model.cases(filter).enumerated())
+        // Identified by their place in the full list, so a row keeps its state (and its motion)
+        // across filters.
+        let cases = Array(model.cases.enumerated()).filter { model.matches($0.element, filter) }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(cases, id: \.offset) { index, item in
-                if index > 0 {
+                if index != cases.first?.offset {
                     PanelDivider()
                 }
-                caseRow(item, key: "\(index)-\(item.name)")
+                caseRow(item, key: "\(index)")
             }
             if cases.isEmpty {
                 Text("没有符合条件的用例")

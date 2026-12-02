@@ -208,6 +208,21 @@ enum PillSelection {
     }
 }
 
+/// The widths of a segmented control's segments in the offered width.
+enum SegmentWidths {
+    /// Equal shares when the widest segment fits one; otherwise each segment's own width plus an
+    /// equal part of what is left; scaled down proportionally when even those do not fit.
+    static func apportion(ideals: [CGFloat], total: CGFloat) -> [CGFloat] {
+        guard !ideals.isEmpty else { return [] }
+        let count = CGFloat(ideals.count)
+        let share = total / count
+        if (ideals.max() ?? 0) <= share { return ideals.map { _ in share } }
+        let sum = ideals.reduce(0, +)
+        if sum <= total { return ideals.map { $0 + (total - sum) / count } }
+        return sum > 0 ? ideals.map { $0 * total / sum } : ideals.map { _ in share }
+    }
+}
+
 // MARK: - Letter tiles (R5)
 
 /// The letter tile of a domain row: never a favicon, which would mean a network fetch.
@@ -474,12 +489,17 @@ struct CompareCardModel: Decodable, Equatable, Sendable {
         }
     }
 
-    func cases(_ filter: Filter) -> [Case] {
+    /// Whether `item` shows under `filter`.
+    func matches(_ item: Case, _ filter: Filter) -> Bool {
         switch filter {
-        case .all: cases
-        case .changed: cases.filter { $0.change.changed }
-        case .failing: cases.filter { !$0.judged.pass }
+        case .all: true
+        case .changed: item.change.changed
+        case .failing: !item.judged.pass
         }
+    }
+
+    func cases(_ filter: Filter) -> [Case] {
+        cases.filter { matches($0, filter) }
     }
 
     func count(_ filter: Filter) -> Int { cases(filter).count }

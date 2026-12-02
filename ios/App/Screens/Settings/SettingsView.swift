@@ -94,7 +94,7 @@ struct SettingsView: View {
                 .transition(.opacity)
         }
         if vpn.loaded && vpn.server == nil {
-            PanelBanner("扫描服务器的二维码后即可修改连接设置。", title: "尚未添加服务器", glyph: .symbol("qrcode"),
+            PanelBanner("扫描二维码后可修改连接设置。", title: "尚未添加服务器", glyph: .symbol("qrcode"),
                         actionTitle: "扫描二维码", actionImage: "qrcode.viewfinder") {
                 router.scan(.primary)
             }
@@ -320,7 +320,8 @@ struct SettingsView: View {
             PanelCard {
                 smartModeRow
                 if vpn.smartMode {
-                    includedLine(Self.smartIncludes(vpn.transport))
+                    includedLine(Self.smartIncludes(vpn.transport),
+                                 changed: !changes.isDisjoint(with: [.highSecurity, .postQuantum, .blockLAN, .preventBypass]))
                     if included.expanded {
                         VStack(alignment: .leading, spacing: 0) {
                             includedRow("高安全模式", by: "由智能模式启用")
@@ -334,7 +335,8 @@ struct SettingsView: View {
                     highSecurityRow
                     postQuantumRow
                     if vpn.highSecurity {
-                        includedLine(["阻止局域网访问", "防止应用绕过 VPN"])
+                        includedLine(["阻止局域网访问", "防止应用绕过 VPN"],
+                                     changed: !changes.isDisjoint(with: [.blockLAN, .preventBypass]))
                         if included.expanded {
                             VStack(alignment: .leading, spacing: 0) {
                                 includedRow("阻止局域网访问", by: "由高安全模式启用")
@@ -361,7 +363,9 @@ struct SettingsView: View {
         return titles
     }
 
-    private func includedLine(_ titles: [String]) -> some View {
+    /// The quiet 「已包含：…」 line; its chevron carries the changed dot when a setting it hides
+    /// differs from what is saved.
+    private func includedLine(_ titles: [String], changed: Bool) -> some View {
         Button {
             PanelDisclosure.toggle($included, reduceMotion: reduceMotion)
         } label: {
@@ -372,6 +376,7 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 PanelDisclosureChevron(expanded: included.expanded)
+                    .panelChangedDot(changed)
             }
             .padding(.vertical, PanelMetrics.rowPaddingSingle)
             .frame(maxWidth: .infinity, minHeight: PanelMetrics.minTapTarget, alignment: .leading)
@@ -379,7 +384,7 @@ struct SettingsView: View {
         }
         .buttonStyle(PanelRowButtonStyle())
         .accessibilityValue(included.expanded ? "已展开" : "已收起")
-        .accessibilityHint("显示包含的设置")
+        .accessibilityHint(changed ? "包含未保存的更改。显示包含的设置" : "显示包含的设置")
         .panelRow()
     }
 

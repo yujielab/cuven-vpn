@@ -176,3 +176,31 @@ struct PanelFlowLayout: SwiftUI.Layout {
         return lines
     }
 }
+
+// MARK: - Equal widths
+
+/// Lays its subviews out in one row that fills the offered width: equal widths when every one
+/// fits its equal share, otherwise each gets its own width plus an equal part of what is left
+/// (like a segmented control that apportions by content). Its ideal width is the sum of the
+/// subviews' ideal widths, so `ViewThatFits` falls back only when the text really does not fit.
+struct PanelEqualWidthStack: SwiftUI.Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified) }
+        let natural = ideals.map(\.width).reduce(0, +)
+        let height = ideals.map(\.height).max() ?? 0
+        return CGSize(width: proposal.width ?? natural, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let widths = SegmentWidths.apportion(ideals: ideals, total: bounds.width)
+        var x = bounds.minX
+        for index in subviews.indices {
+            subviews[index].place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: widths[index], height: bounds.height))
+            x += widths[index]
+        }
+    }
+}

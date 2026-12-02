@@ -138,6 +138,14 @@ final class PanelLogicTests: XCTestCase {
         XCTAssertEqual(PillSelection.neighbor(of: "a", in: ["a", "b", "c"], offset: -1), "a")
     }
 
+    func testSegmentWidths() {
+        XCTAssertEqual(SegmentWidths.apportion(ideals: [60, 80, 90], total: 300), [100, 100, 100], "equal when all fit")
+        XCTAssertEqual(SegmentWidths.apportion(ideals: [58, 92, 110], total: 290), [68, 102, 120],
+                       "by content, sharing the rest, when the widest does not fit a third")
+        XCTAssertEqual(SegmentWidths.apportion(ideals: [100, 100], total: 100), [50, 50], "scaled down")
+        XCTAssertEqual(SegmentWidths.apportion(ideals: [], total: 100), [])
+    }
+
     // MARK: Letter tiles and text atoms
 
     func testLetterTiles() {

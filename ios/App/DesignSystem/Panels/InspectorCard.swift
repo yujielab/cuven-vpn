@@ -105,6 +105,8 @@ struct FillSliderRow: View {
     @State private var haptics = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
+    /// 44 pt at the default size; grows with Dynamic Type so the label is never clipped.
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = PanelMetrics.fillRowHeight
 
     /// An adjustable row.
     init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil,
@@ -181,7 +183,7 @@ struct FillSliderRow: View {
                 if !readOnly {
                     Capsule()
                         .fill(CuvenColor.panelHandle)
-                        .frame(width: dragging ? 3 : 2, height: 18)
+                        .frame(width: dragging ? 3 : 2, height: min(18, proxy.size.height * 0.42))
                         .position(x: min(max(edge, 3), width - 3), y: proxy.size.height / 2)
                         .animation(reduceMotion ? nil : PanelMotion.press(dragging), value: dragging)
                 }
@@ -189,7 +191,8 @@ struct FillSliderRow: View {
                     Text(title)
                         .font(.body)
                         .foregroundStyle(CuvenColor.panelText)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.9)
                     Spacer(minLength: Space.s)
                     Text(format(value.wrappedValue))
                         .font(.body.monospacedDigit())
@@ -202,7 +205,7 @@ struct FillSliderRow: View {
             .contentShape(PanelRadius.nestedRowShape)
             .gesture(drag(width: width), including: readOnly || !isEnabled ? .none : .all)
         }
-        .frame(height: PanelMetrics.fillRowHeight)
+        .frame(height: max(rowHeight, PanelMetrics.fillRowHeight))
         .sensoryFeedback(.selection, trigger: haptics)
     }
 

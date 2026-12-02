@@ -304,6 +304,9 @@ struct PanelMenuRow<MenuContent: View>: View {
             }
             .menuStyle(.button)
             .buttonStyle(PanelRowButtonStyle())
+            // The label marks the row too; marking the menu as well keeps the dividers whether or
+            // not the label's preference reaches the card (a duplicate is ignored).
+            .panelRow()
             .disabled(lock == .busy)
             .accessibilityLabel(title)
             .accessibilityValue(value)
