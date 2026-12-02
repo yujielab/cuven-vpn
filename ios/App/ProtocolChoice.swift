@@ -46,7 +46,7 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
             "保存了两种协议时，从当前首选协议开始；所在网络阻断它时自动切换到另一种。"
         case .cuvenHTTPS3:
             CoreFeatures.tcpFallback
-                ? "先用 HTTP/3（QUIC）；网络阻断或限制 UDP 时自动改用 TCP 443 上的 TLS。"
+                ? "默认先用 HTTP/3（QUIC），网络阻断或限制 UDP 时自动改用 TCP 443 上的 TLS；可在「传输方式」中更改。"
                 : "WireGuard 经 HTTP/3（QUIC）传输，速度和稳定性最好。需要网络允许 UDP。"
         case .cuvenTCP:
             "经 TCP 443 上的 TLS 传输，适合阻断或限速 UDP 的网络，速度较慢。"
