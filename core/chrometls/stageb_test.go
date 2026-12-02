@@ -197,3 +197,49 @@ func TestStageBClientRandom(t *testing.T) {
 		}
 	}
 }
+
+// TestClientStageB runs ClientStageB against crypto/tls: the exporter
+// matches, the pin refuses a wrong certificate, a session resumes.
+func TestClientStageB(t *testing.T) {
+	config, _, pin := newServerTLS(t)
+	ln, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveEKM(c)
+		}
+	}()
+	cache := cuventls.NewLRUClientSessionCache(4)
+	for i := range 2 {
+		conn, _ := net.Dial("tcp4", ln.Addr().String())
+		c, err := ClientStageB(t.Context(), conn, Options{Pin: pin}, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ours, _ := SessionStageB(c).ExportKeyingMaterial(testLabel, nil, 32)
+		theirs := make([]byte, 32)
+		if _, err := io.ReadFull(c, theirs); err != nil || !bytes.Equal(ours, theirs) {
+			t.Fatalf("exporter mismatch (%v)", err)
+		}
+		if i == 1 && !c.ConnectionState().DidResume {
+			t.Fatal("did not resume")
+		}
+		c.Close()
+	}
+	wrong := bytes.Clone(pin)
+	wrong[0] ^= 1
+	conn, _ := net.Dial("tcp4", ln.Addr().String())
+	if c, err := ClientStageB(t.Context(), conn, Options{Pin: wrong}, nil); err == nil || err != errCertificatePin {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("wrong pin: %v", err)
+	}
+}

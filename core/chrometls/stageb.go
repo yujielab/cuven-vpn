@@ -1,11 +1,17 @@
 package chrometls
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"net"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
@@ -162,3 +168,92 @@ func shuffleChrome(exts []cuventls.TemplateExtension, random func([]byte)) {
 }
 
 func cryptoRandom(b []byte) { _, _ = rand.Read(b) }
+
+// ClientStageB is Client on Cuven's own TLS stack (cuventls, DESIGN14 P1
+// stage B, experimental): the persona's TCP hello through the template, TLS
+// 1.3 and ALPN h2 required, the pin checked (also on resumed sessions), and
+// client_random from o.ClientRandom. Sessions resume from cache (nil: none).
+// On failure it closes conn.
+func ClientStageB(ctx context.Context, conn net.Conn, o Options, cache cuventls.ClientSessionCache) (*cuventls.Conn, error) {
+	p := o.Persona
+	if p == nil {
+		var err error
+		if p, err = builtinPersona(); err != nil {
+			conn.Close()
+			return nil, errSpec
+		}
+	}
+	if err := p.Validate(); err != nil {
+		conn.Close()
+		return nil, errSpec
+	}
+	config := &cuventls.Config{
+		ServerName:                  o.ServerName,
+		RootCAs:                     o.RootCAs,
+		MinVersion:                  cuventls.VersionTLS12, // offered as the persona does; TLS 1.3 is required below
+		ClientSessionCache:          cache,
+		HelloTemplate:               TemplateFor(&p.TCP, cryptoRandom),
+		DynamicRecordSizingDisabled: !p.Record.DynamicSizing,
+	}
+	if o.ClientRandom != nil {
+		config.ClientRandom = func(t []byte) ([]byte, error) { return o.ClientRandom(t) }
+	}
+	for _, e := range p.TCP.Extensions {
+		switch e.Type {
+		case persona.ExtALPN:
+			config.NextProtos = append([]string(nil), e.Protocols...)
+		case persona.ExtSupportedGroups:
+			for _, g := range e.Groups {
+				if !cuventls.IsGREASE(g) {
+					config.CurvePreferences = append(config.CurvePreferences, cuventls.CurveID(g))
+				}
+			}
+		}
+	}
+	if len(o.Pin) != 0 {
+		pin := bytes.Clone(o.Pin)
+		config.RootCAs = nil
+		config.InsecureSkipVerify = true
+		config.VerifyConnection = func(state cuventls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errCertificatePin
+			}
+			digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+			if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
+				return errCertificatePin
+			}
+			return nil
+		}
+	}
+	client := cuventls.Client(conn, config)
+	if err := client.HandshakeContext(ctx); err != nil {
+		client.Close()
+		if errors.Is(err, errCertificatePin) {
+			return nil, errCertificatePin
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, errors.New("chrometls: TLS handshake failed")
+	}
+	state := client.ConnectionState()
+	if state.Version != cuventls.VersionTLS13 {
+		client.Close()
+		return nil, errNotTLS13
+	}
+	if state.NegotiatedProtocol != "h2" {
+		client.Close()
+		return nil, errNotHTTP2
+	}
+	return client, nil
+}
+
+// SessionStageB returns what the Cuven exporters need from a cuventls
+// connection.
+func SessionStageB(c *cuventls.Conn) cuventransport.TLSSession {
+	state := c.ConnectionState()
+	return cuventransport.TLSSession{
+		Version: state.Version, NegotiatedProtocol: state.NegotiatedProtocol,
+		HandshakeComplete: state.HandshakeComplete, ExportKeyingMaterial: state.ExportKeyingMaterial,
+	}
+}
