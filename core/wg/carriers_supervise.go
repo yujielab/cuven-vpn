@@ -6,12 +6,7 @@ import (
 	"time"
 )
 
-const (
-	throttleMinPackets = 300
-	throttleLossRatio  = 0.20
-	throttleWindows    = 3
-	maxUpgradeBackoff  = 10 * time.Minute
-)
+const maxUpgradeBackoff = 10 * time.Minute
 
 // reconnectBackoff is the pause before each further race of a reconnect,
 // jittered by ±25 %; the last value repeats.
@@ -22,16 +17,17 @@ var reconnectBackoff = []time.Duration{
 // supervisor is the state of the goroutine that replaces carriers. Only that
 // goroutine touches it.
 type supervisor struct {
+	// upgradeTimer returns the tunnel to the preferred carrier
+	// (scheduleUpgrade).
 	upgradeTimer   *time.Timer
 	upgradeBackoff time.Duration
-	healthyTimer   *time.Timer
-	upgradedAt     time.Time
+	// healthyTimer ends the probation after a return to the preferred
+	// carrier, which began at upgradedAt with that carrier.
+	healthyTimer *time.Timer
+	upgradedAt   time.Time
+	upgradedTo   Carrier
 
-	throttleTimer   *time.Timer
-	throttleCarrier *activeCarrier
-	throttleBase    carrierStats
-	windows         [throttleWindows]struct{ sent, lost uint64 }
-	windowCount     int
+	throttle throttleState
 }
 
 func timerC(t *time.Timer) <-chan time.Time {
@@ -55,7 +51,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 	defer func() {
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
-		stopTimer(&s.throttleTimer)
+		stopTimer(&s.throttle.windowTimer)
+		stopTimer(&s.throttle.trialTimer)
 	}()
 	for {
 		ac := m.current.Load()
@@ -71,7 +68,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			if m.current.CompareAndSwap(ac, nil) {
 				m.retire(ac, 0)
 			}
-			if ac.conn.kind() == CarrierHTTPS3 {
+			if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 				m.relapse(s)
 			}
 			m.recover(ctx)
@@ -80,18 +77,17 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		case <-m.checkCh:
 			m.handleStall(ctx, s)
 		case <-m.netCh:
-			m.handleNetwork(ctx)
+			m.handleNetwork(ctx, s)
 		case <-m.throttle:
-			m.armThrottle(s)
-		case <-timerC(s.throttleTimer):
-			m.evaluateThrottle(ctx, s)
+			m.armWindow(s)
+		case <-timerC(s.throttle.windowTimer):
+			m.closeWindow(ctx, s)
+		case <-timerC(s.throttle.trialTimer):
+			m.endTrial(ctx, s)
 		case <-timerC(s.upgradeTimer):
 			m.tryUpgrade(ctx, s)
 		case <-timerC(s.healthyTimer):
-			s.healthyTimer = nil
-			s.upgradedAt = time.Time{}
-			s.upgradeBackoff = m.health.upgradeAfter
-			m.caches.memory.setImpaired(m.currentHint().Key(), false)
+			m.healthy(s)
 		}
 	}
 }
@@ -127,18 +123,22 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac.conn.kind() == CarrierHTTPS3 {
 		if err := ac.conn.migrate(ctx, m.currentHint()); err == nil {
 			m.migrations.Add(1)
+			// The throttle windows measured the stalled path.
+			m.pathChanged(s)
 			return
 		}
 		if m.caches.memory.quicStalled(time.Now()) {
 			m.caches.memory.setImpaired(m.currentHint().Key(), true)
 		}
+	}
+	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 		m.relapse(s)
 	}
 	m.recover(ctx)
 }
 
 // handleNetwork moves the carrier to the path NetworkChanged reported.
-func (m *carrierManager) handleNetwork(ctx context.Context) {
+func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() {
 		return
 	}
@@ -151,6 +151,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context) {
 	case CarrierHTTPS3, CarrierUDP:
 		if err := ac.conn.migrate(ctx, m.currentHint()); err == nil {
 			m.migrations.Add(1)
+			m.pathChanged(s)
 			return
 		}
 	}
@@ -241,8 +242,9 @@ func (m *carrierManager) failTunnel(err error) {
 	}
 }
 
-// relapse records that QUIC failed soon after an upgrade: the doubled
-// upgrade backoff then stays.
+// relapse records that the preferred carrier failed, or QUIC looked
+// throttled, soon after a return to it: the doubled upgrade backoff then
+// stays.
 func (m *carrierManager) relapse(s *supervisor) {
 	if !s.upgradedAt.IsZero() {
 		stopTimer(&s.healthyTimer)
@@ -250,95 +252,90 @@ func (m *carrierManager) relapse(s *supervisor) {
 	}
 }
 
+// scheduleUpgrade arms the return to the preferred carrier: QUIC in 自动,
+// TCP in 优先 TCP. The first attempt waits upgradeAfter, each further one
+// twice as long; in 自动 none comes before a TCP better verdict on the
+// network expires. Nothing is scheduled during a TCP A/B.
 func (m *carrierManager) scheduleUpgrade(s *supervisor, ac *activeCarrier) {
-	if ac == nil || ac.conn.kind() != CarrierTCP || !m.allowed[CarrierHTTPS3] {
+	now := time.Now()
+	want := m.preferredCarrier(now)
+	if ac == nil || s.throttle.trial != nil || !m.returnable(ac.conn.kind(), want) {
 		stopTimer(&s.upgradeTimer)
 		return
 	}
 	if s.upgradeTimer == nil {
-		s.upgradeTimer = time.NewTimer(jitter(s.upgradeBackoff))
+		delay := jitter(s.upgradeBackoff)
+		if want == CarrierHTTPS3 {
+			delay = max(delay, m.caches.memory.tcpBetterUntil(m.currentHint().Key()).Sub(now))
+		}
+		s.upgradeTimer = time.NewTimer(delay)
 	}
 }
 
-// tryUpgrade runs both QUIC phases in the background of a TCP carrier and
-// swaps to QUIC on success. The backoff doubles each time and resets only
-// after QUIC stayed healthy for healthyAfter.
+// returnable reports whether the supervisor moves a tunnel on carrier kind
+// to want: between HTTPS/3 and TCP, when want is allowed.
+func (m *carrierManager) returnable(kind, want Carrier) bool {
+	switch {
+	case kind == want || !m.allowed[want]:
+		return false
+	case kind == CarrierTCP && want == CarrierHTTPS3, kind == CarrierHTTPS3 && want == CarrierTCP:
+		return true
+	default:
+		return false
+	}
+}
+
+// tryUpgrade runs both phases of the preferred carrier in the background of
+// the other one and swaps to it on success. The backoff doubles each time
+// and resets only after the preferred carrier stayed healthy for
+// healthyAfter.
 func (m *carrierManager) tryUpgrade(ctx context.Context, s *supervisor) {
 	s.upgradeTimer = nil
 	ac := m.current.Load()
-	if ac == nil || ac.conn.kind() != CarrierTCP {
+	now := time.Now()
+	want := m.preferredCarrier(now)
+	if ac == nil || s.throttle.trial != nil || !m.returnable(ac.conn.kind(), want) {
 		return
+	}
+	hint := m.currentHint()
+	if want == CarrierHTTPS3 {
+		// The network may have changed to one with a TCP better verdict.
+		if until := m.caches.memory.tcpBetterUntil(hint.Key()); now.Before(until) {
+			s.upgradeTimer = time.NewTimer(until.Sub(now))
+			return
+		}
 	}
 	s.upgradeBackoff = min(2*s.upgradeBackoff, maxUpgradeBackoff)
-	m.endpointsMu.Lock()
-	endpoint := m.endpoint
-	m.endpointsMu.Unlock()
-	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, endpoint, m.currentHint())
+	next, err := m.tryCarrier(ctx, want, m.currentEndpoint(), hint)
 	if err != nil {
+		if want == CarrierTCP && rejectedOrSilent(err) {
+			m.caches.memory.setTCPUnsupported(time.Now(), true)
+		}
 		return
 	}
-	m.install(quic, swapUpgrade)
+	m.install(next, swapUpgrade)
+	m.upgraded(s, want)
+}
+
+// upgraded starts the probation of a carrier the supervisor returned to.
+func (m *carrierManager) upgraded(s *supervisor, kind Carrier) {
 	m.sendSeen.Store(false)
-	s.upgradedAt = time.Now()
+	s.upgradedAt, s.upgradedTo = time.Now(), kind
 	stopTimer(&s.healthyTimer)
 	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
 }
 
-func (m *carrierManager) armThrottle(s *supervisor) {
-	ac := m.current.Load()
-	if ac == nil || ac.conn.kind() != CarrierHTTPS3 || s.throttleTimer != nil {
-		return
+// healthy ends a probation without a relapse: the upgrade backoff resets
+// and, after a return to QUIC, the network's impairment and the throttle
+// controller's verdicts there are forgotten (Chromium's reset of a broken
+// alternative service).
+func (m *carrierManager) healthy(s *supervisor) {
+	s.healthyTimer = nil
+	s.upgradedAt = time.Time{}
+	s.upgradeBackoff = m.health.upgradeAfter
+	if s.upgradedTo == CarrierHTTPS3 {
+		network := m.currentHint().Key()
+		m.caches.memory.setImpaired(network, false)
+		m.caches.memory.clearVerdicts(network)
 	}
-	if s.throttleCarrier != ac {
-		s.throttleCarrier, s.windowCount = ac, 0
-	}
-	s.throttleBase = ac.conn.stats()
-	s.throttleTimer = time.NewTimer(m.health.throttleWindow)
-}
-
-// evaluateThrottle closes one window of the loss-ratio detector. Over the
-// last three windows with sends, at least 300 packets sent and more than 20 %
-// lost mark QUIC impaired on this network and start a TCP trial.
-func (m *carrierManager) evaluateThrottle(ctx context.Context, s *supervisor) {
-	s.throttleTimer = nil
-	m.sendSeen.Store(false)
-	ac := m.current.Load()
-	if ac == nil || ac != s.throttleCarrier {
-		s.windowCount = 0
-		return
-	}
-	stats := ac.conn.stats()
-	window := struct{ sent, lost uint64 }{
-		sent: stats.packetsSent - min(stats.packetsSent, s.throttleBase.packetsSent),
-		lost: stats.packetsLost - min(stats.packetsLost, s.throttleBase.packetsLost),
-	}
-	copy(s.windows[1:], s.windows[:throttleWindows-1])
-	s.windows[0] = window
-	s.windowCount = min(s.windowCount+1, throttleWindows)
-	if s.windowCount < throttleWindows {
-		return
-	}
-	var sent, lost uint64
-	for _, w := range s.windows {
-		sent += w.sent
-		lost += w.lost
-	}
-	if sent < throttleMinPackets || float64(lost) <= throttleLossRatio*float64(sent) {
-		return
-	}
-	s.windowCount = 0
-	hint := m.currentHint()
-	m.caches.memory.setImpaired(hint.Key(), true)
-	m.relapse(s)
-	if !m.allowed[CarrierTCP] || m.caches.memory.tcpUnsupported(time.Now()) {
-		return
-	}
-	m.endpointsMu.Lock()
-	endpoint := m.endpoint
-	m.endpointsMu.Unlock()
-	tcp, err := m.tryCarrier(ctx, CarrierTCP, endpoint, hint)
-	if err != nil {
-		return
-	}
-	m.install(tcp, swapTrial)
 }

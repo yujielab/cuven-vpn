@@ -27,8 +27,15 @@ type failoverCarrier struct {
 	// silent drops every envelope, like a black hole.
 	silent   atomic.Bool
 	received atomic.Uint64
-	// sent and lost feed the throttle detector.
-	sent, lost atomic.Uint64
+	// sent, lost, missing, the bytes and the RTTs feed the throttle
+	// controller; zero RTTs read as 10 ms.
+	sent, lost, missing      atomic.Uint64
+	bytesSent, bytesReceived atomic.Uint64
+	srtt, minRTT             atomic.Int64
+	// migratable makes migrate succeed; migrateTimes records every call.
+	migratable   atomic.Bool
+	migrateMu    sync.Mutex
+	migrateTimes []time.Time
 	// lateWrites counts writes attempted after Close; the carrier refuses
 	// them, as every real carrier does.
 	lateWrites atomic.Int32
@@ -97,14 +104,38 @@ func (c *failoverCarrier) writePacket(envelope []byte) error {
 func (c *failoverCarrier) writeCover([]byte) bool { return false }
 func (c *failoverCarrier) maxEnvelope() int       { return cuventransport.MaxDatagramSize }
 func (c *failoverCarrier) stats() carrierStats {
-	return carrierStats{srtt: 10 * time.Millisecond, packetsSent: c.sent.Load(), packetsLost: c.lost.Load()}
+	srtt, minRTT := time.Duration(c.srtt.Load()), time.Duration(c.minRTT.Load())
+	if srtt == 0 {
+		srtt = 10 * time.Millisecond
+	}
+	if minRTT == 0 {
+		minRTT = 10 * time.Millisecond
+	}
+	return carrierStats{
+		srtt: srtt, minRTT: minRTT,
+		packetsSent: c.sent.Load(), packetsLost: c.lost.Load(),
+		packetsReceived: c.received.Load(), packetsMissing: c.missing.Load(),
+		bytesSent: c.bytesSent.Load(), bytesReceived: c.bytesReceived.Load(),
+	}
 }
 func (c *failoverCarrier) packetsReceived() uint64 { return c.received.Load() }
 func (c *failoverCarrier) relayFeatures() cuventransport.RelayFeatures {
 	return c.features
 }
 func (c *failoverCarrier) migrate(context.Context, netpath.Hint) error {
-	return netpath.ErrMigrationUnsupported
+	c.migrateMu.Lock()
+	c.migrateTimes = append(c.migrateTimes, time.Now())
+	c.migrateMu.Unlock()
+	if !c.migratable.Load() {
+		return netpath.ErrMigrationUnsupported
+	}
+	return nil
+}
+
+func (c *failoverCarrier) migrations() []time.Time {
+	c.migrateMu.Lock()
+	defer c.migrateMu.Unlock()
+	return append([]time.Time(nil), c.migrateTimes...)
 }
 func (c *failoverCarrier) done() <-chan struct{} { return c.closed }
 func (c *failoverCarrier) Close() error {
@@ -130,10 +161,11 @@ func (p failoverPending) abandon() { _ = p.carrier.Close() }
 
 // failoverBehavior is how one fake carrier kind answers.
 type failoverBehavior struct {
-	blackhole bool // phase 1 never finishes
-	fail      bool // phase 1 fails at once
-	reject    bool // phase 2 is rejected
-	features  cuventransport.RelayFeatures
+	blackhole  bool // phase 1 never finishes
+	fail       bool // phase 1 fails at once
+	reject     bool // phase 2 is rejected
+	migratable bool // the carrier can move to a new source port
+	features   cuventransport.RelayFeatures
 }
 
 // failoverDialers fakes both carriers; behaviors change during a test.
@@ -191,11 +223,19 @@ func (d *failoverDialers) dial(kind Carrier) func(context.Context, netip.AddrPor
 			return nil, errors.New("test carrier failed")
 		}
 		carrier := newFailoverCarrier(d.t, kind, behavior.features)
+		carrier.migratable.Store(behavior.migratable)
 		d.mu.Lock()
 		d.carriers = append(d.carriers, carrier)
 		d.mu.Unlock()
 		return failoverPending{carrier: carrier, reject: behavior.reject}, nil
 	}
+}
+
+// all returns every carrier dialed so far, in order.
+func (d *failoverDialers) all() []*failoverCarrier {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]*failoverCarrier(nil), d.carriers...)
 }
 
 func (d *failoverDialers) dialers() carrierDialers {
@@ -421,36 +461,6 @@ func TestCarrierUpgradeBackoffGrows(t *testing.T) {
 		if previous, gap := upgrades[i-1].Sub(upgrades[i-2]), upgrades[i].Sub(upgrades[i-1]); gap <= previous {
 			t.Fatalf("upgrade gap %v after %v: the backoff does not grow", gap, previous)
 		}
-	}
-}
-
-func TestCarrierThrottleTrial(t *testing.T) {
-	d := newFailoverDialers(t)
-	m := failoverManager(t, d, failoverHealth())
-	runSupervisor(t, m)
-	quic := m.current.Load().conn.(*failoverCarrier)
-	stop := make(chan struct{})
-	var sender sync.WaitGroup
-	sender.Go(func() {
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-			m.sendData(make([]byte, 100))
-			// Half of the packets are lost.
-			quic.sent.Add(40)
-			quic.lost.Add(20)
-		}
-	})
-	defer func() {
-		close(stop)
-		sender.Wait()
-	}()
-	waitFor(t, 3*time.Second, "the TCP trial", func() bool { return m.carrier() == CarrierTCP })
-	if m.fallbacks.Load() != 1 || !m.caches.memory.impaired(netpath.Hint{}.Key()) {
-		t.Fatalf("fallbacks %d, impaired %v", m.fallbacks.Load(), m.caches.memory.impaired(netpath.Hint{}.Key()))
 	}
 }
 

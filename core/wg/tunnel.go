@@ -67,9 +67,19 @@ type Config struct {
 	// SizePolicy chooses the padded length of each envelope the client
 	// sends. Nil selects cuventransport.DefaultSizePolicy.
 	SizePolicy cuventransport.SizePolicy
-	// Carriers lists the carriers the tunnel may use. Nil means [CarrierHTTPS3, CarrierTCP]
-	// with HTTPS3 and [CarrierUDP] without. CarrierHTTPS3 and CarrierTCP require HTTPS3;
-	// CarrierUDP requires !HTTPS3.
+	// Carriers lists the carriers the tunnel may use, the preferred one first. Nil means
+	// [CarrierHTTPS3, CarrierTCP] with HTTPS3 and [CarrierUDP] without. CarrierHTTPS3 and
+	// CarrierTCP require HTTPS3; CarrierUDP requires !HTTPS3; no carrier may appear twice.
+	// The order is the transport preference (传输方式):
+	//   - [CarrierHTTPS3, CarrierTCP], 自动: QUIC first and TCP after its head start, or TCP
+	//     first on a network where QUIC is impaired; the throttle controller may move the
+	//     tunnel between them after measuring both (carriers_throttle.go).
+	//   - [CarrierTCP, CarrierHTTPS3], 优先 TCP: TCP first, QUIC only when TCP fails; while
+	//     on QUIC the tunnel retries TCP with the upgrade backoff and returns to it. A relay
+	//     without the TCP carrier makes it behave as 自动 without the move to TCP.
+	//   - [CarrierHTTPS3], 仅 HTTPS/3: QUIC only; the controller may only move QUIC to a
+	//     new source port.
+	//   - [CarrierTCP]: TCP only.
 	Carriers []Carrier
 	// Hint is the physical path the first sockets bind to; the zero Hint follows the default route.
 	Hint netpath.Hint
@@ -91,6 +101,7 @@ func (c Config) carriers() ([]Carrier, error) {
 	if len(c.Carriers) == 0 {
 		return nil, errors.New("at least one Cuven carrier is required")
 	}
+	var listed [4]bool // indexed by Carrier
 	for _, carrier := range c.Carriers {
 		switch carrier {
 		case CarrierHTTPS3, CarrierTCP:
@@ -104,6 +115,10 @@ func (c Config) carriers() ([]Carrier, error) {
 		default:
 			return nil, errors.New("unknown Cuven carrier")
 		}
+		if listed[carrier] {
+			return nil, errors.New("a Cuven carrier is listed twice")
+		}
+		listed[carrier] = true
 	}
 	return c.Carriers, nil
 }
@@ -156,8 +171,23 @@ type healthConfig struct {
 	// QUIC.
 	upgradeAfter time.Duration
 	healthyAfter time.Duration
-	// throttleWindow is the length of one window of the QUIC loss detector.
+	// throttleWindow is the length of one assessment window of the throttle
+	// controller (carriers_throttle.go). A window starts with the first send
+	// after the previous one ended, so windows run only while there is
+	// traffic.
 	throttleWindow time.Duration
+	// switchDwell is how long the controller waits after any carrier change
+	// or remedy before it acts again.
+	switchDwell time.Duration
+	// trialWindow is how long a TCP A/B carries the traffic on TCP before
+	// the controller compares the rates.
+	trialWindow time.Duration
+	// verdictBase is the life of a first verdict of the controller on a
+	// network, the shortest time between two TCP A/Bs there and between two
+	// source-port changes of one carrier. The n-th verdict of the same kind
+	// in a row lives verdictBase·2^(n−1), at most verdictMax.
+	verdictBase time.Duration
+	verdictMax  time.Duration
 }
 
 var defaultHealth = healthConfig{
@@ -172,6 +202,10 @@ var defaultHealth = healthConfig{
 	upgradeAfter:   30 * time.Second,
 	healthyAfter:   5 * time.Minute,
 	throttleWindow: 10 * time.Second,
+	switchDwell:    60 * time.Second,
+	trialWindow:    15 * time.Second,
+	verdictBase:    5 * time.Minute,
+	verdictMax:     2 * time.Hour,
 }
 
 type Tunnel struct {
@@ -282,9 +316,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if _, err := netip.ParseAddr(host); err != nil {
 		m.resolveOnReconnect = true
 	}
-	for _, carrier := range carriers {
-		m.allowed[carrier] = true
-	}
+	m.setCarriers(carriers)
 	obf := newClientObfuscation(cfg.Obfuscation, caches.cover, func() (bool, bool) {
 		hint := m.currentHint()
 		return hint.Expensive(), hint.Constrained()

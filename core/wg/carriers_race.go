@@ -25,8 +25,8 @@ type swapReason uint8
 const (
 	swapFirst     swapReason = iota // the tunnel's first carrier
 	swapReconnect                   // replaces a failed carrier
-	swapTrial                       // TCP replaces a throttled QUIC carrier
-	swapUpgrade                     // QUIC replaces TCP
+	swapTrial                       // TCP replaces a throttled QUIC carrier (carriers_throttle.go)
+	swapUpgrade                     // the preferred carrier replaces the other one
 )
 
 type legResult struct {
@@ -124,7 +124,9 @@ func (m *carrierManager) endpointSupported(endpoint netip.AddrPort, hint netpath
 
 // connect runs the carrier race against one relay address: phase 1 of QUIC
 // at once and of TCP after its head start, phase 2 (authorization and one
-// probe) on the winner, then on the other carrier if the winner fails.
+// probe) on the winner, then on the other carrier if the winner fails. With
+// 优先 TCP (TCP listed first), or on a network where QUIC is impaired, TCP
+// starts alone and QUIC is dialed only if TCP fails.
 func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (*activeCarrier, error) {
 	if m.allowed[CarrierUDP] {
 		pending, err := m.dial.udp(ctx, endpoint, hint)
@@ -138,7 +140,7 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	memory := &m.caches.memory
 	quicAllowed := m.allowed[CarrierHTTPS3]
 	tcpAllowed := m.allowed[CarrierTCP] && !memory.tcpUnsupported(now)
-	impaired := quicAllowed && tcpAllowed && memory.impaired(network)
+	tcpFirst := tcpAllowed && (m.preferred == CarrierTCP || quicAllowed && memory.impaired(network))
 
 	legs := make(chan legResult, 2)
 	raceCtx, cancelRace := context.WithCancel(ctx)
@@ -172,7 +174,7 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	var tcpTimer *time.Timer
 	var tcpStart <-chan time.Time
 	switch {
-	case quicAllowed && !impaired:
+	case quicAllowed && !tcpFirst:
 		start(CarrierHTTPS3)
 		if tcpAllowed {
 			tcpTimer = time.NewTimer(m.headStart())

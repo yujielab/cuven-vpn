@@ -1,0 +1,564 @@
+package wg
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
+)
+
+// throttleHealth shortens the controller's durations for the fake carriers;
+// verdicts outlive every test unless a test shortens them.
+func throttleHealth() healthConfig {
+	health := failoverHealth()
+	health.switchDwell = 400 * time.Millisecond
+	health.trialWindow = 300 * time.Millisecond
+	health.verdictBase = time.Minute
+	health.verdictMax = time.Hour
+	return health
+}
+
+// pathTick is what the fake path adds to the carrier in use every 5 ms,
+// beside one Data envelope sent through the manager.
+type pathTick struct {
+	sent, lost, received, missing uint64
+	// bytes is added in each direction.
+	bytes        uint64
+	srtt, minRTT time.Duration
+}
+
+// clean is a loss-free tick at a 20 ms RTT.
+func clean(bytes uint64) pathTick {
+	return pathTick{sent: 50, received: 50, bytes: bytes, srtt: 20 * time.Millisecond, minRTT: 20 * time.Millisecond}
+}
+
+// drivePath sends through m every 5 ms and applies profile's tick to the
+// carrier in use, until the test ends.
+func drivePath(t *testing.T, m *carrierManager, profile func(c *failoverCarrier) pathTick) {
+	t.Helper()
+	stop := make(chan struct{})
+	var driver sync.WaitGroup
+	driver.Go(func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		payload := make([]byte, 100)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			ac := m.current.Load()
+			if ac == nil {
+				continue
+			}
+			c := ac.conn.(*failoverCarrier)
+			m.sendData(payload)
+			tick := profile(c)
+			c.sent.Add(tick.sent)
+			c.lost.Add(tick.lost)
+			c.received.Add(tick.received)
+			c.missing.Add(tick.missing)
+			c.bytesSent.Add(tick.bytes)
+			c.bytesReceived.Add(tick.bytes)
+			c.srtt.Store(int64(tick.srtt))
+			c.minRTT.Store(int64(tick.minRTT))
+		}
+	})
+	t.Cleanup(func() {
+		close(stop)
+		driver.Wait()
+	})
+}
+
+// byKind returns quic's tick on HTTPS/3 and tcp's on TCP.
+func byKind(quic, tcp pathTick) func(*failoverCarrier) pathTick {
+	return func(c *failoverCarrier) pathTick {
+		if c.kind() == CarrierTCP {
+			return tcp
+		}
+		return quic
+	}
+}
+
+// uploadLoss is a QUIC tick with 20 % of the packets lost.
+func uploadLoss(bytes uint64) pathTick {
+	tick := clean(bytes)
+	tick.lost = 10
+	return tick
+}
+
+func quicCarriers(d *failoverDialers) []*failoverCarrier {
+	var quic []*failoverCarrier
+	for _, c := range d.all() {
+		if c.kind() == CarrierHTTPS3 {
+			quic = append(quic, c)
+		}
+	}
+	return quic
+}
+
+func verdictOf(m *carrierManager) (verdictKind, int) {
+	return m.caches.memory.lastVerdict(netpath.Hint{}.Key())
+}
+
+// 20 % upload loss with a TCP three times as fast: the controller first moves
+// QUIC to a new source port, which does not help, then runs a TCP A/B and
+// keeps TCP. (This replaces the 20 % loss detector's TestCarrierThrottleTrial.)
+func TestCarrierThrottleTrial(t *testing.T) {
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	drivePath(t, m, byKind(uploadLoss(10_000), clean(30_000)))
+	waitFor(t, 15*time.Second, "a TCP better verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind == verdictTCPBetter
+	})
+	if m.carrier() != CarrierTCP || m.fallbacks.Load() != 1 || !m.caches.memory.impaired(netpath.Hint{}.Key()) {
+		t.Fatalf("carrier %v, fallbacks %d, impaired %v", m.carrier(), m.fallbacks.Load(), m.caches.memory.impaired(netpath.Hint{}.Key()))
+	}
+	quic := quicCarriers(d)
+	if len(quic) != 1 || len(quic[0].migrations()) != 1 || m.migrations.Load() != 1 {
+		t.Fatalf("%d QUIC carriers; %d migrations counted", len(quic), m.migrations.Load())
+	}
+	if n := d.count(CarrierTCP); n != 1 {
+		t.Fatalf("TCP dialed %d times", n)
+	}
+	// TCP stays: the upgrade waits until the verdict expires.
+	time.Sleep(time.Second)
+	if m.carrier() != CarrierTCP || d.count(CarrierHTTPS3) != 1 {
+		t.Fatalf("carrier %v after the verdict; QUIC dialed %d times", m.carrier(), d.count(CarrierHTTPS3))
+	}
+}
+
+// 3 % of the relay's packets missing, without any upload loss, is a
+// suspicion; the 20 % upload loss detector never saw it.
+func TestCarrierThrottleDownloadLoss(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	quic := clean(10_000)
+	quic.received, quic.missing = 97, 3
+	drivePath(t, m, byKind(quic, clean(30_000)))
+	waitFor(t, 15*time.Second, "a TCP better verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind == verdictTCPBetter
+	})
+	if m.carrier() != CarrierTCP || m.fallbacks.Load() != 1 {
+		t.Fatalf("carrier %v, fallbacks %d", m.carrier(), m.fallbacks.Load())
+	}
+}
+
+// A shaper: no loss, SRTT three times MinRTT under traffic.
+func TestCarrierThrottleShaped(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	quic := clean(10_000)
+	quic.srtt, quic.minRTT = 300*time.Millisecond, 100*time.Millisecond
+	drivePath(t, m, byKind(quic, clean(30_000)))
+	waitFor(t, 15*time.Second, "a TCP better verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind == verdictTCPBetter
+	})
+	if m.carrier() != CarrierTCP || m.fallbacks.Load() != 1 {
+		t.Fatalf("carrier %v, fallbacks %d", m.carrier(), m.fallbacks.Load())
+	}
+}
+
+// TCP no faster than throttled QUIC: the tunnel returns to QUIC and the
+// network is marked "TCP no better", so the suspicion that continues does not
+// start another A/B within verdictBase.
+func TestCarrierThrottleTCPNoBetter(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	drivePath(t, m, byKind(uploadLoss(10_000), clean(10_000)))
+	waitFor(t, 15*time.Second, "a TCP no better verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind == verdictTCPNoBetter
+	})
+	waitFor(t, 5*time.Second, "the return to QUIC", func() bool { return m.carrier() == CarrierHTTPS3 })
+	// Five more dwells of suspicion.
+	time.Sleep(2 * time.Second)
+	if n := d.count(CarrierTCP); n != 1 {
+		t.Fatalf("TCP dialed %d times, want one A/B", n)
+	}
+	if kind, count := verdictOf(m); kind != verdictTCPNoBetter || count != 1 || m.carrier() != CarrierHTTPS3 || m.fallbacks.Load() != 1 {
+		t.Fatalf("verdict %v×%d, carrier %v, fallbacks %d", kind, count, m.carrier(), m.fallbacks.Load())
+	}
+	if m.caches.memory.impaired(netpath.Hint{}.Key()) {
+		t.Fatal("a TCP no better verdict marked the network impaired")
+	}
+}
+
+// A new source port cures a per-flow policer: the windows after it are clean
+// and TCP is never dialed.
+func TestCarrierThrottleMigrationCures(t *testing.T) {
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	drivePath(t, m, func(c *failoverCarrier) pathTick {
+		if len(c.migrations()) > 0 {
+			return clean(10_000)
+		}
+		return uploadLoss(10_000)
+	})
+	waitFor(t, 15*time.Second, "the migration", func() bool { return m.migrations.Load() == 1 })
+	time.Sleep(2 * time.Second)
+	if n := d.count(CarrierTCP); n != 0 || m.migrations.Load() != 1 || m.carrier() != CarrierHTTPS3 {
+		t.Fatalf("TCP dialed %d times, %d migrations, carrier %v", n, m.migrations.Load(), m.carrier())
+	}
+}
+
+// A clean path under traffic (0.5 % loss each way, SRTT = MinRTT) stays as
+// it is for many windows.
+func TestCarrierThrottleCleanPath(t *testing.T) {
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	tick := pathTick{sent: 200, lost: 1, received: 199, missing: 1, bytes: 30_000,
+		srtt: 40 * time.Millisecond, minRTT: 40 * time.Millisecond}
+	drivePath(t, m, byKind(tick, tick))
+	time.Sleep(3 * time.Second) // 30 windows, 7 dwells
+	quic := quicCarriers(d)
+	if len(quic) != 1 || len(quic[0].migrations()) != 0 || d.count(CarrierTCP) != 0 {
+		t.Fatalf("%d QUIC carriers, %d migrations, %d TCP dials", len(quic), m.migrations.Load(), d.count(CarrierTCP))
+	}
+}
+
+// Windows below 300 packets in each direction do not count, whatever their
+// loss or RTT.
+func TestCarrierThrottleFewPackets(t *testing.T) {
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	// Two packets sent (one of them lost) and one received (and one missing)
+	// per 5 ms tick: under 300 unless a 100 ms window lasts 500 ms.
+	tick := pathTick{sent: 1, lost: 1, received: 1, missing: 1, bytes: 3000,
+		srtt: 300 * time.Millisecond, minRTT: 100 * time.Millisecond}
+	drivePath(t, m, byKind(tick, clean(30_000)))
+	time.Sleep(3 * time.Second)
+	quic := quicCarriers(d)
+	if len(quic) != 1 || len(quic[0].migrations()) != 0 || d.count(CarrierTCP) != 0 {
+		t.Fatalf("%d QUIC carriers, %d migrations, %d TCP dials", len(quic), m.migrations.Load(), d.count(CarrierTCP))
+	}
+}
+
+// No remedy comes within switchDwell of a carrier change or of the previous
+// remedy, although the suspicion holds from the start.
+func TestCarrierThrottleDwell(t *testing.T) {
+	health := throttleHealth()
+	health.switchDwell = time.Second
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, health)
+	runSupervisor(t, m)
+	installed := time.Unix(0, m.changedAt.Load())
+	drivePath(t, m, byKind(uploadLoss(10_000), clean(30_000)))
+	waitFor(t, 15*time.Second, "the TCP A/B", func() bool { return d.count(CarrierTCP) == 1 })
+	migrated := quicCarriers(d)[0].migrations()
+	if len(migrated) != 1 {
+		t.Fatalf("%d migrations", len(migrated))
+	}
+	if gap := migrated[0].Sub(installed); gap < health.switchDwell {
+		t.Fatalf("migrated %v after the install", gap)
+	}
+	if gap := d.times(CarrierTCP)[0].Sub(migrated[0]); gap < health.switchDwell {
+		t.Fatalf("TCP A/B %v after the migration", gap)
+	}
+	// The TCP A/B was a carrier change too: no TCP no better return (and
+	// no other remedy) comes before its trial ends.
+	waitFor(t, 15*time.Second, "a verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind != verdictNone
+	})
+}
+
+// After a TCP better verdict expires the tunnel returns to QUIC; a suspicion
+// within healthyAfter sends it straight back to TCP without a new A/B, and
+// the verdict count doubles its life.
+func TestCarrierThrottleRelapse(t *testing.T) {
+	health := throttleHealth()
+	health.switchDwell = 300 * time.Millisecond
+	health.verdictBase = 700 * time.Millisecond
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, health)
+	runSupervisor(t, m)
+	drivePath(t, m, byKind(uploadLoss(10_000), clean(30_000)))
+	waitFor(t, 15*time.Second, "a TCP better verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind == verdictTCPBetter
+	})
+	network := netpath.Hint{}.Key()
+	trialAt := func() time.Time {
+		m.caches.memory.mu.Lock()
+		defer m.caches.memory.mu.Unlock()
+		return m.caches.memory.verdicts[network].trialAt
+	}
+	first := trialAt()
+	waitFor(t, 15*time.Second, "the relapse", func() bool {
+		_, count := verdictOf(m)
+		return count == 2
+	})
+	if kind, _ := verdictOf(m); kind != verdictTCPBetter || !trialAt().Equal(first) {
+		t.Fatalf("verdict %v; A/B at %v, then %v", kind, first, trialAt())
+	}
+	if d.count(CarrierHTTPS3) != 2 || d.count(CarrierTCP) != 2 || m.fallbacks.Load() != 2 {
+		t.Fatalf("QUIC dialed %d, TCP %d times; %d fallbacks", d.count(CarrierHTTPS3), d.count(CarrierTCP), m.fallbacks.Load())
+	}
+	if m.carrier() != CarrierTCP {
+		t.Fatalf("relapsed to %v", m.carrier())
+	}
+}
+
+// A healthy QUIC period after the upgrade clears the network's verdicts.
+func TestCarrierThrottleHealthyResets(t *testing.T) {
+	health := throttleHealth()
+	health.verdictBase = 500 * time.Millisecond
+	health.healthyAfter = 500 * time.Millisecond
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, health)
+	runSupervisor(t, m)
+	// Only the first QUIC carrier is throttled.
+	drivePath(t, m, func(c *failoverCarrier) pathTick {
+		if c.kind() == CarrierTCP {
+			return clean(30_000)
+		}
+		if quic := quicCarriers(d); len(quic) > 0 && c == quic[0] {
+			return uploadLoss(10_000)
+		}
+		return clean(10_000)
+	})
+	waitFor(t, 15*time.Second, "a TCP better verdict", func() bool {
+		kind, _ := verdictOf(m)
+		return kind == verdictTCPBetter
+	})
+	waitFor(t, 15*time.Second, "the reset", func() bool {
+		kind, count := verdictOf(m)
+		return kind == verdictNone && count == 0
+	})
+	if m.carrier() != CarrierHTTPS3 || m.caches.memory.impaired(netpath.Hint{}.Key()) {
+		t.Fatalf("carrier %v, impaired %v", m.carrier(), m.caches.memory.impaired(netpath.Hint{}.Key()))
+	}
+}
+
+// 优先 TCP: the race dials TCP alone, QUIC only when TCP fails, and the
+// supervisor returns to TCP once it works again.
+func TestCarrierPreferTCP(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, failoverHealth())
+	m.setCarriers([]Carrier{CarrierTCP, CarrierHTTPS3})
+	ac, err := m.connectAny(t.Context(), netpath.Hint{}, false)
+	if err != nil || ac.conn.kind() != CarrierTCP {
+		t.Fatalf("race: %v, %v", ac, err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := d.count(CarrierHTTPS3); n != 0 {
+		t.Fatalf("QUIC dialed %d times although TCP works", n)
+	}
+
+	d2 := newFailoverDialers(t)
+	d2.set(CarrierTCP, failoverBehavior{fail: true})
+	m2 := failoverManager(t, d2, failoverHealth())
+	m2.setCarriers([]Carrier{CarrierTCP, CarrierHTTPS3})
+	runSupervisor(t, m2)
+	if m2.carrier() != CarrierHTTPS3 {
+		t.Fatalf("started on %v with TCP failing", m2.carrier())
+	}
+	if tcp, quic := d2.times(CarrierTCP), d2.times(CarrierHTTPS3); len(tcp) != 1 || len(quic) != 1 || quic[0].Before(tcp[0]) {
+		t.Fatalf("TCP dialed at %v, QUIC at %v", tcp, quic)
+	}
+	d2.set(CarrierTCP, failoverBehavior{})
+	waitFor(t, 5*time.Second, "the return to TCP", func() bool { return m2.carrier() == CarrierTCP })
+	if m2.reconnects.Load() != 0 {
+		t.Fatalf("the return counted %d reconnects", m2.reconnects.Load())
+	}
+	// No throttle controller and no upgrade on TCP.
+	drivePath(t, m2, byKind(uploadLoss(10_000), clean(10_000)))
+	time.Sleep(time.Second)
+	if m2.carrier() != CarrierTCP || d2.count(CarrierHTTPS3) != 1 {
+		t.Fatalf("carrier %v, QUIC dialed %d times", m2.carrier(), d2.count(CarrierHTTPS3))
+	}
+}
+
+// 优先 TCP with a relay that does not offer TCP behaves as 自动: QUIC first,
+// and the supervisor does not try TCP.
+func TestCarrierPreferTCPUnsupported(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, failoverHealth())
+	m.setCarriers([]Carrier{CarrierTCP, CarrierHTTPS3})
+	m.caches.memory.setTCPUnsupported(time.Now(), true)
+	runSupervisor(t, m)
+	if m.carrier() != CarrierHTTPS3 {
+		t.Fatalf("started on %v", m.carrier())
+	}
+	time.Sleep(time.Second)
+	if n := d.count(CarrierTCP); n != 0 {
+		t.Fatalf("TCP dialed %d times while unsupported", n)
+	}
+}
+
+// 仅 HTTPS/3: a suspicion never dials TCP; the controller moves QUIC to a new
+// source port at most once per verdictBase.
+func TestCarrierThrottleQUICOnly(t *testing.T) {
+	health := throttleHealth()
+	health.switchDwell = 300 * time.Millisecond
+	health.verdictBase = 1500 * time.Millisecond
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, health)
+	m.allowed[CarrierTCP] = false
+	m.setCarriers([]Carrier{CarrierHTTPS3})
+	runSupervisor(t, m)
+	drivePath(t, m, byKind(uploadLoss(10_000), clean(30_000)))
+	waitFor(t, 15*time.Second, "two migrations", func() bool { return m.migrations.Load() >= 2 })
+	time.Sleep(time.Second)
+	migrated := quicCarriers(d)[0].migrations()
+	for i := 1; i < len(migrated); i++ {
+		if gap := migrated[i].Sub(migrated[i-1]); gap < health.verdictBase {
+			t.Fatalf("migrations %v apart", gap)
+		}
+	}
+	if n := d.count(CarrierTCP); n != 0 || m.carrier() != CarrierHTTPS3 {
+		t.Fatalf("TCP dialed %d times; carrier %v", n, m.carrier())
+	}
+}
+
+func TestThrottleAssess(t *testing.T) {
+	base := carrierStats{packetsSent: 1000, packetsLost: 10, packetsReceived: 2000, packetsMissing: 5, bytesSent: 1 << 20, bytesReceived: 1 << 21}
+	after := func(sent, lost, received, missing uint64, srtt, minRTT time.Duration) carrierStats {
+		s := base
+		s.packetsSent += sent
+		s.packetsLost += lost
+		s.packetsReceived += received
+		s.packetsMissing += missing
+		s.bytesSent += 500_000
+		s.bytesReceived += 1_500_000
+		s.srtt, s.minRTT = srtt, minRTT
+		return s
+	}
+	ms := time.Millisecond
+	for _, test := range []struct {
+		name    string
+		kind    Carrier
+		after   carrierStats
+		suspect bool
+	}{
+		{"clean", CarrierHTTPS3, after(1000, 5, 1000, 5, 40*ms, 40*ms), false},
+		{"upload loss 2 %", CarrierHTTPS3, after(1000, 20, 0, 0, 40*ms, 40*ms), true},
+		{"upload loss 1.9 %", CarrierHTTPS3, after(1000, 19, 0, 0, 40*ms, 40*ms), false},
+		{"upload loss, 299 packets", CarrierHTTPS3, after(299, 299, 0, 0, 40*ms, 40*ms), false},
+		{"download loss 2 %", CarrierHTTPS3, after(0, 0, 980, 20, 40*ms, 40*ms), true},
+		{"download loss 1.9 %", CarrierHTTPS3, after(0, 0, 981, 19, 40*ms, 40*ms), false},
+		{"download loss, 299 packets", CarrierHTTPS3, after(0, 0, 299, 299, 40*ms, 40*ms), false},
+		{"shaped, 2·MinRTT", CarrierHTTPS3, after(150, 0, 150, 0, 400*ms, 200*ms), true},
+		{"shaped, MinRTT + 100 ms", CarrierHTTPS3, after(150, 0, 150, 0, 120*ms, 20*ms), true},
+		{"shaped, just under", CarrierHTTPS3, after(150, 0, 150, 0, 119*ms, 20*ms), false},
+		{"shaped, 299 packets", CarrierHTTPS3, after(150, 0, 149, 0, 400*ms, 20*ms), false},
+		{"shaped, MinRTT unknown", CarrierHTTPS3, after(1000, 0, 1000, 0, 400*ms, 0), false},
+		{"TCP is never suspect", CarrierTCP, after(1000, 500, 1000, 500, 400*ms, 20*ms), false},
+		{"lost count went back", CarrierHTTPS3, after(1000, 0, 1000, 0, 40*ms, 40*ms), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stats := test.after
+			if test.name == "lost count went back" {
+				stats.packetsLost = 0
+			}
+			a := assess(test.kind, base, stats, 2*time.Second)
+			if a.suspect != test.suspect {
+				t.Fatalf("suspect %v", a.suspect)
+			}
+			if a.rate != 1_000_000 {
+				t.Fatalf("rate %v B/s, want 1e6", a.rate)
+			}
+		})
+	}
+	var state throttleState
+	for _, w := range []assessment{{suspect: true, rate: 100}, {rate: 1000}, {suspect: true, rate: 300}} {
+		copy(state.windows[1:], state.windows[:assessWindows-1])
+		state.windows[0] = w
+		state.count = min(state.count+1, assessWindows)
+		if state.count == 1 && state.suspicion() {
+			t.Fatal("one suspect window is a suspicion")
+		}
+	}
+	if !state.suspicion() || state.suspectRate() != 200 {
+		t.Fatalf("suspicion %v, rate %v", state.suspicion(), state.suspectRate())
+	}
+	state.windows[0].suspect = false
+	if state.suspicion() {
+		t.Fatal("one of three suspect windows is a suspicion")
+	}
+}
+
+func TestCarrierMemoryVerdicts(t *testing.T) {
+	var memory carrierMemory
+	const base, limit = 5 * time.Minute, 2 * time.Hour
+	now := time.Now()
+	if kind, count := memory.lastVerdict("a"); kind != verdictNone || count != 0 || memory.impaired("a") {
+		t.Fatalf("empty memory: %v×%d", kind, count)
+	}
+	// Consecutive verdicts of one kind double their life up to the cap.
+	for i, want := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 40 * time.Minute,
+		80 * time.Minute, 2 * time.Hour, 2 * time.Hour} {
+		if life := memory.recordVerdict("a", verdictTCPBetter, now, base, limit); life != want {
+			t.Fatalf("verdict %d lives %v, want %v", i+1, life, want)
+		}
+	}
+	if kind, count := memory.lastVerdict("a"); kind != verdictTCPBetter || count != 7 {
+		t.Fatalf("verdict %v×%d", kind, count)
+	}
+	if !memory.impaired("a") || memory.impaired("b") {
+		t.Fatal("a TCP better verdict marks only its network impaired")
+	}
+	if memory.activeVerdict("a", now.Add(2*time.Hour-time.Second)) != verdictTCPBetter ||
+		memory.activeVerdict("a", now.Add(2*time.Hour)) != verdictNone {
+		t.Fatal("the verdict does not expire after two hours")
+	}
+	if until := memory.tcpBetterUntil("a"); !until.Equal(now.Add(2 * time.Hour)) {
+		t.Fatalf("expires at %v", until)
+	}
+	// A verdict of the other kind starts over.
+	if life := memory.recordVerdict("a", verdictTCPNoBetter, now, base, limit); life != base {
+		t.Fatalf("first TCP no better verdict lives %v", life)
+	}
+	if memory.impaired("a") || !memory.tcpBetterUntil("a").IsZero() {
+		t.Fatal("a TCP no better verdict marks the network impaired")
+	}
+	// An expired verdict still counts toward the next.
+	if life := memory.recordVerdict("a", verdictTCPNoBetter, now.Add(time.Hour), base, limit); life != 10*time.Minute {
+		t.Fatalf("second TCP no better verdict lives %v", life)
+	}
+	// One A/B per network per base.
+	if !memory.startTrial("a", now, base) || memory.startTrial("a", now.Add(base-time.Second), base) ||
+		!memory.startTrial("b", now, base) || !memory.startTrial("a", now.Add(base), base) {
+		t.Fatal("A/B limit")
+	}
+	// A healthy period clears the verdicts, not the A/B limit.
+	memory.clearVerdicts("a")
+	if kind, count := memory.lastVerdict("a"); kind != verdictNone || count != 0 {
+		t.Fatalf("after the reset: %v×%d", kind, count)
+	}
+	if memory.startTrial("a", now.Add(base+time.Second), base) {
+		t.Fatal("the reset lifted the A/B limit")
+	}
+	if life := memory.recordVerdict("a", verdictTCPBetter, now, base, limit); life != base {
+		t.Fatalf("first verdict after the reset lives %v", life)
+	}
+	// The memory is bounded.
+	for i := range 3 * maxNetworkVerdicts {
+		memory.recordVerdict(string(rune('A'+i)), verdictTCPBetter, now.Add(time.Duration(i)), base, limit)
+	}
+	if n := len(memory.verdicts); n != maxNetworkVerdicts {
+		t.Fatalf("%d networks remembered", n)
+	}
+	if kind, _ := memory.lastVerdict(string(rune('A' + 3*maxNetworkVerdicts - 1))); kind != verdictTCPBetter {
+		t.Fatal("the newest network was forgotten")
+	}
+}

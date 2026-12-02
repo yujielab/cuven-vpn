@@ -97,10 +97,13 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 type carrierManager struct {
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
-	dial         carrierDialers
-	caches       *SessionCaches
-	health       healthConfig
-	obf          *clientObfuscation
+	// preferred is the first of Config.Carriers: the carrier the race starts
+	// with and the supervisor returns to.
+	preferred Carrier
+	dial      carrierDialers
+	caches    *SessionCaches
+	health    healthConfig
+	obf       *clientObfuscation
 
 	// endpoints are the relay addresses; the supervisor re-resolves host
 	// names on reconnects. endpoint is the one in use.
@@ -126,6 +129,10 @@ type carrierManager struct {
 	coverLevel      atomic.Uint32
 	curve           atomic.Uint32
 	lastSRTT        atomic.Int64
+	// changedAt is when a carrier was last installed or the path under the
+	// current one last changed (Unix nanoseconds); the throttle controller
+	// waits health.switchDwell after it.
+	changedAt atomic.Int64
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
@@ -156,6 +163,7 @@ type carrierManager struct {
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
 	m := &carrierManager{
 		endpointSpec: spec,
+		preferred:    CarrierHTTPS3,
 		endpoints:    endpoints,
 		endpoint:     endpoints[0],
 		caches:       caches,
@@ -172,6 +180,45 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	return m
+}
+
+// setCarriers allows carriers, Config.Carriers after validation; the first
+// is the preferred one.
+func (m *carrierManager) setCarriers(carriers []Carrier) {
+	for _, carrier := range carriers {
+		m.allowed[carrier] = true
+	}
+	m.preferred = carriers[0]
+}
+
+// preferredCarrier is the carrier the supervisor returns to: the first of
+// Config.Carriers, except that 优先 TCP behaves as 自动 while the relay does
+// not offer TCP.
+func (m *carrierManager) preferredCarrier(now time.Time) Carrier {
+	if m.preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
+		return CarrierHTTPS3
+	}
+	return m.preferred
+}
+
+// noteChange records a carrier change or a path change for the throttle
+// controller's dwell.
+func (m *carrierManager) noteChange() { m.changedAt.Store(time.Now().UnixNano()) }
+
+// sinceChange is the time since noteChange, or a very long time before it.
+func (m *carrierManager) sinceChange(now time.Time) time.Duration {
+	at := m.changedAt.Load()
+	if at == 0 {
+		return time.Duration(1<<63 - 1)
+	}
+	return now.Sub(time.Unix(0, at))
+}
+
+// currentEndpoint returns the relay address in use.
+func (m *carrierManager) currentEndpoint() netip.AddrPort {
+	m.endpointsMu.Lock()
+	defer m.endpointsMu.Unlock()
+	return m.endpoint
 }
 
 // post signals ch without blocking; signals coalesce.
@@ -525,6 +572,7 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		m.curve.Store(uint32(stats.keyExchange))
 	}
 	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
+	m.noteChange()
 	old := m.current.Swap(ac)
 	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
 		// shutdown ran meanwhile and missed the new carrier.

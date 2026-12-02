@@ -1,0 +1,284 @@
+package wg
+
+import (
+	"context"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
+)
+
+// The throttle controller measures the QUIC carrier in windows of traffic and,
+// when it looks throttled, tries remedies cheapest first, each measured
+// against the windows before it (RESEARCH7-throttle §3.3):
+//
+//  1. a new source port (QUIC migration to a fresh socket), at most once per
+//     carrier per health.verdictBase;
+//  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
+//     and stays only if it moved at least trialGain times QUIC's rate.
+//
+// Its verdicts live in carrierMemory, per network (netpath.Hint.Key), in
+// memory only; nothing is persisted or logged.
+const (
+	// assessMinPackets is how many packets a window needs in a direction
+	// before its loss ratio counts.
+	assessMinPackets = 300
+	// suspectLoss is the loss ratio, in either direction, of a suspect
+	// window: a policer shows 1–3 %, random loss of a few percent already
+	// collapses goodput.
+	suspectLoss = 0.02
+	// shapedDelay: a window is shaped when SRTT ≥ max(2·MinRTT,
+	// MinRTT + shapedDelay).
+	shapedDelay = 100 * time.Millisecond
+	// assessWindows windows are kept, and suspectWindows of them suspect
+	// make a suspicion.
+	assessWindows  = 3
+	suspectWindows = 2
+	// trialGain is how much faster TCP must be to stay after an A/B.
+	trialGain = 1.5
+)
+
+// assessment is one closed window.
+type assessment struct {
+	suspect bool
+	// rate is the bytes per second on the wire, both directions.
+	rate float64
+}
+
+// throttleState is the controller's part of the supervisor.
+type throttleState struct {
+	// windowTimer ends the window that started at windowAt with the counters
+	// in base, on carrier.
+	windowTimer *time.Timer
+	carrier     *activeCarrier
+	base        carrierStats
+	windowAt    time.Time
+	// windows are the latest windows, newest first; count are valid.
+	windows [assessWindows]assessment
+	count   int
+	// remedyAt is when the controller last acted.
+	remedyAt time.Time
+	// migrated is the carrier the controller last moved to a new source
+	// port, at migratedAt.
+	migrated   *activeCarrier
+	migratedAt time.Time
+	// trial is the TCP A/B in progress, which trialTimer ends.
+	trialTimer *time.Timer
+	trial      *tcpTrial
+}
+
+// tcpTrial is a TCP A/B in progress.
+type tcpTrial struct {
+	carrier  *activeCarrier
+	network  string
+	base     carrierStats
+	start    time.Time
+	baseline float64 // QUIC's mean rate in the suspect windows
+}
+
+// suspicion reports at least suspectWindows suspect windows among the kept
+// ones.
+func (t *throttleState) suspicion() bool {
+	suspect := 0
+	for _, w := range t.windows[:t.count] {
+		if w.suspect {
+			suspect++
+		}
+	}
+	return suspect >= suspectWindows
+}
+
+// suspectRate is the mean rate of the suspect windows.
+func (t *throttleState) suspectRate() float64 {
+	var sum float64
+	n := 0
+	for _, w := range t.windows[:t.count] {
+		if w.suspect {
+			sum += w.rate
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
+func delta(after, before uint64) uint64 {
+	if after < before {
+		// quic-go's lost-packet count can go back.
+		return 0
+	}
+	return after - before
+}
+
+// assess closes one window of a carrier of kind from the counters at its
+// start and end. Only QUIC windows can be suspect: lost upload packets or
+// missing download packets of at least suspectLoss over at least
+// assessMinPackets (a policer or a lossy path), or an SRTT at the end of at
+// least max(2·MinRTT, MinRTT + shapedDelay) with assessMinPackets packets in
+// either direction (a shaper).
+func assess(kind Carrier, before, after carrierStats, elapsed time.Duration) assessment {
+	var a assessment
+	if elapsed > 0 {
+		bytes := delta(after.bytesSent, before.bytesSent) + delta(after.bytesReceived, before.bytesReceived)
+		a.rate = float64(bytes) / elapsed.Seconds()
+	}
+	if kind != CarrierHTTPS3 {
+		return a
+	}
+	sent, lost := delta(after.packetsSent, before.packetsSent), delta(after.packetsLost, before.packetsLost)
+	received, missing := delta(after.packetsReceived, before.packetsReceived), delta(after.packetsMissing, before.packetsMissing)
+	upLoss := sent >= assessMinPackets && float64(lost) >= suspectLoss*float64(sent)
+	downLoss := received >= assessMinPackets && float64(missing) >= suspectLoss*float64(received+missing)
+	shaped := sent+received >= assessMinPackets && after.minRTT > 0 &&
+		after.srtt >= max(2*after.minRTT, after.minRTT+shapedDelay)
+	a.suspect = upLoss || downLoss || shaped
+	return a
+}
+
+// armWindow starts a window on the first send after the previous window
+// ended, on QUIC only.
+func (m *carrierManager) armWindow(s *supervisor) {
+	t := &s.throttle
+	ac := m.current.Load()
+	if ac == nil || ac.conn.kind() != CarrierHTTPS3 || t.windowTimer != nil {
+		return
+	}
+	if t.carrier != ac {
+		t.carrier, t.count = ac, 0
+	}
+	t.base, t.windowAt = ac.conn.stats(), time.Now()
+	t.windowTimer = time.NewTimer(m.health.throttleWindow)
+}
+
+// resetWindows forgets the windows: what follows is new evidence.
+func (m *carrierManager) resetWindows(s *supervisor) {
+	stopTimer(&s.throttle.windowTimer)
+	s.throttle.carrier, s.throttle.count = nil, 0
+	m.sendSeen.Store(false)
+}
+
+// pathChanged records that the carrier moved to a new path for a network
+// change or a stall: the windows measured the old one, and the controller
+// waits switchDwell on the new one.
+func (m *carrierManager) pathChanged(s *supervisor) {
+	m.noteChange()
+	m.resetWindows(s)
+}
+
+// closeWindow assesses the window that ended and acts on a suspicion.
+func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
+	t := &s.throttle
+	t.windowTimer = nil
+	m.sendSeen.Store(false)
+	ac := m.current.Load()
+	if ac == nil || ac != t.carrier {
+		t.count = 0
+		return
+	}
+	now := time.Now()
+	copy(t.windows[1:], t.windows[:assessWindows-1])
+	t.windows[0] = assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
+	t.count = min(t.count+1, assessWindows)
+	if t.suspicion() {
+		m.remedy(ctx, s, ac, now)
+	}
+}
+
+// tcpRemedy reports whether the controller may move to TCP: 自动, with TCP
+// allowed and offered by the relay.
+func (m *carrierManager) tcpRemedy(now time.Time) bool {
+	return m.preferred == CarrierHTTPS3 && m.allowed[CarrierTCP] && !m.caches.memory.tcpUnsupported(now)
+}
+
+// remedy acts on a suspicion on the QUIC carrier ac, unless a carrier change
+// or a remedy happened within switchDwell.
+func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCarrier, now time.Time) {
+	t := &s.throttle
+	if t.trial != nil || m.sinceChange(now) < m.health.switchDwell || now.Sub(t.remedyAt) < m.health.switchDwell {
+		return
+	}
+	hint := m.currentHint()
+	network := hint.Key()
+	memory := &m.caches.memory
+	probation := !s.upgradedAt.IsZero() && s.upgradedTo == CarrierHTTPS3
+	m.relapse(s)
+	tcp := m.tcpRemedy(now)
+	if kind, _ := memory.lastVerdict(network); probation && tcp && kind == verdictTCPBetter {
+		// QUIC looks throttled again soon after the upgrade that followed a
+		// TCP better verdict: back to TCP without a new A/B, and the next
+		// verdict lives twice as long.
+		if m.switchToTCP(ctx, s, hint) != nil {
+			memory.recordVerdict(network, verdictTCPBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+		}
+		return
+	}
+	if t.migrated != ac || now.Sub(t.migratedAt) >= m.health.verdictBase {
+		if err := ac.conn.migrate(ctx, hint); err == nil {
+			m.migrations.Add(1)
+			t.migrated, t.migratedAt, t.remedyAt = ac, now, time.Now()
+			m.resetWindows(s)
+			return
+		}
+		// Six sockets used, or migration unsupported: TCP at once.
+	}
+	if !tcp || memory.activeVerdict(network, now) == verdictTCPNoBetter ||
+		!memory.startTrial(network, now, m.health.verdictBase) {
+		return
+	}
+	baseline := t.suspectRate()
+	tcpCarrier := m.switchToTCP(ctx, s, hint)
+	if tcpCarrier == nil {
+		return
+	}
+	t.trial = &tcpTrial{carrier: tcpCarrier, network: network, base: tcpCarrier.conn.stats(), start: time.Now(), baseline: baseline}
+	t.trialTimer = time.NewTimer(m.health.trialWindow)
+}
+
+// switchToTCP brings TCP up beside QUIC and installs it as a trial. It
+// returns the TCP carrier, or nil when TCP could not be reached.
+func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint netpath.Hint) *activeCarrier {
+	s.throttle.remedyAt = time.Now()
+	tcp, err := m.tryCarrier(ctx, CarrierTCP, m.currentEndpoint(), hint)
+	if err != nil {
+		if rejectedOrSilent(err) {
+			m.caches.memory.setTCPUnsupported(time.Now(), true)
+		}
+		return nil
+	}
+	m.install(tcp, swapTrial)
+	m.resetWindows(s)
+	return tcp
+}
+
+// endTrial compares TCP's rate over the trial with QUIC's in the suspect
+// windows: TCP stays if it is at least trialGain times faster, and the
+// network gets a TCP better verdict, which marks it impaired until it
+// expires. Otherwise the tunnel returns to QUIC and the network gets a TCP
+// no better verdict; if QUIC cannot be reached, TCP stays without a verdict.
+// A trial whose TCP carrier was replaced meanwhile records nothing.
+func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
+	t := &s.throttle
+	t.trialTimer = nil
+	trial := t.trial
+	t.trial = nil
+	ac := m.current.Load()
+	if trial == nil || ac != trial.carrier {
+		return
+	}
+	now := time.Now()
+	rate := assess(CarrierTCP, trial.base, ac.conn.stats(), now.Sub(trial.start)).rate
+	memory := &m.caches.memory
+	if rate >= trialGain*trial.baseline {
+		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
+		return
+	}
+	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), m.currentHint())
+	if err != nil {
+		return
+	}
+	m.install(quic, swapUpgrade)
+	memory.recordVerdict(trial.network, verdictTCPNoBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+	t.remedyAt = time.Now()
+	m.upgraded(s, CarrierHTTPS3)
+}
