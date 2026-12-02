@@ -20,7 +20,7 @@ import (
 
 // The golden traces of the relay cover engine (WP-CMR, ROADMAP16 W2 gate "CMR golden traces byte for byte"): a
 // relayCover driven through a seeded script of client requests (valid, truncated and malformed), downstream data and
-// keepalives, busy periods and size changes, stepped at every deadline. Recorded from the engine of caa0d38 + W0
+// keepalives, busy periods and size changes, stepped at every deadline. Recorded from the engine of 7e1f516 (caa0d38 + W0)
 // before the Cuven Machine Runtime replaced it; the runtime's built-in relay machines v1 must reproduce them byte for
 // byte. Regenerate only on purpose: go test ./cuventransport -run TestCoverGoldenRelay -cover-golden-update.
 
@@ -201,5 +201,30 @@ func TestCoverGoldenRelay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRelayCoverBoundsHostileMachines: whatever a machine set schedules, the relay engine keeps its schedule within
+// MaxOutstanding plus one event's worth.
+func TestRelayCoverBoundsHostileMachines(t *testing.T) {
+	out := &coverGoldenOutput{clock: &coverClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}, b: &strings.Builder{}}
+	c := newRelayCover(cover.Strong, out, nil)
+	c.now = out.clock.Now
+	m := cover.Machine{Name: "flood", Side: cover.SideRelay, Profiles: 0b11, States: 1,
+		Consts: [][]int64{{cover.MaxEmit}, {cover.MaxEmit}},
+		Handlers: []cover.Handler{{Event: cover.EvRealSent, States: 1, Ops: []cover.Op{
+			{Code: cover.OpOffsets, Kind: cover.DistUniform, A: cover.Const(0), B: cover.Imm(0), C: cover.Imm(100)},
+			{Code: cover.OpEmit, A: cover.Imm(0)},
+		}}}}
+	set := &cover.Set{Side: cover.SideRelay, Machines: []cover.Machine{m}}
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.machines = cover.NewRuntime(set, cover.SeededRand(1), c.now(), nil)
+	for range 20 {
+		c.realSent()
+	}
+	if n := c.schedule.Len(); n > c.params.MaxOutstanding+cover.MaxEmit || n < c.params.MaxOutstanding {
+		t.Fatalf("schedule holds %d", n)
 	}
 }

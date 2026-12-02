@@ -20,9 +20,17 @@ type Inputs struct {
 	ReqMix              Mix
 }
 
-// valueLimit bounds every value a program computes, so arithmetic never overflows and every duration stays far
+// valueLimit bounds every value a program computes (2^61 ns, 73 years: InNow never reaches it), so sums and
+// differences of two values never overflow int64 and every duration stays far
 // inside time.Duration.
-const valueLimit = 1 << 50
+const valueLimit = 1 << 61
+
+// MinTimer is the shortest machine timer: a machine cannot wake the engine more than 20 times a second by its timer.
+const MinTimer = 50 * time.Millisecond
+
+// MaxWork is the most random draws (offsets, classes, gap-filler draws) all machines together make for one event.
+// A handler that would exceed it stops where it is, so the CPU an event costs is bounded whatever the set.
+const MaxWork = 2 * MaxEmit
 
 // Runtime runs one Set for one tunnel (client) or one carrier session (relay). It is not safe for concurrent use:
 // the engine calls it under its own lock, with the engine's random source, so machines and the engine draw from one
@@ -40,7 +48,8 @@ type Runtime struct {
 	offsets []time.Duration
 	classes []Class
 	request Request
-	emitted int
+	emitted int // Dummies scheduled for the event being dispatched, at most MaxEmit.
+	work    int // Draws made for the event being dispatched, at most MaxWork.
 }
 
 type rateSlot struct {
@@ -50,6 +59,7 @@ type rateSlot struct {
 
 type instance struct {
 	m       *Machine
+	cum     [][]int // Cumulative weights of each table.
 	regs    [NumRegisters]int64
 	state   uint8
 	rate    [MaxRateSlots]rateSlot
@@ -82,6 +92,15 @@ func NewRuntime(set *Set, rng *rand.Rand, now time.Time, connect func(time.Time)
 		m := &set.Machines[i]
 		in := &rt.inst[i]
 		in.m = m
+		for _, tab := range m.Tables {
+			cum := make([]int, len(tab.Weights))
+			total := 0
+			for j, w := range tab.Weights {
+				total += int(w)
+				cum[j] = total
+			}
+			in.cum = append(in.cum, cum)
+		}
 		in.fillers = make([]gapState, len(m.GapFillers))
 		for j := range m.GapFillers {
 			g := &m.GapFillers[j]
@@ -103,7 +122,21 @@ func intsOf(b []uint8) []int {
 	return out
 }
 
-func (rt *Runtime) tick(now time.Time) int64 { return int64(now.Sub(rt.epoch)) + 1 }
+// tick is now in nanoseconds since the epoch plus one, within [1, valueLimit]: a clock behind the epoch reads as
+// the epoch, so 0 keeps meaning "none".
+func (rt *Runtime) tick(now time.Time) int64 {
+	return min(max(int64(now.Sub(rt.epoch)), 0), valueLimit-1) + 1
+}
+
+// spend takes n draws from the event's work budget and reports whether they fit.
+func (rt *Runtime) spend(n int) bool {
+	if rt.work+n > MaxWork {
+		rt.work = MaxWork
+		return false
+	}
+	rt.work += n
+	return true
+}
 
 func (rt *Runtime) at(tick int64) time.Time { return rt.epoch.Add(time.Duration(tick - 1)) }
 
@@ -143,6 +176,7 @@ func (rt *Runtime) Deadline(p Profile) (time.Time, bool) {
 // armed a deadline it did not have, so the engine knows to wake its loop.
 func (rt *Runtime) Dispatch(ev EventKind, p Profile, now time.Time, inputs Inputs, push func(Event)) (woke bool) {
 	t := rt.tick(now)
+	rt.emitted, rt.work = 0, 0
 	for i := range rt.inst {
 		in := &rt.inst[i]
 		if !in.enabled(p) {
@@ -163,12 +197,18 @@ func (rt *Runtime) Dispatch(ev EventKind, p Profile, now time.Time, inputs Input
 				in.timer = 0
 			}
 		}
-		h := in.handler(ev)
-		if h == nil {
-			continue
-		}
-		if rt.run(in, h, p, t, &inputs, push) {
+		if h := in.handler(ev); h != nil && rt.run(in, h, p, t, &inputs, push) {
 			woke = true
+		}
+		if ev == EvTimer {
+			// A gap filler still due after the timer handler ran (no handler
+			// in this state, or it stopped before firing) goes idle, so a
+			// past deadline never makes the engine spin.
+			for j := range in.fillers {
+				if f := &in.fillers[j]; f.deadline != 0 && f.deadline <= t {
+					f.state, f.deadline, f.drawn = gapIdle, 0, -1
+				}
+			}
 		}
 		if !armed && in.deadline() != 0 {
 			woke = true
@@ -249,7 +289,7 @@ func (rt *Runtime) run(in *instance, h *Handler, p Profile, now int64, inputs *I
 		return 0
 	}
 	set := func(r Ref, v int64) { in.regs[r] = clampValue(v) }
-	rt.offsets, rt.classes, rt.request, rt.emitted = rt.offsets[:0], rt.classes[:0], Request{}, 0
+	rt.offsets, rt.classes, rt.request = rt.offsets[:0], rt.classes[:0], Request{}
 	scheduled := false
 	ops := h.Ops
 	for pc := 0; pc < len(ops); pc++ {
@@ -310,7 +350,10 @@ func (rt *Runtime) run(in *instance, h *Handler, p Profile, now int64, inputs *I
 			n := int(min(max(get(op.A), 0), MaxEmit))
 			p1, p2 := get(op.B), get(op.C)
 			for range n {
-				if d, ok := rt.drawOffset(in.m, op.Kind, p1, p2); ok {
+				if !rt.spend(1) {
+					return scheduled
+				}
+				if d, ok := rt.drawOffset(in, op.Kind, p1, p2); ok {
 					rt.offsets = append(rt.offsets, d)
 				}
 			}
@@ -321,6 +364,9 @@ func (rt *Runtime) run(in *instance, h *Handler, p Profile, now int64, inputs *I
 				return scheduled
 			}
 			rt.classes = rt.classes[:0]
+			if !rt.spend(len(rt.offsets)) {
+				return scheduled
+			}
 			for range rt.offsets {
 				rt.classes = append(rt.classes, d.draw(rt.rng))
 			}
@@ -333,7 +379,10 @@ func (rt *Runtime) run(in *instance, h *Handler, p Profile, now int64, inputs *I
 			n := int(min(max(get(op.A), 0), MaxEmit))
 			p1, p2 := get(op.B), get(op.C)
 			for range n {
-				if o, ok := rt.drawOffset(in.m, op.Kind, p1, p2); ok {
+				if !rt.spend(2) {
+					return scheduled
+				}
+				if o, ok := rt.drawOffset(in, op.Kind, p1, p2); ok {
 					rt.offsets = append(rt.offsets, o)
 					rt.classes = append(rt.classes, d.draw(rt.rng))
 				}
@@ -352,16 +401,22 @@ func (rt *Runtime) run(in *instance, h *Handler, p Profile, now int64, inputs *I
 				scheduled = true
 			}
 		case OpGapReal:
+			if !rt.spend(1) {
+				return scheduled
+			}
 			in.fillers[op.Kind].real(rt.rng, now)
 		case OpGapFire:
-			if in.fillers[op.Kind].fire(rt.rng, now) && rt.emitted < MaxEmit+1 {
+			if !rt.spend(1) {
+				return scheduled
+			}
+			if in.fillers[op.Kind].fire(rt.rng, now) && rt.emitted < MaxEmit {
 				rt.emitted++
 				push(Event{At: rt.at(now), Class: Class(get(op.A))})
 				scheduled = true
 			}
 		case OpTimer:
 			if d := clampDuration(get(op.A), MaxOffset); d > 0 {
-				in.timer = now + int64(d)
+				in.timer = now + int64(max(d, MinTimer))
 			} else {
 				in.timer = 0
 			}
@@ -381,7 +436,7 @@ func (rt *Runtime) emit(now time.Time, start time.Duration, push func(Event)) bo
 	req := rt.request
 	t0 := now.Add(start)
 	for i, offset := range rt.offsets {
-		if rt.emitted >= MaxEmit+1 || offset > MaxOffset-start {
+		if rt.emitted >= MaxEmit || offset > MaxOffset-start {
 			break // Offsets are sorted: every later one is beyond too.
 		}
 		class := ClassSmall
@@ -396,7 +451,7 @@ func (rt *Runtime) emit(now time.Time, start time.Duration, push func(Event)) bo
 		push(e)
 		scheduled = true
 	}
-	if req.Count > 0 && rt.emitted < MaxEmit+1 {
+	if req.Count > 0 && rt.emitted < MaxEmit {
 		rt.emitted++
 		push(Event{At: t0.Add(Uniform(rt.rng, 0, RequestLead)), Class: ClassSmall, Request: req})
 		scheduled = true
@@ -423,8 +478,8 @@ func (d *ClassDist) draw(r *rand.Rand) Class {
 }
 
 // drawOffset draws one offset of distribution kind; it reports false for a draw that is dropped.
-func (rt *Runtime) drawOffset(m *Machine, kind uint8, p1, p2 int64) (time.Duration, bool) {
-	r := rt.rng
+func (rt *Runtime) drawOffset(in *instance, kind uint8, p1, p2 int64) (time.Duration, bool) {
+	r, m := rt.rng, in.m
 	switch kind {
 	case DistRayleigh:
 		w := clampDuration(p1, MaxOffset/4)
@@ -451,19 +506,10 @@ func (rt *Runtime) drawOffset(m *Machine, kind uint8, p1, p2 int64) (time.Durati
 		if p1 < 0 || p1 >= int64(len(m.Tables)) {
 			return 0, false
 		}
-		tab := &m.Tables[p1]
-		total := 0
-		for _, w := range tab.Weights {
-			total += int(w)
-		}
-		pick := r.IntN(total)
-		bin := 0
-		for ; bin < len(tab.Weights)-1; bin++ {
-			if pick < int(tab.Weights[bin]) {
-				break
-			}
-			pick -= int(tab.Weights[bin])
-		}
+		tab, cum := &m.Tables[p1], in.cum[p1]
+		pick := r.IntN(cum[len(cum)-1])
+		// The first bin whose cumulative weight passes pick (zero-weight bins never match).
+		bin, _ := slices.BinarySearch(cum, pick+1)
 		lo := time.Duration(0)
 		if bin > 0 {
 			lo = tab.Edges[bin-1] + 1
@@ -487,7 +533,14 @@ func uniform(r *rand.Rand, lo, hi int64) int64 {
 func scaleExact(r *rand.Rand, d int64, lo, hi float64) int64 {
 	u := float64((hi - lo) * r.Float64())
 	f := float64(lo + u)
-	return int64(time.Duration(float64(float64(d) * f)))
+	v := float64(float64(d) * f)
+	if !(v > -valueLimit && v < valueLimit) {
+		if v > 0 {
+			return valueLimit
+		}
+		return -valueLimit
+	}
+	return int64(v)
 }
 
 func mulSaturating(a, b int64) int64 {

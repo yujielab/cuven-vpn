@@ -119,7 +119,13 @@ func newRelayCover(granted cover.Level, out coverOutput, limiter *coverLimiter) 
 		packets: cover.NewBucket(float64(p.PacketsPerSecond)),
 		bytes:   cover.NewBucket(float64(p.BytesPerSecond)),
 	}
-	c.push = func(e cover.Event) { c.schedule.Push(e) }
+	// The engine bounds the schedule whatever the machines do; the built-in
+	// request machine stops at MaxOutstanding itself (InRoom).
+	c.push = func(e cover.Event) {
+		if c.schedule.Len() < c.params.MaxOutstanding+cover.MaxEmit {
+			c.schedule.Push(e)
+		}
+	}
 	c.setRand(cover.NewRand())
 	if p.MaxJitter > 0 {
 		c.delay = cover.NewDelayLine(p.MaxJitter, cover.NewRand())
@@ -255,7 +261,8 @@ func (c *relayCover) realSent() {
 		return
 	}
 	c.mu.Lock()
-	woke := c.machines.Dispatch(cover.EvRealSent, c.profile, c.now(), cover.Inputs{}, c.push)
+	woke := c.machines.Dispatch(cover.EvRealSent, c.profile, c.now(),
+		cover.Inputs{Room: c.params.MaxOutstanding - c.schedule.Len()}, c.push)
 	c.mu.Unlock()
 	if woke {
 		c.poke()

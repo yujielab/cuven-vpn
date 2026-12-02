@@ -65,6 +65,9 @@ func NewDelayLine(limit time.Duration, r *rand.Rand) *DelayLine {
 // NewDelayLineFrom returns a delay line whose delays src decides; src is
 // owned by it.
 func NewDelayLineFrom(src ReleaseSource) *DelayLine {
+	if src == nil {
+		src = &UniformRelease{Rand: NewRand()} // Max 0: no added delay.
+	}
 	return &DelayLine{
 		src:   src,
 		slots: make(chan struct{}, DelayQueue),

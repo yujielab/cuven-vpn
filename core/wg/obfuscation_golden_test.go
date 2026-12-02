@@ -24,7 +24,7 @@ import (
 // keepalives, new flows, carriers coming up, cost, carrier and relay changes, congestion and delay-line releases,
 // stepping it at every deadline like run does. Every byte the engine hands the link (cover bodies and their sizes,
 // keepalives, released WireGuard messages), every deadline and the budget are written to a trace. The traces in
-// testdata/cover_golden were recorded from the engine of caa0d38 + W0 (FRONT, blunting and AGF written in Go)
+// testdata/cover_golden were recorded from the engine of 7e1f516 (caa0d38 + W0) (FRONT, blunting and AGF written in Go)
 // before the Cuven Machine Runtime replaced them; the runtime's built-in machines v1 must reproduce them byte for
 // byte. Regenerate only on purpose: go test ./wg -run TestCoverGoldenClient -cover-golden-update.
 
@@ -316,5 +316,28 @@ func TestCoverLedgerMatchesCounters(t *testing.T) {
 	var nilObf *clientObfuscation
 	if nilObf.dataLedger() != nil {
 		t.Fatal("level 0 has a ledger")
+	}
+}
+
+// TestClientCoverBoundsHostileMachines: whatever a machine set schedules, the client engine keeps its schedule
+// within maxScheduledCover plus one event's worth.
+func TestClientCoverBoundsHostileMachines(t *testing.T) {
+	o, link, _ := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 1)
+	m := cover.Machine{Name: "flood", Side: cover.SideClient, Profiles: 0b111, States: 1,
+		Consts: [][]int64{{cover.MaxEmit}, {cover.MaxEmit}, {cover.MaxEmit}},
+		Handlers: []cover.Handler{{Event: cover.EvRealSent, States: 1, Ops: []cover.Op{
+			{Code: cover.OpOffsets, Kind: cover.DistUniform, A: cover.Const(0), B: cover.Imm(0), C: cover.Imm(100)},
+			{Code: cover.OpEmit, A: cover.Imm(0)},
+		}}}}
+	set := &cover.Set{Side: cover.SideClient, Machines: []cover.Machine{m}}
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	o.machines = cover.NewRuntime(set, cover.SeededRand(1), o.epoch, nil)
+	for i := range 20 {
+		link.sendData(coverTransportMessage(byte(i), 200))
+	}
+	if n := o.schedule.Len(); n > maxScheduledCover+cover.MaxEmit || n < maxScheduledCover {
+		t.Fatalf("schedule holds %d", n)
 	}
 }

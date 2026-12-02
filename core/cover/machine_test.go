@@ -490,12 +490,12 @@ func FuzzParseMachine(f *testing.F) {
 							t.Fatalf("event %+v at %v", e, now)
 						}
 					})
-					if n > (MaxEmit+1)*int(m.Side.profiles())*int(evLimit) {
+					if n > MaxEmit*int(m.Side.profiles())*int(evLimit) {
 						t.Fatalf("%d events", n)
 					}
 				}
-				if d, ok := rt.Deadline(p); ok && (d.Before(machineEpoch) || d.After(now.Add(MaxOffset))) {
-					t.Fatalf("deadline %v", d)
+				if d, ok := rt.Deadline(p); ok && (!d.After(now) || d.After(now.Add(MaxOffset))) {
+					t.Fatalf("deadline %v after the timer ran at %v", d, now)
 				}
 			}
 		}
@@ -579,5 +579,99 @@ func TestReleaseSourceIsClamped(t *testing.T) {
 	}
 	if l := NewDelayLine(time.Hour, SeededRand(1)); l.src.(*UniformRelease).Max != MaxRelease {
 		t.Fatal("uniform jitter beyond MaxRelease")
+	}
+}
+
+// Review findings (WP-CMR adversarial review): each test fails on the first version of the runtime.
+
+func TestFrontRunsAfterWeeksOfUptime(t *testing.T) {
+	rt := NewRuntime(BuiltinClient(), SeededRand(1), machineEpoch, nil)
+	for _, h := range []time.Duration{time.Hour, 337 * time.Hour, 720 * time.Hour, 24 * 365 * 10 * time.Hour} {
+		n := 0
+		rt.Dispatch(EvIdleEnd, ProfileStrong, machineEpoch.Add(h), Inputs{Room: 100, Silence: time.Minute}, func(Event) { n++ })
+		if n == 0 {
+			t.Fatalf("no after-idle episode %v after the tunnel came up", h)
+		}
+	}
+	// A clock behind the epoch reads as the epoch.
+	if rt.tick(machineEpoch.Add(-time.Hour)) != 1 {
+		t.Fatal("tick before the epoch")
+	}
+}
+
+func TestStaleGapFillerDoesNotSpin(t *testing.T) {
+	m := Machine{Name: "no-fire", Side: SideClient, Profiles: 1, States: 1,
+		Consts: [][]int64{{}, {}, {}}, GapFillers: []GapFiller{agfFiller()},
+		Handlers: []Handler{{Event: EvRealSent, States: 1, Ops: []Op{{Code: OpGapReal}}}}}
+	rt := NewRuntime(&Set{Side: SideClient, Machines: []Machine{m}}, SeededRand(2), machineEpoch, nil)
+	for i := range 50 {
+		now := machineEpoch.Add(time.Duration(i) * time.Second)
+		rt.Dispatch(EvRealSent, ProfileBalanced, now, Inputs{}, func(Event) {})
+		later := now.Add(time.Second - time.Millisecond)
+		rt.Dispatch(EvTimer, ProfileBalanced, later, Inputs{}, func(Event) {})
+		if d, ok := rt.Deadline(ProfileBalanced); ok && !d.After(later) {
+			t.Fatalf("deadline %v is past after the timer ran", later.Sub(d))
+		}
+	}
+}
+
+func TestTimerFloor(t *testing.T) {
+	m := Machine{Name: "fast-timer", Side: SideClient, Profiles: 1, States: 1, Consts: [][]int64{{}, {}, {}},
+		Handlers: []Handler{
+			{Event: EvCarrierUp, States: 1, Ops: []Op{{Code: OpTimer, A: Imm(1)}}},
+			{Event: EvTimer, States: 1, Ops: []Op{{Code: OpTimer, A: Imm(1)}}},
+		}}
+	rt := NewRuntime(&Set{Side: SideClient, Machines: []Machine{m}}, SeededRand(2), machineEpoch, nil)
+	now := machineEpoch
+	rt.Dispatch(EvCarrierUp, ProfileBalanced, now, Inputs{}, func(Event) {})
+	for range 5 {
+		d, ok := rt.Deadline(ProfileBalanced)
+		if !ok || d.Sub(now) < MinTimer {
+			t.Fatalf("timer %v after now", d.Sub(now))
+		}
+		now = d
+		rt.Dispatch(EvTimer, ProfileBalanced, now, Inputs{}, func(Event) {})
+	}
+}
+
+// hostileSet is MaxSetMachines machines that each try to schedule and draw as much as the validator allows.
+func hostileSet(side Side) *Set {
+	set := &Set{Side: side}
+	for i := range MaxSetMachines {
+		ops := []Op{}
+		for len(ops) < MaxOps-1 {
+			ops = append(ops, Op{Code: OpOffsets, Kind: DistEmpirical, A: Const(0), B: Imm(0), C: Imm(100)})
+		}
+		ops = append(ops, Op{Code: OpEmit, A: Imm(0)})
+		tab := Table{Edges: make([]time.Duration, MaxTableBins), Weights: make([]uint16, MaxTableBins)}
+		for j := range tab.Edges {
+			tab.Edges[j] = time.Duration(j+1) * time.Millisecond
+		}
+		tab.Weights[MaxTableBins-1] = 1
+		consts := make([][]int64, side.profiles())
+		for p := range consts {
+			consts[p] = []int64{MaxEmit}
+		}
+		set.Machines = append(set.Machines, Machine{Name: fmt.Sprintf("hostile-%d", i), Side: side, Profiles: 1,
+			States: 1, Consts: consts, Tables: []Table{tab},
+			Handlers: []Handler{{Event: EvRealSent, States: 1, Ops: ops}}})
+	}
+	return set
+}
+
+func TestHostileSetIsBounded(t *testing.T) {
+	set := hostileSet(SideRelay)
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(set, SeededRand(4), machineEpoch, nil)
+	n := 0
+	start := time.Now()
+	rt.Dispatch(EvRealSent, ProfileBalanced, machineEpoch, Inputs{}, func(Event) { n++ })
+	if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
+		t.Logf("slow machine (race detector?): %v", elapsed)
+	}
+	if n > MaxEmit || rt.work > MaxWork {
+		t.Fatalf("%d events, %d draws for one event", n, rt.work)
 	}
 }

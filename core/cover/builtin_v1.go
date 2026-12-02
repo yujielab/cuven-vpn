@@ -9,7 +9,7 @@ import (
 // come from Client and Relay, so the parameter tables stay the one place the levels are defined. With one seed they
 // reproduce, byte for byte, the schedules of the Go code they replaced (golden traces in wg and cuventransport).
 // They are compiled in and cannot be removed: a cover-machine module only adds or replaces machines through the
-// same validator, and a client announces `cm=` zeros while it runs these.
+// same validator, and while a client runs these its `cm=` digest is to be zeros (WP-NEG).
 
 // Constant slots of the client FRONT machine.
 const (

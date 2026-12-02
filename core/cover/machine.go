@@ -253,9 +253,10 @@ const (
 	MaxHandlers   = 16
 	MaxOps        = 64
 	MaxRateSlots  = 4
-	// MaxEmit is the most dummies one handler schedules.
+	// MaxEmit is the most dummies all machines together schedule for one event (a request-only dummy included).
 	MaxEmit = 2048
-	// MaxOffset is the latest a dummy is scheduled after its event, and the longest timer.
+	// MaxOffset is the latest a dummy is scheduled after its event (a request-only dummy may come RequestLead later),
+	// and the longest timer.
 	MaxOffset = 60 * time.Second
 	// MaxConstValue bounds every constant (about 18 minutes in nanoseconds).
 	MaxConstValue = 1 << 40
@@ -602,7 +603,7 @@ func ParseSet(b []byte) (Set, error) {
 }
 
 // Digest is the set's 8-byte identity: the first bytes of the SHA-256 of its encoding. It is what a client
-// announces as `cm=<16 hex>` when it runs anything but the built-in machines (which announce zeros).
+// is to announce as `cm=<16 hex>` (WP-NEG) when it runs anything but the built-in machines, which announce zeros.
 func (s *Set) Digest() ([8]byte, error) {
 	enc, err := s.Encode()
 	if err != nil {

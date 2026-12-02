@@ -5,9 +5,11 @@ import (
 	"time"
 )
 
-// Validate checks every bound of a machine. The same compiled validator runs in the extension, at module import
-// and at the relay for a machine the client sends in-band, so a machine that passes cannot loop, read outside its
-// tables, schedule beyond MaxEmit or MaxOffset per event, or touch the budget, the caps or real packets.
+// Validate checks every bound of a machine. It is the one compiled validator meant for every machine the engines
+// accept (module import and machines a client sends the relay in-band, both still to come): a machine that passes
+// cannot loop, read outside its tables, or touch the budget, the caps or real packets. What it computes at run time
+// is bounded by the interpreter and the engines: MaxEmit dummies and MaxWork draws per event, MaxOffset,
+// MinTimer, and the engines' schedule limits.
 func (m *Machine) Validate() error {
 	fail := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s: %s", errMachine, m.Name, fmt.Sprintf(format, args...))

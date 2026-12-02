@@ -141,7 +141,13 @@ func newClientObfuscationWith(level cover.Level, state *cover.State, cost func()
 	o.wgDelay = cover.WGKeepalive(rng)
 	o.quicDelay = cover.QUICKeeper(rng)
 	o.quicAttempt = o.epoch
-	o.push = func(e cover.Event) { o.schedule.Push(e) }
+	// The engine bounds the schedule whatever the machines do; the built-in
+	// machines stop at maxScheduledCover themselves (InRoom).
+	o.push = func(e cover.Event) {
+		if o.schedule.Len() < maxScheduledCover+cover.MaxEmit {
+			o.schedule.Push(e)
+		}
+	}
 	o.machines = cover.NewRuntime(cover.BuiltinClient(), rng, o.epoch, state.ConnectEpisode)
 	if level == cover.Strong {
 		o.delay = cover.NewDelayLine(cover.Client(cover.Strong, false, false).MaxJitter,
