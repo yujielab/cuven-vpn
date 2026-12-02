@@ -364,6 +364,12 @@ func (c *tcpCarrier) stats() carrierStats {
 		s.packetsReceived = info.segmentsIn
 		s.bytesSent, s.bytesReceived = info.bytesSent, info.bytesReceived
 	} else {
+		// The socket's reads and writes stand in for segments: fewer under
+		// load, as each moves a buffer of them, but enough for the demand
+		// floor of a TCP A/B (endTrial), which would otherwise never
+		// record a verdict.
+		c.noteReceived(c.counter.reads.Load())
+		s.packetsSent, s.packetsReceived = c.counter.writes.Load(), c.received.Load()
 		s.bytesSent, s.bytesReceived = c.counter.written.Load(), c.counter.read.Load()
 	}
 	s.minRTT = time.Duration(c.minRTT.Load())
@@ -447,10 +453,11 @@ type tcpInfo struct {
 }
 
 // countingConn counts what the TCP connection reads and writes, for systems
-// without kernel TCP counters.
+// without kernel TCP counters: reads and writes are the calls that moved
+// data, read and written the bytes.
 type countingConn struct {
 	net.Conn
-	reads, read, written atomic.Uint64
+	reads, read, writes, written atomic.Uint64
 }
 
 func (c *countingConn) Read(p []byte) (int, error) {
@@ -464,6 +471,9 @@ func (c *countingConn) Read(p []byte) (int, error) {
 
 func (c *countingConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
-	c.written.Add(uint64(max(n, 0)))
+	if n > 0 {
+		c.writes.Add(1)
+		c.written.Add(uint64(n))
+	}
 	return n, err
 }

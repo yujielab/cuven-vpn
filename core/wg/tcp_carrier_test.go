@@ -515,3 +515,49 @@ func TestTCPCarrierCoverQueue(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// Without kernel counters (no tcp_info, or no TCP socket as here), the
+// socket's reads and writes stand in for segments, so a TCP A/B's demand
+// floor can be met.
+func TestTCPCarrierStatsWithoutKernelCounters(t *testing.T) {
+	near, far := net.Pipe()
+	defer near.Close()
+	defer far.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	carrier := &tcpCarrier{ctx: ctx, cancel: cancel, queue: sendq.New(tcpDataQueue, tcpCoverQueue), incoming: make(chan []byte, 1), counter: &countingConn{Conn: near}}
+	defer carrier.Close()
+	if _, ok := readTCPInfo(carrier.tcp); ok {
+		t.Fatal("kernel counters without a TCP socket")
+	}
+	go func() {
+		buf := make([]byte, 100)
+		for range 3 {
+			if _, err := io.ReadFull(far, buf); err != nil {
+				return
+			}
+		}
+		for range 2 {
+			if _, err := far.Write(buf[:40]); err != nil {
+				return
+			}
+		}
+	}()
+	payload := make([]byte, 100)
+	for range 3 {
+		if _, err := carrier.counter.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := io.ReadFull(carrier.counter, payload[:40]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := carrier.stats()
+	if s.packetsSent != 3 || s.packetsReceived != 2 || s.bytesSent != 300 || s.bytesReceived != 80 {
+		t.Fatalf("stats: %d packets sent, %d received, %d bytes sent, %d received", s.packetsSent, s.packetsReceived, s.bytesSent, s.bytesReceived)
+	}
+	if n := carrier.packetsReceived(); n != 2 {
+		t.Fatalf("packetsReceived %d", n)
+	}
+}
