@@ -13,12 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/quicvarint"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
 	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
+	"golang.org/x/crypto/cryptobyte"
 )
 
 // QUICOptions configures persona QUIC handshakes (DESIGN14 P2, quic-go
@@ -124,6 +126,11 @@ func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
 type uquicDriver struct {
 	conn   *utls.UQUICConn
 	params *utls.QUICTransportParametersExtension
+	// initial buffers the server's Initial-level CRYPTO data until the
+	// ServerHello is whole; group is the key exchange it selected (uTLS
+	// does not report it), 0 until then.
+	initial []byte
+	group   atomic.Uint32
 }
 
 // rawParam is one encoded transport parameter.
@@ -207,6 +214,13 @@ func tlsLevel(l utls.QUICEncryptionLevel) tls.QUICEncryptionLevel {
 }
 
 func (d *uquicDriver) HandleData(level tls.QUICEncryptionLevel, data []byte) error {
+	if level == tls.QUICEncryptionLevelInitial && d.group.Load() == 0 && len(d.initial) < maxServerHello {
+		d.initial = append(d.initial, data...)
+		if g, ok := serverHelloGroup(d.initial); ok {
+			d.group.Store(uint32(g))
+			d.initial = nil
+		}
+	}
 	var l utls.QUICEncryptionLevel
 	switch level {
 	case tls.QUICEncryptionLevelInitial:
@@ -221,8 +235,8 @@ func (d *uquicDriver) HandleData(level tls.QUICEncryptionLevel, data []byte) err
 	return tlsError(d.conn.HandleData(l, data))
 }
 
-// ConnectionState fills crypto/tls's state from uTLS's. uTLS does not report
-// the negotiated group, so CurveID stays 0 (unknown). Its
+// ConnectionState fills crypto/tls's state from uTLS's, with the group the
+// ServerHello selected (uTLS does not report it; 0 before the ServerHello). Its
 // ExportKeyingMaterial method panics, as crypto/tls's does without an
 // exporter; quic-go's ConnectionState carries the driver's exporter instead
 // (patch 7), and cuventransport.TLSSessionFromQUIC uses it.
@@ -232,7 +246,40 @@ func (d *uquicDriver) ConnectionState() tls.ConnectionState {
 		Version: s.Version, HandshakeComplete: s.HandshakeComplete, DidResume: s.DidResume,
 		CipherSuite: s.CipherSuite, NegotiatedProtocol: s.NegotiatedProtocol,
 		ServerName: s.ServerName, PeerCertificates: s.PeerCertificates, VerifiedChains: s.VerifiedChains,
+		CurveID: tls.CurveID(d.group.Load()),
 	}
+}
+
+// maxServerHello bounds the Initial-level data buffered for the ServerHello.
+const maxServerHello = 4096
+
+// serverHelloGroup returns the group of a whole ServerHello's key_share at
+// the start of b; ok is false while it is incomplete or if it is malformed.
+func serverHelloGroup(b []byte) (group uint16, ok bool) {
+	s := cryptobyte.String(b)
+	var typ uint8
+	var body cryptobyte.String
+	if !s.ReadUint8(&typ) || typ != 2 || !s.ReadUint24LengthPrefixed(&body) {
+		return 0, false
+	}
+	var sessionID, exts cryptobyte.String
+	var suite uint16
+	var compression uint8
+	if !body.Skip(2+32) || !body.ReadUint8LengthPrefixed(&sessionID) || !body.ReadUint16(&suite) ||
+		!body.ReadUint8(&compression) || !body.ReadUint16LengthPrefixed(&exts) {
+		return 0, false
+	}
+	for !exts.Empty() {
+		var typ uint16
+		var data cryptobyte.String
+		if !exts.ReadUint16(&typ) || !exts.ReadUint16LengthPrefixed(&data) {
+			return 0, false
+		}
+		if typ == 51 && data.ReadUint16(&group) {
+			return group, group != 0
+		}
+	}
+	return 0, false
 }
 
 func (d *uquicDriver) ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error) {

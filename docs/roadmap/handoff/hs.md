@@ -17,8 +17,9 @@ A switch on the 实验性功能 page, **off by default**. It is not a 传输方�
   - Title: 「QUIC 握手伪装（实验性）」
   - Footer: 「让 HTTPS/3 通道的 QUIC 握手按浏览器的样子发出。目前的参数还未与真实浏览器的采集比对，只用于测试；未在真实审查或限速网络上验证。若握手失败会自动改用 TCP 通道。」
 - 对比测试 (WP-APP): arm A = off, arm B = on, per ROADMAP16 §4 ("Persona QUIC vs stock QUIC").
-- Known residual to show nowhere but the docs: with the switch on, 诊断's key-exchange line cannot tell whether the
-  HTTPS/3 handshake used X25519MLKEM768 (uTLS does not report the group): show 「未知」, not 「后量子」.
+- 诊断's key-exchange line: `Tunnel.KeyExchange()` is the group the carrier's ServerHello selected, also with the
+  switch on (the persona driver reads it from the ServerHello, since uTLS does not report it). When it is 0 (no TLS
+  carrier yet, or a group that could not be read), show 「未知」, never 「后量子」 or the previous carrier's value.
 
 ## 2. 模型 › 指纹 card (W4, after the `fingerprint` module registers)
 
@@ -27,4 +28,4 @@ Card title 「握手指纹参数」; notes as in `core/modules/kind_fingerprint.
 
 ## 3. Not needed
 
-No new persistent storage: the persona session cache is in memory only.
+No new persistent storage: the persona session caches are per profile and in memory only.

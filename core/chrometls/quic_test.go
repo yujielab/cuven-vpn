@@ -74,6 +74,11 @@ func TestQUICPersonaLayout(t *testing.T) {
 			t.Fatal(err)
 		}
 		exporterMatches(t, conn)
+		// uTLS does not report the group; the driver reads it from the
+		// ServerHello (诊断 would otherwise show 「未知」).
+		if g := conn.ConnectionState().TLS.CurveID; g != tls.X25519MLKEM768 {
+			t.Fatalf("group %v", g)
+		}
 		conn.CloseWithError(0, "")
 	}
 	p.Initial.SCIDLength = 0
@@ -415,5 +420,27 @@ func TestInitialPlanFor(t *testing.T) {
 	}
 	if len(seen) < 800 {
 		t.Fatalf("only %d distinct plans of 900", len(seen))
+	}
+}
+
+func TestServerHelloGroup(t *testing.T) {
+	// A minimal ServerHello with key_share (X25519) after supported_versions.
+	body := append([]byte{3, 3}, make([]byte, 32)...)
+	body = append(body, 0, 0x13, 0x01, 0)
+	exts := []byte{0, 43, 0, 2, 3, 4, 0, 51, 0, 6, 0, 29, 0, 2, 1, 2}
+	body = append(body, byte(len(exts)>>8), byte(len(exts)))
+	body = append(body, exts...)
+	msg := append([]byte{2, 0, byte(len(body) >> 8), byte(len(body))}, body...)
+	if g, ok := serverHelloGroup(msg); !ok || g != 29 {
+		t.Fatalf("group %d %v", g, ok)
+	}
+	for n := range len(msg) {
+		if _, ok := serverHelloGroup(msg[:n]); ok {
+			t.Fatalf("truncated at %d: accepted", n)
+		}
+	}
+	msg[0] = 1
+	if _, ok := serverHelloGroup(msg); ok {
+		t.Fatal("not a ServerHello: accepted")
 	}
 }
