@@ -34,9 +34,11 @@ func (c *delayConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	return len(b), nil
 }
 
-const pathDelay = 20 * time.Millisecond
+// A long delay keeps the RTT within careful resume's factor of two even on
+// a loaded machine.
+const pathDelay = 50 * time.Millisecond
 
-// resumeRun sends size bytes over a 20 ms path and returns the largest
+// resumeRun sends size bytes over a 50 ms path and returns the largest
 // congestion window seen while the data flowed, and the final one.
 func resumeRun(t *testing.T, server net.Addr, conf *quic.Config, size int, dropAt int64) (peak, final uint64) {
 	t.Helper()

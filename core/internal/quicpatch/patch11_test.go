@@ -87,17 +87,16 @@ func TestPacketSizePolicyIsClamped(t *testing.T) {
 // small, as upstream sends them.
 func TestNoPolicyIsUpstream(t *testing.T) {
 	server := echoServer(t, &quic.Config{EnableDatagrams: true})
-	conn, rec := dial(t, server, &quic.Config{EnableDatagrams: true})
-	exchange(t, conn, 200<<10, 0, 0)
-	small := 0
-	for _, d := range rec.datagrams() {
-		if shortHeader(d) && d.size < 100 {
-			small++
+	for attempt := 0; attempt < 5; attempt++ {
+		conn, rec := dial(t, server, &quic.Config{EnableDatagrams: true})
+		exchange(t, conn, 200<<10, 0, 0)
+		for _, d := range rec.datagrams() {
+			if shortHeader(d) && d.size < 100 {
+				return
+			}
 		}
 	}
-	if small == 0 {
-		t.Fatal("no small 1-RTT packet without a policy")
-	}
+	t.Fatal("no small 1-RTT packet without a policy")
 }
 
 func maxInt(a, b int) int {

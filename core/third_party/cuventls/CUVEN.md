@@ -18,7 +18,7 @@ client and the relay, with the hooks a persona and Mirage need, and so that the 
    - `internal/cpu`: `golang.org/x/sys/cpu` (AES-GCM hardware detection for suite order);
    - `crypto/internal/fips140/aes/gcm`'s TLS wrappers: `cipher.NewGCM` (the wrappers only enforce FIPS nonce rules;
      the record layer's own sequence numbers make nonces unique).
-4. `//go:linkname` push directives removed; package renamed.
+4. `//go:linkname` push directives removed; package renamed; gofmt.
 
 ## Tests
 
@@ -33,14 +33,18 @@ touches crypto/tls fails CI until the fork is redone.
 
 ## Cuven changes
 
-None yet beyond the mechanics above. Planned, each marked `// Cuven:` and listed here: the persona ClientHello template
+| Change | Files | What |
+|---|---|---|
+| ClientHello template | `cuven_hello.go` (new), `handshake_messages.go`, `handshake_client.go`, `common.go` | `Config.HelloTemplate` lays out each ClientHello: suite and extension order with GREASE, the lists of supported_groups, signature_algorithms, supported_versions and key_share from the template, bodies for the extensions crypto/tls does not produce (GREASE, ALPS, compress_certificate, GREASE-ECH; BoringSSL-style padding computed). crypto/tls's own extensions keep its encoding; a template that drops one, overrides one, offers a version the Config does not allow or a key share that was not generated fails the handshake. core/chrometls `TemplateFor` compiles a persona into it; with the built-in persona the hello matches uTLS's HelloChrome_133 extension for extension (`TestStageBHelloMatchesHelloChrome133`), and it handshakes and resumes against crypto/tls |
+
+Planned, each marked `// Cuven:` and listed here: the persona ClientHello template
 hook, record cut and record padding control, an explicit exporter for QUIC, client_random control (Mirage), a buffer
 zeroing option and a DoH-usable client configuration (ROADMAP16 decision 26), and the server hooks P4 needs
 (NewSessionTicket count). quic-go patch 16 will drive it as the relay's server TLS stack.
 
 ## Gates before any carrier uses it by default (ROADMAP16 W6)
 
-Full crypto/tls test suite (here), BoGo-style interop (not run), byte parity with the persona (not run), the Go
+Full crypto/tls test suite (here), BoGo-style interop (not run), structural parity with the persona against uTLS (here, TCP; QUIC not yet), the Go
 security-release check (here), then uTLS is removed.
 
 ## Updating

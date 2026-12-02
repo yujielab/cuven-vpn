@@ -140,7 +140,9 @@ func (c *renoSender) carefulResumeAcked(acked protocol.PacketNumber) {
 		}
 		c.cr.phase = crOff
 	case crUnvalidated:
-		c.cr.pipe += c.maxDatagramSize
+		if acked > c.cr.jumpPN { // delivered since the jump (an upper estimate per packet)
+			c.cr.pipe = min(c.cr.pipe+c.maxDatagramSize, c.cr.cwnd/2)
+		}
 		if c.cr.endPN != protocol.InvalidPacketNumber && acked > c.cr.endPN {
 			c.cr.phase = crOff // the whole unvalidated flight arrived: validated
 		}
@@ -166,9 +168,11 @@ func (c *renoSender) carefulResumeLost(lost protocol.PacketNumber) bool {
 	case crReconnaissance:
 		c.cr.phase = crOff // a loss before the first sample: never jump
 	case crUnvalidated:
-		if lost > c.cr.jumpPN && (c.cr.endPN == protocol.InvalidPacketNumber || lost <= c.cr.endPN) {
+		// Any loss before the jump is validated retreats: to what was
+		// delivered since the jump, never above the jumped window.
+		if c.cr.endPN == protocol.InvalidPacketNumber || lost <= c.cr.endPN {
 			c.cr.phase = crOff
-			c.congestionWindow = max(c.cr.pipe, c.minCongestionWindow())
+			c.congestionWindow = max(min(c.cr.pipe, c.cr.cwnd/2), c.minCongestionWindow())
 			c.slowStartThreshold = c.congestionWindow
 			c.largestSentAtLastCutback = c.largestSentPacketNumber
 			c.numAckedPackets = 0

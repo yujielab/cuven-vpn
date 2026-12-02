@@ -100,9 +100,14 @@ type clientHelloMsg struct {
 	encryptedClientHello             []byte
 	// extensions are only populated on the server-side of a handshake
 	extensions []uint16
+	// Cuven: cuvenTemplate is the ClientHello template (cuven_hello.go).
+	cuvenTemplate *HelloTemplate
 }
 
 func (m *clientHelloMsg) marshalMsg(echInner bool) ([]byte, error) {
+	if m.cuvenTemplate != nil && !echInner { // Cuven: the ClientHello template
+		return m.marshalTemplate()
+	}
 	var exts cryptobyte.Builder
 	if len(m.serverName) > 0 {
 		// RFC 6066, Section 3

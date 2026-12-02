@@ -121,14 +121,28 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
 		hello.supportedSignatureAlgorithmsCert = supportedSignatureAlgorithmsCert()
 	}
 
+	// Cuven: the ClientHello template sets the lists before key shares are
+	// generated from them.
+	if config.HelloTemplate != nil {
+		t, err := config.HelloTemplate()
+		if err != nil || t == nil {
+			return nil, nil, nil, errTemplate
+		}
+		if err := applyHelloTemplate(hello, t); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
 	var keyShareKeys *keySharePrivateKeys
 	if maxVersion >= VersionTLS13 {
 		// Reset the list of ciphers when the client only supports TLS 1.3.
-		if minVersion >= VersionTLS13 {
+		if minVersion >= VersionTLS13 && hello.cuvenTemplate == nil {
 			hello.cipherSuites = nil
 		}
 
-		if fips140tls.Required() {
+		if hello.cuvenTemplate != nil {
+			// Cuven: the template already lists the TLS 1.3 suites.
+		} else if fips140tls.Required() {
 			hello.cipherSuites = append(hello.cipherSuites, allowedCipherSuitesTLS13FIPS...)
 		} else if hasAESGCMHardwareSupport {
 			hello.cipherSuites = append(hello.cipherSuites, defaultCipherSuitesTLS13...)

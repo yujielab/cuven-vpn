@@ -1,0 +1,143 @@
+package chrometls
+
+import (
+	"bytes"
+	"crypto/tls"
+	"io"
+	"net"
+	"slices"
+	"testing"
+
+	utls "github.com/refraction-networking/utls"
+	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
+)
+
+func stageBConfig(t *testing.T) *cuventls.Config {
+	p, err := persona.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &cuventls.Config{
+		ServerName:         "relay.test",
+		InsecureSkipVerify: true,
+		MinVersion:         cuventls.VersionTLS12,
+		NextProtos:         []string{"h2", "http/1.1"},
+		CurvePreferences:   []cuventls.CurveID{cuventls.X25519MLKEM768, cuventls.X25519, cuventls.CurveP256, cuventls.CurveP384},
+		HelloTemplate:      TemplateFor(&p.TCP, cryptoRandom),
+	}
+}
+
+// TestStageBHelloMatchesHelloChrome133 compares Cuven's own TLS stack
+// wearing the built-in persona with uTLS's HelloChrome_133: the same cipher
+// suites, extension set and bodies (random parts normalized), GREASE at both
+// ends, shuffled order, GREASE-ECH of the same lengths.
+func TestStageBHelloMatchesHelloChrome133(t *testing.T) {
+	oursECH, chromeECH := map[int]bool{}, map[int]bool{}
+	first := map[uint16]bool{}
+	for range 60 {
+		ours := rawHello(t, func(conn net.Conn) { cuventls.Client(conn, stageBConfig(t)).HandshakeContext(t.Context()) })
+		chrome := rawHello(t, func(conn net.Conn) {
+			utls.UClient(conn, &utls.Config{ServerName: "relay.test"}, utls.HelloChrome_133).HandshakeContext(t.Context())
+		})
+		if !slices.Equal(ours.suites, chrome.suites) {
+			t.Fatalf("cipher suites %x, HelloChrome_133 %x", ours.suites, chrome.suites)
+		}
+		if ours.greaseExts != chrome.greaseExts {
+			t.Fatalf("GREASE extensions: ours %d, Chrome %d", ours.greaseExts, chrome.greaseExts)
+		}
+		for kind, data := range chrome.extensions {
+			if got, ok := ours.extensions[kind]; !ok || !bytes.Equal(got, data) {
+				t.Fatalf("extension %#x: %x, HelloChrome_133 %x", kind, got, data)
+			}
+		}
+		for kind := range ours.extensions {
+			if _, ok := chrome.extensions[kind]; !ok {
+				t.Fatalf("extension %#x not in HelloChrome_133", kind)
+			}
+		}
+		if !isGrease(ours.order[0]) || !isGrease(ours.order[len(ours.order)-1]) {
+			t.Fatalf("GREASE not at both ends: %x", ours.order)
+		}
+		first[ours.order[1]] = true
+		oursECH[ours.echLength] = true
+		chromeECH[chrome.echLength] = true
+	}
+	if len(first) < 5 {
+		t.Fatal("extension order not shuffled")
+	}
+	for l := range oursECH {
+		if !chromeECH[l] {
+			t.Fatalf("GREASE-ECH length %d not among Chrome's %v", l, chromeECH)
+		}
+	}
+}
+
+// TestStageBHandshake runs the template against crypto/tls: TLS 1.3, ALPN h2,
+// the exporter equal on both ends.
+func TestStageBHandshake(t *testing.T) {
+	config, _, _ := newServerTLS(t)
+	ln, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveEKM(c)
+		}
+	}()
+	conn, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := stageBConfig(t)
+	cfg.ClientSessionCache = cuventls.NewLRUClientSessionCache(4)
+	c := cuventls.Client(conn, cfg)
+	if err := c.HandshakeContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	s := c.ConnectionState()
+	if s.Version != cuventls.VersionTLS13 || s.NegotiatedProtocol != "h2" || s.CurveID != cuventls.X25519MLKEM768 {
+		t.Fatalf("state %x %q %v", s.Version, s.NegotiatedProtocol, s.CurveID)
+	}
+	ekm, err := s.ExportKeyingMaterial(testLabel, nil, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := make([]byte, 32)
+	if _, err := io.ReadFull(c, theirs); err != nil || !bytes.Equal(ekm, theirs) {
+		t.Fatalf("exporter %x, server %x (%v)", ekm, theirs, err)
+	}
+	c.Close()
+	// A second connection resumes with the template (PSK last, binders right).
+	conn, err = net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := cuventls.Client(conn, cfg)
+	if err := again.HandshakeContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if !again.ConnectionState().DidResume {
+		t.Fatal("did not resume")
+	}
+}
+
+func serveEKM(c net.Conn) {
+	defer c.Close()
+	tc := c.(*tls.Conn)
+	if tc.Handshake() != nil {
+		return
+	}
+	state := tc.ConnectionState()
+	ekm, _ := state.ExportKeyingMaterial(testLabel, nil, 32)
+	tc.Write(ekm)
+	io.Copy(io.Discard, tc)
+}

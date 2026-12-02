@@ -139,7 +139,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
 	// to a stock QUIC handshake; the TCP carrier remains.
-	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{RootCAs: opts.roots, PinError: errCertificatePin})
+	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{RootCAs: opts.roots, PinError: errCertificatePin, Resume: true})
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
 	}

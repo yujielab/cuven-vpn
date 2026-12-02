@@ -13,7 +13,9 @@ import (
 // (DESIGN14 P3's Mirage token, built by X4). It is given the ClientHello
 // handshake message with its random zeroed and truncated before the PSK
 // binders (the whole message without a PSK), so a token can bind every other
-// byte of the hello, key shares included.
+// byte of the hello, key shares included. After a HelloRetryRequest the
+// second ClientHello keeps the random but not the rest, so a token verifies
+// against the first ClientHello only.
 type ClientRandomFunc func(transcript []byte) ([]byte, error)
 
 var errClientRandom = errors.New("chrometls: client_random hook failed")

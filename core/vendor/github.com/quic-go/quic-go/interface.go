@@ -234,6 +234,11 @@ type Config struct {
 	// with PING frames between them (patch 9). It is asked with the data's
 	// length; a layout that does not describe that length is ignored.
 	InitialLayout func(length int) InitialLayout
+	// Cuven: DisableClientHelloScrambling turns off upstream's splitting of
+	// the client's ClientHello around the SNI (patch 9), so the CRYPTO data
+	// is sent in offset order, as one fragment per packet. A layout turns
+	// the scrambling off as well.
+	DisableClientHelloScrambling bool
 	// Cuven: HandshakeSizePolicy pads datagrams that carry a Handshake
 	// packet and no Initial, Handshake PTO probes included (patch 13): the
 	// PADDING goes into the last packet of the datagram, 1-RTT or

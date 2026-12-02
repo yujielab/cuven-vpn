@@ -28,8 +28,13 @@ import (
 type QUICOptions struct {
 	RootCAs      *x509.CertPool          // nil: system roots; ignored with Pin
 	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
-	SessionCache utls.ClientSessionCache // nil: no resumption
+	SessionCache utls.ClientSessionCache // nil: no resumption (see Resume)
 	Persona      *persona.Spec           // nil: the built-in
+	// Resume, with SessionCache nil, resumes from a process-wide in-memory
+	// cache scoped to this relay's pin (or roots and name): only the tunnel
+	// carrier sets it, so enrollment and speed test sessions are never
+	// linked to it, as on the stock path.
+	Resume bool
 	// PinError is the error a pin mismatch fails the handshake with (wrapped
 	// as a TLS alert), so callers keep telling it apart; nil: chrometls's.
 	PinError error
@@ -409,7 +414,11 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	c.InitialPacketSize = uint16(p.Initial.PacketSize)
 	if p.Initial.Fragments[1] > 1 || p.Initial.Pings[1] > 0 {
 		c.InitialLayout = InitialLayoutFor(p.Initial, randomBytes)
-	} // else quic-go's own Initials (and its ClientHello scrambling) stay
+	} else {
+		// One fragment and no PINGs: the ClientHello in offset order, without
+		// quic-go's own scrambling (and without a layout's reserved room).
+		c.DisableClientHelloScrambling = true
+	}
 	return c, nil
 }
 
@@ -466,5 +475,22 @@ func InitialLayoutFor(in persona.Initial, random func([]byte)) func(int) quic.In
 }
 
 // newSessionCache is the in-memory uTLS session cache of persona QUIC
-// handshakes: never persisted, bounded, keyed by server name.
+// carriers: never persisted, bounded.
 func newSessionCache() utls.ClientSessionCache { return utls.NewLRUClientSessionCache(32) }
+
+// scopedCache keys a shared cache by a scope as well as uTLS's key (the
+// server name), so relays that share a name never share tickets.
+type scopedCache struct {
+	inner utls.ClientSessionCache
+	scope string
+}
+
+func (c scopedCache) Get(key string) (*utls.ClientSessionState, bool) {
+	return c.inner.Get(c.scope + key)
+}
+func (c scopedCache) Put(key string, s *utls.ClientSessionState) { c.inner.Put(c.scope+key, s) }
+
+func pinScope(pin []byte) string {
+	digest := sha256.Sum256(pin)
+	return hex.EncodeToString(digest[:8]) + "|"
+}

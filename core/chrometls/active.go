@@ -59,8 +59,8 @@ func ActiveQUICConfig(base *quic.Config, pin []byte, o QUICOptions) (c *quic.Con
 	}
 	o.Pin = pin
 	o.Persona = p
-	if o.SessionCache == nil {
-		o.SessionCache = quicTLS
+	if o.SessionCache == nil && o.Resume {
+		o.SessionCache = scopedCache{inner: quicTLS, scope: pinScope(pin)}
 	}
 	c, err = QUICPersonaConfig(base, o)
 	if err != nil {

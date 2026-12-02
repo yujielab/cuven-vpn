@@ -828,6 +828,10 @@ type Config struct {
 	// used for debugging.
 	KeyLogWriter io.Writer
 
+	// Cuven: HelloTemplate, if set on a client, lays out each ClientHello
+	// (cuven_hello.go). Nil is crypto/tls's own ClientHello.
+	HelloTemplate func() (*HelloTemplate, error)
+
 	// EncryptedClientHelloConfigList is a serialized ECHConfigList. If
 	// provided, clients will attempt to connect to servers using Encrypted
 	// Client Hello (ECH) using one of the provided ECHConfigs.
@@ -1027,6 +1031,7 @@ func (c *Config) Clone() *Config {
 		DynamicRecordSizingDisabled:         c.DynamicRecordSizingDisabled,
 		Renegotiation:                       c.Renegotiation,
 		KeyLogWriter:                        c.KeyLogWriter,
+		HelloTemplate:                       c.HelloTemplate, // Cuven
 		EncryptedClientHelloConfigList:      c.EncryptedClientHelloConfigList,
 		EncryptedClientHelloRejectionVerify: c.EncryptedClientHelloRejectionVerify,
 		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
