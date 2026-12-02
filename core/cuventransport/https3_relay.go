@@ -165,7 +165,11 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	defer transport.Close()
 	quicTLS := tlsConfig.Clone()
 	quicTLS.MinVersion = tls.VersionTLS13
-	quicListener, err := transport.Listen(http3.ConfigureTLSConfig(quicTLS), &quic.Config{
+	// ListenEarly: the relay's HTTP/3 SETTINGS go out with its first flight
+	// (0.5-RTT), so a client can send its request one round trip earlier.
+	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
+	// promoted once the handshake has validated its address (serve).
+	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), &quic.Config{
 		EnableDatagrams:                true,
 		CongestionControlBBR:           opts.BBRCongestionControl,
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
@@ -255,6 +259,9 @@ type https3Slot struct {
 	served     time.Time
 	evict      func() // Closes conn without waiting; set with it.
 	held       connHold
+	// promote runs once: it waits for the handshake, then records that HTTP/3
+	// serves the connection (admission.promote). Set before HTTP/3 serves it.
+	promote func() bool
 }
 
 // unauthorizedLocked returns the number of connections without a session.
@@ -346,15 +353,37 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 	return true
 }
 
-// serve runs when HTTP/3 starts serving conn, after its handshake. It
-// promotes the connection to a validated address and arms the pre-auth
-// maximum age, a backstop for connections kept busy with decoy requests.
+// serve runs when HTTP/3 starts serving conn. With ListenEarly that is at
+// 0.5-RTT, before the handshake has validated the client's address, so the
+// slot stays pending until the handshake completes: spoofed handshakes must
+// not evict validated connections (makeRoomLocked). A request can only arrive
+// after that point; the CONNECT handler still runs promote first, so it never
+// sees a slot that is not yet served.
 func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
-	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
-	if slot == nil || !slot.serve(conn, time.Now(), evict) {
+	if slot == nil {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
 		return
+	}
+	slot.promote = sync.OnceValue(func() bool {
+		select {
+		case <-conn.HandshakeComplete():
+		case <-conn.Context().Done():
+			return false
+		}
+		return a.promote(conn, slot, maxAge)
+	})
+	go slot.promote()
+}
+
+// promote records that HTTP/3 serves conn, whose handshake has validated its
+// address, and arms the pre-auth maximum age, a backstop for connections kept
+// busy with decoy requests.
+func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time.Duration) bool {
+	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
+	if !slot.serve(conn, time.Now(), evict) {
+		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
+		return false
 	}
 	age := time.Duration(float64(maxAge) * (0.9 + 0.2*rand.Float64()))
 	var mu sync.Mutex
@@ -385,6 +414,7 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		stopped = true
 		timer.Stop()
 	})
+	return true
 }
 
 // serve records that HTTP/3 serves the slot's connection, whose handshake
@@ -561,6 +591,9 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
 	var conn *quic.Conn
 	if slot != nil {
+		if slot.promote != nil {
+			slot.promote()
+		}
 		conn = slot.connection()
 	}
 	if conn == nil {
