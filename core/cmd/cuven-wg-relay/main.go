@@ -146,6 +146,8 @@ type relayOptions struct {
 	admin        adminOptions
 	// adminArgs are the operation, its flags and its operand.
 	adminArgs []string
+	// extensions are the flags of the WP-NEG registry (flags.go).
+	extensions relayExtensionSet
 }
 
 // stringList collects the values of a repeatable flag.
@@ -249,6 +251,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.StringVar(&opts.admin.root, "root", "", "with -enroll-admin, a directory that prefixes every path (tests only)")
 	flags.IntVar(&opts.admin.lockFD, "lock-fd", -1, "with -enroll-admin, a descriptor of /etc/cuven/lock that the caller holds locked")
 
+	opts.extensions = registerExtensionFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
@@ -454,6 +457,10 @@ func run(ctx context.Context, opts relayOptions) error {
 	config := cuventransport.RelayConfig{
 		Upstream: upstream, MaxPeers: maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
 		IdleTimeout: opts.idle, Version: cuventransport.Version(version),
+	}
+	if config.Negotiation, err = opts.extensions.apply(opts.https3); err != nil {
+		conn.Close()
+		return err
 	}
 	if !opts.https3 {
 		if version != int(cuventransport.Version3) {
