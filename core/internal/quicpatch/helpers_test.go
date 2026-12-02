@@ -21,6 +21,8 @@ type recordingConn struct {
 	net.PacketConn
 	mu      sync.Mutex
 	written []datagram
+	bytes   [][]byte // the first datagrams, whole
+	drop    int      // the 1-based index of one datagram to drop after recording; 0 drops none
 }
 
 type datagram struct {
@@ -31,8 +33,21 @@ type datagram struct {
 func (c *recordingConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	c.mu.Lock()
 	c.written = append(c.written, datagram{size: len(b), first: b[0]})
+	if len(c.bytes) < 8 {
+		c.bytes = append(c.bytes, append([]byte(nil), b...))
+	}
+	dropped := len(c.written) == c.drop
 	c.mu.Unlock()
+	if dropped {
+		return len(b), nil
+	}
 	return c.PacketConn.WriteTo(b, addr)
+}
+
+func (c *recordingConn) raw() [][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([][]byte(nil), c.bytes...)
 }
 
 func (c *recordingConn) datagrams() []datagram {
@@ -118,11 +133,17 @@ func echoServer(t testing.TB, conf *quic.Config) net.Addr {
 // dial connects a client over a recording socket.
 func dial(t testing.TB, server net.Addr, conf *quic.Config) (*quic.Conn, *recordingConn) {
 	t.Helper()
+	return dialDropping(t, server, conf, 0)
+}
+
+// dialDropping is dial with the drop-th datagram the client writes lost.
+func dialDropping(t testing.TB, server net.Addr, conf *quic.Config, drop int) (*quic.Conn, *recordingConn) {
+	t.Helper()
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := &recordingConn{PacketConn: udp}
+	rec := &recordingConn{PacketConn: udp, drop: drop}
 	tr := &quic.Transport{Conn: rec}
 	t.Cleanup(func() { tr.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
