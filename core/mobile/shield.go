@@ -1,0 +1,183 @@
+package mobile
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"sync"
+
+	"github.com/yujielab/cuven-vpn/core/shield"
+)
+
+// Shield is a tunnel session's privacy shield (DESIGN13 C3–C6, 追踪器拦截) as the extension drives it. It lives like
+// Bypass across engine swaps: the extension creates it at session start when the switch is on, attaches it to each
+// engine with Engine.SetShield and to the exemption layer with Bypass.SetShield, reads the packets it hands the device
+// with ReadBatch, and closes it at stop. Everything it keeps is in memory; nothing it reports holds a name or an
+// address.
+type Shield struct {
+	s      *shield.Shield
+	done   chan struct{}
+	closed sync.Once
+
+	mu     sync.Mutex
+	engine *Engine
+}
+
+// shieldConfig is NewShield's JSON.
+type shieldConfig struct {
+	// Mode is "standard", "smart" or "strict" (高安全模式: no pause, 放行 for this connection only).
+	Mode string `json:"mode"`
+	// DNSInPlace answers port-53 queries for listed names in place (标准 only).
+	DNSInPlace bool `json:"dnsInPlace"`
+	// CNAME checks answers that pass through the tunnel for aliases into listed or cloaking zones.
+	CNAME bool `json:"cname"`
+	// SessionHosts are this session's own hosts (relay, DoH, module source, speed test): never blocked.
+	SessionHosts []string `json:"sessionHosts"`
+}
+
+var (
+	errShieldConfig  = errors.New("invalid shield configuration")
+	errShieldClosed  = errors.New("the shield is closed")
+	errShieldControl = errors.New("invalid shield control")
+)
+
+// NewShield starts the shield from configJSON (see shieldConfig) with the tracker catalogue in force: the active
+// tracker-core module, else the built-in one.
+func NewShield(configJSON string) (*Shield, error) {
+	quiet()
+	var config shieldConfig
+	if len(configJSON) > 16<<10 || json.Unmarshal([]byte(configJSON), &config) != nil {
+		return nil, errShieldConfig
+	}
+	switch config.Mode {
+	case "standard", "smart", "strict":
+	default:
+		return nil, errShieldConfig
+	}
+	if len(config.SessionHosts) > 64 {
+		return nil, errShieldConfig
+	}
+	strict := config.Mode == "strict"
+	catalog, version := shield.CurrentCatalog()
+	return &Shield{
+		s: shield.New(shield.Config{
+			Strict:       strict,
+			DNSInPlace:   config.DNSInPlace && config.Mode == "standard",
+			CNAME:        config.CNAME && !strict,
+			SessionHosts: config.SessionHosts,
+			Catalog:      catalog,
+			Version:      version,
+		}),
+		done: make(chan struct{}),
+	}, nil
+}
+
+// SetShield attaches the shield's gates to the engine's packet path, or detaches them with nil. The shield outlives
+// the engine; attach it to each new engine before Start.
+func (e *Engine) SetShield(s *Shield) {
+	quiet()
+	if s == nil {
+		e.setShield(nil)
+		return
+	}
+	s.mu.Lock()
+	s.engine = e
+	s.mu.Unlock()
+	e.setShield(s.s)
+}
+
+// SetShield makes the exemption layer ask the shield: a listed name is never exempt, and a query for a blocked name
+// gets the blocked answer from the layer's own resolver (DESIGN13 C4 mechanism B, §5.1). nil removes it.
+func (b *Bypass) SetShield(s *Shield) {
+	quiet()
+	if s == nil {
+		b.director.SetFilter(nil)
+		return
+	}
+	b.director.SetFilter(shieldFilter{s.s})
+}
+
+// shieldFilter adapts the shield to the Director's Filter. The Director hands names as strings (it parses DNS with
+// x/net); the shield decides on bytes.
+type shieldFilter struct{ s *shield.Shield }
+
+func (f shieldFilter) Blocked(name string) bool {
+	decision, _, _ := f.s.DecideName(name)
+	return decision == shield.Blocked
+}
+
+func (f shieldFilter) Listed(name string) bool { return f.s.ListedName(name) }
+
+// ReadBatch blocks for the packets the shield hands the device (resets, ICMP errors, DNS answers) and returns them in
+// the engine's batch format. It returns an error once the shield is closed.
+func (s *Shield) ReadBatch() ([]byte, error) {
+	quiet()
+	for {
+		if batch := s.s.DevicePackets(); batch != nil {
+			s.rewrite(batch)
+			return batch, nil
+		}
+		select {
+		case <-s.done:
+			return nil, errShieldClosed
+		case <-s.s.Ready():
+		}
+	}
+}
+
+// rewrite applies the attached engine's inbound rewrite (the exemption layer's) to each packet: an answer the shield
+// replaces must come from the address the device asked, as the reply it replaces would have after the rewrite.
+func (s *Shield) rewrite(batch []byte) {
+	s.mu.Lock()
+	e := s.engine
+	s.mu.Unlock()
+	if e == nil {
+		return
+	}
+	for len(batch) >= 2 {
+		n := int(binary.BigEndian.Uint16(batch))
+		if 2+n > len(batch) {
+			return
+		}
+		e.rewriteInbound(batch[2 : 2+n])
+		batch = batch[2+n:]
+	}
+}
+
+// Control applies the app's control JSON {rev, pause, allowed, session, clear} and reports whether it was applied (a
+// revision not above the last one is ignored).
+func (s *Shield) Control(controlJSON string) (bool, error) {
+	quiet()
+	var c shield.Control
+	if len(controlJSON) > 16<<10 || json.Unmarshal([]byte(controlJSON), &c) != nil {
+		return false, errShieldControl
+	}
+	return s.s.Apply(c), nil
+}
+
+// StatsJSON returns the report: states, the catalogue version, counts per gate, category and catalogue service id.
+// It carries no name, address or key, and is what the 统计中转 may forward.
+func (s *Shield) StatsJSON() string {
+	quiet()
+	return s.s.StatsJSON()
+}
+
+// RecentJSON returns the recent blocks (≤ 32, ≤ 10 minutes: service, gate, category, age) for the provider message
+// only, never for the 统计中转.
+func (s *Shield) RecentJSON() string {
+	quiet()
+	return s.s.RecentJSON()
+}
+
+// Close stops the shield: every packet passes, its counters and session sets are wiped, ReadBatch returns an error.
+// Detach it from the engine and the exemption layer first.
+func (s *Shield) Close() {
+	quiet()
+	s.closed.Do(func() {
+		s.s.Close()
+		close(s.done)
+	})
+	s.mu.Lock()
+	s.engine = nil
+	s.mu.Unlock()
+}

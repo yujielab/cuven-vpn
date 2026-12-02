@@ -1,0 +1,184 @@
+package mobile
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+// clientHelloRecords returns a crypto/tls client's first flight for serverName.
+func clientHelloRecords(t *testing.T, serverName string) []byte {
+	t.Helper()
+	client, server := net.Pipe()
+	defer server.Close()
+	go func() {
+		conn := tls.Client(client, &tls.Config{ServerName: serverName, CurvePreferences: []tls.CurveID{tls.X25519}})
+		_ = conn.Handshake()
+		_ = conn.Close()
+	}()
+	_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var out []byte
+	buf := make([]byte, 16<<10)
+	for {
+		n, err := server.Read(buf)
+		out = append(out, buf[:n]...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) >= 5 && len(out) >= 5+int(binary.BigEndian.Uint16(out[3:5])) {
+			return out
+		}
+	}
+}
+
+// tlsSegment is an IPv4 TCP segment from the device carrying payload (checksums are not checked by the engine).
+func tlsSegment(srcPort uint16, payload []byte) []byte {
+	tcp := make([]byte, 20+len(payload))
+	binary.BigEndian.PutUint16(tcp[0:2], srcPort)
+	binary.BigEndian.PutUint16(tcp[2:4], 443)
+	binary.BigEndian.PutUint32(tcp[4:8], 1000)
+	binary.BigEndian.PutUint32(tcp[8:12], 9000)
+	tcp[12], tcp[13] = 5<<4, 0x18
+	copy(tcp[20:], payload)
+	return testIPv4("172.16.0.2", "93.184.216.34", protocolTCP, tcp)
+}
+
+func TestNewShieldConfig(t *testing.T) {
+	for _, bad := range []string{"", "{", `{"mode":"fast"}`, `{"mode":"standard","sessionHosts":` + strings.Repeat(`"a",`, 70) + `"a"]}`} {
+		if _, err := NewShield(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	s, err := NewShield(`{"mode":"strict","dnsInPlace":true,"cname":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !strings.Contains(s.StatsJSON(), `"strict":true`) {
+		t.Fatal(s.StatsJSON())
+	}
+}
+
+// The shield on the engine's path: a hello for a listed name reaches the tunnel only as a reset of the same length,
+// the device gets a reset through ReadBatch, and the report counts it.
+func TestShieldOnEngine(t *testing.T) {
+	s, err := NewShield(`{"mode":"standard","sessionHosts":["relay.example.net"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	engine, sink := NewEngine(), newQueueTunnel()
+	defer engine.Stop()
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return sink, nil, nil }
+	if err := engine.start(1280, packetPolicy{}, open); err != nil {
+		t.Fatal(err)
+	}
+	engine.SetShield(s)
+	blocked := tlsSegment(50000, clientHelloRecords(t, "inapps.appsflyer.com"))
+	passed := tlsSegment(50001, clientHelloRecords(t, "www.example.org"))
+	if err := engine.WriteBatch(encodeTestBatch(blocked, passed)); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	outbound := sink.outbound
+	sink.mu.Unlock()
+	if len(outbound) != 2 {
+		t.Fatalf("%d packets reached the tunnel", len(outbound))
+	}
+	if outbound[0][33] != 0x14 || strings.Contains(string(outbound[0]), "appsflyer") {
+		t.Fatal("the blocked hello reached the tunnel")
+	}
+	if outbound[1][33] != 0x18 || !strings.Contains(string(outbound[1]), "example.org") {
+		t.Fatal("the passed hello was changed")
+	}
+	done := make(chan []byte, 1)
+	go func() {
+		batch, err := s.ReadBatch()
+		if err != nil {
+			t.Error(err)
+		}
+		done <- batch
+	}()
+	select {
+	case batch := <-done:
+		if len(batch) != 2+40 || batch[2+33] != 0x14 {
+			t.Fatalf("device batch %x", batch)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadBatch did not return the device's reset")
+	}
+	if stats := s.StatsJSON(); !strings.Contains(stats, `"tls":{"checked":2,"blocked":1`) {
+		t.Fatal(stats)
+	}
+	if ok, err := s.Control(`{"rev":1,"pause":60}`); !ok || err != nil {
+		t.Fatal("control")
+	}
+	if !strings.Contains(s.StatsJSON(), `"state":"paused"`) {
+		t.Fatal("pause not reported")
+	}
+	if _, err := s.Control("x"); err == nil {
+		t.Fatal("bad control accepted")
+	}
+	engine.SetShield(nil)
+	again := tlsSegment(50002, clientHelloRecords(t, "inapps.appsflyer.com"))
+	_ = engine.WriteBatch(encodeTestBatch(again))
+	sink.mu.Lock()
+	last := sink.outbound[len(sink.outbound)-1]
+	sink.mu.Unlock()
+	if last[33] != 0x18 {
+		t.Fatal("a detached shield still judged")
+	}
+	s.Close()
+	if _, err := s.ReadBatch(); err == nil {
+		t.Fatal("ReadBatch after Close")
+	}
+}
+
+// With 例外网络: a listed name is never exempt even when a rule covers it, and a query for it to the layer's resolver
+// gets the blocked answer from that resolver (NOERROR, no records).
+func TestShieldWithBypass(t *testing.T) {
+	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bypass.Close()
+	if err := bypass.SetRules(`{"v":1,"enabled":true,"revision":1,"rules":[{"domain":"umeng.com","exact":false}]}`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewShield(`{"mode":"smart"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	bypass.SetShield(s)
+	if bypass.director.Matches("ulogs.umeng.com") || !bypass.director.Matches("www.umeng.com") {
+		t.Fatal("a listed name is exempt, or the carve-out took the zone")
+	}
+	client := netip.MustParseAddrPort("172.16.0.2:53001")
+	resolver := netip.MustParseAddrPort("198.19.255.9:53")
+	if err := bypass.WriteBatch(encodeTestBatch(bypassTestPacket(client, resolver, dnsQueryMessage("ulogs.umeng.com")))); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := bypass.ReadBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := batch[2:]
+	if netip.AddrFrom4([4]byte(answer[12:16])) != resolver.Addr() {
+		t.Fatal("answer not from the layer's resolver")
+	}
+	dns := answer[28:]
+	if dns[3]&0x0f != 0 || binary.BigEndian.Uint16(dns[6:8]) != 0 || binary.BigEndian.Uint16(dns[8:10]) != 1 {
+		t.Fatalf("not NODATA with an SOA: %x", dns[:12])
+	}
+	bypass.SetShield(nil)
+	if !bypass.director.Matches("ulogs.umeng.com") {
+		t.Fatal("the carve-out outlived the shield")
+	}
+}

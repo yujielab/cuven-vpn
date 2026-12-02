@@ -89,6 +89,7 @@ type Director struct {
 	direct   *tunnel.Tunnel
 	sink     atomic.Pointer[Sink]
 	tap      atomic.Pointer[tapBox]
+	filter   atomic.Pointer[filterBox]
 
 	out     chan []byte
 	pending chan struct{}
@@ -111,6 +112,16 @@ type Director struct {
 }
 
 type tapBox struct{ tap Tap }
+
+// Filter is the privacy shield as the Director asks it (DESIGN13 C4 mechanism B and §5.1). A name the tracker
+// catalogue lists is never exempt, whatever a rule covers; a query for a name the shield blocks gets the blocked
+// answer (NOERROR, no records, a synthetic SOA) from the Director's own resolver.
+type Filter interface {
+	Blocked(name string) bool
+	Listed(name string) bool
+}
+
+type filterBox struct{ f Filter }
 
 type natKey struct {
 	proto uint8
@@ -207,7 +218,21 @@ func (d *Director) Revision() int64 { return d.revision.Load() }
 // HasRules reports whether any rule is in effect.
 func (d *Director) HasRules() bool { return d.rules.Load().Len() > 0 }
 
-func (d *Director) match(name string) bool { return d.rules.Load().Match(name) }
+func (d *Director) match(name string) bool {
+	if box := d.filter.Load(); box != nil && box.f.Listed(name) {
+		return false
+	}
+	return d.rules.Load().Match(name)
+}
+
+// SetFilter attaches the shield (nil detaches it).
+func (d *Director) SetFilter(f Filter) {
+	if f == nil {
+		d.filter.Store(nil)
+		return
+	}
+	d.filter.Store(&filterBox{f})
+}
 
 // Matches reports whether a rule in effect covers name (normalized).
 func (d *Director) Matches(name string) bool { return d.match(name) }
@@ -344,6 +369,10 @@ func (d *Director) resolverPacket(p ipv4Packet, tap Tap) []byte {
 			}
 			return nil
 		}
+	}
+	if box := d.filter.Load(); box != nil && box.f.Blocked(query.name) {
+		d.answer(p, query, dnsmessage.RCodeSuccess, netip.Addr{}, "", true)
+		return nil
 	}
 	if !d.match(query.name) || d.degraded() {
 		return d.forward(p)
