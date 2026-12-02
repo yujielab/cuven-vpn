@@ -190,6 +190,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 func (m *carrierManager) resetWindows(s *supervisor) {
 	stopTimer(&s.throttle.windowTimer)
 	s.throttle.carrier, s.throttle.count = nil, 0
+	m.shadow.forget()
 	m.sendSeen.Store(false)
 }
 
@@ -214,6 +215,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	now := time.Now()
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
+	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.windows[0])
 	t.count = min(t.count+1, assessWindows)
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
@@ -336,7 +338,11 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	memory := &m.caches.memory
 	if measured && rate >= m.health.trialGain*trial.baseline {
 		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
+		m.shadow.outcome(true)
 		return
+	}
+	if measured {
+		m.shadow.outcome(false)
 	}
 	hint := m.currentHint()
 	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), hint)
