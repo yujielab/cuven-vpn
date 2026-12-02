@@ -36,8 +36,8 @@ func TestArbiterPlanIsTodaysOrder(t *testing.T) {
 		}
 	}
 	// A hop comes between the source port and the A/B, for loss only.
-	in := arbiterInput{tcp: true, lossy: true, mayMigrate: true, hop: true}
-	if got := builtinRemedyTable.plan(in); !slices.Equal(got, []remedyKind{remedySourcePort, remedyHop, remedyTrialTCP}) {
+	in := arbiterInput{tcp: true, lossy: true, mayMigrate: true, hopPort: true, hopAddress: true}
+	if got := builtinRemedyTable.plan(in); !slices.Equal(got, []remedyKind{remedySourcePort, remedyHopPort, remedyHopAddress, remedyTrialTCP}) {
 		t.Fatalf("hop plan %v", got)
 	}
 	in.lossy = false
@@ -45,9 +45,9 @@ func TestArbiterPlanIsTodaysOrder(t *testing.T) {
 		t.Fatalf("RTT-only plan %v", got)
 	}
 	// A table may reorder or omit remedies.
-	table := remedyTable{remedyTrialTCP, remedyHop}
+	table := remedyTable{remedyTrialTCP, remedyHopAddress}
 	in.lossy = true
-	if got := table.plan(in); !slices.Equal(got, []remedyKind{remedyTrialTCP, remedyHop}) {
+	if got := table.plan(in); !slices.Equal(got, []remedyKind{remedyTrialTCP, remedyHopAddress}) {
 		t.Fatalf("reordered plan %v", got)
 	}
 }
@@ -76,18 +76,18 @@ func TestArbiterBudgets(t *testing.T) {
 	}
 	// A hop and a rotation never share a minute.
 	b := newArbiter()
-	b.record(t0, remedyHop, causeMeasured, "n")
+	b.record(t0, remedyHopPort, causeMeasured, "n")
 	if b.admit(t0.Add(59*time.Second), remedyRotate, causeRotation, "n") || !b.admit(t0.Add(time.Minute), remedyRotate, causeRotation, "n") {
 		t.Fatal("rotation within a minute of a hop")
 	}
 	b.record(t0.Add(time.Minute), remedyRotate, causeRotation, "n")
-	if b.admit(t0.Add(90*time.Second), remedyHop, causeMeasured, "n") {
+	if b.admit(t0.Add(90*time.Second), remedyHopPort, causeMeasured, "n") {
 		t.Fatal("hop within a minute of a rotation")
 	}
 	// Models cause at most two changes per network per hour.
 	c := newArbiter()
 	c.record(t0, remedySourcePort, causeModel, "a")
-	c.record(t0.Add(time.Minute), remedyHop, causeModel, "a")
+	c.record(t0.Add(time.Minute), remedyHopAddress, causeModel, "a")
 	if c.admit(t0.Add(59*time.Minute), remedySourcePort, causeModel, "a") {
 		t.Fatal("third model change in an hour")
 	}
