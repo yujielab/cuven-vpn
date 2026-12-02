@@ -10,12 +10,17 @@ enum ExperimentalCore {
 
     /// Sets the switches of the app process (enrollment and the relay speed test dial here) to the
     /// saved configuration's; none without one.
-    static func apply(_ profile: VPNProfile?) {
+    /// - Parameter arm: 对比测试's arm B feature for the connection the app starts now, so the relay
+    ///   speed test it records runs with the same switches as the tunnel ("" otherwise).
+    static func apply(_ profile: VPNProfile?, arm: String = "") {
         guard let profile else {
             _ = MobilemodulesExperimentalSet("", "")
             return
         }
-        _ = MobilemodulesExperimentalSet(profile.experiments.joined(separator: ","),
+        // The app binding takes no arm of its own: the arm id joins the saved ones, which the core
+        // checks against the same requirements. Only comparable features ever arrive as an arm.
+        let saved = profile.experiments + (arm.isEmpty ? [] : [arm])
+        _ = MobilemodulesExperimentalSet(saved.joined(separator: ","),
                                          ExperimentalStart.conditions(profile).joined(separator: ","))
     }
 }

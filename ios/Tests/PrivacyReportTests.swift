@@ -39,6 +39,8 @@ final class PrivacyReportTests: XCTestCase {
         XCTAssertEqual(r.services.count, 3)
         XCTAssertNil(r.coverage?.quic)
         XCTAssertNil(PrivacyReport.decode(Data(#"{"v":2}"#.utf8)))
+        let hostile = Self.reportJSON.replacingOccurrences(of: #"{"id":3,"#, with: #"{"id":-9223372036854775808,"#)
+        XCTAssertEqual(try report(hostile).services.map(\.id), [17, 9], "non-catalogue ids are dropped")
         XCTAssertNil(PrivacyReport.decode(Data("{".utf8)))
     }
 
@@ -94,6 +96,10 @@ final class PrivacyReportTests: XCTestCase {
         XCTAssertNil(card(r).hint)
         r.dnsPath = "os-doh"
         XCTAssertEqual(card(r).dnsPathValue, "否（另有 DNS 配置优先）")
+        r.dnsPath = "future-path"
+        XCTAssertEqual(card(r).dnsPathValue, "不适用", "an unknown path asserts nothing")
+        XCTAssertEqual(card(nil).state, .reading, "connected before the first report")
+        XCTAssertEqual(card(nil, settings: TrackerSettings()).state, .off)
     }
 
     func testDelivery() {

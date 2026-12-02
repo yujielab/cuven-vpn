@@ -356,11 +356,6 @@ final class ModuleTransferTests: XCTestCase {
         store.unreadableHeadOnce = true
         XCTAssertFalse(ModuleTransfer.write(Self.blob(2 * Self.chunk, seed: 9), to: store))
         XCTAssertEqual(readBack(fake).1, live)
-        for head in [#"{"v":1,"gen":9223372036854775807,"slot":"A"}"#, #"{"v":2,"gen":1,"slot":"A"}"#,
-                     #"{"v":1,"gen":-1,"slot":"A"}"#, "{"] {
-            fake.items["head"] = Data(head.utf8)
-            XCTAssertFalse(ModuleTransfer.write(Data([1]), to: fake), head)
-        }
         fake.locked = true
         fake.items["head"] = nil
         XCTAssertFalse(ModuleTransfer.write(Data([1]), to: fake))
@@ -391,5 +386,23 @@ final class ModuleTransferTests: XCTestCase {
         XCTAssertTrue(ModuleTransfer.write(Self.blob(5, seed: 1), seq: 42, to: fake))
         let manifest = try JSONDecoder().decode(ModuleTransferManifest.self, from: XCTUnwrap(fake.items["A.m"]))
         XCTAssertEqual(manifest.seq, 42)
+    }
+
+    func testAnUnusableHeadIsRecoveredWithoutTouchingTheNewestSlot() throws {
+        for head in [#"{"v":1,"gen":9223372036854775807,"slot":"A"}"#, #"{"v":2,"gen":1,"slot":"A"}"#,
+                     #"{"v":1,"gen":-1,"slot":"A"}"#, "{"] {
+            let fake = FakeAccounts()
+            let older = Self.blob(Self.chunk + 1, seed: 1), newest = Self.blob(2 * Self.chunk, seed: 2)
+            XCTAssertTrue(ModuleTransfer.write(older, to: fake)) // A gen 1
+            XCTAssertTrue(ModuleTransfer.write(newest, to: fake)) // B gen 2
+            let slotB = fake.items.filter { $0.key.hasPrefix("B.") }
+            fake.items["head"] = Data(head.utf8)
+            let next = Self.blob(10, seed: 3)
+            XCTAssertTrue(ModuleTransfer.write(next, to: fake), head)
+            XCTAssertEqual(fake.items.filter { $0.key.hasPrefix("B.") }, slotB, "the newest slot is untouched: \(head)")
+            XCTAssertEqual(try JSONDecoder().decode(ModuleTransferHead.self, from: XCTUnwrap(fake.items["head"])),
+                           ModuleTransferHead(gen: 3, slot: .a))
+            XCTAssertEqual(readBack(fake).1, next)
+        }
     }
 }

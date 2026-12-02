@@ -3,7 +3,9 @@ import Foundation
 /// The extension's module seq floor (decide's N8a handoff): the seq of the module index it last
 /// accepted, so a stale or replayed module item is refused (`ModulesImportWithFloor`). One number in
 /// the extension's own UserDefaults, never in the keychain item the modules travel in; clearing it is
-/// safe (the next import sets it again). Listed in 本机保存的内容 as 「模块索引序号（扩展）」.
+/// safe (the next import sets it again). Listed in 本机保存的内容 as 「模块索引序号（扩展）」. It lives in the
+/// extension's container, which the app cannot reach: the extension clears it when it starts without a
+/// configuration, so 「删除配置和密钥」 removes it at the next start rather than at once.
 struct ModuleSeqFloor {
     static let key = "moduleSeqFloor"
 

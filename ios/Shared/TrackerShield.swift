@@ -145,8 +145,10 @@ struct PrivacyReport: Codable, Equatable, Sendable {
     static let maxEncodedBytes = 16 << 10
 
     static func decode(_ data: Data) -> PrivacyReport? {
-        guard data.count <= maxEncodedBytes, let report = try? JSONDecoder().decode(Self.self, from: data),
+        guard data.count <= maxEncodedBytes, var report = try? JSONDecoder().decode(Self.self, from: data),
               report.v == 1 else { return nil }
+        // Catalogue ids are positive; anything else is dropped rather than shown.
+        report.services.removeAll { $0.id <= 0 }
         return report
     }
 }

@@ -45,7 +45,10 @@ final class ExperimentalTests: XCTestCase {
     func testRelayFeatureSaysItNeedsTheServer() {
         let hop = Self.feature("hop", relayBit: 7)
         XCTAssertTrue(hop.needsRelay)
-        XCTAssertTrue(hop.infoText.contains("需要服务器支持"))
+        XCTAssertTrue(hop.infoText.contains("服务器未开启时保持现状"))
+        let pq = Self.feature("pq", relayBit: 4, failsClosed: true, comparable: false)
+        XCTAssertTrue(pq.infoText.contains("服务器未开启时无法连接"), "a fail-closed feature never claims to fall back")
+        XCTAssertFalse(pq.infoText.contains("保持现状"))
     }
 
     func testSectionsKeepOrderAndPutUnknownLast() {

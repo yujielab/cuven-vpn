@@ -17,7 +17,7 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
     let memory: String
     /// 连接, 隐私 or 诊断.
     let section: String
-    /// "cuven" (Cuven Solomon), "smart" (智能模式).
+    /// Condition keys: "cuven" (Cuven Solomon), "smart" (智能模式), "https3" or "rawudp" (its carrier).
     let requires: [String]
     /// The negotiation bit the relay must grant, or -1.
     let relayBit: Int
@@ -34,7 +34,9 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
     /// The ⓘ popover: the explanation, then what stays in memory.
     var infoText: String {
         var text = info
-        if needsRelay { text += "需要服务器支持，服务器未开启时保持现状。" }
+        if needsRelay && !info.contains("需要服务器支持") {
+            text += failsClosed ? "需要服务器支持，服务器未开启时无法连接。" : "需要服务器支持，服务器未开启时保持现状。"
+        }
         return text + "\n\n" + memory
     }
 }

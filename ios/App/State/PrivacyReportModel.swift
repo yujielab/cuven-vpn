@@ -28,6 +28,8 @@ struct PrivacyReportCard: Equatable {
         case fault
         /// Running.
         case on
+        /// Connected, the first report not read yet.
+        case reading
     }
 
     struct ServiceRow: Equatable {
@@ -65,7 +67,7 @@ struct PrivacyReportCard: Equatable {
     static func make(report: PrivacyReport?, connected: Bool, settings: TrackerSettings, session: Set<Int> = [],
                      strict: Bool, alwaysOn: Bool, name: (Int) -> String?) -> PrivacyReportCard {
         let state: State
-        if !connected || report == nil {
+        if !connected {
             state = settings.enabled ? .disconnected : .off
         } else if let report {
             switch report.state {
@@ -75,13 +77,14 @@ struct PrivacyReportCard: Equatable {
             case .on: state = .on
             }
         } else {
-            state = .disconnected
+            state = settings.enabled ? .reading : .off
         }
         let counting = connected ? report : nil
         let blocked = counting?.blocked ?? 0
         let headline: String
         switch state {
         case .disconnected: headline = "连接 VPN 后开始统计"
+        case .reading: headline = "正在读取…"
         case .off: headline = "追踪器拦截已关闭"
         case .fault: headline = "拦截出错，本次连接暂不拦截"
         case .paused(let minutes): headline = "已暂停，约 \(minutes) 分钟后恢复"
@@ -119,7 +122,8 @@ struct PrivacyReportCard: Equatable {
         guard connected, let path else { return "不适用" }
         switch path {
         case "core-doh", "core-plain": return "是"
-        default: return "否（另有 DNS 配置优先）"
+        case "os-doh", "plain": return "否（另有 DNS 配置优先）"
+        default: return "不适用"
         }
     }
 }

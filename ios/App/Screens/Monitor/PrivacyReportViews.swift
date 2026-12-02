@@ -59,6 +59,7 @@ struct PrivacyReportCardView: View {
         case .paused: "已暂停"
         case .fault: "出错"
         case .disconnected: "未连接"
+        case .reading: "读取中"
         }
     }
 
@@ -67,7 +68,7 @@ struct PrivacyReportCardView: View {
         case .on: .success
         case .paused: .warning
         case .fault: .critical
-        case .off, .disconnected: .neutral
+        case .off, .disconnected, .reading: .neutral
         }
     }
 
@@ -76,6 +77,7 @@ struct PrivacyReportCardView: View {
         case .on: .done
         case .paused: .paused
         case .fault: .failed
+        case .reading: .progress(nil)
         case .off, .disconnected: nil
         }
     }
@@ -135,7 +137,7 @@ struct TrackerShieldRow: View {
     @Binding var isOn: Bool
     var lock: PanelRowLock = .none
 
-    static let info = "开启后，VPN 连接期间按名称拦截名单内的第三方广告、统计、归因和指纹服务器，并把系统 DNS 加密后经隧道发出，全部在本机完成。"
+    static let info = "开启后，VPN 连接期间按名称拦截名单内的第三方广告、统计、归因和指纹服务器，系统 DNS 经隧道发出（可用时加密），全部在本机完成。"
         + "它看不到 HTTPS 的内容，拦不住网站或应用经自己的服务器进行的追踪；使用 ECH、固定 IP 或名单之外的服务器的连接不会被拦截。VPN 断开后不再生效。"
 
     var body: some View {

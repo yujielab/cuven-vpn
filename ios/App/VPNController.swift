@@ -395,6 +395,7 @@ final class VPNController: ObservableObject {
             Task { await self.resendExemptionsIfNeeded() }
         case .disconnected, .invalid:
             if previous != next {
+                ExperimentalCore.apply(savedProfile)
                 let appStopped = appStopRequestedAt.map { Date().timeIntervalSince($0) <= Self.appStopWindow } ?? false
                 ComparisonRecorder.shared.ended(requestedByApp: appStopped || applyingSettings)
             }
@@ -804,6 +805,8 @@ final class VPNController: ObservableObject {
         // 对比测试: arm B turns its feature on for this connection only.
         if let experiments = ComparisonRecorder.shared.experimentsForAppStart(saved: savedProfile) {
             options[TunnelConfiguration.experimentsKey] = experiments as NSString
+            // The relay speed test of this connection runs with the arm's switches too.
+            ExperimentalCore.apply(savedProfile, arm: experiments)
         }
         do {
             try manager.connection.startVPNTunnel(options: options)

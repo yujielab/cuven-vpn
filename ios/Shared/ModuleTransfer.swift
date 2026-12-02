@@ -146,10 +146,18 @@ enum ModuleTransfer {
         case .missing:
             (slot, gen) = (.a, 1)
         case .data(let data):
-            guard let head = try? JSONDecoder().decode(ModuleTransferHead.self, from: data), head.v == 1,
-                  head.gen >= 0, head.gen < Int64.max else { return false }
-            (slot, gen) = (head.slot.other, head.gen + 1)
+            if let head = try? JSONDecoder().decode(ModuleTransferHead.self, from: data), head.v == 1,
+               head.gen >= 0, head.gen < Int64.max {
+                (slot, gen) = (head.slot.other, head.gen + 1)
+            } else {
+                // A head this app cannot use (corrupt, or written by a newer app before a downgrade) names
+                // no generation a reader here would accept: recover from the manifests, never writing over
+                // the slot with the newest one, so a later valid head still finds it.
+                guard let recovered = recover(store) else { return false }
+                (slot, gen) = recovered
+            }
         case .locked, .unreadable:
+            // Possibly transient: never guess which slot is live.
             return false
         }
         // The slot's previous manifest says how many of its chunk items may remain.
@@ -259,6 +267,16 @@ enum ModuleTransfer {
         case .missing, .unreadable: return .legacy(nil)
         case .locked: return .locked
         }
+    }
+
+    /// The slot and generation of a write after an unusable head: the slot without the newest
+    /// manifest, one generation above every manifest seen.
+    private static func recover(_ store: ModuleAccountStore) -> (ModuleSlot, Int64)? {
+        let a = readManifest(.a, store)?.gen ?? -1
+        let b = readManifest(.b, store)?.gen ?? -1
+        let newest = max(a, b)
+        guard newest < Int64.max - 1 else { return nil }
+        return (a >= b && a >= 0 ? .b : .a, max(0, newest) + 1)
     }
 
     private static func readManifest(_ slot: ModuleSlot, _ store: ModuleAccountStore) -> ModuleTransferManifest? {
