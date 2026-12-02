@@ -148,15 +148,20 @@ func (m *mirageRouter) toDecoy(hello []byte, helloErr error) bool {
 // mirageSplit reads each admitted connection's ClientHello and hands the connection, with what was read replayed, to
 // the relay's listener or to the decoy-only listener.
 type mirageSplit struct {
-	inner   net.Listener
-	router  *mirageRouter
-	relay   *chanListener
-	decoy   *chanListener
+	inner  net.Listener
+	router *mirageRouter
+	relay  *chanListener
+	decoy  *chanListener
+	// splice, when set (shape T, twin.go), takes every connection that is not routed to the relay instead of the
+	// decoy listener.
+	splice  func(net.Conn)
 	closing sync.Once
 }
 
-func newMirageSplit(inner net.Listener, router *mirageRouter) *mirageSplit {
-	s := &mirageSplit{inner: inner, router: router, relay: newChanListener(inner.Addr()), decoy: newChanListener(inner.Addr())}
+// newMirageSplit starts splitting inner; splice may be nil. Every field is set before the accept loop starts.
+func newMirageSplit(inner net.Listener, router *mirageRouter, splice func(net.Conn)) *mirageSplit {
+	s := &mirageSplit{inner: inner, router: router, relay: newChanListener(inner.Addr()), decoy: newChanListener(inner.Addr()),
+		splice: splice}
 	go s.run()
 	return s
 }
@@ -203,6 +208,11 @@ func (s *mirageSplit) route(conn net.Conn) {
 	// have without Mirage.
 	target := s.relay
 	if s.router.toDecoy(hello, err) {
+		if s.splice != nil {
+			lc.deadlineCap = time.Time{}
+			s.splice(conn)
+			return
+		}
 		target = s.decoy
 	}
 	if !target.deliver(conn) {

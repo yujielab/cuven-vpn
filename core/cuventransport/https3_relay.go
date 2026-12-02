@@ -129,6 +129,8 @@ type HTTPS3Options struct {
 	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
 	// covered until the server CRYPTO tap (quic-go patch 10) lands.
 	Mirage MirageMode
+	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
+	Twin *TwinOptions
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
 	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to TCPCarrierWindow for an authorized
 	// carrier only (announce, then raise).

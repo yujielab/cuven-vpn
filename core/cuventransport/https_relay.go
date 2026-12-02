@@ -77,6 +77,11 @@ func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Conf
 	if err := applyHTTPSDefaults(&opts, cfg); err != nil {
 		return nil, err
 	}
+	if opts.Twin != nil {
+		if err := opts.Twin.check(); err != nil {
+			return nil, err
+		}
+	}
 	hub := newRelayHub(cfg.KeyRing, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
 	decoy, release, err := newDecoyHandler(opts)
 	if err != nil {
@@ -148,8 +153,12 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, nil)
 		}()
+	}
+	if r.opts.Twin != nil {
+		servers++
+		go func() { results <- r.serveTwin(ctx) }()
 	}
 	err := <-results
 	cancel()

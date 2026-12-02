@@ -248,7 +248,7 @@ func TestMirageSplitSurvivesTemporaryErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	split := newMirageSplit(&flakyListener{Listener: inner}, newMirageRouter(MirageCompat, mustRing(t)))
+	split := newMirageSplit(&flakyListener{Listener: inner}, newMirageRouter(MirageCompat, mustRing(t)), nil)
 	defer split.Close()
 	go func() {
 		if conn, err := net.Dial("tcp4", inner.Addr().String()); err == nil {

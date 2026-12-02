@@ -33,7 +33,13 @@ type tcpRelayFixture struct {
 
 func tcpStartRelay(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
 	t.Helper()
-	f := &tcpRelayFixture{cert: newTestCertificate(t), upstream: localSocket(t)}
+	return tcpStartRelayWithCert(t, newTestCertificate(t), cfg, opts)
+}
+
+// tcpStartRelayWithCert is tcpStartRelay with a given certificate (shape T's tests share it with the origin).
+func tcpStartRelayWithCert(t *testing.T, cert testCertificate, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
+	t.Helper()
+	f := &tcpRelayFixture{cert: cert, upstream: localSocket(t)}
 	udp := localSocket(t)
 	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

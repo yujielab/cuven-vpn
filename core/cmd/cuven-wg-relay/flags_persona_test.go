@@ -51,3 +51,22 @@ func TestMirageFlag(t *testing.T) {
 		t.Error("Mirage is not off by default")
 	}
 }
+
+func TestTwinFlags(t *testing.T) {
+	m := mirageOptions{twinOrigin: "origin.example:443"}
+	if _, err := m.twin("relay.example", nil); err == nil {
+		t.Error("-twin-origin without -twin-listen accepted")
+	}
+	m = mirageOptions{twinOrigin: "origin.example:443", twinListen: "127.0.0.1:0"}
+	if _, err := m.twin("", nil); err == nil {
+		t.Error("-twin-origin without -acme-domain accepted")
+	}
+	if twin, err := (&mirageOptions{}).twin("relay.example", nil); twin != nil || err != nil {
+		t.Error("no twin flags must mean no twin")
+	}
+	twin, err := m.twin("relay.example", nil)
+	if err != nil || twin == nil || twin.Domain != "relay.example" {
+		t.Fatalf("%+v %v", twin, err)
+	}
+	twin.Listener.Close()
+}

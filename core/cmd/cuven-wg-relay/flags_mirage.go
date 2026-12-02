@@ -1,10 +1,12 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -12,6 +14,8 @@ import (
 // mirageOptions holds the -mirage flag (DESIGN14 P3, X4; 实验性, an operator opt-in, never a default).
 type mirageOptions struct {
 	mode cuventransport.MirageMode
+	// twinListen and twinOrigin configure shape T (Origin Twin, 实验性).
+	twinListen, twinOrigin string
 }
 
 func (m *mirageOptions) register(flags *flag.FlagSet) {
@@ -31,6 +35,30 @@ func (m *mirageOptions) register(flags *flag.FlagSet) {
 		}
 		return nil
 	})
+}
+
+func (m *mirageOptions) registerTwin(flags *flag.FlagSet) {
+	flags.StringVar(&m.twinOrigin, "twin-origin", "", "with -https3 and -acme-domain, Origin Twin (experimental): "+
+		"connections to -twin-listen without a device token are spliced to this host:port, your own web server, "+
+		"whose certificate must cover the -acme-domain")
+	flags.StringVar(&m.twinListen, "twin-listen", "", "with -twin-origin, the TCP address of the twin endpoint "+
+		"(a second address the domain's DNS points to)")
+}
+
+// twin returns shape T's options, or nil; it binds the twin listener.
+func (m *mirageOptions) twin(acmeDomain string, tcpTLS *tls.Config) (*cuventransport.TwinOptions, error) {
+	if m.twinOrigin == "" && m.twinListen == "" {
+		return nil, nil
+	}
+	if m.twinOrigin == "" || m.twinListen == "" || acmeDomain == "" {
+		return nil, errors.New("-twin-origin needs -twin-listen and -acme-domain")
+	}
+	listener, err := net.Listen("tcp", m.twinListen)
+	if err != nil {
+		return nil, fmt.Errorf("-twin-listen: %w", err)
+	}
+	log.Printf("Origin Twin (experimental) listening on TCP %s", listener.Addr())
+	return &cuventransport.TwinOptions{Listener: listener, Origin: m.twinOrigin, Domain: acmeDomain, TLS: tcpTLS}, nil
 }
 
 // check validates the mode against the other options: Mirage works on the TCP port only.

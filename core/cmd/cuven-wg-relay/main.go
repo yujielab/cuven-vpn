@@ -249,6 +249,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	opts.payload.register(flags)
 	opts.persona.register(flags)
 	opts.mirage.register(flags)
+	opts.mirage.registerTwin(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
 		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
@@ -555,6 +556,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	// systemd may deliver reloads from now on.
 	reloader.started(set)
 	go reloader.serveHangups(ctx, hangups)
+	if https3.Twin, err = opts.mirage.twin(opts.acmeDomain, tcpTLS); err != nil {
+		return err
+	}
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }
