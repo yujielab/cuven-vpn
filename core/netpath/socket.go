@@ -57,10 +57,10 @@ type pathConn struct {
 	retired      atomic.Bool
 	// released is set once the OS socket of a retired path was closed
 	// (release.go); the pathConn itself stays until Close.
-	released atomic.Bool
-	closing      chan struct{}
-	closeOnce    sync.Once
-	closeErr     error
+	released  atomic.Bool
+	closing   chan struct{}
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // listenPath opens a UDP socket for remote's family on hint's interface.
