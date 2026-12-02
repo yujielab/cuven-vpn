@@ -185,7 +185,7 @@ func Open(opts Options) (*Registry, error) {
 			if !ok {
 				continue
 			}
-			lm, err := r.verifyRecord(id, number, allCases)
+			lm, err := r.verifyRecord(id, number, loadCases)
 			if err != nil {
 				r.fallBack(id, number, err)
 				changed = true
@@ -345,7 +345,7 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if cases != noCases {
 		v := &version{number: m.Version, payload: payload, cases: p.Cases}
 		required := requiredCases(def, v)
-		if cases == extensionCases {
+		if cases == loadCases {
 			required = slices.DeleteFunc(required, func(c Case) bool { return !c.inExtension() })
 		}
 		if blocking := failedRequired(def, v, required); len(blocking) > 0 {
@@ -361,12 +361,13 @@ type caseScope int
 const (
 	// noCases: signature, hash, structure, bounds and proofs only (staging, evaluation of a staged version).
 	noCases caseScope = iota
-	// allCases: every required case (the app: re-verification at load and rollback).
-	allCases
-	// extensionCases: the required cases that run in the tunnel extension, without the app-only heavy ones whose
-	// bytes the signed hash binds (import, ROADMAP16 decision 29).
-	extensionCases
+	// loadCases: the required cases without the app-only heavy ones, which ran once at activation on the bytes the
+	// signed hash binds (ROADMAP16 decision 29): re-verification at load, rollback and the extension's import.
+	loadCases
 )
+
+// extensionCases is the scope of the extension's import.
+const extensionCases = loadCases
 
 // verifyRecord reads and verifies the stored package of id and number.
 func (r *Registry) verifyRecord(id string, number int64, cases caseScope) (*liveModule, error) {
@@ -787,7 +788,7 @@ func (r *Registry) Rollback(id string) error {
 	for len(stack) > 0 {
 		number := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if lm, err := r.verifyRecord(id, number, allCases); err == nil {
+		if lm, err := r.verifyRecord(id, number, loadCases); err == nil {
 			target = lm
 			break
 		}

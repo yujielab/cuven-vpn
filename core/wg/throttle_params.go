@@ -40,8 +40,10 @@ type ThrottleParams struct {
 	// controller reads it once TR1 lands (W3).
 	MinLost uint64
 	// Plan (DESIGN12 U8) is the remedy table: the first-remedy order and the
-	// return delay per belief cell. nil keeps today's order
-	// (DefaultRemedyOrder). It is never mutated once built.
+	// return delay per belief cell. Carried and checked only: the controller
+	// does not read it until U8 lands (W4, through WP-HOP's arbiter), and
+	// keeps today's order (DefaultRemedyOrder) until then. It is never
+	// mutated once built.
 	Plan *RemedyPlan
 }
 

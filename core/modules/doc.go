@@ -58,7 +58,8 @@
 //     "returnSeconds"}]}; at most one cell per class and gain level, each remedy at most once, no remedy at all for
 //     the clean class, return delays 0 or within the verdict life and maximum);
 //   - case sites (Case.Site, ROADMAP16 decision 29): "app" cases are heavy and run only in the app, at evaluation
-//     and activation; the signed hash binds the bytes they evaluated, so the extension runs only the "both" cases;
+//     and activation; the signed hash binds the bytes they evaluated, so re-verification at load, rollback and the
+//     extension's import run only the "both" cases;
 //   - proof digests (Manifest.Proofs): every proof a module requires of a file it carries, bound to the file's
 //     exact bytes by ProofDigest; cheap claims are re-run on the device, heavy ones rest on the signed binding.
 //
@@ -68,7 +69,9 @@
 //
 // Seq anti-rollback in the extension: the export carries the app's last accepted index as its head, and the
 // extension keeps a floor of its own (Registry.ImportWithFloor, mobile.ModulesImportWithFloor). A blob whose head is
-// older than the floor is refused whole and its modules use their built-in versions with reason "rollback".
+// older than the floor is refused whole and its modules use their built-in versions with reason "rollback"; a package
+// the head does not list falls back. This stops stale and replayed items and withdrawn versions, not someone who can
+// rewrite the keychain item and picks another version the current head lists.
 //
 // # Bounds (never weaker than built-in)
 //
@@ -114,6 +117,6 @@
 // The tunnel extension has no shared container: the app exports the signed indexes and packages of the active
 // modules the extension uses as one blob (Registry.Export) through the keychain, and the extension re-verifies
 // everything (Registry.Import). Changing that keychain item can make the extension use only versions the owner
-// signed that pass their bounds and required cases (possibly one rolled back or whose index expired, though never a
-// blob older than the extension's floor) or fall back to built-in; it never runs unsigned data.
+// signed that pass their bounds and required cases (possibly one rolled back or whose index expired, but only one the
+// newest head the extension accepted lists) or fall back to built-in; it never runs unsigned data.
 package modules

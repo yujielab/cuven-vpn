@@ -3,6 +3,7 @@ package modules
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -96,12 +97,9 @@ func TestThrottleOptionalFields(t *testing.T) {
 	if _, ok := p.Plan.Lookup(wg.ClassHeld, wg.GainAny); ok {
 		t.Fatal("a class without cells has a cell")
 	}
-	params := throttleParams(p)
-	if last := params[len(params)-1]; last.Key != "minLost" || last.Value != 12 || last.Min != minLostMin || last.Max != minLostMax {
-		t.Fatalf("minLost param %+v", last)
-	}
-	if params := throttleParams(wg.DefaultThrottleParams()); params[len(params)-1].Key == "minLost" {
-		t.Fatal("minLost listed without a module setting it")
+	// Not in effect yet, so not shown: the list equals today's.
+	if len(throttleParams(p)) != len(throttleRanges) {
+		t.Fatal("minLost listed before the controller reads it")
 	}
 
 	bad := func(name string, mutate func(files map[string][]byte)) {
@@ -371,5 +369,94 @@ func TestImportSeqFloor(t *testing.T) {
 	forged, _ := json.Marshal(parsed)
 	if _, err := extension.ImportWithFloor(forged, 0); !errors.Is(err, ErrSignature) {
 		t.Fatalf("a forged head: %v", err)
+	}
+}
+
+func TestImportHeadListing(t *testing.T) {
+	resetConsumers(t)
+	pub, app := fourModules(t, false)
+	old, _ := app.Export()
+	// The owner withdraws throttle v2: the next index no longer lists it. The app keeps it active.
+	delete(pub.packages, packageName(Throttle, 2))
+	index, sig := pub.publish()
+	if _, err := app.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	current, err := app.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension, _ := Open(Options{Keys: pub.keys()})
+	floor, err := extension.ImportWithFloor(current, 0)
+	if err == nil || floor != 2 {
+		t.Fatalf("withdrawn version: floor %d, %v", floor, err)
+	}
+	list := extension.List()
+	if list[3].Status != StatusFallback || list[3].Reason != ErrNotInIndex.Code || list[0].Status != StatusActive {
+		t.Fatalf("after a withdrawn version: %+v / %+v", list[3], list[0])
+	}
+	// Splicing the current head into the old blob does not bring the withdrawn version back.
+	var spliced, cur exportBlob
+	_ = json.Unmarshal(old, &spliced)
+	_ = json.Unmarshal(current, &cur)
+	spliced.Head = cur.Head
+	data, _ := json.Marshal(spliced)
+	if _, err := extension.ImportWithFloor(data, floor); err == nil || extension.List()[3].Status == StatusActive {
+		t.Fatal("a spliced blob brought back a withdrawn version")
+	}
+	// A head that does not verify, in a blob without packages: built-ins, no error, floor unchanged, head forgotten.
+	bad := exportBlob{V: 1, Indexes: []exportIndex{}, Packages: []exportModule{}, Head: &exportIndex{Index: index, Sig: []byte("x")}}
+	data, _ = json.Marshal(bad)
+	if kept, err := extension.ImportWithFloor(data, floor); err != nil || kept != floor || extension.head != nil {
+		t.Fatalf("unusable head without packages: %d, %v", kept, err)
+	}
+	// A refused blob does not leave its head behind.
+	if _, err := extension.ImportWithFloor(old, 5); !errors.Is(err, ErrRollback) || extension.head != nil {
+		t.Fatalf("refused blob: %v, head kept %v", err, extension.head != nil)
+	}
+}
+
+func TestExportNeedsItsHead(t *testing.T) {
+	_, app := fourModules(t, false)
+	if err := os.Remove(app.path(sigFileName(app.st.Seq))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Export(); !errors.Is(err, ErrStorage) {
+		t.Fatalf("export without its head: %v", err)
+	}
+}
+
+func TestAppCasesRunOnceAtActivation(t *testing.T) {
+	window := &WindowCase{Sent: 10000, Lost: 300, Received: 10000, SRTTMs: 40, MinRTTMs: 38}
+	calls := 0
+	def := definitions[Throttle]
+	run := def.run
+	def.run = func(payload any, c Case) CaseResult {
+		if c.Name == "重的用例" {
+			calls++
+		}
+		return run(payload, c)
+	}
+	t.Cleanup(func() { def.run = run })
+	pub := newPublisher(t)
+	pub.add(Throttle, 2, throttleFiles(t, nil), []Case{{Name: "重的用例", Input: "3%", Required: true, Expect: expectLoss, Window: window, Site: CaseSiteApp}})
+	index, sig := pub.publish()
+	r := openRegistry(t, pub)
+	if _, err := r.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stage(Throttle, 2, pub.packages[packageName(Throttle, 2)]); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Activate(Throttle, 2); err != nil {
+		t.Fatal(err)
+	}
+	// The activation's comparison runs it once on each version.
+	if calls != 2 {
+		t.Fatalf("activation ran the app case %d times", calls)
+	}
+	again := reopen(t, r, false)
+	if calls != 2 || again.List()[3].Status != StatusActive {
+		t.Fatalf("a restart ran the app case again (%d)", calls)
 	}
 }

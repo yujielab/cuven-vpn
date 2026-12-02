@@ -15,11 +15,12 @@ const MaxExportSize = 32 << 20
 // changed blob can make it use only versions the owner signed that pass them, or fall back to the built-in versions.
 //
 // Anti-rollback (N8a): the extension keeps a seq floor of its own (ImportWithFloor), the highest head seq it has
-// imported. A blob whose head seq is below the floor is refused whole, and every module uses its built-in version
-// with reason "rollback", so replaying an older blob cannot bring back versions that a newer export replaced. Index
-// expiry is ignored (an active version stays valid after its index expires). What the floor cannot stop: a blob
-// assembled from a current head and an older package that the owner signed under any index up to that head, such as
-// a version the user rolled back; built from signed parts only, it still runs nothing the owner did not sign.
+// imported, and a blob with a head imports only packages that head lists. A blob whose head seq is below the floor
+// is refused whole, and every module it carries uses its built-in version with reason "rollback". This guards
+// against a stale or replayed keychain item and against packages the owner has since withdrawn from the index; it
+// does not stop someone who can rewrite the item from choosing any version the current head lists, or from dropping
+// modules to their built-in versions. Built from signed parts only, a blob still runs nothing the owner did not sign.
+// Index expiry is ignored (an active version stays valid after its index expires).
 type exportBlob struct {
 	V        int            `json:"v"`
 	Indexes  []exportIndex  `json:"indexes"`
@@ -71,11 +72,13 @@ func (r *Registry) Export() ([]byte, error) {
 		head := *r.head
 		blob.Head = &head
 	} else if r.dir != "" && r.st.Seq > 0 {
+		// Without its head the blob would look older than it is and the extension could refuse it whole.
 		index, ierr := readBounded(r.path(indexFileName(r.st.Seq)), MaxIndexSize)
 		sig, serr := readBounded(r.path(sigFileName(r.st.Seq)), MaxSignatureSize)
-		if ierr == nil && serr == nil {
-			blob.Head = &exportIndex{Index: index, Sig: sig}
+		if ierr != nil || serr != nil {
+			return nil, ErrStorage.with("更新索引")
 		}
+		blob.Head = &exportIndex{Index: index, Sig: sig}
 	}
 	data, err := encodeJSON(blob)
 	if err != nil || len(data) > MaxExportSize {
@@ -98,8 +101,8 @@ func (r *Registry) Import(data []byte) error {
 // are in use either way.
 //
 // floor is the highest head seq the caller imported before (0 for none). The blob's seq is its verified head's, or,
-// in a blob without a head, the highest seq of its verified indexes; a package listed under an index newer than the
-// head is refused. A blob whose seq is below floor is refused whole: every module it carries uses its built-in
+// in a blob without a head (written before N8a), the highest seq of its verified indexes. With a head, an index
+// newer than the head refuses the blob, and a package the head does not list falls back (reason "notInIndex"). A blob whose seq is below floor is refused whole: every module it carries uses its built-in
 // version with reason "rollback". ImportWithFloor returns the floor the caller keeps from now on: the larger of floor
 // and the blob's seq, or floor unchanged when the blob was refused.
 func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
@@ -127,6 +130,7 @@ func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
 	}
 	// The head and every index are verified once, up front: their seqs decide the floor before any package is used.
 	var seq uint64
+	var listed *Index
 	for _, index := range blob.Indexes {
 		if VerifySignature(r.keys, index.Index, index.Sig) == nil {
 			if parsed, err := ParseIndex(index.Index); err == nil {
@@ -140,17 +144,21 @@ func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
 			if len(blob.Packages) == 0 {
 				return floor, nil // Built-ins everywhere; an unusable head changes nothing.
 			}
+			head = nil
 			return floor, r.refuseAll(live, blob, ErrSignature.with("模块数据的索引"))
 		}
 		if parsedHead.Seq < seq {
+			head = nil
 			return floor, r.refuseAll(live, blob, ErrRollback.with("模块数据的索引晚于其头部"))
 		}
 		seq = parsedHead.Seq
 		head = blob.Head
+		listed = parsedHead
 	}
 	if seq < floor && len(blob.Packages) > 0 {
 		// A blob that carries no package means built-ins everywhere, which no floor forbids (a fresh app with no
 		// accepted index exports one).
+		head = nil
 		return floor, r.refuseAll(live, blob, ErrRollback.with("模块数据比扩展已用过的旧"))
 	}
 	var problems []string
@@ -172,6 +180,9 @@ func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
 		if live[id].status != StatusBuiltin {
 			problems = append(problems, fmt.Sprintf("%s：重复的模块", definitions[id].title))
 			continue
+		}
+		if err == nil && listed != nil && !listed.lists(packageRecord{ID: id, Version: lm.number, SHA256: sha256Hex(p.Data)}) {
+			err = ErrNotInIndex.with("模块数据的头部索引未列出这个版本")
 		}
 		if err == nil && inflated+lm.inflated > ExtensionTotalInflated {
 			err = ErrTooLarge.withf("扩展中的模块合计最多 %d MiB", ExtensionTotalInflated>>20)
