@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // Stats is a snapshot of one engine's counters for the app's traffic monitor. It
@@ -45,6 +46,12 @@ type Stats struct {
 	CarrierReconnects                      int64
 	PathMigrations                         int64
 	CarrierFallbacks                       int64 // -1 for HY2
+	// The throttle shadow (DESIGN12 U3(d), display only, memory only): TCP A/Bs the throttle rule started that found
+	// TCP faster (agree) or not (differ), and of the former those where the candidate rule, which never acts, saw
+	// the suspicion at least one window earlier. -1 when the transport has no throttle controller (HY2, raw UDP
+	// without HTTPS/3), 0 before Start.
+	ThrottleRuleAgree, ThrottleRuleDiffer int64
+	ThrottleCandidateEarlier              int64
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -76,6 +83,7 @@ func (e *Engine) Stats() *Stats {
 	stats.PaddingBytesSent, stats.PaddingBytesReceived = c.PaddingBytesSent, c.PaddingBytesReceived
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
+	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	return stats
 }
 
@@ -133,7 +141,12 @@ type wireTotals struct {
 	srttMillis, minRTTMillis int64 // -1 unknown
 	carrier, keyExchange     string
 	counters                 netpath.Counters
+	// The throttle shadow's tally; -1 without a throttle controller.
+	shadowAgree, shadowDiffer, shadowEarlier int64
 }
+
+// shadowSource is implemented by *wg.Tunnel: the throttle shadow's tally.
+type shadowSource interface{ ThrottleShadow() wg.ThrottleShadow }
 
 // counterSource is implemented by transports that count obfuscation and
 // recovery: *wg.Tunnel and *hy2.Session.
@@ -149,6 +162,11 @@ func (s *session) wireSnapshot() wireTotals {
 	totals := wireTotals{
 		sent: -1, received: -1, srttMillis: -1, minRTTMillis: -1,
 		carrier: s.carrier, keyExchange: s.keyExchange, counters: uncounted,
+		shadowAgree: -1, shadowDiffer: -1, shadowEarlier: -1,
+	}
+	if source, ok := s.tunnel.(shadowSource); ok && s.carrier == carrierHTTPS3 {
+		tally := source.ThrottleShadow()
+		totals.shadowAgree, totals.shadowDiffer, totals.shadowEarlier = tally.Agree, tally.Differ, tally.CandidateEarlier
 	}
 	if source, ok := s.transport.(counterSource); ok {
 		totals.counters = source.Counters()
