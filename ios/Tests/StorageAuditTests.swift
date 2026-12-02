@@ -193,6 +193,32 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("state.json").path))
     }
 
+    @MainActor
+    func testTheModuleDirectoryIsSealedAfterEveryWrite() async {
+        let log = CallLog()
+        let core = SealingCore(log: log)
+        let directory = URL(fileURLWithPath: "/tmp/cuven-modules-seal-test")
+        let updater = ModuleUpdater(core: core, transport: EchoTransport(), delivery: NoDelivery(),
+                                    directory: { directory }, seal: { url in log.note("seal " + url.path) })
+        await updater.load()
+        XCTAssertEqual(log.calls.prefix(2), ["initialize", "seal /tmp/cuven-modules-seal-test"])
+
+        // Accepting an index stores it and its signature.
+        log.reset()
+        await updater.checkForUpdates()
+        XCTAssertEqual(log.calls, ["checkIndex", "seal /tmp/cuven-modules-seal-test"])
+
+        await updater.rollback("shaper")
+        let afterRollback = log.calls.drop { $0 != "rollback" }
+        XCTAssertEqual(afterRollback.prefix(2), ["rollback", "seal /tmp/cuven-modules-seal-test"])
+
+        // A refused write is sealed too: the core may have replaced a file before refusing.
+        core.refuse = true
+        log.reset()
+        await updater.rollback("shaper")
+        XCTAssertEqual(Array(log.calls.prefix(2)), ["rollback", "seal /tmp/cuven-modules-seal-test"])
+    }
+
     // MARK: Fixtures
 
     private func file(_ path: String, _ protection: StorageManifest.Protection? = .complete,
@@ -226,5 +252,65 @@ final class StorageAuditTests: XCTestCase {
                                        "MailboxKeyCreated"]
         inventory.configurations = 1
         return inventory
+    }
+
+    private final class CallLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [String] = []
+
+        var calls: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _calls
+        }
+
+        func note(_ call: String) {
+            lock.lock()
+            _calls.append(call)
+            lock.unlock()
+        }
+
+        func reset() {
+            lock.lock()
+            _calls = []
+            lock.unlock()
+        }
+    }
+
+    /// A registry with the shaper on a downloaded version, so it can be rolled back.
+    private final class SealingCore: ModuleCore, @unchecked Sendable {
+        let log: CallLog
+        var refuse = false
+
+        init(log: CallLog) {
+            self.log = log
+        }
+
+        func initialize(directory: String) throws { log.note("initialize") }
+        func list() -> String {
+            #"[{"id":"shaper","title":"整形","kind":"model","group":"","notes":"","builtinVersion":1,"activeVersion":2,"stagedVersions":[],"status":"active","notice":""}]"#
+        }
+        func checkIndex(_ index: Data, signature: Data) throws -> String {
+            log.note("checkIndex")
+            return #"{"seq":1,"available":[]}"#
+        }
+        func stage(id: String, version: Int64, package: Data) throws { log.note("stage") }
+        func evaluate(id: String, version: Int64) throws -> String { throw ModuleCoreError("没有候选") }
+        func activate(id: String, version: Int64) throws { log.note("activate") }
+        func rollback(id: String) throws {
+            log.note("rollback")
+            if refuse { throw ModuleCoreError("无法恢复") }
+        }
+        func history() -> String { "[]" }
+        func exportForExtension() throws -> Data { Data("blob".utf8) }
+        func sourceDefault() -> String { "https://example.invalid/modules/" }
+    }
+
+    private struct EchoTransport: ModuleTransport {
+        func fetch(_ url: URL, maxBytes: Int) async throws -> Data { Data(url.lastPathComponent.utf8) }
+    }
+
+    private struct NoDelivery: ModuleExtensionDelivery {
+        func deliver(_ blob: Data) async -> ModuleDeliveryResult { .delivered }
     }
 }
