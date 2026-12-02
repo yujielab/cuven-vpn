@@ -43,6 +43,12 @@ struct RuleEditorSheet: View {
         return ExemptionValidator.check(trimmed, exact: !includeSubdomains, serverHosts: vpn.exemptionServerHosts)
     }
 
+    /// The core's advisory flags for the rule as typed; they warn and never block saving.
+    private var risk: ExemptionRisk {
+        guard let check, check.allowed else { return .none }
+        return ExemptionValidator.risk(check.domain, exact: check.exact)
+    }
+
     /// Where the edited rule would already be covered by another rule.
     private var coveredBy: ExemptionRule? {
         guard let rule = check?.rule else { return nil }
@@ -135,6 +141,16 @@ struct RuleEditorSheet: View {
                 if let deferred = deferredNote {
                     Text(deferred)
                         .foregroundStyle(CuvenColor.panelWarningText)
+                }
+                let risk = self.risk
+                ForEach(risk.flags, id: \.code) { flag in
+                    Label(ExemptionCopy.risk(CaptureCandidate.Flag(code: flag.code, detail: flag.detail)),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(CuvenColor.panelWarningText)
+                }
+                if risk.modelUnavailable {
+                    Text(ExemptionRisk.unavailableText)
+                        .foregroundStyle(CuvenColor.panelTextTertiary)
                 }
             }
             .font(.footnote)

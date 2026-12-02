@@ -359,6 +359,10 @@ XCTMain([
         ("testClearAndDeletedConfigurationRemoveTheRecord", ComparisonRecordTests.testClearAndDeletedConfigurationRemoveTheRecord),
     ]),
     testCase([
+        ("testDecodesFlagsAndTheUnavailableModel", ExemptionRiskTests.testDecodesFlagsAndTheUnavailableModel),
+        ("testMalformedWarnsAboutNothing", ExemptionRiskTests.testMalformedWarnsAboutNothing),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),

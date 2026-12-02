@@ -67,6 +67,13 @@ enum ExemptionCopy {
     }
 }
 
+extension ExemptionRisk {
+    /// The first warning, as a rule row's second line shows it.
+    var headline: String? {
+        flags.first.map { ExemptionCopy.risk(CaptureCandidate.Flag(code: $0.code, detail: $0.detail)) }
+    }
+}
+
 /// The core's validator and canonicalization, for the app.
 enum ExemptionValidator {
     /// Checks `input` (a name, a URL or "*.name") as a rule.
@@ -80,6 +87,11 @@ enum ExemptionValidator {
         guard let data = try? JSONEncoder().encode(rules) else { return [] }
         let result = MobileexemptCanonical(String(decoding: data, as: UTF8.self), encode(serverHosts))
         return (try? JSONDecoder().decode([ExemptionRule].self, from: Data(result.utf8))) ?? []
+    }
+
+    /// The advisory risk of `input` as a rule: at manual entry and for saved rules.
+    static func risk(_ input: String, exact: Bool) -> ExemptionRisk {
+        ExemptionRisk.decode(MobileexemptRisk(input, exact))
     }
 
     private static func encode(_ hosts: [String]) -> String {
