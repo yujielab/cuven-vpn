@@ -126,6 +126,7 @@ func populateConfig(config *Config) *Config {
 		TokenStore:                       config.TokenStore,
 		EnableDatagrams:                  config.EnableDatagrams,
 		CongestionControlBBR:             config.CongestionControlBBR,
+		PacketSizePolicy:                 config.PacketSizePolicy, // Cuven: see Config.
 		InitialPacketSize:                config.InitialPacketSize,
 		DisablePathMTUDiscovery:          config.DisablePathMTUDiscovery,
 		EnableStreamResetPartialDelivery: config.EnableStreamResetPartialDelivery,

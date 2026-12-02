@@ -157,7 +157,7 @@ func dialQUIC(ctx context.Context, t target) (conn, error) {
 }
 
 func (c *h3Conn) session() cuventransport.TLSSession {
-	return cuventransport.TLSSessionFromState(c.qc.ConnectionState().TLS)
+	return cuventransport.TLSSessionFromQUIC(c.qc.ConnectionState())
 }
 
 func (c *h3Conn) roundTrip(req *http.Request) (*http.Response, error) { return c.client.RoundTrip(req) }

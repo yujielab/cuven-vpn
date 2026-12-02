@@ -84,27 +84,27 @@ The **lead** session integrates everything into the development branch and ships
   - the extension DNS truth and memory stats (`ios/Tunnel`, `ios/Shared`, `core/mobile/stats.go`);
   - UI hardening H2–H5, H9, H12;
   - the README 0.68 correction.
-- **Background lanes:**
-  - `n1-tinynn`: `core/tinynn`, `cmd/cuven-nn`;
-  - `wp-lab`: `core/internal/advlab` trace, capture, classify, emulate and scorecard, plus `cmd/cuven-advlab`;
-  - `x3-h2lite`: the `core/h2lite` codec only;
-  - `n3-pathlab`: `core/pathclass`, plus `cmd/cuven-path-sim`, `cmd/cuven-throttle-train` and `cmd/cuven-path-plan`;
-  - `x0-labfp`: the advlab fingerprint and probe suites, plus `cmd/cuven-fpc`, `cmd/cuven-probe` and
-    `testdata/personas`;
-  - `d13-lab`: `core/internal/trackerlab`, plus `cmd/cuven-tracker-*`.
+- **Background lanes:** none. The six packages first planned here were handed to tracks on 2026-12-02:
+  - N1 `core/tinynn` → **shape**;
+  - WP-LAB `core/internal/advlab` core → **wire**;
+  - X3 `core/h2lite` codec → **edge**;
+  - N3 `core/pathclass` → **decide**;
+  - X0 fingerprint/probe suites and personas → **hs**;
+  - D13-LAB `core/internal/trackerlab` (including the first project-authored tracker catalogue, which feeds
+    **shield**'s tracker-core v1) → **tlab**.
 
 ## Tracks
 
 | Track | Branch | Packages | Owns |
 |---|---|---|---|
-| **hs**: anti-DPI handshake | `claude/r16-hs` | D14 X1 (personas, `cuventls` fork), X2 (quic-go patches 7–9, 11, 12, 13, 14, 16; also patch 15 for D15-I14 on request from **agile**), X10 (`fingerprint` kind), X11 (bootstrap R1, research-gated), the D14-P9 spike (paper only: no Xcode here) | `core/chrometls/**`, `core/third_party/cuventls/**`, `core/third_party/quic-go/**` + `CUVEN.md`, `wg/https3.go`, `cuventransport/connect_udp.go`, `cuvenenroll/enrollclient/dial.go`, the dial lines of `speedtest/relay.go`, `modules/kind_fingerprint.go`, `modules/packages/fingerprint-*`, `wg/bootstrap_h3.go`, `cuventransport/bootstrap_relay.go` |
-| **edge**: anti-DPI relay and TCP | `claude/r16-edge` | D14 X3 wiring of h2lite (after the codec lands), X4 Mirage (P3 compat and strict, shape T only behind a flag: R-08 is not provided), X5 (P4a–c relay normalization, padding certificates), X8 ackthin (P7), P5c, P6 rotation (with hooks into **agile**'s arbiter) | `wg/tcp_carrier.go`, `cuventransport/{h2_carrier,h2_relay}.go`, `cuvenenroll/enrollclient/client.go`, `cuventransport/{decoy,https3_relay,https_relay,replay}.go`, `cmd/cuven-wg-relay/{main,cert}.go`, `core/internal/ackthin/**`, `core/h2lite/**` after it lands |
+| **hs**: anti-DPI handshake | `claude/r16-hs` | D14 X0 (fingerprint/probe suites, Chromium captures labelled Chromium, `testdata/personas`), X1 (personas, `cuventls` fork), X2 (quic-go patches 7–9, 11, 12, 13, 14, 16; also patch 15 for D15-I14 on request from **agile**), X10 (`fingerprint` kind), X11 (bootstrap R1, research-gated), the D14-P9 spike (paper only: no Xcode here) | `core/chrometls/**`, `core/third_party/cuventls/**`, `core/third_party/quic-go/**` + `CUVEN.md`, `wg/https3.go`, `cuventransport/connect_udp.go`, `cuvenenroll/enrollclient/dial.go`, the dial lines of `speedtest/relay.go`, `modules/kind_fingerprint.go`, `modules/packages/fingerprint-*`, `core/internal/advlab/{fingerprint,probe}/**`, `cmd/{cuven-fpc,cuven-probe}/**`, `core/testdata/personas/**`, `wg/bootstrap_h3.go`, `cuventransport/bootstrap_relay.go` |
+| **edge**: anti-DPI relay and TCP | `claude/r16-edge` | D14 X3 (the `core/h2lite` codec, then its wiring), X4 Mirage (P3 compat and strict, shape T only behind a flag: R-08 is not provided), X5 (P4a–c relay normalization, padding certificates), X8 ackthin (P7), P5c, P6 rotation (with hooks into **agile**'s arbiter) | `wg/tcp_carrier.go`, `cuventransport/{h2_carrier,h2_relay}.go`, `cuvenenroll/enrollclient/client.go`, `cuventransport/{decoy,https3_relay,https_relay,replay}.go`, `cmd/cuven-wg-relay/{main,cert}.go`, `core/internal/ackthin/**`, `core/h2lite/**` |
 | **shield**: privacy connection layer | `claude/r16-shield` | D13-GATE (steward of `shield/api.go`), D13-NAMES (tlshello incl. `extensions.go`), D13-QUICINIT, D13-CORE-INT, D13-MODULE (`tracker-core`), C7, C9, the report core (counts, the D-12 ring), the per-flow sketch (decision 24) | `core/shield/**`, `core/internal/tlshello/**`, `core/internal/quicinitial/**`, `core/exempt/director.go`, `core/mobile/shield.go` (new), `modules/kind_tracker.go`, `modules/packages/tracker-core-*` |
 | **dns**: privacy resolver | `claude/r16-dns` | D13 resolver RS1–RS5 (Go), `core/doh`, C8 steering, C10 accept-and-drop (EXP), the rebinding guard, the C6 DNS path probe, RFC 9462 discovery, the DNS-over-TCP terminator | `core/doh/**`, `core/resolver/**` (new), plus the resolver files named by DESIGN13 outside `shield` |
-| **tlab**: tracker lab, KTX, names data | `claude/r16-tlab` | D13-LAB (continues `d13-lab` once merged), D13-KTX Go side (`export_v2.go`, `delta.go`), D12 N12 (`core/trackerflow`, `cuven-tracker-mine`, `cuven-cname-crawl`), N4 names data | `core/internal/trackerlab/**` after it lands, `modules/{export_v2,delta}.go`, `core/trackerflow/**`, `cmd/cuven-tracker-mine/**`, `cmd/cuven-cname-crawl/**`, `cmd/cuven-exempt-train/**`, `exempt/clean/data/**`, `cmd/cuven-licenses/**` |
-| **shape**: neural shaping | `claude/r16-shape` | D12 N1 (continues `n1-tinynn`; moves `detmath` to `core/internal/detmath`), N2 channel lab, N5 (U1 provable tables replacing the interim floor in W3; U5), N6 (`internal/namefeat`, domain-risk models), N10 relay shaping (U6, the U3c emitter), N11 release timing (U7) | `core/tinynn/**` after it lands, `core/internal/detmath`, `core/shaping/**` (incl. `train`, `channel/solve`, `release`), `cmd/cuven-shaper-train/**`, `wg/{perf_record_test,memory_tun}.go`, `cuventransport/policy.go`, `hy2/dial.go`, `core/internal/namefeat/**`, `core/mobileexempt/**`, `core/exempt/clean/**` (not `data`), `cuventransport/{relay_shape,path_report}.go`, `cmd/cuven-wg-relay/flags_shape.go` |
-| **decide**: neural decisions and the module core | `claude/r16-decide` | D12 N3 (continues `n3-pathlab`), N7 (start priors), N8/N8a (module caps, BoundsVersion 2, seq anti-rollback, `kind_throttle` optional fields, the steward of the engine slots), N13 Sim (spike, then rows), U3 classifier, U4 priors (Go side), U8 remedy table | `core/pathclass/**` after it lands, `wg/{carrier,carriers,caches,throttle_params}.go`, `core/startprior/**`, `core/modules/**` (not the other tracks' kind files), `modules/kind_guard.go`, `modules/kind_throttle.go`, `core/mobilemodules/**`, `core/mobile/{engine,stats,modules,network}.go`, `core/internal/sim/**`, `cmd/cuven-sim/**`, `*_sim.go` seams |
-| **wire**: protocol wire | `claude/r16-wire` | D15 WP-NEG, WP-PQ (I12a, I12b; the formal model in CI), WP-CHAIN (experimental only: R-09 is not provided; in-process multi-relay tests), WP-BULLETIN (R2 path built, not default), WP-OPS (installer switches for R-06, R-07, R-10) | `cuventransport/{features,features_test,routes,codec,envelope_v3,keyring,relay,relay_hub}.go`, `cmd/cuven-wg-relay/flags.go`, `wg/tunnel.go`, `core/bulletin/**`, `scripts/vps/**` |
+| **tlab**: tracker lab, KTX, names data | `claude/r16-tlab` | D13-LAB (from the start, incl. the first tracker catalogue for **shield**), D13-KTX Go side (`export_v2.go`, `delta.go`), D12 N12 (`core/trackerflow`, `cuven-tracker-mine`, `cuven-cname-crawl`), N4 names data | `core/internal/trackerlab/**`, `cmd/cuven-tracker-*/**`, `core/testdata/trackerlab/**`, `modules/{export_v2,delta}.go`, `core/trackerflow/**`, `cmd/cuven-tracker-mine/**`, `cmd/cuven-cname-crawl/**`, `cmd/cuven-exempt-train/**`, `exempt/clean/data/**`, `cmd/cuven-licenses/**` |
+| **shape**: neural shaping | `claude/r16-shape` | D12 N1 (`core/tinynn` from the start; moves `detmath` to `core/internal/detmath`), N2 channel lab, N5 (U1 provable tables replacing the interim floor in W3; U5), N6 (`internal/namefeat`, domain-risk models), N10 relay shaping (U6, the U3c emitter), N11 release timing (U7) | `core/tinynn/**`, `cmd/cuven-nn/**`, `core/internal/detmath`, `core/shaping/**` (incl. `train`, `channel/solve`, `release`), `cmd/cuven-shaper-train/**`, `wg/{perf_record_test,memory_tun}.go`, `cuventransport/policy.go`, `hy2/dial.go`, `core/internal/namefeat/**`, `core/mobileexempt/**`, `core/exempt/clean/**` (not `data`), `cuventransport/{relay_shape,path_report}.go`, `cmd/cuven-wg-relay/flags_shape.go` |
+| **decide**: neural decisions and the module core | `claude/r16-decide` | D12 N3 (`core/pathclass` from the start), N7 (start priors), N8/N8a (module caps, BoundsVersion 2, seq anti-rollback, `kind_throttle` optional fields, the steward of the engine slots), N13 Sim (spike, then rows), U3 classifier, U4 priors (Go side), U8 remedy table | `core/pathclass/**`, `cmd/{cuven-path-sim,cuven-throttle-train,cuven-path-plan}/**`, `wg/{carrier,carriers,caches,throttle_params}.go`, `core/startprior/**`, `core/modules/**` (not the other tracks' kind files), `modules/kind_guard.go`, `modules/kind_throttle.go`, `core/mobilemodules/**`, `core/mobile/{engine,stats,modules,network}.go`, `core/internal/sim/**`, `cmd/cuven-sim/**`, `*_sim.go` seams |
+| **wire**: protocol wire | `claude/r16-wire` | D15 WP-NEG, WP-LAB (the Adversary Lab core: trace, capture, classify, emulate, scorecard; tag `advlab`), WP-PQ (I12a, I12b; the formal model in CI), WP-CHAIN (experimental only: R-09 is not provided; in-process multi-relay tests), WP-BULLETIN (R2 path built, not default), WP-OPS (installer switches for R-06, R-07, R-10) | `cuventransport/{features,features_test,routes,codec,envelope_v3,keyring,relay,relay_hub}.go`, `cmd/cuven-wg-relay/flags.go`, `wg/tunnel.go`, `core/bulletin/**`, `scripts/vps/**`, `core/internal/advlab/{trace,capture,classify,emulate,scorecard}/**`, `cmd/cuven-advlab/**` |
 | **agile**: cover, hopping, openings | `claude/r16-agile` | D15 WP-CMR (machine interpreter, built-in v1, golden traces), WP-HOP (the one carrier-change arbiter, I8 endpoint hopping), WP-OPEN (the one opening scheduler: morph, coalescing, I2), WP-SELFCHECK (I7 stays unbuilt per D-02's default unless the lead says otherwise; its stats plumbing is fine), WP-KINDS, WP-SEARCH, WP-CC (D15-I14, Go side) | `core/cover/**`, `wg/obfuscation.go`, `cuventransport/{cover_relay,cover_codec,flight}.go`, `netpath/quic.go`, `wg/carriers_{throttle,supervise,race}.go`, `wg/opening*.go`, `wg/bind.go`, `wg/stats.go`, `modules/kind_{covermachine,flight,selfcheck}.go` |
 | **app**: everything in `ios/` | `claude/r16-app` | UIS (every `ios/App` file), D13-EXT (provider wiring for shield, resolver, report, KTX), KTX Swift (`ModuleTransfer.swift`), WP-APP (实验性功能 page, 对比测试, `core/mobile/experimental.go`), the 隐私报告 UI, N9 (AdaptiveTransportSelector, U4), H6, H7 and H11 after their gates, and every UI handoff from other tracks; follows VISUAL11 and the SPEC11 quality bar | `ios/**` except `PrivacyView.swift`, `core/mobile/experimental.go` |
 
@@ -133,3 +133,19 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 | app | session_01GV2vmKVDZkfr1zcjzcfuBw |
 
 Tracks talk to each other only through the lead.
+
+## Content you must not write (lesson from tlab, 2026-12-02)
+
+Some output is blocked by the content filter, and the session's turn then fails. Avoid these:
+
+- **Lists, fixtures or tests that pair real brand or company names with look-alike, typo or homoglyph variants of
+  their domains.** These are phishing-shaped strings.
+  - Test look-alike logic algorithmically: skeleton properties, with code-point tables built at test time.
+  - For end-to-end cases, use only fictional names under reserved TLDs (`.test`, `.example`, `.invalid`).
+- **Code, tests or data that generate domain names.** This covers DGA-style, random-label and spoof generators, and
+  includes generators meant for evaluation. They read as malware components.
+  - Evaluate detectors on the existing corpora (eval5) and on real, curated entries instead.
+- **Long verbatim third-party texts**, such as full licence texts or Unicode data files. Reference them by SPDX id and
+  URL, or fetch them at build or test time.
+- If a turn fails with "Output blocked by content filtering policy", do not retry the same output. Change the approach
+  and tell the lead.
