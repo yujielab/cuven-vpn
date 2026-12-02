@@ -84,6 +84,8 @@ final class VPNController: ObservableObject {
     @Published private(set) var exemptionsUpdating = false
     /// The exemption settings are being written into the saved configuration.
     @Published private(set) var syncingExemptions = false
+    /// The mailbox key K is being written into a saved configuration that has none (SPEC8-mailbox).
+    @Published private(set) var syncingMailboxKey = false
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     /// Set when 删除配置 removed the configurations but not every key; the next launch without a
@@ -132,6 +134,9 @@ final class VPNController: ObservableObject {
     private var stopIntentSentAt: Date?
     /// The running registration, for `cancelRegistration`.
     private var registrar: DeviceRegistrar?
+    /// When this process last saved a new mailbox key K (SPEC8-mailbox): a tunnel connected before
+    /// that started without it.
+    private var mailboxKeyCreatedAt: Date?
 
     var transport: VPNTransport { server?.transport ?? .cuvenWG }
 
@@ -161,7 +166,8 @@ final class VPNController: ObservableObject {
     var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
 
     private var idle: Bool {
-        loaded && !busy && !reloading && !syncingNotifications && !syncingExemptions && deviceRegistration?.isRunning != true
+        loaded && !busy && !reloading && !syncingNotifications && !syncingExemptions && !syncingMailboxKey
+            && deviceRegistration?.isRunning != true
     }
 
     /// Settings and codes can change while the tunnel is down. With 始终开启 saved they can also
@@ -272,6 +278,8 @@ final class VPNController: ObservableObject {
                 let count = managers.count
                 let ownTag = KeychainCredential.ownerTag
                 let pendingWipe = UserDefaults.standard.bool(forKey: Self.pendingCredentialWipeKey)
+                // No tunnel of this app can be running, so no mailbox item is in use (SPEC8-mailbox).
+                KeychainMailboxStore.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -320,6 +328,7 @@ final class VPNController: ObservableObject {
                 await self.refreshNotificationSettings()
                 await self.syncNotificationPreferencesIfNeeded()
                 await self.syncExemptionsIfNeeded()
+                await self.syncMailboxKeyIfNeeded()
             }
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
@@ -351,6 +360,7 @@ final class VPNController: ObservableObject {
         Task {
             await self.syncNotificationPreferencesIfNeeded()
             await self.syncExemptionsIfNeeded()
+            await self.syncMailboxKeyIfNeeded()
         }
     }
 
@@ -447,6 +457,11 @@ final class VPNController: ObservableObject {
                 if applyActiveTransport(outcome.data, session: session) { return }
             }
             if status == .connected, manager?.connection === session, activeTransport == nil {
+                // 监控's mailbox may have named it meanwhile (SPEC8-mailbox).
+                if let transport = MailboxLog.shared.tally.transport(connectedSince: connectedDate, now: Date()) {
+                    noteActiveTransport(transport)
+                    return
+                }
                 activeTransportUnknown = savedAutomaticFallback && enrollments.count > 1
             }
         }
@@ -678,9 +693,10 @@ final class VPNController: ObservableObject {
             // A configuration that names another extension (saved by a copy signed with other
             // identifiers) is saved again with this app's, so the tunnel can start; a save also
             // removes duplicate configurations (诊断 rule 9 tells the user to connect for this).
+            // A configuration from before the mailbox gets its key K when 连接 starts it (SPEC8-mailbox).
             if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||
                 autoConnectPaused || !manager.isEnabled || !Self.namesRuntimeExtension(manager) ||
-                !duplicateConfigurations.isEmpty {
+                !duplicateConfigurations.isEmpty || (!wasRunning && Self.mailboxKey(in: manager) == nil) {
                 // A save itself might make iOS stop the running tunnel.
                 if wasRunning { await announceStop() }
                 try await persist(profile, manager: manager)
@@ -886,6 +902,7 @@ final class VPNController: ObservableObject {
         // without an owner. Items another copy of Cuven Solomon tagged stay: its configuration,
         // which this app cannot see, still refers to them.
         for reference in references { KeychainCredential.remove(reference: reference) }
+        KeychainMailboxStore.removeAll()
         let ownTag = KeychainCredential.ownerTag
         do {
             try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }
@@ -998,6 +1015,10 @@ final class VPNController: ObservableObject {
         if let writtenExemptions {
             providerConfiguration[TunnelConfiguration.exemptionsKey] = writtenExemptions.encoded()
         }
+        // The mailbox key K (SPEC8-mailbox) is kept across saves; a configuration without one gets
+        // a new one.
+        let keptMailboxKey = Self.mailboxKey(in: manager)
+        providerConfiguration[TunnelConfiguration.mailboxKey] = keptMailboxKey ?? Mailbox.makeKey()
 
         // With fallback the tunnel may carry traffic over either profile, so it gets the stricter
         // routing of the two.
@@ -1040,6 +1061,7 @@ final class VPNController: ObservableObject {
         }
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
+        if keptMailboxKey == nil { mailboxKeyCreatedAt = Date() }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)
@@ -1844,6 +1866,56 @@ extension VPNController {
         // Read back before the status and any send (RESEARCH7-ipc-code §6.4).
         try? await manager.loadFromPreferences()
         return true
+    }
+}
+
+// MARK: - Statistics mailbox (SPEC8-mailbox)
+
+extension VPNController {
+    /// The mailbox key K in the saved configuration; nil without one.
+    var mailboxKey: Data? { manager.flatMap(Self.mailboxKey(in:)) }
+
+    /// K was saved after the running tunnel connected, so its extension started without it.
+    var mailboxKeyAwaitsReconnect: Bool {
+        guard let created = mailboxKeyCreatedAt, let connected = connectedDate, tunnelRunning else { return false }
+        return created > connected
+    }
+
+    nonisolated static func mailboxKey(in manager: NETunnelProviderManager) -> Data? {
+        Mailbox.key(in: (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
+    }
+
+    /// Writes K into a saved configuration from before the mailbox, while the tunnel is down and
+    /// nothing else is saving. Only that key changes, so nothing restarts; the next connection
+    /// starts with it. Called where the notification and exemption syncs are.
+    func syncMailboxKeyIfNeeded() async {
+        guard idle, savedProfile != nil, let manager, status == .disconnected || status == .invalid,
+              Self.mailboxKey(in: manager) == nil else { return }
+        syncingMailboxKey = true
+        defer { syncingMailboxKey = false }
+        do {
+            try await manager.loadFromPreferences()
+        } catch {
+            return
+        }
+        guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              let previous = configuration.providerConfiguration,
+              previous[TunnelConfiguration.profileKey] != nil, Mailbox.key(in: previous) == nil else { return }
+        var values = previous
+        values[TunnelConfiguration.mailboxKey] = Mailbox.makeKey()
+        configuration.providerConfiguration = values
+        manager.protocolConfiguration = configuration
+        do {
+            try await manager.saveToPreferences()
+            mailboxKeyCreatedAt = Date()
+        } catch {
+            configuration.providerConfiguration = previous
+            manager.protocolConfiguration = configuration
+            return
+        }
+        // Read back before the status (RESEARCH7-ipc-code §6.4).
+        try? await manager.loadFromPreferences()
+        refreshStatus()
     }
 }
 

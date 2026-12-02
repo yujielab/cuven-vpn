@@ -185,7 +185,8 @@ final class DiagnosticsTests: XCTestCase {
 
     private func facts(app: BundleSigning? = nil, appex: BundleSigning? = nil, ledger: MessageLedger = MessageLedger(),
                        ping: DiagnosticsFacts.Ping = .notSent, configurations: [DiagnosticsFacts.Configuration]? = nil,
-                       provider: String? = "dev.cuven.vpn.tunnel") -> DiagnosticsFacts {
+                       provider: String? = "dev.cuven.vpn.tunnel",
+                       mailbox: DiagnosticsFacts.MailboxState = .init(keyConfigured: true)) -> DiagnosticsFacts {
         DiagnosticsFacts(
             app: app ?? signing(),
             appex: appex ?? signing(identifier: "dev.cuven.vpn.tunnel", appID: "ABCDE12345.dev.cuven.vpn.tunnel"),
@@ -197,7 +198,7 @@ final class DiagnosticsTests: XCTestCase {
             configurations: configurations ?? [.init(isCuven: true, isEnabled: true, isOnDemandEnabled: true,
                                                      status: "已连接", inUse: true)],
             runtimeProviderIdentifier: "dev.cuven.vpn.tunnel", providerIdentifierDiscovered: true,
-            appVersion: "0.2.1 (85)", now: Date(timeIntervalSince1970: 1_800_000_000)
+            appVersion: "0.2.1 (85)", now: Date(timeIntervalSince1970: 1_800_000_000), mailbox: mailbox
         )
     }
 
@@ -214,7 +215,7 @@ final class DiagnosticsTests: XCTestCase {
         ))
         XCTAssertEqual(document.verdict, .signatureBlocksMessages(.applicationIdentifier))
         XCTAssertEqual(document.sections.map(\.title),
-                       ["A. 应用签名", "A. 隧道扩展签名", "B. 消息（本次运行，只在内存中）", "C. 隧道与配置", "D. 扩展心跳"])
+                       ["A. 应用签名", "A. 隧道扩展签名", "B. 消息（本次运行，只在内存中）", "C. 隧道与配置", "D. 扩展心跳（备用通道）"])
         let gate = try XCTUnwrap(row(document, 0, "通信检查"))
         XCTAssertEqual(gate.mark, .fail)
         XCTAssertEqual(gate.shownValue, "✗ App ID 不以签名标识符开头")
@@ -226,13 +227,17 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(row(document, 2, "本次运行的首个结果")?.value, "ping · nil · 4 ms")
         XCTAssertEqual(row(document, 2, "通知设置版本")?.value, "扩展未确认")
         XCTAssertEqual(row(document, 2, "例外规则版本")?.mark, .pass)
-        XCTAssertEqual(row(document, 4, "扩展心跳")?.value, "未提供")
+        // Block D: the mailbox, unused in this run.
+        XCTAssertEqual(row(document, 4, "备用通道密钥")?.shownValue, "✓ 已配置")
+        XCTAssertEqual(row(document, 4, "备用通道")?.value, "本次运行未使用")
         XCTAssertEqual(row(document, 3, "配置中的扩展")?.mark, .pass)
         XCTAssertEqual(row(document, 3, "路由")?.value, "全部网络 开 · 强制路由 关 · 按需连接 开")
         let text = document.text
         XCTAssertTrue(text.hasPrefix("Cuven Solomon 诊断\n结论：签名不允许应用与隧道扩展通信"))
         XCTAssertTrue(text.contains("（规则 2）"))
-        XCTAssertTrue(text.contains("【D. 扩展心跳】\n扩展心跳：未提供"))
+        // Nothing came through the mailbox, so the verdict says nothing about it.
+        XCTAssertEqual(document.verdictLine, document.verdict.line)
+        XCTAssertTrue(text.contains("【D. 扩展心跳（备用通道）】\n备用通道密钥：✓ 已配置\n备用通道：本次运行未使用"))
     }
 
     func testDocumentMasksEveryTeamIdentifier() {
@@ -353,6 +358,85 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(ConfigurationChoice.preferred([idle, named]), 1)
         XCTAssertEqual(ConfigurationChoice.preferred([named, enabled]), 1)
         XCTAssertEqual(ConfigurationChoice.preferred([enabled, running, named]), 1)
+    }
+
+    // MARK: Block D: the statistics mailbox (SPEC8-mailbox)
+
+    private func mailboxTally(build: String = "85", trigger: MailboxTrigger = .doorbell, acceptedAgo: TimeInterval = 3)
+        -> MailboxTally {
+        let at = Date(timeIntervalSince1970: 1_800_000_000 - acceptedAgo)
+        var tally = MailboxTally()
+        let snapshot = MailboxSnapshot(v: 1, requestNonce: Data(count: 16), seq: 1, at: Mailbox.millis(at), build: build,
+                                       trigger: trigger, stats: Data("{}".utf8), carrier: "https3", transport: "cuvenWG")
+        tally.record(wroteRequest: true, read: .rejected(.nonce), at: at)
+        tally.record(wroteRequest: nil, read: .rejected(.unreadable), at: at)
+        tally.record(wroteRequest: true, read: .rejected(.unreadable), at: at)
+        tally.record(wroteRequest: nil, read: .accepted(snapshot), at: at)
+        return tally
+    }
+
+    func testMailboxRowsWhenItDelivered() throws {
+        var ledger = MessageLedger()
+        ledger.sent(.stats)
+        ledger.record(.stats, .nilReply, millis: 1, sinceLaunch: 14, whileUp: true)
+        let document = DiagnosticsDocument.make(facts(
+            app: signing(appID: "ABCDE12345.app.pepper9933.squash4280"), ledger: ledger,
+            mailbox: .init(keyConfigured: true, tally: mailboxTally())
+        ))
+        XCTAssertEqual(document.verdict, .signatureBlocksMessages(.applicationIdentifier))
+        // Rule 2 stays the verdict; it adds that 监控 reads through the mailbox.
+        XCTAssertEqual(document.verdictLine, document.verdict.line + "统计已改用备用通道。")
+        XCTAssertTrue(document.text.contains("隧道本身不受影响。统计已改用备用通道。（规则 2）"))
+        let d = 4
+        XCTAssertEqual(row(document, d, "备用通道密钥")?.mark, .pass)
+        XCTAssertEqual(row(document, d, "请求")?.value, "写入 2")
+        let snapshots = try XCTUnwrap(row(document, d, "快照"))
+        XCTAssertEqual(snapshots.shownValue, "✓ 接受 1 · 拒绝 3")
+        XCTAssertEqual(snapshots.footnote, "无法解密 2、不是本应用的请求 1")
+        XCTAssertEqual(row(document, d, "最近快照")?.value, "3 秒前")
+        XCTAssertEqual(row(document, d, "快照中的扩展版本")?.shownValue, "✓ 85")
+        XCTAssertEqual(row(document, d, "送达方式")?.value, "门铃（应用通知扩展）")
+    }
+
+    func testMailboxRowsForAnOlderExtensionAndThePoll() {
+        let document = DiagnosticsDocument.make(facts(
+            mailbox: .init(keyConfigured: true, tally: mailboxTally(build: "84", trigger: .poll, acceptedAgo: 75))
+        ))
+        let d = 4
+        XCTAssertEqual(row(document, d, "快照中的扩展版本")?.shownValue, "✗ 84")
+        XCTAssertEqual(row(document, d, "快照中的扩展版本")?.footnote, "与应用版本 85 不同")
+        XCTAssertEqual(row(document, d, "送达方式")?.value, "轮询（扩展每 5 秒检查一次）")
+        XCTAssertEqual(row(document, d, "最近快照")?.value, "1 分 15 秒前")
+        // Not rule 2 (messages were never tried), so no note on the verdict.
+        XCTAssertNil(document.verdictNote)
+    }
+
+    func testMailboxRowsWithoutAKeyOrWithoutSnapshots() {
+        var document = DiagnosticsDocument.make(facts(mailbox: .init(keyConfigured: false)))
+        XCTAssertEqual(row(document, 4, "备用通道密钥")?.shownValue, "⚠ 未配置")
+        XCTAssertEqual(row(document, 4, "备用通道密钥")?.footnote, "断开 VPN 后重新连接一次即可配置")
+        document = DiagnosticsDocument.make(facts(mailbox: .init(keyConfigured: true, keyAwaitsReconnect: true)))
+        XCTAssertEqual(row(document, 4, "备用通道密钥")?.shownValue, "⚠ 已配置 · 隧道尚未使用")
+        // Requests written, nothing came back.
+        var tally = MailboxTally()
+        tally.record(wroteRequest: true, read: .empty, at: Date(timeIntervalSince1970: 1_800_000_000))
+        tally.record(wroteRequest: true, read: .empty, at: Date(timeIntervalSince1970: 1_800_000_000))
+        var ledger = MessageLedger()
+        ledger.sent(.stats)
+        ledger.record(.stats, .nilReply, millis: 1, sinceLaunch: 14, whileUp: true)
+        document = DiagnosticsDocument.make(facts(app: signing(appID: "ABCDE12345.com.other.app"), ledger: ledger,
+                                                  mailbox: .init(keyConfigured: true, tally: tally)))
+        XCTAssertEqual(row(document, 4, "请求")?.value, "写入 2")
+        XCTAssertEqual(row(document, 4, "快照")?.shownValue, "✗ 接受 0 · 拒绝 0")
+        XCTAssertEqual(row(document, 4, "最近快照")?.value, "—")
+        XCTAssertNil(row(document, 4, "送达方式"))
+        XCTAssertNil(document.verdictNote, "nothing was delivered")
+        // The keychain refused every request.
+        var refused = MailboxTally()
+        refused.record(wroteRequest: false, read: .empty, at: Date(timeIntervalSince1970: 1_800_000_000))
+        document = DiagnosticsDocument.make(facts(mailbox: .init(keyConfigured: true, tally: refused)))
+        XCTAssertEqual(row(document, 4, "请求")?.shownValue, "✗ 写入 0 · 失败 1")
+        XCTAssertEqual(row(document, 4, "请求")?.footnote, "钥匙串拒绝写入")
     }
 
     // MARK: Credential cleanup (RESEARCH7-ipc-code §6.2, RESEARCH7-ipc-verdict §6 item 3)

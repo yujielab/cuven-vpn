@@ -3,8 +3,8 @@ import NetworkExtension
 import Observation
 
 // The app-side state behind 诊断: when the process started, the message outcomes
-// `VPNController.providerRequest` records, the signatures read once per process, and the page's
-// model. Everything stays in memory; nothing is logged or stored.
+// `VPNController.providerRequest` records, the statistics mailbox's counts, the signatures read
+// once per process, and the page's model. Everything stays in memory; nothing is logged or stored.
 
 /// The app process's age, for block B.
 enum AppProcess {
@@ -50,6 +50,21 @@ final class ProviderMessageLog {
     }
 }
 
+/// The statistics mailbox's counts in this app process (block D, SPEC8-mailbox). `TunnelStatsModel`
+/// records every exchange; 诊断 reads them when it opens.
+@MainActor
+final class MailboxLog {
+    static let shared = MailboxLog()
+
+    private(set) var tally = MailboxTally()
+
+    init() {}
+
+    func record(_ exchange: StatsMailboxClient.Exchange, at now: Date) {
+        tally.record(wroteRequest: exchange.wroteRequest, read: exchange.read, at: now)
+    }
+}
+
 /// The signatures of the app and of its packet tunnel extension, read once per process off the
 /// main actor (block A).
 @MainActor
@@ -80,6 +95,13 @@ final class SigningState {
         }
         self.loading = loading
         await loading.value
+    }
+
+    /// The app's signature was read and fails the IPC gate (A4 or A5): iOS refuses its provider
+    /// messages, so 监控 moves to the mailbox at the first nil. False until `load`.
+    var failsGate: Bool {
+        guard let app, app.signature.status == .ok else { return false }
+        return !app.passesGate || !app.allowsProviderIPC
     }
 
     /// Rule 2 of the verdict holds: the app's signature fails the IPC gate and no message was
@@ -116,7 +138,11 @@ final class DiagnosticsModel {
             revisions: vpn.acknowledgedRevisions, ping: ping, connection: connection,
             configurations: configurations, runtimeProviderIdentifier: TunnelConfiguration.providerBundleIdentifier,
             providerIdentifierDiscovered: TunnelConfiguration.discoveredProviderBundleIdentifier != nil,
-            appVersion: Self.appVersion, now: Date()
+            appVersion: Self.appVersion, now: Date(),
+            mailbox: DiagnosticsFacts.MailboxState(
+                keyConfigured: vpn.mailboxKey != nil, keyAwaitsReconnect: vpn.mailboxKeyAwaitsReconnect,
+                tally: MailboxLog.shared.tally
+            )
         )
         document = DiagnosticsDocument.make(facts)
     }
