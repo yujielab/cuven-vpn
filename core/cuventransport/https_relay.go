@@ -17,8 +17,10 @@ import (
 // HTTP/3 serves CONNECT-UDP on udp with quicTLS (see serveHTTP3). The TCP
 // listener serves, with tcpTLS, the HTTP/2 carrier unless
 // opts.DisableTCPCarrier, then the decoy, whose responses advertise HTTP/3 on
-// udp's port. Both carriers carry version 3 envelopes only. It returns nil
-// when ctx ends, or the error of the first server that fails.
+// udp's port. Both carriers carry version 3 envelopes only. With
+// opts.SpeedTest both ports serve the speed test routes (speed.go), the TCP
+// port only with its carrier. It returns nil when ctx ends, or the error of the
+// first server that fails.
 func ServeHTTPSRelay(ctx context.Context, udp *net.UDPConn, tcp net.Listener,
 	quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) error {
 	relay, err := newHTTPSRelay(udp, tcp, quicTLS, tcpTLS, cfg, opts)
@@ -124,6 +126,9 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Speed test answers stop when the relay does.
+	defer context.AfterFunc(ctx, r.hub.speed.close)()
+	defer r.hub.speed.close()
 	results := make(chan error, 2)
 	servers := 1
 	go func() { results <- serveHTTP3(ctx, r.udp, r.quicTLS, r.cfg, r.opts, r.hub, r.decoy, r.admission) }()

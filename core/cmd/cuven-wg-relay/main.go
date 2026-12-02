@@ -478,6 +478,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
 		CoverBytesPerSecond:  opts.coverMaxMbps * 1_000_000 / 8,
 		BBRCongestionControl: opts.bbr,
+		// The app's speed test of the segment to this relay, for each key
+		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
+		SpeedTest: true,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
 	if opts.enrollKeyFile != "" {

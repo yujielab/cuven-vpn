@@ -27,6 +27,7 @@ type keyTable struct {
 	entries []*keyEntry
 	h3      map[string]*keyEntry // ConnectUDPPathForKey to entry.
 	h2      map[string]*keyEntry // StreamPathForKey to entry.
+	speed   map[string]*keyEntry // SpeedPathForKey to entry.
 }
 
 // keyEntry is one accepted key. Replace keeps the entry of a key that stays,
@@ -44,6 +45,10 @@ type keyEntry struct {
 	// key is nil once the entry is removed.
 	key      []byte
 	sessions []*keySession // Oldest first.
+
+	// speed is the key's speed test allowance. A kept key keeps it across
+	// Replace.
+	speed speedQuota
 }
 
 // keySession is one carrier session of a key.
@@ -104,6 +109,10 @@ func (k *KeyRing) lookupH3(path string) *keyEntry { return k.current().h3[path] 
 // lookupH2 returns the entry whose HTTP/2 carrier path is path, or nil.
 func (k *KeyRing) lookupH2(path string) *keyEntry { return k.current().h2[path] }
 
+// lookupSpeed returns the entry whose speed test path prefix is prefix, or
+// nil.
+func (k *KeyRing) lookupSpeed(prefix string) *keyEntry { return k.current().speed[prefix] }
+
 // buildKeyTable builds the table of keys, reusing the entries of old whose key
 // is unchanged. It returns the number of new entries. On error it creates
 // nothing that outlives the call.
@@ -115,6 +124,7 @@ func buildKeyTable(old *keyTable, keys [][]byte) (*keyTable, int, error) {
 		entries: make([]*keyEntry, 0, len(keys)),
 		h3:      make(map[string]*keyEntry, len(keys)),
 		h2:      make(map[string]*keyEntry, len(keys)),
+		speed:   make(map[string]*keyEntry, len(keys)),
 	}
 	var created []*keyEntry
 	fail := func(err error) (*keyTable, int, error) {
@@ -127,12 +137,15 @@ func buildKeyTable(old *keyTable, keys [][]byte) (*keyTable, int, error) {
 		if err := validateKey(key); err != nil {
 			return fail(err)
 		}
-		h3, h2 := ConnectUDPPathForKey(key), StreamPathForKey(key)
+		h3, h2, speed := ConnectUDPPathForKey(key), StreamPathForKey(key), SpeedPathForKey(key)
 		if _, duplicate := table.h3[h3]; duplicate {
 			return fail(errors.New("two relay keys share a CONNECT-UDP path"))
 		}
 		if _, duplicate := table.h2[h2]; duplicate {
 			return fail(errors.New("two relay keys share an HTTP/2 carrier path"))
+		}
+		if _, duplicate := table.speed[speed]; duplicate {
+			return fail(errors.New("two relay keys share a speed test path"))
 		}
 		var entry *keyEntry
 		if old != nil {
@@ -145,7 +158,7 @@ func buildKeyTable(old *keyTable, keys [][]byte) (*keyTable, int, error) {
 			created = append(created, entry)
 		}
 		table.entries = append(table.entries, entry)
-		table.h3[h3], table.h2[h2] = entry, entry
+		table.h3[h3], table.h2[h2], table.speed[speed] = entry, entry, entry
 	}
 	return table, len(created), nil
 }

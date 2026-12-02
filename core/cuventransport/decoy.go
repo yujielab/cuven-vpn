@@ -390,8 +390,9 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 }
 
 // serveTCP serves the relay's TCP port, whose connections admission bounds:
-// the TCP carrier when hub is not nil, then routes (when not nil) for TLS 1.3
-// connections, then the decoy, which advertises HTTP/3 on h3Port.
+// the TCP carrier and the hub's speed test routes when hub is not nil, then
+// routes (when not nil) for TLS 1.3 connections, then the decoy, which
+// advertises HTTP/3 on h3Port.
 //
 // A carrier-shaped request that is not admitted never reaches the routes. It
 // gets the decoy like any other request, whose proxy strips the carrier
@@ -411,7 +412,7 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 				state.slot.active.Add(1)
 				defer state.slot.active.Add(-1)
 			}
-			if hub != nil && hub.serveStream(w, r) {
+			if hub != nil && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
 				return
 			}
 			if routes != nil && !isCarrierShaped(r) && r.TLS != nil && r.TLS.Version == tls.VersionTLS13 &&
