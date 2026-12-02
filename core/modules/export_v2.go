@@ -167,6 +167,17 @@ func payloadSize(p *Package) int {
 	return n
 }
 
+// maxExtensionCap is the largest extension cap of the registry, in bytes.
+func maxExtensionCap() int {
+	largest := 0
+	for _, s := range slots {
+		if s.site != SiteApp {
+			largest = max(largest, s.capKiB<<10)
+		}
+	}
+	return largest
+}
+
 // checkModuleCap refuses a payload larger than the module's extension cap (core/REGISTRY.md §7).
 func checkModuleCap(id string, size int) error {
 	if s, ok := slots[id]; ok && s.site != SiteApp && size > s.capKiB<<10 {
@@ -280,21 +291,29 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 	if size > maxBody {
 		return nil, ErrTooLarge.with("模块数据")
 	}
-	// The body grows with what actually inflates, never past the announced size plus one byte, so neither a lying
-	// header nor an inflation bomb allocates more than the stream really holds, up to the cap.
+	// Two passes: the first inflates into a counter, so a header that announces more than the stream holds (or an
+	// inflation bomb that holds more) is refused with nothing allocated; the second inflates into one buffer of
+	// exactly the announced size. Peak: the body once, plus flate's window.
 	// bytes.Reader is an io.ByteReader, so flate reads no byte past the end of its stream.
-	compressed := bytes.NewReader(data[containerHeader:])
-	zr := flate.NewReader(compressed)
-	var inflatedBody bytes.Buffer
-	if _, err := inflatedBody.ReadFrom(io.LimitReader(zr, int64(size)+1)); err != nil {
+	inflate := func(dst io.Writer) (int64, bool) {
+		compressed := bytes.NewReader(data[containerHeader:])
+		zr := flate.NewReader(compressed)
+		n, err := io.Copy(dst, io.LimitReader(zr, int64(size)+1))
+		if err != nil {
+			return n, false
+		}
+		var extra [1]byte
+		k, err := zr.Read(extra[:])
+		return n, k == 0 && err == io.EOF && compressed.Len() == 0
+	}
+	if n, ok := inflate(io.Discard); !ok || n != int64(size) {
 		return nil, refuse
 	}
-	// The stream must end exactly at the announced size, with nothing after the DEFLATE stream.
-	var extra [1]byte
-	if n, err := zr.Read(extra[:]); inflatedBody.Len() != int(size) || n != 0 || err != io.EOF || compressed.Len() != 0 {
+	buf := &fixedWriter{b: make([]byte, 0, size)}
+	if n, ok := inflate(buf); !ok || n != int64(size) {
 		return nil, refuse
 	}
-	body := inflatedBody.Bytes()
+	body := buf.b
 	r := deltaReader{data: body}
 	count, ok := r.uvarint()
 	if !ok || count > MaxIndexEntries {
@@ -332,7 +351,13 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 		case formDelta:
 			p.id, container, err = applyPackageDelta(blob, budget)
 		case formExact:
-			container = bytes.Clone(blob)
+			// Refuse from the length alone, before any copy or decode: base64 makes a payload of n bytes about 4n/3,
+			// and no extension module may carry more than the largest extension cap or the remaining total.
+			if len(blob) > (min(budget, maxExtensionCap())+2)/3*4+maxRawHeader {
+				err = ErrTooLarge.with("隧道扩展的模块上限")
+				break
+			}
+			container = blob
 		default:
 			return nil, refuse
 		}
@@ -357,6 +382,17 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 		return nil, refuse
 	}
 	return out, nil
+}
+
+// fixedWriter appends into a slice of fixed capacity and refuses to grow it.
+type fixedWriter struct{ b []byte }
+
+func (w *fixedWriter) Write(p []byte) (int, error) {
+	if len(p) > cap(w.b)-len(w.b) {
+		return 0, io.ErrShortWrite
+	}
+	w.b = append(w.b, p...)
+	return len(p), nil
 }
 
 // markTransfer sets every extension module of live to its built-in version with status fallback and reason

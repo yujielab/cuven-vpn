@@ -748,3 +748,46 @@ func TestExtensionTotals(t *testing.T) {
 		t.Fatalf("fitsExtension above the total: %v", err)
 	}
 }
+
+// An exact-form package larger than any extension module may be is refused from its length, before it is copied
+// or decoded (DESIGN13 §3.12: caps before allocation, peak ≤ 6 MiB).
+func TestExactFormCapBeforeDecode(t *testing.T) {
+	big := map[string][]byte{"params.json": bytes.Repeat([]byte(" "), 3<<20)}
+	pkg := &Package{Format: PackageFormat, V: PackageVersion, Manifest: Manifest{ID: Throttle, Version: 2, Kind: KindParams, Bounds: 1},
+		Files: []File{{Name: "params.json", SHA256: sha256Hex(big["params.json"]), Data: big["params.json"]}}, Cases: []Case{}}
+	blob, err := encodeJSON(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	writeUvarint(&body, 1)
+	writeUvarint(&body, 2)
+	body.WriteString("{}")
+	writeUvarint(&body, 0) // empty signature
+	writeUvarint(&body, 1)
+	body.WriteByte(formExact)
+	writeUvarint(&body, 0)
+	writeUvarint(&body, uint64(len(blob)))
+	body.Write(blob)
+	var c bytes.Buffer
+	c.WriteString(ContainerV2Magic)
+	c.WriteByte(0)
+	var fixed [12]byte
+	binary.BigEndian.PutUint32(fixed[8:], uint32(body.Len()))
+	c.Write(fixed[:])
+	w, _ := flate.NewWriter(&c, flate.BestCompression)
+	w.Write(body.Bytes())
+	w.Close()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	packages, err := decodeContainerV2(c.Bytes())
+	runtime.ReadMemStats(&after)
+	if err != nil || len(packages) != 1 || !errors.Is(packages[0].err, ErrTooLarge) {
+		t.Fatalf("an oversized exact package: %v %+v", err, packages)
+	}
+	// The inflated body itself (≈ 4 MiB, grown in a buffer) is the only large allocation.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(3*body.Len()) {
+		t.Fatalf("%d bytes allocated for a %d-byte body", alloc, body.Len())
+	}
+}
