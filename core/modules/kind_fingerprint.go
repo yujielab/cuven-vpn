@@ -16,6 +16,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
@@ -34,6 +35,9 @@ const (
 	expectExporter   = "exporter"   // a handshake with the persona against crypto/tls: both ends export the same keying material
 	expectPinRefused = "pinRefused" // a certificate that does not match the pin is refused
 	expectStoredLeaf = "storedLeaf" // a session resumed with a stored leaf that does not match the pin is refused
+	// expectQUIC: the persona's QUIC handshake (DESIGN14 P2) against quic-go: both ends export the same keying
+	// material, and a certificate that does not match the pin is refused.
+	expectQUIC = "quic"
 )
 
 func loadFingerprint(files map[string][]byte) (any, error) {
@@ -52,7 +56,7 @@ func checkFingerprintCase(c Case) error {
 		return errors.New("指纹用例不带数据")
 	}
 	switch c.Expect {
-	case expectExporter, expectPinRefused, expectStoredLeaf:
+	case expectExporter, expectPinRefused, expectStoredLeaf, expectQUIC:
 		return nil
 	}
 	return fmt.Errorf("未知的 expect %q", c.Expect)
@@ -71,6 +75,8 @@ func runFingerprint(payload any, c Case) CaseResult {
 		err = loopbackPinRefused(p)
 	case expectStoredLeaf:
 		err = loopbackStoredLeaf(p)
+	case expectQUIC:
+		err = loopbackQUIC(p)
 	default:
 		err = errors.New("unknown case")
 	}
@@ -243,6 +249,103 @@ func loopbackStoredLeaf(p *persona.Spec) error {
 	return nil
 }
 
+// loopbackQUIC runs the persona's QUIC handshake against an in-process
+// quic-go server: the exporter must match, and a wrong pin must be refused.
+func loopbackQUIC(p *persona.Spec) error {
+	s, err := newLoopbackServer(randomTicketKey())
+	if err != nil {
+		return err
+	}
+	s.close() // only its certificate is used
+	config := s.config.Clone()
+	config.NextProtos = []string{"h3"}
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return err
+	}
+	server := &quic.Transport{Conn: udp}
+	defer server.Close()
+	ln, err := server.Listen(config, &quic.Config{EnableDatagrams: true})
+	if err != nil {
+		return err
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), loopbackTimeout)
+				defer cancel()
+				stream, err := conn.AcceptStream(ctx)
+				if err != nil {
+					return
+				}
+				state := conn.ConnectionState().TLS
+				ekm, err := state.ExportKeyingMaterial(loopbackLabel, nil, 32)
+				if err != nil {
+					conn.CloseWithError(1, "")
+					return
+				}
+				_, _ = stream.Write(ekm)
+				_ = stream.Close()
+			}()
+		}
+	}()
+	dial := func(pin []byte) (*quic.Conn, *quic.Transport, error) {
+		qc, err := chrometls.QUICPersonaConfig(&quic.Config{HandshakeIdleTimeout: loopbackTimeout}, chrometls.QUICOptions{Pin: pin, Persona: p})
+		if err != nil {
+			return nil, nil, err
+		}
+		socket, err := net.ListenUDP("udp4", nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		t := &quic.Transport{Conn: socket, ConnectionIDLength: p.Initial.SCIDLength}
+		ctx, cancel := context.WithTimeout(context.Background(), loopbackTimeout)
+		defer cancel()
+		conn, err := t.Dial(ctx, udp.LocalAddr(), &tls.Config{ServerName: "127.0.0.1", NextProtos: []string{"h3"}}, qc)
+		if err != nil {
+			t.Close()
+			return nil, nil, err
+		}
+		return conn, t, nil
+	}
+	conn, t, err := dial(s.pin)
+	if err != nil {
+		return errors.New("HTTPS/3 握手失败")
+	}
+	defer t.Close()
+	defer conn.CloseWithError(0, "")
+	ctx, cancel := context.WithTimeout(context.Background(), loopbackTimeout)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		return errors.New("HTTPS/3 握手失败")
+	}
+	if _, err := stream.Write([]byte{0}); err != nil {
+		return errors.New("HTTPS/3 握手失败")
+	}
+	theirs := make([]byte, 32)
+	_ = stream.SetReadDeadline(time.Now().Add(loopbackTimeout))
+	if _, err := io.ReadFull(stream, theirs); err != nil {
+		return errors.New("没有收到服务器的导出值")
+	}
+	ours, err := conn.ConnectionState().ExportKeyingMaterial(loopbackLabel, nil, 32)
+	if err != nil || !bytes.Equal(ours, theirs) {
+		return errors.New("HTTPS/3 导出值不一致")
+	}
+	wrong := bytes.Clone(s.pin)
+	wrong[0] ^= 1
+	if conn, t, err := dial(wrong); err == nil {
+		conn.CloseWithError(0, "")
+		t.Close()
+		return errors.New("HTTPS/3 接受了不匹配的证书")
+	}
+	return nil
+}
+
 func fingerprintDefinition() *definition {
 	return &definition{
 		id: Fingerprint, title: "握手指纹参数", kind: KindParams, builtinVersion: 1,
@@ -255,6 +358,7 @@ func fingerprintDefinition() *definition {
 			{Name: "与本机服务器握手，两端导出值一致", Input: "本机 TLS 1.3 服务器", Required: true, Expect: expectExporter},
 			{Name: "证书不匹配时拒绝连接", Input: "证书指纹不符", Required: true, Expect: expectPinRefused},
 			{Name: "恢复会话时证书不匹配也拒绝", Input: "保存的会话来自另一张证书", Required: true, Expect: expectStoredLeaf},
+			{Name: "HTTPS/3 握手：两端导出值一致，证书不匹配时拒绝", Input: "本机 QUIC 服务器", Required: true, Expect: expectQUIC},
 		},
 		checkCase: checkFingerprintCase,
 		run:       runFingerprint,
