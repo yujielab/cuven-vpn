@@ -333,6 +333,13 @@ XCTMain([
         ("testGarbageHeadFallsBack", ModuleTransferTests.testGarbageHeadFallsBack),
         ("testLockedKeychainMeansBuiltIns", ModuleTransferTests.testLockedKeychainMeansBuiltIns),
         ("testCollectingSinkDeliversOnlyCommittedBlobs", ModuleTransferTests.testCollectingSinkDeliversOnlyCommittedBlobs),
+        ("testTwoWritesDuringOneReadStillGiveOneGeneration", ModuleTransferTests.testTwoWritesDuringOneReadStillGiveOneGeneration),
+        ("testAManifestMissingMidWriteIsRetriedNotBuiltIns", ModuleTransferTests.testAManifestMissingMidWriteIsRetriedNotBuiltIns),
+        ("testRetriesAreBounded", ModuleTransferTests.testRetriesAreBounded),
+        ("testWriterNeverGuessesTheLiveSlot", ModuleTransferTests.testWriterNeverGuessesTheLiveSlot),
+        ("testNoStaleChunksSurviveACrash", ModuleTransferTests.testNoStaleChunksSurviveACrash),
+        ("testLockedDuringChunksIsLocked", ModuleTransferTests.testLockedDuringChunksIsLocked),
+        ("testManifestCarriesSeq", ModuleTransferTests.testManifestCarriesSeq),
     ]),
     testCase([
         ("testNothingIsCountedWithoutARun", ComparisonRecorderTests.testNothingIsCountedWithoutARun),
