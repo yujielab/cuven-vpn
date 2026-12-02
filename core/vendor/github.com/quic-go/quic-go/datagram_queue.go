@@ -12,8 +12,15 @@ import (
 )
 
 const (
-	maxDatagramSendQueueLen = 32
-	maxDatagramRcvQueueLen  = 128
+	// Cuven: 32 queued DATAGRAM frames hid a standing queue behind the
+	// tunnel's own CoDel queue: when the congestion window limits the rate,
+	// 32 full-size frames are over a second at 0.3 Mbit/s. With a short queue
+	// the backlog waits where CoDel sees and trims it. Add blocks as before.
+	maxDatagramSendQueueLen = 8
+	// Cuven: 128 dropped 0.3-0.8 % of a tunnel's datagrams whenever a burst
+	// arrived faster than the reader was scheduled (BENCH7). The queue only
+	// fills while the reader lags, so the larger bound costs memory only then.
+	maxDatagramRcvQueueLen = 1024
 )
 
 type datagramQueue struct {

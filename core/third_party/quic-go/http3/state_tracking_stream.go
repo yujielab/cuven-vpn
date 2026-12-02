@@ -9,7 +9,9 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-const streamDatagramQueueLen = 32
+// Cuven: 32 dropped datagrams of a tunnel's request stream in bursts
+// (BENCH7); see datagram_queue.go.
+const streamDatagramQueueLen = 1024
 
 // stateTrackingStream is an implementation of quic.Stream that delegates
 // to an underlying stream

@@ -10,7 +10,7 @@ vendor check keeps the two in sync.
    (`go mod download github.com/quic-go/quic-go@v0.66.0`, hash `h1:NCsBBGZrI2HZC6aKt4I89T5i4Crt39EYNqkh0w2Wgmg=`),
    without `integrationtests`, `interop`, `example`, `internal/mocks`, `testutils`, `testdata` and `assets`.
    The first commit that adds this directory leaves `core/vendor` byte for byte as it was.
-2. The patches below, each in its own commit and marked `// Cuven:` in the source.
+2. The patches below, each marked `// Cuven:` in the source.
 
 ## Patches
 
@@ -18,6 +18,7 @@ vendor check keeps the two in sync.
 |---|---|---|---|
 | 1 | `datagram_queue.go` | receive queue 128 → 1024 DATAGRAM frames | a burst of datagrams faster than one scheduler slice dropped 0.3–0.8 % of a tunnel's packets (BENCH7) |
 | 2 | `http3/state_tracking_stream.go` | per-stream datagram queue 32 → 1024 | the same, one level up |
+| 3 | `datagram_queue.go` | send queue 32 → 8 DATAGRAM frames | the tunnel's writer queues in front with CoDel (core/internal/sendq); 32 frames behind it were an unmanaged queue of up to seconds at low rates |
 
 ## Updating
 
