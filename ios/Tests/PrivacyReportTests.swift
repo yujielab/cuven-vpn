@@ -1,105 +1,119 @@
 import XCTest
 @testable import Cuven
 
-/// 追踪器拦截 and 隐私报告 (DESIGN13 §3.6): settings and control codecs, the report's decoding and
-/// the card's states, lines and strict-mode rules.
+/// 追踪器拦截 and 隐私报告 (DESIGN13 §3.6, shield's handoff): settings and control codecs, the
+/// report's decoding and the card's states, lines and strict-mode rules.
 final class PrivacyReportTests: XCTestCase {
+    /// shield's `statsJSON`, as its handoff documents it.
     private static let reportJSON = """
-    {"v":1,"state":"on","rev":4,"list":"内置 v1","blocked":12,"checked":340,"unchecked":3,\
-    "categories":[{"id":"analytics","blocked":4},{"id":"ads","blocked":5},{"id":"attribution","blocked":3},{"id":"new","blocked":0}],\
-    "services":[{"id":17,"category":"ads","blocked":5},{"id":3,"category":"analytics","blocked":4},{"id":9,"category":"attribution","blocked":5}],\
-    "coverage":{"dns":0.995,"tls":0.97},"ownDNS":2,"dnsPath":"core-doh"}
+    {"v":1,"state":"on","strict":false,"version":1,"services":117,\
+    "gates":{"tls":{"checked":97,"blocked":7,"allowed":1,"unchecked":3},"quic":{"checked":19,"blocked":2,"allowed":0,"unchecked":1},\
+    "http":{"checked":0,"blocked":0,"allowed":0,"unchecked":0},"dns":{"checked":200,"blocked":3,"allowed":0,"unchecked":0,"observed":4},\
+    "cname":{"checked":5,"blocked":0,"allowed":0,"unchecked":0}},\
+    "categories":{"ads":5,"analytics":4,"attribution":3,"fingerprint":0,"cloaked":0,"newcat":2},\
+    "byService":[[17,5],[3,4],[9,5],[0,1],[-4,2],[8]],"uncheckedECH":2,"ownDNS":0,"pauseSeconds":0,"revision":4}
     """
 
     private func report(_ json: String = reportJSON) throws -> PrivacyReport {
         try XCTUnwrap(PrivacyReport.decode(Data(json.utf8)))
     }
 
+    private func card(_ report: PrivacyReport?, connected: Bool = true, enabled: Bool = true,
+                      allowed: [Int] = [], session: Set<Int> = [], strict: Bool = false, alwaysOn: Bool = false,
+                      dnsPath: String? = "core-doh", name: (Int) -> String? = { _ in nil }) -> PrivacyReportCard {
+        .make(report: report, connected: connected, enabled: enabled, settings: TrackerSettings(revision: 4, allowed: allowed),
+              session: session, strict: strict, alwaysOn: alwaysOn, dnsPath: dnsPath, name: name)
+    }
+
     func testSettingsCodec() throws {
-        let settings = TrackerSettings(revision: 3, enabled: true, allowed: [9, 3, 9, -1, 0])
+        let settings = TrackerSettings(revision: 3, allowed: [9, 3, 9, -1, 0])
         XCTAssertEqual(settings.allowed, [3, 9])
         XCTAssertEqual(TrackerSettings.decode(try XCTUnwrap(settings.encoded)), settings)
         XCTAssertNil(TrackerSettings.decode(Data(count: TrackerSettings.maxEncodedBytes + 1)))
         XCTAssertEqual(TrackerSettings(allowed: Array(1...400)).allowed.count, TrackerSettings.maxAllowed)
     }
 
-    func testControlCapsThePause() throws {
-        let control = PrivacyControl(settings: TrackerSettings(revision: 5, enabled: true, allowed: [1]),
-                                     pause: 3600, session: [2, 2])
+    func testControlMatchesShield() throws {
+        let control = PrivacyControl(settings: TrackerSettings(revision: 5, allowed: [1]), pause: 3600, session: [2, 2],
+                                     allowExperimental: true)
         XCTAssertEqual(control.pause, PrivacyControl.maxPauseSeconds)
         XCTAssertEqual(control.session, [2])
         let message = try XCTUnwrap(control.message)
         XCTAssertTrue(message.starts(with: Data("cuven.privacy.v1 {".utf8)))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: message.dropFirst("cuven.privacy.v1 ".utf8.count)) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["rev", "pause", "allowed", "session", "clear", "allowExperimental"])
         XCTAssertEqual(PrivacyControl(settings: TrackerSettings(), pause: -5).pause, 0)
     }
 
     func testReportDecoding() throws {
         let r = try report()
         XCTAssertEqual(r.state, .on)
-        XCTAssertEqual(r.services.count, 3)
-        XCTAssertNil(r.coverage?.quic)
-        XCTAssertNil(PrivacyReport.decode(Data(#"{"v":2}"#.utf8)))
-        let hostile = Self.reportJSON.replacingOccurrences(of: #"{"id":3,"#, with: #"{"id":-9223372036854775808,"#)
-        XCTAssertEqual(try report(hostile).services.map(\.id), [17, 9], "non-catalogue ids are dropped")
+        XCTAssertEqual(r.blocked, 12, "the sum of gates.*.blocked")
+        XCTAssertEqual(r.unchecked, 4)
+        XCTAssertEqual(r.observed, 4)
+        XCTAssertEqual(r.byService.map(\.id), [17, 3, 9], "malformed and non-catalogue pairs are dropped")
+        XCTAssertNil(PrivacyReport.decode(Data(#"{"v":2,"state":"on"}"#.utf8)))
         XCTAssertNil(PrivacyReport.decode(Data("{".utf8)))
+        XCTAssertNotNil(PrivacyReport.decode(Data(#"{"v":1,"state":"fault"}"#.utf8)), "optional parts may be missing")
     }
 
     func testCardWhileBlocking() throws {
-        let card = PrivacyReportCard.make(report: try report(), connected: true,
-                                          settings: TrackerSettings(revision: 4, enabled: true, allowed: [3]),
-                                          strict: false, alwaysOn: false, name: { $0 == 17 ? "示例广告" : nil })
-        XCTAssertEqual(card.state, .on)
-        XCTAssertEqual(card.headline, "已拦截 12 次")
-        XCTAssertEqual(card.categoryLine, "广告 5 · 统计 4 · 归因 3")
-        XCTAssertEqual(card.services.map(\.id), [9, 17, 3], "most blocked first, then by id")
-        XCTAssertEqual(card.services[1].name, "示例广告")
-        XCTAssertEqual(card.services[0].name, "服务商 #9", "no name ever comes from the extension")
-        XCTAssertTrue(card.services[2].allowed)
-        XCTAssertEqual(card.coverageLine, "核对比例：DNS 99% · TLS 97%")
-        XCTAssertEqual(card.uncheckedLine, "未核对 3 次")
-        XCTAssertEqual(card.ownDNSLine, "应用自带加密 DNS 2 次")
-        XCTAssertEqual(card.dnsPathValue, "是")
-        XCTAssertTrue(card.canPause)
-        XCTAssertEqual(card.hint, PrivacyReportCard.retryHint)
+        let c = card(try report(), allowed: [3], name: { $0 == 17 ? "示例广告" : nil })
+        XCTAssertEqual(c.state, .on)
+        XCTAssertEqual(c.headline, "已拦截 12 次")
+        XCTAssertEqual(c.categoryLine, "广告 5 · 统计分析 4 · 归因 3 · 其他 2")
+        XCTAssertEqual(c.services.map(\.id), [9, 17, 3], "most blocked first, then by id")
+        XCTAssertEqual(c.services[1].name, "示例广告")
+        XCTAssertEqual(c.services[0].name, "服务商 #9", "no name ever comes from the extension")
+        XCTAssertTrue(c.services[2].allowed)
+        XCTAssertEqual(c.coverageLine, "核对比例：TLS 97% · QUIC 95% · DNS 100%")
+        XCTAssertEqual(c.uncheckedLine, "未核对 4 次")
+        XCTAssertEqual(c.echLine, "疑似 ECH 隐藏 2 次")
+        XCTAssertTrue(c.observedLine?.hasPrefix("疑似追踪（未核实）4 次：") == true)
+        XCTAssertNil(c.ownDNSLine)
+        XCTAssertEqual(c.dnsPathValue, "是")
+        XCTAssertTrue(c.canPause)
+        XCTAssertEqual(c.hint, PrivacyReportCard.retryHint)
     }
 
     func testStrictModeNeverPausesOrRemembers() throws {
-        let card = PrivacyReportCard.make(report: try report(), connected: true,
-                                          settings: TrackerSettings(revision: 4, enabled: true, allowed: [3]),
-                                          session: [17], strict: true, alwaysOn: true, name: { _ in nil })
-        XCTAssertFalse(card.canPause)
-        XCTAssertFalse(card.remembersAllowed)
-        XCTAssertFalse(card.services.first { $0.id == 3 }!.allowed, "remembered 放行 is ignored in 高安全模式")
-        XCTAssertTrue(card.services.first { $0.id == 17 }!.allowed, "this connection's 放行 holds")
-        XCTAssertNil(card.hint, "始终开启 is on")
+        for (reportStrict, modeStrict) in [(true, false), (false, true)] {
+            var r = try report()
+            r.strict = reportStrict
+            let c = card(r, allowed: [3], session: [17], strict: modeStrict, alwaysOn: true)
+            XCTAssertFalse(c.canPause)
+            XCTAssertTrue(c.strict)
+            XCTAssertFalse(c.services.first { $0.id == 3 }!.allowed, "remembered 放行 is ignored in 高安全模式")
+            XCTAssertTrue(c.services.first { $0.id == 17 }!.allowed, "this connection's 放行 holds")
+            XCTAssertNil(c.hint, "始终开启 is on")
+        }
     }
 
     func testStates() throws {
-        let on = TrackerSettings(enabled: true)
-        func card(_ report: PrivacyReport?, connected: Bool = true, settings: TrackerSettings = on) -> PrivacyReportCard {
-            .make(report: report, connected: connected, settings: settings, strict: false, alwaysOn: false, name: { _ in nil })
-        }
-        XCTAssertEqual(card(nil, connected: false).state, .disconnected)
-        XCTAssertEqual(card(nil, connected: false, settings: TrackerSettings()).state, .off)
-        XCTAssertEqual(card(try report(), connected: false).categoryLine, nil, "nothing counted shows while disconnected")
+        XCTAssertEqual(card(nil, connected: false).headline, "未连接")
+        XCTAssertEqual(card(try report(), enabled: false).headline, "已关闭")
+        XCTAssertNil(card(try report(), enabled: false).categoryLine, "a report from before the switch went off is not shown")
+        XCTAssertNil(card(try report(), connected: false).categoryLine, "nothing counted shows while disconnected")
+        XCTAssertEqual(card(nil).state, .reading)
         var r = try report()
         r.state = .paused
-        r.pausedFor = 61
-        XCTAssertEqual(card(r).state, .paused(minutes: 2))
+        r.pauseSeconds = 61
+        XCTAssertEqual(card(r).headline, "已暂停（剩余 61 秒）")
         XCTAssertFalse(card(r).canPause)
         r.state = .fault
-        XCTAssertEqual(card(r).headline, "拦截出错，本次连接暂不拦截")
-        r.state = .on
-        r.blocked = 0
-        r.categories = []
-        XCTAssertEqual(card(r).headline, "本次连接还没有拦截")
+        XCTAssertEqual(card(r).headline, "出现故障，已全部放行")
+        r = try report(#"{"v":1,"state":"on"}"#)
+        XCTAssertEqual(card(r).headline, "本次连接尚未拦截")
         XCTAssertNil(card(r).hint)
-        r.dnsPath = "os-doh"
-        XCTAssertEqual(card(r).dnsPathValue, "否（另有 DNS 配置优先）")
-        r.dnsPath = "future-path"
-        XCTAssertEqual(card(r).dnsPathValue, "不适用", "an unknown path asserts nothing")
-        XCTAssertEqual(card(nil).state, .reading, "connected before the first report")
-        XCTAssertEqual(card(nil, settings: TrackerSettings()).state, .off)
+        XCTAssertNil(card(r).coverageLine)
+        XCTAssertEqual(card(r, dnsPath: "os-doh").dnsPathValue, "否（另有 DNS 配置优先）")
+        XCTAssertEqual(card(r, dnsPath: "future-path").dnsPathValue, "不适用", "an unknown path asserts nothing")
+    }
+
+    func testRecentRing() throws {
+        let ring = try JSONDecoder().decode([PrivacyRecentBlock].self, from: Data(
+            #"[{"service":17,"gate":"tls","category":"attribution","agoSeconds":12}]"#.utf8))
+        XCTAssertEqual(ring, [PrivacyRecentBlock(service: 17, gate: "tls", category: "attribution", agoSeconds: 12)])
     }
 
     func testDelivery() {

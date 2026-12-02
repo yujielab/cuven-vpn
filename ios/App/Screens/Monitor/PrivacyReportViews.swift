@@ -89,22 +89,22 @@ struct PrivacyReportView: View {
     /// Lets a service through (or blocks it again); remembered unless in 高安全模式.
     let onAllow: (_ service: Int, _ allowed: Bool) -> Void
 
-    private static let limits = "次数只保存在隧道扩展的内存里，断开即清零，不记录你访问的域名。次数是被重置的连接和被拒绝的查询："
-        + "应用重试会多计，系统缓存会少计；它不是“被阻止的追踪器数量”，零次也不代表没有追踪。应用无法知道请求来自哪个 App。"
+    private static let limits = "次数只保存在隧道扩展的内存里，断开即清零，不记录你访问的域名。" + PrivacyReportCard.limits
+        + "应用无法知道请求来自哪个 App。"
 
     var body: some View {
         PanelPage("隐私报告", description: card.headline) {
             EmptyView()
         } content: {
             if !card.services.isEmpty {
-                PanelSection("服务商", footnote: card.remembersAllowed
-                             ? "放行会被记住，约一分钟内生效。"
-                             : "高安全模式下，放行只对本次连接有效。") {
+                PanelSection("服务商", footnote: card.strict
+                             ? "高安全模式下，放行只对本次连接有效。"
+                             : "放行会被记住，约一分钟内生效。") {
                     PanelCard {
                         ForEach(card.services, id: \.id) { service in
                             PanelToggleRow(
                                 service.name,
-                                description: "\(service.category) · \(service.blocked) 次",
+                                description: card.strict ? "\(service.blocked) 次 · 放行仅本次连接" : "\(service.blocked) 次",
                                 isOn: Binding(get: { service.allowed }, set: { onAllow(service.id, $0) })
                             )
                             .accessibilityLabel("放行 \(service.name)")
@@ -120,7 +120,7 @@ struct PrivacyReportView: View {
                     if let line = card.coverageLine {
                         PanelRow(PanelRowText(title: line))
                     }
-                    if let line = card.uncheckedLine {
+                    ForEach([card.uncheckedLine, card.echLine, card.observedLine].compactMap { $0 }, id: \.self) { line in
                         PanelRow(PanelRowText(title: line))
                     }
                     if let line = card.ownDNSLine {
@@ -132,16 +132,22 @@ struct PrivacyReportView: View {
     }
 }
 
-/// 设置 › 隐私与流量 › 追踪器拦截: one switch (DESIGN13 §3.6); its EXP companions live on 实验性功能.
+/// 设置 › 隐私与流量 › 追踪器拦截: one switch (DESIGN13 §3.6), a staged VPN setting saved through the
+/// floating bar; its EXP companions live on 实验性功能. Labelled 实验 in profiles without
+/// 防止应用绕过 VPN until device gate G1 (D-11).
 struct TrackerShieldRow: View {
     @Binding var isOn: Bool
     var lock: PanelRowLock = .none
+    var changed = false
+    /// 防止应用绕过 VPN is off in this profile.
+    var experimental = false
 
     static let info = "开启后，VPN 连接期间按名称拦截名单内的第三方广告、统计、归因和指纹服务器，系统 DNS 经隧道发出（可用时加密），全部在本机完成。"
         + "它看不到 HTTPS 的内容，拦不住网站或应用经自己的服务器进行的追踪；使用 ECH、固定 IP 或名单之外的服务器的连接不会被拦截。VPN 断开后不再生效。"
 
     var body: some View {
-        PanelToggleRow("追踪器拦截", description: "拦截名单内的广告、统计、归因和指纹服务器", info: Self.info,
-                       isOn: $isOn, lock: lock)
+        PanelToggleRow("追踪器拦截", description: "拦截名单内的广告、统计、归因和指纹服务器",
+                       badge: experimental ? .experimental : nil, info: Self.info, isOn: $isOn, lock: lock,
+                       changed: changed)
     }
 }
