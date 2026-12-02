@@ -24,6 +24,8 @@ type Config struct {
 	SessionHosts []string
 	// Brands, when set, turns on the IDN look-alike block (C9 (1), 实验性): nil is off.
 	Brands *Brands
+	// Personal, when set, turns on the personal look-alike shield (C9 (2), 实验性, opt-in): nil is off.
+	Personal Registrable
 	// Catalog and Version: the tracker-core payload in force; nil means the built-in.
 	Catalog *trackerdata.Catalog
 	Version int
@@ -47,6 +49,7 @@ type Shield struct {
 	slots  nameSlots
 	report report
 	look   lookalikeScratch
+	mine   personal
 
 	fault  atomic.Bool
 	closed atomic.Bool
@@ -76,6 +79,7 @@ type resolverSlot struct{ r Resolver }
 // New starts a shield.
 func New(config Config) *Shield {
 	s := &Shield{config: config, start: time.Now(), seed: maphash.MakeSeed(), ready: make(chan struct{}, 1)}
+	s.mine.seed = maphash.MakeSeed()
 	s.clock = func() uint32 { return uint32(time.Since(s.start).Milliseconds()) }
 	catalog, version := config.Catalog, config.Version
 	if catalog == nil {
@@ -133,11 +137,19 @@ func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata
 // decideName is Decide plus the look-alike check (C9 (1), when on): an unlisted name that looks like a brand on a
 // domain the brand does not own is Blocked, category lookalike, service 0; a pause still passes it.
 func (s *Shield) decideName(name []byte) (Decision, uint16, trackerdata.Category) {
-	decision, service, category := s.decideMatch(s.set.Load().lookup(name), false)
-	if decision != Passed || s.config.Brands == nil {
+	m := s.set.Load().lookup(name)
+	decision, service, category := s.decideMatch(m, false)
+	if decision != Passed || m.never {
 		return decision, service, category
 	}
-	if _, hit := s.config.Brands.lookalike(name, &s.look); !hit {
+	hit := false
+	if s.config.Brands != nil {
+		_, hit = s.config.Brands.lookalike(name, &s.look)
+	}
+	if !hit && s.config.Personal != nil {
+		hit = s.mine.observe(name, s.config.Personal, s.now())
+	}
+	if !hit {
 		return decision, service, category
 	}
 	if !s.config.Strict && s.now() < s.pauseUntil.Load() {
@@ -226,6 +238,7 @@ func (s *Shield) Clear() {
 	s.suspect.n.Store(0)
 	s.suspect.count.Store(0)
 	s.mu.Unlock()
+	s.mine.clear()
 }
 
 // Stats returns the report.

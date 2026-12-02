@@ -26,6 +26,8 @@ or the QR code.
 - `mode`: `strict` = 高安全模式 (no pause, remembered 放行 ignored, only `session` 放行 applies).
 - `dnsInPlace`: only honoured in `standard` (v1 mechanism A: port-53 queries for listed names answered NODATA).
 - `cname`: ignored in `strict`. Set it where the in-place layer serves (标准).
+- `personalLookalike` (optional, default false): 「个人仿冒防护（实验性）」 on 实验性功能. Copy: 「记住 24 小时内访问过的网站
+  （只保留截短的散列），拦截看起来与它们一样的国际化域名。内存里的散列无法列出你访问过的网站，但可以用来核对一个猜测的网址。」
 - `sessionHosts`: ≤ 64; the relay host(s), the profile's DoH host, the module source and the speed-test host. They are
   never blocked even if a catalogue update listed them.
 
@@ -57,7 +59,17 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 - ⓘ limits text: 「次数是被重置的连接和被拒绝的查询的次数：应用重试会多计，系统缓存会少计；它不是“被阻止的追踪器数量”，零次也不代表没有追踪。」
 - 设置 › 隐私与流量: one `PanelToggleRow` 「追踪器拦截」 (staged VPN edit through the SaveBar; pause and 放行 apply live).
 
-## 4. Not run here (device gates)
+## 4. Experimental rows (实验性功能), all off by default
+
+| Row | Go | Copy |
+|---|---|---|
+| 个人仿冒防护 | `personalLookalike` in `NewShield` | above |
+| 拦截高置信度未列名追踪 | lands when the tracker.cvnn scorer (tlab/shape) lands; never in 高安全模式 | 「模型打分并有流量特征佐证时，从同一名称的下一次连接起拦截；每个名称会有一次上报通过。」 |
+| 仿冒域名防护 | lands with N4's brand list | 「用 Unicode 标准的易混淆字符表比对国际化域名与银行、支付、政府及常用服务的名称。」 |
+
+Report: `categories.lookalike` (仿冒域名 N 次, never the brand), `categories.suspect`, and `suspect` (疑似未列名追踪, a count).
+
+## 5. Not run here (device gates)
 
 G1 (blocked answer and iOS retry outside the tunnel), G3 (apps fail fast on RST/ICMP), G4 (memory with every EXP
 on), G7 (control over the 统计中转), G8 (owner's sign-in, payment and Chinese apps with the list), G14 (log silence).

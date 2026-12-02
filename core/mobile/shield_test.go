@@ -246,3 +246,14 @@ func TestShieldAnswerRewrittenForBypass(t *testing.T) {
 		t.Fatalf("replacement answer from %v, want the layer's resolver", src)
 	}
 }
+
+func TestRegistrableStart(t *testing.T) {
+	for name, want := range map[string]int{"www.example.co.uk": 4, "example.com": 0, "co.uk": -1, "a.b.example.org": 4} {
+		if got := registrableStart([]byte(name)); got != want {
+			t.Errorf("%s: %d, want %d", name, got, want)
+		}
+	}
+	if registrableStart(nil) != -1 {
+		t.Error("empty name")
+	}
+}

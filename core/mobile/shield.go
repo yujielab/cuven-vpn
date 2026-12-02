@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"unsafe"
+
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/yujielab/cuven-vpn/core/shield"
 )
@@ -33,6 +36,9 @@ type shieldConfig struct {
 	CNAME bool `json:"cname"`
 	// SessionHosts are this session's own hosts (relay, DoH, module source, speed test): never blocked.
 	SessionHosts []string `json:"sessionHosts"`
+	// PersonalLookalike turns on 个人仿冒防护 (实验性, opt-in): the shield remembers hashed skeletons of the
+	// registrable domains reached for 24 h and blocks IDN look-alikes of them.
+	PersonalLookalike bool `json:"personalLookalike"`
 }
 
 var (
@@ -59,12 +65,17 @@ func NewShield(configJSON string) (*Shield, error) {
 	}
 	strict := config.Mode == "strict"
 	catalog, version := shield.CurrentCatalog()
+	var personal shield.Registrable
+	if config.PersonalLookalike {
+		personal = registrableStart
+	}
 	return &Shield{
 		s: shield.New(shield.Config{
 			Strict:       strict,
 			DNSInPlace:   config.DNSInPlace && config.Mode == "standard",
 			CNAME:        config.CNAME && !strict,
 			SessionHosts: config.SessionHosts,
+			Personal:     personal,
 			Catalog:      catalog,
 			Version:      version,
 		}),
@@ -95,6 +106,19 @@ func (b *Bypass) SetShield(s *Shield) {
 		return
 	}
 	b.director.SetFilter(shieldFilter{s.s})
+}
+
+// registrableStart is the shield's Registrable from the public suffix list (eTLD+1). The name is viewed as a string
+// in place, never copied: the shield keeps names only in its fixed slots (DESIGN13 §3.11).
+func registrableStart(name []byte) int {
+	if len(name) == 0 {
+		return -1
+	}
+	domain, err := publicsuffix.EffectiveTLDPlusOne(unsafe.String(&name[0], len(name)))
+	if err != nil {
+		return -1
+	}
+	return len(name) - len(domain)
 }
 
 // shieldFilter adapts the shield to the Director's Filter. The Director hands names as strings (it parses DNS with
