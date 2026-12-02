@@ -14,7 +14,7 @@ or the QR code.
 | always while running | a reader loop `shield.readBatch()` → `packetFlow.writePackets` | mirrors `readFromBypass`; returns an error once closed |
 | provider message / 统计中转 | `shield.statsJSON()` into `TunnelStatsSnapshot.privacy` | counts and catalogue service ids only (D-09) |
 | provider message only | `shield.recentJSON()` | D-12 ring: ≤ 32 blocks, ≤ 10 min; never over the 统计中转 |
-| app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear}`; higher `rev` wins |
+| app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear, allowExperimental}`; higher `rev` wins; `allowExperimental` 放行s the experimental blocks (仿冒域名, 未列名追踪) for this connection, also in 高安全模式 |
 | `stopTunnel` | `engine.setShield(nil)`, `bypass.setShield(nil)`, `shield.close()` | wipes counters and session sets |
 
 `configJSON`:
