@@ -11,5 +11,7 @@
   is 8 bytes (Chromium's is empty; needs WP-HOP's demultiplexing) and max_idle_timeout stays Cuven's dead-path
   value. Its first flight is a chaos plan drawn per connection from ranges read off the captured Initials (2–3 packets of
   1250 B, 3–10 CRYPTO pieces, 1–6 PINGs and 1–4 PADDING runs per packet); the ranges come from a handful of
-  connections, not a measured distribution. Record sizing, the HTTP/2 first
-  flight and carrier timing are not matched yet and keep today's values. Experimental: the built-in is unchanged.
+  connections, not a measured distribution. Record sizing is measured: uploading 400 kB over HTTP/2, Chromium 158
+  wrote full 16 KiB records (16401 bytes with header and tag) from the first bulk record on, so the persona turns
+  Go's ramp off. The HTTP/2 first flight and carrier timing are not captured and keep today's values.
+  Experimental: the built-in is unchanged.
