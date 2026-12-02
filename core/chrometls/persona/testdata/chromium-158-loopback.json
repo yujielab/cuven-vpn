@@ -219,7 +219,7 @@
   "shuffle": "chrome"
  },
  "record": {
-  "dynamicSizing": true
+  "dynamicSizing": false
  },
  "transport": {
   "order": [
