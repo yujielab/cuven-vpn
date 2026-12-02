@@ -34,7 +34,18 @@ func TestBuildConfusables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := skeleton(table, "раураӏ"); got != "paypal" {
+	// Built from the parsed table at test time: replacing letters of a fictional word with their mapped sources
+	// gives back the word.
+	fictional := []rune("plaply")
+	for i, r := range fictional {
+		for source, target := range table {
+			if len(target) == 1 && target[0] == r {
+				fictional[i] = source
+				break
+			}
+		}
+	}
+	if got := skeleton(table, string(fictional)); got != "plaply" {
 		t.Fatalf("skeleton %q", got)
 	}
 	if !strings.Contains(string(out), "Unicode 18.0.0") || !strings.Contains(string(out), "2474\t0028 0031 0029\n") {
@@ -90,9 +101,27 @@ func TestCommittedSkeletonTable(t *testing.T) {
 	if checked < 20 {
 		t.Fatalf("checked %d entries", checked)
 	}
-	for spoof, want := range map[string]string{"аррӏе": "apple", "ɡооɡӏе": "google", "аӏіраy": "alipay"} {
-		if got := skeleton(table, spoof); got != want {
-			t.Errorf("skeleton(%q) = %q, want %q", spoof, got, want)
+	// Property: every mapping whose prototype is one ASCII letter or digit gives that prototype, and the skeleton is
+	// idempotent; most lowercase ASCII letters have single-code-point sources.
+	covered := map[rune]bool{}
+	for source, target := range table {
+		if len(target) == 1 && target[0] < 0x80 && (target[0] >= 'a' && target[0] <= 'z' || target[0] >= '0' && target[0] <= '9') {
+			if got := skeleton(table, string(source)); got != string(target) {
+				t.Errorf("%04X: skeleton %q, want %q", source, got, string(target))
+			}
+			covered[target[0]] = true
 		}
+	}
+	letters := 0
+	for c := 'a'; c <= 'z'; c++ {
+		if covered[c] {
+			letters++
+		}
+	}
+	if letters < 20 {
+		t.Errorf("only %d ASCII letters have single-code-point sources", letters)
+	}
+	if word := "examplebrand"; skeleton(table, word) != skeleton(table, skeleton(table, word)) {
+		t.Error("skeleton is not idempotent")
 	}
 }

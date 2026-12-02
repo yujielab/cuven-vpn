@@ -75,3 +75,11 @@ against built-in v1; the reconstructed package is still verified against the sig
 download (an index entry naming a delta file) is not built: it needs an `IndexEntry` field (decide track) and the
 app's updater; DESIGN13's "signed delta" is met indirectly — the delta's own digest is unsigned, but the rebuilt
 package must match the signed index entry, so a bad delta can only fall back to the built-in.
+
+## N4 status notes
+
+- **N4 generators: not built** (lead decision 2026-12-02). The six existing generators of `cmd/cuven-exempt-train`
+  and the eval5 corpora suffice for U2's evaluation.
+- Look-alike checks are tested as algorithms (UTS #39 table properties built at test time, fictional names only).
+- `core/exempt/clean/data/uts39/skeleton.txt` is a tool-derived compact table (`cuven-exempt-train -confusables`),
+  not the Unicode file; Unicode License v3, notice in the data-source ledger (pending until N6 loads it).
