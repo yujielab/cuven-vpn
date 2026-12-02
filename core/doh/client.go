@@ -187,9 +187,13 @@ func (c *Client) Stats() Stats {
 // Exchange sends query and returns the answer, appended to buf[:0] (see Session.Exchange). It retries once on a fresh
 // connection when the connection ended before answering.
 func (c *Client) Exchange(ctx context.Context, query, buf []byte) ([]byte, error) {
+	c.stats.exchanges.Add(1)
+	return c.exchange(ctx, query, buf)
+}
+
+func (c *Client) exchange(ctx context.Context, query, buf []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	c.stats.exchanges.Add(1)
 	for attempt := 0; ; attempt++ {
 		s, err := c.sessionFor(ctx)
 		if err != nil {
@@ -212,6 +216,46 @@ func (c *Client) Exchange(ctx context.Context, query, buf []byte) ([]byte, error
 		}
 		return answer, nil
 	}
+}
+
+// ExchangeAsync is Exchange without a waiting goroutine: done receives the answer (appended to buf[:0]) or the error
+// exactly once, later, and must not block; query and buf stay the caller's only after done ran. With a connection
+// open and a stream free, the exchange costs no goroutine at all (64 queries in flight cost their buffers only);
+// otherwise, and for the one retry on a fresh connection, it runs on a goroutine of its own.
+func (c *Client) ExchangeAsync(query, buf []byte, done func(answer []byte, err error)) {
+	c.stats.exchanges.Add(1)
+	if s := c.ready(); s != nil {
+		err := s.Start(query, buf, c.timeout, func(answer []byte, err error) {
+			switch {
+			case errors.Is(err, ErrSessionClosed):
+				c.drop(s)
+				c.stats.retries.Add(1)
+				go func() { done(c.exchange(context.Background(), query, buf)) }()
+				return
+			case err != nil:
+				c.stats.failures.Add(1)
+				if errors.Is(err, context.DeadlineExceeded) {
+					c.drop(s)
+				}
+			}
+			done(answer, err)
+		})
+		if err == nil {
+			return
+		}
+	}
+	go func() { done(c.exchange(context.Background(), query, buf)) }()
+}
+
+// ready returns the open session if it can take a query now, without dialing or waiting.
+func (c *Client) ready() *Session {
+	c.mu.Lock()
+	s := c.session
+	c.mu.Unlock()
+	if s != nil && s.Usable() && time.Since(s.LastUse()) < IdleAfter {
+		return s
+	}
+	return nil
 }
 
 // sessionFor returns a usable session, dialing one if needed. Only one dial runs at a time; others wait for it.
@@ -355,9 +399,4 @@ func (c *Client) Close() {
 }
 
 // Warm reports whether a usable connection is open, so an exchange now needs no handshake (RS1's warm figures).
-func (c *Client) Warm() bool {
-	c.mu.Lock()
-	s := c.session
-	c.mu.Unlock()
-	return s != nil && s.Usable() && time.Since(s.LastUse()) < IdleAfter
-}
+func (c *Client) Warm() bool { return c.ready() != nil }

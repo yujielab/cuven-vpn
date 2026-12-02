@@ -1,0 +1,583 @@
+package mobile
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/doh/dohtest"
+	"github.com/yujielab/cuven-vpn/core/resolver"
+	"github.com/yujielab/cuven-vpn/core/tunnel/tunneltest"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+var (
+	resR4      = netip.MustParseAddr("198.19.255.53")
+	resR6      = netip.MustParseAddr("fd00:7::53")
+	dohServer  = netip.MustParseAddr("192.0.2.1")
+	plainDNS   = netip.MustParseAddr("192.0.2.53")
+	deviceAddr = tunneltest.Local4
+)
+
+// peerTunnel is the engine's tunnel in these tests: what the engine writes goes to a gVisor peer standing for the
+// relay and the internet (the DoH and plain DNS servers live there), and the peer's packets come back as the
+// tunnel's inbound packets. Every written packet is recorded, for the egress checks.
+type peerTunnel struct {
+	peer    *tunneltest.Peer
+	mu      sync.Mutex
+	written [][]byte
+	fail    atomic.Bool
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (p *peerTunnel) WritePacket(packet []byte) error {
+	p.mu.Lock()
+	p.written = append(p.written, append([]byte(nil), packet...))
+	p.mu.Unlock()
+	if p.fail.Load() {
+		return errors.New("tunnel queue full")
+	}
+	p.peer.Inject(packet)
+	return nil
+}
+
+func (p *peerTunnel) ReadPacket(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-p.closed:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if packet := p.peer.ReadPacket(ctx); packet != nil {
+		return packet, nil
+	}
+	return nil, io.EOF
+}
+
+func (*peerTunnel) TryReadPacket() []byte { return nil }
+func (p *peerTunnel) Close() error {
+	p.once.Do(func() { close(p.closed) })
+	return nil
+}
+
+func (p *peerTunnel) packets() [][]byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([][]byte(nil), p.written...)
+}
+
+// answerA answers an A query with 93.184.216.34, anything else with no data.
+func answerA(query []byte) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(query)
+	if err != nil {
+		return nil
+	}
+	q, err := p.Question()
+	if err != nil {
+		return nil
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionDesired: true, RecursionAvailable: true})
+	_ = b.StartQuestions()
+	_ = b.Question(q)
+	_ = b.StartAnswers()
+	if q.Type == dnsmessage.TypeA {
+		_ = b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: [4]byte{93, 184, 216, 34}})
+	}
+	msg, _ := b.Finish()
+	return msg
+}
+
+func dnsQuery(t testing.TB, id uint16, name string) []byte {
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true})
+	_ = b.StartQuestions()
+	if err := b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
+		t.Fatal(err)
+	}
+	msg, _ := b.Finish()
+	return msg
+}
+
+// resolverRig is one tunnel session with the resolver serving: an engine on a peer tunnel, the resolver attached,
+// the engine's ReadBatch pumped (its device-bound packets counted) and the resolver's answers collected.
+type resolverRig struct {
+	t       *testing.T
+	engine  *Engine
+	tun     *peerTunnel
+	res     *Resolver
+	doh     *dohtest.Server
+	plain   *atomic.Int64
+	answers chan []byte
+	device  atomic.Int64 // packets the engine delivered to the device
+}
+
+func modePolicy(mode string) packetPolicy {
+	switch mode {
+	case "high":
+		return packetPolicy{blockLAN: true, blockPlainDNS: true, filterInbound: true}
+	case "smart":
+		return packetPolicy{blockLAN: true}
+	}
+	return packetPolicy{}
+}
+
+func newResolverRig(t *testing.T, mode string, attach bool) *resolverRig {
+	t.Helper()
+	pool, _ := dohtest.Cert(t)
+	saved := resolverRootCAs
+	resolverRootCAs = pool
+	t.Cleanup(func() { resolverRootCAs = saved })
+
+	peer := tunneltest.NewPeer(t, dohServer, plainDNS)
+	rig := &resolverRig{t: t, tun: &peerTunnel{peer: peer, closed: make(chan struct{})}, answers: make(chan []byte, 64)}
+	rig.doh = dohtest.Serve(t, peer, dohServer, answerA)
+	rig.plain = dohtest.ServePlain(t, peer, plainDNS, answerA)
+
+	config := fmt.Sprintf(`{"stage":"serve","mode":%q,"doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],`+
+		`"plain":"192.0.2.53","r4":"198.19.255.53","r6":"fd00:7::53","local4":"10.7.0.2","local6":"fd00:7::2","mtu":1280}`, mode)
+	res, err := NewResolver(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.res = res
+	t.Cleanup(res.Close)
+	rig.engine = NewEngine()
+	if err := rig.engine.SetResolverAddresses(resR4.String(), resR6.String()); err != nil {
+		t.Fatal(err)
+	}
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return rig.tun, nil, nil }
+	if err := rig.engine.start(1280, modePolicy(mode), open); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rig.engine.Stop)
+	if attach {
+		res.Attach(rig.engine)
+	}
+	go func() {
+		for {
+			batch, err := rig.engine.ReadBatch()
+			if err != nil {
+				return
+			}
+			for len(batch) >= 2 {
+				n := int(binary.BigEndian.Uint16(batch))
+				batch = batch[2+n:]
+				rig.device.Add(1)
+			}
+		}
+	}()
+	go func() {
+		for {
+			batch, err := res.ReadBatch()
+			if err != nil {
+				return
+			}
+			for len(batch) >= 2 {
+				n := int(binary.BigEndian.Uint16(batch))
+				rig.answers <- append([]byte(nil), batch[2:2+n]...)
+				batch = batch[2+n:]
+			}
+		}
+	}()
+	return rig
+}
+
+// ask sends a query from the device to dst:53 through WriteBatch and returns the DNS answer, or nil after wait.
+func (rig *resolverRig) ask(dst netip.Addr, id uint16, wait time.Duration) []byte {
+	src := netip.AddrPortFrom(deviceAddr, 50000+id)
+	if dst.Is6() {
+		src = netip.AddrPortFrom(tunneltest.Local6, 50000+id)
+	}
+	packet := appendTestUDP(src, netip.AddrPortFrom(dst, 53), dnsQuery(rig.t, id, "www.example.com."))
+	_ = rig.engine.WriteBatch(encodeTestBatch(packet))
+	select {
+	case a := <-rig.answers:
+		var p dnsmessage.Parser
+		h, err := p.Start(a[udpPayloadOffset(a):])
+		if err != nil || h.ID != id {
+			rig.t.Fatalf("answer %x", a)
+		}
+		return a[udpPayloadOffset(a):]
+	case <-time.After(wait):
+		return nil
+	}
+}
+
+func udpPayloadOffset(packet []byte) int {
+	if packet[0]>>4 == 4 {
+		return int(packet[0]&0x0f)*4 + 8
+	}
+	return 48
+}
+
+func appendTestUDP(src, dst netip.AddrPort, payload []byte) []byte {
+	length := 8 + len(payload)
+	var b []byte
+	if src.Addr().Is4() {
+		b = []byte{0x45, 0, byte((20 + length) >> 8), byte(20 + length), 0, 0, 0x40, 0, 64, 17, 0, 0}
+		b = append(b, src.Addr().AsSlice()...)
+		b = append(b, dst.Addr().AsSlice()...)
+	} else {
+		b = []byte{0x60, 0, 0, 0, byte(length >> 8), byte(length), 17, 64}
+		b = append(b, src.Addr().AsSlice()...)
+		b = append(b, dst.Addr().AsSlice()...)
+	}
+	ipLen := len(b)
+	b = binary.BigEndian.AppendUint16(b, src.Port())
+	b = binary.BigEndian.AppendUint16(b, dst.Port())
+	b = binary.BigEndian.AppendUint16(b, uint16(length))
+	b = append(b, 0, 0)
+	b = append(b, payload...)
+	if src.Addr().Is4() {
+		binary.BigEndian.PutUint16(b[10:], onesComplement(0, b[:20]))
+	}
+	sum := uint32(17 + length)
+	sum = sumWords(sum, src.Addr().AsSlice())
+	sum = sumWords(sum, dst.Addr().AsSlice())
+	binary.BigEndian.PutUint16(b[ipLen+6:], onesComplement(sum, b[ipLen:]))
+	return b
+}
+
+func sumWords(sum uint32, b []byte) uint32 {
+	for i := 0; i+1 < len(b); i += 2 {
+		sum += uint32(b[i])<<8 | uint32(b[i+1])
+	}
+	if len(b)%2 == 1 {
+		sum += uint32(b[len(b)-1]) << 8
+	}
+	return sum
+}
+
+func onesComplement(sum uint32, b []byte) uint16 {
+	sum = sumWords(sum, b)
+	for sum>>16 != 0 {
+		sum = sum&0xffff + sum>>16
+	}
+	return ^uint16(sum)
+}
+
+// egress checks what reached the tunnel: no packet to r4 or r6 (also as ::ffff:r4), and in the strict modes no
+// packet of the resolver's own to port 53 or 853. It returns how many packets went to the DoH server's port 443.
+func (rig *resolverRig) egress(strict bool) (doh int) {
+	rig.t.Helper()
+	for _, packet := range rig.tun.packets() {
+		var dst netip.Addr
+		var proto byte
+		var transport []byte
+		switch packet[0] >> 4 {
+		case 4:
+			dst, proto, transport = netip.AddrFrom4([4]byte(packet[16:20])), packet[9], packet[int(packet[0]&0x0f)*4:]
+		case 6:
+			dst, proto, transport = netip.AddrFrom16([16]byte(packet[24:40])).Unmap(), packet[6], packet[40:]
+		}
+		if dst == resR4 || dst == resR6 {
+			rig.t.Fatalf("a packet to the resolver's address %s entered the tunnel", dst)
+		}
+		if (proto != 6 && proto != 17) || len(transport) < 4 {
+			continue
+		}
+		srcPort, dstPort := binary.BigEndian.Uint16(transport), binary.BigEndian.Uint16(transport[2:])
+		fromStack := srcPort >= 20000 && srcPort < 21000
+		if strict && fromStack && (dstPort == 53 || dstPort == 853) {
+			rig.t.Fatalf("strict mode: the resolver sent plain DNS (port %d) into the tunnel", dstPort)
+		}
+		if fromStack && dst == dohServer && dstPort == 443 {
+			doh++
+		}
+	}
+	return doh
+}
+
+type panicFilter struct{}
+
+func (panicFilter) Verdict([]byte) resolver.Verdict { panic("injected") }
+
+// TestNoResolverEgress is DESIGN13 I7: in every mode, and under every injected fault, no packet to the resolver's
+// addresses reaches tunnel.WritePacket, and in the strict modes the resolver sends nothing to port 53 or 853. A
+// working resolver answers over DoH inside the tunnel; 标准 alone falls back to its plain server inside the tunnel.
+func TestNoResolverEgress(t *testing.T) {
+	const wait = 3 * time.Second
+	for _, mode := range []string{"standard", "smart", "high"} {
+		strict := mode != "standard"
+		t.Run(mode, func(t *testing.T) {
+			t.Run("working", func(t *testing.T) {
+				rig := newResolverRig(t, mode, true)
+				for i, dst := range []netip.Addr{resR4, resR6} {
+					a := rig.ask(dst, uint16(1+i), wait)
+					if a == nil {
+						t.Fatalf("no answer to %s", dst)
+					}
+					var m dnsmessage.Message
+					if err := m.Unpack(a); err != nil || len(m.Answers) != 1 {
+						t.Fatalf("answer %+v %v", m, err)
+					}
+				}
+				if rig.egress(strict) == 0 {
+					t.Fatal("no DoH packet went into the tunnel")
+				}
+				if rig.plain.Load() != 0 {
+					t.Fatal("the plain server was asked although DoH worked")
+				}
+				if rig.device.Load() != 0 {
+					t.Fatalf("%d of the DoH server's packets reached the device", rig.device.Load())
+				}
+			})
+			t.Run("DoH down", func(t *testing.T) {
+				rig := newResolverRig(t, mode, true)
+				rig.doh.Close()
+				a := rig.ask(resR4, 3, wait)
+				if strict && a != nil {
+					t.Fatal("strict mode answered without DoH")
+				}
+				if !strict && (a == nil || rig.plain.Load() == 0) {
+					t.Fatal("标准 did not fall back to its plain server inside the tunnel")
+				}
+				rig.egress(strict)
+			})
+			t.Run("TLS error", func(t *testing.T) {
+				rig := newResolverRig(t, mode, false)
+				resolverRootCAs = nil // the test CA is not trusted: every handshake fails
+				res, err := NewResolver(fmt.Sprintf(`{"stage":"serve","mode":%q,"doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"plain":"192.0.2.53","r4":"198.19.255.53","local4":"10.7.0.2"}`, mode))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Close()
+				rig.res.Close()
+				rig.res = res
+				res.Attach(rig.engine)
+				go func() {
+					for {
+						batch, err := res.ReadBatch()
+						if err != nil {
+							return
+						}
+						rig.answers <- batch[2:]
+					}
+				}()
+				a := rig.ask(resR4, 4, wait)
+				if strict != (a == nil) {
+					t.Fatalf("answer %x in mode %s with a failing TLS handshake", a, mode)
+				}
+				rig.egress(strict)
+			})
+			t.Run("injected panic", func(t *testing.T) {
+				rig := newResolverRig(t, mode, true)
+				rig.res.res.SetFilter(panicFilter{})
+				if a := rig.ask(resR4, 5, 300*time.Millisecond); a != nil {
+					t.Fatal("answered through a panic")
+				}
+				var stats resolverStats
+				if err := json.Unmarshal([]byte(rig.res.StatsJSON()), &stats); err != nil || !stats.Fault {
+					t.Fatalf("fault not reported: %s", rig.res.StatsJSON())
+				}
+				rig.res.res.SetFilter(nil)
+				if a := rig.ask(resR4, 6, 300*time.Millisecond); a != nil {
+					t.Fatal("a faulted resolver answered")
+				}
+				rig.egress(strict)
+			})
+			t.Run("missed attach", func(t *testing.T) {
+				rig := newResolverRig(t, mode, false)
+				if a := rig.ask(resR4, 7, 300*time.Millisecond); a != nil {
+					t.Fatal("answered without a resolver on the path")
+				}
+				rig.egress(strict)
+			})
+			t.Run("engine detached", func(t *testing.T) {
+				rig := newResolverRig(t, mode, true)
+				rig.res.Detach()
+				rig.ask(resR6, 8, 300*time.Millisecond)
+				rig.egress(strict)
+			})
+			t.Run("stack full", func(t *testing.T) {
+				rig := newResolverRig(t, mode, true)
+				rig.tun.fail.Store(true) // every write into the tunnel fails
+				for i := range 80 {
+					_ = rig.engine.WriteBatch(encodeTestBatch(appendTestUDP(netip.AddrPortFrom(deviceAddr, uint16(40000+i)),
+						netip.AddrPortFrom(resR4, 53), dnsQuery(t, uint16(i), "www.example.com."))))
+				}
+				time.Sleep(200 * time.Millisecond)
+				rig.egress(strict)
+			})
+		})
+	}
+}
+
+// TestResolverExemptionsRS3: with 例外网络, the exemption layer's non-exempt queries (UDP and TCP) are answered by the
+// core resolver over DoH inside the tunnel, from the exemption resolver's address; nothing is forwarded in plain.
+func TestResolverExemptionsRS3(t *testing.T) {
+	rig := newResolverRig(t, "smart", false)
+	const exemptResolver = "198.19.255.9"
+	res, err := NewResolver(`{"stage":"serve","mode":"smart","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],` +
+		`"r4":"198.19.255.53","exempt":"` + exemptResolver + `","local4":"10.7.0.2","mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	rig.res.Close()
+	rig.res = res
+	go func() {
+		for {
+			batch, err := res.ReadBatch()
+			if err != nil {
+				return
+			}
+			for len(batch) >= 2 {
+				n := int(binary.BigEndian.Uint16(batch))
+				rig.answers <- append([]byte(nil), batch[2:2+n]...)
+				batch = batch[2+n:]
+			}
+		}
+	}()
+	bypass, err := NewBypass(`{"resolver":"` + exemptResolver + `","upstream":["192.0.2.53"],"ipv4":true,"mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bypass.Close()
+	bypass.Attach(rig.engine)
+	res.Attach(rig.engine)
+	res.AttachExemptions(bypass)
+
+	query := appendTestUDP(netip.AddrPortFrom(deviceAddr, 51111), netip.AddrPortFrom(netip.MustParseAddr(exemptResolver), 53), dnsQuery(t, 77, "www.example.com."))
+	if err := bypass.WriteBatch(encodeTestBatch(query)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case a := <-rig.answers:
+		if got := netip.AddrFrom4([4]byte(a[12:16])); got.String() != exemptResolver {
+			t.Fatalf("answer from %s", got)
+		}
+		var m dnsmessage.Message
+		if err := m.Unpack(a[udpPayloadOffset(a):]); err != nil || m.Header.ID != 77 || len(m.Answers) != 1 {
+			t.Fatalf("answer %+v %v", m, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no answer through the exemption layer")
+	}
+	if rig.plain.Load() != 0 {
+		t.Fatal("a query went to the plain server")
+	}
+	if rig.egress(true) == 0 {
+		t.Fatal("no DoH packet")
+	}
+	// Detached from the exemption layer, the plain forward returns (today's behaviour).
+	res.AttachExemptions(nil)
+	if err := bypass.WriteBatch(encodeTestBatch(query)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for rig.plain.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rig.plain.Load() == 0 {
+		t.Fatal("the plain forward did not return after AttachExemptions(nil)")
+	}
+}
+
+// TestResolverShadowStage: RS1 in 标准 changes nothing on the path: the system's plain query still goes to its server
+// inside the tunnel and its answer to the device; the same question asked over DoH is compared.
+func TestResolverShadowStage(t *testing.T) {
+	pool, _ := dohtest.Cert(t)
+	saved := resolverRootCAs
+	resolverRootCAs = pool
+	defer func() { resolverRootCAs = saved }()
+	peer := tunneltest.NewPeer(t, dohServer, plainDNS)
+	tun := &peerTunnel{peer: peer, closed: make(chan struct{})}
+	dohtest.Serve(t, peer, dohServer, answerA)
+	plain := dohtest.ServePlain(t, peer, plainDNS, answerA)
+	res, err := NewResolver(`{"stage":"shadow","mode":"standard","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	engine := NewEngine()
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+	if err := engine.start(1280, packetPolicy{}, open); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Stop()
+	res.Attach(engine)
+	delivered := make(chan []byte, 16)
+	go func() {
+		for {
+			batch, err := engine.ReadBatch()
+			if err != nil {
+				return
+			}
+			delivered <- batch
+		}
+	}()
+	q := appendTestUDP(netip.AddrPortFrom(deviceAddr, 52222), netip.AddrPortFrom(plainDNS, 53), dnsQuery(t, 9, "www.example.com."))
+	if err := engine.WriteBatch(encodeTestBatch(q)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-delivered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the system's own answer did not reach the device (plain %d, written %d)", plain.Load(), len(tun.packets()))
+	}
+	if plain.Load() != 1 {
+		t.Fatal("the plain query did not reach its server")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var stats resolverStats
+	for time.Now().Before(deadline) {
+		_ = json.Unmarshal([]byte(res.StatsJSON()), &stats)
+		if stats.Shadow != nil && stats.Shadow.Compared == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if stats.Shadow == nil || stats.Shadow.Compared != 1 || stats.Shadow.Agreed != 1 || stats.DNSPath != "" {
+		t.Fatalf("shadow stats %s", res.StatsJSON())
+	}
+	// The shadow stage refuses the strict modes: it would ask nothing but there is nothing to compare.
+	if _, err := NewResolver(`{"stage":"shadow","mode":"high","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`); err == nil {
+		t.Fatal("shadow accepted in 高安全模式")
+	}
+}
+
+func TestNewResolverRefuses(t *testing.T) {
+	for name, config := range map[string]string{
+		"not JSON":            `x`,
+		"no stage":            `{"mode":"standard","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`,
+		"bad mode":            `{"stage":"serve","mode":"x","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`,
+		"no local address":    `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53"}`,
+		"strict without DoH":  `{"stage":"serve","mode":"high","plain":"192.0.2.53","r4":"198.19.255.53","local4":"10.7.0.2"}`,
+		"r4 not IPv4":         `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"fd00::1","local4":"10.7.0.2"}`,
+		"exempt outside pool": `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","exempt":"10.0.0.1","local4":"10.7.0.2"}`,
+		"no served address":   `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`,
+		"http URL":            `{"stage":"serve","mode":"smart","doh":"http://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`,
+	} {
+		if r, err := NewResolver(config); err == nil {
+			r.Close()
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// 标准 with a custom plain server and no DoH serves core-plain.
+	r, err := NewResolver(`{"stage":"serve","mode":"standard","plain":"192.0.2.53","r4":"198.19.255.53","local4":"10.7.0.2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if !json.Valid([]byte(r.StatsJSON())) || !containsPath(r.StatsJSON(), "core-plain") {
+		t.Fatalf("stats %s", r.StatsJSON())
+	}
+}
+
+func containsPath(stats, path string) bool {
+	var s resolverStats
+	return json.Unmarshal([]byte(stats), &s) == nil && s.DNSPath == path
+}

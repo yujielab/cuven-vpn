@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"sync"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 

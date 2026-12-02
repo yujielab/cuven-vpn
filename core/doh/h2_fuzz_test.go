@@ -35,8 +35,33 @@ func scripted(t testing.TB, script []byte, timeout time.Duration) (int, error) {
 // scriptedHold keeps the server's side open for hold after the script.
 func scriptedHold(t testing.TB, script []byte, hold, timeout time.Duration) (int, error) {
 	client, server := net.Pipe()
-	go func() { _, _ = io.Copy(io.Discard, server) }()
+	requested := make(chan struct{})
 	go func() {
+		// Read the preface and frames until the request's HEADERS, then discard the rest.
+		preface := make([]byte, len(clientPreface))
+		if _, err := io.ReadFull(server, preface); err != nil {
+			close(requested)
+			return
+		}
+		var head [frameHeaderLen]byte
+		for {
+			if _, err := io.ReadFull(server, head[:]); err != nil {
+				close(requested)
+				return
+			}
+			if _, err := io.CopyN(io.Discard, server, int64(head[0])<<16|int64(head[1])<<8|int64(head[2])); err != nil {
+				close(requested)
+				return
+			}
+			if head[3] == frameHeaders {
+				break
+			}
+		}
+		close(requested)
+		_, _ = io.Copy(io.Discard, server)
+	}()
+	go func() {
+		<-requested
 		_, _ = server.Write(script)
 		time.Sleep(hold)
 		_ = server.Close()

@@ -94,9 +94,17 @@ type stream struct {
 	endOnHeaders bool
 	// sendWindow is the stream's flow-control credit for the request body.
 	sendWindow int64
-	done       chan error // buffered 1; receives once
-	finished   bool
-	released   bool // its slot of the concurrency limit was returned
+	// body is the request body, sent by the writer.
+	body []byte
+	// done receives the result once, never under the session's lock.
+	done     func(out []byte, err error)
+	err      error
+	finished bool
+	released bool // its slot of the concurrency limit was returned
+	timer    *time.Timer
+	// sending: the writer is reading body; a stream finished meanwhile is delivered (deferred) once it stops, so
+	// done never runs while the session still reads the caller's bytes.
+	sending, deferred bool
 }
 
 // Session is one HTTP/2 connection carrying DNS exchanges. Its methods are safe for concurrent use.
@@ -124,6 +132,11 @@ type Session struct {
 	closed      bool
 	err         error
 	lastUse     time.Time
+	// queued are opened streams the writer has not sent yet; ready are finished streams whose done has not run.
+	queued map[*stream]struct{}
+	ready  []*stream
+	sendq  chan *stream
+	stop   chan struct{}
 
 	decoder *hpack.Decoder
 	cur     *stream // stream whose header block is being assembled
@@ -143,7 +156,8 @@ func NewSession(conn io.ReadWriteCloser, authority, path string) (*Session, erro
 		streams: make(map[uint32]*stream), nextID: 1,
 		peerMax: 100, peerWindow: defaultWindow, peerFrame: defaultFrameSize, connSend: defaultWindow,
 		wbuf: make([]byte, 0, frameHeaderLen+defaultFrameSize), readerr: make(chan struct{}),
-		lastUse: time.Now(),
+		lastUse: time.Now(), queued: make(map[*stream]struct{}), sendq: make(chan *stream, maxStreams),
+		stop: make(chan struct{}),
 	}
 	s.cond = sync.NewCond(&s.mu)
 	s.encoder = hpack.NewEncoder(&s.encBuf)
@@ -164,6 +178,7 @@ func NewSession(conn io.ReadWriteCloser, authority, path string) (*Session, erro
 		return nil, err
 	}
 	go s.readLoop()
+	go s.writeLoop()
 	return s, nil
 }
 
@@ -198,32 +213,53 @@ func (s *Session) Exchange(ctx context.Context, query, buf []byte) ([]byte, erro
 	if len(query) == 0 || len(query) > MaxMessage {
 		return nil, errTooLarge
 	}
-	st, err := s.open(ctx, buf[:0])
+	type result struct {
+		out []byte
+		err error
+	}
+	results := make(chan result, 1)
+	st, err := s.open(ctx, query, buf[:0], func(out []byte, err error) { results <- result{out, err} })
 	if err != nil {
 		return nil, err
 	}
-	if err := s.send(ctx, st, query); err != nil {
-		s.abandon(st, 0x8) // CANCEL
-		return nil, err
-	}
 	select {
-	case err := <-st.done:
-		s.forget(st)
-		if err != nil {
-			return nil, err
-		}
-		if st.status != 200 || !st.typeOK {
-			return nil, &StatusError{Status: st.status}
-		}
-		return st.out, nil
+	case r := <-results:
+		return r.out, r.err
 	case <-ctx.Done():
-		s.abandon(st, 0x8)
-		return nil, ctx.Err()
+		s.abandon(st, ctx.Err())
+		r := <-results
+		return r.out, r.err
 	}
 }
 
-// open allocates a stream once the peer's concurrency limit allows it.
-func (s *Session) open(ctx context.Context, out []byte) (*stream, error) {
+// errBusy: Start found no free stream at once; the caller waits in Exchange instead.
+var errBusy = errors.New("doh: no free stream")
+
+// Start sends query as one POST without waiting: done receives the answer (appended to buf[:0]) or the error exactly
+// once, later, from the session's own goroutines or a timer, never under a lock; done must not block. The exchange
+// fails with context.DeadlineExceeded after timeout. Start itself never blocks: with no free stream, or a session
+// that cannot take more, it returns an error and done is never called.
+func (s *Session) Start(query, buf []byte, timeout time.Duration, done func(out []byte, err error)) error {
+	if len(query) == 0 || len(query) > MaxMessage {
+		return errTooLarge
+	}
+	s.mu.Lock()
+	switch {
+	case s.closed || s.goAway:
+		s.mu.Unlock()
+		return ErrSessionClosed
+	case uint32(s.active) >= min(s.peerMax, maxStreams):
+		s.mu.Unlock()
+		return errBusy
+	}
+	st := s.enqueueLocked(query, buf[:0], done)
+	st.timer = time.AfterFunc(timeout, func() { s.abandon(st, context.DeadlineExceeded) })
+	s.mu.Unlock()
+	return nil
+}
+
+// open allocates a stream once the peer's concurrency limit allows it, and queues it for the writer.
+func (s *Session) open(ctx context.Context, query, out []byte, done func([]byte, error)) (*stream, error) {
 	stop := context.AfterFunc(ctx, func() {
 		s.mu.Lock()
 		s.cond.Broadcast()
@@ -239,16 +275,64 @@ func (s *Session) open(ctx context.Context, out []byte) (*stream, error) {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		case uint32(s.active) < min(s.peerMax, maxStreams):
-			s.active++
-			s.lastUse = time.Now()
-			return &stream{out: out, done: make(chan error, 1)}, nil
+			return s.enqueueLocked(query, out, done), nil
 		}
 		s.cond.Wait()
 	}
 }
 
+// enqueueLocked takes a slot and queues a new stream for the writer; the caller holds mu and checked the limit. The
+// queue holds maxStreams, at least the number of slots, so the send never blocks.
+func (s *Session) enqueueLocked(query, out []byte, done func([]byte, error)) *stream {
+	s.active++
+	s.lastUse = time.Now()
+	st := &stream{out: out, body: query, done: done}
+	s.queued[st] = struct{}{}
+	s.sendq <- st
+	return st
+}
+
+// writeLoop sends the queued requests in order: stream ids must reach the peer in increasing order, so the id is
+// taken here, by the one writer.
+func (s *Session) writeLoop() {
+	for {
+		select {
+		case <-s.stop:
+			return
+		case st := <-s.sendq:
+			s.mu.Lock()
+			delete(s.queued, st)
+			if s.closed || s.goAway || st.finished || s.nextID > maxWindow-2 {
+				if !st.finished {
+					s.complete(st, ErrSessionClosed)
+				}
+				s.mu.Unlock()
+				s.deliver()
+				continue
+			}
+			st.id, st.sendWindow = s.nextID, s.peerWindow
+			s.nextID += 2
+			s.streams[st.id] = st
+			st.sending = true
+			s.mu.Unlock()
+			err := s.send(st)
+			s.mu.Lock()
+			st.sending = false
+			if st.deferred {
+				s.ready = append(s.ready, st)
+			}
+			s.mu.Unlock()
+			if err != nil {
+				s.abandon(st, err)
+			} else {
+				s.deliver()
+			}
+		}
+	}
+}
+
 // send writes the request: HEADERS, then the body in DATA frames as the flow-control windows allow.
-func (s *Session) send(ctx context.Context, st *stream, body []byte) error {
+func (s *Session) send(st *stream) error {
 	s.writeMu.Lock()
 	s.encBuf.Reset()
 	for _, f := range [...]hpack.HeaderField{
@@ -258,7 +342,7 @@ func (s *Session) send(ctx context.Context, st *stream, body []byte) error {
 		{Name: ":path", Value: s.path},
 		{Name: "accept", Value: "application/dns-message"},
 		{Name: "content-type", Value: "application/dns-message"},
-		{Name: "content-length", Value: strconv.Itoa(len(body))},
+		{Name: "content-length", Value: strconv.Itoa(len(st.body))},
 	} {
 		if err := s.encoder.WriteField(f); err != nil {
 			s.writeMu.Unlock()
@@ -266,23 +350,6 @@ func (s *Session) send(ctx context.Context, st *stream, body []byte) error {
 		}
 	}
 	block := s.encBuf.Bytes()
-	if len(block) > defaultFrameSize {
-		s.writeMu.Unlock()
-		return errTooLarge
-	}
-	// Stream ids must reach the peer in increasing order, so the id is taken under the write lock that sends the
-	// HEADERS frame.
-	s.mu.Lock()
-	if s.closed || s.goAway || s.nextID > maxWindow-2 {
-		s.goAway = true
-		s.mu.Unlock()
-		s.writeMu.Unlock()
-		return ErrSessionClosed
-	}
-	st.id, st.sendWindow = s.nextID, s.peerWindow
-	s.nextID += 2
-	s.streams[st.id] = st
-	s.mu.Unlock()
 	s.wbuf = appendFrameHeader(s.wbuf[:0], len(block), frameHeaders, flagEndHeaders, st.id)
 	s.wbuf = append(s.wbuf, block...)
 	err := s.write(s.wbuf)
@@ -290,8 +357,9 @@ func (s *Session) send(ctx context.Context, st *stream, body []byte) error {
 	if err != nil {
 		return err
 	}
+	body := st.body
 	for len(body) > 0 {
-		n, err := s.credit(ctx, st, len(body))
+		n, err := s.credit(st, len(body))
 		if err != nil {
 			return err
 		}
@@ -313,14 +381,9 @@ func (s *Session) send(ctx context.Context, st *stream, body []byte) error {
 	return nil
 }
 
-// credit waits for send-window credit and takes up to want bytes of it, bounded by the peer's frame size.
-func (s *Session) credit(ctx context.Context, st *stream, want int) (int, error) {
-	stop := context.AfterFunc(ctx, func() {
-		s.mu.Lock()
-		s.cond.Broadcast()
-		s.mu.Unlock()
-	})
-	defer stop()
+// credit waits for send-window credit and takes up to want bytes of it, bounded by the peer's frame size. It gives
+// up when the stream finished (a timeout) or the session closed.
+func (s *Session) credit(st *stream, want int) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
@@ -328,9 +391,7 @@ func (s *Session) credit(ctx context.Context, st *stream, want int) (int, error)
 		case s.closed:
 			return 0, ErrSessionClosed
 		case st.finished:
-			return 0, errProtocol
-		case ctx.Err() != nil:
-			return 0, ctx.Err()
+			return 0, st.err
 		}
 		n := min(int64(want), st.sendWindow, s.connSend, int64(s.peerFrame))
 		if n > 0 {
@@ -351,44 +412,70 @@ func (s *Session) write(b []byte) error {
 	return nil
 }
 
-// abandon resets a stream the caller no longer waits for.
-func (s *Session) abandon(st *stream, code uint32) {
+// abandon ends a stream with err (a timeout or a cancel) and resets it if the peer has seen it.
+func (s *Session) abandon(st *stream, err error) {
 	s.mu.Lock()
-	_, live := s.streams[st.id]
-	if live {
-		delete(s.streams, st.id)
+	live := st.id != 0 && s.streams[st.id] == st
+	finished := st.finished
+	if !finished {
+		s.complete(st, err)
 	}
-	st.finished = true
-	s.release(st)
-	s.cond.Broadcast()
 	closed := s.closed
 	s.mu.Unlock()
-	if live && !closed {
+	if !finished && live && !closed {
 		s.writeMu.Lock()
 		b := appendFrameHeader(s.wbuf[:0], 4, frameRSTStream, 0, st.id)
-		s.wbuf = binary.BigEndian.AppendUint32(b, code)
+		s.wbuf = binary.BigEndian.AppendUint32(b, 0x8) // CANCEL
 		_ = s.write(s.wbuf)
 		s.writeMu.Unlock()
 	}
+	s.deliver()
 }
 
-// forget removes a finished stream.
-func (s *Session) forget(st *stream) {
-	s.mu.Lock()
-	if s.streams[st.id] == st {
+// complete finishes st with err: it leaves the stream table, returns its slot and waits in ready for deliver. The
+// caller holds mu.
+func (s *Session) complete(st *stream, err error) {
+	if st.finished {
+		return
+	}
+	st.finished, st.err = true, err
+	if st.timer != nil {
+		st.timer.Stop()
+	}
+	if st.id != 0 && s.streams[st.id] == st {
 		delete(s.streams, st.id)
 	}
-	s.release(st)
-	s.lastUse = time.Now()
-	s.cond.Broadcast()
-	s.mu.Unlock()
-}
-
-// release returns st's slot of the concurrency limit once; the caller holds mu.
-func (s *Session) release(st *stream) {
 	if !st.released {
 		st.released = true
 		s.active--
+	}
+	s.lastUse = time.Now()
+	if st.sending {
+		st.deferred = true
+	} else {
+		s.ready = append(s.ready, st)
+	}
+	s.cond.Broadcast()
+}
+
+// deliver runs done for the finished streams, outside the lock.
+func (s *Session) deliver() {
+	s.mu.Lock()
+	ready := s.ready
+	s.ready = nil
+	s.mu.Unlock()
+	for _, st := range ready {
+		err := st.err
+		if err == nil && (st.status != 200 || !st.typeOK) {
+			err = &StatusError{Status: st.status}
+		}
+		if err != nil {
+			clear(st.out)
+			st.done(nil, err)
+		} else {
+			st.done(st.out, nil)
+		}
+		st.out = nil
 	}
 }
 
@@ -399,7 +486,7 @@ func (s *Session) Close() error {
 	return nil
 }
 
-// fail ends the session with err once.
+// fail ends the session with err once: every stream, sent or queued, fails.
 func (s *Session) fail(err error) {
 	s.mu.Lock()
 	if s.closed {
@@ -407,21 +494,17 @@ func (s *Session) fail(err error) {
 		return
 	}
 	s.closed, s.err = true, err
-	for id, st := range s.streams {
-		st.finish(ErrSessionClosed)
-		delete(s.streams, id)
+	for _, st := range s.streams {
+		s.complete(st, ErrSessionClosed)
 	}
+	for st := range s.queued {
+		s.complete(st, ErrSessionClosed)
+	}
+	close(s.stop)
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	_ = s.conn.Close()
-}
-
-func (st *stream) finish(err error) {
-	if st.finished {
-		return
-	}
-	st.finished = true
-	st.done <- err
+	s.deliver()
 }
 
 // readLoop reads frames until the connection ends or the peer breaks the protocol.
@@ -447,7 +530,9 @@ func (s *Session) readLoop() {
 			s.fail(ErrSessionClosed)
 			return
 		}
-		if err := s.handle(typ, flags, id, p); err != nil {
+		err := s.handle(typ, flags, id, p)
+		s.deliver()
+		if err != nil {
 			s.protocolError(0x1) // PROTOCOL_ERROR
 			return
 		}
@@ -487,7 +572,7 @@ func (s *Session) handle(typ, flags byte, id uint32, p []byte) error {
 		}
 		s.mu.Lock()
 		if st := s.streams[id]; st != nil {
-			st.finish(fmt.Errorf("doh: stream reset (%d)", binary.BigEndian.Uint32(p)))
+			s.complete(st, fmt.Errorf("doh: stream reset (%d)", binary.BigEndian.Uint32(p)))
 		}
 		s.mu.Unlock()
 		return nil
@@ -514,7 +599,7 @@ func (s *Session) handle(typ, flags byte, id uint32, p []byte) error {
 		s.goAway = true
 		for sid, st := range s.streams {
 			if sid > last {
-				st.finish(ErrSessionClosed)
+				s.complete(st, ErrSessionClosed)
 				delete(s.streams, sid)
 			}
 		}
@@ -535,7 +620,7 @@ func (s *Session) handle(typ, flags byte, id uint32, p []byte) error {
 			s.connSend += inc
 		} else if st := s.streams[id]; st != nil {
 			if inc == 0 || st.sendWindow+inc > maxWindow {
-				st.finish(errProtocol)
+				s.complete(st, errProtocol)
 				return nil
 			}
 			st.sendWindow += inc
@@ -640,7 +725,7 @@ func (s *Session) onData(flags byte, id uint32, p []byte) error {
 		return errProtocol
 	}
 	if len(st.out)+len(body) > MaxMessage {
-		st.finish(errTooLarge)
+		s.complete(st, errTooLarge)
 		return nil
 	}
 	if len(st.out)+len(body) > cap(st.out) {
@@ -651,7 +736,7 @@ func (s *Session) onData(flags byte, id uint32, p []byte) error {
 	}
 	st.out = append(st.out, body...)
 	if flags&flagEndStream != 0 {
-		st.finish(nil)
+		s.complete(st, nil)
 	}
 	return nil
 }
@@ -760,11 +845,11 @@ func (s *Session) endHeaders(st *stream, endStream bool) error {
 	case !st.headers:
 		st.headers = true
 		if endStream || st.status != 200 || !st.typeOK {
-			st.finish(nil)
+			s.complete(st, nil)
 		}
 	default:
 		// Trailers: the body is complete.
-		st.finish(nil)
+		s.complete(st, nil)
 	}
 	return nil
 }

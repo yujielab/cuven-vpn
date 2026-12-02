@@ -1,0 +1,457 @@
+package mobile
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/doh"
+	"github.com/yujielab/cuven-vpn/core/exempt"
+	"github.com/yujielab/cuven-vpn/core/resolver"
+	"github.com/yujielab/cuven-vpn/core/shield"
+	"github.com/yujielab/cuven-vpn/core/tunnel"
+)
+
+// Resolver is the core's encrypted resolver for one tunnel session (DESIGN13 §3.4, C4 核内加密解析): the DNS queries
+// the system sends to the resolver's addresses are answered on the device for blocked and local names, and otherwise
+// asked over DNS-over-HTTPS at the profile's provider, through the core's own client stack inside the tunnel. Neither
+// the network nor the relay reads a name.
+//
+// Stages (the extension picks one per connection, from the mode and the release's gates):
+//
+//   - "shadow" (RS1, 实验性, 标准 only): the system's DNS is unchanged; each plain query is also asked over DoH and
+//     the answers compared by RCODE and type presence. Nothing is answered or changed.
+//   - "serve" (RS2 标准, RS3 例外网络, RS4 智能模式, RS5 高安全模式): the system's DNS servers are r4/r6 and the
+//     resolver answers them. In 标准 a failed DoH query falls back to the profile's plain server inside the tunnel
+//     (never weaker than today, reported); in the strict modes nothing is ever sent in plain and a failed query gets
+//     no answer.
+//
+// Fail closed (I7): the extension calls Engine.SetResolverAddresses(r4, r6) on every engine before Start whenever the
+// DNS settings name r4/r6, so the engine drops packets to them even with no resolver attached; a resolver fault drops
+// them too, reports "fault" in StatsJSON, and the extension then restores today's DNS settings at the next
+// connection. Nothing here logs, stores or reports a name or an address.
+type Resolver struct {
+	cfg    resolverConfig
+	stage  string
+	stack  *tunnel.Client
+	doh    *doh.Client
+	plain  *doh.Plain
+	res    *resolver.Resolver // serve stage
+	shadow *resolver.Shadow   // shadow stage
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu     sync.Mutex
+	engine *Engine
+	bypass *Bypass
+	closed atomic.Bool
+}
+
+// resolverConfig is NewResolver's JSON. Addresses are literals; there is no name to look up.
+type resolverConfig struct {
+	// Stage is "shadow" or "serve".
+	Stage string `json:"stage"`
+	// Mode is "standard" (标准), "smart" (智能模式) or "high" (高安全模式).
+	Mode string `json:"mode"`
+	// DoH is the provider's DoH URL; Bootstrap its fixed addresses (the preset's).
+	DoH       string   `json:"doh"`
+	Bootstrap []string `json:"bootstrap"`
+	// Plain is the profile's plain DNS server: 标准's fallback, and the upstream of a custom server without DoH.
+	Plain string `json:"plain"`
+	// R4 and R6 are the resolver's addresses in the system's DNS settings (serve stage).
+	R4 string `json:"r4"`
+	R6 string `json:"r6"`
+	// Exempt is the exemption resolver's address when 例外网络 is on (RS3).
+	Exempt string `json:"exempt"`
+	// Local4 and Local6 are the device's tunnel addresses, the source of the client stack's packets.
+	Local4 string `json:"local4"`
+	Local6 string `json:"local6"`
+	MTU    int    `json:"mtu"`
+}
+
+// resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
+var resolverRootCAs *x509.CertPool
+
+var (
+	errResolverConfig = errors.New("invalid resolver configuration")
+	errResolverClosed = errors.New("resolver is closed")
+)
+
+func parseOptionalAddr(s string) (netip.Addr, error) {
+	if s == "" {
+		return netip.Addr{}, nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return a.Unmap(), nil
+}
+
+// NewResolver builds the resolver from configJSON (see resolverConfig). It refuses a configuration that could send
+// a query in plain in a strict mode.
+func NewResolver(configJSON string) (*Resolver, error) {
+	quiet()
+	var cfg resolverConfig
+	if len(configJSON) > 8<<10 || json.Unmarshal([]byte(configJSON), &cfg) != nil {
+		return nil, errResolverConfig
+	}
+	strict := cfg.Mode != "standard"
+	if cfg.Mode != "standard" && cfg.Mode != "smart" && cfg.Mode != "high" {
+		return nil, errResolverConfig
+	}
+	local4, err4 := parseOptionalAddr(cfg.Local4)
+	local6, err6 := parseOptionalAddr(cfg.Local6)
+	plain, errPlain := parseOptionalAddr(cfg.Plain)
+	if err4 != nil || err6 != nil || errPlain != nil {
+		return nil, errResolverConfig
+	}
+	var bootstrap []netip.Addr
+	for _, s := range cfg.Bootstrap {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, errResolverConfig
+		}
+		bootstrap = append(bootstrap, a)
+	}
+	mtu := uint32(max(cfg.MTU, 0))
+	r := &Resolver{cfg: cfg, stage: cfg.Stage}
+	var err error
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.stack, err = tunnel.NewClient(tunnel.ClientOptions{Local4: local4, Local6: local6, MTU: mtu, Output: r.output})
+	if err != nil {
+		return nil, errResolverConfig
+	}
+	fail := func() (*Resolver, error) {
+		r.stack.Close()
+		return nil, errResolverConfig
+	}
+	if cfg.DoH != "" {
+		if r.doh, err = doh.New(doh.Config{URL: cfg.DoH, Bootstrap: bootstrap, Stack: r.stack, RootCAs: resolverRootCAs}); err != nil {
+			return fail()
+		}
+	}
+	if plain.IsValid() && !strict {
+		if r.plain, err = doh.NewPlain(netip.AddrPortFrom(plain, 53), r.stack); err != nil {
+			return fail()
+		}
+	}
+	switch cfg.Stage {
+	case "shadow":
+		if strict || r.doh == nil {
+			return fail()
+		}
+		r.shadow = resolver.NewShadow(r.doh)
+	case "serve":
+		var addrs []netip.Addr
+		for i, s := range []string{cfg.R4, cfg.R6, cfg.Exempt} {
+			a, err := parseOptionalAddr(s)
+			if err != nil || a.IsValid() && (i == 0 && !a.Is4() || i == 1 && !a.Is6() ||
+				i == 2 && !exempt.ResolverPrefix.Contains(a)) {
+				return fail()
+			}
+			if a.IsValid() {
+				addrs = append(addrs, a)
+			}
+		}
+		rc := resolver.Config{Addresses: addrs, Strict: strict}
+		switch {
+		case r.doh != nil:
+			rc.Upstream, rc.Encrypted = r.doh, true
+			if r.plain != nil {
+				rc.Fallback = r.plain // 标准 only: strict modes never build a plain upstream
+			}
+		case r.plain != nil:
+			rc.Upstream = r.plain // core-plain: a custom server without verified DoH, 标准 only
+		default:
+			return fail()
+		}
+		if r.res, err = resolver.New(rc); err != nil {
+			return fail()
+		}
+	default:
+		return fail()
+	}
+	return r, nil
+}
+
+// output sends the client stack's packets into the attached engine's tunnel (writeCore: policy and connection
+// tracking, no gates).
+func (r *Resolver) output(packets [][]byte) error {
+	r.mu.Lock()
+	e := r.engine
+	r.mu.Unlock()
+	if e == nil {
+		return errEngineInactive
+	}
+	return e.writeCore(packets)
+}
+
+// SetResolverAddresses names the resolver's addresses (r4 IPv4, r6 IPv6; either may be empty) before Start: the
+// engine's packet policy then drops every packet to them, in every mode, whatever else happens (DESIGN13 I7). The
+// extension calls it on every engine whenever the system's DNS settings name them.
+func (e *Engine) SetResolverAddresses(r4, r6 string) error {
+	quiet()
+	a4, err4 := parseOptionalAddr(r4)
+	a6, err6 := parseOptionalAddr(r6)
+	if err4 != nil || err6 != nil || a4.IsValid() && !a4.Is4() || a6.IsValid() && !a6.Is6() {
+		return errResolverConfig
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.resolverAddrs = newResolverAddresses(a4, a6)
+	return nil
+}
+
+// Attach puts the resolver on e's packet path: its addresses are intercepted, the client stack's replies diverted,
+// and in the shadow stage plain queries observed. Attaching another engine detaches the previous one.
+func (r *Resolver) Attach(e *Engine) {
+	quiet()
+	if r.closed.Load() {
+		return
+	}
+	r.mu.Lock()
+	old := r.engine
+	r.engine = e
+	r.mu.Unlock()
+	if old != nil && old != e {
+		composerOf(old).resolver.CompareAndSwap(r, nil)
+	}
+	if e != nil {
+		composerOf(e).resolver.Store(r)
+		if r.res != nil {
+			// Also name the addresses on an engine not started yet (SetResolverAddresses remains the extension's
+			// duty: it covers an engine the resolver never reaches).
+			a4, _ := parseOptionalAddr(r.cfg.R4)
+			a6, _ := parseOptionalAddr(r.cfg.R6)
+			e.mu.Lock()
+			if e.state == engineIdle && !e.resolverAddrs.any {
+				e.resolverAddrs = newResolverAddresses(a4, a6)
+			}
+			e.mu.Unlock()
+		}
+	}
+}
+
+// Detach takes the resolver off its engine's path. Packets to its addresses are then dropped by the engine's policy.
+func (r *Resolver) Detach() {
+	quiet()
+	r.mu.Lock()
+	e := r.engine
+	r.engine = nil
+	r.mu.Unlock()
+	if e != nil {
+		composerOf(e).resolver.CompareAndSwap(r, nil)
+	}
+}
+
+// AttachExemptions hands the exemption layer's plain-forwarded queries to the resolver (RS3, serve stage only);
+// nil restores the plain forward. The resolver must serve the exemption resolver's address (config "exempt").
+func (r *Resolver) AttachExemptions(b *Bypass) {
+	quiet()
+	r.mu.Lock()
+	old := r.bypass
+	r.bypass = b
+	r.mu.Unlock()
+	if old != nil && old != b {
+		old.director.SetUpstream(nil)
+	}
+	if b == nil || r.res == nil {
+		return
+	}
+	res := r.res
+	b.director.SetUpstream(func(packet []byte) bool {
+		res.Take(packet)
+		return true
+	})
+}
+
+// ReadBatch blocks for the resolver's next packets toward the system (DNS answers, the TCP terminator's segments)
+// and returns up to 64 in the engine's batch format; the packets' buffers are zeroed once copied. It returns an
+// error once the resolver is closed. In the shadow stage it only waits for Close.
+func (r *Resolver) ReadBatch() ([]byte, error) {
+	quiet()
+	if r.res == nil {
+		<-r.ctx.Done()
+		return nil, errResolverClosed
+	}
+	first, err := r.res.Next(r.ctx)
+	if err != nil {
+		return nil, errResolverClosed
+	}
+	batch := binary.BigEndian.AppendUint16(nil, uint16(len(first)))
+	batch = append(batch, first...)
+	clear(first)
+	for count := 1; count < maxBatchPackets; count++ {
+		packet := r.res.TryNext()
+		if packet == nil {
+			break
+		}
+		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
+		batch = append(batch, packet...)
+		clear(packet)
+	}
+	return batch, nil
+}
+
+// NetworkChanged closes the DoH connection after a network change; the next query dials again with resumption.
+func (r *Resolver) NetworkChanged() {
+	quiet()
+	if r.doh != nil {
+		r.doh.Reset()
+	}
+}
+
+// resolverStats is StatsJSON's shape: counts and states only.
+type resolverStats struct {
+	Stage string `json:"stage"`
+	// DNSPath is the core's part of TunnelStats.dnsPath: core-doh or core-plain while serving, else empty.
+	DNSPath  string                `json:"dnsPath,omitempty"`
+	Fault    bool                  `json:"fault"`
+	Resolver *resolver.Stats       `json:"resolver,omitempty"`
+	Shadow   *resolver.ShadowStats `json:"shadow,omitempty"`
+	DoH      *doh.Stats            `json:"doh,omitempty"`
+	Stack    tunnel.ClientCounters `json:"stack"`
+}
+
+// StatsJSON returns the resolver's counts as JSON; they never contain a name or an address. "fault" true means the
+// resolver dropped everything since a fault: the extension restores today's DNS settings at the next connection.
+func (r *Resolver) StatsJSON() string {
+	quiet()
+	out := resolverStats{Stage: r.stage, Stack: r.stack.Counters()}
+	if r.res != nil {
+		s := r.res.Stats()
+		out.Resolver, out.Fault = &s, s.Faulted
+		out.DNSPath = "core-plain"
+		if r.doh != nil {
+			out.DNSPath = "core-doh"
+		}
+	}
+	if r.shadow != nil {
+		s := r.shadow.Stats()
+		out.Shadow = &s
+	}
+	if r.doh != nil {
+		s := r.doh.Stats()
+		out.DoH = &s
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
+
+// Close stops the resolver: it leaves the engine's path and the exemption layer, closes the DoH connection and the
+// client stack, and zeroes what it held. ReadBatch then returns an error.
+func (r *Resolver) Close() {
+	quiet()
+	if r.closed.Swap(true) {
+		return
+	}
+	r.Detach()
+	r.AttachExemptions(nil)
+	r.cancel()
+	if r.res != nil {
+		r.res.Close()
+	}
+	if r.shadow != nil {
+		r.shadow.Close()
+	}
+	if r.doh != nil {
+		r.doh.Close()
+	}
+	r.stack.Close()
+}
+
+// composedHooks is the engine's one shield slot holding both the resolver's hooks (Intercept of its addresses,
+// Divert of the client stack's replies, the shadow's observations) and the shield's (D13-CORE-INT's SetShield gives
+// its hooks to composerOf(e).setInner). The resolver comes first in Intercept and Divert.
+type composedHooks struct {
+	resolver atomic.Pointer[Resolver]
+	inner    atomic.Pointer[shieldSlot]
+}
+
+var composeMu sync.Mutex
+
+// composerOf returns e's composed hooks, installing them in e's shield slot (keeping hooks already there as the
+// inner shield) the first time.
+func composerOf(e *Engine) *composedHooks {
+	composeMu.Lock()
+	defer composeMu.Unlock()
+	current := e.shieldHooks()
+	if c, ok := current.(*composedHooks); ok {
+		return c
+	}
+	c := &composedHooks{}
+	if current != nil {
+		c.inner.Store(&shieldSlot{hooks: current})
+	}
+	e.setShield(c)
+	return c
+}
+
+// setInner sets the shield's own hooks (D13-CORE-INT); nil removes them.
+func (c *composedHooks) setInner(h shield.Hooks) {
+	if h == nil {
+		c.inner.Store(nil)
+		return
+	}
+	c.inner.Store(&shieldSlot{hooks: h})
+}
+
+func (c *composedHooks) innerHooks() shield.Hooks {
+	if s := c.inner.Load(); s != nil {
+		return s.hooks
+	}
+	return nil
+}
+
+func (c *composedHooks) Intercept(packet []byte) bool {
+	if r := c.resolver.Load(); r != nil && r.res != nil && r.res.Intercept(packet) {
+		return true
+	}
+	if h := c.innerHooks(); h != nil {
+		return h.Intercept(packet)
+	}
+	return false
+}
+
+func (c *composedHooks) Outbound(packet []byte) shield.Verdict {
+	if r := c.resolver.Load(); r != nil && r.shadow != nil {
+		r.shadow.Outbound(packet)
+	}
+	if h := c.innerHooks(); h != nil {
+		return h.Outbound(packet)
+	}
+	return shield.Forward
+}
+
+func (c *composedHooks) Divert(packet []byte) bool {
+	if r := c.resolver.Load(); r != nil && r.stack.Deliver(packet) {
+		return true
+	}
+	if h := c.innerHooks(); h != nil {
+		return h.Divert(packet)
+	}
+	return false
+}
+
+func (c *composedHooks) Inbound(packet []byte) shield.Verdict {
+	if r := c.resolver.Load(); r != nil && r.shadow != nil {
+		r.shadow.Inbound(packet)
+	}
+	if h := c.innerHooks(); h != nil {
+		return h.Inbound(packet)
+	}
+	return shield.Forward
+}

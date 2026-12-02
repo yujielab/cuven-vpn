@@ -45,8 +45,9 @@ type Peer struct {
 	Sent   [][]byte
 }
 
-// Pair returns a client stack wired to a new peer owning remotes. Both close with the test.
-func Pair(t testing.TB, remotes ...netip.Addr) (*tunnel.Client, *Peer) {
+// NewPeer returns a peer owning remotes, closed with the test. Packets reach it with Inject and leave it through
+// ReadPacket.
+func NewPeer(t testing.TB, remotes ...netip.Addr) *Peer {
 	t.Helper()
 	st := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
@@ -63,6 +64,36 @@ func Pair(t testing.TB, remotes ...netip.Addr) (*tunnel.Client, *Peer) {
 		}
 	}
 	st.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: p.nic}, {Destination: header.IPv6EmptySubnet, NIC: p.nic}})
+	t.Cleanup(func() {
+		p.link.Close()
+		st.Close()
+		st.Wait()
+	})
+	return p
+}
+
+// Inject hands the peer a packet (a copy is taken).
+func (p *Peer) Inject(packet []byte) {
+	if len(packet) == 0 {
+		return
+	}
+	p.inject(packet)
+}
+
+// ReadPacket waits for the peer's next packet, or returns nil when ctx ends.
+func (p *Peer) ReadPacket(ctx context.Context) []byte {
+	pkt := p.link.ReadContext(ctx)
+	if pkt == nil {
+		return nil
+	}
+	defer pkt.DecRef()
+	return append([]byte(nil), pkt.ToView().AsSlice()...)
+}
+
+// Pair returns a client stack wired to a new peer owning remotes. Both close with the test.
+func Pair(t testing.TB, remotes ...netip.Addr) (*tunnel.Client, *Peer) {
+	t.Helper()
+	p := NewPeer(t, remotes...)
 	client, err := tunnel.NewClient(tunnel.ClientOptions{
 		Local4: Local4, Local6: Local6,
 		Output: func(packets [][]byte) error {
@@ -87,13 +118,10 @@ func Pair(t testing.TB, remotes ...netip.Addr) (*tunnel.Client, *Peer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		for {
-			pkt := p.link.ReadContext(ctx)
-			if pkt == nil {
+			packet := p.ReadPacket(ctx)
+			if packet == nil {
 				return
 			}
-			packet := pkt.ToView().AsSlice()
-			packet = append([]byte(nil), packet...)
-			pkt.DecRef()
 			if drop := p.Drop.Load(); drop != nil && (*drop)(false, packet) {
 				continue
 			}
@@ -105,9 +133,6 @@ func Pair(t testing.TB, remotes ...netip.Addr) (*tunnel.Client, *Peer) {
 	t.Cleanup(func() {
 		cancel()
 		_ = client.Close()
-		p.link.Close()
-		st.Close()
-		st.Wait()
 	})
 	return client, p
 }

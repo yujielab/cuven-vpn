@@ -31,6 +31,14 @@ type Upstream interface {
 	Exchange(ctx context.Context, query, buf []byte) ([]byte, error)
 }
 
+// AsyncUpstream is an Upstream that can answer without a waiting goroutine (core/doh's Client): done receives the
+// answer appended to buf[:0], or the error, exactly once, and must not block. The resolver then holds no goroutine
+// per query in flight, only its buffers.
+type AsyncUpstream interface {
+	Upstream
+	ExchangeAsync(query, buf []byte, done func(answer []byte, err error))
+}
+
 // Verdict is the DNS layer's decision on a name.
 type Verdict struct {
 	Block bool
@@ -214,8 +222,10 @@ type job struct {
 	out    []byte
 }
 
+// jobs pools the per-query state. A waiting query holds only its message and the prepared query; the answer and the
+// restored answer are allocated when the answer arrives.
 var jobs = sync.Pool{New: func() any {
-	return &job{msg: make([]byte, 0, 512), query: make([]byte, 0, 640), answer: make([]byte, 0, 1536), out: make([]byte, 0, 1536)}
+	return &job{msg: make([]byte, 0, 512), query: make([]byte, 0, 640)}
 }}
 
 func (j *job) release() {
@@ -225,11 +235,9 @@ func (j *job) release() {
 	clear(j.out[:cap(j.out)])
 	j.m.q.name.wipe()
 	j.am.q.name.wipe()
-	if cap(j.answer) > 4096 {
-		j.answer = make([]byte, 0, 1536) // a rare large answer does not pin its buffer in the pool
-	}
-	if cap(j.out) > 4096 {
-		j.out = make([]byte, 0, 1536)
+	j.answer, j.out = nil, nil
+	if cap(j.msg) > 4096 {
+		j.msg = make([]byte, 0, 512) // a rare large query does not pin its buffer in the pool
 	}
 	jobs.Put(j)
 }
@@ -273,6 +281,10 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		r.stats.busy.Add(1)
 		j.release()
 		return false
+	}
+	if async, ok := r.cfg.Upstream.(AsyncUpstream); ok {
+		r.startAsync(async, j, limit, to)
+		return true
 	}
 	r.mu.RLock()
 	if r.closed.Load() {
@@ -330,31 +342,77 @@ func (r *Resolver) local(j *job, to replier) bool {
 	return true
 }
 
-// exchange asks the upstream (then the fallback) and answers the client.
+// exchange asks the upstream (then the fallback) and answers the client, waiting on its own goroutine.
 func (r *Resolver) exchange(j *job, limit int, to replier) {
 	ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
 	defer cancel()
 	j.query = prepareQuery(j.query[:0], j.msg, &j.m)
 	start := time.Now()
-	answer, err := r.cfg.Upstream.Exchange(ctx, j.query, j.answer[:0])
+	answer, err := r.cfg.Upstream.Exchange(ctx, j.query, nil)
 	if err == nil {
 		r.stats.latency.observe(time.Since(start))
-	} else if r.cfg.Fallback != nil && r.ctx.Err() == nil {
-		r.stats.upstreamFailures.Add(1)
-		r.stats.fallback.Add(1)
-		answer, err = r.cfg.Fallback.Exchange(ctx, j.query, j.answer[:0])
 	} else {
 		r.stats.upstreamFailures.Add(1)
+		if r.cfg.Fallback != nil && r.ctx.Err() == nil {
+			r.stats.fallback.Add(1)
+			answer, err = r.cfg.Fallback.Exchange(ctx, j.query, nil)
+		}
 	}
-	if answer != nil {
-		j.answer = answer
+	r.answer(j, limit, to, answer, err)
+}
+
+// startAsync asks an asynchronous upstream; the answer completes the query from the upstream's goroutine, and only
+// a failure that needs the plain fallback takes a goroutine of its own.
+func (r *Resolver) startAsync(up AsyncUpstream, j *job, limit int, to replier) {
+	j.query = prepareQuery(j.query[:0], j.msg, &j.m)
+	start := time.Now()
+	up.ExchangeAsync(j.query, nil, func(answer []byte, err error) {
+		if err == nil {
+			r.stats.latency.observe(time.Since(start))
+		} else {
+			r.stats.upstreamFailures.Add(1)
+			if r.cfg.Fallback != nil && r.ctx.Err() == nil {
+				r.stats.fallback.Add(1)
+				go func() {
+					defer r.finishJob(j)
+					ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
+					defer cancel()
+					answer, err := r.cfg.Fallback.Exchange(ctx, j.query, nil)
+					r.answerSafe(j, limit, to, answer, err)
+				}()
+				return
+			}
+		}
+		defer r.finishJob(j)
+		r.answerSafe(j, limit, to, answer, err)
+	})
+}
+
+// finishJob returns an asynchronous query's slot and buffers.
+func (r *Resolver) finishJob(j *job) {
+	<-r.sem
+	j.release()
+}
+
+// answerSafe is answer on an upstream's goroutine: a panic becomes the resolver's fault, never the upstream's.
+func (r *Resolver) answerSafe(j *job, limit int, to replier, answer []byte, err error) {
+	defer r.recoverFault()
+	r.answer(j, limit, to, answer, err)
+}
+
+// answer turns the upstream's answer (or failure) into the client's answer.
+func (r *Resolver) answer(j *job, limit int, to replier, answer []byte, err error) {
+	j.answer = answer
+	if r.closed.Load() {
+		abandon(to)
+		return
 	}
 	if err == nil {
 		err = parse(answer, &j.am)
 	}
 	if err == nil {
 		var truncated, passed bool
-		j.out, truncated, passed, err = restoreAnswer(j.out[:0], j.msg, &j.m, answer, &j.am, limit)
+		j.out, truncated, passed, err = restoreAnswer(make([]byte, 0, len(answer)+16), j.msg, &j.m, answer, &j.am, limit)
 		j.am.q.name.wipe()
 		if err == nil {
 			if truncated {

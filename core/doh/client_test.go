@@ -178,7 +178,7 @@ func TestExchangeConcurrent(t *testing.T) {
 			out := make([]byte, MaxMessage)
 			q := query(uint16(i), 20+i*37)
 			a, err := c.Exchange(context.Background(), q, out)
-		n := len(a)
+			n := len(a)
 			if err != nil || string(out[:n]) != string(answer(q)) {
 				bad.Add(1)
 			}
