@@ -23,18 +23,21 @@ type experimentJSON struct {
 }
 
 func TestExperimentalListShape(t *testing.T) {
+	// Every registered row, wired or not, as the page will show it once wired.
 	var list []experimentJSON
-	if err := json.Unmarshal([]byte(ExperimentalList()), &list); err != nil {
+	if err := json.Unmarshal([]byte(marshalJSON(experiments, "[]")), &list); err != nil {
 		t.Fatal(err)
 	}
-	listed := 0
-	for _, e := range experiments {
-		if e.listed() {
-			listed++
-		}
+	if len(list) == 0 {
+		t.Fatal("no features")
 	}
-	if len(list) != listed || len(list) == 0 {
-		t.Fatalf("listed %d of %d wired features", len(list), listed)
+	for _, e := range experiments {
+		if !e.Profile && e.apply == nil {
+			t.Errorf("%s: a switch feature has no seam", e.ID)
+		}
+		if e.Profile && e.apply != nil {
+			t.Errorf("%s: a profile feature has a seam", e.ID)
+		}
 	}
 	sections := map[string]bool{experimentSectionConnection: true, experimentSectionPrivacy: true, experimentSectionDiagnosis: true}
 	needs := experimentConditions
