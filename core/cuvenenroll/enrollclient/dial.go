@@ -141,11 +141,18 @@ func dialQUIC(ctx context.Context, t target) (conn, error) {
 	if err != nil {
 		return nil, &cuvenenroll.Error{Code: cuvenenroll.ErrNetwork}
 	}
-	transport := &quic.Transport{Conn: socket}
-	qc, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(t.addr), config, &quic.Config{
+	// DESIGN14 P2: the QUIC persona, when on, all or nothing (never a stock
+	// QUIC fallback; enrollment then goes over TCP).
+	quicConfig, scid, err := chrometls.ActiveQUICConfig(&quic.Config{
 		EnableDatagrams:      true,
 		HandshakeIdleTimeout: quicHandshakeIdle,
-	})
+	}, t.pin, chrometls.QUICOptions{RootCAs: roots, PinError: errPinMismatch})
+	if err != nil {
+		socket.Close()
+		return nil, &cuvenenroll.Error{Code: cuvenenroll.ErrNetwork}
+	}
+	transport := &quic.Transport{Conn: socket, ConnectionIDLength: scid}
+	qc, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(t.addr), config, quicConfig)
 	if err != nil {
 		transport.Close()
 		socket.Close()

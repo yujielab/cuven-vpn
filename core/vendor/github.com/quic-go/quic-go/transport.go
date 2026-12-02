@@ -294,6 +294,9 @@ func (t *Transport) doDial(
 		return nil, err
 	}
 	destConnID, err := generateConnectionIDForInitial()
+	if l := config.InitialDestinationConnectionIDLength; l != 0 && err == nil { // Cuven: patch 9
+		destConnID, err = protocol.GenerateConnectionID(l)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -88,9 +88,13 @@ func NewHTTPS3CodecSession(key []byte, s TLSSession, streamID quic.StreamID) (*C
 }
 
 // TLSSessionFromQUIC returns the exporter view of a QUIC connection's TLS
-// session.
+// session, with the exporter of whichever TLS stack ran the handshake
+// (crypto/tls or a persona driver, quic-go patch 7). Without one it has none
+// and every Cuven exporter use fails.
 func TLSSessionFromQUIC(s quic.ConnectionState) TLSSession {
-	return TLSSessionFromState(s.TLS)
+	session := TLSSessionFromState(s.TLS)
+	session.ExportKeyingMaterial = s.ExportKeyingMaterial
+	return session
 }
 
 var errHTTPS3Session = errors.New("Cuven CONNECT-UDP requires an authenticated HTTP/3 TLS session")

@@ -212,3 +212,20 @@ func TestModelLoads(t *testing.T) {
 		}
 	}
 }
+
+// TestModelUnavailable: with no random-name model the cleaner and RuleRisks
+// say so instead of silently scoring nothing.
+func TestModelUnavailable(t *testing.T) {
+	defer UseReference(nil)
+	UseReference(&Reference{l: buildLists(nil, func(string) []string { return nil })})
+	if out := Run(Input{}); !out.ModelUnavailable {
+		t.Fatal("Run does not report the missing model")
+	}
+	if _, available := RuleRisks("example.com", false); available {
+		t.Fatal("RuleRisks reports a model")
+	}
+	UseReference(nil)
+	if out := Run(Input{}); out.ModelUnavailable {
+		t.Fatal("the built-in model is reported missing")
+	}
+}
