@@ -68,6 +68,9 @@ type Config struct {
 	Strict bool
 	// Filter, when set, blocks names.
 	Filter Filter
+	// Probe, when set, answers the authenticated DNS path probe (C6); every other name under its zone goes on as
+	// usual.
+	Probe *Probe
 }
 
 const (
@@ -310,6 +313,16 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 func (r *Resolver) local(j *job, to replier) bool {
 	defer j.m.q.name.wipe()
 	name := j.m.q.name.bytes()
+	if r.cfg.Probe != nil && j.m.q.qtype == typeTXT && j.m.q.qclass == classINET {
+		var text [16]byte
+		if r.cfg.Probe.answer(name, &text) {
+			r.stats.probes.Add(1)
+			r.stats.local.Add(1)
+			j.out = appendTXT(j.out[:0], j.msg, &j.m, text[:])
+			to.reply(r, j.out)
+			return true
+		}
+	}
 	var addr []byte
 	rcode := uint8(rcodeNoError)
 	switch localFor(name) {

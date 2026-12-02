@@ -1,0 +1,77 @@
+# Handoff: dns track (D13-RESOLVE, DESIGN13 §3.4) → app track (D13-EXT) and the lead
+
+Go side landed on `claude/r16-dns`: `core/tunnel/client.go`, `core/doh`, `core/resolver`, `core/mobile/resolver.go`.
+Everything below is what the extension and the app need to wire it. Nothing here is on by default: each stage turns
+on only where ROADMAP16 says, after its gate.
+
+## 1. Go API (gomobile, package `mobile`)
+
+| Call | When | Notes |
+|---|---|---|
+| `Engine.SetResolverAddresses(r4, r6)` | on **every** engine, before `Start`/`StartWireGuard`, whenever the DNS settings name r4/r6 | I7: the engine then drops packets to r4/r6 even if no resolver is attached or it faulted. Either may be `""`. |
+| `NewResolver(json)` | once per tunnel session, when a stage runs | config below; refuses anything that could send plain DNS in a strict mode |
+| `Resolver.Attach(engine)` / `Detach()` | with each engine (like `Bypass.Attach`) | puts the resolver on the packet path; survives engine swaps by re-attaching |
+| `Resolver.AttachExemptions(bypass)` | RS3 only, when 例外网络 is on | the 例外网络 layer's non-exempt queries go to the resolver instead of plain past the relay; `nil` restores the plain forward |
+| `Resolver.ReadBatch()` | a reader loop like `readFromBypass` | packets toward the system (DNS answers, DNS-over-TCP segments), engine batch format; error after `Close` |
+| `Resolver.NetworkChanged()` | on every path change | closes the DoH connection; next query resumes TLS |
+| `Resolver.StatsJSON()` | with the other stats | counts only; see §3 |
+| `Resolver.Close()` | at `stopTunnel` | |
+
+Config JSON:
+
+```json
+{"stage":"serve","mode":"standard|smart|high","doh":"https://cloudflare-dns.com/dns-query",
+ "bootstrap":["1.1.1.1","1.0.0.1","2606:4700:4700::1111"],"plain":"1.1.1.1",
+ "r4":"198.19.255.R","r6":"<tunnel ULA prefix>::53","exempt":"<例外网络 resolver, RS3 only>",
+ "local4":"<tunnel IPv4 address>","local6":"<tunnel IPv6 address>","mtu":1280}
+```
+
+- `stage`: `shadow` (RS1, 标准 only, 实验性: DNS settings unchanged, compares) or `serve`.
+- `plain`: the preset's plain server; 标准's fallback when DoH fails (never weaker than today). Ignored in strict
+  modes. With no `doh`, 标准 serves `core-plain` through it (a custom server, until RFC 9462 discovery lands).
+- Presets: 1.1.1.1 → `https://cloudflare-dns.com/dns-query` (bootstrap 1.1.1.1, 1.0.0.1, 2606:4700:4700::1111,
+  2606:4700:4700::1001); 9.9.9.9 → `https://dns.quad9.net/dns-query` (9.9.9.9, 149.112.112.112, 2620:fe::fe,
+  2620:fe::9); 8.8.8.8 → `https://dns.google/dns-query` (8.8.8.8, 8.8.4.4, 2001:4860:4860::8888,
+  2001:4860:4860::8844).
+- `r4`: one random address 198.19.255.R per session (R 1–254, not the 例外网络 resolver's). `r6`: in the tunnel's ULA
+  prefix, not the device's own address.
+
+## 2. Provider changes (`PacketTunnelProvider.swift`, `networkSettings` at :528)
+
+1. When a serve stage runs: `NEDNSSettings(servers: [r4, r6])`, `matchDomains = [""]`, `allowFailover = false` as
+   today. With 例外网络 (RS3), keep `[resolver]` (the 例外网络 address) and call `AttachExemptions`.
+2. Call `SetResolverAddresses(r4, r6)` on every engine whenever the settings above are installed.
+3. `StatsJSON().fault == true` → at the next connection install today's DNS settings (no r4/r6) and report 「加密解析
+   出错，已恢复为原来的 DNS」.
+4. `TunnelStats.dnsPath`: `core-doh` / `core-plain` from `StatsJSON().dnsPath` while serving; otherwise as today
+   (`os-doh` when `NEDNSOverHTTPSSettings` is installed, `plain` else). This also fixes the C6 truth bug at :1259.
+5. Stage per mode (ROADMAP16 W3–W6; each line is OFF until its gate):
+
+| Mode | Stage | Gate before ON |
+|---|---|---|
+| 标准, switch on | RS1 shadow (实验性) → RS2 serve | RS1 figures (agreement ≥ 99.9 %, warm p50 ≤ +5 ms, p95 ≤ +20 ms), G2+; without `includeAllNetworks` also G1 |
+| 智能模式 with 例外网络 (any switch state) | RS3 serve + `AttachExemptions` | its oracle (done in Go: `TestResolverExemptionsRS3`); device check G7 |
+| 智能模式 without 例外网络, switch on | RS4 serve | G9 |
+| 高安全模式 | RS5 serve, 实验性 | G1, G4, G9 and D-13; until then OS DoH as today |
+
+## 3. Stats (`StatsJSON`)
+
+`{"stage","dnsPath","fault","resolver":{Queries,UDP,Local,Blocked,Answered,Failed,Malformed,Busy,Dropped,
+UpstreamFailures,Fallback,Truncated,OPTPassed,QueueFull,Faults,Faulted,TCPConns,TCPRefused,TCPQueries,
+LatencyP50Ms,LatencyP95Ms},"shadow":{Compared,Agreed,RCodeDiffer,TypeDiffer,SystemUnanswered,DoHFailed,Skipped,
+WarmP50Ms,WarmP95Ms,ColdP50Ms,ColdCount},"doh":{Exchanges,Failures,Dials,DialFailures,Resumed,Retries},
+"stack":{Sent,Diverted,OutputErrors}}` — integers and fixed words only, never a name or an address.
+
+## 4. UI (诊断, copy in Chinese)
+
+- 诊断 › 「解析对比」 (RS1, only while the shadow runs): 「对比 N 次，一致 x%」, 「加密解析额外耗时：中位 +a 毫秒，
+  95% +b 毫秒（连接已建立）」, 「冷启动 c 次，中位 +d 毫秒」. Footnote: 「只比较应答代码和记录类型，不比较地址，
+  不记录域名。」
+- 「本次连接」 card: 「DNS：加密（经隧道）」 for `core-doh`; 「DNS：明文（经隧道，加密失败时的后备）」 when
+  `Fallback` > 0 in 标准; 「DNS：系统加密」 for `os-doh`.
+- 实验性功能 row 「加密解析对比（实验性）」 = RS1 in 标准.
+
+## 5. Not run here (device gates)
+
+G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, LEDGER (the resolver's line is measured in Go only:
+resolver 155 KiB + DoH session 94 KiB + idle client stack 119 KiB at 64 queries in flight).

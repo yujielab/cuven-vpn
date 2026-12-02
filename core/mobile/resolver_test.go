@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -580,4 +581,42 @@ func TestNewResolverRefuses(t *testing.T) {
 func containsPath(stats, path string) bool {
 	var s resolverStats
 	return json.Unmarshal([]byte(stats), &s) == nil && s.DNSPath == path
+}
+
+// TestResolverProbe: the C6 probe through the whole path: the device asks the probe name at r4 and gets the MAC only
+// this tunnel's key gives, answered on the device without any packet to the provider.
+func TestResolverProbe(t *testing.T) {
+	rig := newResolverRig(t, "high", false)
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	res, err := NewResolver(`{"stage":"serve","mode":"high","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],` +
+		`"r4":"198.19.255.53","local4":"10.7.0.2","probeKey":"` + base64.StdEncoding.EncodeToString(key) + `","probeZone":"probe.example"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	rig.res.Close()
+	res.Attach(rig.engine)
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 44, RecursionDesired: true})
+	_ = b.StartQuestions()
+	_ = b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName("deadbeef000102034ff9755318444614.df963615b7.probe.example."), Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET})
+	q, _ := b.Finish()
+	_ = rig.engine.WriteBatch(encodeTestBatch(appendTestUDP(netip.AddrPortFrom(deviceAddr, 53000), netip.AddrPortFrom(resR4, 53), q)))
+	batch, err := res.ReadBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m dnsmessage.Message
+	if err := m.Unpack(batch[2+28:]); err != nil || len(m.Answers) != 1 {
+		t.Fatalf("probe answer %+v %v", m, err)
+	}
+	if txt := m.Answers[0].Body.(*dnsmessage.TXTResource).TXT; len(txt) != 1 || txt[0] != "e8345be5a4dbc278" {
+		t.Fatalf("probe TXT %v", txt)
+	}
+	if rig.doh.Requests.Load() != 0 {
+		t.Fatal("the probe reached the provider")
+	}
+	rig.egress(true)
 }

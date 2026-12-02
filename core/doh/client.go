@@ -47,6 +47,9 @@ type Config struct {
 	Timeout time.Duration
 	// RootCAs replaces the system's trust store; nil uses it. Tests only.
 	RootCAs *x509.CertPool
+	// VerifyIP, when valid, must also be covered by the server's certificate: RFC 9462 verified discovery, where the
+	// designated resolver proves it speaks for the plain server's address.
+	VerifyIP netip.Addr
 }
 
 // Endpoint is a parsed DoH URL.
@@ -114,6 +117,7 @@ type Client struct {
 	stack     *tunnel.Client
 	timeout   time.Duration
 	tls       *tls.Config
+	verifyIP  netip.Addr
 
 	mu      sync.Mutex
 	session *Session
@@ -159,7 +163,7 @@ func New(cfg Config) (*Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	c := &Client{endpoint: endpoint, bootstrap: bootstrap, stack: cfg.Stack, timeout: timeout}
+	c := &Client{endpoint: endpoint, bootstrap: bootstrap, stack: cfg.Stack, timeout: timeout, verifyIP: cfg.VerifyIP.Unmap()}
 	c.tls = &tls.Config{
 		ServerName: endpoint.Host,
 		RootCAs:    cfg.RootCAs,
@@ -343,6 +347,10 @@ func (c *Client) dialOne(ctx context.Context, addr netip.Addr) (*Session, error)
 	if state.NegotiatedProtocol != "h2" || state.Version != tls.VersionTLS13 {
 		_ = conn.Close()
 		return nil, errors.New("doh: server did not negotiate HTTP/2 over TLS 1.3")
+	}
+	if c.verifyIP.IsValid() && (len(state.PeerCertificates) == 0 || state.PeerCertificates[0].VerifyHostname(c.verifyIP.String()) != nil) {
+		_ = conn.Close()
+		return nil, errors.New("doh: the designated resolver's certificate does not cover the plain server's address")
 	}
 	if state.DidResume {
 		c.stats.resumed.Add(1)

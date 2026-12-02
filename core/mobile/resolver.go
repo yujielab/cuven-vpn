@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,9 @@ type resolverConfig struct {
 	Local4 string `json:"local4"`
 	Local6 string `json:"local6"`
 	MTU    int    `json:"mtu"`
+	// ProbeKey (base64, the mailbox key K) and ProbeZone enable the authenticated DNS path probe (C6) while serving.
+	ProbeKey  string `json:"probeKey"`
+	ProbeZone string `json:"probeZone"`
 }
 
 // resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
@@ -161,6 +165,17 @@ func NewResolver(configJSON string) (*Resolver, error) {
 			}
 		}
 		rc := resolver.Config{Addresses: addrs, Strict: strict}
+		if cfg.ProbeKey != "" || cfg.ProbeZone != "" {
+			key, err := base64.StdEncoding.DecodeString(cfg.ProbeKey)
+			if err != nil {
+				return fail()
+			}
+			rc.Probe, err = resolver.NewProbe(key, cfg.ProbeZone)
+			clear(key)
+			if err != nil {
+				return fail()
+			}
+		}
 		switch {
 		case r.doh != nil:
 			rc.Upstream, rc.Encrypted = r.doh, true
