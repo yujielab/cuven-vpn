@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/internal/congestion"
+	"github.com/quic-go/quic-go/internal/congestion/bbr"
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/qerr"
@@ -116,6 +117,12 @@ type sentPacketHandler struct {
 	rttStats   *utils.RTTStats
 	connStats  *utils.ConnectionStats
 
+	// Cuven: useBBR selects the BBR sender (newCongestionSender). ackedInfo and
+	// lostInfo collect one ACK event for a congestion.SendAlgorithmEx.
+	useBBR    bool
+	ackedInfo []congestion.AckedPacketInfo
+	lostInfo  []congestion.LostPacketInfo
+
 	// The number of times a PTO has been sent without receiving an ack.
 	ptoCount uint32
 	ptoMode  SendMode
@@ -151,8 +158,9 @@ func NewSentPacketHandler(
 	pers protocol.Perspective,
 	qlogger qlogwriter.Recorder,
 	logger utils.Logger,
+	useBBR bool,
 ) SentPacketHandler {
-	congestion := congestion.NewRenoSender(rttStats, initialMaxDatagramSize, qlogger)
+	congestion := newCongestionSender(useBBR, rttStats, initialMaxDatagramSize, qlogger)
 
 	h := &sentPacketHandler{
 		peerCompletedAddressValidation: pers == protocol.PerspectiveServer,
@@ -172,6 +180,7 @@ func NewSentPacketHandler(
 		rttStats:           rttStats,
 		connStats:          connStats,
 		congestion:         congestion,
+		useBBR:             useBBR,
 		ignorePacketsBelow: ignorePacketsBelow,
 		perspective:        pers,
 		qlogger:            qlogger,
@@ -338,7 +347,15 @@ func (h *sentPacketHandler) SentPacket(
 			h.numProbesToSend--
 		}
 	}
-	h.congestion.OnPacketSent(t, pn, size, isAckEliciting)
+	if cex, ok := h.congestion.(congestion.SendAlgorithmEx); ok {
+		prior := h.bytesInFlight
+		if isAckEliciting {
+			prior -= size
+		}
+		cex.OnPacketSentInFlight(t, prior, pn, size, isAckEliciting)
+	} else {
+		h.congestion.OnPacketSent(t, pn, size, isAckEliciting)
+	}
 
 	if encLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
 		h.ecnTracker.SentPacket(t, pn, ecn)
@@ -446,6 +463,8 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	}
 
 	priorInFlight := h.bytesInFlight
+	h.ackedInfo = h.ackedInfo[:0]
+	h.lostInfo = h.lostInfo[:0]
 	ackedPackets, hasAckEliciting, err := h.detectAndRemoveAckedPackets(ack, encLevel)
 	if err != nil {
 		return false, err
@@ -506,6 +525,7 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 		h.congestion.OnSpuriousLoss(pn)
 	}
 	if len(ackedPackets) == 0 {
+		h.reportCongestionEvent(priorInFlight, rcvTime)
 		if len(spuriousLosses) > 0 && h.qlogger != nil {
 			h.qlogMetricsUpdated()
 		}
@@ -519,6 +539,7 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	for _, p := range ackedPackets {
 		if p.includedInBytesInFlight {
 			h.congestion.OnPacketAcked(p.PacketNumber, priorInFlight)
+			h.ackedInfo = append(h.ackedInfo, congestion.AckedPacketInfo{PacketNumber: p.PacketNumber, BytesAcked: p.Length})
 		}
 		if p.EncryptionLevel == protocol.Encryption1RTT {
 			acked1RTTPacket = true
@@ -528,6 +549,8 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 			putPacket(p.packet)
 		}
 	}
+
+	h.reportCongestionEvent(priorInFlight, rcvTime)
 
 	// After this point, we must not use ackedPackets any longer!
 	// We've already returned the buffers.
@@ -983,6 +1006,7 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 					h.connStats.PacketsLost.Add(1)
 					h.connStats.BytesLost.Add(int64(p.Length))
 					h.congestion.OnCongestionEvent(pn)
+					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
 				}
 			}
 			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
@@ -1020,7 +1044,11 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 			})
 		}
 		// Early retransmit or time loss detection
+		priorInFlight := h.bytesInFlight
+		h.ackedInfo = h.ackedInfo[:0]
+		h.lostInfo = h.lostInfo[:0]
 		h.detectLostPackets(now, encLevel)
+		h.reportCongestionEvent(priorInFlight, now)
 		h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
 		return nil
 	}
@@ -1272,11 +1300,39 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	for pn := range h.hist.PathProbes() {
 		h.hist.RemovePathProbe(pn)
 	}
-	h.congestion = congestion.NewRenoSender(h.rttStats, initialMaxDatagramSize, h.qlogger)
+	h.congestion = newCongestionSender(h.useBBR, h.rttStats, initialMaxDatagramSize, h.qlogger)
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
 	if h.ecnTracker != nil {
 		h.ecnTracker.MigratedPath(oldPathDrainTime)
 	}
 	h.qlogRecoveryParametersSet(true)
 	h.setLossDetectionTimer(now)
+}
+
+// Cuven: newCongestionSender returns BBR (internal/congestion/bbr) or quic-go's
+// NewReno.
+func newCongestionSender(
+	useBBR bool,
+	rttStats *utils.RTTStats,
+	initialMaxDatagramSize protocol.ByteCount,
+	qlogger qlogwriter.Recorder,
+) congestion.SendAlgorithm {
+	if useBBR {
+		sender := bbr.NewBbrSender(bbr.DefaultClock{}, initialMaxDatagramSize, bbr.ProfileStandard)
+		sender.SetRTTStatsProvider(rttStats)
+		return sender
+	}
+	return congestion.NewRenoSender(rttStats, initialMaxDatagramSize, qlogger)
+}
+
+// Cuven: reportCongestionEvent hands one ACK event (or a loss timer's losses)
+// to a congestion.SendAlgorithmEx: what it acknowledged and declared lost.
+func (h *sentPacketHandler) reportCongestionEvent(priorInFlight protocol.ByteCount, eventTime monotime.Time) {
+	cex, ok := h.congestion.(congestion.SendAlgorithmEx)
+	if !ok || (len(h.ackedInfo) == 0 && len(h.lostInfo) == 0) {
+		return
+	}
+	cex.OnCongestionEventEx(priorInFlight, eventTime, h.ackedInfo, h.lostInfo)
+	h.ackedInfo = h.ackedInfo[:0]
+	h.lostInfo = h.lostInfo[:0]
 }

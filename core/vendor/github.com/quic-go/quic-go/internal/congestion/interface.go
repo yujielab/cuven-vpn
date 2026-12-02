@@ -1,6 +1,8 @@
 package congestion
 
 import (
+	"time"
+
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 )
@@ -17,4 +19,36 @@ type SendAlgorithm interface {
 	OnCongestionEvent(number protocol.PacketNumber)
 	OnSpuriousLoss(number protocol.PacketNumber)
 	SetMaxDatagramSize(protocol.ByteCount)
+}
+
+// Cuven: AckedPacketInfo and LostPacketInfo describe one ACK event: the
+// packets it acknowledged and those it declared lost.
+type AckedPacketInfo struct {
+	PacketNumber protocol.PacketNumber
+	BytesAcked   protocol.ByteCount
+}
+
+type LostPacketInfo struct {
+	PacketNumber protocol.PacketNumber
+	BytesLost    protocol.ByteCount
+}
+
+// Cuven: SendAlgorithmEx is a sender that needs the bytes in flight when a
+// packet is sent and one call per ACK event with what it acknowledged and
+// declared lost (BBR). The ack handler then calls these instead of
+// OnPacketSent, OnPacketAcked and the loss OnCongestionEvent.
+type SendAlgorithmEx interface {
+	SendAlgorithm
+	// OnPacketSentInFlight: bytesInFlight excludes the packet being sent.
+	OnPacketSentInFlight(sentTime monotime.Time, bytesInFlight protocol.ByteCount, packetNumber protocol.PacketNumber, bytes protocol.ByteCount, isRetransmittable bool)
+	OnCongestionEventEx(priorInFlight protocol.ByteCount, eventTime monotime.Time, ackedPackets []AckedPacketInfo, lostPackets []LostPacketInfo)
+	SetRTTStatsProvider(provider RTTStatsProvider)
+}
+
+// Cuven: RTTStatsProvider is what a SendAlgorithmEx reads of the connection's
+// RTT statistics (*utils.RTTStats).
+type RTTStatsProvider interface {
+	MinRTT() time.Duration
+	LatestRTT() time.Duration
+	SmoothedRTT() time.Duration
 }

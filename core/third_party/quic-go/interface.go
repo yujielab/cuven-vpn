@@ -190,6 +190,10 @@ type Config struct {
 	Allow0RTT bool
 	// Enable QUIC datagram support (RFC 9221).
 	EnableDatagrams bool
+	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
+	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
+	// sends. It changes nothing on the wire.
+	CongestionControlBBR bool
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool

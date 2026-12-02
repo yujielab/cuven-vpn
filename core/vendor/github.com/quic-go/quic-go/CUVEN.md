@@ -19,6 +19,7 @@ vendor check keeps the two in sync.
 | 1 | `datagram_queue.go` | receive queue 128 → 1024 DATAGRAM frames | a burst of datagrams faster than one scheduler slice dropped 0.3–0.8 % of a tunnel's packets (BENCH7) |
 | 2 | `http3/state_tracking_stream.go` | per-stream datagram queue 32 → 1024 | the same, one level up |
 | 3 | `datagram_queue.go` | send queue 32 → 8 DATAGRAM frames | the tunnel's writer queues in front with CoDel (core/internal/sendq); 32 frames behind it were an unmanaged queue of up to seconds at low rates |
+| 4 | `internal/congestion/bbr/*` (new), `internal/congestion/interface.go`, `internal/ackhandler/sent_packet_handler.go`, `interface.go`, `config.go`, `connection.go` | `Config.CongestionControlBBR` selects BBRv1 instead of NewReno; the ack handler reports bytes in flight at send time and one event per ACK with what it acknowledged and declared lost (`SendAlgorithmEx`) | the BBR sender is Hysteria 2 v2.14.0's port of Chromium's BBRv1 (MIT, `internal/congestion/bbr/LICENSE-hysteria.md`), adapted to v0.66's interface, with debug output and environment variables removed. Experimental, off unless the relay is started with `-bbr`: in BENCH7 it cut queueing delay under random loss but slowed clean and rate-limited paths |
 
 ## Updating
 
