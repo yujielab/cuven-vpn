@@ -987,8 +987,10 @@ test_decoy() {
 }
 
 # --hop-prefix and --hop-ports set up endpoint hopping through cuvenctl
-# firewall-up (R-07, experimental); --no-hop removes it, and so does
-# uninstall. A relay build without the hop flags gets none.
+# firewall-up (R-07, experimental): only new packets from outside to local
+# addresses are redirected or dropped; --no-hop removes it, and so does
+# uninstall. A relay build without the hop flags gets none; one with them
+# gets both. A prefix holding one of the server's own addresses is refused.
 test_hop() {
     new_env hop
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
@@ -999,12 +1001,21 @@ test_hop() {
     expect_grep 'open UDP 20000-20099 in your provider' "$env/err"
     expect_no_grep 'hop-ports' "$unit"
     : >"$STUB_LOG"
-    expect_status 0 ctl firewall-up
+    STUB_IPV6_GLOBAL="2001:db8:1:2::77 2001:db8:9::1" expect_status 0 ctl firewall-up
     expect_grep '^ip -6 route replace local 2001:db8:1:2::/64 dev lo$' "$STUB_LOG"
-    expect_grep '^iptables -w -t nat -A CUVEN-HOP -p udp --dport 20000:20099 -j REDIRECT --to-ports 443$' "$STUB_LOG"
-    expect_grep '^iptables -w -t raw -A CUVEN-HOP-RAW -p udp --dport 20000:20099 -m u32 ' "$STUB_LOG"
-    expect_grep '^ip6tables -w -t raw -A CUVEN-HOP-RAW ! -d 2001:db8:1:2::/64 -j RETURN$' "$STUB_LOG"
-    expect_grep '^ip6tables -w -t raw -A CUVEN-HOP-RAW -p tcp -j DROP$' "$STUB_LOG"
+    expect_grep '^iptables -w -t nat -A CUVEN-HOP -p udp --dport 20000:20099 -m addrtype --dst-type LOCAL ! -i wg-cuven -j REDIRECT --to-ports 443$' "$STUB_LOG"
+    expect_grep '^iptables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport 20000:20099 -m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i wg-cuven -m u32 ' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW ! -d 2001:db8:1:2::/64 -j RETURN$' "$STUB_LOG"
+    # The host's own address inside the prefix is exempt; one outside it needs no rule.
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -d 2001:db8:1:2::77 -j RETURN$' "$STUB_LOG"
+    expect_no_grep 'CUVEN-HOP-NEW -d 2001:db8:9::1' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp -m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i wg-cuven -j DROP$' "$STUB_LOG"
+    expect_no_grep ' -t raw -A ' "$STUB_LOG"
+    # The tunnel's own rules come first.
+    local tunnel hop
+    tunnel=$(grep -n 'CUVEN-INPUT -p udp --dport 51820' "$STUB_LOG" | head -n 1 | cut -d: -f1)
+    hop=$(grep -n 'CUVEN-HOP -p udp' "$STUB_LOG" | head -n 1 | cut -d: -f1)
+    ((tunnel < hop)) || fail "hop rules before the tunnel's own"
     # The settings keep the hop across an upgrade; --no-hop removes it and its route.
     expect_status 0 install_cuven
     expect_grep '^hop_ports=20000-20099$' "$settings"
@@ -1013,6 +1024,23 @@ test_hop() {
     expect_grep '^hop_prefix=$' "$settings"
     expect_grep '^ip -6 route del local 2001:db8:1:2::/64 dev lo$' "$STUB_LOG"
     expect_no_grep 'CUVEN-HOP -p udp' "$STUB_LOG"
+    # A relay build with the hop flags gets them (help text captured, no SIGPIPE under pipefail).
+    local wrapper=$env/relay-with-hop
+    cat >"$wrapper" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 || true
+    printf '  -hop-prefix string\n    \tthe hop prefix\n  -hop-ports string\n    \tthe hop ports\n'
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 0755 "$wrapper"
+    expect_status 0 install_cuven --binary "$wrapper" --hop-ports 20000-20099
+    expect_grep ' -hop-ports 20000-20099' "$root/etc/systemd/system/cuven-relay.service"
+    # A prefix that holds this server's own address is refused.
+    STUB_IPV6_GLOBAL="2001:db8:5:6::10" expect_status 1 install_cuven --hop-prefix 2001:db8:5:6::/64
+    expect_grep 'holds this server' "$env/err"
     local args
     for args in "--hop-ports 50000-51820" "--hop-ports 52000-51000" "--hop-ports 100-200" "--hop-ports 20000-30000" \
         "--hop-prefix 2001:db8::/48" "--hop-prefix 2001:db8:1:2::1/64" "--no-hop --hop-ports 20000-20010"; do

@@ -165,6 +165,43 @@ valid_hop_prefix() {
     [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
 }
 
+# ipv6_expand prints an IPv6 address (no zone, no embedded IPv4) as 32 lowercase
+# hex digits, or fails.
+ipv6_expand() {
+    local address=${1,,} out=() head=() tail=() group i
+    valid_ipv6 "$address" && [[ $address != *.* ]] || return 1
+    if [[ $address == *::* ]]; then
+        [[ -z ${address%%::*} ]] || IFS=: read -r -a head <<<"${address%%::*}"
+        [[ -z ${address#*::} ]] || IFS=: read -r -a tail <<<"${address#*::}"
+        out=("${head[@]}")
+        for ((i = ${#head[@]} + ${#tail[@]}; i < 8; i++)); do out+=(0); done
+        out+=("${tail[@]}")
+    else
+        IFS=: read -r -a out <<<"$address"
+    fi
+    ((${#out[@]} == 8)) || return 1
+    for group in "${out[@]}"; do printf '%04x' "$((16#$group))"; done
+    printf '\n'
+}
+
+# ipv6_in_prefix64 reports whether an IPv6 address lies in a /64 prefix.
+ipv6_in_prefix64() {
+    local address prefix
+    address=$(ipv6_expand "$1") && prefix=$(ipv6_expand "${2%/64}") || return 1
+    [[ ${address:0:16} == "${prefix:0:16}" ]]
+}
+
+# host_ipv6_in_prefix prints the host's global IPv6 addresses inside a /64.
+host_ipv6_in_prefix() {
+    local line fields address
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        ((${#fields[@]} >= 4)) && [[ ${fields[2]} == inet6 ]] || continue
+        address=${fields[3]%/*}
+        ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
+    done < <(ip -o -6 addr show scope global 2>/dev/null || true)
+}
+
 # valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
 # 4096 ports, without WireGuard's port.
 valid_port_range() {
@@ -570,6 +607,13 @@ resolve_options() {
     fi
     HOP_PREFIX=${OPT_HOP_PREFIX:-$S_HOP_PREFIX} HOP_PORTS=${OPT_HOP_PORTS:-$S_HOP_PORTS}
     ((OPT_NO_HOP == 0)) || HOP_PREFIX='' HOP_PORTS=''
+    if [[ -n $OPT_HOP_PREFIX ]]; then
+        # Hop addresses drop new TCP and other UDP, so the prefix must not hold
+        # an address this host uses for anything else.
+        local own
+        own=$(host_ipv6_in_prefix "$HOP_PREFIX" | grep -vxF -- "${OPT_HOST:-$S_HOST}" | head -n 1 || true)
+        [[ -z $own ]] || die "--hop-prefix $HOP_PREFIX holds this server's address $own; use a separate routed /64"
+    fi
     if [[ -n $HOP_PORTS ]]; then
         local first=${HOP_PORTS%-*} last=${HOP_PORTS#*-}
         ((PORT < first || PORT > last)) || die "--hop-ports $HOP_PORTS contains the relay port $PORT"
@@ -1123,9 +1167,13 @@ setup_tls() {
     chmod 0644 "$TLS_CERT"
 }
 
-# relay_has_flag reports whether the installed relay binary knows -NAME.
+# relay_has_flag reports whether the installed relay binary knows -NAME. The
+# help text is captured first: grep -q closing the pipe early would make the
+# relay die of SIGPIPE, which pipefail reports as a failure.
 relay_has_flag() {
-    "$RELAY_BIN" -h 2>&1 | grep -q -- "^  -$1\b"
+    local help
+    help=$("$RELAY_BIN" -h 2>&1 || true)
+    grep -q -- "^  -$1\b" <<<"$help"
 }
 
 # setup_decoy copies --decoy-dir to $DECOY_DEST, readable by the relay, or

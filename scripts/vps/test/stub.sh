@@ -215,6 +215,12 @@ ip)
             echo "2: eth0    inet6 2001:db8:1::10/64 scope global dynamic mngtmpaddr \\       valid_lft 86000sec preferred_lft 14000sec"
         fi
         ;;
+    "-o -6 addr show scope global")
+        for address in ${STUB_IPV6_GLOBAL:-}; do
+            echo "2: eth0    inet6 $address/64 scope global dynamic \\       valid_lft 86000sec preferred_lft 14000sec"
+        done
+        ;;
+    "-6 route replace local "* | "-6 route del local "*) ;;
     link*) ;;
     *) exit 1 ;;
     esac

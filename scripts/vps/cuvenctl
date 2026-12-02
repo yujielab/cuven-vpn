@@ -155,6 +155,43 @@ valid_hop_prefix() {
     [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
 }
 
+# ipv6_expand prints an IPv6 address (no zone, no embedded IPv4) as 32 lowercase
+# hex digits, or fails.
+ipv6_expand() {
+    local address=${1,,} out=() head=() tail=() group i
+    valid_ipv6 "$address" && [[ $address != *.* ]] || return 1
+    if [[ $address == *::* ]]; then
+        [[ -z ${address%%::*} ]] || IFS=: read -r -a head <<<"${address%%::*}"
+        [[ -z ${address#*::} ]] || IFS=: read -r -a tail <<<"${address#*::}"
+        out=("${head[@]}")
+        for ((i = ${#head[@]} + ${#tail[@]}; i < 8; i++)); do out+=(0); done
+        out+=("${tail[@]}")
+    else
+        IFS=: read -r -a out <<<"$address"
+    fi
+    ((${#out[@]} == 8)) || return 1
+    for group in "${out[@]}"; do printf '%04x' "$((16#$group))"; done
+    printf '\n'
+}
+
+# ipv6_in_prefix64 reports whether an IPv6 address lies in a /64 prefix.
+ipv6_in_prefix64() {
+    local address prefix
+    address=$(ipv6_expand "$1") && prefix=$(ipv6_expand "${2%/64}") || return 1
+    [[ ${address:0:16} == "${prefix:0:16}" ]]
+}
+
+# host_ipv6_in_prefix prints the host's global IPv6 addresses inside a /64.
+host_ipv6_in_prefix() {
+    local line fields address
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        ((${#fields[@]} >= 4)) && [[ ${fields[2]} == inet6 ]] || continue
+        address=${fields[3]%/*}
+        ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
+    done < <(ip -o -6 addr show scope global 2>/dev/null || true)
+}
+
 # valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
 # 4096 ports, without WireGuard's port.
 valid_port_range() {
@@ -977,17 +1014,23 @@ firewall_family() {
 # firewall_hop sets up or removes DESIGN15 I8's endpoint hopping (installer
 # --hop-prefix, --hop-ports; experimental): the routed IPv6 /64 delivered to
 # this host as a whole (AnyIP), and the UDP port range redirected to the
-# relay port. Scanners see only the relay port on the QR address: on hop
-# addresses and ports, QUIC long-header packets (new connections), TCP, ICMP
-# echo and other UDP ports are dropped; hops are migrations of an existing
-# connection and use short headers only.
+# relay port. Only new packets arriving from outside (not on wg-cuven) for a
+# local address are touched, so forwarded client traffic and replies of
+# established flows pass as before. Scanners see only the relay port on the
+# QR address: on hop addresses and ports, new QUIC long-header packets (new
+# connections), and on hop addresses new TCP, ICMPv6 echo and other UDP, are
+# dropped; hops are migrations of an existing connection and use short
+# headers only. Every step is best effort: a missing table or match module
+# warns and leaves the rest of the firewall as it is.
 firewall_hop() {
-    local action=$1 ports=$2 prefix=$3
-    firewall_remove_chain iptables raw PREROUTING CUVEN-HOP-RAW
-    firewall_remove_chain iptables nat PREROUTING CUVEN-HOP
-    if ip6tables -w -S INPUT >/dev/null 2>&1; then
-        firewall_remove_chain ip6tables raw PREROUTING CUVEN-HOP-RAW
-    fi
+    local action=$1 ports=$2 prefix=$3 command
+    for command in iptables ip6tables; do
+        [[ $command == iptables ]] || ip6tables -w -S INPUT >/dev/null 2>&1 || continue
+        firewall_remove_chain "$command" mangle PREROUTING CUVEN-HOP-NEW
+        firewall_remove_chain "$command" nat PREROUTING CUVEN-HOP
+        # Chains of earlier versions.
+        firewall_remove_chain "$command" raw PREROUTING CUVEN-HOP-RAW
+    done
     # The prefix routed last time, which the settings may no longer name.
     local applied=$RUN_DIR/cuven-hop-prefix previous=''
     [[ ! -f $applied ]] || previous=$(<"$applied")
@@ -997,34 +1040,48 @@ firewall_hop() {
     done
     rm -f -- "$applied"
     [[ $action == up ]] || return 0
-    local port=${S_PORT:-443}
+    local port=${S_PORT:-443} new=(-m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i "$WG_IF")
     if [[ -n $ports ]]; then
         local range=${ports/-/:}
-        iptables -w -t raw -N CUVEN-HOP-RAW
-        # The first byte of the UDP payload has its top bit set in a QUIC long header.
-        iptables -w -t raw -A CUVEN-HOP-RAW -p udp --dport "$range" -m u32 --u32 "0>>22&0x3C@8>>24&0x80=0x80" -j DROP ||
-            warn "could not drop QUIC long headers on the hop ports (xt_u32 missing?)"
-        iptables -w -t raw -I PREROUTING -j CUVEN-HOP-RAW
-        iptables -w -t nat -N CUVEN-HOP
-        iptables -w -t nat -A CUVEN-HOP -p udp --dport "$range" -j REDIRECT --to-ports "$port"
-        iptables -w -t nat -I PREROUTING -j CUVEN-HOP
+        {
+            iptables -w -t nat -N CUVEN-HOP &&
+                iptables -w -t nat -A CUVEN-HOP -p udp --dport "$range" -m addrtype --dst-type LOCAL ! -i "$WG_IF" \
+                    -j REDIRECT --to-ports "$port" &&
+                iptables -w -t nat -I PREROUTING -j CUVEN-HOP
+        } || warn "could not redirect the hop ports $ports to $port"
+        {
+            iptables -w -t mangle -N CUVEN-HOP-NEW &&
+                iptables -w -t mangle -I PREROUTING -j CUVEN-HOP-NEW &&
+                # The first byte of the UDP payload has its top bit set in a QUIC long header.
+                iptables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$range" "${new[@]}" \
+                    -m u32 --u32 "0>>22&0x3C@8>>24&0x80=0x80" -j DROP
+        } || warn "could not drop new QUIC connections on the hop ports (xt_u32 or the mangle table missing?)"
     fi
     if [[ -n $prefix ]]; then
-        ip -6 route replace local "$prefix" dev lo || warn "could not route $prefix to this host"
-        printf '%s\n' "$prefix" >"$applied" || true
-        ip6tables -w -t raw -N CUVEN-HOP-RAW
-        # The QR address keeps answering as before.
-        if [[ $S_HOST == *:* ]]; then
-            ip6tables -w -t raw -A CUVEN-HOP-RAW -d "$S_HOST" -j RETURN
+        if ip -6 route replace local "$prefix" dev lo; then
+            printf '%s\n' "$prefix" >"$applied" || true
+        else
+            warn "could not route $prefix to this host"
         fi
-        ip6tables -w -t raw -A CUVEN-HOP-RAW ! -d "$prefix" -j RETURN
-        ip6tables -w -t raw -A CUVEN-HOP-RAW -p udp --dport "$port" -m u32 --u32 "48>>24&0x80=0x80" -j DROP ||
-            warn "could not drop QUIC long headers on the hop prefix (xt_u32 missing?)"
-        ip6tables -w -t raw -A CUVEN-HOP-RAW -p udp --dport "$port" -j RETURN
-        ip6tables -w -t raw -A CUVEN-HOP-RAW -p icmpv6 --icmpv6-type echo-request -j DROP
-        ip6tables -w -t raw -A CUVEN-HOP-RAW -p tcp -j DROP
-        ip6tables -w -t raw -A CUVEN-HOP-RAW -p udp -j DROP
-        ip6tables -w -t raw -I PREROUTING -j CUVEN-HOP-RAW
+        {
+            ip6tables -w -t mangle -N CUVEN-HOP-NEW &&
+                ip6tables -w -t mangle -A CUVEN-HOP-NEW ! -d "$prefix" -j RETURN &&
+                ip6tables -w -t mangle -I PREROUTING -j CUVEN-HOP-NEW
+        } || {
+            warn "could not set up the scanner filter of the hop prefix"
+            return 0
+        }
+        # The QR address and the host's own addresses in the prefix keep answering as before.
+        local own
+        for own in $( [[ $S_HOST != *:* ]] || printf '%s\n' "$S_HOST"; host_ipv6_in_prefix "$prefix"); do
+            ip6tables -w -t mangle -A CUVEN-HOP-NEW -d "$own" -j RETURN || warn "could not exempt $own"
+        done
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" "${new[@]}" -m u32 --u32 "48>>24&0x80=0x80" -j DROP ||
+            warn "could not drop new QUIC connections on the hop prefix (xt_u32 missing?)"
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" -j RETURN || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request "${new[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp "${new[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp "${new[@]}" -j DROP || true
     fi
 }
 
@@ -1032,7 +1089,6 @@ cmd_firewall() {
     local action=$1
     require_root "firewall-$action"
     load_settings || S_IPV6=0
-    firewall_hop "$action" "$S_HOP_PORTS" "$S_HOP_PREFIX"
     firewall_family iptables "$action" "$NET4.0/24" "$(default_iface 4)"
     if ip6tables -w -S INPUT >/dev/null 2>&1; then
         if ((S_IPV6)); then
@@ -1043,6 +1099,8 @@ cmd_firewall() {
     elif ((S_IPV6)) && [[ $action == up ]]; then
         die "ip6tables does not work, so the IPv6 tunnel cannot be set up"
     fi
+    # After the tunnel's own rules, and best effort: hopping never stops them.
+    firewall_hop "$action" "$S_HOP_PORTS" "$S_HOP_PREFIX"
 }
 
 cmd_uninstall() {
