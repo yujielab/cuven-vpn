@@ -37,7 +37,8 @@ const unbucketedSpread = 32
 // Draw returns the exact distribution of cuventransport.BucketSize for an
 // envelope of unpadded length minWire under limit maxWire, with atoms in
 // ascending size. The non-bucket branch is uniform over its spread; the real
-// draw takes a 62-bit word modulo the spread, a bias below 2^-56.
+// draw takes a 62-bit word modulo the spread, a bias below 2^-56 for
+// a spread of at most 33.
 func Draw(minWire, maxWire int) []Atom {
 	if maxWire <= minWire {
 		return []Atom{{minWire, 1}}

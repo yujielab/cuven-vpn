@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 )
 
 // Options control one solve.
@@ -29,7 +29,9 @@ type Result struct {
 	// Objective is I(T;W) + Lambda * (PadW - PadD), in bits.
 	Objective float64
 	// Gap bounds Objective minus the optimum over every channel that
-	// post-processes the bucket draw (a variational dual bound). Because the
+	// post-processes the bucket draw with outputs in Alphabet(limit) (a
+	// variational dual bound); channels with other outputs (which runtime
+	// tables cannot express) are not covered. Because the
 	// objective is a Lagrangian, no such channel adding at most as much
 	// padding leaks less than Report.IW - Gap.
 	Gap        float64
@@ -392,7 +394,7 @@ func SolveForPadding(prior Prior, limit int, extra float64, opt Options) (Result
 		}
 		lo, hi = hi, hi*4
 		if hi > 1e6 {
-			return r, nil
+			return Result{}, fmt.Errorf("solve: no lambda up to 1e6 reaches %.4f added padding (last %.4f)", extra, added(r))
 		}
 	}
 	for range 40 {

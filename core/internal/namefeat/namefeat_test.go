@@ -31,6 +31,16 @@ func TestNormalize(t *testing.T) {
 			t.Errorf("Normalize(%q) accepted", bad)
 		}
 	}
+	// A 253-byte suffix that starts at a label keeps every label.
+	suffix := strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63) + "." + strings.Repeat("e", 61)
+	if got, ok := Normalize(&buf, []byte("a."+suffix)); !ok || string(got) != suffix {
+		t.Errorf("label-aligned cut: %d bytes, %v", len(got), ok)
+	}
+	for _, bad := range []string{strings.Repeat("z", 64) + ".com", strings.Repeat("z", 300), "!!..bad " + strings.Repeat("a", 50) + "." + strings.Repeat("a", 60) + "." + strings.Repeat("a", 60) + "." + strings.Repeat("a", 60) + ".com"} {
+		if _, ok := Normalize(&buf, []byte(bad)); ok {
+			t.Errorf("Normalize accepted %.20q...", bad)
+		}
+	}
 	long := strings.Repeat("abcdefghi.", 40) + "example.com"
 	got, ok := Normalize(&buf, []byte(long))
 	if !ok || len(got) > MaxName || !strings.HasSuffix(string(got), "example.com") || got[0] == '.' {
@@ -41,8 +51,8 @@ func TestNormalize(t *testing.T) {
 func TestFeaturesInvariants(t *testing.T) {
 	names := []string{
 		"example.com", "www.example.com", "gdt.qq.com", "inapps.appsflyer.com",
-		"a1b2c3d4e5f6a7b8.cloudfront.net", "paypal-login-secure.com", "x.y.z.w.v.u.t.example.co.uk",
-		strings.Repeat("abcdefgh", 8) + "." + strings.Repeat("ijklmnop", 7) + ".example.org",
+		"a1b2c3d4e5f6a7b8.cloudfront.net", "x.y.z.w.v.u.t.example.co.uk",
+		strings.Repeat("abcdefgh", 7) + "." + strings.Repeat("ijklmnop", 7) + ".example.org",
 		"localhost", "_dmarc.example.com",
 	}
 	for _, n := range names {
@@ -137,6 +147,12 @@ func FuzzOf(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, name []byte) {
 		orig := bytes.Clone(name)
+		var buf [MaxName]byte
+		if n, ok := Normalize(&buf, name); ok {
+			if len(n) > MaxName || n[0] == '.' || n[len(n)-1] == '.' || !bytes.HasSuffix(bytes.ToLower(bytes.TrimSuffix(name, []byte("."))), n) {
+				t.Fatalf("Normalize(%q) = %q", name, n)
+			}
+		}
 		var fs Features
 		Of(&fs, name)
 		if !bytes.Equal(orig, name) {

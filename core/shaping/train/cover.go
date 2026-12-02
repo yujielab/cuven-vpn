@@ -1,6 +1,7 @@
 package train
 
 import (
+	"slices"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
@@ -17,17 +18,22 @@ const newFlowGap = 500 * time.Millisecond
 
 // WithCover returns workload with the cover envelopes the client's cover
 // engine would add at level, for the size prior of the length channel
-// (DESIGN12-U1: "the synthetic WireGuard workload with cover, keeper and
-// gap-filler envelopes from the real core/cover planners").
+// (DESIGN12-U1).
 //
-// It calls the real planners (cover.PlanEpisode, cover.PlanBlunt, cover.AGF,
-// cover.DataLen with cover.Sizes) on the workload's timeline, and charges the
-// level's credit (Alpha per real byte, C0 to Cmax). It does not replay the
-// per-second packet and byte caps, congestion checks, micro-burst pacing or
-// the relay's own caps, and treats an upstream packet after newFlowGap of
-// upstream silence as a new inner flow; the cover volume is therefore an
-// approximation. Level cover.Off returns workload unchanged. Cover entries
-// carry Kind cuventransport.Cover and their dataLen as Size.
+// It calls the real planners (cover.PlanEpisode, cover.PlanBlunt,
+// cover.Events, cover.AGF, cover.DataLen with cover.Sizes) on the workload's
+// timeline. Like the client, it ignores WireGuard keepalives (they start no
+// episode and feed no size histogram), starts an episode on real data in
+// either direction after IdleGap, and charges the level's credit (Alpha per
+// real byte, C0 to Cmax). It is an approximation, and differs from the
+// client in these ways: credit is charged and earned on unpadded bytes, not
+// padded wire bytes; a request's downstream envelopes are charged one by one
+// as they are emitted rather than reserved up front; the per-second packet,
+// byte and blunting caps, congestion checks, micro-burst pacing, the connect
+// episode, the relay's caps and the carrier keepers are not replayed; and an
+// upstream packet after newFlowGap of upstream silence stands for a new inner
+// flow. Level cover.Off returns workload unchanged. Cover entries carry Kind
+// cuventransport.Cover and their dataLen as Size.
 func WithCover(workload Trace, level cover.Level, seed uint64) Trace {
 	p := cover.Client(level, false, false)
 	if p.Level == cover.Off {
@@ -43,16 +49,12 @@ func WithCover(workload Trace, level cover.Level, seed uint64) Trace {
 	}
 	credit := float64(p.C0)
 	out := make(Trace, 0, len(workload)*2)
-	emit := func(t time.Duration, dir cuventransport.Direction, class cover.Class, mix cover.Mix, useMix bool) {
+	emit := func(t time.Duration, dir cuventransport.Direction, class cover.Class) {
 		sizes := &up
 		if dir == Down {
 			sizes = &down
 		}
-		c := class
-		if useMix {
-			c = mix.Class(r)
-		}
-		n := cover.DataLen(r, c, sizes, at(t), coverMaxDataLen)
+		n := cover.DataLen(r, class, sizes, at(t), coverMaxDataLen)
 		if n < 1 {
 			return
 		}
@@ -63,15 +65,20 @@ func WithCover(workload Trace, level cover.Level, seed uint64) Trace {
 		credit -= wire
 		out = append(out, Packet{Time: t, Dir: dir, Size: n, Kind: cuventransport.Cover})
 	}
-	request := func(t0 time.Duration, req cover.Request) {
-		if req.Count <= 0 {
-			return
-		}
-		for _, off := range cover.Offsets(r, req.Count, max(req.Window, time.Millisecond)) {
-			emit(t0+req.Delay+off, Down, 0, req.Mix, true)
+	// schedule emits upstream events and the downstream envelopes of the
+	// request attached to them.
+	schedule := func(t0 time.Duration, events []cover.Event) {
+		for _, e := range events {
+			t := e.At.Sub(epoch)
+			emit(t, Up, e.Class)
+			if req := e.Request; req.Count > 0 {
+				for _, off := range cover.Offsets(r, req.Count, max(req.Window, time.Millisecond)) {
+					emit(t+req.Delay+off, Down, req.Mix.Class(r))
+				}
+			}
 		}
 	}
-	var lastReal, lastUp, lastEpisode time.Duration = -time.Hour, -time.Hour, -time.Hour
+	lastReal, lastUp, lastEpisode := -time.Hour, -time.Hour, -time.Hour
 	for _, pkt := range workload {
 		out = append(out, pkt)
 		if pkt.Kind != cuventransport.Data {
@@ -79,9 +86,17 @@ func WithCover(workload Trace, level cover.Level, seed uint64) Trace {
 		}
 		now := at(pkt.Time)
 		credit = min(credit+float64(p.Alpha*float64(pkt.Size+envelopeOverhead)), float64(p.Cmax))
+		if pkt.Size == wgKeepalive {
+			continue // the client ignores keepalives
+		}
+		if pkt.Time-lastReal >= p.IdleGap && pkt.Time-lastEpisode >= p.EpisodeSpacing {
+			e := cover.PlanEpisode(r, p)
+			schedule(pkt.Time, cover.Events(r, now, e.Offsets, e.Classes, e.Request))
+			lastEpisode = pkt.Time
+		}
+		lastReal = pkt.Time
 		if pkt.Dir == Down {
 			down.Observe(now, pkt.Size)
-			lastReal = pkt.Time
 			continue
 		}
 		// The gap filler fires the dummies due before this packet.
@@ -91,29 +106,25 @@ func WithCover(workload Trace, level cover.Level, seed uint64) Trace {
 				if !ok || !d.Before(now) || !agf.Fire(r, d) {
 					break
 				}
-				emit(d.Sub(epoch), Up, cover.ClassReal, 0, false)
+				emit(d.Sub(epoch), Up, cover.ClassReal)
 			}
-		}
-		if pkt.Time-lastReal >= p.IdleGap && pkt.Time-lastEpisode >= p.EpisodeSpacing {
-			e := cover.PlanEpisode(r, p)
-			for i, off := range e.Offsets {
-				emit(pkt.Time+off, Up, e.Classes[i], 0, false)
-			}
-			request(pkt.Time, e.Request)
-			lastEpisode = pkt.Time
 		}
 		if pkt.Time-lastUp >= newFlowGap && r.Float64() < p.BluntProbability {
 			b := cover.PlanBlunt(r, p, 0, 0)
-			for range b.Up {
-				emit(pkt.Time+cover.Uniform(r, 0, b.UpWindow), Up, cover.BluntClass(r), 0, false)
+			offsets := make([]time.Duration, b.Up)
+			classes := make([]cover.Class, b.Up)
+			for i := range offsets {
+				offsets[i] = cover.Uniform(r, 0, b.UpWindow)
+				classes[i] = cover.BluntClass(r)
 			}
-			request(pkt.Time, b.Request)
+			slices.Sort(offsets)
+			schedule(pkt.Time, cover.Events(r, now, offsets, classes, b.Request))
 		}
 		up.Observe(now, pkt.Size)
 		if agf != nil {
 			agf.Real(r, now)
 		}
-		lastReal, lastUp = pkt.Time, pkt.Time
+		lastUp = pkt.Time
 	}
 	sortTrace(out)
 	return out

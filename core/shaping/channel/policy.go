@@ -143,14 +143,21 @@ func (p *Policy) SetExpensivePath(on bool) { p.expensive.Store(on) }
 // learns an envelope's kind. The draw's random word comes from the policy's
 // ChaCha8 stream (seeded from crypto/rand), not from crypto/rand per call.
 func (p *Policy) TargetSize(direction cuventransport.Direction, _ cuventransport.Kind, minWire, maxWire int) int {
+	_, w := p.DrawAndChoose(direction, minWire, maxWire)
+	return w
+}
+
+// DrawAndChoose is TargetSize returning the default draw as well, for the
+// length-privacy meter (core/shaping/meter), which the caller feeds.
+func (p *Policy) DrawAndChoose(direction cuventransport.Direction, minWire, maxWire int) (draw, wire int) {
 	maxWire = min(maxWire, cuventransport.MaxDatagramSize)
 	if maxWire <= minWire {
-		return minWire
+		return minWire, minWire
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d := cuventransport.BucketSize(p.rng.Uint64(), minWire, maxWire)
-	return p.choose(direction, d, maxWire)
+	return d, p.choose(direction, d, maxWire)
 }
 
 // Choose post-processes one default draw d under limit maxWire. It reads d,

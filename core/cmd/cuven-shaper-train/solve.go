@@ -22,7 +22,7 @@ import (
 const (
 	solvePackets = 120_000
 	solveExtra   = 0.05
-	solveBetaBP  = 400
+	solveBetaBP  = 0
 )
 
 // runSolve is the -solve mode (DESIGN12-U1): it solves the optimal
@@ -36,7 +36,7 @@ func runSolve(args []string, stdout, stderr io.Writer) error {
 	seed := flags.Uint64("seed", 1, "seed of the synthetic lab prior")
 	packets := flags.Int("packets", solvePackets, "packets in the synthetic workload")
 	extra := flags.Float64("extra", solveExtra, "padding added above default padding, as a fraction of unpadded bytes")
-	beta := flags.Int("beta-bp", solveBetaBP, "budget rate in basis points of default-draw bytes (0-1200)")
+	beta := flags.Int("beta-bp", solveBetaBP, "budget rate in basis points of default-draw bytes (1-1200; 0: 1.5 times the solved spend)")
 	limits := flags.String("limits", joinInts(solve.GridLimits), "comma-separated envelope limits")
 	out := flags.String("out", "", "output channel file, or - for standard output (required)")
 	report := flags.String("report", "", "also write the report to this path")
@@ -82,7 +82,7 @@ func runSolve(args []string, stdout, stderr io.Writer) error {
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "cuven-shaper-train -solve: synthetic lab prior (seed %d, %d packets, upstream, cover off/balanced/strong), +%.1f points, beta %d bp\n",
-		*seed, *packets, 100**extra, *beta)
+		*seed, *packets, 100**extra, file.BetaBP)
 	fmt.Fprintf(&text, "%6s %8s %9s %8s %8s %9s %8s %8s %8s\n", "limit", "H(T)", "H(T|D)", "guessD", "padD%", "H(T|W)", "guessW", "padW%", "gap")
 	for i, b := range built {
 		r := b.Quantized

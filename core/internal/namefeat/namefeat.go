@@ -61,45 +61,57 @@ const (
 	maxTokenLen = 32
 )
 
+// MaxLabel is the longest DNS label.
+const MaxLabel = 63
+
 // Normalize writes the canonical form of name into buf and returns it: ASCII
-// lowercased, one trailing dot removed, cut from the left to MaxName bytes at
-// a label boundary. It reports false for an empty name, an empty label, or a
-// byte outside letters, digits, '-' and '_' (IDNs arrive as punycode).
+// lowercased, one trailing dot removed, and, when longer than MaxName, cut
+// from the left at a label boundary. It reports false for an empty name, an
+// empty label, a label longer than MaxLabel, or a byte outside letters,
+// digits, '-' and '_' anywhere in the name (IDNs arrive as punycode).
 func Normalize(buf *[MaxName]byte, name []byte) ([]byte, bool) {
 	if n := len(name); n > 0 && name[n-1] == '.' {
 		name = name[:n-1]
 	}
-	if len(name) > MaxName {
-		name = name[len(name)-MaxName:]
-		for i, c := range name {
-			if c == '.' {
-				name = name[i+1:]
-				break
-			}
-		}
-	}
 	if len(name) == 0 {
 		return nil, false
 	}
-	out := buf[:len(name)]
-	prevDot := true
-	for i, c := range name {
+	labelLen := 0
+	for _, c := range name {
 		switch {
-		case c >= 'A' && c <= 'Z':
-			c += 'a' - 'A'
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
 		case c == '.':
-			if prevDot {
+			if labelLen == 0 {
 				return nil, false
 			}
+			labelLen = 0
+			continue
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
 		default:
 			return nil, false
 		}
-		prevDot = c == '.'
-		out[i] = c
+		if labelLen++; labelLen > MaxLabel {
+			return nil, false
+		}
 	}
-	if prevDot {
+	if labelLen == 0 {
 		return nil, false
+	}
+	if len(name) > MaxName {
+		cut := len(name) - MaxName // keep name[cut:], unless it starts mid-label
+		if name[cut-1] != '.' {
+			for cut < len(name) && name[cut] != '.' {
+				cut++
+			}
+			cut++ // past the dot; labels are at most 63 bytes, so one exists
+		}
+		name = name[cut:]
+	}
+	out := buf[:len(name)]
+	for i, c := range name {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
 	}
 	return out, true
 }
@@ -195,8 +207,8 @@ const (
 	shapeUnderscore
 )
 
-// Of featurizes a normalized name (see Normalize) into f. A name that does
-// not normalize gives no features.
+// Of normalizes name (see Normalize) and featurizes it into f. A name that
+// does not normalize gives no features.
 func Of(f *Features, name []byte) {
 	*f = Features{}
 	var buf [MaxName]byte

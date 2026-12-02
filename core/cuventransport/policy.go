@@ -66,7 +66,7 @@ func BucketSize(random uint64, minWire, maxWire int) int {
 		return bucket
 	}
 	spread := min(maxUnbucketedPadding, maxWire-minWire) + 1
-	// The modulo bias is below 2^-50 for spread <= 33.
+	// The modulo bias is below 2^-56 for spread <= 33.
 	return minWire + int((random>>2)%uint64(spread))
 }
 

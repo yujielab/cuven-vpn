@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 )
 
 // Prior is a distribution over true (unpadded) envelope lengths. Weights need

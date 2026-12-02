@@ -2,6 +2,7 @@ package solve
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 )
@@ -11,6 +12,10 @@ import (
 // limits between them. A path whose limit is between two grid values uses the
 // lower one; below 1232 the policy is default padding.
 var GridLimits = []int{1232, 1280, 1300, 1350, 1360, 1400, 1420, 1452}
+
+// budgetMargin is the budget rate over the mean spend when BuildFile chooses
+// it.
+const budgetMargin = 1.5
 
 // Built is one solved and quantized table with its exact evaluation.
 type Built struct {
@@ -56,7 +61,10 @@ func FromTable(t channel.Table) Channel {
 
 // BuildFile solves prior at every limit for extra padding (a fraction of mean
 // true bytes) and returns the channel file with budget rate betaBP, and each
-// table's solve and exact evaluation after quantization.
+// table's solve and exact evaluation after quantization. betaBP 0 sets the
+// rate to budgetMargin times the largest spend of any table, as a fraction of
+// default-draw bytes, so that the budget caps bursts but rarely refuses an
+// output and the shipped channel stays the solved one.
 func BuildFile(prior Prior, limits []int, extra float64, betaBP int, opt Options) (*channel.File, []Built, error) {
 	f := &channel.File{BetaBP: betaBP}
 	var built []Built
@@ -75,6 +83,14 @@ func BuildFile(prior Prior, limits []int, extra float64, betaBP int, opt Options
 		}
 		f.Tables = append(f.Tables, t)
 		built = append(built, Built{Solve: res, Quantized: rep})
+	}
+	if betaBP == 0 {
+		var spend float64
+		for _, b := range built {
+			r := b.Quantized
+			spend = max(spend, (r.PadW-r.PadD)/(1+r.PadD))
+		}
+		f.BetaBP = min(int(math.Ceil(budgetMargin*spend*10000)), channel.MaxBetaBP)
 	}
 	if err := f.Validate(); err != nil {
 		return nil, nil, err
