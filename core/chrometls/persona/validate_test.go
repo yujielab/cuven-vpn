@@ -90,6 +90,7 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 		"ALPS bad codepoint":       func(s *Spec) { ext(&s.TCP, ExtAppSettings).Codepoint = 0x1234 },
 		"ECH odd length":           func(s *Spec) { ext(&s.TCP, ExtECHGrease).Lengths = []uint16{145} },
 		"SHA-1 signatures":         func(s *Spec) { ext(&s.TCP, ExtSignatureAlgs).Algorithms = []uint16{0x0201} },
+		"SHA-1 offered on TCP":     func(s *Spec) { ext(&s.TCP, ExtSignatureAlgs).Algorithms = []uint16{0x0403, 0x0201} },
 		"psk not last":             func(s *Spec) { s.TCP.Extensions = append(s.TCP.Extensions, Extension{Type: ExtSCT}) },
 		"missing psk modes":        func(s *Spec) { remove(&s.TCP, ExtPSKModes) },
 		"missing key share":        func(s *Spec) { remove(&s.QUIC, ExtKeyShare) },

@@ -34,7 +34,7 @@ type QUICOptions struct {
 	// enrollment and speed test sessions are never linked to it, as on the
 	// stock path. ActiveQUICConfig scopes it to the relay's pin.
 	SessionCache utls.ClientSessionCache
-	Persona      *persona.Spec // nil: the built-in
+	Persona      *persona.Spec // nil: the active one (UsePersona)
 	// StageB runs the handshake on cuventls instead of uTLS (experimental);
 	// StageBCache is its session cache (nil: no resumption).
 	StageB      bool
@@ -53,7 +53,7 @@ func (o QUICOptions) persona() (*persona.Spec, error) {
 	if o.Persona != nil {
 		return o.Persona, nil
 	}
-	return builtinPersona()
+	return Persona()
 }
 
 // QUICDriver returns a quic.Config.ClientTLSDriver that runs the persona's

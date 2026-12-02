@@ -211,7 +211,9 @@ var (
 	// Signature schemes a hello may offer. ML-DSA (0x0904–0x0906) and
 	// rsa_pkcs1_sha1 (0x0201) are advertised by Chromium; Cuven's TLS 1.3
 	// stacks refuse a SHA-1 or PKCS#1 v1.5 CertificateVerify and cannot
-	// verify ML-DSA, so a server that picks one fails the handshake.
+	// verify ML-DSA, so a server that picks one fails the handshake. On TLS
+	// 1.2, cuventls checks a ServerKeyExchange against its own list and
+	// uTLS cannot verify ML-DSA; SHA-1 is refused on TCP (see validate).
 	sigAlgs  = []uint16{Grease, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0603, 0x0807, 0x0904, 0x0905, 0x0906, 0x0201}
 	certAlgs = []uint16{1, 2, 3} // zlib, brotli, zstd
 	// Transport parameters the program may place (RFC 9000 §18.2, RFC 9221,
@@ -366,6 +368,12 @@ func (h *Hello) validate(quic bool) error {
 			// Something Cuven's relay can sign with must be offered.
 			if !slices.Contains(e.Algorithms, 0x0403) {
 				return errorf("signature_algorithms 必须包含 ecdsa_secp256r1_sha256")
+			}
+			// On TCP the hello may negotiate TLS 1.2, where uTLS verifies a
+			// ServerKeyExchange against the hello's own list: SHA-1 only
+			// where TLS 1.3 alone is spoken (QUIC).
+			if !quic && slices.Contains(e.Algorithms, 0x0201) {
+				return errorf("rsa_pkcs1_sha1 只能用于 QUIC")
 			}
 		case ExtOpaque:
 			limit, ok := OpaqueExtensions[e.Codepoint]

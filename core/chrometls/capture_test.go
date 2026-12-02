@@ -303,3 +303,30 @@ func TestVersionInformationPinsV1(t *testing.T) {
 		t.Fatal("a v2 configuration accepted version_information naming v1")
 	}
 }
+
+// TestClientUsesActivePersona: Client without Options.Persona wears the
+// persona UsePersona set, not the built-in.
+func TestClientUsesActivePersona(t *testing.T) {
+	data, err := os.ReadFile("persona/testdata/chromium-158-loopback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := persona.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := func() map[uint16][]byte {
+		ext, _ := captureHello(t, func(c net.Conn) {
+			Client(context.Background(), c, Options{ServerName: "relay.test"})
+		})
+		return ext
+	}
+	if _, ok := hello()[4832]; ok {
+		t.Fatal("the built-in sends extension 4832")
+	}
+	UsePersona(p)
+	defer UsePersona(nil)
+	if _, ok := hello()[4832]; !ok {
+		t.Fatal("Client ignored the active persona")
+	}
+}
