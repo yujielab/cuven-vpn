@@ -59,6 +59,16 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 - ⓘ limits text: 「次数是被重置的连接和被拒绝的查询的次数：应用重试会多计，系统缓存会少计；它不是“被阻止的追踪器数量”，零次也不代表没有追踪。」
 - 设置 › 隐私与流量: one `PanelToggleRow` 「追踪器拦截」 (staged VPN edit through the SaveBar; pause and 放行 apply live).
 
+## 3a. Evidence tiers and the README numbers (lead)
+
+- Only **verified** services (the Tracker Lab found every name on a pinned source) block. **Documented** services are
+  counted only: `gates.*.observed`, shown as 「疑似追踪（未核实）」, never blocked, never exempt.
+- Built-in tracker-core v1 at `a3e1b2f`: **4 verified services (4 names) block; 117 documented services (362 names)
+  are counted only**; 122 never-block names in `allow.txt` plus a compiled floor of 21; 10 cloak targets (they block
+  only for a verified service). `trackerdata.Catalog.TierCounts()` gives the numbers for any version.
+- No consent, GDPR, purchase-verification or SDK-config host is listed.
+- 隐私报告 copy for observed: 「疑似追踪（未核实）N 次：名单内、但证据尚未经实验室核实的地址，只计数，不拦截。」
+
 ## 4. Experimental rows (实验性功能), all off by default
 
 | Row | Go | Copy |
