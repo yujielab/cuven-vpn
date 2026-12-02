@@ -55,6 +55,9 @@ type pathConn struct {
 
 	onWriteError atomic.Pointer[func()]
 	retired      atomic.Bool
+	// released is set once the OS socket of a retired path was closed
+	// (release.go); the pathConn itself stays until Close.
+	released atomic.Bool
 	closing      chan struct{}
 	closeOnce    sync.Once
 	closeErr     error
@@ -145,6 +148,9 @@ func (c *pathConn) setWriteErrorHandler(f func()) {
 }
 
 func (c *pathConn) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int, int, error) {
+	if c.released.Load() {
+		return len(b), len(oob), nil
+	}
 	n, oobn, err := c.raw.WriteMsgUDP(b, oob, addr)
 	if err != nil && pathGone(err) {
 		c.writeFailed()
@@ -154,6 +160,9 @@ func (c *pathConn) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int, int, erro
 }
 
 func (c *pathConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.released.Load() {
+		return len(b), nil
+	}
 	n, err := c.raw.WriteTo(b, addr)
 	if err != nil && pathGone(err) {
 		c.writeFailed()
@@ -163,6 +172,9 @@ func (c *pathConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 }
 
 func (c *pathConn) Write(b []byte) (int, error) {
+	if c.released.Load() {
+		return len(b), nil
+	}
 	n, err := c.raw.Write(b)
 	if err != nil && pathGone(err) {
 		c.writeFailed()
@@ -212,6 +224,12 @@ func (c *pathConn) retryRead(read func() error) error {
 	}()
 	for failures := 0; ; failures++ {
 		err := read()
+		if err != nil && c.released.Load() {
+			// The OS socket is gone, but closing the transport would close
+			// the connection: wait for Close.
+			<-c.closing
+			return net.ErrClosed
+		}
 		if err == nil || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) {
 			return err
 		}

@@ -13,7 +13,8 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// MaxPaths bounds the sockets one QUICConn opens, the first included.
+// MaxPaths bounds the OS sockets one QUICConn has open at once, the first
+// included; retired sockets are released after releaseLinger (release.go).
 const MaxPaths = 6
 
 // connectionIDLength is used on every transport of a connection, so
@@ -27,6 +28,8 @@ type QUICConn struct {
 	Conn *quic.Conn
 
 	remote netip.AddrPort
+	// target is where the active path sends (guarded by mu).
+	target netip.AddrPort
 
 	mu         sync.Mutex
 	transports []*quic.Transport
@@ -53,6 +56,7 @@ func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tl
 	return &QUICConn{
 		Conn:       conn,
 		remote:     remote,
+		target:     remote,
 		transports: []*quic.Transport{transport},
 		sockets:    []*pathConn{socket},
 		active:     socket,
@@ -65,18 +69,45 @@ func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tl
 // when MaxPaths sockets are open or when the connection refuses a new path.
 // When the probe fails the connection stays on its current path.
 func (c *QUICConn) Migrate(ctx context.Context, hint Hint) error {
-	if !hint.Supports(c.remote.Addr()) {
+	return c.migrate(ctx, hint, c.remote)
+}
+
+// Hop moves the connection, like Migrate, to a new socket whose packets go to
+// target, a hop address or port of the relay (DESIGN15 I8), instead of the
+// remote it was dialed to; a target equal to that remote returns to it. The
+// new path has fresh connection IDs. When the probe fails the connection stays
+// on its current path.
+func (c *QUICConn) Hop(ctx context.Context, hint Hint, target netip.AddrPort) error {
+	target = netip.AddrPortFrom(target.Addr().Unmap(), target.Port())
+	if !target.IsValid() || target.Port() == 0 {
+		return ErrMigrationUnsupported
+	}
+	return c.migrate(ctx, hint, target)
+}
+
+// Target returns where the active path sends: the dialed remote, or a hop.
+func (c *QUICConn) Target() netip.AddrPort {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.target
+}
+
+func (c *QUICConn) migrate(ctx context.Context, hint Hint, target netip.AddrPort) error {
+	if !hint.Supports(target.Addr()) {
 		return ErrMigrationUnsupported
 	}
 	c.mu.Lock()
-	if len(c.sockets) >= MaxPaths || c.active == nil {
+	if c.openSocketsLocked() >= MaxPaths || len(c.sockets) >= maxRetained || c.active == nil {
 		c.mu.Unlock()
 		return ErrMigrationUnsupported
 	}
-	socket, err := listenPath(c.remote, hint)
+	socket, err := listenPath(target, hint)
 	if err != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("%w: %w", ErrMigrationUnsupported, err)
+	}
+	if target != c.remote {
+		socket.raw = hopRaw{rawSocket: socket.raw, remote: c.remote, target: target}
 	}
 	transport := &quic.Transport{Conn: socket, ConnectionIDLength: connectionIDLength}
 	path, err := c.Conn.AddPath(transport)
@@ -103,7 +134,7 @@ func (c *QUICConn) Migrate(ctx context.Context, hint Hint) error {
 	}
 	if err != nil {
 		_ = path.Close()
-		socket.retire()
+		retireLater(socket)
 		if c.Conn.Context().Err() != nil {
 			return net.ErrClosed
 		}
@@ -111,11 +142,11 @@ func (c *QUICConn) Migrate(ctx context.Context, hint Hint) error {
 	}
 	c.mu.Lock()
 	old := c.active
-	c.active = socket
+	c.active, c.target = socket, target
 	socket.setWriteErrorHandler(c.onWrite)
 	c.mu.Unlock()
 	if old != nil {
-		old.retire()
+		retireLater(old)
 	}
 	return nil
 }
@@ -131,7 +162,9 @@ func (c *QUICConn) OnWriteError(f func()) {
 	}
 }
 
-// Close closes the connection, then every transport, then every socket.
+// Close closes the connection, then every socket, then every transport: a
+// released socket's reads wait for its Close, and a transport waits for its
+// reads.
 func (c *QUICConn) Close(code quic.ApplicationErrorCode, reason string) error {
 	var err error
 	c.closeOnce.Do(func() {
@@ -140,19 +173,31 @@ func (c *QUICConn) Close(code quic.ApplicationErrorCode, reason string) error {
 		transports, sockets := c.transports, c.sockets
 		c.active = nil
 		c.mu.Unlock()
-		for _, transport := range transports {
-			_ = transport.Close()
-		}
 		for _, socket := range sockets {
 			_ = socket.Close()
 		}
+		for _, transport := range transports {
+			_ = transport.Close()
+		}
 	})
 	return err
+}
+
+// openSocketsLocked returns the sockets whose OS socket is still open. The
+// caller holds mu.
+func (c *QUICConn) openSocketsLocked() int {
+	n := 0
+	for _, socket := range c.sockets {
+		if !socket.released.Load() {
+			n++
+		}
+	}
+	return n
 }
 
 // paths returns the number of sockets open, for tests.
 func (c *QUICConn) paths() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.sockets)
+	return c.openSocketsLocked()
 }
