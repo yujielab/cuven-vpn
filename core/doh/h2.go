@@ -60,6 +60,9 @@ const (
 	maxHeaderBlock = 16 << 10
 	// maxStreams bounds the streams in flight on one session (the resolver's 64 queries).
 	maxStreams = 64
+	// maxInFlightBytes bounds the answer bytes all streams of a session hold at once: an answer that would pass it
+	// fails (the resolver answers SERVFAIL or, in strict modes, nothing) instead of growing the extension's memory.
+	maxInFlightBytes = 1 << 20
 	// connWindow is the connection receive window advertised beyond the default: room for every stream's answer.
 	connWindow = 1 << 20
 )
@@ -126,6 +129,7 @@ type Session struct {
 	cond        *sync.Cond // signals send-window credit, stream slots and closure
 	streams     map[uint32]*stream
 	active      int // streams holding a slot of the concurrency limit, sent or not
+	inBytes     int // answer bytes held by streams not yet finished (maxInFlightBytes)
 	nextID      uint32
 	peerMax     uint32 // SETTINGS_MAX_CONCURRENT_STREAMS
 	peerWindow  int64  // SETTINGS_INITIAL_WINDOW_SIZE
@@ -486,6 +490,7 @@ func (s *Session) complete(st *stream, err error) {
 	if !st.released {
 		st.released = true
 		s.active--
+		s.inBytes -= len(st.out)
 	}
 	s.lastUse = time.Now()
 	if st.sending {
@@ -771,10 +776,11 @@ func (s *Session) onData(flags byte, id uint32, p []byte) error {
 	if !st.headers {
 		return errProtocol
 	}
-	if len(st.out)+len(body) > MaxMessage {
+	if len(st.out)+len(body) > MaxMessage || s.inBytes+len(body) > maxInFlightBytes {
 		s.complete(st, errTooLarge)
 		return nil
 	}
+	s.inBytes += len(body)
 	if len(st.out)+len(body) > cap(st.out) {
 		grown := make([]byte, len(st.out), min(MaxMessage, max(2*cap(st.out), len(st.out)+len(body))))
 		copy(grown, st.out)

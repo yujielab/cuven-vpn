@@ -56,9 +56,9 @@ type Shadow struct {
 	up      Upstream
 	servers []netip.Addr
 	ctx     context.Context
-	cancel context.CancelFunc
-	sem    chan struct{}
-	wg     sync.WaitGroup
+	cancel  context.CancelFunc
+	sem     chan struct{}
+	wg      sync.WaitGroup
 
 	mu     sync.Mutex
 	slots  [shadowSlots]shadowSlot

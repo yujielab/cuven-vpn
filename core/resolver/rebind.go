@@ -100,12 +100,21 @@ func privateOnly(msg []byte, m *message) bool {
 	return seen
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnat = netip.MustParsePrefix("100.64.0.0/10")
+	nat64 = netip.MustParsePrefix("64:ff9b::/96") // RFC 6052 well-known prefix: DNS64 synthesizes IPv4 into it
+)
 
-// privateAddr: an address only a local network reaches, loopback excluded.
+// privateAddr: an address only a local network reaches. Loopback is excluded (the policy blocks it), and so are the
+// unspecified addresses a filtering resolver answers for blocked names (they are not rebinding). A DNS64 address is
+// judged by the IPv4 address it carries.
 func privateAddr(a netip.Addr) bool {
-	if a.IsLoopback() {
+	if a.Is6() && nat64.Contains(a) {
+		b := a.As16()
+		a = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	if a.IsLoopback() || a.IsUnspecified() {
 		return false
 	}
-	return a.IsPrivate() || a.IsLinkLocalUnicast() || a.Is4() && cgnat.Contains(a) || a.IsUnspecified()
+	return a.IsPrivate() || a.IsLinkLocalUnicast() || a.Is4() && cgnat.Contains(a)
 }

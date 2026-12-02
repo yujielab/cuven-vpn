@@ -49,6 +49,7 @@ const (
 // httpDiscard reads one HTTP/1 request and keeps nothing of it but its position.
 type httpDiscard struct {
 	state     discardState
+	reported  bool   // discardDone was returned: later bytes are ignored
 	head      []byte // the request head until its end; zeroed when parsed
 	remaining int64  // body bytes left (Content-Length) or chunk bytes left
 	line      []byte // a chunk-size or trailer line being read
@@ -63,6 +64,9 @@ func (d *httpDiscard) wipe() {
 
 // feed takes the next request bytes.
 func (d *httpDiscard) feed(b []byte) discardResult {
+	if d.state == inDone {
+		return discardMore // after the request: acknowledged, ignored
+	}
 	d.total += int64(len(b))
 	if d.total > maxDiscardBody+maxDiscardHead {
 		return discardBad
@@ -152,7 +156,8 @@ func (d *httpDiscard) feed(b []byte) discardResult {
 			}
 		}
 	}
-	if d.state == inDone {
+	if d.state == inDone && !d.reported {
+		d.reported = true
 		return discardDone
 	}
 	return discardMore
@@ -161,6 +166,9 @@ func (d *httpDiscard) feed(b []byte) discardResult {
 // requestBody reads a request head: the body's Content-Length, or chunked transfer coding. A head with neither has
 // no body.
 func requestBody(head []byte) (length int64, chunked, ok bool) {
+	for bytes.HasPrefix(head, []byte("\r\n")) {
+		head = head[2:] // RFC 9112 §2.2: empty lines before the request line are ignored
+	}
 	lines := bytes.Split(head, []byte("\r\n"))
 	if len(lines) == 0 || !bytes.Contains(lines[0], []byte(" HTTP/1.")) {
 		return 0, false, false
@@ -234,13 +242,14 @@ func (r *Resolver) Adopt(packet []byte) (serverReset []byte, ok bool) {
 	tcp := p.transport
 	seq := binary.BigEndian.Uint32(tcp[4:])
 	ack := binary.BigEndian.Uint32(tcp[8:])
-	if tcp[13]&(tcpSYN|tcpRST|tcpFIN) != 0 || tcp[13]&tcpACK == 0 {
+	if tcp[13]&(tcpSYN|tcpRST|tcpFIN) != 0 || tcp[13]&tcpACK == 0 || !looksHTTP1(p.payload) {
 		return nil, false
 	}
 	key := tcpKey{device: netip.AddrPortFrom(p.src, p.srcPort), served: netip.AddrPortFrom(p.dst, p.dstPort)}
 	t := r.tcp
 	t.mu.Lock()
-	if t.conns[key] != nil || t.adopted >= maxAdopted {
+	_, buried := t.tombs[key]
+	if r.closed.Load() || buried || t.conns[key] != nil || t.adopted >= maxAdopted {
 		t.mu.Unlock()
 		return nil, false
 	}
@@ -250,6 +259,7 @@ func (r *Resolver) Adopt(packet []byte) (serverReset []byte, ok bool) {
 	}
 	c := &tcpConn{key: key, state: stateEstablished, rcvNxt: seq, iss: ack - 1, sndUna: ack, sndNxt: ack, sndMax: ack,
 		peerWindow: uint32(binary.BigEndian.Uint16(tcp[14:])), mss: mss, lastActive: time.Now(), discard: &httpDiscard{}}
+	c.noteTimestamps(tcp)
 	t.conns[key] = c
 	t.adopted++
 	r.adoptedFlows.Add(1)
@@ -267,6 +277,20 @@ func (r *Resolver) Adopt(packet []byte) (serverReset []byte, ok bool) {
 	reset = append(reset, byte(tcpHeaderLen/4)<<4, tcpRST, 0, 0, 0, 0, 0, 0)
 	binary.BigEndian.PutUint16(reset[start+16:], fold(checksum(pseudoSum(p.src, p.dst, protoTCP, tcpHeaderLen), reset[start:])))
 	return reset, true
+}
+
+// looksHTTP1 is the terminator's own check, whatever the shield decided: the first request bytes start with an
+// HTTP method token and a space (or the empty lines RFC 9112 allows before it). A TLS record (0x16) or anything
+// else is never adopted, so a TLS response is never forged.
+func looksHTTP1(b []byte) bool {
+	for bytes.HasPrefix(b, []byte("\r\n")) {
+		b = b[2:]
+	}
+	i := 0
+	for i < len(b) && i < 8 && 'A' <= b[i] && b[i] <= 'Z' {
+		i++
+	}
+	return i >= 3 && i < len(b) && b[i] == ' '
 }
 
 // adoptedKey reads a TCP packet's key as the terminator files it (device, served), from either direction.
@@ -291,13 +315,30 @@ func (r *Resolver) TakeFlow(packet []byte) bool {
 	if !ok {
 		return false
 	}
-	r.tcp.mu.Lock()
-	c := r.tcp.conns[key]
-	r.tcp.mu.Unlock()
+	t := r.tcp
+	t.mu.Lock()
+	c := t.conns[key]
+	if tb, buried := t.tombs[key]; c == nil && buried {
+		// The device's closing segments after our FIN was acknowledged: taken, and a FIN acknowledged.
+		if fin := p.transport[13]&tcpFIN != 0; fin || len(p.payload) > 0 {
+			end := binary.BigEndian.Uint32(p.transport[4:]) + uint32(len(p.payload))
+			if fin {
+				end++
+			}
+			if seqLT(tb.ack, end) {
+				tb.ack = end
+				t.tombs[key] = tb
+			}
+			t.emit(key, tb.seq, tb.ack, tcpACK, nil)
+		}
+		t.mu.Unlock()
+		return true
+	}
+	t.mu.Unlock()
 	if c == nil || c.discard == nil {
 		return false
 	}
-	r.tcp.segment(p)
+	t.segment(p)
 	return true
 }
 
@@ -312,7 +353,10 @@ func (r *Resolver) OwnsReply(packet []byte) bool {
 		return false
 	}
 	r.tcp.mu.Lock()
+	defer r.tcp.mu.Unlock()
+	if _, buried := r.tcp.tombs[key]; buried {
+		return true
+	}
 	c := r.tcp.conns[key]
-	r.tcp.mu.Unlock()
 	return c != nil && c.discard != nil
 }

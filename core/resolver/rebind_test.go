@@ -42,7 +42,9 @@ func TestPrivateOnly(t *testing.T) {
 		{[]string{"10.0.0.1", "fd00::1"}, true},
 		{[]string{"169.254.1.1"}, true},
 		{[]string{"100.64.0.1"}, true},
-		{[]string{"0.0.0.0"}, true},
+		{[]string{"0.0.0.0"}, false},                      // a filtering resolver's block, not rebinding
+		{[]string{"64:ff9b::c0a8:101"}, true},             // DNS64 of 192.168.1.1
+		{[]string{"64:ff9b::5db8:d822"}, false},           // DNS64 of a public address
 		{[]string{"192.168.1.1", "93.184.216.34"}, false}, // a public address too
 		{[]string{"127.0.0.1"}, false},                    // loopback is not counted
 		{nil, false},                                      // no address at all

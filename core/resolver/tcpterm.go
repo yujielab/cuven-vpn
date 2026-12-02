@@ -18,7 +18,8 @@ import (
 const (
 	maxTCPConns     = 16
 	tcpWindow       = 65535
-	tcpMaxBuffered  = 128 << 10 // receive plus send bytes held per connection
+	tcpMaxBuffered  = 72 << 10  // receive plus send bytes held per connection: one largest answer and its framing
+	tcpAllBuffered  = 512 << 10 // the same over every connection
 	tcpIdle         = 10 * time.Second
 	tcpRetransmit   = 400 * time.Millisecond
 	tcpMaxRetries   = 6
@@ -67,6 +68,11 @@ type tcpConn struct {
 	closed             bool
 	// discard, for a connection adopted by C10, reads and forgets an HTTP/1 request; nil for DNS over TCP.
 	discard *httpDiscard
+	// The adopted flow's timestamps: tsRecent is the device's latest TSval, tsServer the server's clock (the
+	// device's latest TSecr) at tsAt.
+	tsOK               bool
+	tsRecent, tsServer uint32
+	tsAt               time.Time
 }
 
 type terminator struct {
@@ -75,6 +81,66 @@ type terminator struct {
 	conns map[tcpKey]*tcpConn
 	// adopted counts C10's connections, held apart from the DNS connections' limit.
 	adopted int
+	// tombs are C10's closed connections for tombLinger: the device's closing segments are still taken (and
+	// acknowledged) and the server's late packets still dropped, never crossing the tunnel or reaching the device.
+	tombs map[tcpKey]tomb
+}
+
+type tomb struct {
+	seq, ack uint32 // our next sequence number and the device's, at the close
+}
+
+const tombLinger = 3 * time.Second
+
+// buffered returns the bytes every connection holds; the caller holds mu. At most 16 + 16 connections.
+func (t *terminator) buffered() int {
+	n := 0
+	for _, c := range t.conns {
+		n += len(c.rbuf) + len(c.sbuf)
+	}
+	return n
+}
+
+// bury keeps a closed adopted connection's key for tombLinger; the caller holds mu. The resolver's adopted count
+// (the fast path of TakeFlow and OwnsReply) drops when the tomb goes.
+func (t *terminator) bury(c *tcpConn) {
+	if t.tombs == nil {
+		t.tombs = make(map[tcpKey]tomb)
+	}
+	t.tombs[c.key] = tomb{seq: c.sndMax, ack: c.rcvNxt}
+	key := c.key
+	time.AfterFunc(tombLinger, func() {
+		t.mu.Lock()
+		if _, ok := t.tombs[key]; ok {
+			delete(t.tombs, key)
+			t.r.adoptedFlows.Add(-1)
+		}
+		t.mu.Unlock()
+	})
+}
+
+// noteTimestamps records an adopted flow's TCP timestamps from a device segment.
+func (c *tcpConn) noteTimestamps(tcp []byte) {
+	off := int(tcp[12]>>4) * 4
+	for opts := tcp[tcpHeaderLen:min(off, len(tcp))]; len(opts) > 0; {
+		switch opts[0] {
+		case 0:
+			return
+		case 1:
+			opts = opts[1:]
+			continue
+		}
+		if len(opts) < 2 || int(opts[1]) < 2 || int(opts[1]) > len(opts) {
+			return
+		}
+		if opts[0] == 8 && opts[1] == 10 {
+			c.tsOK = true
+			c.tsRecent = binary.BigEndian.Uint32(opts[2:])
+			c.tsServer = binary.BigEndian.Uint32(opts[6:])
+			c.tsAt = time.Now()
+		}
+		opts = opts[opts[1]:]
+	}
 }
 
 func newTerminator(r *Resolver) *terminator {
@@ -146,6 +212,9 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 		return
 	}
 	c.lastActive = time.Now()
+	if c.discard != nil {
+		c.noteTimestamps(tcp)
+	}
 	if flags&tcpSYN != 0 {
 		if c.state == stateSynReceived && seq+1 == c.rcvNxt {
 			t.sendSynAck(c) // our SYN-ACK was lost
@@ -198,13 +267,16 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 				t.reset(c)
 				return
 			case discardDone:
-				c.sbuf = append(c.sbuf, response204...)
+				// The request is complete: one 204, then our FIN. Bytes after it (a pipelined request) are
+				// acknowledged and ignored; feed reports done only once.
 				if c.state == stateEstablished {
+					c.sbuf = append(c.sbuf, response204...)
 					c.state = stateCloseWait
 				}
 			}
 		} else if len(p.payload) > 0 {
-			if c.state != stateEstablished || len(c.rbuf)+len(c.sbuf)+len(p.payload) > tcpMaxBuffered {
+			if c.state != stateEstablished || len(c.rbuf)+len(c.sbuf)+len(p.payload) > tcpMaxBuffered ||
+				t.buffered()+len(p.payload) > tcpAllBuffered {
 				t.reset(c)
 				return
 			}
@@ -314,7 +386,7 @@ func (rp *tcpReply) reply(_ *Resolver, answer []byte) {
 			return
 		}
 		c.pending--
-		if len(c.sbuf)+len(c.rbuf)+2+len(answer) > tcpMaxBuffered {
+		if len(c.sbuf)+len(c.rbuf)+2+len(answer) > tcpMaxBuffered || t.buffered()+2+len(answer) > tcpAllBuffered {
 			t.reset(c)
 			return
 		}
@@ -338,7 +410,7 @@ func (t *terminator) flush(c *tcpConn) {
 	limit := min(len(c.sbuf), int(c.peerWindow))
 	for sent < limit {
 		n := min(limit-sent, c.mss)
-		t.emit(c.key, c.sndNxt, c.rcvNxt, tcpACK|tcpPSH, c.sbuf[sent:sent+n])
+		t.emitC(c, c.sndNxt, c.rcvNxt, tcpACK|tcpPSH, c.sbuf[sent:sent+n])
 		c.sndNxt += uint32(n)
 		sent += n
 	}
@@ -348,7 +420,7 @@ func (t *terminator) flush(c *tcpConn) {
 		}
 	}()
 	if c.finQueued && !c.finSent && sent == len(c.sbuf) {
-		t.emit(c.key, c.sndNxt, c.rcvNxt, tcpFIN|tcpACK, nil)
+		t.emitC(c, c.sndNxt, c.rcvNxt, tcpFIN|tcpACK, nil)
 		c.sndNxt++
 		c.finSent = true
 	}
@@ -393,6 +465,10 @@ func (t *terminator) fire(c *tcpConn) {
 		t.arm(c)
 		return
 	}
+	if time.Since(c.lastActive) >= 3*tcpIdle {
+		t.reset(c) // stalled in any state (a zero window that never opens): give the slot back
+		return
+	}
 	if time.Since(c.lastActive) >= tcpIdle && c.pending == 0 && c.state == stateEstablished {
 		// RFC 7766 §6.2.3: the server closes an idle connection.
 		c.state = stateCloseWait
@@ -403,24 +479,24 @@ func (t *terminator) fire(c *tcpConn) {
 }
 
 func (t *terminator) sendSynAck(c *tcpConn) {
-	t.emit(c.key, c.iss, c.rcvNxt, tcpSYN|tcpACK, nil)
+	t.emitC(c, c.iss, c.rcvNxt, tcpSYN|tcpACK, nil)
 }
 
 func (t *terminator) emitAck(c *tcpConn) {
-	t.emit(c.key, c.sndNxt, c.rcvNxt, tcpACK, nil)
+	t.emitC(c, c.sndNxt, c.rcvNxt, tcpACK, nil)
 }
 
 // reset sends RST and forgets the connection.
 func (t *terminator) reset(c *tcpConn) {
-	t.emit(c.key, c.sndNxt, c.rcvNxt, tcpRST|tcpACK, nil)
+	t.emitC(c, c.sndNxt, c.rcvNxt, tcpRST|tcpACK, nil)
 	t.remove(c)
 }
 
 func (t *terminator) remove(c *tcpConn) {
 	if c.discard != nil && !c.closed {
 		t.adopted--
-		t.r.adoptedFlows.Add(-1)
 		c.discard.wipe()
+		t.bury(c)
 	}
 	c.closed = true
 	if c.timer != nil {
@@ -433,8 +509,27 @@ func (t *terminator) remove(c *tcpConn) {
 }
 
 // emit sends one segment from the served address to the device. A SYN-ACK carries the MSS option.
+// emitC emits for a connection: an adopted one (C10) carries the TCP timestamps its flow negotiated with the server
+// (RFC 7323 §3.2: a segment without them may be dropped), echoing the device's latest TSval and running on the
+// server's clock as the device last saw it.
+func (t *terminator) emitC(c *tcpConn, seq, ack uint32, flags byte, data []byte) {
+	var ts []byte
+	if c.tsOK {
+		var opt [12]byte
+		opt[0], opt[1], opt[2], opt[3] = 1, 1, 8, 10
+		binary.BigEndian.PutUint32(opt[4:], c.tsServer+uint32(time.Since(c.tsAt).Milliseconds()))
+		binary.BigEndian.PutUint32(opt[8:], c.tsRecent)
+		ts = opt[:]
+	}
+	t.emitOpts(c.key, seq, ack, flags, ts, data)
+}
+
 func (t *terminator) emit(key tcpKey, seq, ack uint32, flags byte, data []byte) {
-	hlen := tcpHeaderLen
+	t.emitOpts(key, seq, ack, flags, nil, data)
+}
+
+func (t *terminator) emitOpts(key tcpKey, seq, ack uint32, flags byte, opts, data []byte) {
+	hlen := tcpHeaderLen + len(opts)
 	if flags&tcpSYN != 0 {
 		hlen += 4
 	}
@@ -456,6 +551,7 @@ func (t *terminator) emit(key tcpKey, seq, ack uint32, flags byte, data []byte) 
 		}
 		b = append(b, 2, 4, byte(mss>>8), byte(mss))
 	}
+	b = append(b, opts...)
 	b = append(b, data...)
 	binary.BigEndian.PutUint16(b[start+16:], fold(checksum(pseudoSum(src.Addr(), dst.Addr(), protoTCP, length), b[start:])))
 	t.r.enqueue(b)

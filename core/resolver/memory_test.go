@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"context"
 	"net/netip"
 	"runtime"
 	"sync"
@@ -68,5 +69,54 @@ func TestResolverMemory(t *testing.T) {
 	t.Logf("resolver: %d KiB with %d queries in flight and %d TCP connections", used>>10, MaxInFlight, maxTCPConns)
 	if used > 256<<10 {
 		t.Fatalf("resolver uses %d KiB, budget share 256 KiB", used>>10)
+	}
+}
+
+// bigAsync answers at once with a large answer, from another goroutine, like core/doh.
+type bigAsync struct{ *fakeUpstream }
+
+func (b bigAsync) ExchangeAsync(query, buf []byte, done func([]byte, error)) {
+	q := append([]byte(nil), query...)
+	go func() { done(b.Exchange(context.Background(), q, buf)) }()
+}
+
+// TestResolverMemoryLargeAnswers (the lead's review): 64-KiB answers to 48 UDP and 16 TCP clients while nobody reads
+// the device queue. The queue holds at most queueBytes and the terminator at most tcpAllBuffered, so the resolver
+// stays within the ledger whatever the answers' sizes.
+func TestResolverMemoryLargeAnswers(t *testing.T) {
+	up := bigAsync{&fakeUpstream{answer: func(q []byte) ([]byte, error) { return buildAnswer(q, answerSpec{records: 1, txtSize: 60000}) }}}
+	before := liveBytes()
+	r := newTest(t, up, nil)
+	msg := clientQuery{id: 1, name: "big.example.", qtype: dnsmessage.TypeTXT, edns: true, udpSize: 65535}.build(t)
+	for i := range 48 {
+		r.Intercept(udpPacket(netip.AddrPortFrom(dev4, uint16(30000+i)), netip.AddrPortFrom(r4, 53), msg))
+	}
+	for i := range maxTCPConns {
+		d := &tcpDevice{t: t, r: r, from: netip.AddrPortFrom(dev4, uint16(41000+i)), to: netip.AddrPortFrom(r4, 53)}
+		d.seq = 1000
+		d.send(tcpSYN, nil, 2, 4, 0x05, 0xb4)
+		d.seq, d.ack = 1001, 0 // the SYN-ACK is left unread: a stalled device
+		r.tcp.mu.Lock()
+		for _, c := range r.tcp.conns {
+			if c.key.device == d.from {
+				d.ack = c.iss + 1
+			}
+		}
+		r.tcp.mu.Unlock()
+		d.send(tcpACK, nil)
+		d.send(tcpACK|tcpPSH, framed(msg))
+	}
+	time.Sleep(300 * time.Millisecond)
+	used := int64(liveBytes()) - int64(before)
+	t.Logf("large answers, stalled reader: %d KiB live, %d KiB queued, %d KiB in the terminator", used>>10, r.queued.Load()>>10, func() int {
+		r.tcp.mu.Lock()
+		defer r.tcp.mu.Unlock()
+		return r.tcp.buffered() >> 10
+	}())
+	if r.queued.Load() > queueBytes {
+		t.Fatalf("queue holds %d bytes", r.queued.Load())
+	}
+	if used > 2<<20 {
+		t.Fatalf("resolver holds %d KiB with a stalled reader", used>>10)
 	}
 }

@@ -4,6 +4,7 @@ package resolver
 // connection before the data is sent and acknowledged.
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"net/netip"
@@ -99,5 +100,100 @@ func TestHugeAnswerOverUDP(t *testing.T) {
 	// appendUDP refuses what no IP packet can carry.
 	if appendUDP(nil, client, netip.AddrPortFrom(r4, 53), make([]byte, maxIPPayload+1)) != nil {
 		t.Fatal("appendUDP built an oversized packet")
+	}
+}
+
+// adoptedSeg builds a device → collector TCP segment, with a timestamp option when ts is set.
+func adoptedSeg(seq, ack uint32, flags byte, data string, ts bool) []byte {
+	from, to := netip.AddrPortFrom(dev4, 41000), netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 80)
+	var opts []byte
+	if ts {
+		opts = []byte{1, 1, 8, 10, 0, 0, 0x10, 0, 0, 0, 0x20, 0}
+	}
+	length := tcpHeaderLen + len(opts) + len(data)
+	b := appendIPHeader(nil, from.Addr(), to.Addr(), protoTCP, length)
+	start := len(b)
+	b = binary.BigEndian.AppendUint16(b, from.Port())
+	b = binary.BigEndian.AppendUint16(b, to.Port())
+	b = binary.BigEndian.AppendUint32(b, seq)
+	b = binary.BigEndian.AppendUint32(b, ack)
+	b = append(b, byte((tcpHeaderLen+len(opts))/4)<<4, flags, 0xff, 0xff, 0, 0, 0, 0)
+	b = append(b, opts...)
+	b = append(b, data...)
+	binary.BigEndian.PutUint16(b[start+16:], fold(checksum(pseudoSum(from.Addr(), to.Addr(), protoTCP, length), b[start:])))
+	return b
+}
+
+// drainSegments returns the device-bound segments queued so far.
+func drainSegments(r *Resolver) []ipPacket {
+	var out []ipPacket
+	time.Sleep(20 * time.Millisecond)
+	for p := r.TryNext(); p != nil; p = r.TryNext() {
+		var ip ipPacket
+		if parseIP(p, &ip) {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// TestAdoptReviewFindings (second review): one 204 even when the device pipelines a second request; the closed
+// flow's closing segments and the server's late packets are still taken and dropped; timestamps are echoed; TLS is
+// never adopted.
+func TestAdoptReviewFindings(t *testing.T) {
+	r := newTest(t, &fakeUpstream{}, nil)
+	req := "GET /a HTTP/1.1\r\nHost: c\r\n\r\n"
+	if _, ok := r.Adopt(adoptedSeg(1000, 9000, tcpACK|tcpPSH, "\x16\x03\x01\x02\x00", true)); ok {
+		t.Fatal("a TLS record was adopted")
+	}
+	if _, ok := r.Adopt(adoptedSeg(1000, 9000, tcpACK|tcpPSH, req, true)); !ok {
+		t.Fatal("not adopted")
+	}
+	next := uint32(1000 + len(req))
+	if !r.TakeFlow(adoptedSeg(next, 9000, tcpACK|tcpPSH, req, true)) { // pipelined second request
+		t.Fatal("pipelined request not taken")
+	}
+	var data []byte
+	for _, s := range drainSegments(r) {
+		data = append(data, s.payload...)
+		if off := int(s.transport[12]>>4) * 4; off != tcpHeaderLen+12 || s.transport[tcpHeaderLen+2] != 8 {
+			t.Fatal("a segment without the flow's timestamps")
+		}
+		if binary.BigEndian.Uint32(s.transport[tcpHeaderLen+8:]) != 0x1000 {
+			t.Fatal("TSecr does not echo the device's TSval")
+		}
+	}
+	if n := bytes.Count(data, []byte("204 No Content")); n != 1 || len(data) != len(response204) {
+		t.Fatalf("%d responses, %d bytes", n, len(data))
+	}
+	// The device acknowledges our FIN (sent after the 204): the connection closes into a tomb.
+	end := 9000 + uint32(len(response204)) + 1
+	r.TakeFlow(adoptedSeg(next+uint32(len(req)), end, tcpACK, "", true))
+	r.tcp.mu.Lock()
+	_, open := r.tcp.conns[tcpKey{device: netip.AddrPortFrom(dev4, 41000), served: netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 80)}]
+	r.tcp.mu.Unlock()
+	if open {
+		t.Fatal("still open after the FIN was acknowledged")
+	}
+	// The device's own FIN afterwards is taken and acknowledged; the server's reset is dropped.
+	if !r.TakeFlow(adoptedSeg(next+uint32(len(req)), end, tcpACK|tcpFIN, "", true)) {
+		t.Fatal("the device's FIN after close would enter the tunnel")
+	}
+	server := func() []byte {
+		from, to := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 80), netip.AddrPortFrom(dev4, 41000)
+		b := appendIPHeader(nil, from.Addr(), to.Addr(), protoTCP, tcpHeaderLen)
+		b = binary.BigEndian.AppendUint16(b, 80)
+		b = binary.BigEndian.AppendUint16(b, 41000)
+		return append(b, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, tcpRST, 0, 0, 0, 0, 0, 0)
+	}()
+	if !r.OwnsReply(server) {
+		t.Fatal("the server's late reset would reach the device")
+	}
+	if segs := drainSegments(r); len(segs) != 1 || segs[0].transport[13] != tcpACK {
+		t.Fatalf("the FIN after close was not acknowledged: %d segments", len(segs))
+	}
+	time.Sleep(tombLinger + 200*time.Millisecond)
+	if r.OwnsReply(server) || r.adoptedFlows.Load() != 0 {
+		t.Fatal("the tomb never ends")
 	}
 }

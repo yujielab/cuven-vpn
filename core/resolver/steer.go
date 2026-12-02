@@ -63,6 +63,20 @@ func NewSteering(enabled bool, own ...string) *Steering {
 	return s
 }
 
+// NeverRefuse adds a host never refused (a DoH host this session uses: a spread preset, a discovered resolver).
+func (s *Steering) NeverRefuse(host string) {
+	s.mu.Lock()
+	s.neverRefuse[host] = struct{}{}
+	s.mu.Unlock()
+}
+
+// Disable turns steering off for the session (the resolver faulted or closed: its DNS can no longer be relied on).
+func (s *Steering) Disable() {
+	s.mu.Lock()
+	s.enabled = false
+	s.mu.Unlock()
+}
+
 // ProbePassed records that the authenticated DNS path probe passed (C6): the system's DNS reaches this resolver.
 func (s *Steering) ProbePassed(now time.Time) {
 	s.mu.Lock()

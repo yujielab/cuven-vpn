@@ -115,7 +115,7 @@ func TestTruncation(t *testing.T) {
 		{clientQuery{id: 1, name: "big.example.", qtype: dnsmessage.TypeTXT}, true},
 		{clientQuery{id: 2, name: "big.example.", qtype: dnsmessage.TypeTXT, edns: true, udpSize: 1232}, true},
 		{clientQuery{id: 3, name: "big.example.", qtype: dnsmessage.TypeTXT, edns: true, udpSize: 4096}, true}, // capped at 1232
-		{clientQuery{id: 4, name: "big.example.", qtype: dnsmessage.TypeTXT, edns: true, udpSize: 100}, true}, // below 512 means 512
+		{clientQuery{id: 4, name: "big.example.", qtype: dnsmessage.TypeTXT, edns: true, udpSize: 100}, true},  // below 512 means 512
 	} {
 		raw := ask(t, r, client, r4, c.q.build(t), wait)
 		a := parseMsg(t, raw)

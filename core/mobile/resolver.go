@@ -234,6 +234,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 				}
 				r.spread = append(r.spread, c)
 				rc.Spread = append(rc.Spread, c)
+				if r.steering != nil {
+					r.steering.NeverRefuse(c.Endpoint().Host)
+				}
 			}
 		}
 		if cfg.ProbeKey != "" || cfg.ProbeZone != "" {
@@ -570,9 +573,19 @@ func (r *Resolver) discover() {
 			client.Close()
 			continue
 		}
-		if r.closed.Load() || !r.discovered.CompareAndSwap(nil, client) {
+		if !r.discovered.CompareAndSwap(nil, client) {
 			client.Close()
 			return
+		}
+		if r.closed.Load() {
+			// Close ran meanwhile: it may have swapped before our CAS, so this client is ours to close.
+			if r.discovered.CompareAndSwap(client, nil) {
+				client.Close()
+			}
+			return
+		}
+		if r.steering != nil {
+			r.steering.NeverRefuse(client.Endpoint().Host)
 		}
 		r.res.SetUpstream(client, true)
 		return

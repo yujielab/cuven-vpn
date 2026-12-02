@@ -82,8 +82,9 @@ type Config struct {
 const (
 	// MaxInFlight bounds queries waiting for the upstream (DESIGN13 §7.1: 64).
 	MaxInFlight = 64
-	// queueSize bounds packets waiting for the device.
-	queueSize = 256
+	// queueSize and queueBytes bound the packets waiting for the device, in number and in bytes.
+	queueSize  = 256
+	queueBytes = 512 << 10
 	// maxQuery bounds a query the resolver takes.
 	maxQuery = 4096
 	// exchangeTimeout bounds one query's upstream work, fallback included.
@@ -106,6 +107,8 @@ type Resolver struct {
 	out    chan []byte
 	tcp    *terminator
 
+	// queued counts the bytes waiting in out.
+	queued atomic.Int64
 	// adoptedFlows counts C10's adopted connections: TakeFlow and OwnsReply cost one load while it is 0.
 	adoptedFlows atomic.Int64
 	faulted      atomic.Bool
@@ -241,6 +244,9 @@ func (r *Resolver) recoverFault() {
 	if v := recover(); v != nil {
 		r.faulted.Store(true)
 		r.stats.faults.Add(1)
+		if st := r.cfg.Steering; st != nil {
+			st.Disable() // apps must not be steered toward a resolver that drops everything
+		}
 	}
 }
 
@@ -567,9 +573,17 @@ func (r *Resolver) enqueue(packet []byte) {
 		clear(packet)
 		return
 	}
+	// The queue is bounded in bytes too: a stalled reader holds at most queueBytes, whatever the answers' sizes.
+	if r.queued.Add(int64(len(packet))) > queueBytes {
+		r.queued.Add(-int64(len(packet)))
+		r.stats.queueFull.Add(1)
+		clear(packet)
+		return
+	}
 	select {
 	case r.out <- packet:
 	default:
+		r.queued.Add(-int64(len(packet)))
 		r.stats.queueFull.Add(1)
 		clear(packet)
 	}
@@ -579,6 +593,7 @@ func (r *Resolver) enqueue(packet []byte) {
 func (r *Resolver) Next(ctx context.Context) ([]byte, error) {
 	select {
 	case p := <-r.out:
+		r.queued.Add(-int64(len(p)))
 		return p, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -591,6 +606,7 @@ func (r *Resolver) Next(ctx context.Context) ([]byte, error) {
 func (r *Resolver) TryNext() []byte {
 	select {
 	case p := <-r.out:
+		r.queued.Add(-int64(len(p)))
 		return p
 	default:
 		return nil
@@ -607,6 +623,9 @@ func (r *Resolver) Close() {
 	r.mu.Unlock()
 	if already {
 		return
+	}
+	if st := r.cfg.Steering; st != nil {
+		st.Disable()
 	}
 	r.cancel()
 	r.wg.Wait()

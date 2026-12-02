@@ -9,13 +9,14 @@ import "crypto/sha256"
 //
 // The registrable domain is found on the name slot's bytes, never as a Go string (I8): the last two labels, or three
 // when the second-level label is one of the generic labels countries put under their code (co.uk, com.cn, gov.au …).
-// It is an approximation of the Public Suffix List that never splits a site across providers; at worst it groups a
-// few hosted subdomains (user.github.io with other.github.io) onto one provider, which costs nothing in privacy.
+// It is an approximation of the Public Suffix List. It groups hosted subdomains (user.github.io with
+// other.github.io) onto one provider, which costs nothing in privacy; it can split a site whose own name is one of
+// the generic labels under a two-letter TLD (nic.in, gov.uk itself): each of its hosts then counts as its own site.
 
 var secondLevel = map[string]struct{}{
 	"co": {}, "com": {}, "net": {}, "org": {}, "gov": {}, "edu": {}, "ac": {}, "or": {}, "ne": {}, "go": {},
 	"gob": {}, "mil": {}, "nic": {}, "ltd": {}, "plc": {}, "sch": {}, "nhs": {}, "police": {}, "info": {}, "biz": {},
-	"gen": {}, "firm": {}, "ind": {}, "res": {}, "web": {}, "nom": {}, "idv": {}, "lg": {}, "ed": {}, "gr": {},
+	"gen": {}, "firm": {}, "ind": {}, "res": {}, "nom": {}, "idv": {}, "lg": {}, "ed": {}, "gr": {},
 }
 
 // registrable returns the trailing labels of name that form its registrable domain (an approximation, see above).
