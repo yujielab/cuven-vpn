@@ -1,0 +1,65 @@
+import Foundation
+open class MobileEngine {
+    public init() {}
+    open func start(_ address: String?, auth: String?, serverName: String?, certificatePin: String?, receiveBytesPerSecond: Int64, mtu: Int64, requirePostQuantum: Bool, blockLAN: Bool, highSecurity: Bool) throws {}
+    open func startWireGuard(_ endpoint: String?, privateKey: String?, peerPublicKey: String?, presharedKey: String?, transportKey: String?, mtu: Int64, blockLAN: Bool, highSecurity: Bool, https3: Bool, serverName: String?, certificatePin: String?, shaping: Int64) throws {}
+    open func writeBatch(_ batch: Data?) throws {}
+    open func readBatch() throws -> Data { Data() }
+    open func stop() {}
+    open func idleSeconds() -> Int64 { -1 }
+    open func networkChanged(_ available: Bool, interfaceName: String?, interfaceIndex: Int64, interfaceType: Int64, flags: Int64) -> Bool { false }
+    open func checkConnection() -> Bool { false }
+    open func setObfuscationLevel(_ level: Int64) throws {}
+    open func setTransportPreference(_ preference: Int64) throws {}
+    open func relayCoverLevel() -> Int64 { -1 }
+}
+public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
+public func MobileSetNetworkIdentity(_ identity: String?) {}
+open class MobileStats {
+    public init() {}
+    open var payloadBytesSent: Int64 = 0
+    open var payloadBytesReceived: Int64 = 0
+    open var payloadPacketsSent: Int64 = 0
+    open var payloadPacketsReceived: Int64 = 0
+    open var wireBytesSent: Int64 = 0
+    open var wireBytesReceived: Int64 = 0
+    open var smoothedRTTMillis: Int64 = -1
+    open var minRTTMillis: Int64 = -1
+    open var carrier: String = ""
+    open var keyExchange: String = ""
+    open var paddingBytesSent: Int64 = -1
+    open var paddingBytesReceived: Int64 = -1
+    open var coverBytesSent: Int64 = -1
+    open var coverBytesReceived: Int64 = -1
+    open var carrierReconnects: Int64 = -1
+    open var pathMigrations: Int64 = -1
+    open var carrierFallbacks: Int64 = -1
+}
+extension MobileEngine {
+    public func stats() -> MobileStats? { MobileStats() }
+}
+
+// gomobile binding of core/mobile.Bypass (exemptions), as gobind spells it.
+open class MobileBypass {
+    public init() {}
+    open func setRules(_ settingsJSON: String?) throws {}
+    open func ruleCount() -> Int64 { 0 }
+    open func revision() -> Int64 { 0 }
+    open func hasRules() -> Bool { false }
+    open func attach(_ e: MobileEngine?) {}
+    open func detach() {}
+    open func networkChanged(_ available: Bool, interfaceName: String?, interfaceIndex: Int64, interfaceType: Int64, flags: Int64) {}
+    open func writeBatch(_ batch: Data?) throws {}
+    open func readBatch() throws -> Data { Data() }
+    open func statsJSON() -> String { "" }
+    open func capture(_ requestJSON: String?) -> String { "" }
+    open func close() {}
+}
+public func MobileNewBypass(_ configJSON: String?, _ error: UnsafeMutablePointer<NSError?>?) -> MobileBypass? { nil }
+
+// SPEC11 §3.3 (core/mobile/modules.go), as gomobile spells it. The extension calls ModulesImport.
+public func MobileModulesInit(_ dir: String?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
+public func MobileModulesList() -> String { "[]" }
+public func MobileModulesImport(_ blob: Data?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
+public func MobileModulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
+public func MobileModulesSourceDefault() -> String { "" }

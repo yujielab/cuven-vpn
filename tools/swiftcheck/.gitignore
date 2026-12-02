@@ -1,0 +1,10 @@
+harness/mods/
+harness/appmod/
+harness/extra_qr/QRScannerViewPart.swift
+xct/xct
+xct/tests/
+xct/ck/*.a
+xct/ck/*.swiftmodule
+xct/ck/*.swiftdoc
+xct/ck/*.swiftsourceinfo
+xct/ck/*.abi.json
