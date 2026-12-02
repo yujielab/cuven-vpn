@@ -40,6 +40,8 @@ final class VPNController: ObservableObject {
     /// 流量混淆 in the draft. Saving follows the other switches: edited while disconnected, or
     /// saved and applied by restarting an always-on tunnel.
     @Published var obfuscationLevel = ObfuscationLevel.balanced
+    /// 传输方式 in the draft; saved and applied like 流量混淆. Only Cuven Solomon over HTTPS/3 uses it.
+    @Published var transportPreference = TransportPreference.auto
     /// The saved profile connects on demand, but on-demand is off: a manual disconnect paused it,
     /// or iOS turned it off, for example when the VPN was disconnected in Settings.
     @Published private(set) var autoConnectPaused = false
@@ -1131,7 +1133,7 @@ final class VPNController: ObservableObject {
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
             smartMode: smartMode, certificatePin: server.certificatePin,
             experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn,
-            obfuscationLevel: obfuscationLevel
+            obfuscationLevel: obfuscationLevel, transportPreference: transportPreference
         )
     }
 
@@ -1155,6 +1157,7 @@ final class VPNController: ObservableObject {
         smartMode = server?.transport == .cuvenWG && server?.https3 == true
         experimentalShaping = false
         obfuscationLevel = .balanced
+        transportPreference = .auto
         dnsPreset = .cloudflare
         savedCustomDNS = nil
     }
@@ -1174,6 +1177,7 @@ final class VPNController: ObservableObject {
         smartMode = profile.smartMode
         experimentalShaping = profile.experimentalShaping
         obfuscationLevel = profile.obfuscationLevel
+        transportPreference = profile.transportPreference
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil

@@ -84,6 +84,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// 流量混淆: cover traffic and randomized timing in the core. Profiles saved before this
     /// setting existed load with the default, 平衡. Smart and high-security mode do not force it.
     let obfuscationLevel: ObfuscationLevel
+    /// 传输方式: the carrier order of Cuven Solomon over HTTPS/3. Every profile stores it, but only
+    /// Cuven Solomon over HTTPS/3 uses it; Hysteria 2 and raw UDP ignore it. Profiles saved before
+    /// this setting existed load with the default, 自动.
+    let transportPreference: TransportPreference
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -119,7 +123,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         experimentalShaping: Bool = false,
         name: String? = nil,
         alwaysOn: Bool = false,
-        obfuscationLevel: ObfuscationLevel = .balanced
+        obfuscationLevel: ObfuscationLevel = .balanced,
+        transportPreference: TransportPreference = .auto
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -161,6 +166,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.name = name
         self.alwaysOn = alwaysOn
         self.obfuscationLevel = obfuscationLevel
+        self.transportPreference = transportPreference
     }
 
     var endpoint: String {
@@ -171,6 +177,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
         case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
+        case transportPreference
     }
 
     init(from decoder: any Decoder) throws {
@@ -196,7 +203,11 @@ struct VPNProfile: Codable, Sendable, Equatable {
             name: saved.decodeIfPresent(String.self, forKey: .name),
             alwaysOn: saved.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false,
             // An absent or unknown level never makes a saved profile unreadable.
-            obfuscationLevel: (try? saved.decodeIfPresent(ObfuscationLevel.self, forKey: .obfuscationLevel)) ?? .balanced
+            obfuscationLevel: (try? saved.decodeIfPresent(ObfuscationLevel.self, forKey: .obfuscationLevel)) ?? .balanced,
+            // Likewise for the transport preference.
+            transportPreference: (try? saved.decodeIfPresent(
+                TransportPreference.self, forKey: .transportPreference
+            )) ?? .auto
         )
     }
 
@@ -208,7 +219,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
             smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
-            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel
+            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
+            transportPreference: transportPreference
         )
     }
 
@@ -360,6 +372,45 @@ enum ObfuscationLevel: String, Codable, Sendable, CaseIterable, Identifiable {
         case .off: 0
         case .balanced: 1
         case .strong: 2
+        }
+    }
+}
+
+/// 传输方式 (SPEC8-transport §3): which carrier Cuven Solomon over HTTPS/3 prefers. The core receives
+/// `coreValue` through `setTransportPreference`, which orders the carriers it may use; Hysteria 2
+/// and raw UDP profiles ignore it.
+enum TransportPreference: String, Codable, Sendable, CaseIterable, Identifiable {
+    /// HTTPS/3 first; the core measures and moves to TCP 443 only when TCP is clearly faster.
+    case auto
+    /// TCP 443 first; HTTPS/3 only when TCP cannot connect.
+    case preferTCP
+    /// HTTPS/3 only; never TCP.
+    case https3Only
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .auto: "自动"
+        case .preferTCP: "优先 TCP"
+        case .https3Only: "仅 HTTPS/3"
+        }
+    }
+
+    /// One line for the picker.
+    var detail: String {
+        switch self {
+        case .auto: "先用 HTTPS/3；检测到运营商限速或阻断时自动测速，TCP 明显更快才切换。"
+        case .preferTCP: "先用 TCP 443，TCP 不通时才用 HTTPS/3。"
+        case .https3Only: "从不改用 TCP。"
+        }
+    }
+
+    var coreValue: Int64 {
+        switch self {
+        case .auto: 0
+        case .preferTCP: 1
+        case .https3Only: 2
         }
     }
 }

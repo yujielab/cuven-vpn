@@ -378,6 +378,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let connected: Bool
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
+                if connection.profile.transport == .cuvenWG {
+                    // 传输方式: the carrier order; the core applies it only over HTTPS/3.
+                    try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                }
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
@@ -688,6 +692,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func pathChanged(_ path: Network.NWPath, session: Session) {
         let available = path.status != .unsatisfied
+        // Tells networks on one interface apart for the core's per-network carrier memory. Set before
+        // any path reaches the core, which keeps only a salted digest; the address is never logged,
+        // stored or shown.
+        let gateway = Session.PhysicalPath.gateway(of: path)
+        MobileSetNetworkIdentity(gateway)
         notices.send(.network(available: available))
         let chosen = path.availableInterfaces.first { interface in
             switch interface.type {
@@ -705,7 +714,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             interface: interface ?? previous?.interface,
             index: chosen?.index ?? previous?.index ?? 0,
             type: chosen.map { Session.PhysicalPath.interfaceType($0.type) } ?? previous?.type ?? 0,
-            flags: Session.PhysicalPath.flags(of: path)
+            flags: Session.PhysicalPath.flags(of: path),
+            network: gateway.hashValue
         )
         session.path = newPath
         session.exemptions?.bypass.networkChanged(
@@ -716,7 +726,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
         let availabilityChanged = previous.available != available
         let flagsChanged = previous.flags != newPath.flags
-        guard switchedInterface || availabilityChanged || flagsChanged else { return }
+        // Another network on the same interface only updates the core's memory key; it never
+        // reconnects (the core treats it like a cost change).
+        let gatewayChanged = previous.network != newPath.network
+        guard switchedInterface || availabilityChanged || flagsChanged || gatewayChanged else { return }
 
         // A running engine migrates, swaps its socket, reconnects its carrier in the core, pauses
         // while no path is available, or only notes a cost change. It stays in every case.
@@ -919,8 +932,24 @@ private final class Session {
         let type: Int64
         /// 1 expensive, 2 constrained (Low Data Mode), 4 IPv4 supported, 8 IPv6 supported.
         let flags: Int64
+        /// A per-process hash of the default gateway, only to notice another network on the same
+        /// interface. It is not the address and never leaves the process.
+        let network: Int
 
         static let constrained: Int64 = 2
+
+        /// The first default gateway's address, IPv4 preferred, or "" when the path has none.
+        static func gateway(of path: Network.NWPath) -> String {
+            let hosts = path.gateways.compactMap { endpoint -> Network.NWEndpoint.Host? in
+                guard case .hostPort(let host, _) = endpoint else { return nil }
+                return host
+            }
+            let ipv4 = hosts.first { host in
+                if case .ipv4 = host { return true }
+                return false
+            }
+            return (ipv4 ?? hosts.first)?.debugDescription ?? ""
+        }
 
         static func interfaceType(_ type: NWInterface.InterfaceType) -> Int64 {
             switch type {
