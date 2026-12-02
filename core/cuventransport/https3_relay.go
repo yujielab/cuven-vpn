@@ -111,10 +111,11 @@ type HTTPS3Options struct {
 	// Routes, if set, is offered every request that is not an authorized carrier request,
 	// before the decoy. Over TCP only TLS 1.3 connections reach it.
 	Routes RouteHandler
-	// DisableSpeedTest turns the speed test routes off (SpeedPathForKey): the relay then
-	// announces speed=0 and leaves those requests to the decoy. Over TCP the routes are
-	// served only with the TCP carrier.
-	DisableSpeedTest bool
+	// SpeedTest serves the speed test routes of every relay key (speed.go, SpeedPathForKey)
+	// on HTTP/3 and, with the TCP carrier, on the TCP port, and announces them with speed=1
+	// in RelayHeader. Without it those requests get the decoy, as before the routes, and the
+	// relay's headers and QUIC receive windows are unchanged.
+	SpeedTest bool
 }
 
 // applyHTTPSDefaults fills in and checks opts.
@@ -181,23 +182,7 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	// (0.5-RTT), so a client can send its request one round trip earlier.
 	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
 	// promoted once the handshake has validated its address (serve).
-	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), &quic.Config{
-		EnableDatagrams:       true,
-		CongestionControlBBR:  opts.BBRCongestionControl,
-		HandshakeIdleTimeout:  https3HandshakeIdleTimeout,
-		MaxIdleTimeout:        max(https3IdleTimeout, cfg.IdleTimeout),
-		MaxIncomingStreams:    16,
-		MaxIncomingUniStreams: 8,
-		// Stream windows may grow up to speedReceiveWindow, but
-		// allowWindowIncrease keeps the connection window, which bounds
-		// them together, at https3ConnectionWindow except for a speed test
-		// upload.
-		InitialStreamReceiveWindow:     64 * 1024,
-		MaxStreamReceiveWindow:         speedReceiveWindow,
-		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
-		MaxConnectionReceiveWindow:     speedReceiveWindow,
-		AllowConnectionWindowIncrease:  allowWindowIncrease,
-	})
+	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), https3QUICConfig(cfg, opts))
 	if err != nil {
 		return err
 	}
@@ -219,6 +204,32 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	err = server.ServeListener(quicListener)
 	server.Close()
 	return relayReadError(ctx, err)
+}
+
+// https3QUICConfig returns the QUIC configuration of the relay's listener.
+func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
+	config := &quic.Config{
+		EnableDatagrams:                true,
+		CongestionControlBBR:           opts.BBRCongestionControl,
+		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
+		MaxIdleTimeout:                 max(https3IdleTimeout, cfg.IdleTimeout),
+		MaxIncomingStreams:             16,
+		MaxIncomingUniStreams:          8,
+		InitialStreamReceiveWindow:     64 * 1024,
+		MaxStreamReceiveWindow:         256 * 1024,
+		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
+		MaxConnectionReceiveWindow:     https3ConnectionWindow,
+	}
+	if opts.SpeedTest {
+		// Stream windows may grow up to speedReceiveWindow, but
+		// allowWindowIncrease keeps the connection window, which bounds
+		// them together, at https3ConnectionWindow except for a speed test
+		// upload.
+		config.MaxStreamReceiveWindow = speedReceiveWindow
+		config.MaxConnectionReceiveWindow = speedReceiveWindow
+		config.AllowConnectionWindowIncrease = allowWindowIncrease
+	}
+	return config
 }
 
 // https3Admission bounds QUIC connections in total, per IP and per network.

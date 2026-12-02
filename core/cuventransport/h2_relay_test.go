@@ -211,7 +211,7 @@ func TestTCPCarrierForwardsBothWays(t *testing.T) {
 	key1, key2 := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{9}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key1, Keys: [][]byte{key2}}, HTTPS3Options{})
 	stream := f.dialTCP(t).open(t, key2, "")
-	if got := stream.response.Header.Get(RelayHeader); got != "v=1, tcp=1, takeover=1, cover=0, speed=1" {
+	if got := stream.response.Header.Get(RelayHeader); got != "v=1, tcp=1, takeover=1, cover=0" {
 		t.Fatalf("Cuven-Relay %q", got)
 	}
 	stream.exchangeProbe(t)
@@ -246,10 +246,10 @@ func TestTCPCarrierFeatures(t *testing.T) {
 		features string
 		want     string
 	}{
-		{HTTPS3Options{MaxCoverLevel: 1}, sid, "v=1, tcp=1, takeover=1, cover=1, speed=1"},
-		{HTTPS3Options{MaxCoverLevel: 2}, sid, "v=1, tcp=1, takeover=1, cover=2, speed=1"},
-		{HTTPS3Options{MaxCoverLevel: 2}, "v=1, sid=bad, cover=2", "v=1, tcp=1, takeover=1, cover=0, speed=1"},
-		{HTTPS3Options{}, sid, "v=1, tcp=1, takeover=1, cover=0, speed=1"},
+		{HTTPS3Options{MaxCoverLevel: 1}, sid, "v=1, tcp=1, takeover=1, cover=1"},
+		{HTTPS3Options{MaxCoverLevel: 2}, sid, "v=1, tcp=1, takeover=1, cover=2"},
+		{HTTPS3Options{MaxCoverLevel: 2}, "v=1, sid=bad, cover=2", "v=1, tcp=1, takeover=1, cover=0"},
+		{HTTPS3Options{}, sid, "v=1, tcp=1, takeover=1, cover=0"},
 	} {
 		f := tcpStartRelay(t, RelayConfig{Key: key}, test.opts)
 		stream := f.dialTCP(t).open(t, key, test.features)
@@ -266,7 +266,7 @@ func TestTCPCarrierFeatures(t *testing.T) {
 	// Without the TCP carrier, HTTP/3 announces tcp=0.
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{MaxCoverLevel: 2})
 	_, response := tcpConnectUDP(t, newH3Client(t, f.mustDial(t)), key, sid)
-	if got := response.Header.Get(RelayHeader); got != "v=1, tcp=0, takeover=1, cover=2, speed=1" {
+	if got := response.Header.Get(RelayHeader); got != "v=1, tcp=0, takeover=1, cover=2" {
 		t.Fatalf("HTTP/3 only: Cuven-Relay %q", got)
 	}
 }

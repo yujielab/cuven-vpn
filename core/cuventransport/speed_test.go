@@ -133,7 +133,7 @@ func TestSpeedPathForKey(t *testing.T) {
 // The routes over both transports, for two keys.
 func TestSpeedRoutes(t *testing.T) {
 	key1, key2 := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{9}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key1, Keys: [][]byte{key2}}, HTTPS3Options{})
+	f := tcpStartRelay(t, RelayConfig{Key: key1, Keys: [][]byte{key2}}, HTTPS3Options{SpeedTest: true})
 	upload := make([]byte, 250_000)
 	if _, err := rand.Read(upload); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestSpeedRoutes(t *testing.T) {
 		}
 	}
 	// An HTTP/3-only relay serves the routes and announces tcp=0.
-	h3 := startHTTPS3Relay(t, RelayConfig{Key: key1}, HTTPS3Options{})
+	h3 := startHTTPS3Relay(t, RelayConfig{Key: key1}, HTTPS3Options{SpeedTest: true})
 	c := h3SpeedClient(t, h3)
 	response, _ := c.speed(t, key1, http.MethodGet, SpeedPingRoute, nil)
 	checkSpeedAnswer(t, c, response, http.StatusNoContent, false)
@@ -223,7 +223,7 @@ func TestSpeedDecoyWithoutAuthorization(t *testing.T) {
 	}))
 	defer origin.Close()
 	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
-	for _, opts := range []HTTPS3Options{{DecoyURL: origin.URL}, {DecoyURL: origin.URL, DisableSpeedTest: true}} {
+	for _, opts := range []HTTPS3Options{{DecoyURL: origin.URL, SpeedTest: true}, {DecoyURL: origin.URL}} {
 		f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, opts)
 		for _, c := range speedClients(t, f) {
 			// A bearer from another connection.
@@ -280,7 +280,7 @@ func TestSpeedDecoyWithoutAuthorization(t *testing.T) {
 					t.Fatalf("%s over %s: the origin saw %d requests", test, c.name, after-before)
 				}
 			}
-			if opts.DisableSpeedTest {
+			if !opts.SpeedTest {
 				// Without the routes, an authorized request gets the decoy too.
 				response := c.send(t, http.MethodGet, prefix+SpeedPingRoute, http.Header{"Authorization": {good}}, nil, 0)
 				if response.StatusCode != http.StatusNotFound || response.Header.Get(RelayHeader) != "" {
@@ -298,18 +298,20 @@ func TestSpeedDecoyWithoutAuthorization(t *testing.T) {
 	}
 }
 
-// The relay announces the routes on carrier responses; with them disabled
-// it announces speed=0, as an older relay announces nothing.
+// The relay announces the routes on carrier responses with speed=1; without
+// them its header is what it was before them.
 func TestSpeedFeatureAnnounced(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
-	for _, disabled := range []bool{false, true} {
-		f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{DisableSpeedTest: disabled})
+	for speed, want := range map[bool]string{
+		true:  "v=1, tcp=1, takeover=1, cover=0, speed=1",
+		false: "v=1, tcp=1, takeover=1, cover=0",
+	} {
+		f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{SpeedTest: speed})
 		stream := f.dialTCP(t).open(t, key, "")
 		_, response := tcpConnectUDP(t, newH3Client(t, f.h3().mustDial(t)), key, "")
 		for _, header := range []http.Header{stream.response.Header, response.Header} {
-			features := ParseRelayFeatures(header.Get(RelayHeader))
-			if !features.Present || !features.TCP || features.Speed == disabled {
-				t.Fatalf("disabled %v: Cuven-Relay %q", disabled, header.Get(RelayHeader))
+			if got := header.Get(RelayHeader); got != want || ParseRelayFeatures(got).Speed != speed {
+				t.Fatalf("speed test %v: Cuven-Relay %q, want %q", speed, got, want)
 			}
 		}
 	}
@@ -317,7 +319,7 @@ func TestSpeedFeatureAnnounced(t *testing.T) {
 
 func TestSpeedRequestLimits(t *testing.T) {
 	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, HTTPS3Options{})
+	f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, HTTPS3Options{SpeedTest: true})
 	for _, c := range speedClients(t, f) {
 		for query, status := range map[string]int{
 			"":                                   http.StatusBadRequest,
@@ -424,7 +426,7 @@ func TestSpeedHourlyBudget(t *testing.T) {
 	offset := setSpeedBudget(t, 1_000_000)
 	offset.Store(int64(30 * time.Second))
 	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, HTTPS3Options{})
+	f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, HTTPS3Options{SpeedTest: true})
 	c := speedClients(t, f)
 	response, body := c[0].speed(t, key, http.MethodGet, SpeedDownRoute+"?bytes=600000", nil)
 	checkSpeedAnswer(t, c[0], response, http.StatusOK, true)
@@ -520,7 +522,7 @@ func TestSpeedAnswersStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := tcpStartRelay(t, RelayConfig{KeyRing: ring}, HTTPS3Options{})
+	f := tcpStartRelay(t, RelayConfig{KeyRing: ring}, HTTPS3Options{SpeedTest: true})
 	clients := speedClients(t, f)
 	start := func(c speedClient, key []byte) *http.Response {
 		response := c.send(t, http.MethodGet, SpeedPathForKey(key)+SpeedDownRoute+"?bytes=100000000",
@@ -568,8 +570,18 @@ func TestSpeedAnswersStop(t *testing.T) {
 }
 
 // The connection window stays at 512 KiB unless the connection carries an
-// authorized speed test upload.
+// authorized speed test upload; without the speed test the relay's windows
+// are those from before it.
 func TestSpeedReceiveWindow(t *testing.T) {
+	old := https3QUICConfig(RelayConfig{}, HTTPS3Options{})
+	if old.MaxStreamReceiveWindow != 256<<10 || old.MaxConnectionReceiveWindow != 512<<10 ||
+		old.InitialConnectionReceiveWindow != 128<<10 || old.AllowConnectionWindowIncrease != nil {
+		t.Fatalf("windows without the speed test: %+v", old)
+	}
+	speed := https3QUICConfig(RelayConfig{}, HTTPS3Options{SpeedTest: true})
+	if speed.MaxConnectionReceiveWindow != speedReceiveWindow || speed.AllowConnectionWindowIncrease == nil {
+		t.Fatalf("windows with the speed test: %+v", speed)
+	}
 	var slot https3Slot
 	if !slot.growWindow(https3ConnectionWindow - https3InitialConnectionWindow - 1) {
 		t.Fatal("growth within the window refused")
@@ -588,7 +600,7 @@ func TestSpeedReceiveWindow(t *testing.T) {
 // connections, which would cap it at about 100 Mbit/s there.
 func TestSpeedUploadWindowGrows(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{SpeedTest: true})
 	proxy := newDelayProxy(t, f.udp, 20*time.Millisecond)
 	h3 := &https3Fixture{cert: f.cert, addr: proxy, upstream: f.upstream}
 	c := h3SpeedClient(t, h3)

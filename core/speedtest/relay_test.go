@@ -118,7 +118,7 @@ func runRelayTest(t *testing.T, p Params, plan Plan) (Snapshot, *relayDialer) {
 // Against the relay, over both carriers: every phase is measured, and the
 // key is cleared afterwards.
 func TestRelaySpeedTest(t *testing.T) {
-	relay := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7), relayKey(9))
+	relay := startTestRelay(t, cuventransport.HTTPS3Options{SpeedTest: true}, relayKey(7), relayKey(9))
 	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
 		s, dialer := runRelayTest(t, Params{Endpoint: relay.endpoint, Pin: relay.pin, RelayKey: relayKey(9), Carrier: carrier}, quickPlan())
 		if s.Phase != PhaseFinished || s.Carrier != carrier || s.Progress != 1 {
@@ -145,7 +145,7 @@ func TestRelaySpeedTest(t *testing.T) {
 
 // Low Data Mode lowers the caps.
 func TestRelaySpeedTestLimited(t *testing.T) {
-	relay := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7))
+	relay := startTestRelay(t, cuventransport.HTTPS3Options{SpeedTest: true}, relayKey(7))
 	plan := quickPlan()
 	plan.PhaseDuration = 5 * time.Second
 	plan.DownloadCap, plan.UploadCap = 3_000_000, 2_000_000
@@ -155,13 +155,13 @@ func TestRelaySpeedTestLimited(t *testing.T) {
 	}
 }
 
-// A relay without the routes (older, or with them disabled) answers with its
+// A relay without the routes (older, or with them off) answers with its
 // decoy, and so does a relay that does not hold the key: unsupported, over
 // both carriers. So is a relay with the TCP carrier off, over TCP.
 func TestRelayWithoutSpeedTest(t *testing.T) {
-	old := startTestRelay(t, cuventransport.HTTPS3Options{DisableSpeedTest: true}, relayKey(7))
-	current := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7))
-	noTCP := startTestRelay(t, cuventransport.HTTPS3Options{DisableTCPCarrier: true}, relayKey(7))
+	old := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7))
+	current := startTestRelay(t, cuventransport.HTTPS3Options{SpeedTest: true}, relayKey(7))
+	noTCP := startTestRelay(t, cuventransport.HTTPS3Options{DisableTCPCarrier: true, SpeedTest: true}, relayKey(7))
 	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
 		for name, p := range map[string]Params{
 			"older relay": {Endpoint: old.endpoint, Pin: old.pin, RelayKey: relayKey(7), Carrier: carrier},
@@ -184,7 +184,7 @@ func TestRelayWithoutSpeedTest(t *testing.T) {
 }
 
 func TestRelayAuthentication(t *testing.T) {
-	relay := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7))
+	relay := startTestRelay(t, cuventransport.HTTPS3Options{SpeedTest: true}, relayKey(7))
 	other := sha256.Sum256([]byte("another certificate"))
 	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
 		s, _ := runRelayTest(t, Params{Endpoint: relay.endpoint, Pin: other[:], RelayKey: relayKey(7), Carrier: carrier}, quickPlan())
@@ -226,7 +226,7 @@ func TestRelayUnreachable(t *testing.T) {
 
 // Another test of the same key holds the relay's two requests: busy.
 func TestRelayBusy(t *testing.T) {
-	relay := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7))
+	relay := startTestRelay(t, cuventransport.HTTPS3Options{SpeedTest: true}, relayKey(7))
 	p := Params{Endpoint: relay.endpoint, Pin: relay.pin, RelayKey: relayKey(7), Carrier: CarrierHTTPS3}
 	holder := newRelayDialer(p)
 	defer holder.clear()
@@ -260,7 +260,7 @@ func TestRelayBusy(t *testing.T) {
 // The public API, with the standard plan: Start, then Stop during the
 // download.
 func TestRelayStartStop(t *testing.T) {
-	relay := startTestRelay(t, cuventransport.HTTPS3Options{}, relayKey(7))
+	relay := startTestRelay(t, cuventransport.HTTPS3Options{SpeedTest: true}, relayKey(7))
 	key := relayKey(7)
 	test := New()
 	if err := test.Start(Params{Endpoint: relay.endpoint, Pin: relay.pin, RelayKey: key, Carrier: CarrierHTTPS3}); err != nil {

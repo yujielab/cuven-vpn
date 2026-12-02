@@ -18,8 +18,9 @@ const (
 	ClientHeader = "Cuven-Client"
 	// RelayHeader is sent on every authorized 200 response of a carrier and
 	// on every authorized answer of the speed test routes:
-	// "v=1, tcp=<0|1>, takeover=<0|1>, cover=<0|1|2>, speed=<0|1>". Relays
-	// before the speed test send no speed item.
+	// "v=1, tcp=<0|1>, takeover=<0|1>, cover=<0|1|2>", followed by
+	// ", speed=1" when the relay serves the speed test routes. Without them,
+	// as before them, the value is unchanged.
 	RelayHeader = "Cuven-Relay"
 	// SessionIDSize is the length of ClientFeatures.SessionID.
 	SessionIDSize = 16
@@ -53,8 +54,8 @@ type RelayFeatures struct {
 	// MaxCoverLevel: it sends downstream cover only at 1 or 2.
 	CoverLevel int
 	// Speed is true when the relay serves the speed test routes
-	// (SpeedPathForKey) on its HTTPS ports. Older relays send no speed item,
-	// which parses as false.
+	// (SpeedPathForKey) on its HTTPS ports. A relay without them, older or
+	// not, sends no speed item, which parses as false.
 	Speed bool
 }
 
@@ -64,10 +65,15 @@ func (f ClientFeatures) Header() string {
 		", cover=" + strconv.Itoa(clampCoverLevel(f.CoverLevel))
 }
 
-// Header formats f. Present is implied.
+// Header formats f. Present is implied. The speed item is sent only when
+// set, so a relay without the speed test sends what it sent before it.
 func (f RelayFeatures) Header() string {
-	return "v=1, tcp=" + featureBit(f.TCP) + ", takeover=" + featureBit(f.Takeover) +
-		", cover=" + strconv.Itoa(clampCoverLevel(f.CoverLevel)) + ", speed=" + featureBit(f.Speed)
+	value := "v=1, tcp=" + featureBit(f.TCP) + ", takeover=" + featureBit(f.Takeover) +
+		", cover=" + strconv.Itoa(clampCoverLevel(f.CoverLevel))
+	if f.Speed {
+		value += ", speed=1"
+	}
+	return value
 }
 
 // ParseClientFeatures parses a ClientHeader value. It reports false, and the
@@ -91,8 +97,8 @@ func ParseClientFeatures(value string) (ClientFeatures, bool) {
 }
 
 // ParseRelayFeatures parses a RelayHeader value. An absent or invalid value
-// gives the zero RelayFeatures. The speed item is optional, since older
-// relays do not send it; when present it must be valid like the others.
+// gives the zero RelayFeatures. The speed item is optional; when present it
+// must be valid like the others.
 func ParseRelayFeatures(value string) RelayFeatures {
 	items, ok := featureItems(value)
 	if !ok {

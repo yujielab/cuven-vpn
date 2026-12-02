@@ -60,7 +60,7 @@ type relayHub struct {
 
 func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) *relayHub {
 	var speed *speedService
-	if !opts.DisableSpeedTest {
+	if opts.SpeedTest {
 		speed = newSpeedService(ring, tcpCarrier)
 	}
 	return &relayHub{

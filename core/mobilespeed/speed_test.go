@@ -53,7 +53,7 @@ func startRelay(t *testing.T) (string, string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- cuventransport.ServeHTTPS3Relay(ctx, socket, server, cfg, cuventransport.HTTPS3Options{})
+		done <- cuventransport.ServeHTTPS3Relay(ctx, socket, server, cfg, cuventransport.HTTPS3Options{SpeedTest: true})
 	}()
 	t.Cleanup(func() {
 		cancel()
