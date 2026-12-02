@@ -41,8 +41,17 @@ func main() {
 	modelOut := flag.String("model", "exempt/clean/dga/model.bin", "where to write the model")
 	listOut := flag.String("wellknown", "exempt/clean/data/wellknown.txt", "where to write the well-known list")
 	seed := flag.Uint64("seed", 1, "seed of the split and the generators")
+	dump := flag.String("dump-synthetic", "", "write the six generators' training and validation labels to this directory and exit")
 	confusables := flag.String("confusables", "", "path of Unicode's confusables.txt: write only the UTS #39 skeleton table")
 	flag.Parse()
+	if *dump != "" {
+		train, val, err := dumpSynthetic(*dump, *seed)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("wrote %d training and %d validation labels\n", train, val)
+		return
+	}
 	if *confusables != "" {
 		src, err := os.Open(*confusables)
 		if err != nil {
