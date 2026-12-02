@@ -372,3 +372,37 @@ func TestHTTPS3EarlyProbe(t *testing.T) {
 		t.Fatal("the relay never acknowledged the early probe")
 	}
 }
+
+// With a wrong relay key the early probe's request reaches the decoy: however
+// the relay ends the stream (an answer, or STOP_SENDING before the capsule is
+// written), the result is a rejection, never a path failure.
+func TestHTTPS3EarlyProbeWrongKey(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	wrong := bytes.Clone(env.relayKey)
+	wrong[0] ^= 1
+	for range 5 {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		pending, err := dialHTTPS3(ctx, https3Options{
+			endpoint:    env.endpoint,
+			authority:   env.cfg.Endpoint,
+			serverName:  testServerName,
+			roots:       env.roots,
+			relayKey:    wrong,
+			idleTimeout: time.Minute,
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		var prober earlyProber = pending
+		conn, _, err := prober.authorizeWithProbe(ctx, make([]byte, cuventransport.TokenSize))
+		cancel()
+		if err == nil {
+			conn.Close()
+			t.Fatal("a wrong relay key was accepted")
+		}
+		if !errors.Is(err, ErrRelayRejected) {
+			t.Fatalf("wrong key: %v, want ErrRelayRejected", err)
+		}
+	}
+}

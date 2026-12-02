@@ -261,6 +261,7 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
+	stopped := false
 	if probe != nil {
 		// A capsule, never a datagram: datagrams that arrive before the relay
 		// knows the stream are dropped (http3/conn.go), while the stream keeps
@@ -270,18 +271,26 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 		}
 		if _, err := stream.Write(appendTCPCapsule(envelope)); err != nil {
-			// A relay that refuses the request (a wrong key reaches the
-			// decoy) may stop the stream before the capsule is written: that
-			// is a definite rejection, not a path failure.
-			if se, ok := errors.AsType[*quic.StreamError](err); ok && se.Remote {
-				return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w (%w)", ErrRelayRejected, err)
+			// A relay that answers before reading the capsule (busy, a
+			// conflict, or a wrong key that reached the decoy) stops the
+			// stream's send side: its response, read below, says which.
+			if se, ok := errors.AsType[*quic.StreamError](err); !ok || !se.Remote {
+				return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 			}
-			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
+			stopped = true
 		}
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
+		if se, ok := errors.AsType[*quic.StreamError](err); ok && se.Remote && stopped {
+			// The relay stopped both directions without an answer.
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w (%w)", ErrRelayRejected, err)
+		}
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w", err)
+	}
+	if stopped && response.StatusCode == http.StatusOK {
+		// An accepted request never stops the probe's capsule.
+		return nil, nil, errors.New("Cuven HTTPS/3 early probe: the relay stopped the request stream")
 	}
 	if response.StatusCode == http.StatusServiceUnavailable {
 		return nil, nil, errors.New("Cuven HTTPS/3 relay is busy")
