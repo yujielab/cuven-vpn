@@ -45,6 +45,8 @@ type Resolver struct {
 	plain  *doh.Plain
 	res    *resolver.Resolver // serve stage
 	shadow *resolver.Shadow   // shadow stage
+	// spread are the further DoH clients of 分散解析.
+	spread []*doh.Client
 	// steering is C8's decision when the switch is on.
 	steering *resolver.Steering
 	// discovered is the DoH client RFC 9462 discovery verified; discovering is set once discovery started.
@@ -87,12 +89,21 @@ type resolverConfig struct {
 	RebindBlock bool `json:"rebindBlock"`
 	// Steer arms C8's decision (实验性 「让应用的 DNS 也经过拦截」); the shield's gate consults it.
 	Steer bool `json:"steer"`
+	// Spread lists further presets for 分散解析 (实验性; 标准 and 智能模式): with "doh", each registrable domain always
+	// goes to the same one of them.
+	Spread []spreadPreset `json:"spread"`
 	// Discover asks a custom plain server for a designated DoH resolver (RFC 9462, verified; 标准, no "doh").
 	Discover bool `json:"discover"`
 }
 
 // resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
 var resolverRootCAs *x509.CertPool
+
+// spreadPreset is one more DoH provider for 分散解析.
+type spreadPreset struct {
+	DoH       string   `json:"doh"`
+	Bootstrap []string `json:"bootstrap"`
+}
 
 var (
 	errResolverConfig = errors.New("invalid resolver configuration")
@@ -145,6 +156,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		return nil, errResolverConfig
 	}
 	fail := func() (*Resolver, error) {
+		for _, c := range r.spread {
+			c.Close()
+		}
 		r.stack.Close()
 		return nil, errResolverConfig
 	}
@@ -193,6 +207,28 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		}
 		if cfg.Discover && (strict || cfg.DoH != "" || r.plain == nil) {
 			return fail()
+		}
+		if len(cfg.Spread) > 0 {
+			if cfg.Mode == "high" || r.doh == nil || len(cfg.Spread) > 3 {
+				return fail()
+			}
+			rc.Spread = []resolver.Upstream{r.doh}
+			for _, p := range cfg.Spread {
+				var boot []netip.Addr
+				for _, s := range p.Bootstrap {
+					a, err := netip.ParseAddr(s)
+					if err != nil {
+						return fail()
+					}
+					boot = append(boot, a)
+				}
+				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs})
+				if err != nil {
+					return fail()
+				}
+				r.spread = append(r.spread, c)
+				rc.Spread = append(rc.Spread, c)
+			}
 		}
 		if cfg.ProbeKey != "" || cfg.ProbeZone != "" {
 			key, err := base64.StdEncoding.DecodeString(cfg.ProbeKey)
@@ -371,6 +407,9 @@ func (r *Resolver) NetworkChanged() {
 	if c := r.discovered.Load(); c != nil {
 		c.Reset()
 	}
+	for _, c := range r.spread {
+		c.Reset()
+	}
 	if r.steering != nil {
 		r.steering.NetworkChanged()
 	}
@@ -441,6 +480,9 @@ func (r *Resolver) Close() {
 		r.doh.Close()
 	}
 	if c := r.discovered.Swap(nil); c != nil {
+		c.Close()
+	}
+	for _, c := range r.spread {
 		c.Close()
 	}
 	r.stack.Close()

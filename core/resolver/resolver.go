@@ -69,6 +69,9 @@ type Config struct {
 	// Probe, when set, answers the authenticated DNS path probe (C6); every other name under its zone goes on as
 	// usual.
 	Probe *Probe
+	// Spread, with two or more encrypted upstreams, is 分散解析 (实验性): each registrable domain always goes to
+	// the same one of them. Upstream must be Spread[0]; the plain Fallback, if any, stays shared.
+	Spread []Upstream
 	// Steering, when set, is C8's decision (实验性): the resolver tells it about system queries and passed probes.
 	Steering *Steering
 	// Rebind is the 局域网重绑定防护 mode: the zero value counts private-only answers; RebindBlock (实验性, only
@@ -125,6 +128,14 @@ func (r *Resolver) SetUpstream(up Upstream, encrypted bool) {
 	if up != nil {
 		r.up.Store(&upstreamSlot{up: up, encrypted: encrypted})
 	}
+}
+
+// upstreamFor returns the upstream of a query: its 分散解析 provider when spreading, else the upstream in use.
+func (r *Resolver) upstreamFor(j *job) Upstream {
+	if len(r.cfg.Spread) > 1 {
+		return r.cfg.Spread[j.shard]
+	}
+	return r.upstream().up
 }
 
 // Encrypted reports whether the upstream in use is encrypted.
@@ -241,6 +252,8 @@ type replier interface {
 
 // job is one query in flight. Its buffers are zeroed before it returns to the pool.
 type job struct {
+	// shard is the 分散解析 provider index, chosen from the name before its slot is zeroed.
+	shard  int
 	msg    []byte
 	m, am  message
 	query  []byte
@@ -311,6 +324,10 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		j.release()
 		return true
 	}
+	j.shard = 0
+	if k := len(r.cfg.Spread); k > 1 {
+		j.shard = shardOf(j.m.q.name.bytes(), k)
+	}
 	if r.local(j, to) {
 		j.release()
 		return true
@@ -322,7 +339,7 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		j.release()
 		return false
 	}
-	if async, ok := r.upstream().up.(AsyncUpstream); ok {
+	if async, ok := r.upstreamFor(j).(AsyncUpstream); ok {
 		r.startAsync(async, j, limit, to)
 		return true
 	}
@@ -401,7 +418,7 @@ func (r *Resolver) exchange(j *job, limit int, to replier) {
 	defer cancel()
 	j.query = prepareQuery(j.query[:0], j.msg, &j.m)
 	start := time.Now()
-	answer, err := r.upstream().up.Exchange(ctx, j.query, nil)
+	answer, err := r.upstreamFor(j).Exchange(ctx, j.query, nil)
 	if err == nil {
 		r.stats.latency.observe(time.Since(start))
 	} else {

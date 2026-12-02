@@ -592,6 +592,7 @@ func TestNewResolverRefuses(t *testing.T) {
 		"r4 not IPv4":         `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"fd00::1","local4":"10.7.0.2"}`,
 		"exempt outside pool": `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","exempt":"10.0.0.1","local4":"10.7.0.2"}`,
 		"no served address":   `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`,
+		"spread in high":      `{"stage":"serve","mode":"high","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","spread":[{"doh":"https://e.test/q","bootstrap":["192.0.2.2"]}]}`,
 		"http URL":            `{"stage":"serve","mode":"smart","doh":"http://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`,
 	} {
 		if r, err := NewResolver(config); err == nil {
