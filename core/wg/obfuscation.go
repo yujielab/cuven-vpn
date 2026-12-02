@@ -91,11 +91,16 @@ type clientObfuscation struct {
 	passiveArmed atomic.Bool  // The run loop has a passive deadline armed.
 	lastReal     atomic.Int64 // Real data (not a keepalive) in either direction.
 
-	mu           sync.Mutex
-	rng          *rand.Rand
-	schedule     cover.Schedule
-	sizes        cover.Sizes    // Upstream real sizes.
-	machines     *cover.Runtime // The cover machines; they draw from rng.
+	mu       sync.Mutex
+	rng      *rand.Rand
+	schedule cover.Schedule
+	sizes    cover.Sizes    // Upstream real sizes.
+	machines *cover.Runtime // The cover machines; they draw from rng.
+	// builtins runs the built-in machines on a constrained path (Low Data
+	// Mode turns module machines off) when machines runs a module's set; nil
+	// when machines is the built-in set itself.
+	builtins     *cover.Runtime
+	moduleCover  bool
 	push         func(cover.Event)
 	capLevel     cover.Level
 	packets      cover.Bucket
@@ -149,6 +154,10 @@ func newClientObfuscationWith(level cover.Level, state *cover.State, cost func()
 		}
 	}
 	o.machines = cover.NewRuntime(cover.BuiltinClient(), rng, o.epoch, state.ConnectEpisode)
+	if set := currentCoverMachines(); set != nil {
+		o.builtins, o.moduleCover = o.machines, true
+		o.machines = cover.NewRuntime(set, rng, o.epoch, state.ConnectEpisode)
+	}
 	if level == cover.Strong {
 		o.delay = cover.NewDelayLine(cover.Client(cover.Strong, false, false).MaxJitter,
 			rand.New(rand.NewChaCha8(seedFrom(rng))))
@@ -170,19 +179,25 @@ func (o *clientObfuscation) at(tick int64) time.Time { return o.epoch.Add(time.D
 
 // params returns the parameters on the current path.
 func (o *clientObfuscation) params() cover.ClientParams {
-	p, _ := o.current()
+	p, _, _ := o.current()
 	return p
 }
 
-// current returns the parameters on the current path and the machines'
-// profile, from one reading of the path's cost.
-func (o *clientObfuscation) current() (cover.ClientParams, cover.Profile) {
+// current returns the parameters on the current path, the machines'
+// profile and the machines that run there, from one reading of the path's
+// cost: on a constrained path (Low Data Mode) a module's machines yield to
+// the built-in ones.
+func (o *clientObfuscation) current() (cover.ClientParams, cover.Profile, *cover.Runtime) {
 	var expensive, constrained bool
 	if o.cost != nil {
 		expensive, constrained = o.cost()
 	}
 	profile, _ := cover.ClientProfile(o.level, expensive, constrained)
-	return cover.Client(o.level, expensive, constrained), profile
+	machines := o.machines
+	if constrained && o.builtins != nil {
+		machines = o.builtins
+	}
+	return cover.Client(o.level, expensive, constrained), profile, machines
 }
 
 // room is how many more events the schedule accepts. The caller holds mu.
@@ -275,10 +290,10 @@ func (o *clientObfuscation) sentData(wire int, msg []byte) {
 		return
 	}
 	o.realData(now, t)
-	_, profile := o.current()
+	_, profile, machines := o.current()
 	o.mu.Lock()
 	o.sizes.Observe(now, len(msg))
-	wake := o.machines.Dispatch(cover.EvRealSent, profile, now, cover.Inputs{Room: o.room()}, o.push)
+	wake := machines.Dispatch(cover.EvRealSent, profile, now, cover.Inputs{Room: o.room()}, o.push)
 	o.mu.Unlock()
 	if wake {
 		o.poke()
@@ -326,10 +341,10 @@ func (o *clientObfuscation) carrierUp(reconnect bool) {
 	}
 	_ = reconnect // Both start a connect episode, within the profile's rate limit.
 	now := o.clock()
-	_, profile := o.current()
+	_, profile, machines := o.current()
 	o.mu.Lock()
 	o.startupUntil = now.Add(cover.StartupPeriod)
-	o.machines.Dispatch(cover.EvCarrierUp, profile, now, cover.Inputs{Room: o.room()}, o.push)
+	machines.Dispatch(cover.EvCarrierUp, profile, now, cover.Inputs{Room: o.room()}, o.push)
 	o.mu.Unlock()
 	o.poke()
 }
@@ -340,10 +355,10 @@ func (o *clientObfuscation) flowStarted(innerRTT time.Duration) {
 		return
 	}
 	now := o.clock()
-	_, profile := o.current()
+	_, profile, machines := o.current()
 	srtt := o.link.stats().srtt
 	o.mu.Lock()
-	scheduled := o.machines.Dispatch(cover.EvFlowStart, profile, now,
+	scheduled := machines.Dispatch(cover.EvFlowStart, profile, now,
 		cover.Inputs{Room: o.room(), SRTT: srtt, InnerRTT: innerRTT}, o.push)
 	o.mu.Unlock()
 	if scheduled {
@@ -375,9 +390,9 @@ func (o *clientObfuscation) realData(now time.Time, t int64) {
 	if silence < cover.IdleEventFloor {
 		return
 	}
-	_, profile := o.current()
+	_, profile, machines := o.current()
 	o.mu.Lock()
-	woke := o.machines.Dispatch(cover.EvIdleEnd, profile, now, cover.Inputs{Room: o.room(), Silence: silence}, o.push)
+	woke := machines.Dispatch(cover.EvIdleEnd, profile, now, cover.Inputs{Room: o.room(), Silence: silence}, o.push)
 	o.mu.Unlock()
 	if woke {
 		o.poke()
@@ -393,10 +408,10 @@ func (o *clientObfuscation) earn(p cover.ClientParams) {
 
 // step does whatever is due at now and returns the next deadline.
 func (o *clientObfuscation) step(now time.Time) time.Time {
-	p, profile := o.current()
+	p, profile, machines := o.current()
 	o.keepers(now)
-	o.sendDue(now, p, profile)
-	return o.deadline(profile)
+	o.sendDue(now, p, profile, machines)
+	return o.deadline(profile, machines)
 }
 
 // keepers runs the WireGuard keeper, its passive pre-emption and, on
@@ -452,7 +467,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 // sendDue sends the gap filler's dummy and the scheduled cover that is due,
 // within the budget, the caps and the pacing, unless the carrier is
 // congested.
-func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams, profile cover.Profile) {
+func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams, profile cover.Profile, machines *cover.Runtime) {
 	relay := o.link.relayCoverLevel()
 	o.mu.Lock()
 	o.setCaps(p)
@@ -465,7 +480,7 @@ func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams, profile
 	}
 	// A due machine timer (the gap filler of 强) schedules its dummy now; it
 	// is paced like any other cover.
-	o.machines.Dispatch(cover.EvTimer, profile, now, cover.Inputs{Room: o.room()}, o.push)
+	machines.Dispatch(cover.EvTimer, profile, now, cover.Inputs{Room: o.room()}, o.push)
 	events := o.schedule.Due(now, burst, gap)
 	o.mu.Unlock()
 	// The raw UDP carrier cannot negotiate cover: it gets the keepers only.
@@ -512,12 +527,16 @@ func (o *clientObfuscation) sendDue(now time.Time, p cover.ClientParams, profile
 		}
 		o.state.Refund(p, bound-min(wire, bound))
 		o.coverSent.Add(uint64(wire))
-		o.ledger.Add(cover.Upstream, cover.SourceCMR, wire)
+		source := cover.SourceCMR
+		if machines != o.builtins && o.moduleCover {
+			source = cover.SourceMachines
+		}
+		o.ledger.Add(cover.Upstream, source, wire)
 	}
 }
 
 // deadline returns when the loop must run next.
-func (o *clientObfuscation) deadline(profile cover.Profile) time.Time {
+func (o *clientObfuscation) deadline(profile cover.Profile, machines *cover.Runtime) time.Time {
 	activity := o.link.lastActivity()
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -531,7 +550,7 @@ func (o *clientObfuscation) deadline(profile cover.Profile) time.Time {
 		earliest(o.at(o.passiveFor).Add(o.passiveDelay), true)
 	}
 	earliest(laterOf(activity, o.quicAttempt).Add(o.quicDelay), true)
-	earliest(o.machines.Deadline(profile))
+	earliest(machines.Deadline(profile))
 	earliest(o.schedule.Next())
 	return next
 }
@@ -547,4 +566,35 @@ func laterOf(a, b time.Time) time.Time {
 // content.
 func isWireGuardTransport(msg []byte) bool {
 	return len(msg) > 32 && binary.LittleEndian.Uint32(msg[:4]) == 4
+}
+
+// The cover-machine module (WP-KINDS): a client set that replaces the
+// built-in machines in tunnels opened while 新掩护机器（实验性） is on.
+var (
+	moduleCoverSet     atomic.Pointer[cover.Set]
+	moduleCoverEnabled atomic.Bool
+)
+
+// UseCoverMachines makes set, a valid client set, the module's machines;
+// nil restores the built-in ones. It changes tunnels opened afterwards.
+func UseCoverMachines(set *cover.Set) {
+	if set == nil || set.Side != cover.SideClient || set.Validate() != nil {
+		moduleCoverSet.Store(nil)
+		return
+	}
+	moduleCoverSet.Store(set)
+}
+
+// EnableCoverMachines turns the experimental switch for module machines on
+// or off for tunnels opened afterwards. It is off by default: the built-in
+// machines v1 run.
+func EnableCoverMachines(on bool) { moduleCoverEnabled.Store(on) }
+
+// currentCoverMachines returns the module's set when the switch is on, else
+// nil (the built-in machines).
+func currentCoverMachines() *cover.Set {
+	if !moduleCoverEnabled.Load() {
+		return nil
+	}
+	return moduleCoverSet.Load()
 }

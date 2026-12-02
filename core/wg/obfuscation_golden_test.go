@@ -341,3 +341,34 @@ func TestClientCoverBoundsHostileMachines(t *testing.T) {
 		t.Fatalf("schedule holds %d", n)
 	}
 }
+
+// TestModuleCoverMachinesNeedTheSwitch: a module's machines run only while the experimental switch is on, never on
+// a constrained path, and an invalid set is refused.
+func TestModuleCoverMachinesNeedTheSwitch(t *testing.T) {
+	defer UseCoverMachines(nil)
+	defer EnableCoverMachines(false)
+	set := cover.BuiltinClient()
+	custom := &cover.Set{Side: cover.SideClient, Machines: append([]cover.Machine(nil), set.Machines...)}
+	UseCoverMachines(custom)
+	if o, _, _ := coverSetup(t, cover.Strong, nil, CarrierHTTPS3, cover.Strong, 1); o.builtins != nil {
+		t.Fatal("module machines without the switch")
+	}
+	EnableCoverMachines(true)
+	o, _, _ := coverSetup(t, cover.Strong, nil, CarrierHTTPS3, cover.Strong, 1)
+	if o.builtins == nil || !o.moduleCover {
+		t.Fatal("switch on, module machines not used")
+	}
+	constrained := false
+	o.cost = func() (bool, bool) { return false, constrained }
+	if _, _, m := o.current(); m != o.machines {
+		t.Fatal("module machines not running")
+	}
+	constrained = true
+	if _, _, m := o.current(); m != o.builtins {
+		t.Fatal("module machines on a constrained path")
+	}
+	UseCoverMachines(&cover.Set{Side: cover.SideRelay})
+	if currentCoverMachines() != nil {
+		t.Fatal("invalid set accepted")
+	}
+}
