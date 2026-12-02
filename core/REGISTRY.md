@@ -158,9 +158,9 @@ carriers: raw UDP has no exporter.
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | X4 | reserved |
 | `cuven/flight` | HMAC label varying D15-I2a's flight per relay | WP-OPEN | reserved |
 | `cuven/hop` | HKDF info of D15-I8's daily hop secret | WP-HOP | reserved |
-| `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | WP-BULLETIN | reserved |
-| `cuven/bulletin-name` | HMAC label of a bulletin's object name | WP-BULLETIN | reserved |
-| `cuven/bulletin-sig/v1` | signature context of bulletins, with their own key id | WP-BULLETIN | reserved |
+| `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | `bulletin/bulletin.go` | landed |
+| `cuven/bulletin-name` | HMAC label of a bulletin's object name | `bulletin/bulletin.go` | landed |
+| `cuven/bulletin-sig/v1` | signature context of bulletins (Ed25519), key id = SHA-256 of the public key, first 8 bytes | `bulletin/bulletin.go` | landed |
 | `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum schedule (root from rk, then the session key) | `cuventransport/pq_raw.go` | landed |
 | `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | `pqpsk/pqpsk.go` | landed |
 | `cuven/pq-psk/proof` | HKDF info of D15-I12b's proof key (from the device/server DH, salted with the EKM) | `pqpsk/pqpsk.go` | landed |
