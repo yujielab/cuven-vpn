@@ -22,6 +22,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// On wake, a connection that received nothing from the server for longer than this is
     /// treated as dead: the relay and QUIC idle timeouts have likely closed it during sleep.
     private static let wakeIdleLimit: Int64 = 30
+    /// The first connection waits at most this long for the monitor's first path update.
+    private static let firstPathWait: DispatchTimeInterval = .milliseconds(500)
 
     private let state = DispatchQueue(label: "dev.cuven.vpn.state", qos: .userInitiated)
     private let worker = DispatchQueue(label: "dev.cuven.vpn.core", qos: .userInitiated, attributes: .concurrent)
@@ -232,6 +234,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
         ExemptionBoard.shared.begin(session: session.id, bypass: session.exemptions?.bypass)
         self.session = session
+        // The first connection waits for the physical path, so its first sockets bind to it and
+        // the core files its carrier verdicts under this network from the start.
+        startPathMonitor(session)
+        state.asyncAfter(deadline: .now() + Self.firstPathWait) { [weak self, weak session] in
+            guard let self, let session, self.session === session else { return }
+            self.connectFirst(session)
+        }
+    }
+
+    /// Starts the session's first connection: on the first path update, or after `firstPathWait`
+    /// without one.
+    private func connectFirst(_ session: Session) {
+        guard session.awaitingPath else { return }
+        session.awaitingPath = false
         resolve(session)
     }
 
@@ -378,6 +394,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let connected: Bool
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
+                if connection.profile.transport == .cuvenWG {
+                    // 传输方式: the carrier order; the core applies it only over HTTPS/3.
+                    try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                }
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
@@ -676,10 +696,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// Watches the physical path from the start of the session. Until the routes are installed an
+    /// update only records the path and the network identity, which connect() reports before each
+    /// start. Installing the routes starts a new monitor: its first update is the baseline that
+    /// later ones are compared with.
     private func startPathMonitor(_ session: Session) {
+        session.monitor?.cancel()
+        if session.routesInstalled {
+            session.path = nil
+        }
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self, weak session] path in
-            guard let self, let session, self.session === session else { return }
+        monitor.pathUpdateHandler = { [weak self, weak session, weak monitor] path in
+            guard let self, let session, self.session === session, session.monitor === monitor else { return }
             self.pathChanged(path, session: session)
         }
         session.monitor = monitor
@@ -688,7 +716,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func pathChanged(_ path: Network.NWPath, session: Session) {
         let available = path.status != .unsatisfied
-        notices.send(.network(available: available))
+        // Tells networks on one interface apart for the core's per-network carrier memory. Set before
+        // this path reaches the core, which keeps only a salted digest; the address is never logged,
+        // stored or shown. A path without a usable network keeps the last identity, so a short outage
+        // keeps the network's memory. The identity alone is never reported: it reaches the core with
+        // the next path that is, and never makes a carrier reconnect.
+        if available {
+            MobileSetNetworkIdentity(Session.PhysicalPath.gateway(of: path))
+        }
         let chosen = path.availableInterfaces.first { interface in
             switch interface.type {
             case .wifi, .cellular, .wiredEthernet:
@@ -708,6 +743,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             flags: Session.PhysicalPath.flags(of: path)
         )
         session.path = newPath
+        guard session.routesInstalled else {
+            // Recorded only; connect() reports it before each start. The first update starts the
+            // first connection.
+            connectFirst(session)
+            return
+        }
+        notices.send(.network(available: available))
         session.exemptions?.bypass.networkChanged(
             available, interfaceName: newPath.interface ?? "", interfaceIndex: Int64(newPath.index),
             interfaceType: newPath.type, flags: newPath.flags
@@ -922,6 +964,19 @@ private final class Session {
 
         static let constrained: Int64 = 2
 
+        /// The first default gateway's address, IPv4 preferred, or "" when the path has none.
+        static func gateway(of path: Network.NWPath) -> String {
+            let hosts = path.gateways.compactMap { endpoint -> Network.NWEndpoint.Host? in
+                guard case .hostPort(let host, _) = endpoint else { return nil }
+                return host
+            }
+            let ipv4 = hosts.first { host in
+                if case .ipv4 = host { return true }
+                return false
+            }
+            return (ipv4 ?? hosts.first)?.debugDescription ?? ""
+        }
+
         static func interfaceType(_ type: NWInterface.InterfaceType) -> Int64 {
             switch type {
             case .wifi: 1
@@ -984,6 +1039,8 @@ private final class Session {
     /// Failed reconnects since the last connection that stayed up for 30 seconds.
     var failedReconnects = 0
     var monitor: NWPathMonitor?
+    /// The first connection has not started: it waits for the monitor's first path update.
+    var awaitingPath = true
     var path: PhysicalPath? {
         didSet { publishStats() }
     }

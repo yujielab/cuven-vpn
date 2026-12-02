@@ -162,10 +162,10 @@ func (b *Bypass) Attach(e *Engine) {
 // Detach blocks non-exempt packets (reconnecting, fail-closed); exempt names keep working.
 func (b *Bypass) Detach() { b.Attach(nil) }
 
-// NetworkChanged records the physical path for the direct flows, with the arguments of Engine.NetworkChanged.
+// NetworkChanged records the physical path for the direct flows, with the arguments of Engine.NetworkChanged and
+// the identity SetNetworkIdentity set last.
 func (b *Bypass) NetworkChanged(available bool, interfaceName string, interfaceIndex, interfaceType, flags int64) {
-	hint := parseHint(available, interfaceName, interfaceIndex, interfaceType, flags)
-	lastHint.Store(&hint)
+	recordHint(available, interfaceName, interfaceIndex, interfaceType, flags)
 }
 
 // WriteBatch takes the system's packets in the engine's batch format. It returns an error for a malformed batch,

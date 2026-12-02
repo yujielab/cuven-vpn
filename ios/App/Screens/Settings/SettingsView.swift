@@ -280,6 +280,7 @@ struct SettingsView: View {
                     value: SettingsRoute.dns
                 )
                 obfuscationRow
+                transportPreferenceRow
                 shapingRow
                 exemptionsRow
             }
@@ -300,6 +301,29 @@ struct SettingsView: View {
         if vpn.transport == .hy2 && level != .off {
             CardNoteRow(ObfuscationPickerView.hysteria2Note)
         }
+    }
+
+    /// 传输方式. Only Cuven Solomon over HTTPS/3 uses it, so for Hysteria 2 and raw UDP the row stays
+    /// visible but disabled with the reason, like 报文大小整形. Without a code it navigates like the
+    /// other link rows, and the picker says why its options are locked.
+    private var transportPreferenceRow: some View {
+        let applies = vpn.server == nil || vpn.draftHTTPS3
+        let chip: ValueChip
+        if vpn.server == nil {
+            chip = ValueChip("—")
+        } else if applies {
+            chip = ValueChip(vpn.transportPreference.title)
+        } else {
+            chip = ValueChip("不适用")
+        }
+        return SettingLinkRow(
+            "传输方式",
+            description: "先用 HTTPS/3 还是 TCP 443。运营商限速或阻断 UDP 时可改为优先 TCP。",
+            chip: chip,
+            value: SettingsRoute.transportPreference,
+            reason: applies ? nil : TransportPreferencePickerView.onlyHTTPS3Reason
+        )
+        .disabled(!applies)
     }
 
     private var shapingRow: some View {
@@ -413,6 +437,8 @@ struct SettingsView: View {
             DNSPickerView()
         case .obfuscation:
             ObfuscationPickerView()
+        case .transportPreference:
+            TransportPreferencePickerView()
         case .exemptions:
             ExemptionsView()
         case .exemptionRules:

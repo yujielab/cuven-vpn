@@ -37,6 +37,11 @@ type Hint struct {
 	Index int
 	Type  InterfaceType
 	Flags int64
+	// Network tells networks on one interface apart, such as two Wi-Fi
+	// networks on en0. It is an opaque digest of the network's default
+	// gateway, salted once per process, or "" when unknown; it never holds
+	// an address, stays in memory and is never logged.
+	Network string
 }
 
 // Supports reports whether the path can reach addr's family. A hint without
@@ -58,14 +63,21 @@ func (h Hint) Expensive() bool { return h.Flags&FlagExpensive != 0 }
 func (h Hint) Constrained() bool { return h.Flags&FlagConstrained != 0 }
 
 // SameInterface reports whether h and other name the same usable interface.
+// Network is not compared: another network on the same interface does not
+// move a carrier.
 func (h Hint) SameInterface(other Hint) bool {
 	return h.Available == other.Available && h.Name == other.Name && h.Index == other.Index
 }
 
-// Key identifies the network for per-network carrier memory. It uses the
-// interface type and name only, never an SSID.
+// Key identifies the network for per-network carrier memory: "type/name",
+// or "type/name/network" when Network is known. It never contains an SSID
+// or an address.
 func (h Hint) Key() string {
-	return strconv.Itoa(int(h.Type)) + "/" + h.Name
+	key := strconv.Itoa(int(h.Type)) + "/" + h.Name
+	if h.Network != "" {
+		key += "/" + h.Network
+	}
+	return key
 }
 
 // ErrMigrationUnsupported is returned when a connection cannot move to a new

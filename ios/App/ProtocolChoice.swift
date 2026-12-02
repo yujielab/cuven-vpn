@@ -10,7 +10,8 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
     /// Cuven Solomon over the HTTPS/3 carrier.
     case cuvenHTTPS3
     /// Cuven Solomon over TCP. Never listed and cannot be selected: the core falls back to the
-    /// TCP carrier by itself (`CoreFeatures.tcpFallback`), and a manual carrier choice was cut.
+    /// TCP carrier by itself (`CoreFeatures.tcpFallback`), and the carrier order is the separate
+    /// 传输方式 setting (`TransportPreference`).
     case cuvenTCP
     /// Cuven Solomon over plain UDP, as saved by an early version.
     case cuvenLegacyUDP
@@ -214,8 +215,9 @@ extension VPNController {
         return codes
     }
 
-    /// The draft's effective HTTPS/3 flag: smart mode turns it on for Cuven Solomon.
-    private var draftHTTPS3: Bool {
+    /// The draft's effective HTTPS/3 flag: smart mode turns it on for Cuven Solomon. 传输方式 applies
+    /// only while it is set.
+    var draftHTTPS3: Bool {
         guard let server else { return false }
         return server.transport == .cuvenWG && (server.https3 || smartMode)
     }

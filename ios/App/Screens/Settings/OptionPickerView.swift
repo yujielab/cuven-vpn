@@ -174,6 +174,38 @@ struct ObfuscationPickerView: View {
     }
 }
 
+/// 设置 › 传输方式 (SPEC8-transport §3). Binds the draft's preference; the SaveBar saves it like 流量混淆,
+/// and a running always-on tunnel restarts with it. Only Cuven Solomon over HTTPS/3 uses it, so for
+/// other protocols every option is disabled and the callout says why.
+struct TransportPreferencePickerView: View {
+    @EnvironmentObject private var vpn: VPNController
+
+    static let onlyHTTPS3Reason = "只适用于 Cuven Solomon · HTTPS/3。"
+    static let footer = "默认「自动」适合大多数网络：HTTPS/3 通常更快，网络限速或阻断 UDP 时才比较 TCP。运营商长期限速或阻断 UDP 时，可选「优先 TCP」。"
+
+    var body: some View {
+        OptionPickerView(
+            "传输方式",
+            lead: "Cuven Solomon 可经 HTTPS/3（QUIC）或 TCP 443 上的 TLS 传输，两者同样加密。",
+            options: TransportPreference.allCases.map { preference in
+                PickerOption(preference, title: Self.title(preference), detail: preference.detail)
+            },
+            selection: $vpn.transportPreference,
+            footer: Self.footer,
+            blockReason: blockReason
+        )
+    }
+
+    private var blockReason: String? {
+        if let reason = settingsDraftBlockReason(vpn) { return reason }
+        return vpn.draftHTTPS3 ? nil : "传输方式\(Self.onlyHTTPS3Reason)"
+    }
+
+    static func title(_ preference: TransportPreference) -> String {
+        preference == .auto ? "\(preference.title)（推荐）" : preference.title
+    }
+}
+
 /// 设置 › 外观. Stored in UserDefaults, not in the VPN configuration; applies at once.
 struct AppearancePickerView: View {
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system

@@ -253,6 +253,64 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertEqual(try alternate.withSwitches(of: off).obfuscationLevel, .off)
     }
 
+    // MARK: Transport preference (SPEC8-transport §3)
+
+    func testTransportPreferenceDefaultsToAutoAndRoundTrips() throws {
+        let fresh = try Self.cuvenHTTPS3()
+        XCTAssertEqual(fresh.transportPreference, .auto)
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.2").transportPreference, .auto)
+        // Smart mode does not force a preference.
+        let smart = try Self.cuvenHTTPS3(smartMode: true, transportPreference: .https3Only)
+        XCTAssertEqual(smart.transportPreference, .https3Only)
+
+        for preference in TransportPreference.allCases {
+            let profile = try Self.cuvenHTTPS3(alwaysOn: true, transportPreference: preference)
+            let data = try JSONEncoder().encode(profile)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(fields["transportPreference"] as? String, preference.rawValue)
+            XCTAssertEqual(try VPNProfile.decode(data), profile)
+            // 始终开启 keeps the preference.
+            XCTAssertEqual(try profile.withAlwaysOn(false).transportPreference, preference)
+        }
+        XCTAssertEqual(TransportPreference.allCases.map(\.rawValue), ["auto", "preferTCP", "https3Only"])
+        XCTAssertEqual(TransportPreference.allCases.map(\.coreValue), [0, 1, 2])
+        XCTAssertEqual(TransportPreference.allCases.map(\.title), ["自动", "优先 TCP", "仅 HTTPS/3"])
+        XCTAssertEqual(TransportPreference.allCases.map(\.detail), [
+            "先用 HTTPS/3；检测到运营商限速或阻断时自动测速，TCP 明显更快才切换。",
+            "先用 TCP 443，TCP 不通时才用 HTTPS/3。",
+            "从不改用 TCP。",
+        ])
+    }
+
+    func testTransportPreferenceMissingOrUnknownLoadsAsAuto() throws {
+        let profile = try Self.cuvenHTTPS3(transportPreference: .preferTCP)
+        var fields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any]
+        )
+        fields.removeValue(forKey: "transportPreference")
+        let older = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
+        XCTAssertEqual(older.transportPreference, .auto)
+        XCTAssertEqual(older.obfuscationLevel, profile.obfuscationLevel)
+
+        for value: Any in ["tcp", 1, NSNull()] {
+            fields["transportPreference"] = value
+            let unknown = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
+            XCTAssertEqual(unknown.transportPreference, .auto, "\(value)")
+        }
+    }
+
+    func testTransportPreferenceFollowsOnlyTheSameProtocol() throws {
+        // A Hysteria 2 alternate keeps its own value, and so does a Cuven Solomon alternate of a
+        // Hysteria 2 primary: only Cuven Solomon over HTTPS/3 has the setting.
+        let hy2 = try VPNProfile(host: "203.0.113.2")
+        let cuven = try Self.cuvenHTTPS3(transportPreference: .preferTCP)
+        XCTAssertEqual(try hy2.withSwitches(of: cuven).transportPreference, .auto)
+        XCTAssertEqual(try cuven.withSwitches(of: hy2).transportPreference, .preferTCP)
+        // Settings of the same protocol carry it.
+        let other = try Self.cuvenHTTPS3(transportPreference: .https3Only)
+        XCTAssertEqual(try cuven.withSwitches(of: other).transportPreference, .https3Only)
+    }
+
     func testSmartModeForcesTheStrictestSettings() throws {
         XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", smartMode: true))
         let hy2 = try VPNProfile(
@@ -646,6 +704,15 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(settings.isCurrent(for: .cuvenWG))
         settings.succeeded(stale, transport: .hy2)
         XCTAssertEqual(settings.transport, .cuvenWG)
+    }
+
+    private static func cuvenHTTPS3(
+        smartMode: Bool = false, alwaysOn: Bool = false, transportPreference: TransportPreference = .auto
+    ) throws -> VPNProfile {
+        try VPNProfile(
+            host: "203.0.113.3", transport: .cuvenWG, wireGuard: peer(), port: 443, https3Camouflage: true,
+            smartMode: smartMode, alwaysOn: alwaysOn, transportPreference: transportPreference
+        )
     }
 
     private static func peer() throws -> WireGuardProfile {

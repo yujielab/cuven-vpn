@@ -45,6 +45,8 @@ enum SettingsRoute: Hashable {
     case autoConnect
     case dns
     case obfuscation
+    /// 设置 › 传输方式.
+    case transportPreference
     case exemptions
     case exemptionRules
     case appearance
