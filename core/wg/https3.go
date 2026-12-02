@@ -262,7 +262,7 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		qc: p.qc, conn: connection, stream: stream,
 		writer:   newDatagramLimiter(stream, stream.StreamID()),
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
-		features: cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader)),
+		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 	}
 	go carrier.receiveDatagrams()
