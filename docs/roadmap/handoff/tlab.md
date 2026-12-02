@@ -119,3 +119,40 @@ wildcard zone. Full per-name result: `core/internal/trackerlab/data/shield-audit
 (PostHog, TikTok Business SDK, Optimizely, Chartboost Mediation) with commit-pinned SDK evidence; `allow.txt` gains
 `api.revenuecat.com`. shield/trackerdata tests pass with it. `TestFastPathAllocations` in core/shield fails on that
 branch head with or without the patch (pre-existing).
+
+## H-LAB-2 Promotions to verified, batch 1 (shield track)
+
+Map: `core/internal/trackerlab/data/shield-verified.json` (per service: sources pinned to vendor commits or official
+docs, and the names each names); live check: `cuven-tracker-lab verify-map <shield data dir>` → 23 services,
+42 names, 25 pages, 0 problems (lock: `shield-verified.lock.json`). Sources accepted: the vendor's own repository,
+the vendor's own Prebid.js bidder adapter, or the vendor's official CSP/integration docs; never a README of another
+project or a third-party integration kit. Names are only ever narrowed inside shield's own names.
+
+Proposed shield format (patch follows once shield confirms): per service `suffixes` = verified names (block),
+`documented` = the rest (count-only), `evidence` = first source, `sources` = `[{"url","names"}]`.
+
+| id | service | verified | documented | zone narrowed to named hosts |
+|---|---|---|---|---|
+| 1 | Google Ad Manager / AdMob / AdSense | 2 | 46 | doubleclick.net, googlesyndication.com |
+| 2 | Google Ads 转化跟踪 | 1 | 1 | googleadservices.com |
+| 3 | Google Analytics | 1 | 1 | — |
+| 4 | Google Tag Manager | 1 | 1 | googletagmanager.com |
+| 20 | Unity Ads | 1 | 1 | — |
+| 31 | Smaato | 2 | 1 | smaato.net |
+| 51 | GrowingIO | 1 | 2 | — |
+| 54 | Mixpanel | 3 | 2 | — |
+| 55 | Amplitude | 2 | 7 | — |
+| 56 | Segment | 2 | 2 | — |
+| 57 | mParticle | 2 | 3 | — |
+| 61 | AppMetrica | 1 | 1 | — |
+| 87 | Criteo | 2 | 6 | criteo.net |
+| 88 | Taboola | 2 | 3 | — |
+| 93 | Index Exchange | 3 | 2 | casalemedia.com, indexww.com |
+| 94 | PubMatic | 3 | 4 | — |
+| 95 | Magnite | 2 | 4 | — |
+| 96 | OpenX | 2 | 1 | openx.net |
+| 97 | Microsoft Invest (Xandr) | 2 | 1 | adnxs.com |
+| 98 | Teads | 1 | 3 | — |
+| 101 | TripleLift | 2 | 1 | 3lift.com |
+| 102 | Sovrn | 2 | 1 | lijit.com |
+| 106 | AdRoll | 2 | 0 | — |

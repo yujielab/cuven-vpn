@@ -1,0 +1,326 @@
+{
+  "v": 1,
+  "services": [
+    {
+      "id": 1,
+      "name": "Google Ad Manager / AdMob / AdSense",
+      "sources": [
+        {
+          "url": "https://developers.google.com/tag-platform/security/guides/csp",
+          "covers": [
+            "g.doubleclick.net",
+            "pagead2.googlesyndication.com"
+          ]
+        }
+      ],
+      "note": "imasdk.googleapis.com stays documented: Google's samples name it only in a script tag."
+    },
+    {
+      "id": 2,
+      "name": "Google Ads 转化跟踪",
+      "sources": [
+        {
+          "url": "https://developers.google.com/tag-platform/security/guides/csp",
+          "covers": [
+            "www.googleadservices.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Google Analytics",
+      "sources": [
+        {
+          "url": "https://developers.google.com/tag-platform/security/guides/csp",
+          "covers": [
+            "google-analytics.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Google Tag Manager",
+      "sources": [
+        {
+          "url": "https://developers.google.com/tag-platform/security/guides/csp",
+          "covers": [
+            "www.googletagmanager.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Unity Ads",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/Unity-Technologies/unity-ads-ios/e9fb5771c0bf8d40e02fa80928002d8b453d4f32/SourceCode/Private/Core/Configuration/SDKConfigurationReader/ConfigurationLoader/UADSConfigurationEndpointProvider.m",
+          "covers": [
+            "unityads.unity3d.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "Smaato",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/smaatoBidAdapter.js",
+          "covers": [
+            "prebid.ad.smaato.net",
+            "s.ad.smaato.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "name": "GrowingIO",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/growingio/growingio-sdk-ios-autotracker/f310cb81004b3e97f1a6e2f4b3d8f04b4691d7fb/GrowingTrackerCore/GrowingTrackConfiguration.m",
+          "covers": [
+            "napi.growingio.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 54,
+      "name": "Mixpanel",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-swift/4f706844ae5e588e9f74bfba4bbf6e72d01ce77a/Sources/Network.swift",
+          "covers": [
+            "api.mixpanel.com"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-js/bfcc779c97bc6b6e4120b94075de42ee7fcca7d1/src/mixpanel-core.js",
+          "covers": [
+            "api-js.mixpanel.com"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-js/bfcc779c97bc6b6e4120b94075de42ee7fcca7d1/src/loaders/mixpanel-jslib-snippet.js",
+          "covers": [
+            "cdn.mxpnl.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 55,
+      "name": "Amplitude",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/amplitude/Amplitude-Swift/1b97b18f1d410641c171fbb20428e62c2f2663db/Sources/Amplitude/Constants.swift",
+          "covers": [
+            "api.eu.amplitude.com",
+            "api2.amplitude.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "name": "Segment",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/segmentio/analytics-next/d549330ad9bda3a6765c36057eb1b2f4c72f640c/packages/node/src/plugins/segmentio/publisher.ts",
+          "covers": [
+            "api.segment.io"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/segmentio/analytics-next/d549330ad9bda3a6765c36057eb1b2f4c72f640c/packages/browser/src/lib/parse-cdn.ts",
+          "covers": [
+            "cdn.segment.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 57,
+      "name": "mParticle",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/mparticle/mparticle-web-sdk/78eed16c1f53630f302de7747cfe2161b6617aac/src/constants.ts",
+          "covers": [
+            "jssdks.mparticle.com"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/mparticle/mparticle-web-sdk/78eed16c1f53630f302de7747cfe2161b6617aac/snippet.js",
+          "covers": [
+            "jssdkcdns.mparticle.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 61,
+      "name": "AppMetrica",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/appmetrica/appmetrica-sdk-ios/eee0c5e5f00921c0e1512fb017d8bcd878830655/AppMetricaCore/Sources/Configuration/AMAMetricaInMemoryConfiguration.m",
+          "covers": [
+            "startup.mobile.yandex.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 87,
+      "name": "Criteo",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/criteoBidAdapter.js",
+          "covers": [
+            "gum.criteo.com",
+            "static.criteo.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 88,
+      "name": "Taboola",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/taboolaBidAdapter.js",
+          "covers": [
+            "cdn.taboola.com",
+            "trc.taboola.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 93,
+      "name": "Index Exchange",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/ixBidAdapter.js",
+          "covers": [
+            "dsum.casalemedia.com",
+            "htlb.casalemedia.com",
+            "js-sec.indexww.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 94,
+      "name": "PubMatic",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/pubmaticBidAdapter.js",
+          "covers": [
+            "ads.pubmatic.com",
+            "hbopenbid.pubmatic.com"
+          ]
+        },
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/pubmaticIdSystem.js",
+          "covers": [
+            "image6.pubmatic.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 95,
+      "name": "Magnite",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/magniteBidAdapter.js",
+          "covers": [
+            "eus.rubiconproject.com",
+            "fastlane.rubiconproject.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "name": "OpenX",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/openxBidAdapter.js",
+          "covers": [
+            "rtb.openx.net",
+            "u.openx.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 97,
+      "name": "Microsoft Invest (Xandr)",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/appnexusBidAdapter.js",
+          "covers": [
+            "acdn.adnxs.com",
+            "ib.adnxs.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 98,
+      "name": "Teads",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/teadsBidAdapter.js",
+          "covers": [
+            "a.teads.tv"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "name": "TripleLift",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/tripleliftBidAdapter.js",
+          "covers": [
+            "eb2.3lift.com",
+            "tlx.3lift.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "name": "Sovrn",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/sovrnBidAdapter.js",
+          "covers": [
+            "ap.lijit.com",
+            "ce.lijit.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "name": "AdRoll",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/nextrollBidAdapter.js",
+          "covers": [
+            "d.adroll.com",
+            "s.adroll.com"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -8,6 +8,7 @@
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab ct ZONE          # CT candidates below a vendor zone
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab export DIR       # catalog.json and allow.txt for the shield
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab audit-shield [PATH] # verify shield/trackerdata's evidence
+//	go run -tags trackerlab ./cmd/cuven-tracker-lab verify-map SHIELD_DIR # lint and verify data/shield-verified.json
 //
 // Paths are relative to core/.
 package main
@@ -48,6 +49,8 @@ func main() {
 		err = export(os.Args[2:])
 	case "audit-shield":
 		err = auditShield(os.Args[2:])
+	case "verify-map":
+		err = verifyMap(os.Args[2:])
 	default:
 		usage()
 	}
@@ -58,7 +61,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cuven-tracker-lab lint | verify | check URL NAME… | ct ZONE | export DIR | audit-shield [PATH]")
+	fmt.Fprintln(os.Stderr, "usage: cuven-tracker-lab lint | verify | check URL NAME… | ct ZONE | export DIR | audit-shield [PATH] | verify-map SHIELD_DIR")
 	os.Exit(2)
 }
 
@@ -205,5 +208,63 @@ func auditShield(args []string) error {
 	}
 	fmt.Printf("%d services, %d suffixes: %d suffixes verified, %d services fully verified, %d evidence pages unreachable\n",
 		report.Services, report.Suffixes, report.VerifiedSuffixes, report.FullyVerifiedServices, report.UnreachableEvidence)
+	return nil
+}
+
+const mapPath = "internal/trackerlab/data/shield-verified.json"
+const mapLockPath = "internal/trackerlab/data/shield-verified.lock.json"
+
+func verifyMap(args []string) error {
+	if len(args) != 1 {
+		usage()
+	}
+	data, err := os.ReadFile(filepath.Join(args[0], "catalog.json"))
+	if err != nil {
+		return err
+	}
+	sc, err := trackerlab.ParseShieldCatalog(data)
+	if err != nil {
+		return err
+	}
+	allow, err := os.ReadFile(filepath.Join(args[0], "allow.txt"))
+	if err != nil {
+		return err
+	}
+	var never []string
+	for _, line := range strings.Split(string(allow), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			never = append(never, line)
+		}
+	}
+	data, err = os.ReadFile(mapPath)
+	if err != nil {
+		return err
+	}
+	var m trackerlab.ShieldMap
+	if err := json.Unmarshal(data, &m); err != nil {
+		return err
+	}
+	if problems := trackerlab.LintMap(&m, sc, never); len(problems) > 0 {
+		for _, p := range problems {
+			fmt.Println(p)
+		}
+		return fmt.Errorf("%d lint problems", len(problems))
+	}
+	records, problems := trackerlab.NewVerifier().VerifyMap(context.Background(), &m)
+	out, _ := json.MarshalIndent(records, "", "  ")
+	if err := os.WriteFile(mapLockPath, append(out, '\n'), 0o644); err != nil {
+		return err
+	}
+	for _, p := range problems {
+		fmt.Println(p)
+	}
+	names := 0
+	for i := range m.Services {
+		names += len(m.Services[i].Verified())
+	}
+	fmt.Printf("%d services, %d verified names, %d pages, %d problems\n", len(m.Services), names, len(records), len(problems))
+	if len(problems) > 0 {
+		return fmt.Errorf("sources do not verify")
+	}
 	return nil
 }

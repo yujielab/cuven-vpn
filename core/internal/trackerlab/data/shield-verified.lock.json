@@ -1,0 +1,219 @@
+[
+  {
+    "url": "https://developers.google.com/tag-platform/security/guides/csp",
+    "sha256": "65de006653b13477a690720322cadac6f7b885b6898d6ad8e80a478bab0d7bf9",
+    "fetched": "2026-12-02",
+    "found": {
+      "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
+      "google-analytics.com": "ps://www.googletagmanager.com https://*.google-analytics.com https://*.google.com https://*.google.\u0026",
+      "pagead2.googlesyndication.com": "gt; https://*.g.doubleclick.net https://pagead2.googlesyndication.com frame-src https://www.googl",
+      "www.googleadservices.com": "ttps://www.googletagmanager.com https://www.googleadservices.com https://www.google.com img-src",
+      "www.googletagmanager.com": "p;l='+l:'';j.async=true;j.src= 'https://www.googletagmanager.com/gtm.js?id='+i+dl;var n=d.querySelector("
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/Unity-Technologies/unity-ads-ios/e9fb5771c0bf8d40e02fa80928002d8b453d4f32/SourceCode/Private/Core/Configuration/SDKConfigurationReader/ConfigurationLoader/UADSConfigurationEndpointProvider.m",
+    "sha256": "f20434691988ccd9f4968866438e0216d5ea86b16eae2a2c0f62074b322a81c0",
+    "fetched": "2026-12-02",
+    "found": {
+      "unityads.unity3d.com": "g *const kDefaultConfigHostNameBase = @\"unityads.unity3d.com\"; @interface UADSConfigurationEndpoin"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-Swift/1b97b18f1d410641c171fbb20428e62c2f2663db/Sources/Amplitude/Constants.swift",
+    "sha256": "9de7ea68600976c52aca844f2fbc8642e4ee18c495521e9b6160d84e453f6cf1",
+    "fetched": "2026-12-02",
+    "found": {
+      "api.eu.amplitude.com": "atic let EU_DEFAULT_API_HOST = \"https://api.eu.amplitude.com/2/httpapi\" static let BATCH_API_HOS",
+      "api2.amplitude.com": "static let DEFAULT_API_HOST = \"https://api2.amplitude.com/2/httpapi\" public static let EU_DEF"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/appmetrica/appmetrica-sdk-ios/eee0c5e5f00921c0e1512fb017d8bcd878830655/AppMetricaCore/Sources/Configuration/AMAMetricaInMemoryConfiguration.m",
+    "sha256": "618bb4381d50412dd8479648c910785c7d4af873bc18bcbdb34d86783ca1d8ee",
+    "fetched": "2026-12-02",
+    "found": {
+      "startup.mobile.yandex.net": "onst kAMADefaultStartupHost = @\"https://startup.mobile.yandex.net\"; NSUInteger const kAMADefaultDispatch"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/growingio/growingio-sdk-ios-autotracker/f310cb81004b3e97f1a6e2f4b3d8f04b4691d7fb/GrowingTrackerCore/GrowingTrackConfiguration.m",
+    "sha256": "ff30b86703e05683ffd85de0aabad1c37a0da9b92ed214410558fbb8564cce14",
+    "fetched": "2026-12-02",
+    "found": {
+      "napi.growingio.com": "ultDataCollectionServerHost = @\"https://napi.growingio.com\"; NSString *const kGrowingDefaultDeepLi"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-js/bfcc779c97bc6b6e4120b94075de42ee7fcca7d1/src/loaders/mixpanel-jslib-snippet.js",
+    "sha256": "37e908060b40c7588b9c22aab930c895e6847881ae29acce4f2eebaef251e3d4",
+    "fetched": "2026-12-02",
+    "found": {
+      "cdn.mxpnl.com": "var MIXPANEL_LIB_URL = '//cdn.mxpnl.com/libs/mixpanel-2-latest.min.js'; (funct"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-js/bfcc779c97bc6b6e4120b94075de42ee7fcca7d1/src/mixpanel-core.js",
+    "sha256": "f326e3c26032c6a3dcad373eac213d1986ed375a1c8200b119c7de7ca30e01e3",
+    "fetched": "2026-12-02",
+    "found": {
+      "api-js.mixpanel.com": "ost': 'https://api-js.mixpanel.com', 'api_hosts':"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-swift/4f706844ae5e588e9f74bfba4bbf6e72d01ce77a/Sources/Network.swift",
+    "sha256": "05006350add9a0f30fea98930c70e6439133208710bebf54664f397739e2b812",
+    "fetched": "2026-12-02",
+    "found": {
+      "api.mixpanel.com": "tatic let DefaultMixpanelAPI = \"https://api.mixpanel.com\" static func buildURL(base: String"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mparticle/mparticle-web-sdk/78eed16c1f53630f302de7747cfe2161b6617aac/snippet.js",
+    "sha256": "86ad965684699d3a2608d87a84cd10a522534922da24a35874bebfb08da28ba4",
+    "fetched": "2026-12-02",
+    "found": {
+      "jssdkcdns.mparticle.com": "c = true; mp.src = 'https://jssdkcdns.mparticle.com/js/v3/' + apiKey + '/mp"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mparticle/mparticle-web-sdk/78eed16c1f53630f302de7747cfe2161b6617aac/src/constants.ts",
+    "sha256": "47007b87ec64a883ab7c802622f4cacf4c9829eaf62c863d99be3a619486dcf5",
+    "fetched": "2026-12-02",
+    "found": {
+      "jssdks.mparticle.com": "aseUrls: { v1SecureServiceUrl: 'jssdks.mparticle.com/v1/JS/', v2SecureServiceUrl: 'j"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/appnexusBidAdapter.js",
+    "sha256": "98ac44c5ea5e1770640430c4bdcd57baca21f4cc2981eb636ea42240c8665841",
+    "fetched": "2026-12-02",
+    "found": {
+      "acdn.adnxs.com": "type: 'iframe', url: 'https://acdn.adnxs.com/dmp/async_usersync.html' }];",
+      "ib.adnxs.com": "CODE = 'appnexus'; const URL = 'https://ib.adnxs.com/ut/v3/prebid'; const URL_SIMPLE = 'http"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/criteoBidAdapter.js",
+    "sha256": "8e6456dceea063cc594e96a3bedf40168ebaa12e6a10bf76bd0817338d3dcc1e",
+    "fetched": "2026-12-02",
+    "found": {
+      "gum.criteo.com": "event.data || event.origin !== 'https://gum.criteo.com') { return; }",
+      "static.criteo.net": "PUBLISHER_TAG_OUTSTREAM_SRC = 'https://static.criteo.net/js/ld/publishertag.renderer.js'; const"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/ixBidAdapter.js",
+    "sha256": "7b5277b411c228dd3bfde016382980052fff529e582548c58e3e6358cdd25d1e",
+    "fetched": "2026-12-02",
+    "found": {
+      "dsum.casalemedia.com": "' }; const IMG_USER_SYNC_URL = 'https://dsum.casalemedia.com/pbusermatch?origin=prebid'; const FIRST",
+      "htlb.casalemedia.com": "D = 10; const SECURE_BID_URL = 'https://htlb.casalemedia.com/openrtb/pbjs'; const SUPPORTED_AD_TYPES",
+      "js-sec.indexww.com": "; const IFRAME_USER_SYNC_URL = 'https://js-sec.indexww.com/um/ixmatch.html'; const FLOOR_SOURCE ="
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/magniteBidAdapter.js",
+    "sha256": "c9d5bde10029e1a0c26621091dc7132759fec86bf404ccf2d079dc9cc8793275",
+    "fetched": "2026-12-02",
+    "found": {
+      "eus.rubiconproject.com": "json'; export const SYNC_URL = 'https://eus.rubiconproject.com/usync.html'; const DEFAULT_INTEGRATION",
+      "fastlane.rubiconproject.com": "52; export const REQUEST_URL = 'https://fastlane.rubiconproject.com/a/api/prebid-exchange.json'; export con"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/nextrollBidAdapter.js",
+    "sha256": "530977aca7ed7dc2c7f0061adb4f4d4e3b2e2ea1f320217a112fa6a40a29796d",
+    "fetched": "2026-12-02",
+    "found": {
+      "d.adroll.com": "= 130; const BIDDER_ENDPOINT = 'https://d.adroll.com/bid/prebid/'; const ADAPTER_VERSION = 5",
+      "s.adroll.com": "onalized'; const privacyIcon = 'https://s.adroll.com/j/ad-choices-small.png'; function _get"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/openxBidAdapter.js",
+    "sha256": "eeb8e7eb5d38a2c94700a1be40ebe4fad9edfeccb86d1101b36af365a75fd4e8",
+    "fetched": "2026-12-02",
+    "found": {
+      "rtb.openx.net": "0'; export const REQUEST_URL = 'https://rtb.openx.net/openrtbb/prebidjs'; export const SYNC_U",
+      "u.openx.net": "idjs'; export const SYNC_URL = 'https://u.openx.net/w/1.0/pd'; export const DEFAULT_PH = '2"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/pubmaticBidAdapter.js",
+    "sha256": "8e7541945f200a05d530672c7abfb30d359292122f35ee3802ddcf138f20dd9f",
+    "fetched": "2026-12-02",
+    "found": {
+      "ads.pubmatic.com": "; const USER_SYNC_URL_IFRAME = 'https://ads.pubmatic.com/AdServer/js/user_sync.html?kdntuid=1\u0026p=",
+      "hbopenbid.pubmatic.com": "'PubMatic: '; const ENDPOINT = 'https://hbopenbid.pubmatic.com/translator?source=prebid-client'; const"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/pubmaticIdSystem.js",
+    "sha256": "762f41e5ee8f085eee63bbaaf70280a3af02441287d83e8c6be584510a8a6c20",
+    "fetched": "2026-12-02",
+    "found": {
+      "image6.pubmatic.com": "VERSION = '1'; const API_URL = 'https://image6.pubmatic.com/AdServer/UCookieSetPug?oid=5\u0026p='; func"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/smaatoBidAdapter.js",
+    "sha256": "39bbb8da82fcabfe8e1db02aa5332dabd3504e849f32421a6416b6d4bcfefadb",
+    "fetched": "2026-12-02",
+    "found": {
+      "prebid.ad.smaato.net": "aato'; const SMAATO_ENDPOINT = 'https://prebid.ad.smaato.net/oapi/prebid'; const SMAATO_CLIENT = 'pr",
+      "s.ad.smaato.net": "ATIVE]; const IMAGE_SYNC_URL = 'https://s.ad.smaato.net/c/?adExInit=p'; const IFRAME_SYNC_URL ="
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/sovrnBidAdapter.js",
+    "sha256": "5490202837bc1e65f8ed90e39144354764e30f383446f45b8155a02aad76104b",
+    "fetched": "2026-12-02",
+    "found": {
+      "ap.lijit.com": "} } let url = `https://ap.lijit.com/rtb/bid?src=$$REPO_AND_VERSION$$`;",
+      "ce.lijit.com": ": 'iframe', url: 'https://ce.lijit.com/beacon?' + params.map(p =\u003e p.join('='))"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/taboolaBidAdapter.js",
+    "sha256": "ab5b51167a751c0f2705aca213d33df4079568d5a4cb7786ea7a2304f5b73c88",
+    "fetched": "2026-12-02",
+    "found": {
+      "cdn.taboola.com": "t const USER_SYNC_IFRAME_URL = 'https://cdn.taboola.com/scripts/prebid_iframe_sync.html'; const",
+      "trc.taboola.com": "port const USER_SYNC_IMG_URL = 'https://trc.taboola.com/sg/prebidJS/1/cm'; export const USER_SY"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/teadsBidAdapter.js",
+    "sha256": "427825cc3c8b3d18445cab95265bd285cbdb52d02e445a525ddb7bd6c46a9435",
+    "fetched": "2026-12-02",
+    "found": {
+      "a.teads.tv": "ID = 132; const ENDPOINT_URL = 'https://a.teads.tv/hb/bid-request'; const gdprStatus = {"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/tripleliftBidAdapter.js",
+    "sha256": "21e526b43adf69d46ac4087d57f8a588d9ebc7200128ea0480a8bfce99643dbb",
+    "fetched": "2026-12-02",
+    "found": {
+      "eb2.3lift.com": "; export const SYNC_ENDPOINT = 'https://eb2.3lift.com/sync?'; const BIDDER_CODE = 'triplelift",
+      "tlx.3lift.com": "'; export const TL_ENDPOINT = 'https://tlx.3lift.com/header/auction?'; export const SYNC_END"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/segmentio/analytics-next/d549330ad9bda3a6765c36057eb1b2f4c72f640c/packages/browser/src/lib/parse-cdn.ts",
+    "sha256": "a7b30c7f84354d68a711b3fbb87ede0dd227a9072b52f8921ff0f3ba6f195eeb",
+    "fetched": "2026-12-02",
+    "found": {
+      "cdn.segment.com": "tTag } else { return `https://cdn.segment.com` } } export const getNextIntegration"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/segmentio/analytics-next/d549330ad9bda3a6765c36057eb1b2f4c72f640c/packages/node/src/plugins/segmentio/publisher.ts",
+    "sha256": "14a5c4019048c576111ff69d88404224c33ba8fd79c8003829edba1d423853a2",
+    "fetched": "2026-12-02",
+    "found": {
+      "api.segment.io": "ateFormattedUrl( host ?? 'https://api.segment.io', path ?? '/v1/batch' ) t"
+    }
+  }
+]
