@@ -9,6 +9,7 @@
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab export DIR       # catalog.json and allow.txt for the shield
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab audit-shield [PATH] # verify shield/trackerdata's evidence
 //	go run -tags trackerlab ./cmd/cuven-tracker-lab verify-map SHIELD_DIR # lint and verify data/shield-verified.json
+//	go run -tags trackerlab ./cmd/cuven-tracker-lab promote SHIELD_DIR ID… # rewrite those services as verified
 //
 // Paths are relative to core/.
 package main
@@ -53,6 +54,8 @@ func main() {
 		err = auditShield(os.Args[2:])
 	case "verify-map":
 		err = verifyMap(os.Args[2:])
+	case "promote":
+		err = promote(os.Args[2:])
 	default:
 		usage()
 	}
@@ -63,7 +66,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cuven-tracker-lab lint | verify | check URL NAME… | ct ZONE | export DIR | audit-shield [PATH] | verify-map SHIELD_DIR")
+	fmt.Fprintln(os.Stderr, "usage: cuven-tracker-lab lint | verify | check URL NAME… | ct ZONE | export DIR | audit-shield [PATH] | verify-map SHIELD_DIR | promote SHIELD_DIR ID…")
 	os.Exit(2)
 }
 
@@ -293,6 +296,53 @@ func verifyMap(args []string) error {
 	fmt.Printf("%d services, %d verified names, %d pages, %d problems\n", len(m.Services), names, len(records), len(problems))
 	if len(problems) > 0 {
 		return fmt.Errorf("sources do not verify")
+	}
+	return nil
+}
+
+func promote(args []string) error {
+	if len(args) < 2 {
+		usage()
+	}
+	path := filepath.Join(args[0], "catalog.json")
+	catalog, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		return err
+	}
+	var all trackerlab.ShieldMap
+	if err := json.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, id := range args[1:] {
+		want[id] = true
+	}
+	batch := trackerlab.ShieldMap{V: 1}
+	for _, s := range all.Services {
+		if want[fmt.Sprint(s.ID)] {
+			batch.Services = append(batch.Services, s)
+		}
+	}
+	if len(batch.Services) != len(want) {
+		return fmt.Errorf("%d of %d ids are in the map", len(batch.Services), len(want))
+	}
+	out, done, err := trackerlab.Promote(catalog, &batch)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		return err
+	}
+	for _, p := range done {
+		fmt.Printf("%d %s: verified %s", p.ID, p.Name, strings.Join(p.Names, " "))
+		if len(p.Dropped) > 0 {
+			fmt.Printf("; dropped %s", strings.Join(p.Dropped, " "))
+		}
+		fmt.Println()
 	}
 	return nil
 }

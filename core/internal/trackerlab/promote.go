@@ -3,9 +3,13 @@
 package trackerlab
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // ShieldMap is data/shield-verified.json: for shield services the Lab has verified, the names each source names.
@@ -106,4 +110,96 @@ func (v *Verifier) VerifyMap(ctx context.Context, m *ShieldMap) ([]EvidenceRecor
 		c.Services = append(c.Services, Service{ID: ms.ID, Name: ms.Name, Evidence: ms.Sources})
 	}
 	return v.VerifyCatalog(ctx, c, nil)
+}
+
+// shieldMustBlock mirrors core/shield/trackerdata.MustBlock: names shield's Load requires in the catalogue. A
+// promotion may never drop one (narrowing it to hosts would fail the load).
+var shieldMustBlock = []string{
+	"doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com", "app-measurement.com",
+	"inapps.appsflyer.com", "app.adjust.com", "an.facebook.com", "gdt.qq.com", "hm.baidu.com", "ulogs.umeng.com",
+	"api.mixpanel.com", "api2.amplitude.com",
+}
+
+// Promotion is what Promote changed in one service.
+type Promotion struct {
+	ID      uint16
+	Name    string
+	Names   []string // the verified names now blocked
+	Dropped []string // shield names no source shows, removed from the service
+}
+
+// Promote rewrites the shield's catalog.json (one service per line, as shield writes it) so that every mapped
+// service becomes tier verified with exactly its verified names, its sources and the first source as evidence. Other
+// lines are left byte for byte. It returns the new file and what changed.
+func Promote(catalog []byte, m *ShieldMap) ([]byte, []Promotion, error) {
+	byID := map[uint16]*MappedService{}
+	for i := range m.Services {
+		byID[m.Services[i].ID] = &m.Services[i]
+	}
+	lines := strings.Split(string(catalog), "\n")
+	var done []Promotion
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "{\"id\":") {
+			continue
+		}
+		body := strings.TrimSuffix(line, ",")
+		var s ShieldService
+		if err := json.Unmarshal([]byte(body), &s); err != nil {
+			return nil, nil, fmt.Errorf("line %d: %w", i+1, err)
+		}
+		ms, ok := byID[s.ID]
+		if !ok {
+			continue
+		}
+		verified := ms.Verified()
+		p := Promotion{ID: s.ID, Name: s.Name, Names: verified}
+		for _, n := range s.Suffixes {
+			if !containsString(verified, n) {
+				if containsString(shieldMustBlock, n) {
+					return nil, nil, fmt.Errorf("service %d: promotion would drop must-block %s", s.ID, n)
+				}
+				p.Dropped = append(p.Dropped, n)
+			}
+		}
+		s.Suffixes = verified
+		s.Evidence = ms.Sources[0].URL
+		s.Tier = "verified"
+		s.Sources = nil
+		for _, src := range ms.Sources {
+			names := append([]string(nil), src.Covers...)
+			sort.Strings(names)
+			s.Sources = append(s.Sources, ShieldSource{URL: src.URL, Names: names})
+		}
+		var b bytes.Buffer
+		enc := json.NewEncoder(&b)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(s); err != nil {
+			return nil, nil, err
+		}
+		out := strings.TrimSuffix(b.String(), "\n")
+		if strings.HasSuffix(line, ",") {
+			out += ","
+		}
+		lines[i] = out
+		done = append(done, p)
+		delete(byID, s.ID)
+	}
+	if len(byID) > 0 {
+		var missing []string
+		for id := range byID {
+			missing = append(missing, strconv.Itoa(int(id)))
+		}
+		sort.Strings(missing)
+		return nil, nil, fmt.Errorf("services %s are not in the catalogue", strings.Join(missing, ", "))
+	}
+	return []byte(strings.Join(lines, "\n")), done, nil
+}
+
+func containsString(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

@@ -178,3 +178,13 @@ Findings for shield's names (not promotable as listed):
 - Closed-source mobile SDKs (AppsFlyer, AppLovin, ironSource, Vungle, InMobi, Mintegral, Pangle, GDT, Baidu, Umeng,
   Kuaishou, Xiaomi, Sigmob, TalkingData …) publish no endpoint list; they stay documented unless a vendor binary or
   official doc names the host.
+
+### H-LAB-2 batch 1 patch
+
+`docs/roadmap/handoff/patches/tlab-shield-verified-batch1.patch` (`git am` on `claude/r16-shield` @ fdcb8fa): 15
+services become tier verified (Google Tag Manager, LinkedIn, Kochava, Smaato, Heap, Clarity, Cloudflare Web
+Analytics, HubSpot, Microsoft UET, Index Exchange, OpenX, Xandr, TripleLift, Sovrn, AdRoll). Only zones are narrowed
+to the hosts their sources name; nothing else is dropped; must-block and never-block untouched; shield/... tests pass.
+Held (a promotion would drop names that are documented but unverified, losing even their counts): 1, 3, 20, 51,
+54, 55, 56, 57, 60, 61, 63, 79, 80, 87, 88, 94, 95, 98 — waiting for a decision (see the message to the lead); 2 is
+held because its zone googleadservices.com is on shield's must-block floor.

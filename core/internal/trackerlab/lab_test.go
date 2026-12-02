@@ -401,3 +401,29 @@ func TestAuditShield(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+func TestPromote(t *testing.T) {
+	catalog := []byte("{\"v\":1,\"services\":[\n" +
+		`{"id":1,"name":"A","cat":"ads","suffixes":["vendor.example"],"evidence":"https://docs.vendor.example/","breaks":"","ack":false},` + "\n" +
+		`{"id":2,"name":"B","cat":"ads","suffixes":["b.example"],"evidence":"https://b.example/","breaks":"","ack":false}` + "\n]}\n")
+	m := &ShieldMap{V: 1, Services: []MappedService{{ID: 1, Name: "A", Sources: []Evidence{{URL: "https://src.example/x", Covers: []string{"collect.vendor.example"}}}}}}
+	out, done, err := Promote(catalog, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(out), "\n")
+	if lines[1] != `{"id":1,"name":"A","cat":"ads","suffixes":["collect.vendor.example"],"evidence":"https://src.example/x","breaks":"","ack":false,"tier":"verified","sources":[{"url":"https://src.example/x","names":["collect.vendor.example"]}]},` {
+		t.Fatalf("promoted line %s", lines[1])
+	}
+	if lines[2] != strings.Split(string(catalog), "\n")[2] || len(done) != 1 || !slices.Equal(done[0].Dropped, []string{"vendor.example"}) {
+		t.Fatalf("other lines or report changed: %v", done)
+	}
+	// A must-block name is never dropped; an id missing from the catalogue is an error.
+	mb := []byte("{\"v\":1,\"services\":[\n" + `{"id":3,"name":"G","cat":"ads","suffixes":["doubleclick.net"],"evidence":"https://g.example/","breaks":"","ack":false}` + "\n]}\n")
+	if _, _, err := Promote(mb, &ShieldMap{V: 1, Services: []MappedService{{ID: 3, Sources: []Evidence{{URL: "https://s.example", Covers: []string{"g.doubleclick.net"}}}}}}); err == nil {
+		t.Fatal("a must-block name was dropped")
+	}
+	if _, _, err := Promote(catalog, &ShieldMap{V: 1, Services: []MappedService{{ID: 9, Sources: []Evidence{{URL: "https://s.example", Covers: []string{"x.example"}}}}}}); err == nil {
+		t.Fatal("a missing id was accepted")
+	}
+}

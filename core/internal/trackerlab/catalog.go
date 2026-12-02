@@ -357,15 +357,23 @@ type ShieldCatalog struct {
 	Services []ShieldService `json:"services"`
 }
 
-// ShieldService is one service in the shield's format.
+// ShieldService is one service in the shield's format (core/shield/trackerdata.Service, field order kept).
 type ShieldService struct {
-	ID       uint16   `json:"id"`
-	Name     string   `json:"name"`
-	Cat      string   `json:"cat"`
-	Suffixes []string `json:"suffixes"`
-	Evidence string   `json:"evidence"`
-	Breaks   string   `json:"breaks"`
-	Ack      bool     `json:"ack"`
+	ID       uint16         `json:"id"`
+	Name     string         `json:"name"`
+	Cat      string         `json:"cat"`
+	Suffixes []string       `json:"suffixes"`
+	Evidence string         `json:"evidence"`
+	Breaks   string         `json:"breaks"`
+	Ack      bool           `json:"ack"`
+	Tier     string         `json:"tier,omitempty"`
+	Sources  []ShieldSource `json:"sources,omitempty"`
+}
+
+// ShieldSource is one evidence page and the names it shows, in the shield's format.
+type ShieldSource struct {
+	URL   string   `json:"url"`
+	Names []string `json:"names"`
 }
 
 // Export returns the catalogue in the shield's format, services by id, and the never-block names as allow.txt.
