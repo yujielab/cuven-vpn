@@ -122,11 +122,13 @@ func TestHTTPS3SessionFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*TLSSession){
-		"nil exporter":   func(s *TLSSession) { s.ExportKeyingMaterial = nil },
-		"TLS 1.2":        func(s *TLSSession) { s.Version = tls.VersionTLS12 },
-		"h2":             func(s *TLSSession) { s.NegotiatedProtocol = "h2" },
-		"incomplete":     func(s *TLSSession) { s.HandshakeComplete = false },
-		"exporter error": func(s *TLSSession) { s.ExportKeyingMaterial = func(string, []byte, int) ([]byte, error) { return nil, errFrame } },
+		"nil exporter": func(s *TLSSession) { s.ExportKeyingMaterial = nil },
+		"TLS 1.2":      func(s *TLSSession) { s.Version = tls.VersionTLS12 },
+		"h2":           func(s *TLSSession) { s.NegotiatedProtocol = "h2" },
+		"incomplete":   func(s *TLSSession) { s.HandshakeComplete = false },
+		"exporter error": func(s *TLSSession) {
+			s.ExportKeyingMaterial = func(string, []byte, int) ([]byte, error) { return nil, errFrame }
+		},
 		"short export": func(s *TLSSession) {
 			s.ExportKeyingMaterial = func(string, []byte, int) ([]byte, error) { return make([]byte, 8), nil }
 		},
