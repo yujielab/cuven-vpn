@@ -272,6 +272,57 @@ func TestNetworkChangedUsesLatestIdentity(t *testing.T) {
 	}
 }
 
+// The extension sets no identity while no path is usable, so a short outage
+// on one network keeps that network's key: the carrier memory sees one key
+// before, during and after it. A new identity alone reaches no running
+// transport.
+func TestNetworkIdentityAcrossOutage(t *testing.T) {
+	resetHint(t)
+	resetNetworkIdentity(t)
+	stack := &pathTunnel{accept: true}
+	var started wg.Config
+	hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+		started = cfg
+		return stack, nil
+	})
+	engine := NewEngine()
+	defer engine.Stop()
+
+	SetNetworkIdentity("192.168.1.1")
+	home := "1/en0/" + networkDigest("192.168.1.1")
+	engine.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4)
+	if err := engine.StartWireGuard("192.0.2.1:443", "private", "public", "", "relay", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if started.Hint.Key() != home {
+		t.Fatalf("the first start got key %q, want %q", started.Hint.Key(), home)
+	}
+
+	// Wi-Fi drops and comes back on the same network; the extension keeps
+	// the interface's name and index while it is down.
+	if !engine.NetworkChanged(false, "en0", 4, 1, 0) || !engine.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4) {
+		t.Fatal("the running engine did not handle the change")
+	}
+	if len(stack.hints) != 2 || stack.hints[0].Available || !stack.hints[1].Available {
+		t.Fatalf("transport saw %+v", stack.hints)
+	}
+	for _, hint := range stack.hints {
+		if hint.Key() != home {
+			t.Fatalf("key %q during the outage, want %q", hint.Key(), home)
+		}
+	}
+
+	// Another identity is kept for the next report, not sent on its own.
+	SetNetworkIdentity("10.0.0.1")
+	if len(stack.hints) != 2 || currentHint().Key() != home {
+		t.Fatalf("a new identity alone reached the transport: %+v, recorded %q", stack.hints, currentHint().Key())
+	}
+	engine.NetworkChanged(true, "en0", 4, 1, netpath.FlagIPv4)
+	if office := "1/en0/" + networkDigest("10.0.0.1"); len(stack.hints) != 3 || stack.hints[2].Key() != office {
+		t.Fatalf("transport saw %+v, want key %q last", stack.hints, office)
+	}
+}
+
 func TestSetObfuscationLevel(t *testing.T) {
 	engine := NewEngine()
 	if engine.obfuscationLevel() != cover.Balanced {

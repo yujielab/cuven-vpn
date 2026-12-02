@@ -62,7 +62,9 @@ var (
 // when the path has none; an empty identity clears it. Only a digest is kept: the first 16 hexadecimal digits of
 // SHA-256(salt ‖ identity), where the salt is 32 random bytes made once per process. The identity itself is never
 // stored, logged or returned. NetworkChanged and Bypass.NetworkChanged copy the digest into the path they record,
-// so the caller sets the identity first; a change of identity alone never moves a carrier.
+// so the caller sets the identity first. Setting it reaches no engine: it takes effect with the next path the caller
+// reports, so a change of identity alone never moves a carrier. The extension leaves it unchanged while no path is
+// usable, so a short outage on one network keeps that network's key.
 func SetNetworkIdentity(identity string) {
 	if identity == "" {
 		networkIdentity.Store(nil)
