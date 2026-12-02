@@ -60,6 +60,36 @@ resumed (for example because the container was replaced), re-queue its items wit
 - tlab's branch is squash-merged.
 - ProVerif is approved by the owner. CI builds 2.05 from the pinned upstream tarball (scripts/check-models.sh).
 
+## Track status at the pause (all pushed, trees clean)
+
+- shield dc3318f: batch 2, the zone-wildcard rule, the 。 fix.
+- agile 5bdf95f.
+- dns fad05f9.
+- app ae94a04: READY through fe98003; ae94a04 only regenerates xct/main.swift.
+- shape 29f6097.
+- wire 5cb2a57: READY 97919a6 (5929003 fixes, PQInit split, shp grant hook, WP-LAB complete); 5cb2a57 renames `proof`.
+  - Not started: every 3430ca9 CHANGES item, the chaos script, the mutants, and the revert-path model.
+  - CI request: `go test -tags advlab ./internal/advlab/... ./cmd/cuven-advlab`, without -race.
+- decide 3c381ab, a new READY on top of 6732289:
+  - F8: the real stack in the Sim bubble.
+  - Hooks: 4e1b157 (netpath/quic.go → agile), 8a7f298 (https{,3}_relay.go → edge), 3f579a7 (relay_hub.go → wire).
+  - TR1 stays shadow-only, because 3 of 129 clean windows were flagged.
+- hs, edge and tlab: no status received before the pause.
+
+## Results that arrived just before the pause (send them on resume; the tracks were paused)
+
+- app ba37c17 is CHANGES.
+  - IMPORTANT: ComparisonDayKeychain stores the HMAC key in the default (first) access group, dev.cuven.vpn.shared, which the tunnel and other copies share. Fix: set kSecAttrAccessGroup to `<prefix>.<bundle id>`, using the prefix probe of KeychainCredential.defaultAccessGroup, and put the bundle id in the account. Mark it a device check.
+  - Minors:
+    - The app-process arm bypasses the core's arm rule. Fix: a hook ExperimentalSet(saved, arm, conditions) in mobilemodules.
+    - A failed startVPNTunnel leaves arm switches on. Fix: reapply the saved profile in the catch.
+    - The handoff 隐私说明 sentence has a duplicated tail and overstates 「不可还原」.
+  - Merge notes with W1:
+    - privacy-gate src-defaults fails on ModuleSeqFloor's UserDefaults key `moduleSeqFloor`. It must be added to StorageManifest, or the key parked.
+    - The StorageManifest additions needed are: Comparison.json FileArea, keychain service dev.cuven.vpn.comparison, and a whenUnlockedThisDeviceOnly accessibility case.
+    - swiftcheck harness conflicts are expected in the Security.swift stubs.
+    - edge's ackThinning seam can land now: `setACKThinning = ackThinning.Store`.
+
 ## Not in git
 
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
