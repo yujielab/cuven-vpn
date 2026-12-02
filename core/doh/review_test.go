@@ -4,6 +4,7 @@ package doh
 
 import (
 	"context"
+	"golang.org/x/net/http2/hpack"
 	"io"
 	"net"
 	"sync/atomic"
@@ -80,4 +81,49 @@ func TestStartNeverBlocks(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Logf("started %d delivered %d", started, len(delivered))
+}
+
+// TestHeaderTableSizeZero (the lead's review): a server allowing an HPACK dynamic table of 0 must be able to decode
+// every request header block with a decoder held to that size.
+func TestHeaderTableSizeZero(t *testing.T) {
+	client, server := net.Pipe()
+	blocks := make(chan []byte, 4)
+	go func() {
+		preface := make([]byte, len(clientPreface))
+		if _, err := io.ReadFull(server, preface); err != nil {
+			return
+		}
+		go server.Write(frame(frameSettings, 0, 0, appendSetting(nil, settingHeaderTableSize, 0)))
+		var head [frameHeaderLen]byte
+		for {
+			if _, err := io.ReadFull(server, head[:]); err != nil {
+				return
+			}
+			p := make([]byte, int(head[0])<<16|int(head[1])<<8|int(head[2]))
+			if _, err := io.ReadFull(server, p); err != nil {
+				return
+			}
+			if head[3] == frameHeaders {
+				blocks <- p
+			}
+		}
+	}()
+	s, err := NewSession(client, "dns.test", "/dns-query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	time.Sleep(50 * time.Millisecond) // SETTINGS applied
+	dec := hpack.NewDecoder(0, nil)
+	for i := range 3 {
+		_ = s.Start(query(uint16(i), 40), nil, time.Second, func([]byte, error) {})
+		select {
+		case b := <-blocks:
+			if _, err := dec.DecodeFull(b); err != nil {
+				t.Fatalf("block %d does not decode with a 0-size table: %v", i, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no request")
+		}
+	}
 }

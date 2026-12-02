@@ -177,10 +177,10 @@ func NewResolver(configJSON string) (*Resolver, error) {
 	}
 	switch cfg.Stage {
 	case "shadow":
-		if strict || r.doh == nil {
+		if strict || r.doh == nil || !plain.IsValid() {
 			return fail()
 		}
-		r.shadow = resolver.NewShadow(r.doh)
+		r.shadow = resolver.NewShadow(r.doh, plain)
 	case "serve":
 		var addrs []netip.Addr
 		for i, s := range []string{cfg.R4, cfg.R6, cfg.Exempt} {
@@ -310,7 +310,7 @@ func (r *Resolver) Attach(e *Engine) {
 	r.engine = e
 	r.mu.Unlock()
 	if old != nil && old != e {
-		composerOf(old).resolver.CompareAndSwap(r, nil)
+		r.retire(old)
 	}
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
 		go r.discover()
@@ -339,8 +339,29 @@ func (r *Resolver) Detach() {
 	r.engine = nil
 	r.mu.Unlock()
 	if e != nil {
-		composerOf(e).resolver.CompareAndSwap(r, nil)
+		r.retire(e)
 	}
+}
+
+// attachedTo reports whether e is the resolver's engine.
+func (r *Resolver) attachedTo(e *Engine) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.engine == e
+}
+
+// retire takes the resolver off e's path after tunnel.ClientLinger: until then the client stack's late segments on
+// e are still diverted (and dropped by a closed stack), so the device never sees them and never answers with resets.
+// Its addresses stay dropped by e's policy either way. A later Attach to e keeps the resolver there.
+func (r *Resolver) retire(e *Engine) {
+	time.AfterFunc(tunnel.ClientLinger, func() {
+		r.mu.Lock()
+		current := r.engine
+		r.mu.Unlock()
+		if current != e {
+			composerOf(e).resolver.CompareAndSwap(r, nil)
+		}
+	})
 }
 
 // AttachExemptions hands the exemption layer's plain-forwarded queries to the resolver (RS3, serve stage only).
@@ -385,9 +406,17 @@ func (r *Resolver) ReadBatch() ([]byte, error) {
 		<-r.ctx.Done()
 		return nil, errResolverClosed
 	}
-	first, err := r.res.Next(r.ctx)
-	if err != nil {
-		return nil, errResolverClosed
+	var first []byte
+	for first == nil {
+		p, err := r.res.Next(r.ctx)
+		if err != nil {
+			return nil, errResolverClosed
+		}
+		if len(p) <= 65535 {
+			first = p
+		} else {
+			clear(p) // the batch format cannot frame it; never truncate a length prefix
+		}
 	}
 	batch := binary.BigEndian.AppendUint16(nil, uint16(len(first)))
 	batch = append(batch, first...)
@@ -396,6 +425,10 @@ func (r *Resolver) ReadBatch() ([]byte, error) {
 		packet := r.res.TryNext()
 		if packet == nil {
 			break
+		}
+		if len(packet) > 65535 {
+			clear(packet)
+			continue
 		}
 		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
 		batch = append(batch, packet...)
@@ -473,15 +506,10 @@ func (r *Resolver) Close() {
 	if r.closed.Swap(true) {
 		return
 	}
-	r.Detach()
 	r.AttachExemptions(nil)
 	r.cancel()
-	if r.res != nil {
-		r.res.Close()
-	}
-	if r.shadow != nil {
-		r.shadow.Close()
-	}
+	// The connections and the stack close first, while the engine still diverts the stack's packets: their late
+	// segments are dropped, never delivered to the device. The resolver leaves the path after the linger.
 	if r.doh != nil {
 		r.doh.Close()
 	}
@@ -491,7 +519,14 @@ func (r *Resolver) Close() {
 	for _, c := range r.spread {
 		c.Close()
 	}
+	if r.res != nil {
+		r.res.Close()
+	}
+	if r.shadow != nil {
+		r.shadow.Close()
+	}
 	r.stack.Close()
+	r.Detach()
 }
 
 // adopt is C10's entry for the shield's gate (through the composer, once shield/api.go has the seam): it takes over
@@ -551,6 +586,7 @@ var discoveryCheck = []byte{0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 1}
 // Divert of the client stack's replies, the shadow's observations) and the shield's (D13-CORE-INT's SetShield gives
 // its hooks to composerOf(e).setInner). The resolver comes first in Intercept and Divert.
 type composedHooks struct {
+	engine   *Engine
 	resolver atomic.Pointer[Resolver]
 	inner    atomic.Pointer[shieldSlot]
 }
@@ -566,7 +602,7 @@ func composerOf(e *Engine) *composedHooks {
 	if c, ok := current.(*composedHooks); ok {
 		return c
 	}
-	c := &composedHooks{}
+	c := &composedHooks{engine: e}
 	if current != nil {
 		c.inner.Store(&shieldSlot{hooks: current})
 	}
@@ -591,7 +627,8 @@ func (c *composedHooks) innerHooks() shield.Hooks {
 }
 
 func (c *composedHooks) Intercept(packet []byte) bool {
-	if r := c.resolver.Load(); r != nil && r.res != nil && r.res.Intercept(packet) {
+	// Only while attached to this engine: a retired resolver lingers for its stack's late segments (Divert) only.
+	if r := c.resolver.Load(); r != nil && r.res != nil && r.attachedTo(c.engine) && r.res.Intercept(packet) {
 		return true
 	}
 	if h := c.innerHooks(); h != nil {

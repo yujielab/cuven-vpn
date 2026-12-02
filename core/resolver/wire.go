@@ -456,8 +456,14 @@ func appendIPHeader(b []byte, src, dst netip.Addr, proto uint8, length int) []by
 	return append(b, d[:]...)
 }
 
+// maxIPPayload is the largest UDP payload whose packet's length fields cannot wrap, in either family.
+const maxIPPayload = 65535 - 48
+
 // appendUDP appends a complete UDP packet from src to dst carrying payload.
 func appendUDP(b []byte, src, dst netip.AddrPort, payload []byte) []byte {
+	if len(payload) > maxIPPayload {
+		return nil // no IP packet can carry it: the caller drops the answer
+	}
 	length := 8 + len(payload)
 	b = appendIPHeader(b, src.Addr(), dst.Addr(), protoUDP, length)
 	start := len(b)

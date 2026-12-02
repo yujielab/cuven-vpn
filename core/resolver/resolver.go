@@ -553,7 +553,12 @@ type udpReply struct {
 }
 
 func (u *udpReply) reply(r *Resolver, answer []byte) {
-	r.enqueue(appendUDP(make([]byte, 0, 48+len(answer)), u.from, u.to, answer))
+	packet := appendUDP(make([]byte, 0, 48+len(answer)), u.from, u.to, answer)
+	if packet == nil {
+		r.stats.queueFull.Add(1)
+		return
+	}
+	r.enqueue(packet)
 }
 
 // enqueue hands a packet to the device queue, or drops it when the queue is full.

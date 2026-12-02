@@ -532,7 +532,7 @@ func TestResolverShadowStage(t *testing.T) {
 	tun := &peerTunnel{peer: peer, closed: make(chan struct{})}
 	dohtest.Serve(t, peer, dohServer, answerA)
 	plain := dohtest.ServePlain(t, peer, plainDNS, answerA)
-	res, err := NewResolver(`{"stage":"shadow","mode":"standard","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`)
+	res, err := NewResolver(`{"stage":"shadow","mode":"standard","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"plain":"192.0.2.53","local4":"10.7.0.2"}`)
 	if err != nil {
 		t.Fatal(err)
 	}

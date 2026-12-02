@@ -88,15 +88,20 @@ func seqLEQ(a, b uint32) bool { return int32(a-b) <= 0 }
 // segment handles one TCP segment from the device. Complete queries go to the resolver after the lock is released:
 // a local answer comes back synchronously and takes the lock itself.
 func (t *terminator) segment(p *ipPacket) {
-	t.mu.Lock()
-	queries := t.segmentLocked(p)
-	t.mu.Unlock()
-	for _, q := range queries {
+	for _, q := range t.lockedSegment(p) {
 		if !t.r.resolve(q.msg, maxAnswerOnWire, q.reply) {
 			q.reply.abandon()
 		}
 		clear(q.msg)
 	}
+}
+
+// lockedSegment runs segmentLocked under the lock, released even when it panics (the panic then becomes the
+// resolver's fault in Take, and Close can still take the lock).
+func (t *terminator) lockedSegment(p *ipPacket) []tcpQuery {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.segmentLocked(p)
 }
 
 type tcpQuery struct {
@@ -365,6 +370,7 @@ func (t *terminator) arm(c *tcpConn) {
 }
 
 func (t *terminator) fire(c *tcpConn) {
+	defer t.r.recoverFault() // a timer goroutine: a panic is the resolver's fault, never the extension's crash
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if c.closed {

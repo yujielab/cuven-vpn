@@ -26,11 +26,19 @@ type Designation struct {
 	VerifyIP netip.Addr
 }
 
-var errNoDesignation = errors.New("doh: no DoH designation")
+var (
+	errNoDesignation = errors.New("doh: no DoH designation")
+	errPrivateServer = errors.New("doh: no verified discovery for a private address")
+)
 
 // Discover asks the plain server for its designated resolvers and returns the DoH candidates in priority order. The
 // candidates are not verified yet: a Client built with VerifyIP verifies at its first handshake.
 func Discover(ctx context.Context, plain *Plain) ([]Designation, error) {
+	if a := plain.server.Addr(); a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() {
+		// RFC 9462 §4.2: no certificate can prove it speaks for a private address; only opportunistic discovery
+		// would apply there, and we never use an unverified designation.
+		return nil, errPrivateServer
+	}
 	query, err := ddrQuery()
 	if err != nil {
 		return nil, err

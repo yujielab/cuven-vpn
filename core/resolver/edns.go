@@ -207,13 +207,19 @@ func appendHeader(b []byte, id, flags, an, ns, ar uint16) []byte {
 	return binary.BigEndian.AppendUint16(b, ar)
 }
 
-// clientLimit is the largest answer the client takes over UDP.
+// clientLimit is the largest answer the client gets over UDP: its own limit, at most 1232 bytes (the DNS flag day
+// 2020 value, which also fits the tunnel's MTU without fragments). A larger answer gets TC=1 and the client asks again
+// over TCP, where the terminator carries it whole. Without the cap a client advertising 65535 could get a UDP answer
+// larger than an IP packet can describe.
 func clientLimit(m *message) int {
 	if !m.opt.present {
 		return plainLimit
 	}
-	return max(plainLimit, int(m.opt.udpSize))
+	return min(max(plainLimit, int(m.opt.udpSize)), maxUDPAnswer)
 }
+
+// maxUDPAnswer caps answers over UDP.
+const maxUDPAnswer = 1232
 
 // appendLocal appends a local answer to the client's query: rcode, an optional single A or AAAA record (addr of 4 or
 // 16 bytes), and for an empty answer the synthetic SOA, so the absence is cached briefly. NOERROR with no records is

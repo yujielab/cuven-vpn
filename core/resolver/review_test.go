@@ -78,3 +78,26 @@ func TestTCPSmallWindowAnswerThenFIN(t *testing.T) {
 		t.Errorf("answer lost or connection not closed: %d bytes, fin %v, rst %v, %d open", len(d.got), d.fin, d.rst, open)
 	}
 }
+
+// TestHugeAnswerOverUDP (the lead's review of cb1f11a): a client advertising EDNS 65535 asks for an answer near the
+// largest DNS message. Over UDP it must get TC=1 within 1232 bytes, a well-formed packet; over TCP the whole answer.
+func TestHugeAnswerOverUDP(t *testing.T) {
+	up := &fakeUpstream{answer: func(q []byte) ([]byte, error) { return buildAnswer(q, answerSpec{records: 1, txtSize: 64000}) }}
+	r := newTest(t, up, nil)
+	raw := ask(t, r, client, r4, clientQuery{id: 9, name: "huge.example.", qtype: dnsmessage.TypeTXT, edns: true, udpSize: 65535}.build(t), wait)
+	a := parseMsg(t, raw)
+	if !a.Header.Truncated || len(raw) > maxUDPAnswer {
+		t.Fatalf("UDP answer of %d bytes, truncated %v", len(raw), a.Header.Truncated)
+	}
+	d := &tcpDevice{t: t, r: r, from: netip.AddrPortFrom(dev4, 40100), to: netip.AddrPortFrom(r4, 53)}
+	d.connect()
+	d.send(tcpACK|tcpPSH, framed(clientQuery{id: 10, name: "huge.example.", qtype: dnsmessage.TypeTXT}.build(t)))
+	d.receive(5*time.Second, func() bool { return len(d.messages()) == 1 })
+	if msgs := d.messages(); len(msgs) != 1 || msgs[0].Header.Truncated || len(msgs[0].Answers) != 1 {
+		t.Fatalf("TCP answer %+v", msgs)
+	}
+	// appendUDP refuses what no IP packet can carry.
+	if appendUDP(nil, client, netip.AddrPortFrom(r4, 53), make([]byte, maxIPPayload+1)) != nil {
+		t.Fatal("appendUDP built an oversized packet")
+	}
+}

@@ -233,3 +233,40 @@ func TestTCPRetransmits(t *testing.T) {
 		t.Fatal("the lost answer was not sent again")
 	}
 }
+
+// FuzzTCPTerminator: any sequence of segments to the resolver's port 53 leaves no fault, at most the connection
+// limit, and a Close that returns.
+func FuzzTCPTerminator(f *testing.F) {
+	f.Add([]byte{0x02, 0, 0, 0, 0, 0x10, 0, 2, 0, 0x18, 0, 30})
+	f.Add([]byte{0x02, 1, 0x11, 1, 0x04, 1})
+	f.Fuzz(func(t *testing.T, script []byte) {
+		r, err := New(Config{Addresses: []netip.Addr{r4}, Upstream: &fakeUpstream{}, Encrypted: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := framed(clientQuery{id: 1, name: "example.com.", qtype: dnsmessage.TypeA}.build(t))
+		// Each step: flags, a port selector, then how much of the query stream to send from where.
+		for i := 0; i+2 < len(script); i += 3 {
+			flags, port, cut := script[i], script[i+1], int(script[i+2])
+			d := &tcpDevice{t: t, r: r, from: netip.AddrPortFrom(dev4, 40000+uint16(port%24)), to: netip.AddrPortFrom(r4, 53)}
+			d.seq, d.ack = uint32(cut)*7, uint32(port)*13
+			off := min(cut%len(q), len(q))
+			d.send(flags&0x3f, q[off:min(len(q), off+cut%17)])
+			for r.TryNext() != nil {
+			}
+		}
+		r.tcp.mu.Lock()
+		open := len(r.tcp.conns)
+		r.tcp.mu.Unlock()
+		if open > maxTCPConns || r.Faulted() {
+			t.Fatalf("%d connections, fault %v", open, r.Faulted())
+		}
+		done := make(chan struct{})
+		go func() { r.Close(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close hung")
+		}
+	})
+}

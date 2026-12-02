@@ -693,10 +693,13 @@ func (s *Session) onSettings(flags byte, id uint32, p []byte) error {
 	if len(p)%6 != 0 {
 		return errProtocol
 	}
+	tableSize := int64(-1)
 	s.mu.Lock()
 	for ; len(p) > 0; p = p[6:] {
 		value := binary.BigEndian.Uint32(p[2:6])
 		switch binary.BigEndian.Uint16(p) {
+		case settingHeaderTableSize:
+			tableSize = int64(value)
 		case settingMaxConcurrentStreams:
 			s.peerMax = value
 		case settingInitialWindowSize:
@@ -726,6 +729,11 @@ func (s *Session) onSettings(flags byte, id uint32, p []byte) error {
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	s.writeMu.Lock()
+	if tableSize >= 0 {
+		// The decoder's dynamic table the peer allows (RFC 7541 §4.2): our encoder announces the new size at the
+		// start of its next header block. A server allowing 0 would otherwise reject every request.
+		s.encoder.SetMaxDynamicTableSizeLimit(uint32(min(tableSize, 4096)))
+	}
 	err := s.write(appendFrameHeader(make([]byte, 0, frameHeaderLen), 0, frameSettings, flagAck, 0))
 	s.writeMu.Unlock()
 	return err

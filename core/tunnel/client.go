@@ -32,7 +32,8 @@ import (
 // packets like the device's.
 
 // ClientPortFirst and ClientPortCount fix the client stack's local ports, 20000–20999: outside iOS's ephemeral range
-// (49152–65535), and skipped while a device flow uses one (ClientOptions.InUse).
+// (49152–65535). A caller that tracks the device's flows may also pass ClientOptions.InUse to skip a port a device
+// flow uses; core/mobile does not track flows in every mode and passes none, relying on that range.
 const (
 	ClientPortFirst = 20000
 	ClientPortCount = 1000
@@ -47,6 +48,10 @@ const (
 	// never reaches the device.
 	clientTimeWait = 5 * time.Second
 )
+
+// ClientLinger is how long a retired client stack should still be offered the tunnel's packets (Deliver): a closed
+// connection's late segments stay the stack's for its TIME_WAIT, never the device's.
+const ClientLinger = clientTimeWait + time.Second
 
 // ErrClientClosed is returned once the client stack is closed.
 var ErrClientClosed = errors.New("tunnel client stack closed")

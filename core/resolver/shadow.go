@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,8 +53,9 @@ type shadowSlot struct {
 
 // Shadow compares the system's plain answers with core DoH answers. Its methods are safe for concurrent use.
 type Shadow struct {
-	up     Upstream
-	ctx    context.Context
+	up      Upstream
+	servers []netip.Addr
+	ctx     context.Context
 	cancel context.CancelFunc
 	sem    chan struct{}
 	wg     sync.WaitGroup
@@ -68,9 +70,15 @@ type Shadow struct {
 	coldCount                                                                       atomic.Uint64
 }
 
-// NewShadow returns a shadow asking up.
-func NewShadow(up Upstream) *Shadow {
+// NewShadow returns a shadow asking up about the queries sent to servers, the profile's own plain DNS servers. A
+// query an app sends to any other server is never shadowed: its name must not reach the profile's provider.
+func NewShadow(up Upstream, servers ...netip.Addr) *Shadow {
 	s := &Shadow{up: up, sem: make(chan struct{}, shadowInFlight)}
+	for _, a := range servers {
+		if a.IsValid() {
+			s.servers = append(s.servers, a.Unmap())
+		}
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s
 }
@@ -113,6 +121,10 @@ func udpDNS(packet []byte, toServer bool) (src, dst netip.AddrPort, payload []by
 func (s *Shadow) Outbound(packet []byte) {
 	src, dst, msg, ok := udpDNS(packet, true)
 	if !ok {
+		return
+	}
+	if !slices.Contains(s.servers, dst.Addr()) {
+		s.skipped.Add(1)
 		return
 	}
 	var m message

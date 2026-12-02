@@ -117,3 +117,16 @@ func TestDiscoverVerified(t *testing.T) {
 }
 
 var plainServer = netip.MustParseAddr("192.0.2.53")
+
+func TestDiscoverSkipsPrivate(t *testing.T) {
+	stack, _ := tunneltest.Pair(t, server4)
+	for _, a := range []string{"10.0.0.1", "192.168.1.1", "fd00::1", "127.0.0.1"} {
+		plain, err := NewPlain(netip.AddrPortFrom(netip.MustParseAddr(a), 53), stack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Discover(context.Background(), plain); err != errPrivateServer {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+}
