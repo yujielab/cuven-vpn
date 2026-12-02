@@ -118,6 +118,20 @@ resumed (for example because the container was replaced), re-queue its items wit
   - Forward edge's Mirage note to hs: the client hook order, and always send a key share for the relay's first group, so that an HRR cannot let a replayer finish TLS.
   - CI note: the BENCH7 200 ms/20 Mbit TCP cell is bimodal on x/net and h2lite alike.
 
+## Partial results of run wf_6326e9de-801, stopped at the pause (3 of 8 done; the full text is in its journal)
+
+- agile 5bdf95f, both lenses, is CHANGES.
+  - BLOCKER: the v0 cover API (AGF, NewAGF, Offsets, PlanEpisode, Events, PlanBlunt, BluntClass, FlowLimiter, EpisodeClass) moved into a _test.go file. shape's core/shaping/train/cover.go (WithCover, on dev) still calls it, so the merge breaks the build. agile must keep the API, or shape must move to the machine API first.
+  - IMPORTANT, netpath/release.go:29: retired-socket release is live with hopping off. Every Migrate closes the old socket after 3 s, and only open sockets count toward MaxPaths. That changes the shipping behaviour.
+  - IMPORTANT, cover/validate.go:82: machine bounds don't stop a near-spin. Gap fillers bypass MinTimer (Base down to 100 µs, an infinity bin of 0).
+  - IMPORTANT, cover/machine_test.go:120: the golden traces and the equivalence test never reach blunt-v1's per-second cap (OpRate/FlowLimiter).
+- hs.quic 463565c is CHANGES.
+  - IMPORTANT, patch 12: the safe retreat can leave the window at the full jumped size after a loss, twice the draft's limit.
+  - IMPORTANT, patch 12: it still jumps after congestion seen during the handshake.
+  - Not yet known: the hs.tls, shield, decide, shape and wire.lab results; re-queue them if the run can't be resumed.
+- CI on 0f09f03: Core tests failed on the TestHandshakeSizePolicy flake, from hs's patch 13 test merged in ea11bf4. hs's fix is in 463565c/565aa27, under review. A PR comment explains it.
+  - Check in review that hs's change from `d.size != target` to `d.size < target` is not a loosening; a padded Handshake datagram may legitimately be larger.
+
 ## Not in git
 
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
