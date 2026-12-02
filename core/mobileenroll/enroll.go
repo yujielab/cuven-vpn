@@ -19,6 +19,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuvenenroll"
 	"github.com/yujielab/cuven-vpn/core/cuvenenroll/enrollclient"
 	"github.com/yujielab/cuven-vpn/core/cuvenpayload"
+	"github.com/yujielab/cuven-vpn/core/internal/quiet"
 )
 
 // maxRequest bounds the request JSON.
@@ -36,6 +37,7 @@ type Enroller struct {
 
 // NewEnroller returns an Enroller.
 func NewEnroller() *Enroller {
+	quiet.Silence()
 	e := &Enroller{}
 	e.init()
 	return e
@@ -57,6 +59,7 @@ func (e *Enroller) init() {
 // {"v":1,"ok":true,"new":…,"name":…,"addresses":[…],"presharedKey":…,"relayKey":…}
 // or {"v":1,"ok":false,"error":…,"retryAfter":<whole seconds>}.
 func (e *Enroller) Enroll(request string) (string, error) {
+	quiet.Silence()
 	e.init()
 	params, err := parseRequest([]byte(request))
 	defer clearParams(&params)
@@ -76,6 +79,7 @@ func (e *Enroller) Enroll(request string) (string, error) {
 // Cancel ends a running Enroll, which then returns the error "cancelled", and
 // makes every later Enroll return it at once.
 func (e *Enroller) Cancel() {
+	quiet.Silence()
 	e.init()
 	e.cancel()
 }

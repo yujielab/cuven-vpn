@@ -11,6 +11,10 @@ const (
 	// FlagRequest marks a body that carries a downstream cover request. Only
 	// the client sets it.
 	FlagRequest byte = 1
+	// FlagMachineFragment marks a body that carries a fragment of a cover-machine definition (a seq/total header,
+	// at most 4 KiB reassembled; WP-CMR, core/REGISTRY.md). Reserved: no sender sets it yet, and receivers read
+	// only FlagRequest, as they always have, so an old relay never answers a fragment.
+	FlagMachineFragment byte = 2
 	// PlainBodySize is the length of a body without a request.
 	PlainBodySize = 1
 	// RequestBodySize is the length of a body with a request.

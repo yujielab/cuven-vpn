@@ -62,7 +62,7 @@ func TestPublishedModules(t *testing.T) {
 		if err != nil || want != entry {
 			t.Fatalf("%s: index entry %+v, want %+v (%v)", entry.File, entry, want, err)
 		}
-		if entry.Version != BuiltinVersion {
+		if entry.Version != builtinOf(entry.ID) {
 			continue
 		}
 		seen[entry.ID] = true
@@ -125,12 +125,12 @@ func TestPublishedModules(t *testing.T) {
 		t.Fatalf("available %+v", check.Available)
 	}
 	for _, a := range check.Available {
-		if a.Newer || a.Version != BuiltinVersion || a.Title != definitions[a.ID].title {
+		if a.Newer || a.Version != builtinOf(a.ID) || a.Title != definitions[a.ID].title {
 			t.Fatalf("published v1 offered as an update: %+v", a)
 		}
 	}
 	// Version 1 is compiled in: staging it is refused.
-	if err := r.Stage(Throttle, BuiltinVersion, repoFile(t, "modules/packages/throttle-1.json")); err == nil {
+	if err := r.Stage(Throttle, builtinOf(Throttle), repoFile(t, "modules/packages/throttle-1.json")); err == nil {
 		t.Fatal("staging the published built-in version was accepted")
 	}
 }

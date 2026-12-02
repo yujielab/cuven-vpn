@@ -570,3 +570,21 @@ func TestFlowLimiter(t *testing.T) {
 		t.Fatal("Off admitted a flow")
 	}
 }
+
+// TestMachineFragmentFlagIsIgnored checks that the flag core/REGISTRY.md reserves for cover-machine fragments
+// changes nothing yet: a body with only that flag carries no request, and it does not disturb one that has both.
+func TestMachineFragmentFlagIsIgnored(t *testing.T) {
+	if FlagMachineFragment&FlagRequest != 0 {
+		t.Fatal("the fragment flag overlaps the request flag")
+	}
+	want := Request{Count: 10, Window: time.Second, Delay: 0, Mix: MixMixed}
+	body := want.Body()
+	body[0] = FlagMachineFragment
+	if _, ok := ParseRequest(body); ok {
+		t.Fatal("a fragment body parsed as a request")
+	}
+	body[0] = FlagMachineFragment | FlagRequest
+	if got, ok := ParseRequest(body); !ok || got != want {
+		t.Fatalf("ParseRequest = %+v, %v", got, ok)
+	}
+}

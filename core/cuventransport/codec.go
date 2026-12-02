@@ -73,6 +73,16 @@ const (
 	ProbeAck
 )
 
+// Reserved envelope kinds (core/REGISTRY.md; Cover, kind 4, is in cover_codec.go). validPayload refuses them, so
+// no codec seals or opens one before the lane that owns it lands. PQInit and PQAck carry the post-quantum exchange
+// (WP-PQ), split so that each fits a 1232-byte path. DataReport is a Data envelope whose padding holds one TLV, in
+// both directions, sent only after the prs bit (NegPrs) is negotiated.
+const (
+	PQInit     Kind = 5
+	PQAck      Kind = 6
+	DataReport Kind = 7
+)
+
 var (
 	errKeySize   = errors.New("Cuven envelope key must contain 32 bytes")
 	errDirection = errors.New("invalid Cuven envelope direction")

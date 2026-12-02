@@ -155,8 +155,11 @@ func TestExportImport(t *testing.T) {
 		t.Fatalf("import of a changed package: %v", err)
 	}
 	list := extension.List()
-	if list[3].Status != StatusFallback || list[3].ActiveVersion != BuiltinVersion || list[3].Notice == "" || list[0].Status != StatusActive {
+	if list[3].Status != StatusFallback || list[3].ActiveVersion != builtinOf(Throttle) || list[3].Notice == "" || list[0].Status != StatusActive {
 		t.Fatalf("after a changed package: %+v / %+v", list[3], list[0])
+	}
+	if list[3].Reason != ErrHash.Code || list[0].Reason != "" {
+		t.Fatalf("reasons after a changed package: %q / %q", list[3].Reason, list[0].Reason)
 	}
 	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
 		t.Fatal("a refused throttle module is in effect")
@@ -219,16 +222,19 @@ func TestFallbackOnCorruptedActiveModule(t *testing.T) {
 	}
 	reopened := reopen(t, r, true)
 	list := reopened.List()
-	if list[2].Status != StatusFallback || list[2].ActiveVersion != BuiltinVersion || !strings.Contains(list[2].Notice, "v2") {
+	if list[2].Status != StatusFallback || list[2].ActiveVersion != builtinOf(ExemptionGuard) || !strings.Contains(list[2].Notice, "v2") {
 		t.Fatalf("corrupted guard: %+v", list[2])
 	}
 	if list[0].Status != StatusActive || list[3].Status != StatusActive {
 		t.Fatalf("intact modules: %+v %+v", list[0], list[3])
 	}
+	if list[2].Reason != ErrHash.Code || list[0].Reason != "" || list[3].Reason != "" {
+		t.Fatalf("reasons: %q, intact %q %q", list[2].Reason, list[0].Reason, list[3].Reason)
+	}
 	if names.Check(testResolver, true, nil) != names.OK {
 		t.Fatal("the corrupted guard is in effect")
 	}
-	if e := reopened.History()[0]; e.Kind != EventFallback || e.ID != ExemptionGuard || e.From != 2 || e.To != BuiltinVersion {
+	if e := reopened.History()[0]; e.Kind != EventFallback || e.ID != ExemptionGuard || e.From != 2 || e.To != builtinOf(ExemptionGuard) {
 		t.Fatalf("fallback event %+v", e)
 	}
 	// The next start reports built-in without repeating the event.
@@ -320,7 +326,7 @@ func TestListJSON(t *testing.T) {
 		t.Fatalf("suspect loss %+v", params[0])
 	}
 	// An in-memory registry evaluates the built-ins and refuses what needs a directory.
-	if cmp, err := r.Evaluate(Shaper, BuiltinVersion); err != nil || cmp.Live.Passed != cmp.Live.Total {
+	if cmp, err := r.Evaluate(Shaper, builtinOf(Shaper)); err != nil || cmp.Live.Passed != cmp.Live.Total {
 		t.Fatalf("built-in shaper evaluation: %+v %v", cmp, err)
 	}
 	if err := r.Stage(Throttle, 2, nil); !errors.Is(err, ErrNotInitialized) {

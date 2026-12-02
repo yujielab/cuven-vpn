@@ -55,6 +55,7 @@ func currentModules() *modules.Registry {
 // or when its state was unreadable and was reset to built-ins (the registry is in place either way, except for an
 // unusable directory).
 func ModulesInit(dir string) error {
+	quiet()
 	if dir == "" {
 		return errModulesDir
 	}
@@ -86,12 +87,16 @@ func marshalJSON(v any, fallback string) string {
 //	 {"id":"certificate-pinning","title":"证书固定","kind":"fixed","group":"传输加密","notes":"…",
 //	  "builtinVersion":0,"activeVersion":0,"stagedVersions":[],"status":"builtin","notice":""},…]
 //
-// The four modules come first, in the order shaper, domain-risk, exemption-guard, throttle; kind is "model",
-// "ruleset" or "params"; status is "builtin", "active" or "fallback"; activeVersion is the version in use (the
-// built-in one unless status is "active"); notice explains a fallback. The eight fixed components follow with kind
+// The four modules come first, in the order shaper, domain-risk, exemption-guard, throttle (the order keys of
+// core/REGISTRY.md); kind is "model", "ruleset" or "params"; builtinVersion is the module's own built-in version;
+// status is "builtin", "active" or "fallback"; activeVersion is the version in use (the built-in one unless status is
+// "active"); notice explains a fallback, and "reason", present only then, names its cause in one stable word (the
+// refusal's code, such as "hash", "signature", "bounds" or "requiredCase", or "verify"; "locked" and "transfer" are
+// reserved for the extension's module transfer). The eight fixed components follow with kind
 // "fixed": their version is the app build. group is the row group of the security component matrix (传输加密, 防泄漏,
 // 隐私, 智能模块). Only the throttle module has "params": its parameters in use with their allowed ranges.
 func ModulesList() string {
+	quiet()
 	return marshalJSON(currentModules().List(), "[]")
 }
 
@@ -104,6 +109,7 @@ func ModulesList() string {
 // available lists the index's versions of the modules this app knows and can use, in index order; newer marks a
 // version above the one in use. The published version 1 of a module is the built-in one, so it is never newer.
 func ModulesCheckIndex(index []byte, signature []byte) (string, error) {
+	quiet()
 	check, err := currentModules().CheckIndex(bytes.Clone(index), bytes.Clone(signature))
 	if err != nil {
 		return "", err
@@ -115,6 +121,7 @@ func ModulesCheckIndex(index []byte, signature []byte) (string, error) {
 // index not expired) and the module's bounds, and stores it in the module directory. It records a "staged" event,
 // or a "refused" one when the package fails.
 func ModulesStage(id string, version int64, pkg []byte) error {
+	quiet()
 	return currentModules().Stage(id, version, bytes.Clone(pkg))
 }
 
@@ -134,6 +141,7 @@ func ModulesStage(id string, version int64, pkg []byte) error {
 // evaluates that version alone: "candidate" and every case's "candidate" and "change" are absent and deltaPoints is
 // 0.
 func ModulesEvaluate(id string, version int64) (string, error) {
+	quiet()
 	cmp, err := currentModules().Evaluate(id, version)
 	if err != nil {
 		return "", err
@@ -146,12 +154,14 @@ func ModulesEvaluate(id string, version int64) (string, error) {
 // exemption-guard); the tunnel extension uses it from its next connection, after the app writes
 // ModulesExportForExtension to the keychain.
 func ModulesActivate(id string, version int64) error {
+	quiet()
 	return currentModules().Activate(id, version)
 }
 
 // ModulesRollback returns a module to the version activated before the current one, or to its built-in version,
 // and deletes the version it leaves. It does nothing for a module on its built-in version.
 func ModulesRollback(id string) error {
+	quiet()
 	return currentModules().Rollback(id)
 }
 
@@ -163,6 +173,7 @@ func ModulesRollback(id string) error {
 // event and to the version concerned. The history is kept in the module directory (ids, versions and times only;
 // at most 200 events).
 func ModulesHistory() string {
+	quiet()
 	return marshalJSON(currentModules().History(), "[]")
 }
 
@@ -170,6 +181,7 @@ func ModulesHistory() string {
 // every active module the extension uses (shaper, exemption-guard, throttle). A blob without packages means
 // built-ins everywhere.
 func ModulesExportForExtension() ([]byte, error) {
+	quiet()
 	return currentModules().Export()
 }
 
@@ -179,8 +191,12 @@ func ModulesExportForExtension() ([]byte, error) {
 // not carry uses its built-in version. An empty blob means built-ins everywhere. The error lists the refusals; the
 // modules that passed are in use either way.
 func ModulesImport(blob []byte) error {
+	quiet()
 	return currentModules().Import(bytes.Clone(blob))
 }
 
 // ModulesSourceDefault returns the base URL of index.json, index.json.sig and the packages.
-func ModulesSourceDefault() string { return modules.SourceDefault }
+func ModulesSourceDefault() string {
+	quiet()
+	return modules.SourceDefault
+}

@@ -106,7 +106,7 @@ func TestStageVerification(t *testing.T) {
 	if err := r.Stage(Shaper, 2, good); !errors.Is(err, ErrNotInIndex) && !errors.Is(err, ErrFormat) {
 		t.Fatalf("another module's package: %v", err)
 	}
-	if err := r.Stage(Throttle, BuiltinVersion, good); !errors.Is(err, ErrBuiltin) {
+	if err := r.Stage(Throttle, builtinOf(Throttle), good); !errors.Is(err, ErrBuiltin) {
 		t.Fatalf("built-in version: %v", err)
 	}
 	if err := r.Stage("nope", 2, good); !errors.Is(err, ErrUnknownModule) {
@@ -363,7 +363,7 @@ func TestEvaluateComparison(t *testing.T) {
 	}
 
 	// The live version alone.
-	live, err := r.Evaluate(Throttle, BuiltinVersion)
+	live, err := r.Evaluate(Throttle, builtinOf(Throttle))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestEvaluateComparison(t *testing.T) {
 		t.Fatalf("comparison with v2 live %+v", afterLive)
 	}
 	// Scores are in [0, 1] and the domain-risk benign and random cases are graded.
-	risk, err := r.Evaluate(DomainRisk, BuiltinVersion)
+	risk, err := r.Evaluate(DomainRisk, builtinOf(DomainRisk))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestActivateRollbackHistory(t *testing.T) {
 	if err := r.Rollback(Throttle); err != nil {
 		t.Fatal(err)
 	}
-	if entry := r.List()[3]; entry.ActiveVersion != BuiltinVersion || entry.Status != StatusBuiltin || entry.Params[4].Value != 1.5 {
+	if entry := r.List()[3]; entry.ActiveVersion != builtinOf(Throttle) || entry.Status != StatusBuiltin || entry.Params[4].Value != 1.5 {
 		t.Fatalf("after the second rollback: %+v", entry)
 	}
 	if err := r.Rollback(Throttle); err != nil {
@@ -617,7 +617,7 @@ func TestActivateNeedsTheLatestIndex(t *testing.T) {
 	if err := r.Activate(Throttle, 2); !errors.Is(err, ErrNotInIndex) {
 		t.Fatalf("activating a version the latest index does not list: %v", err)
 	}
-	if entry := r.List()[3]; entry.Status != StatusBuiltin || entry.ActiveVersion != BuiltinVersion {
+	if entry := r.List()[3]; entry.Status != StatusBuiltin || entry.ActiveVersion != builtinOf(Throttle) {
 		t.Fatalf("after the refusal: %+v", entry)
 	}
 	if h := r.History(); len(h) == 0 || h[0].Kind != EventRefused || h[0].To != 2 {

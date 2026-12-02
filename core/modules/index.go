@@ -22,8 +22,6 @@ const (
 	BoundsVersion = 1
 	// IndexVersion is the index format version.
 	IndexVersion = 1
-	// BuiltinVersion is the version of every built-in module.
-	BuiltinVersion = 1
 
 	MaxIndexSize     = 256 << 10
 	MaxSignatureSize = 1 << 10

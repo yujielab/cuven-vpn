@@ -1,0 +1,84 @@
+package mobile
+
+import (
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/internal/quiet/quiettest"
+)
+
+// TestQuietAtEveryEntry checks DESIGN13 H1 for CuvenCore: every exported entry begins with quiet(), and after each
+// one, called with the loggers pointed back at stderr, log.Writer() == io.Discard, gVisor's logger discards and the
+// quic-go fork is silenced. A new exported entry fails this test until it calls quiet() and gets a line here.
+func TestQuietAtEveryEntry(t *testing.T) {
+	useTestModules(t, nil, modulesTestNow)
+	savedHint, savedNetwork := lastHint.Load(), networkIdentity.Load()
+	t.Cleanup(func() {
+		lastHint.Store(savedHint)
+		networkIdentity.Store(savedNetwork)
+	})
+	const bypassConfig = `{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`
+	newBypass := func() *Bypass {
+		b, err := NewBypass(bypassConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	shared := newBypass()
+	t.Cleanup(shared.Close)
+	engine := NewEngine()
+	t.Cleanup(engine.Stop)
+
+	quiettest.Run(t, ".", map[string]func(){
+		"NewEngine":                  func() { NewEngine().Stop() },
+		"Engine.SetObfuscationLevel": func() { _ = NewEngine().SetObfuscationLevel(1) },
+		"Engine.RelayCoverLevel":     func() { engine.RelayCoverLevel() },
+		"Engine.SetTransportPreference": func() {
+			_ = NewEngine().SetTransportPreference(transportAuto)
+		},
+		"Engine.Start": func() { _ = NewEngine().Start("192.0.2.1:443", "", "", "", -1, 1280, false, false, false) },
+		"Engine.StartWireGuard": func() {
+			_ = NewEngine().StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, true, "", "not a pin", 0)
+		},
+		"Engine.WriteBatch":     func() { _ = engine.WriteBatch(nil) },
+		"Engine.ReadBatch":      func() { _, _ = engine.ReadBatch() },
+		"Engine.Stop":           func() { NewEngine().Stop() },
+		"Engine.IdleSeconds":    func() { engine.IdleSeconds() },
+		"Engine.NetworkChanged": func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.CheckConnection": func() {
+			engine.CheckConnection()
+		},
+		"Engine.Stats":       func() { engine.Stats() },
+		"SetNetworkIdentity": func() { SetNetworkIdentity("") },
+
+		"NewBypass":             func() { _, _ = NewBypass("not json") },
+		"Bypass.Capture":        func() { shared.Capture(`{"v":1,"op":"status"}`) },
+		"Bypass.SetRules":       func() { _ = shared.SetRules("not json") },
+		"Bypass.RuleCount":      func() { shared.RuleCount() },
+		"Bypass.Revision":       func() { shared.Revision() },
+		"Bypass.HasRules":       func() { shared.HasRules() },
+		"Bypass.Attach":         func() { shared.Attach(nil) },
+		"Bypass.Detach":         func() { shared.Detach() },
+		"Bypass.NetworkChanged": func() { shared.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Bypass.WriteBatch":     func() { _ = shared.WriteBatch([]byte{0}) },
+		"Bypass.ReadBatch": func() {
+			b := newBypass()
+			b.Close()
+			_, _ = b.ReadBatch()
+		},
+		"Bypass.StatsJSON": func() { shared.StatsJSON() },
+		"Bypass.Close":     func() { newBypass().Close() },
+
+		"ModulesInit":               func() { _ = ModulesInit("") },
+		"ModulesList":               func() { ModulesList() },
+		"ModulesCheckIndex":         func() { _, _ = ModulesCheckIndex(nil, nil) },
+		"ModulesStage":              func() { _ = ModulesStage("no-such-module", 2, nil) },
+		"ModulesEvaluate":           func() { _, _ = ModulesEvaluate("no-such-module", 1) },
+		"ModulesActivate":           func() { _ = ModulesActivate("no-such-module", 2) },
+		"ModulesRollback":           func() { _ = ModulesRollback("no-such-module") },
+		"ModulesHistory":            func() { ModulesHistory() },
+		"ModulesExportForExtension": func() { _, _ = ModulesExportForExtension() },
+		"ModulesImport":             func() { _ = ModulesImport(nil) },
+		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
+	})
+}

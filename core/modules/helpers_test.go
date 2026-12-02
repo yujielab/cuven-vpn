@@ -187,3 +187,11 @@ func resetConsumers(t *testing.T) {
 		}
 	})
 }
+
+// builtinOf returns the built-in version of a registered module, or 0.
+func builtinOf(id string) int64 {
+	if def := definitions[id]; def != nil {
+		return def.builtinVersion
+	}
+	return 0
+}

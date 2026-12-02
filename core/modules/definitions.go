@@ -1,13 +1,25 @@
 package modules
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+)
 
-// Module ids.
+// Module ids. The first four have kinds today; the others are reserved in core/REGISTRY.md and get a kind file
+// (kind_<name>.go) when their lane lands.
 const (
 	Shaper         = "shaper"
 	DomainRisk     = "domain-risk"
 	ExemptionGuard = "exemption-guard"
 	Throttle       = "throttle"
+
+	TrackerCore   = "tracker-core"   // DESIGN13 追踪器名单
+	Fingerprint   = "fingerprint"    // DESIGN14 X10
+	CoverMachine  = "cover-machine"  // DESIGN15 WP-CMR machine definitions
+	FlightProfile = "flight-profile" // DESIGN15 I2a
+	Selfcheck     = "selfcheck"      // DESIGN15 I7
+	Release       = "release"        // DESIGN12 U7
+	TrackerFlow   = "trackerflow"    // DESIGN12 U9b
 )
 
 // Kinds, as ModulesList reports them.
@@ -16,6 +28,13 @@ const (
 	KindRuleset = "ruleset"
 	KindParams  = "params"
 	KindFixed   = "fixed"
+)
+
+// Sites: where a module's payload is used.
+const (
+	SiteApp       = "app"
+	SiteExtension = "ext"
+	SiteBoth      = "both"
 )
 
 // Groups of the security component matrix.
@@ -29,11 +48,15 @@ const (
 // definition is one replaceable module: data only, never code.
 type definition struct {
 	id, title, kind, notes string
+	// builtinVersion is the version of the compiled-in payload. ModulesList reports it, a fallback returns to it,
+	// and a package at or below it is never staged or activated.
+	builtinVersion int64
 	// files are the payload's file names, sorted.
 	files []string
-	// extension reports whether the tunnel extension uses the module, so ModulesExportForExtension carries it.
+	// extension reports whether the tunnel extension uses the module, so ModulesExportForExtension carries it. It
+	// must agree with the module's site in the registry: true for ext and both.
 	extension bool
-	// builtin returns the compiled-in payload (built-in version 1).
+	// builtin returns the compiled-in payload (version builtinVersion).
 	builtin func() (any, error)
 	// load parses a payload and checks its bounds, which are never weaker than the built-in's.
 	load func(files map[string][]byte) (any, error)
@@ -52,15 +75,94 @@ func (d *definition) hasFile(name string) bool {
 	return found
 }
 
-// moduleOrder is the order ModulesList and exports use.
-var moduleOrder = []string{Shaper, DomainRisk, ExemptionGuard, Throttle}
+// slot is a module's row in the module registry of core/REGISTRY.md: its kind, its site, its order key (the order
+// of ModulesList and of exports) and its extension cap in KiB of inflated payload (0 for an app-only module; the
+// caps are enforced from W2, at ModulesActivate and at import).
+type slot struct {
+	kind   string
+	site   string
+	order  int
+	capKiB int
+}
 
-// definitions holds the four modules. It is filled once at package initialization and never changed.
-var definitions = map[string]*definition{
-	Shaper:         shaperDefinition(),
-	DomainRisk:     domainRiskDefinition(),
-	ExemptionGuard: guardDefinition(),
-	Throttle:       throttleDefinition(),
+// slots is the module registry. Only the ids here can register, each under its own kind, site and order key, so a
+// new module never edits definitions, moduleOrder or fixedComponents: its kind file calls register from init.
+var slots = map[string]slot{
+	Shaper:         {KindModel, SiteExtension, 10, 56},
+	DomainRisk:     {KindModel, SiteApp, 20, 0},
+	ExemptionGuard: {KindRuleset, SiteBoth, 30, 64},
+	Throttle:       {KindParams, SiteExtension, 40, 32},
+	TrackerCore:    {KindRuleset, SiteBoth, 50, 1024},
+	Fingerprint:    {KindParams, SiteBoth, 60, 64},
+	CoverMachine:   {KindParams, SiteExtension, 70, 64},
+	FlightProfile:  {KindParams, SiteExtension, 80, 16},
+	Selfcheck:      {KindModel, SiteExtension, 90, 64},
+	Release:        {KindModel, SiteExtension, 100, 8},
+	TrackerFlow:    {KindModel, SiteExtension, 110, 128},
+}
+
+// Extension totals of the registry (KTX, enforced from W2): compressed and inflated bytes of every module the
+// extension carries.
+const (
+	ExtensionTotalCompressed = 2 << 20
+	ExtensionTotalInflated   = 4 << 20
+)
+
+// definitions holds the registered modules and moduleOrder their ids by order key. Kind files fill both from init
+// through register; they never change afterwards.
+var (
+	definitions = map[string]*definition{}
+	moduleOrder []string
+)
+
+// register adds a module from its kind file's init. It panics, so that the build's tests fail, for an id without a
+// slot in the registry, a second registration, a kind or extension flag that differs from the slot, or a built-in
+// version below 1.
+func register(def *definition) {
+	s, ok := slots[def.id]
+	switch {
+	case !ok:
+		panic(fmt.Sprintf("modules: %q has no slot in core/REGISTRY.md", def.id))
+	case definitions[def.id] != nil:
+		panic(fmt.Sprintf("modules: %q registered twice", def.id))
+	case def.kind != s.kind:
+		panic(fmt.Sprintf("modules: %q registered as %s, its slot says %s", def.id, def.kind, s.kind))
+	case def.extension != (s.site != SiteApp):
+		panic(fmt.Sprintf("modules: %q extension flag disagrees with site %s", def.id, s.site))
+	case def.builtinVersion < 1:
+		panic(fmt.Sprintf("modules: %q has no built-in version", def.id))
+	}
+	definitions[def.id] = def
+	at, _ := slices.BinarySearchFunc(moduleOrder, s.order, func(id string, order int) int { return slots[id].order - order })
+	moduleOrder = slices.Insert(moduleOrder, at, def.id)
+}
+
+// Registration is a registered module as the registry places it, for the registry's own checks.
+type Registration struct {
+	ID, Kind, Site string
+	Order          int
+	CapKiB         int
+	BuiltinVersion int64
+}
+
+// Registered returns the registered modules in order.
+func Registered() []Registration {
+	out := make([]Registration, 0, len(moduleOrder))
+	for _, id := range moduleOrder {
+		s, def := slots[id], definitions[id]
+		out = append(out, Registration{ID: id, Kind: s.kind, Site: s.site, Order: s.order, CapKiB: s.capKiB, BuiltinVersion: def.builtinVersion})
+	}
+	return out
+}
+
+// Reserved returns every slot of the registry, registered or not, in order.
+func Reserved() []Registration {
+	out := make([]Registration, 0, len(slots))
+	for id, s := range slots {
+		out = append(out, Registration{ID: id, Kind: s.kind, Site: s.site, Order: s.order, CapKiB: s.capKiB})
+	}
+	slices.SortFunc(out, func(a, b Registration) int { return a.Order - b.Order })
+	return out
 }
 
 // fixedComponent is a security component compiled into the app. It is listed with the app build as its version and
@@ -69,6 +171,8 @@ type fixedComponent struct {
 	id, title, group, notes string
 }
 
+// fixedComponents are the matrix rows of the fixed components, in order. Rows reserved in core/REGISTRY.md join this
+// list only when their component ships, so ModulesList never shows a row for something that does not exist.
 var fixedComponents = []fixedComponent{
 	{"certificate-pinning", "证书固定", GroupTransport, "只接受与二维码中指纹一致的服务器证书。"},
 	{"envelope-v3", "v3 信封加密", GroupTransport, "每个报文都经过认证加密，时间不符的报文会被拒绝。"},
@@ -78,4 +182,34 @@ var fixedComponents = []fixedComponent{
 	{"prevent-bypass", "防止应用绕过 VPN", GroupLeak, "所有应用的流量都必须经过隧道。"},
 	{"lan-blocking", "阻止局域网访问", GroupLeak, "阻止访问局域网中的设备。"},
 	{"cover-traffic", "掩护流量", GroupPrivacy, "在报文之间加入随机的掩护流量并打乱保活时间。"},
+}
+
+// reservedRows are the matrix rows core/REGISTRY.md reserves for components still being built, by id and title.
+// Each moves into fixedComponents, with its group and notes, in the release where its component ships.
+var reservedRows = [][2]string{
+	{"local-hardening", "本机加固"},
+	{"tracker-shield", "追踪器拦截"},
+	{"encrypted-resolver", "加密解析"},
+	{"mirage", "Mirage"},
+	{"pq-forward-secrecy", "后量子前向安全"},
+	{"chain-mode", "链路模式"},
+	{"tunnel-cc", "隧道拥塞控制"},
+}
+
+// ReservedRows returns the ids of the reserved matrix rows, for the registry's own checks.
+func ReservedRows() []string {
+	out := make([]string, len(reservedRows))
+	for i, row := range reservedRows {
+		out[i] = row[0]
+	}
+	return out
+}
+
+// FixedComponentIDs returns the ids of the fixed components in matrix order, for the registry's own checks.
+func FixedComponentIDs() []string {
+	out := make([]string, len(fixedComponents))
+	for i, c := range fixedComponents {
+		out[i] = c.id
+	}
+	return out
 }

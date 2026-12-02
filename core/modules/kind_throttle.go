@@ -179,9 +179,11 @@ func runThrottle(payload any, c Case) CaseResult {
 	return result(pass, output)
 }
 
+func init() { register(throttleDefinition()) }
+
 func throttleDefinition() *definition {
 	return &definition{
-		id: Throttle, title: "限速检测参数", kind: KindParams,
+		id: Throttle, title: "限速检测参数", kind: KindParams, builtinVersion: 1,
 		notes:     "判断运营商是否限速 QUIC，以及何时换端口或改用 TCP 比较的阈值。",
 		files:     []string{"params.json"},
 		extension: true,
