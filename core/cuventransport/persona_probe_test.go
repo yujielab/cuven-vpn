@@ -455,6 +455,8 @@ func probeAll(addr, udpAddr string) probeResult {
 	all["h2/GET /sub"] = probeH2(addr, "/sub", "GET")
 	all["h2/GET /index.html"] = probeH2(addr, "/index.html", "GET")
 	all["h2/GET /sub/"] = probeH2(addr, "/sub/", "GET")
+	all["h2/GET /index.html/"] = probeH2(addr, "/index.html/", "GET")
+	all["h1/GET /index.html/"] = probeHTTP1(addr, "GET /index.html/ HTTP/1.1\r\nHost: "+probeAuthority+"\r\n\r\n")
 	all["quic"] = probeQUIC(udpAddr)
 	if os.Getenv("CUVEN_PROBE_IDLE") != "" {
 		all["idle/h2"] = probeIdle(addr, "h2", 70*time.Second)

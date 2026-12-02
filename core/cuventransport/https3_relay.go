@@ -121,9 +121,10 @@ type HTTPS3Options struct {
 	// speed test upload may grow its QUIC receive windows past those of a relay without the
 	// option; every other connection, an unauthenticated one included, sees the same windows.
 	SpeedTest bool
-	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, TLS 1.3 only
-	// on the TCP port, Go's default groups, the static decoy of net/http's file server, QUIC idle timeout
-	// max(15 s, IdleTimeout), 16 bidirectional and 8 unidirectional streams and an 8 KiB HTTP/3 header limit.
+	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, the TCP
+	// port's TLS versions and suites of the given configuration (TLS 1.3 only with a pinned certificate, TLS 1.2 with
+	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
+	// QUIC idle timeout of max(15 s, IdleTimeout).
 	NoServerPersona bool
 }
 
@@ -203,7 +204,7 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	server := &http3.Server{
 		Handler:           http.HandlerFunc(relay.serveHTTP),
 		EnableDatagrams:   true,
-		MaxHeaderBytes:    h3HeaderBytes(opts),
+		MaxHeaderBytes:    8192,
 		ReadHeaderTimeout: decoyReadHeaderTimeout,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
@@ -216,14 +217,6 @@ func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, c
 	err = server.ServeListener(quicListener)
 	server.Close()
 	return relayReadError(ctx, err)
-}
-
-// h3HeaderBytes is the HTTP/3 header limit the relay announces (SETTINGS_MAX_FIELD_SECTION_SIZE).
-func h3HeaderBytes(opts HTTPS3Options) int {
-	if opts.NoServerPersona {
-		return 8192
-	}
-	return personaH3HeaderBytes
 }
 
 // https3QUICConfig returns the QUIC configuration of the relay's listener.
@@ -242,8 +235,6 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
-		config.MaxIncomingStreams = personaQUICStreams
-		config.MaxIncomingUniStreams = personaQUICStreams
 	}
 	if opts.SpeedTest {
 		// Windows may grow up to speedReceiveWindow, but only on a

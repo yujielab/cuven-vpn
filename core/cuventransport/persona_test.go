@@ -5,52 +5,77 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"golang.org/x/net/http2"
 )
 
 // personaResidual says why a field of the reference may differ from the relay, or "" when it must be equal.
 // TestServerPersona fails on any other difference, and on a residual that has disappeared (so the list stays honest).
+// persona.go explains each.
 func personaResidual(key string) string {
 	switch {
 	case strings.HasSuffix(key, "/chain_length"):
-		return "certificate chain length: P4c pads it (EXP, with Mirage S)"
-	case strings.HasPrefix(key, "/h1/CONNECT/"), strings.HasPrefix(key, "/h1/HTTP/1.0/"):
-		return "the reference's site addressing (host matcher), a configuration and not a stack field"
+		return "certificate chain length (P4c)"
+	case key == "/h1/HTTP/1.0/body_length", key == "/h1/HTTP/1.0/headers":
+		return "the reference's site addressing: a Host-less request matches no site there"
 	case key == "/quic/datagrams", key == "/quic/tp/max_datagram_frame_size":
-		return "QUIC datagrams: old clients need them; hidden only by Mirage strict"
-	case strings.HasPrefix(key, "/quic/tp/initial_max_data"), strings.HasPrefix(key, "/quic/tp/initial_max_stream_data_"):
-		return "QUIC receive windows: the reference's would raise unauthenticated fill (P4b bound); h2lite/Mirage"
+		return "QUIC datagrams (old clients)"
+	case key == "/quic/tp/initial_max_data", strings.HasPrefix(key, "/quic/tp/initial_max_stream_data_"),
+		key == "/quic/tp/initial_max_streams_bidi", key == "/quic/tp/initial_max_streams_uni":
+		return "QUIC windows and stream limits (unauthenticated bound)"
+	case key == "/quic/h3_settings":
+		return "HTTP/3 header limit (unauthenticated bound) and H3_DATAGRAM (old clients)"
+	case strings.HasSuffix(key, "/frames") && strings.HasPrefix(key, "/h2/"):
+		return "HTTP/2 windows, stream limit and NO_RFC7540_PRIORITIES"
 	}
 	return ""
 }
 
-// personaNormalize removes the deliberate residuals inside otherwise comparable values: the reference's Server
-// header (no parity claim, so none is sent), HTTP/2's SETTINGS values and connection window (stdlib server limits;
-// h2lite's announce-then-raise, P5b) and HTTP/3's H3_DATAGRAM setting.
+// personaNormalize removes exactly the stated residuals from a value, so the rest of it is still compared: the
+// reference's Server header; in HTTP/2 SETTINGS the values of MAX_CONCURRENT_STREAMS and INITIAL_WINDOW_SIZE and the
+// NO_RFC7540_PRIORITIES setting, and the connection WINDOW_UPDATE's increment; HTTP/3's MAX_FIELD_SECTION_SIZE value
+// and H3_DATAGRAM.
 func personaNormalize(key, value string) string {
 	value = strings.ReplaceAll(value, `,"server: Caddy"`, "")
 	value = strings.ReplaceAll(value, `"server: Caddy",`, "")
-	if strings.HasSuffix(key, "/frames") {
-		var frames []string
-		if json.Unmarshal([]byte(value), &frames) == nil {
-			for i, frame := range frames {
-				if strings.HasPrefix(frame, "SETTINGS ") || strings.HasPrefix(frame, "WINDOW_UPDATE stream=0 ") {
-					frames[i], _, _ = strings.Cut(frame, " ")
+	var list []string
+	if json.Unmarshal([]byte(value), &list) != nil {
+		return value
+	}
+	for i, item := range list {
+		switch {
+		case strings.HasPrefix(item, "SETTINGS "):
+			var kept []string
+			for _, setting := range strings.Split(strings.TrimPrefix(item, "SETTINGS "), ",") {
+				name, _, _ := strings.Cut(setting, "=")
+				switch name {
+				case "NO_RFC7540_PRIORITIES":
+					continue
+				case "MAX_CONCURRENT_STREAMS", "INITIAL_WINDOW_SIZE":
+					setting = name + "=*"
 				}
+				kept = append(kept, setting)
 			}
-			data, _ := json.Marshal(frames)
-			value = string(data)
+			list[i] = "SETTINGS " + strings.Join(kept, ",")
+		case strings.HasPrefix(item, "WINDOW_UPDATE stream=0 "):
+			list[i] = "WINDOW_UPDATE stream=0 increment=*"
+		case key == "/quic/h3_settings" && strings.HasPrefix(item, "0x6="):
+			list[i] = "0x6=*"
 		}
 	}
 	if key == "/quic/h3_settings" {
-		value = strings.ReplaceAll(value, `,"0x33=1"`, "")
+		list = slices.DeleteFunc(list, func(item string) bool { return item == "0x33=1" })
 	}
-	return value
+	data, _ := json.Marshal(list)
+	return string(data)
 }
 
 func loadPersona(t *testing.T, data []byte) map[string]string {
@@ -97,15 +122,16 @@ func TestServerPersona(t *testing.T) {
 			t.Errorf("%s:\n  reference %s\n  relay     %s", key, want[key], got[key])
 		case a != b:
 			residuals++
-		case why != "" && !strings.HasPrefix(key, "/h1/"):
+		case why != "" && want[key] == got[key]:
 			t.Errorf("%s is listed as a residual (%s) but now matches; remove it from the list", key, why)
 		}
 	}
 	t.Logf("%d fields compared, %d stated residuals", len(keys), residuals)
-	// The unauthenticated fill bound (P4b): the windows a prober may fill stay today's.
+	// The unauthenticated bound (P4b): what a prober may make the relay hold stays today's.
 	for key, value := range map[string]string{
 		"/quic/tp/initial_max_data": "131072", "/quic/tp/initial_max_stream_data_br": "65536",
-		"/quic/tp/initial_max_stream_data_u": "65536",
+		"/quic/tp/initial_max_stream_data_u": "65536", "/quic/tp/initial_max_streams_bidi": "16",
+		"/quic/tp/initial_max_streams_uni": "8", "/quic/h3_settings": `["0x6=8192","0x33=1","0x8=1"]`,
 	} {
 		if got[key] != value {
 			t.Errorf("%s = %s, want today's %s", key, got[key], value)
@@ -154,5 +180,45 @@ func TestTLS12OnlyReachesTheDecoy(t *testing.T) {
 	response, _ := client.post(t, StreamPathForKey(key), header)
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("a carrier-shaped request over TLS 1.2 got HTTP %d, want the decoy's 404", response.StatusCode)
+	}
+}
+
+// TestPersonaStatic checks the static decoy's rules that the loopback reference capture cannot reach.
+func TestPersonaStatic(t *testing.T) {
+	now := time.Unix(1_700_000_000, 5)
+	files := fstest.MapFS{
+		"index.html":  {Data: []byte("home"), ModTime: now},
+		"old.html":    {Data: []byte("old"), ModTime: time.Unix(1, 0)},
+		"blob.zzz":    {Data: []byte("<html>"), ModTime: now},
+		"empty/a.txt": {Data: []byte("a"), ModTime: now},
+	}
+	handler := personaStatic(decoyFS{files})
+	get := func(method, target string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, target, nil))
+		return w
+	}
+	if w := get("GET", "/"); w.Code != 200 || w.Header().Get("Etag") != `"`+strconv.FormatInt(now.UnixNano(), 36)+`-4"` {
+		t.Errorf("index: %d %v", w.Code, w.Header())
+	}
+	if w := get("GET", "/old.html"); w.Code != 200 || w.Header().Get("Etag") != "" || w.Header().Get("Last-Modified") != "" {
+		t.Errorf("a useless modification time still gave validators: %v", w.Header())
+	}
+	if w := get("GET", "/blob.zzz"); w.Header().Get("Content-Type") != "" {
+		t.Errorf("unknown extension sniffed as %q", w.Header().Get("Content-Type"))
+	}
+	for target, code := range map[string]int{
+		"/../../etc/passwd": 404, "/empty/": 404, "/empty": 404, "/.hidden": 404, "/missing": 404,
+		"/index.html/": 308, "//index.html/": 308,
+	} {
+		if w := get("GET", target); w.Code != code {
+			t.Errorf("%s: %d, want %d", target, w.Code, code)
+		}
+	}
+	if w := get("GET", "//index.html/"); w.Header().Get("Location") != "/index.html" {
+		t.Errorf("redirect of //index.html/ to %q", w.Header().Get("Location"))
+	}
+	if w := get("POST", "/"); w.Code != 405 || w.Header().Get("Allow") != "GET, HEAD" || w.Header().Get("Vary") != "Accept-Encoding" {
+		t.Errorf("POST: %d %v", w.Code, w.Header())
 	}
 }

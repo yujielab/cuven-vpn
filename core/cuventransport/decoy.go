@@ -109,8 +109,11 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 			w.WriteHeader(http.StatusNotFound)
 		})
 	}
+	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); other decoys and the
+	// persona off keep the empty 404.
+	personaConnect := opts.DecoyURL == "" && opts.DecoyDir != "" && !opts.NoServerPersona
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodConnect {
+		if r.Method == http.MethodConnect && !personaConnect {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}

@@ -4,7 +4,9 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"strconv"
@@ -19,15 +21,20 @@ import (
 // testdata/persona/reference.json; TestServerPersona checks the relay against them.
 //
 // Aligned: Alt-Svc's max age; TLS 1.2 on the TCP port for the decoy only, with the reference's TLS 1.2 suites (AEAD
-// only); the key exchange groups (X25519MLKEM768 first, never removed); the QUIC idle timeout and stream limits; the
-// HTTP/3 header limit; the static decoy's 404, ETag, Vary and directory redirects.
+// only); the key exchange groups (X25519MLKEM768 first, never removed); the QUIC idle timeout; the static decoy's 404,
+// ETag, Vary, canonical-path redirects (also for CONNECT's empty path) and method answers.
 //
-// Residuals, stated and hidden from probers only by Mirage strict (P3): the certificate chain's length (P4c pads it,
-// EXP); QUIC datagrams and H3_DATAGRAM (old clients need them); the QUIC and HTTP/2 receive windows and HTTP/2's
-// stream limit, which stay at today's values because announcing the reference's would raise what unauthenticated
-// peers may make the relay hold (the h2lite server's announce-then-raise lifts them, P5b); SETTINGS_NO_RFC7540_PRIORITIES,
-// which the standard library's HTTP/2 server cannot send; and no Server header (`Server: Caddy` would be parroting
-// without full parity).
+// Residuals, stated and hidden from probers only by Mirage strict (P3):
+//   - the certificate chain's length (P4c pads it, EXP);
+//   - QUIC datagrams and H3_DATAGRAM (old clients need them);
+//   - QUIC's stream limits (16 and 8 against 100 and 100), HTTP/3's header limit (8 KiB against 16 KiB) and HTTP/2's
+//     stream limit (16 against 250): the reference's values would let unauthenticated peers pin several times today's
+//     goroutines and header buffers per connection (DESIGN14 P4b's bound), so they stay;
+//   - the QUIC receive windows (64/128 KiB against 512/768 KiB), for the same bound;
+//   - HTTP/2's announced windows (8 MiB against 1 MiB): authorized carriers need 8 MiB and the standard library's
+//     server cannot announce one window and raise it after authorization (h2lite's server will, P5b);
+//   - SETTINGS_NO_RFC7540_PRIORITIES, which the standard library's server does not send;
+//   - no Server header (`Server: Caddy` would be parroting without full parity).
 //
 // Every carrier and route still requires TLS 1.3: a TLS 1.2 connection only ever reaches the decoy.
 
@@ -37,10 +44,6 @@ const (
 	// personaQUICIdleTimeout is the reference's QUIC max_idle_timeout. Cuven clients announce 30 s themselves
 	// (wg/tunnel.go quicIdle), so the negotiated value does not change for them.
 	personaQUICIdleTimeout = 30 * time.Second
-	// personaQUICStreams is the reference's initial_max_streams_bidi and _uni.
-	personaQUICStreams = 100
-	// personaH3HeaderBytes is the reference's SETTINGS_MAX_FIELD_SECTION_SIZE.
-	personaH3HeaderBytes = 16 << 10
 )
 
 // personaCurves are the reference's key exchange groups, in its order.
@@ -74,18 +77,14 @@ func personaTLS(config *tls.Config, tls12 bool) {
 	}
 }
 
-// personaStatic serves the files of fsys as the reference's file server does: GET and HEAD only (405 with Allow and
-// Vary otherwise), an empty 404 for anything missing, a 308 to the slash form of a directory, a directory's
-// index.html, and an ETag of the modification time in nanoseconds and the size, both in base 36. Conditional and
+// personaStatic serves the files of fsys as the reference's file server does, in its order: an empty 404 for anything
+// missing; a directory's index.html; a 308 to the canonical path (a slash added for a directory, also for CONNECT's
+// empty path, removed for a file); Vary: Accept-Encoding; 405 with Allow for methods other than GET and HEAD; an ETag
+// of the modification time in nanoseconds and the size in base 36, and Last-Modified, only for a useful modification
+// time (not 0 or 1 s after the epoch); a Content-Type only from the file's extension, never sniffed. Conditional and
 // range requests are http.ServeContent's.
 func personaStatic(fsys fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			w.Header().Set("Vary", "Accept-Encoding")
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		name := path.Clean("/" + r.URL.Path)
 		file, info, err := openStatic(fsys, strings.TrimPrefix(name, "/"))
 		if err != nil {
@@ -93,18 +92,8 @@ func personaStatic(fsys fs.FS) http.Handler {
 			return
 		}
 		defer file.Close()
-		if info.IsDir() {
-			if !strings.HasSuffix(r.URL.Path, "/") {
-				target := name + "/"
-				if name == "/" {
-					target = "/"
-				}
-				if r.URL.RawQuery != "" {
-					target += "?" + r.URL.RawQuery
-				}
-				http.Redirect(w, r, target, http.StatusPermanentRedirect)
-				return
-			}
+		directory := info.IsDir()
+		if directory {
 			file.Close()
 			if file, info, err = openStatic(fsys, strings.TrimPrefix(path.Join(name, "index.html"), "/")); err != nil ||
 				info.IsDir() {
@@ -113,19 +102,47 @@ func personaStatic(fsys fs.FS) http.Handler {
 			}
 			defer file.Close()
 		}
-		seeker, ok := file.(interface {
-			fs.File
-			Seek(int64, int) (int64, error)
-			Read([]byte) (int, error)
-		})
+		slash := strings.HasSuffix(r.URL.Path, "/")
+		switch {
+		case directory && !slash:
+			redirectCanonical(w, r, strings.TrimSuffix(name, "/")+"/")
+			return
+		case !directory && slash:
+			redirectCanonical(w, r, name)
+			return
+		}
+		w.Header().Add("Vary", "Accept-Encoding")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Add("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		seeker, ok := file.(io.ReadSeeker)
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		w.Header().Set("Etag", `"`+strconv.FormatInt(info.ModTime().UnixNano(), 36)+"-"+strconv.FormatInt(info.Size(), 36)+`"`)
-		w.Header().Set("Vary", "Accept-Encoding")
-		http.ServeContent(w, r, info.Name(), info.ModTime(), seeker)
+		modTime := info.ModTime()
+		if unix := modTime.Unix(); unix == 0 || unix == 1 {
+			modTime = time.Time{}
+		} else {
+			w.Header().Set("Etag", `"`+strconv.FormatInt(modTime.UnixNano(), 36)+"-"+strconv.FormatInt(info.Size(), 36)+`"`)
+		}
+		if kind := mime.TypeByExtension(path.Ext(info.Name())); kind != "" {
+			w.Header().Set("Content-Type", kind)
+		} else {
+			w.Header()["Content-Type"] = nil // never sniffed
+		}
+		http.ServeContent(w, r, info.Name(), modTime, seeker)
 	})
+}
+
+// redirectCanonical answers with a 308 to target, keeping the query.
+func redirectCanonical(w http.ResponseWriter, r *http.Request, target string) {
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, http.StatusPermanentRedirect)
 }
 
 var errStaticMissing = errors.New("missing")
