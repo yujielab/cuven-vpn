@@ -1,0 +1,464 @@
+// Package resolver is the core's filter-only resolver (DESIGN13 §3.4, C4 核内加密解析, D13-RESOLVE): system DNS sent
+// to the resolver's addresses (r4 in 198.19.255.0/24, r6 in the tunnel's ULA prefix, and with 例外网络 the exemption
+// resolver's address) is answered on the device for blocked and local names and otherwise sent, encrypted, to the
+// profile's DNS provider through an Upstream that core/mobile wires to core/doh over the core's client stack inside
+// the tunnel.
+//
+// It keeps DESIGN13's invariants:
+//
+//   - I1: the package cannot reach the network. It holds only the Upstream and Filter interfaces; its imports follow
+//     the shield's rules (TestResolverImports): no net, crypto/tls, os, syscall or unsafe anywhere.
+//   - I7 fail closed: a packet to a served address is always taken, never forwarded: answered, or dropped. A panic
+//     moves the resolver to a reported fault in which it drops every such packet; the engine's packet policy drops
+//     the addresses too, so a missing resolver cannot leak a query past the relay either (TestNoResolverEgress).
+//   - I8 name hygiene: a name is decoded only into a fixed slot, zeroed after the verdict; query and answer buffers
+//     are zeroed when the answer has been handed on. There is no cache and nothing is kept per name.
+//   - Fidelity (edns.go): the client sees its own ID and EDNS state; otherwise the server's answer.
+package resolver
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Upstream sends a prepared query (ID 0, our EDNS record) and returns the answer appended to buf[:0]. core/doh's
+// Client implements it; core/mobile also wires the plain fallback of 标准 through the client stack.
+type Upstream interface {
+	Exchange(ctx context.Context, query, buf []byte) ([]byte, error)
+}
+
+// Verdict is the DNS layer's decision on a name.
+type Verdict struct {
+	Block bool
+	// Service is the tracker catalogue's id of a blocked name, for the report.
+	Service uint16
+}
+
+// Filter is the shield's decision on a name (DESIGN13 I6, one Decide): name is lowercase, without the trailing dot,
+// in a slot zeroed after the call; the filter must not keep it.
+type Filter interface {
+	Verdict(name []byte) Verdict
+}
+
+// Config configures a Resolver.
+type Config struct {
+	// Addresses are the served addresses: r4, r6 and, with 例外网络, the exemption resolver's (RS3). At most four.
+	Addresses []netip.Addr
+	// Upstream is required.
+	Upstream Upstream
+	// Encrypted says the upstream is encrypted (DoH or DoT); only then is resolver.arpa answered locally.
+	Encrypted bool
+	// Fallback, when set, is asked when Upstream fails: 标准's plain DNS inside the tunnel (not weaker than today;
+	// reported). Strict modes leave it nil.
+	Fallback Upstream
+	// Strict: a query that cannot be answered gets no answer at all (strict modes, until G1 clears SERVFAIL).
+	// Otherwise it gets SERVFAIL.
+	Strict bool
+	// Filter, when set, blocks names.
+	Filter Filter
+}
+
+const (
+	// MaxInFlight bounds queries waiting for the upstream (DESIGN13 §7.1: 64).
+	MaxInFlight = 64
+	// queueSize bounds packets waiting for the device.
+	queueSize = 256
+	// maxQuery bounds a query the resolver takes.
+	maxQuery = 4096
+	// exchangeTimeout bounds one query's upstream work, fallback included.
+	exchangeTimeout = 8 * time.Second
+	maxAddresses    = 4
+)
+
+// Resolver is the core's resolver. Its methods are safe for concurrent use.
+type Resolver struct {
+	cfg    Config
+	addrs  [maxAddresses]netip.Addr
+	naddrs int
+	filter atomic.Pointer[filterSlot]
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	sem    chan struct{}
+	out    chan []byte
+	tcp    *terminator
+
+	faulted atomic.Bool
+	// mu orders Close after every wg.Add of a query that saw the resolver open.
+	mu     sync.RWMutex
+	closed atomic.Bool
+	stats  counters
+}
+
+type filterSlot struct{ f Filter }
+
+// New returns a resolver.
+func New(cfg Config) (*Resolver, error) {
+	if cfg.Upstream == nil {
+		return nil, errors.New("resolver: no upstream")
+	}
+	if len(cfg.Addresses) == 0 || len(cfg.Addresses) > maxAddresses {
+		return nil, errors.New("resolver: one to four served addresses")
+	}
+	r := &Resolver{cfg: cfg, sem: make(chan struct{}, MaxInFlight), out: make(chan []byte, queueSize)}
+	for _, a := range cfg.Addresses {
+		if !a.IsValid() || a.IsUnspecified() {
+			return nil, errors.New("resolver: invalid served address")
+		}
+		r.addrs[r.naddrs] = a.Unmap()
+		r.naddrs++
+	}
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	r.tcp = newTerminator(r)
+	if cfg.Filter != nil {
+		r.SetFilter(cfg.Filter)
+	}
+	return r, nil
+}
+
+// SetFilter replaces the filter; nil removes it.
+func (r *Resolver) SetFilter(f Filter) {
+	if f == nil {
+		r.filter.Store(nil)
+		return
+	}
+	r.filter.Store(&filterSlot{f: f})
+}
+
+// Serves reports whether packet is addressed to one of the resolver's addresses (IPv4 also written as an
+// IPv4-mapped IPv6 address). It does not allocate.
+func (r *Resolver) Serves(packet []byte) bool {
+	var dst netip.Addr
+	switch {
+	case len(packet) >= 20 && packet[0]>>4 == 4:
+		dst = netip.AddrFrom4([4]byte(packet[16:20]))
+	case len(packet) >= 40 && packet[0]>>4 == 6:
+		dst = netip.AddrFrom16([16]byte(packet[24:40])).Unmap()
+	default:
+		return false
+	}
+	for _, a := range r.addrs[:r.naddrs] {
+		if a == dst {
+			return true
+		}
+	}
+	return false
+}
+
+// Intercept takes a device packet addressed to the resolver and reports whether it did (shield.Hooks.Intercept). A
+// taken packet never continues toward the tunnel: it is answered or dropped (I7).
+func (r *Resolver) Intercept(packet []byte) bool {
+	if !r.Serves(packet) {
+		return false
+	}
+	r.Take(packet)
+	return true
+}
+
+// Take handles a packet addressed to the resolver: a DNS query over UDP or TCP to port 53 is answered toward the
+// device; anything else is dropped. The packet is valid only during the call. The exemption resolver hands its
+// non-exempt queries here (RS3).
+func (r *Resolver) Take(packet []byte) {
+	defer r.recoverFault()
+	if r.faulted.Load() || r.closed.Load() {
+		r.stats.dropped.Add(1)
+		return
+	}
+	var p ipPacket
+	if !parseIP(packet, &p) || p.dstPort != 53 {
+		r.stats.dropped.Add(1)
+		return
+	}
+	switch p.proto {
+	case protoUDP:
+		r.stats.udp.Add(1)
+		r.resolve(p.payload, clientLimitUDP, &udpReply{from: netip.AddrPortFrom(p.dst, p.dstPort), to: netip.AddrPortFrom(p.src, p.srcPort)})
+	case protoTCP:
+		r.tcp.segment(&p)
+	default:
+		r.stats.dropped.Add(1)
+	}
+}
+
+// clientLimitUDP marks a UDP client: its limit comes from its query.
+const clientLimitUDP = -1
+
+// recoverFault turns a panic into the fault state: every later packet to a served address is dropped, and Stats
+// reports the fault so the extension restores today's DNS settings at the next connection.
+func (r *Resolver) recoverFault() {
+	if v := recover(); v != nil {
+		r.faulted.Store(true)
+		r.stats.faults.Add(1)
+	}
+}
+
+// Faulted reports whether the resolver is in the fault state.
+func (r *Resolver) Faulted() bool { return r.faulted.Load() }
+
+// replier delivers an answer toward the device.
+type replier interface {
+	reply(r *Resolver, answer []byte)
+}
+
+// job is one query in flight. Its buffers are zeroed before it returns to the pool.
+type job struct {
+	msg    []byte
+	m, am  message
+	query  []byte
+	answer []byte
+	out    []byte
+}
+
+var jobs = sync.Pool{New: func() any {
+	return &job{msg: make([]byte, 0, 512), query: make([]byte, 0, 640), answer: make([]byte, 0, 1536), out: make([]byte, 0, 1536)}
+}}
+
+func (j *job) release() {
+	clear(j.msg[:cap(j.msg)])
+	clear(j.query[:cap(j.query)])
+	clear(j.answer[:cap(j.answer)])
+	clear(j.out[:cap(j.out)])
+	j.m.q.name.wipe()
+	j.am.q.name.wipe()
+	if cap(j.answer) > 4096 {
+		j.answer = make([]byte, 0, 1536) // a rare large answer does not pin its buffer in the pool
+	}
+	if cap(j.out) > 4096 {
+		j.out = make([]byte, 0, 1536)
+	}
+	jobs.Put(j)
+}
+
+// resolve answers one DNS message from a client. limit is the client's size limit, or clientLimitUDP. It reports
+// whether an answer was or will be handed to to; a query that gets none (malformed, the in-flight limit, a strict
+// failure later on) is the client's to retry.
+func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
+	h, err := readHeader(msg)
+	if err != nil || h.response || len(msg) > maxQuery {
+		r.stats.malformed.Add(1)
+		return false
+	}
+	r.stats.queries.Add(1)
+	j := jobs.Get().(*job)
+	j.msg = append(j.msg[:0], msg...)
+	if h.opcode != 0 {
+		r.stats.local.Add(1)
+		j.out = appendError(j.out[:0], j.msg, h, 4, nil) // NOTIMP
+		to.reply(r, j.out)
+		j.release()
+		return true
+	}
+	if err := parse(j.msg, &j.m); err != nil || j.m.h.an != 0 || j.m.h.ns != 0 {
+		r.stats.malformed.Add(1)
+		j.out = appendError(j.out[:0], j.msg, h, rcodeFormErr, nil)
+		to.reply(r, j.out)
+		j.release()
+		return true
+	}
+	if limit == clientLimitUDP {
+		limit = clientLimit(&j.m)
+	}
+	if r.local(j, to) {
+		j.release()
+		return true
+	}
+	select {
+	case r.sem <- struct{}{}:
+	default:
+		r.stats.busy.Add(1)
+		j.release()
+		return false
+	}
+	r.mu.RLock()
+	if r.closed.Load() {
+		r.mu.RUnlock()
+		<-r.sem
+		j.release()
+		return false
+	}
+	r.wg.Add(1)
+	r.mu.RUnlock()
+	go func() {
+		defer r.wg.Done()
+		defer func() { <-r.sem }()
+		defer j.release()
+		defer r.recoverFault()
+		r.exchange(j, limit, to)
+	}()
+	return true
+}
+
+// local answers on the device what never goes upstream, and reports whether it did. The name slot is zeroed after
+// the verdict.
+func (r *Resolver) local(j *job, to replier) bool {
+	defer j.m.q.name.wipe()
+	name := j.m.q.name.bytes()
+	var addr []byte
+	rcode := uint8(rcodeNoError)
+	switch localFor(name) {
+	case localLoopback:
+		switch j.m.q.qtype {
+		case typeA:
+			addr = []byte{127, 0, 0, 1}
+		case typeAAAA:
+			addr = []byte{15: 1}
+		}
+	case localNXDomain:
+		rcode = rcodeNXDomain
+	case localResolverArpa:
+		if !r.cfg.Encrypted {
+			return false
+		}
+	default:
+		slot := r.filter.Load()
+		if slot == nil {
+			return false
+		}
+		if v := slot.f.Verdict(name); !v.Block {
+			return false
+		}
+		r.stats.blocked.Add(1)
+	}
+	r.stats.local.Add(1)
+	j.out = appendLocal(j.out[:0], j.msg, &j.m, rcode, addr)
+	to.reply(r, j.out)
+	return true
+}
+
+// exchange asks the upstream (then the fallback) and answers the client.
+func (r *Resolver) exchange(j *job, limit int, to replier) {
+	ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
+	defer cancel()
+	j.query = prepareQuery(j.query[:0], j.msg, &j.m)
+	start := time.Now()
+	answer, err := r.cfg.Upstream.Exchange(ctx, j.query, j.answer[:0])
+	if err == nil {
+		r.stats.latency.observe(time.Since(start))
+	} else if r.cfg.Fallback != nil && r.ctx.Err() == nil {
+		r.stats.upstreamFailures.Add(1)
+		r.stats.fallback.Add(1)
+		answer, err = r.cfg.Fallback.Exchange(ctx, j.query, j.answer[:0])
+	} else {
+		r.stats.upstreamFailures.Add(1)
+	}
+	if answer != nil {
+		j.answer = answer
+	}
+	if err == nil {
+		err = parse(answer, &j.am)
+	}
+	if err == nil {
+		var truncated, passed bool
+		j.out, truncated, passed, err = restoreAnswer(j.out[:0], j.msg, &j.m, answer, &j.am, limit)
+		j.am.q.name.wipe()
+		if err == nil {
+			if truncated {
+				r.stats.truncated.Add(1)
+			}
+			if passed {
+				r.stats.optPassed.Add(1)
+			}
+			r.stats.answered.Add(1)
+			to.reply(r, j.out)
+			return
+		}
+	}
+	if r.ctx.Err() != nil {
+		abandon(to)
+		return
+	}
+	r.stats.failed.Add(1)
+	if r.cfg.Strict {
+		abandon(to) // no answer: the client retries, and nothing ever leaves in clear
+		return
+	}
+	j.out = appendError(j.out[:0], j.msg, j.m.h, rcodeServFail, &j.m)
+	if j.m.opt.present {
+		j.out = appendOPT(j.out, upstreamUDPSize, 0, 0, j.m.opt.flags&0x8000, nil)
+		j.out[11] = 1
+	}
+	to.reply(r, j.out)
+}
+
+// abandoner is a replier that must learn that no answer will come (the TCP terminator's connections).
+type abandoner interface{ abandon() }
+
+func abandon(to replier) {
+	if a, ok := to.(abandoner); ok {
+		a.abandon()
+	}
+}
+
+// udpReply answers a UDP query from the address it was sent to.
+type udpReply struct {
+	from, to netip.AddrPort
+}
+
+func (u *udpReply) reply(r *Resolver, answer []byte) {
+	r.enqueue(appendUDP(make([]byte, 0, 48+len(answer)), u.from, u.to, answer))
+}
+
+// enqueue hands a packet to the device queue, or drops it when the queue is full.
+func (r *Resolver) enqueue(packet []byte) {
+	if r.closed.Load() {
+		clear(packet)
+		return
+	}
+	select {
+	case r.out <- packet:
+	default:
+		r.stats.queueFull.Add(1)
+		clear(packet)
+	}
+}
+
+// Next waits for the next packet toward the device. The caller owns it and should zero it once handed on.
+func (r *Resolver) Next(ctx context.Context) ([]byte, error) {
+	select {
+	case p := <-r.out:
+		return p, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-r.ctx.Done():
+		return nil, errClosed
+	}
+}
+
+// TryNext returns the next packet toward the device, or nil.
+func (r *Resolver) TryNext() []byte {
+	select {
+	case p := <-r.out:
+		return p
+	default:
+		return nil
+	}
+}
+
+var errClosed = errors.New("resolver: closed")
+
+// Close stops the resolver: queries in flight are abandoned, the TCP terminator's connections dropped, and queued
+// packets zeroed.
+func (r *Resolver) Close() {
+	r.mu.Lock()
+	already := r.closed.Swap(true)
+	r.mu.Unlock()
+	if already {
+		return
+	}
+	r.cancel()
+	r.wg.Wait()
+	r.tcp.close()
+	for {
+		select {
+		case p := <-r.out:
+			clear(p)
+		default:
+			return
+		}
+	}
+}

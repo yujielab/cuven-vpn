@@ -353,3 +353,11 @@ func (c *Client) Close() {
 		_ = s.Close()
 	}
 }
+
+// Warm reports whether a usable connection is open, so an exchange now needs no handshake (RS1's warm figures).
+func (c *Client) Warm() bool {
+	c.mu.Lock()
+	s := c.session
+	c.mu.Unlock()
+	return s != nil && s.Usable() && time.Since(s.LastUse()) < IdleAfter
+}
