@@ -4,8 +4,9 @@ import UniformTypeIdentifiers
 
 /// 设置 › 关于 › 诊断 (RESEARCH7-ipc-verdict §5, SPEC7-diag): the verdict first, then what the app
 /// reads locally about its own signature and its extension's (A), how its messages to the tunnel
-/// extension ended in this run (B), the tunnel and its configurations (C), and the extension
-/// heartbeat, which is not provided (D). One screenshot should name why messages fail.
+/// extension ended in this run (B), the tunnel and its configurations (C), and the statistics
+/// mailbox, which stands in for the extension heartbeat (D). One screenshot should name why
+/// messages fail.
 ///
 /// Everything is read on the device when the page opens and kept in memory; `cuven.ping` is sent
 /// once, only while connected. Team identifiers are masked on screen and in the copied text, and
@@ -54,7 +55,7 @@ struct DiagnosticsView: View {
     /// The verdict callout and the copy button under it.
     private func verdict(_ document: DiagnosticsDocument) -> some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Callout(document.verdict.line, tone: Self.tone(document.verdict.level),
+            Callout(document.verdictLine, tone: Self.tone(document.verdict.level),
                     detail: document.verdict.rule.map { "判定规则 \($0)" })
             Button {
                 // Not handed to Universal Clipboard, and gone from the pasteboard after a while.

@@ -4,7 +4,9 @@ import Observation
 
 /// The app's view of the tunnel statistics (SPEC-UI §7.5, DESIGN-UI §6.1). It asks the running
 /// extension for a `cuven.stats.v1` snapshot and derives rates, the 60-second history and the
-/// traffic composition. Everything stays in memory; nothing is logged or persisted.
+/// traffic composition. The figures are computed in memory and nothing is logged. Only when iOS
+/// refuses the provider messages (SPEC8-mailbox, `StatsChannelPolicy`) does the same snapshot pass
+/// through an encrypted keychain item, while 监控 is open, deleted after every read.
 ///
 /// Cadence: 监控 polls once a second only while it is on screen, the scene is active and the
 /// tunnel is connected or reconnecting (`poll` runs in the view's `.task(id:)`, which SwiftUI
@@ -14,6 +16,11 @@ import Observation
 ///
 /// When reads fail, `lastFailure` says why (StatsReadOutcome.swift), for the reason line under
 /// 「暂时读不到隧道统计数据」.
+///
+/// Source: every page session (one run of `pollLive`) starts on the provider message. When it
+/// comes back nil and the app's signature fails the IPC gate, or after 3 nils in a row, the session
+/// reads the keychain mailbox instead (`channel`, `mailboxLine`), and still tries the message every
+/// 30 seconds. The mailbox's items are deleted when the page session ends.
 ///
 /// Observation tracks each property separately, and every property is assigned only when its
 /// value changes, so a view that reads `carrier` or `phase` is not invalidated by the 1 s tick
@@ -49,6 +56,10 @@ final class TunnelStatsModel {
     private(set) var stale = false
     /// Why the latest request gave no snapshot; nil once one arrives.
     private(set) var lastFailure: StatsReadFailure?
+    /// Where this page session reads the statistics from.
+    private(set) var channel = StatsChannel.message
+    /// The line under the tiles while `channel` is the mailbox; nil otherwise.
+    private(set) var mailboxLine: MailboxLine?
 
     var isStale: Bool { stale }
 
@@ -58,6 +69,14 @@ final class TunnelStatsModel {
     /// How the latest old-extension check ended, kept rather than reduced to answered or not
     /// (RESEARCH7-ipc-code §6.3); 诊断 counts it under its own kind as well.
     @ObservationIgnored private(set) var lastProbeOutcome: ProviderMessageOutcome?
+    @ObservationIgnored private var channelPolicy = StatsChannelPolicy()
+    @ObservationIgnored private var mailbox: StatsMailboxClient?
+    /// When this page session moved to the mailbox, and when it last brought a snapshot
+    /// (monotonic seconds).
+    @ObservationIgnored private var mailboxSince: TimeInterval?
+    @ObservationIgnored private var mailboxSnapshotAt: TimeInterval?
+    /// Counts page sessions, so a session that ends late does not end the next one.
+    @ObservationIgnored private var pageSession = 0
 
     init() {}
 
@@ -70,6 +89,16 @@ final class TunnelStatsModel {
         guard vpn.tunnelRunning, !requestInFlight else { return false }
         requestInFlight = true
         defer { requestInFlight = false }
+        if channelPolicy.sendsMessage(now: ProcessInfo.processInfo.systemUptime),
+           let delivered = await refreshByMessage(vpn) {
+            return delivered
+        }
+        return await refreshByMailbox(vpn)
+    }
+
+    /// `cuven.stats.v1` as a provider message. nil when this page session reads the mailbox
+    /// (it moved there now, or it is there and the message still fails).
+    private func refreshByMessage(_ vpn: VPNController) async -> Bool? {
         let connection = vpn.connectedDate
         let outcome = await vpn.providerRequest(TunnelStatsSnapshot.messageData, timeout: Self.requestTimeout) {
             [weak self] late in
@@ -79,23 +108,106 @@ final class TunnelStatsModel {
                 self.acceptLate(late)
             }
         }
-        switch StatsReply.classify(outcome) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let result = StatsReply.classify(outcome)
+        switch result {
         case .snapshot(let snapshot):
-            accept(snapshot)
-            // A ready session names the protocol it uses, which settles an unanswered
-            // active-transport question (VPNController.queryActiveTransport).
-            if snapshot.phase == TunnelStatsSnapshot.Phase.connected.rawValue, let transport = snapshot.transportValue {
-                vpn.noteActiveTransport(transport)
-            }
+            channelPolicy.record(result, signatureFailsGate: false, now: now)
+            leaveMailbox()
+            accept(snapshot, vpn: vpn)
             return true
         case .failure(let failure):
+            guard channelPolicy.channel == .message else {
+                // The 30-second retry failed: the session stays on the mailbox.
+                channelPolicy.record(result, signatureFailsGate: SigningState.shared.failsGate, now: now)
+                return nil
+            }
             let refined = await refine(failure, vpn: vpn)
+            channelPolicy.record(.failure(refined), signatureFailsGate: SigningState.shared.failsGate,
+                                 now: ProcessInfo.processInfo.systemUptime)
+            if channelPolicy.channel == .mailbox { return nil }
             // A disconnect meanwhile is not a failure; the view resets the model.
             if vpn.tunnelRunning {
                 recordFailure(refined)
             }
             return false
         }
+    }
+
+    /// The keychain mailbox (SPEC8-mailbox): renews the request when due and reads the snapshot,
+    /// which is the same `cuven.stats.v1` reply the message would bring.
+    private func refreshByMailbox(_ vpn: VPNController) async -> Bool {
+        // A disconnect during the message is not a failure; the view resets the model.
+        guard vpn.tunnelRunning else { return false }
+        let started = ProcessInfo.processInfo.systemUptime
+        assign(\.channel, .mailbox)
+        if mailboxSince == nil { mailboxSince = started }
+        guard let key = vpn.mailboxKey, !vpn.mailboxKeyAwaitsReconnect else {
+            mailbox?.end()
+            mailbox = nil
+            updateMailboxLine(keyUsable: false, missed: true)
+            return false
+        }
+        if mailbox?.key != key {
+            mailbox?.end()
+            mailbox = vpn.credentialAccessGroup().flatMap { StatsMailboxClient(key: key, accessGroup: $0) }
+        }
+        guard let client = mailbox else {
+            // Without the credential's access group there is nowhere to meet the extension.
+            updateMailboxLine(keyUsable: true, missed: true)
+            return false
+        }
+        let connection = vpn.connectedDate
+        let exchange = await client.exchange(now: Date())
+        MailboxLog.shared.record(exchange, at: Date())
+        // The page session ended, the tunnel went down or reconnected, or messages work again.
+        guard mailbox === client, channelPolicy.channel == .mailbox, vpn.tunnelRunning,
+              vpn.connectedDate == connection else { return false }
+        if case .accepted(let envelope) = exchange.read {
+            switch StatsReply.classify(.reply(envelope.stats)) {
+            case .snapshot(let snapshot):
+                mailboxSnapshotAt = ProcessInfo.processInfo.systemUptime
+                updateMailboxLine(keyUsable: true, missed: false)
+                accept(snapshot, vpn: vpn)
+                return true
+            case .failure(let failure):
+                // The extension answered, without a snapshot (no session yet).
+                mailboxSnapshotAt = ProcessInfo.processInfo.systemUptime
+                updateMailboxLine(keyUsable: true, missed: false)
+                recordFailure(failure)
+                return false
+            }
+        }
+        // A tick may fall between two snapshots; only a lasting gap counts as a failed read.
+        let gap = mailboxSnapshotAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+        updateMailboxLine(keyUsable: true, missed: gap.map { $0 > Self.mailboxGap } ?? false)
+        return false
+    }
+
+    /// A snapshot older than this, read through the mailbox, makes the next empty tick a failure.
+    private static let mailboxGap: TimeInterval = 2
+
+    /// Sets the mailbox line and, for a tick without a snapshot, counts a failed read when the
+    /// line says nothing is coming (or `missed`).
+    private func updateMailboxLine(keyUsable: Bool, missed: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let line = MailboxLine.make(
+            keyUsable: keyUsable, waited: now - (mailboxSince ?? now), sinceSnapshot: mailboxSnapshotAt.map { now - $0 }
+        )
+        assign(\.mailboxLine, line)
+        if missed || line.countsMisses {
+            recordFailure(.noReply)
+        }
+    }
+
+    /// The page session reads messages again: delete the mailbox's items.
+    private func leaveMailbox() {
+        mailbox?.end()
+        mailbox = nil
+        mailboxSince = nil
+        mailboxSnapshotAt = nil
+        assign(\.channel, .message)
+        assign(\.mailboxLine, nil)
     }
 
     /// An empty reply from an extension that answers `cuven.active-transport` means the extension
@@ -116,6 +228,15 @@ final class TunnelStatsModel {
     private func acceptLate(_ data: Data) {
         guard case .snapshot(let snapshot) = StatsReply.classify(.reply(data)) else { return }
         accept(snapshot)
+    }
+
+    /// `accept`, and a ready session names the protocol it uses, which settles an unanswered
+    /// active-transport question (VPNController.queryActiveTransport).
+    private func accept(_ s: TunnelStatsSnapshot, vpn: VPNController) {
+        accept(s)
+        if s.phase == TunnelStatsSnapshot.Phase.connected.rawValue, let transport = s.transportValue {
+            vpn.noteActiveTransport(transport)
+        }
     }
 
     /// Applies a snapshot unless a newer one of the same session is already shown; either way the
@@ -152,10 +273,24 @@ final class TunnelStatsModel {
         }
     }
 
-    /// What 监控 runs while it is on screen: `resume`, then `poll`.
+    /// What 监控 runs while it is on screen: `resume`, then `poll`. This is one page session: it
+    /// starts on the provider message and, when it ends, deletes the mailbox's items.
     func pollLive(_ vpn: VPNController, every interval: Duration) async {
+        pageSession &+= 1
+        let session = pageSession
+        endPageSession()
+        // The gate check decides how soon a nil moves the session to the mailbox; read once per process.
+        Task { await SigningState.shared.load() }
         resume(connectedSince: vpn.connectedDate)
         await poll(vpn, every: interval)
+        // A newer page session may have started meanwhile; it owns the state now.
+        if pageSession == session { endPageSession() }
+    }
+
+    /// Back to the provider message, with the mailbox's items deleted.
+    private func endPageSession() {
+        leaveMailbox()
+        channelPolicy = StatsChannelPolicy()
     }
 
     /// Call before polling starts again. Drops everything when the tunnel connected again since
@@ -189,6 +324,7 @@ final class TunnelStatsModel {
         clearFailures()
         probe = StatsProbePolicy()
         lastProbeOutcome = nil
+        endPageSession()
     }
 
     // MARK: Ingest

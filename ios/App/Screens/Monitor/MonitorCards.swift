@@ -8,8 +8,9 @@ import SwiftUI
 
 // MARK: - a. 实时
 
-/// Four stat tiles (rates and totals), the stale-data callout with its reason line and the
-/// 60-second throughput chart.
+/// Four stat tiles (rates and totals), the stale-data callout with its reason line (or, while the
+/// statistics come through the keychain mailbox, the mailbox's line) and the 60-second throughput
+/// chart.
 struct MonitorRealtimeSection: View {
     /// The width of the column the tiles sit in, for the tile count per row.
     let availableWidth: CGFloat
@@ -27,6 +28,7 @@ struct MonitorRealtimeSection: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: MonitorLayout.tileGap, alignment: .top),
                             count: count)
         let stale = stats.isStale
+        let mailboxLine = stats.mailboxLine
         CardSection("实时", trailing: AnyView(Text("本次连接").cuvenFont(.caption))) {
             VStack(alignment: .leading, spacing: Layout.cardGap) {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: MonitorLayout.tileGap) {
@@ -35,7 +37,12 @@ struct MonitorRealtimeSection: View {
                                  systemImage: tile.systemImage, numericValue: tile.numericValue)
                     }
                 }
-                if stale {
+                if let mailboxLine {
+                    // SPEC8-mailbox: the mailbox's state replaces the stale callout; the header pill
+                    // still says when reads keep failing.
+                    MonitorMailboxLine(line: mailboxLine) { router.show(.diagnostics) }
+                        .transition(Motion.insert(reduceMotion))
+                } else if stale {
                     // The reason names only the failure kind (and a system error's domain and code).
                     // When 诊断's verdict is that the signature refuses messages, it says so and links there.
                     let signature = SigningState.shared.blocksMessages
@@ -52,6 +59,7 @@ struct MonitorRealtimeSection: View {
                 }
             }
             .animation(reduceMotion ? Motion.reduced : Motion.reveal, value: stale)
+            .animation(reduceMotion ? Motion.reduced : Motion.reveal, value: mailboxLine)
         }
         .task(id: stale) {
             // The signature is read once per process, and only once reads keep failing.
@@ -78,6 +86,31 @@ struct MonitorRealtimeSection: View {
             .total(.uploaded, bytes: snapshot.up.payload, packets: snapshot.up.packets),
             .total(.downloaded, bytes: snapshot.down.payload, packets: snapshot.down.packets),
         ]
+    }
+}
+
+/// The small secondary line while 监控 reads the keychain mailbox (SPEC8-mailbox), with a link to
+/// 诊断 when the line is about the signature or the mailbox stays silent.
+private struct MonitorMailboxLine: View {
+    let line: MailboxLine
+    let showDiagnostics: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+            Text(line.text)
+                .cuvenFont(.reason)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if line.linksDiagnostics {
+                Button("诊断", action: showDiagnostics)
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: Layout.minTapTarget)
+                    .accessibilityHint("打开诊断页")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 }
 

@@ -1,7 +1,9 @@
 import Foundation
 
 /// The traffic monitor's view of the running tunnel, read with `cuven.stats.v1`. It carries no
-/// address, host name, key or flow detail, and neither side logs or stores it.
+/// address, host name, key or flow detail, and neither side logs it. Neither side stores it either,
+/// except when iOS refuses the app's provider messages: then the extension passes it to 监控 as a
+/// sealed keychain item (Mailbox.swift), only while 监控 asks, deleted after reading and at stop.
 struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     static let message = "cuven.stats.v1"
     static var messageData: Data { Data(message.utf8) }

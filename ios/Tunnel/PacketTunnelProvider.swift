@@ -58,6 +58,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
                 try self.begin(origin: origin, completionHandler: completionHandler)
+                self.startMailbox()
             } catch {
                 self.notices.startFailed(startFailureCategory(error), origin: origin) {
                     completionHandler(error)
@@ -73,6 +74,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let finished = DispatchGroup()
             finished.enter()
             self.notices.send(.stopped(StopCause(reason))) { finished.leave() }
+            finished.enter()
+            self.mailbox.stop { finished.leave() }
             guard let session = self.session else {
                 finished.notify(queue: self.state) { completionHandler() }
                 return
@@ -127,10 +130,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// `CFBundleVersion` of this extension, for `cuven.ping`.
+    /// `CFBundleVersion` of this extension, for `cuven.ping` and the mailbox.
     private static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
     /// A random token for this extension process, for `cuven.ping`; never stored.
     private static let processToken = ExtensionPing.makeProcessToken()
+    /// 监控's statistics through the keychain when iOS refuses the app's messages (SPEC8-mailbox).
+    private let mailbox = TunnelMailbox(build: PacketTunnelProvider.build)
+
+    /// Starts the mailbox with K from the configuration this start read (no KVO), in the access
+    /// group of the primary credential. An older configuration without K has no mailbox until the
+    /// app saves it again and the tunnel restarts.
+    private func startMailbox() {
+        let configuration = protocolConfiguration as? NETunnelProviderProtocol
+        let values = configuration?.providerConfiguration
+        mailbox.start(key: Mailbox.key(in: values),
+                      credential: configuration?.passwordReference ?? values?[TunnelConfiguration.credentialKey] as? Data)
+    }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         switch AppMessageRoute.route(messageData) {

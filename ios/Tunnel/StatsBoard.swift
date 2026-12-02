@@ -3,7 +3,8 @@ import Foundation
 
 /// What `cuven.stats.v1` reads from a tunnel session, as plain values plus the running engine.
 /// The session publishes a new copy on the state queue whenever one of these changes, so the
-/// reply never waits for the state queue. Nothing here is logged or stored.
+/// reply never waits for the state queue. Nothing here is logged or stored; the statistics mailbox
+/// (TunnelMailbox) seals the same reply for 监控 when iOS refuses the app's messages.
 struct StatsSource {
     let session: UUID
     let ready: Bool

@@ -2,8 +2,9 @@ import Foundation
 
 // What 设置 › 关于 › 诊断 shows and what 「复制诊断信息」 copies (RESEARCH7-ipc-verdict §5): the
 // verdict, then blocks A (signatures), B (message outcomes), C (tunnel and configuration) and D
-// (the extension heartbeat, which does not exist). One builder makes both, so the copied text is
-// the screen, masked the same way. Pure values, Foundation only.
+// (the statistics mailbox, SPEC8-mailbox, which stands in for the extension heartbeat). One
+// builder makes both, so the copied text is the screen, masked the same way. Pure values,
+// Foundation only.
 //
 // Privacy: team identifiers are masked everywhere (`IdentifierMask`); the facts carry no host,
 // address, key, profile name or device identifier, so none can appear.
@@ -45,6 +46,15 @@ struct DiagnosticsFacts: Sendable {
         var onDemand: Bool?
     }
 
+    /// Block D: the statistics mailbox in this app process.
+    struct MailboxState: Equatable, Sendable {
+        /// The saved configuration holds the key K.
+        var keyConfigured: Bool
+        /// K was saved after the running tunnel started, so the extension does not have it yet.
+        var keyAwaitsReconnect = false
+        var tally = MailboxTally()
+    }
+
     enum Ping: Equatable, Sendable {
         /// Not sent: the tunnel was not connected when the page opened.
         case notSent
@@ -72,6 +82,7 @@ struct DiagnosticsFacts: Sendable {
     /// `{CFBundleShortVersionString} ({CFBundleVersion})`.
     var appVersion: String
     var now: Date
+    var mailbox = MailboxState(keyConfigured: false)
 }
 
 struct DiagnosticsDocument: Equatable, Sendable {
@@ -112,6 +123,16 @@ struct DiagnosticsDocument: Equatable, Sendable {
 
     var verdict: DiagnosticsVerdict
     var sections: [Section]
+    /// Added to the verdict line: under rule 2, once the mailbox delivered statistics.
+    var verdictNote: String?
+
+    /// The verdict line as shown and copied.
+    var verdictLine: String {
+        verdictNote.map { verdict.line + $0 } ?? verdict.line
+    }
+
+    /// Under rule 2: 监控 reads its statistics through the mailbox although messages are refused.
+    static let mailboxNote = "统计已改用备用通道。"
 
     static func make(_ facts: DiagnosticsFacts) -> DiagnosticsDocument {
         let mask = IdentifierMask(
@@ -125,19 +146,20 @@ struct DiagnosticsDocument: Equatable, Sendable {
                 ?? [Row(key: "隧道扩展", value: "未在 PlugIns 中找到", mark: .fail)]),
             Section(title: "B. 消息（本次运行，只在内存中）", rows: messageRows(facts)),
             Section(title: "C. 隧道与配置", rows: connectionRows(facts)),
-            Section(title: "D. 扩展心跳", rows: [Row(key: "扩展心跳", value: "未提供")]),
+            Section(title: "D. 扩展心跳（备用通道）", rows: mailboxRows(facts)),
         ]
         for index in sections.indices {
             sections[index].rows = sections[index].rows.map { row in
                 Row(key: row.key, value: mask.apply(row.value), mark: row.mark, footnote: row.footnote.map(mask.apply))
             }
         }
-        return DiagnosticsDocument(verdict: verdict, sections: sections)
+        let note = verdict.rule == 2 && facts.mailbox.tally.accepted > 0 ? mailboxNote : nil
+        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note)
     }
 
     /// The text 「复制诊断信息」 copies: the same lines as the screen, masked the same way.
     var text: String {
-        var lines = ["Cuven Solomon 诊断", "结论：\(verdict.line)" + (verdict.rule.map { "（规则 \($0)）" } ?? "")]
+        var lines = ["Cuven Solomon 诊断", "结论：\(verdictLine)" + (verdict.rule.map { "（规则 \($0)）" } ?? "")]
         for section in sections {
             lines.append("")
             lines.append("【\(section.title)】")
@@ -426,6 +448,61 @@ struct DiagnosticsDocument: Equatable, Sendable {
         let sameBuild = appexBuild != nil && appexBuild == facts.app.build
         rows.append(Row(key: "扩展包版本", value: appexBuild ?? "—", mark: appexBuild == nil ? nil : (sameBuild ? .pass : .warn),
                         footnote: appexBuild != nil && !sameBuild ? "与应用不同" : nil))
+        return rows
+    }
+
+    // MARK: D. The statistics mailbox
+
+    /// Whether K is in the configuration, then (once 监控 used the mailbox in this run) the
+    /// requests written, the snapshots accepted and rejected with the reasons, the last snapshot's
+    /// age, its extension build against the app's, and whether the doorbell or the poll delivered
+    /// the request.
+    static func mailboxRows(_ facts: DiagnosticsFacts) -> [Row] {
+        let state = facts.mailbox
+        let tally = state.tally
+        var rows: [Row]
+        if !state.keyConfigured {
+            rows = [Row(key: "备用通道密钥", value: "未配置", mark: .warn, footnote: "断开 VPN 后重新连接一次即可配置")]
+        } else if state.keyAwaitsReconnect {
+            rows = [Row(key: "备用通道密钥", value: "已配置 · 隧道尚未使用", mark: .warn,
+                        footnote: "密钥在本次连接之后写入；断开 VPN 后重新连接一次")]
+        } else {
+            rows = [Row(key: "备用通道密钥", value: "已配置", mark: .pass)]
+        }
+        guard !tally.unused else {
+            rows.append(Row(key: "备用通道", value: "本次运行未使用", footnote: "「监控」收不到隧道扩展的回复时使用"))
+            return rows
+        }
+        var requests = "写入 \(tally.requestsWritten)"
+        if tally.requestFailures > 0 { requests += " · 失败 \(tally.requestFailures)" }
+        rows.append(Row(key: "请求", value: requests,
+                        mark: tally.requestsWritten == 0 && tally.requestFailures > 0 ? .fail : nil,
+                        footnote: tally.requestFailures > 0 ? "钥匙串拒绝写入" : nil))
+        let reasons: [(MailboxRejection, String)] = [
+            (.unreadable, "无法解密"), (.nonce, "不是本应用的请求"), (.stale, "时间不符"), (.replay, "重放"),
+        ]
+        let rejected = reasons.compactMap { reason, title in
+            tally.rejected[reason].flatMap { $0 > 0 ? "\(title) \($0)" : nil }
+        }
+        rows.append(Row(key: "快照", value: "接受 \(tally.accepted) · 拒绝 \(tally.rejectedTotal)",
+                        mark: tally.accepted > 0 ? .pass : (tally.requestsWritten > 0 ? .fail : nil),
+                        footnote: rejected.isEmpty ? nil : rejected.joined(separator: "、")))
+        guard let at = tally.lastAcceptedAt else {
+            rows.append(Row(key: "最近快照", value: "—", footnote: "还没有收到隧道扩展的快照"))
+            return rows
+        }
+        rows.append(Row(key: "最近快照", value: "\(duration(facts.now.timeIntervalSince(at)))前"))
+        let build = tally.lastBuild.flatMap { $0.isEmpty ? nil : $0 }
+        let same = build != nil && build == facts.app.build
+        rows.append(Row(key: "快照中的扩展版本", value: build ?? "—", mark: same ? .pass : .fail,
+                        footnote: same ? nil : "与应用版本 \(facts.app.build ?? "—") 不同"))
+        let trigger: String
+        switch tally.lastTrigger {
+        case .doorbell?: trigger = "门铃（应用通知扩展）"
+        case .poll?: trigger = "轮询（扩展每 5 秒检查一次）"
+        case nil: trigger = "—"
+        }
+        rows.append(Row(key: "送达方式", value: trigger))
         return rows
     }
 
