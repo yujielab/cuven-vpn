@@ -47,8 +47,8 @@ const (
 	MaxShift = 15
 	// MinSelfTests is the fewest self-test vectors a file carries.
 	MinSelfTests = 16
-	// MaxSelfTests bounds them.
-	MaxSelfTests = 256
+	// MaxSelfTests bounds them (the count is one byte).
+	MaxSelfTests = 255
 	// MaxMeta bounds the metadata (never read by inference).
 	MaxMeta = 4096
 	// MaxFileSize bounds any encoded file.

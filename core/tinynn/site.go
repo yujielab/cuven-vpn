@@ -29,12 +29,16 @@ type Caps struct {
 	// Sparse allows a sparse first layer; Extension marks sites that run in
 	// the Network Extension.
 	Sparse, Extension bool
+	// Monotone requires a sign mask with at least one masked input and at
+	// least one output proven monotone (U3: more evidence of throttling can
+	// never lower the suspect score).
+	Monotone bool
 }
 
 var caps = [siteCount]Caps{
 	SiteTest:         {Inputs: MaxFanIn, Layers: MaxLayers, Width: MaxWidth, Outputs: MaxWidth, MACs: 1 << 20, FileSize: MaxFileSize, Sparse: true},
 	SiteShaperSelect: {Inputs: 32, Layers: 2, Width: 32, Outputs: 8, MACs: 2048, FileSize: 16 << 10, Extension: true},
-	SiteThrottle:     {Inputs: 32, Layers: 2, Width: 32, Outputs: 8, MACs: 2048, FileSize: 16 << 10, Extension: true},
+	SiteThrottle:     {Inputs: 32, Layers: 2, Width: 32, Outputs: 8, MACs: 2048, FileSize: 16 << 10, Extension: true, Monotone: true},
 	SiteRelease:      {Inputs: 16, Layers: 3, Width: 32, Outputs: 17, MACs: 1024, FileSize: 8 << 10, Extension: true},
 	SiteTrackerFlow:  {Inputs: 4096, Layers: 3, Width: 32, Outputs: 8, MACs: 8192, FileSize: 128 << 10, Sparse: true, Extension: true},
 	SiteNames:        {Inputs: 4096, Layers: 3, Width: 64, Outputs: 8, MACs: 16384, FileSize: 512 << 10, Sparse: true},

@@ -200,6 +200,11 @@ func (n *Net) Fit(data []Sample, opt Options) (float64, error) {
 			}
 			for _, idx := range order[start:end] {
 				s := &data[idx]
+				for _, r := range s.Active {
+					if int(r) >= n.Sizes[0] {
+						return 0, fmt.Errorf("train: active row %d of %d", r, n.Sizes[0])
+					}
+				}
 				out := n.forward(s, &tr)
 				l := layers - 1
 				switch opt.Loss {

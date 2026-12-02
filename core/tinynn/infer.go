@@ -122,6 +122,18 @@ func (m *Model) validateStructure() error {
 			}
 		}
 	}
+	if c.Monotone {
+		masked, mono := false, false
+		for _, v := range m.Layers[0].SignMask {
+			masked = masked || v != 0
+		}
+		for _, v := range m.Layers[len(m.Layers)-1].Monotone {
+			mono = mono || v
+		}
+		if !masked || !mono {
+			return fmt.Errorf("tinynn: site %s requires a sign mask and a monotone output", m.Site)
+		}
+	}
 	if len(m.Meta) > MaxMeta {
 		return fmt.Errorf("tinynn: %d bytes of metadata", len(m.Meta))
 	}
@@ -235,21 +247,20 @@ func (m *Model) checkSigns() error {
 	if last.Monotone == nil {
 		return nil
 	}
+	// effect[h][o]: the possible signs of output o's change when first-layer
+	// unit h increases, propagated once per unit; a masked input moved in its
+	// sign direction only increases the units it has a non-zero weight to.
+	effect := make([][]uint8, first.Out)
 	cur := make([]uint8, MaxWidth)
 	next := make([]uint8, MaxWidth)
-	for i, s := range first.SignMask {
-		if s == 0 {
-			continue
-		}
-		for o := range first.Out {
-			cur[o] = signOf(int64(first.Weights[o*first.In+i]) * int64(s))
-		}
+	for h := range first.Out {
+		clear(cur[:first.Out])
+		cur[h] = signPos
 		for _, l := range m.Layers[1:] {
 			for o := range l.Out {
 				var acc uint8
 				for j := range l.In {
-					w := signOf(int64(l.Weights[o*l.In+j]))
-					switch w {
+					switch signOf(int64(l.Weights[o*l.In+j])) {
 					case signPos:
 						acc |= cur[j]
 					case signNeg:
@@ -260,9 +271,20 @@ func (m *Model) checkSigns() error {
 			}
 			cur, next = next, cur
 		}
-		for o, mono := range last.Monotone {
-			if mono && cur[o]&signNeg != 0 {
-				return fmt.Errorf("tinynn: output %d is declared monotone but may decrease in input %d", o, i)
+		effect[h] = append([]uint8(nil), cur[:last.Out]...)
+	}
+	for i, s := range first.SignMask {
+		if s == 0 {
+			continue
+		}
+		for h := range first.Out {
+			if first.Weights[h*first.In+i] == 0 {
+				continue
+			}
+			for o, mono := range last.Monotone {
+				if mono && effect[h][o]&signNeg != 0 {
+					return fmt.Errorf("tinynn: output %d is declared monotone but may decrease in input %d", o, i)
+				}
 			}
 		}
 	}
@@ -313,13 +335,17 @@ func (m *Model) Bounds() (lo, hi []int64) {
 			for i := range first.In {
 				row[i] = int64(first.Weights[o*first.In+i])
 			}
-			slices.Sort(row)
+			k := min(first.MaxActive_, len(row))
 			l, h := int64(first.Biases[o]), int64(first.Biases[o])
-			for k := 0; k < first.MaxActive_ && k < len(row); k++ {
-				if v := row[k]; v < 0 {
+			selectSmallest(row, k) // row[:k] are the k smallest
+			for _, v := range row[:k] {
+				if v < 0 {
 					l += v * One
 				}
-				if v := row[len(row)-1-k]; v > 0 {
+			}
+			selectSmallest(row, len(row)-k) // row[len-k:] are the k largest
+			for _, v := range row[len(row)-k:] {
+				if v > 0 {
 					h += v * One
 				}
 			}
@@ -332,6 +358,37 @@ func (m *Model) Bounds() (lo, hi []int64) {
 		lo, hi = affineBounds(&m.Layers[i], lo, hi, i == len(m.Layers)-1)
 	}
 	return lo, hi
+}
+
+// selectSmallest reorders v so that v[:k] hold its k smallest values
+// (Hoare quickselect, expected linear time; deterministic pivots).
+func selectSmallest(v []int64, k int) {
+	lo, hi := 0, len(v)-1
+	for lo < hi && k > lo && k <= hi {
+		p := v[lo+(hi-lo)/2]
+		i, j := lo, hi
+		for i <= j {
+			for v[i] < p {
+				i++
+			}
+			for v[j] > p {
+				j--
+			}
+			if i <= j {
+				v[i], v[j] = v[j], v[i]
+				i++
+				j--
+			}
+		}
+		switch {
+		case k <= j:
+			hi = j
+		case k >= i:
+			lo = i
+		default:
+			return
+		}
+	}
 }
 
 func toInt64(v []int16) []int64 {
@@ -373,15 +430,30 @@ func (m *Model) NewScratch() *Scratch {
 	return &Scratch{a: make([]int64, w), b: make([]int64, w)}
 }
 
-// InferDense evaluates a dense-input model on x (Q8) into out. It reports
-// false, leaving out unspecified, when the shapes do not match.
+// fits reports whether sc is large enough for m.
+func (m *Model) fits(sc *Scratch) bool {
+	if sc == nil {
+		return false
+	}
+	for _, l := range m.Layers {
+		if len(sc.a) < max(l.In, l.Out) || len(sc.b) < max(l.In, l.Out) {
+			return false
+		}
+	}
+	return true
+}
+
+// InferDense evaluates a dense-input model on x (Q8) into out. Each input is
+// clamped to the declared box first, so the proven output bounds hold for any
+// x (clamping is monotone, so monotonicity holds too). It reports false,
+// leaving out unspecified, when the shapes or the scratch do not match.
 func (m *Model) InferDense(sc *Scratch, x []int16, out []int32) bool {
-	if m.Layers[0].Sparse || len(x) != m.Inputs() || len(out) != m.Outputs() {
+	if m.Layers[0].Sparse || len(x) != m.Inputs() || len(out) != m.Outputs() || !m.fits(sc) {
 		return false
 	}
 	cur := sc.a[:len(x)]
 	for i, v := range x {
-		cur[i] = int64(v)
+		cur[i] = int64(min(max(v, m.Box.Lo[i]), m.Box.Hi[i]))
 	}
 	m.forward(sc, cur, 0, out)
 	return true
@@ -391,7 +463,7 @@ func (m *Model) InferDense(sc *Scratch, x []int16, out []int32) bool {
 // increasing, at most MaxActive_ of them) into out.
 func (m *Model) InferSparse(sc *Scratch, active []uint16, out []int32) bool {
 	first := &m.Layers[0]
-	if !first.Sparse || len(active) > first.MaxActive_ || len(out) != m.Outputs() || !validActive(active, first.In) {
+	if !first.Sparse || len(active) > first.MaxActive_ || len(out) != m.Outputs() || !validActive(active, first.In) || !m.fits(sc) {
 		return false
 	}
 	h := sc.a[:first.Out]
@@ -445,9 +517,11 @@ var expQ16 = func() [1025]uint32 {
 }()
 
 // SampleLogits draws an index with probability proportional to
-// exp(logit) for logits in Q8 nats, using one uniform 64-bit word u. Logits
-// more than 16 nats below the largest get weight 0; the step is 1/64 nat.
-// The draw is exact for the quantised weights up to a bias below n/2^32.
+// exp(logit) for logits in Q8 nats, using one uniform 64-bit word u. The gap
+// to the largest logit is floored to a multiple of 1/64 nat (a relative
+// weight error below 1.6 %), and weights round to 1/65536 of the largest, so
+// logits about 11.8 nats or more below it get weight 0. The draw is exact for
+// the quantised weights up to a bias below n/2^32.
 func SampleLogits(logits []int32, u uint64) int {
 	if len(logits) == 0 {
 		return -1

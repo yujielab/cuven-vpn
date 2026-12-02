@@ -417,6 +417,27 @@ func FuzzLoad(f *testing.F) {
 			if err != nil || !bytes.Equal(again, b) {
 				t.Fatal("loaded model does not re-encode")
 			}
+			// Any input, inside the box or not, gives outputs inside the
+			// declared bounds.
+			r := rand.New(rand.NewPCG(uint64(len(b)), 1))
+			sc := m.NewScratch()
+			out := make([]int32, m.Outputs())
+			for range 64 {
+				if m.Layers[0].Sparse {
+					m.InferSparse(sc, randomActive(r, m.Inputs(), m.Layers[0].MaxActive_), out)
+				} else {
+					x := make([]int16, m.Inputs())
+					for i := range x {
+						x[i] = int16(r.IntN(65536) - 32768)
+					}
+					m.InferDense(sc, x, out)
+				}
+				for i, v := range out {
+					if v < m.OutLo[i] || v > m.OutHi[i] {
+						t.Fatalf("output %d = %d outside [%d, %d]", i, v, m.OutLo[i], m.OutHi[i])
+					}
+				}
+			}
 		}
 		try(data)
 		if len(data) > sha256.Size {
@@ -425,4 +446,105 @@ func FuzzLoad(f *testing.F) {
 			try(append(slices.Clone(body), s[:]...))
 		}
 	})
+}
+
+func TestSelectSmallest(t *testing.T) {
+	r := rand.New(rand.NewPCG(8, 8))
+	for range 2000 {
+		n := 1 + r.IntN(60)
+		v := make([]int64, n)
+		for i := range v {
+			v[i] = int64(r.IntN(20) - 10)
+		}
+		k := r.IntN(n + 1)
+		sorted := slices.Sorted(slices.Values(v))
+		selectSmallest(v, k)
+		got := slices.Sorted(slices.Values(v[:k]))
+		if !slices.Equal(got, sorted[:k]) {
+			t.Fatalf("k %d: %v, want %v", k, got, sorted[:k])
+		}
+	}
+}
+
+func TestInputsClampedToBox(t *testing.T) {
+	m := handModel(t)
+	lo, hi := m.Bounds()
+	sc := m.NewScratch()
+	out := make([]int32, 1)
+	for _, x := range [][]int16{{32767, -32768, 32767}, {-32768, 32767, -32768}} {
+		m.InferDense(sc, x, out)
+		if int64(out[0]) < lo[0] || int64(out[0]) > hi[0] {
+			t.Fatalf("input %v outside the box gave %d outside [%d, %d]", x, out[0], lo[0], hi[0])
+		}
+	}
+	if m.InferDense(&Scratch{a: make([]int64, 1), b: make([]int64, 1)}, []int16{0, 0, 0}, out) {
+		t.Fatal("small scratch accepted")
+	}
+}
+
+func TestMaxSelfTestsEncodes(t *testing.T) {
+	m := handModel(t)
+	for len(m.Tests) < MaxSelfTests {
+		m.Tests = append(m.Tests, m.Tests[0])
+	}
+	data, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(data, SiteTest); err != nil {
+		t.Fatalf("%d self-tests: %v", MaxSelfTests, err)
+	}
+	m.Tests = append(m.Tests, m.Tests[0])
+	if _, err := m.Encode(); err == nil {
+		t.Fatal("too many self-tests encoded")
+	}
+}
+
+func TestThrottleNeedsMask(t *testing.T) {
+	m := monotoneModel(t, 8)
+	m.Site = SiteThrottle
+	if err := m.Check(); err != nil {
+		t.Fatal(err)
+	}
+	m.Layers[0].SignMask = []int8{0, 0, 0}
+	if err := m.Check(); err == nil {
+		t.Fatal("throttle model without a masked input accepted")
+	}
+}
+
+// BenchmarkLoadTrackerflow loads the largest model the trackerflow site
+// allows in size: 4096 sparse rows, 14 hidden, 8 outputs, with a sign mask
+// and monotone outputs.
+func BenchmarkLoadTrackerflow(b *testing.B) {
+	r := rand.New(rand.NewPCG(2, 2))
+	in, hidden, outs := 4096, 14, 8
+	w0 := make([]int16, in*hidden)
+	for i := range w0 {
+		w0[i] = int16(r.IntN(200))
+	}
+	w1 := make([]int16, hidden*outs)
+	for i := range w1 {
+		w1[i] = int16(r.IntN(100))
+	}
+	mask := make([]int8, in)
+	for i := range mask {
+		mask[i] = 1
+	}
+	mono := make([]bool, outs)
+	mono[0] = true
+	m := &Model{Site: SiteTrackerFlow, Layers: []Layer{
+		{In: in, Out: hidden, Act: ReLU, Shift: 10, Weights: w0, Biases: make([]int32, hidden), Sparse: true, MaxActive_: 64, SignMask: mask},
+		{In: hidden, Out: outs, Act: Linear, Shift: 8, Weights: w1, Biases: make([]int32, outs), Monotone: mono},
+	}}
+	fill(b, m)
+	data, err := m.Encode()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := Load(data, SiteTrackerFlow); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
