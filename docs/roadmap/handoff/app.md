@@ -24,6 +24,23 @@ Application Support/Comparison.json, 「对比测试的统计」, removed on 结
 
 ## Extension wiring still to come (D13-EXT, after W1's provider work merges)
 
-- `PacketTunnelProvider`: `MobileExperimentalSet(saved: profile.experiments, arm: start option cuven.experiments,
-  cuven: transport == .cuvenWG, smart: profile.smartMode)` before the engine starts (`ExperimentalStart.coreArguments`).
+- `PacketTunnelProvider`: before the engine starts, `MobileExperimentalSet(args.saved, args.arm, args.conditions)`
+  with `args = ExperimentalStart.coreArguments(profile:, option: options["cuven.experiments"])`; then set
+  `experimentsReachExtension = true` in `core/mobile/experimental.go` (until then no switch feature is listed).
+- 诊断: the extension reports the ids `ExperimentalSet` returned in `TunnelStats` (new optional field), so 密钥交换
+  shows 「未知」 while QUIC 握手伪装 is on (hs §1); the U10 meter and U1 channel lines (`LengthMeterText`) read the
+  stats fields N8 adds.
+- `ErrPostQuantumUnavailable` → 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
+- N8a: `MobileModulesImportWithFloor(blob, ModuleSeqFloor().value)`, store the result; clear the floor when the
+  extension starts without a configuration; StorageManifest row 「模块索引序号（扩展）」 (removed at the next start
+  after 删除配置和密钥, not at once).
 - KTX: switch the app's writer and the extension's reader to `ModuleTransfer` together, on tlab's Go API once merged.
+
+## Commits to merge only with their Go side
+
+| Commit(s) | Needs |
+|---|---|
+| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook |
+| cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
+| cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
+| `CoreFeatures.trackerShield = true`, align `TrackerShield.swift` | shield REPORT API + handoff |
