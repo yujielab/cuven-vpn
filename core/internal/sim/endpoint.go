@@ -5,21 +5,22 @@ package sim
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
 )
 
-// Addr is an endpoint's address.
+// Addr is an endpoint's index on its Path; endpointAddr gives its UDP address: the client 192.0.2.2:50000, the
+// relay 192.0.2.1:443 (TEST-NET-1: nothing leaves the process).
 type Addr int
 
-func (a Addr) Network() string { return "sim" }
-func (a Addr) String() string {
-	if a == 0 {
-		return "client"
-	}
-	return "relay"
-}
+func (a Addr) Network() string { return "udp" }
+func (a Addr) String() string  { return endpointAddr(int(a)).String() }
+
+var endpointAddrs = [2]netip.AddrPort{netip.MustParseAddrPort("192.0.2.2:50000"), netip.MustParseAddrPort("192.0.2.1:443")}
+
+func endpointAddr(i int) *net.UDPAddr { return net.UDPAddrFromAddrPort(endpointAddrs[i]) }
 
 // endpointQueue bounds an endpoint's receive queue in packets, like a socket buffer.
 const endpointQueue = 4096
@@ -76,7 +77,7 @@ func (e *Endpoint) ReadFrom(b []byte) (int, net.Addr, error) {
 		select {
 		case p := <-e.in:
 			stop()
-			return copy(b, p.Data), Addr(p.From), nil
+			return copy(b, p.Data), endpointAddr(p.From), nil
 		case <-e.closed:
 			stop()
 			return 0, nil, net.ErrClosed
@@ -95,7 +96,7 @@ func (e *Endpoint) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	if a, ok := addr.(Addr); !ok || int(a) != 1-e.id {
+	if !sameAddr(addr, 1-e.id) {
 		return 0, errors.New("sim: unknown address")
 	}
 	e.path.send(e.id, append([]byte(nil), b...))
@@ -115,10 +116,21 @@ func (e *Endpoint) Close() error {
 }
 
 // LocalAddr implements net.PacketConn.
-func (e *Endpoint) LocalAddr() net.Addr { return Addr(e.id) }
+func (e *Endpoint) LocalAddr() net.Addr { return endpointAddr(e.id) }
 
 // RemoteAddr is the other end's address.
-func (e *Endpoint) RemoteAddr() net.Addr { return Addr(1 - e.id) }
+func (e *Endpoint) RemoteAddr() net.Addr { return endpointAddr(1 - e.id) }
+
+// sameAddr reports whether addr is endpoint i's.
+func sameAddr(addr net.Addr, i int) bool {
+	switch a := addr.(type) {
+	case Addr:
+		return int(a) == i
+	case *net.UDPAddr:
+		return a.AddrPort() == endpointAddrs[i] || netip.AddrPortFrom(a.AddrPort().Addr().Unmap(), a.AddrPort().Port()) == endpointAddrs[i]
+	}
+	return false
+}
 
 // SetDeadline implements net.PacketConn (writes never block).
 func (e *Endpoint) SetDeadline(t time.Time) error { return e.SetReadDeadline(t) }
