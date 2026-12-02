@@ -120,13 +120,14 @@ wildcard zone. Full per-name result: `core/internal/trackerlab/data/shield-audit
 `api.revenuecat.com`. shield/trackerdata tests pass with it. `TestFastPathAllocations` in core/shield fails on that
 branch head with or without the patch (pre-existing).
 
-## H-LAB-2 Promotions to verified, batch 1 (shield track)
+## H-LAB-2 Promotions to verified (shield track) — 34 services, 63 names so far
 
-Map: `core/internal/trackerlab/data/shield-verified.json` (per service: sources pinned to vendor commits or official
-docs, and the names each names); live check: `cuven-tracker-lab verify-map <shield data dir>` → 23 services,
-42 names, 25 pages, 0 problems (lock: `shield-verified.lock.json`). Sources accepted: the vendor's own repository,
-the vendor's own Prebid.js bidder adapter, or the vendor's official CSP/integration docs; never a README of another
-project or a third-party integration kit. Names are only ever narrowed inside shield's own names.
+Map: `core/internal/trackerlab/data/shield-verified.json` (per service: sources and the names each names; notes on
+narrowing); live check: `cuven-tracker-lab verify-map <shield data dir>` → 0 problems (lock:
+`shield-verified.lock.json`). Sources accepted: the vendor's own repository or published framework (pinned to a
+commit), the vendor's own Prebid.js bidder adapter, or the vendor's (or its parent company's) official CSP,
+allowlist or integration docs. Never a README of another project, a third-party integration kit or a community post.
+Names are only ever narrowed inside shield's own names (lint).
 
 Proposed shield format (patch follows once shield confirms): per service `suffixes` = verified names (block),
 `documented` = the rest (count-only), `evidence` = first source, `sources` = `[{"url","names"}]`.
@@ -137,6 +138,8 @@ Proposed shield format (patch follows once shield confirms): per service `suffix
 | 2 | Google Ads 转化跟踪 | 1 | 1 | googleadservices.com |
 | 3 | Google Analytics | 1 | 1 | — |
 | 4 | Google Tag Manager | 1 | 1 | googletagmanager.com |
+| 9 | LinkedIn Insight Tag | 2 | 0 | — |
+| 16 | Kochava | 2 | 0 | — |
 | 20 | Unity Ads | 1 | 1 | — |
 | 31 | Smaato | 2 | 1 | smaato.net |
 | 51 | GrowingIO | 1 | 2 | — |
@@ -144,7 +147,16 @@ Proposed shield format (patch follows once shield confirms): per service `suffix
 | 55 | Amplitude | 2 | 7 | — |
 | 56 | Segment | 2 | 2 | — |
 | 57 | mParticle | 2 | 3 | — |
+| 58 | Heap | 3 | 0 | — |
+| 60 | Yandex Metrica | 2 | 6 | — |
 | 61 | AppMetrica | 1 | 1 | — |
+| 63 | FullStory | 2 | 2 | — |
+| 64 | Microsoft Clarity | 1 | 0 | — |
+| 68 | Cloudflare Web Analytics | 1 | 0 | — |
+| 79 | Tealium | 3 | 2 | tiqcdn.com |
+| 80 | Adobe Experience Cloud 数据收集 | 3 | 2 | — |
+| 82 | HubSpot 网站分析 | 1 | 0 | — |
+| 86 | Microsoft Advertising UET | 1 | 0 | — |
 | 87 | Criteo | 2 | 6 | criteo.net |
 | 88 | Taboola | 2 | 3 | — |
 | 93 | Index Exchange | 3 | 2 | casalemedia.com, indexww.com |
@@ -156,3 +168,13 @@ Proposed shield format (patch follows once shield confirms): per service `suffix
 | 101 | TripleLift | 2 | 1 | 3lift.com |
 | 102 | Sovrn | 2 | 1 | lijit.com |
 | 106 | AdRoll | 2 | 0 | — |
+
+Findings for shield's names (not promotable as listed):
+- 17 Singular: Singular's own iOS framework names `safetrack.singular.net` and `skan.singular.net`, not shield's
+  `sdk-api-v1.singular.net` / `s2s.singular.net`.
+- 57 mParticle: shield's native hosts are what mParticle documents as the endpoints *before* direct regional routing;
+  the SDK now uses regional hosts (e.g. `nativesdks.us1.mparticle.com`), which shield does not list.
+- 1 Google: `imasdk.googleapis.com` is named by Google's samples only inside a script tag (not evidence by the rule).
+- Closed-source mobile SDKs (AppsFlyer, AppLovin, ironSource, Vungle, InMobi, Mintegral, Pangle, GDT, Baidu, Umeng,
+  Kuaishou, Xiaomi, Sigmob, TalkingData …) publish no endpoint list; they stay documented unless a vendor binary or
+  official doc names the host.

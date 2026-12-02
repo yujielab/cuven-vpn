@@ -52,6 +52,33 @@
       ]
     },
     {
+      "id": 9,
+      "name": "LinkedIn Insight Tag",
+      "sources": [
+        {
+          "url": "https://www.linkedin.com/help/lms/answer/a425696",
+          "covers": [
+            "px.ads.linkedin.com",
+            "snap.licdn.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Kochava",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/Kochava/Apple-SwiftPackage-KochavaTracker/fd40d123d6134de207d09dd935023c11ea51615b/KochavaTracker.xcframework/tvos-arm64/KochavaTracker.framework/KochavaTracker",
+          "covers": [
+            "control.kochava.com",
+            "kvinit-prod.api.kochava.com"
+          ]
+        }
+      ],
+      "note": "Source is Kochava's own published framework binary (pinned commit); the hosts appear in it as plain strings."
+    },
+    {
       "id": 20,
       "name": "Unity Ads",
       "sources": [
@@ -159,6 +186,35 @@
             "jssdkcdns.mparticle.com"
           ]
         }
+      ],
+      "note": "nativesdks/identity/config2.mparticle.com are documented by mParticle as the endpoints before direct regional routing (MIGRATING.md); the SDK now uses regional hosts such as nativesdks.us1.mparticle.com, which shield does not list."
+    },
+    {
+      "id": 58,
+      "name": "Heap",
+      "sources": [
+        {
+          "url": "https://docs.contentsquare.com/en/web/content-security-policy/index.md",
+          "covers": [
+            "c.us.heap-api.com",
+            "cdn.heapanalytics.com",
+            "cdn.us.heap-api.com"
+          ]
+        }
+      ],
+      "note": "Source is the CSP guide of Contentsquare, Heap's parent company."
+    },
+    {
+      "id": 60,
+      "name": "Yandex Metrica",
+      "sources": [
+        {
+          "url": "https://yandex.ru/support/metrica/en/code/install-counter-csp",
+          "covers": [
+            "mc.yandex.com",
+            "mc.yandex.ru"
+          ]
+        }
       ]
     },
     {
@@ -169,6 +225,97 @@
           "url": "https://raw.githubusercontent.com/appmetrica/appmetrica-sdk-ios/eee0c5e5f00921c0e1512fb017d8bcd878830655/AppMetricaCore/Sources/Configuration/AMAMetricaInMemoryConfiguration.m",
           "covers": [
             "startup.mobile.yandex.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 63,
+      "name": "FullStory",
+      "sources": [
+        {
+          "url": "https://help.fullstory.com/hc/en-us/articles/360020622854",
+          "covers": [
+            "edge.fullstory.com",
+            "rs.fullstory.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "Microsoft Clarity",
+      "sources": [
+        {
+          "url": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
+          "covers": [
+            "clarity.ms"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 68,
+      "name": "Cloudflare Web Analytics",
+      "sources": [
+        {
+          "url": "https://developers.cloudflare.com/web-analytics/faq/index.md",
+          "covers": [
+            "cloudflareinsights.com"
+          ]
+        }
+      ],
+      "note": "cloudflareinsights.com covers static.cloudflareinsights.com (beacon script) and the collection path."
+    },
+    {
+      "id": 79,
+      "name": "Tealium",
+      "sources": [
+        {
+          "url": "https://docs.tealium.com/server-side/settings/tealium-content-security-policies-reference-guide/",
+          "covers": [
+            "collect.tealiumiq.com",
+            "tags.tiqcdn.com",
+            "visitor-service.tealiumiq.com"
+          ]
+        }
+      ],
+      "note": "tags.tiqcdn.com is Tealium's tag-delivery host (a loader, like GTM): narrowed from tiqcdn.com."
+    },
+    {
+      "id": 80,
+      "name": "Adobe Experience Cloud 数据收集",
+      "sources": [
+        {
+          "url": "https://experienceleague.adobe.com/en/docs/id-service/using/reference/csp",
+          "covers": [
+            "2o7.net",
+            "demdex.net",
+            "omtrdc.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 82,
+      "name": "HubSpot 网站分析",
+      "sources": [
+        {
+          "url": "https://knowledge.hubspot.com/domains-and-urls/ssl-and-domain-security-in-hubspot",
+          "covers": [
+            "hs-analytics.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 86,
+      "name": "Microsoft Advertising UET",
+      "sources": [
+        {
+          "url": "https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_proc_uetv2addtag",
+          "covers": [
+            "bat.bing.com"
           ]
         }
       ]

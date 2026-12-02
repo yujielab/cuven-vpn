@@ -1,7 +1,15 @@
 [
   {
+    "url": "https://developers.cloudflare.com/web-analytics/faq/index.md",
+    "sha256": "dfd85cbeab3ed7c1ced4a6fd6c3247fa21f7ff636767f422ffcbe6bda3b1a8dd",
+    "fetched": "2026-12-02",
+    "found": {
+      "cloudflareinsights.com": "h-cloudflare)), it will report back to `cloudflareinsights.com/cdn-cgi/rum` endpoint. Yes. Instead"
+    }
+  },
+  {
     "url": "https://developers.google.com/tag-platform/security/guides/csp",
-    "sha256": "65de006653b13477a690720322cadac6f7b885b6898d6ad8e80a478bab0d7bf9",
+    "sha256": "577d88719930f0f4f1e3d2d7044ae1e1eee4d3d6b21e2c89f91c3475173ebb01",
     "fetched": "2026-12-02",
     "found": {
       "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
@@ -9,6 +17,78 @@
       "pagead2.googlesyndication.com": "gt; https://*.g.doubleclick.net https://pagead2.googlesyndication.com frame-src https://www.googl",
       "www.googleadservices.com": "ttps://www.googletagmanager.com https://www.googleadservices.com https://www.google.com img-src",
       "www.googletagmanager.com": "p;l='+l:'';j.async=true;j.src= 'https://www.googletagmanager.com/gtm.js?id='+i+dl;var n=d.querySelector("
+    }
+  },
+  {
+    "url": "https://docs.contentsquare.com/en/web/content-security-policy/index.md",
+    "sha256": "f08cb804697f1bf8c092ebe6a3f9902460b82f33ca4bfb82f70558740f15a5b7",
+    "fetched": "2026-12-02",
+    "found": {
+      "c.us.heap-api.com": "tsquare.net *.contentsquare.com https://c.us.heap-api.com https://heapanalytics.com; style-src ap",
+      "cdn.heapanalytics.com": "rent v5, also allow `script-src https://cdn.heapanalytics.com` for the SDK script. Heap SDK v4 sends",
+      "cdn.us.heap-api.com": "contentsquare.com 'unsafe-eval' https://cdn.us.heap-api.com https://heapanalytics.com; img-src http"
+    }
+  },
+  {
+    "url": "https://docs.tealium.com/server-side/settings/tealium-content-security-policies-reference-guide/",
+    "sha256": "1eb0683e6ce7f45d5e76b43a6d6a1b268ed66e7302ce9c480d38f44a0e40cfc3",
+    "fetched": "2026-12-02",
+    "found": {
+      "collect.tealiumiq.com": "iq.com collect-us-west-2.tealiumiq.com collect.tealiumiq.com Private cloud environments If you u",
+      "tags.tiqcdn.com": "ment data center domains to your CSP: tags.tiqcdn.com tags.tiqcdn.cn tags-eu.tiqcdn.com Te",
+      "visitor-service.tealiumiq.com": "visitor-service-us-west-2.tealiumiq.com visitor-service.tealiumiq.com Tealium API Add the following Teali"
+    }
+  },
+  {
+    "url": "https://experienceleague.adobe.com/en/docs/id-service/using/reference/csp",
+    "sha256": "65cc63b61aa925a9a46b526666a872ae837abe4b30cbf347e2a8d5f25e0207ca",
+    "fetched": "2026-12-02",
+    "found": {
+      "2o7.net": "ng: *.2o7.net *.omtrdc.net",
+      "demdex.net": "connect-src 'self' https://*.demdex.net https://cm.everesttech.net https://asse",
+      "omtrdc.net": "*.2o7.net *.omtrdc.net"
+    }
+  },
+  {
+    "url": "https://help.fullstory.com/hc/en-us/articles/360020622854",
+    "sha256": "df4183b572e256e47051fb6a06ce8d02b5e9c0647fad1f3967341e7674943b0c",
+    "fetched": "2026-12-02",
+    "found": {
+      "edge.fullstory.com": "th Fullstory. connect-src: https://edge.fullstory.com https://rs.fullstory.com script-sr",
+      "rs.fullstory.com": "src: https://edge.fullstory.com https://rs.fullstory.com script-src: https://edge.fullstory"
+    }
+  },
+  {
+    "url": "https://knowledge.hubspot.com/domains-and-urls/ssl-and-domain-security-in-hubspot",
+    "sha256": "90bd6b9a75f9cc683cc6e79c4a4f131d727c8c2288ba046fd6cf802e27758387",
+    "fetched": "2026-12-02",
+    "found": {
+      "hs-analytics.net": "rc Ads *.hs-analytics.net script-src\u0026nbsp; Analy"
+    }
+  },
+  {
+    "url": "https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_proc_uetv2addtag",
+    "sha256": "41e66d0c3e12eea0f6a713ae8cbc70e50678eded5ea88162405379a3e15a6620",
+    "fetched": "2026-12-02",
+    "found": {
+      "bat.bing.com": ".bing\" (the one that looks like \"http://bat.bing.com/action/0?ti=...\"). This request tells M"
+    }
+  },
+  {
+    "url": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
+    "sha256": "53864106ce9772be6d9137e89f3c094c85dc02921f213cf3c02714953d02b4fc",
+    "fetched": "2026-12-02",
+    "found": {
+      "clarity.ms": "Example: default-src 'self' https://*.clarity.ms https://c.bing.com 'unsafe-inline';"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/Kochava/Apple-SwiftPackage-KochavaTracker/fd40d123d6134de207d09dd935023c11ea51615b/KochavaTracker.xcframework/tvos-arm64/KochavaTracker.framework/KochavaTracker",
+    "sha256": "c016cf0ada21b8987758d0ce49e4d52d399a25c256bcbcb27f35c7c98b16057a",
+    "fetched": "2026-12-02",
+    "found": {
+      "control.kochava.com": "prerequisiteTaskIdentifierArray\u0000https://control.kochava.com/track/kvquery\u0000\u0000\u0000\u0000\u0000\u0000\u0000bodyDictionaryForma",
+      "kvinit-prod.api.kochava.com": "privacyRedactionKeySuffixString\u0000https://kvinit-prod.api.kochava.com/track/kvinit\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000ProductCont"
     }
   },
   {
@@ -214,6 +294,24 @@
     "fetched": "2026-12-02",
     "found": {
       "api.segment.io": "ateFormattedUrl( host ?? 'https://api.segment.io', path ?? '/v1/batch' ) t"
+    }
+  },
+  {
+    "url": "https://www.linkedin.com/help/lms/answer/a425696",
+    "sha256": "5a5893dc98ae7695d8c816f30faf8d8d82884575d5b9e43a7c275fca58a42d62",
+    "fetched": "2026-12-02",
+    "found": {
+      "px.ads.linkedin.com": "px.ads.linkedin.com",
+      "snap.licdn.com": "snap.licdn.com"
+    }
+  },
+  {
+    "url": "https://yandex.ru/support/metrica/en/code/install-counter-csp",
+    "sha256": "b95ebee95de408657118f340546f3697328547afdc1fa5d1f7387c19ac09691c",
+    "fetched": "2026-12-02",
+    "found": {
+      "mc.yandex.com": "ndex.by https://mc.yandex.co.il https://mc.yandex.com https://mc.yandex.com.am https://mc.yan",
+      "mc.yandex.ru": "of addresses https://mc.yandex.ru https://mc.yandex.az https://mc.yandex."
     }
   }
 ]
