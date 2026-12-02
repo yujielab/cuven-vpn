@@ -223,35 +223,45 @@
  },
  "transport": {
   "order": [
-   27,
-   5,
-   6,
-   7,
-   4,
-   8,
-   9,
    1,
+   4,
+   9,
+   32,
+   8,
+   5,
    3,
-   11,
-   10,
-   12,
-   14,
+   27,
+   17,
+   7,
+   6,
    15,
-   32
+   12584
   ],
   "greaseLength": [
-   0,
-   16
+   3,
+   3
+  ],
+  "opaque": [
+   {
+    "id": 12584,
+    "value": "4f5249474e4f4950"
+   }
   ],
   "windows": {
-   "initialMaxData": 262144,
-   "initialMaxStreamData": 65536,
-   "initialMaxStreamsBidi": 0,
-   "initialMaxStreamsUni": 8,
-   "maxUdpPayloadSize": 1452,
-   "maxDatagramFrameSize": 16383,
+   "initialMaxData": 15728640,
+   "initialMaxStreamData": 6291456,
+   "initialMaxStreamsBidi": 100,
+   "initialMaxStreamsUni": 103,
+   "maxUdpPayloadSize": 1472,
+   "maxDatagramFrameSize": 65536,
    "activeConnectionIdLimit": 4
-  }
+  },
+  "shuffle": true,
+  "versionInformation": true,
+  "omit": [
+   11,
+   14
+  ]
  },
  "initial": {
   "dcidLength": 8,

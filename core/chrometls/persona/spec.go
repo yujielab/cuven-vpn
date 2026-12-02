@@ -146,7 +146,21 @@ type Transport struct {
 	// Opaque parameters, sent as given, from a closed set of ids.
 	Opaque  []Opaque `json:"opaque,omitempty"`
 	Windows Windows  `json:"windows"`
+	// Shuffle permutes the whole order (GREASE included) per connection,
+	// as Chromium does.
+	Shuffle bool `json:"shuffle,omitempty"`
+	// VersionInformation sends version_information (RFC 9368, id 0x11):
+	// chosen QUIC v1, available v1 and a GREASE version. List 0x11 in Order.
+	VersionInformation bool `json:"versionInformation,omitempty"`
+	// Omit leaves out parameters quic-go writes, from a closed set:
+	// active_connection_id_limit (0x0e; the peer then assumes 2, which only
+	// lowers what it gives us) and max_ack_delay (0x0b; the peer assumes
+	// 25 ms, 1 ms below quic-go's own bound).
+	Omit []uint64 `json:"omit,omitempty"`
 }
+
+// Omittable are the parameters Transport.Omit may name.
+var Omittable = []uint64{0x0b, 0x0e}
 
 // GreaseID marks the GREASE transport parameter in Transport.Order.
 const GreaseID = 27
@@ -162,10 +176,13 @@ type Opaque struct {
 // timeout is not one of them: it stays Cuven's dead-path setting, and a
 // difference from the population is a stated residual.
 type Windows struct {
-	InitialMaxData          uint64 `json:"initialMaxData"`
-	InitialMaxStreamData    uint64 `json:"initialMaxStreamData"` // bidi local, bidi remote and uni
-	InitialMaxStreamsBidi   uint64 `json:"initialMaxStreamsBidi"`
-	InitialMaxStreamsUni    uint64 `json:"initialMaxStreamsUni"`
+	InitialMaxData        uint64 `json:"initialMaxData"`
+	InitialMaxStreamData  uint64 `json:"initialMaxStreamData"` // bidi local, bidi remote and uni
+	InitialMaxStreamsBidi uint64 `json:"initialMaxStreamsBidi"`
+	InitialMaxStreamsUni  uint64 `json:"initialMaxStreamsUni"`
+	// MaxUDPPayloadSize and MaxDatagramFrameSize may advertise more than
+	// quic-go enforces (up to 1472 and 65536): a Cuven relay never sends
+	// a packet above 1452 bytes, quic-go's own limit, whatever is advertised.
 	MaxUDPPayloadSize       uint64 `json:"maxUdpPayloadSize"`
 	MaxDatagramFrameSize    uint64 `json:"maxDatagramFrameSize"`
 	ActiveConnectionIDLimit uint64 `json:"activeConnectionIdLimit"`

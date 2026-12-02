@@ -298,6 +298,38 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 			}
 			written[p.id] = p.value
 		}
+		// Advertised equals enforced: every semantic value the persona
+		// names must be what the live configuration wrote; the two sizes a
+		// persona may advertise above quic-go's limits are rewritten.
+		w := t.Windows
+		advertised := map[uint64][]byte{}
+		for id, want := range map[uint64]uint64{
+			0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
+			0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize,
+			0x0e: w.ActiveConnectionIDLimit, 0x20: w.MaxDatagramFrameSize,
+		} {
+			if id == 0x0e && slices.Contains(t.Omit, 0x0e) {
+				continue
+			}
+			got, ok := written[id]
+			if !ok {
+				return nil, errTransportProgram
+			}
+			v, n, err := quicvarint.Parse(got)
+			if err != nil || n != len(got) {
+				return nil, errTransportProgram
+			}
+			switch {
+			case v == want:
+			case (id == 0x03 || id == 0x20) && want > v:
+				advertised[id] = quicvarint.Append(nil, want)
+			default:
+				return nil, errTransportProgram
+			}
+		}
+		for _, id := range t.Omit {
+			delete(written, id)
+		}
 		opaque := map[uint64][]byte{}
 		for _, o := range t.Opaque {
 			v, err := hex.DecodeString(o.Value)
@@ -306,9 +338,18 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 			}
 			opaque[o.ID] = v
 		}
+		order := slices.Clone(t.Order)
+		if t.Shuffle {
+			for k := len(order) - 1; k > 0; k-- {
+				var b [4]byte
+				random(b[:])
+				j := int(binary.BigEndian.Uint32(b[:]) % uint32(k+1))
+				order[k], order[j] = order[j], order[k]
+			}
+		}
 		var out []byte
 		used := 0
-		for _, id := range t.Order {
+		for _, id := range order {
 			var value []byte
 			switch {
 			case id == persona.GreaseID:
@@ -324,6 +365,14 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 				}
 				value = make([]byte, n)
 				random(value)
+			case id == 0x11 && t.VersionInformation:
+				// Chosen v1; available v1 and a GREASE version (0x?a?a?a?a).
+				var r [4]byte
+				random(r[:])
+				value = []byte{0, 0, 0, 1, 0, 0, 0, 1}
+				for _, x := range r {
+					value = append(value, x&0xf0|0x0a)
+				}
 			case opaque[id] != nil:
 				value = opaque[id]
 			default:
@@ -337,6 +386,9 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 					continue
 				}
 				value = v
+				if a, ok := advertised[id]; ok {
+					value = a
+				}
 				used++
 			}
 			out = quicvarint.Append(out, id)
@@ -345,23 +397,6 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 		}
 		if used != len(written) {
 			return nil, errTransportProgram // quic-go wrote a parameter the persona does not place
-		}
-		// Advertised equals enforced: every semantic value the persona
-		// names must be what the live configuration wrote.
-		w := t.Windows
-		for id, want := range map[uint64]uint64{
-			0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
-			0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize,
-			0x0e: w.ActiveConnectionIDLimit, 0x20: w.MaxDatagramFrameSize,
-		} {
-			got, ok := written[id]
-			if !ok {
-				return nil, errTransportProgram
-			}
-			v, n, err := quicvarint.Parse(got)
-			if err != nil || n != len(got) || v != want {
-				return nil, errTransportProgram
-			}
 		}
 		return out, nil
 	}

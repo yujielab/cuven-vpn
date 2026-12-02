@@ -314,3 +314,52 @@ func FuzzTransportProgram(f *testing.F) {
 		}
 	})
 }
+
+func TestTransportProgramChromiumFeatures(t *testing.T) {
+	all := []rawParam{{4, []byte{0x44, 0}}, {5, []byte{0x41, 0}}, {6, []byte{0x41, 0}}, {7, []byte{0x41, 0}}, {8, []byte{0}},
+		{9, []byte{3}}, {3, []byte{0x45, 0xac}}, {0x0e, []byte{4}}, {0x20, []byte{0x7f, 0xff}}, {0x0b, []byte{0x1a}}, {1, []byte{0x40, 0x10}}, {0x0f, nil}}
+	tp := persona.Transport{
+		Order:   []uint64{persona.GreaseID, 0x11, 4, 0x0f, 1, 5, 6, 7, 8, 9, 3, 0x20},
+		Windows: persona.Windows{InitialMaxData: 0x400, InitialMaxStreamData: 0x100, InitialMaxStreamsUni: 3, MaxUDPPayloadSize: 1472, ActiveConnectionIDLimit: 4, MaxDatagramFrameSize: 65536},
+		Shuffle: true, VersionInformation: true, Omit: []uint64{0x0b, 0x0e},
+	}
+	program := TransportProgram(tp, func(b []byte) { rand.Read(b) })
+	orders := map[string]bool{}
+	for range 50 {
+		out, err := program(encodeParams(all...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := tpOf(t, out)
+		if _, ok := got[0x0e]; ok {
+			t.Fatal("omitted active_connection_id_limit sent")
+		}
+		if _, ok := got[0x0b]; ok {
+			t.Fatal("omitted max_ack_delay sent")
+		}
+		if v, _, _ := quicvarint.Parse(got[0x03]); v != 1472 {
+			t.Fatalf("max_udp_payload_size %d", v)
+		}
+		if v, _, _ := quicvarint.Parse(got[0x20]); v != 65536 {
+			t.Fatalf("max_datagram_frame_size %d", v)
+		}
+		vi := got[0x11]
+		if len(vi) != 12 || !bytes.Equal(vi[:8], []byte{0, 0, 0, 1, 0, 0, 0, 1}) || vi[8]&0x0f != 0x0a || vi[11]&0x0f != 0x0a {
+			t.Fatalf("version_information %x", vi)
+		}
+		params, _ := parseTransportParameters(out)
+		var ids []byte
+		for _, p := range params {
+			ids = quicvarint.Append(ids, p.id%1000)
+		}
+		orders[string(ids)] = true
+	}
+	if len(orders) < 10 {
+		t.Fatal("order not shuffled")
+	}
+	// Advertising less than quic-go writes is refused (only larger sizes may be advertised).
+	tp.Windows.MaxUDPPayloadSize = 1400
+	if _, err := TransportProgram(tp, func(b []byte) { rand.Read(b) })(encodeParams(all...)); err == nil {
+		t.Fatal("smaller max_udp_payload_size accepted")
+	}
+}

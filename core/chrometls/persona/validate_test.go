@@ -113,21 +113,32 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 			s.Transport.Order = append(s.Transport.Order, 0x3128)
 			s.Transport.Opaque = []Opaque{{ID: 0x3128, Value: strings.Repeat("00", 65)}}
 		},
-		"grease length 17":   func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
-		"DCID 4":             func(s *Spec) { s.Initial.DCIDLength = 4 },
-		"SCID 4":             func(s *Spec) { s.Initial.SCIDLength = 4 },
-		"initial 1100":       func(s *Spec) { s.Initial.PacketSize = 1100 },
-		"zero fragments":     func(s *Spec) { s.Initial.Fragments = [2]int{0, 1} },
-		"push enabled":       func(s *Spec) { s.H2.Settings = append(s.H2.Settings[:1:1], Setting{ID: 2, Value: 1}) },
-		"unknown setting":    func(s *Spec) { s.H2.Settings = append(s.H2.Settings, Setting{ID: 7, Value: 1}) },
-		"small h2 window":    func(s *Spec) { s.H2.Settings = []Setting{{ID: 4, Value: 1000}} },
-		"pseudo headers":     func(s *Spec) { s.H2.PseudoHeaderOrder = []string{":method", ":path", ":scheme", ":method"} },
-		"user agent newline": func(s *Spec) { s.UserAgent = "a\r\nX: y" },
-		"race delay":         func(s *Spec) { s.Carrier.RaceDelayMs = 10_000 },
-		"backoff":            func(s *Spec) { s.Carrier.BrokenBackoffSec = 1 },
-		"sizes not sorted":   func(s *Spec) { s.PacketSizes = []int{500, 400} },
-		"sizes too many":     func(s *Spec) { s.PacketSizes = []int{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200} },
-		"size too big":       func(s *Spec) { s.PacketSizes = []int{1500} },
+		"grease length 17":      func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
+		"DCID 4":                func(s *Spec) { s.Initial.DCIDLength = 4 },
+		"SCID 4":                func(s *Spec) { s.Initial.SCIDLength = 4 },
+		"initial 1100":          func(s *Spec) { s.Initial.PacketSize = 1100 },
+		"zero fragments":        func(s *Spec) { s.Initial.Fragments = [2]int{0, 1} },
+		"push enabled":          func(s *Spec) { s.H2.Settings = append(s.H2.Settings[:1:1], Setting{ID: 2, Value: 1}) },
+		"unknown setting":       func(s *Spec) { s.H2.Settings = append(s.H2.Settings, Setting{ID: 7, Value: 1}) },
+		"small h2 window":       func(s *Spec) { s.H2.Settings = []Setting{{ID: 4, Value: 1000}} },
+		"pseudo headers":        func(s *Spec) { s.H2.PseudoHeaderOrder = []string{":method", ":path", ":scheme", ":method"} },
+		"user agent newline":    func(s *Spec) { s.UserAgent = "a\r\nX: y" },
+		"race delay":            func(s *Spec) { s.Carrier.RaceDelayMs = 10_000 },
+		"backoff":               func(s *Spec) { s.Carrier.BrokenBackoffSec = 1 },
+		"sizes not sorted":      func(s *Spec) { s.PacketSizes = []int{500, 400} },
+		"sizes too many":        func(s *Spec) { s.PacketSizes = []int{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200} },
+		"size too big":          func(s *Spec) { s.PacketSizes = []int{1500} },
+		"omit initial_max_data": func(s *Spec) { s.Transport.Omit = []uint64{4} },
+		"omit listed":           func(s *Spec) { s.Transport.Omit = []uint64{14}; s.Transport.Order = append(s.Transport.Order, 14) },
+		"version info unlisted": func(s *Spec) { s.Transport.VersionInformation = true },
+		"udp payload 1500":      func(s *Spec) { s.Transport.Windows.MaxUDPPayloadSize = 1500 },
+		"opaque unknown codepoint": func(s *Spec) {
+			s.TCP.Extensions = append([]Extension{{Type: ExtOpaque, Codepoint: 0x1234, Data: ""}}, s.TCP.Extensions...)
+		},
+		"opaque extension too long": func(s *Spec) {
+			s.TCP.Extensions = append([]Extension{{Type: ExtOpaque, Codepoint: 0x12e0, Data: strings.Repeat("00", 17)}}, s.TCP.Extensions...)
+		},
+		"no ecdsa p256 signature": func(s *Spec) { ext(&s.TCP, ExtSignatureAlgs).Algorithms = []uint16{0x0804} },
 	} {
 		s, err := Builtin()
 		if err != nil {

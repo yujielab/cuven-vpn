@@ -190,3 +190,89 @@ func TestChromiumPersonaQUICHelloMatchesCapture(t *testing.T) {
 		}
 	}
 }
+
+// TestChromiumPersonaQUICTransportParameters dials with the whole Chromium
+// persona (stage B) and compares the transport parameters the server's tap
+// reads with the captured ones: the same set of ids (GREASE aside) and the
+// same fixed values. Only initial_source_connection_id's length differs
+// (Chromium's client SCID is empty, Cuven's 8 bytes) and max_idle_timeout
+// (Cuven's dead-path setting).
+func TestChromiumPersonaQUICTransportParameters(t *testing.T) {
+	data, _ := os.ReadFile("persona/testdata/chromium-158-loopback.json")
+	p, err := persona.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawCapture, _ := os.ReadFile("persona/testdata/chromium-158-quic-hello.hex")
+	capture, _ := hex.DecodeString(string(bytes.TrimSpace(rawCapture)))
+	want := tpOf(t, shapeOfRaw(t, capture).extensions[57])
+	config, _, pin := newServerTLS(t)
+	config = config.Clone()
+	config.NextProtos = []string{"h3"}
+	hellos := make(chan []byte, 4)
+	ln, err := quic.ListenAddr("127.0.0.1:0", config, &quic.Config{EnableDatagrams: true, ServerHelloTap: func(_ *quic.ClientInfo, h []byte) (quic.ServerHelloDecision, error) {
+		hellos <- bytes.Clone(h)
+		return quic.ServerHelloDecision{}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			go func() { <-c.Context().Done() }()
+		}
+	}()
+	qc, err := QUICPersonaConfig(&quic.Config{HandshakeIdleTimeout: 3 * time.Second, MaxIdleTimeout: 30 * time.Second}, QUICOptions{Pin: pin, Persona: p, StageB: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{ServerName: "relay.test"}, qc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.CloseWithError(0, "")
+	got := tpOf(t, shapeOfRaw(t, <-hellos).extensions[57])
+	for id, v := range want {
+		g, ok := got[id]
+		switch {
+		case !ok:
+			t.Errorf("parameter %#x missing", id)
+		case id == 0x0f || id == 0x11:
+			// SCID length; version_information carries a random GREASE version.
+		case !bytes.Equal(g, v):
+			t.Errorf("parameter %#x = %x, Chromium %x", id, g, v)
+		}
+	}
+	for id := range got {
+		if _, ok := want[id]; !ok {
+			t.Errorf("parameter %#x not in Chromium's set", id)
+		}
+	}
+}
+
+// tpOf parses transport parameters, GREASE ids merged under 27.
+func tpOf(t *testing.T, b []byte) map[uint64][]byte {
+	t.Helper()
+	params, err := parseTransportParameters(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[uint64][]byte{}
+	for _, p := range params {
+		id := p.id
+		if isGreaseParam(id) {
+			id = 27
+			out[id] = nil
+			continue
+		}
+		out[id] = p.value
+	}
+	return out
+}

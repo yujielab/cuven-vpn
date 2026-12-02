@@ -6,6 +6,8 @@
   data reassembled). DESIGN14 P0's capture rules: loopback only, a reserved `.test` name, no resumption, no user traffic.
   The random, the session ID and the key shares are the browser's random values for those connections; nothing else
   varies between hellos except GREASE values and the extension order.
-- `chromium-158-loopback.json`: a persona compiled from them (TCP hello exact; QUIC hello exact except its transport
-  parameters, which stay quic-go's until patch 8 can write Chromium's set; record sizing, HTTP/2 first flight and
-  carrier timing are not captured and keep today's values). Experimental: the built-in persona is unchanged.
+- `chromium-158-loopback.json`: a persona compiled from them. TCP and QUIC hellos match extension for extension; the
+  QUIC transport parameters match Chromium's set and values except two residuals: the client source connection ID
+  is 8 bytes (Chromium's is empty; needs WP-HOP's demultiplexing) and max_idle_timeout stays Cuven's dead-path
+  value. The Initial packetization (Chromium's chaos protection across packets), record sizing, the HTTP/2 first
+  flight and carrier timing are not matched yet and keep today's values. Experimental: the built-in is unchanged.

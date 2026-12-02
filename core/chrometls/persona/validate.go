@@ -165,9 +165,9 @@ const (
 	minStreamWindow       = 64 << 10
 	maxStreamWindow       = 8 << 20
 	minDatagramFrame      = 1500 // envelope ceiling 1452 + quarter stream id, context id and frame header
-	maxDatagramFrame      = 65535
+	maxDatagramFrame      = 65536
 	minUDPPayload         = 1200
-	maxUDPPayload         = 65527
+	maxUDPPayload         = 1472
 	minConnectionIDLimit  = 4 // endpoint hopping (D15-I8) needs CID churn
 	maxConnectionIDLimit  = 16
 	maxStreamsBidi        = 128
@@ -502,6 +502,14 @@ func (t *Transport) validate() error {
 		if !slices.Contains(t.Order, id) {
 			return errorf("order 缺少参数 0x%x", id)
 		}
+	}
+	for i, id := range t.Omit {
+		if !slices.Contains(Omittable, id) || slices.Contains(t.Omit[:i], id) || slices.Contains(t.Order, id) {
+			return errorf("omit 只能包含 0x0b、0x0e，且不能同时在 order 中")
+		}
+	}
+	if t.VersionInformation != slices.Contains(t.Order, 0x11) {
+		return errorf("versionInformation 与 order 中的 0x11 必须一致")
 	}
 	if g := t.GreaseLength; g[0] < 0 || g[1] < g[0] || g[1] > 16 {
 		return errorf("greaseLength 应在 0–16 之间")
