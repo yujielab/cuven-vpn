@@ -32,3 +32,20 @@ func now() Time {
 	}
 	return Time(time.Since(start).Nanoseconds())
 }
+
+// toTime and fromTime convert between wall-clock deadlines and the pinned
+// clock by their distance from now, so a deadline set with time.Now() plus
+// a duration fires that duration later on the pinned clock.
+func toTime(t Time) time.Time {
+	if pinned.Load() == nil {
+		return start.Add(time.Duration(t))
+	}
+	return time.Now().Add(t.Sub(now()))
+}
+
+func fromTime(t time.Time) Time {
+	if pinned.Load() == nil {
+		return Time(t.Sub(start).Nanoseconds())
+	}
+	return now() + Time(time.Until(t))
+}
