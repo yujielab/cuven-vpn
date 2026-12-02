@@ -121,13 +121,19 @@ struct ExemptionRulesView: View {
     /// Promises that direct connections end at once only while changes reach the extension live.
     private var footer: String {
         let limit = "最多 \(ExemptionSettings.maxRules) 条。"
-        guard vpn.exemptionsLiveDeliveryUnavailable else {
+        switch ExemptionDelivery.footer(
+            liveUnavailable: vpn.exemptionsLiveDeliveryUnavailable,
+            tunnelRunning: vpn.tunnelRunning,
+            rulesInEffect: vpn.exemptionsAllowed && vpn.exemptions.enabled,
+            alwaysOn: vpn.savedAlwaysOn
+        ) {
+        case .live:
             return limit + "删除或修改后，已有的直接连接会立即断开，之后改走 VPN。"
+        case .restartOnNarrowing:
+            return limit + "现在不能即时送达隧道扩展：删除规则或缩小范围后，VPN 会重新连接一次使其生效；其他修改下次连接时生效。"
+        case .nextConnection:
+            return limit + "现在不能即时送达隧道扩展：删除或修改的规则在断开 VPN 之前仍直接连接，下次连接时生效。"
         }
-        if vpn.savedAlwaysOn {
-            return limit + "现在不能即时送达隧道扩展：删除或修改后，VPN 会重新连接一次使其生效；新增的规则下次连接时生效。"
-        }
-        return limit + "现在不能即时送达隧道扩展：删除或修改的规则在断开 VPN 之前仍直接连接，下次连接时生效。"
     }
 }
 

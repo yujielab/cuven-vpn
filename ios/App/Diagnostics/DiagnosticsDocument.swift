@@ -15,6 +15,11 @@ struct DiagnosticsFacts: Sendable {
         var notifyCurrent: UInt64
         var exemptionsAcknowledged: UInt64
         var exemptionsCurrent: UInt64
+        /// A tunnel is connected, so an extension could acknowledge. Without one, the revisions
+        /// written into the saved configuration (`*Saved`) are what the next connection starts from.
+        var tunnelConnected = true
+        var notifySaved: UInt64 = 0
+        var exemptionsSaved: UInt64 = 0
     }
 
     /// One configuration `loadAllFromPreferences` returned.
@@ -281,9 +286,11 @@ struct DiagnosticsDocument: Equatable, Sendable {
                             footnote: "VPN 连接期间还没有发出消息；应用已运行 \(duration(facts.uptime))"))
         }
         let revisions = facts.revisions
-        rows.append(revisionRow("通知设置版本", acknowledged: revisions.notifyAcknowledged, current: revisions.notifyCurrent))
+        rows.append(revisionRow("通知设置版本", acknowledged: revisions.notifyAcknowledged, current: revisions.notifyCurrent,
+                                saved: revisions.notifySaved, connected: revisions.tunnelConnected))
         rows.append(revisionRow("例外规则版本", acknowledged: revisions.exemptionsAcknowledged,
-                                current: revisions.exemptionsCurrent))
+                                current: revisions.exemptionsCurrent, saved: revisions.exemptionsSaved,
+                                connected: revisions.tunnelConnected))
         return rows
     }
 
@@ -359,9 +366,14 @@ struct DiagnosticsDocument: Equatable, Sendable {
         return (parts.joined(separator: " · "), notes)
     }
 
-    private static func revisionRow(_ key: String, acknowledged: UInt64, current: UInt64) -> Row {
+    private static func revisionRow(_ key: String, acknowledged: UInt64, current: UInt64, saved: UInt64, connected: Bool) -> Row {
         if current == 0 { return Row(key: key, value: "未设置") }
         if acknowledged >= current { return Row(key: key, value: "扩展已确认当前版本", mark: .pass) }
+        if !connected {
+            // No extension runs that could confirm anything.
+            if saved >= current { return Row(key: key, value: "VPN 未连接 · 已写入配置") }
+            return Row(key: key, value: "VPN 未连接 · 尚未写入配置", mark: .warn, footnote: "断开状态下会自动写入")
+        }
         if acknowledged == 0 {
             return Row(key: key, value: "扩展未确认", mark: .warn, footnote: "随配置在下次连接时生效")
         }

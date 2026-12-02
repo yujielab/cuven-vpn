@@ -143,12 +143,6 @@ enum KeychainCredential {
         return attributes[kSecAttrAccessGroup as String] as? String
     }
 
-    /// Deletes every Cuven credential item in all access groups this process can reach, including
-    /// items orphaned by an earlier configuration, and the items of another copy of Cuven Solomon
-    /// that shares a group (删除配置).
-    static func removeAll() throws {
-        try removeAll(service: service)
-    }
 
     /// Deletes the Cuven credential items, in every access group this process can reach, whose
     /// tag (`ownerTag` of the app that stored them; nil for an item saved before tags) `shouldRemove`

@@ -137,7 +137,7 @@ struct ServersView: View {
                         }
                         Button("取消", role: .cancel) {}
                     } message: {
-                        Text("将移除系统 VPN 配置，并删除已保存的 HY2 凭据、WireGuard 私钥、预共享密钥和封装密钥。此操作无法撤销。多设备二维码为本机生成的设备密钥也会删除；之后再扫描同一个二维码，会占用一个新的设备名额。")
+                        Text("将移除系统 VPN 配置，并删除本应用保存的 HY2 凭据、WireGuard 私钥、预共享密钥和封装密钥；另一份改过标识符的 Cuven Solomon 保存的凭据会保留。此操作无法撤销。多设备二维码为本机生成的设备密钥也会删除；之后再扫描同一个二维码，会占用一个新的设备名额。")
                     }
                     if !vpn.canDelete, let reason = vpn.deleteBlockReason {
                         Text(reason)

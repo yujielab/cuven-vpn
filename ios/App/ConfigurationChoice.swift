@@ -35,7 +35,8 @@ enum ConfigurationChoice {
 /// §6.2, RESEARCH7-ipc-verdict §6 item 3). Only items this app can prove nothing refers to: a
 /// re-signed copy of Cuven Solomon under another bundle identifier can share the access group,
 /// and `loadAllFromPreferences` never shows its configurations. 删除配置 is the user's own choice
-/// and deletes every item (`KeychainCredential.removeAll`). Pure, so it is tested without a keychain.
+/// and deletes this app's items and items without an owner, never another copy's
+/// (`removesOnDelete`). Pure, so it is tested without a keychain.
 enum CredentialCleanup {
     /// At launch: an item goes only when this app has no configuration at all and the item carries
     /// this app's own tag (`KeychainCredential.ownerTag`). An item without a tag (saved before tags)
@@ -43,6 +44,21 @@ enum CredentialCleanup {
     static func removesAtLaunch(configurationCount: Int, itemTag: String?, ownTag: String?) -> Bool {
         guard configurationCount == 0, let ownTag, !ownTag.isEmpty else { return false }
         return itemTag == ownTag
+    }
+
+    /// 删除配置: an item goes when it carries this app's tag, or no tag at all (saved by a build
+    /// before tags, so nothing tells whose it is; deleting it is what the user asked for). An item
+    /// that another copy of Cuven Solomon tagged stays: that copy's configuration still refers to it.
+    static func removesOnDelete(itemTag: String?, ownTag: String?) -> Bool {
+        guard let itemTag, !itemTag.isEmpty else { return true }
+        return itemTag == ownTag
+    }
+
+    /// At launch, after a 删除配置 whose keychain step failed (`pendingWipe`): with no configuration
+    /// of this app left, the 删除配置 rule applies again, so untagged items go too.
+    static func removesAtLaunch(configurationCount: Int, itemTag: String?, ownTag: String?, pendingWipe: Bool) -> Bool {
+        if configurationCount == 0, pendingWipe { return removesOnDelete(itemTag: itemTag, ownTag: ownTag) }
+        return removesAtLaunch(configurationCount: configurationCount, itemTag: itemTag, ownTag: ownTag)
     }
 
     /// After duplicate configurations were removed: the credential references they held that no

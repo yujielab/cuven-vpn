@@ -116,6 +116,28 @@ enum ExemptionDelivery {
         return connected ? .notice : .retryWhenConnected
     }
 
+    /// Whether a change from `previous` to `next` can change what a running tunnel does: rules are
+    /// in effect before or after it, and exemptions are allowed at all (`allowed` is false in
+    /// 高安全模式, where rules are dormant). A change that cannot is never worth a notice.
+    static func affectsTunnel(from previous: ExemptionSettings, to next: ExemptionSettings, allowed: Bool) -> Bool {
+        allowed && (previous.active || next.active)
+    }
+
+    /// The 例外规则 footer while changes cannot reach the extension live.
+    enum Footer: Equatable, Sendable {
+        /// Live delivery works, or nothing runs that a change could affect.
+        case live
+        /// 始终开启: removing or narrowing a rule restarts the tunnel; other changes wait.
+        case restartOnNarrowing
+        /// Without 始终开启 every change waits for the next connection.
+        case nextConnection
+    }
+
+    static func footer(liveUnavailable: Bool, tunnelRunning: Bool, rulesInEffect: Bool, alwaysOn: Bool) -> Footer {
+        guard liveUnavailable, tunnelRunning, rulesInEffect else { return .live }
+        return alwaysOn ? .restartOnNarrowing : .nextConnection
+    }
+
     /// `next` lets less traffic leave directly than `previous`: the switch went off while rules
     /// were in effect, or some name an old rule covered is covered by no new rule (a rule removed,
     /// narrowed or replaced). Adding rules and turning the switch on never narrow.

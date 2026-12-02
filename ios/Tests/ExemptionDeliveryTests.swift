@@ -67,4 +67,31 @@ final class ExemptionDeliveryTests: XCTestCase {
         XCTAssertEqual(fallback(false, true, false), .retryWhenConnected)
         XCTAssertEqual(fallback(true, false, false), .retryWhenConnected)
     }
+
+    func testWhatAffectsTheRunningTunnel() {
+        func affects(_ previous: ExemptionSettings, _ next: ExemptionSettings, allowed: Bool = true) -> Bool {
+            ExemptionDelivery.affectsTunnel(from: previous, to: next, allowed: allowed)
+        }
+        XCTAssertTrue(affects(settings([bank]), settings([])))
+        XCTAssertTrue(affects(settings([]), settings([bank])))
+        XCTAssertTrue(affects(settings([bank]), settings([bank], enabled: false)))
+        // With the switch off before and after, rules are edited but nothing runs with them.
+        XCTAssertFalse(affects(settings([bank], enabled: false), settings([shop], enabled: false)))
+        XCTAssertFalse(affects(settings([]), settings([], enabled: false)))
+        // In 高安全模式 rules are dormant whatever they say.
+        XCTAssertFalse(affects(settings([bank]), settings([]), allowed: false))
+    }
+
+    func testRulesFooter() {
+        func footer(_ unavailable: Bool, _ running: Bool, _ inEffect: Bool, _ alwaysOn: Bool) -> ExemptionDelivery.Footer {
+            ExemptionDelivery.footer(liveUnavailable: unavailable, tunnelRunning: running, rulesInEffect: inEffect,
+                                     alwaysOn: alwaysOn)
+        }
+        XCTAssertEqual(footer(false, true, true, true), .live)
+        // Nothing runs, or nothing a change could alter: the ordinary text.
+        XCTAssertEqual(footer(true, false, true, true), .live)
+        XCTAssertEqual(footer(true, true, false, true), .live)
+        XCTAssertEqual(footer(true, true, true, true), .restartOnNarrowing)
+        XCTAssertEqual(footer(true, true, true, false), .nextConnection)
+    }
 }

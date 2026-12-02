@@ -357,6 +357,51 @@ final class DiagnosticsTests: XCTestCase {
 
     // MARK: Credential cleanup (RESEARCH7-ipc-code §6.2, RESEARCH7-ipc-verdict §6 item 3)
 
+    func testDeleteKeepsOnlyAnotherCopysCredentials() {
+        func removes(_ item: String?, _ own: String?) -> Bool {
+            CredentialCleanup.removesOnDelete(itemTag: item, ownTag: own)
+        }
+        XCTAssertTrue(removes("dev.cuven.vpn", "dev.cuven.vpn"))
+        // Saved before tags: nobody can tell whose, and the user asked for the keys to go.
+        XCTAssertTrue(removes(nil, "dev.cuven.vpn"))
+        XCTAssertTrue(removes("", "dev.cuven.vpn"))
+        // Another copy's configuration, which this app cannot see, still refers to it.
+        XCTAssertFalse(removes("com.other.app", "dev.cuven.vpn"))
+    }
+
+    func testLaunchFinishesAFailedDelete() {
+        func removes(_ count: Int, _ item: String?, pending: Bool) -> Bool {
+            CredentialCleanup.removesAtLaunch(configurationCount: count, itemTag: item, ownTag: "dev.cuven.vpn",
+                                              pendingWipe: pending)
+        }
+        XCTAssertTrue(removes(0, nil, pending: true))
+        XCTAssertTrue(removes(0, "dev.cuven.vpn", pending: true))
+        XCTAssertFalse(removes(0, "com.other.app", pending: true))
+        // A configuration exists again (scanned after the failed delete): back to the launch rule.
+        XCTAssertFalse(removes(1, nil, pending: true))
+        XCTAssertFalse(removes(0, nil, pending: false))
+    }
+
+    func testRevisionRowsWithoutATunnel() {
+        func revisionRows(_ revisions: DiagnosticsFacts.Revisions) -> [DiagnosticsDocument.Row] {
+            var base = facts()
+            base.revisions = revisions
+            return DiagnosticsDocument.make(base).sections.flatMap(\.rows).filter { ["通知设置版本", "例外规则版本"].contains($0.key) }
+        }
+        // VPN off: no extension can confirm anything, so no warning when the saved configuration holds them.
+        let off = revisionRows(.init(notifyAcknowledged: 0, notifyCurrent: 7, exemptionsAcknowledged: 0,
+                                     exemptionsCurrent: 3, tunnelConnected: false, notifySaved: 7, exemptionsSaved: 3))
+        XCTAssertEqual(off.count, 2)
+        XCTAssertTrue(off.allSatisfy { $0.mark == nil && $0.value.contains("已写入配置") })
+        let unsaved = revisionRows(.init(notifyAcknowledged: 0, notifyCurrent: 7, exemptionsAcknowledged: 0,
+                                         exemptionsCurrent: 3, tunnelConnected: false, notifySaved: 7, exemptionsSaved: 2))
+        XCTAssertEqual(unsaved.filter { $0.mark == .warn }.count, 1)
+        // Connected and not acknowledged: the warning stays.
+        let connected = revisionRows(.init(notifyAcknowledged: 0, notifyCurrent: 7, exemptionsAcknowledged: 3,
+                                           exemptionsCurrent: 3))
+        XCTAssertEqual(connected.map(\.mark), [.warn, .pass])
+    }
+
     func testLaunchCleanupKeepsAnotherCopysCredentials() {
         func removes(_ count: Int, _ item: String?, _ own: String?) -> Bool {
             CredentialCleanup.removesAtLaunch(configurationCount: count, itemTag: item, ownTag: own)

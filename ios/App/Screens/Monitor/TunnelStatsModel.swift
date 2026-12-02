@@ -82,6 +82,11 @@ final class TunnelStatsModel {
         switch StatsReply.classify(outcome) {
         case .snapshot(let snapshot):
             accept(snapshot)
+            // A ready session names the protocol it uses, which settles an unanswered
+            // active-transport question (VPNController.queryActiveTransport).
+            if snapshot.phase == TunnelStatsSnapshot.Phase.connected.rawValue, let transport = snapshot.transportValue {
+                vpn.noteActiveTransport(transport)
+            }
             return true
         case .failure(let failure):
             let refined = await refine(failure, vpn: vpn)

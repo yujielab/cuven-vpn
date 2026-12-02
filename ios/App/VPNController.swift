@@ -86,6 +86,9 @@ final class VPNController: ObservableObject {
     @Published private(set) var syncingExemptions = false
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
+    /// Set when 删除配置 removed the configurations but not every key; the next launch without a
+    /// configuration finishes the job.
+    private static let pendingCredentialWipeKey = "PendingCredentialWipe"
     private static let connectionLostMessage = "VPN 连接已中断。请检查服务器是否在线，或重新扫描二维码。"
 
     private var manager: NETunnelProviderManager?
@@ -268,8 +271,16 @@ final class VPNController: ObservableObject {
                 // (RESEARCH7-ipc-code §6.2, RESEARCH7-ipc-verdict §6 item 3).
                 let count = managers.count
                 let ownTag = KeychainCredential.ownerTag
-                try? KeychainCredential.removeItems { tag in
-                    CredentialCleanup.removesAtLaunch(configurationCount: count, itemTag: tag, ownTag: ownTag)
+                let pendingWipe = UserDefaults.standard.bool(forKey: Self.pendingCredentialWipeKey)
+                do {
+                    try KeychainCredential.removeItems { tag in
+                        CredentialCleanup.removesAtLaunch(
+                            configurationCount: count, itemTag: tag, ownTag: ownTag, pendingWipe: pendingWipe
+                        )
+                    }
+                    if pendingWipe { UserDefaults.standard.removeObject(forKey: Self.pendingCredentialWipeKey) }
+                } catch {
+                    // Tried again at the next launch.
                 }
             }
             if let configuration = existing?.protocolConfiguration as? NETunnelProviderProtocol,
@@ -415,19 +426,40 @@ final class VPNController: ObservableObject {
     /// Asks the running extension which protocol it uses. The outcome goes to 诊断 like every
     /// provider message; without an answer, and with automatic fallback saved, the protocol is
     /// unknown rather than assumed to be the primary's.
+    ///
+    /// The extension also answers nil on purpose while its session is not ready, which with
+    /// 例外网络 rules can last through a reconnect that iOS still reports as connected. So the
+    /// question is asked again a few times before the protocol counts as unknown, and a 监控
+    /// snapshot that names it settles it too (`noteActiveTransport`).
     private func queryActiveTransport() {
         guard let session = manager?.connection as? NETunnelProviderSession else { return }
         let message = Data(AppMessageRoute.activeTransportName.utf8)
         Task { [weak self] in
             guard let self else { return }
-            let outcome = await providerRequest(message, timeout: .seconds(2)) { [weak self] late in
-                Task { @MainActor in self?.applyActiveTransport(late, session: session) }
+            for attempt in 0..<Self.activeTransportAttempts {
+                if attempt > 0 {
+                    try? await Task.sleep(for: Self.activeTransportRetryDelay)
+                }
+                guard status == .connected, manager?.connection === session, activeTransport == nil else { return }
+                let outcome = await providerRequest(message, timeout: .seconds(2)) { [weak self] late in
+                    Task { @MainActor in self?.applyActiveTransport(late, session: session) }
+                }
+                if applyActiveTransport(outcome.data, session: session) { return }
             }
-            if !applyActiveTransport(outcome.data, session: session),
-               status == .connected, manager?.connection === session, activeTransport == nil {
+            if status == .connected, manager?.connection === session, activeTransport == nil {
                 activeTransportUnknown = savedAutomaticFallback && enrollments.count > 1
             }
         }
+    }
+
+    private static let activeTransportAttempts = 3
+    private static let activeTransportRetryDelay: Duration = .seconds(3)
+
+    /// A 监控 snapshot of the connected session names the protocol in use.
+    func noteActiveTransport(_ transport: VPNTransport) {
+        guard status == .connected else { return }
+        activeTransport = transport
+        activeTransportUnknown = false
     }
 
     /// Shows the transport `reply` names, if it still belongs to the connected session.
@@ -837,9 +869,11 @@ final class VPNController: ObservableObject {
         busy = true
         error = nil
         defer { busy = false }
+        var references: [Data] = []
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             for candidate in managers where Self.isCuven(candidate) {
+                references += Self.credentialReferences(of: candidate)
                 try await candidate.removeFromPreferences()
             }
         } catch {
@@ -848,11 +882,18 @@ final class VPNController: ObservableObject {
             return
         }
         var failure: String?
+        // The items these configurations referred to, then every other item of this app or
+        // without an owner. Items another copy of Cuven Solomon tagged stay: its configuration,
+        // which this app cannot see, still refers to them.
+        for reference in references { KeychainCredential.remove(reference: reference) }
+        let ownTag = KeychainCredential.ownerTag
         do {
-            try KeychainCredential.removeAll()
+            try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }
+            UserDefaults.standard.removeObject(forKey: Self.pendingCredentialWipeKey)
         } catch {
-            // Cuven retries on the next launch, because no configuration refers to the items any more.
-            failure = "系统 VPN 配置已删除，但钥匙串中的密钥未能删除。\(error.localizedDescription)"
+            // No configuration refers to the items any more; the next launch tries again.
+            UserDefaults.standard.set(true, forKey: Self.pendingCredentialWipeKey)
+            failure = "系统 VPN 配置已删除，但钥匙串中的密钥未能删除，下次打开应用时会再试。\(error.localizedDescription)"
         }
         do {
             // The keys this device made for multi-device codes. A later scan takes a new slot.
@@ -1633,15 +1674,18 @@ extension VPNController {
         ExemptionSettingsStore().save(next)
         // Rules do nothing where exemptions are not allowed (high security mode), so nothing narrows there.
         let narrows = exemptionsAllowed && ExemptionDelivery.narrows(from: previous, to: next)
-        await deliverExemptions(next, narrows: narrows, restartsTunnel: restartsTunnel)
+        let affects = ExemptionDelivery.affectsTunnel(from: previous, to: next, allowed: exemptionsAllowed)
+        await deliverExemptions(next, narrows: narrows, affects: affects, restartsTunnel: restartsTunnel)
     }
 
     /// Gets `settings` to the extension: live while the tunnel runs, otherwise into the saved
     /// configuration (which is only written while the tunnel is down). When the live message fails,
     /// a change that lets less traffic leave directly is applied by writing the configuration and
     /// restarting an always-on tunnel; otherwise the pages say it applies at the next connection.
-    /// `restartsTunnel` (the 例外网络 switch): the tunnel restarts in any case.
-    private func deliverExemptions(_ settings: ExemptionSettings, narrows: Bool, restartsTunnel: Bool) async {
+    /// `restartsTunnel` (the 例外网络 switch): the tunnel restarts in any case. `affects`: the
+    /// change can alter what the running tunnel does (`ExemptionDelivery.affectsTunnel`); only then
+    /// is a failed delivery worth a notice.
+    private func deliverExemptions(_ settings: ExemptionSettings, narrows: Bool, affects: Bool, restartsTunnel: Bool) async {
         exemptionsUpdating = true
         defer { exemptionsUpdating = false }
         guard tunnelRunning, let manager else {
@@ -1649,10 +1693,10 @@ extension VPNController {
             return
         }
         if restartsTunnel {
-            await applyExemptionsByRestart(settings, manager: manager)
+            await applyExemptionsByRestart(settings, manager: manager, affects: affects)
             return
         }
-        let connected = status == .connected
+        let connectedAtSend = status == .connected
         if let applied = await sendExemptions(settings), applied >= settings.revision {
             return
         }
@@ -1661,13 +1705,19 @@ extension VPNController {
             await syncExemptionsIfNeeded()
             return
         }
-        switch ExemptionDelivery.fallback(narrows: narrows, alwaysOn: savedAlwaysOn, connected: connected) {
+        // The status after the send decides: if it became connected meanwhile, the resend that
+        // `.connected` triggers returned at once because this send was still in flight.
+        switch ExemptionDelivery.fallback(narrows: narrows, alwaysOn: savedAlwaysOn, connected: status == .connected) {
         case .restart where !busy && !applyingSettings:
-            await applyExemptionsByRestart(settings, manager: manager)
+            await applyExemptionsByRestart(settings, manager: manager, affects: affects)
+        case .notice where !connectedAtSend:
+            // Sets the notice itself if this attempt fails too. A change the running tunnel
+            // cannot notice waits quietly for the next connection.
+            if affects { await resendExemptionsIfNeeded() }
         case .restart, .notice:
             // With .restart here another save or restart is under way, and the configuration it
             // writes may predate this change; `restartTunnel` clears the notice if it does not.
-            exemptionsDeliveryDeferred = true
+            if affects { exemptionsDeliveryDeferred = true }
         case .retryWhenConnected:
             // `resendExemptionsIfNeeded` runs when the status becomes connected.
             break
@@ -1677,18 +1727,30 @@ extension VPNController {
     /// Writes `settings` into the saved configuration while the (always-on) tunnel runs, then
     /// restarts the tunnel, which reads them when it starts. If neither the configuration nor the
     /// extension's own cache could take them, nothing restarts and the pages say so.
-    private func applyExemptionsByRestart(_ settings: ExemptionSettings, manager: NETunnelProviderManager) async {
+    /// The restart keeps traffic blocked only because 始终开启 keeps on-demand on; if iOS paused it
+    /// (始终开启已暂停), the same save turns it back on first, as every other restart does.
+    /// `busy` holds for the whole restart, so no other save, stop or start interleaves with it.
+    private func applyExemptionsByRestart(_ settings: ExemptionSettings, manager: NETunnelProviderManager, affects: Bool) async {
+        guard !busy else {
+            // Another save is under way; its configuration may predate this change.
+            if affects { exemptionsDeliveryDeferred = true }
+            return
+        }
+        busy = true
+        defer { busy = false }
         // A save itself might make iOS stop the running tunnel; that stop is not a lost connection.
         applyingSettings = true
         await announceStop()
-        var stored = await writeExemptions(settings, manager: manager)
+        let onDemand = savedProfile?.connectsOnDemand == true
+        var stored = await writeExemptions(settings, manager: manager, enablesOnDemand: onDemand)
         if !stored, let applied = await sendExemptions(settings), applied >= settings.revision {
             // The extension keeps what it receives in its cache, which it also reads when it starts.
             stored = true
         }
-        guard stored else {
+        guard stored, onDemand, manager.isOnDemandEnabled else {
+            // Without on-demand on, a restart would let traffic out while the tunnel is down.
             applyingSettings = false
-            exemptionsDeliveryDeferred = true
+            if affects { exemptionsDeliveryDeferred = true }
             return
         }
         await restartTunnel(manager)
@@ -1706,7 +1768,7 @@ extension VPNController {
         let current = exemptions
         guard exemptionSendsInFlight == 0, current.revision > 0, status == .connected,
               current.revision > extensionExemptionsRevision else { return }
-        if await sendExemptions(current) == nil, status == .connected,
+        if await sendExemptions(current) == nil, status == .connected, exemptionsAllowed,
            current.revision > providerExemptionsRevision, exemptions.revision == current.revision {
             exemptionsDeliveryDeferred = true
         }
@@ -1735,17 +1797,26 @@ extension VPNController {
         syncingExemptions = true
         defer { syncingExemptions = false }
         guard await writeExemptions(current, manager: manager) else { return }
-        // The next connection starts from them.
-        if exemptions.revision == current.revision { exemptionsDeliveryDeferred = false }
         refreshStatus()
-        if tunnelRunning {
-            await sendExemptions(current)
+        guard tunnelRunning else {
+            // The next connection starts from them.
+            if exemptions.revision == current.revision { exemptionsDeliveryDeferred = false }
+            return
+        }
+        // On-demand started the tunnel while the save was in flight, possibly from the older
+        // configuration. Only the extension's acknowledgement shows it has the current rules.
+        if let applied = await sendExemptions(current), applied >= current.revision { return }
+        if exemptionsAllowed, exemptions.revision == current.revision {
+            exemptionsDeliveryDeferred = true
         }
     }
 
-    /// Writes `current` into the saved configuration; only that key changes. Returns whether it
-    /// was saved. The caller decides whether the tunnel may run meanwhile.
-    private func writeExemptions(_ current: ExemptionSettings, manager: NETunnelProviderManager) async -> Bool {
+    /// Writes `current` into the saved configuration; only that key changes, and on-demand when
+    /// `enablesOnDemand` (ending a pause iOS made). Returns whether it was saved. The caller decides
+    /// whether the tunnel may run meanwhile.
+    private func writeExemptions(
+        _ current: ExemptionSettings, manager: NETunnelProviderManager, enablesOnDemand: Bool = false
+    ) async -> Bool {
         do {
             try await manager.loadFromPreferences()
         } catch {
@@ -1758,12 +1829,16 @@ extension VPNController {
         values[TunnelConfiguration.exemptionsKey] = current.encoded()
         configuration.providerConfiguration = values
         manager.protocolConfiguration = configuration
+        let onDemandBefore = manager.isOnDemandEnabled
+        if enablesOnDemand { manager.isOnDemandEnabled = true }
         do {
             try await manager.saveToPreferences()
             providerExemptionsRevision = current.revision
+            if enablesOnDemand { autoConnectPaused = false }
         } catch {
             configuration.providerConfiguration = previous
             manager.protocolConfiguration = configuration
+            manager.isOnDemandEnabled = onDemandBefore
             return false
         }
         // Read back before the status and any send (RESEARCH7-ipc-code §6.4).
@@ -1779,7 +1854,9 @@ extension VPNController {
     var acknowledgedRevisions: DiagnosticsFacts.Revisions {
         DiagnosticsFacts.Revisions(
             notifyAcknowledged: extensionPreferencesRevision, notifyCurrent: notificationPreferences.revision,
-            exemptionsAcknowledged: extensionExemptionsRevision, exemptionsCurrent: exemptions.revision
+            exemptionsAcknowledged: extensionExemptionsRevision, exemptionsCurrent: exemptions.revision,
+            tunnelConnected: status == .connected,
+            notifySaved: providerNotificationsRevision, exemptionsSaved: providerExemptionsRevision
         )
     }
 
