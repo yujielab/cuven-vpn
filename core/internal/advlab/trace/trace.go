@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 )
 
@@ -53,16 +54,18 @@ const (
 
 // Meta describes a trace.
 type Meta struct {
-	// Name identifies the trace in its set, such as "h3-browse/0007".
+	// Name identifies the trace in its set, such as "h3-browse/0007": lowercase letters, digits, '-', '.' and
+	// '/' only (namePattern), so it cannot hold a site, an address or a person.
 	Name string `json:"name"`
-	// Label is the class a classifier should learn ("cuven-h3", "chrome-h3", ...).
+	// Label is the class a classifier should learn ("cuven-h3", "chrome-h3", ...), with Name's alphabet.
 	Label  string `json:"label"`
 	Source Source `json:"source"`
 	// Seed is the generator's or the emulator's seed, when there was one.
 	Seed uint64 `json:"seed,omitempty"`
 	// License names the licence of a dataset trace; required for SourceDataset.
 	License string `json:"license,omitempty"`
-	// Notes is free text about how the trace was made (never about a person).
+	// Notes and License are the only free text, at most maxNotes bytes each: how the trace was made, never
+	// about a person, a site visited or an address. Reviewers check them before a trace is committed.
 	Notes string `json:"notes,omitempty"`
 }
 
@@ -86,6 +89,11 @@ type Trace struct {
 // MaxSize bounds a record's wire size: the largest IP packet or TLS record.
 const MaxSize = 65535
 
+// namePattern is the alphabet of names and labels; maxNotes bounds the free text.
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}(/[a-z0-9.-]{1,64}){0,3}$`)
+
+const maxNotes = 200
+
 // Validate checks the schema's rules: a name, a known source (a licence for a dataset), times from zero and not
 // decreasing, known directions and classes, and sizes from 1 to MaxSize.
 func (t *Trace) Validate() error {
@@ -98,8 +106,11 @@ func (t *Trace) Validate() error {
 	default:
 		return fmt.Errorf("trace: unknown source %q", t.Meta.Source)
 	}
-	if t.Meta.Name == "" {
-		return errors.New("trace: no name")
+	if !namePattern.MatchString(t.Meta.Name) || (t.Meta.Label != "" && !namePattern.MatchString(t.Meta.Label)) {
+		return fmt.Errorf("trace: name %q or label %q outside [a-z0-9./-]", t.Meta.Name, t.Meta.Label)
+	}
+	if len(t.Meta.Notes) > maxNotes || len(t.Meta.License) > maxNotes {
+		return errors.New("trace: notes or licence too long")
 	}
 	var last time.Duration
 	for i, r := range t.Records {
@@ -173,14 +184,14 @@ func Read(r io.Reader) (*Trace, error) {
 		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.DisallowUnknownFields()
 		if first {
-			if err := dec.Decode(&t.Meta); err != nil {
+			if err := decodeOne(dec, &t.Meta); err != nil {
 				return nil, fmt.Errorf("trace: meta: %w", err)
 			}
 			first = false
 			continue
 		}
 		var rec Record
-		if err := dec.Decode(&rec); err != nil {
+		if err := decodeOne(dec, &rec); err != nil {
 			return nil, fmt.Errorf("trace: record %d: %w", len(t.Records), err)
 		}
 		t.Records = append(t.Records, rec)
@@ -192,6 +203,18 @@ func Read(r io.Reader) (*Trace, error) {
 		return nil, errors.New("trace: empty")
 	}
 	return t, t.Validate()
+}
+
+// decodeOne decodes exactly one JSON value from a line: trailing data (a second object smuggling an address or a
+// payload) is refused.
+func decodeOne(dec *json.Decoder, v any) error {
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data on the line")
+	}
+	return nil
 }
 
 // Normalize returns a copy of records shifted so the first is at zero and sorted stably by time, for recorders

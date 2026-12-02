@@ -348,10 +348,17 @@ var Battery = map[string]func() Model{
 	"stumps":   func() Model { return &Stumps{} },
 }
 
-// Best cross-validates every model of Battery and returns the result with the highest AUC and its model's name.
+// Best cross-validates every model of Battery (in name order) and returns the result with the highest AUC and its
+// model's name. Taking the maximum on the same out-of-fold scores is the adversary's view and is optimistic by a
+// little (about +0.01 to +0.02 under the null with two models); the interval does not include that.
 func Best(samples []Sample, folds, boot int, seed uint64) (string, Result, error) {
 	bestName, best := "", Result{AUC: -1}
-	for _, name := range []string{"logistic", "stumps"} {
+	names := make([]string, 0, len(Battery))
+	for name := range Battery {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
 		r, err := CrossValidate(samples, Battery[name], folds, boot, seed)
 		if err != nil {
 			return "", Result{}, err

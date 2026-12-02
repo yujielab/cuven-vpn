@@ -25,7 +25,7 @@ func TestCompare(t *testing.T) {
 	}{
 		"noise":     {card(Row{ID: "a", Better: Lower, Threshold: 0.6, Margin: 0.02, Value: 0.565}, base.Rows[1], base.Rows[2]), nil},
 		"worse":     {card(Row{ID: "a", Better: Lower, Threshold: 0.6, Margin: 0.02, Value: 0.58}, base.Rows[1], base.Rows[2]), []string{"a"}},
-		"threshold": {card(base.Rows[0], Row{ID: "b", Better: Higher, Threshold: 0.95, Margin: 0.1, Value: 0.9}, base.Rows[2]), []string{"b"}},
+		"threshold": {card(base.Rows[0], Row{ID: "b", Better: Higher, Threshold: 0.95, Margin: 0.1, Value: 0.9}, base.Rows[2]), []string{"b", "b"}},
 		"missing":   {card(base.Rows[0], base.Rows[1]), []string{"c"}},
 		"ungated":   {card(base.Rows[0], base.Rows[1], Row{ID: "c", Better: Lower, NoGate: true, Value: 11}), []string{"c"}},
 		"new row":   {card(base.Rows[0], base.Rows[1], base.Rows[2], Row{ID: "d", Better: Higher, Threshold: 1, Value: 0}), []string{"d"}},

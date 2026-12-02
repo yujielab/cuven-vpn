@@ -4,6 +4,7 @@ package classify
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
@@ -73,6 +74,49 @@ func TestOracleOfTheOracle(t *testing.T) {
 		}
 		if diff.AUC < 0.99 {
 			t.Fatalf("browse vs %s: best AUC %.3f (%s)", other, diff.AUC, name)
+		}
+	}
+}
+
+// TestStumpsBruteForce: one AdaBoost round picks the stump with the least weighted error, checked against brute
+// force over every threshold and both signs.
+func TestStumpsBruteForce(t *testing.T) {
+	rng := rand.New(rand.NewPCG(5, 6))
+	for range 200 {
+		var samples []Sample
+		for range 30 {
+			samples = append(samples, Sample{X: []float64{float64(rng.IntN(8)), float64(rng.IntN(8))}, Y: rng.IntN(2)})
+		}
+		m := &Stumps{Rounds: 1}
+		if err := m.Fit(samples, 0); err != nil {
+			t.Fatal(err)
+		}
+		errOf := func(vote func([]float64) float64) int {
+			e := 0
+			for _, s := range samples {
+				if (vote(s.X) > 0) != (s.Y == 1) {
+					e++
+				}
+			}
+			return e
+		}
+		best := len(samples)
+		for f := range 2 {
+			for th := -1.0; th <= 8; th += 0.5 {
+				for _, sign := range []float64{1, -1} {
+					st := stump{feature: f, threshold: th, sign: sign}
+					best = min(best, errOf(st.vote))
+				}
+			}
+		}
+		if len(m.stumps) == 0 {
+			if best*2 < len(samples) {
+				t.Fatal("no stump although one beats chance")
+			}
+			continue
+		}
+		if got := errOf(m.stumps[0].vote); got != best {
+			t.Fatalf("stump error %d, brute force %d", got, best)
 		}
 	}
 }

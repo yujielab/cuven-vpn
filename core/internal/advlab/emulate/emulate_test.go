@@ -194,3 +194,57 @@ func TestPacketConn(t *testing.T) {
 		t.Fatal("a datagram crossed the blackout")
 	}
 }
+
+// TestPolicersChargeOnlyWhatPasses: a packet a later policer drops costs the earlier ones nothing; a zero burst
+// gets the default; a shared epoch aligns blackouts.
+func TestPolicersChargeOnlyWhatPasses(t *testing.T) {
+	f := flow(1, 443, "198.51.100.1")
+	l := NewLink(Config{Policers: []Policer{{Bps: 8, Burst: 1000}, {Bps: 8, Burst: 100}}}, 1)
+	if _, r := l.Process(t0, Packet{Size: 500, Flow: f}); r != DroppedPolicer {
+		t.Fatal("second policer did not drop")
+	}
+	if _, r := l.Process(t0, Packet{Size: 100, Flow: f}); r != Delivered {
+		t.Fatal("the dropped packet was charged to the first policer")
+	}
+	if _, r := NewLink(Config{Policers: []Policer{{Bps: 1e9}}}, 1).Process(t0, Packet{Size: 1200, Flow: f}); r != Delivered {
+		t.Fatal("zero burst drops everything")
+	}
+	epoch := t0
+	cfg := Config{Epoch: epoch, Blackouts: []Window{{From: 0, To: time.Second}}}
+	if _, r := NewLink(cfg, 1).Process(t0.Add(500*time.Millisecond), Packet{Size: 1, Flow: f}); r != DroppedBlackout {
+		t.Fatal("blackout not measured from the epoch")
+	}
+}
+
+// TestPacketConnOrder: datagrams arrive in the order the link releases them.
+func TestPacketConnOrder(t *testing.T) {
+	a, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+	b, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+	defer b.Close()
+	conn := &PacketConn{PacketConn: a, Link: NewLink(Config{Delay: 5 * time.Millisecond}, 1)}
+	const n = 2000
+	go func() {
+		for i := range n {
+			_, _ = conn.WriteTo([]byte{byte(i >> 8), byte(i)}, b.LocalAddr())
+		}
+	}()
+	buf := make([]byte, 4)
+	prev := -1
+	for range n {
+		_ = b.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, _, err := b.ReadFrom(buf); err != nil {
+			break
+		}
+		i := int(buf[0])<<8 | int(buf[1])
+		if i < prev {
+			t.Fatalf("datagram %d after %d", i, prev)
+		}
+		prev = i
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.WriteTo([]byte{1}, b.LocalAddr()); err != net.ErrClosed {
+		t.Fatalf("write after close: %v", err)
+	}
+}

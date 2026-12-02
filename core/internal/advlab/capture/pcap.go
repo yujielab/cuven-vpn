@@ -5,18 +5,23 @@ package capture
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
 )
 
-// ReadPcap reduces a classic libpcap capture (Ethernet, raw IP or Linux cooked link types; IPv4 and IPv6; UDP and
-// TCP) of a lab visit to one trace of the flows to serverPort: the side that sent a flow's first packet is the
-// client, flows are numbered in order of appearance, times become relative to the first kept packet. UDP payloads
-// are classified as QUIC by their header bits; TCP segments with payload are ClassTCP, without ClassTCPControl.
-// Addresses, ports other than as roles, and every payload byte are dropped here: the result can be committed.
+// ReadPcap reduces a classic libpcap capture (Ethernet, raw IP or Linux cooked link types; IPv4 and IPv6 with
+// hop-by-hop, routing and destination options headers; UDP and TCP) of a lab visit to one trace of the flows to
+// serverPort: the side that sent a flow's first packet is the client, flows are numbered in order of appearance
+// (at most 65536), times become relative to the first kept packet. A record's size is the transport payload in
+// bytes (the UDP payload, the TCP segment's data) like the recording connections' sizes; a TCP segment without
+// data is a ClassTCPControl record of size 1. UDP payloads are classified as QUIC by their header bits. IP
+// fragments are skipped (their ports are not reliably visible) and counted in the trace's notes. Addresses,
+// ports other than as roles, and every payload byte are dropped here: the result can be committed.
 func ReadPcap(r io.Reader, serverPort uint16, meta trace.Meta) (*trace.Trace, error) {
 	var hdr [24]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -47,6 +52,7 @@ func ReadPcap(r io.Reader, serverPort uint16, meta trace.Meta) (*trace.Trace, er
 	}{}
 	var start time.Time
 	var records []trace.Record
+	fragments := 0
 	var rec [16]byte
 	for {
 		if _, err := io.ReadFull(r, rec[:]); err == io.EOF {
@@ -73,6 +79,10 @@ func ReadPcap(r io.Reader, serverPort uint16, meta trace.Meta) (*trace.Trace, er
 			continue
 		}
 		p, ok := parseIP(ip)
+		if p.fragment {
+			fragments++
+			continue
+		}
 		if !ok || (p.src.Port() != serverPort && p.dst.Port() != serverPort) {
 			continue
 		}
@@ -83,6 +93,9 @@ func ReadPcap(r io.Reader, serverPort uint16, meta trace.Meta) (*trace.Trace, er
 		key := flowKey{p.proto, a, b}
 		f, seen := flows[key]
 		if !seen {
+			if len(flows) > 0xffff {
+				return nil, errors.New("capture: more than 65536 flows")
+			}
 			f.client, f.id = p.src, uint16(len(flows))
 			flows[key] = f
 		}
@@ -99,7 +112,7 @@ func ReadPcap(r io.Reader, serverPort uint16, meta trace.Meta) (*trace.Trace, er
 		case p.proto == 17:
 			class = classifyDatagram(p.first)
 		case p.payload == 0:
-			class, size = trace.ClassTCPControl, p.total
+			class, size = trace.ClassTCPControl, 1
 		}
 		if size <= 0 {
 			continue
@@ -108,10 +121,14 @@ func ReadPcap(r io.Reader, serverPort uint16, meta trace.Meta) (*trace.Trace, er
 			Class: class, Flow: f.id})
 	}
 	t := &trace.Trace{Meta: meta, Records: trace.Normalize(records)}
+	if fragments > 0 {
+		t.Meta.Notes = strings.TrimSpace(fmt.Sprintf("%s skipped-ip-fragments=%d", t.Meta.Notes, fragments))
+	}
 	return t, t.Validate()
 }
 
 type packet struct {
+	fragment       bool
 	proto          uint8
 	src, dst       netip.AddrPort
 	payload, total int
@@ -137,7 +154,8 @@ func linkPayload(link uint32, d []byte) ([]byte, bool) {
 		if len(d) < 16 {
 			return nil, false
 		}
-		return d[16:], true
+		proto := binary.BigEndian.Uint16(d[14:16])
+		return d[16:], proto == 0x0800 || proto == 0x86dd
 	}
 	return nil, false
 }
@@ -153,6 +171,10 @@ func parseIP(d []byte) (packet, bool) {
 		if ihl < 20 || len(d) < ihl || total < ihl {
 			return p, false
 		}
+		if flags := binary.BigEndian.Uint16(d[6:8]); flags&0x1fff != 0 || flags&0x2000 != 0 {
+			p.fragment = true
+			return p, false
+		}
 		p.proto, p.total = d[9], total
 		src, dst = netip.AddrFrom4([4]byte(d[12:16])), netip.AddrFrom4([4]byte(d[16:20]))
 		l4 = d[ihl:min(total, len(d))]
@@ -163,6 +185,21 @@ func parseIP(d []byte) (packet, bool) {
 		src, dst = netip.AddrFrom16([16]byte(d[8:24])), netip.AddrFrom16([16]byte(d[24:40]))
 		l4 = d[40:min(40+plen, len(d))]
 		p.payload = plen
+		// Extension headers: hop-by-hop (0), routing (43), destination options (60); a fragment (44) is skipped.
+		for p.proto == 0 || p.proto == 43 || p.proto == 60 || p.proto == 44 {
+			if p.proto == 44 {
+				p.fragment = true
+				return p, false
+			}
+			if len(l4) < 8 {
+				return p, false
+			}
+			n := 8 + int(l4[1])*8
+			if len(l4) < n {
+				return p, false
+			}
+			p.proto, l4, p.payload = l4[0], l4[n:], p.payload-n
+		}
 	default:
 		return p, false
 	}

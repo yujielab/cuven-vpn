@@ -35,6 +35,10 @@ func TestPrivacyByConstruction(t *testing.T) {
 	meta := `{"name":"x","label":"l","source":"lab"}` + "\n"
 	for _, text := range []string{
 		meta + `{"t":0,"d":1,"s":10,"addr":"192.0.2.1"}`,
+		meta + `{"t":0,"d":1,"s":100} {"addr":"203.0.113.9:51234","payload":"R0VUIC8="}`,
+		`{"name":"x","label":"l","source":"lab"} {"sni":"example.com"}` + "\n" + `{"t":0,"d":1,"s":10}`,
+		`{"name":"visit to alice-home.example from 203.0.113.9","label":"l","source":"lab"}` + "\n" + `{"t":0,"d":1,"s":10}`,
+		`{"name":"x","label":"l","source":"lab","notes":"` + strings.Repeat("n", 201) + `"}` + "\n" + `{"t":0,"d":1,"s":10}`,
 		`{"name":"x","label":"l","source":"lab","sni":"example.com"}` + "\n" + `{"t":0,"d":1,"s":10}`,
 		meta + `{"t":0,"d":1,"s":10,"payload":"AAAA"}`,
 		meta + `{"t":5,"d":1,"s":10}`,

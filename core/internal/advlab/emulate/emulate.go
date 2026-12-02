@@ -78,7 +78,8 @@ const (
 	ScopeClient               // per client address (nothing a client does escapes it)
 )
 
-// Policer drops what a token bucket of Bps bits per second and Burst bytes cannot pay for.
+// Policer drops what a token bucket of Bps bits per second and Burst bytes cannot pay for. A zero Burst selects
+// defaultBurst (a token bucket with no room for one packet would drop everything at any rate).
 type Policer struct {
 	Scope Scope
 	Match Match
@@ -103,15 +104,19 @@ type Config struct {
 	// QueueBytes is the drop-tail queue; 0 selects one bandwidth-delay product, at least 64 KiB.
 	QueueBytes int
 	Delay      time.Duration
-	// Jitter adds a uniform delay in [0, Jitter) to each packet, without reordering.
+	// Jitter draws a delay in [0, Jitter) per packet; arrivals never reorder, so a packet that would overtake the
+	// one in front arrives with it instead. Packets closer together than Jitter therefore see the running maximum
+	// of their draws, not a uniform delay.
 	Jitter time.Duration
 	// Loss is a Bernoulli loss probability; GE, when set, replaces it.
 	Loss float64
 	GE   *GilbertElliott
 	// Policers apply in order; a packet must pass every one that matches it.
 	Policers []Policer
-	// Blackouts drop everything inside their windows.
+	// Blackouts drop everything inside their windows, measured from Epoch (or, if zero, from the link's first
+	// packet). Give both directions of a path the same Epoch so their windows coincide.
 	Blackouts []Window
+	Epoch     time.Time
 	// Block drops every packet it matches when BlockOn is set: an allow-list network that blocks UDP, or QUIC.
 	Block   Match
 	BlockOn bool
@@ -129,7 +134,8 @@ const (
 	DroppedQueue
 )
 
-// Stats counts one link's packets.
+// Stats counts one link's packets. Delivered and BytesDelivered count packets when the link admits them (their
+// arrival time is then fixed), not when they arrive.
 type Stats struct {
 	Sent, Delivered                                         uint64
 	Blackout, Blocked, Loss, Policer, Queue, BytesDelivered uint64
@@ -161,8 +167,17 @@ type Link struct {
 	stats   Stats
 }
 
+// defaultBurst is a policer's burst when Config leaves it zero: one full-size packet.
+const defaultBurst = 1500
+
 // NewLink returns a link with cfg and seed.
 func NewLink(cfg Config, seed uint64) *Link {
+	cfg.Policers = append([]Policer(nil), cfg.Policers...)
+	for i := range cfg.Policers {
+		if cfg.Policers[i].Burst <= 0 {
+			cfg.Policers[i].Burst = defaultBurst
+		}
+	}
 	if cfg.QueueBytes == 0 && cfg.RateBps > 0 {
 		bdp := int(cfg.RateBps / 8 * int64(2*cfg.Delay) / int64(time.Second))
 		cfg.QueueBytes = max(bdp, 64<<10)
@@ -195,6 +210,9 @@ func (l *Link) Process(now time.Time, p Packet) (time.Time, Reason) {
 	defer l.mu.Unlock()
 	if !l.started {
 		l.start, l.started = now, true
+		if !l.cfg.Epoch.IsZero() {
+			l.start = l.cfg.Epoch
+		}
 	}
 	l.stats.Sent++
 	since := now.Sub(l.start)
@@ -212,6 +230,9 @@ func (l *Link) Process(now time.Time, p Packet) (time.Time, Reason) {
 		l.stats.Loss++
 		return time.Time{}, DroppedLoss
 	}
+	// Every matching bucket is refilled and checked first; only a packet that passes them all pays any.
+	var charged [8]*bucket
+	pay := charged[:0]
 	for i, pol := range l.cfg.Policers {
 		if pol.Bps <= 0 || !pol.Match.matches(p) {
 			continue
@@ -222,12 +243,17 @@ func (l *Link) Process(now time.Time, p Packet) (time.Time, Reason) {
 			b = &bucket{tokens: float64(pol.Burst), at: now}
 			l.buckets[i][key] = b
 		}
-		b.tokens = min(float64(pol.Burst), b.tokens+now.Sub(b.at).Seconds()*float64(pol.Bps)/8)
-		b.at = now
+		if now.After(b.at) {
+			b.tokens = min(float64(pol.Burst), b.tokens+now.Sub(b.at).Seconds()*float64(pol.Bps)/8)
+			b.at = now
+		}
 		if b.tokens < float64(p.Size) {
 			l.stats.Policer++
 			return time.Time{}, DroppedPolicer
 		}
+		pay = append(pay, b)
+	}
+	for _, b := range pay {
 		b.tokens -= float64(p.Size)
 	}
 	depart := now

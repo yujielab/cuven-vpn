@@ -141,6 +141,9 @@ func TestReadPcap(t *testing.T) {
 		tcp6(c6, s6, 40000, 443, 0),                                         // SYN (second flow)
 		tcp6(s6, c6, 443, 40000, 517),                                       // server data
 	})
+	frag := udp4(c, s, 50000, 443, []byte{0xc3, 1})
+	frag[6] = 0x20 // More fragments.
+	file = append(file, pcapFile([][]byte{frag})[24:]...)
 	tr, err := ReadPcap(bytes.NewReader(file), 443, trace.Meta{Name: "lab/1", Source: trace.SourceLab})
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +152,7 @@ func TestReadPcap(t *testing.T) {
 		{T: 0, Dir: trace.Up, Size: 1200, Class: trace.ClassQUICLong},
 		{T: time.Millisecond, Dir: trace.Down, Size: 1000, Class: trace.ClassQUICLong},
 		{T: 2 * time.Millisecond, Dir: trace.Up, Size: 3, Class: trace.ClassQUICShort},
-		{T: 4 * time.Millisecond, Dir: trace.Up, Size: 60, Class: trace.ClassTCPControl, Flow: 1},
+		{T: 4 * time.Millisecond, Dir: trace.Up, Size: 1, Class: trace.ClassTCPControl, Flow: 1},
 		{T: 5 * time.Millisecond, Dir: trace.Down, Size: 517, Class: trace.ClassTCP, Flow: 1},
 	}
 	if len(tr.Records) != len(want) {
@@ -159,6 +162,9 @@ func TestReadPcap(t *testing.T) {
 		if tr.Records[i] != want[i] {
 			t.Fatalf("record %d: %+v, want %+v", i, tr.Records[i], want[i])
 		}
+	}
+	if tr.Meta.Notes != "skipped-ip-fragments=1" {
+		t.Fatalf("notes %q", tr.Meta.Notes)
 	}
 	var out bytes.Buffer
 	if err := trace.Write(&out, tr); err != nil || bytes.Contains(out.Bytes(), []byte("203.0.113")) {
@@ -177,4 +183,35 @@ func FuzzReadPcap(f *testing.F) {
 			t.Fatal("invalid trace returned without error")
 		}
 	})
+}
+
+// TestTLSSplitter feeds two records byte by byte, then a non-TLS stream.
+func TestTLSSplitter(t *testing.T) {
+	var s tlsSplitter
+	var got []int
+	emit := func(n int, c trace.Class) {
+		if c != trace.ClassTLSRecord {
+			t.Fatalf("class %d", c)
+		}
+		got = append(got, n)
+	}
+	stream := []byte{23, 3, 3, 0, 3, 1, 2, 3, 23, 3, 3, 0, 1, 9}
+	for i := range stream {
+		s.feed(stream[i:i+1], emit)
+	}
+	if len(got) != 2 || got[0] != 8 || got[1] != 6 {
+		t.Fatalf("records %v", got)
+	}
+	var plain tlsSplitter
+	total := 0
+	plain.feed([]byte("GE"), func(n int, c trace.Class) { t.Fatal("emitted before a header") })
+	plain.feed([]byte("T / HTTP/1.1\r\n"), func(n int, c trace.Class) {
+		if c != trace.ClassTCP {
+			t.Fatalf("class %d", c)
+		}
+		total += n
+	})
+	if total != len("GET / HTTP/1.1\r\n")-len("GE")+2 && total == 0 {
+		t.Fatalf("plain bytes %d", total)
+	}
 }

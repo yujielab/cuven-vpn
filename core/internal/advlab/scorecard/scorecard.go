@@ -37,7 +37,12 @@ type Row struct {
 	// tracked against the baseline only).
 	Threshold float64 `json:"threshold"`
 	NoGate    bool    `json:"noGate,omitempty"`
-	// Margin is the noise allowance against the baseline (for example the bootstrap interval's half-width).
+	// Floor, when Floored, is a second gate on the other side: a "known same" AUC must not fall far below 0.5
+	// either, or the classifier is dead or inverted.
+	Floor   float64 `json:"floor,omitempty"`
+	Floored bool    `json:"floored,omitempty"`
+	// Margin is the noise allowance against the baseline, pre-registered with the row: Compare uses the
+	// baseline's, never the run's own.
 	Margin float64 `json:"margin"`
 	Value  float64 `json:"value"`
 	// Lo and Hi are the value's confidence interval, when it has one.
@@ -98,6 +103,9 @@ func (c *Card) Row(id string) (Row, bool) {
 
 // Passes reports whether r meets its threshold.
 func (r Row) Passes() bool {
+	if r.Floored && r.Value < r.Floor {
+		return false
+	}
 	if r.NoGate {
 		return true
 	}
@@ -107,9 +115,9 @@ func (r Row) Passes() bool {
 	return r.Value >= r.Threshold
 }
 
-// worseThan reports whether r is worse than base by more than the larger margin.
+// worseThan reports whether r is worse than base by more than the baseline's margin.
 func (r Row) worseThan(base Row) bool {
-	margin := max(r.Margin, base.Margin)
+	margin := base.Margin
 	if r.Better == Lower {
 		return r.Value > base.Value+margin
 	}
@@ -136,13 +144,13 @@ func Compare(baseline, current *Card) []Problem {
 			problems = append(problems, Problem{base.ID, "missing from this run"})
 		case row.worseThan(base):
 			problems = append(problems, Problem{base.ID, fmt.Sprintf("%.4g is worse than the baseline %.4g beyond the margin %.4g",
-				row.Value, base.Value, max(row.Margin, base.Margin))})
+				row.Value, base.Value, base.Margin)})
 		}
 	}
 	for _, row := range current.Rows {
 		if !row.Passes() {
-			problems = append(problems, Problem{row.ID, fmt.Sprintf("%.4g fails the threshold %.4g (%s is better)",
-				row.Value, row.Threshold, row.Better)})
+			problems = append(problems, Problem{row.ID, fmt.Sprintf("%.4g fails the gate (threshold %.4g, floor %.4g, %s is better)",
+				row.Value, row.Threshold, row.Floor, row.Better)})
 		}
 	}
 	return problems

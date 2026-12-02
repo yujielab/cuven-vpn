@@ -81,8 +81,9 @@ func (c *PacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 }
 
 // Conn records a TCP stream as the TLS records an observer sees: each direction's bytes are cut at TLS record
-// boundaries (5-byte header with the record length), and every complete record is one ClassTLSRecord record of
-// its full size. Bytes that do not parse as TLS records are recorded per call as ClassTCP.
+// boundaries (5-byte header with the record length), and every record is one ClassTLSRecord record of its full
+// size, stamped when its header passes (a stream cut short still records the full size of its last record).
+// Bytes that do not parse as TLS records are recorded per call as ClassTCP.
 type Conn struct {
 	net.Conn
 	Rec     *Recorder
@@ -135,7 +136,8 @@ func (s *tlsSplitter) feed(b []byte, emit func(int, trace.Class)) {
 			return
 		}
 		typ, length := s.header[0], int(s.header[3])<<8|int(s.header[4])
-		if typ < 20 || typ > 24 || s.header[1] != 3 || length > 1<<14+256 {
+		// 2^14 + 2048 is the largest record any TLS version allows (TLS 1.2 CBC).
+		if typ < 20 || typ > 24 || s.header[1] != 3 || length > 1<<14+2048 {
 			s.broken = true
 			emit(len(b)+len(s.header), trace.ClassTCP)
 			return
