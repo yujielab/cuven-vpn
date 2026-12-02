@@ -10,8 +10,10 @@ import (
 const MaxExportSize = 32 << 20
 
 // exportBlob is the opaque blob the app hands the tunnel extension through the keychain: the signed indexes and
-// the packages of the active modules the extension uses. The extension re-verifies all of it, so a changed blob
-// can at most make modules fall back to their built-in versions.
+// the packages of the active modules the extension uses. The extension re-verifies signatures, hashes, bounds and
+// required cases, so a changed blob can make it use only versions the owner signed that pass them, or fall back to
+// the built-in versions. Import keeps no state: it has no seq floor and ignores index expiry, so such a version may
+// be one the user rolled back or whose index has expired.
 type exportBlob struct {
 	V        int            `json:"v"`
 	Indexes  []exportIndex  `json:"indexes"`

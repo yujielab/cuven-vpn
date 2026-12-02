@@ -328,6 +328,29 @@ func (r *Registry) verifyRecord(id string, number int64, cases bool) (*liveModul
 	return lm, err
 }
 
+// listedInLatest checks that the last accepted index, verified again, lists rec's version with the same hash.
+func (r *Registry) listedInLatest(rec packageRecord) error {
+	data, err := readBounded(r.path(indexFileName(r.st.Seq)), MaxIndexSize)
+	if err != nil {
+		return err
+	}
+	sig, err := readBounded(r.path(sigFileName(r.st.Seq)), MaxSignatureSize)
+	if err != nil {
+		return err
+	}
+	if err := VerifySignature(r.keys, data, sig); err != nil {
+		return err
+	}
+	index, err := ParseIndex(data)
+	if err != nil {
+		return err
+	}
+	if index.Seq != r.st.Seq || !index.lists(rec) {
+		return ErrNotInIndex
+	}
+	return nil
+}
+
 func (r *Registry) readStored(rec packageRecord) (*signedPackage, error) {
 	container, err := readBounded(r.path(packageFileName(rec.ID, rec.Version)), MaxPackageSize)
 	if err != nil {
@@ -469,7 +492,8 @@ type Available struct {
 }
 
 // CheckIndex verifies a fetched index and its signature (a trusted key, not expired, seq not below the last
-// accepted one, and the same seq only with the same bytes) and stores it as the last accepted index.
+// accepted one, and the same seq only with the same bytes) and stores it as the last accepted index. Staged
+// versions that it does not list are dropped.
 func (r *Registry) CheckIndex(data, signature []byte) (*IndexCheck, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -494,6 +518,14 @@ func (r *Registry) CheckIndex(data, signature []byte) (*IndexCheck, error) {
 		return nil, ErrStorage
 	}
 	r.st.Seq = index.Seq
+	// A staged version that the newer index no longer lists (or lists with another package) was withdrawn: it is
+	// no longer staged, so gc deletes it and it is neither offered nor activated. Active and kept versions stay;
+	// they were activated while an index listed them.
+	for i := range r.st.Packages {
+		if rec := &r.st.Packages[i]; rec.Staged && !index.lists(*rec) {
+			rec.Staged = false
+		}
+	}
 	r.gc()
 	if err := r.saveState(); err != nil {
 		return nil, err
@@ -611,8 +643,8 @@ func (r *Registry) stagedVersion(id string, number int64) (*version, error) {
 	return &version{number: number, payload: lm.payload, cases: lm.cases}, nil
 }
 
-// Activate makes a staged, verified version the one in use, if it passes every required case of the comparison
-// with the version in use. The version in use before it is kept for Rollback. The tunnel extension uses it from
+// Activate makes a staged, verified version the one in use, if the last accepted index still lists it and it passes
+// every required case of the comparison with the version in use. The version in use before it is kept for Rollback. The tunnel extension uses it from
 // its next connection, after the app exports it.
 func (r *Registry) Activate(id string, number int64) error {
 	r.mu.Lock()
@@ -628,8 +660,15 @@ func (r *Registry) Activate(id string, number int64) error {
 	if current.status == StatusActive && current.number == number {
 		return nil
 	}
-	if rec, ok := r.findRecord(id, number); !ok || !rec.Staged {
+	rec, ok := r.findRecord(id, number)
+	if !ok || !rec.Staged {
 		return ErrNotStaged
+	}
+	// A version the owner withdrew by publishing a newer index without it is not activated, even though the index
+	// it was downloaded under vouched for it.
+	if err := r.listedInLatest(rec); err != nil {
+		r.record(id, current.number, number, EventRefused)
+		return err
 	}
 	live, err := r.liveVersion(id)
 	if err != nil {

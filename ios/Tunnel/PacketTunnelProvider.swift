@@ -134,8 +134,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// app's export from the module keychain item in the credential's access group. The core
     /// re-verifies every signature, hash, bound and required case in memory; a module that fails, or
     /// that the blob does not carry, uses its built-in version, and no item means built-ins
-    /// everywhere. A tampered item can therefore only drop modules back to built-in, and a neural
-    /// shaping profile still never runs unshaped. Nothing is written.
+    /// everywhere. The extension keeps no state, so a tampered item can make it use any version the
+    /// owner ever signed that passes those checks (one rolled back, or one whose index expired) or
+    /// drop modules back to built-in, but never run unsigned data; a neural shaping profile still
+    /// never runs unshaped. Nothing is written.
     private static func importModules(credential: Data) {
         let blob = KeychainCredential.accessGroup(reference: credential)
             .flatMap { ModuleKeychainItem(accessGroup: $0).read() }

@@ -529,3 +529,105 @@ func TestActivateRollbackHistory(t *testing.T) {
 		t.Fatalf("event JSON %s", encoded)
 	}
 }
+
+// A version the owner withdraws by publishing a newer index without it is no longer offered or activated, even
+// when it was downloaded while an older index listed it. The version in use stays in use.
+func TestWithdrawnVersionIsNotActivated(t *testing.T) {
+	pub := newPublisher(t)
+	for v, gain := range map[int64]float64{2: 2, 3: 2.5} {
+		pub.add(Throttle, v, throttleFiles(t, func(p *wg.ThrottleParams) { p.TrialGain = gain }), nil)
+	}
+	r := openRegistry(t, pub)
+	index, sig := pub.publish()
+	if _, err := r.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []int64{2, 3} {
+		if err := r.Stage(Throttle, v, pub.packages[packageName(Throttle, v)]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Activate(Throttle, 2); err != nil {
+		t.Fatal(err)
+	}
+	// Seq 2 withdraws v3 and offers v4.
+	delete(pub.packages, packageName(Throttle, 2))
+	delete(pub.packages, packageName(Throttle, 3))
+	pub.add(Throttle, 4, throttleFiles(t, func(p *wg.ThrottleParams) { p.TrialGain = 3 }), nil)
+	index, sig = pub.publish()
+	if _, err := r.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	entry := r.List()[3]
+	if entry.Status != StatusActive || entry.ActiveVersion != 2 || len(entry.StagedVersions) != 0 {
+		t.Fatalf("after the withdrawing index: %+v", entry)
+	}
+	if err := r.Activate(Throttle, 3); !errors.Is(err, ErrNotStaged) {
+		t.Fatalf("activating the withdrawn version: %v", err)
+	}
+	if err := r.Stage(Throttle, 3, pub.packages[packageName(Throttle, 3)]); err == nil {
+		t.Fatal("staged the withdrawn version again")
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, packageFileName(Throttle, 3))); !os.IsNotExist(err) {
+		t.Fatalf("the withdrawn package is still stored: %v", err)
+	}
+	r = reopen(t, r, false)
+	if entry := r.List()[3]; entry.Status != StatusActive || entry.ActiveVersion != 2 || len(entry.StagedVersions) != 0 {
+		t.Fatalf("after a restart: %+v", entry)
+	}
+	// A version republished with another package is withdrawn too.
+	if err := r.Stage(Throttle, 4, pub.packages[packageName(Throttle, 4)]); err != nil {
+		t.Fatal(err)
+	}
+	pub.add(Throttle, 4, throttleFiles(t, func(p *wg.ThrottleParams) { p.TrialGain = 2.75 }), nil)
+	index, sig = pub.publish()
+	if _, err := r.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	if entry := r.List()[3]; len(entry.StagedVersions) != 0 {
+		t.Fatalf("the republished version's old package is still staged: %+v", entry)
+	}
+}
+
+// Activate checks the last accepted index itself, so a staged record that an older build kept after a withdrawing
+// index is refused too.
+func TestActivateNeedsTheLatestIndex(t *testing.T) {
+	pub := newPublisher(t)
+	pub.add(Throttle, 2, throttleFiles(t, func(p *wg.ThrottleParams) { p.TrialGain = 2 }), nil)
+	r := openRegistry(t, pub)
+	index, sig := pub.publish()
+	if _, err := r.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stage(Throttle, 2, pub.packages[packageName(Throttle, 2)]); err != nil {
+		t.Fatal(err)
+	}
+	// Seq 2 without v2, stored the way an older build did: the staged record stays.
+	delete(pub.packages, packageName(Throttle, 2))
+	pub.add(Throttle, 3, throttleFiles(t, func(p *wg.ThrottleParams) { p.TrialGain = 2.5 }), nil)
+	index, sig = pub.publish()
+	if writeFileAtomic(r.path(indexFileName(2)), index) != nil || writeFileAtomic(r.path(sigFileName(2)), sig) != nil {
+		t.Fatal("cannot store the index")
+	}
+	r.st.Seq = 2
+	if err := r.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	r = reopen(t, r, false)
+	if err := r.Activate(Throttle, 2); !errors.Is(err, ErrNotInIndex) {
+		t.Fatalf("activating a version the latest index does not list: %v", err)
+	}
+	if entry := r.List()[3]; entry.Status != StatusBuiltin || entry.ActiveVersion != BuiltinVersion {
+		t.Fatalf("after the refusal: %+v", entry)
+	}
+	if h := r.History(); len(h) == 0 || h[0].Kind != EventRefused || h[0].To != 2 {
+		t.Fatalf("history %+v", h)
+	}
+	// A tampered latest index is refused as well.
+	if writeFileAtomic(r.path(indexFileName(2)), append(bytes.Clone(index), ' ')) != nil {
+		t.Fatal("cannot store the index")
+	}
+	if err := r.Activate(Throttle, 2); err == nil {
+		t.Fatal("activated against a tampered index")
+	}
+}

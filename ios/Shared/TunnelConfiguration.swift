@@ -5,8 +5,9 @@ import Security
 // (re-signing services break them), so the app writes the core's export of the active modules
 // into one keychain item of the credential's access group, and the extension reads it when the
 // tunnel starts and hands it to the core's `ModulesImport`, which re-verifies every signature,
-// hash and bound. Changing the item can therefore at most make modules fall back to their
-// built-in versions; it can never make the extension run unsigned data.
+// hash and bound. Changing the item can make the extension use only versions the owner signed that
+// pass those checks (the extension keeps no state, so one rolled back or whose index expired may be
+// among them), or fall back to built-in versions; it can never make it run unsigned data.
 
 extension TunnelConfiguration {
     /// Keychain service of the module item; never the credential's or the mailbox's service.

@@ -131,6 +131,12 @@ func (index *Index) entry(id string, version int64) (IndexEntry, bool) {
 	return IndexEntry{}, false
 }
 
+// lists reports whether the index has an entry for rec's module and version with rec's hash.
+func (index *Index) lists(rec packageRecord) bool {
+	e, ok := index.entry(rec.ID, rec.Version)
+	return ok && e.SHA256 == rec.SHA256
+}
+
 // VerifyIndex checks the signature over data with keys, decodes the index and checks that it has not expired at now.
 // It does not check the rollback rule, which needs the registry's state.
 func VerifyIndex(keys []TrustedKey, data, signature []byte, now time.Time) (*Index, error) {

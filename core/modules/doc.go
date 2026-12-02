@@ -81,5 +81,7 @@
 //
 // The tunnel extension has no shared container: the app exports the signed indexes and packages of the active
 // modules the extension uses as one blob (Registry.Export) through the keychain, and the extension re-verifies
-// everything (Registry.Import). Changing that keychain item can at most make modules fall back to built-in.
+// everything (Registry.Import). Changing that keychain item can make the extension use only versions the owner
+// signed that pass their bounds and required cases (Import keeps no state, so possibly one rolled back or whose
+// index expired) or fall back to built-in; it never runs unsigned data.
 package modules
