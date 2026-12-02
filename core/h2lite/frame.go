@@ -223,9 +223,8 @@ func (fr *FrameReader) check(f *Frame) error {
 			if len(f.Payload) < 5 {
 				return ConnError{Code: ErrCodeFrameSize, Reason: "HEADERS priority fields missing"}
 			}
-			if binary.BigEndian.Uint32(f.Payload)&(1<<31-1) == f.StreamID {
-				return StreamError{StreamID: f.StreamID, Code: ErrCodeProtocol}
-			}
+			// Priority is ignored (RFC 9113 §5.3.2), a self-dependency included: the header block must still reach the
+			// HPACK decoder, or the dynamic tables would diverge.
 			f.Payload = f.Payload[5:]
 		}
 	case FramePriority:

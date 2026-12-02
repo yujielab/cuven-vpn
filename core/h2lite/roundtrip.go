@@ -20,7 +20,16 @@ func (cc *ClientConn) RoundTrip(req *http.Request) (*http.Response, error) {
 		authority = req.URL.Host
 	}
 	if req.URL == nil || authority == "" {
+		if req.Body != nil {
+			req.Body.Close()
+		}
 		return nil, errors.New("h2lite: request without a URL or host")
+	}
+	if err := ctx.Err(); err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
 	}
 	scheme := req.URL.Scheme
 	if scheme == "" {
@@ -46,7 +55,13 @@ func (cc *ClientConn) RoundTrip(req *http.Request) (*http.Response, error) {
 			header = append(header, HeaderField{Name: lower, Value: v})
 		}
 	}
-	hasBody := req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0
+	// ContentLength 0 with a body other than http.NoBody means "unknown", as for net/http and x/net.
+	hasBody := req.Body != nil && req.Body != http.NoBody
+	closeBody := func() {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+	}
 	if req.ContentLength > 0 {
 		header = append(header, HeaderField{Name: "content-length", Value: strconv.FormatInt(req.ContentLength, 10)})
 	}
@@ -58,6 +73,7 @@ func (cc *ClientConn) RoundTrip(req *http.Request) (*http.Response, error) {
 		Method: method, Scheme: scheme, Authority: authority, Path: path, Header: header, EndStream: !hasBody,
 	})
 	if err != nil {
+		closeBody()
 		return nil, err
 	}
 	// The request's context ends the stream until the response body is closed or read to its end.

@@ -29,6 +29,9 @@ type ClientConfig struct {
 	Indexing Indexing
 	// MaxHeaderListSize bounds a response's decoded header list (default 64 KiB).
 	MaxHeaderListSize uint32
+	// RefreshMin is the smallest WINDOW_UPDATE sent, unless an update at least doubles what the server may still send
+	// (x/net's rule, so the carrier's upstream record pattern is unchanged; zero selects 4096).
+	RefreshMin uint32
 	// SplitFirstFlight writes the preface, SETTINGS and WINDOW_UPDATE in one write and the first HEADERS in the next
 	// (two TLS records), as x/net does; otherwise all four go in one write.
 	SplitFirstFlight bool
@@ -106,8 +109,10 @@ type ClientConn struct {
 	// respect its stream limit instead of being refused.
 	peerSettings bool
 	pings        map[[8]byte]chan struct{}
-	decoder      *Decoder
-	done         chan struct{}
+	// pending holds control frames queued while a writer held wmu (sendControl).
+	pending []byte
+	decoder *Decoder
+	done    chan struct{}
 }
 
 // NewClientConn returns a client connection over conn (a TLS connection that negotiated h2). Nothing is written until
@@ -179,23 +184,38 @@ func (cc *ClientConn) Err() error {
 
 // Close sends GOAWAY and closes the connection.
 func (cc *ClientConn) Close() error {
-	cc.wmu.Lock()
-	if cc.started {
-		_ = cc.writeLocked(AppendGoAway(cc.wbuf[:0], 0, ErrCodeNo, nil))
+	// GOAWAY only when no write is in progress: a blocked writer must not keep Close (and the socket) waiting;
+	// closing the connection breaks that write.
+	if cc.wmu.TryLock() {
+		if cc.started {
+			_ = cc.writeLocked(AppendGoAway(cc.wbuf[:0], 0, ErrCodeNo, nil))
+		}
+		cc.wmu.Unlock()
 	}
-	cc.wmu.Unlock()
 	cc.fail(ErrClosed)
 	return nil
 }
 
 // writeLocked writes p in one Write; wmu is held.
 func (cc *ClientConn) writeLocked(p []byte) error {
-	cc.wbuf = p[:0]
-	if _, err := cc.conn.Write(p); err != nil {
-		cc.fail(err)
-		return err
+	for {
+		cc.mu.Lock()
+		if len(cc.pending) > 0 && cc.started {
+			p = append(p, cc.pending...)
+			cc.pending = cc.pending[:0]
+		}
+		cc.mu.Unlock()
+		if len(p) == 0 {
+			return nil
+		}
+		cc.wbuf = p[:0]
+		if _, err := cc.conn.Write(p); err != nil {
+			cc.fail(err)
+			return err
+		}
+		// Control frames queued during this write go out now, not with some later write.
+		p = cc.wbuf[:0]
 	}
-	return nil
 }
 
 // Request is one request's head.
@@ -377,9 +397,12 @@ func (s *Stream) Read(p []byte) (int, error) {
 		cc.cond.Wait()
 	}
 	if s.buf.Len() == 0 {
-		err := s.err
-		if err == nil {
-			err = io.EOF
+		// A complete response stays complete, whatever reset follows it (RFC 9113 §8.1: RST_STREAM(NO_ERROR)).
+		err := io.EOF
+		if !s.recvEnded {
+			err = s.err
+		} else if s.sentEnd || s.err != nil {
+			s.forgetLocked()
 		}
 		cc.mu.Unlock()
 		return 0, err
@@ -394,20 +417,14 @@ func (s *Stream) Read(p []byte) (int, error) {
 // windowUpdate is a WINDOW_UPDATE to send.
 type windowUpdate struct{ stream, increment uint32 }
 
-// creditLocked returns n bytes read (or padding) to the windows and returns the WINDOW_UPDATEs due: a window is
-// replenished once half of it has been consumed, as x/net and Chrome do.
+// creditLocked returns n bytes read (or padding, or discarded) to the windows and returns the WINDOW_UPDATEs due, by
+// x/net's rule: accumulated credit goes out once it reaches RefreshMin or at least doubles the remaining window.
 func (s *Stream) creditLocked(n uint32) []windowUpdate {
 	cc := s.cc
-	var updates []windowUpdate
-	cc.recvConn.consumed += n
-	if cc.recvConn.consumed >= cc.recvConn.window/2 {
-		updates = append(updates, windowUpdate{0, cc.recvConn.consumed})
-		cc.recvConn.left += int64(cc.recvConn.consumed)
-		cc.recvConn.consumed = 0
-	}
+	updates := cc.creditConnLocked(n, nil)
 	if !s.recvEnded && s.err == nil {
 		s.consumed += n
-		if s.consumed >= s.recvWindow/2 {
+		if s.consumed >= cc.refreshMin() || int64(s.consumed) >= s.recvLeft {
 			updates = append(updates, windowUpdate{s.id, s.consumed})
 			s.recvLeft += int64(s.consumed)
 			s.consumed = 0
@@ -416,17 +433,54 @@ func (s *Stream) creditLocked(n uint32) []windowUpdate {
 	return updates
 }
 
+// creditConnLocked returns n bytes to the connection window.
+func (cc *ClientConn) creditConnLocked(n uint32, updates []windowUpdate) []windowUpdate {
+	cc.recvConn.consumed += n
+	if cc.recvConn.consumed > 0 && (cc.recvConn.consumed >= cc.refreshMin() || int64(cc.recvConn.consumed) >= cc.recvConn.left) {
+		updates = append(updates, windowUpdate{0, cc.recvConn.consumed})
+		cc.recvConn.left += int64(cc.recvConn.consumed)
+		cc.recvConn.consumed = 0
+	}
+	return updates
+}
+
+func (cc *ClientConn) refreshMin() uint32 {
+	if cc.cfg.RefreshMin == 0 {
+		return 4096
+	}
+	return cc.cfg.RefreshMin
+}
+
 func (cc *ClientConn) sendUpdates(updates []windowUpdate) {
 	if len(updates) == 0 {
 		return
 	}
-	cc.wmu.Lock()
-	defer cc.wmu.Unlock()
-	buf := cc.wbuf[:0]
+	var buf []byte
 	for _, u := range updates {
 		buf = AppendWindowUpdate(buf, u.stream, u.increment)
 	}
-	_ = cc.writeLocked(buf)
+	cc.sendControl(buf)
+}
+
+// sendControl writes control frames (WINDOW_UPDATE, RST_STREAM, acknowledgements). When a writer holds the
+// connection (a DATA write blocked on a full send buffer), the frames are queued and that writer sends them with its
+// next write, so a reader, Close or the read loop never waits behind a blocked write.
+func (cc *ClientConn) sendControl(frames []byte) {
+	if !cc.wmu.TryLock() {
+		cc.mu.Lock()
+		cc.pending = append(cc.pending, frames...)
+		cc.mu.Unlock()
+		// The holder may have finished meanwhile: try once more to flush.
+		if !cc.wmu.TryLock() {
+			return
+		}
+		frames = nil
+	}
+	defer cc.wmu.Unlock()
+	if !cc.started {
+		return // nothing may precede the preface
+	}
+	_ = cc.writeLocked(append(cc.wbuf[:0], frames...))
 }
 
 // Write sends p as DATA frames, waiting for flow-control credit; frames that fit the windows at once go out in one
@@ -520,16 +574,25 @@ func (s *Stream) Close() error {
 	if s.err == nil {
 		s.err = ErrStreamClosed
 	}
+	// Unread data still holds connection credit: return it.
+	updates := cc.creditConnLocked(uint32(s.buf.Len()), nil)
 	s.buf.Reset()
-	delete(cc.streams, s.id)
-	cc.cond.Broadcast()
+	_, known := cc.streams[s.id]
+	s.forgetLocked()
 	cc.mu.Unlock()
-	if !done {
-		cc.wmu.Lock()
-		_ = cc.writeLocked(AppendRSTStream(cc.wbuf[:0], s.id, ErrCodeCancel))
-		cc.wmu.Unlock()
+	cc.sendUpdates(updates)
+	if !done && known {
+		cc.sendControl(AppendRSTStream(nil, s.id, ErrCodeCancel))
 	}
 	return nil
+}
+
+// forgetLocked drops the stream from the connection's table, freeing its MAX_CONCURRENT_STREAMS slot.
+func (s *Stream) forgetLocked() {
+	if s.cc.streams[s.id] == s {
+		delete(s.cc.streams, s.id)
+		s.cc.cond.Broadcast()
+	}
 }
 
 // maybeForget drops a stream that has ended in both directions.
@@ -569,6 +632,15 @@ func (cc *ClientConn) Ping(ctx context.Context) error {
 	cc.pings[data] = ack
 	cc.mu.Unlock()
 	cc.wmu.Lock()
+	started := cc.started
+	cc.wmu.Unlock()
+	if !started {
+		cc.mu.Lock()
+		delete(cc.pings, data)
+		cc.mu.Unlock()
+		return errors.New("h2lite: PING before the first stream")
+	}
+	cc.wmu.Lock()
 	err := cc.writeLocked(AppendPing(cc.wbuf[:0], false, data))
 	cc.wmu.Unlock()
 	if err == nil {
@@ -591,8 +663,7 @@ func (cc *ClientConn) readLoop() {
 	fr := NewFrameReader(cc.conn, maxFrameSizeOf(cc.cfg.Settings))
 	err := cc.serve(fr)
 	var ce ConnError
-	if errors.As(err, &ce) {
-		cc.wmu.Lock()
+	if errors.As(err, &ce) && cc.wmu.TryLock() {
 		_ = cc.writeLocked(AppendGoAway(cc.wbuf[:0], 0, ce.Code, nil))
 		cc.wmu.Unlock()
 	}
@@ -655,12 +726,7 @@ func (cc *ClientConn) serve(fr *FrameReader) error {
 			}
 			var data [8]byte
 			copy(data[:], f.Payload)
-			cc.wmu.Lock()
-			err := cc.writeLocked(AppendPing(cc.wbuf[:0], true, data))
-			cc.wmu.Unlock()
-			if err != nil {
-				return err
-			}
+			cc.sendControl(AppendPing(nil, true, data))
 		case FrameGoAway:
 			cc.mu.Lock()
 			cc.goAway, cc.lastID = true, f.LastStreamID()
@@ -773,13 +839,14 @@ func (cc *ClientConn) handleSettings(f *Frame) error {
 	}
 	cc.cond.Broadcast()
 	cc.mu.Unlock()
-	cc.wmu.Lock()
+	// The encoder is guarded by wmu: its size change waits for a writer, as the next header block must carry it.
 	if tableSize != nil {
+		cc.wmu.Lock()
 		cc.encoder.SetMaxTableSize(min(*tableSize, encoderTableLimit))
+		cc.wmu.Unlock()
 	}
-	err = cc.writeLocked(AppendSettingsAck(cc.wbuf[:0]))
-	cc.wmu.Unlock()
-	return err
+	cc.sendControl(AppendSettingsAck(nil))
+	return nil
 }
 
 func (cc *ClientConn) handleWindowUpdate(f *Frame) error {
@@ -812,10 +879,11 @@ func (cc *ClientConn) resetStream(id uint32, code ErrCode) {
 		delete(cc.streams, id)
 		cc.cond.Broadcast()
 	}
+	opened := id <= cc.opened
 	cc.mu.Unlock()
-	cc.wmu.Lock()
-	_ = cc.writeLocked(AppendRSTStream(cc.wbuf[:0], id, code))
-	cc.wmu.Unlock()
+	if opened { // never RST_STREAM an idle stream
+		cc.sendControl(AppendRSTStream(nil, id, code))
+	}
 }
 
 // handleHeaders decodes a complete header block (always, for HPACK state) and delivers it to its stream.
@@ -840,8 +908,9 @@ func (cc *ClientConn) handleHeaders(id uint32, block []byte, end bool) error {
 			status = n
 		default:
 			regular = true
-			if f.Name != strings.ToLower(f.Name) {
-				malformed = true
+			if f.Name == "" || f.Name != strings.ToLower(f.Name) || strings.ContainsAny(f.Name, "\r\n\x00: ") ||
+				strings.ContainsAny(f.Value, "\r\n\x00") {
+				malformed = true // RFC 9113 §8.2.1
 			}
 			fields = append(fields, f)
 		}
@@ -910,19 +979,16 @@ func (cc *ClientConn) handleData(f *Frame) error {
 	s, ok := cc.streams[f.StreamID]
 	if !ok || s.response == nil || s.recvEnded {
 		// Data for a closed stream still used connection credit: return it.
-		cc.recvConn.consumed += uint32(length)
-		var updates []windowUpdate
-		if cc.recvConn.consumed >= cc.recvConn.window/2 {
-			updates = append(updates, windowUpdate{0, cc.recvConn.consumed})
-			cc.recvConn.left += int64(cc.recvConn.consumed)
-			cc.recvConn.consumed = 0
-		}
+		updates := cc.creditConnLocked(uint32(length), nil)
 		known, idle := ok, f.StreamID > cc.opened
+		early := ok && s.response == nil
 		cc.mu.Unlock()
 		cc.sendUpdates(updates)
 		switch {
 		case idle:
 			return protocolError("DATA on an idle stream")
+		case early:
+			cc.resetStream(f.StreamID, ErrCodeProtocol) // DATA before HEADERS
 		case known:
 			cc.resetStream(f.StreamID, ErrCodeStreamClosed)
 		}
@@ -930,7 +996,9 @@ func (cc *ClientConn) handleData(f *Frame) error {
 	}
 	s.recvLeft -= length
 	if s.recvLeft < 0 {
+		updates := cc.creditConnLocked(uint32(length), nil)
 		cc.mu.Unlock()
+		cc.sendUpdates(updates)
 		cc.resetStream(f.StreamID, ErrCodeFlowControl)
 		return nil
 	}
