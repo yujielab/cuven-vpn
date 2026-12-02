@@ -368,11 +368,12 @@ XCTMain([
     ]),
     testCase([
         ("testSettingsCodec", PrivacyReportTests.testSettingsCodec),
-        ("testControlCapsThePause", PrivacyReportTests.testControlCapsThePause),
+        ("testControlMatchesShield", PrivacyReportTests.testControlMatchesShield),
         ("testReportDecoding", PrivacyReportTests.testReportDecoding),
         ("testCardWhileBlocking", PrivacyReportTests.testCardWhileBlocking),
         ("testStrictModeNeverPausesOrRemembers", PrivacyReportTests.testStrictModeNeverPausesOrRemembers),
         ("testStates", PrivacyReportTests.testStates),
+        ("testRecentRing", PrivacyReportTests.testRecentRing),
         ("testDelivery", PrivacyReportTests.testDelivery),
     ]),
     testCase([
