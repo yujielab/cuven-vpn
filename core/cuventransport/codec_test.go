@@ -78,3 +78,32 @@ func testCodec(t *testing.T, value byte) *Codec {
 	}
 	return codec
 }
+
+// TestReservedKindsAreRefused checks that the kinds core/REGISTRY.md reserves change nothing yet: no version seals
+// them, and an authentic version 3 envelope that carries one is refused like any invalid envelope.
+func TestReservedKindsAreRefused(t *testing.T) {
+	key := bytes.Repeat([]byte{9}, KeySize)
+	for _, version := range []Version{Version1, Version2, Version3} {
+		codec, err := NewCodecVersion(key, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []Kind{PQInit, PQAck, DataReport} {
+			for _, direction := range []Direction{ClientToServer, ServerToClient} {
+				if _, err := codec.Seal(direction, kind, []byte("payload")); err == nil {
+					t.Fatalf("version %d sealed reserved kind %d", version, kind)
+				}
+				if version != Version3 {
+					continue
+				}
+				packet, err := codec.sealV3Size(direction, kind, []byte("payload"), 128)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := codec.Open(direction, packet); err == nil {
+					t.Fatalf("opened an envelope of reserved kind %d", kind)
+				}
+			}
+		}
+	}
+}

@@ -30,6 +30,46 @@ const (
 	maxFeatureHeader = 256
 )
 
+// NegBit is a position in the 64-bit negotiation sets of WP-NEG: the x=<16 hex> item a client adds to ClientHeader
+// (what it supports or asks for) and the x item of the relay's Cuven-Relay-X header (what the relay grants, at the
+// same positions). core/REGISTRY.md assigns the positions. Nothing sends or reads the sets yet, so relays and
+// clients behave exactly as before.
+type NegBit uint8
+
+// Assigned positions. Bit 0 is never assigned (DESIGN15's pad bit was dropped: padding is shp or wsh); 14 to
+// MaxNegBit are reserved.
+const (
+	NegMorph NegBit = 1  // DESIGN15 I2a: morphed first flight
+	NegCW    NegBit = 2  // DESIGN15 I2b: WireGuard initiation coalesced with the carrier request
+	NegCMR   NegBit = 3  // DESIGN15 cover-machine runtime; the cm= item stays the machine digest
+	NegPQR   NegBit = 4  // DESIGN15 I12: post-quantum PSK ratchet
+	NegBoot  NegBit = 5  // DESIGN14 R1 (DESIGN15 I4): QUIC handshake hiding bootstrap
+	NegCH    NegBit = 6  // DESIGN15 I13: chain mode
+	NegHop   NegBit = 7  // DESIGN15 I8: endpoint hopping
+	NegTCC   NegBit = 8  // DESIGN15 I14: tunnel congestion control
+	NegWSH   NegBit = 9  // DESIGN14 P5a: the relay pads downstream QUIC packets
+	NegRot   NegBit = 10 // DESIGN14 P6: rotation-aware takeover ledger
+	NegShp   NegBit = 11 // DESIGN12 U6: relay downstream size shaping
+	NegPrs   NegBit = 12 // DESIGN12 U3c: relay-reported path statistics in DataReport envelopes
+	NegRel   NegBit = 13 // DESIGN12 U7: the relay half of the release scheduler
+
+	// MaxNegBit is the last position of a set.
+	MaxNegBit NegBit = 63
+)
+
+var negBitNames = [...]string{
+	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
+	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
+}
+
+// String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.
+func (b NegBit) String() string {
+	if int(b) < len(negBitNames) {
+		return negBitNames[b]
+	}
+	return ""
+}
+
 // ClientFeatures is the value of ClientHeader.
 type ClientFeatures struct {
 	// SessionID identifies one device configuration. An authorized carrier

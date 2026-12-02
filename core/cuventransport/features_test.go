@@ -105,3 +105,24 @@ func TestRelayFeaturesSpeedCompatibility(t *testing.T) {
 		t.Fatalf("an old client's view of %q: %v %v", value, items, ok)
 	}
 }
+
+// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 14 to 63 unassigned.
+func TestNegBitNames(t *testing.T) {
+	seen := map[string]NegBit{}
+	for b := NegBit(0); b <= MaxNegBit; b++ {
+		name := b.String()
+		if (b == 0 || b > NegRel) != (name == "") {
+			t.Fatalf("bit %d has name %q", b, name)
+		}
+		if name == "" {
+			continue
+		}
+		if other, dup := seen[name]; dup {
+			t.Fatalf("bits %d and %d are both %q", other, b, name)
+		}
+		seen[name] = b
+	}
+	if len(seen) != 13 || NegBit(MaxNegBit+1).String() != "" {
+		t.Fatalf("assigned bits: %v", seen)
+	}
+}
