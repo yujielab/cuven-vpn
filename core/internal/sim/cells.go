@@ -124,7 +124,7 @@ func Run(t *testing.T, cell Cell, seed uint64) []pathclass.Labelled {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ln, err := quic.Listen(path.Endpoint(1), serverTLS, &quic.Config{EnableDatagrams: true, CongestionControlBBR: cell.BBR, MaxIdleTimeout: time.Hour})
+		ln, err := quic.Listen(path.Endpoint(1), serverTLS, &quic.Config{EnableDatagrams: true, CongestionControlBBR: cell.BBR, MaxIdleTimeout: time.Hour, InitialPacketSize: simPacketSize})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func Run(t *testing.T, cell Cell, seed uint64) []pathclass.Labelled {
 			close(accepted)
 		}()
 		client, err := quic.Dial(context.Background(), path.Endpoint(0), path.Endpoint(0).RemoteAddr(), clientTLS,
-			&quic.Config{EnableDatagrams: true, MaxIdleTimeout: time.Hour, KeepAlivePeriod: 5 * time.Second})
+			&quic.Config{EnableDatagrams: true, MaxIdleTimeout: time.Hour, KeepAlivePeriod: 5 * time.Second, InitialPacketSize: simPacketSize})
 		if err != nil {
 			t.Fatalf("dial: %v", err)
 		}
@@ -224,6 +224,9 @@ func (w Workload) String() string {
 // The inner TCP of the cells: gVisor's defaults in the real-time harness (Reno with SACK), and segments that fit one
 // QUIC DATAGRAM before path MTU discovery raises the limit.
 var (
-	innerCC  = Reno
-	innerMSS = 1150
+	// simPacketSize is the QUIC packet size the real tunnel reaches by path MTU discovery on a 1500-byte path;
+	// quic-go does not probe over a net.PacketConn that is not a *net.UDPConn, so the Sim starts there.
+	simPacketSize uint16 = 1452
+	innerCC              = Reno
+	innerMSS             = 1300
 )

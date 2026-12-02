@@ -26,6 +26,14 @@
 // loss, token-bucket policer); they move onto WP-LAB's advlab/emulate, the single impairment library, once it lands.
 // Not yet in the bubble: wireguard-go, the real carriers (wg's HTTPS/3 dialer needs a seam), the relay and cover;
 // those are the Sim rows of W2–W3.
+//
+// # Calibration (F8), status
+//
+// Not met. Against the real-time harness's windows (core/pathclass/testdata), the Sim's policers lose about 60 % as
+// much as the real tunnel (udp-policed-2mbit 4.3 % against 7 %, policed-10mbit-64k 0.8 % against 1.2 %) even with the
+// real packet sizes, gVisor's inner Reno and delayed ACKs; the client also sends about twice as many packets
+// upstream. The remaining differences are the real stack (WireGuard, the CONNECT-UDP carrier, gVisor's ACKs), so the
+// path lab tunes on real-time windows and uses the Sim for coverage only.
 package sim
 
 import (
