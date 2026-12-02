@@ -1,0 +1,81 @@
+{
+  "label": "我们自己的分类器，不代表审查系统",
+  "rows": [
+    {
+      "id": "classify/oracle/different-models/synthetic-bulk",
+      "component": "WP-LAB",
+      "metric": "best cross-validated AUC, synthetic browse vs synthetic-bulk (known different; model logistic)",
+      "better": "higher",
+      "threshold": 0.99,
+      "margin": 0.005,
+      "value": 1,
+      "lo": 1,
+      "hi": 1,
+      "n": 200,
+      "seed": 20261202
+    },
+    {
+      "id": "classify/oracle/different-models/synthetic-tunnel",
+      "component": "WP-LAB",
+      "metric": "best cross-validated AUC, synthetic browse vs synthetic-tunnel (known different; model logistic)",
+      "better": "higher",
+      "threshold": 0.99,
+      "margin": 0.005,
+      "value": 1,
+      "lo": 1,
+      "hi": 1,
+      "n": 200,
+      "seed": 20261202
+    },
+    {
+      "id": "classify/oracle/same-model-halves/logistic",
+      "component": "WP-LAB",
+      "metric": "cross-validated AUC between two disjoint halves of one synthetic model (known same)",
+      "better": "lower",
+      "threshold": 0.6,
+      "margin": 0.08032410669096063,
+      "value": 0.5669,
+      "lo": 0.4797,
+      "hi": 0.6403482133819213,
+      "n": 200,
+      "seed": 20261202
+    },
+    {
+      "id": "classify/oracle/same-model-halves/stumps",
+      "component": "WP-LAB",
+      "metric": "cross-validated AUC between two disjoint halves of one synthetic model (known same)",
+      "better": "lower",
+      "threshold": 0.6,
+      "margin": 0.0759938700636981,
+      "value": 0.5514,
+      "lo": 0.46977443609022557,
+      "hi": 0.6217621762176218,
+      "n": 200,
+      "seed": 20261202
+    },
+    {
+      "id": "cuven/size-only/v3-default-vs-synthetic-browse",
+      "component": "D12-U1, D14-P5",
+      "metric": "best size-histogram AUC, Cuven v3 default padding vs the synthetic browse model (model logistic)",
+      "better": "lower",
+      "threshold": 0,
+      "noGate": true,
+      "margin": 0,
+      "value": 1,
+      "lo": 1,
+      "hi": 1,
+      "n": 200,
+      "seed": 20261202
+    },
+    {
+      "id": "emulate/rate-error",
+      "component": "WP-LAB",
+      "metric": "relative error of a paced flow's throughput through a 20 Mbit/s bottleneck",
+      "better": "lower",
+      "threshold": 0.01,
+      "margin": 0.001,
+      "value": 0,
+      "seed": 20261202
+    }
+  ]
+}
