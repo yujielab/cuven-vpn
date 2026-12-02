@@ -26,8 +26,8 @@ func main() {
 	rate := flag.Float64("rate", 5, "DNS queries per second, at most 20")
 	catalogPath := flag.String("catalog", "internal/trackerlab/data/catalog.json", "catalogue (relative to core/)")
 	flag.Parse()
-	if *rate <= 0 || *rate > 20 {
-		fmt.Fprintln(os.Stderr, "cuven-cname-crawl: -rate must be in (0, 20]")
+	if !(*rate >= 0.01 && *rate <= 20) { // also refuses NaN
+		fmt.Fprintln(os.Stderr, "cuven-cname-crawl: -rate must be in [0.01, 20]")
 		os.Exit(2)
 	}
 	data, err := os.ReadFile(*catalogPath)
@@ -47,8 +47,12 @@ func main() {
 			names = append(names, line)
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "cuven-cname-crawl:", err)
+		os.Exit(1)
+	}
 	found, failed := trackerlab.Crawl(context.Background(), c, trackerlab.UDPExchanger(*resolver, 4*time.Second), names,
-		time.Duration(float64(time.Second) / *rate), nil)
+		time.Duration(float64(time.Second)/(*rate)), nil)
 	out, _ := json.MarshalIndent(map[string]any{"candidates": found, "failed": failed, "asked": len(names)}, "", "  ")
 	fmt.Println(string(out))
 }

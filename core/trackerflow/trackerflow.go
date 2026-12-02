@@ -3,8 +3,9 @@
 // blocks and never sees a name or an address: only the session-keyed hashes and integers the shield hands over.
 // It counts, per category, flows a Scorer calls tracker-shaped: 「疑似未列出的追踪连接 N（估计，未拦截）」.
 //
-// Memory is fixed: 256 open-flow slots and a 256-entry cadence table of keyed name hashes with a 10-minute age,
-// both cleared with the session. Nothing is persisted, nothing goes to Stats beyond the per-category counts.
+// Memory is fixed: 256 open-flow slots and a 256-entry cadence table of keyed name hashes. An entry lives at most
+// ten minutes after the last flow event that touched it (an eager sweep once per second of the shield's clock), and
+// everything is cleared with the session. With no scorer (the feature off) nothing is stored at all. Nothing is persisted, nothing goes to Stats beyond the per-category counts.
 //
 // Status: 实验性, off by default and forced by no mode. The learned scorer (a tinynn model, module trackerflow) is
 // not built yet: it needs core/tinynn (N1) and Lab traces for its display gate (leave-service-out precision ≥ 0.99
@@ -101,6 +102,9 @@ type Recognizer struct {
 	shortSeen bool
 	counts    [Categories]uint64
 	scored    uint64
+	// lastSweep is the shield clock of the last sweep; swept says one happened.
+	lastSweep uint32
+	swept     bool
 	// features is the scratch vector handed to the scorer (under mu), so scoring never allocates.
 	features Features
 }
@@ -112,11 +116,13 @@ var _ shield.FlowObserver = (*Recognizer)(nil)
 
 // FlowVerdict remembers an unlisted, forwarded flow until it closes.
 func (r *Recognizer) FlowVerdict(v *shield.FlowVerdict) {
-	if v.Service != 0 || v.Decision != shield.Passed || v.Name == 0 {
+	// Off (no scorer): keep nothing at all, not even keyed hashes.
+	if r.scorer == nil || v.Service != 0 || v.Decision != shield.Passed || v.Name == 0 {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.sweep(v.AtMillis)
 	// A slot holds one open flow; a second flow hashing to the same slot replaces it, and the first is then never
 	// scored (an undercount, never a wrong count).
 	slot := &r.open[v.Flow%openSlots]
@@ -125,6 +131,9 @@ func (r *Recognizer) FlowVerdict(v *shield.FlowVerdict) {
 
 // FlowClosed scores a remembered flow and counts it when the scorer calls it tracker-shaped.
 func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
+	if r.scorer == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	slot := &r.open[c.Flow%openSlots]
@@ -136,12 +145,10 @@ func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
 	// Cadence and the short-flow ring run on close times, the order the shield reports flows in. The clock is the
 	// shield's uint32 milliseconds; every difference below is taken modulo 2^32, so it survives the wrap at ~49 days.
 	end := o.at + c.DurationMillis
+	r.sweep(end)
 	repeats, regularity := r.observeName(o.name, end)
 	short := c.Exchanges <= 3 && c.DurationMillis <= 2000
 	perMinute := r.observeShort(end, short)
-	if r.scorer == nil {
-		return
-	}
 	r.features = Features{
 		Proto: uint8(c.Proto), End: uint8(c.End),
 		Hello: log2(uint64(o.hello)), FirstUp: log2(uint64(c.FirstUpBytes)), FirstDown: log2(uint64(c.FirstDownBytes)),
@@ -157,6 +164,26 @@ func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
 	}
 }
 
+// sweep forgets, at most once per second of the shield's clock, every cadence entry whose last flow is more than
+// cadenceAge old and every open flow whose verdict is: the keyed hashes live at most ten minutes after the last
+// flow event that touched them, whatever other traffic does.
+func (r *Recognizer) sweep(now uint32) {
+	if r.swept && int32(now-r.lastSweep) >= 0 && int32(now-r.lastSweep) < 1000 {
+		return
+	}
+	r.swept, r.lastSweep = true, now
+	for i := range r.cadence {
+		if e := &r.cadence[i]; e.count != 0 && uint32(now-e.last) > cadenceAge {
+			*e = cadence{}
+		}
+	}
+	for i := range r.open {
+		if o := &r.open[i]; o.used && uint32(now-o.at) > cadenceAge {
+			*o = openFlow{}
+		}
+	}
+}
+
 // observeName records a flow to name closing at time at in the cadence table and returns how many flows to it the
 // current window holds and how regular their spacing is (0..15). A window lasts at most cadenceAge from its first
 // flow; an entry idle for cadenceAge, or older, starts a new window. A flow reported out of order (earlier than the
@@ -164,7 +191,8 @@ func (r *Recognizer) FlowClosed(c *shield.FlowClose) {
 func (r *Recognizer) observeName(name uint64, at uint32) (uint8, uint8) {
 	e := &r.cadence[name%cadenceSlots]
 	since := int64(int32(at - e.last))
-	if e.name != name || e.count == 0 || uint32(at-e.first) > cadenceAge || since > cadenceAge {
+	sinceFirst := int64(int32(at - e.first))
+	if e.name != name || e.count == 0 || sinceFirst > cadenceAge || sinceFirst < -cadenceAge || since > cadenceAge {
 		*e = cadence{name: name, first: at, last: at, count: 1}
 		return 1, 0
 	}
@@ -235,6 +263,7 @@ func (r *Recognizer) Clear() {
 	r.cadence = [cadenceSlots]cadence{}
 	r.short = [60]uint16{}
 	r.shortPos, r.shortLast, r.shortAcc, r.shortSeen = 0, 0, 0, false
+	r.lastSweep, r.swept = 0, false
 	r.counts, r.scored = [Categories]uint64{}, 0
 	r.features = Features{}
 }

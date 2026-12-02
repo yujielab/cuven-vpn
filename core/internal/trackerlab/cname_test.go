@@ -96,6 +96,12 @@ func TestCrawl(t *testing.T) {
 	if _, err := Chain(context.Background(), other, "metrics.site.example"); err == nil {
 		t.Fatal("an answer to another question was accepted")
 	}
+	// The floor holds whatever interval the caller passes.
+	var floor time.Duration
+	Crawl(context.Background(), c, ask, []string{"metrics.site.example"}, 0, func(d time.Duration) { floor += d })
+	if floor < 2*MinQueryInterval {
+		t.Fatalf("interval 0 slept %v", floor)
+	}
 	// A chain longer than eight links is refused.
 	long := map[string]string{}
 	for i := 0; i < 10; i++ {

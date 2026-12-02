@@ -176,6 +176,9 @@ func query(ctx context.Context, ask Exchanger, name string, qtype dnsmessage.Typ
 	}
 }
 
+// MinQueryInterval is the crawler's floor: at most 20 DNS queries per second.
+const MinQueryInterval = 50 * time.Millisecond
+
 // CloakFinding is a candidate whose alias chain passes through a catalogue endpoint of another registrable domain
 // (the tracker's link need not be the last: its own CDN often follows). Service is the first such link's.
 type CloakFinding struct {
@@ -190,6 +193,8 @@ func Crawl(ctx context.Context, c *Catalog, ask Exchanger, names []string, inter
 	if sleep == nil {
 		sleep = time.Sleep
 	}
+	// Never faster than 20 queries per second, whatever the caller asks.
+	interval = max(interval, MinQueryInterval)
 	sent := 0
 	limited := func(ctx context.Context, q []byte) ([]byte, error) {
 		if sent > 0 {

@@ -40,16 +40,20 @@ func TestOnlyUnlistedForwardedFlows(t *testing.T) {
 	if counts, scored := r.Counts(); counts != [Categories]uint64{} || scored != 0 {
 		t.Fatal("Clear kept counts")
 	}
-	// Without a scorer nothing is counted.
+	// Without a scorer nothing is counted, and nothing is kept: no open flow, no cadence entry.
 	off := New(nil)
 	beacon(off, 1, 11, 1000)
 	if counts, scored := off.Counts(); counts != [Categories]uint64{} || scored != 0 {
 		t.Fatal("an observer without a scorer counted")
 	}
+	off.FlowVerdict(&shield.FlowVerdict{Flow: 9, Name: 19, Decision: shield.Passed, AtMillis: 2000})
+	if off.open != [openSlots]openFlow{} || off.cadence != [cadenceSlots]cadence{} {
+		t.Fatal("an observer without a scorer kept name hashes")
+	}
 }
 
 func TestCadence(t *testing.T) {
-	r := New(nil)
+	r := New(always{})
 	var repeats, regular uint8
 	for i := uint32(0); i < 10; i++ {
 		repeats, regular = r.observeName(7, 1000+i*30_000)
@@ -73,7 +77,7 @@ func TestCadence(t *testing.T) {
 }
 
 func TestShortFlowsPerMinute(t *testing.T) {
-	r := New(nil)
+	r := New(always{})
 	for s := uint32(0); s < 30; s++ {
 		r.observeShort(s*1000, true)
 	}
@@ -145,7 +149,7 @@ func BenchmarkFlow(b *testing.B) {
 
 // Review cases: out-of-order closes, the uint32 clock wrap, the window, irregular traffic, Clear, slot collisions.
 func TestEdgeCases(t *testing.T) {
-	r := New(nil)
+	r := New(always{})
 	// Two parallel connections to one name: the newer closes first; the older close must not reset the cadence.
 	for i := uint32(0); i < 6; i++ {
 		r.observeName(9, 10_000+i*30_000)
@@ -154,7 +158,7 @@ func TestEdgeCases(t *testing.T) {
 		t.Fatalf("an out-of-order close reset the cadence: %d", repeats)
 	}
 	// The window is at most cadenceAge from its first flow, even with no idle gap.
-	w := New(nil)
+	w := New(always{})
 	var repeats uint8
 	for i := uint32(0); i <= 30; i++ {
 		repeats, _ = w.observeName(3, i*30_000)
@@ -163,7 +167,7 @@ func TestEdgeCases(t *testing.T) {
 		t.Fatalf("the window grew past ten minutes: %d repeats", repeats)
 	}
 	// Across the clock wrap, cadence and the short-flow ring keep working.
-	wrap := New(nil)
+	wrap := New(always{})
 	start := uint32(0xffffffff - 100_000)
 	var regular uint8
 	for i := uint32(0); i < 8; i++ {
@@ -180,7 +184,7 @@ func TestEdgeCases(t *testing.T) {
 		t.Fatalf("short flows per minute across the wrap: %d", n)
 	}
 	// Very irregular traffic never looks periodic, however long it runs.
-	irr := New(nil)
+	irr := New(always{})
 	at := uint32(0)
 	for i := 0; i < 7000; i++ {
 		if i%2 == 0 {
@@ -209,5 +213,34 @@ func TestEdgeCases(t *testing.T) {
 	col.FlowClosed(&shield.FlowClose{Flow: 1 + openSlots, Name: 3})
 	if _, scored := col.Counts(); scored != 1 {
 		t.Fatalf("collision: scored %d", scored)
+	}
+}
+
+// Entries go ten minutes after their last flow event, however busy the other slots are (DESIGN13 I8).
+func TestSweep(t *testing.T) {
+	r := New(always{CatAds})
+	beacon(r, 1, 5, 1000)
+	slot := &r.cadence[5%cadenceSlots]
+	if slot.name != 5 {
+		t.Fatal("no cadence entry")
+	}
+	// Two hours of traffic to other names (never slot 5), one flow a minute.
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 2, Name: 6, Decision: shield.Passed, AtMillis: 2000}) // stays open, never closed
+	for i := uint32(1); i <= 120; i++ {
+		name := uint64(1000 + i*cadenceSlots + 7)
+		beacon(r, uint64(10+i), name, 1000+i*60_000)
+	}
+	if *slot != (cadence{}) {
+		t.Fatalf("slot of name 5 still held after two hours: %+v", *slot)
+	}
+	if r.open[2%openSlots].used {
+		t.Fatal("an open flow that never closed is still held")
+	}
+	// A close earlier than the window's first flow, within ten minutes, is a repeat, not a reset.
+	e := New(always{})
+	e.observeName(4, 100_000)
+	e.observeName(4, 130_000)
+	if repeats, _ := e.observeName(4, 90_000); repeats != 3 {
+		t.Fatalf("an early close reset the history: %d", repeats)
 	}
 }
