@@ -212,8 +212,10 @@ type Config struct {
 	PacketSizePolicy PacketSizePolicy
 	// Cuven: ClientTLSDriver, if set on a client, creates the TLS stack of
 	// each connection instead of crypto/tls (patch 7), with a copy of the
-	// tls.Config the connection was dialed with. The driver keeps its own
-	// session cache, so tls.Config.ClientSessionCache and 0-RTT are unused.
+	// tls.Config the connection was dialed with (ServerName filled in). The
+	// driver decides what of it to honour; Cuven's takes only ServerName and
+	// brings its own roots, pin, ALPN and session cache, so
+	// tls.Config.ClientSessionCache and 0-RTT are unused.
 	// A factory error fails the handshake. Ignored by servers.
 	ClientTLSDriver func(*tls.Config) (ClientTLSDriver, error)
 	// Cuven: TransportParameterProgram, if set on a client, receives the

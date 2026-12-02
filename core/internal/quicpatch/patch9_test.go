@@ -60,8 +60,8 @@ func TestInitialLayout(t *testing.T) {
 	if string(kinds) != string(want) {
 		t.Fatalf("frames %v, want PING CRYPTO CRYPTO PING CRYPTO", kinds)
 	}
-	third := total / 3
-	if offsets[0] != 2*third && offsets[0] != total-(total-2*third) || offsets[1] != 0 || offsets[2] == 0 {
+	// The layout cut the data at n/3 and 2n/3 and wrote fragment 2 first.
+	if offsets[0] != 2*total/3 || offsets[1] != 0 || offsets[2] != total/3 {
 		t.Fatalf("CRYPTO offsets %v of %d bytes", offsets, total)
 	}
 	if rec.datagrams()[0].size != 1280 {

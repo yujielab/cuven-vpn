@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -251,7 +252,12 @@ func TestTransportProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := encodeParams(append([]rawParam{{27 + 31*3, []byte{3, 3}}, {0x4752, []byte{0x6b, 0x33, 0x43, 0xcf}},
+	// GREASE id 27 + 31·N, N from eight random bytes over the varint range.
+	greaseID := uint64(27 + 31*(0x0303030303030303%((quicvarint.Max-27)/31+1)))
+	if greaseID > quicvarint.Max || quicvarint.Len(greaseID) != 8 {
+		t.Fatalf("GREASE id %x", greaseID)
+	}
+	want := encodeParams(append([]rawParam{{greaseID, []byte{3, 3}}, {0x4752, []byte{0x6b, 0x33, 0x43, 0xcf}},
 		all[0], {0x0f, []byte{9, 9}}, {1, []byte{0x40, 0x10}}}, all[1:]...)...)
 	if !bytes.Equal(out, want) {
 		t.Fatalf("program wrote %x, want %x", out, want)
@@ -270,7 +276,41 @@ func TestTransportProgram(t *testing.T) {
 	if _, err := program(encodeParams(rawParam{4, []byte{1}}, rawParam{0x0f, nil})); err == nil {
 		t.Fatal("missing max_idle_timeout accepted")
 	}
+	dup := tp
+	dup.Order = append(append([]uint64(nil), tp.Order...), 4)
+	if _, err := TransportProgram(dup, func(b []byte) { rand.Read(b) })(in); err == nil {
+		t.Fatal("order with a duplicate accepted")
+	}
 	if _, err := program([]byte{0x40}); err == nil {
 		t.Fatal("truncated encoding accepted")
 	}
+}
+
+// FuzzTransportProgram feeds arbitrary encodings to the built-in persona's
+// program: it never panics, and whatever it accepts it re-encodes with every
+// semantic parameter unchanged.
+func FuzzTransportProgram(f *testing.F) {
+	p, _ := persona.Builtin()
+	program := TransportProgram(p.Transport, func(b []byte) { rand.Read(b) })
+	f.Add([]byte{0x40, 0x10})
+	f.Add(encodeParams(rawParam{4, []byte{1}}, rawParam{1, []byte{0x40, 0x10}}))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		out, err := program(data)
+		if err != nil {
+			return
+		}
+		in, _ := parseTransportParameters(data)
+		got, err := parseTransportParameters(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range in {
+			if isGreaseParam(p.id) {
+				continue
+			}
+			if !slices.ContainsFunc(got, func(q rawParam) bool { return q.id == p.id && bytes.Equal(q.value, p.value) }) {
+				t.Fatalf("parameter %#x changed or dropped", p.id)
+			}
+		}
+	})
 }

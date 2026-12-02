@@ -270,12 +270,21 @@ func (d *relayDialer) dialQUIC(ctx context.Context, addr netip.AddrPort) (*relay
 	if err != nil {
 		return nil, &Error{Code: ErrUnreachable}
 	}
-	transport := &quic.Transport{Conn: socket}
-	qc, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(addr), config, &quic.Config{
+	// DESIGN14 P2 / ROADMAP16 decision 26: the QUIC persona, when on, all or
+	// nothing. Its Initial size is capped at quicPacketSize so the test still
+	// fits the tunnel's MTU (a stated residual of the direct path).
+	quicConfig, scid, err := chrometls.ActiveQUICConfig(&quic.Config{
 		HandshakeIdleTimeout: quicHandshakeIdle,
 		MaxIdleTimeout:       quicIdleTimeout,
 		InitialPacketSize:    quicPacketSize,
-	})
+	}, d.pin, chrometls.QUICOptions{RootCAs: testRoots, PinError: errPin})
+	if err != nil {
+		socket.Close()
+		return nil, &Error{Code: ErrTLS}
+	}
+	quicConfig.InitialPacketSize = quicPacketSize
+	transport := &quic.Transport{Conn: socket, ConnectionIDLength: scid}
+	qc, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(addr), config, quicConfig)
 	if err != nil {
 		transport.Close()
 		socket.Close()

@@ -519,6 +519,10 @@ var newClientConnection = func(
 	packer.sizePolicy = s.config.PacketSizePolicy         // Cuven: patch 11
 	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
 	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
+	if s.config.InitialLayout != nil {
+		// Cuven: patch 9, the layout replaces upstream's ClientHello scrambling.
+		s.cryptoStreamManager.initialStream.scramble = false
+	}
 	s.packer = packer
 	if token != nil {
 		s.packer.SetToken(token.data)
