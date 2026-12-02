@@ -5,6 +5,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
 // The process's persona (DESIGN14 P1/P2). The fingerprint module (X10) sets
@@ -16,7 +17,15 @@ var (
 	active  atomic.Pointer[persona.Spec]
 	quicOn  atomic.Bool
 	quicTLS = newSessionCache()
+	// stageB selects cuventls for the QUIC persona (off: uTLS).
+	stageB    atomic.Bool
+	stageBTLS = cuventls.NewLRUClientSessionCache(32)
 )
+
+// SetQUICStageB makes the QUIC persona run on Cuven's own TLS stack
+// (cuventls, DESIGN14 P1 stage B) instead of uTLS. Experimental; off by
+// default; it only matters while the QUIC persona is on.
+func SetQUICStageB(on bool) { stageB.Store(on) }
 
 // UsePersona makes p the persona of every later handshake; nil restores the
 // built-in. p must be valid (it is validated again at each handshake).
@@ -62,9 +71,28 @@ func ActiveQUICConfig(base *quic.Config, pin []byte, o QUICOptions) (c *quic.Con
 	if o.SessionCache == nil && o.Resume {
 		o.SessionCache = scopedCache{inner: quicTLS, scope: pinScope(pin)}
 	}
+	if stageB.Load() {
+		o.StageB = true
+		if o.StageBCache == nil && o.Resume {
+			o.StageBCache = scopedStageBCache{inner: stageBTLS, scope: pinScope(pin)}
+		}
+	}
 	c, err = QUICPersonaConfig(base, o)
 	if err != nil {
 		return nil, 0, err
 	}
 	return c, p.Initial.SCIDLength, nil
+}
+
+// scopedStageBCache is scopedCache for cuventls sessions.
+type scopedStageBCache struct {
+	inner cuventls.ClientSessionCache
+	scope string
+}
+
+func (c scopedStageBCache) Get(key string) (*cuventls.ClientSessionState, bool) {
+	return c.inner.Get(c.scope + key)
+}
+func (c scopedStageBCache) Put(key string, s *cuventls.ClientSessionState) {
+	c.inner.Put(c.scope+key, s)
 }

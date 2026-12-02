@@ -16,6 +16,16 @@ import (
 // against today's relay: the tunnel carries packets, the exporter-bound
 // authorization works through the driver, and the pin still refuses.
 func TestHTTPS3QUICPersona(t *testing.T) {
+	for _, stageB := range []bool{false, true} {
+		t.Run(map[bool]string{false: "uTLS", true: "cuventls"}[stageB], func(t *testing.T) {
+			chrometls.SetQUICStageB(stageB)
+			t.Cleanup(func() { chrometls.SetQUICStageB(false) })
+			testHTTPS3QUICPersona(t)
+		})
+	}
+}
+
+func testHTTPS3QUICPersona(t *testing.T) {
 	chrometls.SetQUICPersona(true)
 	t.Cleanup(func() { chrometls.SetQUICPersona(false); chrometls.UsePersona(nil) })
 	env := newTestEnvWithName(t, true, 0, "")

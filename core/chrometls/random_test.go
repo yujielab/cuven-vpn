@@ -20,18 +20,20 @@ type helloTap struct {
 	mu    *sync.Mutex
 	hello *[]byte
 	buf   []byte
+	done  bool // this connection's hello was captured
 }
 
 func (h *helloTap) Read(b []byte) (int, error) {
 	n, err := h.Conn.Read(b)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if *h.hello == nil {
+	if !h.done {
 		h.buf = append(h.buf, b[:n]...)
 		if len(h.buf) >= 5 {
 			l := int(h.buf[3])<<8 | int(h.buf[4])
 			if len(h.buf) >= 5+l {
 				*h.hello = bytes.Clone(h.buf[5 : 5+l])
+				h.done = true
 			}
 		}
 	}

@@ -249,6 +249,14 @@ func (c *Conn) clientHandshake(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if c.config.ClientRandom != nil { // Cuven: client_random from the hook
+		if ech != nil {
+			return errors.New("tls: ClientRandom cannot be combined with Encrypted Client Hello")
+		}
+		if err := applyClientRandom(hello, session, binderKey, c.config.ClientRandom); err != nil {
+			return err
+		}
+	}
 	if session != nil {
 		defer func() {
 			// If we got a handshake failure when resuming a session, throw away

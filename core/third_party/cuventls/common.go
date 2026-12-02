@@ -832,6 +832,13 @@ type Config struct {
 	// (cuven_hello.go). Nil is crypto/tls's own ClientHello.
 	HelloTemplate func() (*HelloTemplate, error)
 
+	// Cuven: ClientRandom, if set on a client, chooses client_random. It is
+	// given the ClientHello with its random zeroed and truncated before the
+	// PSK binders (the whole message without a PSK), and returns 32 bytes;
+	// the binders are then computed over the final hello. An error fails the
+	// handshake. Not with Encrypted Client Hello.
+	ClientRandom func(transcript []byte) ([]byte, error)
+
 	// EncryptedClientHelloConfigList is a serialized ECHConfigList. If
 	// provided, clients will attempt to connect to servers using Encrypted
 	// Client Hello (ECH) using one of the provided ECHConfigs.
@@ -1032,6 +1039,7 @@ func (c *Config) Clone() *Config {
 		Renegotiation:                       c.Renegotiation,
 		KeyLogWriter:                        c.KeyLogWriter,
 		HelloTemplate:                       c.HelloTemplate, // Cuven
+		ClientRandom:                        c.ClientRandom,  // Cuven
 		EncryptedClientHelloConfigList:      c.EncryptedClientHelloConfigList,
 		EncryptedClientHelloRejectionVerify: c.EncryptedClientHelloRejectionVerify,
 		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,

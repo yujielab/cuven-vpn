@@ -141,3 +141,59 @@ func serveEKM(c net.Conn) {
 	tc.Write(ekm)
 	io.Copy(io.Discard, tc)
 }
+
+// TestStageBClientRandom checks cuventls's ClientRandom with the template:
+// fresh and resumed, the hello the server reads carries the hook's random
+// over that very hello (random zeroed, before the binders).
+func TestStageBClientRandom(t *testing.T) {
+	config, _, _ := newServerTLS(t)
+	inner, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tap := &tapListener{Listener: inner}
+	ln := tls.NewListener(tap, config)
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveEKM(c)
+		}
+	}()
+	cfg := stageBConfig(t)
+	cfg.ClientSessionCache = cuventls.NewLRUClientSessionCache(4)
+	var seen [][]byte
+	cfg.ClientRandom = func(transcript []byte) ([]byte, error) {
+		seen = append(seen, transcript)
+		return tokenOf(transcript), nil
+	}
+	for i, wantResume := range []bool{false, true} {
+		conn, err := net.Dial("tcp4", inner.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := cuventls.Client(conn, cfg)
+		if err := c.HandshakeContext(t.Context()); err != nil {
+			t.Fatalf("handshake %d: %v", i, err)
+		}
+		var b [32]byte
+		io.ReadFull(c, b[:])
+		if c.ConnectionState().DidResume != wantResume {
+			t.Fatalf("handshake %d: resumed %v", i, !wantResume)
+		}
+		c.Close()
+		raw := tap.last()
+		transcript, err := truncateBeforeBinders(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zeroed := bytes.Clone(transcript)
+		clear(zeroed[6:38])
+		if !bytes.Equal(zeroed, seen[i]) || !bytes.Equal(raw[6:38], tokenOf(zeroed)) {
+			t.Fatalf("handshake %d: the hello does not carry the hook's random over itself", i)
+		}
+	}
+}

@@ -36,9 +36,13 @@ touches crypto/tls fails CI until the fork is redone.
 | Change | Files | What |
 |---|---|---|
 | ClientHello template | `cuven_hello.go` (new), `handshake_messages.go`, `handshake_client.go`, `common.go` | `Config.HelloTemplate` lays out each ClientHello: suite and extension order with GREASE, the lists of supported_groups, signature_algorithms, supported_versions and key_share from the template, bodies for the extensions crypto/tls does not produce (GREASE, ALPS, compress_certificate, GREASE-ECH; BoringSSL-style padding computed). crypto/tls's own extensions keep its encoding; a template that drops one, overrides one, offers a version the Config does not allow or a key share that was not generated fails the handshake. core/chrometls `TemplateFor` compiles a persona into it; with the built-in persona the hello matches uTLS's HelloChrome_133 extension for extension (`TestStageBHelloMatchesHelloChrome133`), and it handshakes and resumes against crypto/tls |
+| client_random | `cuven_random.go` (new), `handshake_client.go`, `common.go` | `Config.ClientRandom` chooses client_random from the hello with its random zeroed and truncated before the PSK binders; the binders are computed over the final hello. Not with ECH. Tested on TCP (fresh, resumed) and on QUIC, where quic-go patch 10's server tap reads the token (the Mirage-on-QUIC path) |
+| TLS 1.2-only extensions | `cuven_hello.go` | a TLS 1.3-only template may leave out ec_point_formats, renegotiation_info, extended_master_secret and session_ticket |
 
-Planned, each marked `// Cuven:` and listed here: the persona ClientHello template
-hook, record cut and record padding control, an explicit exporter for QUIC, client_random control (Mirage), a buffer
+core/chrometls drives it on QUIC too (`QUICOptions.StageB`, `SetQUICStageB`, off): it reports the negotiated group,
+which uTLS cannot, and carries client_random.
+
+Planned, each marked `// Cuven:` and listed here: record cut and record padding control, a buffer
 zeroing option and a DoH-usable client configuration (ROADMAP16 decision 26), and the server hooks P4 needs
 (NewSessionTicket count). quic-go patch 16 will drive it as the relay's server TLS stack.
 

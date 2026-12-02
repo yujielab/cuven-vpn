@@ -18,6 +18,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
 // QUICOptions configures persona QUIC handshakes (DESIGN14 P2, quic-go
@@ -35,6 +36,13 @@ type QUICOptions struct {
 	// carrier sets it, so enrollment and speed test sessions are never
 	// linked to it, as on the stock path.
 	Resume bool
+	// StageB runs the handshake on cuventls instead of uTLS (experimental);
+	// StageBCache is its session cache (nil: no resumption).
+	StageB      bool
+	StageBCache cuventls.ClientSessionCache
+	// ClientRandom chooses client_random (the Mirage token); stage B only:
+	// with uTLS a set ClientRandom refuses the handshake.
+	ClientRandom func(transcript []byte) ([]byte, error)
 	// PinError is the error a pin mismatch fails the handshake with (wrapped
 	// as a TLS alert), so callers keep telling it apart; nil: chrometls's.
 	PinError error
@@ -54,7 +62,13 @@ func (o QUICOptions) persona() (*persona.Spec, error) {
 // pin (also on resumed sessions, against the stored leaf), keeps sessions in
 // o.SessionCache and never offers 0-RTT.
 func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
+	if o.StageB {
+		return stageBDriver(o)
+	}
 	return func(conf *tls.Config) (quic.ClientTLSDriver, error) {
+		if o.ClientRandom != nil {
+			return nil, errQUICPersona // uTLS hides the QUIC hello; stage B only
+		}
 		p, err := o.persona()
 		if err != nil {
 			return nil, errQUICPersona

@@ -98,6 +98,19 @@ func applyHelloTemplate(hello *clientHelloMsg, t *HelloTemplate) error {
 		}
 		hello.supportedVersions = versions
 	}
+	// A hello that offers only TLS 1.3 may leave out the extensions that
+	// matter to TLS 1.2 alone (the QUIC persona does, as browsers do on QUIC).
+	if !slices.Contains(hello.supportedVersions, VersionTLS12) {
+		if t.extension(extensionSupportedPoints) == nil {
+			hello.supportedPoints = nil
+		}
+		if t.extension(extensionRenegotiationInfo) == nil {
+			hello.secureRenegotiationSupported = false
+		}
+		if t.extension(extensionExtendedMasterSecret) == nil {
+			hello.extendedMasterSecret = false
+		}
+	}
 	hello.cuvenTemplate = t
 	return nil
 }
@@ -124,6 +137,11 @@ func (m *clientHelloMsg) marshalTemplate() ([]byte, error) {
 	std, err := extensionsOf(raw)
 	if err != nil {
 		return nil, err
+	}
+	// session_ticket offers TLS 1.2 tickets only; crypto/tls adds it whenever
+	// a session cache is set. A TLS 1.3-only template may leave it out.
+	if !slices.Contains(m.supportedVersions, VersionTLS12) && t.extension(extensionSessionTicket) == nil {
+		delete(std, extensionSessionTicket)
 	}
 	placed := map[uint16]bool{}
 	build := func(padding int) ([]byte, error) {
