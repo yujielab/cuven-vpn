@@ -71,8 +71,19 @@ func ParseInto(data []byte, name *[MaxName]byte, scratch []byte) (Result, Info) 
 		}
 		return More, Info{}
 	}
-	// The message spans records: gather the payloads.
+	// The message spans records. The first record holds the handshake header: refuse a non-ClientHello or an
+	// over-size length before gathering anything.
+	if len(first) >= 4 && (first[0] != 1 || messageSize(first) > MaxHello) || len(first) > 0 && first[0] != 1 {
+		return Invalid, Info{}
+	}
+	return gather(data, name, scratch)
+}
+
+// gather collects the payloads of the handshake records in data into scratch and parses the message there. The
+// scratch is zeroed on every exit: it holds the name.
+func gather(data []byte, name *[MaxName]byte, scratch []byte) (Result, Info) {
 	n := 0
+	defer func() { clear(scratch[:n]) }()
 	for len(data) > 0 {
 		if len(data) < 5 {
 			return More, Info{}
@@ -97,9 +108,7 @@ func ParseInto(data []byte, name *[MaxName]byte, scratch []byte) (Result, Info) 
 		}
 		data = data[5+length:]
 	}
-	result, info := ParseHandshakeInto(scratch[:n], name)
-	clear(scratch[:n])
-	return result, info
+	return ParseHandshakeInto(scratch[:n], name)
 }
 
 // scanHello returns the host_name of the server_name extension of a ClientHello body (nil when it has none) and

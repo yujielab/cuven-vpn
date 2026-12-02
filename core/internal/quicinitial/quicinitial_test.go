@@ -214,23 +214,43 @@ func TestOpenCoalescedAndSkippedPackets(t *testing.T) {
 }
 
 // After a Retry the client resends its hello under the Retry's connection ID: the assembly restarts.
-func TestOpenRestartsAfterRetry(t *testing.T) {
+func TestOpenOtherConnection(t *testing.T) {
 	hello := fakeHello("retry.example", 1500)
 	before := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
 	after := sealer{version: Version1, dcid: []byte{8, 7, 6, 5, 4, 3, 2, 1}, token: []byte("retry-token")}
-	var a Assembly
+	var a, b Assembly
 	o := NewOpener()
 	if r := o.Open(before.seal(t, 0, 1, cryptoFrame(0, hello[:1000]), 1200), &a); r != More {
 		t.Fatal(r)
 	}
-	if r := o.Open(after.seal(t, 2, 1, cryptoFrame(1000, hello[1000:]), 1200), &a); r != More {
-		t.Fatalf("new connection ID kept the old prefix: %v", r)
+	// The connection a Retry starts (or a second connection on the socket pair) is another assembly's.
+	retried := after.seal(t, 2, 1, cryptoFrame(0, hello), 1200)
+	if r := o.Open(retried, &a); r != OtherConnection {
+		t.Fatalf("other connection: %v", r)
 	}
-	if r := o.Open(after.seal(t, 3, 1, cryptoFrame(0, hello[:1000]), 1200), &a); r != Done {
+	if r := o.Open(retried, &b); r != Done || !bytes.Equal(b.Hello(), hello) {
+		t.Fatalf("own assembly: %v", r)
+	}
+	// The first assembly is untouched and completes on its own connection's data.
+	if r := o.Open(before.seal(t, 1, 1, cryptoFrame(1000, hello[1000:]), 1200), &a); r != Done || !bytes.Equal(a.Hello(), hello) {
+		t.Fatalf("first connection: %v", r)
+	}
+	// Done stays per connection: another connection's datagram never reads as Done.
+	if r := o.Open(retried, &a); r != OtherConnection {
+		t.Fatalf("after Done: %v", r)
+	}
+	// An unauthenticated Initial for another connection ID is ignored, as a server drops it.
+	forged := after.seal(t, 3, 1, cryptoFrame(0, hello), 1200)
+	forged[len(forged)-1] ^= 1
+	var c Assembly
+	if r := o.Open(before.seal(t, 0, 1, cryptoFrame(0, hello[:10]), 1200), &c); r != More {
 		t.Fatal(r)
 	}
-	if !bytes.Equal(a.Hello(), hello) {
-		t.Fatal("hello differs")
+	if r := o.Open(forged, &c); r != More {
+		t.Fatalf("forged other connection: %v", r)
+	}
+	if v, dcid, ok := DCID(retried); !ok || v != Version1 || !bytes.Equal(dcid, after.dcid) {
+		t.Fatal("DCID")
 	}
 }
 
@@ -474,9 +494,8 @@ func TestOpenIgnoresTrailingPackets(t *testing.T) {
 	}
 }
 
-// A packet before the real Initial that fails authentication or carries forbidden frames for another connection ID
-// cannot switch the check off: an authenticated Initial for a new connection ID restarts an invalid assembly.
-func TestOpenNewConnectionClearsInvalid(t *testing.T) {
+// An invalid assembly stays invalid for its connection; another connection gets its own assembly.
+func TestOpenInvalidStaysPerConnection(t *testing.T) {
 	junk := sealer{version: Version1, dcid: []byte{7, 7, 7, 7}}
 	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
 	hello := fakeHello("restart.example", 300)
@@ -485,8 +504,12 @@ func TestOpenNewConnectionClearsInvalid(t *testing.T) {
 	if r := o.Open(junk.seal(t, 0, 1, []byte{0x08, 0, 1, 0}, 1200), &a); r != Invalid {
 		t.Fatal(r)
 	}
-	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello), 1200), &a); r != Done {
+	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello), 1200), &a); r != OtherConnection {
 		t.Fatalf("new connection after an invalid one: %v", r)
+	}
+	var b Assembly
+	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello), 1200), &b); r != Done {
+		t.Fatalf("its own assembly: %v", r)
 	}
 }
 

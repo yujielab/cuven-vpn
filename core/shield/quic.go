@@ -86,14 +86,14 @@ func (s *Shield) outUDP(p *pkt) Verdict {
 
 func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 	defer s.guard()
-	h, ok := quicinitial.ParseLongHeader(p.payload())
-	if !ok || !quicinitial.Supported(h.Version) || h.Type != quicinitial.TypeInitial {
+	_, dcid, ok := quicinitial.DCID(p.payload())
+	if !ok {
 		return Forward
 	}
 	socket := s.flowHash(p)
-	// A connection is its 4-tuple and its Initial's Destination Connection ID: a second connection on the same
-	// socket pair (a shared QUIC transport) is judged on its own.
-	flow := socket ^ maphash.Bytes(s.seed, h.DCID)
+	// A connection is its 4-tuple and its Initial's Destination Connection ID: each connection on a socket pair (a
+	// shared QUIC transport, the connection a Retry starts) has its own assembly and is judged on its own.
+	flow := socket ^ maphash.Bytes(s.seed, dcid)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
@@ -132,7 +132,7 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 		s.quic.active.Add(1)
 	}
 	switch s.quic.opener.Open(p.payload(), &slot.a) {
-	case quicinitial.NotInitial:
+	case quicinitial.NotInitial, quicinitial.OtherConnection:
 		if slot.a.Datagrams() == 0 {
 			s.quic.release(slot)
 		}

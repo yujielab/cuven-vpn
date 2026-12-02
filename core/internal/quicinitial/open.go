@@ -18,9 +18,12 @@ const (
 	More
 	// Done: the ClientHello is complete; Assembly.Hello returns it.
 	Done
-	// Invalid: an Initial was malformed, failed authentication, carried a forbidden frame, or the CRYPTO data broke
-	// a bound (MaxCrypto, MaxDatagrams, the number of ranges). The assembly stays invalid until Reset.
+	// Invalid: an authenticated Initial was malformed or carried a forbidden frame, or the CRYPTO data broke a bound
+	// (MaxCrypto, MaxDatagrams, the number of ranges). The assembly stays invalid until Reset.
 	Invalid
+	// OtherConnection: the datagram's first authenticated Initial belongs to another connection (another
+	// Destination Connection ID or version) than the assembly's; the assembly is unchanged.
+	OtherConnection
 )
 
 // Bounds.
@@ -184,22 +187,22 @@ func (o *Opener) ciphers(version uint32, dcid []byte) (*cipherKey, bool) {
 }
 
 // Open opens the Initial packets of one client datagram (coalesced packets included) and adds their CRYPTO data to a.
-// The datagram is never modified. It reads the datagram as a server would (RFC 9000 §12.2, §17.2.2):
+// An assembly belongs to one connection: the version and Destination Connection ID of the first authenticated
+// Initial it took. The datagram is never modified. It reads the datagram as a server would (RFC 9000 §12.2, §17.2.2):
 //
 //   - packets of other types are skipped by their length; parsing stops at a packet it cannot parse, a Retry or an
 //     unknown version, and at an Initial for another connection ID than the datagram's first;
 //   - an Initial that fails authentication is ignored, as a server drops it; it neither counts nor invalidates;
 //   - CRYPTO data already received is kept: a later copy fills only gaps (RFC 9000 §2.2: data at an offset must not
 //     change, and a server keeps the first copy);
-//   - an authenticated Initial for a new connection ID (after a Retry or a Version Negotiation) restarts the assembly,
-//     an invalid one included;
+//   - an authenticated Initial for another connection (a second connection on the same socket pair, or the
+//     connection a Retry or a Version Negotiation starts) returns OtherConnection and leaves the assembly untouched:
+//     the caller keeps one assembly per connection;
 //   - only datagrams that add new CRYPTO bytes count toward MaxDatagrams.
 //
-// Once Open returned Done it returns Done without reading further datagrams; Hello stays valid until Reset.
+// Once Open returned Done for a connection it returns Done for that connection's later datagrams without reading
+// them; Hello stays valid until Reset.
 func (o *Opener) Open(datagram []byte, a *Assembly) Result {
-	if a.used && !a.invalid && a.state() == Done {
-		return Done
-	}
 	opened, grew := false, false
 	for len(datagram) > 0 && datagram[0] != 0 { // zero bytes after the last packet are padding
 		h, ok := ParseLongHeader(datagram)
@@ -215,6 +218,9 @@ func (o *Opener) Open(datagram []byte, a *Assembly) Result {
 		if opened && !same {
 			break
 		}
+		if same && (a.invalid || a.state() == Done) {
+			return a.state()
+		}
 		largest := int64(-1)
 		if same {
 			largest = a.largest
@@ -223,12 +229,12 @@ func (o *Opener) Open(datagram []byte, a *Assembly) Result {
 		if !ok {
 			continue
 		}
-		if !same {
-			a.Reset()
-			a.start(h.Version, h.DCID)
-		} else if a.invalid {
+		if a.used && !same {
 			clear(plain)
-			return Invalid
+			return OtherConnection
+		}
+		if !a.used {
+			a.start(h.Version, h.DCID)
 		}
 		opened = true
 		a.largest = max(a.largest, int64(pn))
@@ -253,6 +259,22 @@ func (o *Opener) Open(datagram []byte, a *Assembly) Result {
 		return a.fail()
 	}
 	return state
+}
+
+// DCID returns the Destination Connection ID of the first Initial in a client datagram whose version the package
+// opens, unauthenticated, for routing a datagram to its connection's assembly. ok is false when there is none.
+func DCID(datagram []byte) (version uint32, dcid []byte, ok bool) {
+	for len(datagram) > 0 && datagram[0] != 0 {
+		h, ok := ParseLongHeader(datagram)
+		if !ok || !Supported(h.Version) || h.Type == TypeRetry {
+			return 0, nil, false
+		}
+		if h.Type == TypeInitial {
+			return h.Version, h.DCID, true
+		}
+		datagram = datagram[h.End:]
+	}
+	return 0, nil, false
 }
 
 // openPacket removes header protection and decrypts one Initial in the scratch buffer; largest is the connection's

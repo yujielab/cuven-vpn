@@ -127,3 +127,29 @@ func FuzzParseInto(f *testing.F) {
 		}
 	})
 }
+
+// Lead CHANGES on cb3fe0a: the scratch is zeroed on every exit, and a spanning message that is not a ClientHello,
+// or announces more than MaxHello, is Invalid before anything is gathered.
+func TestParseIntoScratchAndEarlyChecks(t *testing.T) {
+	var slot [MaxName]byte
+	scratch := make([]byte, MaxHello+4)
+	hello := clientHello(t, "zeroed-scratch.example")[5:]
+	split := records(hello, 100)
+	for cut := 1; cut < len(split); cut += 37 {
+		ParseInto(split[:cut], &slot, scratch)
+		if bytes.ContainsAny(scratch, "z") && bytes.Contains(scratch, []byte("zeroed")) {
+			t.Fatalf("prefix %d left the name in the scratch", cut)
+		}
+	}
+	notHello := records(append([]byte{2, 0, 1, 0}, make([]byte, 256)...), 100)
+	if r, _ := ParseInto(notHello, &slot, scratch); r != Invalid {
+		t.Fatalf("a spanning non-ClientHello: %v", r)
+	}
+	huge := records(append([]byte{1, 0x01, 0, 0}, make([]byte, 300)...), 100) // 64 KiB announced
+	if r, _ := ParseInto(huge, &slot, scratch); r != Invalid {
+		t.Fatalf("an over-size spanning hello: %v", r)
+	}
+	if r, _ := Parse(huge); r != Invalid {
+		t.Fatal("Parse disagrees")
+	}
+}
