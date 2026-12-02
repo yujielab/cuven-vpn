@@ -64,6 +64,12 @@ func (s *Shield) SetNameScorer(scorer NameScorer, pre, block int32, blocking boo
 	st.blocking = blocking && !s.config.Strict && scorer != nil
 	st.flows = [suspectFlows]suspectFlow{}
 	st.n.Store(0)
+	if !st.blocking {
+		st.names = [suspectNames]struct {
+			hash uint64
+			at   uint32
+		}{}
+	}
 }
 
 // suspectDecided reports whether name was decided a beacon collector this session. Called with s.mu held.
@@ -73,12 +79,28 @@ func (s *Shield) suspectDecided(name []byte) bool {
 		return false
 	}
 	h, now := hashName(s.seed, name), s.now()
+	found := false
 	for i := range st.names {
-		if e := &st.names[i]; e.hash == h && e.at != 0 && now-e.at < suspectNameAge {
-			return true
+		e := &st.names[i]
+		if e.at != 0 && now-e.at >= suspectNameAge {
+			e.hash, e.at = 0, 0 // aged: zeroed, not only ignored (I8)
+			continue
+		}
+		if e.hash == h && e.at != 0 {
+			found = true
 		}
 	}
-	return false
+	return found
+}
+
+// sweepSuspect zeroes decided names past 10 minutes. Called with s.mu held.
+func (s *Shield) sweepSuspect() {
+	now := s.now()
+	for i := range s.suspect.names {
+		if e := &s.suspect.names[i]; e.at != 0 && now-e.at >= suspectNameAge {
+			e.hash, e.at = 0, 0
+		}
+	}
 }
 
 // suspectVerdict starts following a passed flow whose name scores past the pre-threshold. Called with s.mu held.

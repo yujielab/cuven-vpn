@@ -59,6 +59,9 @@ type Shield struct {
 	revision   atomic.Int64
 	allowed    [1024]atomic.Uint64 // bit per service id: 65,536 ids
 	applyMu    sync.Mutex          // one Apply at a time, so a later revision's 放行 is the one left
+	// lookalikeAllowed is this connection's 放行 of the experimental blocks (C9 look-alikes, C7 suspects), which
+	// carry no catalogue service id to 放行 one by one: the undo DESIGN13 §2.3 asks for, also in 高安全模式.
+	lookalikeAllowed atomic.Bool
 
 	mu       sync.Mutex // the slow paths below
 	tcp      tcpGate
@@ -152,7 +155,7 @@ func (s *Shield) decideName(name []byte) (Decision, uint16, trackerdata.Category
 	if !hit {
 		return decision, service, category
 	}
-	if !s.config.Strict && s.now() < s.pauseUntil.Load() {
+	if !s.config.Strict && s.now() < s.pauseUntil.Load() || s.lookalikeAllowed.Load() {
 		return Allowed, 0, trackerdata.Lookalike
 	}
 	return Blocked, 0, trackerdata.Lookalike
@@ -179,6 +182,8 @@ type Control struct {
 	Session []uint16 `json:"session"`
 	// Clear wipes the report and the session's hashed sets.
 	Clear bool `json:"clear"`
+	// AllowExperimental 放行s the experimental blocks (look-alikes, suspects) for this connection.
+	AllowExperimental bool `json:"allowExperimental"`
 }
 
 // MaxPauseSeconds caps a pause.
@@ -218,6 +223,7 @@ func (s *Shield) Apply(c Control) bool {
 		set(c.Allowed)
 	}
 	set(c.Session)
+	s.lookalikeAllowed.Store(c.AllowExperimental)
 	if c.Clear {
 		s.Clear()
 	}
@@ -254,6 +260,11 @@ func (s *Shield) Stats() Stats {
 	}
 	s.report.stats(&st)
 	st.Suspect = s.suspect.count.Load()
+	// The app polls Stats: the age bounds of the session's hashed sets hold even while no traffic checks them.
+	s.mine.sweep(now)
+	s.mu.Lock()
+	s.sweepSuspect()
+	s.mu.Unlock()
 	return st
 }
 

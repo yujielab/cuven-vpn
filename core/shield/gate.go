@@ -460,6 +460,9 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 	never := decision == Passed && s.set.Load().lookup(name).never
 	if decision == Passed && !never && s.suspectDecided(name) {
 		decision, category = Blocked, trackerdata.Suspect
+		if !s.config.Strict && s.now() < s.pauseUntil.Load() || s.lookalikeAllowed.Load() {
+			decision = Allowed // a pause, or this connection's 放行 of the experimental blocks
+		}
 	}
 	s.report.checked(gate)
 	if ech && decision == Passed && s.echPublic(name) {

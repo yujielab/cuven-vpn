@@ -46,8 +46,9 @@ func (p *personal) clear() {
 	p.mu.Unlock()
 }
 
-// observe records a reached name (ASCII registrable label) or checks one (IDN registrable label); it reports a
-// look-alike. now is the shield's clock.
+// observe checks a name and records it; it reports a look-alike. Every IDN label up to and including the
+// registrable label is checked (a look-alike in a subdomain, "<look-alike>.other.example", is the commonest shape); a
+// registrable label in ASCII is recorded as reached. now is the shield's clock.
 func (p *personal) observe(name []byte, registrable Registrable, now uint32) bool {
 	start := registrable(name)
 	if start < 0 || start >= len(name) {
@@ -58,30 +59,51 @@ func (p *personal) observe(name []byte, registrable Registrable, now uint32) boo
 	if dot <= 0 {
 		return false
 	}
-	label := domain[:dot]
 	p.mu.Lock()
 	defer func() {
 		clear(p.runes[:])
 		clear(p.sk[:])
 		p.mu.Unlock()
 	}()
-	idn := len(label) > 4 && string(label[:4]) == "xn--"
-	var sk []byte
-	if idn {
+	domh := uint32(maphash.Bytes(p.seed, domain))
+	// IDN labels: name[:start+dot], label by label.
+	for from := 0; from < start+dot; {
+		end := bytes.IndexByte(name[from:start+dot], '.')
+		if end < 0 {
+			end = start + dot
+		} else {
+			end += from
+		}
+		label := name[from:end]
+		from = end + 1
+		if len(label) <= 4 || string(label[:4]) != "xn--" {
+			continue
+		}
 		runes, ok := skeleton.Decode(label[4:], p.runes[:0])
 		if !ok {
-			return false
+			continue
 		}
-		sk = skeleton.Append(p.sk[:0], runes)
-	} else {
-		sk = skeleton.AppendASCII(p.sk[:0], label)
+		sk, ok := skeleton.Append(p.sk[:0], runes)
+		if !ok {
+			continue
+		}
+		skh := uint32(maphash.Bytes(p.seed, sk))
+		for i := range p.entries {
+			e := &p.entries[i]
+			if e.at != 0 && now-e.at <= personalMillis && e.skeleton == skh && e.domain != domh {
+				return true // looks like a domain this device reached, on another domain
+			}
+		}
 	}
-	if len(sk) > len(p.sk) {
-		clear(sk)
+	label := domain[:dot]
+	if len(label) > 4 && string(label[:4]) == "xn--" {
+		return false // IDN registrable domains are checked, never recorded
+	}
+	sk, ok := skeleton.AppendASCII(p.sk[:0], label)
+	if !ok {
 		return false
 	}
 	skh := uint32(maphash.Bytes(p.seed, sk))
-	domh := uint32(maphash.Bytes(p.seed, domain))
 	free, lru := -1, -1
 	for i := range p.entries {
 		e := &p.entries[i]
@@ -94,27 +116,29 @@ func (p *personal) observe(name []byte, registrable Registrable, now uint32) boo
 			}
 			continue
 		}
-		if e.skeleton == skh {
-			if e.domain == domh {
-				if !idn {
-					e.at = max(now, 1) // reached again: most recently used
-				}
-				return false
-			}
-			if idn {
-				return true // an IDN that looks like a domain this device reached, on another domain
-			}
+		if e.skeleton == skh && e.domain == domh {
+			e.at = max(now, 1) // reached again: most recently used
+			return false
 		}
 		if lru < 0 || e.at < p.entries[lru].at {
 			lru = i
 		}
 	}
-	if !idn {
-		slot := free
-		if slot < 0 {
-			slot = lru
-		}
-		p.entries[slot] = personalEntry{skeleton: skh, domain: domh, at: max(now, 1)}
+	slot := free
+	if slot < 0 {
+		slot = lru
 	}
+	p.entries[slot] = personalEntry{skeleton: skh, domain: domh, at: max(now, 1)}
 	return false
+}
+
+// sweep zeroes the entries past 24 h (the age bound holds even while nothing is reached).
+func (p *personal) sweep(now uint32) {
+	p.mu.Lock()
+	for i := range p.entries {
+		if e := &p.entries[i]; e.at != 0 && now-e.at > personalMillis {
+			*e = personalEntry{}
+		}
+	}
+	p.mu.Unlock()
 }

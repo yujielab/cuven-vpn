@@ -27,7 +27,7 @@ type Brands struct {
 const MaxBrands = 1024
 
 // ParseBrands reads a brand list: one brand per line, "label owner.example owner2.example …", '#' comments. The label
-// is the ASCII form users recognise ("paypal"); owners are the brand's registrable domains.
+// is the ASCII form users recognise ("examplebank"); owners are the brand's registrable domains.
 func ParseBrands(data []byte) (*Brands, error) {
 	b := &Brands{seed: maphash.MakeSeed(), labels: map[uint64]uint16{}}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -46,19 +46,26 @@ func ParseBrands(data []byte) (*Brands, error) {
 				return nil, errors.New("shield: brand label")
 			}
 		}
+		owners := make([]string, 0, len(fields)-1)
 		for _, owner := range fields[1:] {
 			buf := []byte(owner)
 			if normalize(buf) != len(owner) {
 				return nil, errors.New("shield: brand owner")
 			}
+			owners = append(owners, string(buf)) // normalized: lower case, as names are compared
 		}
 		var sk [256]byte
-		h := maphash.Bytes(b.seed, skeleton.AppendASCII(sk[:0], label))
-		if _, dup := b.labels[h]; dup {
-			continue // two brands that look alike share one entry; the first one's owners stand
+		sum, ok := skeleton.AppendASCII(sk[:0], label)
+		if !ok {
+			return nil, errors.New("shield: brand label")
+		}
+		h := maphash.Bytes(b.seed, sum)
+		if i, dup := b.labels[h]; dup {
+			b.owners[i] = append(b.owners[i], owners...) // brands that look alike: either's domains are owned
+			continue
 		}
 		b.labels[h] = uint16(len(b.owners))
-		b.owners = append(b.owners, fields[1:])
+		b.owners = append(b.owners, owners)
 	}
 	return b, scanner.Err()
 }
@@ -102,9 +109,8 @@ func (b *Brands) lookalike(name []byte, scratch *lookalikeScratch) (uint16, bool
 		if !ok {
 			continue
 		}
-		sk := skeleton.Append(scratch.sk[:0], runes)
-		if len(sk) > len(scratch.sk) { // grew past the scratch: a copy on the heap, never compared
-			clear(sk)
+		sk, ok := skeleton.Append(scratch.sk[:0], runes)
+		if !ok { // longer than any brand's skeleton
 			continue
 		}
 		brand, hit := b.labels[maphash.Bytes(b.seed, sk)]

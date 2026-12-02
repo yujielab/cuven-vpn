@@ -63,7 +63,12 @@ func residualNames(t *testing.T) int {
 	catalog := &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 1, Name: "canary", Cat: "analytics",
 		Category: trackerdata.Analytics, Suffixes: []string{"cnry-trk.example"}}},
 		Cloak: []trackerdata.CloakTarget{{Suffix: "cnry-cloak.example", Service: 1}}}
-	s := New(Config{Catalog: catalog, Version: 1, DNSInPlace: true, CNAME: true})
+	brands, err := ParseBrands([]byte("zvorkel zvorkel.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The look-alike paths run too: every canary passes through the brand check and the personal shield.
+	s := New(Config{Catalog: catalog, Version: 1, DNSInPlace: true, CNAME: true, Brands: brands, Personal: lastTwo})
 
 	name := heapBuffer(64)
 	setName := func(i int, zone string) []byte {

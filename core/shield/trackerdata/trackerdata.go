@@ -89,6 +89,10 @@ type Service struct {
 	Evidence string   `json:"evidence"`
 	Breaks   string   `json:"breaks"`
 	Ack      bool     `json:"ack"`
+	// Verified is set only by the Tracker Lab's evidence verifier (tlab track): its evidence URL was fetched and
+	// names the suffixes. Entries compiled from vendor documentation by hand start unverified; the README states how
+	// many are verified.
+	Verified bool `json:"verified"`
 	// Category is Cat parsed.
 	Category Category `json:"-"`
 }
@@ -117,6 +121,17 @@ func (c *Catalog) Service(id uint16) *Service {
 		return nil
 	}
 	return &c.Services[i]
+}
+
+// VerifiedCount returns the number of services whose evidence the Lab verified.
+func (c *Catalog) VerifiedCount() int {
+	n := 0
+	for _, s := range c.Services {
+		if s.Verified {
+			n++
+		}
+	}
+	return n
 }
 
 // SuffixCount returns the number of catalogue suffixes.

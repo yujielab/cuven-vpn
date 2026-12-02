@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -108,17 +109,24 @@ func (b *Bypass) SetShield(s *Shield) {
 	b.director.SetFilter(shieldFilter{s.s})
 }
 
-// registrableStart is the shield's Registrable from the public suffix list (eTLD+1). The name is viewed as a string
-// in place, never copied: the shield keeps names only in its fixed slots (DESIGN13 §3.11).
+// registrableStart is the shield's Registrable from the public suffix list (eTLD+1). publicsuffix.PublicSuffix reads
+// the name viewed as a string in place and returns a substring of it: no copy of the name (EffectiveTLDPlusOne would
+// format it into an error). Its netip pre-check boxes one error that points into the name. An IP literal or a public
+// suffix has no registrable domain.
 func registrableStart(name []byte) int {
-	if len(name) == 0 {
+	n := len(name)
+	if n == 0 || name[n-1] >= '0' && name[n-1] <= '9' {
 		return -1
 	}
-	domain, err := publicsuffix.EffectiveTLDPlusOne(unsafe.String(&name[0], len(name)))
-	if err != nil {
+	suffix, _ := publicsuffix.PublicSuffix(unsafe.String(&name[0], n))
+	if len(suffix) >= n {
 		return -1
 	}
-	return len(name) - len(domain)
+	cut := n - len(suffix) - 1 // the dot before the suffix
+	if cut <= 0 || name[cut] != '.' {
+		return -1
+	}
+	return bytes.LastIndexByte(name[:cut], '.') + 1
 }
 
 // shieldFilter adapts the shield to the Director's Filter. The Director hands names as strings (it parses DNS with

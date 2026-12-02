@@ -65,29 +65,48 @@ func lookup(r rune) []byte {
 	return data[start:binary.BigEndian.Uint32(index[lo*8+4:])]
 }
 
-// Append appends the skeleton of runes to dst (UTF-8) and returns it. dst should have room (4 × the runes, more for
-// expansions): Append never allocates when it does.
-func Append(dst []byte, runes []rune) []byte {
+// Append appends the skeleton of runes to dst (UTF-8) within dst's capacity and returns it; ok is false, with dst
+// cut back to its original length, when the skeleton would not fit. It never allocates: callers pass fixed buffers
+// that hold names, which must not be copied elsewhere.
+func Append(dst []byte, runes []rune) (out []byte, ok bool) {
+	start := len(dst)
+	var one [utf8.UTFMax]byte
 	for _, r := range runes {
-		if s := lookup(r); s != nil {
-			dst = append(dst, s...)
-			continue
+		s := lookup(r)
+		if s == nil {
+			s = one[:utf8.EncodeRune(one[:], r)]
 		}
-		dst = utf8.AppendRune(dst, r)
+		if len(dst)+len(s) > cap(dst) {
+			clear(dst[start:])
+			return dst[:start], false
+		}
+		dst = append(dst, s...)
 	}
-	return dst
+	clear(one[:])
+	return dst, true
 }
 
-// AppendASCII appends the skeleton of an ASCII label (digits and letters map too: "1" looks like "l").
-func AppendASCII(dst []byte, label []byte) []byte {
+// AppendASCII appends the skeleton of an ASCII label (digits and letters map too: "1" looks like "l") within dst's
+// capacity, like Append.
+func AppendASCII(dst []byte, label []byte) (out []byte, ok bool) {
+	start := len(dst)
 	for _, c := range label {
-		if s := lookup(rune(c)); s != nil {
-			dst = append(dst, s...)
-			continue
+		s := lookup(rune(c))
+		n := len(s)
+		if s == nil {
+			n = 1
 		}
-		dst = append(dst, c)
+		if len(dst)+n > cap(dst) {
+			clear(dst[start:])
+			return dst[:start], false
+		}
+		if s == nil {
+			dst = append(dst, c)
+		} else {
+			dst = append(dst, s...)
+		}
 	}
-	return dst
+	return dst, true
 }
 
 // Punycode parameters (RFC 3492 §5).

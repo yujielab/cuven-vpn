@@ -161,3 +161,78 @@ func BenchmarkOutboundWithFreshFlows(b *testing.B) {
 		s.Outbound(data)
 	}
 }
+
+// Lead CHANGES on cb3fe0a: two connections interleaved on one 5-tuple are each identified, the listed one blocked.
+func TestQUICInterleavedConnectionsSameSocket(t *testing.T) {
+	passed := quicFirstFlight(t, "www.example.org", quic.Version1, true)
+	listed := quicFirstFlight(t, "googleads.g.doubleclick.net", quic.Version1, true)
+	if len(passed) < 2 || len(listed) < 2 {
+		t.Skip("one-datagram hellos")
+	}
+	s, _ := testShield(t, Config{})
+	send := func(d []byte) Verdict { return s.Outbound(udpPacket(device6, server6, 61000, 443, d)) }
+	if send(listed[0]) != Forward || send(passed[0]) != Forward || send(passed[1]) != Forward {
+		t.Fatal("an incomplete or unlisted hello was dropped")
+	}
+	if send(listed[1]) != Drop {
+		t.Fatal("the listed connection's completing datagram passed")
+	}
+	if g := s.Stats().Gates["quic"]; g.Checked != 2 || g.Blocked != 1 || g.Unchecked != 0 {
+		t.Fatalf("%+v", g)
+	}
+}
+
+// C7/C9 review: a pause and this connection's 放行 undo the experimental blocks; strict honours only the 放行.
+func TestExperimentalBlocksUndo(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	s.SetNameScorer(scoreNames, 1<<16, 8<<16, true)
+	beaconFlow(t, s, 56000, "beacon.collector.example", 200)
+	s.Apply(Control{Rev: 1, Pause: 600})
+	if hello := beaconFlow(t, s, 56001, "beacon.collector.example", 200); hello[20+13]&tcpRST != 0 {
+		t.Fatal("suspect block applied during a pause")
+	}
+	s.Apply(Control{Rev: 2, AllowExperimental: true})
+	if hello := beaconFlow(t, s, 56002, "beacon.collector.example", 200); hello[20+13]&tcpRST != 0 {
+		t.Fatal("suspect block applied after 放行")
+	}
+	brands, _ := ParseBrands([]byte("zvorkel zvorkel.example\n"))
+	strict, _ := testShield(t, Config{Strict: true, Brands: brands})
+	spoof := []byte(ace(t, "zvоrkel.invalid"))
+	if d, _, _ := strict.Decide(spoof); d != Blocked {
+		t.Fatal("look-alike passed in 高安全模式")
+	}
+	strict.Apply(Control{Rev: 1, AllowExperimental: true})
+	if d, _, _ := strict.Decide(spoof); d != Allowed {
+		t.Fatal("高安全模式 offers no undo for a look-alike block")
+	}
+}
+
+// Owners are compared normalized, and brands that look alike share their owners.
+func TestBrandOwnersNormalizedAndMerged(t *testing.T) {
+	brands, err := ParseBrands([]byte("zvorkel Zvorkel.example\nzvorke1 zvorkel.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := testShield(t, Config{Brands: brands})
+	for _, name := range []string{"zvоrkel.zvorkel.example", "zvоrkel.zvorkel.test"} {
+		if d, _, _ := s.Decide([]byte(ace(t, name))); d != Passed {
+			t.Errorf("%s: the brand's own domain blocked: %v", name, d)
+		}
+	}
+}
+
+// The personal shield checks look-alikes in subdomain labels too, and its memory ages out without traffic.
+func TestPersonalSubdomainAndSweep(t *testing.T) {
+	s, now := testShield(t, Config{Personal: lastTwo})
+	s.Decide([]byte("zvorkelschool.example"))
+	if d, _, _ := s.Decide([]byte(ace(t, "zvоrkelschool.attacker.test"))); d != Blocked {
+		t.Fatal("look-alike in a subdomain label passed")
+	}
+	*now += personalMillis + 1
+	s.Stats()
+	for _, e := range s.mine.entries {
+		if e.at != 0 {
+			t.Fatal("an entry outlived 24 h")
+		}
+	}
+}

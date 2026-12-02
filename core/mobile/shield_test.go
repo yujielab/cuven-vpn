@@ -257,3 +257,18 @@ func TestRegistrableStart(t *testing.T) {
 		t.Error("empty name")
 	}
 }
+
+// registrableStart copies no name: x/net's PublicSuffix boxes one netip parse error that points into the name (it
+// copies nothing), so at most one small allocation per check; EffectiveTLDPlusOne's errors, which format the name,
+// are never built.
+func TestRegistrableStartAllocations(t *testing.T) {
+	for _, name := range []string{"www.zvorkel.example", "co.uk", "192.0.2.1", "github.io", "a.b.c.zvorkel.test"} {
+		b := []byte(name)
+		if a := testing.AllocsPerRun(100, func() { registrableStart(b) }); a > 1 {
+			t.Errorf("%s: %v allocations", name, a)
+		}
+	}
+	if registrableStart([]byte("192.0.2.1")) != -1 || registrableStart([]byte("github.io")) != -1 {
+		t.Error("IP literal or public suffix given a registrable domain")
+	}
+}

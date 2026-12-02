@@ -115,9 +115,11 @@ func skel(t *testing.T, label string) string {
 		if !ok {
 			t.Fatalf("%q does not decode", ascii)
 		}
-		return string(Append(nil, runes))
+		sk, _ := Append(make([]byte, 0, 1024), runes)
+		return string(sk)
 	}
-	return string(AppendASCII(nil, []byte(ascii)))
+	sk, _ := AppendASCII(make([]byte, 0, 1024), []byte(ascii))
+	return string(sk)
 }
 
 // Skeleton properties on fictional words only (no real brand is paired with a variant): letters from other scripts
@@ -208,7 +210,29 @@ func TestNoAllocations(t *testing.T) {
 	if a := testing.AllocsPerRun(100, func() {
 		runes, _ := Decode(ace, out)
 		Append(dst[:0], runes)
+		AppendASCII(dst[:0], ace)
 	}); a != 0 {
 		t.Fatal(a)
+	}
+}
+
+// A skeleton that would not fit the caller's buffer is refused, the buffer zeroed back to its length: no copy grows.
+func TestAppendBounded(t *testing.T) {
+	runes := make([]rune, 56)
+	for i := range runes {
+		runes[i] = 0xFDFA // a code point with a long skeleton
+	}
+	buf := make([]byte, 0, 256)
+	out, ok := Append(buf, runes)
+	if ok || len(out) != 0 || cap(out) != 256 {
+		t.Fatalf("ok %v len %d cap %d", ok, len(out), cap(out))
+	}
+	for _, b := range buf[:cap(buf)] {
+		if b != 0 {
+			t.Fatal("partial skeleton left in the buffer")
+		}
+	}
+	if _, ok := AppendASCII(make([]byte, 0, 3), []byte("abcd")); ok {
+		t.Fatal("ASCII past capacity")
 	}
 }

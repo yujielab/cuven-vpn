@@ -472,7 +472,8 @@ func TestFastPathAllocations(t *testing.T) {
 	s, _ := testShield(t, Config{DNSInPlace: true, CNAME: true})
 	data := tcpPacket(device4, server4, 50040, 443, 1, 1, tcpACK, bytes.Repeat([]byte{0x17, 3, 3}, 400))
 	in := tcpPacket(server4, device4, 443, 50040, 1, 1, tcpACK, bytes.Repeat([]byte{0x17, 3, 3}, 400))
-	if a := testing.AllocsPerRun(1000, func() { s.Outbound(data); s.Inbound(in); s.Decide([]byte("a.example.com")) }); a != 0 {
+	name := []byte("a.example.com") // names live in the shield's slots, never per call
+	if a := testing.AllocsPerRun(1000, func() { s.Outbound(data); s.Inbound(in); s.Decide(name) }); a != 0 {
 		t.Fatalf("%v allocations", a)
 	}
 }
