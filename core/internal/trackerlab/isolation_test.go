@@ -29,14 +29,14 @@ func TestLabNeverLinked(t *testing.T) {
 		if err != nil {
 			t.Fatalf("go list: %v\n%s", err, out)
 		}
-		if strings.Contains(string(out), "/internal/trackerlab") || strings.Contains(string(out), "cuven-tracker") {
+		if strings.Contains(string(out), "/internal/trackerlab") || strings.Contains(string(out), "cuven-tracker") || strings.Contains(string(out), "cuven-cname-crawl") {
 			t.Fatalf("tags %q: a bound package depends on the Tracker Lab", tags)
 		}
 		if len(strings.Split(string(out), "\n")) < 50 {
 			t.Fatalf("tags %q: implausibly short dependency list", tags)
 		}
 	}
-	// Who imports the Lab at all: only its own command.
+	// Who imports the Lab at all: only its own commands.
 	cmd := exec.Command("go", "list", "-tags", "trackerlab", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "./...")
 	cmd.Dir = "../.."
 	out, err := cmd.CombinedOutput()
@@ -45,7 +45,8 @@ func TestLabNeverLinked(t *testing.T) {
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		path, imports, _ := strings.Cut(line, " ")
-		if strings.Contains(imports, "/internal/trackerlab") && !strings.Contains(path, "/cmd/cuven-tracker-") {
+		labCommand := strings.Contains(path, "/cmd/cuven-tracker-") || strings.HasSuffix(path, "/cmd/cuven-cname-crawl")
+		if strings.Contains(imports, "/internal/trackerlab") && !labCommand {
 			t.Errorf("%s imports the Tracker Lab", path)
 		}
 	}
