@@ -274,8 +274,16 @@ const (
 	MaxMetaSize = 64 << 10
 )
 
+// Bounds on a model's fixed-point parameters (DESIGN12-U2): with features below 2^17 and ten of them, the logit
+// stays far inside int64.
+const (
+	MaxCoefficient = 1 << 24
+	MaxThreshold   = 1 << 40
+)
+
 // Load decodes and checks an encoded model, such as the domain-risk module's model.bin: the exact layout, at most
-// MaxMetaSize bytes of metadata, and finite weights, means and scales with no negative scale.
+// MaxMetaSize bytes of metadata, coefficients and intercept within ±MaxCoefficient, a threshold within
+// ±MaxThreshold, and finite weights, means and scales with no negative scale.
 func Load(data []byte) (*Model, error) {
 	if len(data) < encodedSize || len(data) > encodedSize+MaxMetaSize {
 		return nil, errModel
@@ -283,6 +291,14 @@ func Load(data []byte) (*Model, error) {
 	m := &Model{}
 	if err := m.UnmarshalBinary(data); err != nil {
 		return nil, err
+	}
+	for _, c := range append(m.Coefficients[:], m.Intercept) {
+		if c > MaxCoefficient || c < -MaxCoefficient {
+			return nil, errModel
+		}
+	}
+	if m.Threshold > MaxThreshold || m.Threshold < -MaxThreshold {
+		return nil, errModel
 	}
 	for _, set := range [][FeatureCount]float64{m.Weights, m.Means, m.Scales} {
 		for _, v := range set {
@@ -308,15 +324,10 @@ var (
 	loadErr  error
 )
 
-// Default returns the embedded model.
+// Default returns the embedded model, checked by Load.
 func Default() (*Model, error) {
 	loadOnce.Do(func() {
-		m := &Model{}
-		if err := m.UnmarshalBinary(embedded); err != nil {
-			loadErr = err
-			return
-		}
-		loaded = m
+		loaded, loadErr = Load(embedded)
 	})
 	return loaded, loadErr
 }
