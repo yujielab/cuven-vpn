@@ -17,6 +17,10 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
   （上限为默认填充字节的约 6%）。这一保证针对封装长度：在 HTTPS/3 上多个封装会合进一个 QUIC 包，那里的效果是测出来的，
   不是证明的。它不改变时序、包数和总流量。对真实流量识别系统的效果未经验证。」
 
+- **Not met (stays 实验性):** DESIGN12's U1 oracle asks best guess of the exact length ≤ 0.43 at ≤ +5 points; on this
+  repository's synthetic lab prior the optimal channel reaches 0.463 (default padding 0.587). H(T|W) ≥ 1.60 bits is met
+  (1.78). Per D-04, U1 is on at 强 only after F1 and the owner's field A/B; until then the switch stays 实验性.
+
 ## U10 诊断 line (Go: `core/shaping/meter`)
 
 - Go API: `meter.Meter.Estimate()` → `N`, `WireLow/WireHigh`, `DefaultLow/DefaultHigh` (bits), `Padding`,

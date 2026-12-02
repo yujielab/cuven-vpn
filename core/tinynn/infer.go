@@ -154,6 +154,12 @@ func validActive(rows []uint16, in int) bool {
 // canonical encoding, caps, sign masks and monotonicity, the interval bound
 // proof and the self-tests. It returns the model only if all pass.
 func Load(data []byte, site Site) (*Model, error) {
+	if c := site.Caps(); c.FileSize == 0 || len(data) > c.FileSize {
+		return nil, fmt.Errorf("tinynn: %d bytes, site %s allows %d", len(data), site, c.FileSize)
+	}
+	if len(data) > 5 && Site(data[5]) != site {
+		return nil, fmt.Errorf("tinynn: file is for site %s, not %s", Site(data[5]), site)
+	}
 	m, err := decode(data)
 	if err != nil {
 		return nil, err

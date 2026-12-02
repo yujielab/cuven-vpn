@@ -86,8 +86,8 @@ type Output struct {
 	AlreadyExempt int         `json:"alreadyExempt"`
 	Capacity      int         `json:"capacity"`
 	Truncated     int         `json:"truncated"`
-	// ModelUnavailable is set when no random-name model is loaded (the built-in failed its checks): the app shows
-	// 「随机域名检查不可用」 instead of silently scoring nothing.
+	// ModelUnavailable is set when no random-name model is loaded (the built-in failed its checks), for the app to
+	// show 「随机域名检查不可用」 instead of silently scoring nothing.
 	ModelUnavailable bool `json:"modelUnavailable,omitempty"`
 }
 

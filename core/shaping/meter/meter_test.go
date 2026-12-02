@@ -11,7 +11,6 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 	"github.com/yujielab/cuven-vpn/core/shaping/channel/solve"
-	"github.com/yujielab/cuven-vpn/core/shaping/train"
 )
 
 func TestClasses(t *testing.T) {
@@ -58,7 +57,7 @@ func TestOracle(t *testing.T) {
 	for _, r := range tb.Rows {
 		rows[r.Draw] = r
 	}
-	prior := train.LabPrior(1, 120_000, cuventransport.ClientToServer)
+	prior := testPrior()
 	sizes := make([]int, 0, len(prior))
 	for s := range prior {
 		sizes = append(sizes, s)
@@ -176,4 +175,21 @@ func BenchmarkRecord(b *testing.B) {
 	for b.Loop() {
 		m.Record(700, 768, 768)
 	}
+}
+
+// testPrior is a fixed upstream-like prior: acknowledgement-sized envelopes,
+// full packets and a spread in between. (The lab prior lives in
+// shaping/train, which imports shaping, which imports this package.)
+func testPrior() map[int]float64 {
+	p := map[int]float64{}
+	for s := 79; s <= 1359; s++ {
+		p[s] = 0.2 / 1281
+	}
+	for _, s := range []int{79, 99, 119, 127} {
+		p[s] += 0.12
+	}
+	p[1359] += 0.2
+	p[195] += 0.08
+	p[600] += 0.04
+	return p
 }

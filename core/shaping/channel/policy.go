@@ -178,9 +178,9 @@ func (p *Policy) TargetSize(direction cuventransport.Direction, _ cuventransport
 // length-privacy meter (core/shaping/meter), which the caller feeds.
 func (p *Policy) DrawAndChoose(direction cuventransport.Direction, minWire, maxWire int) (draw, wire int) {
 	maxWire = min(maxWire, cuventransport.MaxDatagramSize)
-	if maxWire <= minWire {
-		return minWire, minWire
-	}
+	// No early return when the envelope fills the limit: BucketSize then
+	// draws minWire, and choose still earns budget on it, so the budget
+	// stays a function of the draws and outputs alone (P1).
 	p.t.mu.Lock()
 	defer p.t.mu.Unlock()
 	d := cuventransport.BucketSize(p.t.rng.Uint64(), minWire, maxWire)

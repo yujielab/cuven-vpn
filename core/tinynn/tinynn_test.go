@@ -548,3 +548,15 @@ func BenchmarkLoadTrackerflow(b *testing.B) {
 		}
 	}
 }
+
+func TestLoadChecksSiteFirst(t *testing.T) {
+	m := handModel(t)
+	data, _ := m.Encode()
+	if _, err := Load(data, SiteThrottle); err == nil || !strings.Contains(err.Error(), "for site") {
+		t.Fatalf("site byte not checked first: %v", err)
+	}
+	big := make([]byte, SiteRelease.Caps().FileSize+1)
+	if _, err := Load(big, SiteRelease); err == nil || !strings.Contains(err.Error(), "allows") {
+		t.Fatalf("site cap not checked first: %v", err)
+	}
+}

@@ -366,3 +366,43 @@ func TestSessions(t *testing.T) {
 		t.Fatalf("a session is %d bytes", s)
 	}
 }
+
+// TestFullEnvelopeEarnsLikeAnyDraw is the P1 regression: an envelope that
+// fills the limit (T = maxWire) and a shorter one with the same draw must
+// leave the same budget and counters.
+func TestFullEnvelopeEarnsLikeAnyDraw(t *testing.T) {
+	f, _ := builtin(t)
+	a, b := seeded(t, f), seeded(t, f)
+	a.credit[0], b.credit[0] = 0, 0
+	for range 400 {
+		da, wa := a.DrawAndChoose(cuventransport.ClientToServer, 1452, 1452)
+		db, wb := b.DrawAndChoose(cuventransport.ClientToServer, 1400, 1452)
+		if da != db || wa != wb {
+			t.Fatalf("draws %d/%d, sizes %d/%d", da, db, wa, wb)
+		}
+	}
+	if a.credit != b.credit || a.Stats() != b.Stats() {
+		t.Fatalf("budgets differ: %v vs %v, %+v vs %+v", a.credit, b.credit, a.Stats(), b.Stats())
+	}
+}
+
+// TestIsolationThroughDrawAndChoose: true-length sequences whose default
+// draws coincide (same random words, true lengths in the same draw class,
+// including T == maxWire) give equal wire sizes and budgets.
+func TestIsolationThroughDrawAndChoose(t *testing.T) {
+	f, _ := builtin(t)
+	a, b := seeded(t, f), seeded(t, f)
+	pairs := [][2]int{{49, 96}, {97, 128}, {150, 191}, {200, 256}, {1300, 1359}, {1361, 1452}, {1400, 1452}, {1452, 1452}}
+	limits := []int{1452, 1452, 1452, 1452, 1452, 1452, 1452, 1452}
+	for i := range 20000 {
+		pr := pairs[i%len(pairs)]
+		da, wa := a.DrawAndChoose(cuventransport.ClientToServer, pr[0], limits[i%len(limits)])
+		db, wb := b.DrawAndChoose(cuventransport.ClientToServer, pr[1], limits[i%len(limits)])
+		if da != db || wa != wb {
+			t.Fatalf("envelope %d (%v): draws %d/%d, sizes %d/%d", i, pr, da, db, wa, wb)
+		}
+	}
+	if a.credit != b.credit || a.Stats() != b.Stats() {
+		t.Fatal("budgets diverged")
+	}
+}

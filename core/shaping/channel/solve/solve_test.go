@@ -252,6 +252,16 @@ func TestLabGate(t *testing.T) {
 		if r.HTW() < r.HTD()+0.25 {
 			t.Errorf("limit %d: H(T|W) %.3f gains less than 0.25 bit over %.3f", limit, r.HTW(), r.HTD())
 		}
+		// DESIGN12-U1 oracle on the lab prior at <= +5 points.
+		if r.HTW() < 1.60 {
+			t.Errorf("limit %d: H(T|W) %.3f below the oracle's 1.60 bits", limit, r.HTW())
+		}
+		// KNOWN UNMET: the oracle also asks best guess <= 0.43; on this
+		// repository's lab prior the optimal channel reaches about 0.463. It
+		// is reported, not asserted (U1 stays EXP; DESIGN12 errata).
+		if r.GuessW > 0.43 {
+			t.Logf("limit %d: KNOWN UNMET GATE best guess %.3f > 0.43", limit, r.GuessW)
+		}
 	}
 }
 
