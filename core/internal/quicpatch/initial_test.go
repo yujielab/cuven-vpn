@@ -33,8 +33,14 @@ type initialPacket struct {
 	payload []byte
 }
 
-// openClientInitial decrypts the first (client) Initial packet of a datagram.
-func openClientInitial(d []byte) (*initialPacket, error) {
+// openClientInitial decrypts the first (client) Initial packet of a datagram
+// with keys from its own DCID: right for a connection's first datagram.
+func openClientInitial(d []byte) (*initialPacket, error) { return openClientInitialWith(d, nil) }
+
+// openClientInitialWith decrypts with keys from keyDCID (nil: the packet's
+// own DCID). A client keeps its Initial keys from its first DCID even after
+// the server's Initial changes the DCID it sends to.
+func openClientInitialWith(d, keyDCID []byte) (*initialPacket, error) {
 	if len(d) < 7 || d[0]&0xf0 != 0xc0 {
 		return nil, errors.New("not an Initial")
 	}
@@ -52,7 +58,10 @@ func openClientInitial(d []byte) (*initialPacket, error) {
 		return nil, err
 	}
 	pnOffset := len(d) - len(b) + n
-	initial, err := hkdf.Extract(sha256.New, dcid, initialSalt)
+	if keyDCID == nil {
+		keyDCID = dcid
+	}
+	initial, err := hkdf.Extract(sha256.New, keyDCID, initialSalt)
 	if err != nil {
 		return nil, err
 	}
@@ -114,8 +123,39 @@ func initialFrames(b []byte) ([]frame, error) {
 			}
 			out = append(out, frame{kind: 6, offset: off, length: l})
 			b = b[1+n+m+int(l):]
+		case 0x02, 0x03:
+			// An ACK of the server's Initial (a later packet of a flight
+			// that was not sent in one burst): skipped.
+			v := b[1:]
+			var n, count uint64
+			var err error
+			fields := 4
+			for i := 0; i < fields; i++ {
+				var x uint64
+				var m int
+				if x, m, err = quicvarint.Parse(v); err != nil {
+					return nil, err
+				}
+				if i == 2 {
+					count = x
+					fields += 2 * int(count)
+				}
+				v = v[m:]
+				n++
+			}
+			if b[0] == 0x03 {
+				for range 3 {
+					_, m, err := quicvarint.Parse(v)
+					if err != nil {
+						return nil, err
+					}
+					v = v[m:]
+				}
+			}
+			b = v
+			out = append(out, frame{kind: 2})
 		default:
-			return out, nil // ACK and others end the walk; clients' first Initials have none
+			return out, nil // others end the walk; clients' first Initials have none
 		}
 	}
 	return out, nil

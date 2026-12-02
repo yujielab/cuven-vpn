@@ -68,7 +68,7 @@ func TestInitialPlan(t *testing.T) {
 		if len(raw[i]) != 1250 {
 			t.Fatalf("Initial %d: %d bytes", i, len(raw[i]))
 		}
-		p, err := openClientInitial(raw[i])
+		p, err := openClientInitialWith(raw[i], firstDCID(raw[0]))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,3 +139,6 @@ func TestInitialPlanQlog(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// firstDCID is the DCID of a client's first Initial datagram.
+func firstDCID(d []byte) []byte { return d[6 : 6+int(d[5])] }
