@@ -44,7 +44,7 @@ struct NotificationSettingsView: View {
             KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接因配置、密钥或服务器问题失败时提醒", glyph: .failed),
         ]
         if CoreFeatures.tcpFallback {
-            kinds.append(KindItem(kind: .tcpFallback, title: "TCP 备用通道", detail: "网络限制 UDP、改用 TCP 时静默提醒", glyph: .done))
+            kinds.append(KindItem(kind: .tcpFallback, title: "TCP 备用通道", detail: "网络限制 UDP、改用 TCP 时静默提醒（优先 TCP 时不提醒）", glyph: .done))
         }
         return kinds
     }()

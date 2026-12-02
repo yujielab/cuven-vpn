@@ -91,6 +91,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
+    /// TCP is the carrier the user chose (Cuven Solomon with 传输方式 优先 TCP), not a fallback.
+    var prefersTCPCarrier: Bool { transport == .cuvenWG && transportPreference == .preferTCP }
+
     /// High-security and smart mode share one policy: numeric server IP, HTTPS DNS, all-network
     /// routing with LAN blocking, and the strict packet policy in the core.
     var strict: Bool { highSecurity || smartMode }

@@ -245,7 +245,20 @@ enum StopCause: String, Sendable, Equatable {
     case silent
 }
 
-enum TunnelCarrier: Sendable, Equatable { case quic, tcp }
+/// The carrier as the notices see it: `.tcp` when the TCP carrier replaced the one the user
+/// expects, `.quic` for any other.
+enum TunnelCarrier: Sendable, Equatable {
+    case quic, tcp
+
+    /// The event for the core's live carrier ("https3", "tcp", "udp", "hy2"); nil for "" or nil
+    /// (no carrier while the core reconnects it, or unknown). `preferTCP`: the user chose TCP
+    /// (优先 TCP), so it is the expected carrier and maps to `.quic`, which also removes a TCP
+    /// notice left from earlier.
+    init?(reported carrier: String?, preferTCP: Bool) {
+        guard let carrier, !carrier.isEmpty else { return nil }
+        self = carrier == "tcp" && !preferTCP ? .tcp : .quic
+    }
+}
 
 enum StatusEvent: Equatable, Sendable {
     case started(origin: StartOrigin, alwaysOn: Bool)
@@ -398,6 +411,9 @@ enum StatusNoticeCopy {
 ///   (`AlertBudgetStore`), so a restarted extension does not alert again at once.
 /// - Stops and failed starts are reported only when traffic may now leave without the VPN or
 ///   needs the user, never for stops the app announced.
+/// - TCP that replaced the expected carrier for 20 s after the connection was confirmed is
+///   reported quietly (已改用备用通道), once per session unless QUIC held 10 min in between. The
+///   extension reports TCP under 优先 TCP as the expected carrier (`TunnelCarrier(reported:preferTCP:)`).
 struct StatusNoticeMachine {
     struct Timing: Sendable {
         var reconnectingAfter: TimeInterval = 8
@@ -407,7 +423,8 @@ struct StatusNoticeMachine {
         var minAlertInterval: TimeInterval = 30
         var alertBudget = 4
         var alertWindow: TimeInterval = 3600
-        var carrierConfirm: TimeInterval = 10
+        /// Longer than the core's TCP A/B (15 s), so a trial that returns to QUIC posts nothing.
+        var carrierConfirm: TimeInterval = 20
         var carrierRearm: TimeInterval = 600
         var stopIntentValidity: TimeInterval = 20
         static let standard = Timing()
