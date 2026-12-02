@@ -1,0 +1,44 @@
+package trackerlab
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// TestLabNeverLinked is the CI proof of DESIGN13 §3.2: even with the trackerlab tag set, no package the app or the
+// tunnel extension links depends on the Lab; without the tag the Lab compiles to this documentation only.
+func TestLabNeverLinked(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go is not on PATH")
+	}
+	bound := []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilespeed", "./mobilemodules"}
+	for _, tags := range []string{"", "trackerlab"} {
+		args := append([]string{"list", "-deps", "-tags", tags}, bound...)
+		cmd := exec.Command("go", args...)
+		cmd.Dir = "../.."
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list: %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), "/internal/trackerlab") || strings.Contains(string(out), "cuven-tracker") {
+			t.Fatalf("tags %q: a bound package depends on the Tracker Lab", tags)
+		}
+		if len(strings.Split(string(out), "\n")) < 50 {
+			t.Fatalf("tags %q: implausibly short dependency list", tags)
+		}
+	}
+	// Who imports the Lab at all: only its own command.
+	cmd := exec.Command("go", "list", "-tags", "trackerlab", "-f", `{{.ImportPath}} {{join .Imports " "}}`, "./...")
+	cmd.Dir = "../.."
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		path, imports, _ := strings.Cut(line, " ")
+		if strings.Contains(imports, "/internal/trackerlab") && !strings.Contains(path, "/cmd/cuven-tracker-") {
+			t.Errorf("%s imports the Tracker Lab", path)
+		}
+	}
+}

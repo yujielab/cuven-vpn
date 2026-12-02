@@ -1,0 +1,308 @@
+//go:build trackerlab
+
+package trackerlab
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func committed(t *testing.T) (*Catalog, *NeverList) {
+	t.Helper()
+	data, err := os.ReadFile("data/catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := ParseCatalog(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile("data/never.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := ParseNever(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, n
+}
+
+func TestCommittedCatalogLints(t *testing.T) {
+	c, n := committed(t)
+	for _, p := range Lint(c, n, nil) {
+		t.Error(p)
+	}
+	if len(c.Services) < 10 || len(n.Entries) < 5 {
+		t.Fatalf("%d services, %d never-block names", len(c.Services), len(n.Entries))
+	}
+}
+
+// Oracle (iv), offline: the evidence lock written by the last live run names every catalogue suffix and never-block
+// name on the page that cites it, with no missing name and no fetch error. cuven-tracker-lab verify re-runs it live.
+func TestEvidenceLockCoversCatalog(t *testing.T) {
+	c, n := committed(t)
+	data, err := os.ReadFile("data/evidence.lock.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []EvidenceRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]map[string]bool{}
+	for _, r := range records {
+		if r.Error != "" || len(r.Missing) > 0 || len(r.SHA256) != 64 {
+			t.Errorf("%s: %s %v", r.URL, r.Error, r.Missing)
+		}
+		found[r.URL] = map[string]bool{}
+		for name, quote := range r.Found {
+			if !strings.Contains(strings.ToLower(quote), name) {
+				t.Errorf("%s: quote for %s does not contain it", r.URL, name)
+			}
+			found[r.URL][name] = true
+		}
+	}
+	for _, s := range c.Services {
+		for _, e := range s.Evidence {
+			for _, name := range e.Covers {
+				if !found[e.URL][name] {
+					t.Errorf("service %d: %s not verified on %s", s.ID, name, e.URL)
+				}
+			}
+		}
+	}
+	for _, e := range n.Entries {
+		if !found[e.Evidence][e.Name] {
+			t.Errorf("never-block %s not verified on %s", e.Name, e.Evidence)
+		}
+	}
+}
+
+// Oracle (iii): at least 99.5 % of the well-known apex domains stay reachable, and no never-block name is covered.
+func TestApexReachability(t *testing.T) {
+	c, n := committed(t)
+	data, err := os.ReadFile("../../exempt/clean/data/wellknown.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apexes []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			apexes = append(apexes, line)
+		}
+	}
+	reachable, blocked, neverCovered := Reachability(c, apexes, n)
+	if len(apexes) < 4000 || reachable*1000 < len(apexes)*995 || len(neverCovered) > 0 {
+		t.Fatalf("%d of %d apexes reachable (blocked %v); never-block covered %v", reachable, len(apexes), blocked, neverCovered)
+	}
+	t.Logf("%d of %d well-known apex domains reachable; blocked: %v", reachable, len(apexes), blocked)
+}
+
+func TestLintRefuses(t *testing.T) {
+	ok := func() *Catalog {
+		return &Catalog{V: 1, Services: []Service{{ID: 1, Name: "Vendor", Cat: CatAnalytics, Suffixes: []string{"collect.vendor.example"},
+			Evidence: []Evidence{{URL: "https://docs.vendor.example/endpoints", Covers: []string{"collect.vendor.example"}}}}}}
+	}
+	if p := Lint(ok(), nil, nil); len(p) != 0 {
+		t.Fatalf("a valid catalogue: %v", p)
+	}
+	cases := map[string]func(c *Catalog, n *NeverList){
+		"no evidence":   func(c *Catalog, n *NeverList) { c.Services[0].Evidence = nil },
+		"http evidence": func(c *Catalog, n *NeverList) { c.Services[0].Evidence[0].URL = "http://docs.vendor.example" },
+		"public suffix": func(c *Catalog, n *NeverList) {
+			c.Services[0].Suffixes = []string{"co.uk"}
+			c.Services[0].Evidence[0].Covers = []string{"co.uk"}
+		},
+		"multi-tenant": func(c *Catalog, n *NeverList) {
+			c.Services[0].Suffixes = []string{"github.io"}
+			c.Services[0].Evidence[0].Covers = []string{"github.io"}
+		},
+		"ip literal": func(c *Catalog, n *NeverList) {
+			c.Services[0].Suffixes = []string{"192.0.2.1"}
+			c.Services[0].Evidence[0].Covers = []string{"192.0.2.1"}
+		},
+		"category":          func(c *Catalog, n *NeverList) { c.Services[0].Cat = "other" },
+		"ack":               func(c *Catalog, n *NeverList) { c.Services[0].Ack = true },
+		"id 0":              func(c *Catalog, n *NeverList) { c.Services[0].ID = 0 },
+		"duplicate id":      func(c *Catalog, n *NeverList) { c.Services = append(c.Services, c.Services[0]) },
+		"never-block floor": func(c *Catalog, n *NeverList) { n.Entries[0].Name = "login.collect.vendor.example" },
+		"never above":       func(c *Catalog, n *NeverList) { n.Entries[0].Name = "vendor.example" },
+		"redundant": func(c *Catalog, n *NeverList) {
+			c.Services[0].Suffixes = []string{"a.collect.vendor.example", "collect.vendor.example"}
+			c.Services[0].Evidence[0].Covers = c.Services[0].Suffixes
+		},
+	}
+	for name, mutate := range cases {
+		c := ok()
+		n := &NeverList{V: 1, Entries: []NeverName{{Name: "login.vendor.example", Why: "sign-in", Evidence: "https://docs.vendor.example/login"}}}
+		mutate(c, n)
+		if len(Lint(c, n, nil)) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Append-only ids and churn.
+	prev := ok()
+	renamed := ok()
+	renamed.Services[0].Name = "Other"
+	if len(Lint(renamed, nil, prev)) == 0 {
+		t.Error("a renamed id was accepted")
+	}
+	churned := ok()
+	churned.Services[0].Suffixes = []string{"other.vendor.example"}
+	churned.Services[0].Evidence[0].Covers = churned.Services[0].Suffixes
+	if len(Lint(churned, nil, prev)) == 0 {
+		t.Error("100 % churn was accepted")
+	}
+}
+
+func TestFindName(t *testing.T) {
+	for page, want := range map[string]bool{
+		`send to "https://collect.vendor.example/v1"`: true,
+		`collect.vendor.example.`:                     true,
+		`*.collect.vendor.example`:                    true,
+		`api.collect.vendor.example`:                  true,
+		`notcollect.vendor.example`:                   false,
+		`collect.vendor.example-cdn.net`:              false,
+		`collect.vendor.examples`:                     false,
+		`collect.vendor.example.org`:                  false,
+		`COLLECT.VENDOR.EXAMPLE`:                      true,
+	} {
+		if _, got := FindName(page, "collect.vendor.example"); got != want {
+			t.Errorf("%q: %v", page, got)
+		}
+	}
+}
+
+// A name that appears only in the documentation site's own markup is not evidence.
+func TestVisibleText(t *testing.T) {
+	page := `<!doctype html><html><head><link rel="preconnect" href="https://only-in-markup.example">` +
+		`<script>load("https://only-in-script.example")</script><style>.x{background:url(https://only-in-style.example)}</style></head>` +
+		`<body><!-- https://only-in-comment.example --><p>Allow <code>collect.vendor.example</code> in your CSP.</p>` +
+		`<a href="https://only-in-href.example">docs</a></body></html>`
+	text := VisibleText([]byte(page), "text/html; charset=utf-8")
+	for _, hidden := range []string{"only-in-markup.example", "only-in-script.example", "only-in-style.example", "only-in-comment.example", "only-in-href.example"} {
+		if _, ok := FindName(text, hidden); ok {
+			t.Errorf("%s counted as evidence", hidden)
+		}
+	}
+	if _, ok := FindName(text, "collect.vendor.example"); !ok {
+		t.Error("visible name not found")
+	}
+	if VisibleText([]byte("plain collect.vendor.example"), "text/plain") != "plain collect.vendor.example" {
+		t.Error("plain text changed")
+	}
+}
+
+func TestVerifier(t *testing.T) {
+	hits := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Header.Get("User-Agent") != userAgent {
+			t.Errorf("user agent %q", r.Header.Get("User-Agent"))
+		}
+		switch r.URL.Path {
+		case "/ok":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<p>Endpoint: collect.vendor.example</p><script>other.vendor.example</script>`)
+		case "/big":
+			w.Write(make([]byte, maxEvidencePage+10))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	var slept time.Duration
+	v := &Verifier{Client: server.Client(), Interval: 2 * time.Second, Now: func() time.Time { return now }, sleep: func(d time.Duration) { slept += d }}
+	ctx := context.Background()
+	rec := v.Verify(ctx, server.URL+"/ok", []string{"collect.vendor.example", "other.vendor.example"})
+	if rec.Error != "" || rec.Found["collect.vendor.example"] == "" || !slices.Equal(rec.Missing, []string{"other.vendor.example"}) || rec.Fetched != "2026-12-02" {
+		t.Fatalf("%+v", rec)
+	}
+	if rec = v.Verify(ctx, server.URL+"/missing", []string{"collect.vendor.example"}); rec.Error == "" {
+		t.Fatal("404 verified")
+	}
+	if rec = v.Verify(ctx, server.URL+"/big", []string{"collect.vendor.example"}); rec.Error == "" {
+		t.Fatal("oversized page verified")
+	}
+	if rec = v.Verify(ctx, "http://docs.vendor.example/", []string{"collect.vendor.example"}); rec.Error == "" {
+		t.Fatal("plain http verified")
+	}
+	if slept < 4*time.Second || hits != 3 {
+		t.Fatalf("rate limit: slept %v over %d requests", slept, hits)
+	}
+}
+
+func TestParseCT(t *testing.T) {
+	body := []byte(`[{"name_value":"collect.vendor.example\n*.cdn.vendor.example"},{"name_value":"COLLECT.vendor.example."},` +
+		`{"name_value":"vendor.example"},{"name_value":"evil-vendor.example\nother.example"},{"name_value":"bad name.vendor.example"}]`)
+	got, err := ParseCT(body, "vendor.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"cdn.vendor.example", "collect.vendor.example", "vendor.example"}; !slices.Equal(got, want) {
+		t.Fatalf("%v", got)
+	}
+	if _, err := ParseCT([]byte(`{`), "vendor.example"); err == nil {
+		t.Fatal("bad JSON accepted")
+	}
+}
+
+func TestRecallAndExport(t *testing.T) {
+	c, n := committed(t)
+	flows := []Flow{{"mixpanel", "api.mixpanel.com"}, {"amplitude", "api2.amplitude.com"}, {"newvendor", "collect.vendor.example"}}
+	r := Recall(c, flows, map[string]bool{"amplitude": true, "newvendor": true})
+	if r.Flows != 3 || r.Covered != 2 || r.HeldOutFlows != 2 || r.HeldOutCovered != 1 || len(r.Missed) != 1 {
+		t.Fatalf("%+v", r)
+	}
+	catalog, allow, err := Export(c, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out ShieldCatalog
+	if err := json.Unmarshal(catalog, &out); err != nil || len(out.Services) != len(c.Services) || out.Services[0].Evidence == "" {
+		t.Fatalf("export: %v", err)
+	}
+	for _, e := range n.Entries {
+		if !strings.Contains(string(allow), "\n"+e.Name+"\n") {
+			t.Errorf("allow.txt lacks %s", e.Name)
+		}
+	}
+}
+
+func FuzzVisibleText(f *testing.F) {
+	f.Add([]byte(`<p>collect.vendor.example</p><script>x</script><!-- y -->`), "collect.vendor.example")
+	f.Add([]byte(`<scriptx>a</scriptx><style`), "a.example")
+	f.Fuzz(func(t *testing.T, page []byte, name string) {
+		text := VisibleText(page, "text/html")
+		if len(text) > 2*len(page)+1 {
+			t.Fatal("text grew")
+		}
+		FindName(text, strings.ToLower(name))
+	})
+}
+
+func FuzzParseCT(f *testing.F) {
+	f.Add([]byte(`[{"name_value":"a.vendor.example\n*.b.vendor.example"}]`))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		names, err := ParseCT(body, "vendor.example")
+		if err == nil {
+			for _, n := range names {
+				if !covers("vendor.example", n) {
+					t.Fatalf("%q outside the zone", n)
+				}
+			}
+		}
+		ParseCatalog(body)
+		ParseNever(body)
+	})
+}

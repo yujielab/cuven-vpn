@@ -68,6 +68,7 @@ var dataDirs = []string{
 	"core/exempt/names/data",
 	"core/shaping/model",
 	"core/shield/trackerdata/data",
+	"core/internal/trackerlab/data",
 }
 
 var dataSources = []dataSource{
@@ -106,7 +107,9 @@ var dataSources = []dataSource{
 		// Reserved in core/REGISTRY.md §6; DESIGN13 §10.2 (1). The catalogue is compiled by the project from vendor
 		// documentation and the Tracker Lab's own measurements.
 		ID: "cuven/tracker-core", Name: "Cuven 追踪器名单", License: ownLicense, Use: UseShipped,
-		Files: []string{"core/shield/trackerdata/data/*"},
+		// The Lab's source catalogue, never-block list and evidence lock: names and vendor URLs (facts) with short
+		// quotes as citations; core/shield/trackerdata is exported from them.
+		Files: []string{"core/shield/trackerdata/data/*", "core/internal/trackerlab/data/*"},
 	},
 	{
 		ID: "adguard/cname-trackers", Name: "AdGuard cname-trackers", License: "MIT",

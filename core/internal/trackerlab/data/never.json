@@ -1,0 +1,55 @@
+{
+  "v": 1,
+  "entries": [
+    {
+      "name": "accounts.google.com",
+      "why": "Google 登录",
+      "evidence": "https://raw.githubusercontent.com/google/GoogleSignIn-iOS/1ed9addeb9e3adfaac7a62e2f51bb7cf1971fa2c/GoogleSignIn/Sources/GIDSignInPreferences.m"
+    },
+    {
+      "name": "api.onesignal.com",
+      "why": "推送（OneSignal）",
+      "evidence": "https://raw.githubusercontent.com/OneSignal/OneSignal-iOS-SDK/bfa66997e5649e325154b232a5eb5f6916964d2f/iOS_SDK/OneSignalSDK/OneSignalCore/Source/OneSignalCommonDefines.h"
+    },
+    {
+      "name": "api.revenuecat.com",
+      "why": "应用内购买和订阅（RevenueCat）",
+      "evidence": "https://raw.githubusercontent.com/RevenueCat/purchases-ios/2aaf1cbcb612f9fa2bf1e2df5c3c35da4a19f989/Sources/Misc/SystemInfo.swift"
+    },
+    {
+      "name": "api.stripe.com",
+      "why": "支付（Stripe）",
+      "evidence": "https://raw.githubusercontent.com/stripe/stripe-ios/600b85300fa6c289eb5c9fc0b751e7e2e46d52a0/StripeCore/StripeCore/Source/API%20Bindings/STPAPIClient.swift"
+    },
+    {
+      "name": "api3-eu.branch.io",
+      "why": "深度链接（Branch）",
+      "evidence": "https://raw.githubusercontent.com/BranchMetrics/ios-branch-deep-linking-attribution/0488608ca5f96c1565564423a950ce119c084d2a/Sources/BranchSDK/BNCConfig.m"
+    },
+    {
+      "name": "api3.branch.io",
+      "why": "深度链接（Branch）",
+      "evidence": "https://raw.githubusercontent.com/BranchMetrics/ios-branch-deep-linking-attribution/0488608ca5f96c1565564423a950ce119c084d2a/Sources/BranchSDK/BNCConfig.m"
+    },
+    {
+      "name": "graph.facebook.com",
+      "why": "Facebook 登录",
+      "evidence": "https://raw.githubusercontent.com/facebook/facebook-ios-sdk/4f1ea996cc946e03165914f02aacd808a5528c9c/samples/FacebookLoginSample/FacebookLoginSample/LoginDetailsViewController.swift"
+    },
+    {
+      "name": "notify.bugsnag.com",
+      "why": "崩溃上报（Bugsnag）",
+      "evidence": "https://raw.githubusercontent.com/bugsnag/bugsnag-cocoa/a5c7a907db0f81f29b83d103fa69db797063ba29/Bugsnag/Configuration/BugsnagEndpointConfiguration.m"
+    },
+    {
+      "name": "oauth2.googleapis.com",
+      "why": "Google 登录",
+      "evidence": "https://raw.githubusercontent.com/google/GoogleSignIn-iOS/1ed9addeb9e3adfaac7a62e2f51bb7cf1971fa2c/GoogleSignIn/Sources/GIDSignInPreferences.m"
+    },
+    {
+      "name": "sessions.bugsnag.com",
+      "why": "崩溃上报（Bugsnag）",
+      "evidence": "https://raw.githubusercontent.com/bugsnag/bugsnag-cocoa/a5c7a907db0f81f29b83d103fa69db797063ba29/Bugsnag/Configuration/BugsnagEndpointConfiguration.m"
+    }
+  ]
+}
