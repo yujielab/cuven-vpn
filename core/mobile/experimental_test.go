@@ -83,9 +83,10 @@ func TestExperimentalListShape(t *testing.T) {
 }
 
 func TestExperimentalSet(t *testing.T) {
-	saved := experiments
+	saved, reach := experiments, experimentsReachExtension
+	experimentsReachExtension = true
 	t.Cleanup(func() {
-		experiments = saved
+		experiments, experimentsReachExtension = saved, reach
 		ExperimentalSet("", "", "")
 	})
 	switches := map[string]bool{}
@@ -138,5 +139,79 @@ func TestExperimentalSet(t *testing.T) {
 	}
 	if got := ExperimentalSet("strict", "", ""); got != "strict" {
 		t.Fatalf("a saved fail-closed feature is the user's choice: on = %q", got)
+	}
+}
+
+func TestExperimentsAreOrdered(t *testing.T) {
+	seen := map[int]string{}
+	for i, e := range experiments {
+		if other, ok := seen[e.order]; ok {
+			t.Errorf("%s and %s share order %d", e.ID, other, e.order)
+		}
+		seen[e.order] = e.ID
+		if i > 0 && experiments[i-1].order >= e.order {
+			t.Errorf("%s (order %d) after %s (order %d)", e.ID, e.order, experiments[i-1].ID, experiments[i-1].order)
+		}
+	}
+	want := []string{experimentShaping, experimentQUICPersona, experimentACKThinning, experimentPQForward}
+	for i, id := range want {
+		if i >= len(experiments) || experiments[i].ID != id {
+			t.Fatalf("page order %v, want %v first", ids(experiments), want)
+		}
+	}
+}
+
+func ids(list []experiment) []string {
+	var out []string
+	for _, e := range list {
+		out = append(out, e.ID)
+	}
+	return out
+}
+
+// With every real seam wired, the real catalogue keeps its rules: nothing is listed before the extension is reached,
+// the persona needs HTTPS/3, the PQ switch is never an arm, and every switch is turned off again.
+func TestRealCatalogueWired(t *testing.T) {
+	type seam struct {
+		at  *func(bool)
+		was func(bool)
+	}
+	state := map[string]bool{}
+	var seams []seam
+	for _, e := range experiments {
+		if e.apply == nil {
+			continue
+		}
+		id := e.ID
+		seams = append(seams, seam{e.apply, *e.apply})
+		*e.apply = func(on bool) { state[id] = on }
+	}
+	reach := experimentsReachExtension
+	t.Cleanup(func() {
+		for _, s := range seams {
+			*s.at = s.was
+		}
+		experimentsReachExtension = reach
+		ExperimentalSet("", "", "")
+	})
+	experimentsReachExtension = false
+	if got := ExperimentalSet(experimentQUICPersona, "", "cuven,https3"); got != "" || strings.Contains(ExperimentalList(), experimentQUICPersona) {
+		t.Fatalf("before the extension is reached: on %q", got)
+	}
+	experimentsReachExtension = true
+	if got := ExperimentalSet(experimentQUICPersona, "", "cuven,rawudp"); got != "" {
+		t.Errorf("persona without HTTPS/3: on %q", got)
+	}
+	if got := ExperimentalSet("", experimentPQForward+","+experimentQUICPersona, "cuven,https3"); got != experimentQUICPersona {
+		t.Errorf("arm turned on %q, want only the persona", got)
+	}
+	if got := ExperimentalSet(experimentPQForward, "", "cuven,https3,smart"); got != experimentPQForward {
+		t.Errorf("saved PQ in smart mode: on %q", got)
+	}
+	ExperimentalSet("", "", "cuven,https3")
+	for id, on := range state {
+		if on {
+			t.Errorf("%s left on", id)
+		}
 	}
 }

@@ -102,14 +102,21 @@ func registerExperiment(e experiment) {
 	sort.SliceStable(experiments, func(i, j int) bool { return experiments[i].order < experiments[j].order })
 }
 
-// listed reports whether the page shows e: a profile feature, or one whose switch is wired.
+// experimentsReachExtension is set once the tunnel extension hands its start to ExperimentalSet (D13-EXT, app
+// track). Until then a wired switch would act only in the app process, so no switch feature is listed.
+var experimentsReachExtension = false
+
+// listed reports whether the page shows e: a profile feature, or one whose switch is wired in the core and reached
+// by the extension.
 func (e experiment) listed() bool {
-	return e.Profile || (e.apply != nil && *e.apply != nil)
+	return e.Profile || (experimentsReachExtension && e.apply != nil && *e.apply != nil)
 }
 
-// experimentsActive holds the ids the extension set for this connection.
+// experimentsActive holds the ids the extension set for this connection. experimentsSetMu makes each
+// ExperimentalSet, switches included, one step.
 var (
 	experimentsMu     sync.RWMutex
+	experimentsSetMu  sync.Mutex
 	experimentsActive = map[string]bool{}
 )
 
@@ -145,6 +152,8 @@ func ExperimentalList() string {
 // It returns the ids now on, comma-separated in catalogue order.
 func ExperimentalSet(saved, arm, conditions string) string {
 	quiet()
+	experimentsSetMu.Lock()
+	defer experimentsSetMu.Unlock()
 	fromSaved, fromArm := experimentIDs(saved), experimentIDs(arm)
 	met := map[string]bool{}
 	for c := range experimentIDs(conditions) {
