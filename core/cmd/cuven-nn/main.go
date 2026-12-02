@@ -6,17 +6,23 @@
 //	                               (at most -max points, inputs on a -step grid)
 //	                               and check every output against its bounds
 //	cuven-nn bench  -site S FILE   time inference
+//	cuven-nn verify --rebuild -all rebuild every shipped model from its seed and
+//	                               data and compare it byte for byte with the
+//	                               committed file (run on linux/amd64 and
+//	                               darwin/arm64 in CI)
 //
 // The site names are those of tinynn.Site.String (test, shaper-select,
 // throttle, release, trackerflow, names, tracker-names, selfcheck).
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/tinynn"
@@ -43,6 +49,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errors.New("usage: cuven-nn dump|verify|prove|bench -site S FILE")
 	}
 	cmd := args[0]
+	if cmd == "verify" && len(args) > 1 && (args[1] == "--rebuild" || args[1] == "-rebuild") {
+		return rebuildAll(args[2:], stdout)
+	}
 	flags := flag.NewFlagSet("cuven-nn "+cmd, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	siteName := flags.String("site", "", "the site the file is for (required)")
@@ -149,5 +158,57 @@ func bench(m *tinynn.Model, n int, w io.Writer) error {
 		}
 	}
 	fmt.Fprintf(w, "%.0f ns per inference (%d runs)\n", float64(time.Since(start).Nanoseconds())/float64(n), n)
+	return nil
+}
+
+// Shipped is one model the repository ships: its committed path (relative to
+// the core directory), its site, and the function that rebuilds its exact
+// bytes from the recorded seed and data. Trainers add an entry when a model
+// first ships (DESIGN12 §3.2: CUVEN_*_REPRODUCE).
+type Shipped struct {
+	Path    string
+	Site    tinynn.Site
+	Rebuild func() ([]byte, error)
+}
+
+// shipped lists every tinynn model the product ships. It is empty until the
+// first model passes its gate (U3, U7, U9b, U2 and the tracker scorer are not
+// shipped yet).
+var shipped []Shipped
+
+// rebuildAll rebuilds every shipped model and compares it with the committed
+// file; the root is the core directory (-root).
+func rebuildAll(args []string, w io.Writer) error {
+	flags := flag.NewFlagSet("cuven-nn verify --rebuild", flag.ContinueOnError)
+	all := flags.Bool("all", false, "rebuild every shipped model")
+	root := flags.String("root", ".", "the core directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if !*all {
+		return errors.New("verify --rebuild needs -all")
+	}
+	return rebuild(shipped, *root, w)
+}
+
+func rebuild(models []Shipped, root string, w io.Writer) error {
+	for _, m := range models {
+		want, err := os.ReadFile(filepath.Join(root, m.Path))
+		if err != nil {
+			return err
+		}
+		if _, err := tinynn.Load(want, m.Site); err != nil {
+			return fmt.Errorf("%s: %w", m.Path, err)
+		}
+		got, err := m.Rebuild()
+		if err != nil {
+			return fmt.Errorf("%s: rebuild: %w", m.Path, err)
+		}
+		if !bytes.Equal(got, want) {
+			return fmt.Errorf("%s: the rebuild differs (committed %x, rebuilt %x)", m.Path, tinynn.Digest(want), tinynn.Digest(got))
+		}
+		fmt.Fprintf(w, "rebuilt %s %x\n", m.Path, tinynn.Digest(want))
+	}
+	fmt.Fprintf(w, "%d shipped models rebuilt byte for byte\n", len(models))
 	return nil
 }

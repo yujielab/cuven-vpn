@@ -56,3 +56,21 @@ func TestCommands(t *testing.T) {
 		t.Fatal("missing site accepted")
 	}
 }
+
+func TestRebuild(t *testing.T) {
+	path := writeModel(t)
+	data, _ := os.ReadFile(path)
+	ok := Shipped{Path: filepath.Base(path), Site: tinynn.SiteTest, Rebuild: func() ([]byte, error) { return data, nil }}
+	var out bytes.Buffer
+	if err := rebuild([]Shipped{ok}, filepath.Dir(path), &out); err != nil || !strings.Contains(out.String(), "1 shipped models") {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	bad := ok
+	bad.Rebuild = func() ([]byte, error) { return append([]byte{0}, data...), nil }
+	if err := rebuild([]Shipped{bad}, filepath.Dir(path), &out); err == nil {
+		t.Fatal("a differing rebuild passed")
+	}
+	if err := run([]string{"verify", "--rebuild", "-all"}, &out, &out); err != nil {
+		t.Fatalf("the shipped list fails: %v", err)
+	}
+}
