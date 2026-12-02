@@ -15,6 +15,17 @@ import (
 // h2Protocol is the ALPN protocol of HTTP/2 over TLS.
 const h2Protocol = "h2"
 
+// TCPCarrierWindow is the HTTP/2 flow-control window, per stream and per
+// connection, that each end of the TCP carrier grants for what it receives:
+// the relay for uploads, the client for downloads. The carrier is one stream,
+// so one window per round trip is its ceiling: 8 MiB is 224 Mbit/s at 300 ms,
+// where the Go server's default of 1 MiB allowed 28 Mbit/s. It also bounds
+// what one connection can hold unread in memory, which matters to the iOS
+// extension and to a relay with hundreds of connections. Windows are
+// announced in SETTINGS and WINDOW_UPDATE, so ends with other windows keep
+// working; only the values change, not the frames or their sizes.
+const TCPCarrierWindow = 8 << 20
+
 // TLSSession is the part of a TLS connection's state the Cuven exporters
 // need. crypto/tls and uTLS fill it alike (TLSSessionFromState,
 // chrometls.Session).

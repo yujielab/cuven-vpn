@@ -122,6 +122,38 @@ conf_value() {
     awk -v key="$2" '$1 == key && $2 == "=" { print $3; exit }' "$1"
 }
 
+# fake_sysctl sets a value of the fake kernel that the installer reads from
+# $root/proc/sys (dotted name, as sysctl takes it).
+fake_sysctl() {
+    local path=$root/proc/sys/${1//.//}
+    mkdir -p "${path%/*}"
+    printf '%s\n' "$2" >"$path"
+}
+
+# stock_kernel gives the fake root the values of a stock Debian 12 kernel:
+# CUBIC, fq_codel, small buffers, and tcp_bbr as a module that is not loaded
+# (modprobe loads it with STUB_BBR=module).
+stock_kernel() {
+    fake_sysctl net.core.rmem_max 212992
+    fake_sysctl net.core.wmem_max 212992
+    fake_sysctl net.ipv4.tcp_rmem $'4096\t131072\t6291456'
+    fake_sysctl net.ipv4.tcp_wmem $'4096\t16384\t4194304'
+    fake_sysctl net.ipv4.tcp_slow_start_after_idle 1
+    fake_sysctl net.ipv4.tcp_available_congestion_control 'reno cubic'
+    fake_sysctl net.ipv4.tcp_allowed_congestion_control 'reno cubic'
+    fake_sysctl net.ipv4.tcp_congestion_control cubic
+    fake_sysctl net.core.default_qdisc fq_codel
+}
+
+# expect_lines fails unless every argument is a whole line of the file $1.
+expect_lines() {
+    local file=$1 line
+    shift
+    for line in "$@"; do
+        grep -qxF -- "$line" "$file" || fail "$file lacks the line: $line" "$(cat "$file")"
+    done
+}
+
 # relay_keys prints how many keys the real relay loads from a key file. It
 # loads a private copy: the relay's rule for group-readable key files depends
 # on the owner, which the tests cannot set.
@@ -185,7 +217,8 @@ test_installer_arguments() {
         "--host fe80::1%eth0" "--host 1::2::3" "--host 1:2:3:4:5:6:7:8:9" "--domain localhost" \
         "--domain 1.2.3.4" "--domain -a.example.com" "--name bad/name" "--name 012345678901234567890123456789012" \
         "--version 1.2.3" "--version latest" "--binary /nonexistent" "--frobnicate" "--yes=1" "--domain" "--host=" \
-        "--domain a.example.com --no-domain" "--port 51820" "positional"; do
+        "--domain a.example.com --no-domain" "--port 51820" "positional" "--quic-bbr --no-quic-bbr" "--quic-bbr=1" \
+        "--no-quic-bbr=yes"; do
         # shellcheck disable=SC2086 # The options are split on purpose.
         expect_status 2 bash "$vps/cuven-install.sh" $bad
         expect_grep '^error: ' "$env/err"
@@ -732,7 +765,10 @@ test_firewalld() {
 
 test_uninstall() {
     new_env uninstall
+    stock_kernel
+    export STUB_BBR=module
     expect_status 0 install_cuven --host 203.0.113.10
+    [[ -f $root/etc/modules-load.d/cuven.conf ]] || fail "the installer did not load BBR at boot"
     expect_status 1 setsid -w "$root/usr/local/sbin/cuvenctl" uninstall
     expect_grep 'Pass --yes' "$env/err"
     [[ -f $root/etc/cuven/relay-keys ]] || fail "uninstall without confirmation removed files"
@@ -743,9 +779,11 @@ test_uninstall() {
     for path in etc/cuven etc/wireguard/wg-cuven.conf etc/systemd/system/cuven-relay.service \
         etc/systemd/system/cuven-enroll.socket etc/systemd/system/cuven-enroll@.service \
         etc/systemd/system/wg-quick@wg-cuven.service.d etc/wireguard/.cuven-txn \
-        etc/sysctl.d/99-cuven.conf usr/local/bin/cuven-wg-relay usr/local/sbin/cuvenctl var/lib/cuven-relay; do
+        etc/sysctl.d/99-cuven.conf etc/modules-load.d/cuven.conf usr/local/bin/cuven-wg-relay usr/local/sbin/cuvenctl \
+        var/lib/cuven-relay; do
         [[ ! -e $root/$path ]] || fail "uninstall left $path"
     done
+    expect_grep 'network tuning stay until the next reboot' "$env/err"
     expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
     expect_grep '^systemctl disable --now wg-quick@wg-cuven.service$' "$STUB_LOG"
     expect_grep '^userdel cuven-relay$' "$STUB_LOG"
@@ -757,6 +795,159 @@ test_uninstall() {
         "$STUB_LOG" | cut -d: -f2- | uniq | tr '\n' '|')
     expect_eq "$order" 'systemctl disable --now cuven-enroll.socket|systemctl stop cuven-enroll@*.service|systemctl reset-failed cuven-enroll@*|systemctl daemon-reload|systemctl disable --now cuven-relay.service|systemctl daemon-reload|userdel cuven-relay|' \
         "uninstall order"
+}
+
+# ---- network tuning ----------------------------------------------------------
+
+# A stock kernel gets BBR for the relay's TCP port (allowed for the
+# unprivileged relay, loaded at boot, fq pacing), larger buffer limits and no
+# slow start after idle; the system's default congestion control and
+# TCP_NOTSENT_LOWAT stay. A re-run writes the same files.
+test_tuning() {
+    new_env tuning
+    stock_kernel
+    export STUB_BBR=module
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf
+    expect_grep '^modprobe tcp_bbr$' "$STUB_LOG"
+    expect_grep "^sysctl -q -p $file\$" "$STUB_LOG"
+    expect_lines "$file" 'net.ipv4.ip_forward = 1' 'net.core.rmem_max = 16777216' 'net.core.wmem_max = 16777216' \
+        'net.ipv4.tcp_rmem = 4096 131072 16777216' 'net.ipv4.tcp_wmem = 4096 16384 16777216' \
+        'net.ipv4.tcp_slow_start_after_idle = 0' 'net.ipv4.tcp_allowed_congestion_control = reno cubic bbr' \
+        'net.core.default_qdisc = fq'
+    expect_no_grep 'tcp_congestion_control|notsent_lowat' "$file"
+    expect_mode "$modules" 644
+    expect_grep '^tcp_bbr$' "$modules"
+    expect_grep "Network tuning .*: socket buffer limits of at least 16 MiB, no TCP slow start after idle, BBR for the relay's TCP port, fq queueing from the next boot \(other programs keep cubic\)\.$" \
+        "$env/err"
+    expect_no_grep 'QUIC congestion control' "$env/err"
+    expect_no_grep ' -bbr' "$root/etc/systemd/system/cuven-relay.service"
+    # The fake kernel now has the file's values, which read as Cuven's own.
+    expect_eq "$(cat "$root/proc/sys/net/ipv4/tcp_allowed_congestion_control")" 'reno cubic bbr' "allowed after apply"
+    cp "$file" "$env/sysctl.first"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven
+    cmp -s "$file" "$env/sysctl.first" || fail "a re-run changed $file:" "$(diff "$env/sysctl.first" "$file" || true)"
+    expect_no_grep '^modprobe' "$STUB_LOG"
+    expect_grep '^tcp_bbr$' "$modules"
+    expect_grep "BBR for the relay's TCP port \(other programs keep cubic\)" "$env/err"
+}
+
+# Values above the targets are never lowered, a qdisc someone chose stays,
+# and built-in BBR needs no module file. Values that already equal the
+# targets are written too, so that they survive a reboot.
+test_tuning_raise_only() {
+    new_env tuning-raise-only
+    fake_sysctl net.core.rmem_max 67108864
+    fake_sysctl net.core.wmem_max 16777216
+    fake_sysctl net.ipv4.tcp_rmem $'4096\t87380\t33554432'
+    fake_sysctl net.ipv4.tcp_wmem $'8192\t65536\t8388608'
+    fake_sysctl net.ipv4.tcp_slow_start_after_idle 0
+    fake_sysctl net.ipv4.tcp_available_congestion_control 'reno cubic bbr'
+    fake_sysctl net.ipv4.tcp_allowed_congestion_control 'reno bbr'
+    fake_sysctl net.ipv4.tcp_congestion_control bbr
+    fake_sysctl net.core.default_qdisc cake
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf
+    expect_no_grep 'rmem|qdisc' "$file"
+    expect_lines "$file" 'net.core.wmem_max = 16777216' 'net.ipv4.tcp_wmem = 8192 65536 16777216' \
+        'net.ipv4.tcp_slow_start_after_idle = 0' 'net.ipv4.tcp_allowed_congestion_control = reno bbr'
+    expect_no_grep '^modprobe' "$STUB_LOG"
+    [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "a module file for built-in BBR"
+    expect_grep "BBR for the relay's TCP port \(other programs keep bbr\)" "$env/err"
+}
+
+# cuvenctl uninstall removes the files but the kernel keeps their values until
+# the next reboot. Installing again before that writes the same files: values
+# that equal the targets must not read as the host's own, or the next reboot
+# would lose them while the summary says they apply.
+test_tuning_after_uninstall() {
+    new_env tuning-after-uninstall
+    stock_kernel
+    export STUB_BBR=module
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf
+    cp "$file" "$env/sysctl.first"
+    cp "$modules" "$env/modules.first"
+    expect_status 0 ctl uninstall --yes
+    [[ ! -e $file && ! -e $modules ]] || fail "uninstall left the tuning files"
+    expect_eq "$(cat "$root/proc/sys/net/core/rmem_max")" 16777216 "rmem_max after uninstall"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    cmp -s "$file" "$env/sysctl.first" ||
+        fail "installing after uninstall wrote a different $file:" "$(diff "$env/sysctl.first" "$file" || true)"
+    cmp -s "$modules" "$env/modules.first" ||
+        fail "installing after uninstall wrote a different $modules:" "$(diff "$env/modules.first" "$modules" || true)"
+    expect_grep "Network tuning .*: socket buffer limits of at least 16 MiB, no TCP slow start after idle, BBR for the relay's TCP port \(other programs keep cubic\)\.$" \
+        "$env/err"
+}
+
+# The allowed list is written whole and the kernel refuses all of it at boot
+# when one of its algorithms is missing, so every listed algorithm that is a
+# loadable module is loaded at boot too; built-in ones need nothing.
+test_tuning_module_algorithms() {
+    new_env tuning-module-algorithms
+    stock_kernel
+    export STUB_BBR=module
+    # htcp: a module someone loaded and allowed at runtime only. cubic is
+    # built in; its parameters still show under /sys/module.
+    fake_sysctl net.ipv4.tcp_available_congestion_control 'reno cubic htcp'
+    fake_sysctl net.ipv4.tcp_allowed_congestion_control 'reno cubic htcp'
+    mkdir -p "$root/sys/module/tcp_htcp" "$root/sys/module/tcp_cubic/parameters"
+    echo live >"$root/sys/module/tcp_htcp/initstate"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf modules=$root/etc/modules-load.d/cuven.conf
+    expect_lines "$file" 'net.ipv4.tcp_allowed_congestion_control = reno cubic htcp bbr'
+    expect_eq "$(grep -v '^#' "$modules" | tr '\n' ' ')" 'tcp_htcp tcp_bbr ' "modules loaded at boot"
+    expect_mode "$modules" 644
+}
+
+# Without BBR the rest still applies, and a module file of an earlier run
+# goes; in a container nothing applies and the installer continues.
+test_tuning_without_bbr() {
+    new_env tuning-no-bbr
+    stock_kernel
+    mkdir -p "$root/etc/modules-load.d"
+    printf 'tcp_bbr\n' >"$root/etc/modules-load.d/cuven.conf"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    local file=$root/etc/sysctl.d/99-cuven.conf
+    expect_grep '^modprobe tcp_bbr$' "$STUB_LOG"
+    expect_lines "$file" 'net.core.rmem_max = 16777216' 'net.ipv4.tcp_slow_start_after_idle = 0'
+    expect_no_grep 'congestion|qdisc' "$file"
+    [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "the module file stayed without BBR"
+    expect_grep "this kernel has no BBR, so the relay's TCP port uses cubic\.$" "$env/err"
+    expect_no_grep '^warning' "$env/err"
+
+    new_env tuning-container
+    stock_kernel
+    # The host loaded BBR; the container cannot change kernel settings.
+    fake_sysctl net.ipv4.tcp_available_congestion_control 'reno cubic bbr'
+    export STUB_SYSCTL=readonly
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^warning: could not apply all of .*/etc/sysctl.d/99-cuven.conf \(kernel settings are read-only in containers\)' \
+        "$env/err"
+    expect_grep "Network tuning .*: not all applied \(read-only kernel settings, see the warning above\); the relay's TCP port uses cubic\.$" \
+        "$env/err"
+    expect_grep '^systemctl start cuven-relay.service$' "$STUB_LOG"
+    expect_lines "$root/etc/sysctl.d/99-cuven.conf" 'net.ipv4.tcp_allowed_congestion_control = reno cubic bbr'
+}
+
+# --quic-bbr adds the relay's experimental -bbr flag; omitted it stays as
+# it was, --no-quic-bbr removes it.
+test_quic_bbr() {
+    new_env quic-bbr
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --quic-bbr
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr$' "$unit"
+    expect_grep '^quic_bbr=1$' "$settings"
+    expect_grep 'QUIC congestion control: BBR \(experimental' "$env/err"
+    expect_status 0 install_cuven
+    expect_grep ' -bbr$' "$unit"
+    expect_status 0 ctl list
+    expect_no_grep 'unknown setting' "$env/err"
+    expect_status 0 install_cuven --no-quic-bbr
+    expect_no_grep ' -bbr' "$unit"
+    expect_grep '^quic_bbr=0$' "$settings"
+    expect_no_grep 'QUIC congestion control' "$env/err"
 }
 
 # ---- multi-device codes ------------------------------------------------------
@@ -1231,7 +1422,8 @@ tests=(
     test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
-    test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
+    test_tuning_without_bbr test_quic_bbr test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

@@ -21,6 +21,9 @@ import (
 	"time"
 
 	utls "github.com/refraction-networking/utls"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 const testLabel = "EXPORTER-Cuven-Test"
@@ -31,9 +34,9 @@ type testServer struct {
 	pin   []byte
 }
 
-// startServer serves HTTP over crypto/tls. The handler answers 200 only when
-// the request carries the connection's exporter value.
-func startServer(t *testing.T, configure func(*tls.Config)) testServer {
+// newServerTLS returns a TLS configuration with a new certificate for
+// relay.test and 127.0.0.1, the roots that trust it and its pin.
+func newServerTLS(t *testing.T) (*tls.Config, *x509.CertPool, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -55,6 +58,15 @@ func startServer(t *testing.T, configure func(*tls.Config)) testServer {
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 		NextProtos:   []string{"h2", "http/1.1"},
 	}
+	pin := sha256.Sum256(der)
+	return config, roots, pin[:]
+}
+
+// startServer serves HTTP over crypto/tls. The handler answers 200 only when
+// the request carries the connection's exporter value.
+func startServer(t *testing.T, configure func(*tls.Config)) testServer {
+	t.Helper()
+	config, roots, pin := newServerTLS(t)
 	if configure != nil {
 		configure(config)
 	}
@@ -76,8 +88,7 @@ func startServer(t *testing.T, configure func(*tls.Config)) testServer {
 	}
 	go server.ServeTLS(listener, "", "")
 	t.Cleanup(func() { server.Close() })
-	pin := sha256.Sum256(der)
-	return testServer{addr: listener.Addr().String(), roots: roots, pin: pin[:]}
+	return testServer{addr: listener.Addr().String(), roots: roots, pin: pin}
 }
 
 func dial(t *testing.T, s testServer, o Options) (*utls.UConn, error) {
@@ -254,5 +265,129 @@ func TestClientHelloKeepsChromeBytes(t *testing.T) {
 	})
 	if _, ok := literal[serverName]; ok {
 		t.Fatal("SNI sent for an IP literal")
+	}
+}
+
+// windowServer accepts one HTTP/2 connection, reports the client's SETTINGS
+// and connection WINDOW_UPDATE, and answers the first request with size bytes
+// of body without waiting for any WINDOW_UPDATE. sent receives the result of
+// writing them.
+func windowServer(t *testing.T, size int) (addr string, roots *x509.CertPool, seen <-chan []http2.Setting,
+	update <-chan uint32, sent <-chan error) {
+	t.Helper()
+	config, roots, _ := newServerTLS(t)
+	config.NextProtos = []string{"h2"}
+	listener, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	settingsSeen, updateSeen, bodySent := make(chan []http2.Setting, 1), make(chan uint32, 1), make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		preface := make([]byte, len(http2.ClientPreface))
+		if _, err := io.ReadFull(conn, preface); err != nil || string(preface) != http2.ClientPreface {
+			return
+		}
+		framer := http2.NewFramer(conn, conn)
+		for {
+			frame, err := framer.ReadFrame()
+			if err != nil {
+				return
+			}
+			switch f := frame.(type) {
+			case *http2.SettingsFrame:
+				if f.IsAck() {
+					continue
+				}
+				var settings []http2.Setting
+				f.ForeachSetting(func(s http2.Setting) error {
+					settings = append(settings, s)
+					return nil
+				})
+				settingsSeen <- settings
+				framer.WriteSettings()
+				framer.WriteSettingsAck()
+			case *http2.WindowUpdateFrame:
+				if f.StreamID == 0 {
+					select {
+					case updateSeen <- f.Increment:
+					default:
+					}
+				}
+			case *http2.HeadersFrame:
+				var block bytes.Buffer
+				hpack.NewEncoder(&block).WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+				err := framer.WriteHeaders(http2.HeadersFrameParam{StreamID: f.StreamID, BlockFragment: block.Bytes(), EndHeaders: true})
+				chunk := make([]byte, 16<<10)
+				for left := size; left > 0 && err == nil; left -= len(chunk) {
+					err = framer.WriteData(f.StreamID, false, chunk[:min(left, len(chunk))])
+				}
+				if err == nil {
+					err = framer.WriteData(f.StreamID, true, nil)
+				}
+				bodySent <- err
+			}
+		}
+	}()
+	return listener.Addr().String(), roots, settingsSeen, updateSeen, bodySent
+}
+
+// The client grants the TCP carrier's window per stream and per connection,
+// still in four settings, so the relay can have almost a full window of
+// download in flight before the client reads any of it.
+func TestHTTP2ClientWindow(t *testing.T) {
+	size := cuventransport.TCPCarrierWindow - 64<<10
+	addr, roots, seen, update, sent := windowServer(t, size)
+	raw, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := Client(t.Context(), raw, Options{ServerName: "relay.test", RootCAs: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client, err := NewHTTP2ClientConn(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	settings := <-seen
+	if len(settings) != 4 {
+		t.Fatalf("SETTINGS carries %d settings, want 4 (the record length): %v", len(settings), settings)
+	}
+	window := false
+	for _, s := range settings {
+		if s.ID == http2.SettingInitialWindowSize {
+			window = s.Val == cuventransport.TCPCarrierWindow
+		}
+	}
+	if !window {
+		t.Fatalf("SETTINGS %v lack INITIAL_WINDOW_SIZE %d", settings, cuventransport.TCPCarrierWindow)
+	}
+	if increment := <-update; increment != cuventransport.TCPCarrierWindow {
+		t.Fatalf("connection WINDOW_UPDATE %d, want %d", increment, cuventransport.TCPCarrierWindow)
+	}
+	request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://relay.test/", nil)
+	response, err := client.RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server could not send the body")
+	}
+	if n, err := io.Copy(io.Discard, response.Body); err != nil || n != int64(size) {
+		t.Fatalf("read %d of %d bytes sent within the window: %v", n, size, err)
 	}
 }

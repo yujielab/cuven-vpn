@@ -94,21 +94,23 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--devices N` | 第一个多设备二维码最多登记的设备数，1–253，默认 5 |
 | `--expires 时长` | 新设备可以用第一个多设备二维码登记的时长：`1h`–`8760h`、`1d`–`365d` 或 `never`，默认 `7d` |
 | `--single-device` | 添加单设备客户端（`cuvenctl add-client`），不添加多设备二维码 |
+| `--quic-bbr` | 实验性：中继的 HTTP/3 发送改用 BBR 拥塞控制（中继参数 `-bbr`），默认是 NewReno。随机丢包时排队延迟更低（1% 丢包时 p99 从 343 降到 105 毫秒），但在干净线路和限速线路上更慢（40 毫秒往返的干净线路从 67.8 降到 38.9 Mbit/s）。只影响 QUIC 载体，TCP 备用通道见「网络调优」 |
+| `--no-quic-bbr` | 改回 NewReno |
 | `--version vX.Y.Z` | 安装指定 Release |
 | `--binary 路径`、`--cuvenctl 路径` | 使用本地文件，不下载 |
 | `--yes` | 不询问确认 |
 
-再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）、全部客户端和多设备二维码，省略的选项沿用上次的值。升级不添加二维码或客户端，除非 `--name` 给出一个还没有使用的名称。更换端口或在域名与自签名证书之间切换会使已有二维码失效，脚本会先确认，没有终端时需要 `--yes`。
+再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）、全部客户端和多设备二维码，省略的选项（包括 `--quic-bbr`）沿用上次的值。每次运行都重新写入「网络调优」中的内核设置，所以旧安装只需再运行一次脚本即可得到新的调优。升级不添加二维码或客户端，除非 `--name` 给出一个还没有使用的名称。更换端口或在域名与自签名证书之间切换会使已有二维码失效，脚本会先确认，没有终端时需要 `--yes`。
 
 安装内容：
 
 - 软件包 wireguard-tools、qrencode、iptables、ca-certificates、curl 和 iproute2，以及 `/usr/local/bin/cuven-wg-relay` 和 `/usr/local/sbin/cuvenctl`。
 - WireGuard 接口 `wg-cuven`（`/etc/wireguard/wg-cuven.conf`，服务 `wg-quick@wg-cuven`）：UDP 51820（已被其他 WireGuard 接口或程序占用时，脚本在写入 Cuven Solomon 的文件和配置前报错退出），MTU 1280，地址 10.66.66.1/24，服务器有全局 IPv6 地址时另加 fd66:66::1/64。
-- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
+- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数（使用 `--quic-bbr` 时另加 `-bbr`），只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
 - 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven` 和 `/etc/wireguard` 可写，20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
 - `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem` 和设置文件 `cuven.conf`。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
 - 多文件改动按事务进行：先把要改的文件备份到 `/etc/cuven/.txn`（WireGuard 配置备份到 `/etc/wireguard/.cuven-txn`，服务器私钥不离开该目录），写入清单后才改文件，完成后删除备份。改到一半断电或崩溃时，下一次 `cuvenctl` 命令、登记请求或开机时 `wg-quick@wg-cuven` 的 `ExecStartPre=-cuven-wg-relay -enroll-admin recover`（drop-in `/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf`）会恢复原状；恢复失败也不会阻止 WireGuard 启动。
-- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，并为 QUIC 调大 UDP 缓冲区。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
+- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，以及「网络调优」中的设置；允许的拥塞控制算法（如 BBR）是内核模块时另写 `/etc/modules-load.d/cuven.conf`，开机时先加载它们。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
 
 对外只需开放 UDP 和 TCP 443（或 `--port`），TCP 承载伪装站点和 Let's Encrypt 验证。ufw 或 firewalld 启用时，脚本放行这两个端口，更换端口时关闭旧端口（firewalld 尽力而为）。WireGuard 的 UDP 51820 只接受本机中继经环回发来的报文，其他来源一律丢弃（IPv4 和 IPv6）。`wg-cuven` 启动时把转发和 NAT 规则写入 iptables 链 CUVEN-INPUT、CUVEN-FORWARD 和 CUVEN-POSTROUTING：客户端可以访问互联网，但不能互访，也不能访问 169.254.0.0/16（云元数据地址），外部只有回包能到达客户端。
 
@@ -127,7 +129,7 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `list` | 多设备二维码（状态 `open`、`closed`、`expired` 或 `full`，已用名额，新设备截止时间，已吊销的设备数），以及客户端和设备的名称、所属二维码、机型、地址、添加日期和最近一次握手（`wg-cuven` 未运行时握手显示为 `unknown`）。已吊销二维码的设备在二维码名后标 `*` |
 | `remove 名称` | 吊销单设备客户端：删除其 WireGuard Peer 和封装密钥；名称是设备时等同 `device revoke` |
 | `status` | 服务和登记助手状态、地址和端口、证书（指纹或域名）、客户端、设备、二维码和密钥数量、`wg show` |
-| `uninstall [--yes]` | 确认后先停止并移除登记助手，再移除服务、接口、全部密钥和配置、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发到重启前保持开启 |
+| `uninstall [--yes]` | 确认后先停止并移除登记助手，再移除服务、接口、全部密钥和配置（包括 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`）、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发和网络调优到重启前保持 |
 
 添加或删除客户端不再重启中继，已连接的其他设备不受影响：`cuvenctl` 让中继重新读取密钥文件（`systemctl reload`），并等待中继在 `/var/lib/cuven-relay/reload-status` 中确认读到的正是这些文件（最多 3 秒），没有确认时命令失败并提示查看 `journalctl -u cuven-relay.service`。吊销设备时，只有确认之后才报告“连接已断开”。既没有密钥也没有多设备二维码时中继停止，下次添加时再启动。
 
@@ -140,6 +142,20 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 - 二维码丢失或泄露时，用 `cuvenctl remove 名称` 吊销，再添加新客户端。
 - 密钥不出现在命令行参数中。临时文件位于内存中的 `/run`，用后覆盖并删除。只有 `--show-text` 和 `--payload-only` 会输出二维码文本。
 - 多设备二维码不含任何设备的密钥，但持有它的人可以在二维码开放、未满且未过期时登记新设备，同样只发给信任的人（见「多设备二维码」）。
+
+### 网络调优
+
+TCP 备用通道的下载由服务器内核的 TCP 发送，上传受中继的 HTTP/2 窗口限制。安装脚本每次运行都做以下调整，并尽量不改变服务器上其他程序的行为：
+
+- BBR：中继在自己的 TCP 端口上选用 BBR（套接字选项 `TCP_CONGESTION`，接受的连接沿用它），其他程序仍用系统默认的拥塞控制（通常是 CUBIC）。在丢包的长距离线路上 CUBIC 会把速率降得很低，BBR 不会。中继以普通用户运行，只能选用 `net.ipv4.tcp_allowed_congestion_control` 列出的算法，所以脚本把 `bbr` 加进这个列表：只是允许选用，不改默认值。这个设置是整个列表，脚本写入的是服务器当前允许的全部算法加上 `bbr`；以后在别处修改这个列表时请再运行一次脚本，否则开机时以 `99-cuven.conf` 为准。BBR 是内核模块时脚本加载它；列表中的算法凡是内核模块（包括 BBR）都写入 `/etc/modules-load.d/cuven.conf`，开机时在应用 sysctl 之前加载，因为缺少其中任何一个，内核都会拒绝整个列表。默认队列规则是发行版默认的 `pfifo_fast` 或 `fq_codel` 时改为 `fq`，由它控制 BBR 的发送节奏；它只对之后建立的网卡生效，也就是下次开机起，在此之前 Linux 4.13 及以上的内核由 TCP 自己控制节奏。其他队列规则保持不变。内核没有 BBR 时中继照常使用系统默认值，中继启动时在日志中记录 TCP 端口实际使用的拥塞控制。
+- 缓冲区上限：`net.core.rmem_max`、`net.core.wmem_max` 以及 `net.ipv4.tcp_rmem`、`net.ipv4.tcp_wmem` 的最大值提高到 16 MiB，足够 TCP 在 300 毫秒往返时达到约 100 Mbit/s，也满足 QUIC 要求的 7 MiB UDP 缓冲区。只提高不降低：服务器原有的值更大时保持不变。
+- `net.ipv4.tcp_slow_start_after_idle = 0`：TCP 备用通道停顿片刻后不必从慢启动重新开始。
+- HTTP/2 窗口：中继和客户端为 TCP 备用通道的每条流和每个连接各给 8 MiB 流量控制窗口。原来中继用 Go 的默认值 1 MiB，上传在 200 毫秒往返时最多约 42 Mbit/s；8 MiB 在 300 毫秒往返时约 224 Mbit/s。窗口同时限制一个连接最多积压多少未读数据（iOS 扩展的内存有限，中继最多有 512 个 TCP 连接）。窗口由 SETTINGS 和 WINDOW_UPDATE 协商，新旧客户端和中继可以任意搭配，旧的一端按原来的窗口。
+- 不改的：系统默认的拥塞控制；`TCP_NOTSENT_LOWAT`，中继已为自己的连接设为 16 KiB，未发出的数据留在中继的队列里，由中继决定先发数据还是掩护流量。中继按 cgroup 的 CPU 限额决定并行线程数（Go 1.25 起的默认行为），容器 VPS 无需设置 `GOMAXPROCS`。
+
+内核当前已经是目标值时脚本也照样写入（例如 `cuvenctl uninstall` 后未重启就重新安装，内核里还是上次的值），重启后不会丢失；这不会降低任何值。安装结束时的摘要说明哪些设置已生效；容器等内核设置只读的环境中脚本给出警告并继续，中继使用系统原有的设置。查看：`sysctl net.ipv4.tcp_allowed_congestion_control net.core.default_qdisc`，以及 `ss -ti 'sport = :443'` 中各连接显示的 `bbr`。撤销：删除 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`（`cuvenctl uninstall` 会删除它们）后重启服务器，已生效的值在重启前保持。再次运行脚本会重新写入这两个文件。
+
+QUIC 载体默认仍用 NewReno，`--quic-bbr` 是实验选项（见上表）。
 
 ## 多设备二维码
 
@@ -472,6 +488,8 @@ sysdiagnose 包含整台设备的日志，例如 Wi-Fi 名称、设备标识和�
 - `-enroll-admin [-root 目录] [-lock-fd N] 操作 [参数] [名称]`（内部）：`cuvenctl` 用它执行多设备二维码和设备的操作（`recover`、`code-add`、`code-show`、`code-open`、`code-close`、`code-revoke`、`device-revoke`、`code-list`、`list`、`counts`）。`-lock-fd` 是调用方已加锁的 `/etc/cuven/lock` 的描述符，使用前会核对它确实是该文件；`-root` 只供测试使用。
 
 `-tcp-carrier`（默认开启）在 `-tcp-decoy` 的 TCP 端口上提供 TCP 备用通道（见「TCP 备用通道」）。显式写 `-tcp-carrier=true` 却关闭 `-tcp-decoy` 或不带 `-https3` 时报错，默认值不会引起报错。`-cover-max-level`（0–2，默认 2）是中继最多授予的混淆强度，`-cover-max-mbps`（1–10000，默认 32）限制所有会话下行掩护流量的总速率（Mbit/s），两者都需要 `-https3`。一键部署使用这些默认值，安装脚本和服务的命令行不变。
+
+在 Linux 上，中继为 `-tcp-decoy` 的 TCP 端口选用 BBR（见「网络调优」），不可用时静默使用系统默认值。`-bbr`（实验性，需要 `-https3`）让 HTTP/3 发送使用 BBR 代替 NewReno，一键部署用 `--quic-bbr` 开启。
 
 `-acme-domain 域名` 让中继从 ACME CA（默认 Let's Encrypt）申请并自动续期该域名的证书，二维码用 `-payload-sni` 携带域名。它需要 `-https3`，不能与 `-tls-cert`/`-tls-key` 同用，`-tcp-decoy` 须开启且 `-listen` 使用 443 端口：验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。域名须已解析到本机。`-acme-cache 目录` 默认为 `$STATE_DIRECTORY/acme`（systemd 的 `StateDirectory=`），`-acme-email` 可选，`-acme-directory` 用于其他 CA（须为 https）。中继启动时申请证书，到期前约 30 天自动续期，只为该域名签发，不带 SNI 或使用其他名称的握手失败。此模式下 TCP 伪装站点接受 TLS 1.2 及以上（CA 可能用 TLS 1.2 验证），HTTP/3 中继仍只用 TLS 1.3。使用即表示接受 CA 的服务条款。
 

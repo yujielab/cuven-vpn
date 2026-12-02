@@ -56,6 +56,7 @@ export PATH LC_ALL=C
     ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
     WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
+    MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
     STATE_DIR=$ROOT/var/lib/cuven-relay
     RUN_DIR=$ROOT/run
 
@@ -153,7 +154,7 @@ valid_domain() {
 # load_settings reads the settings that cuven-install.sh writes. It fails
 # when the file does not exist and exits on an invalid file.
 load_settings() {
-    S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0
+    S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -164,7 +165,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         esac
@@ -177,6 +178,7 @@ load_settings() {
         version) S_VERSION=$value ;;
         firewall) S_FIREWALL=$value ;;
         firewalld_masquerade) S_MASQUERADE=$value ;;
+        quic_bbr) S_QUIC_BBR=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -300,6 +302,10 @@ Options:
   --expires DUR     how long new devices can join the first code: 1h to
                     8760h, 1d to 365d or never (default 7d)
   --single-device   add a single-device client instead of a code
+  --quic-bbr        experimental: the relay sends over HTTP/3 with BBR instead
+                    of NewReno (lower queueing delay under random loss, but
+                    slower on clean paths and under rate limits)
+  --no-quic-bbr     switch the relay back to NewReno (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
   --cuvenctl PATH   install this cuvenctl script instead of downloading
@@ -307,13 +313,17 @@ Options:
   -h, --help        show this help
 
 Omitted options keep the values of a previous installation. An upgrade adds
-no code or client unless --name names a new one.
+no code or client unless --name names a new one. Every run also tunes the
+kernel for the relay (/etc/sysctl.d/99-cuven.conf): BBR for the relay's TCP
+port where the kernel has it, larger TCP and UDP buffer limits, and no TCP
+slow start after idle; cuvenctl uninstall removes it.
 Manage codes and clients afterwards with cuvenctl (cuvenctl help).
 EOF
 }
 
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
+OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0
 
 parse_args() {
     local option value
@@ -346,11 +356,13 @@ parse_args() {
         --cuvenctl) OPT_CUVENCTL=$value ;;
         --devices) OPT_DEVICES=$value ;;
         --expires) OPT_EXPIRES=$value ;;
-        --no-domain | --single-device | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
             --single-device) OPT_SINGLE=1 ;;
+            --quic-bbr) OPT_QUIC_BBR=1 ;;
+            --no-quic-bbr) OPT_NO_QUIC_BBR=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -366,6 +378,7 @@ parse_args() {
         ((OPT_NO_DOMAIN == 0)) || usage_error "--domain and --no-domain cannot be combined"
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
     fi
+    ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
     [[ -z $OPT_HOST ]] || valid_ip "$OPT_HOST" ||
         usage_error "--host must be a numeric IPv4 or IPv6 address without brackets"
     [[ -z $OPT_PORT ]] || valid_port "$OPT_PORT" || usage_error "--port must be a number from 1 to 65535"
@@ -453,6 +466,9 @@ resolve_options() {
         NAME=${OPT_NAME:-home}
     fi
     VERSION=${OPT_VERSION:-$CUVEN_VERSION}
+    QUIC_BBR=$S_QUIC_BBR
+    ((OPT_QUIC_BBR == 0)) || QUIC_BBR=1
+    ((OPT_NO_QUIC_BBR == 0)) || QUIC_BBR=0
 
     if ((HAVE_PREVIOUS && CLIENTS_BEFORE + CODES_BEFORE > 0)); then
         if [[ $PORT != "$PREV_PORT" ]]; then
@@ -718,20 +734,117 @@ write_settings() {
     fi
     {
         printf '# Cuven server settings, written by cuven-install.sh and read by cuvenctl.\n'
-        printf 'host=%s\nport=%s\ndomain=%s\nipv6=%s\nversion=%s\nfirewall=%s\nfirewalld_masquerade=%s\n' \
-            "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE"
+        printf 'host=%s\nport=%s\ndomain=%s\nipv6=%s\nversion=%s\nfirewall=%s\nfirewalld_masquerade=%s\nquic_bbr=%s\n' \
+            "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
+# The kernel's view for setup_sysctl: tests prefix it with $ROOT.
+PROC_SYS=$ROOT/proc/sys
+SYS_MODULES=$ROOT/sys/module
+# BUFFER_MAX is the socket buffer limit setup_sysctl raises to: the TCP
+# carrier needs about 3.75 MB in flight for 100 Mbit/s at 300 ms, and
+# quic-go asks for 7 MiB UDP buffers.
+BUFFER_MAX=16777216
+
+# sysctl_value prints the current value of a sysctl (dotted name) with its
+# fields separated by single spaces, or fails.
+sysctl_value() {
+    local fields=()
+    read -r -a fields 2>/dev/null <"$PROC_SYS/${1//.//}" || ((${#fields[@]} > 0)) || return 1
+    ((${#fields[@]} > 0)) || return 1
+    printf '%s\n' "${fields[*]}"
+}
+
+# raise_setting prints "KEY = VALUE" with the last field of KEY raised to
+# TARGET when the host's is lower or equal. An equal value is written too: it
+# may be one Cuven set at runtime, by an earlier run or before cuvenctl
+# uninstall removed its file, and only the file brings it back after a
+# reboot. It never lowers a value: a host with more keeps its own. The other
+# fields of a triple (tcp_rmem: min default max) keep the host's values; an
+# unreadable triple is left alone, an unreadable single value is raised.
+raise_setting() {
+    local key=$1 target=$2 value fields=() last
+    value=$(sysctl_value "$key") || value=''
+    read -r -a fields <<<"$value"
+    if ((${#fields[@]} == 0)); then
+        [[ $key == *_max ]] || return 0
+        fields=(0)
+    fi
+    last=${fields[${#fields[@]} - 1]}
+    [[ $last =~ ^[0-9]+$ ]] || return 0
+    if ((last <= target)); then
+        fields[${#fields[@]} - 1]=$target
+        printf '%s = %s\n' "$key" "${fields[*]}"
+    fi
+}
+
+# has_word succeeds when the space-separated list $1 contains the word $2.
+has_word() { [[ " $1 " == *" $2 "* ]]; }
+
+# congestion_modules prints the module of every congestion control in the
+# space-separated list $1 that is a loadable module (tcp_NAME with an
+# initstate under /sys/module); built-in ones need none. The kernel refuses
+# a whole tcp_allowed_congestion_control list when one name in it is not
+# loaded, and it does not load modules for the list.
+congestion_modules() {
+    local names=() name
+    read -r -a names <<<"$1"
+    for name in "${names[@]}"; do
+        if [[ $name =~ ^[A-Za-z0-9_]+$ && -e $SYS_MODULES/tcp_$name/initstate ]]; then
+            printf 'tcp_%s\n' "$name"
+        fi
+    done
+}
+
+# setup_sysctl writes $SYSCTL_FILE: forwarding for wg-cuven, and tuning for
+# the relay that other programs on the server barely notice. The relay sets
+# BBR on its own TCP sockets (TCP_CONGESTION); the file only allows the
+# unprivileged relay to choose it and gives BBR fq pacing, and the system
+# default congestion control stays. Kernels from 4.13 on pace BBR without fq
+# too. TCP_NOTSENT_LOWAT is left alone: the relay sets 16 KiB on its own
+# connections. Where /proc/sys is read-only, as in containers, it warns and
+# continues. TUNING describes the result for the summary.
+#
+# Every setting goes into the file even when the kernel already has its value:
+# the kernel may have it only at runtime (cuvenctl uninstall leaves the values
+# until the next reboot), and only the file keeps it after a reboot. None of
+# this lowers a value or replaces a setting someone chose.
 setup_sysctl() {
-    local accept_ra='' rmem wmem
-    rmem=$(cat /proc/sys/net/core/rmem_max 2>/dev/null || printf '0')
-    wmem=$(cat /proc/sys/net/core/wmem_max 2>/dev/null || printf '0')
+    local accept_ra='' buffers='' allowed='' modules='' qdisc default_cc bbr=0 fq=0 applied=1
     if ((IPV6)) && [[ -n $EGRESS6 ]]; then
-        accept_ra=$(cat "/proc/sys/net/ipv6/conf/$EGRESS6/accept_ra" 2>/dev/null || true)
+        # A path, not a dotted name: interface names can contain dots.
+        accept_ra=$(cat "$PROC_SYS/net/ipv6/conf/$EGRESS6/accept_ra" 2>/dev/null || true)
+    fi
+    buffers=$(
+        raise_setting net.core.rmem_max "$BUFFER_MAX"
+        raise_setting net.core.wmem_max "$BUFFER_MAX"
+        raise_setting net.ipv4.tcp_rmem "$BUFFER_MAX"
+        raise_setting net.ipv4.tcp_wmem "$BUFFER_MAX"
+    )
+    has_word "$(sysctl_value net.ipv4.tcp_available_congestion_control || true)" bbr ||
+        modprobe tcp_bbr 2>/dev/null || true
+    qdisc=$(sysctl_value net.core.default_qdisc || true)
+    if has_word "$(sysctl_value net.ipv4.tcp_available_congestion_control || true)" bbr; then
+        bbr=1
+        # The host's list with bbr added, written even when it already has
+        # bbr: a list set only at runtime is gone after a reboot.
+        allowed=$(sysctl_value net.ipv4.tcp_allowed_congestion_control || true)
+        if [[ -n $allowed ]] && ! has_word "$allowed" bbr; then
+            allowed+=' bbr'
+        fi
+        # Every algorithm of the list that is a loadable module, bbr's
+        # included, must be loaded at boot before systemd-sysctl applies the
+        # list, or the kernel refuses all of it.
+        modules=$(congestion_modules "${allowed:-bbr}")
+        # Only the distributions' defaults give way, not a qdisc someone chose.
+        case $qdisc in
+        pfifo_fast | fq_codel | fq) fq=1 ;;
+        esac
     fi
     {
-        printf '# Written by cuven-install.sh: forwarding for the Cuven WireGuard tunnel (wg-cuven).\n'
+        printf '# Written by cuven-install.sh: forwarding for the Cuven WireGuard tunnel (wg-cuven)\n'
+        printf '# and tuning for its relay. cuvenctl uninstall removes this file.\n'
         printf 'net.ipv4.ip_forward = 1\n'
         if ((IPV6)); then
             printf 'net.ipv6.conf.all.forwarding = 1\n'
@@ -740,15 +853,58 @@ setup_sysctl() {
                 printf 'net/ipv6/conf/%s/accept_ra = 2\n' "$EGRESS6"
             fi
         fi
-        # quic-go wants larger UDP socket buffers than the defaults.
-        if ((rmem < 7500000)); then
-            printf 'net.core.rmem_max = 7500000\n'
+        if [[ -n $buffers ]]; then
+            printf '# Socket buffer limits, only ever raised: 16 MiB lets the TCP carrier reach 100 Mbit/s\n'
+            printf '# at 300 ms and covers the 7 MiB UDP buffers of QUIC.\n'
+            printf '%s\n' "$buffers"
         fi
-        if ((wmem < 7500000)); then
-            printf 'net.core.wmem_max = 7500000\n'
+        printf '# A TCP carrier that pauses keeps its sending rate.\n'
+        printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
+        if [[ -n $allowed ]]; then
+            printf '# The relay chooses BBR for its own TCP sockets; other programs keep the default.\n'
+            printf 'net.ipv4.tcp_allowed_congestion_control = %s\n' "$allowed"
+        fi
+        if ((fq)); then
+            printf '# fq paces BBR; it applies to network interfaces set up from now on (the next boot).\n'
+            printf 'net.core.default_qdisc = fq\n'
         fi
     } | write_file "$SYSCTL_FILE" 0644 root:root || die "could not write $SYSCTL_FILE"
-    sysctl -q -p "$SYSCTL_FILE" >/dev/null || warn "could not apply $SYSCTL_FILE"
+    if [[ -n $modules ]]; then
+        mkdir -p "${MODULES_FILE%/*}"
+        {
+            printf '# Written by cuven-install.sh: the congestion controls that %s allows (tcp_bbr for\n' \
+                "${SYSCTL_FILE##*/}"
+            printf '# the Cuven relay), loaded before it applies. cuvenctl uninstall removes this file.\n'
+            printf '%s\n' "$modules"
+        } | write_file "$MODULES_FILE" 0644 root:root || die "could not write $MODULES_FILE"
+    else
+        rm -f -- "$MODULES_FILE"
+    fi
+    if ! sysctl -q -p "$SYSCTL_FILE" >/dev/null; then
+        applied=0
+        warn "could not apply all of $SYSCTL_FILE (kernel settings are read-only in containers);" \
+            "what it could not set keeps the system's value"
+    fi
+    default_cc=$(sysctl_value net.ipv4.tcp_congestion_control || printf 'the default')
+    TUNING="socket buffer limits of at least 16 MiB, no TCP slow start after idle"
+    if ((bbr)) && has_word "$(sysctl_value net.ipv4.tcp_allowed_congestion_control || true)" bbr; then
+        TUNING+=", BBR for the relay's TCP port"
+        [[ $fq == 0 || $qdisc == fq ]] || TUNING+=", fq queueing from the next boot"
+        TUNING+=" (other programs keep $default_cc)"
+    elif ((bbr)); then
+        TUNING+="; BBR is not available to the relay, so its TCP port uses $default_cc"
+    else
+        TUNING+="; this kernel has no BBR, so the relay's TCP port uses $default_cc"
+    fi
+    if ((applied == 0)); then
+        TUNING="not all applied (read-only kernel settings, see the warning above); the relay's TCP port uses $(
+            if has_word "$(sysctl_value net.ipv4.tcp_allowed_congestion_control || true)" bbr; then
+                printf 'BBR'
+            else
+                printf '%s' "$default_cc"
+            fi
+        )"
+    fi
 }
 
 setup_time_sync() {
@@ -862,6 +1018,8 @@ write_unit() {
     else
         arguments+=" -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem"
     fi
+    # --quic-bbr (experimental): BBR instead of NewReno for the HTTP/3 sends.
+    ((QUIC_BBR == 0)) || arguments+=" -bbr"
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
 [Unit]
@@ -1120,6 +1278,10 @@ main() {
     [[ -z $DOMAIN ]] || certificate="a Let's Encrypt certificate for $DOMAIN"
     log ""
     log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
+    log "Network tuning ($SYSCTL_FILE): $TUNING."
+    if ((QUIC_BBR)); then
+        log "QUIC congestion control: BBR (experimental; --no-quic-bbr returns to NewReno)."
+    fi
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
 }
 

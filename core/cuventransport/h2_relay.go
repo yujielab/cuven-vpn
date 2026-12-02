@@ -28,6 +28,21 @@ const (
 	h2CoverQueue = 4
 )
 
+// tcpHTTP2Config returns the HTTP/2 settings of the relay's TCP port. With
+// the carrier, every connection grants TCPCarrierWindow per stream and per
+// connection, so a carrier's uploads are not capped at the Go default of
+// 1 MiB per round trip. A connection holds at most that much unread: the
+// carrier's handler reads continuously, and decoy and route handlers read
+// what they use and return. Without the carrier the defaults stay.
+func tcpHTTP2Config(carrier bool) *http.HTTP2Config {
+	config := &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams}
+	if carrier {
+		config.MaxReceiveBufferPerConnection = TCPCarrierWindow
+		config.MaxReceiveBufferPerStream = TCPCarrierWindow
+	}
+	return config
+}
+
 // h2ConnKey is the context key of the h2ConnState that http.Server's
 // ConnContext attaches to every TCP connection.
 type h2ConnKey struct{}
