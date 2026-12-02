@@ -49,7 +49,7 @@ final class SettingsChangesTests: XCTestCase {
         }
         let fields = SettingsChanges.fields(draft: draft, saved: SettingsValues(profile: saved), draftDiffers: true)
         XCTAssertEqual(fields, [.alwaysOn, .obfuscation, .transportPreference, .blockLAN, .dns])
-        XCTAssertEqual(SettingsChanges.message(count: fields.count), "5 项未保存的更改")
+        XCTAssertEqual(SettingsChanges.message(count: fields.count), "5 项未保存")
     }
 
     func testRawDraftSwitchesCompareAsTheProfileStoresThem() throws {
@@ -99,7 +99,7 @@ final class SettingsChangesTests: XCTestCase {
         let draft = Self.draft(try Self.cuven())
         XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: nil, draftDiffers: true), [])
         XCTAssertEqual(SettingsChanges.message(count: 0), "有未保存的更改")
-        XCTAssertEqual(SettingsChanges.message(count: 1), "1 项未保存的更改")
+        XCTAssertEqual(SettingsChanges.message(count: 1), "1 项未保存")
     }
 
     func testIncludedLine() {

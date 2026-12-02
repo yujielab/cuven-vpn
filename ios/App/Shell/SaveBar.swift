@@ -15,7 +15,7 @@ struct SaveBarHost: ViewModifier {
 /// The floating bar shown while the draft can be saved (SPEC11 §2.2): R4's dark capsule
 /// (`UnsavedChangesBar`). Only the look changed; the semantics are the SaveBar's:
 /// - it shows while `canSave`: staged VPN edits, a newly scanned code, or a paused auto-connect;
-/// - the message counts the changed rows (「2 项未保存的更改」), or reads 「已暂停自动连接」 when
+/// - the message counts the changed rows (「2 项未保存」), or reads 「已暂停自动连接」 when
 ///   only the paused auto-connect can be saved;
 /// - ✓ runs `save(connect: false)` with the controller's own title (「保存并重新连接」 while
 ///   connected: an always-on tunnel restarts with traffic blocked meanwhile);

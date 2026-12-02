@@ -256,9 +256,13 @@ struct PanelEventBubble: View {
     }
 }
 
-/// Event cards 12 pt apart, under single-select filter pills, with an empty state (VISUAL11
-/// §3.2: 「还没有更新记录」 in an 88 pt card).
+/// R3's list: an optional header (an icon tile, a title and a meta line) with single-select
+/// filter pills on its right — under it when they do not fit — then event cards 12 pt apart, and
+/// an empty state (VISUAL11 §3.2: 「还没有更新记录」 in an 88 pt card).
 struct PanelEventList<Filter: Hashable>: View {
+    private let title: String?
+    private let subtitle: String?
+    private let symbol: String?
     private let events: [PanelEvent]
     private let filters: [PanelPillItem<Filter>]
     @Binding private var filter: Filter
@@ -266,7 +270,11 @@ struct PanelEventList<Filter: Hashable>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ events: [PanelEvent], filters: [PanelPillItem<Filter>], filter: Binding<Filter>, emptyText: String) {
+    init(_ events: [PanelEvent], title: String? = nil, subtitle: String? = nil, symbol: String? = nil,
+         filters: [PanelPillItem<Filter>], filter: Binding<Filter>, emptyText: String) {
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
         self.events = events
         self.filters = filters
         _filter = filter
@@ -275,8 +283,16 @@ struct PanelEventList<Filter: Hashable>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
-            if !filters.isEmpty {
-                SingleFilterPills("筛选", items: filters, selection: $filter)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: Space.s) {
+                    header
+                    Spacer(minLength: Space.xs)
+                    pills.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    header
+                    pills
+                }
             }
             if events.isEmpty {
                 Text(emptyText)
@@ -292,5 +308,46 @@ struct PanelEventList<Filter: Hashable>: View {
             }
         }
         .animation(PanelMotion.adaptive(PanelMotion.quick, reduceMotion), value: events.map(\.id))
+    }
+
+    @ViewBuilder
+    private var header: some View {
+        if title != nil || subtitle != nil {
+            HStack(alignment: .center, spacing: Space.s) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(CuvenColor.panelText)
+                        .frame(width: PanelMetrics.headerTile, height: PanelMetrics.headerTile)
+                        .background(CuvenColor.panelCard,
+                                    in: RoundedRectangle(cornerRadius: PanelRadius.headerTile, style: .continuous))
+                        .cuvenHairlineRing(RoundedRectangle(cornerRadius: PanelRadius.headerTile, style: .continuous),
+                                           color: CuvenColor.panelHairline)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let title {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(CuvenColor.panelText)
+                    }
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(CuvenColor.panelTextSecondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pills: some View {
+        if !filters.isEmpty {
+            SingleFilterPills("筛选", items: filters, selection: $filter)
+        }
     }
 }

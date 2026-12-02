@@ -140,7 +140,7 @@ struct ExemptionsView: View {
                         if text == ExemptionCapture.signatureText {
                             PanelStrip(text, tone: .warning, actionTitle: "查看诊断") {
                                 capture.dismissFailure()
-                                router.openDiagnostics()
+                                router.openDiagnosticsFromSettings()
                             }
                         } else {
                             PanelStrip(text, tone: .warning, actionTitle: "知道了") { capture.dismissFailure() }
@@ -226,7 +226,7 @@ struct ExemptionsDeferredCallout: View {
         if SigningState.shared.blocksMessages {
             PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning,
                        detail: "当前签名不允许应用与隧道扩展通信。", actionTitle: "查看诊断") {
-                router.openDiagnostics()
+                router.openDiagnosticsFromSettings()
             }
         } else {
             PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning, actionTitle: "知道了") {

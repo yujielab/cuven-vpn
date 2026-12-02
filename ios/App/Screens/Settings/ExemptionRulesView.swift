@@ -17,6 +17,7 @@ struct ExemptionRulesView: View {
     @State private var confirmsBulkDelete = false
     @State private var scopes = Set<RuleScope>()
     @State private var titleUnderBar = false
+    @State private var barBottom: CGFloat = 0
 
     /// The filter chips: what a rule covers.
     enum RuleScope: Hashable, CaseIterable {
@@ -45,7 +46,7 @@ struct ExemptionRulesView: View {
         List(selection: $selection) {
             Section {
                 PanelPageHeader("例外规则", description: "规则里的域名不经过 VPN，直接连接。")
-                    .panelTracksHeader($titleUnderBar)
+                    .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
                     .listRowInsets(EdgeInsets(top: Space.xs, leading: 0, bottom: 0, trailing: 0))
                     .listRowBackground(Color.clear)
                     .selectionDisabled()
@@ -109,6 +110,7 @@ struct ExemptionRulesView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .panelReportsBarBottom($barBottom)
         .background(CuvenColor.panelCanvas.ignoresSafeArea())
         .modifier(PanelInlineTitle(title: "例外规则", shown: titleUnderBar))
         .toolbar {

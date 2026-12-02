@@ -97,10 +97,10 @@ enum SettingsChanges {
         return fields
     }
 
-    /// The floating bar's message: 「2 项未保存的更改」, or 「有未保存的更改」 when nothing is
-    /// counted (a first configuration).
+    /// The floating bar's message: 「2 项未保存」 (short, so the bar stays one capsule on a phone),
+    /// or 「有未保存的更改」 when nothing is counted (a first configuration).
     static func message(count: Int) -> String {
-        count > 0 ? "\(count) 项未保存的更改" : "有未保存的更改"
+        count > 0 ? "\(count) 项未保存" : "有未保存的更改"
     }
 
     /// The 「已包含：…」 line under the mode that includes settings (SPEC11 §2.2).

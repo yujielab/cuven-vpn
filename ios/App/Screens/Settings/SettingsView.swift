@@ -648,7 +648,7 @@ extension VPNController {
 extension AppRouter {
     /// Opens 诊断 from a 设置 page (例外网络's signature notices). 诊断 now lives in 诊断与安全
     /// (SPEC11 §1); the shell owns that route, so this is the one place 设置 names it.
-    func openDiagnostics() {
+    func openDiagnosticsFromSettings() {
         open(.diagnostics)
     }
 }

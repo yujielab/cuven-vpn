@@ -19,6 +19,7 @@ struct PanelPage<Banner: View, Content: View>: View {
     private let content: Content
 
     @State private var titleUnderBar = false
+    @State private var barBottom: CGFloat = 0
 
     init(_ title: String, eyebrow: String? = nil, description: String? = nil,
          level: PanelPageHeader.Level = .sub,
@@ -35,7 +36,7 @@ struct PanelPage<Banner: View, Content: View>: View {
             // leaves no gap.
             VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
                 header
-                    .panelTracksHeader($titleUnderBar)
+                    .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
                 Group { banner }
                     .padding(.bottom, PanelMetrics.bannerGap - PanelMetrics.sectionGap)
                 content
@@ -46,6 +47,7 @@ struct PanelPage<Banner: View, Content: View>: View {
             .padding(.bottom, Space.xxl)
         }
         .cuvenScreenMargins()
+        .panelReportsBarBottom($barBottom)
         .background(CuvenColor.panelCanvas.ignoresSafeArea())
         .modifier(PanelInlineTitle(title: header.title, shown: titleUnderBar))
         .cuvenSoftScrollEdges(bottom: true)
@@ -79,13 +81,23 @@ struct PanelInlineTitle: ViewModifier {
 }
 
 extension View {
-    /// Reports whether this header has scrolled under the navigation bar (its bottom within
-    /// 24 pt of the scroll view's top).
-    func panelTracksHeader(_ underBar: Binding<Bool>) -> some View {
-        onGeometryChange(for: Bool.self) { proxy in
-            proxy.frame(in: .scrollView).maxY < Space.xl
-        } action: { under in
-            underBar.wrappedValue = under
+    /// Put on a scroll container: reports where its visible content starts on screen, the
+    /// bottom of the navigation bar above it, in global coordinates.
+    func panelReportsBarBottom(_ barBottom: Binding<CGFloat>) -> some View {
+        onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .global).minY + proxy.safeAreaInsets.top
+        } action: { value in
+            barBottom.wrappedValue = value
+        }
+    }
+
+    /// Put on a page header: reports whether it has scrolled under the navigation bar whose
+    /// bottom is at `barBottom` (global coordinates).
+    func panelTracksHeader(barBottom: CGFloat, _ underBar: Binding<Bool>) -> some View {
+        onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .global).maxY
+        } action: { maxY in
+            underBar.wrappedValue = barBottom > 0 && maxY < barBottom + Space.xs
         }
     }
 }
