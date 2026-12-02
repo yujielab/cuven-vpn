@@ -31,9 +31,12 @@ const (
 // tcpHTTP2Config returns the HTTP/2 settings of the relay's TCP port. With
 // the carrier, every connection grants TCPCarrierWindow per stream and per
 // connection, so a carrier's uploads are not capped at the Go default of
-// 1 MiB per round trip. A connection holds at most that much unread: the
-// carrier's handler reads continuously, and decoy and route handlers read
-// what they use and return. Without the carrier the defaults stay.
+// 1 MiB per round trip. A connection holds at most that much unread, and an
+// unauthenticated one far less: the carrier's handler reads continuously,
+// the decoy proxy reads each body into memory under a relay-wide budget
+// before it asks its origin (decoyBodyBudget), the other decoys drop bodies
+// at once, and route handlers read what they use and return. Without the
+// carrier the defaults stay.
 func tcpHTTP2Config(carrier bool) *http.HTTP2Config {
 	config := &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams}
 	if carrier {

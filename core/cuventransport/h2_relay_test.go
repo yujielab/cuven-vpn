@@ -560,9 +560,12 @@ func TestTCPCarrierOutlastsConnectionFlood(t *testing.T) {
 
 // One TCP connection runs at most 16 decoy requests at a time, as on QUIC
 // (regression: Go's default of 250 let one unauthenticated connection hold
-// every connection of the proxy to the origin).
+// every connection of the proxy to the origin). The proxy forwards a request
+// once its body is complete (holdBodies), so the prober's requests carry
+// whole bodies to an origin that never answers.
 func TestTCPDecoyConcurrentStreams(t *testing.T) {
 	var inflight, peak atomic.Int32
+	stalled := make(chan struct{})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := inflight.Add(1)
 		defer inflight.Add(-1)
@@ -572,9 +575,13 @@ func TestTCPDecoyConcurrentStreams(t *testing.T) {
 				break
 			}
 		}
-		io.Copy(io.Discard, r.Body) // Waits for a body the prober never finishes.
+		io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/upload" {
+			<-stalled // The origin never answers an upload.
+		}
 	}))
 	defer origin.Close()
+	defer close(stalled)
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{DecoyURL: origin.URL})
 	client := f.dialTCP(t)
@@ -609,7 +616,10 @@ func TestTCPDecoyConcurrentStreams(t *testing.T) {
 				response.Body.Close()
 			}
 		}()
-		go w.Write([]byte("x"))
+		go func() {
+			w.Write([]byte("x"))
+			w.Close()
+		}()
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for inflight.Load() < decoyMaxStreams && time.Now().Before(deadline) {
