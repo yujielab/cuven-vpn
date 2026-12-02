@@ -184,80 +184,103 @@ func (o *Opener) ciphers(version uint32, dcid []byte) (*cipherKey, bool) {
 }
 
 // Open opens the Initial packets of one client datagram (coalesced packets included) and adds their CRYPTO data to a.
-// The datagram is never modified. Packets of other types are skipped; a datagram whose Initials name a different
-// Destination Connection ID or version than the assembly's (after a Retry or a Version Negotiation) restarts it.
+// The datagram is never modified. It reads the datagram as a server would (RFC 9000 §12.2, §17.2.2):
+//
+//   - packets of other types are skipped by their length; parsing stops at a packet it cannot parse, a Retry or an
+//     unknown version, and at an Initial for another connection ID than the datagram's first;
+//   - an Initial that fails authentication is ignored, as a server drops it; it neither counts nor invalidates;
+//   - CRYPTO data already received is kept: a later copy fills only gaps (RFC 9000 §2.2: data at an offset must not
+//     change, and a server keeps the first copy);
+//   - an authenticated Initial for a new connection ID (after a Retry or a Version Negotiation) restarts the assembly,
+//     an invalid one included;
+//   - only datagrams that add new CRYPTO bytes count toward MaxDatagrams.
+//
+// Once Open returned Done it returns Done without reading further datagrams; Hello stays valid until Reset.
 func (o *Opener) Open(datagram []byte, a *Assembly) Result {
-	if a.invalid {
-		return Invalid
+	if a.used && !a.invalid && a.state() == Done {
+		return Done
 	}
-	seen := false
-	for len(datagram) > 0 {
-		if datagram[0] == 0 { // padding after the last packet
-			break
-		}
+	opened, grew := false, false
+	for len(datagram) > 0 && datagram[0] != 0 { // zero bytes after the last packet are padding
 		h, ok := ParseLongHeader(datagram)
-		if !ok {
-			if seen {
-				return a.fail()
-			}
-			return NotInitial
-		}
-		if !Supported(h.Version) || h.Type == TypeRetry {
+		if !ok || !Supported(h.Version) || h.Type == TypeRetry {
 			break
 		}
+		packet := datagram[:h.End]
+		datagram = datagram[h.End:]
 		if h.Type != TypeInitial {
-			datagram = datagram[h.End:]
 			continue
 		}
-		if !seen {
-			if a.used && !a.sameConnection(h.Version, h.DCID) {
-				a.Reset()
-			}
-			if !a.used {
-				a.start(h.Version, h.DCID)
-			}
-			a.datagrams++
-			if a.datagrams > MaxDatagrams {
-				return a.fail()
-			}
-			seen = true
-		} else if !a.sameConnection(h.Version, h.DCID) {
+		same := a.used && a.sameConnection(h.Version, h.DCID)
+		if opened && !same {
+			break
+		}
+		largest := int64(-1)
+		if same {
+			largest = a.largest
+		}
+		plain, pn, ok := o.openPacket(packet, &h, largest)
+		if !ok {
+			continue
+		}
+		if !same {
+			a.Reset()
+			a.start(h.Version, h.DCID)
+		} else if a.invalid {
+			clear(plain)
+			return Invalid
+		}
+		opened = true
+		a.largest = max(a.largest, int64(pn))
+		added, ok := a.frames(plain)
+		clear(plain)
+		if !ok {
 			return a.fail()
 		}
-		if !o.openPacket(datagram[:h.End], &h, a) {
-			return a.fail()
-		}
-		datagram = datagram[h.End:]
+		grew = grew || added
 	}
-	if !seen {
+	if !opened {
+		if a.used {
+			return a.state()
+		}
 		return NotInitial
 	}
-	return a.state()
+	if grew {
+		a.datagrams++
+	}
+	state := a.state()
+	if state == More && a.datagrams >= MaxDatagrams {
+		return a.fail()
+	}
+	return state
 }
 
-// openPacket removes header protection and decrypts one Initial in the scratch buffer, then reads its frames.
-func (o *Opener) openPacket(packet []byte, h *Header, a *Assembly) bool {
+// openPacket removes header protection and decrypts one Initial in the scratch buffer; largest is the connection's
+// largest packet number so far (-1 for none), from which the full packet number is decoded (RFC 9000 Appendix A.3).
+// The plaintext lies in the scratch buffer; the caller clears it.
+func (o *Opener) openPacket(packet []byte, h *Header, largest int64) (plain []byte, pn uint64, ok bool) {
 	if len(packet) > MaxPacket || h.PNOffset+4+16 > len(packet) {
-		return false
+		return nil, 0, false
 	}
 	c, ok := o.ciphers(h.Version, h.DCID)
 	if !ok {
-		return false
+		return nil, 0, false
 	}
 	buf := o.scratch[:len(packet)]
 	copy(buf, packet)
-	defer clear(buf)
 	c.hp.Encrypt(o.mask[:], buf[h.PNOffset+4:h.PNOffset+20])
 	buf[0] ^= o.mask[0] & 0x0f
 	pnLen := int(buf[0]&3) + 1
-	var pn uint64
+	var truncated uint64
 	for i := range pnLen {
 		buf[h.PNOffset+i] ^= o.mask[1+i]
-		pn = pn<<8 | uint64(buf[h.PNOffset+i])
+		truncated = truncated<<8 | uint64(buf[h.PNOffset+i])
 	}
 	if buf[0]&0x0c != 0 { // reserved bits must be zero once unprotected
-		return false
+		clear(buf)
+		return nil, 0, false
 	}
+	pn = decodePacketNumber(largest, truncated, pnLen*8)
 	headerEnd := h.PNOffset + pnLen
 	o.nonce = c.iv
 	for i := range 8 {
@@ -265,16 +288,34 @@ func (o *Opener) openPacket(packet []byte, h *Header, a *Assembly) bool {
 	}
 	plain, err := c.aead.Open(buf[headerEnd:headerEnd], o.nonce[:], buf[headerEnd:], buf[:headerEnd])
 	if err != nil {
-		return false
+		clear(buf)
+		return nil, 0, false
 	}
-	return a.frames(plain)
+	clear(buf[:headerEnd])
+	clear(buf[headerEnd+len(plain):])
+	return plain, pn, true
+}
+
+// decodePacketNumber is RFC 9000 Appendix A.3.
+func decodePacketNumber(largest int64, truncated uint64, bits int) uint64 {
+	expected := uint64(largest + 1)
+	win := uint64(1) << bits
+	hwin, mask := win/2, win-1
+	candidate := expected&^mask | truncated
+	switch {
+	case candidate+hwin <= expected && candidate < 1<<62-win:
+		return candidate + win
+	case candidate > expected+hwin && candidate >= win:
+		return candidate - win
+	}
+	return candidate
 }
 
 // frames reads the frames of an Initial payload: only PADDING, PING, ACK, CRYPTO and CONNECTION_CLOSE are allowed
 // there (RFC 9000 §17.2.2).
-func (a *Assembly) frames(p []byte) bool {
+func (a *Assembly) frames(p []byte) (added bool, ok bool) {
 	if len(p) == 0 {
-		return false
+		return false, false
 	}
 	for len(p) > 0 {
 		switch p[0] {
@@ -289,7 +330,7 @@ func (a *Assembly) frames(p []byte) bool {
 			for i := range 4 {
 				v, w := varint(p)
 				if w == 0 {
-					return false
+					return false, false
 				}
 				p = p[w:]
 				if i == 2 {
@@ -297,7 +338,7 @@ func (a *Assembly) frames(p []byte) bool {
 				}
 			}
 			if count > uint64(len(p)) {
-				return false
+				return false, false
 			}
 			fields := 2 * int(count)
 			if ecn {
@@ -306,44 +347,46 @@ func (a *Assembly) frames(p []byte) bool {
 			for range fields {
 				_, w := varint(p)
 				if w == 0 {
-					return false
+					return false, false
 				}
 				p = p[w:]
 			}
 		case 0x06: // CRYPTO
 			offset, w := varint(p[1:])
 			if w == 0 {
-				return false
+				return false, false
 			}
 			p = p[1+w:]
 			length, w := varint(p)
 			if w == 0 || length > uint64(len(p)-w) {
-				return false
+				return false, false
 			}
 			p = p[w:]
-			if !a.add(offset, p[:length]) {
-				return false
+			grew, ok := a.add(offset, p[:length])
+			if !ok {
+				return false, false
 			}
+			added = added || grew
 			p = p[length:]
 		case 0x1c: // CONNECTION_CLOSE (transport)
 			p = p[1:]
 			for range 2 {
 				_, w := varint(p)
 				if w == 0 {
-					return false
+					return false, false
 				}
 				p = p[w:]
 			}
 			size, w := varint(p)
 			if w == 0 || size > uint64(len(p)-w) {
-				return false
+				return false, false
 			}
 			p = p[w+int(size):]
 		default:
-			return false
+			return false, false
 		}
 	}
-	return true
+	return added, true
 }
 
 // Assembly reassembles one connection's client CRYPTO stream at the Initial level, out of order, across at most
@@ -355,6 +398,7 @@ type Assembly struct {
 	used      bool
 	invalid   bool
 	datagrams int
+	largest   int64
 	high      int
 	nranges   int
 	ranges    [maxRanges][2]int
@@ -367,6 +411,7 @@ func (a *Assembly) Reset() {
 	a.version, a.dcidLen, a.dcid = 0, 0, [MaxConnIDLen]byte{}
 	a.used, a.invalid = false, false
 	a.datagrams, a.high, a.nranges = 0, 0, 0
+	a.largest = -1
 }
 
 // Datagrams returns how many datagrams with Initials the assembly has taken.
@@ -376,7 +421,7 @@ func (a *Assembly) Datagrams() int { return a.datagrams }
 func (a *Assembly) Version() uint32 { return a.version }
 
 func (a *Assembly) start(version uint32, dcid []byte) {
-	a.used, a.version, a.dcidLen = true, version, uint8(len(dcid))
+	a.used, a.version, a.dcidLen, a.largest = true, version, uint8(len(dcid)), -1
 	copy(a.dcid[:], dcid)
 }
 
@@ -389,17 +434,32 @@ func (a *Assembly) fail() Result {
 	return Invalid
 }
 
-// add places CRYPTO data at offset and merges its range.
-func (a *Assembly) add(offset uint64, data []byte) bool {
+// add places CRYPTO data at offset into the gaps of what was received (the first copy wins, as at a server) and
+// merges its range. added reports whether any new byte was placed.
+func (a *Assembly) add(offset uint64, data []byte) (added bool, ok bool) {
 	if offset > MaxCrypto || uint64(len(data)) > MaxCrypto-offset {
-		return false
+		return false, false
 	}
 	start, end := int(offset), int(offset)+len(data)
 	if start == end {
-		return true
+		return false, true
 	}
-	copy(a.buf[start:end], data)
-	a.high = max(a.high, end)
+	pos := start
+	place := func(from, to int) {
+		if from < to {
+			copy(a.buf[from:to], data[from-start:to-start])
+			a.high = max(a.high, to)
+			added = true
+		}
+	}
+	for _, r := range a.ranges[:a.nranges] {
+		if r[1] <= pos || r[0] >= end {
+			continue
+		}
+		place(pos, min(r[0], end))
+		pos = max(pos, r[1])
+	}
+	place(pos, end)
 	// Insert [start, end) into the sorted, disjoint ranges, merging touching ones.
 	merged := [2]int{start, end}
 	out := 0
@@ -427,11 +487,11 @@ func (a *Assembly) add(offset uint64, data []byte) bool {
 		out++
 	}
 	if out > maxRanges {
-		return false
+		return added, false
 	}
 	copy(a.ranges[:], keep[:out])
 	a.nranges = out
-	return true
+	return added, true
 }
 
 // prefix is the length of the CRYPTO data contiguous from offset 0.

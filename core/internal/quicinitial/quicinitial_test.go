@@ -242,15 +242,12 @@ func TestOpenRefuses(t *testing.T) {
 	tampered := s.seal(t, 0, 1, cryptoFrame(0, hello[:500]), 1200)
 	tampered[len(tampered)-1] ^= 1
 	var a Assembly
-	if r := o.Open(tampered, &a); r != Invalid {
+	// A server drops an Initial that fails authentication: so does the opener, and the real hello still reads.
+	if r := o.Open(tampered, &a); r != NotInitial {
 		t.Errorf("tampered tag: %v", r)
 	}
-	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello), 1200), &a); r != Invalid {
-		t.Errorf("an invalid assembly must stay invalid until Reset: %v", r)
-	}
-	a.Reset()
 	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello), 1200), &a); r != Done {
-		t.Errorf("after Reset: %v", r)
+		t.Errorf("after a dropped packet: %v", r)
 	}
 
 	// A STREAM frame is not allowed in an Initial.
@@ -270,9 +267,9 @@ func TestOpenRefuses(t *testing.T) {
 	}
 	// More than MaxDatagrams datagrams without completing.
 	a.Reset()
-	for i := range MaxDatagrams + 1 {
+	for i := range MaxDatagrams {
 		r := o.Open(s.seal(t, uint32(i), 1, cryptoFrame(i*10, hello[i*10:i*10+10]), 1200), &a)
-		if want := More; i == MaxDatagrams {
+		if want := More; i == MaxDatagrams-1 {
 			if r != Invalid {
 				t.Errorf("datagram %d: %v", i, r)
 			}
@@ -343,17 +340,23 @@ func TestOpenAllocations(t *testing.T) {
 
 func BenchmarkOpenInitial(b *testing.B) {
 	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
-	packet := s.seal(b, 0, 1, cryptoFrame(0, fakeHello("bench.example", 1000)), 1252)
 	o := NewOpener()
 	a := new(Assembly)
-	b.SetBytes(int64(len(packet)))
 	b.ReportAllocs()
-	for i := 0; b.Loop(); i++ {
-		// A new connection ID every time: the per-connection key derivation is part of the budget (≤ 4 µs).
-		packet[6] = byte(i)
-		packet[7] = byte(i >> 8)
+	// A new connection ID every time (the two-entry cache never hits): the per-connection key derivation is part
+	// of the budget (≤ 4 µs per Initial).
+	packets := make([][]byte, 64)
+	for i := range packets {
+		s.dcid = []byte{byte(i), 2, 3, 4, 5, 6, 7, 8}
+		packets[i] = s.seal(b, 0, 1, cryptoFrame(0, fakeHello("bench.example", 1000)), 1252)
+	}
+	i := 0
+	for b.Loop() {
 		a.Reset()
-		o.Open(packet, a)
+		if o.Open(packets[i%len(packets)], a) != Done {
+			b.Fatal("open")
+		}
+		i++
 	}
 }
 
@@ -421,4 +424,129 @@ func FuzzInitialFrames(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Data at an offset must not change (RFC 9000 §2.2) and a server keeps the first copy: so does the assembly, or a
+// second copy of the hello with another name would be read in place of the one the server reads.
+func TestOpenFirstCopyWins(t *testing.T) {
+	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	real := fakeHello("tracker.evil", 400)
+	fake := fakeHello("benign.okay!", 400)
+	o := NewOpener()
+	var a Assembly
+	if r := o.Open(s.seal(t, 0, 1, append(cryptoFrame(0, real), cryptoFrame(0, fake)...), 1200), &a); r != Done {
+		t.Fatal(r)
+	}
+	if !bytes.Equal(a.Hello(), real) {
+		t.Fatal("same packet: the later copy replaced the first")
+	}
+	a.Reset()
+	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, real[:len(real)-1]), 1200), &a); r != More {
+		t.Fatal(r)
+	}
+	if r := o.Open(s.seal(t, 1, 1, cryptoFrame(0, fake), 1200), &a); r != Done {
+		t.Fatal(r)
+	}
+	if !bytes.Equal(a.Hello()[:len(real)-1], real[:len(real)-1]) {
+		t.Fatal("across datagrams: the later copy replaced the first")
+	}
+}
+
+// What follows a valid Initial in the datagram cannot hide it: junk, a short-header packet, an Initial for another
+// connection ID or one that fails authentication are ignored, as a server ignores them.
+func TestOpenIgnoresTrailingPackets(t *testing.T) {
+	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	other := sealer{version: Version1, dcid: []byte{9, 9, 9, 9}}
+	hello := fakeHello("coalesced.example", 300)
+	good := s.seal(t, 0, 1, cryptoFrame(0, hello), 0)
+	bad := s.seal(t, 1, 1, cryptoFrame(0, fakeHello("other.example", 300)), 0)
+	bad[len(bad)-1] ^= 1
+	for name, tail := range map[string][]byte{
+		"junk":          {0x40, 1, 2, 3},
+		"other dcid":    other.seal(t, 0, 1, cryptoFrame(0, fakeHello("other.example", 300)), 0),
+		"bad tag":       bad,
+		"short packets": append([]byte{0x41}, make([]byte, 60)...),
+	} {
+		var a Assembly
+		if r := NewOpener().Open(append(bytes.Clone(good), tail...), &a); r != Done || !bytes.Equal(a.Hello(), hello) {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+}
+
+// A packet before the real Initial that fails authentication or carries forbidden frames for another connection ID
+// cannot switch the check off: an authenticated Initial for a new connection ID restarts an invalid assembly.
+func TestOpenNewConnectionClearsInvalid(t *testing.T) {
+	junk := sealer{version: Version1, dcid: []byte{7, 7, 7, 7}}
+	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	hello := fakeHello("restart.example", 300)
+	o := NewOpener()
+	var a Assembly
+	if r := o.Open(junk.seal(t, 0, 1, []byte{0x08, 0, 1, 0}, 1200), &a); r != Invalid {
+		t.Fatal(r)
+	}
+	if r := o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello), 1200), &a); r != Done {
+		t.Fatalf("new connection after an invalid one: %v", r)
+	}
+}
+
+// Datagrams that add no CRYPTO bytes (PING, ACK, retransmissions) do not use up the datagram bound.
+func TestOpenCountsOnlyNewCrypto(t *testing.T) {
+	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	hello := fakeHello("pings.example", 300)
+	o := NewOpener()
+	var a Assembly
+	o.Open(s.seal(t, 0, 1, cryptoFrame(0, hello[:100]), 1200), &a)
+	for i := range 6 {
+		if r := o.Open(s.seal(t, uint32(1+i), 1, append([]byte{0x01}, cryptoFrame(0, hello[:50])...), 1200), &a); r != More {
+			t.Fatalf("ping %d: %v", i, r)
+		}
+	}
+	if r := o.Open(s.seal(t, 9, 1, cryptoFrame(100, hello[100:]), 1200), &a); r != Done || a.Datagrams() != 2 {
+		t.Fatalf("%v after %d datagrams", r, a.Datagrams())
+	}
+	if r := o.Open(append([]byte{0x41}, make([]byte, 60)...), &a); r != Done {
+		t.Fatalf("after Done: %v", r)
+	}
+}
+
+// Packet numbers are decoded against the largest so far (RFC 9000 A.3): 0x101 sent in one byte after 0x100.
+func TestOpenDecodesPacketNumbers(t *testing.T) {
+	s := sealer{version: Version1, dcid: []byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	hello := fakeHello("pn.example", 300)
+	o := NewOpener()
+	var a Assembly
+	if r := o.Open(s.seal(t, 0x100, 2, cryptoFrame(0, hello[:100]), 1200), &a); r != More {
+		t.Fatal(r)
+	}
+	packet := s.seal(t, 0x101, 1, cryptoFrame(100, hello[100:]), 1200)
+	if r := o.Open(packet, &a); r != Done {
+		t.Fatalf("one-byte packet number after 0x100: %v", r)
+	}
+	for _, tc := range []struct {
+		largest   int64
+		truncated uint64
+		bits      int
+		want      uint64
+	}{{0xa82f30ea, 0x9b32, 16, 0xa82f9b32}, {-1, 0, 8, 0}, {0xff, 0x01, 8, 0x101}, {0x100, 0xff, 8, 0xff}} {
+		if got := decodePacketNumber(tc.largest, tc.truncated, tc.bits); got != tc.want {
+			t.Errorf("decode(%x, %x, %d) = %x", tc.largest, tc.truncated, tc.bits, got)
+		}
+	}
+}
+
+// Handshake and 0-RTT packets of version 2 (other type bits than version 1) are skipped by their length.
+func TestOpenSkipsVersion2Handshake(t *testing.T) {
+	s := sealer{version: Version2, dcid: []byte{1, 2, 3, 4}}
+	hello := fakeHello("v2.example", 300)
+	handshake := []byte{0xf0} // v2 Handshake: type bits 0b11
+	handshake = binary.BigEndian.AppendUint32(handshake, Version2)
+	handshake = append(handshake, 4, 1, 2, 3, 4, 0)
+	handshake = appendVarint(handshake, 40)
+	handshake = append(handshake, make([]byte, 40)...)
+	datagram := append(handshake, s.seal(t, 0, 3, cryptoFrame(0, hello), 0)...)
+	var a Assembly
+	if r := NewOpener().Open(datagram, &a); r != Done || !bytes.Equal(a.Hello(), hello) {
+		t.Fatal(r)
+	}
 }
