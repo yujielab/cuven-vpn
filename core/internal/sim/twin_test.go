@@ -52,3 +52,29 @@ func TestStackBulk(t *testing.T) {
 		t.Fatal("the stack did not finish within 60 s of real time: something in it blocks non-durably")
 	}
 }
+
+// TestStackCalibration is F8 on the real stack: the cells that the real-time harness also ran
+// (pathclass/testdata/realtime-2026-12-02.jsonl), compared by their mean downstream loss and rate.
+func TestStackCalibration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long")
+	}
+	want := map[string]bool{"clean": true, "udp-policed-2mbit": true, "policed-10mbit-64k": true, "bloat": true, "lossy-1pct": true}
+	for _, cell := range Cells() {
+		if !want[cell.Name] {
+			continue
+		}
+		cell.Duration = 60 * time.Second
+		ws := RunStack(t, cell, 1)
+		var sent, recv, missing, bytes uint64
+		for _, w := range ws[1:] {
+			sent += w.Window.Sent
+			recv += w.Window.Received
+			missing += w.Window.Missing
+			bytes += w.Window.Bytes
+		}
+		n := float64(len(ws) - 1)
+		t.Logf("%-20s down loss %.2f %%, %.2f Mbit/s, up/down packets %.2f, srtt %v",
+			cell.Name, 100*float64(missing)/float64(recv+missing), float64(bytes)*8/10e6/n, float64(sent)/float64(recv), ws[len(ws)-1].Window.SRTT)
+	}
+}
