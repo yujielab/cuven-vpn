@@ -97,31 +97,57 @@ func ExperimentalList() string {
 	return marshalJSON(experiments, "[]")
 }
 
-// ExperimentalSet turns on, for the connection about to start, exactly the features named in ids (comma-separated)
-// and turns every other one off. The tunnel extension calls it before the engine starts, with the features of the
-// saved configuration plus, during 对比测试, the one arm B adds. Unknown ids (a configuration saved by a newer app)
-// and features the configuration carries in its own field are ignored, so an id can never turn on something this
-// build does not have. It returns the ids now on, comma-separated in catalogue order.
-func ExperimentalSet(ids string) string {
+// ExperimentalSet turns on, for the connection about to start, exactly the features it accepts and turns every
+// other one off. The tunnel extension calls it before the engine starts with saved, the ids (comma-separated) of the
+// saved configuration, and arm, the ids 对比测试's arm B adds to this connection only; cuven and smart describe the
+// configuration (Cuven Solomon, 智能模式). The core enforces the rules itself rather than trust the app:
+//   - unknown ids (saved by a newer app) and features carried in a field of their own are ignored, so an id can never
+//     turn on something this build does not have;
+//   - a feature whose requirements the configuration does not meet stays off;
+//   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, so an A/B arm
+//     cannot make a connection stricter or weaker than the user chose.
+//
+// It returns the ids now on, comma-separated in catalogue order.
+func ExperimentalSet(saved, arm string, cuven, smart bool) string {
 	quiet()
-	want := map[string]bool{}
-	for _, id := range strings.Split(ids, ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			want[id] = true
-		}
-	}
+	fromSaved, fromArm := experimentIDs(saved), experimentIDs(arm)
 	active := map[string]bool{}
 	var on []string
 	for _, e := range experiments {
-		if want[e.ID] && !e.Profile {
-			active[e.ID] = true
-			on = append(on, e.ID)
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed)
+		if !wanted || e.Profile || !experimentMeets(e, cuven, smart) {
+			continue
 		}
+		active[e.ID] = true
+		on = append(on, e.ID)
 	}
 	experimentsMu.Lock()
 	experimentsActive = active
 	experimentsMu.Unlock()
 	return strings.Join(on, ",")
+}
+
+func experimentIDs(list string) map[string]bool {
+	ids := map[string]bool{}
+	for _, id := range strings.Split(list, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+// experimentMeets reports whether the configuration meets every requirement of e. An unknown requirement is never
+// met.
+func experimentMeets(e experiment, cuven, smart bool) bool {
+	for _, need := range e.Requires {
+		switch {
+		case need == experimentNeedsCuven && cuven, need == experimentNeedsSmart && smart:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // experimentOn reports whether the extension turned the feature on for this connection. Code that wires an EXP

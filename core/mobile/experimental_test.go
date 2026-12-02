@@ -77,14 +77,18 @@ func TestExperimentalSet(t *testing.T) {
 	saved := experiments
 	t.Cleanup(func() {
 		experiments = saved
-		ExperimentalSet("")
+		ExperimentalSet("", "", false, false)
 	})
 	experiments = append([]experiment{
-		{ID: "a", RelayBit: experimentNoRelayBit},
+		{ID: "a", RelayBit: experimentNoRelayBit, Comparable: true},
 		{ID: "b", RelayBit: experimentNoRelayBit},
+		{ID: "strict", RelayBit: experimentNoRelayBit, FailsClosed: true},
+		{ID: "smart-only", RelayBit: experimentNoRelayBit, Requires: []string{experimentNeedsSmart}, Comparable: true},
+		{ID: "cuven-only", RelayBit: experimentNoRelayBit, Requires: []string{experimentNeedsCuven}},
+		{ID: "newer-need", RelayBit: experimentNoRelayBit, Requires: []string{"ipv6"}},
 	}, saved...)
 
-	if got := ExperimentalSet(" b ,a,,newer-app-feature," + experimentShaping); got != "a,b" {
+	if got := ExperimentalSet(" b ,a,,newer-app-feature,"+experimentShaping, "", true, true); got != "a,b" {
 		t.Fatalf("on = %q, want catalogue order without unknown or profile ids", got)
 	}
 	if !experimentOn("a") || !experimentOn("b") {
@@ -94,10 +98,28 @@ func TestExperimentalSet(t *testing.T) {
 		t.Fatal("an unknown or profile-carried id was turned on")
 	}
 	// Each call replaces the whole set: a feature is on only for the connection it was started with.
-	if got := ExperimentalSet("b"); got != "b" || experimentOn("a") {
+	if got := ExperimentalSet("b", "", false, false); got != "b" || experimentOn("a") {
 		t.Fatalf("on = %q, a still on = %v", got, experimentOn("a"))
 	}
-	if got := ExperimentalSet(""); got != "" || experimentOn("b") {
+	if got := ExperimentalSet("", "", true, true); got != "" || experimentOn("b") {
 		t.Fatalf("empty set left %q on", got)
+	}
+	// Requirements are enforced here, whatever the app saved.
+	for _, c := range []struct {
+		cuven, smart bool
+		want         string
+	}{
+		{false, false, ""}, {true, false, "cuven-only"}, {false, true, "smart-only"}, {true, true, "smart-only,cuven-only"},
+	} {
+		if got := ExperimentalSet("smart-only,cuven-only,newer-need", "", c.cuven, c.smart); got != c.want {
+			t.Errorf("cuven=%v smart=%v: on = %q, want %q", c.cuven, c.smart, got, c.want)
+		}
+	}
+	// An arm adds only comparable features that never fail closed, under the same requirements.
+	if got := ExperimentalSet("", "a,b,strict,smart-only", true, false); got != "a" {
+		t.Fatalf("arm turned on %q, want only the comparable one", got)
+	}
+	if got := ExperimentalSet("strict", "", true, true); got != "strict" {
+		t.Fatalf("a saved fail-closed feature is the user's choice: on = %q", got)
 	}
 }
