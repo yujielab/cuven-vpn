@@ -64,6 +64,9 @@ func (r *Registry) Export() ([]byte, error) {
 // and a notice; a module the blob does not carry uses its built-in version. An empty blob means built-ins
 // everywhere. The error lists every refusal; the modules that passed are in use either way.
 func (r *Registry) Import(data []byte) error {
+	if IsContainerV2(data) {
+		return r.importV2(data)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	live := map[string]*liveModule{}
