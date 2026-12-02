@@ -1306,7 +1306,6 @@ func (c *Config) mutualVersion(isClient bool, peerVersions []uint16) (uint16, bo
 //
 // Do not remove or change the type signature.
 // See go.dev/issue/67401.
-//
 var errNoCertificates = errors.New("tls: no certificates configured")
 
 // getCertificate returns the best certificate for the given ClientHelloInfo,

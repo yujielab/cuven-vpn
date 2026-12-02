@@ -86,7 +86,6 @@ func defaultCipherSuites(aesGCMPreferred bool) []uint16 {
 //
 // Do not remove or change the type signature.
 // See go.dev/issue/67401.
-//
 var defaultCipherSuitesTLS13 = []uint16{
 	TLS_AES_128_GCM_SHA256,
 	TLS_AES_256_GCM_SHA384,
@@ -101,7 +100,6 @@ var defaultCipherSuitesTLS13 = []uint16{
 //
 // Do not remove or change the type signature.
 // See go.dev/issue/67401.
-//
 var defaultCipherSuitesTLS13NoAES = []uint16{
 	TLS_CHACHA20_POLY1305_SHA256,
 	TLS_AES_128_GCM_SHA256,

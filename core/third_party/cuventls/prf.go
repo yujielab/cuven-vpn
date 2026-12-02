@@ -7,13 +7,13 @@ package cuventls
 import (
 	"crypto"
 	"crypto/hmac"
-	"github.com/yujielab/cuven-vpn/core/third_party/cuventls/internal/tls12"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/third_party/cuventls/internal/tls12"
 	"hash"
 )
 

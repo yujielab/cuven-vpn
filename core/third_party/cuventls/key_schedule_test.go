@@ -6,9 +6,9 @@ package cuventls
 
 import (
 	"bytes"
-	"github.com/yujielab/cuven-vpn/core/third_party/cuventls/internal/tls13"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/yujielab/cuven-vpn/core/third_party/cuventls/internal/tls13"
 	"strings"
 	"testing"
 	"unicode"
