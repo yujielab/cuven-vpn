@@ -722,7 +722,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		return true
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
-	w.Header().Set(RelayHeader, relayHeader)
+	relayHeader.set(w.Header())
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		carrier.reject(http3.ErrCodeRequestCanceled)
