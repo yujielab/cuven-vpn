@@ -12,8 +12,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
 
 	utls "github.com/refraction-networking/utls"
+	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"golang.org/x/net/http2"
 )
@@ -35,16 +37,28 @@ type Options struct {
 	RootCAs      *x509.CertPool          // nil: system roots; ignored with Pin
 	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
 	SessionCache utls.ClientSessionCache // nil: no resumption
+	// Persona is a validated persona (the fingerprint module); nil uses the
+	// built-in, whose TCP hello is uTLS's HelloChrome_133.
+	Persona *persona.Spec
 }
 
-// Client runs a TLS 1.3 handshake on conn with Chrome 133's ClientHello and requires ALPN h2.
+// Client runs a TLS 1.3 handshake on conn with the persona's TCP ClientHello
+// (the built-in: Chrome 133's) and requires ALPN h2.
 //
 // On failure it closes conn and returns an error that names the stage only.
 func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) {
-	spec, err := chromeSpec()
+	p := o.Persona
+	if p == nil {
+		var err error
+		if p, err = builtinPersona(); err != nil {
+			conn.Close()
+			return nil, errSpec
+		}
+	}
+	spec, err := HelloSpec(&p.TCP)
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, errSpec
 	}
 	// uTLS mutates its configuration, so every connection gets its own.
 	config := &utls.Config{
@@ -52,6 +66,9 @@ func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) 
 		RootCAs:            o.RootCAs,
 		ClientSessionCache: o.SessionCache,
 		OmitEmptyPsk:       true,
+		// DESIGN14 P5b: the persona says whether records ramp up as Go's
+		// do or are written full, as BoringSSL does.
+		DynamicRecordSizingDisabled: !p.Record.DynamicSizing,
 	}
 	if len(o.Pin) != 0 {
 		// The pin alone authenticates the relay, so a self-signed
@@ -102,30 +119,8 @@ func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) 
 	return client, nil
 }
 
-// chromeSpec returns Chrome 133's ClientHello with two changes that keep its
-// bytes: renegotiation_info is the RenegotiateNever variant, which sends the
-// same empty extension but keeps the TLS exporter available, and a
-// pre_shared_key extension is appended so stored sessions resume. Chrome
-// sends one only when it resumes; OmitEmptyPsk drops it otherwise. The
-// extension order is shuffled on every call, as Chrome does.
-func chromeSpec() (*utls.ClientHelloSpec, error) {
-	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_133)
-	if err != nil {
-		return nil, errSpec
-	}
-	replaced := 0
-	for i, extension := range spec.Extensions {
-		if _, ok := extension.(*utls.RenegotiationInfoExtension); ok {
-			spec.Extensions[i] = &utls.RenegotiationInfoExtension{Renegotiation: utls.RenegotiateNever}
-			replaced++
-		}
-	}
-	if replaced != 1 {
-		return nil, errSpec
-	}
-	spec.Extensions = append(spec.Extensions, &utls.UtlsPreSharedKeyExtension{})
-	return &spec, nil
-}
+// builtinPersona is the built-in persona, parsed once.
+var builtinPersona = sync.OnceValues(persona.Builtin)
 
 // Session returns what the Cuven exporters need.
 func Session(c *utls.UConn) cuventransport.TLSSession {
