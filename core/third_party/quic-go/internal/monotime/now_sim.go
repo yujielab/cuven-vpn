@@ -12,7 +12,9 @@ import (
 // loss detection, pacing and idle timers from simulated time. Timers still
 // fire on the real clock: a simulator that pins the clock advances it in step
 // with real time (for example real time scaled by a constant), or wakes the
-// connection itself. Pin(nil) restores the real clock.
+// connection itself. Pin(nil) restores the real clock. Pin before the first
+// connection and unpin after the last: switching clocks under an open
+// connection makes its time jump, possibly backwards.
 func Pin(source func() time.Duration) {
 	if source == nil {
 		pinned.Store(nil)

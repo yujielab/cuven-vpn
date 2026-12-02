@@ -291,7 +291,12 @@ func (p *packetPacker) packConnectionClose(
 			continue
 		}
 		if encLevel == protocol.Encryption1RTT {
-			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], 0, maxPacketSize, sealers[i], false, v)
+			// Cuven: patch 11 pads a 1-RTT CONNECTION_CLOSE alone in its datagram.
+			var padding protocol.ByteCount
+			if p.sizePolicy != nil && numLongHdrPackets == 0 {
+				padding = p.policyPadding(size, maxPacketSize, payloads[i])
+			}
+			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], padding, maxPacketSize, sealers[i], false, v)
 			if err != nil {
 				return nil, err
 			}

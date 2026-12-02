@@ -106,3 +106,17 @@ func maxInt(a, b int) int {
 	}
 	return b
 }
+
+// TestPacketSizePolicyPadsClose checks that the 1-RTT CONNECTION_CLOSE is
+// padded like every other packet, so the close does not stand out.
+func TestPacketSizePolicyPadsClose(t *testing.T) {
+	const target = 1000
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn, rec := dial(t, server, &quic.Config{EnableDatagrams: true, PacketSizePolicy: &padTo{size: target}})
+	exchange(t, conn, 1<<10, 0, 0)
+	_ = conn.CloseWithError(0, "")
+	all := rec.datagrams()
+	if last := all[len(all)-1]; !shortHeader(last) || last.size != target {
+		t.Fatalf("close datagram: %+v, want a %d-byte 1-RTT packet", last, target)
+	}
+}
