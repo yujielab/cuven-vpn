@@ -104,8 +104,13 @@ for each suffix in the page's visible text (or, for source files, code outside c
 wildcard zone. Full per-name result: `core/internal/trackerlab/data/shield-audit.json`.
 
 - 117 services, 390 suffixes: **10 verified**, 1 service fully verified.
-- 32 evidence pages do not load as cited (403, 404, or a redirect to another host or to http):
-  services 8, 13, 17, 18, 19, 22, 23, 24, 27, 29, 30, 34, 35, 37, 42, 44, 45, 46, 53, 56, 62, 74, 75, 81, 83, 93, 99, 100, 105, 106, 110, 114.
+- 32 evidence pages could not be checked as cited. By kind (service ids):
+  - **not reached (retry)**, 2 transport failures: 19, 29;
+  - **refused to the Lab's fetcher**, 10 × HTTP 403: 8, 13, 17, 24, 34, 56, 62, 100, 106, 110 — not checked in a
+    browser; shield must not drop that evidence on this basis;
+  - **gone**, 3 × HTTP 404: 81, 83, 114;
+  - **redirect refused** (to another host or to http), 17: 18, 22, 23, 27, 30, 35, 37, 42, 44, 45, 46, 53, 74, 75, 93,
+    99, 105 — the cited URL is not the page that loads.
 - Most reachable pages are product or documentation landing pages that never name the hosts; several list a zone
   (e.g. `doubleclick.net`) where the vendor's page names only specific hosts — the suffix is broader than the evidence.
 - **Safety flag:** service 15 (Adjust) lists `gdpr.*.adjust.com`. Those hosts carry users' GDPR forget-me requests;

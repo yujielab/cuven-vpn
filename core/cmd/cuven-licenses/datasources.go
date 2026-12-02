@@ -2,8 +2,9 @@ package main
 
 // The data-source ledger (DESIGN12 N4, DESIGN13 §3.2 and §10.2): every data file in the repository that is not code
 // has one row here naming where its content comes from, under which licence, and whether the app ships it. A test
-// walks the data directories and fails on a file without a row, on a shipped row under a licence the project may
-// not ship (GPL, AGPL, LGPL, share-alike or non-commercial), and on a row whose files are missing. The licence page's
+// walks the data directories and fails on a file without a row (or with two), and on a shipped row under a licence
+// the project may not ship (GPL, AGPL, LGPL, share-alike or non-commercial). A row may name files that are not in
+// this branch yet (other tracks' data); that is not checked. The licence page's
 // data notices are generated from the shipped rows that need attribution.
 //
 // Third-party lists the project may use only privately (HaGeZi, OISD, AdGuard DNS filter: GPL-3.0) or never
@@ -95,7 +96,7 @@ var dataSources = []dataSource{
 			"core/exempt/clean/data/confusables.txt", "core/exempt/clean/data/dynamic.txt",
 			"core/exempt/clean/data/system.txt", "core/exempt/clean/data/trackers.txt",
 			"core/exempt/clean/data/brandowned.txt", "core/exempt/clean/data/trackertokens.txt",
-			"core/exempt/clean/data/trackerhosts.txt", "core/exempt/clean/data/README.md",
+			"core/exempt/clean/data/trackerhosts.txt",
 			"core/exempt/names/data/*",
 		},
 	},
