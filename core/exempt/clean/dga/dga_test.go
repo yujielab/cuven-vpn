@@ -44,3 +44,35 @@ func TestScoring(t *testing.T) {
 		t.Fatal("scoring is not deterministic")
 	}
 }
+
+func TestLoad(t *testing.T) {
+	m, err := Load(embedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtin, _ := Default()
+	if m.Coefficients != builtin.Coefficients || m.Threshold != builtin.Threshold || m.Bigram != builtin.Bigram {
+		t.Fatal("Load of the embedded model differs from Default")
+	}
+	for name, mutate := range map[string]func([]byte) []byte{
+		"truncated":     func(b []byte) []byte { return b[:encodedSize-1] },
+		"short bigram":  func(b []byte) []byte { return b[:len(magic)+100] },
+		"bad magic":     func(b []byte) []byte { b[0] = 'X'; return b },
+		"bad metadata":  func(b []byte) []byte { return append(b[:encodedSize], "{nope"...) },
+		"huge metadata": func(b []byte) []byte { return append(b[:encodedSize], make([]byte, MaxMetaSize+1)...) },
+		"NaN weight": func(b []byte) []byte {
+			at := len(magic) + V*V + V*V*V + (FeatureCount+2)*8
+			copy(b[at:], []byte{0, 0, 0, 0, 0, 0, 0xf8, 0x7f})
+			return b
+		},
+		"negative scale": func(b []byte) []byte {
+			at := len(magic) + V*V + V*V*V + (FeatureCount+2)*8 + 2*FeatureCount*8
+			copy(b[at:], []byte{0, 0, 0, 0, 0, 0, 0xf0, 0xbf})
+			return b
+		},
+	} {
+		if _, err := Load(mutate(append([]byte(nil), embedded...))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

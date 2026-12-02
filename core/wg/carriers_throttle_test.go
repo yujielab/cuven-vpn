@@ -644,7 +644,7 @@ func TestThrottleAssess(t *testing.T) {
 			if test.name == "lost count went back" {
 				stats.packetsLost = 0
 			}
-			a := assess(test.kind, base, stats, 2*time.Second)
+			a := defaultHealth.assess(test.kind, base, stats, 2*time.Second)
 			if a.suspect != test.suspect || a.loss != test.loss {
 				t.Fatalf("suspect %v, loss %v", a.suspect, a.loss)
 			}

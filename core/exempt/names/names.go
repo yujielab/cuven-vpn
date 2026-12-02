@@ -4,13 +4,11 @@
 package names
 
 import (
-	"bufio"
 	"embed"
 	"net"
 	"net/netip"
 	"net/url"
 	"strings"
-	"sync"
 
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
@@ -136,12 +134,17 @@ func numericLabel(label string) bool {
 
 // Check applies the policy to a normalized name: exact reports whether the rule covers only the name itself rather
 // than the name and its subdomains. serverHosts are the VPN servers' host names (normalized or not), which a rule
-// may not cover. It returns OK or the first hard block.
+// may not cover. It returns OK or the first hard block. It uses the guard lists in effect (UseGuard).
 func Check(name string, exact bool, serverHosts []string) Code {
+	return current().Check(name, exact, serverHosts)
+}
+
+// Check is the package function Check with g's lists.
+func (g *Guard) Check(name string, exact bool, serverHosts []string) Code {
 	if name == "" {
 		return Invalid
 	}
-	l := lists()
+	l := &g.set
 	labels := strings.Split(name, ".")
 	if l.special[labels[len(labels)-1]] || name == "home.arpa" || strings.HasSuffix(name, ".home.arpa") {
 		return SpecialUse
@@ -271,9 +274,14 @@ func Main(name string) string {
 }
 
 // IsCarvedOut reports whether name may never be exempt even when a rule covers it: public resolvers, STUN and
-// address-echo hosts and their subdomains. Matching enforces this.
+// address-echo hosts and their subdomains. Matching enforces this. It uses the guard lists in effect (UseGuard).
 func IsCarvedOut(name string) bool {
-	l := lists()
+	return current().IsCarvedOut(name)
+}
+
+// IsCarvedOut is the package function IsCarvedOut with g's lists.
+func (g *Guard) IsCarvedOut(name string) bool {
+	l := &g.set
 	for {
 		if l.resolvers[name] || l.stun[name] || l.ipEcho[name] {
 			return true
@@ -299,36 +307,23 @@ type listSet struct {
 	wildcardIP  []string
 }
 
-var (
-	listsOnce sync.Once
-	listsData listSet
-)
-
-func lists() *listSet {
-	listsOnce.Do(func() {
-		listsData = listSet{
-			special:     toSet(readList("data/special.txt")),
-			resolvers:   toSet(readList("data/resolvers.txt")),
-			stun:        toSet(readList("data/stun.txt")),
-			ipEcho:      toSet(readList("data/ipecho.txt")),
-			tenants:     readList("data/tenants.txt"),
-			pathTenants: readList("data/pathtenants.txt"),
-			wildcardIP:  readList("data/wildcardip.txt"),
-		}
-	})
-	return &listsData
-}
+// lists returns the guard lists in effect.
+func lists() *listSet { return &current().set }
 
 func readList(path string) []string {
-	file, err := data.Open(path)
+	content, err := data.ReadFile(path)
 	if err != nil {
 		panic("names: missing embedded list")
 	}
-	defer file.Close()
+	return ParseList(content)
+}
+
+// ParseList reads one guard list file: one entry per line, lowercased, with blank lines and lines starting with #
+// ignored.
+func ParseList(content []byte) []string {
 	var out []string
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

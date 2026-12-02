@@ -32,7 +32,9 @@ func TestHealthIntervalJitter(t *testing.T) {
 		defaultHealth.upgradeAfter != 30*time.Second || defaultHealth.healthyAfter != 5*time.Minute ||
 		defaultHealth.throttleWindow != 10*time.Second || defaultHealth.switchDwell != 60*time.Second ||
 		defaultHealth.trialWindow != 15*time.Second || defaultHealth.verdictBase != 5*time.Minute ||
-		defaultHealth.verdictMax != 2*time.Hour {
+		defaultHealth.verdictMax != 2*time.Hour || defaultHealth.suspectLoss != 0.02 ||
+		defaultHealth.minPackets != 300 || defaultHealth.shapedDelay != 100*time.Millisecond ||
+		defaultHealth.trialGain != 1.5 {
 		t.Fatalf("unexpected default health limits %+v", defaultHealth)
 	}
 }
