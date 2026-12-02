@@ -88,3 +88,30 @@ func Clean(inputJSON string) string {
 	}
 	return string(data)
 }
+
+// riskResult is Risk's JSON.
+type riskResult struct {
+	Flags            []clean.Flag `json:"flags"`
+	ModelUnavailable bool         `json:"modelUnavailable,omitempty"`
+}
+
+// Risk returns the advisory risk flags of one rule as the user typed it or as it is saved
+// ({"flags":[{"code":"dga","detail":"bigramNLL"},…]}), so 例外网络 can warn at manual entry and on saved rules as
+// it does for captured candidates. modelUnavailable is set when the random-name check is off. Flags never block.
+func Risk(input string, exact bool) string {
+	quiet.Silence()
+	name, exact, code := names.CheckInput(input, exact, nil)
+	result := riskResult{Flags: []clean.Flag{}}
+	if code == names.OK {
+		flags, available := clean.RuleRisks(name, exact)
+		if flags != nil {
+			result.Flags = flags
+		}
+		result.ModelUnavailable = !available
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return `{"flags":[]}`
+	}
+	return string(data)
+}
