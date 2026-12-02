@@ -8,7 +8,8 @@ import SwiftUI
 /// 3. 「运行正常 (n)」, collapsed: the passing checks as bare ✓ lines;
 /// 4. 详细信息, one tap deeper: what the app reads about its own signature and its extension's
 ///    (A), how its messages to the extension ended in this run (B), the tunnel and its
-///    configurations (C), the statistics mailbox (D), and 复制诊断信息.
+///    configurations (C), the statistics mailbox (D), and 复制诊断信息; then 本机保存的内容 (the
+///    storage audit, DESIGN13 H12) and 扩展资源 (the extension's memory, ROADMAP16 §1.7).
 ///
 /// Everything is read on the device when the section opens and kept in memory; `cuven.ping` is
 /// sent once, only while connected. Team identifiers are masked on screen and in the copied text,
@@ -50,6 +51,8 @@ struct DiagnosticsSection: View {
                 }
                 PanelLinkRow("本机保存的内容", description: "核对本机实际保存的数据是否与声明一致",
                              route: SecurityRoute.storedData)
+                PanelLinkRow("扩展资源", description: "隧道扩展的内存占用、峰值和 Go 堆",
+                             route: SecurityRoute.extensionResources)
             }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: model.document)

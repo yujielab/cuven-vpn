@@ -681,7 +681,7 @@ final class TunnelStatsTests: XCTestCase {
 
     func testConfiguredProtection() throws {
         let profile = try VPNProfile(host: "203.0.113.2", requirePostQuantum: true, preventBypass: false)
-        let summary = ProtectionStatus.configured(profile, obfuscationTitle: nil)
+        let summary = ProtectionStatus.configured(profile, exemptionsEnabled: false, obfuscationTitle: nil)
         XCTAssertTrue(summary.configured)
         XCTAssertEqual(summary.header, "未连接 · 下次连接时生效")
         XCTAssertFalse(summary.rows.contains { $0.kind == .obfuscation })
@@ -690,7 +690,8 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertEqual(summary.rows.first { $0.kind == .ipv6 }?.pill, "可绕过")
 
         let alwaysOn = try VPNProfile(host: "203.0.113.2", alwaysOn: true)
-        let ipv6 = ProtectionStatus.configured(alwaysOn, obfuscationTitle: nil).rows.first { $0.kind == .ipv6 }
+        let ipv6 = ProtectionStatus.configured(alwaysOn, exemptionsEnabled: false, obfuscationTitle: nil)
+            .rows.first { $0.kind == .ipv6 }
         XCTAssertEqual(ipv6?.pill, "连接后生效")
         XCTAssertEqual(ipv6?.level, .unavailable)
     }

@@ -214,6 +214,13 @@ final class VPNController: ObservableObject {
         return draft.allowsFallback(to: alternate.profile)
     }
 
+    /// The draft's next connection would install the 例外网络 layer's plain resolver instead of DNS
+    /// over HTTPS (D13-TRUTH), as the extension decides it.
+    var draftInstallsExemptionResolver: Bool {
+        guard let draft = try? draftProfile() else { return false }
+        return ExemptionGate.installsResolver(enabled: exemptions.enabled, profile: draft)
+    }
+
     private var wantsFallback: Bool {
         automaticFallback && hasAlternateTransport
     }

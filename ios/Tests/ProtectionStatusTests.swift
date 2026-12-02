@@ -68,9 +68,102 @@ final class ProtectionStatusTests: XCTestCase {
 
     func testConfiguredRowShowsTheSavedLevel() throws {
         let profile = try VPNProfile(host: "203.0.113.2", obfuscationLevel: .strong)
-        let summary = ProtectionStatus.configured(profile, obfuscationTitle: profile.obfuscationLevel.title)
+        let summary = ProtectionStatus.configured(profile, exemptionsEnabled: false,
+                                                  obfuscationTitle: profile.obfuscationLevel.title)
         let row = try XCTUnwrap(summary.rows.first { $0.kind == .obfuscation })
         XCTAssertEqual(row.pill, "强")
         XCTAssertEqual(row.level, .unavailable)
+    }
+
+    // MARK: DNS as installed (D13-TRUTH)
+
+    private static let peer = Data(repeating: 7, count: 32).base64EncodedString()
+
+    private func dnsRow(_ summary: ProtectionSummary) throws -> ProtectionRow {
+        try XCTUnwrap(summary.rows.first { $0.kind == .dns })
+    }
+
+    /// The live row follows the path the extension installed; the legacy field only decides for an
+    /// extension that predates it or a path this version does not know.
+    func testLiveDNSRowFollowsTheInstalledPath() throws {
+        var p = protection(obfuscation: "balanced", relayCover: 1)
+        func live() throws -> ProtectionRow {
+            try dnsRow(ProtectionStatus.live(p, transport: "cuvenWG", carrier: "https3", keyExchange: nil,
+                                             phase: "connected"))
+        }
+        p.dns = "tunnel"
+        p.dnsPath = TunnelDNSPath.corePlain.rawValue
+        let exempted = try live()
+        XCTAssertEqual(exempted.pill, "经隧道")
+        XCTAssertEqual(exempted.level, .off)
+        XCTAssertTrue(exempted.detail.hasPrefix("例外网络开启"))
+        p.dnsPath = TunnelDNSPath.plain.rawValue
+        XCTAssertEqual(try live().detail, "明文 DNS 经隧道发往所选服务，由服务器转发")
+        p.dns = "https"
+        p.dnsPath = TunnelDNSPath.osDoH.rawValue
+        XCTAssertEqual(try live().pill, "HTTPS")
+        XCTAssertEqual(try live().level, .on)
+        // Older extension: no path, the legacy field decides.
+        p.dnsPath = nil
+        XCTAssertEqual(try live().pill, "HTTPS")
+        p.dns = "tunnel"
+        XCTAssertEqual(try live().pill, "经隧道")
+        // A newer path this version does not know: the legacy field still decides.
+        p.dns = "https"
+        p.dnsPath = "core-doh"
+        XCTAssertEqual(try live().pill, "HTTPS")
+    }
+
+    /// Before connecting, a strict profile with 例外网络 on shows the plain resolver the start will
+    /// install, never HTTPS (the not-connected twin of the D13-TRUTH bug).
+    func testConfiguredDNSRowNamesTheExemptionResolver() throws {
+        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        XCTAssertEqual(try dnsRow(ProtectionStatus.configured(smart, exemptionsEnabled: false, obfuscationTitle: nil)).pill,
+                       "HTTPS")
+        let exempted = try dnsRow(ProtectionStatus.configured(smart, exemptionsEnabled: true, obfuscationTitle: nil))
+        XCTAssertEqual(exempted.pill, "经隧道")
+        XCTAssertEqual(exempted.level, .off)
+        XCTAssertTrue(exempted.detail.hasPrefix("例外网络开启"))
+        // 高安全模式 never installs the layer, so its DoH stays.
+        let high = try VPNProfile(host: "203.0.113.2", highSecurity: true)
+        XCTAssertEqual(try dnsRow(ProtectionStatus.configured(high, exemptionsEnabled: true, obfuscationTitle: nil)).pill,
+                       "HTTPS")
+        // 标准 with the layer: plain either way, the detail names 例外网络.
+        let standard = try VPNProfile(host: "203.0.113.2")
+        XCTAssertTrue(try dnsRow(ProtectionStatus.configured(standard, exemptionsEnabled: true, obfuscationTitle: nil))
+            .detail.hasPrefix("例外网络开启"))
+        XCTAssertEqual(try dnsRow(ProtectionStatus.configured(standard, exemptionsEnabled: false, obfuscationTitle: nil))
+            .detail, "明文 DNS 经隧道发往所选服务，由服务器转发")
+    }
+
+    /// `ExemptionGate.installsResolver` has makeBypass's conditions, and the preview's DNS path is
+    /// the one `TunnelDNSChoice` reports for the same start.
+    func testInstallsResolverMirrorsTheExtension() throws {
+        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        XCTAssertTrue(ExemptionGate.installsResolver(enabled: true, profile: smart))
+        XCTAssertFalse(ExemptionGate.installsResolver(enabled: false, profile: smart))
+        XCTAssertFalse(ExemptionGate.installsResolver(enabled: true,
+                                                      profile: try VPNProfile(host: "203.0.113.2", highSecurity: true)))
+        // A Cuven Solomon tunnel without IPv4 gets no layer (the resolver is an IPv4 address).
+        let ipv6Only = try VPNProfile(
+            host: "203.0.113.2", transport: .cuvenWG,
+            wireGuard: WireGuardProfile(tunnelAddresses: ["fd66:66::2/128"], peerPublicKey: Self.peer),
+            smartMode: true
+        )
+        XCTAssertFalse(ExemptionGate.installsResolver(enabled: true, profile: ipv6Only))
+        let ipv4 = try VPNProfile(
+            host: "203.0.113.2", transport: .cuvenWG,
+            wireGuard: WireGuardProfile(tunnelAddresses: ["10.7.0.2/32"], peerPublicKey: Self.peer),
+            smartMode: true
+        )
+        XCTAssertTrue(ExemptionGate.installsResolver(enabled: true, profile: ipv4))
+        for profile in [smart, ipv4, try VPNProfile(host: "203.0.113.2")] {
+            for enabled in [false, true] {
+                let plan = try TunnelNetworkPlan(profile: profile)
+                let installs = ExemptionGate.installsResolver(enabled: enabled, profile: profile)
+                let choice = TunnelDNSChoice(plan: plan, resolver: installs ? "198.19.255.9" : nil)
+                XCTAssertEqual(ConfiguredProtection(profile, exemptionsEnabled: enabled).dnsPath, choice.path)
+            }
+        }
     }
 }

@@ -522,9 +522,9 @@ struct SettingsView: View {
         let available = vpn.transport == .cuvenWG && vpn.smartMode
         return PanelToggleRow(
             "报文大小整形",
-            description: "神经网络决定填充大小；模型无法加载时连接失败",
+            description: "在默认填充之上由神经网络加大；模型无法加载时连接失败",
             badge: .experimental,
-            info: "由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。模型无法加载时连接失败。",
+            info: "先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否加大，报文不会小于默认填充。不改变时序和包数，效果未经验证。模型无法加载时连接失败。",
             isOn: available ? $vpn.experimentalShaping : .constant(false),
             lock: lock,
             disabledReason: available || lock != .none ? nil : "需要 Cuven Solomon 和智能模式。",

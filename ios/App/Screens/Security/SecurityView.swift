@@ -59,6 +59,7 @@ struct SecurityView: View {
             case .component(let id): ComponentDetailView(id: id)
             case .diagnosticsDetails: DiagnosticsDetailView(model: diagnostics)
             case .storedData: StoredDataView()
+            case .extensionResources: ExtensionResourcesView()
             }
         }
         .onAppear(perform: takeRequestedSection)
