@@ -42,9 +42,9 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 1 | `morph` | D15-I2a morphed first flight | WP-OPEN | reserved |
 | 2 | `cw` | D15-I2b WireGuard initiation coalesced with the carrier request | WP-OPEN | reserved |
 | 3 | `cmr` | D15 cover-machine runtime (`cm=` stays the digest) | WP-CMR | reserved |
-| 4 | `pqr` | D15-I12 post-quantum PSK ratchet | WP-PQ | reserved |
+| 4 | `pqr` | D15-I12b post-quantum PSK rotation (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 5 | `boot` | D14-R1 (D15-I4) QUIC handshake hiding bootstrap | X11 | reserved |
-| 6 | `ch` | D15-I13 chain mode | WP-CHAIN | reserved |
+| 6 | `ch` | D15-I13 chain mode (relay `-chain-to`; `hops=2`) | WP-CHAIN | landed |
 | 7 | `hop` | D15-I8 endpoint hopping | WP-HOP | reserved |
 | 8 | `tcc` | D15-I14 tunnel congestion control | WP-CC | reserved |
 | 9 | `wsh` | D14-P5a relay pads downstream QUIC packets | X6 | reserved |

@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -59,6 +60,9 @@ type relayHub struct {
 	speed *speedService
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
+	// dialUpstream opens a session's upstream: the loopback WireGuard, or
+	// the next relay in chain mode.
+	dialUpstream func(ctx context.Context) (io.ReadWriteCloser, error)
 }
 
 // grant is what negotiate granted one carrier session.
@@ -101,7 +105,25 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		tcpCarrier:        tcpCarrier,
 		speed:             speed,
 		negotiation:       cfg.Negotiation,
+		dialUpstream:      cfg.Negotiation.Upstream,
 	}
+}
+
+// upstreamConn opens a session's upstream.
+func (h *relayHub) upstreamConn(ctx context.Context) (io.ReadWriteCloser, error) {
+	if h.dialUpstream != nil {
+		return h.dialUpstream(ctx)
+	}
+	peer, err := net.DialUDP("udp", nil, h.upstream)
+	if err != nil {
+		return nil, err
+	}
+	// Room for a burst from WireGuard while this session's goroutine is not
+	// scheduled; the default dropped most of a downstream flood in the
+	// kernel (BENCH7). The kernel caps it at net.core.rmem_max, which the
+	// installer raises.
+	_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
+	return peer, nil
 }
 
 // join registers a carrier session of entry's key, which cancel ends: a
@@ -245,7 +267,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	var workers sync.WaitGroup
-	var peer *net.UDPConn
+	var peer io.ReadWriteCloser
 	defer func() {
 		cancel()
 		conn.close()
@@ -295,15 +317,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				continue
 			}
 			if peer == nil {
-				peer, err = net.DialUDP("udp", nil, h.upstream)
-				if err != nil {
+				if peer, err = h.upstreamConn(ctx); err != nil {
 					return
 				}
-				// Room for a burst from WireGuard while this session's
-				// goroutine is not scheduled; the default dropped most of a
-				// downstream flood in the kernel (BENCH7). The kernel caps it
-				// at net.core.rmem_max, which the installer raises.
-				_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
 				upstream := peer
 				workers.Go(func() {
 					defer cancel()

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -75,6 +76,13 @@ type Negotiation struct {
 	// serve routes of their own (WP-PQ's rotation route). Each returns a
 	// handler that offers what it does not serve to next.
 	Routes []func(ring *KeyRing, next RouteHandler) RouteHandler
+	// Upstream, when set, replaces the relay's loopback WireGuard upstream
+	// for every session: DESIGN15 I13 chain mode (WP-CHAIN, 实验性), where
+	// each session gets its own carrier to the next relay (package
+	// carrierdial). Read returns one WireGuard frame, Write sends one. A
+	// failed dial or a closed connection ends the session: nothing reaches
+	// any other upstream.
+	Upstream func(ctx context.Context) (io.ReadWriteCloser, error)
 }
 
 // WrapRoutes applies n.Routes to next.
@@ -86,7 +94,9 @@ func (n Negotiation) WrapRoutes(ring *KeyRing, next RouteHandler) RouteHandler {
 }
 
 // IsZero reports whether n offers nothing.
-func (n Negotiation) IsZero() bool { return n.Offer == 0 && n.Extras == nil && len(n.Routes) == 0 }
+func (n Negotiation) IsZero() bool {
+	return n.Offer == 0 && n.Extras == nil && len(n.Routes) == 0 && n.Upstream == nil
+}
 
 // applyRelayDefaults fills in and checks cfg. Without a KeyRing it returns
 // the merged keys of a raw UDP relay (1 to 32); with one it skips key handling
@@ -240,7 +250,7 @@ func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
 		return nil, errors.New("a raw UDP relay takes no key ring")
 	}
 	if !cfg.Negotiation.IsZero() {
-		return nil, errors.New("a raw UDP relay has no headers to negotiate in")
+		return nil, errors.New("a raw UDP relay has no headers to negotiate in and no chain upstream")
 	}
 	keys, err := applyRelayDefaults(&cfg)
 	if err != nil {

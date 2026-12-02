@@ -26,6 +26,11 @@ func init() {
 				if !https {
 					return errors.New("-pq-psk-rotation requires -https3")
 				}
+				// The "chain" extension applies before this one (registry order). A chain relay holds no
+				// WireGuard peer, and it does not route rotations to the next relay yet.
+				if n.Upstream != nil {
+					return errors.New("-pq-psk-rotation belongs on the next relay; chain mode does not route rotations yet")
+				}
 				helper := pqpsk.UnixHelper{Path: *socket, Timeout: 8 * time.Second}
 				n.Offer = n.Offer.With(cuventransport.NegPQR)
 				n.Routes = append(n.Routes, func(ring *cuventransport.KeyRing, next cuventransport.RouteHandler) cuventransport.RouteHandler {
