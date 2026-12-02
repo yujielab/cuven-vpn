@@ -134,4 +134,9 @@ resumed (for example because the container was replaced), re-queue its items wit
 
 ## Not in git
 
+- The W1 integration is the local branch wf16/w1 at 4f65357. It is not pushed: only this branch may be pushed. Its
+  review had started (the app and security lenses were running) and was stopped. If the container was replaced, W1
+  has to be rebuilt with tools/lead/wf-wave.js.
+- The Proton research (run wf_c36489a6-43d) had finished all four sweeps and one fact-check; resume it, or re-run it.
+
 The module signing key was sent to the owner. The scratchpad copy is lost if the container is replaced.
