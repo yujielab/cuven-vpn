@@ -9,7 +9,7 @@
   },
   {
     "url": "https://developers.google.com/tag-platform/security/guides/csp",
-    "sha256": "a4e0ce83897dfb17c083eb481ceecb54c9ab1b47ec82f63d7520465affb74e5c",
+    "sha256": "9f4415788c5b0fc93216c7a04b84a81b6fad6a23882829d56028bf9caebb8018",
     "fetched": "2026-12-02",
     "found": {
       "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
@@ -78,7 +78,7 @@
   },
   {
     "url": "https://help.pinterest.com/en-gb/business/article/pinterest-tag-parameters-and-cookies",
-    "sha256": "ee53a9a01bd603536a0733699c08d7516cc36c5ca1303c5f2c204b0454366920",
+    "sha256": "c5a5661e1d1d093c0c7833696f56ab39dbaecc56d507f4162d8a9324ff489aba",
     "fetched": "2026-12-02",
     "found": {
       "ct.pinterest.com": "ie needs to be present for a request to ct.pinterest.com to result in a _pinterest_ct_rt cookie"
@@ -86,7 +86,7 @@
   },
   {
     "url": "https://knowledge.hubspot.com/domains-and-urls/ssl-and-domain-security-in-hubspot",
-    "sha256": "561f8f36e6f051b8c43918d2710d76cdce34331914989149c29a4a271c65aec5",
+    "sha256": "4b58b5715f9dcb87eb9088cc8bce8aed092815b18630c1c00a8166214ef0ff6b",
     "fetched": "2026-12-02",
     "found": {
       "hs-analytics.net": "rc Ads *.hs-analytics.net script-src\u0026nbsp; Analy"
@@ -94,7 +94,7 @@
   },
   {
     "url": "https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_proc_uetv2addtag",
-    "sha256": "fdb3c50ca5c64e10e18243c084096e5c1ab9859dccd414c84146c501462b783b",
+    "sha256": "5f21595c6d50798c6ceb31b6aa76a30f1fd7a872c50a2d500e99659859e1c298",
     "fetched": "2026-12-02",
     "found": {
       "bat.bing.com": ".bing\" (the one that looks like \"http://bat.bing.com/action/0?ti=...\"). This request tells M"
@@ -102,7 +102,7 @@
   },
   {
     "url": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
-    "sha256": "b7d33fee7a6c6f41ab69def6ca7ed599ce722c7526c38528eeadd1c840ef3df5",
+    "sha256": "8bd14b442fc3e5c0290455ea1db27def9e38ff2dac400107adf46723916a828a",
     "fetched": "2026-12-02",
     "found": {
       "clarity.ms": "Example: default-src 'self' https://*.clarity.ms https://c.bing.com 'unsafe-inline';"
@@ -366,8 +366,16 @@
     }
   },
   {
+    "url": "https://raw.githubusercontent.com/tenjin/tenjin-ios-sdk/25b43d49e53738e910586395f731a9b58e3e14dd/TenjinSDK.xcframework/ios-arm64/TenjinSDK.framework/TenjinSDK",
+    "sha256": "f5fd75b398701f3e2e9d34ff10cfdfd03c53e780c99d10478bbfae6fc2d1f1d9",
+    "fetched": "2026-12-02",
+    "found": {
+      "track.tenjin.com": "TENJIN_LAST_CONNECT_TIMESTAMP\u0000\u0000\u0000https://track.tenjin.com\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000com.tenjin.userProfile\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
     "url": "https://www.linkedin.com/help/lms/answer/a425696",
-    "sha256": "6df288ca8a8587a272c368428dbe2fa0a261894ff9d6aecd1bce1a662fc751dc",
+    "sha256": "04a15e4c1f959d257185f01cc3b92f412ec59e725a1e40dc39a9d410ccfdc1bd",
     "fetched": "2026-12-02",
     "found": {
       "px.ads.linkedin.com": "px.ads.linkedin.com",
@@ -376,7 +384,7 @@
   },
   {
     "url": "https://yandex.ru/support/metrica/en/code/install-counter-csp",
-    "sha256": "456bec6a0e9e8451b00884b41c72624c1a0da68984fe495138269469e8bf61ac",
+    "sha256": "3cddecb958d35ce9a3111c821ca64cdf2b05203aa4b55f1d72e0ad690b0445bf",
     "fetched": "2026-12-02",
     "found": {
       "mc.yandex.com": "ndex.by https://mc.yandex.co.il https://mc.yandex.com https://mc.yandex.com.am https://mc.yan",

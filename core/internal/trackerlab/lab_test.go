@@ -260,7 +260,7 @@ func TestVisibleText(t *testing.T) {
 }
 
 func TestVerifier(t *testing.T) {
-	hits := 0
+	hits, flaky := 0, 0
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		if r.Header.Get("User-Agent") != userAgent {
@@ -274,6 +274,13 @@ func TestVerifier(t *testing.T) {
 			http.Redirect(w, r, "https://docs.other.example/ok", http.StatusFound)
 		case "/redirect-http":
 			http.Redirect(w, r, "http://docs.vendor.example/ok", http.StatusFound)
+		case "/flaky":
+			flaky++
+			if flaky < 3 {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, "collect.vendor.example")
 		case "/big":
 			w.Write(make([]byte, maxEvidencePage+10))
 		default:
@@ -306,7 +313,10 @@ func TestVerifier(t *testing.T) {
 	if rec = v.Verify(ctx, server.URL+"/redirect-other", []string{"collect.vendor.example"}); rec.Error == "" || !strings.Contains(rec.Error, "refused") {
 		t.Fatalf("a redirect to another host verified: %+v", rec)
 	}
-	if slept < 8*time.Second || hits != 5 {
+	if rec = v.Verify(ctx, server.URL+"/flaky", []string{"collect.vendor.example"}); rec.Error != "" || len(rec.Missing) != 0 {
+		t.Fatalf("a page that answered on the third try: %+v", rec)
+	}
+	if slept < 12*time.Second || hits != 8 {
 		t.Fatalf("rate limit: slept %v over %d requests", slept, hits)
 	}
 }

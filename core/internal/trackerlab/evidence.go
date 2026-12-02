@@ -80,10 +80,22 @@ func (v *Verifier) Verify(ctx context.Context, rawURL string, covers []string) E
 		rec.Missing = append([]string(nil), covers...)
 		return rec
 	}
-	v.wait(u.Host)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := v.Client.Do(req)
+	// A transport error without a response, or a 5xx, is retried twice at the per-host interval; a 4xx or a
+	// refused redirect fails at once.
+	var resp *http.Response
+	for attempt := 0; attempt < 3; attempt++ {
+		v.wait(u.Host)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		req.Header.Set("User-Agent", userAgent)
+		resp, err = v.Client.Do(req)
+		// A refused redirect returns the redirect response with its error: final, like any 4xx.
+		if (err == nil && resp.StatusCode < 500) || (err != nil && resp != nil) {
+			break
+		}
+		if err == nil && attempt < 2 {
+			resp.Body.Close()
+		}
+	}
 	if err != nil {
 		rec.Error = err.Error()
 		rec.Missing = append([]string(nil), covers...)

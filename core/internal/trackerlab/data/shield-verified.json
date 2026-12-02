@@ -91,6 +91,19 @@
       "note": "Source is Kochava's own published framework binary (pinned commit); the hosts appear in it as plain strings."
     },
     {
+      "id": 18,
+      "name": "Tenjin",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/tenjin/tenjin-ios-sdk/25b43d49e53738e910586395f731a9b58e3e14dd/TenjinSDK.xcframework/ios-arm64/TenjinSDK.framework/TenjinSDK",
+          "covers": [
+            "track.tenjin.com"
+          ]
+        }
+      ],
+      "note": "Source is Tenjin's own published framework binary (pinned commit); the host appears in it as a plain string."
+    },
+    {
       "id": 20,
       "name": "Unity Ads",
       "sources": [
