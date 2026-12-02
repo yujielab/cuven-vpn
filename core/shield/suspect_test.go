@@ -22,7 +22,7 @@ func beaconFlow(t *testing.T, s *Shield, port uint16, name string, answer int) [
 	hello := tcpPacket(device4, server4, port, 443, 1, 1, tcpACK, realHello(t, name, false))
 	s.Outbound(hello)
 	s.Inbound(tcpPacket(server4, device4, 443, port, 1, 1, tcpACK, make([]byte, 3000))) // certificates
-	s.Outbound(tcpPacket(device4, server4, port, 443, 1, 1, tcpACK, make([]byte, 600)))  // the beacon
+	s.Outbound(tcpPacket(device4, server4, port, 443, 1, 1, tcpACK, make([]byte, 600))) // the beacon
 	s.Inbound(tcpPacket(server4, device4, 443, port, 1, 1, tcpACK, make([]byte, answer)))
 	s.Outbound(tcpPacket(device4, server4, port, 443, 1, 1, tcpFIN|tcpACK, nil))
 	return hello
@@ -34,7 +34,7 @@ func TestSuspectCountsAndExperimentalBlock(t *testing.T) {
 	beaconFlow(t, s, 55000, "beacon.collector.example", 200)
 	beaconFlow(t, s, 55001, "maybe.collector.example", 200)
 	beaconFlow(t, s, 55002, "beacon2.collector.example", 50_000) // a big answer: a pooled connection, not a beacon
-	beaconFlow(t, s, 55003, "www.example.org", 200)               // scores low
+	beaconFlow(t, s, 55003, "www.example.org", 200)              // scores low
 	if st := s.Stats(); st.Suspect != 2 {
 		t.Fatalf("suspect %d", st.Suspect)
 	}
