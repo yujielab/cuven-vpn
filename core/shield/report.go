@@ -47,7 +47,7 @@ type ringEntry struct {
 // the extension's memory and is wiped by Clear and at Close.
 type report struct {
 	gates      [gateCount]gateCounters
-	categories [trackerdata.Lookalike + 1]atomic.Uint64
+	categories [trackerdata.Suspect + 1]atomic.Uint64
 	services   [maxReportedService]atomic.Uint32
 	// uncheckedECH counts hellos with ECH whose outer name was a public name seen this session (C-a).
 	uncheckedECH atomic.Uint64
@@ -126,6 +126,8 @@ type Stats struct {
 	Categories map[string]uint64 `json:"categories"`
 	// ByService are [service id, blocks] pairs, ascending by id.
 	ByService [][2]uint64 `json:"byService"`
+	// Suspect counts beacon-shaped flows to unlisted names the C7 scorer flagged (counts only, never names).
+	Suspect uint64 `json:"suspect"`
 	// UncheckedECH and OwnDNS: see report.
 	UncheckedECH uint64 `json:"uncheckedECH"`
 	OwnDNS       uint64 `json:"ownDNS"`
@@ -151,7 +153,7 @@ func (r *report) stats(s *Stats) {
 		s.Gates[gateCodes[i]] = GateStats{g.checked.Load(), g.blocked.Load(), g.allowed.Load(), g.unchecked.Load()}
 	}
 	s.Categories = map[string]uint64{}
-	for c := trackerdata.Ads; c <= trackerdata.Lookalike; c++ {
+	for c := trackerdata.Ads; c <= trackerdata.Suspect; c++ {
 		s.Categories[c.Code()] = r.categories[c].Load()
 	}
 	s.ByService = [][2]uint64{}

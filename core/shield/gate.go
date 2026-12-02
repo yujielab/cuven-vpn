@@ -3,6 +3,8 @@ package shield
 import (
 	"sync/atomic"
 
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
+
 	"github.com/yujielab/cuven-vpn/core/internal/tlshello"
 )
 
@@ -455,11 +457,18 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 	}
 	name := slot[:n]
 	decision, service, category := s.decideName(name)
+	never := decision == Passed && s.set.Load().lookup(name).never
+	if decision == Passed && !never && s.suspectDecided(name) {
+		decision, category = Blocked, trackerdata.Suspect
+	}
 	s.report.checked(gate)
 	if ech && decision == Passed && s.echPublic(name) {
 		s.report.uncheckedECH.Add(1)
 	}
 	s.sketchVerdict(gate, p, name, decision, service, size)
+	if !never {
+		s.suspectVerdict(p, name, decision)
+	}
 	switch decision {
 	case Allowed:
 		s.report.allowed(gate)

@@ -388,7 +388,7 @@ var codes = map[string]bool{
 	"blocked": true, "allowed": true, "unchecked": true, "on": true, "paused": true, "fault": true, "service": true,
 	"gate": true, "category": true, "agoSeconds": true, "tls": true, "quic": true, "http": true, "dns": true,
 	"cname": true, "ads": true, "analytics": true, "attribution": true, "fingerprint": true, "cloaked": true,
-	"lookalike": true,
+	"lookalike": true, "suspect": true,
 }
 
 func TestRecentRingAges(t *testing.T) {

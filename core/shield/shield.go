@@ -62,6 +62,7 @@ type Shield struct {
 	quic     quicGate
 	blocked  flowRing
 	sketch   sketch
+	suspect  suspectState
 	resolver atomic.Pointer[resolverSlot]
 
 	devMu  sync.Mutex
@@ -217,6 +218,13 @@ func (s *Shield) Clear() {
 	s.mu.Lock()
 	s.blocked.clear()
 	s.sketch.clear()
+	s.suspect.flows = [suspectFlows]suspectFlow{}
+	s.suspect.names = [suspectNames]struct {
+		hash uint64
+		at   uint32
+	}{}
+	s.suspect.n.Store(0)
+	s.suspect.count.Store(0)
 	s.mu.Unlock()
 }
 
@@ -232,6 +240,7 @@ func (s *Shield) Stats() Stats {
 		st.State = "fault"
 	}
 	s.report.stats(&st)
+	st.Suspect = s.suspect.count.Load()
 	return st
 }
 
@@ -347,7 +356,7 @@ func (s *Shield) Outbound(packet []byte) Verdict {
 	if !parse(packet, &p) {
 		return Forward
 	}
-	if s.sketch.on.Load() {
+	if s.sketch.on.Load() || s.suspect.n.Load() > 0 {
 		s.sketchCount(&p, true)
 	}
 	switch p.proto {
@@ -368,7 +377,7 @@ func (s *Shield) Inbound(packet []byte) Verdict {
 	if !parse(packet, &p) {
 		return Forward
 	}
-	if s.sketch.on.Load() {
+	if s.sketch.on.Load() || s.suspect.n.Load() > 0 {
 		s.sketchCount(&p, false)
 	}
 	if p.proto == protoUDP && p.sport == 53 && s.config.CNAME {

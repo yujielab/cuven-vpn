@@ -190,7 +190,13 @@ func (s *Shield) sketchCount(p *pkt, up bool) {
 	flow := s.flowHash(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.suspect.n.Load() > 0 {
+		s.suspectCount(p, flow, up)
+	}
 	k := &s.sketch
+	if !k.on.Load() {
+		return
+	}
 	now := s.now()
 	k.packets++
 	if k.packets%sketchSweepPkt == 0 {

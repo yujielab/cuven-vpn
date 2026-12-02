@@ -52,6 +52,8 @@ const (
 	Cloaked
 	// Lookalike counts IDN look-alikes of brands (C9); never a catalogue category.
 	Lookalike
+	// Suspect counts blocks of unlisted names by the experimental C7 signal; never a catalogue category.
+	Suspect
 )
 
 // Categories in report order; the strings are the catalogue's and the report's codes.
@@ -72,6 +74,8 @@ func (c Category) Code() string {
 		return "cloaked"
 	case Lookalike:
 		return "lookalike"
+	case Suspect:
+		return "suspect"
 	}
 	return ""
 }
