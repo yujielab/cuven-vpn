@@ -31,3 +31,36 @@ No exported function is added by the edge track; the app track owns the exported
 
 **Device gate (not run):** on the oldest supported iPhone, a 30 s download with the row on and off: 「本次连接」 upstream
 packets and download speed; also the batch size the extension receives from `readPackets` during a download.
+
+## X7 / D14-P6 — connection rotation (连接轮换)
+
+**State:** core built (`core/wg/rotate.go`), **off** (实验性). Its supervisor timer and the arbiter's admit/record
+(WP-HOP's `remedyRotate` / `causeRotation`) are hook lines that land after the arbiter merges.
+
+**Go API (package `wg`, set from `core/mobile/experimental.go` through a one-line exported setter the app track adds
+in `core/wg` or by asking edge for one):** `carrierRotation.Store(on)`; applies to tunnels started afterwards.
+
+**UI row (实验性功能):**
+- Title: 「连接轮换（实验性）」
+- Footnote: 「隔一段时间（通常几分钟到几十分钟，优先在空闲时）换一条新的加密连接，避免一条连接持续数小时。每次轮换都重新完成
+  完整的证书校验。只在实验室测过，对真实识别系统的效果未经验证；可能偶尔多一次握手的耗时。」
+- Default off; offered at 强 first. Never changes the carrier kind (高安全 unaffected). Off in Low Data Mode.
+
+## D14-P5c — first-flight padding (TCP carrier)
+
+Part of the one switch 「报文与时序整形」 (ROADMAP16 decision 30): when that switch is on, also
+`tcpFirstFlightPadding.Store(true)` (package `wg`); the relay side is the operator flag `-first-flight-padding`.
+
+## X3 — h2lite on the TCP carrier
+
+No UI. `tcpCarrierH2lite` (package `wg`) selects Cuven's own HTTP/2 for the TCP carrier; the edge track turns it on
+by default once its review findings are closed (it is not an experimental feature: the wire bytes equal x/net's).
+
+## Relay operator flags (for WP-OPS, the installer)
+
+- `-server-persona` (default on; `=false` restores the old stack values).
+- `-mirage off|compat|strict` (default off). Offer strict only after compat's log line
+  「Mirage: N of M relay keys seen with a device token since start」 shows N = M, and say: 「严格模式下，不支持此功能的旧版
+  App 无法通过 TCP 连接；有效的注册码存在期间仍按兼容模式处理。」 QUIC is not covered until quic-go patch 10.
+- `-pad-chain N` (实验性, `-tls-cert` relays only): N = the DER length of the decoy domain's CA chain.
+- `-first-flight-padding` (实验性).
