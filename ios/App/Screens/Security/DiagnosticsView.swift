@@ -1,6 +1,4 @@
 import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 
 /// 诊断与安全 › 诊断 (RESEARCH7-ipc-verdict §5, SPEC7-diag, VISUAL11 §3.2 SD6–SD9; formerly
 /// 设置 › 关于 › 诊断). The primary surface says only what matters:
@@ -243,9 +241,6 @@ struct DiagnosticsDetailView: View {
 
     @State private var copied = false
 
-    /// How long the copied text stays on the pasteboard.
-    private static let pasteboardLifetime: TimeInterval = 600
-
     var body: some View {
         PanelPage("详细信息", description: "只在本机读取，不保存") {
             if let document = model.document {
@@ -264,12 +259,9 @@ struct DiagnosticsDetailView: View {
                         }
                         .accessibilityElement(children: .combine)
                         Button {
-                            // Not handed to Universal Clipboard, and gone from the pasteboard after a while.
-                            UIPasteboard.general.setItems(
-                                [[UTType.utf8PlainText.identifier: document.text]],
-                                options: [.localOnly: true,
-                                          .expirationDate: Date().addingTimeInterval(Self.pasteboardLifetime)]
-                            )
+                            // Not handed to Universal Clipboard, and gone from the pasteboard after
+                            // 10 minutes (DESIGN13 H4).
+                            LocalPasteboard.copy(document.text)
                             copied = true
                         } label: {
                             PanelPillLabel(copied ? "已复制" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc")

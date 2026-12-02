@@ -24,6 +24,9 @@ struct RuleEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
+    /// While the screen is recorded or mirrored the typed domain is hidden (DESIGN13 H3); typing
+    /// goes on. Third-party keyboards are refused app-wide (H5, `ShellAppDelegate`).
+    @SceneRedaction private var redaction
 
     @State private var input = ""
     @State private var includeSubdomains = true
@@ -63,6 +66,7 @@ struct RuleEditorSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
                 PanelPageHeader(isEditing ? "编辑规则" : "添加规则", description: "规则里的域名不经过 VPN，直接连接。")
+                RedactionNotice(hiding: "域名")
                 VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
                     PanelCard {
                         TextField("例如 bank.example.com", text: $input)
@@ -77,6 +81,17 @@ struct RuleEditorSheet: View {
                             .onSubmit(save)
                             .padding(.vertical, PanelMetrics.rowPaddingDouble)
                             .frame(minHeight: PanelMetrics.rowMinHeight)
+                            .overlay(alignment: .leading) {
+                                if redaction.hides && !input.isEmpty {
+                                    Text(RedactionPolicy.hiddenDomain)
+                                        .font(.body)
+                                        .foregroundStyle(CuvenColor.panelTextSecondary)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                                        .background(CuvenColor.panelCard)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                             .panelRow()
                         PanelToggleRow("包含所有子域名", isOn: $includeSubdomains)
                     }
@@ -125,10 +140,11 @@ struct RuleEditorSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else if let check, check.allowed {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(check.exact ? "只有 \(check.domain) 直接连接。" : "\(check.domain) 及其所有子域名直接连接。")
+                let domain = redaction.domain(check.domain)
+                Text(check.exact ? "只有 \(domain) 直接连接。" : "\(domain) 及其所有子域名直接连接。")
                     .foregroundStyle(CuvenColor.panelTextSecondary)
                 if let other = coveredBy {
-                    Text(other == check.rule ? "这条规则已经存在。" : "已被规则 \(other.domain) 覆盖，保存后会合并。")
+                    Text(other == check.rule ? "这条规则已经存在。" : "已被规则 \(redaction.domain(other.domain)) 覆盖，保存后会合并。")
                         .foregroundStyle(CuvenColor.panelWarningText)
                 }
                 if let deferred = deferredNote {

@@ -137,6 +137,8 @@ struct QRScannerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(cameraStatus ?? "相机取景框")
+        // Recording or mirroring never shows the camera; codes are still read (DESIGN13 H3).
+        .cuvenCaptureCover("录屏或镜像时不显示相机画面")
     }
 
     /// The scan controls, or the registration card of a multi-device code in their place.
@@ -158,6 +160,7 @@ struct QRScannerView: View {
 
     private var scanControls: some View {
         VStack(spacing: Space.s) {
+            RedactionNotice(hiding: "相机画面")
             // Scanning, reading a code, or a code was rejected; the text next to it carries the
             // meaning for VoiceOver.
             StatusGlyph(scanGlyph, size: min(glyphSize, 32), tint: CuvenColor.textSecondary)

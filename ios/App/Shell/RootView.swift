@@ -62,6 +62,7 @@ private struct ShellRoot: View {
                     .sheet(item: $router.scanRole) { role in
                         scanner(role)
                     }
+                    .cuvenRedactionScope()
             }
             // The cleaned capture opens over any tab (DESIGN6-capture §11.5).
             .sheet(isPresented: Binding(
@@ -77,6 +78,7 @@ private struct ShellRoot: View {
                         .environmentObject(vpn)
                         .tint(PageColor.accent)
                         .cuvenAppearance()
+                        .cuvenRedactionScope()
                 }
             }
             .task {
@@ -105,6 +107,8 @@ private struct ShellRoot: View {
                 }
             }
             .cuvenAppearance()
+            // 「仍然显示」 while the screen is recorded or mirrored (DESIGN13 H3); each sheet has its own.
+            .cuvenRedactionScope()
             // One accent on all three pages (VISUAL11 C6).
             .tint(PageColor.accent)
             .environmentObject(vpn)
@@ -132,6 +136,7 @@ private struct ShellRoot: View {
         .environment(router)
         .tint(PageColor.accent)
         .cuvenAppearance()
+        .cuvenRedactionScope()
     }
 
     // MARK: Shell
