@@ -579,7 +579,7 @@ func (i *Initial) validate() error {
 	}
 	if c := i.Chaos; c != nil {
 		in := func(r [2]int, lo, hi int) bool { return r[0] >= lo && r[1] >= r[0] && r[1] <= hi }
-		if !in(c.Packets, 1, 6) || !in(c.Pieces, 1, 16) || !in(c.Pings, 0, 8) || !in(c.Paddings, 0, 6) || !in(c.PaddingLength, 1, 300) {
+		if !in(c.Packets, 1, 6) || !in(c.Pieces, 1, 16) || !in(c.Pings, 0, 16) || !in(c.Paddings, 0, 12) || !in(c.PaddingLength, 1, 300) {
 			return errorf("chaos 超出范围")
 		}
 	}

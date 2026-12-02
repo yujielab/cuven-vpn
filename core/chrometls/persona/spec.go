@@ -243,3 +243,25 @@ type Carrier struct {
 	// BrokenBackoffSec is how long QUIC counts as broken after a failure.
 	BrokenBackoffSec int `json:"brokenBackoffSec"`
 }
+
+// Codepoints are the TLS extension types of the persona's named extension types (GREASE, application_settings and
+// opaque extensions carry their own: see Extension.TLSType).
+var Codepoints = map[string]uint16{
+	ExtServerName: 0, ExtExtendedMaster: 23, ExtRenegotiation: 0xff01,
+	ExtSupportedGroups: 10, ExtPointFormats: 11, ExtSessionTicket: 35,
+	ExtALPN: 16, ExtStatusRequest: 5, ExtSignatureAlgs: 13, ExtSCT: 18,
+	ExtKeyShare: 51, ExtPSKModes: 45, ExtSupportedVers: 43, ExtCompressCert: 27,
+	ExtECHGrease: 0xfe0d, ExtQUICParams: 57, ExtPadding: 21, ExtPreSharedKey: 41,
+}
+
+// TLSType returns the extension's TLS type; ok is false for GREASE, whose value is drawn per handshake.
+func (e Extension) TLSType() (uint16, bool) {
+	switch e.Type {
+	case ExtGrease:
+		return 0, false
+	case ExtAppSettings, ExtOpaque:
+		return e.Codepoint, true
+	}
+	c, ok := Codepoints[e.Type]
+	return c, ok
+}

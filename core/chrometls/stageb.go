@@ -23,13 +23,7 @@ var errStageB = errors.New("chrometls: persona does not compile for cuventls")
 
 // codepoints of the persona's extension types; GREASE and the bodies of the
 // extensions crypto/tls does not produce are filled per handshake.
-var codepoints = map[string]uint16{
-	persona.ExtServerName: 0, persona.ExtExtendedMaster: 23, persona.ExtRenegotiation: 0xff01,
-	persona.ExtSupportedGroups: 10, persona.ExtPointFormats: 11, persona.ExtSessionTicket: 35,
-	persona.ExtALPN: 16, persona.ExtStatusRequest: 5, persona.ExtSignatureAlgs: 13, persona.ExtSCT: 18,
-	persona.ExtKeyShare: 51, persona.ExtPSKModes: 45, persona.ExtSupportedVers: 43, persona.ExtCompressCert: 27,
-	persona.ExtECHGrease: 0xfe0d, persona.ExtQUICParams: 57, persona.ExtPadding: 21, persona.ExtPreSharedKey: 41,
-}
+var codepoints = persona.Codepoints
 
 // greaseValues draws the GREASE values of one hello the way BoringSSL does:
 // one per slot, the two GREASE extensions always different.

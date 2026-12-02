@@ -239,7 +239,7 @@
   ],
   "greaseLength": [
    0,
-   10
+   15
   ],
   "opaque": [
    {
@@ -276,28 +276,7 @@
    0,
    0
   ],
-  "chaos": {
-   "packets": [
-    2,
-    2
-   ],
-   "pieces": [
-    3,
-    10
-   ],
-   "pings": [
-    1,
-    6
-   ],
-   "paddings": [
-    1,
-    4
-   ],
-   "paddingLength": [
-    1,
-    270
-   ]
-  }
+  "chaos": {"packets": [2, 2], "pieces": [3, 12], "pings": [2, 10], "paddings": [1, 7], "paddingLength": [1, 162]}
  },
  "h2": {
   "settings": [

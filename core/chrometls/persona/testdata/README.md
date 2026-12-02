@@ -10,8 +10,7 @@
   QUIC transport parameters match Chromium's set and values except two residuals: the client source connection ID
   is 8 bytes (Chromium's is empty; needs WP-HOP's demultiplexing) and max_idle_timeout stays Cuven's dead-path
   value. Its first flight is a chaos plan drawn per connection from ranges read off the captured Initials (2 packets of
-  1250 B, 3–10 CRYPTO pieces, 1–6 PINGs and 1–4 PADDING runs per packet); the ranges come from a handful of
-  connections, not a measured distribution; the packet count (2) and the GREASE transport parameter's length (0–10 bytes) were then set from 60 captured first flights (`core/testdata/personas`). Record sizing is measured: uploading 400 kB over HTTP/2, Chromium 158
+  1250 B, 3–12 CRYPTO pieces, 2–10 PINGs and 1–7 PADDING runs per packet): the chaos ranges, the packet count (2) and the GREASE transport parameter's length (0–15 bytes) were then compiled by `cuven-fpc` from 60 captured first flights (`core/testdata/personas`). Record sizing is measured: uploading 400 kB over HTTP/2, Chromium 158
   wrote full 16 KiB records (16401 bytes with header and tag) from the first bulk record on, so the persona turns
   Go's ramp off. The HTTP/2 first flight and carrier timing are not captured and keep today's values.
   Experimental: the built-in is unchanged.
