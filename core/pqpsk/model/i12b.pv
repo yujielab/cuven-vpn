@@ -38,7 +38,7 @@ fun senc(bitstring, bitstring): bitstring.
 reduc forall m: bitstring, k: bitstring; sdec(senc(m, k), k) = m.
 
 const label_psk: bitstring.   (* "cuven/pq-psk" *)
-const label_proof: bitstring. (* "cuven/pq-psk/proof" *)
+const label_proof: bitstring. (* "cuven/pq-psk/prf" *)
 const label_kc: bitstring.    (* key confirmation: the WireGuard handshake *)
 const op_rotate: bitstring.
 
@@ -68,9 +68,9 @@ let Device(devpk: G, srvpk: G) =
   new dk: kemsk;
   let ek = kpk(dk) in
   let dhv = g2b(exp(srvpk, dev_sk)) in
-  let proof = hmac(hkdf(dhv, ekm, label_proof), (op_rotate, g2b(devpk), ek)) in
+  let prf = hmac(hkdf(dhv, ekm, label_proof), (op_rotate, g2b(devpk), ek)) in
   event DeviceRequested(devpk, ek);
-  out(c, (op_rotate, devpk, ek, proof));
+  out(c, (op_rotate, devpk, ek, prf));
   in(c, (ct: bitstring, kc: bitstring));
   let ss = decap(dk, ct) in
   let psk2 = hkdf((ss, static_psk, dhv), (ek, ct), label_psk) in
@@ -78,9 +78,9 @@ let Device(devpk: G, srvpk: G) =
   event DeviceUses(devpk, ek, psk2);
   out(c, senc(payload, psk2)).
 
-let Rotate(d: G, psk_d: bitstring, ek: bitstring, proof: bitstring, ekm: bitstring) =
+let Rotate(d: G, psk_d: bitstring, ek: bitstring, prf: bitstring, ekm: bitstring) =
   let dhv = g2b(exp(d, srv_sk)) in
-  if proof = hmac(hkdf(dhv, ekm, label_proof), (op_rotate, g2b(d), ek)) then
+  if prf = hmac(hkdf(dhv, ekm, label_proof), (op_rotate, g2b(d), ek)) then
   new r: nonce;
   let ct = encap_ct(ek, r) in
   let ss = encap_ss(ek, r) in
@@ -89,10 +89,10 @@ let Rotate(d: G, psk_d: bitstring, ek: bitstring, proof: bitstring, ekm: bitstri
   out(c, (ct, hmac(psk2, label_kc))).
 
 let Helper(devpk: G, badpk: G) =
-  in(c, (op: bitstring, d: G, ek: bitstring, proof: bitstring, ekm: bitstring));
+  in(c, (op: bitstring, d: G, ek: bitstring, prf: bitstring, ekm: bitstring));
   if op = op_rotate then
-  if d = devpk then Rotate(d, static_psk, ek, proof, ekm)
-  else if d = badpk then Rotate(d, bad_psk, ek, proof, ekm).
+  if d = devpk then Rotate(d, static_psk, ek, prf, ekm)
+  else if d = badpk then Rotate(d, bad_psk, ek, prf, ekm).
 
 process
   let devpk = exp(g, dev_sk) in
