@@ -45,7 +45,7 @@ func TestBuiltinPolicy(t *testing.T) {
 		}
 	}
 	for _, s := range c.Services {
-		for _, suffix := range s.Suffixes {
+		for _, suffix := range s.Names() {
 			check("suffix", suffix)
 		}
 	}
@@ -244,5 +244,43 @@ func TestTiers(t *testing.T) {
 	files = editCatalog(t, func(s []map[string]any) []map[string]any { s[0]["tier"] = "trusted"; return s })
 	if _, err := trackerdata.Load(files, 1); !errors.Is(err, trackerdata.ErrFormat) {
 		t.Fatal("unknown tier accepted")
+	}
+}
+
+// A verified service may carry documented names: no source needed, never in both lists, never in a documented
+// service, and they load as listed names.
+func TestDocumentedNamesInVerifiedService(t *testing.T) {
+	verify := func(s map[string]any) {
+		s["tier"] = "verified"
+		s["sources"] = []any{map[string]any{"url": "https://example.com/doc", "names": s["suffixes"]}}
+	}
+	files := editCatalog(t, func(s []map[string]any) []map[string]any {
+		verify(s[0])
+		s[0]["documented"] = []any{"unverified-host.tracker-test.com"}
+		return s
+	})
+	c, err := trackerdata.Load(files, 1)
+	if err != nil || len(c.Services[0].Documented) != 1 || len(c.Services[0].Names()) != len(c.Services[0].Suffixes)+1 {
+		t.Fatalf("%v", err)
+	}
+	for name, edit := range map[string]func(s []map[string]any) []map[string]any{
+		"in both lists": func(s []map[string]any) []map[string]any {
+			verify(s[0])
+			s[0]["documented"] = []any{s[0]["suffixes"].([]any)[0]}
+			return s
+		},
+		"in a documented service": func(s []map[string]any) []map[string]any {
+			s[1]["documented"] = []any{"unverified-host.tracker-test.com"}
+			return s
+		},
+		"invalid name": func(s []map[string]any) []map[string]any {
+			verify(s[0])
+			s[0]["documented"] = []any{"*.tracker-test.com"}
+			return s
+		},
+	} {
+		if _, err := trackerdata.Load(editCatalog(t, edit), 1); !errors.Is(err, trackerdata.ErrFormat) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

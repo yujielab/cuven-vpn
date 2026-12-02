@@ -49,6 +49,9 @@ func NewSet(c *trackerdata.Catalog, version int, session []string) *Set {
 		for _, suffix := range svc.Suffixes {
 			add(suffix, kindListed, svc.ID, svc.Category, svc.Verified())
 		}
+		for _, name := range svc.Documented {
+			add(name, kindListed, svc.ID, svc.Category, false) // counted only inside a blocking service
+		}
 	}
 	for _, t := range c.Cloak {
 		svc := c.Service(t.Service)

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 )
 
 func TestTLSBlockOneSegment(t *testing.T) {
@@ -500,5 +502,21 @@ func TestDocumentedCountsOnly(t *testing.T) {
 	}
 	if block, _ := s.Verdict([]byte("inapps.appsflyer.com")); block {
 		t.Fatal("NameFilter blocked a documented name")
+	}
+}
+
+// A verified service's documented names are observed, its suffixes blocked.
+func TestDocumentedNameInVerifiedService(t *testing.T) {
+	c := &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 1, Name: "test", Category: trackerdata.Analytics,
+		Tier: trackerdata.TierVerified, Suffixes: []string{"collect.tracker-test.example"}, Documented: []string{"cdn.tracker-test.example"}}}}
+	s, _ := testShield(t, Config{Catalog: c, Version: 1})
+	if d, _, _ := s.Decide([]byte("collect.tracker-test.example")); d != Blocked {
+		t.Fatal("verified name passed")
+	}
+	if d, _, _ := s.Decide([]byte("x.cdn.tracker-test.example")); d != Observed {
+		t.Fatalf("documented name: %v", d)
+	}
+	if !s.Listed([]byte("cdn.tracker-test.example")) {
+		t.Fatal("documented name may be exempt")
 	}
 }

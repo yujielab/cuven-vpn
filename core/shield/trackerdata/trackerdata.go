@@ -95,6 +95,9 @@ type Service struct {
 	Tier string `json:"tier"`
 	// Sources are the pinned pages and the names each one shows; a verified service's every suffix is among them.
 	Sources []Source `json:"sources,omitempty"`
+	// Documented are names of a verified service that no source names yet: they are counted only (Decision
+	// Observed), still listed for the 例外网络 carve-out. Never in Suffixes as well.
+	Documented []string `json:"documented,omitempty"`
 	// Category is Cat parsed.
 	Category Category `json:"-"`
 }
@@ -140,12 +143,15 @@ func (c *Catalog) Service(id uint16) *Service {
 	return &c.Services[i]
 }
 
-// TierCounts returns the services and suffixes per tier: what blocks (verified) and what is counted only.
+// TierCounts returns the services and names per tier: what blocks (the verified services' suffixes) and what is
+// counted only (documented services' suffixes and verified services' documented names; documentedServices counts
+// only fully documented services).
 func (c *Catalog) TierCounts() (verifiedServices, verifiedSuffixes, documentedServices, documentedSuffixes int) {
 	for _, s := range c.Services {
 		if s.Verified() {
 			verifiedServices++
 			verifiedSuffixes += len(s.Suffixes)
+			documentedSuffixes += len(s.Documented)
 		} else {
 			documentedServices++
 			documentedSuffixes += len(s.Suffixes)
@@ -158,7 +164,7 @@ func (c *Catalog) TierCounts() (verifiedServices, verifiedSuffixes, documentedSe
 func (c *Catalog) SuffixCount() int {
 	n := 0
 	for _, s := range c.Services {
-		n += len(s.Suffixes)
+		n += len(s.Suffixes) + len(s.Documented)
 	}
 	return n
 }
@@ -261,8 +267,20 @@ func Load(files map[string][]byte, bounds int) (*Catalog, error) {
 					return nil, boundsf("service %d is verified but no source names %s", s.ID, suffix)
 				}
 			}
+			for _, name := range s.Documented {
+				if !ValidName(name) {
+					return nil, formatf("service %d: documented %q", s.ID, name)
+				}
+				if _, dup := listed[name]; dup {
+					return nil, formatf("documented %q listed twice", name)
+				}
+				listed[name] = s.ID
+			}
 		default:
 			return nil, formatf("service %d: tier %q", s.ID, s.Tier)
+		}
+		if s.Tier != TierVerified && len(s.Documented) > 0 {
+			return nil, formatf("service %d: documented names belong to a verified service", s.ID)
 		}
 		if len(s.Suffixes) == 0 {
 			return nil, formatf("service %d: no suffixes", s.ID)
@@ -448,22 +466,31 @@ func Builtin() *Catalog {
 	return c
 }
 
-// Churn reports whether next keeps at least MinChurnPermille of prev's suffixes (an update replaces, never empties).
+// Churn reports whether next keeps at least MinChurnPermille of prev's names (suffixes and documented names: an
+// update replaces, never empties; narrowing a name to documented keeps it).
 func Churn(prev, next *Catalog) bool {
 	have := map[string]bool{}
 	for _, s := range next.Services {
-		for _, suffix := range s.Suffixes {
-			have[suffix] = true
+		for _, name := range s.Names() {
+			have[name] = true
 		}
 	}
 	kept, total := 0, 0
 	for _, s := range prev.Services {
-		for _, suffix := range s.Suffixes {
+		for _, name := range s.Names() {
 			total++
-			if have[suffix] {
+			if have[name] {
 				kept++
 			}
 		}
 	}
 	return total == 0 || kept*1000 >= total*MinChurnPermille
+}
+
+// Names returns every name the service lists: its suffixes, then its documented names.
+func (s *Service) Names() []string {
+	if len(s.Documented) == 0 {
+		return s.Suffixes
+	}
+	return append(append([]string(nil), s.Suffixes...), s.Documented...)
 }

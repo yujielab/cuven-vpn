@@ -42,8 +42,8 @@ func trackerPolicy(c *trackerdata.Catalog) error {
 		}
 	}
 	for _, s := range c.Services {
-		for _, suffix := range s.Suffixes {
-			if err := check(suffix); err != nil {
+		for _, name := range s.Names() {
+			if err := check(name); err != nil {
 				return err
 			}
 		}
