@@ -53,7 +53,7 @@ struct SettingsView: View {
     }
 
     private static let needsIPReason = "需要服务器地址为 IP 的二维码。"
-    private static let tcpFallbackNote = CoreFeatures.tcpFallback ? "（受阻时改用 TCP 备用通道）" : ""
+    private static let tcpFallbackNote = CoreFeatures.tcpFallback ? "（受阻时改用 TCP 备用通道，传输方式为「仅 HTTPS/3」时除外）" : ""
 
     // MARK: Banners
 

@@ -101,6 +101,30 @@ final class MailboxTests: XCTestCase {
         XCTAssertNil(Mailbox.key(in: nil))
     }
 
+    func testKeyCreatedAfterTheTunnelConnectedAwaitsAReconnect() {
+        // The time travels in the configuration, so a relaunched app reads the same answer.
+        let created = Date(timeIntervalSince1970: 1_800_000_000)
+        let values: [String: Any] = [TunnelConfiguration.mailboxKey: Mailbox.makeKey(),
+                                     TunnelConfiguration.mailboxKeyCreatedKey: created]
+        XCTAssertEqual(Mailbox.keyCreated(in: values), created)
+        XCTAssertNil(Mailbox.keyCreated(in: [TunnelConfiguration.mailboxKey: Mailbox.makeKey()]))
+        XCTAssertNil(Mailbox.keyCreated(in: [TunnelConfiguration.mailboxKeyCreatedKey: "not a date"]))
+        XCTAssertNil(Mailbox.keyCreated(in: nil))
+
+        let stored = Mailbox.keyCreated(in: values)
+        // K written into the configuration of a tunnel that was already connected (an on-demand
+        // resume, or a K-only save that raced an on-demand start): reconnect.
+        XCTAssertTrue(Mailbox.keyAwaitsReconnect(keyCreated: stored, connectedDate: created - 60, tunnelRunning: true))
+        // The tunnel connected after K was saved, so it started with K.
+        XCTAssertFalse(Mailbox.keyAwaitsReconnect(keyCreated: stored, connectedDate: created + 60, tunnelRunning: true))
+        XCTAssertFalse(Mailbox.keyAwaitsReconnect(keyCreated: stored, connectedDate: created, tunnelRunning: true))
+        // Nothing runs, or it has not connected yet.
+        XCTAssertFalse(Mailbox.keyAwaitsReconnect(keyCreated: stored, connectedDate: created - 60, tunnelRunning: false))
+        XCTAssertFalse(Mailbox.keyAwaitsReconnect(keyCreated: stored, connectedDate: nil, tunnelRunning: true))
+        // A configuration saved before the time was recorded.
+        XCTAssertFalse(Mailbox.keyAwaitsReconnect(keyCreated: nil, connectedDate: created - 60, tunnelRunning: true))
+    }
+
     // MARK: Requests
 
     func testRequestValidation() {
@@ -433,10 +457,14 @@ final class MailboxTests: XCTestCase {
         XCTAssertEqual(MailboxLine.make(keyUsable: true, waited: 15, sinceSnapshot: nil), .silent)
         XCTAssertEqual(MailboxLine.make(keyUsable: true, waited: 60, sinceSnapshot: 1), .reading)
         XCTAssertEqual(MailboxLine.make(keyUsable: true, waited: 60, sinceSnapshot: 15), .silent)
-        XCTAssertEqual(MailboxLine.reading.text, "经备用通道读取：签名不允许应用直接与隧道扩展通信")
-        XCTAssertEqual(MailboxLine.needsReconnect.text, "请断开后重新连接一次以启用备用通道")
-        XCTAssertEqual(MailboxLine.waiting.text, "正在通过备用通道读取…")
-        XCTAssertEqual(MailboxLine.silent.text, "备用通道没有回应")
+        XCTAssertEqual(MailboxLine.reading.text, "经统计中转读取：签名不允许应用直接与隧道扩展通信")
+        XCTAssertEqual(MailboxLine.needsReconnect.text, "请断开后重新连接一次以启用统计中转")
+        XCTAssertEqual(MailboxLine.waiting.text, "正在通过统计中转读取…")
+        XCTAssertEqual(MailboxLine.silent.text, "统计中转没有回应")
+        // 「备用通道」 names the TCP carrier only.
+        for line in [MailboxLine.reading, .needsReconnect, .waiting, .silent] {
+            XCTAssertFalse(line.text.contains("备用通道"), line.text)
+        }
         XCTAssertTrue(MailboxLine.reading.linksDiagnostics)
         XCTAssertTrue(MailboxLine.silent.linksDiagnostics)
         XCTAssertFalse(MailboxLine.waiting.linksDiagnostics)

@@ -56,7 +56,8 @@ struct StatsChannelPolicy: Equatable, Sendable {
     }
 }
 
-/// The line 监控 shows under the tiles while it reads the mailbox.
+/// The line 监控 shows under the tiles while it reads the mailbox. The UI calls the mailbox 「统计中转」;
+/// 「备用通道」 is the TCP carrier's name.
 enum MailboxLine: Equatable, Sendable {
     /// Snapshots arrive through the mailbox.
     case reading
@@ -79,10 +80,10 @@ enum MailboxLine: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .reading: "经备用通道读取：签名不允许应用直接与隧道扩展通信"
-        case .needsReconnect: "请断开后重新连接一次以启用备用通道"
-        case .waiting: "正在通过备用通道读取…"
-        case .silent: "备用通道没有回应"
+        case .reading: "经统计中转读取：签名不允许应用直接与隧道扩展通信"
+        case .needsReconnect: "请断开后重新连接一次以启用统计中转"
+        case .waiting: "正在通过统计中转读取…"
+        case .silent: "统计中转没有回应"
         }
     }
 

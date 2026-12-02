@@ -8,7 +8,9 @@ import Foundation
 // - `request`, written by the app while 监控 is open: {v, nonce, expires, seq}.
 // - `snapshot`, written by the extension and replaced in place: {v, requestNonce, seq, at, build,
 //   trigger, stats, carrier, transport}. `stats` is the exact reply to `cuven.stats.v1`, which
-//   carries counters only (TunnelStats.swift): never a host, an address or a key.
+//   carries counters, durations, round-trip times, the phase, protocol names, the protection state
+//   and a random session ID (TunnelStats.swift): never a host, an address or a key. README and
+//   PrivacyView list the same.
 //
 // Each item is sealed with ChaChaPoly under a key K that only this app's VPN configuration holds
 // (`TunnelConfiguration.mailboxKey`), with the item's account in the associated data. Another app
@@ -24,6 +26,10 @@ extension TunnelConfiguration {
     static let mailboxService = "dev.cuven.vpn.mailbox"
     /// `providerConfiguration` key of the mailbox key K: 32 random bytes, kept across saves.
     static let mailboxKey = "MailboxKey"
+    /// `providerConfiguration` key of when K was made (a `Date`), saved and kept with K, so the app
+    /// can tell, also after a relaunch, that a running tunnel started before K was written into
+    /// its configuration. Configurations saved before it have none.
+    static let mailboxKeyCreatedKey = "MailboxKeyCreated"
 }
 
 /// The two keychain items, by account.
@@ -82,7 +88,7 @@ enum Mailbox {
     static let pollLeeway = 2
     /// The extension replaces the snapshot this often while a request holds.
     static let publishInterval = 1
-    /// 监控 says 「备用通道没有回应」 after this long without a snapshot.
+    /// 监控 says 「统计中转没有回应」 after this long without a snapshot.
     static let silentAfter: TimeInterval = 15
 
     static let doorbellLabel = "cuven.mailbox.doorbell"
@@ -109,6 +115,20 @@ enum Mailbox {
 
     /// A new K.
     static func makeKey() -> Data { randomBytes(keyLength) }
+
+    /// When K was made, from a configuration's `providerConfiguration`; nil when not recorded.
+    static func keyCreated(in providerConfiguration: [String: Any]?) -> Date? {
+        providerConfiguration?[TunnelConfiguration.mailboxKeyCreatedKey] as? Date
+    }
+
+    /// Whether the running tunnel started without K: K was made after the tunnel connected. Two
+    /// paths write K into the configuration of a tunnel that keeps running (an on-demand resume
+    /// while connected, and a K-only save that races an on-demand start), and the extension reads
+    /// K only when it starts. Without a recorded time, or without a connection, it is false.
+    static func keyAwaitsReconnect(keyCreated: Date?, connectedDate: Date?, tunnelRunning: Bool) -> Bool {
+        guard tunnelRunning, let keyCreated, let connectedDate else { return false }
+        return keyCreated > connectedDate
+    }
 
     static func randomBytes(_ count: Int) -> Data {
         var generator = SystemRandomNumberGenerator()

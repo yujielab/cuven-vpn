@@ -405,6 +405,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let connection = session.current
         let blockLAN = session.blockLAN
         let path = session.path
+        // What this engine's first sockets bind to, for the first path update after the routes
+        // are installed (startPathMonitor).
+        session.enginePath = path
         worker.async {
             let connected: Bool
             do {
@@ -713,12 +716,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Watches the physical path from the start of the session. Until the routes are installed an
     /// update only records the path and the network identity, which connect() reports before each
-    /// start. Installing the routes starts a new monitor: its first update is the baseline that
-    /// later ones are compared with.
+    /// start. Installing the routes starts a new monitor. Its first update is compared with the path
+    /// the running engine was started with, so a change while that engine connected reaches it;
+    /// without one (fail-closed start) it is compared with the latest recorded path, which the next
+    /// connect() reports. Later updates are compared with the one before.
     private func startPathMonitor(_ session: Session) {
         session.monitor?.cancel()
         if session.routesInstalled {
-            session.path = nil
+            if session.engine != nil {
+                // nil when connect() reported no path: the first update is then only the baseline.
+                session.path = session.enginePath
+            }
+            session.awaitingInstalledPath = true
         }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self, weak session, weak monitor] path in
@@ -769,10 +778,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             available, interfaceName: newPath.interface ?? "", interfaceIndex: Int64(newPath.index),
             interfaceType: newPath.type, flags: newPath.flags
         )
+        let firstInstalled = session.awaitingInstalledPath
+        session.awaitingInstalledPath = false
         guard let previous else { return }
         let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
         let availabilityChanged = previous.available != available
-        let flagsChanged = previous.flags != newPath.flags
+        // The first update after the routes are installed reports only a new interface or a change
+        // of availability: an engine's first report makes the core move its carrier, which flags
+        // that differ from the start's (cost, address families) are not worth.
+        let flagsChanged = !firstInstalled && previous.flags != newPath.flags
         guard switchedInterface || availabilityChanged || flagsChanged else { return }
 
         // A running engine migrates, swaps its socket, reconnects its carrier in the core, pauses
@@ -811,7 +825,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Reads the engine's carrier on the worker queue and hands it to the notices (SPEC5 N8). It
     /// runs only from points that already happen: a connection, a path change the engine handled,
-    /// wake, and the packet loop at most every 30 s. There is no carrier timer.
+    /// wake, and the packet loop at most every 30 s (every 2 s while a TCP fallback awaits the
+    /// notice's confirmation). There is no carrier timer.
     private func reportCarrier(_ session: Session, engine: MobileEngine) {
         session.carrierReportedAt = .now()
         worker.async {
@@ -823,12 +838,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// `.carrier(.tcp)` for the TCP fallback carrier and `.carrier(.quic)` for any other. "" (no
-    /// carrier while the core reconnects it, or unknown) sends nothing.
+    /// `.carrier(.tcp)` when TCP replaced the carrier the user expects, and `.carrier(.quic)` for any
+    /// other, including TCP under 优先 TCP. "" (no carrier while the core reconnects it, or unknown)
+    /// sends nothing. Every carrier notice goes through here.
     private func sendCarrier(_ carrier: String?, session: Session) {
         session.carrierReportedAt = .now()
-        guard let carrier, !carrier.isEmpty else { return }
-        notices.send(.carrier(carrier == "tcp" ? .tcp : .quic))
+        guard let event = TunnelCarrier(reported: carrier, preferTCP: session.current.profile.prefersTCPCarrier) else {
+            return
+        }
+        if event == .tcp {
+            if session.fallbackSince == nil { session.fallbackSince = .now() }
+        } else {
+            session.fallbackSince = nil
+        }
+        notices.send(.carrier(event))
     }
 
     private func scheduleReconnect(_ session: Session) {
@@ -1050,6 +1073,8 @@ private final class Session {
     var connectedAt: DispatchTime?
     /// When the carrier was last read for the notices; the packet loop reads it again 30 s later.
     var carrierReportedAt: DispatchTime?
+    /// Since when the carrier reads show a TCP fallback; nil while they show the expected carrier.
+    var fallbackSince: DispatchTime?
     var reconnectAttempts = 0
     /// Failed reconnects since the last connection that stayed up for 30 seconds.
     var failedReconnects = 0
@@ -1059,6 +1084,10 @@ private final class Session {
     var path: PhysicalPath? {
         didSet { publishStats() }
     }
+    /// The path connect() reported to the engine it started last; nil when it reported none.
+    var enginePath: PhysicalPath?
+    /// The monitor started when the routes were installed has not delivered its first update.
+    var awaitingInstalledPath = false
     var pendingRetry: DispatchWorkItem?
     var attemptDeadline: DispatchWorkItem?
     /// Counters for `cuven.stats.v1`.
@@ -1070,10 +1099,16 @@ private final class Session {
     /// that is still listed as running).
     private var holdsStats = false
 
-    /// The packet loop may read the carrier again (at most once per 30 s).
+    /// The packet loop may read the carrier again: at most once per 30 s, but every 2 s while a TCP
+    /// fallback is younger than the notice's confirmation (plus 5 s), so the end of the core's 15 s
+    /// TCP A/B reaches the notices before they confirm the fallback.
     var carrierReportDue: Bool {
         guard let last = carrierReportedAt else { return true }
-        return DispatchTime.now() >= last + .seconds(30)
+        let now = DispatchTime.now()
+        let confirming = fallbackSince.map {
+            now < $0 + StatusNoticeMachine.Timing.standard.carrierConfirm + 5
+        } ?? false
+        return now >= last + .seconds(confirming ? 2 : 30)
     }
 
     var hasStartupFallback: Bool {

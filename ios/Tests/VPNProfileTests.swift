@@ -311,6 +311,13 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertEqual(try cuven.withSwitches(of: other).transportPreference, .https3Only)
     }
 
+    func testOnlyPreferTCPMakesTCPTheExpectedCarrier() throws {
+        // The TCP carrier notice is for a fallback; under 优先 TCP the user chose TCP.
+        XCTAssertEqual(try TransportPreference.allCases.map { try Self.cuvenHTTPS3(transportPreference: $0).prefersTCPCarrier },
+                       [false, true, false])
+        XCTAssertFalse(try VPNProfile(host: "203.0.113.2").prefersTCPCarrier)
+    }
+
     func testSmartModeForcesTheStrictestSettings() throws {
         XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", smartMode: true))
         let hy2 = try VPNProfile(

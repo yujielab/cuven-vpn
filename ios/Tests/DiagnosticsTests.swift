@@ -215,7 +215,7 @@ final class DiagnosticsTests: XCTestCase {
         ))
         XCTAssertEqual(document.verdict, .signatureBlocksMessages(.applicationIdentifier))
         XCTAssertEqual(document.sections.map(\.title),
-                       ["A. 应用签名", "A. 隧道扩展签名", "B. 消息（本次运行，只在内存中）", "C. 隧道与配置", "D. 扩展心跳（备用通道）"])
+                       ["A. 应用签名", "A. 隧道扩展签名", "B. 消息（本次运行，只在内存中）", "C. 隧道与配置", "D. 扩展心跳（统计中转）"])
         let gate = try XCTUnwrap(row(document, 0, "通信检查"))
         XCTAssertEqual(gate.mark, .fail)
         XCTAssertEqual(gate.shownValue, "✗ App ID 不以签名标识符开头")
@@ -228,8 +228,8 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(row(document, 2, "通知设置版本")?.value, "扩展未确认")
         XCTAssertEqual(row(document, 2, "例外规则版本")?.mark, .pass)
         // Block D: the mailbox, unused in this run.
-        XCTAssertEqual(row(document, 4, "备用通道密钥")?.shownValue, "✓ 已配置")
-        XCTAssertEqual(row(document, 4, "备用通道")?.value, "本次运行未使用")
+        XCTAssertEqual(row(document, 4, "统计中转密钥")?.shownValue, "✓ 已配置")
+        XCTAssertEqual(row(document, 4, "统计中转")?.value, "本次运行未使用")
         XCTAssertEqual(row(document, 3, "配置中的扩展")?.mark, .pass)
         XCTAssertEqual(row(document, 3, "路由")?.value, "全部网络 开 · 强制路由 关 · 按需连接 开")
         let text = document.text
@@ -237,7 +237,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(text.contains("（规则 2）"))
         // Nothing came through the mailbox, so the verdict says nothing about it.
         XCTAssertEqual(document.verdictLine, document.verdict.line)
-        XCTAssertTrue(text.contains("【D. 扩展心跳（备用通道）】\n备用通道密钥：✓ 已配置\n备用通道：本次运行未使用"))
+        XCTAssertTrue(text.contains("【D. 扩展心跳（统计中转）】\n统计中转密钥：✓ 已配置\n统计中转：本次运行未使用"))
     }
 
     func testDocumentMasksEveryTeamIdentifier() {
@@ -385,10 +385,10 @@ final class DiagnosticsTests: XCTestCase {
         ))
         XCTAssertEqual(document.verdict, .signatureBlocksMessages(.applicationIdentifier))
         // Rule 2 stays the verdict; it adds that 监控 reads through the mailbox.
-        XCTAssertEqual(document.verdictLine, document.verdict.line + "统计已改用备用通道。")
-        XCTAssertTrue(document.text.contains("隧道本身不受影响。统计已改用备用通道。（规则 2）"))
+        XCTAssertEqual(document.verdictLine, document.verdict.line + "统计已改用钥匙串中转。")
+        XCTAssertTrue(document.text.contains("隧道本身不受影响。统计已改用钥匙串中转。（规则 2）"))
         let d = 4
-        XCTAssertEqual(row(document, d, "备用通道密钥")?.mark, .pass)
+        XCTAssertEqual(row(document, d, "统计中转密钥")?.mark, .pass)
         XCTAssertEqual(row(document, d, "请求")?.value, "写入 2")
         let snapshots = try XCTUnwrap(row(document, d, "快照"))
         XCTAssertEqual(snapshots.shownValue, "✓ 接受 1 · 拒绝 3")
@@ -413,10 +413,10 @@ final class DiagnosticsTests: XCTestCase {
 
     func testMailboxRowsWithoutAKeyOrWithoutSnapshots() {
         var document = DiagnosticsDocument.make(facts(mailbox: .init(keyConfigured: false)))
-        XCTAssertEqual(row(document, 4, "备用通道密钥")?.shownValue, "⚠ 未配置")
-        XCTAssertEqual(row(document, 4, "备用通道密钥")?.footnote, "断开 VPN 后重新连接一次即可配置")
+        XCTAssertEqual(row(document, 4, "统计中转密钥")?.shownValue, "⚠ 未配置")
+        XCTAssertEqual(row(document, 4, "统计中转密钥")?.footnote, "断开 VPN 后重新连接一次即可配置")
         document = DiagnosticsDocument.make(facts(mailbox: .init(keyConfigured: true, keyAwaitsReconnect: true)))
-        XCTAssertEqual(row(document, 4, "备用通道密钥")?.shownValue, "⚠ 已配置 · 隧道尚未使用")
+        XCTAssertEqual(row(document, 4, "统计中转密钥")?.shownValue, "⚠ 已配置 · 隧道尚未使用")
         // Requests written, nothing came back.
         var tally = MailboxTally()
         tally.record(wroteRequest: true, read: .empty, at: Date(timeIntervalSince1970: 1_800_000_000))

@@ -136,9 +136,6 @@ final class VPNController: ObservableObject {
     private var stopIntentSentAt: Date?
     /// The running registration, for `cancelRegistration`.
     private var registrar: DeviceRegistrar?
-    /// When this process last saved a new mailbox key K (SPEC8-mailbox): a tunnel connected before
-    /// that started without it.
-    private var mailboxKeyCreatedAt: Date?
 
     var transport: VPNTransport { server?.transport ?? .cuvenWG }
 
@@ -1017,10 +1014,14 @@ final class VPNController: ObservableObject {
         if let writtenExemptions {
             providerConfiguration[TunnelConfiguration.exemptionsKey] = writtenExemptions.encoded()
         }
-        // The mailbox key K (SPEC8-mailbox) is kept across saves; a configuration without one gets
-        // a new one.
+        // The mailbox key K (SPEC8-mailbox) is kept across saves, with the time it was made; a
+        // configuration without one gets a new one, made now.
         let keptMailboxKey = Self.mailboxKey(in: manager)
         providerConfiguration[TunnelConfiguration.mailboxKey] = keptMailboxKey ?? Mailbox.makeKey()
+        let mailboxKeyCreated = keptMailboxKey == nil ? Date() : Self.mailboxKeyCreated(in: manager)
+        if let mailboxKeyCreated {
+            providerConfiguration[TunnelConfiguration.mailboxKeyCreatedKey] = mailboxKeyCreated
+        }
 
         // With fallback the tunnel may carry traffic over either profile, so it gets the stricter
         // routing of the two.
@@ -1063,7 +1064,6 @@ final class VPNController: ObservableObject {
         }
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
-        if keptMailboxKey == nil { mailboxKeyCreatedAt = Date() }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)
@@ -1879,14 +1879,22 @@ extension VPNController {
     /// The mailbox key K in the saved configuration; nil without one.
     var mailboxKey: Data? { manager.flatMap(Self.mailboxKey(in:)) }
 
-    /// K was saved after the running tunnel connected, so its extension started without it.
+    /// K was saved after the running tunnel connected, so its extension started without it. The
+    /// time is read from the saved configuration, so this holds across app launches.
     var mailboxKeyAwaitsReconnect: Bool {
-        guard let created = mailboxKeyCreatedAt, let connected = connectedDate, tunnelRunning else { return false }
-        return created > connected
+        Mailbox.keyAwaitsReconnect(
+            keyCreated: manager.flatMap(Self.mailboxKeyCreated(in:)), connectedDate: connectedDate,
+            tunnelRunning: tunnelRunning
+        )
     }
 
     nonisolated static func mailboxKey(in manager: NETunnelProviderManager) -> Data? {
         Mailbox.key(in: (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
+    }
+
+    /// When K was made, as saved beside it; nil for a configuration saved before that was recorded.
+    nonisolated static func mailboxKeyCreated(in manager: NETunnelProviderManager) -> Date? {
+        Mailbox.keyCreated(in: (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
     }
 
     /// Writes K into a saved configuration from before the mailbox, while the tunnel is down and
@@ -1907,11 +1915,11 @@ extension VPNController {
               previous[TunnelConfiguration.profileKey] != nil, Mailbox.key(in: previous) == nil else { return }
         var values = previous
         values[TunnelConfiguration.mailboxKey] = Mailbox.makeKey()
+        values[TunnelConfiguration.mailboxKeyCreatedKey] = Date()
         configuration.providerConfiguration = values
         manager.protocolConfiguration = configuration
         do {
             try await manager.saveToPreferences()
-            mailboxKeyCreatedAt = Date()
         } catch {
             configuration.providerConfiguration = previous
             manager.protocolConfiguration = configuration

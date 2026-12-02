@@ -247,8 +247,9 @@ final class StatusNoticeMachineTests: XCTestCase {
     func testTCPFallbackOncePerSession() {
         var notifier = connected()
         _ = notifier.handle(.carrier(.tcp), at: 200)
-        XCTAssertEqual(notifier.handle(.tick, at: 209.9), [])
-        let fallback = posts(notifier.handle(.tick, at: 210))
+        XCTAssertEqual(notifier.nextDeadline, 220)
+        XCTAssertEqual(notifier.handle(.tick, at: 219.9), [])
+        let fallback = posts(notifier.handle(.tick, at: 220))
         XCTAssertEqual(fallback.map(\.kind), [.tcpFallback])
         XCTAssertEqual(fallback.first?.level, .passive)
         XCTAssertEqual(notifier.handle(.carrier(.quic), at: 230), [.remove])
@@ -257,7 +258,52 @@ final class StatusNoticeMachineTests: XCTestCase {
         _ = notifier.handle(.carrier(.quic), at: 300)
         _ = notifier.handle(.tick, at: 900)
         _ = notifier.handle(.carrier(.tcp), at: 901)
-        XCTAssertEqual(posts(notifier.handle(.tick, at: 911)).map(\.kind), [.tcpFallback])
+        XCTAssertEqual(posts(notifier.handle(.tick, at: 921)).map(\.kind), [.tcpFallback])
+    }
+
+    func testTCPTrialThatReturnsToQUICIsSilent() {
+        // 自动: the core's TCP A/B carries the traffic for 15 s, sampled every second while 监控 is
+        // open, and returns to QUIC when TCP is not faster.
+        var notifier = connected()
+        var actions: [StatusAction] = []
+        for time in stride(from: 200.0, through: 215, by: 1) {
+            actions += notifier.handle(.carrier(.tcp), at: time)
+            actions += notifier.handle(.tick, at: time + 0.5)
+        }
+        actions += notifier.handle(.carrier(.quic), at: 216)
+        for time in stride(from: 217.0, through: 300, by: 1) {
+            actions += notifier.handle(.tick, at: time)
+        }
+        XCTAssertEqual(actions, [])
+    }
+
+    func testPreferTCPNeverPostsTCPFallback() {
+        // The extension maps the core's carrier name; under 优先 TCP, TCP is the expected carrier.
+        XCTAssertEqual(TunnelCarrier(reported: "tcp", preferTCP: true), .quic)
+        XCTAssertEqual(TunnelCarrier(reported: "tcp", preferTCP: false), .tcp)
+        for carrier in ["https3", "udp", "hy2"] {
+            XCTAssertEqual(TunnelCarrier(reported: carrier, preferTCP: true), .quic, carrier)
+            XCTAssertEqual(TunnelCarrier(reported: carrier, preferTCP: false), .quic, carrier)
+        }
+        XCTAssertNil(TunnelCarrier(reported: "", preferTCP: true))
+        XCTAssertNil(TunnelCarrier(reported: nil, preferTCP: false))
+
+        // A whole 优先 TCP session on TCP, with QUIC only while TCP failed once: no TCP notice.
+        var notifier = machine()
+        var actions = notifier.handle(.started(origin: .system, alwaysOn: false), at: 0)
+        actions += notifier.handle(.connected, at: 1)
+        func sample(_ name: String, at time: TimeInterval) {
+            if let carrier = TunnelCarrier(reported: name, preferTCP: true) {
+                actions += notifier.handle(.carrier(carrier), at: time)
+            }
+        }
+        sample("tcp", at: 1)
+        for time in stride(from: 2.0, through: 2000, by: 1) {
+            sample(time > 600 && time < 700 ? "https3" : "tcp", at: time)
+            actions += notifier.handle(.tick, at: time + 0.5)
+        }
+        XCTAssertFalse(posts(actions).contains { $0.kind == .tcpFallback })
+        XCTAssertEqual(posts(actions), [])
     }
 
     func testPreferencesGate() {
