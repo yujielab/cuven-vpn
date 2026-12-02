@@ -126,6 +126,9 @@ type HTTPS3Options struct {
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
 	// QUIC idle timeout of max(15 s, IdleTimeout).
 	NoServerPersona bool
+	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
+	// covered until the server CRYPTO tap (quic-go patch 10) lands.
+	Mirage MirageMode
 }
 
 // applyHTTPSDefaults fills in and checks opts.

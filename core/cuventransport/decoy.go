@@ -393,7 +393,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 	}
 	defer release()
 	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
-	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona)
+	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona, nil)
 }
 
 // serveTCP serves the relay's TCP port, whose connections admission bounds:
@@ -409,7 +409,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 // reference's suites and groups; only TLS 1.3 connections reach the carrier,
 // the speed test and the routes, so TLS 1.2 only ever gets the decoy.
 func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
-	decoy http.Handler, h3Port int, admission *tcpAdmission, persona bool) error {
+	decoy http.Handler, h3Port int, admission *tcpAdmission, persona bool, router *mirageRouter) error {
 	altSvc := personaAltSvc(h3Port, persona)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -420,37 +420,53 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 	if slices.Contains(tlsConfig.NextProtos, acmeTLSProtocol) {
 		config.NextProtos = append(config.NextProtos, acmeTLSProtocol)
 	}
-	server := &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if state, _ := r.Context().Value(h2ConnKey{}).(*h2ConnState); state != nil && state.slot != nil {
-				state.slot.active.Add(1)
-				defer state.slot.active.Add(-1)
-			}
-			tls13 := r.TLS != nil && r.TLS.Version == tls.VersionTLS13
-			if hub != nil && tls13 && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
-				return
-			}
-			if routes != nil && !isCarrierShaped(r) && tls13 && routes.ServeRoute(w, r) {
-				return
-			}
-			w.Header().Set("Alt-Svc", altSvc)
-			decoy.ServeHTTP(w, r)
-		}),
-		HTTP2:             tcpHTTP2Config(hub != nil),
-		TLSConfig:         config,
-		ReadHeaderTimeout: decoyReadHeaderTimeout,
-		ReadTimeout:       decoyReadTimeout,
-		WriteTimeout:      decoyWriteTimeout,
-		IdleTimeout:       decoyIdleTimeout,
-		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          discardLog,
-		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
-			return context.WithValue(ctx, h2ConnKey{}, &h2ConnState{conn: conn, slot: tcpSlotOf(conn)})
-		},
+	newServer := func(hub *relayHub, routes RouteHandler) *http.Server {
+		return &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if state, _ := r.Context().Value(h2ConnKey{}).(*h2ConnState); state != nil && state.slot != nil {
+					state.slot.active.Add(1)
+					defer state.slot.active.Add(-1)
+				}
+				tls13 := r.TLS != nil && r.TLS.Version == tls.VersionTLS13
+				if hub != nil && tls13 && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
+					return
+				}
+				if routes != nil && !isCarrierShaped(r) && tls13 && routes.ServeRoute(w, r) {
+					return
+				}
+				w.Header().Set("Alt-Svc", altSvc)
+				decoy.ServeHTTP(w, r)
+			}),
+			HTTP2:             tcpHTTP2Config(hub != nil),
+			TLSConfig:         config,
+			ReadHeaderTimeout: decoyReadHeaderTimeout,
+			ReadTimeout:       decoyReadTimeout,
+			WriteTimeout:      decoyWriteTimeout,
+			IdleTimeout:       decoyIdleTimeout,
+			MaxHeaderBytes:    16 << 10,
+			ErrorLog:          discardLog,
+			ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+				return context.WithValue(ctx, h2ConnKey{}, &h2ConnState{conn: conn, slot: tcpSlotOf(conn)})
+			},
+		}
+	}
+	server := newServer(hub, routes)
+	var listener net.Listener = &limitListener{Listener: ln, admission: admission}
+	if router != nil && router.mode != MirageOff {
+		// Mirage (P3): the decoy-only server has no carrier, speed test or routes, and the stack values of a server
+		// without the carrier (no 8 MiB windows).
+		split := newMirageSplit(listener, router)
+		defer split.Close()
+		listener = split.relay
+		decoyServer := newServer(nil, nil)
+		stopDecoy := context.AfterFunc(ctx, func() { decoyServer.Close() })
+		defer stopDecoy()
+		defer decoyServer.Close()
+		go decoyServer.ServeTLS(split.decoy, "", "")
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()
-	err := server.ServeTLS(&limitListener{Listener: ln, admission: admission}, "", "")
+	err := server.ServeTLS(listener, "", "")
 	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
 		return nil
 	}
@@ -645,10 +661,23 @@ func (l *limitListener) Accept() (net.Conn, error) {
 type limitConn struct {
 	net.Conn
 	slot *tcpSlot
+	// prefix holds bytes already read from Conn (Mirage's ClientHello peek), returned first.
+	prefix []byte
+}
+
+func (c *limitConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
 }
 
 func (c *limitConn) Close() error {
-	c.slot.release()
+	if c.slot != nil {
+		c.slot.release()
+	}
 	return c.Conn.Close()
 }
 

@@ -143,7 +143,7 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
-| `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | X4 | reserved |
+| `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |
 | `cuven/flight` | HMAC label varying D15-I2a's flight per relay | WP-OPEN | reserved |
 | `cuven/hop` | HKDF info of D15-I8's daily hop secret | WP-HOP | reserved |
 | `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | WP-BULLETIN | reserved |

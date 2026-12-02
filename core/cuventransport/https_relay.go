@@ -49,6 +49,7 @@ type httpsRelay struct {
 	tcpAdmission *tcpAdmission
 	decoy        http.Handler
 	releaseDecoy func()
+	mirage       *mirageRouter // nil with Mirage off
 }
 
 func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) (*httpsRelay, error) {
@@ -81,8 +82,13 @@ func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Conf
 	if err != nil {
 		return nil, err
 	}
+	var router *mirageRouter
+	if opts.Mirage != MirageOff {
+		router = newMirageRouter(opts.Mirage, cfg.KeyRing, opts.Routes)
+	}
 	return &httpsRelay{
-		udp: udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
+		mirage: router,
+		udp:    udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
 		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
 		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
 		decoy:        decoy, releaseDecoy: release,
@@ -141,7 +147,7 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona)
+				!r.opts.NoServerPersona, r.mirage)
 		}()
 	}
 	err := <-results
