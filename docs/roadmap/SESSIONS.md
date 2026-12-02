@@ -115,3 +115,21 @@ The **lead** session integrates everything into the development branch and ships
 - `core/REGISTRY.md` ledgers (§1.7; tracks flip their own registry rows).
 
 A file not listed belongs to the first track that needs it. Say so in your READY message, and the lead confirms.
+
+## Session ids (for send_message)
+
+| Track | Session |
+|---|---|
+| lead | session_01GV2vmLUzCQXmAc3C5UbsNH |
+| hs | session_01GV2vmHmubWDhcZ5qgu8o8Y |
+| edge | session_01GV2vmH7LsSVfzk1vE44TPc |
+| shield | session_01GV2vmMFug2wWAqiu63NCYd |
+| dns | session_01GV2vmK2YT5gTBzDTj8mCHu |
+| tlab | session_01GV2vmM3jSZuMA5SX6jxk49 |
+| shape | session_01GV2vmHm4ko6HdppRtRx77F |
+| decide | session_01GV2vmJzF32RCeyLCxuW8zg |
+| wire | session_01GV2vmJo172WAB8YKMvbk1R |
+| agile | session_01GV2vmJp8adbTwNv3cvmwaE |
+| app | session_01GV2vmKVDZkfr1zcjzcfuBw |
+
+Tracks talk to each other only through the lead.
