@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"net"
 
@@ -32,13 +33,13 @@ var codepoints = map[string]uint16{
 
 // greaseValues draws the GREASE values of one hello the way BoringSSL does:
 // one per slot, the two GREASE extensions always different.
-type greaseValues struct{ suite, ext1, ext2, group, version uint16 }
+type greaseValues struct{ suite, ext1, ext2, group, version, sigalg uint16 }
 
 func drawGREASE(random func([]byte)) greaseValues {
-	var b [5]byte
+	var b [6]byte
 	random(b[:])
 	v := func(i int) uint16 { x := uint16(b[i]&0xf0) | 0x0a; return x<<8 | x }
-	g := greaseValues{suite: v(0), ext1: v(1), ext2: v(2), group: v(3), version: v(4)}
+	g := greaseValues{suite: v(0), ext1: v(1), ext2: v(2), group: v(3), version: v(4), sigalg: v(5)}
 	if g.ext2 == g.ext1 {
 		g.ext2 ^= 0x1010
 	}
@@ -80,6 +81,9 @@ func TemplateFor(h *persona.Hello, random func([]byte)) func() (*cuventls.HelloT
 			case persona.ExtSignatureAlgs:
 				x.Type = codepoints[e.Type]
 				for _, v := range e.Algorithms {
+					if v == persona.Grease {
+						v = g.sigalg
+					}
 					x.SignatureSchemes = append(x.SignatureSchemes, cuventls.SignatureScheme(v))
 				}
 			case persona.ExtSupportedVers:
@@ -110,6 +114,12 @@ func TemplateFor(h *persona.Hello, random func([]byte)) func() (*cuventls.HelloT
 			case persona.ExtSessionTicket:
 				// Chrome always offers an empty session ticket.
 				x.Type, x.Data = 35, []byte{}
+			case persona.ExtOpaque:
+				body, err := hex.DecodeString(e.Data)
+				if err != nil {
+					return nil, errStageB
+				}
+				x.Type, x.Data = e.Codepoint, body
 			case persona.ExtPSKModes:
 				// psk_dhe_ke only (the grammar's bound), sent always.
 				x.Type, x.Data = 45, []byte{1, 1}

@@ -78,6 +78,8 @@ type Extension struct {
 	Codepoint uint16 `json:"codepoint,omitempty"`
 	// Lengths: ech_grease payload lengths, one drawn per handshake.
 	Lengths []uint16 `json:"lengths,omitempty"`
+	// Data: an opaque extension's body, hexadecimal; Codepoint names it.
+	Data string `json:"data,omitempty"`
 }
 
 // Extension types.
@@ -102,7 +104,18 @@ const (
 	ExtQUICParams      = "quic_transport_parameters"
 	ExtPadding         = "padding"
 	ExtPreSharedKey    = "pre_shared_key"
+	// ExtOpaque is an extension Cuven does not interpret, sent with a fixed
+	// body, from a closed set of codepoints (OpaqueExtensions).
+	ExtOpaque = "opaque"
 )
+
+// OpaqueExtensions are the codepoints an opaque extension may have, with the
+// largest body each may carry: extensions Chromium sends that change nothing
+// in a handshake with a Cuven relay (the relay ignores them).
+var OpaqueExtensions = map[uint16]int{
+	0x12e0: 16,  // seen empty in Chromium 158
+	0xca34: 512, // a list of trust anchor identifiers (draft-ietf-tls-trust-anchor-ids)
+}
 
 // Shuffle modes.
 const (

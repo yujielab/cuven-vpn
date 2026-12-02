@@ -1,0 +1,302 @@
+{
+ "grammar": 1,
+ "name": "chromium-158-loopback",
+ "source": "Chromium 158 headless, loopback capture, 2026-12",
+ "tcp": {
+  "cipherSuites": [
+   2570,
+   4865,
+   4866,
+   4867,
+   49195,
+   49199,
+   49196,
+   49200,
+   52393,
+   52392,
+   49171,
+   49172,
+   156,
+   157,
+   47,
+   53
+  ],
+  "extensions": [
+   {
+    "type": "grease"
+   },
+   {
+    "type": "supported_groups",
+    "groups": [
+     2570,
+     4588,
+     29,
+     23,
+     24
+    ]
+   },
+   {
+    "type": "renegotiation_info"
+   },
+   {
+    "type": "psk_key_exchange_modes"
+   },
+   {
+    "type": "server_name"
+   },
+   {
+    "type": "extended_master_secret"
+   },
+   {
+    "type": "session_ticket"
+   },
+   {
+    "type": "compress_certificate",
+    "algorithms": [
+     2
+    ]
+   },
+   {
+    "type": "opaque",
+    "codepoint": 4832,
+    "data": "0000"
+   },
+   {
+    "type": "signed_certificate_timestamp"
+   },
+   {
+    "type": "status_request"
+   },
+   {
+    "type": "application_settings",
+    "protocols": [
+     "h2"
+    ],
+    "codepoint": 17613
+   },
+   {
+    "type": "supported_versions",
+    "versions": [
+     2570,
+     772,
+     771
+    ]
+   },
+   {
+    "type": "signature_algorithms",
+    "algorithms": [
+     2570,
+     2308,
+     2309,
+     2310,
+     1027,
+     2052,
+     1025,
+     1283,
+     2053,
+     1281,
+     2054,
+     1537
+    ]
+   },
+   {
+    "type": "ec_point_formats"
+   },
+   {
+    "type": "opaque",
+    "codepoint": 51764,
+    "data": "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
+   },
+   {
+    "type": "alpn",
+    "protocols": [
+     "h2",
+     "http/1.1"
+    ]
+   },
+   {
+    "type": "key_share",
+    "groups": [
+     2570,
+     4588,
+     29
+    ]
+   },
+   {
+    "type": "grease"
+   },
+   {
+    "type": "pre_shared_key"
+   }
+  ],
+  "shuffle": "chrome"
+ },
+ "quic": {
+  "cipherSuites": [
+   4865,
+   4866,
+   4867
+  ],
+  "extensions": [
+   {
+    "type": "opaque",
+    "codepoint": 4832,
+    "data": "0000"
+   },
+   {
+    "type": "server_name"
+   },
+   {
+    "type": "compress_certificate",
+    "algorithms": [
+     2
+    ]
+   },
+   {
+    "type": "opaque",
+    "codepoint": 51764,
+    "data": "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
+   },
+   {
+    "type": "application_settings",
+    "protocols": [
+     "h3"
+    ],
+    "codepoint": 17613
+   },
+   {
+    "type": "psk_key_exchange_modes"
+   },
+   {
+    "type": "key_share",
+    "groups": [
+     4588,
+     29
+    ]
+   },
+   {
+    "type": "signature_algorithms",
+    "algorithms": [
+     1027,
+     2052,
+     1025,
+     1283,
+     2053,
+     1281,
+     2054,
+     1537,
+     513
+    ]
+   },
+   {
+    "type": "supported_versions",
+    "versions": [
+     772
+    ]
+   },
+   {
+    "type": "quic_transport_parameters"
+   },
+   {
+    "type": "alpn",
+    "protocols": [
+     "h3"
+    ]
+   },
+   {
+    "type": "supported_groups",
+    "groups": [
+     4588,
+     29,
+     23,
+     24
+    ]
+   },
+   {
+    "type": "pre_shared_key"
+   }
+  ],
+  "shuffle": "chrome"
+ },
+ "record": {
+  "dynamicSizing": true
+ },
+ "transport": {
+  "order": [
+   27,
+   5,
+   6,
+   7,
+   4,
+   8,
+   9,
+   1,
+   3,
+   11,
+   10,
+   12,
+   14,
+   15,
+   32
+  ],
+  "greaseLength": [
+   0,
+   16
+  ],
+  "windows": {
+   "initialMaxData": 262144,
+   "initialMaxStreamData": 65536,
+   "initialMaxStreamsBidi": 0,
+   "initialMaxStreamsUni": 8,
+   "maxUdpPayloadSize": 1452,
+   "maxDatagramFrameSize": 16383,
+   "activeConnectionIdLimit": 4
+  }
+ },
+ "initial": {
+  "dcidLength": 8,
+  "scidLength": 8,
+  "packetSize": 1250,
+  "fragments": [
+   1,
+   1
+  ],
+  "shuffle": false,
+  "pings": [
+   0,
+   0
+  ]
+ },
+ "h2": {
+  "settings": [
+   {
+    "id": 1,
+    "value": 65536
+   },
+   {
+    "id": 2,
+    "value": 0
+   },
+   {
+    "id": 4,
+    "value": 6291456
+   },
+   {
+    "id": 6,
+    "value": 262144
+   }
+  ],
+  "windowUpdate": 15663105,
+  "pseudoHeaderOrder": [
+   ":method",
+   ":authority",
+   ":scheme",
+   ":path"
+  ]
+ },
+ "userAgent": "",
+ "carrier": {
+  "raceDelayMs": 300,
+  "brokenBackoffSec": 300
+ }
+}

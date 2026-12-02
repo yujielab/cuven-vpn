@@ -98,6 +98,15 @@ func applyHelloTemplate(hello *clientHelloMsg, t *HelloTemplate) error {
 		}
 		hello.supportedVersions = versions
 	}
+	// status_request and signed_certificate_timestamp only ask for OCSP and
+	// SCT data, which Cuven's pin never uses; a template may leave them out
+	// (Chromium does on QUIC).
+	if t.extension(extensionStatusRequest) == nil {
+		hello.ocspStapling = false
+	}
+	if t.extension(extensionSCT) == nil {
+		hello.scts = false
+	}
 	// A hello that offers only TLS 1.3 may leave out the extensions that
 	// matter to TLS 1.2 alone (the QUIC persona does, as browsers do on QUIC).
 	if !slices.Contains(hello.supportedVersions, VersionTLS12) {
