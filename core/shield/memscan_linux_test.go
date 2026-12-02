@@ -87,7 +87,7 @@ func residualNames(t *testing.T) int {
 	packet := heapBuffer(8192)
 	query := heapBuffer(512)
 	rdataBuf := heapBuffer(256)
-	buildHello := func(host []byte) []byte {
+	buildHello := func(host []byte, recordSize int) []byte {
 		ext := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0}
 		binary.BigEndian.PutUint16(ext[2:], uint16(len(host)+5))
 		binary.BigEndian.PutUint16(ext[4:], uint16(len(host)+3))
@@ -105,10 +105,15 @@ func residualNames(t *testing.T) int {
 		body = append(body, make([]byte, 1500)...)
 		size := len(body) - 4
 		body[1], body[2], body[3] = byte(size>>16), byte(size>>8), byte(size)
+		// The hello in TLS records of recordSize bytes (several records: the gate gathers them in its scratch).
 		record := packet[:0]
-		record = append(record, 0x16, 3, 1)
-		record = binary.BigEndian.AppendUint16(record, uint16(len(body)))
-		record = append(record, body...)
+		for rest := body; len(rest) > 0; {
+			n := min(len(rest), recordSize)
+			record = append(record, 0x16, 3, 1)
+			record = binary.BigEndian.AppendUint16(record, uint16(n))
+			record = append(record, rest[:n]...)
+			rest = rest[n:]
+		}
 		clear(body)
 		return record
 	}
@@ -145,7 +150,11 @@ func residualNames(t *testing.T) int {
 		}
 		switch i % 5 {
 		case 0, 1: // TLS in one segment, then in three out of order
-			record := buildHello(host)
+			size := 1 << 14
+			if i%4 < 2 {
+				size = 300 // multi-record hellos for half of them
+			}
+			record := buildHello(host, size)
 			if i%5 == 0 {
 				send(tcpPacket(device4, server4, port, 443, 1, 1, tcpACK, record), false)
 			} else {

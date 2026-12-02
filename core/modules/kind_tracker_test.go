@@ -44,6 +44,12 @@ func TestTrackerLoadRefuses(t *testing.T) {
 	if _, err := loadTracker(bad); !errors.Is(err, ErrBounds) {
 		t.Fatalf("multi-tenant: %v", err)
 	}
+	// The never-block list only grows.
+	shrunk := maps.Clone(files)
+	shrunk[trackerdata.AllowFile] = []byte(strings.Replace(string(files[trackerdata.AllowFile]), "\napi.revenuecat.com\n", "\n", 1))
+	if _, err := loadTracker(shrunk); !errors.Is(err, ErrBounds) {
+		t.Fatalf("a removed never-block entry: %v", err)
+	}
 	bad[trackerdata.CatalogFile] = []byte("{")
 	if _, err := loadTracker(bad); !errors.Is(err, ErrFormat) {
 		t.Fatalf("format: %v", err)

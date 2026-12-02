@@ -77,6 +77,8 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 | 拦截高置信度未列名追踪 | lands when the tracker.cvnn scorer (tlab/shape) lands; never in 高安全模式 | 「模型打分并有流量特征佐证时，从同一名称的下一次连接起拦截；每个名称会有一次上报通过。」 |
 | 仿冒域名防护 | lands with N4's brand list | 「用 Unicode 标准的易混淆字符表比对国际化域名与银行、支付、政府及常用服务的名称。」 |
 
+`ownDNS` (应用自带加密 DNS) stays 0 until C8's steering (dns track's Steerer) is armed.
+
 Report: `categories.lookalike` (仿冒域名 N 次, never the brand), `categories.suspect`, and `suspect` (疑似未列名追踪, a count).
 
 ## 5. Not run here (device gates)

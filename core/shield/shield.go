@@ -57,8 +57,8 @@ type Shield struct {
 	// Control (C6): pause until (session millis), the remembered and the session's 放行 service ids.
 	pauseUntil atomic.Uint32
 	revision   atomic.Int64
-	allowed    [1024]atomic.Uint64 // bit per service id: 65,536 ids
-	applyMu    sync.Mutex          // one Apply at a time, so a later revision's 放行 is the one left
+	allowed    atomic.Pointer[[1024]uint64] // bit per service id: 65,536 ids; swapped whole by Apply
+	applyMu    sync.Mutex                   // one Apply at a time, so a later revision's 放行 is the one left
 	// lookalikeAllowed is this connection's 放行 of the experimental blocks (C9 look-alikes, C7 suspects), which
 	// carry no catalogue service id to 放行 one by one: the undo DESIGN13 §2.3 asks for, also in 高安全模式.
 	lookalikeAllowed atomic.Bool
@@ -172,7 +172,8 @@ func (s *Shield) Listed(name []byte) bool {
 }
 
 func (s *Shield) isAllowed(id uint16) bool {
-	return id != 0 && s.allowed[id/64].Load()&(1<<(id%64)) != 0
+	bits := s.allowed.Load()
+	return id != 0 && bits != nil && bits[id/64]&(1<<(id%64)) != 0
 }
 
 // Control is the app's control message (DESIGN13 C6): {rev, pause, allowed, session, clear}.
@@ -214,18 +215,17 @@ func (s *Shield) Apply(c Control) bool {
 			s.pauseUntil.Store(s.now() + uint32(pause)*1000)
 		}
 	}
-	for i := range s.allowed {
-		s.allowed[i].Store(0)
-	}
+	bits := new([1024]uint64) // built aside and swapped in: readers never see a half-built 放行 set
 	set := func(ids []uint16) {
 		for _, id := range ids {
-			s.allowed[id/64].Or(1 << (id % 64))
+			bits[id/64] |= 1 << (id % 64)
 		}
 	}
 	if !s.config.Strict {
 		set(c.Allowed)
 	}
 	set(c.Session)
+	s.allowed.Store(bits)
 	s.lookalikeAllowed.Store(c.AllowExperimental)
 	if c.Clear {
 		s.Clear()
@@ -296,6 +296,8 @@ func (s *Shield) toDevice(packet []byte) {
 	s.devMu.Lock()
 	if len(s.dev) < deviceQueueSize && !s.closed.Load() {
 		s.dev = append(s.dev, packet)
+	} else {
+		clear(packet) // dropped: it may hold a name (a DNS answer)
 	}
 	s.devMu.Unlock()
 	select {
@@ -431,6 +433,27 @@ func (s *Shield) DecideName(name string) (Decision, uint16, trackerdata.Category
 		return Passed, 0, 0
 	}
 	return s.Decide(slot[:n])
+}
+
+// DecideQuery decides a query name the exemption layer's resolver answers (DESIGN13 C4 mechanism B) and counts it in
+// the report's dns gate, as the in-place layer and the resolver do. It reports whether the query gets the blocked
+// answer; a faulted or closed shield blocks nothing (「出现故障，已全部放行」).
+func (s *Shield) DecideQuery(name string) bool {
+	if !s.active() {
+		return false
+	}
+	decision, service, category := s.DecideName(name)
+	s.report.checked(GateDNS)
+	switch decision {
+	case Blocked:
+		s.report.blocked(GateDNS, service, category, s.now())
+		return true
+	case Allowed:
+		s.report.allowed(GateDNS)
+	case Observed:
+		s.report.observed(GateDNS)
+	}
+	return false
 }
 
 // ListedName is Listed for a string name.

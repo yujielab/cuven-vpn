@@ -133,10 +133,7 @@ func registrableStart(name []byte) int {
 // x/net); the shield decides on bytes.
 type shieldFilter struct{ s *shield.Shield }
 
-func (f shieldFilter) Blocked(name string) bool {
-	decision, _, _ := f.s.DecideName(name)
-	return decision == shield.Blocked
-}
+func (f shieldFilter) Blocked(name string) bool { return f.s.DecideQuery(name) }
 
 func (f shieldFilter) Listed(name string) bool { return f.s.ListedName(name) }
 

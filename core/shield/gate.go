@@ -106,6 +106,7 @@ type tcpGate struct {
 	// last is still judged on that segment (DESIGN13 C3: the server never reads a hello with a hole).
 	fresh  map[uint64]freshFlow
 	freshN atomic.Int32
+	oldest atomic.Uint32 // the oldest fresh entry's time (a lower bound): past 10 s the entries are pruned
 }
 
 type freshFlow struct{ start, at uint32 }
@@ -177,6 +178,19 @@ func (r *flowRing) recent(now uint32) bool {
 	return last != 0 && now-last < blockedMillis
 }
 
+// touch reports whether flow is remembered and, when it is, restarts its 10 s: the window slides while the client
+// retries (QUIC resends its Initials).
+func (r *flowRing) touch(flow uint64, now uint32) bool {
+	for i := range r.entries[:r.n.Load()] {
+		if e := &r.entries[i]; e.flow == flow && now-e.at < blockedMillis {
+			e.at = now
+			r.last.Store(max(now, 1))
+			return true
+		}
+	}
+	return false
+}
+
 func (r *flowRing) has(flow uint64, now uint32) bool {
 	for i := range r.entries[:r.n.Load()] {
 		if e := &r.entries[i]; e.flow == flow && now-e.at < blockedMillis {
@@ -232,6 +246,9 @@ func (s *Shield) outTCP(p *pkt) Verdict {
 		}
 		return Forward
 	}
+	if n := s.tcp.freshN.Load(); n > 0 && s.now()-s.tcp.oldest.Load() > freshMillis {
+		s.pruneFresh() // SYNs that never carried data: the slow path stops once they age
+	}
 	if s.tcp.active.Load() > 0 || s.tcp.freshN.Load() > 0 {
 		if v, ok := s.slowTCP(p); ok {
 			return v
@@ -273,8 +290,31 @@ func (s *Shield) noteSYN(p *pkt) {
 		}
 	}
 	if len(s.tcp.fresh) < maxFresh {
+		if len(s.tcp.fresh) == 0 {
+			s.tcp.oldest.Store(now)
+		}
 		s.tcp.fresh[flow] = freshFlow{start: p.seq + 1, at: now}
 	}
+	s.tcp.freshN.Store(int32(len(s.tcp.fresh)))
+}
+
+// pruneFresh drops fresh entries older than 10 s and records the oldest remaining one.
+func (s *Shield) pruneFresh() {
+	defer s.guard()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	oldest := now
+	for k, f := range s.tcp.fresh {
+		if now-f.at > freshMillis {
+			delete(s.tcp.fresh, k)
+			continue
+		}
+		if now-f.at > now-oldest {
+			oldest = f.at
+		}
+	}
+	s.tcp.oldest.Store(oldest)
 	s.tcp.freshN.Store(int32(len(s.tcp.fresh)))
 }
 
@@ -359,6 +399,9 @@ func (s *Shield) tlsFirst(p *pkt) (v Verdict) {
 		return Forward
 	}
 	r, info := tlshello.ParseInto(p.payload(), slot, s.tcp.scratch[:])
+	if r != tlshello.Done {
+		clear(s.tcp.scratch[:]) // a second guard: ParseInto zeroes what it gathered on every exit
+	}
 	switch r {
 	case tlshello.Done:
 		return s.verdict(GateTLS, p, slot, info.NameLen, info.ECH, info.Size)
@@ -413,6 +456,9 @@ func (s *Shield) stashSegment(st *stash, p *pkt) Verdict {
 	defer s.slots.put(i, MaxName)
 	if hello {
 		r, info := tlshello.ParseInto(head, slot, s.tcp.scratch[:])
+		if r != tlshello.Done {
+			clear(s.tcp.scratch[:])
+		}
 		switch {
 		case r == tlshello.Done:
 			s.tcp.release(st)

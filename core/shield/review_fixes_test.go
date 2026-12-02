@@ -236,3 +236,39 @@ func TestPersonalSubdomainAndSweep(t *testing.T) {
 		}
 	}
 }
+
+// SYNs that never carry data stop costing the slow path once they are 10 s old.
+func TestFreshFlowsPruned(t *testing.T) {
+	s, now := testShield(t, Config{})
+	for i := range 20 {
+		s.Outbound(tcpPacket(device4, server4, uint16(41000+i), 443, 1, 0, tcpSYN, nil))
+	}
+	*now += freshMillis + 1
+	s.Outbound(tcpPacket(device4, server4, 50040, 443, 1, 1, tcpACK, make([]byte, 100)))
+	if s.tcp.freshN.Load() != 0 {
+		t.Fatalf("%d fresh entries kept", s.tcp.freshN.Load())
+	}
+}
+
+// Concurrent 放行 readers never see an empty set while Apply rebuilds it.
+func TestApplySwapsAllowedWhole(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	s.Apply(Control{Rev: 1, Allowed: []uint16{7}})
+	done := make(chan bool)
+	go func() {
+		for i := range 2000 {
+			s.Apply(Control{Rev: int64(2 + i), Allowed: []uint16{7}})
+		}
+		close(done)
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			if !s.isAllowed(7) {
+				t.Fatal("放行 briefly missing")
+			}
+		}
+	}
+}

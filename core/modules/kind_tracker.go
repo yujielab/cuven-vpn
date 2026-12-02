@@ -67,8 +67,19 @@ func loadTracker(files map[string][]byte) (any, error) {
 	if err := trackerPolicy(c); err != nil {
 		return nil, err
 	}
+	// The never-block list only grows: every built-in entry stays.
+	builtin := trackerdata.Builtin()
+	have := map[string]bool{}
+	for _, name := range c.Allow {
+		have[name] = true
+	}
+	for _, name := range builtin.Allow {
+		if !have[name] {
+			return nil, ErrBounds.withf("更新删除了永不拦截的条目 %s", name)
+		}
+	}
 	// An update replaces the catalogue, never empties it: it keeps ≥ 90 % of the built-in's suffixes.
-	if !trackerdata.Churn(trackerdata.Builtin(), c) {
+	if !trackerdata.Churn(builtin, c) {
 		return nil, ErrBounds.with("更新删除了太多内置条目")
 	}
 	return &trackerPayload{catalog: c, set: shield.NewSet(c, 0, nil)}, nil

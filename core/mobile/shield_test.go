@@ -194,6 +194,12 @@ func TestShieldWithBypass(t *testing.T) {
 	if dns[3]&0x0f != 0 || binary.BigEndian.Uint16(dns[6:8]) != 0 || binary.BigEndian.Uint16(dns[8:10]) != 1 {
 		t.Fatalf("not NODATA with an SOA: %x", dns[:12])
 	}
+	if stats := s.StatsJSON(); !strings.Contains(stats, `"dns":{"checked":1,"blocked":1`) || strings.Contains(stats, `"byService":[]`) {
+		t.Fatalf("a block through 例外网络 is missing from the report: %s", stats)
+	}
+	if recent := s.RecentJSON(); !strings.Contains(recent, `"gate":"dns"`) {
+		t.Fatal(recent)
+	}
 	bypass.SetShield(nil)
 	if !bypass.director.Matches("ulogs.umeng.com") {
 		t.Fatal("the carve-out outlived the shield")

@@ -107,7 +107,9 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 		return Forward
 	}
 	now := s.now()
-	if s.blocked.recent(now) && s.blocked.has(socket, now) {
+	// A blocked connection's retransmissions are dropped, its window sliding while it retries; another connection on
+	// the same socket pair is judged on its own.
+	if s.blocked.recent(now) && s.blocked.touch(flow, now) {
 		return Drop
 	}
 	if s.quic.isDecided(flow, now) {
@@ -174,5 +176,9 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 		s.report.unchecked(GateQUIC)
 		return Forward
 	}
-	return s.verdict(GateQUIC, p, name, info.NameLen, info.ECH, info.Size)
+	v = s.verdict(GateQUIC, p, name, info.NameLen, info.ECH, info.Size)
+	if v == Drop {
+		s.blocked.add(flow, now)
+	}
+	return v
 }

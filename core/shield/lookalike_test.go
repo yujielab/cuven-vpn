@@ -14,7 +14,7 @@ qantrix qantrix.example
 `
 
 // ace converts a fixed Unicode name to its ASCII form.
-func ace(t *testing.T, name string) string {
+func ace(t testing.TB, name string) string {
 	t.Helper()
 	a, err := idna.Lookup.ToASCII(name)
 	if err != nil {
@@ -84,7 +84,7 @@ func TestParseBrandsRefuses(t *testing.T) {
 func BenchmarkLookalike(b *testing.B) {
 	brands, _ := ParseBrands([]byte(testBrands))
 	s, _ := testShield(b, Config{Brands: brands})
-	name := []byte("secure.xn--80ak6aa92e.example")
+	name := []byte(ace(b, "secure.zvоrkel.invalid")) // fictional brand, U+043E
 	b.ReportAllocs()
 	for b.Loop() {
 		s.Decide(name)
