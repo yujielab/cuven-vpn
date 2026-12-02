@@ -318,6 +318,8 @@ final class VPNController: ObservableObject {
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
                     notice = "早期版本的「阻止应用 UDP」设置已移除。应用 UDP（包括 WebRTC）现在经 VPN 隧道传输，目标站点看到的是 VPN 出口地址。"
                 }
+                // A restored 对比测试 run may adopt only the configuration read here.
+                ComparisonRecorder.shared.adoptLoaded(profile)
                 savedProfile = profile
                 savedAutomaticFallback = values[TunnelConfiguration.automaticFallbackKey] as? Bool ?? false
                 automaticFallback = savedAutomaticFallback
@@ -329,6 +331,9 @@ final class VPNController: ObservableObject {
                 providerExemptionsRevision = (values[TunnelConfiguration.exemptionsKey] as? Data)
                     .flatMap(ExemptionSettings.decode)?.revision ?? 0
             }
+            // No configuration of this app was read (none exists, or it is unreadable): a restored
+            // 对比测试 run belongs to none and ends.
+            if savedProfile == nil { ComparisonRecorder.shared.adoptLoaded(nil) }
             loaded = true
             refreshStatus()
             // Runs once load has returned and `busy` is false again.

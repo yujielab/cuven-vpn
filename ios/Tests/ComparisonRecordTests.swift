@@ -7,6 +7,7 @@ import XCTest
 final class ComparisonRecordTests: XCTestCase {
     final class MemoryStore: ComparisonStoring {
         var data: Data?
+        let keys = MemoryDayKeys()
         func load() -> Data? { data }
         func save(_ data: Data) { self.data = data }
         func remove() { data = nil }
@@ -20,7 +21,7 @@ final class ComparisonRecordTests: XCTestCase {
     private var clock = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
     private func recorder(_ store: MemoryStore, catalogue: [ExperimentalFeature]? = nil) -> ComparisonRecorder {
-        let recorder = ComparisonRecorder(store: store, catalogue: catalogue ?? [Self.feature])
+        let recorder = ComparisonRecorder(store: store, dayKeys: store.keys, catalogue: catalogue ?? [Self.feature])
         recorder.now = { [unowned self] in self.clock }
         return recorder
     }
@@ -45,22 +46,42 @@ final class ComparisonRecordTests: XCTestCase {
         return store
     }
 
-    func testTheRecordHoldsNoTextButTheFeatureID() throws {
+    func testTheRecordHoldsNoDateOrText() throws {
         let store = try played()
         let object = try JSONSerialization.jsonObject(with: XCTUnwrap(store.data))
-        var strings: [String] = []
+        var strings: [String] = [], numbers: [Double] = []
         func walk(_ value: Any) {
             switch value {
             case let text as String: strings.append(text)
             case let list as [Any]: list.forEach(walk)
             case let map as [String: Any]: map.values.forEach(walk)
+            case let number as NSNumber: numbers.append(number.doubleValue)
             default: break
             }
         }
         walk(object)
-        XCTAssertEqual(strings, ["hop"], "no name, address, key, time or traffic content is stored")
-        let keys = try XCTUnwrap(object as? [String: Any]).keys.sorted()
-        XCTAssertEqual(keys, ["a", "armB", "armCounted", "b", "feature", "paused", "v"])
+        // The only text: the feature id and the opaque day tokens (64 hex digits each).
+        XCTAssertEqual(strings.filter { $0 != "hop" }.count, 2)
+        for token in strings where token != "hop" {
+            XCTAssertEqual(token.count, 64)
+            XCTAssertTrue(token.allSatisfy(\.isHexDigit))
+        }
+        // No number that encodes the date: not the day ordinal, a reference-date or a Unix time.
+        let day = Double(ComparisonRun.day(of: clock))
+        for number in numbers {
+            XCTAssertNotEqual(number, day, "a day number is stored")
+            XCTAssertLessThan(abs(number), 100_000, "a timestamp-sized number is stored: \(number)")
+        }
+        let tally = try XCTUnwrap((object as? [String: Any])?["a"] as? [String: Any])
+        XCTAssertEqual(Set(tally.keys), ["periods", "connections", "failures", "drops", "handshakeMillis",
+                                          "tcpSwitches", "relayMbps", "dayCount", "lastDay"])
+    }
+
+    func testDayTokensNeedTheKey() throws {
+        let store = try played()
+        store.keys.key = nil
+        XCTAssertNil(recorder(store).run, "without its key a record cannot tell days apart: it is removed")
+        XCTAssertNil(store.data)
     }
 
     func testARelaunchRestoresTheTable() throws {
@@ -82,9 +103,25 @@ final class ComparisonRecordTests: XCTestCase {
         XCTAssertNil(store.data)
     }
 
+    func testRelaunchAdoptsOnlyTheLoadedConfiguration() throws {
+        let store = try played()
+        let other = recorder(store)
+        // Before load() read a configuration, another one is saved (a new code after the VPN was
+        // removed in iOS Settings): the run pauses and offers no arm.
+        other.configurationSaved(try profile(obfuscation: .strong))
+        XCTAssertTrue(other.paused)
+        XCTAssertNil(other.experimentsForAppStart(saved: try profile(obfuscation: .strong)))
+
+        let gone = try played()
+        recorder(gone).adoptLoaded(nil)
+        XCTAssertNil(gone.data, "no configuration at launch ends the run")
+        XCTAssertNil(gone.keys.key)
+    }
+
     func testRelaunchAdoptsTheConfigurationThenPausesOnAChange() throws {
         let store = try played()
         let relaunched = recorder(store)
+        relaunched.adoptLoaded(try profile())
         relaunched.configurationSaved(try profile())
         XCTAssertFalse(relaunched.paused)
         relaunched.configurationSaved(try profile(alwaysOn: true))
@@ -98,8 +135,20 @@ final class ComparisonRecordTests: XCTestCase {
         let store = try played()
         recorder(store).clear()
         XCTAssertNil(store.data)
+        XCTAssertNil(store.keys.key, "the day key goes with the run")
         let again = try played()
         recorder(again).configurationSaved(nil)
         XCTAssertNil(again.data)
     }
+}
+
+/// An in-memory day-token key.
+final class MemoryDayKeys: ComparisonDayKeyStoring {
+    var key: Data?
+    func load() -> Data? { key }
+    func create() -> Data? {
+        key = ComparisonRecorder.randomKey()
+        return key
+    }
+    func remove() { key = nil }
 }

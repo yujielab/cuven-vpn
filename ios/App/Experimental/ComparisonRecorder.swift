@@ -10,6 +10,16 @@ protocol ComparisonStoring {
     func remove()
 }
 
+/// The key of the run's day tokens: 32 random bytes in a keychain item of this device only
+/// (`ComparisonDayKeychain`), created when a run begins and removed when it ends, so the record can
+/// tell days apart without keeping a date.
+protocol ComparisonDayKeyStoring {
+    func load() -> Data?
+    /// A new random key replacing any earlier one; nil when it cannot be stored.
+    func create() -> Data?
+    func remove()
+}
+
 /// The one running 对比测试, fed by the controller and the speed test (ComparisonRun.swift).
 ///
 /// Only connections the app starts take part: an on-demand start or one from iOS Settings passes
@@ -39,14 +49,21 @@ final class ComparisonRecorder {
     /// The run before the latest start, in case that start fails to reach iOS.
     @ObservationIgnored private var beforeStart: ComparisonRun?
     @ObservationIgnored private let store: ComparisonStoring?
+    @ObservationIgnored private let dayKeys: ComparisonDayKeyStoring?
+    /// The key of this run's day tokens.
+    @ObservationIgnored private var dayKey: Data?
     @ObservationIgnored var now: () -> Date = Date.init
+    @ObservationIgnored var calendar = Calendar.current
 
     /// - Parameters:
     ///   - speedTest: the model whose finished relay segments this recorder takes.
     ///   - store: where the record is kept; nil keeps it in memory only.
+    ///   - dayKeys: where the day-token key is kept; nil keeps it in memory only.
     ///   - catalogue: the features a stored record may name; a record naming another is removed.
-    init(speedTest: SpeedTestModel? = nil, store: ComparisonStoring? = nil, catalogue: [ExperimentalFeature] = []) {
+    init(speedTest: SpeedTestModel? = nil, store: ComparisonStoring? = nil, dayKeys: ComparisonDayKeyStoring? = nil,
+         catalogue: [ExperimentalFeature] = []) {
         self.store = store
+        self.dayKeys = dayKeys
         speedTest?.onRelayFinished = { [weak self] mbps in
             self?.observe(relayMbps: mbps)
         }
@@ -56,13 +73,26 @@ final class ComparisonRecorder {
     private func restore(_ catalogue: [ExperimentalFeature]) {
         guard let store, let data = store.load() else { return }
         guard let record = ComparisonRecord.decode(data),
-              let feature = catalogue.first(where: { $0.id == record.feature && $0.comparable && !$0.failsClosed }),
+              let feature = catalogue.first(where: {
+                  $0.id == record.feature && $0.comparable && !$0.failsClosed && !$0.profile
+              }),
+              let key = dayKeys?.load(),
               let restored = ComparisonRun(record: record, feature: feature, now: now()) else {
             store.remove()
+            dayKeys?.remove()
             return
         }
         run = restored
+        dayKey = key
         paused = record.paused
+    }
+
+    /// The token of `date`'s day: HMAC-SHA256 of its ordinal under this run's key, hex.
+    private func dayToken(_ date: Date) -> String {
+        let key = SymmetricKey(data: dayKey ?? Data())
+        let mac = HMAC<SHA256>.authenticationCode(for: Data("\(ComparisonRun.day(of: date, calendar: calendar))".utf8),
+                                                  using: key)
+        return mac.map { String(format: "%02x", $0) }.joined()
     }
 
     private func persist() {
@@ -77,6 +107,7 @@ final class ComparisonRecorder {
 
     /// Starts comparing `feature` under the `saved` configuration, replacing any earlier run.
     func begin(_ feature: ExperimentalFeature, saved: VPNProfile) {
+        dayKey = dayKeys?.create() ?? Self.randomKey()
         run = ComparisonRun(feature: feature)
         configuration = Self.digest(saved)
         paused = false
@@ -92,21 +123,34 @@ final class ComparisonRecorder {
         paused = false
         tracking = false
         connectedSince = nil
+        dayKey = nil
         store?.remove()
+        dayKeys?.remove()
     }
 
-    /// The saved configuration is now `profile` (loaded, saved or deleted). A run adopts the first
-    /// one it sees after a relaunch; any other pauses it; no configuration ends it.
+    /// After a relaunch: the configuration the app read from iOS at launch, the only one a
+    /// restored run may adopt. Called by `VPNController.load` before it sets the saved profile;
+    /// nil when no configuration of this app exists, which ends the run.
+    func adoptLoaded(_ profile: VPNProfile?) {
+        guard run != nil else { return }
+        guard let profile else {
+            clear()
+            return
+        }
+        if configuration == nil { configuration = Self.digest(profile) }
+    }
+
+    /// The saved configuration is now `profile` (saved or deleted). A change from the one the run
+    /// belongs to pauses it, as does any configuration while a restored run has adopted none;
+    /// no configuration ends it.
     func configurationSaved(_ profile: VPNProfile?) {
         guard run != nil else { return }
         guard let profile else {
             clear()
             return
         }
-        let digest = Self.digest(profile)
-        if configuration == nil {
-            configuration = digest
-        } else if digest != configuration || profile.experiments.contains(run?.featureID ?? "") {
+        if configuration == nil || Self.digest(profile) != configuration
+            || profile.experiments.contains(run?.featureID ?? "") {
             pause()
         }
     }
@@ -121,8 +165,7 @@ final class ComparisonRecorder {
     /// (empty for arm A); nil when no run is counting (the option is then left out).
     func experimentsForAppStart(saved: VPNProfile?) -> String? {
         guard var current = run, !paused else { return nil }
-        if configuration == nil, let saved { configuration = Self.digest(saved) }
-        guard let saved, Self.digest(saved) == configuration, !saved.experiments.contains(current.featureID) else {
+        guard let saved, configuration != nil, Self.digest(saved) == configuration, !saved.experiments.contains(current.featureID) else {
             // Close what was tracked without counting more.
             if tracking { ended(requestedByApp: false) }
             pause()
@@ -130,7 +173,7 @@ final class ComparisonRecorder {
         }
         beforeStart = current
         let date = now()
-        let arm = current.start(at: date, day: ComparisonRun.day(of: date))
+        let arm = current.start(at: date)
         run = current
         tracking = true
         connectedSince = nil
@@ -157,7 +200,7 @@ final class ComparisonRecorder {
         }
         connectedSince = since
         let date = now()
-        current.connected(at: date, day: ComparisonRun.day(of: date))
+        current.connected(at: date, day: dayToken(date))
         run = current
         persist()
     }
@@ -186,6 +229,12 @@ final class ComparisonRecorder {
         current.observe(relayMbps: relayMbps)
         run = current
         persist()
+    }
+
+    /// 32 bytes from the system's secure generator.
+    nonisolated static func randomKey() -> Data {
+        var generator = SystemRandomNumberGenerator()
+        return Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
     }
 
     /// The digest of a saved configuration: SHA-256 of its JSON with sorted keys. Memory only.

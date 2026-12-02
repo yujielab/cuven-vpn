@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 extension ComparisonRecorder {
     /// The app's one recorder, following the app's speed test, kept in Application Support.
     static let shared = ComparisonRecorder(speedTest: .shared, store: ComparisonFileStore(),
-                                           catalogue: ExperimentalCatalog.current)
+                                           dayKeys: ComparisonDayKeychain(), catalogue: ExperimentalCatalog.current)
 }
 
 struct ComparisonView: View {

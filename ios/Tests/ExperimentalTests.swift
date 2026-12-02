@@ -88,6 +88,13 @@ final class ExperimentalTests: XCTestCase {
         ]
         XCTAssertEqual(ExperimentalCatalog.comparable(features, saved: saved, savedOn: ["already-on"]).map(\.id), ["ok"])
         XCTAssertEqual(ExperimentalCatalog.comparable(features, saved: nil, savedOn: []), [], "nothing before a save")
+        XCTAssertEqual(ExperimentalCatalog.comparable(features, saved: C(transport: .cuvenWG, smartMode: false,
+                                                                         highSecurity: true), savedOn: []), [],
+                       "高安全模式 offers no 对比测试")
+        XCTAssertEqual(ExperimentalCatalog.comparable([Self.feature("field", profile: true)], saved: saved, savedOn: []), [],
+                       "a profile field is the same in both arms")
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: false, https3: false, highSecurity: true),
+                       ["high"])
     }
 
     func testOnCountSkipsUnknownAndUnavailableIDs() {
@@ -106,8 +113,8 @@ final class ExperimentalTests: XCTestCase {
     private let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
     /// One app-started connection that comes up at once and is stopped by the app.
-    private func cycle(_ run: inout ComparisonRun, at time: Date, day: Int) -> ComparisonArm {
-        let arm = run.start(at: time, day: day)
+    private func cycle(_ run: inout ComparisonRun, at time: Date, day: String) -> ComparisonArm {
+        let arm = run.start(at: time)
         run.connected(at: time + 1, day: day)
         run.end(at: time + 2, requestedByApp: true)
         return arm
@@ -115,14 +122,14 @@ final class ExperimentalTests: XCTestCase {
 
     func testArmsAlternateAtMostOncePerTenMinutes() {
         var run = ComparisonRun(feature: Self.feature("f"))
-        XCTAssertEqual(cycle(&run, at: t0, day: 1), .a)
+        XCTAssertEqual(cycle(&run, at: t0, day: "d1"), .a)
         XCTAssertEqual(run.nextArm(at: t0 + 599), .a)
         XCTAssertEqual(run.armChange(after: t0 + 100), t0 + 600)
-        XCTAssertEqual(cycle(&run, at: t0 + 599, day: 1), .a, "within 10 minutes the arm stays")
+        XCTAssertEqual(cycle(&run, at: t0 + 599, day: "d1"), .a, "within 10 minutes the arm stays")
         XCTAssertEqual(run.nextArm(at: t0 + 600), .b)
         XCTAssertNil(run.armChange(after: t0 + 600))
-        XCTAssertEqual(cycle(&run, at: t0 + 600, day: 1), .b)
-        XCTAssertEqual(cycle(&run, at: t0 + 1200, day: 2), .a)
+        XCTAssertEqual(cycle(&run, at: t0 + 600, day: "d1"), .b)
+        XCTAssertEqual(cycle(&run, at: t0 + 1200, day: "d2"), .a)
         XCTAssertEqual(run.tally(.a).periods, 2)
         XCTAssertEqual(run.tally(.b).periods, 1)
         XCTAssertEqual(run.tally(.a).dayCount, 2)
@@ -131,9 +138,9 @@ final class ExperimentalTests: XCTestCase {
 
     func testAnArmChangesOnlyAfterOneOfItsConnectionsCameUp() {
         var run = ComparisonRun(feature: Self.feature("f"))
-        _ = run.start(at: t0, day: 1)
+        _ = run.start(at: t0)
         run.end(at: t0 + 30, requestedByApp: false) // failed
-        XCTAssertEqual(run.start(at: t0 + 700, day: 1), .a, "a failed arm is not left after 10 minutes")
+        XCTAssertEqual(run.start(at: t0 + 700), .a, "a failed arm is not left after 10 minutes")
         run.end(at: t0 + 701, requestedByApp: true) // cancelled
         XCTAssertNil(run.armChange(after: t0 + 701))
         XCTAssertEqual(run.tally(.a).periods, 0)
@@ -145,24 +152,24 @@ final class ExperimentalTests: XCTestCase {
     func testOutcomesOfAConnection() {
         var run = ComparisonRun(feature: Self.feature("f"))
         // Comes up after 1.2 s, sees 2 then 1 TCP switches, the app stops it.
-        _ = run.start(at: t0, day: 1)
+        _ = run.start(at: t0)
         run.observe(switches: 5) // before it is up: ignored
-        run.connected(at: t0 + 1.2, day: 1)
-        run.connected(at: t0 + 9, day: 1) // a repeated status: ignored
+        run.connected(at: t0 + 1.2, day: "d1")
+        run.connected(at: t0 + 9, day: "d1") // a repeated status: ignored
         run.observe(switches: 2)
         run.observe(switches: 1)
         run.observe(relayMbps: 40)
         run.end(at: t0 + 30, requestedByApp: true)
         // Never comes up.
-        _ = run.start(at: t0 + 40, day: 1)
+        _ = run.start(at: t0 + 40)
         run.end(at: t0 + 50, requestedByApp: false)
         // Comes up and is lost.
-        _ = run.start(at: t0 + 60, day: 1)
-        run.connected(at: t0 + 60.8, day: 1)
+        _ = run.start(at: t0 + 60)
+        run.connected(at: t0 + 60.8, day: "d1")
         run.observe(relayMbps: 60)
         run.end(at: t0 + 90, requestedByApp: false)
         // Started, then cancelled by the app before it came up: not counted.
-        _ = run.start(at: t0 + 100, day: 1)
+        _ = run.start(at: t0 + 100)
         run.end(at: t0 + 101, requestedByApp: true)
 
         let a = run.tally(.a)
@@ -179,8 +186,8 @@ final class ExperimentalTests: XCTestCase {
 
     func testAnUnendedConnectionIsClosedByTheNextStart() {
         var run = ComparisonRun(feature: Self.feature("f"))
-        _ = run.start(at: t0, day: 1)
-        _ = run.start(at: t0 + 10, day: 1)
+        _ = run.start(at: t0)
+        _ = run.start(at: t0 + 10)
         XCTAssertEqual(run.tally(.a).connections, 2)
         XCTAssertEqual(run.tally(.a).failures, 1)
     }
@@ -202,7 +209,7 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.remainingText, "还需 A 6 轮、B 6 轮，在至少 2 天里进行")
         var time = t0
         for period in 0..<12 {
-            _ = cycle(&run, at: time, day: period < 6 ? 1 : 2)
+            _ = cycle(&run, at: time, day: period < 6 ? "d1" : "d2")
             time += 600
         }
         XCTAssertEqual(run.tally(.a).periods, 6)
@@ -213,7 +220,7 @@ final class ExperimentalTests: XCTestCase {
         var oneDay = ComparisonRun(feature: Self.feature("f"))
         time = t0
         for _ in 0..<12 {
-            _ = cycle(&oneDay, at: time, day: 1)
+            _ = cycle(&oneDay, at: time, day: "d1")
             time += 600
         }
         XCTAssertFalse(oneDay.isComplete)
@@ -225,7 +232,7 @@ final class ExperimentalTests: XCTestCase {
         var run = ComparisonRun(feature: Self.feature("f"))
         var time = t0
         for i in 0..<24 {
-            _ = run.start(at: time, day: i < 12 ? 1 : 2)
+            _ = run.start(at: time)
             run.end(at: time + 1, requestedByApp: i % 2 == 0)
             time += 600
         }
@@ -236,8 +243,8 @@ final class ExperimentalTests: XCTestCase {
 
     func testReportHoldsOnlyCountsAndDurations() {
         var run = ComparisonRun(feature: Self.feature("hop"))
-        _ = run.start(at: t0, day: 1)
-        run.connected(at: t0 + 0.5, day: 1)
+        _ = run.start(at: t0)
+        run.connected(at: t0 + 0.5, day: "d1")
         let report = run.report(appVersion: "1.2 (34)")
         XCTAssertTrue(report.hasPrefix("Cuven Solomon 对比测试\n功能：hop 标题（hop）\n应用：1.2 (34)\n"))
         XCTAssertTrue(report.contains("握手中位数\t500 ms\t—"))

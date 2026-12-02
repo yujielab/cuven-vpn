@@ -4,9 +4,9 @@ import Foundation
 // arm B (one experimental feature) at the connections it starts, at most one change per 10
 // minutes, and keeps a per-arm table: connections, failures, drops, handshake time, TCP switches
 // and relay-segment speed. Nothing is uploaded; the owner copies the table by hand. The table
-// holds counts and durations only: no server, address, site, key or time of day. Between launches
-// it is kept as a `ComparisonRecord` (the feature id and the per-arm aggregates; the lead approved
-// this storage for the multi-day protocol, 2026-12-02).
+// holds counts and durations only: no server, address, site, key, date or time of day. Between
+// launches it is kept as a `ComparisonRecord` (the feature id, the per-arm aggregates and an opaque
+// keyed token of each arm's latest day; the lead approved this storage, 2026-12-02).
 // Foundation only, so the Linux XCTests run it (Tests/ExperimentalTests.swift).
 
 enum ComparisonArm: String, Codable, CaseIterable, Sendable {
@@ -44,10 +44,11 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     var relayMbps: [Double] = []
     /// On how many days a connection of this arm came up.
     var dayCount = 0
-    /// The day number of the latest of those days, so a day is counted once.
-    var lastDay: Int?
+    /// An opaque token of the latest of those days (an HMAC of the day under a key kept on this
+    /// device, ComparisonRecorder), so a day is counted once without keeping a date.
+    var lastDay: String?
 
-    mutating func count(day: Int) {
+    mutating func count(day: String) {
         guard day != lastDay else { return }
         dayCount += 1
         lastDay = day
@@ -135,7 +136,7 @@ struct ComparisonRun: Equatable, Sendable {
     /// The arm of a connection the app starts now: the current one, or the other once
     /// `minimumArmInterval` has passed since it began. A connection still tracked (no end seen)
     /// is closed first as a failure or a drop.
-    mutating func start(at now: Date, day: Int) -> ComparisonArm {
+    mutating func start(at now: Date) -> ComparisonArm {
         if pending != nil { end(at: now, requestedByApp: false) }
         if let since = armSince {
             // An arm changes only after one of its connections came up.
@@ -152,7 +153,7 @@ struct ComparisonRun: Equatable, Sendable {
         return arm
     }
 
-    /// The arm `start(at:day:)` would choose now, without starting anything.
+    /// The arm `start(at:)` would choose now, without starting anything.
     func nextArm(at now: Date) -> ComparisonArm {
         guard let since = armSince, armCounted, now.timeIntervalSince(since) >= Self.minimumArmInterval else {
             return arm
@@ -169,7 +170,7 @@ struct ComparisonRun: Equatable, Sendable {
     }
 
     /// The tracked connection came up on `day`.
-    mutating func connected(at now: Date, day: Int) {
+    mutating func connected(at now: Date, day: String) {
         guard var current = pending, current.connectedAt == nil else { return }
         current.connectedAt = now
         if current.arm == arm && !armCounted {
@@ -282,7 +283,8 @@ struct ComparisonRun: Equatable, Sendable {
 /// 对比测试 as kept between launches: the feature id, the current arm and the per-arm aggregates.
 /// The id is its only text; there is no name, address, key, time or traffic content.
 struct ComparisonRecord: Codable, Equatable, Sendable {
-    static let version = 1
+    /// 2: the latest day is a keyed token, never a day number (records of version 1 are dropped).
+    static let version = 2
 
     var v = Self.version
     var feature: String

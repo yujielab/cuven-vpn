@@ -353,9 +353,11 @@ XCTMain([
         ("testDigestFollowsEverySavedField", ComparisonRecorderTests.testDigestFollowsEverySavedField),
     ]),
     testCase([
-        ("testTheRecordHoldsNoTextButTheFeatureID", ComparisonRecordTests.testTheRecordHoldsNoTextButTheFeatureID),
+        ("testTheRecordHoldsNoDateOrText", ComparisonRecordTests.testTheRecordHoldsNoDateOrText),
+        ("testDayTokensNeedTheKey", ComparisonRecordTests.testDayTokensNeedTheKey),
         ("testARelaunchRestoresTheTable", ComparisonRecordTests.testARelaunchRestoresTheTable),
         ("testARecordForAnUnknownOrMalformedFeatureIsRemoved", ComparisonRecordTests.testARecordForAnUnknownOrMalformedFeatureIsRemoved),
+        ("testRelaunchAdoptsOnlyTheLoadedConfiguration", ComparisonRecordTests.testRelaunchAdoptsOnlyTheLoadedConfiguration),
         ("testRelaunchAdoptsTheConfigurationThenPausesOnAChange", ComparisonRecordTests.testRelaunchAdoptsTheConfigurationThenPausesOnAChange),
         ("testClearAndDeletedConfigurationRemoveTheRecord", ComparisonRecordTests.testClearAndDeletedConfigurationRemoveTheRecord),
     ]),

@@ -75,19 +75,24 @@ enum ExperimentalCatalog {
         var smartMode: Bool
         /// The server code requires the HTTPS/3 carrier (smart mode always uses it).
         var https3 = false
+        /// 高安全模式: no 对比测试 arm.
+        var highSecurity = false
 
-        init(transport: VPNTransport?, smartMode: Bool, https3: Bool = false) {
+        init(transport: VPNTransport?, smartMode: Bool, https3: Bool = false, highSecurity: Bool = false) {
             self.transport = transport
             self.smartMode = smartMode
             self.https3 = https3
+            self.highSecurity = highSecurity
         }
 
         init(profile: VPNProfile) {
-            self.init(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage)
+            self.init(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage,
+                      highSecurity: profile.highSecurity)
         }
 
         var conditions: Set<String> {
-            Set(ExperimentalStart.conditions(transport: transport, smartMode: smartMode, https3: https3))
+            Set(ExperimentalStart.conditions(transport: transport, smartMode: smartMode, https3: https3,
+                                             highSecurity: highSecurity))
         }
     }
 
@@ -132,13 +137,15 @@ enum ExperimentalCatalog {
         }.count
     }
 
-    /// The features 对比测试 can offer: comparable, never fail-closed, available with the saved
-    /// configuration and not already on in it (arm A must be today's behaviour).
+    /// The features 对比测试 can offer: comparable, never fail-closed, never carried by a profile field
+    /// (arm B would be arm A), available with the saved configuration and not already on in it (arm A
+    /// must be today's behaviour); none in 高安全模式.
     static func comparable(_ features: [ExperimentalFeature], saved: Configuration?,
                            savedOn: Set<String>) -> [ExperimentalFeature] {
-        guard let saved else { return [] }
+        guard let saved, !saved.highSecurity else { return [] }
         return features.filter {
-            $0.comparable && !$0.failsClosed && !savedOn.contains($0.id) && unavailableReason($0, in: saved) == nil
+            $0.comparable && !$0.failsClosed && !$0.profile && !savedOn.contains($0.id)
+                && unavailableReason($0, in: saved) == nil
         }
     }
 }

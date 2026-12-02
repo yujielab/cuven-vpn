@@ -19,7 +19,8 @@ enum ExperimentalCore {
         }
         // The app binding takes no arm of its own: the arm id joins the saved ones, which the core
         // checks against the same requirements. Only comparable features ever arrive as an arm.
-        let saved = profile.experiments + (arm.isEmpty ? [] : [arm])
+        // 高安全模式 takes no arm.
+        let saved = profile.experiments + (arm.isEmpty || profile.highSecurity ? [] : [arm])
         _ = MobilemodulesExperimentalSet(saved.joined(separator: ","),
                                          ExperimentalStart.conditions(profile).joined(separator: ","))
     }

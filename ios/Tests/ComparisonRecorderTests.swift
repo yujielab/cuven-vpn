@@ -14,7 +14,7 @@ final class ComparisonRecorderTests: XCTestCase {
     private var clock = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
     private func recorder() -> ComparisonRecorder {
-        let recorder = ComparisonRecorder()
+        let recorder = ComparisonRecorder(dayKeys: MemoryDayKeys())
         recorder.now = { [unowned self] in self.clock }
         return recorder
     }
