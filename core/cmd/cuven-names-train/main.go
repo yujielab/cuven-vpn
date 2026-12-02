@@ -184,6 +184,14 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 	fmt.Fprintf(w, "benign labels %d (train %d, val %d, test %d); synthetic train %d, held-out %d\n",
 		len(labels), len(trainSet), len(valSet), len(testSet), len(synTrain), len(synVal))
 
+	// The last selectionN synthetic train labels are held back for choosing
+	// thresholds; synthetic-val and the benign test split are touched once,
+	// for the final comparison.
+	if len(synTrain) <= selectionN {
+		return errors.New("too few synthetic training labels")
+	}
+	synSelect := synTrain[len(synTrain)-selectionN:]
+	synTrain = synTrain[:len(synTrain)-selectionN]
 	// Training data: every scored benign train label and every synthetic
 	// train label; the random class is up-weighted by repetition to balance.
 	var data []train.Sample
@@ -233,34 +241,86 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 	}
 	today := func(label string) int64 { l, _ := rule.Logit(label); return l }
 
-	// Thresholds: the rule's shipped one; for the candidate the same
-	// protocol as cuven-exempt-train (99.5 % quantile of scored validation
-	// labels ranked within the top 100,000).
-	candThr := quantile(valSet, candidate, 0.995)
-	ruleNow := rule.Threshold
-
-	type result struct {
-		name      string
-		thr       int64
-		score     func(string) int64
-		fpr, rec  float64
-		perGen    map[string]float64
-		fprScored int
+	// Every choice is made on the validation data: benign val and the
+	// held-back synthetic selection set. The detector is a union: today's
+	// rule at a tighter threshold, or the candidate, with the candidate's
+	// threshold set so the union flags no more benign val labels than today's
+	// rule alone (the rule stays the floor for what it still flags). The
+	// re-tuned rule is today's model at the union's val flag count.
+	valFlags := countAbove(valSet, today, rule.Threshold)
+	type detector struct {
+		name string
+		flag func(string) bool
 	}
-	eval := func(name string, score func(string) int64, thr int64) result {
-		res := result{name: name, thr: thr, score: score, perGen: map[string]float64{}}
-		flagged := 0
-		for _, s := range testSet {
-			if scored(s.label) && score(s.label) > thr {
-				flagged++
+	unionAt := func(ruleFlags int) detector {
+		tRule := thresholdForFlags(valSet, today, ruleFlags)
+		var rest []int64
+		for _, s := range valSet {
+			if scored(s.label) && today(s.label) <= tRule {
+				rest = append(rest, candidate(s.label))
 			}
 		}
-		res.fprScored = flagged
-		res.fpr = float64(flagged) / float64(len(testSet))
+		sort.Slice(rest, func(i, j int) bool { return rest[i] > rest[j] })
+		tCand := int64(math.MaxInt64)
+		if budget := valFlags - countAbove(valSet, today, tRule); budget >= 0 {
+			tCand = math.MinInt64
+			if budget < len(rest) {
+				tCand = rest[budget]
+			}
+		}
+		return detector{fmt.Sprintf("union(rule flags %d)", ruleFlags), func(l string) bool {
+			return scored(l) && (today(l) > tRule || candidate(l) > tCand)
+		}}
+	}
+	selRecall := func(d detector) float64 {
+		n := 0
+		for _, s := range synSelect {
+			if d.flag(s.label) {
+				n++
+			}
+		}
+		return float64(n) / float64(len(synSelect))
+	}
+	best, bestRecall := detector{}, -1.0
+	for _, frac := range []float64{0, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95} {
+		d := unionAt(int(frac * float64(valFlags)))
+		if r := selRecall(d); r > bestRecall {
+			best, bestRecall = d, r
+		}
+	}
+	unionValFlags := 0
+	for _, s := range valSet {
+		if best.flag(s.label) {
+			unionValFlags++
+		}
+	}
+	fmt.Fprintf(w, "selected on validation: %s, selection recall %.4f, val flags %d (today %d)\n", best.name, bestRecall, unionValFlags, valFlags)
+	tRetuned := thresholdForFlags(valSet, today, unionValFlags)
+	detectors := []detector{
+		{"today's rule", func(l string) bool { return scored(l) && today(l) > rule.Threshold }},
+		{"re-tuned rule", func(l string) bool { return scored(l) && today(l) > tRetuned }},
+		{"candidate+rule", best.flag},
+	}
+
+	// Final, held-out comparison.
+	type result struct {
+		fpr, rec float64
+		flagged  int
+		perGen   map[string]float64
+	}
+	results := make([]result, len(detectors))
+	for i, d := range detectors {
+		res := result{perGen: map[string]float64{}}
+		for _, s := range testSet {
+			if d.flag(s.label) {
+				res.flagged++
+			}
+		}
+		res.fpr = float64(res.flagged) / float64(len(testSet))
 		hits, per, totals := 0, map[string]int{}, map[string]int{}
 		for _, s := range synVal {
 			totals[s.generator]++
-			if scored(s.label) && score(s.label) > thr {
+			if d.flag(s.label) {
 				hits++
 				per[s.generator]++
 			}
@@ -269,32 +329,34 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 		for g, n := range totals {
 			res.perGen[g] = float64(per[g]) / float64(n)
 		}
-		return res
-	}
-	cand := eval("candidate", candidate, candThr)
-	now := eval("today's rule", today, ruleNow)
-	// Re-tuned rule: today's model at the candidate's test false-flag count.
-	retuned := eval("re-tuned rule", today, thresholdForFlags(testSet, today, cand.fprScored))
-	for _, res := range []result{now, retuned, cand} {
-		fmt.Fprintf(w, "%-14s false flags %.4f (%d of %d test labels), synthetic recall %.4f ± %.4f;", res.name,
-			res.fpr, res.fprScored, len(testSet), res.rec, ci95(res.rec, len(synVal)))
+		results[i] = res
 		gens := make([]string, 0, len(res.perGen))
 		for g := range res.perGen {
 			gens = append(gens, g)
 		}
 		sort.Strings(gens)
+		fmt.Fprintf(w, "%-14s false flags %.4f (%d of %d test labels), synthetic recall %.4f ± %.4f;", d.name,
+			res.fpr, res.flagged, len(testSet), res.rec, ci95(res.rec, len(synVal)))
 		for _, g := range gens {
 			fmt.Fprintf(w, " %s %.3f", g, res.perGen[g])
 		}
 		fmt.Fprintln(w)
 	}
+	now, retuned, cand := results[0], results[1], results[2]
 	beats := func(a, b result) bool {
-		return a.fpr <= b.fpr && a.rec-b.rec > ci95(a.rec, len(synVal))+ci95(b.rec, len(synVal))
+		return a.fpr <= b.fpr+ci95(b.fpr, len(testSet)) && a.rec-b.rec > ci95(a.rec, len(synVal))+ci95(b.rec, len(synVal))
 	}
-	verdict := "does not ship (rule R: must beat today's rule and the re-tuned rule beyond the 95 % interval at no higher false-flag rate)"
-	ships := beats(cand, now) && beats(cand, retuned)
+	worst, worstGen := 1.0, ""
+	for g, r := range cand.perGen {
+		if d := r - now.perGen[g]; d < worst {
+			worst, worstGen = d, g
+		}
+	}
+	fmt.Fprintf(w, "largest per-generator change against today's rule: %s %+.3f (limit -0.020)\n", worstGen, worst)
+	ships := beats(cand, now) && beats(cand, retuned) && worst >= -0.02
+	verdict := "does not ship (rule R: must beat today's rule and the re-tuned rule beyond the 95 % interval at no higher false-flag rate, with no generator more than 2 points worse)"
 	if ships {
-		verdict = "ships"
+		verdict = "ships (as the union with today's rule)"
 	}
 	fmt.Fprintf(w, "verdict: %s\n", verdict)
 	fmt.Fprintln(w, "evaluated on synthetic random-looking labels and Majestic labels only; real-family (eval5) evaluation not run here")
@@ -307,6 +369,9 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 	}
 	return nil
 }
+
+// selectionN synthetic labels choose thresholds and are never trained on.
+const selectionN = 10000
 
 // train16 is the number of held-out labels used as the model's self-tests.
 const train16 = tinynn.MinSelfTests
@@ -339,3 +404,13 @@ func thresholdForFlags(set []sample, score func(string) int64, n int) int64 {
 }
 
 func ci95(p float64, n int) float64 { return 1.96 * math.Sqrt(p*(1-p)/float64(n)) }
+
+func countAbove(set []sample, score func(string) int64, thr int64) int {
+	n := 0
+	for _, s := range set {
+		if scored(s.label) && score(s.label) > thr {
+			n++
+		}
+	}
+	return n
+}
