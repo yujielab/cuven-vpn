@@ -92,6 +92,9 @@ type resolverConfig struct {
 	// Spread lists further presets for 分散解析 (实验性; 标准 and 智能模式): with "doh", each registrable domain always
 	// goes to the same one of them.
 	Spread []spreadPreset `json:"spread"`
+	// Accept enables C10 接收即丢弃 (实验性 per entry; 标准 and 智能模式): the shield may hand flagged plaintext uploads
+	// to the resolver's terminator.
+	Accept bool `json:"accept"`
 	// Discover asks a custom plain server for a designated DoH resolver (RFC 9462, verified; 标准, no "doh").
 	Discover bool `json:"discover"`
 }
@@ -204,6 +207,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 			}
 			r.steering = resolver.NewSteering(true, own...)
 			rc.Steering = r.steering
+		}
+		if cfg.Accept && cfg.Mode == "high" {
+			return fail() // 高安全模式 keeps the reset, never a forged answer
 		}
 		if cfg.Discover && (strict || cfg.DoH != "" || r.plain == nil) {
 			return fail()
@@ -488,6 +494,20 @@ func (r *Resolver) Close() {
 	r.stack.Close()
 }
 
+// adopt is C10's entry for the shield's gate (through the composer, once shield/api.go has the seam): it takes over
+// a flagged plaintext upload at packet, its first request segment, and resets the server's side through the tunnel.
+// The caller drops packet when it returns true.
+func (r *Resolver) adopt(packet []byte) bool {
+	if !r.cfg.Accept || r.res == nil {
+		return false
+	}
+	reset, ok := r.res.Adopt(packet)
+	if ok {
+		_ = r.output([][]byte{reset})
+	}
+	return ok
+}
+
 // dohClient returns the DoH client in use: the configured one, or the one discovery verified.
 func (r *Resolver) dohClient() *doh.Client {
 	if r.doh != nil {
@@ -581,8 +601,13 @@ func (c *composedHooks) Intercept(packet []byte) bool {
 }
 
 func (c *composedHooks) Outbound(packet []byte) shield.Verdict {
-	if r := c.resolver.Load(); r != nil && r.shadow != nil {
-		r.shadow.Outbound(packet)
+	if r := c.resolver.Load(); r != nil {
+		if r.shadow != nil {
+			r.shadow.Outbound(packet)
+		}
+		if r.res != nil && r.res.TakeFlow(packet) {
+			return shield.Drop // an upload C10 adopted: the terminator answers it
+		}
 	}
 	if h := c.innerHooks(); h != nil {
 		return h.Outbound(packet)
@@ -601,8 +626,13 @@ func (c *composedHooks) Divert(packet []byte) bool {
 }
 
 func (c *composedHooks) Inbound(packet []byte) shield.Verdict {
-	if r := c.resolver.Load(); r != nil && r.shadow != nil {
-		r.shadow.Inbound(packet)
+	if r := c.resolver.Load(); r != nil {
+		if r.shadow != nil {
+			r.shadow.Inbound(packet)
+		}
+		if r.res != nil && r.res.OwnsReply(packet) {
+			return shield.Drop // the reset server side of an adopted upload
+		}
 	}
 	if h := c.innerHooks(); h != nil {
 		return h.Inbound(packet)

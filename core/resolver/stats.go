@@ -9,7 +9,7 @@ import (
 type counters struct {
 	udp, queries, local, blocked, answered, failed, malformed, busy, dropped atomic.Uint64
 	upstreamFailures, fallback, truncated, optPassed, queueFull, faults      atomic.Uint64
-	tcpConns, tcpRefused, tcpQueries, probes, rebind                         atomic.Uint64
+	tcpConns, tcpRefused, tcpQueries, probes, rebind, adopted                atomic.Uint64
 	latency                                                                  histogram
 }
 
@@ -38,6 +38,8 @@ type Stats struct {
 	TCPConns, TCPRefused, TCPQueries uint64
 	// Probes counts authenticated DNS path probes answered (C6).
 	Probes uint64
+	// Adopted counts uploads taken over by C10 (接收即丢弃).
+	Adopted uint64
 	// Rebind counts public names answered with private addresses only (局域网重绑定防护), blocked or not.
 	Rebind uint64
 	// LatencyP50Ms and LatencyP95Ms are the upstream's answer times this session, in milliseconds (bucket upper
@@ -54,7 +56,7 @@ func (r *Resolver) Stats() Stats {
 		Dropped: s.dropped.Load(), UpstreamFailures: s.upstreamFailures.Load(), Fallback: s.fallback.Load(),
 		Truncated: s.truncated.Load(), OPTPassed: s.optPassed.Load(), QueueFull: s.queueFull.Load(),
 		Faults: s.faults.Load(), Faulted: r.faulted.Load(),
-		TCPConns: s.tcpConns.Load(), TCPRefused: s.tcpRefused.Load(), TCPQueries: s.tcpQueries.Load(), Probes: s.probes.Load(), Rebind: s.rebind.Load(),
+		TCPConns: s.tcpConns.Load(), TCPRefused: s.tcpRefused.Load(), TCPQueries: s.tcpQueries.Load(), Probes: s.probes.Load(), Rebind: s.rebind.Load(), Adopted: s.adopted.Load(),
 		LatencyP50Ms: s.latency.quantile(0.50), LatencyP95Ms: s.latency.quantile(0.95),
 	}
 }

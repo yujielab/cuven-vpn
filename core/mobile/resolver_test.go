@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/doh/dohtest"
+	"github.com/yujielab/cuven-vpn/core/shield"
 	"github.com/yujielab/cuven-vpn/core/tunnel/tunneltest"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -592,6 +594,7 @@ func TestNewResolverRefuses(t *testing.T) {
 		"r4 not IPv4":         `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"fd00::1","local4":"10.7.0.2"}`,
 		"exempt outside pool": `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","exempt":"10.0.0.1","local4":"10.7.0.2"}`,
 		"no served address":   `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`,
+		"accept in high":      `{"stage":"serve","mode":"high","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","accept":true}`,
 		"spread in high":      `{"stage":"serve","mode":"high","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","spread":[{"doh":"https://e.test/q","bootstrap":["192.0.2.2"]}]}`,
 		"http URL":            `{"stage":"serve","mode":"smart","doh":"http://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`,
 	} {
@@ -735,4 +738,97 @@ func TestResolverDiscovery(t *testing.T) {
 	if _, err := NewResolver(`{"stage":"serve","mode":"smart","plain":"192.0.2.53","discover":true,"r4":"198.19.255.53","local4":"10.7.0.2"}`); err == nil {
 		t.Error("discovery accepted in a strict mode")
 	}
+}
+
+// adoptingShield is the shield's gate for this test: it adopts every first request segment to port 80.
+type adoptingShield struct{ r *Resolver }
+
+func (adoptingShield) Intercept([]byte) bool { return false }
+func (s adoptingShield) Outbound(p []byte) shield.Verdict {
+	if len(p) > 40 && p[9] == 6 && binary.BigEndian.Uint16(p[22:]) == 80 && s.r.adopt(p) {
+		return shield.Drop
+	}
+	return shield.Forward
+}
+func (adoptingShield) Divert([]byte) bool            { return false }
+func (adoptingShield) Inbound([]byte) shield.Verdict { return shield.Forward }
+
+// TestResolverAcceptPath: through the engine's slots, an adopted upload's later segments never enter the tunnel
+// (only the reset for the server does), and the server's packets for it never reach the device.
+func TestResolverAcceptPath(t *testing.T) {
+	rig := newResolverRig(t, "smart", false)
+	res, err := NewResolver(`{"stage":"serve","mode":"smart","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","accept":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	rig.res.Close()
+	res.Attach(rig.engine)
+	composerOf(rig.engine).setInner(adoptingShield{res})
+	answers := make(chan []byte, 64)
+	go func() {
+		for {
+			batch, err := res.ReadBatch()
+			if err != nil {
+				return
+			}
+			for len(batch) >= 2 {
+				n := int(binary.BigEndian.Uint16(batch))
+				answers <- append([]byte(nil), batch[2:2+n]...)
+				batch = batch[2+n:]
+			}
+		}
+	}()
+	collector := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 80)
+	dev := netip.AddrPortFrom(deviceAddr, 41000)
+	seg := func(seq, ack uint32, flags byte, data string) []byte {
+		return tcpSegment(dev, collector, seq, ack, flags, data)
+	}
+	head := "POST /e HTTP/1.1\r\nHost: c.example\r\nContent-Length: 6\r\n\r\nabc"
+	before := len(rig.tun.packets())
+	_ = rig.engine.WriteBatch(encodeTestBatch(seg(1000, 5000, 0x18, head)))
+	_ = rig.engine.WriteBatch(encodeTestBatch(seg(1000+uint32(len(head)), 5000, 0x18, "def")))
+	written := rig.tun.packets()[before:]
+	if len(written) != 1 || written[0][33]&0x04 == 0 {
+		t.Fatalf("into the tunnel: %d packets (want only the server's reset)", len(written))
+	}
+	// The device gets ACKs and the 204 from the collector's address.
+	got := ""
+	deadline := time.After(2 * time.Second)
+	for !strings.Contains(got, "204 No Content") {
+		select {
+		case a := <-answers:
+			if netip.AddrFrom4([4]byte(a[12:16])) == collector.Addr() && len(a) > 40 {
+				got += string(a[40:])
+			}
+		case <-deadline:
+			t.Fatalf("no 204 (got %q)", got)
+		}
+	}
+	// The server's late packets for the adopted flow are dropped before the device.
+	if composerOf(rig.engine).Inbound(tcpSegment(collector, dev, 5000, 1000, 0x10, "")) != shield.Drop {
+		t.Error("the server's packet of an adopted flow reached the device")
+	}
+	if composerOf(rig.engine).Inbound(tcpSegment(collector, netip.AddrPortFrom(deviceAddr, 41001), 5000, 1000, 0x10, "")) != shield.Forward {
+		t.Error("another flow's packet was dropped")
+	}
+}
+
+// tcpSegment builds an IPv4 TCP segment with valid checksums.
+func tcpSegment(src, dst netip.AddrPort, seq, ack uint32, flags byte, data string) []byte {
+	length := 20 + len(data)
+	b := []byte{0x45, 0, byte((20 + length) >> 8), byte(20 + length), 0, 0, 0x40, 0, 64, 6, 0, 0}
+	b = append(b, src.Addr().AsSlice()...)
+	b = append(b, dst.Addr().AsSlice()...)
+	start := len(b)
+	b = binary.BigEndian.AppendUint16(b, src.Port())
+	b = binary.BigEndian.AppendUint16(b, dst.Port())
+	b = binary.BigEndian.AppendUint32(b, seq)
+	b = binary.BigEndian.AppendUint32(b, ack)
+	b = append(b, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0)
+	b = append(b, data...)
+	binary.BigEndian.PutUint16(b[10:], onesComplement(0, b[:20]))
+	sum := sumWords(sumWords(uint32(6+length), src.Addr().AsSlice()), dst.Addr().AsSlice())
+	binary.BigEndian.PutUint16(b[start+16:], onesComplement(sum, b[start:]))
+	return b
 }

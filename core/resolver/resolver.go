@@ -106,7 +106,9 @@ type Resolver struct {
 	out    chan []byte
 	tcp    *terminator
 
-	faulted atomic.Bool
+	// adoptedFlows counts C10's adopted connections: TakeFlow and OwnsReply cost one load while it is 0.
+	adoptedFlows atomic.Int64
+	faulted      atomic.Bool
 	// mu orders Close after every wg.Add of a query that saw the resolver open.
 	mu     sync.RWMutex
 	closed atomic.Bool

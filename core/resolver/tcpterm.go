@@ -65,12 +65,16 @@ type tcpConn struct {
 	timer              *time.Timer
 	lastActive         time.Time
 	closed             bool
+	// discard, for a connection adopted by C10, reads and forgets an HTTP/1 request; nil for DNS over TCP.
+	discard *httpDiscard
 }
 
 type terminator struct {
 	r     *Resolver
 	mu    sync.Mutex
 	conns map[tcpKey]*tcpConn
+	// adopted counts C10's connections, held apart from the DNS connections' limit.
+	adopted int
 }
 
 func newTerminator(r *Resolver) *terminator {
@@ -123,7 +127,7 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 			}
 			return
 		}
-		if len(t.conns) >= maxTCPConns {
+		if len(t.conns)-t.adopted >= maxTCPConns {
 			t.r.stats.tcpRefused.Add(1)
 			t.emit(key, 0, seq+1, tcpRST|tcpACK, nil)
 			return
@@ -180,7 +184,21 @@ func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
 			t.emitAck(c)
 			return
 		}
-		if len(p.payload) > 0 {
+		if len(p.payload) > 0 && c.discard != nil {
+			// C10: an adopted upload. Its bytes are acknowledged and forgotten; once the request is complete the
+			// device gets 204 and our FIN.
+			c.rcvNxt += uint32(len(p.payload))
+			switch c.discard.feed(p.payload) {
+			case discardBad:
+				t.reset(c)
+				return
+			case discardDone:
+				c.sbuf = append(c.sbuf, response204...)
+				if c.state == stateEstablished {
+					c.state = stateCloseWait
+				}
+			}
+		} else if len(p.payload) > 0 {
 			if c.state != stateEstablished || len(c.rbuf)+len(c.sbuf)+len(p.payload) > tcpMaxBuffered {
 				t.reset(c)
 				return
@@ -393,6 +411,11 @@ func (t *terminator) reset(c *tcpConn) {
 }
 
 func (t *terminator) remove(c *tcpConn) {
+	if c.discard != nil && !c.closed {
+		t.adopted--
+		t.r.adoptedFlows.Add(-1)
+		c.discard.wipe()
+	}
 	c.closed = true
 	if c.timer != nil {
 		c.timer.Stop()
