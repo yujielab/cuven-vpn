@@ -58,10 +58,11 @@ var (
 // buffers a request body until its handler reads it, so a decoy that waited
 // for its origin with the body unread let each of the 512 connections hold
 // 8 MiB, 4 GiB in all, where Go's default window allowed 512 MiB. So the
-// proxy reads every body, within this budget, before it asks the origin
-// (holdBodies), and the decoys that never use a body drop it at once
-// (dropBody): what remains is this budget, plus what arrives between a
-// request's headers and its handler's first read.
+// proxy reads every body, within this budget, before it asks the origin,
+// and gets each part back once the origin has read it (holdBodies); the
+// decoys that never use a body drop it at once (dropBody). What remains is
+// this budget, plus what arrives between a request's headers and its
+// handler's first read.
 var decoyBodyBudget int64 = 64 << 20
 
 // discardLog keeps net/http from logging client addresses, for example on
@@ -151,8 +152,8 @@ var (
 )
 
 // read reads body, at most limit bytes, into chunks of decoyBodyChunk taken
-// from b. It returns the chunks and the bytes taken, which the caller gives
-// back, also on error.
+// from b, none of them empty on success. It returns the chunks and the bytes
+// taken, which the caller gives back, also on error.
 func (b *bodyBudget) read(body io.Reader, limit int64) (chunks [][]byte, taken int64, err error) {
 	var n int64
 	for {
@@ -171,6 +172,12 @@ func (b *bodyBudget) read(body io.Reader, limit int64) (chunks [][]byte, taken i
 		}
 		switch {
 		case err == io.EOF:
+			if len(*last) == 0 {
+				// The body ended at a chunk boundary.
+				chunks = chunks[:len(chunks)-1]
+				b.give(decoyBodyChunk)
+				taken -= decoyBodyChunk
+			}
 			return chunks, taken, nil
 		case err != nil:
 			return chunks, taken, err
@@ -178,29 +185,57 @@ func (b *bodyBudget) read(body io.Reader, limit int64) (chunks [][]byte, taken i
 	}
 }
 
-// heldBody reads the chunks of a body that holdBodies read.
-type heldBody struct{ chunks [][]byte }
+// heldBody reads the chunks of a body that holdBodies read, each taken from
+// budget. A chunk goes back to the budget as soon as it has been read, and
+// the rest at Close: the budget then covers the bodies still waiting for
+// the origin, not those the origin has read while their responses are
+// written, possibly to a client that never reads them. The proxy's
+// transport may read in a goroutine of its own, beside Close.
+type heldBody struct {
+	mu     sync.Mutex
+	chunks [][]byte
+	budget *bodyBudget
+	closed bool
+}
 
 func (b *heldBody) Read(p []byte) (int, error) {
-	for len(b.chunks) > 0 && len(b.chunks[0]) == 0 {
-		b.chunks = b.chunks[1:]
-	}
-	if len(b.chunks) == 0 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case b.closed:
+		return 0, http.ErrBodyReadAfterClose
+	case len(b.chunks) == 0:
 		return 0, io.EOF
 	}
 	n := copy(p, b.chunks[0])
-	b.chunks[0] = b.chunks[0][n:]
+	if b.chunks[0] = b.chunks[0][n:]; len(b.chunks[0]) == 0 {
+		b.chunks[0] = nil
+		b.chunks = b.chunks[1:]
+		b.budget.give(decoyBodyChunk)
+	}
 	return n, nil
 }
 
-func (*heldBody) Close() error { return nil }
+// Close gives the chunks not yet read back to the budget.
+func (b *heldBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.closed {
+		b.closed = true
+		b.budget.give(int64(len(b.chunks)) * decoyBodyChunk)
+		b.chunks = nil
+	}
+	return nil
+}
 
 // holdBodies returns h, the decoy proxy, behind a handler that first reads
 // the request body, at most limit bytes, into memory taken from budget, as a
 // buffering reverse proxy does. h then never leaves a body unread in the
 // server's flow-control buffers while it waits for the origin; a body over
 // limit gets 413, and one that does not fit the budget 503, without asking
-// the origin.
+// the origin. The budget gets each chunk back once the origin's transport
+// has read it (heldBody), and the rest when h returns. (ReverseProxy does
+// not pass its transport's Close on to the body.)
 func holdBodies(h http.Handler, limit int64, budget *bodyBudget) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
@@ -212,16 +247,16 @@ func holdBodies(h http.Handler, limit int64, budget *bodyBudget) http.Handler {
 			return
 		}
 		chunks, taken, err := budget.read(r.Body, limit)
-		defer budget.give(taken)
-		switch {
-		case errors.Is(err, errBodyTooLarge):
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		case errors.Is(err, errBodyBudget):
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		case err != nil:
-			w.WriteHeader(http.StatusBadRequest)
+		if err != nil {
+			budget.give(taken)
+			switch {
+			case errors.Is(err, errBodyTooLarge):
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+			case errors.Is(err, errBodyBudget):
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
 			return
 		}
 		held := *r
@@ -232,7 +267,9 @@ func holdBodies(h http.Handler, limit int64, budget *bodyBudget) http.Handler {
 		}
 		held.Body = http.NoBody
 		if held.ContentLength > 0 {
-			held.Body = &heldBody{chunks: chunks}
+			body := &heldBody{chunks: chunks, budget: budget}
+			defer body.Close()
+			held.Body = body
 		}
 		h.ServeHTTP(w, &held)
 	})

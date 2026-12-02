@@ -17,7 +17,8 @@ import (
 
 // The decoy proxy reads each body, up to its limit, into memory taken from
 // the budget before the origin sees the request; a body over the limit gets
-// 413 and one that does not fit the budget 503, and the budget comes back.
+// 413 and one that does not fit the budget 503. The budget gets each chunk
+// back once the origin has read it, and the rest when the request ends.
 func TestDecoyHoldsBodies(t *testing.T) {
 	const limit = 3 * decoyBodyChunk
 	budget := &bodyBudget{limit: 4 * decoyBodyChunk}
@@ -27,8 +28,27 @@ func TestDecoyHoldsBodies(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var got []seen
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered := make(chan struct{})
+	var release chan struct{}
+	// The origin waits on release where the Hold header says: before it
+	// reads the body ("unread"), after its first chunk ("partial", and then
+	// it reads no more), or after all of it ("read").
 	h := holdBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wait := func() {
+			entered <- struct{}{}
+			<-release
+		}
+		hold := r.Header.Get("Hold")
+		switch hold {
+		case "unread":
+			wait()
+		case "partial":
+			if _, err := io.ReadFull(r.Body, make([]byte, decoyBodyChunk)); err != nil {
+				t.Error(err)
+			}
+			wait()
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
@@ -36,21 +56,35 @@ func TestDecoyHoldsBodies(t *testing.T) {
 		mu.Lock()
 		got = append(got, seen{r.ContentLength, string(body)})
 		mu.Unlock()
-		if r.Header.Get("Hold") != "" {
-			entered <- struct{}{}
-			<-release
+		if hold == "read" {
+			wait()
 		}
 	}), limit, budget)
-	serve := func(body io.Reader, length int64, hold bool) int {
+	serve := func(body io.Reader, length int64, hold string) int {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/", body)
 		request.ContentLength = length
-		if hold {
-			request.Header.Set("Hold", "1")
+		if hold != "" {
+			request.Header.Set("Hold", hold)
 		}
 		recorder := httptest.NewRecorder()
 		h.ServeHTTP(recorder, request)
 		return recorder.Code
+	}
+	// held starts a request with a body of size whose origin waits as hold
+	// says; the returned function lets it finish and returns its status.
+	held := func(size int, hold string) func() int {
+		t.Helper()
+		release = make(chan struct{})
+		done := make(chan int)
+		go func() {
+			done <- serve(io.NopCloser(strings.NewReader(strings.Repeat("h", size))), -1, hold)
+		}()
+		<-entered
+		return func() int {
+			close(release)
+			return <-done
+		}
 	}
 	last := func() seen {
 		mu.Lock()
@@ -75,7 +109,7 @@ func TestDecoyHoldsBodies(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			before := len(got)
 			body := strings.Repeat("b", test.size)
-			if status := serve(io.NopCloser(strings.NewReader(body)), test.length, false); status != test.status {
+			if status := serve(io.NopCloser(strings.NewReader(body)), test.length, ""); status != test.status {
 				t.Fatalf("HTTP %d", status)
 			}
 			if test.status == http.StatusOK {
@@ -90,32 +124,103 @@ func TestDecoyHoldsBodies(t *testing.T) {
 			}
 		})
 	}
-	// An empty body takes nothing.
-	if status := serve(http.NoBody, 0, false); status != http.StatusOK || last().length != 0 {
+	// An empty body takes nothing, also one of unknown length.
+	if status := serve(http.NoBody, 0, ""); status != http.StatusOK || last().length != 0 {
 		t.Fatalf("empty body: HTTP %d, Content-Length %d", status, last().length)
 	}
-	// One body held by a waiting origin request (two chunks) leaves room
-	// for two more chunks: a three-chunk body gets 503.
-	done := make(chan int)
-	go func() {
-		done <- serve(io.NopCloser(strings.NewReader(strings.Repeat("h", decoyBodyChunk+1))), -1, true)
-	}()
-	<-entered
-	if held := budget.held.Load(); held != 2*decoyBodyChunk {
-		t.Fatalf("%d bytes held for a two-chunk body", held)
+	if status := serve(io.NopCloser(strings.NewReader("")), -1, ""); status != http.StatusOK || last().length != 0 {
+		t.Fatalf("empty body of unknown length: HTTP %d, Content-Length %d", status, last().length)
 	}
-	if status := serve(io.NopCloser(strings.NewReader(strings.Repeat("o", 2*decoyBodyChunk+1))), -1, false); status != http.StatusServiceUnavailable {
+	threeChunks := func() io.Reader { return io.NopCloser(strings.NewReader(strings.Repeat("o", 2*decoyBodyChunk+1))) }
+	// One body that a waiting origin request has not read (two chunks)
+	// leaves room for two more chunks: a three-chunk body gets 503.
+	finish := held(decoyBodyChunk+1, "unread")
+	if n := budget.held.Load(); n != 2*decoyBodyChunk {
+		t.Fatalf("%d bytes held for a two-chunk body", n)
+	}
+	if status := serve(threeChunks(), -1, ""); status != http.StatusServiceUnavailable {
 		t.Fatalf("over the budget: HTTP %d", status)
 	}
-	if status := serve(io.NopCloser(strings.NewReader("fits")), -1, false); status != http.StatusOK {
+	if status := serve(io.NopCloser(strings.NewReader("fits")), -1, ""); status != http.StatusOK {
 		t.Fatalf("within the budget: HTTP %d", status)
 	}
-	close(release)
-	if status := <-done; status != http.StatusOK {
+	if status := finish(); status != http.StatusOK {
 		t.Fatalf("held request: HTTP %d", status)
 	}
-	if held := budget.held.Load(); held != 0 {
-		t.Fatalf("%d bytes still held", held)
+	if n := budget.held.Load(); n != 0 {
+		t.Fatalf("%d bytes still held", n)
+	}
+	// An origin that read the first chunk of two gave it back; the second
+	// comes back when the request ends unread.
+	finish = held(decoyBodyChunk+1, "partial")
+	if n := budget.held.Load(); n != decoyBodyChunk {
+		t.Fatalf("%d bytes held for the unread chunk", n)
+	}
+	if status := finish(); status != http.StatusOK {
+		t.Fatalf("partly read request: HTTP %d", status)
+	}
+	if n := budget.held.Load(); n != 0 {
+		t.Fatalf("%d bytes still held", n)
+	}
+	// An origin that read its whole body holds nothing while its response
+	// waits: a three-chunk body fits.
+	finish = held(decoyBodyChunk+1, "read")
+	if n := budget.held.Load(); n != 0 {
+		t.Fatalf("%d bytes held for a body the origin read", n)
+	}
+	if status := serve(threeChunks(), -1, ""); status != http.StatusOK {
+		t.Fatalf("after the origin read the held body: HTTP %d", status)
+	}
+	if status := finish(); status != http.StatusOK {
+		t.Fatalf("read request: HTTP %d", status)
+	}
+	if n := budget.held.Load(); n != 0 {
+		t.Fatalf("%d bytes still held", n)
+	}
+}
+
+// Through the real reverse proxy, a body comes back to the budget once the
+// origin has read it, while the origin's response is still pending (the
+// proxy does not pass its transport's Close on to the body).
+func TestDecoyProxyReturnsReadBodies(t *testing.T) {
+	received, release := make(chan int, 1), make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received <- len(body)
+		<-release
+		w.Write([]byte("ok"))
+	}))
+	defer origin.Close()
+	defer close(release)
+	proxy, err := newDecoyProxy(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := &bodyBudget{limit: 4 * decoyBodyChunk}
+	h := holdBodies(proxy, decoyBodyLimit, budget)
+	const size = 2*decoyBodyChunk + 1
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		request := httptest.NewRequest(http.MethodPost, "/upload", io.NopCloser(strings.NewReader(strings.Repeat("p", size))))
+		request.ContentLength = -1
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, request)
+		done <- recorder
+	}()
+	if n := <-received; n != size {
+		t.Fatalf("the origin received %d bytes", n)
+	}
+	for deadline := time.Now().Add(2 * time.Second); budget.held.Load() != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes held for a body the origin read", budget.held.Load())
+		}
+	}
+	release <- struct{}{}
+	if recorder := <-done; recorder.Code != http.StatusOK || recorder.Body.String() != "ok" {
+		t.Fatalf("HTTP %d %q", recorder.Code, recorder.Body.String())
+	}
+	if n := budget.held.Load(); n != 0 {
+		t.Fatalf("%d bytes still held", n)
 	}
 }
 
