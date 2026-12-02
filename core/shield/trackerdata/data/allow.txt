@@ -1,0 +1,150 @@
+# Never-block list of the tracker shield (built-in tracker-core module).
+# One host name per line; each name covers itself and all of its subdomains.
+# These are hosts whose loss breaks the system, sign-in, payment, captcha, push, crash reporting, deep links,
+# DNS-over-HTTPS, the module source or the speed test. The shield passes them whatever the catalogue says.
+# Rule: no catalogue suffix may equal or lie under a name here, and no name here may lie under a catalogue suffix.
+# The compiled NeverBlock floor in trackerdata.go applies in addition to this file.
+
+# Apple (system, App Store, iCloud, APNs)
+apple.com
+icloud.com
+icloud-content.com
+mzstatic.com
+apple-dns.net
+aaplimg.com
+cdn-apple.com
+apple-cloudkit.com
+apple-mapkit.com
+itunes.com
+
+# Google sign-in, Firebase backend, FCM, reCAPTCHA
+accounts.google.com
+www.google.com
+apis.google.com
+oauth2.googleapis.com
+www.googleapis.com
+identitytoolkit.googleapis.com
+securetoken.googleapis.com
+firebaseinstallations.googleapis.com
+firebaseremoteconfig.googleapis.com
+firebasestorage.googleapis.com
+firestore.googleapis.com
+fcm.googleapis.com
+fcmtoken.googleapis.com
+mtalk.google.com
+firebaseio.com
+page.link
+www.gstatic.com
+fonts.googleapis.com
+fonts.gstatic.com
+
+# Meta sign-in (connect.facebook.net deliberately in neither list: it hosts both the SDK and the pixel)
+www.facebook.com
+m.facebook.com
+web.facebook.com
+graph.facebook.com
+b-graph.facebook.com
+api.facebook.com
+fbcdn.net
+fbsbx.com
+
+# Other sign-in providers
+appleid.cdn-apple.com
+login.microsoftonline.com
+login.live.com
+api.twitter.com
+api.x.com
+access.line.me
+api.line.me
+kauth.kakao.com
+github.com
+auth0.com
+
+# WeChat / QQ / Weibo sign-in and WeChat Pay
+weixin.qq.com
+wx.qq.com
+open.weixin.qq.com
+api.weixin.qq.com
+long.open.weixin.qq.com
+res.wx.qq.com
+graph.qq.com
+openmobile.qq.com
+tenpay.com
+api.weibo.com
+open.weibo.cn
+
+# Payment
+mapi.alipay.com
+openapi.alipay.com
+mcgw.alipay.com
+mobilegw.alipay.com
+js.stripe.com
+api.stripe.com
+m.stripe.network
+m.stripe.com
+checkout.stripe.com
+hooks.stripe.com
+paypal.com
+paypalobjects.com
+braintreegateway.com
+braintree-api.com
+adyen.com
+unionpay.com
+pay.google.com
+
+# Captcha / bot challenge
+recaptcha.net
+www.recaptcha.net
+hcaptcha.com
+challenges.cloudflare.com
+geetest.com
+captcha.qq.com
+arkoselabs.com
+funcaptcha.com
+
+# Push
+onesignal.com
+urbanairship.com
+pushwoosh.com
+jpush.cn
+igexin.com
+msg.umeng.com
+
+# Crash reporting
+crashlytics.com
+firebasecrashlytics.googleapis.com
+sentry.io
+ingest.sentry.io
+sentry-cdn.com
+bugly.qq.com
+bugsnag.com
+instabug.com
+in.appcenter.ms
+errlog.umeng.com
+
+# Deep links (Branch, AppsFlyer OneLink, Adjust, Singular, Kochava)
+branch.io
+app.link
+test-app.link
+bnc.lt
+onelink.me
+adj.st
+go.link
+sng.link
+smart.link
+
+# DNS-over-HTTPS resolvers
+cloudflare-dns.com
+one.one.one.one
+dns.google
+dns.quad9.net
+doh.pub
+dns.alidns.com
+doh.360.cn
+doh.opendns.com
+dns.nextdns.io
+
+# Module source and speed test
+raw.githubusercontent.com
+objects.githubusercontent.com
+speed.cloudflare.com

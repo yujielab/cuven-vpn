@@ -152,3 +152,12 @@ type FlowObserver interface {
 type FlowSource interface {
 	SetFlowObserver(o FlowObserver)
 }
+
+// Resolver is the in-core resolver (DESIGN13 C4, D13-RESOLVE) as the shield hosts it: Intercept takes the device's
+// packets for the resolver's addresses, Divert the replies of the resolver's own client stack. The resolver decides
+// names through the shield's Decide and Listed, answers the device through the shield's device queue, and reaches its
+// upstream only through an interface core/mobile wires (I1).
+type Resolver interface {
+	Intercept(packet []byte) bool
+	Divert(packet []byte) bool
+}

@@ -1,0 +1,216 @@
+package trackerdata_test
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/exempt/names"
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
+)
+
+func TestBuiltinLoads(t *testing.T) {
+	c := trackerdata.Builtin()
+	t.Logf("built-in v%d: %d services, %d suffixes, %d never-block, %d cloak targets",
+		trackerdata.BuiltinVersion, len(c.Services), c.SuffixCount(), len(c.Allow), len(c.Cloak))
+	if len(c.Services) < 100 || c.SuffixCount() < 380 {
+		t.Errorf("built-in too small: %d services, %d suffixes", len(c.Services), c.SuffixCount())
+	}
+	// Ids are consecutive from 1 (append-only from here on).
+	for i, s := range c.Services {
+		if int(s.ID) != i+1 {
+			t.Fatalf("id %d at %d", s.ID, i)
+		}
+	}
+}
+
+// The policy bounds that need the public suffix list (DESIGN13 §6): every catalogue suffix, never-block entry and
+// cloak target is a real, registrable-or-deeper public name, not a public suffix, special-use name or multi-tenant
+// zone. core/modules' tracker-core kind applies the same check to updates.
+func TestBuiltinPolicy(t *testing.T) {
+	c := trackerdata.Builtin()
+	check := func(kind, name string) {
+		switch code := names.Check(name, true, nil); code {
+		case names.OK, names.ResolverHost, names.STUNHost, names.IPEcho:
+		case names.MultiTenant, names.PathTenant:
+			// A never-block entry may name one tenant host (raw.githubusercontent.com serves the module source); it
+			// only ever passes more. A blocking entry may not: it would block other customers.
+			if !strings.HasPrefix(kind, "never-block") {
+				t.Errorf("%s %s: %s", kind, name, code)
+			}
+		default:
+			t.Errorf("%s %s: %s", kind, name, code)
+		}
+	}
+	for _, s := range c.Services {
+		for _, suffix := range s.Suffixes {
+			check("suffix", suffix)
+		}
+	}
+	for _, name := range c.Allow {
+		check("never-block", name)
+	}
+	for _, name := range trackerdata.NeverBlock {
+		check("never-block floor", name)
+	}
+	for _, target := range c.Cloak {
+		check("cloak", target.Suffix)
+	}
+}
+
+func builtinFiles() map[string][]byte { return maps.Clone(trackerdata.BuiltinFiles()) }
+
+func editCatalog(t *testing.T, edit func(services []map[string]any) []map[string]any) map[string][]byte {
+	t.Helper()
+	files := builtinFiles()
+	var doc struct {
+		V        int              `json:"v"`
+		Services []map[string]any `json:"services"`
+	}
+	if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc.Services = edit(doc.Services)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[trackerdata.CatalogFile] = out
+	return files
+}
+
+func TestLoadRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files func() map[string][]byte
+		want  error
+	}{
+		{"must-block missing", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any {
+				for _, svc := range s {
+					var kept []any
+					for _, x := range svc["suffixes"].([]any) {
+						if x != "doubleclick.net" {
+							kept = append(kept, x)
+						}
+					}
+					svc["suffixes"] = kept
+				}
+				return s
+			})
+		}, trackerdata.ErrBounds},
+		{"never-block covered", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any {
+				s[0]["suffixes"] = append(s[0]["suffixes"].([]any), "githubusercontent.com")
+				return s
+			})
+		}, trackerdata.ErrBounds},
+		{"listed under never-block", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any {
+				s[0]["suffixes"] = append(s[0]["suffixes"].([]any), "metrics.apple.com")
+				return s
+			})
+		}, trackerdata.ErrBounds},
+		{"duplicate id", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any { s[1]["id"] = s[0]["id"]; return s })
+		}, trackerdata.ErrFormat},
+		{"unknown category", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any { s[0]["cat"] = "malware"; return s })
+		}, trackerdata.ErrFormat},
+		{"ack without lab evidence", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any { s[0]["ack"] = true; return s })
+		}, trackerdata.ErrBounds},
+		{"wildcard", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any {
+				s[0]["suffixes"] = append(s[0]["suffixes"].([]any), "*.evil.example")
+				return s
+			})
+		}, trackerdata.ErrFormat},
+		{"ip literal", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any {
+				s[0]["suffixes"] = append(s[0]["suffixes"].([]any), "10.1.2.3")
+				return s
+			})
+		}, trackerdata.ErrFormat},
+		{"unknown field", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any { s[0]["extra"] = 1; return s })
+		}, trackerdata.ErrFormat},
+		{"unknown file", func() map[string][]byte {
+			f := builtinFiles()
+			f["code.js"] = []byte("x")
+			return f
+		}, trackerdata.ErrFormat},
+		{"cloak under never-block", func() map[string][]byte {
+			f := builtinFiles()
+			f[trackerdata.CloakFile] = []byte(`{"v":1,"targets":[{"suffix":"x.apple.com","service":1,"evidence":"https://example.com"}]}`)
+			return f
+		}, trackerdata.ErrBounds},
+		{"too many suffixes for v1", func() map[string][]byte {
+			return editCatalog(t, func(s []map[string]any) []map[string]any {
+				var many []any
+				for i := range trackerdata.MaxSuffixesV1 {
+					many = append(many, "t"+strings.Repeat("x", i%7)+string(rune('a'+i%26))+"-"+itoa(i)+".tracker-test.com")
+				}
+				s[0]["suffixes"] = append(s[0]["suffixes"].([]any), many...)
+				return s
+			})
+		}, trackerdata.ErrBounds},
+	} {
+		if _, err := trackerdata.Load(tc.files(), 1); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b []byte
+	for ; i > 0; i /= 10 {
+		b = append([]byte{byte('0' + i%10)}, b...)
+	}
+	return string(b)
+}
+
+func TestChurn(t *testing.T) {
+	prev := trackerdata.Builtin()
+	if !trackerdata.Churn(prev, prev) {
+		t.Fatal("identical catalogues")
+	}
+	next, err := trackerdata.Load(editCatalog(t, func(s []map[string]any) []map[string]any {
+		for _, svc := range s[len(s)/2:] {
+			if len(svc["suffixes"].([]any)) > 1 {
+				svc["suffixes"] = svc["suffixes"].([]any)[:1]
+			}
+		}
+		return s
+	}), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trackerdata.Churn(prev, next) {
+		t.Error("an update dropping many suffixes passed the churn bound")
+	}
+}
+
+func FuzzCatalog(f *testing.F) {
+	f.Add(trackerdata.BuiltinFiles()[trackerdata.CatalogFile], []byte("a.example\n"))
+	f.Add([]byte(`{"v":1,"services":[{"id":1,"name":"x","cat":"ads","suffixes":["doubleclick.net"],"evidence":"https://e"}]}`), []byte(""))
+	f.Fuzz(func(t *testing.T, catalog, allow []byte) {
+		files := map[string][]byte{trackerdata.CatalogFile: catalog, trackerdata.AllowFile: allow}
+		c, err := trackerdata.Load(files, 2)
+		if err != nil {
+			return
+		}
+		for _, s := range c.Services {
+			for _, suffix := range s.Suffixes {
+				if !trackerdata.ValidName(suffix) {
+					t.Fatal("invalid suffix accepted")
+				}
+			}
+		}
+	})
+}

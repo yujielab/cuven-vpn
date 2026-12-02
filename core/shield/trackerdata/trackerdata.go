@@ -1,0 +1,404 @@
+// Package trackerdata holds the tracker catalogue of the shield (DESIGN13 C2, module tracker-core) and checks its
+// structural bounds. The built-in version is embedded; an update arrives as module files and passes the same Load.
+//
+// Load checks what can be checked without the network packages (TestShieldImports): syntax, sizes, ids, the
+// compiled floors and the overlap rules. The policy checks that need the public suffix list (no public suffix, no
+// special-use or multi-tenant name) run in core/modules' tracker-core kind and in this package's tests.
+package trackerdata
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// File names of the tracker-core module.
+const (
+	CatalogFile = "catalog.json"
+	AllowFile   = "allow.txt"
+	CloakFile   = "cloak.json"
+)
+
+// Files lists the module's files.
+var Files = []string{CatalogFile, AllowFile, CloakFile}
+
+// Bounds v1 (DESIGN13 §6) and v2 (D-17, accepted: KTX carries larger payloads).
+const (
+	MaxSuffixesV1 = 4096
+	MaxServicesV1 = 256
+	MaxCloakV1    = 256
+	MaxSuffixesV2 = 16384
+	MaxServicesV2 = 1024
+	MaxCloakV2    = 1024
+	MaxAllow      = 4096
+	// MinChurn: an update keeps at least this share (per mille) of the previous version's suffixes.
+	MinChurnPermille = 900
+	maxFileSize      = 1 << 20
+)
+
+// Category is a service's kind of collection.
+type Category uint8
+
+const (
+	Ads Category = 1 + iota
+	Analytics
+	Attribution
+	Fingerprint
+	// Cloaked counts hits on a site's own subdomain aliased to a vendor (C5); never a catalogue category.
+	Cloaked
+)
+
+// Categories in report order; the strings are the catalogue's and the report's codes.
+var categoryCodes = map[string]Category{"ads": Ads, "analytics": Analytics, "attribution": Attribution, "fingerprint": Fingerprint}
+
+// Code returns the category's code.
+func (c Category) Code() string {
+	switch c {
+	case Ads:
+		return "ads"
+	case Analytics:
+		return "analytics"
+	case Attribution:
+		return "attribution"
+	case Fingerprint:
+		return "fingerprint"
+	case Cloaked:
+		return "cloaked"
+	}
+	return ""
+}
+
+// Service is one catalogue entry.
+type Service struct {
+	ID       uint16   `json:"id"`
+	Name     string   `json:"name"`
+	Cat      string   `json:"cat"`
+	Suffixes []string `json:"suffixes"`
+	Evidence string   `json:"evidence"`
+	Breaks   string   `json:"breaks"`
+	Ack      bool     `json:"ack"`
+	// Category is Cat parsed.
+	Category Category `json:"-"`
+}
+
+// CloakTarget is a zone a vendor tells customers to alias their own subdomain to.
+type CloakTarget struct {
+	Suffix   string `json:"suffix"`
+	Service  uint16 `json:"service"`
+	Evidence string `json:"evidence"`
+}
+
+// Catalog is a loaded, checked tracker-core payload.
+type Catalog struct {
+	Services []Service
+	// Allow is the never-block list beyond the compiled floor.
+	Allow []string
+	Cloak []CloakTarget
+	// Bounds is the bounds version the catalogue was checked against.
+	Bounds int
+}
+
+// Service returns the entry with id, or nil.
+func (c *Catalog) Service(id uint16) *Service {
+	i, ok := slices.BinarySearchFunc(c.Services, id, func(s Service, id uint16) int { return int(s.ID) - int(id) })
+	if !ok {
+		return nil
+	}
+	return &c.Services[i]
+}
+
+// SuffixCount returns the number of catalogue suffixes.
+func (c *Catalog) SuffixCount() int {
+	n := 0
+	for _, s := range c.Services {
+		n += len(s.Suffixes)
+	}
+	return n
+}
+
+// MustBlock is the compiled must-block floor: a catalogue that does not list each of these names is refused, so a bad
+// update cannot silently empty the shield (DESIGN13 I4).
+var MustBlock = []string{
+	"doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com", "app-measurement.com",
+	"inapps.appsflyer.com", "app.adjust.com", "an.facebook.com", "gdt.qq.com", "hm.baidu.com", "ulogs.umeng.com",
+	"api.mixpanel.com", "api2.amplitude.com",
+}
+
+// NeverBlock is the compiled never-block floor: the hosts the app itself needs (the module source, the speed test,
+// the DNS-over-HTTPS presets) and those whose loss breaks sign-in, payment, push or the system. No catalogue may cover
+// one of them, and the shield passes them whatever the catalogue says (DESIGN13 I4, §5.4). The session adds its own
+// relay, DoH and module hosts at run time.
+var NeverBlock = []string{
+	"apple.com", "icloud.com", "icloud-content.com", "mzstatic.com", "apple-dns.net", "aaplimg.com", "cdn-apple.com",
+	"raw.githubusercontent.com", "speed.cloudflare.com",
+	"cloudflare-dns.com", "one.one.one.one", "dns.google", "dns.quad9.net", "doh.pub", "dns.alidns.com",
+	"accounts.google.com", "appleid.cdn-apple.com", "open.weixin.qq.com", "api.weixin.qq.com",
+	"mapi.alipay.com", "openapi.alipay.com",
+}
+
+// Errors are plain: a refused update keeps the built-in, and the reason is shown on the module card.
+var (
+	ErrFormat = errors.New("trackerdata: format")
+	ErrBounds = errors.New("trackerdata: bounds")
+)
+
+func formatf(f string, a ...any) error {
+	return fmt.Errorf("%w: "+f, append([]any{ErrFormat}, a...)...)
+}
+func boundsf(f string, a ...any) error {
+	return fmt.Errorf("%w: "+f, append([]any{ErrBounds}, a...)...)
+}
+
+// Load parses and checks the module files against bounds version 1 or 2.
+func Load(files map[string][]byte, bounds int) (*Catalog, error) {
+	maxSuffixes, maxServices, maxCloak := MaxSuffixesV1, MaxServicesV1, MaxCloakV1
+	switch bounds {
+	case 1:
+	case 2:
+		maxSuffixes, maxServices, maxCloak = MaxSuffixesV2, MaxServicesV2, MaxCloakV2
+	default:
+		return nil, boundsf("unknown bounds version %d", bounds)
+	}
+	for name, data := range files {
+		if !slices.Contains(Files, name) {
+			return nil, formatf("unknown file %q", name)
+		}
+		if len(data) > maxFileSize {
+			return nil, boundsf("%s too large", name)
+		}
+	}
+	c := &Catalog{Bounds: bounds}
+	if err := strictJSON(files[CatalogFile], &struct {
+		V        int        `json:"v"`
+		Services *[]Service `json:"services"`
+	}{Services: &c.Services}, CatalogFile); err != nil {
+		return nil, err
+	}
+	if len(c.Services) == 0 || len(c.Services) > maxServices {
+		return nil, boundsf("%d services", len(c.Services))
+	}
+	slices.SortFunc(c.Services, func(a, b Service) int { return int(a.ID) - int(b.ID) })
+	listed := map[string]uint16{}
+	for i := range c.Services {
+		s := &c.Services[i]
+		if s.ID == 0 || i > 0 && c.Services[i-1].ID == s.ID {
+			return nil, formatf("service id %d", s.ID)
+		}
+		if s.Name == "" || len(s.Name) > 64 || len(s.Breaks) > 256 || !strings.HasPrefix(s.Evidence, "https://") {
+			return nil, formatf("service %d: name, breaks or evidence", s.ID)
+		}
+		cat, ok := categoryCodes[s.Cat]
+		if !ok {
+			return nil, formatf("service %d: category %q", s.ID, s.Cat)
+		}
+		s.Category = cat
+		if s.Ack {
+			return nil, boundsf("service %d: ack needs lab evidence (bounds v2 and a lab id)", s.ID)
+		}
+		if len(s.Suffixes) == 0 {
+			return nil, formatf("service %d: no suffixes", s.ID)
+		}
+		for _, suffix := range s.Suffixes {
+			if !ValidName(suffix) {
+				return nil, formatf("service %d: suffix %q", s.ID, suffix)
+			}
+			if _, dup := listed[suffix]; dup {
+				return nil, formatf("suffix %q listed twice", suffix)
+			}
+			listed[suffix] = s.ID
+		}
+	}
+	if len(listed) > maxSuffixes {
+		return nil, boundsf("%d suffixes", len(listed))
+	}
+	for _, name := range MustBlock {
+		if _, ok := listed[name]; !ok {
+			return nil, boundsf("must-block %s missing", name)
+		}
+	}
+	allow, err := parseAllow(files[AllowFile])
+	if err != nil {
+		return nil, err
+	}
+	c.Allow = allow
+	for _, name := range append(slices.Clone(NeverBlock), allow...) {
+		for suffix := range Suffixes(name) {
+			if _, ok := listed[suffix]; ok {
+				return nil, boundsf("never-block %s is covered by a catalogue suffix", name)
+			}
+		}
+	}
+	never := map[string]bool{}
+	for _, name := range append(slices.Clone(NeverBlock), allow...) {
+		never[name] = true
+	}
+	for suffix := range listed {
+		for parent := range Suffixes(suffix) {
+			if never[parent] {
+				return nil, boundsf("catalogue suffix %s lies under never-block %s", suffix, parent)
+			}
+		}
+	}
+	if data := files[CloakFile]; data != nil {
+		if err := strictJSON(data, &struct {
+			V       int            `json:"v"`
+			Targets *[]CloakTarget `json:"targets"`
+		}{Targets: &c.Cloak}, CloakFile); err != nil {
+			return nil, err
+		}
+	}
+	if len(c.Cloak) > maxCloak {
+		return nil, boundsf("%d cloak targets", len(c.Cloak))
+	}
+	for _, t := range c.Cloak {
+		if !ValidName(t.Suffix) || c.Service(t.Service) == nil || !strings.HasPrefix(t.Evidence, "https://") {
+			return nil, formatf("cloak target %q", t.Suffix)
+		}
+		for parent := range Suffixes(t.Suffix) {
+			if never[parent] {
+				return nil, boundsf("cloak target %s lies under never-block %s", t.Suffix, parent)
+			}
+		}
+	}
+	return c, nil
+}
+
+func strictJSON(data []byte, v any, file string) error {
+	if data == nil {
+		return formatf("%s missing", file)
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return formatf("%s: %v", file, err)
+	}
+	if d.More() {
+		return formatf("%s: trailing data", file)
+	}
+	var probe struct {
+		V int `json:"v"`
+	}
+	if json.Unmarshal(data, &probe) != nil || probe.V != 1 {
+		return formatf("%s: version", file)
+	}
+	return nil
+}
+
+func parseAllow(data []byte) ([]string, error) {
+	if data == nil {
+		return nil, formatf("%s missing", AllowFile)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !ValidName(line) || seen[line] {
+			return nil, formatf("%s: entry %q", AllowFile, line)
+		}
+		seen[line] = true
+		out = append(out, line)
+	}
+	if len(out) > MaxAllow {
+		return nil, boundsf("%d never-block entries", len(out))
+	}
+	return out, nil
+}
+
+// ValidName reports whether name is a lowercase ASCII host name of at least two labels, as catalogue entries are:
+// labels of letters, digits, hyphens (not at either end) and underscores, at most 63 bytes, at most 253 in all, and
+// not all digits in the last label (no IP literal).
+func ValidName(name string) bool {
+	if len(name) == 0 || len(name) > 253 {
+		return false
+	}
+	labels := 0
+	last := ""
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+		labels++
+		last = label
+	}
+	if labels < 2 {
+		return false
+	}
+	return strings.Trim(last, "0123456789") != ""
+}
+
+// Suffixes yields name and each of its parent names of at least two labels, longest first.
+func Suffixes(name string) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for {
+			if !yield(name) {
+				return
+			}
+			dot := strings.IndexByte(name, '.')
+			if dot < 0 || strings.IndexByte(name[dot+1:], '.') < 0 {
+				return
+			}
+			name = name[dot+1:]
+		}
+	}
+}
+
+//go:embed data/catalog.json data/allow.txt data/cloak.json
+var builtinFS embed.FS
+
+// BuiltinVersion is the version of the embedded catalogue (the module's built-in version).
+const BuiltinVersion = 1
+
+// BuiltinFiles returns the embedded module files.
+func BuiltinFiles() map[string][]byte {
+	files := map[string][]byte{}
+	for _, name := range Files {
+		data, err := builtinFS.ReadFile("data/" + name)
+		if err != nil {
+			panic("trackerdata: built-in " + name + " missing")
+		}
+		files[name] = data
+	}
+	return files
+}
+
+// Builtin loads the embedded catalogue. It panics if the built-in fails its own bounds: a test proves it does not.
+func Builtin() *Catalog {
+	c, err := Load(BuiltinFiles(), 1)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
+// Churn reports whether next keeps at least MinChurnPermille of prev's suffixes (an update replaces, never empties).
+func Churn(prev, next *Catalog) bool {
+	have := map[string]bool{}
+	for _, s := range next.Services {
+		for _, suffix := range s.Suffixes {
+			have[suffix] = true
+		}
+	}
+	kept, total := 0, 0
+	for _, s := range prev.Services {
+		for _, suffix := range s.Suffixes {
+			total++
+			if have[suffix] {
+				kept++
+			}
+		}
+	}
+	return total == 0 || kept*1000 >= total*MinChurnPermille
+}

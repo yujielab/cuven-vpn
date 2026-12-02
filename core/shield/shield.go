@@ -1,0 +1,418 @@
+package shield
+
+import (
+	"encoding/binary"
+	"hash/maphash"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
+)
+
+// Config is how a tunnel session sets up its shield.
+type Config struct {
+	// Strict is 高安全模式: no pause, and only this session's 放行 (never the remembered list).
+	Strict bool
+	// DNSInPlace answers port-53 queries for listed names in place, as the server they were sent to (标准 only, v1
+	// mechanism A). Other DNS passes through.
+	DNSInPlace bool
+	// CNAME drops a port-53 answer passing through whose CNAME or HTTPS/SVCB alias chain reaches a listed or cloaking
+	// zone, and answers NODATA instead (C5 where the in-place layer serves).
+	CNAME bool
+	// SessionHosts are this session's own hosts (relay, DoH, module source, speed test): never blocked.
+	SessionHosts []string
+	// Catalog and Version: the tracker-core payload in force; nil means the built-in.
+	Catalog *trackerdata.Catalog
+	Version int
+}
+
+// Limits of the gates (DESIGN13 C3, §7.1).
+const (
+	deviceQueueSize = 256
+	blockedFlows    = 256
+	blockedMillis   = 10_000
+)
+
+// Shield is one tunnel session's privacy shield. It implements Hooks; core/mobile attaches it to the engine. Its
+// methods are safe for concurrent use. Nothing in it opens a socket, reads a file or logs (I1).
+type Shield struct {
+	set    atomic.Pointer[Set]
+	config Config
+	start  time.Time
+	clock  func() uint32 // milliseconds since start; replaced in tests
+	seed   maphash.Seed  // the session key of flow and name hashes (I8)
+	slots  nameSlots
+	report report
+
+	fault  atomic.Bool
+	closed atomic.Bool
+
+	// Control (C6): pause until (session millis), the remembered and the session's 放行 service ids.
+	pauseUntil atomic.Uint32
+	revision   atomic.Int64
+	allowed    [8192]atomic.Uint64 // bit per service id: 65,536 ids
+
+	mu       sync.Mutex // the slow paths below
+	tcp      tcpGate
+	quic     quicGate
+	blocked  flowRing
+	sketch   sketch
+	resolver atomic.Pointer[resolverSlot]
+
+	devMu  sync.Mutex
+	dev    [][]byte
+	ready  chan struct{}
+	signal func()
+}
+
+type resolverSlot struct{ r Resolver }
+
+// New starts a shield.
+func New(config Config) *Shield {
+	s := &Shield{config: config, start: time.Now(), seed: maphash.MakeSeed(), ready: make(chan struct{}, 1)}
+	s.clock = func() uint32 { return uint32(time.Since(s.start).Milliseconds()) }
+	catalog, version := config.Catalog, config.Version
+	if catalog == nil {
+		catalog, version = trackerdata.Builtin(), trackerdata.BuiltinVersion
+	}
+	s.set.Store(NewSet(catalog, version, config.SessionHosts))
+	s.tcp.init()
+	s.quic.init()
+	return s
+}
+
+// SetCatalog swaps in a new catalogue (a module update applied live); flows already decided keep their verdict.
+func (s *Shield) SetCatalog(c *trackerdata.Catalog, version int) {
+	s.set.Store(NewSet(c, version, s.config.SessionHosts))
+}
+
+func (s *Shield) now() uint32 { return s.clock() }
+
+// guard turns a panic on a slow path into the reported fault state (I2): the shield then passes everything.
+func (s *Shield) guard() {
+	if recover() != nil {
+		s.fault.Store(true)
+	}
+}
+
+// active reports whether the gates judge packets at all.
+func (s *Shield) active() bool { return !s.fault.Load() && !s.closed.Load() }
+
+// Decide is the one decision on a name (DESIGN13 I6), shared by the gates and the resolver: never-block floor and
+// this session's hosts → Allowed when also listed, else Passed; pause → Allowed; 放行 → Allowed; catalogue hit →
+// Blocked; anything else Passed. name must be normalized (lowercase, no trailing dot).
+func (s *Shield) Decide(name []byte) (Decision, uint16, trackerdata.Category) {
+	m := s.set.Load().lookup(name)
+	return s.decideMatch(m, false)
+}
+
+func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata.Category) {
+	hit := m.listed || cloak && m.cloak
+	switch {
+	case !hit:
+		return Passed, 0, 0
+	case m.never:
+		return Allowed, m.service, m.category
+	case !s.config.Strict && s.now() < s.pauseUntil.Load():
+		return Allowed, m.service, m.category
+	case s.isAllowed(m.service):
+		return Allowed, m.service, m.category
+	}
+	category := m.category
+	if !m.listed {
+		category = trackerdata.Cloaked
+	}
+	return Blocked, m.service, category
+}
+
+// Listed reports whether the catalogue lists name, whatever a pause or 放行 says: the 例外网络 carve-out (a listed
+// name is never exempt, DESIGN13 §5.1).
+func (s *Shield) Listed(name []byte) bool {
+	m := s.set.Load().lookup(name)
+	return m.listed && !m.never
+}
+
+func (s *Shield) isAllowed(id uint16) bool {
+	return id != 0 && s.allowed[id/64].Load()&(1<<(id%64)) != 0
+}
+
+// Control is the app's control message (DESIGN13 C6): {rev, pause, allowed, session, clear}.
+type Control struct {
+	Rev int64 `json:"rev"`
+	// Pause is seconds to pause (≤ 600); 0 ends a pause. Ignored in 高安全模式.
+	Pause int `json:"pause"`
+	// Allowed are the remembered 放行 service ids (ignored in 高安全模式); Session those of this connection only.
+	Allowed []uint16 `json:"allowed"`
+	Session []uint16 `json:"session"`
+	// Clear wipes the report and the session's hashed sets.
+	Clear bool `json:"clear"`
+}
+
+// MaxPauseSeconds caps a pause.
+const MaxPauseSeconds = 600
+
+// Apply applies a control message; a revision not above the last applied is ignored (higher rev wins). It reports
+// whether the message was applied.
+func (s *Shield) Apply(c Control) bool {
+	for {
+		last := s.revision.Load()
+		if c.Rev <= last {
+			return false
+		}
+		if s.revision.CompareAndSwap(last, c.Rev) {
+			break
+		}
+	}
+	if !s.config.Strict {
+		pause := min(max(c.Pause, 0), MaxPauseSeconds)
+		if pause == 0 {
+			s.pauseUntil.Store(0)
+		} else {
+			s.pauseUntil.Store(s.now() + uint32(pause)*1000)
+		}
+	}
+	for i := range s.allowed {
+		s.allowed[i].Store(0)
+	}
+	set := func(ids []uint16) {
+		for _, id := range ids {
+			s.allowed[id/64].Or(1 << (id % 64))
+		}
+	}
+	if !s.config.Strict {
+		set(c.Allowed)
+	}
+	set(c.Session)
+	if c.Clear {
+		s.Clear()
+	}
+	return true
+}
+
+// Clear wipes the report, the recent-block ring and the session's hashed sets (I8).
+func (s *Shield) Clear() {
+	s.report.clear()
+	s.mu.Lock()
+	s.blocked.clear()
+	s.sketch.clear()
+	s.mu.Unlock()
+}
+
+// Stats returns the report.
+func (s *Shield) Stats() Stats {
+	set := s.set.Load()
+	st := Stats{V: 1, State: "on", Strict: s.config.Strict, Version: set.Version, Services: set.services, Revision: s.revision.Load()}
+	now := s.now()
+	if until := s.pauseUntil.Load(); !s.config.Strict && now < until {
+		st.State, st.PauseSeconds = "paused", int((until-now+999)/1000)
+	}
+	if s.fault.Load() {
+		st.State = "fault"
+	}
+	s.report.stats(&st)
+	return st
+}
+
+// StatsJSON is Stats as JSON.
+func (s *Shield) StatsJSON() string { return marshal(s.Stats()) }
+
+// RecentJSON returns the recent-block ring (D-12) for the provider message: never for the 统计中转.
+func (s *Shield) RecentJSON() string { return marshal(s.report.recent(s.now())) }
+
+// Close stops the shield: everything passes, the session's sets and queue are wiped.
+func (s *Shield) Close() {
+	s.closed.Store(true)
+	s.Clear()
+	s.mu.Lock()
+	s.tcp.clear()
+	s.quic.clear()
+	s.mu.Unlock()
+	s.devMu.Lock()
+	s.dev = nil
+	s.devMu.Unlock()
+}
+
+// toDevice queues a packet the shield hands the device (a reset, an ICMP error, a DNS answer). A full queue drops it:
+// the device then times out instead of failing fast, never anything worse.
+func (s *Shield) toDevice(packet []byte) {
+	s.devMu.Lock()
+	if len(s.dev) < deviceQueueSize && !s.closed.Load() {
+		s.dev = append(s.dev, packet)
+	}
+	s.devMu.Unlock()
+	select {
+	case s.ready <- struct{}{}:
+	default:
+	}
+}
+
+// Ready is signalled when packets for the device are queued.
+func (s *Shield) Ready() <-chan struct{} { return s.ready }
+
+// DevicePackets drains the queue in the engine's batch format (each packet preceded by its 16-bit length), or returns
+// nil when it is empty.
+func (s *Shield) DevicePackets() []byte {
+	s.devMu.Lock()
+	queued := s.dev
+	s.dev = nil
+	s.devMu.Unlock()
+	if len(queued) == 0 {
+		return nil
+	}
+	size := 0
+	for _, p := range queued {
+		size += 2 + len(p)
+	}
+	batch := make([]byte, 0, size)
+	for _, p := range queued {
+		batch = binary.BigEndian.AppendUint16(batch, uint16(len(p)))
+		batch = append(batch, p...)
+		clear(p)
+	}
+	return batch
+}
+
+// flowHash is the session-keyed hash of a packet's flow, the same in both directions.
+func (s *Shield) flowHash(p *pkt) uint64 {
+	var h maphash.Hash
+	h.SetSeed(s.seed)
+	a, b := p.src(), p.dst()
+	pa, pb := p.sport, p.dport
+	if string(a) > string(b) || string(a) == string(b) && pa > pb {
+		a, b, pa, pb = b, a, pb, pa
+	}
+	h.Write(a)
+	h.Write(b)
+	var ports [5]byte
+	binary.BigEndian.PutUint16(ports[0:2], pa)
+	binary.BigEndian.PutUint16(ports[2:4], pb)
+	ports[4] = p.proto
+	h.Write(ports[:])
+	return h.Sum64()
+}
+
+// Intercept takes packets for the resolver's addresses when a resolver is attached (D13-RESOLVE).
+func (s *Shield) Intercept(packet []byte) bool {
+	if slot := s.resolver.Load(); slot != nil {
+		return slot.r.Intercept(packet)
+	}
+	return false
+}
+
+// Divert takes the replies of the resolver's own client stack.
+func (s *Shield) Divert(packet []byte) bool {
+	if slot := s.resolver.Load(); slot != nil {
+		return slot.r.Divert(packet)
+	}
+	return false
+}
+
+// SetResolver attaches the in-core resolver (nil detaches it).
+func (s *Shield) SetResolver(r Resolver) {
+	if r == nil {
+		s.resolver.Store(nil)
+		return
+	}
+	s.resolver.Store(&resolverSlot{r: r})
+}
+
+// Outbound judges a device packet the policy allowed (Hooks).
+func (s *Shield) Outbound(packet []byte) Verdict {
+	if !s.active() {
+		return Forward
+	}
+	var p pkt
+	if !parse(packet, &p) {
+		return Forward
+	}
+	if s.sketch.on.Load() {
+		s.sketchCount(&p, true)
+	}
+	switch p.proto {
+	case protoTCP:
+		return s.outTCP(&p)
+	case protoUDP:
+		return s.outUDP(&p)
+	}
+	return Forward
+}
+
+// Inbound judges a packet for the device (Hooks): CNAME checks on answers still passing through the tunnel.
+func (s *Shield) Inbound(packet []byte) Verdict {
+	if !s.active() {
+		return Forward
+	}
+	var p pkt
+	if !parse(packet, &p) {
+		return Forward
+	}
+	if s.sketch.on.Load() {
+		s.sketchCount(&p, false)
+	}
+	if p.proto == protoUDP && p.sport == 53 && s.config.CNAME {
+		return s.inDNS(&p)
+	}
+	return Forward
+}
+
+var _ Hooks = (*Shield)(nil)
+
+// DecideName is Decide for a name the caller holds as a string (the exemption layer parses DNS with x/net): the name
+// is copied into a slot, normalized and decided there, and the slot zeroed.
+func (s *Shield) DecideName(name string) (Decision, uint16, trackerdata.Category) {
+	slot, i := s.slots.get()
+	if slot == nil || len(name) > MaxName {
+		if slot != nil {
+			s.slots.put(i, 0)
+		}
+		return Passed, 0, 0
+	}
+	defer s.slots.put(i, MaxName)
+	n := normalize(slot[:copy(slot[:], name)])
+	if n == 0 {
+		return Passed, 0, 0
+	}
+	return s.Decide(slot[:n])
+}
+
+// ListedName is Listed for a string name.
+func (s *Shield) ListedName(name string) bool {
+	slot, i := s.slots.get()
+	if slot == nil || len(name) > MaxName {
+		if slot != nil {
+			s.slots.put(i, 0)
+		}
+		// No slot: say listed, so the name is not exempt (the safe direction: it stays in the tunnel).
+		return true
+	}
+	defer s.slots.put(i, MaxName)
+	n := normalize(slot[:copy(slot[:], name)])
+	return n != 0 && s.Listed(slot[:n])
+}
+
+// The catalogue in force for new shields: the active tracker-core module (core/modules' kind sets it), else nil for
+// the built-in.
+var current atomic.Pointer[catalogVersion]
+
+type catalogVersion struct {
+	c       *trackerdata.Catalog
+	version int
+}
+
+// UseCatalog sets the catalogue new shields start with; nil returns to the built-in.
+func UseCatalog(c *trackerdata.Catalog, version int) {
+	if c == nil {
+		current.Store(nil)
+		return
+	}
+	current.Store(&catalogVersion{c, version})
+}
+
+// CurrentCatalog returns the catalogue UseCatalog set, or nil and 0 for the built-in.
+func CurrentCatalog() (*trackerdata.Catalog, int) {
+	if cv := current.Load(); cv != nil {
+		return cv.c, cv.version
+	}
+	return nil, 0
+}
