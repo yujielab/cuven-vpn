@@ -37,6 +37,8 @@ final class VPNController: ObservableObject {
     @Published var highSecurity = false
     @Published var smartMode = false
     @Published var experimentalShaping = false
+    /// 实验性功能 without a field of their own (VPNProfile.experiments).
+    @Published var experiments: Set<String> = []
     /// 流量混淆 in the draft. Saving follows the other switches: edited while disconnected, or
     /// saved and applied by restarting an always-on tunnel.
     @Published var obfuscationLevel = ObfuscationLevel.balanced
@@ -378,12 +380,16 @@ final class VPNController: ObservableObject {
         }
         switch next {
         case .connected:
+            if previous != next { ComparisonRecorder.shared.connected() }
             connectionRequested = true
             error = nil
             queryActiveTransport()
             Task { await self.resendNotificationPreferencesIfNeeded() }
             Task { await self.resendExemptionsIfNeeded() }
         case .disconnected, .invalid:
+            if previous != next {
+                ComparisonRecorder.shared.ended(requestedByApp: appStopRequestedAt != nil || applyingSettings)
+            }
             // No running extension holds what the app sent any more.
             extensionPreferencesRevision = 0
             extensionExemptionsRevision = 0
@@ -786,9 +792,12 @@ final class VPNController: ObservableObject {
     /// Starts the tunnel and shows it as connecting until iOS reports its status.
     private func startTunnel(_ manager: NETunnelProviderManager) throws {
         // Starts the app makes itself report their failures in the app, not as notifications.
-        try manager.connection.startVPNTunnel(
-            options: [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
-        )
+        var options: [String: NSObject] = [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
+        // 对比测试: arm B turns its feature on for this connection only.
+        if let experiments = ComparisonRecorder.shared.experimentsForAppStart() {
+            options[TunnelConfiguration.experimentsKey] = experiments as NSString
+        }
+        try manager.connection.startVPNTunnel(options: options)
         connectionRequested = true
         let observed = manager.connection.status
         if observed == .invalid || observed == .disconnected {
@@ -1198,7 +1207,8 @@ final class VPNController: ObservableObject {
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
             smartMode: smartMode, certificatePin: server.certificatePin,
             experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn,
-            obfuscationLevel: obfuscationLevel, transportPreference: transportPreference
+            obfuscationLevel: obfuscationLevel, transportPreference: transportPreference,
+            experiments: Array(experiments)
         )
     }
 
@@ -1221,6 +1231,7 @@ final class VPNController: ObservableObject {
         highSecurity = false
         smartMode = server?.transport == .cuvenWG && server?.https3 == true
         experimentalShaping = false
+        experiments = []
         obfuscationLevel = .balanced
         transportPreference = .auto
         dnsPreset = .cloudflare
@@ -1241,6 +1252,7 @@ final class VPNController: ObservableObject {
         highSecurity = profile.highSecurity
         smartMode = profile.smartMode
         experimentalShaping = profile.experimentalShaping
+        experiments = Set(profile.experiments)
         obfuscationLevel = profile.obfuscationLevel
         transportPreference = profile.transportPreference
         let preset = DNSPreset(profile: profile)

@@ -1,0 +1,249 @@
+import XCTest
+@testable import Cuven
+
+/// 实验性功能 and 对比测试 (ROADMAP16 decision 30, §4): the catalogue's decoding and rules, the
+/// A/B run's arm alternation and table, the start option and the saved list.
+final class ExperimentalTests: XCTestCase {
+    // MARK: Catalogue
+
+    /// The core's JSON for 报文大小整形, as core/mobile/experimental.go writes it.
+    private static let shapingJSON = """
+    {"id":"shaping","title":"报文大小整形","detail":"神经网络决定填充大小；模型无法加载时连接失败",\
+    "info":"由小型神经网络选择每个报文填充后的大小。","memory":"不保留任何数据。","section":"连接",\
+    "requires":["cuven","smart"],"relayBit":-1,"failsClosed":true,"comparable":false,"profile":true}
+    """
+
+    private static func feature(_ id: String, section: String = "连接", requires: [String] = [],
+                                relayBit: Int = -1, failsClosed: Bool = false, comparable: Bool = true,
+                                profile: Bool = false) -> ExperimentalFeature {
+        let json = """
+        {"id":"\(id)","title":"\(id) 标题","detail":"一行","info":"说明。","memory":"内存里保留计数。",\
+        "section":"\(section)","requires":[\(requires.map { "\"\($0)\"" }.joined(separator: ","))],\
+        "relayBit":\(relayBit),"failsClosed":\(failsClosed),"comparable":\(comparable),"profile":\(profile)}
+        """
+        return ExperimentalCatalog.decode("[\(json)]")[0]
+    }
+
+    func testDecodesTheCoreCatalogue() {
+        let features = ExperimentalCatalog.decode("[\(Self.shapingJSON)]")
+        XCTAssertEqual(features.count, 1)
+        let shaping = features[0]
+        XCTAssertEqual(shaping.id, "shaping")
+        XCTAssertEqual(shaping.requires, ["cuven", "smart"])
+        XCTAssertTrue(shaping.failsClosed)
+        XCTAssertTrue(shaping.profile)
+        XCTAssertFalse(shaping.needsRelay)
+        XCTAssertTrue(shaping.infoText.hasSuffix("\n\n不保留任何数据。"), "the ⓘ ends with what stays in memory")
+    }
+
+    func testMalformedCatalogueListsNothing() {
+        XCTAssertEqual(ExperimentalCatalog.decode("not json"), [])
+        XCTAssertEqual(ExperimentalCatalog.decode(#"[{"id":"x"}]"#), [], "a feature without its texts is not shown")
+        XCTAssertEqual(ExperimentalCatalog.sections([]), [])
+    }
+
+    func testRelayFeatureSaysItNeedsTheServer() {
+        let hop = Self.feature("hop", relayBit: 7)
+        XCTAssertTrue(hop.needsRelay)
+        XCTAssertTrue(hop.infoText.contains("需要服务器支持"))
+    }
+
+    func testSectionsKeepOrderAndPutUnknownLast() {
+        let features = [
+            Self.feature("d1", section: "诊断"), Self.feature("n1", section: "新分组"),
+            Self.feature("c1", section: "连接"), Self.feature("p1", section: "隐私"), Self.feature("c2", section: "连接"),
+        ]
+        let sections = ExperimentalCatalog.sections(features)
+        XCTAssertEqual(sections.map(\.title), ["连接", "隐私", "诊断", "新分组"])
+        XCTAssertEqual(sections[0].features.map(\.id), ["c1", "c2"])
+    }
+
+    func testUnavailableReason() {
+        let shaping = Self.feature("s", requires: ["cuven", "smart"])
+        typealias C = ExperimentalCatalog.Configuration
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(shaping, in: C(transport: .cuvenWG, smartMode: true)))
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(shaping, in: C(transport: .hy2, smartMode: false)),
+                       "需要 Cuven Solomon 和智能模式。")
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(shaping, in: C(transport: .cuvenWG, smartMode: false)),
+                       "需要智能模式。")
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(shaping, in: C(transport: nil, smartMode: true)),
+                       "需要 Cuven Solomon。")
+        let newer = Self.feature("n", requires: ["ipv6"])
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(newer, in: C(transport: .cuvenWG, smartMode: true)),
+                       "需要更新应用。", "a requirement this app cannot check keeps the feature off")
+    }
+
+    func testComparableFeatures() {
+        typealias C = ExperimentalCatalog.Configuration
+        let saved = C(transport: .cuvenWG, smartMode: false)
+        let features = [
+            Self.feature("ok"),
+            Self.feature("strict", failsClosed: true),
+            Self.feature("plain", comparable: false),
+            Self.feature("needs-smart", requires: ["smart"]),
+            Self.feature("already-on"),
+        ]
+        XCTAssertEqual(ExperimentalCatalog.comparable(features, saved: saved, savedOn: ["already-on"]).map(\.id), ["ok"])
+        XCTAssertEqual(ExperimentalCatalog.comparable(features, saved: nil, savedOn: []), [], "nothing before a save")
+    }
+
+    // MARK: Run
+
+    private let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    func testArmsAlternateAtMostOncePerTenMinutes() {
+        var run = ComparisonRun(feature: Self.feature("f"))
+        XCTAssertEqual(run.start(at: t0, day: 1), .a)
+        run.end(at: t0 + 5, requestedByApp: true)
+        XCTAssertEqual(run.start(at: t0 + 599, day: 1), .a, "within 10 minutes the arm stays")
+        run.end(at: t0 + 600, requestedByApp: true)
+        XCTAssertEqual(run.start(at: t0 + 600, day: 1), .b)
+        run.end(at: t0 + 601, requestedByApp: true)
+        XCTAssertEqual(run.start(at: t0 + 1200, day: 2), .a)
+        XCTAssertEqual(run.tally(.a).periods, 2)
+        XCTAssertEqual(run.tally(.b).periods, 1)
+        XCTAssertEqual(run.tally(.a).days, [1, 2])
+    }
+
+    func testOutcomesOfAConnection() {
+        var run = ComparisonRun(feature: Self.feature("f"))
+        // Comes up after 1.2 s, sees 2 then 1 TCP switches, the app stops it.
+        _ = run.start(at: t0, day: 1)
+        run.observe(switches: 5) // before it is up: ignored
+        run.connected(at: t0 + 1.2)
+        run.connected(at: t0 + 9) // a repeated status: ignored
+        run.observe(switches: 2)
+        run.observe(switches: 1)
+        run.observe(relayMbps: 40)
+        run.end(at: t0 + 30, requestedByApp: true)
+        // Never comes up.
+        _ = run.start(at: t0 + 40, day: 1)
+        run.end(at: t0 + 50, requestedByApp: false)
+        // Comes up and is lost.
+        _ = run.start(at: t0 + 60, day: 1)
+        run.connected(at: t0 + 60.8)
+        run.observe(relayMbps: 60)
+        run.end(at: t0 + 90, requestedByApp: false)
+        // Started, then cancelled by the app before it came up: not counted.
+        _ = run.start(at: t0 + 100, day: 1)
+        run.end(at: t0 + 101, requestedByApp: true)
+
+        let a = run.tally(.a)
+        XCTAssertEqual(a.connections, 3)
+        XCTAssertEqual(a.failures, 1)
+        XCTAssertEqual(a.drops, 1)
+        XCTAssertEqual(a.handshakeMillis, [1200, 800])
+        XCTAssertEqual(a.medianHandshakeMillis, 1000)
+        XCTAssertEqual(a.tcpSwitches, 2)
+        XCTAssertEqual(a.medianRelayMbps, 50)
+        XCTAssertNil(run.pending)
+        XCTAssertEqual(run.tally(.b), ComparisonTally())
+    }
+
+    func testAnUnendedConnectionIsClosedByTheNextStart() {
+        var run = ComparisonRun(feature: Self.feature("f"))
+        _ = run.start(at: t0, day: 1)
+        _ = run.start(at: t0 + 10, day: 1)
+        XCTAssertEqual(run.tally(.a).connections, 2)
+        XCTAssertEqual(run.tally(.a).failures, 1)
+    }
+
+    func testSamplesAreCapped() {
+        var tally = ComparisonTally()
+        for i in 0..<(ComparisonTally.sampleLimit + 10) {
+            tally.append(handshake: i)
+            tally.append(relayMbps: Double(i))
+        }
+        tally.append(relayMbps: .nan)
+        XCTAssertEqual(tally.handshakeMillis.count, ComparisonTally.sampleLimit)
+        XCTAssertEqual(tally.handshakeMillis.first, 10, "the newest are kept")
+        XCTAssertEqual(tally.relayMbps.count, ComparisonTally.sampleLimit)
+    }
+
+    func testCompletionNeedsSixPeriodsPerArmOnTwoDays() {
+        var run = ComparisonRun(feature: Self.feature("f"))
+        XCTAssertEqual(run.remainingText, "还需 A 6 轮、B 6 轮，在至少 2 天里进行")
+        var time = t0
+        for period in 0..<12 {
+            _ = run.start(at: time, day: period < 6 ? 1 : 2)
+            run.end(at: time + 1, requestedByApp: true)
+            time += 600
+        }
+        XCTAssertEqual(run.tally(.a).periods, 6)
+        XCTAssertEqual(run.tally(.b).periods, 6)
+        XCTAssertTrue(run.isComplete)
+        XCTAssertNil(run.remainingText)
+
+        var oneDay = ComparisonRun(feature: Self.feature("f"))
+        time = t0
+        for _ in 0..<12 {
+            _ = oneDay.start(at: time, day: 1)
+            time += 600
+        }
+        XCTAssertFalse(oneDay.isComplete)
+        XCTAssertEqual(oneDay.remainingText, "还需在至少 2 天里进行")
+    }
+
+    func testReportHoldsOnlyCountsAndDurations() {
+        var run = ComparisonRun(feature: Self.feature("hop"))
+        _ = run.start(at: t0, day: 1)
+        run.connected(at: t0 + 0.5)
+        let report = run.report(appVersion: "1.2 (34)")
+        XCTAssertTrue(report.hasPrefix("Cuven Solomon 对比测试\n功能：hop 标题（hop）\n应用：1.2 (34)\n"))
+        XCTAssertTrue(report.contains("握手中位数\t500 ms\t—"))
+        XCTAssertEqual(report.split(separator: "\n").count, 5 + run.rows.count)
+        XCTAssertEqual(run.rows.map(\.title), ["轮次", "连接", "失败", "中断", "握手中位数", "TCP 切换", "中转测速中位数", "天数"])
+    }
+
+    func testDayNumbersAreConsecutiveAcrossDaylightSaving() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/London")!
+        // 2026-03-29: clocks go forward.
+        let before = calendar.date(from: DateComponents(year: 2026, month: 3, day: 28, hour: 12))!
+        let after = calendar.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: 12))!
+        XCTAssertEqual(ComparisonRun.day(of: after, calendar: calendar) - ComparisonRun.day(of: before, calendar: calendar), 1)
+    }
+
+    // MARK: Start option and saved list
+
+    func testStartOptionIDs() {
+        XCTAssertEqual(ExperimentalStart.ids(fromOption: "hop, rot,hop,,bad id,ünicode,x-1"), ["hop", "rot", "x-1"])
+        XCTAssertEqual(ExperimentalStart.ids(fromOption: ""), [])
+        XCTAssertEqual(ExperimentalStart.ids(fromOption: nil), [])
+        XCTAssertEqual(ExperimentalStart.ids(fromOption: 7), [])
+        XCTAssertEqual(ExperimentalStart.ids(fromOption: String(repeating: "a,", count: 300)), [], "too long")
+        XCTAssertEqual(ExperimentalStart.coreArgument(saved: ["rot"], option: "hop,rot"), "rot,hop")
+        XCTAssertEqual(ExperimentalStart.coreArgument(saved: [], option: nil), "")
+    }
+
+    func testProfileKeepsAValidSortedList() throws {
+        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["rot", "hop", "rot", "bad id", ""])
+        XCTAssertEqual(profile.experiments, ["hop", "rot"])
+        let decoded = try VPNProfile.decode(JSONEncoder().encode(profile))
+        XCTAssertEqual(decoded.experiments, ["hop", "rot"])
+        XCTAssertEqual(decoded, profile)
+        XCTAssertEqual(try profile.withAlwaysOn(true).experiments, ["hop", "rot"])
+        let many = (0..<50).map { "f\($0)" }
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.1", experiments: many).experiments.count, VPNProfile.maxExperiments)
+    }
+
+    func testOldProfilesLoadWithoutExperiments() throws {
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(VPNProfile(host: "203.0.113.1", experiments: ["hop"]))
+        ) as? [String: Any])
+        fields.removeValue(forKey: "experiments")
+        XCTAssertEqual(try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields)).experiments, [])
+        fields["experiments"] = "not a list"
+        XCTAssertEqual(try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields)).experiments, [],
+                       "a malformed list never makes the profile unreadable")
+    }
+
+    func testSettingsChangesCountExperiments() throws {
+        let saved = try SettingsValues(profile: VPNProfile(host: "203.0.113.1", experiments: ["hop"]))
+        var draft = saved
+        draft.experiments = ["rot"]
+        XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: saved, draftDiffers: true), [.experiments])
+        XCTAssertEqual(SettingsChanges.experimentIDs(draft: draft, saved: saved, draftDiffers: true), ["hop", "rot"])
+        XCTAssertEqual(SettingsChanges.experimentIDs(draft: draft, saved: nil, draftDiffers: true), [])
+    }
+}
