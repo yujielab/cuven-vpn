@@ -1,0 +1,622 @@
+package modules
+
+import (
+	"bytes"
+	"compress/flate"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"math/rand/v2"
+	"strings"
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/exempt/names"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+// withGuardBase registers the built-in exemption-guard lists as a delta base for one test.
+func withGuardBase(t *testing.T) {
+	t.Helper()
+	base := guardFiles(t, nil)
+	registerDeltaBase(ExemptionGuard, func() map[string][]byte { return base })
+	t.Cleanup(func() {
+		deltaBasesMu.Lock()
+		delete(deltaBases, ExemptionGuard)
+		deltaBasesMu.Unlock()
+	})
+}
+
+func TestDeltaRoundTrip(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	random := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(rng.Uint32())
+		}
+		return b
+	}
+	base := random(100_000)
+	cases := map[string][]byte{
+		"same":     bytes.Clone(base),
+		"empty":    {},
+		"fresh":    random(5000),
+		"insert":   append(append(bytes.Clone(base[:40_000]), random(37)...), base[40_000:]...),
+		"delete":   append(bytes.Clone(base[:10_000]), base[10_500:]...),
+		"move":     append(bytes.Clone(base[60_000:]), base[:60_000]...),
+		"tail":     append(bytes.Clone(base), random(3)...),
+		"tiny":     base[:5],
+		"repeated": bytes.Repeat(base[:16], 1000),
+	}
+	for name, target := range cases {
+		delta := MakeDelta(base, target)
+		got, err := ApplyDelta(base, delta, MaxDeltaOutput)
+		if err != nil || !bytes.Equal(got, target) {
+			t.Fatalf("%s: round trip failed: %v", name, err)
+		}
+		if len(delta) > len(target)+100 {
+			t.Fatalf("%s: delta %d bytes for a %d-byte target", name, len(delta), len(target))
+		}
+	}
+	// Small edits cost a few bytes.
+	if d := MakeDelta(base, cases["insert"]); len(d) > 200 {
+		t.Fatalf("an insertion of 37 bytes costs %d", len(d))
+	}
+	// Another base, a smaller output cap, a changed byte: refused.
+	delta := MakeDelta(base, cases["insert"])
+	if _, err := ApplyDelta(random(10), delta, MaxDeltaOutput); err == nil {
+		t.Fatal("applied to another base")
+	}
+	if _, err := ApplyDelta(base, delta, 1000); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("output cap: %v", err)
+	}
+	bad := bytes.Clone(delta)
+	bad[len(bad)-1] ^= 1
+	if _, err := ApplyDelta(base, bad, MaxDeltaOutput); err == nil {
+		t.Fatal("a changed literal passed the result digest")
+	}
+}
+
+func TestDeltaRefusesBadRanges(t *testing.T) {
+	base := []byte("0123456789abcdef0123456789abcdef")
+	header := func(size uint64, target []byte) *bytes.Buffer {
+		var b bytes.Buffer
+		b.WriteString(deltaMagic)
+		bs, ts := sha256.Sum256(base), sha256.Sum256(target)
+		b.Write(bs[:])
+		writeUvarint(&b, size)
+		b.Write(ts[:])
+		return &b
+	}
+	// A copy past the end of base.
+	b := header(4, []byte("efgh"))
+	b.WriteByte(opCopy)
+	writeUvarint(b, 30)
+	writeUvarint(b, 4)
+	if _, err := ApplyDelta(base, b.Bytes(), MaxDeltaOutput); err == nil {
+		t.Fatal("copy past the end")
+	}
+	// An offset that overflows.
+	b = header(4, base[:4])
+	b.WriteByte(opCopy)
+	writeUvarint(b, ^uint64(0))
+	writeUvarint(b, 4)
+	if _, err := ApplyDelta(base, b.Bytes(), MaxDeltaOutput); err == nil {
+		t.Fatal("overflowing offset")
+	}
+	// More operations than the cap, each of one byte.
+	target := bytes.Repeat([]byte{'0'}, MaxDeltaOps+1)
+	b = header(uint64(len(target)), target)
+	for range MaxDeltaOps + 1 {
+		b.WriteByte(opCopy)
+		writeUvarint(b, 0)
+		writeUvarint(b, 1)
+	}
+	if _, err := ApplyDelta(base, b.Bytes(), MaxDeltaOutput); err == nil {
+		t.Fatal("operation cap")
+	}
+	// A short result.
+	b = header(8, base[:8])
+	b.WriteByte(opCopy)
+	writeUvarint(b, 0)
+	writeUvarint(b, 4)
+	if _, err := ApplyDelta(base, b.Bytes(), MaxDeltaOutput); err == nil {
+		t.Fatal("short result")
+	}
+}
+
+func TestPackageDelta(t *testing.T) {
+	withGuardBase(t)
+	pub := newPublisher(t)
+	container := pub.add(ExemptionGuard, 2, guardFiles(t, func(l *names.Lists) { l.Resolvers = append(l.Resolvers, testResolver) }), nil)
+	delta, err := MakePackageDelta(container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delta) > 1024 || len(delta)*4 > len(container) {
+		t.Fatalf("delta of one added entry: %d bytes for a %d-byte package", len(delta), len(container))
+	}
+	id, got, err := ApplyPackageDelta(delta)
+	if err != nil || id != ExemptionGuard || !bytes.Equal(got, container) {
+		t.Fatalf("delta digest equality: %v", err)
+	}
+	// A module without a base, and a package not in the stable layout, have no delta.
+	if _, err := MakePackageDelta(pub.add(Throttle, 2, throttleFiles(t, nil), nil)); err == nil {
+		t.Fatal("throttle has no delta base")
+	}
+	relaid := bytes.Replace(container, []byte("\n  "), []byte("\n   "), 1)
+	if _, err := ParsePackage(relaid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MakePackageDelta(relaid); !errors.Is(err, errNotCanonical) {
+		t.Fatalf("a package in another layout: %v", err)
+	}
+	// A base that changed (another built-in) refuses the delta.
+	registerDeltaBase(ExemptionGuard, func() map[string][]byte {
+		return guardFiles(t, func(l *names.Lists) { l.STUN = append(l.STUN, "stun.example.org") })
+	})
+	if _, _, err := ApplyPackageDelta(delta); err == nil {
+		t.Fatal("applied against another base")
+	}
+}
+
+// importAll imports blob into a fresh extension registry trusting pub.
+func importAll(t *testing.T, pub *publisher, blob []byte) (*Registry, error) {
+	t.Helper()
+	extension, err := Open(Options{Keys: pub.keys(), Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return extension, extension.Import(blob)
+}
+
+func TestExportV2Import(t *testing.T) {
+	resetConsumers(t)
+	withGuardBase(t)
+	pub, app := fourModules(t, false)
+	v1, err := app.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	container, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsContainerV2(container) || len(container)*3 > len(v1) {
+		t.Fatalf("container %d bytes, v1 blob %d", len(container), len(v1))
+	}
+	// The guard travels as a delta, the throttle parameters in raw form.
+	if form, _, _, _ := smallestForm(pub.packages[packageName(ExemptionGuard, 2)]); form != formDelta {
+		t.Fatalf("guard form %d", form)
+	}
+	if form, _, _, _ := smallestForm(pub.packages[packageName(Throttle, 2)]); form != formRaw {
+		t.Fatalf("throttle form %d", form)
+	}
+	extension, err := importAll(t, pub, container)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	want := map[string]string{Shaper: StatusActive, DomainRisk: StatusBuiltin, ExemptionGuard: StatusActive, Throttle: StatusActive}
+	for _, entry := range extension.List()[:4] {
+		if entry.Status != want[entry.ID] || entry.Reason != "" {
+			t.Fatalf("imported %+v", entry)
+		}
+	}
+	if names.Check(testResolver, true, nil) != names.ResolverHost || wg.CurrentThrottleParams().TrialGain != 2 {
+		t.Fatal("the imported modules are not in effect")
+	}
+	// The extension exports the same container again, and the same v1 blob: both forms carry the signed bytes.
+	if again, err := extension.ExportV2(); err != nil || !bytes.Equal(again, container) {
+		t.Fatalf("re-export differs: %v", err)
+	}
+	if again, err := extension.Export(); err != nil || !bytes.Equal(again, v1) {
+		t.Fatalf("v1 re-export differs: %v", err)
+	}
+	// v1 blobs still import.
+	if _, err := importAll(t, pub, v1); err != nil {
+		t.Fatalf("v1 import: %v", err)
+	}
+	// An untrusted key refuses everything; the modules fall back.
+	stranger, _ := Open(Options{Keys: newPublisher(t).keys()})
+	if err := stranger.Import(container); err == nil {
+		t.Fatal("a stranger's registry accepted the container")
+	}
+}
+
+// rewriteBody inflates a container, lets edit change the body, and deflates it again.
+func rewriteBody(t *testing.T, container []byte, edit func([]byte) []byte) []byte {
+	t.Helper()
+	packages, err := decodeContainerV2(container)
+	if err != nil || len(packages) == 0 {
+		t.Fatal(err)
+	}
+	full := new(bytes.Buffer)
+	full.ReadFrom(flate.NewReader(bytes.NewReader(container[containerHeader:])))
+	body := edit(full.Bytes())
+	out := bytes.Clone(container[:containerHeader])
+	binary.BigEndian.PutUint32(out[containerHeader-4:], uint32(len(body)))
+	var buf bytes.Buffer
+	w, _ := flate.NewWriter(&buf, flate.BestSpeed)
+	w.Write(body)
+	w.Close()
+	return append(out, buf.Bytes()...)
+}
+
+func TestImportV2Refusals(t *testing.T) {
+	resetConsumers(t)
+	withGuardBase(t)
+	pub, app := fourModules(t, false)
+	container, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A changed byte of the throttle parameters (inside its raw form): only throttle falls back, with reason hash.
+	changed := rewriteBody(t, container, func(body []byte) []byte {
+		return bytes.Replace(body, []byte(`"trialGain": 2`), []byte(`"trialGain": 3`), 1)
+	})
+	if bytes.Equal(changed, container) {
+		t.Fatal("the edit did not apply")
+	}
+	extension, err := importAll(t, pub, changed)
+	if err == nil {
+		t.Fatal("a changed package was accepted")
+	}
+	list := extension.List()
+	if list[3].Status != StatusFallback || list[3].Reason != ErrHash.Code || list[0].Status != StatusActive || list[2].Status != StatusActive {
+		t.Fatalf("after a changed package: %+v / %+v", list[3], list[0])
+	}
+	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
+		t.Fatal("a refused throttle module is in effect")
+	}
+	// A delta whose base no longer matches: the guard falls back, the others stay.
+	registerDeltaBase(ExemptionGuard, func() map[string][]byte {
+		return guardFiles(t, func(l *names.Lists) { l.STUN = append(l.STUN, "stun.example.org") })
+	})
+	extension, err = importAll(t, pub, container)
+	if err == nil || extension.List()[2].Status != StatusFallback || extension.List()[0].Status != StatusActive {
+		t.Fatalf("a delta against another base: %v %+v", err, extension.List()[2])
+	}
+	withGuardBase(t)
+
+	// Truncated, extended or garbled containers: every extension module falls back with reason transfer.
+	for name, bad := range map[string][]byte{
+		"truncated": container[:len(container)-10],
+		"trailing":  append(bytes.Clone(container), 0),
+		"header":    container[:containerHeader-1],
+		"flags":     append(append([]byte(ContainerV2Magic), 1), container[len(ContainerV2Magic)+1:]...),
+		"body":      rewriteBody(t, container, func(b []byte) []byte { return append(b, 0) }),
+	} {
+		extension, err := importAll(t, pub, bad)
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		for _, e := range extension.List()[:4] {
+			if e.ID != DomainRisk && (e.Status != StatusFallback || e.Reason != ReasonTransfer) {
+				t.Fatalf("%s: %+v", name, e)
+			}
+		}
+	}
+}
+
+func TestInflationBomb(t *testing.T) {
+	// A header that announces a body above the cap is refused before allocation.
+	var c bytes.Buffer
+	c.WriteString(ContainerV2Magic)
+	c.WriteByte(0)
+	var fixed [12]byte
+	binary.BigEndian.PutUint32(fixed[8:], maxBody+1)
+	c.Write(fixed[:])
+	if _, err := decodeContainerV2(c.Bytes()); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized header: %v", err)
+	}
+	// A stream that inflates past what the header announces stops at the header's length.
+	c.Reset()
+	c.WriteString(ContainerV2Magic)
+	c.WriteByte(0)
+	binary.BigEndian.PutUint32(fixed[8:], 1000)
+	c.Write(fixed[:])
+	w, _ := flate.NewWriter(&c, flate.BestCompression)
+	w.Write(make([]byte, 64<<20))
+	w.Close()
+	if c.Len() > ExtensionTotalCompressed {
+		t.Fatalf("bomb is %d bytes", c.Len())
+	}
+	if _, err := decodeContainerV2(c.Bytes()); err == nil {
+		t.Fatal("bomb accepted")
+	}
+	// Larger than the compressed total: refused unread.
+	if _, err := decodeContainerV2(make([]byte, ExtensionTotalCompressed+1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized container: %v", err)
+	}
+}
+
+func TestExtensionCaps(t *testing.T) {
+	if err := checkModuleCap(Throttle, 32<<10); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkModuleCap(Throttle, 32<<10+1); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("throttle above 32 KiB: %v", err)
+	}
+	if err := checkModuleCap(DomainRisk, 100<<20); err != nil {
+		t.Fatalf("an app-only module has no extension cap: %v", err)
+	}
+	// Activate refuses a version the extension could not carry.
+	pub := newPublisher(t)
+	big := throttleFiles(t, nil)
+	big["params.json"] = append(bytes.TrimRight(big["params.json"], "\n}"), []byte(strings.Repeat(" ", 40<<10)+"}\n")...)
+	if _, err := loadThrottle(big); err != nil {
+		t.Skipf("throttle parameters cannot be padded: %v", err)
+	}
+	pub.add(Throttle, 2, big, nil)
+	r := openRegistry(t, pub)
+	index, sig := pub.publish()
+	if _, err := r.CheckIndex(index, sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stage(Throttle, 2, pub.packages[packageName(Throttle, 2)]); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Activate(Throttle, 2); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("activation above the cap: %v", err)
+	}
+}
+
+func TestTransferChunks(t *testing.T) {
+	resetConsumers(t)
+	pub, app := fourModules(t, false)
+	container, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A container of several chunks: pad with an exact-form copy is not possible, so use a synthetic one too.
+	for _, data := range [][]byte{container, bytes.Repeat([]byte("x"), 3*TransferChunk+5), bytes.Repeat([]byte("y"), TransferChunk)} {
+		m, err := NewTransferManifest(data, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := EncodeTransferManifest(m)
+		rc, err := NewReceiver(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for off := 0; off < len(data); off += TransferChunk {
+			if err := rc.Add(data[off:min(off+TransferChunk, len(data))]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := rc.Container()
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("reassembly: %v", err)
+		}
+	}
+	m, _ := NewTransferManifest(container, 3)
+	if m.Seq != 1 || m.Gen != 3 {
+		t.Fatalf("manifest seq %d gen %d", m.Seq, m.Gen)
+	}
+	encoded, _ := EncodeTransferManifest(m)
+	// A chunk from another generation, a missing chunk, a reordered chunk: refused, and the transfer is dead.
+	rc, _ := NewReceiver(encoded)
+	if err := rc.Add(append([]byte{1}, container[1:min(TransferChunk, len(container))]...)); err == nil {
+		t.Fatal("a changed chunk passed")
+	}
+	if err := rc.Add(container[:min(TransferChunk, len(container))]); err == nil {
+		t.Fatal("a dead transfer took a chunk")
+	}
+	if _, err := rc.Container(); err == nil {
+		t.Fatal("a dead transfer returned a container")
+	}
+	rc, _ = NewReceiver(encoded)
+	if _, err := rc.Container(); err == nil {
+		t.Fatal("an empty transfer returned a container")
+	}
+	// Manifests out of bounds.
+	for name, bad := range map[string]func(*TransferManifest){
+		"size":    func(m *TransferManifest) { m.Size = ExtensionTotalCompressed + 1 },
+		"chunk":   func(m *TransferManifest) { m.Chunk = 10 },
+		"count":   func(m *TransferManifest) { m.Chunks = append(m.Chunks, m.Chunks[0]) },
+		"digest":  func(m *TransferManifest) { m.SHA256 = "00" },
+		"version": func(m *TransferManifest) { m.V = 1 },
+	} {
+		c := *m
+		c.Chunks = append([]string(nil), m.Chunks...)
+		bad(&c)
+		data, _ := EncodeTransferManifest(&c)
+		if _, err := NewReceiver(data); err == nil {
+			t.Fatalf("%s: manifest accepted", name)
+		}
+	}
+	if _, err := NewReceiver([]byte(`{"v":2,"x":1}`)); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+	_ = pub
+}
+
+func TestImportUnavailable(t *testing.T) {
+	resetConsumers(t)
+	pub, app := fourModules(t, false)
+	container, _ := app.ExportV2()
+	extension, err := importAll(t, pub, container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension.ImportUnavailable(ReasonLocked)
+	for _, e := range extension.List()[:4] {
+		wantReason := ReasonLocked
+		if e.ID == DomainRisk {
+			wantReason = ""
+		}
+		if e.Status != StatusBuiltin || e.Reason != wantReason {
+			t.Fatalf("locked: %+v", e)
+		}
+	}
+	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
+		t.Fatal("locked extension kept a module")
+	}
+	extension.ImportUnavailable(ReasonTransfer)
+	if e := extension.List()[0]; e.Status != StatusFallback || e.Reason != ReasonTransfer || e.Notice == "" {
+		t.Fatalf("transfer: %+v", e)
+	}
+}
+
+// TestTransferEnumeration is DESIGN13's E2 in Go: a writer fills the inactive slot chunk by chunk, writes its
+// manifest and flips head, while a reader starts at every step of every write. Whatever it reads is either the old
+// container, the new one, or a refusal followed by a retry from head that succeeds; never a mixed container.
+func TestTransferEnumeration(t *testing.T) {
+	old := bytes.Repeat([]byte("old!"), 9000)   // 3 chunks
+	next := bytes.Repeat([]byte("new?"), 13000) // 4 chunks
+	type slot struct {
+		manifest []byte
+		chunks   [][]byte
+	}
+	chunk := func(data []byte) [][]byte {
+		var out [][]byte
+		for off := 0; off < len(data); off += TransferChunk {
+			out = append(out, data[off:min(off+TransferChunk, len(data))])
+		}
+		return out
+	}
+	mOld, _ := NewTransferManifest(old, 1)
+	eOld, _ := EncodeTransferManifest(mOld)
+	mNew, _ := NewTransferManifest(next, 2)
+	eNew, _ := EncodeTransferManifest(mNew)
+	// The writer's steps: overwrite each chunk of slot B, then its manifest, then head.
+	newChunks := chunk(next)
+	steps := len(newChunks) + 2
+	// Interleave: the reader reads head, manifest and k chunks; the writer advances w steps between two reads.
+	read := func(slots [2]*slot, head int) ([]byte, error) {
+		s := slots[head]
+		rc, err := NewReceiver(s.manifest)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range s.chunks {
+			if err := rc.Add(c); err != nil {
+				return nil, err
+			}
+		}
+		return rc.Container()
+	}
+	runs := 0
+	for writerAt := 0; writerAt <= steps; writerAt++ {
+		// A stale slot B from an earlier, interrupted write of other bytes.
+		slots := [2]*slot{{eOld, chunk(old)}, {eOld, chunk(old)[:1]}}
+		head := 0
+		for s := 0; s < writerAt; s++ {
+			switch {
+			case s < len(newChunks):
+				if s < len(slots[1].chunks) {
+					slots[1].chunks[s] = newChunks[s]
+				} else {
+					slots[1].chunks = append(slots[1].chunks, newChunks[s])
+				}
+			case s == len(newChunks):
+				slots[1].manifest = eNew
+			default:
+				head = 1
+			}
+		}
+		got, err := read(slots, head)
+		runs++
+		switch {
+		case err != nil:
+			t.Fatalf("writer at %d: reader refused a consistent head: %v", writerAt, err)
+		case head == 0 && !bytes.Equal(got, old), head == 1 && !bytes.Equal(got, next):
+			t.Fatalf("writer at %d: mixed container", writerAt)
+		}
+		// A reader that reads the manifest of B before the flip and its chunks during the write sees a refusal.
+		if writerAt > 0 && writerAt < len(newChunks) {
+			if _, err := read([2]*slot{nil, {eOld, slots[1].chunks}}, 1); err == nil {
+				t.Fatalf("writer at %d: a half-written slot passed", writerAt)
+			}
+		}
+	}
+	if runs != steps+1 {
+		t.Fatal("not every step ran")
+	}
+}
+
+func FuzzDelta(f *testing.F) {
+	base := bytes.Repeat([]byte("cuven-ktx-base-0123456789"), 40)
+	f.Add(MakeDelta(base, base))
+	f.Add(MakeDelta(base, append(bytes.Clone(base[:100]), "inserted"...)))
+	f.Add(MakeDelta(base, []byte("fresh bytes only")))
+	f.Fuzz(func(t *testing.T, delta []byte) {
+		out, err := ApplyDelta(base, delta, 1<<16)
+		if err == nil && len(out) > 1<<16 {
+			t.Fatal("output above the cap")
+		}
+		ApplyPackageDelta(delta)
+	})
+}
+
+func FuzzContainerV2(f *testing.F) {
+	f.Add([]byte(ContainerV2Magic + "\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x05"))
+	var c bytes.Buffer
+	c.WriteString(ContainerV2Magic)
+	c.WriteByte(0)
+	c.Write(make([]byte, 8))
+	c.Write([]byte{0, 0, 0, 2})
+	w, _ := flate.NewWriter(&c, flate.BestSpeed)
+	w.Write([]byte{0, 0})
+	w.Close()
+	f.Add(c.Bytes())
+	f.Fuzz(func(t *testing.T, data []byte) {
+		decodeContainerV2(data)
+		if rc, err := NewReceiver(data); err == nil {
+			rc.Add(data)
+		}
+	})
+}
+
+// BenchmarkApplyDelta1MiB: rebuilding a 1 MiB payload (tracker-core under bounds v2) from a delta of a few edits.
+// Budget (DESIGN13 §7.1): the whole KTX import ≤ 50 ms.
+func BenchmarkApplyDelta1MiB(b *testing.B) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	base := make([]byte, 1<<20)
+	for i := range base {
+		base[i] = byte(rng.Uint32())
+	}
+	target := append(append(bytes.Clone(base[:300_000]), "a new tracker suffix\n"...), base[300_100:]...)
+	delta := MakeDelta(base, target)
+	b.SetBytes(int64(len(target)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ApplyDelta(base, delta, MaxDeltaOutput); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkImportV2: the extension's import of today's three extension modules from a CVMX2 container.
+func BenchmarkImportV2(b *testing.B) {
+	t := &testing.T{}
+	pub, app := fourModules(t, false)
+	container, err := app.ExportV2()
+	if err != nil {
+		b.Fatal(err)
+	}
+	extension, _ := Open(Options{Keys: pub.keys()})
+	b.SetBytes(int64(len(container)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := extension.Import(container); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkImportV1 is the same import from the v1 JSON blob, for comparison.
+func BenchmarkImportV1(b *testing.B) {
+	t := &testing.T{}
+	pub, app := fourModules(t, false)
+	blob, err := app.Export()
+	if err != nil {
+		b.Fatal(err)
+	}
+	extension, _ := Open(Options{Keys: pub.keys()})
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := extension.Import(blob); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

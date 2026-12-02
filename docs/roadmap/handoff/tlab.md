@@ -1,0 +1,72 @@
+# Handoff from track tlab
+
+## H-KTX-1 `ios/Shared/ModuleTransfer.swift` (app track, D13-EXT for the reader call) — W2
+
+DESIGN13 §3.12, ROADMAP16 decision 28. The Go side is on `claude/r16-tlab` (`core/modules/{export_v2,delta}.go`,
+the streaming calls in `core/mobile/modules.go`).
+
+### What changed in Go (already compatible with today's Swift)
+
+- `ModulesExportForExtension` (`MobilemodulesExportForExtension` in the app) now returns a **CVMX2 container**
+  (binary, DEFLATE, packages as raw bytes or deltas). `ModulesImport` accepts both CVMX2 and the old v1 JSON. So
+  today's single-item writer (`ModuleKeychainItem`, account `active`) keeps working unchanged until ModuleTransfer
+  lands; it simply writes the smaller container.
+- New in the app binding (`mobilemodules`): `MobilemodulesTransferManifest(container, gen) -> String` (JSON).
+- New in the extension binding (`mobile`, CuvenCore):
+  - `MobileModulesImportBegin(manifest: Data) throws`
+  - `MobileModulesImportChunk(chunk: Data) throws`
+  - `MobileModulesImportCommit() throws` — imports, then `debug.FreeOSMemory()`.
+  - `MobileModulesImportUnavailable(reason: String)` — `"locked"` (status builtin, reason locked) or `"transfer"`
+    (status fallback, reason transfer, notice 「模块数据未能完整传到隧道扩展，已改用内置 vN」).
+
+### Keychain layout (service `TunnelConfiguration.moduleService` = `dev.cuven.vpn.modules`)
+
+| Account | Content |
+|---|---|
+| `A.0` … `A.n`, `B.0` … `B.n` | 16 KiB chunks of the container (`modules.TransferChunk`; the last may be shorter) |
+| `A.m`, `B.m` | the slot's manifest: the JSON from `TransferManifest` (`{v:2, gen, seq, size, chunk, sha256, chunks[]}`) |
+| `head` | `{"gen": <n>, "slot": "A"|"B"}` (small JSON, Swift-only) |
+| `active` | v1 single item: still read when there is no `head` (old app blobs); never written once KTX ships |
+
+All items: generic password, the credential's access group, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
+`kSecAttrSynchronizable = false`. `ModuleKeychainItem.removeAll()` already deletes every account of the service, so
+「删除配置和密钥」 covers A/B/head without change (check it stays service-wide).
+
+### Writer (app, `KeychainChunkStore.write(container)`)
+
+1. Read `head` (absent → slot A is "current" = none, write A; gen 0).
+2. Target = the other slot; gen = head.gen + 1.
+3. Write every chunk `T.i` (update or add), then delete stale `T.i` beyond the new count.
+4. Write the manifest `T.m` from `MobilemodulesTransferManifest(container, gen)`.
+5. Flip `head` to `{gen, slot: T}`. Only now is the new container visible.
+6. Optionally delete the legacy `active` item after the extension has read a head once (two-phase, like H6).
+
+A crash at any point leaves `head` naming a complete slot (the old one until step 5).
+
+### Reader (extension start, before the engine; `importModules` in `PacketTunnelProvider.swift`)
+
+1. Attributes-only query first; `errSecInteractionNotAllowed` (before first unlock) → `MobileModulesImportUnavailable("locked")`.
+2. Read `head`; none → v1: read `active`, `MobileModulesImport(blob)` as today.
+3. Read the slot's manifest → `MobileModulesImportBegin(manifest)` (checks size ≤ 2 MiB before any allocation).
+4. For each chunk, one `SecItemCopyMatching` per chunk → `MobileModulesImportChunk(chunk)`; drop the `Data` at once.
+5. `MobileModulesImportCommit()`.
+6. Any failure in 3–5: retry from step 2, at most 3 times (the writer may have flipped head meanwhile); then
+   `MobileModulesImportUnavailable("transfer")`.
+
+### Tests the app track owns (Linux XCTest, memory store)
+
+- E2 enumeration on the real `KeychainChunkStore` with a crash injected after every SecItem call (12 crash points ×
+  interleavings): 0 mixed imports, 0 needless fallbacks. The Go analogue is `TestTransferEnumeration`.
+- `removeAll` deletes `A.*`, `B.*`, `head`, `active`.
+- Device gate G10 (not runnable here): 1 MiB module, 100 activate/rollback/connect cycles, ≤ 50 ms import.
+
+### UI
+
+ModulesList already carries `reason`; 模型 rows should show 「隧道扩展启动时设备尚未解锁，使用内置版本」 for
+`locked` and the notice for `transfer`.
+
+## H-KTX-2 delta base for `tracker-core` (shield track, D13-MODULE, `core/modules/kind_tracker.go`)
+
+One line in the kind's `init`, after `register(...)`: `registerDeltaBase(TrackerCore, <func returning the built-in
+payload files by name>)`. Then a tracker-core update travels through the keychain (and can be published) as a
+CVPD1 delta of a few KB against built-in v1; the reconstructed package is still verified against the signed index.
