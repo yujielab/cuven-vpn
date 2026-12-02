@@ -77,7 +77,11 @@ resumed (for example because the container was replaced), re-queue its items wit
 - decide 9102ac7 (paused late):
   - 3c381ab, bf863f7 and 9102ac7 (the U3 classifier on tinynn, experimental and shadow only) are pushed but NOT READY. decide's own adversarial review of them was stopped for the pause; it reruns that review and then sends READY.
   - The review in flight covers 6732289 only.
-- hs: no status received before the pause. edge sent READY 2b72d05; tlab is paused at d37545f.
+- hs: no status received before the pause. tlab is paused at d37545f.
+- edge: paused at 0731c6a, clean.
+  - Its pause messages arrived late. After 2b72d05 it pushed the h2lite relay server (-h2lite-relay), the control-frame cap, the X4 shape T Origin Twin and handoff flags; all are experimental.
+  - Its own reviews of these were stopped for the pause.
+  - Its plan after resume: merge dev, then the 665f02b CHANGES, the ackthin minors and the review fixes, then one fresh READY.
 
 ## Results that arrived just before the pause (send them on resume; the tracks were paused)
 
