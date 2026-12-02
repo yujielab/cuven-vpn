@@ -10,7 +10,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 )
 
 const (
