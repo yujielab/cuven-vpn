@@ -201,17 +201,45 @@ func VisibleText(body []byte, contentType string) string {
 }
 
 // withoutComments drops source-code comments from a plain-text page, so a host named only in a comment (an example
-// in documentation of an option, say) is not evidence of what the code does: lines starting with //, /*, * or #,
-// "# " and the rest of a line after " //" (a "//" after whitespace; "https://" keeps its colon). Block comments that
-// span lines are dropped line by line through their "*" prefixes, as Go, Swift, Objective-C and Java format them.
+// in documentation of an option, say) is not evidence of what the code does: block comments /* … */ (also across
+// lines and inside a line), HTML comments <!-- … --> (Markdown), lines starting with //, * or "# ", and the rest of
+// a line after a "//" that follows whitespace ("https://" keeps its colon, so URLs survive). It does not parse string
+// literals: a "/*" inside a string starts a comment here, which can only hide a name, never invent one. Text inside
+// tags and attributes of a non-HTML page (a Markdown file or source code) still counts: there it is content or code.
 func withoutComments(page string) string {
+	var b strings.Builder
+	for i := 0; i < len(page); {
+		switch {
+		case strings.HasPrefix(page[i:], "/*"):
+			end := strings.Index(page[i+2:], "*/")
+			if end < 0 {
+				return withoutLineComments(b.String())
+			}
+			i += 2 + end + 2
+			b.WriteByte(' ')
+		case strings.HasPrefix(page[i:], "<!--"):
+			end := strings.Index(page[i+4:], "-->")
+			if end < 0 {
+				return withoutLineComments(b.String())
+			}
+			i += 4 + end + 3
+			b.WriteByte(' ')
+		default:
+			b.WriteByte(page[i])
+			i++
+		}
+	}
+	return withoutLineComments(b.String())
+}
+
+// withoutLineComments drops line comments: lines starting with //, * or "# " ("#define" and "#import" are C code),
+// and the rest of a line after " //" or "\t//".
+func withoutLineComments(page string) string {
 	lines := strings.Split(page, "\n")
 	for i, line := range lines {
 		t := strings.TrimSpace(line)
-		// "#" starts a comment in shell, Python and Ruby only when a space or another "#" follows; "#define" and
-		// "#import" are C code.
 		hash := strings.HasPrefix(t, "#") && (len(t) == 1 || t[1] == ' ' || t[1] == '#' || t[1] == '\t')
-		if strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || hash {
+		if strings.HasPrefix(t, "//") || strings.HasPrefix(t, "*") || hash {
 			lines[i] = ""
 			continue
 		}

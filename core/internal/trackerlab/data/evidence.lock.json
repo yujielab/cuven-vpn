@@ -1,7 +1,15 @@
 [
   {
+    "url": "https://developer.apple.com/tutorials/data/documentation/signinwithapplerestapi/generate-and-validate-tokens.json",
+    "sha256": "3d320b4e86a4db1a2ed25c6a374aa506b2c2d5db32cb1b5e0c98cd5047350918",
+    "fetched": "2026-12-02",
+    "found": {
+      "appleid.apple.com": "\"},{\"kind\":\"baseURL\",\"text\":\"https:\\/\\/appleid.apple.com\\/\"},{\"kind\":\"path\",\"text\":\"auth\\/token\""
+    }
+  },
+  {
     "url": "https://developers.google.com/tag-platform/security/guides/csp",
-    "sha256": "613b0132eecbfede068026c9655594e666989555181e81172f339beddb8739ba",
+    "sha256": "b0cc13f671cd3cadddf9c6cc03d15bd6aa26f8d8de6d580eb4858dd4c1e7e77d",
     "fetched": "2026-12-02",
     "found": {
       "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
@@ -63,6 +71,14 @@
     }
   },
   {
+    "url": "https://raw.githubusercontent.com/alipay/alipay-sdk-nodejs-all/e1676390871eb7a69b4f81aa15de8327ac15738a/README.md",
+    "sha256": "472c7135c769319118aa0e76401cfa86489bd925e43a0b55a6479ab9441b8412",
+    "fetched": "2026-12-02",
+    "found": {
+      "openapi.alipay.com": "}); ``` ```html \u003cform action=\"https://openapi.alipay.com/gateway.do?method=alipay.trade.app.pay\u0026"
+    }
+  },
+  {
     "url": "https://raw.githubusercontent.com/amplitude/Amplitude-Swift/1b97b18f1d410641c171fbb20428e62c2f2663db/Sources/Amplitude/Constants.swift",
     "sha256": "9de7ea68600976c52aca844f2fbc8642e4ee18c495521e9b6160d84e453f6cf1",
     "fetched": "2026-12-02",
@@ -102,7 +118,8 @@
     "fetched": "2026-12-02",
     "found": {
       "accounts.google.com": "static NSString *const kLSOServer = @\"accounts.google.com\"; static NSString *const kTokenServer =",
-      "oauth2.googleapis.com": "static NSString *const kTokenServer = @\"oauth2.googleapis.com\"; static NSString *const kUserInfoServe"
+      "oauth2.googleapis.com": "static NSString *const kTokenServer = @\"oauth2.googleapis.com\"; static NSString *const kUserInfoServe",
+      "www.googleapis.com": "tic NSString *const kUserInfoServer = @\"www.googleapis.com\"; NSString *const kSDKVersionLoggingP"
     }
   },
   {

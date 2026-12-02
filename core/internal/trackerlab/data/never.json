@@ -32,8 +32,13 @@
       "evidence": "https://raw.githubusercontent.com/BranchMetrics/ios-branch-deep-linking-attribution/0488608ca5f96c1565564423a950ce119c084d2a/Sources/BranchSDK/BNCConfig.m"
     },
     {
+      "name": "appleid.apple.com",
+      "why": "通过 Apple 登录",
+      "evidence": "https://developer.apple.com/tutorials/data/documentation/signinwithapplerestapi/generate-and-validate-tokens.json"
+    },
+    {
       "name": "graph.facebook.com",
-      "why": "Facebook 登录",
+      "why": "Facebook 登录（之后读取权限和资料）。同一主机也接收 Facebook App Events 和归因数据；登录需要它，所以它们不被拦截（披露）。",
       "evidence": "https://raw.githubusercontent.com/facebook/facebook-ios-sdk/4f1ea996cc946e03165914f02aacd808a5528c9c/samples/FacebookLoginSample/FacebookLoginSample/LoginDetailsViewController.swift"
     },
     {
@@ -47,9 +52,25 @@
       "evidence": "https://raw.githubusercontent.com/google/GoogleSignIn-iOS/1ed9addeb9e3adfaac7a62e2f51bb7cf1971fa2c/GoogleSignIn/Sources/GIDSignInPreferences.m"
     },
     {
+      "name": "openapi.alipay.com",
+      "why": "支付宝支付与登录（开放平台网关）",
+      "evidence": "https://raw.githubusercontent.com/alipay/alipay-sdk-nodejs-all/e1676390871eb7a69b4f81aa15de8327ac15738a/README.md"
+    },
+    {
       "name": "sessions.bugsnag.com",
       "why": "崩溃上报（Bugsnag）",
       "evidence": "https://raw.githubusercontent.com/bugsnag/bugsnag-cocoa/a5c7a907db0f81f29b83d103fa69db797063ba29/Bugsnag/Configuration/BugsnagEndpointConfiguration.m"
+    },
+    {
+      "name": "www.googleapis.com",
+      "why": "Google 登录（用户信息）",
+      "evidence": "https://raw.githubusercontent.com/google/GoogleSignIn-iOS/1ed9addeb9e3adfaac7a62e2f51bb7cf1971fa2c/GoogleSignIn/Sources/GIDSignInPreferences.m"
+    }
+  ],
+  "pending": [
+    {
+      "name": "weixin.qq.com",
+      "why": "微信登录与微信支付：开放平台文档需登录或由脚本渲染，证据待补；shield 的 allow.txt 已含此名。"
     }
   ]
 }

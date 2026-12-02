@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/exempt/names"
 )
 
 func committed(t *testing.T) (*Catalog, *NeverList) {
@@ -107,7 +109,15 @@ func TestApexReachability(t *testing.T) {
 	t.Logf("%d of %d well-known apex domains reachable; blocked: %v", reachable, len(apexes), blocked)
 }
 
+// fictionalNames lets lint accept the fictional names under reserved TLDs the tests use.
+func fictionalNames(t *testing.T) {
+	saved := guardCheck
+	guardCheck = func(string) error { return nil }
+	t.Cleanup(func() { guardCheck = saved })
+}
+
 func TestLintRefuses(t *testing.T) {
+	fictionalNames(t)
 	ok := func() *Catalog {
 		return &Catalog{V: 1, Services: []Service{{ID: 1, Name: "Vendor", Cat: CatAnalytics, Suffixes: []string{"collect.vendor.example"},
 			Evidence: []Evidence{{URL: "https://docs.vendor.example/endpoints", Covers: []string{"collect.vendor.example"}}}}}}
@@ -155,6 +165,37 @@ func TestLintRefuses(t *testing.T) {
 	renamed.Services[0].Name = "Other"
 	if len(Lint(renamed, nil, prev)) == 0 {
 		t.Error("a renamed id was accepted")
+	}
+	removed := &Catalog{V: 1, Services: append(ok().Services, Service{ID: 2, Name: "Other", Cat: CatAds, Suffixes: []string{"ads.other.example"},
+		Evidence: []Evidence{{URL: "https://docs.other.example", Covers: []string{"ads.other.example"}}}})}
+	if len(Lint(ok(), nil, removed)) == 0 {
+		t.Error("a service removed without retiring its id was accepted")
+	}
+	retiredOK := ok()
+	retiredOK.Retired = []uint16{2}
+	for _, p := range Lint(retiredOK, nil, removed) {
+		if !strings.HasPrefix(p, "churn") { // removing half the suffixes is churn, reported apart
+			t.Errorf("a retired removal: %v", p)
+		}
+	}
+	reused := ok()
+	reused.Retired = []uint16{1}
+	if len(Lint(reused, nil, nil)) == 0 {
+		t.Error("a retired id was reused")
+	}
+	guardCheck = func(name string) error { // the real guard for the bounds cases
+		if code := names.Check(name, true, nil); code != names.OK {
+			return fmt.Errorf("%s", code)
+		}
+		return nil
+	}
+	for _, bad := range []string{"localhost.localdomain", "raw.githubusercontent.com", "dns.google", "collect.vendor.test"} {
+		c := ok()
+		c.Services[0].Suffixes = []string{bad}
+		c.Services[0].Evidence[0].Covers = []string{bad}
+		if len(Lint(c, nil, nil)) == 0 {
+			t.Errorf("%s accepted as a catalogue name", bad)
+		}
 	}
 	churned := ok()
 	churned.Services[0].Suffixes = []string{"other.vendor.example"}
@@ -204,9 +245,9 @@ func TestVisibleText(t *testing.T) {
 	}
 	// Source code: names in comments are not evidence; names in code and string literals are.
 	src := "// default: comment-only.vendor.example\n/* block-only.vendor.example\n * star-only.vendor.example */\n" +
-		"# hash-only.vendor.example\n#define HOST @\"define.vendor.example\"\nlet host = \"https://collect.vendor.example\" // trailing-only.vendor.example\n"
+		"# hash-only.vendor.example\nint x; /* inline-only.vendor.example */ int y;\n/*\nunprefixed-only.vendor.example\n*/\n<!-- md-only.vendor.example -->\n#define HOST @\"define.vendor.example\"\nlet host = \"https://collect.vendor.example\" // trailing-only.vendor.example\n"
 	text = VisibleText([]byte(src), "text/plain")
-	for _, hidden := range []string{"comment-only.vendor.example", "block-only.vendor.example", "star-only.vendor.example", "hash-only.vendor.example", "trailing-only.vendor.example"} {
+	for _, hidden := range []string{"comment-only.vendor.example", "block-only.vendor.example", "star-only.vendor.example", "hash-only.vendor.example", "trailing-only.vendor.example", "inline-only.vendor.example", "unprefixed-only.vendor.example", "md-only.vendor.example"} {
 		if _, ok := FindName(text, hidden); ok {
 			t.Errorf("%s in a comment counted as evidence", hidden)
 		}
@@ -229,6 +270,8 @@ func TestVerifier(t *testing.T) {
 		case "/ok":
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprint(w, `<p>Endpoint: collect.vendor.example</p><script>other.vendor.example</script>`)
+		case "/redirect-other":
+			http.Redirect(w, r, "https://docs.other.example/ok", http.StatusFound)
 		case "/redirect-http":
 			http.Redirect(w, r, "http://docs.vendor.example/ok", http.StatusFound)
 		case "/big":
@@ -260,7 +303,10 @@ func TestVerifier(t *testing.T) {
 	if rec = v.Verify(ctx, server.URL+"/redirect-http", []string{"collect.vendor.example"}); rec.Error == "" {
 		t.Fatal("a redirect to plain http verified")
 	}
-	if slept < 6*time.Second || hits != 4 {
+	if rec = v.Verify(ctx, server.URL+"/redirect-other", []string{"collect.vendor.example"}); rec.Error == "" || !strings.Contains(rec.Error, "refused") {
+		t.Fatalf("a redirect to another host verified: %+v", rec)
+	}
+	if slept < 8*time.Second || hits != 5 {
 		t.Fatalf("rate limit: slept %v over %d requests", slept, hits)
 	}
 }

@@ -29,6 +29,8 @@ const (
 	catalogPath = "internal/trackerlab/data/catalog.json"
 	neverPath   = "internal/trackerlab/data/never.json"
 	lockPath    = "internal/trackerlab/data/evidence.lock.json"
+	// previousPath is the catalogue as last exported; lint checks append-only ids and churn against it.
+	previousPath = "internal/trackerlab/data/catalog.previous.json"
 )
 
 func main() {
@@ -82,12 +84,27 @@ func load() (*trackerlab.Catalog, *trackerlab.NeverList, error) {
 	return c, n, err
 }
 
+func loadPrevious() (*trackerlab.Catalog, error) {
+	data, err := os.ReadFile(previousPath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return trackerlab.ParseCatalog(data)
+}
+
 func lint() error {
 	c, n, err := load()
 	if err != nil {
 		return err
 	}
-	problems := trackerlab.Lint(c, n, nil)
+	previous, err := loadPrevious()
+	if err != nil {
+		return err
+	}
+	problems := trackerlab.Lint(c, n, previous)
 	for _, p := range problems {
 		fmt.Println(p)
 	}
@@ -166,11 +183,22 @@ func export(args []string) error {
 	if err != nil {
 		return err
 	}
-	if problems := trackerlab.Lint(c, n, nil); len(problems) > 0 {
+	previous, err := loadPrevious()
+	if err != nil {
+		return err
+	}
+	if problems := trackerlab.Lint(c, n, previous); len(problems) > 0 {
 		return fmt.Errorf("lint: %s", problems[0])
 	}
 	catalog, allow, err := trackerlab.Export(c, n)
 	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(catalogPath)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(previousPath, current, 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(args[0], "catalog.json"), catalog, 0o644); err != nil {

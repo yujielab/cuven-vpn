@@ -13,7 +13,19 @@ import (
 	"strings"
 
 	"golang.org/x/net/publicsuffix"
+
+	"github.com/yujielab/cuven-vpn/core/exempt/names"
 )
+
+// shieldNeverBlock mirrors core/shield/trackerdata.NeverBlock, the compiled never-block floor shield's Load enforces:
+// a Lab export that covered one would be refused at load. Keep in step with shield (H-LAB-1).
+var shieldNeverBlock = []string{
+	"apple.com", "icloud.com", "icloud-content.com", "mzstatic.com", "apple-dns.net", "aaplimg.com", "cdn-apple.com",
+	"raw.githubusercontent.com", "speed.cloudflare.com",
+	"cloudflare-dns.com", "one.one.one.one", "dns.google", "dns.quad9.net", "doh.pub", "dns.alidns.com",
+	"accounts.google.com", "appleid.cdn-apple.com", "open.weixin.qq.com", "api.weixin.qq.com",
+	"mapi.alipay.com", "openapi.alipay.com",
+}
 
 // Categories of a service (DESIGN13 §3.2): 广告, 统计分析, 归因, 指纹与数据平台.
 const (
@@ -35,6 +47,8 @@ const (
 type Catalog struct {
 	V        int       `json:"v"`
 	Services []Service `json:"services"`
+	// Retired are ids of removed services: never reused (ids are append-only).
+	Retired []uint16 `json:"retired,omitempty"`
 }
 
 // Service is one vendor's collection endpoints.
@@ -68,6 +82,15 @@ type Evidence struct {
 type NeverList struct {
 	V       int         `json:"v"`
 	Entries []NeverName `json:"entries"`
+	// Pending are names DESIGN13 §3.2(5) asks for whose public evidence the Lab has not found yet (official docs
+	// behind a login or rendered by script). They are not exported; shield's own allow list covers them meanwhile.
+	Pending []PendingName `json:"pending,omitempty"`
+}
+
+// PendingName is a never-block name waiting for evidence.
+type PendingName struct {
+	Name string `json:"name"`
+	Why  string `json:"why"`
 }
 
 // NeverName is one never-block name and why.
@@ -140,6 +163,16 @@ func validName(name string) error {
 	return nil
 }
 
+// guardCheck applies DESIGN13 §6's bounds to catalogue and never-block names: no special-use name, multi- or
+// path-tenant zone, public resolver, STUN or address-echo host (the exemption guard's hard blocks, as an exact
+// name). Tests replace it to lint fictional names under reserved TLDs.
+var guardCheck = func(name string) error {
+	if code := names.Check(name, true, nil); code != names.OK {
+		return fmt.Errorf("%q: %s", name, code)
+	}
+	return nil
+}
+
 // covers reports whether suffix blocks name: name equals suffix or lies below it.
 func covers(suffix, name string) bool {
 	return name == suffix || strings.HasSuffix(name, "."+suffix)
@@ -157,7 +190,14 @@ func Lint(c *Catalog, never *NeverList, previous *Catalog) []string {
 		add("%d services", len(c.Services))
 	}
 	ids := map[uint16]string{}
-	names := map[string]bool{}
+	seenNames := map[string]bool{}
+	for _, id := range c.Retired {
+		for _, s := range c.Services {
+			if s.ID == id {
+				add("service %d: id is retired and may not be reused", id)
+			}
+		}
+	}
 	owner := map[string]uint16{}
 	total := 0
 	for _, s := range c.Services {
@@ -169,10 +209,13 @@ func Lint(c *Catalog, never *NeverList, previous *Catalog) []string {
 			add("%s: id also used by %q", where, other)
 		}
 		ids[s.ID] = s.Name
-		if s.Name == "" || names[s.Name] {
-			add("%s: empty or repeated name", where)
+		if s.Name == "" || len(s.Name) > 64 || seenNames[s.Name] {
+			add("%s: empty, too long (> 64 bytes) or repeated name", where)
 		}
-		names[s.Name] = true
+		seenNames[s.Name] = true
+		if len(s.Breaks) > 256 {
+			add("%s: breaks longer than 256 bytes", where)
+		}
 		if !slices.Contains(categories, s.Cat) {
 			add("%s: category %q", where, s.Cat)
 		}
@@ -201,6 +244,8 @@ func Lint(c *Catalog, never *NeverList, previous *Catalog) []string {
 			total++
 			if err := validName(suffix); err != nil {
 				add("%s: %v", where, err)
+			} else if err := guardCheck(suffix); err != nil {
+				add("%s: %v", where, err)
 			}
 			if !evidenced[suffix] {
 				add("%s: %q has no evidence", where, suffix)
@@ -222,6 +267,13 @@ func Lint(c *Catalog, never *NeverList, previous *Catalog) []string {
 			}
 		}
 	}
+	for _, floor := range shieldNeverBlock {
+		for suffix, id := range owner {
+			if covers(suffix, floor) || covers(floor, suffix) {
+				add("service %d: %q collides with shield's compiled never-block %q", id, suffix, floor)
+			}
+		}
+	}
 	if never != nil {
 		if never.V != 1 {
 			add("never-block version %d", never.V)
@@ -229,6 +281,9 @@ func Lint(c *Catalog, never *NeverList, previous *Catalog) []string {
 		seen := map[string]bool{}
 		for _, n := range never.Entries {
 			if err := validName(n.Name); err != nil {
+				add("never-block: %v", err)
+			} else if err := guardCheck(n.Name); err != nil && !strings.Contains(err.Error(), "resolverHost") {
+				// A resolver host may be never-block (the DoH presets); the other hard blocks may not.
 				add("never-block: %v", err)
 			}
 			if seen[n.Name] {
@@ -264,9 +319,28 @@ func Lint(c *Catalog, never *NeverList, previous *Catalog) []string {
 				}
 			}
 		}
+		currentIDs := map[uint16]bool{}
 		for _, s := range c.Services {
+			currentIDs[s.ID] = true
 			if name, ok := prev[s.ID]; ok && name != s.Name {
 				add("service %d renamed from %q to %q: ids are append-only", s.ID, name, s.Name)
+			}
+		}
+		retired := map[uint16]bool{}
+		for _, id := range previous.Retired {
+			retired[id] = true
+		}
+		for _, id := range c.Retired {
+			retired[id] = true
+		}
+		for id := range prev {
+			if !currentIDs[id] && !retired[id] {
+				add("service %d was removed without being listed as retired", id)
+			}
+		}
+		for _, id := range previous.Retired {
+			if !slices.Contains(c.Retired, id) {
+				add("retired id %d dropped from the retired list", id)
 			}
 		}
 		if before > 0 && kept*10 < before*9 {

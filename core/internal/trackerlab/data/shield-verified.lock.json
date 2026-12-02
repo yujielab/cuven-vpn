@@ -9,7 +9,7 @@
   },
   {
     "url": "https://developers.google.com/tag-platform/security/guides/csp",
-    "sha256": "577d88719930f0f4f1e3d2d7044ae1e1eee4d3d6b21e2c89f91c3475173ebb01",
+    "sha256": "f01d3d5e7ba55dd8c22e90a4e5fc5768a31811d1f59dc8e8b18c42435b0ecf6d",
     "fetched": "2026-12-02",
     "found": {
       "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
@@ -60,7 +60,7 @@
   },
   {
     "url": "https://knowledge.hubspot.com/domains-and-urls/ssl-and-domain-security-in-hubspot",
-    "sha256": "90bd6b9a75f9cc683cc6e79c4a4f131d727c8c2288ba046fd6cf802e27758387",
+    "sha256": "2719131b88d35310504b2fccc02271422285f90cb5547cb03489c938567bf02f",
     "fetched": "2026-12-02",
     "found": {
       "hs-analytics.net": "rc Ads *.hs-analytics.net script-src\u0026nbsp; Analy"
@@ -68,7 +68,7 @@
   },
   {
     "url": "https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_proc_uetv2addtag",
-    "sha256": "41e66d0c3e12eea0f6a713ae8cbc70e50678eded5ea88162405379a3e15a6620",
+    "sha256": "7dfc57e01b3174262b18f231d348e96796a1e25c11101e5dc05359f8b8130180",
     "fetched": "2026-12-02",
     "found": {
       "bat.bing.com": ".bing\" (the one that looks like \"http://bat.bing.com/action/0?ti=...\"). This request tells M"
@@ -76,7 +76,7 @@
   },
   {
     "url": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
-    "sha256": "53864106ce9772be6d9137e89f3c094c85dc02921f213cf3c02714953d02b4fc",
+    "sha256": "2d0d56c334e3422b89d59ef45d9d58641ac90dd29d3f193c8f92c56a535cf861",
     "fetched": "2026-12-02",
     "found": {
       "clarity.ms": "Example: default-src 'self' https://*.clarity.ms https://c.bing.com 'unsafe-inline';"
@@ -298,7 +298,7 @@
   },
   {
     "url": "https://www.linkedin.com/help/lms/answer/a425696",
-    "sha256": "5a5893dc98ae7695d8c816f30faf8d8d82884575d5b9e43a7c275fca58a42d62",
+    "sha256": "30beb4c692d4d09431f163851bfe682f8f9c2f6bd5941136a7edfeb6b4f2ab74",
     "fetched": "2026-12-02",
     "found": {
       "px.ads.linkedin.com": "px.ads.linkedin.com",
@@ -307,7 +307,7 @@
   },
   {
     "url": "https://yandex.ru/support/metrica/en/code/install-counter-csp",
-    "sha256": "b95ebee95de408657118f340546f3697328547afdc1fa5d1f7387c19ac09691c",
+    "sha256": "0beb0cb5dd544dac464ba9cb0881e65302b1fb925680fd83506205239c28b642",
     "fetched": "2026-12-02",
     "found": {
       "mc.yandex.com": "ndex.by https://mc.yandex.co.il https://mc.yandex.com https://mc.yandex.com.am https://mc.yan",
