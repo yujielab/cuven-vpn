@@ -30,6 +30,9 @@ func TestDecodeIsStrict(t *testing.T) {
 		"grammar 2":     strings.Replace(string(good), `"grammar": 1`, `"grammar": 2`, 1),
 		"too large":     string(good) + strings.Repeat(" ", MaxSize),
 		"not json":      "persona",
+		"duplicate key": strings.Replace(string(good), `"grammar": 1,`, `"grammar": 1, "name": "x",`, 1),
+		"key case":      strings.Replace(string(good), `"tcp":`, `"TCP":`, 1),
+		"escaped key":   strings.Replace(string(good), `"tcp":`, `"\u0074cp":`, 1),
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -63,7 +66,12 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 		"bad name":                 func(s *Spec) { s.Name = "Chrome Desktop" },
 		"source control char":      func(s *Spec) { s.Source = "a\nb" },
 		"no TLS 1.3 suite":         func(s *Spec) { s.TCP.CipherSuites = []uint16{0xc02b} },
-		"CBC suite not allowed":    func(s *Spec) { s.TCP.CipherSuites = append(s.TCP.CipherSuites, 0x000a) },
+		"3DES suite not allowed":   func(s *Spec) { s.TCP.CipherSuites = append(s.TCP.CipherSuites, 0x000a) },
+		"TLS 1.2 suite on QUIC":    func(s *Spec) { s.QUIC.CipherSuites = append(s.QUIC.CipherSuites, 0xc02b) },
+		"TLS 1.2 on QUIC":          func(s *Spec) { ext(&s.QUIC, ExtSupportedVers).Versions = []uint16{tls13, tls12} },
+		"ML-KEM without X25519":    func(s *Spec) { ext(&s.TCP, ExtKeyShare).Groups = []uint16{Grease, x25519MLKEM768, 23} },
+		"order without max data":   func(s *Spec) { s.Transport.Order = []uint64{GreaseID, 1, 3, 5, 6, 7, 8, 9, 15} },
+		"user agent spaces":        func(s *Spec) { s.UserAgent = " Mozilla" },
 		"duplicate suite":          func(s *Spec) { s.TCP.CipherSuites = append(s.TCP.CipherSuites, 0x1301) },
 		"unknown extension":        func(s *Spec) { s.TCP.Extensions = append([]Extension{{Type: "early_data"}}, s.TCP.Extensions...) },
 		"record_size_limit":        func(s *Spec) { s.TCP.Extensions[1].Type = "record_size_limit" },

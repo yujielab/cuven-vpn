@@ -1,0 +1,327 @@
+package chrometls
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"slices"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/quicvarint"
+	utls "github.com/refraction-networking/utls"
+	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+)
+
+// QUICOptions configures persona QUIC handshakes (DESIGN14 P2, quic-go
+// patches 7 and 8). The persona's QUIC hello, transport-parameter program
+// and windows ship together: a caller sets ClientTLSDriver,
+// TransportParameterProgram and the windows (ApplyQUICWindows) from one
+// persona, or none of them.
+type QUICOptions struct {
+	RootCAs      *x509.CertPool          // nil: system roots; ignored with Pin
+	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
+	SessionCache utls.ClientSessionCache // nil: no resumption
+	Persona      *persona.Spec           // nil: the built-in
+}
+
+var errQUICPersona = errors.New("chrometls: QUIC persona handshake failed")
+
+func (o QUICOptions) persona() (*persona.Spec, error) {
+	if o.Persona != nil {
+		return o.Persona, nil
+	}
+	return builtinPersona()
+}
+
+// QUICDriver returns a quic.Config.ClientTLSDriver that runs the persona's
+// QUIC ClientHello with uTLS. It requires TLS 1.3 and ALPN h3, verifies the
+// pin (also on resumed sessions, against the stored leaf), keeps sessions in
+// o.SessionCache and never offers 0-RTT.
+func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
+	return func(conf *tls.Config) (quic.ClientTLSDriver, error) {
+		p, err := o.persona()
+		if err != nil {
+			return nil, errQUICPersona
+		}
+		spec, err := specFor(p, true)
+		if err != nil {
+			return nil, errQUICPersona
+		}
+		var params *utls.QUICTransportParametersExtension
+		for _, e := range spec.Extensions {
+			if t, ok := e.(*utls.QUICTransportParametersExtension); ok {
+				params = t
+			}
+		}
+		if params == nil {
+			return nil, errQUICPersona
+		}
+		config := &utls.Config{
+			ServerName:         conf.ServerName,
+			RootCAs:            o.RootCAs,
+			MinVersion:         utls.VersionTLS13,
+			NextProtos:         []string{"h3"},
+			ClientSessionCache: o.SessionCache,
+			OmitEmptyPsk:       true,
+		}
+		if len(o.Pin) != 0 {
+			pin := bytes.Clone(o.Pin)
+			config.RootCAs = nil
+			config.InsecureSkipVerify = true
+			config.VerifyConnection = func(state utls.ConnectionState) error {
+				if len(state.PeerCertificates) == 0 {
+					return errCertificatePin
+				}
+				digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+				if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
+					return errCertificatePin
+				}
+				return nil
+			}
+		}
+		conn := utls.UQUICClient(&utls.QUICConfig{TLSConfig: config}, utls.HelloCustom)
+		if err := conn.ApplyPreset(spec); err != nil {
+			return nil, errQUICPersona
+		}
+		return &uquicDriver{conn: conn, params: params}, nil
+	}
+}
+
+// uquicDriver adapts uTLS's UQUICConn to quic-go's driver interface.
+type uquicDriver struct {
+	conn   *utls.UQUICConn
+	params *utls.QUICTransportParametersExtension
+}
+
+// rawParam is one encoded transport parameter.
+type rawParam struct {
+	id    uint64
+	value []byte
+}
+
+func (r rawParam) ID() uint64    { return r.id }
+func (r rawParam) Value() []byte { return r.value }
+
+// SetTransportParameters puts the (programmed) encoding into the persona's
+// quic_transport_parameters extension: uTLS builds the hello from the preset,
+// not from UQUICConn.SetTransportParameters.
+func (d *uquicDriver) SetTransportParameters(encoded []byte) {
+	list, err := parseTransportParameters(encoded)
+	if err != nil {
+		list = nil // StartHandshake fails: the hello would lack required parameters
+	}
+	tps := make(utls.TransportParameters, len(list))
+	for i, p := range list {
+		tps[i] = p
+	}
+	d.params.TransportParameters = tps
+	d.conn.SetTransportParameters(encoded)
+}
+
+func (d *uquicDriver) Start(ctx context.Context) error {
+	if len(d.params.TransportParameters) == 0 {
+		return errQUICPersona
+	}
+	return d.conn.Start(ctx)
+}
+
+func (d *uquicDriver) NextEvent() tls.QUICEvent {
+	ev := d.conn.NextEvent()
+	out := tls.QUICEvent{Level: tlsLevel(ev.Level), Suite: ev.Suite, Data: bytes.Clone(ev.Data)}
+	switch ev.Kind {
+	case utls.QUICNoEvent:
+		out.Kind = tls.QUICNoEvent
+	case utls.QUICSetReadSecret:
+		out.Kind = tls.QUICSetReadSecret
+	case utls.QUICSetWriteSecret:
+		out.Kind = tls.QUICSetWriteSecret
+	case utls.QUICWriteData:
+		out.Kind = tls.QUICWriteData
+	case utls.QUICTransportParameters:
+		out.Kind = tls.QUICTransportParameters
+	case utls.QUICTransportParametersRequired:
+		out.Kind = tls.QUICTransportParametersRequired
+	case utls.QUICHandshakeDone:
+		out.Kind = tls.QUICHandshakeDone
+	default:
+		// 0-RTT and session events never occur: no early data is offered
+		// and session events are off. Anything else fails the handshake.
+		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errQUICPersona}
+	}
+	return out
+}
+
+func tlsLevel(l utls.QUICEncryptionLevel) tls.QUICEncryptionLevel {
+	switch l {
+	case utls.QUICEncryptionLevelEarly:
+		return tls.QUICEncryptionLevelEarly
+	case utls.QUICEncryptionLevelHandshake:
+		return tls.QUICEncryptionLevelHandshake
+	case utls.QUICEncryptionLevelApplication:
+		return tls.QUICEncryptionLevelApplication
+	}
+	return tls.QUICEncryptionLevelInitial
+}
+
+func (d *uquicDriver) HandleData(level tls.QUICEncryptionLevel, data []byte) error {
+	var l utls.QUICEncryptionLevel
+	switch level {
+	case tls.QUICEncryptionLevelInitial:
+		l = utls.QUICEncryptionLevelInitial
+	case tls.QUICEncryptionLevelHandshake:
+		l = utls.QUICEncryptionLevelHandshake
+	case tls.QUICEncryptionLevelApplication:
+		l = utls.QUICEncryptionLevelApplication
+	default:
+		return errQUICPersona
+	}
+	return d.conn.HandleData(l, data)
+}
+
+// ConnectionState fills crypto/tls's state from uTLS's. uTLS does not report
+// the negotiated group, so CurveID stays 0 (unknown). Its
+// ExportKeyingMaterial method panics, as crypto/tls's does without an
+// exporter; quic-go's ConnectionState carries the driver's exporter instead
+// (patch 7), and cuventransport.TLSSessionFromQUIC uses it.
+func (d *uquicDriver) ConnectionState() tls.ConnectionState {
+	s := d.conn.ConnectionState()
+	return tls.ConnectionState{
+		Version: s.Version, HandshakeComplete: s.HandshakeComplete, DidResume: s.DidResume,
+		CipherSuite: s.CipherSuite, NegotiatedProtocol: s.NegotiatedProtocol,
+		ServerName: s.ServerName, PeerCertificates: s.PeerCertificates, VerifiedChains: s.VerifiedChains,
+	}
+}
+
+func (d *uquicDriver) ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error) {
+	s := d.conn.ConnectionState()
+	if !s.HandshakeComplete {
+		return nil, errQUICPersona
+	}
+	return s.ExportKeyingMaterial(label, context, length)
+}
+
+func (d *uquicDriver) Close() error { return d.conn.Close() }
+
+var errTransportProgram = errors.New("chrometls: transport parameters do not fit the persona")
+
+func parseTransportParameters(b []byte) ([]rawParam, error) {
+	var out []rawParam
+	for len(b) > 0 {
+		id, n, err := quicvarint.Parse(b)
+		if err != nil {
+			return nil, errTransportProgram
+		}
+		b = b[n:]
+		length, n, err := quicvarint.Parse(b)
+		if err != nil || uint64(len(b)-n) < length {
+			return nil, errTransportProgram
+		}
+		b = b[n:]
+		out = append(out, rawParam{id: id, value: b[:length:length]})
+		b = b[length:]
+	}
+	return out, nil
+}
+
+func isGreaseParam(id uint64) bool { return id >= 27 && (id-27)%31 == 0 }
+
+// TransportProgram returns quic-go patch 8's program for a persona: it keeps
+// every parameter quic-go wrote byte for byte, drops quic-go's GREASE
+// parameter, and writes the parameters in the persona's order with its own
+// GREASE parameter and opaque values. It refuses (and the handshake fails)
+// when quic-go wrote a parameter the persona's order does not list, or the
+// persona lists a semantic parameter quic-go did not write: the persona must
+// match the live configuration exactly, never approximately.
+func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]byte, error) {
+	return func(encoded []byte) ([]byte, error) {
+		params, err := parseTransportParameters(encoded)
+		if err != nil {
+			return nil, err
+		}
+		written := map[uint64][]byte{}
+		for _, p := range params {
+			if isGreaseParam(p.id) {
+				continue
+			}
+			if _, dup := written[p.id]; dup {
+				return nil, errTransportProgram
+			}
+			written[p.id] = p.value
+		}
+		opaque := map[uint64][]byte{}
+		for _, o := range t.Opaque {
+			v, err := hex.DecodeString(o.Value)
+			if err != nil {
+				return nil, errTransportProgram
+			}
+			opaque[o.ID] = v
+		}
+		var out []byte
+		used := 0
+		for _, id := range t.Order {
+			var value []byte
+			switch {
+			case id == persona.GreaseID:
+				var r [2]byte
+				random(r[:])
+				id = 27 + 31*uint64(r[0])
+				n := t.GreaseLength[0]
+				if span := t.GreaseLength[1] - t.GreaseLength[0]; span > 0 {
+					n += int(r[1]) % (span + 1)
+				}
+				value = make([]byte, n)
+				random(value)
+			case opaque[id] != nil:
+				value = opaque[id]
+			default:
+				v, ok := written[id]
+				if !ok {
+					// quic-go leaves some parameters out at their default
+					// value; any other listed parameter must be written.
+					if !omittable(id) {
+						return nil, errTransportProgram
+					}
+					continue
+				}
+				value = v
+				used++
+			}
+			out = quicvarint.Append(out, id)
+			out = quicvarint.Append(out, uint64(len(value)))
+			out = append(out, value...)
+		}
+		if used != len(written) {
+			return nil, errTransportProgram // quic-go wrote a parameter the persona does not place
+		}
+		return out, nil
+	}
+}
+
+// omittable are parameters quic-go leaves out when they have their default
+// value (max_ack_delay, ack_delay_exponent, active_connection_id_limit) or
+// when a feature is off (disable_active_migration, max_datagram_frame_size,
+// reset_stream_at).
+func omittable(id uint64) bool {
+	return slices.Contains([]uint64{0x0a, 0x0b, 0x0c, 0x0e, 0x20, 0x17f7586d2cb571}, id)
+}
+
+// ApplyQUICWindows sets the configuration values the persona's transport
+// parameters advertise, so they are advertised and enforced alike (patch 8:
+// semantic values always come from the live configuration).
+func ApplyQUICWindows(c *quic.Config, p *persona.Spec) {
+	w := p.Transport.Windows
+	c.InitialConnectionReceiveWindow = w.InitialMaxData
+	c.InitialStreamReceiveWindow = w.InitialMaxStreamData
+	c.MaxConnectionReceiveWindow = max(c.MaxConnectionReceiveWindow, w.InitialMaxData)
+	c.MaxStreamReceiveWindow = max(c.MaxStreamReceiveWindow, w.InitialMaxStreamData)
+	c.MaxIncomingStreams = int64(w.InitialMaxStreamsBidi)
+	if c.MaxIncomingStreams == 0 {
+		c.MaxIncomingStreams = -1 // quic-go reads 0 as its default of 100
+	}
+	c.MaxIncomingUniStreams = int64(w.InitialMaxStreamsUni)
+}

@@ -10,7 +10,21 @@ import (
 
 var errPersona = errors.New("chrometls: persona is not valid")
 
-// HelloSpec compiles a validated persona hello into a uTLS ClientHelloSpec.
+// specFor validates p and compiles one of its hellos. Validation runs on every
+// handshake (a few microseconds), so a persona built or edited in memory can
+// never weaken a handshake.
+func specFor(p *persona.Spec, quic bool) (*utls.ClientHelloSpec, error) {
+	if err := p.Validate(); err != nil {
+		return nil, errPersona
+	}
+	if quic {
+		return HelloSpec(&p.QUIC)
+	}
+	return HelloSpec(&p.TCP)
+}
+
+// HelloSpec compiles a persona hello into a uTLS ClientHelloSpec. The hello
+// must come from a validated persona (specFor).
 // It returns a new spec on every call: GREASE values and, with shuffle
 // "chrome", the extension order are drawn per handshake, as Chrome does.
 // renegotiation_info is always the RenegotiateNever variant (the same empty

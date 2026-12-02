@@ -21,6 +21,7 @@ func isGrease(v uint16) bool { return v&0x0f0f == 0x0a0a && v>>8 == v&0xff }
 type helloShape struct {
 	suites     []uint16
 	extensions map[uint16][]byte // GREASE types merged under 0x0a0a
+	echLength  int
 	greaseExts int
 	order      []uint16
 }
@@ -41,7 +42,8 @@ func shapeOf(t *testing.T, ext map[uint16][]byte, count map[uint16]int, order []
 			continue
 		case kind == 51: // key_share: groups only
 			data = keyShareGroups(data)
-		case kind == 0xfe0d: // GREASE ECH: random, only its length class is checked elsewhere
+		case kind == 0xfe0d: // GREASE ECH: random content, its length is checked
+			s.echLength = len(data)
 			data = nil
 		case kind == 10 || kind == 43: // supported_groups, supported_versions: GREASE normalized
 			data = slices.Clone(data)
@@ -104,6 +106,7 @@ func rawHello(t *testing.T, handshake func(net.Conn)) helloShape {
 // renegotiation_info as RenegotiateNever (the same bytes) and the PSK slot.
 func TestBuiltinPersonaKeepsTodaysHello(t *testing.T) {
 	positions := map[uint16]map[int]bool{}
+	oursECH, chromeECH := map[int]bool{}, map[int]bool{}
 	for range 40 {
 		ours := rawHello(t, func(conn net.Conn) { Client(t.Context(), conn, Options{ServerName: "relay.test"}) })
 		chrome := rawHello(t, func(conn net.Conn) {
@@ -124,6 +127,8 @@ func TestBuiltinPersonaKeepsTodaysHello(t *testing.T) {
 				t.Fatalf("extension %#x: %x, HelloChrome_133 %x", kind, got, data)
 			}
 		}
+		oursECH[ours.echLength] = true
+		chromeECH[chrome.echLength] = true
 		// GREASE first and last, everything else shuffled.
 		if !isGrease(ours.order[0]) || !isGrease(ours.order[len(ours.order)-1]) {
 			t.Fatalf("GREASE not at both ends: %x", ours.order)
@@ -134,6 +139,14 @@ func TestBuiltinPersonaKeepsTodaysHello(t *testing.T) {
 			}
 			positions[kind][i] = true
 		}
+	}
+	for l := range oursECH {
+		if !chromeECH[l] && len(chromeECH) == 4 {
+			t.Fatalf("GREASE ECH extension of %d bytes; HelloChrome_133 sends %v", l, chromeECH)
+		}
+	}
+	if len(oursECH) < 2 {
+		t.Fatalf("GREASE ECH lengths %v", oursECH)
 	}
 	if len(positions[0]) < 5 { // server_name
 		t.Fatal("extension order is not shuffled")
@@ -195,5 +208,42 @@ func TestPersonaRecordSizing(t *testing.T) {
 		if dynamic && first > 1500 || !dynamic && first < 16<<10 {
 			t.Fatalf("dynamic sizing %v: first record write %d bytes", dynamic, first)
 		}
+	}
+}
+
+// FuzzPersonaCompile checks that every persona the grammar accepts compiles
+// and builds a ClientHello without panicking.
+func FuzzPersonaCompile(f *testing.F) {
+	f.Add(persona.BuiltinJSON())
+	f.Fuzz(func(t *testing.T, data []byte) {
+		p, err := persona.Parse(data)
+		if err != nil {
+			return
+		}
+		for _, quic := range []bool{false, true} {
+			spec, err := specFor(p, quic)
+			if err != nil {
+				t.Fatalf("valid persona does not compile: %v", err)
+			}
+			c := utls.UClient(nil, &utls.Config{ServerName: "relay.test"}, utls.HelloCustom)
+			if err := c.ApplyPreset(spec); err != nil {
+				continue // uTLS refuses some valid combinations; Client then fails closed
+			}
+			_ = c.BuildHandshakeState()
+		}
+	})
+}
+
+func TestClientRefusesInvalidPersona(t *testing.T) {
+	p, _ := persona.Builtin()
+	for i := range p.TCP.Extensions {
+		if p.TCP.Extensions[i].Type == persona.ExtKeyShare {
+			p.TCP.Extensions[i].Groups = []uint16{29}
+		}
+	}
+	client, server := net.Pipe()
+	defer server.Close()
+	if _, err := Client(t.Context(), client, Options{ServerName: "relay.test", Persona: p}); err == nil {
+		t.Fatal("invalid persona used")
 	}
 }

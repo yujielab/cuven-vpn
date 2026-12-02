@@ -37,8 +37,9 @@ type Options struct {
 	RootCAs      *x509.CertPool          // nil: system roots; ignored with Pin
 	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
 	SessionCache utls.ClientSessionCache // nil: no resumption
-	// Persona is a validated persona (the fingerprint module); nil uses the
-	// built-in, whose TCP hello is uTLS's HelloChrome_133.
+	// Persona is the persona (the fingerprint module), validated again at
+	// each handshake; nil uses the built-in, whose TCP hello is uTLS's
+	// HelloChrome_133.
 	Persona *persona.Spec
 }
 
@@ -55,7 +56,7 @@ func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) 
 			return nil, errSpec
 		}
 	}
-	spec, err := HelloSpec(&p.TCP)
+	spec, err := specFor(p, false)
 	if err != nil {
 		conn.Close()
 		return nil, errSpec

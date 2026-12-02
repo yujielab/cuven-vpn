@@ -145,13 +145,14 @@ type Opaque struct {
 	Value string `json:"value"`
 }
 
-// Windows are the semantic transport parameters the persona sets.
+// Windows are the semantic transport parameters the persona sets. The idle
+// timeout is not one of them: it stays Cuven's dead-path setting, and a
+// difference from the population is a stated residual.
 type Windows struct {
 	InitialMaxData          uint64 `json:"initialMaxData"`
 	InitialMaxStreamData    uint64 `json:"initialMaxStreamData"` // bidi local, bidi remote and uni
 	InitialMaxStreamsBidi   uint64 `json:"initialMaxStreamsBidi"`
 	InitialMaxStreamsUni    uint64 `json:"initialMaxStreamsUni"`
-	MaxIdleTimeoutMs        uint64 `json:"maxIdleTimeoutMs"`
 	MaxUDPPayloadSize       uint64 `json:"maxUdpPayloadSize"`
 	MaxDatagramFrameSize    uint64 `json:"maxDatagramFrameSize"`
 	ActiveConnectionIDLimit uint64 `json:"activeConnectionIdLimit"`

@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"time"
@@ -157,7 +158,7 @@ func (s *loopbackServer) dial(p *persona.Spec, pin []byte, cache utls.ClientSess
 func readExporter(c *utls.UConn) error {
 	_ = c.SetDeadline(time.Now().Add(loopbackTimeout))
 	theirs := make([]byte, 32)
-	if _, err := c.Read(theirs); err != nil {
+	if _, err := io.ReadFull(c, theirs); err != nil {
 		return errors.New("没有收到服务器的导出值")
 	}
 	ours, err := chrometls.Session(c).ExportKeyingMaterial(loopbackLabel, nil, 32)

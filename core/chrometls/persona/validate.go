@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // Error is a bounds or grammar violation. Its text is short Chinese for the
@@ -26,6 +28,9 @@ func Decode(data []byte) (*Spec, error) {
 	if len(data) > MaxSize {
 		return nil, errorf("指纹参数超过 %d KiB", MaxSize>>10)
 	}
+	if err := checkKeys(data); err != nil {
+		return nil, err
+	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	var s Spec
@@ -39,6 +44,93 @@ func Decode(data []byte) (*Spec, error) {
 		return nil, errorf("指纹参数语法版本 %d 不受支持", s.Grammar)
 	}
 	return &s, nil
+}
+
+// fieldNames are the JSON names of every field of the grammar.
+var fieldNames = func() map[string]bool {
+	names := map[string]bool{}
+	var walk func(reflect.Type)
+	walk = func(t reflect.Type) {
+		for t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct {
+			return
+		}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if !names[name] {
+				names[name] = true
+				walk(f.Type)
+			}
+		}
+	}
+	walk(reflect.TypeFor[Spec]())
+	return names
+}()
+
+// checkKeys refuses what encoding/json tolerates: a key twice in one object
+// (the last would win) and a key that matches a field only when case is
+// ignored. A signer and the core then always read the same persona.
+func checkKeys(data []byte) error {
+	// A persona is printable ASCII without escapes, so every reader sees the
+	// same keys and strings.
+	for _, c := range data {
+		if c == '\\' || c > 0x7e || (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+			return errorf("指纹参数只能是不含转义的 ASCII")
+		}
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	type frame struct {
+		object bool
+		keys   map[string]bool
+		key    bool // the next token is a key
+	}
+	var stack []*frame
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return errorf("指纹参数格式错误")
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if top != nil && top.object && top.key {
+			if key, ok := tok.(string); ok {
+				if top.keys[key] || !fieldNames[key] {
+					return errorf("指纹参数含重复或未知的字段 %q", key)
+				}
+				top.keys[key] = true
+				top.key = false
+				continue
+			}
+		}
+		switch tok {
+		case json.Delim('{'):
+			if top != nil && top.object {
+				top.key = true
+			}
+			stack = append(stack, &frame{object: true, keys: map[string]bool{}, key: true})
+			continue
+		case json.Delim('['):
+			if top != nil && top.object {
+				top.key = true
+			}
+			stack = append(stack, &frame{})
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		if top != nil && top.object {
+			top.key = true // a value was read; a key follows
+		}
+	}
 }
 
 // Parse decodes and validates a spec.
@@ -123,7 +215,10 @@ var (
 	semanticParams = []uint64{0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0e, 0x0f, 0x11, 0x20, 0x2ab2, 0x17f7586d2cb571}
 	// Opaque parameters Chrome is known to send: google_connection_options
 	// and google_version.
-	opaqueParams  = []uint64{0x3128, 0x4752}
+	opaqueParams = []uint64{0x3128, 0x4752}
+	// alwaysWritten are the parameters quic-go writes on every client
+	// connection; patch 8's program refuses an order that leaves one out.
+	alwaysWritten = []uint64{0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0f}
 	pseudoHeaders = []string{":method", ":authority", ":scheme", ":path"}
 )
 
@@ -156,7 +251,7 @@ func (s *Spec) Validate() error {
 	if err := s.H2.validate(); err != nil {
 		return fmt.Errorf("h2: %w", err)
 	}
-	if !printable(s.UserAgent, maxUserAgent) {
+	if !printable(s.UserAgent, maxUserAgent) || strings.TrimSpace(s.UserAgent) != s.UserAgent {
 		return errorf("userAgent 无效")
 	}
 	if c := s.Carrier; c.RaceDelayMs < 0 || c.RaceDelayMs > maxRaceDelayMs ||
@@ -208,7 +303,13 @@ func (h *Hello) validate(quic bool) error {
 	if !slices.Contains(h.CipherSuites, 0x1301) {
 		return errorf("cipherSuites 必须包含 TLS_AES_128_GCM_SHA256")
 	}
-	if err := uniqueFrom("cipherSuites", h.CipherSuites, append(append([]uint16{Grease}, suites13...), suites12...), 1); err != nil {
+	allowedSuites := append([]uint16{Grease}, suites13...)
+	if !quic {
+		// TCP may advertise a browser's TLS 1.2 suites (never negotiated, see
+		// suites12). QUIC is TLS 1.3 by definition (RFC 9001).
+		allowedSuites = append(allowedSuites, suites12...)
+	}
+	if err := uniqueFrom("cipherSuites", h.CipherSuites, allowedSuites, 1); err != nil {
 		return err
 	}
 	if h.Shuffle != ShuffleNone && h.Shuffle != ShuffleChrome {
@@ -264,7 +365,11 @@ func (h *Hello) validate(quic bool) error {
 			if err := firstAfterGrease("supported_versions", e.Versions, tls13); err != nil {
 				return err
 			}
-			if err := uniqueFrom("supported_versions", e.Versions, []uint16{Grease, tls13, tls12}, 1); err != nil {
+			versions := []uint16{Grease, tls13, tls12}
+			if quic {
+				versions = versions[:2]
+			}
+			if err := uniqueFrom("supported_versions", e.Versions, versions, 1); err != nil {
 				return err
 			}
 		case ExtALPN:
@@ -319,6 +424,11 @@ func (h *Hello) validate(quic bool) error {
 			return errorf("key_share 的组必须在 supported_groups 中")
 		}
 	}
+	// The hybrid share carries its X25519 half in a separate X25519 share
+	// (uTLS and BoringSSL); without one the handshake cannot complete.
+	if !slices.Contains(shares, 0x001d) {
+		return errorf("key_share 必须同时包含 X25519")
+	}
 	return nil
 }
 
@@ -365,6 +475,11 @@ func (t *Transport) validate() error {
 		}
 		if id != GreaseID && !slices.Contains(semanticParams, id) && !slices.Contains(opaqueParams, id) {
 			return errorf("order 含不允许的参数 0x%x", id)
+		}
+	}
+	for _, id := range alwaysWritten {
+		if !slices.Contains(t.Order, id) {
+			return errorf("order 缺少参数 0x%x", id)
 		}
 	}
 	if g := t.GreaseLength; g[0] < 0 || g[1] < g[0] || g[1] > 16 {
