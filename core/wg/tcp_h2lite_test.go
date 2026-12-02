@@ -2,13 +2,14 @@ package wg
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -78,10 +79,19 @@ func captureFirstFlight(t *testing.T, useH2lite bool) firstFlight {
 					return nil
 				})
 				reencoded := h2lite.NewEncoder(4096).AppendBlock(nil, fields)
-				seen[len(seen)-1] = fmt.Sprintf("type=%d flags=%d fields=%d same-length-as-h2lite-encoding=%v",
-					f.Type, f.Flags, len(fields), len(reencoded) == len(f.Payload))
+				// Names and values in order, the random authorization replaced by its length.
+				var named []string
+				for _, field := range fields {
+					value := field.Value
+					if field.Name == "authorization" {
+						value = fmt.Sprintf("<%d bytes>", len(value))
+					}
+					named = append(named, field.Name+"="+value)
+				}
+				sort.Strings(named) // x/net writes regular fields in map order
+				seen[len(seen)-1] = fmt.Sprintf("type=%d flags=%d fields=%v same-length-as-h2lite-encoding=%v",
+					f.Type, f.Flags, named, len(reencoded) == len(f.Payload))
 				frames <- seen
-				time.Sleep(time.Second)
 				return
 			}
 		}
@@ -99,10 +109,14 @@ func captureFirstFlight(t *testing.T, useH2lite bool) firstFlight {
 	defer carrier.Close()
 	recorder := &writeRecorder{Conn: carrier.counter.Conn}
 	carrier.counter.Conn = recorder
+	authorized := make(chan struct{})
 	go func() {
-		if _, err := carrier.authorize(t.Context()); err != nil {
-			t.Logf("authorize: %v (%v)", err, errors.Unwrap(err))
-		}
+		defer close(authorized)
+		carrier.authorize(context.Background()) // ends when the carrier closes
+	}()
+	defer func() {
+		carrier.Close()
+		<-authorized
 	}()
 	var flight firstFlight
 	select {
@@ -144,7 +158,8 @@ func TestTCPCarrierH2liteFirstFlight(t *testing.T) {
 		t.Errorf("frames:\n x/net  %v\n h2lite %v", xnet.frames, mine.frames)
 	}
 	// The second write holds the HEADERS, whose length varies with the random authorization: compare the first.
-	if len(xnet.writes) != 2 || len(mine.writes) != 2 || xnet.writes[0] != mine.writes[0] {
+	// Writes after those two are teardown, whose timing races the server's close.
+	if len(xnet.writes) < 2 || len(mine.writes) < 2 || xnet.writes[0] != mine.writes[0] {
 		t.Errorf("TLS writes (bytes on the wire per write):\n x/net  %v\n h2lite %v", xnet.writes, mine.writes)
 	}
 }
