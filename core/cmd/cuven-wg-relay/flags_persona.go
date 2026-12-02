@@ -12,6 +12,8 @@ type personaOptions struct {
 	off bool
 	// padChain is P4c's target chain length in bytes (0: off; 实验性).
 	padChain int
+	// firstFlightPadding adds P5c's random-length Cuven-Relay-P to carrier responses (实验性).
+	firstFlightPadding bool
 }
 
 func (p *personaOptions) register(flags *flag.FlagSet) {
@@ -25,6 +27,8 @@ func (p *personaOptions) register(flags *flag.FlagSet) {
 	flags.IntVar(&p.padChain, "pad-chain", 0, "with -https3 and -tls-cert, append a padding certificate after the "+
 		"pinned leaf so the chain is this many DER bytes, e.g. the length of the decoy domain's CA chain "+
 		"(experimental; the pin and saved QR codes are unchanged; 0 is off)")
+	flags.BoolVar(&p.firstFlightPadding, "first-flight-padding", false, "with -https3, give carrier responses a "+
+		"random-length header so their length varies (experimental; clients ignore it)")
 }
 
 // check validates -pad-chain against the certificate source: a CA chain from ACME needs no padding.

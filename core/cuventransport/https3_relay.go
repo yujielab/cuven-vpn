@@ -129,6 +129,8 @@ type HTTPS3Options struct {
 	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
 	// covered until the server CRYPTO tap (quic-go patch 10) lands.
 	Mirage MirageMode
+	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
+	FirstFlightPadding bool
 	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
 	MirageReport func(MirageCoverage)
 }
@@ -739,6 +741,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	w.Header().Set(RelayHeader, relayHeader)
+	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		carrier.reject(http3.ErrCodeRequestCanceled)

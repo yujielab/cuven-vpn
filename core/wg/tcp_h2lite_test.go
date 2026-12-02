@@ -148,3 +148,31 @@ func TestTCPCarrierH2liteFirstFlight(t *testing.T) {
 		t.Errorf("TLS writes (bytes on the wire per write):\n x/net  %v\n h2lite %v", xnet.writes, mine.writes)
 	}
 }
+
+// TestTCPCarrierFirstFlightPadding: with the switch the request's HEADERS are padded by a varying amount, and the
+// relay (Go's standard server, as every relay today) still accepts the carrier.
+func TestTCPCarrierFirstFlightPadding(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		tcpFirstFlightPadding.Store(on)
+		pads := map[int]bool{}
+		for range 8 {
+			pads[firstFlightPad()] = true
+		}
+		if on != (len(pads) > 1) || (!on && !pads[0]) {
+			t.Errorf("padding %v: pads %v", on, pads)
+		}
+	}
+	defer tcpFirstFlightPadding.Store(false)
+	previous := tcpCarrierH2lite.Load()
+	tcpCarrierH2lite.Store(true)
+	defer tcpCarrierH2lite.Store(previous)
+	s := tcpStartFrameServer(t)
+	carrier, err := dialTCPCarrier(t.Context(), s.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer carrier.Close()
+	if _, err := carrier.authorize(t.Context()); err != nil {
+		t.Fatalf("a padded request was refused: %v", err)
+	}
+}

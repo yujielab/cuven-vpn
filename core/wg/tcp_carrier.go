@@ -273,6 +273,11 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 // the fallback until the h2lite oracle has passed everywhere.
 var tcpCarrierH2lite atomic.Bool
 
+// tcpFirstFlightPadding pads the carrier request's HEADERS frame (RFC 9113 PADDED, which every server accepts) by a
+// random 1 to 256 bytes, so the first flight's length varies (D14-P5c, 实验性; h2lite only). The persona lengths it
+// should eventually follow come from X0's captures; until then the length is uniform.
+var tcpFirstFlightPadding atomic.Bool
+
 // requestH2lite is request's HTTP/2 layer on h2lite: the same request, settings and windows as x/net's.
 func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, codec *cuventransport.Codec) (*cuventransport.Codec, error) {
 	client := h2lite.NewClientConn(c.tls, h2lite.DefaultClientConfig(cuventransport.TCPCarrierWindow))
@@ -286,6 +291,7 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	stream, err := client.NewStream(ctx, h2lite.Request{
 		Method: http.MethodPost, Scheme: "https", Authority: c.opts.authority,
 		Path: cuventransport.StreamPathForKey(c.opts.relayKey),
+		Pad:  firstFlightPad(),
 		// x/net's order: these four in its map order are equal in length; User-Agent "" is omitted as x/net does.
 		Header: []h2lite.HeaderField{
 			{Name: "authorization", Value: authorization},
@@ -327,6 +333,14 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	go c.readLoop(stream)
 	go c.writeLoop(stream)
 	return codec.WithSizePolicy(c.opts.policy), nil
+}
+
+// firstFlightPad is the padding of the request's HEADERS: 0, or 1..MaxPad with tcpFirstFlightPadding.
+func firstFlightPad() int {
+	if !tcpFirstFlightPadding.Load() {
+		return 0
+	}
+	return 1 + rand.IntN(h2lite.MaxPad)
 }
 
 // readLoop queues the envelopes of the response body until the stream ends.

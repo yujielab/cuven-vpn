@@ -490,10 +490,11 @@ func run(ctx context.Context, opts relayOptions) error {
 		BBRCongestionControl: opts.bbr,
 		// The app's speed test of the segment to this relay, for each key
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
-		SpeedTest:       true,
-		NoServerPersona: opts.persona.off,
-		Mirage:          opts.mirage.mode,
-		MirageReport:    opts.mirage.report,
+		SpeedTest:          true,
+		NoServerPersona:    opts.persona.off,
+		Mirage:             opts.mirage.mode,
+		FirstFlightPadding: opts.persona.firstFlightPadding,
+		MirageReport:       opts.mirage.report,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
 	if opts.enrollKeyFile != "" {

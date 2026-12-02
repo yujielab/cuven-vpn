@@ -222,3 +222,30 @@ func TestPersonaStatic(t *testing.T) {
 		t.Errorf("POST: %d %v", w.Code, w.Header())
 	}
 }
+
+// TestRelayPaddingHeader: with FirstFlightPadding the carrier's 200 response carries Cuven-Relay-P of varying
+// length; without it, none.
+func TestRelayPaddingHeader(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	for _, on := range []bool{false, true} {
+		f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{FirstFlightPadding: on})
+		lengths := map[int]bool{}
+		for range 6 {
+			client := f.dialTCP(t)
+			response, _ := client.post(t, StreamPathForKey(key), client.carrierHeader(t, key, ""))
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("HTTP %d", response.StatusCode)
+			}
+			value, present := response.Header[RelayPaddingHeader]
+			if present != on {
+				t.Fatalf("padding %v: header present %v", on, present)
+			}
+			if present {
+				lengths[len(value[0])] = true
+			}
+		}
+		if on && len(lengths) < 2 {
+			t.Fatalf("padding lengths %v do not vary", lengths)
+		}
+	}
+}
