@@ -89,3 +89,10 @@ func ExperimentalList() string {
 	quiet.Silence()
 	return mobile.ExperimentalList()
 }
+
+// ExperimentalSet turns the 实验性功能 switches of the app process (enrollment and the relay speed test dial from
+// here) to the saved configuration's. See mobile.ExperimentalSet.
+func ExperimentalSet(saved, conditions string) string {
+	quiet.Silence()
+	return mobile.ExperimentalSet(saved, "", conditions)
+}
