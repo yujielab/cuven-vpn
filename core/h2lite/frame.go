@@ -380,6 +380,9 @@ func appendPadded(dst []byte, t FrameType, flags uint8, stream uint32, payload [
 	return dst
 }
 
+// maxPendingControl bounds the control frames queued behind a blocked writer.
+const maxPendingControl = 64 << 10
+
 // MaxPad is the most bytes padding can add to one frame (the length byte and 255 bytes).
 const MaxPad = 256
 

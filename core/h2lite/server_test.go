@@ -313,3 +313,34 @@ var (
 	_ = context.Background
 	_ = strings.Repeat
 )
+
+// TestServerWriteTimeout: a client that never opens its window cannot hold a handler past WriteTimeout.
+func TestServerWriteTimeout(t *testing.T) {
+	cfg := relaySettings
+	cfg.WriteTimeout = 300 * time.Millisecond
+	returned := make(chan error, 1)
+	addr := startH2liteServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := w.Write(make([]byte, 1<<20)) // far more than the client's window
+		if err == nil {
+			_, err = w.Write(make([]byte, 1<<20))
+		}
+		returned <- err
+	}))
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	block := NewEncoder(4096).AppendBlock(nil, []HeaderField{{":method", "GET", false}, {":scheme", "https", false}, {":authority", "a", false}, {":path", "/", false}})
+	flight := append([]byte(ClientPreface), AppendSettings(nil, []Setting{{SettingInitialWindowSize, 100}})...)
+	conn.Write(AppendHeaders(flight, 1, block, true, 0, DefaultMaxFrameSize))
+	go io.Copy(io.Discard, conn) // reads, but never sends WINDOW_UPDATE
+	select {
+	case err := <-returned:
+		if err == nil {
+			t.Fatal("writes past a closed window succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler was held past WriteTimeout")
+	}
+}

@@ -32,6 +32,8 @@ func useH2lite(server *http.Server) {
 			cfg := h2liteRelayConfig
 			cfg.IdleTimeout = decoyIdleTimeout
 			cfg.PrefaceTimeout = decoyReadHeaderTimeout
+			// net/http's request timeouts; an authorized carrier clears them (h2_relay.go).
+			cfg.ReadTimeout, cfg.WriteTimeout = decoyReadTimeout, decoyWriteTimeout
 			cfg.BaseContext = context.WithValue(context.Background(), h2ConnKey{},
 				&h2ConnState{conn: conn, slot: tcpSlotOf(conn)})
 			_ = h2lite.ServeConn(conn, cfg, handler)

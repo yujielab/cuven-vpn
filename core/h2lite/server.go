@@ -30,6 +30,9 @@ type ServerConfig struct {
 	PrefaceTimeout time.Duration
 	// IdleTimeout closes a connection without open streams for this long (default 60 s; negative: never).
 	IdleTimeout time.Duration
+	// ReadTimeout and WriteTimeout bound a request's body reads and its response writes from the request's start,
+	// as net/http's do (0: none); a handler clears or moves them with http.ResponseController.
+	ReadTimeout, WriteTimeout time.Duration
 	// BaseContext is the parent context of every request (with the connection's values); nil is Background.
 	BaseContext context.Context
 }
@@ -137,6 +140,30 @@ type serverStream struct {
 	sendWindow int64
 	sentEnd    bool
 	reset      bool
+	// readDeadline and writeDeadline bound Body.Read and the response's writes (zero: none).
+	readDeadline, writeDeadline time.Time
+}
+
+var errStreamTimeout = errors.New("h2lite: stream deadline exceeded")
+
+// waitLocked waits on the connection's cond until woken or deadline passes; it reports false once it has passed.
+func (sc *serverConn) waitLocked(deadline time.Time) bool {
+	if deadline.IsZero() {
+		sc.cond.Wait()
+		return true
+	}
+	d := time.Until(deadline)
+	if d <= 0 {
+		return false
+	}
+	timer := time.AfterFunc(d, func() {
+		sc.mu.Lock()
+		sc.cond.Broadcast()
+		sc.mu.Unlock()
+	})
+	sc.cond.Wait()
+	timer.Stop()
+	return time.Now().Before(deadline)
 }
 
 func (sc *serverConn) fail(err error) {
@@ -184,7 +211,14 @@ func (sc *serverConn) sendControl(frames []byte) {
 	if !sc.wmu.TryLock() {
 		sc.mu.Lock()
 		sc.pending = append(sc.pending, frames...)
+		overflow := len(sc.pending) > maxPendingControl
 		sc.mu.Unlock()
+		if overflow {
+			// A peer that floods control frames (PING, SETTINGS) while never reading: end the connection rather
+			// than queue without bound.
+			sc.fail(ConnError{Code: ErrCodeEnhanceYourCalm, Reason: "control frames queued without bound"})
+			return
+		}
 		if !sc.wmu.TryLock() {
 			return
 		}
@@ -490,6 +524,14 @@ func (sc *serverConn) handleHeaders(id uint32, block []byte, end bool) error {
 		sc: sc, id: id, ctx: ctx, cancel: cancel, bodyEnded: end,
 		recvWindow: sc.initialRecv, recvLeft: int64(sc.initialRecv), sendWindow: int64(sc.peerWindow),
 	}
+	if now := time.Now(); sc.cfg.ReadTimeout > 0 || sc.cfg.WriteTimeout > 0 {
+		if sc.cfg.ReadTimeout > 0 {
+			s.readDeadline = now.Add(sc.cfg.ReadTimeout)
+		}
+		if sc.cfg.WriteTimeout > 0 {
+			s.writeDeadline = now.Add(sc.cfg.WriteTimeout)
+		}
+	}
 	sc.streams[id] = s
 	sc.mu.Unlock()
 	req = req.WithContext(ctx)
@@ -645,7 +687,11 @@ func (b *requestBody) Read(p []byte) (int, error) {
 	sc := s.sc
 	sc.mu.Lock()
 	for s.body.Len() == 0 && !s.bodyEnded && s.err == nil {
-		sc.cond.Wait()
+		if !sc.waitLocked(s.readDeadline) {
+			sc.mu.Unlock()
+			sc.resetStream(s.id, ErrCodeCancel)
+			return 0, errStreamTimeout
+		}
 	}
 	if s.body.Len() == 0 {
 		err := io.EOF
@@ -861,8 +907,22 @@ func (w *responseWriter) finish() {
 	_, _ = w.s.writeData(nil, true)
 }
 
-func (w *responseWriter) SetReadDeadline(time.Time) error  { return nil }
-func (w *responseWriter) SetWriteDeadline(time.Time) error { return nil }
+// SetReadDeadline and SetWriteDeadline move the stream's deadlines (zero: none), for http.ResponseController.
+func (w *responseWriter) SetReadDeadline(t time.Time) error {
+	w.s.sc.mu.Lock()
+	w.s.readDeadline = t
+	w.s.sc.cond.Broadcast()
+	w.s.sc.mu.Unlock()
+	return nil
+}
+
+func (w *responseWriter) SetWriteDeadline(t time.Time) error {
+	w.s.sc.mu.Lock()
+	w.s.writeDeadline = t
+	w.s.sc.cond.Broadcast()
+	w.s.sc.mu.Unlock()
+	return nil
+}
 
 // RaiseReceiveWindow grows the stream's and the connection's receive windows.
 func (w *responseWriter) RaiseReceiveWindow(stream, conn uint32) {
@@ -914,7 +974,11 @@ func (s *serverStream) writeData(p []byte, end bool) (int, error) {
 	for {
 		sc.mu.Lock()
 		for s.err == nil && len(p) > 0 && (s.sendWindow <= 0 || sc.sendConn <= 0) {
-			sc.cond.Wait()
+			if !sc.waitLocked(s.writeDeadline) {
+				sc.mu.Unlock()
+				sc.resetStream(s.id, ErrCodeCancel)
+				return written, errStreamTimeout
+			}
 		}
 		if s.err != nil && (s.reset || sc.err != nil) {
 			err := s.err

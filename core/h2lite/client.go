@@ -469,7 +469,14 @@ func (cc *ClientConn) sendControl(frames []byte) {
 	if !cc.wmu.TryLock() {
 		cc.mu.Lock()
 		cc.pending = append(cc.pending, frames...)
+		overflow := len(cc.pending) > maxPendingControl
 		cc.mu.Unlock()
+		if overflow {
+			// A peer that floods control frames (PING, SETTINGS) while never reading: end the connection rather
+			// than queue without bound.
+			cc.fail(ConnError{Code: ErrCodeEnhanceYourCalm, Reason: "control frames queued without bound"})
+			return
+		}
 		// The holder may have finished meanwhile: try once more to flush.
 		if !cc.wmu.TryLock() {
 			return
