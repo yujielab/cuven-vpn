@@ -53,6 +53,9 @@ type definition struct {
 	builtinVersion int64
 	// files are the payload's required file names, sorted.
 	files []string
+	// filesV2, when set, replaces files as the required files of a BoundsVersion 2 package (a new payload format:
+	// the shaper's channel tables replace its v1 network), sorted.
+	filesV2 []string
 	// optional are the file names a package may add from BoundsVersion 2 (ROADMAP16 §1.4: optional fields).
 	optional []string
 	// bounds is the highest BoundsVersion the module accepts; 0 means 1. A module raises it when its kind file
@@ -80,6 +83,19 @@ type definition struct {
 func (d *definition) hasFile(name string) bool {
 	_, found := slices.BinarySearch(d.files, name)
 	return found
+}
+
+// required returns the required files of a package built for bounds.
+func (d *definition) required(bounds int) []string {
+	if bounds >= 2 && d.filesV2 != nil {
+		return d.filesV2
+	}
+	return d.files
+}
+
+// known reports whether name is a file a package for bounds may carry.
+func (d *definition) known(name string, bounds int) bool {
+	return slices.Contains(d.required(bounds), name) || bounds >= 2 && slices.Contains(d.optional, name)
 }
 
 // maxBounds returns the highest BoundsVersion the module accepts.
@@ -168,13 +184,16 @@ func register(def *definition) {
 	case def.bounds > BoundsVersion:
 		panic(fmt.Sprintf("modules: %q accepts bounds %d above the core's %d", def.id, def.bounds, BoundsVersion))
 	}
+	if def.filesV2 != nil && (def.bounds < 2 || !slices.IsSorted(def.filesV2)) {
+		panic(fmt.Sprintf("modules: %q has v2 files without bounds 2", def.id))
+	}
 	for _, name := range def.optional {
-		if def.hasFile(name) || def.bounds < 2 {
+		if def.hasFile(name) || slices.Contains(def.filesV2, name) || def.bounds < 2 {
 			panic(fmt.Sprintf("modules: %q optional file %q needs bounds 2 and a name of its own", def.id, name))
 		}
 	}
 	for _, rule := range def.proofs {
-		if !def.hasFile(rule.file) && !slices.Contains(def.optional, rule.file) {
+		if !def.hasFile(rule.file) && !slices.Contains(def.filesV2, rule.file) && !slices.Contains(def.optional, rule.file) {
 			panic(fmt.Sprintf("modules: %q proof for unknown file %q", def.id, rule.file))
 		}
 	}
