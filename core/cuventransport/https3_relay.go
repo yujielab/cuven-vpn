@@ -129,6 +129,8 @@ type HTTPS3Options struct {
 	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
 	// covered until the server CRYPTO tap (quic-go patch 10) lands.
 	Mirage MirageMode
+	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
+	MirageReport func(MirageCoverage)
 }
 
 // applyHTTPSDefaults fills in and checks opts.

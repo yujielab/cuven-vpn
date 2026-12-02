@@ -134,6 +134,7 @@ type relayOptions struct {
 
 	generateCert bool
 	persona      personaOptions
+	mirage       mirageOptions
 	printPin     bool
 	force        bool
 	certIPs      stringList
@@ -243,6 +244,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
 	opts.persona.register(flags)
+	opts.mirage.register(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
 		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
@@ -420,6 +422,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	if err := checkACMEOptions(opts); err != nil {
 		return err
 	}
+	if err := opts.mirage.check(opts.tcpDecoy); err != nil {
+		return err
+	}
 
 	var quicTLS, tcpTLS *tls.Config
 	var certificates *acmeCertificates
@@ -484,6 +489,8 @@ func run(ctx context.Context, opts relayOptions) error {
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
 		SpeedTest:       true,
 		NoServerPersona: opts.persona.off,
+		Mirage:          opts.mirage.mode,
+		MirageReport:    opts.mirage.report,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
 	if opts.enrollKeyFile != "" {

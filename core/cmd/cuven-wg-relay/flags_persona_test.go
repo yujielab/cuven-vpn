@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 func TestServerPersonaFlag(t *testing.T) {
@@ -25,5 +27,27 @@ func TestServerPersonaFlag(t *testing.T) {
 	}
 	if _, err := parseFlags([]string{"-https3", "-tls-cert", "c.pem", "-tls-key", "k.pem", "-key-file", "keys", "-server-persona=maybe"}, io.Discard); err == nil {
 		t.Error("-server-persona=maybe accepted")
+	}
+}
+
+func TestMirageFlag(t *testing.T) {
+	base := []string{"-https3", "-tls-cert", "c.pem", "-tls-key", "k.pem", "-key-file", "keys"}
+	for value, want := range map[string]cuventransport.MirageMode{
+		"off": cuventransport.MirageOff, "compat": cuventransport.MirageCompat, "strict": cuventransport.MirageStrict,
+	} {
+		opts, err := parseFlags(append(base, "-mirage", value), io.Discard)
+		if err != nil || opts.mirage.mode != want {
+			t.Errorf("-mirage %s: %v %v", value, opts.mirage.mode, err)
+		}
+	}
+	if _, err := parseFlags(append(base, "-mirage", "on"), io.Discard); err == nil {
+		t.Error("-mirage on accepted")
+	}
+	strict := mirageOptions{mode: cuventransport.MirageStrict}
+	if strict.check(false) == nil || strict.check(true) != nil {
+		t.Error("-mirage without the TCP decoy")
+	}
+	if opts, _ := parseFlags(base, io.Discard); opts.mirage.mode != cuventransport.MirageOff {
+		t.Error("Mirage is not off by default")
 	}
 }

@@ -33,6 +33,8 @@ type mirageRouter struct {
 	ring   *KeyRing
 	routes RouteHandler
 	now    func() time.Time
+	// report, when set, is called (in its own goroutine) each time another relay key is first seen with a token.
+	report func(MirageCoverage)
 
 	mu       sync.Mutex
 	table    *keyTable // the key table the verifier was built from
@@ -96,8 +98,12 @@ func (m *mirageRouter) check(hello []byte) bool {
 	m.valid.Add(1)
 	if verdict.Key < len(entries) {
 		m.mu.Lock()
+		first := !m.seen[entries[verdict.Key]]
 		m.seen[entries[verdict.Key]] = true
 		m.mu.Unlock()
+		if first && m.report != nil {
+			go m.report(m.coverage())
+		}
 	}
 	return true
 }
