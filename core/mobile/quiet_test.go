@@ -24,6 +24,14 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		}
 		return b
 	}
+	newShield := func() *Shield {
+		s, err := NewShield(`{"mode":"standard"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		return s
+	}
 	shared := newBypass()
 	t.Cleanup(shared.Close)
 	engine := NewEngine()
@@ -67,7 +75,16 @@ func TestQuietAtEveryEntry(t *testing.T) {
 			_, _ = b.ReadBatch()
 		},
 		"Bypass.StatsJSON": func() { shared.StatsJSON() },
-		"Bypass.Close":     func() { newBypass().Close() },
+		"Bypass.SetShield": func() { shared.SetShield(nil) },
+
+		"NewShield":         func() { _, _ = NewShield("not json") },
+		"Engine.SetShield":  func() { NewEngine().SetShield(nil) },
+		"Shield.ReadBatch":  func() { s := newShield(); s.Close(); _, _ = s.ReadBatch() },
+		"Shield.Control":    func() { _, _ = newShield().Control("not json") },
+		"Shield.StatsJSON":  func() { newShield().StatsJSON() },
+		"Shield.RecentJSON": func() { newShield().RecentJSON() },
+		"Shield.Close":      func() { newShield().Close() },
+		"Bypass.Close":      func() { newBypass().Close() },
 
 		"ModulesInit":               func() { _ = ModulesInit("") },
 		"ModulesList":               func() { ModulesList() },
