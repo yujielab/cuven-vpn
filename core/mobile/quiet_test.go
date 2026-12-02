@@ -69,6 +69,9 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Bypass.StatsJSON": func() { shared.StatsJSON() },
 		"Bypass.Close":     func() { newBypass().Close() },
 
+		"ExperimentalList": func() { ExperimentalList() },
+		"ExperimentalSet":  func() { ExperimentalSet("") },
+
 		"ModulesInit":               func() { _ = ModulesInit("") },
 		"ModulesList":               func() { ModulesList() },
 		"ModulesCheckIndex":         func() { _, _ = ModulesCheckIndex(nil, nil) },
