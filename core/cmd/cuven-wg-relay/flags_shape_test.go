@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -71,7 +72,9 @@ func TestShapeExtension(t *testing.T) {
 	if err != nil || !n.Offer.Has(cuventransport.NegShp) || !cuventransport.RelayShapeAvailable() {
 		t.Fatalf("on: offer %v, shaper %v, %v", n.Offer, cuventransport.RelayShapeAvailable(), err)
 	}
-	if _, err := parse("-shape").apply(false); err == nil {
-		t.Fatal("-shape without -https3 accepted")
+	cuventransport.SetRelayShaper(nil, 0)
+	_, err = parse("-shape").apply(false)
+	if err == nil || !strings.Contains(err.Error(), "-shape requires -https3") || cuventransport.RelayShapeAvailable() {
+		t.Fatalf("-shape without -https3: %v, shaper installed %v", err, cuventransport.RelayShapeAvailable())
 	}
 }
