@@ -68,7 +68,8 @@ type cryptoSetup struct {
 	handshakeOpener LongHeaderOpener
 	handshakeSealer LongHeaderSealer
 
-	used0RTT atomic.Bool
+	used0RTT    atomic.Bool
+	offered0RTT atomic.Bool // Cuven: patch 21
 
 	aead          *updatableAEAD
 	has1RTTSealer bool
@@ -598,6 +599,7 @@ func (h *cryptoSetup) rejected0RTT() {
 
 	had0RTTKeys := h.zeroRTTSealer != nil
 	h.zeroRTTSealer = nil
+	h.offered0RTT.Store(false) // Cuven: patch 21, nothing sent from now on is 0-RTT
 
 	if had0RTTKeys {
 		h.events = append(h.events, Event{Kind: EventDiscard0RTTKeys})
@@ -672,6 +674,7 @@ func (h *cryptoSetup) setWriteKey(el tls.QUICEncryptionLevel, suiteID uint16, tr
 			})
 		}
 		// don't set used0RTT here. 0-RTT might still get rejected.
+		h.offered0RTT.Store(true) // Cuven: patch 21
 		return nil
 	case tls.QUICEncryptionLevelHandshake:
 		h.handshakeSealer = newLongHeaderSealer(
@@ -862,6 +865,7 @@ func (h *cryptoSetup) ConnectionState() ConnectionState {
 	state := ConnectionState{
 		ConnectionState: h.conn.ConnectionState(),
 		Used0RTT:        h.used0RTT.Load(),
+		Offered0RTT:     h.offered0RTT.Load(), // Cuven: patch 21
 	}
 	// Cuven: patch 7, the exporter of whichever TLS stack ran.
 	if h.driver != nil {

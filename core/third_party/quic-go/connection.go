@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/internal/ackhandler"
 	"github.com/quic-go/quic-go/internal/handshake"
 	"github.com/quic-go/quic-go/internal/monotime"
@@ -164,6 +165,10 @@ type Conn struct {
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
 	bypass    ccBypass // Cuven: patch 15
+	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
+	// loop; ccSetAt is when it last installed a controller (run loop only).
+	ccRequests chan ccRequest
+	ccSetAt    monotime.Time
 
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.SentPacketHandler
@@ -592,6 +597,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.notifyReceivedPacket = make(chan struct{}, 1)
 	c.closeChan = make(chan struct{}, 1)
 	c.sendingScheduled = make(chan struct{}, 1)
+	c.ccRequests = make(chan ccRequest, 1) // Cuven: patch 19
 	c.handshakeCompleteChan = make(chan struct{})
 
 	now := monotime.Now()
@@ -740,6 +746,12 @@ runLoop:
 
 		c.connIDGenerator.RemoveRetiredConnIDs(now)
 
+		select { // Cuven: patch 19
+		case req := <-c.ccRequests:
+			req.result <- c.setCongestionControl(req.c, now)
+		default:
+		}
+
 		if c.perspective == protocol.PerspectiveClient {
 			pm := c.pathManagerOutgoing.Load()
 			if pm != nil {
@@ -812,6 +824,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 	c.connState.TLS = cs.ConnectionState
 	c.connState.ExportKeyingMaterial = cs.Exporter // Cuven: patch 7
 	c.connState.Used0RTT = cs.Used0RTT
+	c.connState.Offered0RTT = cs.Offered0RTT // Cuven: patch 21
 	if p := c.peerParams.Load(); p != nil {
 		c.connState.SupportsDatagrams.Remote = p.MaxDatagramFrameSize > 0
 		c.connState.SupportsStreamResetPartialDelivery.Remote = p.EnableResetStreamAt
@@ -877,6 +890,9 @@ type ConnectionStats struct {
 	BypassPackets uint64
 	BypassLost    uint64
 	BreakerTrips  uint64
+	// Cuven: patch 19. CCFallbacks counts controllers (SetCongestionControl)
+	// replaced by NewReno after a panic or an invalid window or pacing rate.
+	CCFallbacks uint64
 }
 
 // ConnectionStats returns statistics about the connection.
@@ -900,6 +916,7 @@ func (c *Conn) ConnectionStats() ConnectionStats {
 		BypassPackets:   c.bypass.packets.Load(),                           // Cuven: patch 15
 		BypassLost:      c.bypass.lost.Load(),
 		BreakerTrips:    c.bypass.trips.Load(),
+		CCFallbacks:     c.connStats.CCFallbacks.Load(), // Cuven: patch 19
 	}
 }
 
@@ -3475,4 +3492,78 @@ func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 		}
 	}
 	return nil
+}
+
+// Cuven: patch 19. SetCongestionControl errors.
+var (
+	// ErrCongestionControlTooSoon: a controller was installed less than CongestionControlInterval ago.
+	ErrCongestionControlTooSoon = errors.New("quic: congestion controller changed too recently")
+	// ErrCongestionControlStart: the controller panicked or reported an invalid window or pacing rate when it
+	// started. It is not installed: the connection keeps the controller it had.
+	ErrCongestionControlStart = errors.New("quic: congestion controller failed to start")
+	// ErrHandshakeNotConfirmed: SetCongestionControl before the handshake is confirmed.
+	ErrHandshakeNotConfirmed = errors.New("quic: handshake not confirmed")
+)
+
+// CongestionControlInterval is the least time between two SetCongestionControl calls on a connection.
+var CongestionControlInterval = 10 * time.Second
+
+type ccRequest struct {
+	c      congestion.Controller
+	result chan error
+}
+
+// SetCongestionControl makes the connection send with c from now on (Cuven: patch 19). It is allowed once the
+// handshake is confirmed, and again at most once per CongestionControlInterval. c takes over the connection's RTT
+// statistics and bytes in flight (congestion.State), and starts again after a path migration. NewReno and BBRv1 are
+// in package congestion. The call is all or nothing: on any error (ErrHandshakeNotConfirmed,
+// ErrCongestionControlTooSoon, ErrCongestionControlStart when c fails its Start, a closed connection) the
+// connection keeps the controller it had, its RTT statistics and its pacing. A controller that panics or reports an
+// invalid window or pacing rate later, once installed, is replaced by NewReno for the rest of the connection
+// (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
+// (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
+// another callback): it waits for the run loop.
+func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
+	if ctrl == nil {
+		return errors.New("quic: nil congestion controller")
+	}
+	req := ccRequest{c: ctrl, result: make(chan error, 1)}
+	select {
+	case c.ccRequests <- req:
+	case <-c.ctx.Done():
+		return context.Cause(c.ctx)
+	}
+	c.scheduleSending()
+	select {
+	case err := <-req.result:
+		return err
+	case <-c.ctx.Done():
+		return context.Cause(c.ctx)
+	}
+}
+
+func (c *Conn) setCongestionControl(ctrl congestion.Controller, now monotime.Time) error {
+	if !c.handshakeConfirmed {
+		return ErrHandshakeNotConfirmed
+	}
+	if !c.ccSetAt.IsZero() && now.Sub(c.ccSetAt) < CongestionControlInterval {
+		return ErrCongestionControlTooSoon
+	}
+	if err := c.sentPacketHandler.SetCongestionControl(ctrl, now); err != nil {
+		return ErrCongestionControlStart
+	}
+	c.ccSetAt = now
+	return nil
+}
+
+// MaxDatagramPayload is the largest payload SendDatagram accepts now (Cuven: patch 20): what fits a DATAGRAM frame
+// under the peer's max_datagram_frame_size and the current packet size estimate. 0 when the peer does not accept
+// datagrams.
+func (c *Conn) MaxDatagramPayload() int {
+	params := c.peerParams.Load()
+	if params == nil || params.MaxDatagramFrameSize <= 1 {
+		return 0
+	}
+	f := &wire.DatagramFrame{DataLenPresent: true}
+	return int(min(f.MaxDataLen(params.MaxDatagramFrameSize, c.version), protocol.ByteCount(c.maxPayloadSizeEstimate.Load())))
 }

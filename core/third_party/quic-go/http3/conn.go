@@ -49,6 +49,9 @@ type rawConn struct {
 
 	settings         *Settings
 	receivedSettings chan struct{}
+	// Cuven: patch 21, the client's remembered server SETTINGS (Transport.RememberedSettings).
+	// Set before any stream is handled, never changed after.
+	remembered *Settings
 
 	qlogger          qlogwriter.Recorder
 	qloggerMx        sync.Mutex
@@ -316,6 +319,11 @@ func (c *rawConn) handleControlStream(str *quic.ReceiveStream) {
 		EnableExtendedConnect: sf.ExtendedConnect,
 		Other:                 sf.Other,
 	}
+	// Cuven: patch 21. Closed before the channel, so a request never proceeds on reduced settings.
+	if c.settingsReduced(c.settings) {
+		c.conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeSettingsError), "settings reduced after 0-RTT")
+		return
+	}
 	close(c.receivedSettings)
 	if sf.Datagram {
 		// If datagram support was enabled on our side as well as on the server side,
@@ -402,9 +410,57 @@ func (c *rawConn) ReceivedSettings() <-chan struct{} { return c.receivedSettings
 // It is only valid to call this function after the channel returned by ReceivedSettings was closed.
 func (c *rawConn) Settings() *Settings { return c.settings }
 
+// remember sets the remembered server SETTINGS (Cuven: patch 21).
+func (c *rawConn) remember(s *Settings) {
+	if s == nil {
+		return
+	}
+	c.remembered = &Settings{EnableDatagrams: s.EnableDatagrams, EnableExtendedConnect: s.EnableExtendedConnect}
+}
+
+// earlyExtendedConnect reports whether an Extended CONNECT request may go out on the strength
+// of the remembered SETTINGS: the server's own have not arrived, and the connection is still in
+// its handshake with 0-RTT keys (so anything sent now is 0-RTT data) or completed it with 0-RTT
+// accepted.
+// Cuven: patch 21.
+func (c *rawConn) earlyExtendedConnect() bool {
+	if c.remembered == nil || !c.remembered.EnableExtendedConnect {
+		return false
+	}
+	select {
+	case <-c.receivedSettings:
+		return false
+	default:
+	}
+	state := c.conn.ConnectionState()
+	select {
+	case <-c.conn.HandshakeComplete():
+		return state.Used0RTT || c.conn.ConnectionState().Used0RTT
+	default:
+		// Without 0-RTT keys the request would wait for 1-RTT, where the defaults apply.
+		// A rejection clears Offered0RTT, so a request is never sent on keys already dropped.
+		return state.Offered0RTT
+	}
+}
+
+// settingsReduced reports whether a server that accepted 0-RTT now disables Extended CONNECT or
+// HTTP datagrams that it enabled when the settings were remembered (RFC 9114, Section 7.2.4.2).
+// Cuven: patch 21.
+func (c *rawConn) settingsReduced(s *Settings) bool {
+	r := c.remembered
+	if r == nil || !c.conn.ConnectionState().Used0RTT {
+		return false
+	}
+	return (r.EnableExtendedConnect && !s.EnableExtendedConnect) || (r.EnableDatagrams && !s.EnableDatagrams)
+}
+
 // WaitForExtendedConnect blocks until the peer's SETTINGS were received.
 // It returns an error if the peer didn't enable Extended CONNECT.
+// Cuven: with remembered SETTINGS that enabled it, on a 0-RTT connection, it does not wait (patch 21).
 func (c *rawConn) WaitForExtendedConnect(ctx context.Context) error {
+	if c.earlyExtendedConnect() {
+		return nil
+	}
 	connCtx := c.conn.Context()
 	select {
 	case <-c.receivedSettings:
