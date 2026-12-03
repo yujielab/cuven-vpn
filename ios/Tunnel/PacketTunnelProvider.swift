@@ -294,6 +294,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
         // 追踪器拦截: one shield for the session, attached to every engine and to the 例外网络 layer.
+        session.shieldWanted = profile.trackerBlocking
         if profile.trackerBlocking {
             session.shield = Self.makeShield(for: session, profile: profile,
                                              trackers: values[TunnelConfiguration.trackersKey] as? Data)
@@ -719,12 +720,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func readFromShield(_ session: Session, shield: MobileShield) {
         worker.async {
-            // An error once the shield is closed ends the loop.
-            let batch: Data? = try? shield.readBatch()
+            // Only an error (the shield is closed) or another session ends the loop; a batch that
+            // does not decode is dropped and the loop goes on, so later resets and answers still
+            // reach the device.
+            let batch: Data?
+            do {
+                batch = try shield.readBatch()
+            } catch {
+                return
+            }
             self.state.async {
-                guard self.session === session, session.shield === shield, let batch,
-                      let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) else { return }
-                _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                guard self.session === session, session.shield === shield else { return }
+                if let batch, let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu,
+                                                               maxPackets: PacketBatch.maxShieldPackets) {
+                    _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                }
                 self.readFromShield(session, shield: shield)
             }
         }
@@ -756,7 +766,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var applied = ObjCBool(false)
         let accepted = (try? shield.control(control, ret0_: &applied)) != nil
         return PrivacyReply.compose(applied: accepted && applied.boolValue, recentJSON: shield.recentJSON(),
-                                    servicesJSON: shield.servicesJSON())
+                                    servicesJSON: shield.servicesJSON(), statsJSON: shield.statsJSON())
     }
 
     private func readFromCore(_ session: Session, engine: MobileEngine) {
@@ -1020,10 +1030,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.cancelMonitoring()
         let engine = session.takeEngine()
         let bypass = session.takeBypass()
+        let shield = session.takeShield()
         ExemptionBoard.shared.end(session: session.id)
         worker.async {
+            engine?.setShield(nil)
+            bypass?.setShield(nil)
             engine?.stop()
             bypass?.close()
+            shield?.close()
         }
         notices.send(.startFailed(startFailureCategory(failure))) {
             session.finishStart(failure)
@@ -1331,6 +1345,8 @@ private final class Session {
     }
     /// The shield's packet reader runs.
     var shieldReading = false
+    /// 追踪器拦截 is on for this session (the report shows a fault when no shield could start).
+    var shieldWanted = false
 
     /// Ends the shield's part of the session; the caller detaches and closes it.
     func takeShield() -> MobileShield? {
@@ -1393,7 +1409,8 @@ private final class Session {
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
             tunnelCC: tunnelCC,
-            shield: shield
+            shield: shield,
+            shieldWanted: shieldWanted
         )
     }
 

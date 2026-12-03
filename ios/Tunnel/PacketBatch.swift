@@ -24,7 +24,10 @@ enum PacketBatch {
         return batch
     }
 
-    static func decode(_ batch: Data, mtu: Int) -> (packets: [Data], protocols: [NSNumber])? {
+    /// The shield hands its whole device queue in one batch (core/shield deviceQueueSize, 256).
+    static let maxShieldPackets = 256
+
+    static func decode(_ batch: Data, mtu: Int, maxPackets: Int = maxPackets) -> (packets: [Data], protocols: [NSNumber])? {
         guard !batch.isEmpty, batch.count <= maxPackets * (mtu + 2) else { return nil }
         var packets: [Data] = []
         var protocols: [NSNumber] = []

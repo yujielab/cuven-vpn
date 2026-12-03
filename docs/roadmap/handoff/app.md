@@ -117,20 +117,23 @@ storage approval is needed. The report says 「只计入在 HTTP/3 通道上的�
 
 **Extension** (`PacketTunnelProvider`):
 - When the saved profile's `trackerBlocking` is on, `begin` makes one `MobileNewShield` per session.
-  - Mode: `strict` in 高安全, `smart` in 智能, else `standard`. `dnsInPlace` only in 标准; `cname` except in strict.
+  - Mode: `strict` in 高安全, `smart` in 智能, else `standard`. `dnsInPlace` and `cname` only in 标准 (§1).
   - `sessionHosts`: the servers' addresses and TLS names, the DoH host, the module source host and
     `speed.cloudflare.com` (`ShieldStart`).
   - It applies the saved configuration's `Trackers` pairs as its first control.
 - The shield is attached:
   - to every engine before it starts (`setShield`);
   - to the 例外网络 layer (`Bypass.setShield`).
-- Its `readBatch` loop starts with the bypass reader, once the routes are installed.
+- Its `readBatch` loop starts with the bypass reader, once the routes are installed. It decodes up to the shield's
+  queue (256 packets), drops a batch that does not decode, and ends only when `readBatch` throws or the session ends.
 - `cuven.stats.v1` carries its report as `privacy` (`TunnelStatsSnapshot.privacy`, counts and catalogue ids only;
   the mailbox seals the same reply, as D-09 allows).
-- `cuven.privacy.v1 <control>` applies a control and answers `{"applied","recent","services"}`. That is the
-  provider message only; names never go over the 统计中转.
+- `cuven.privacy.v1 <control>` applies a control and answers `{"applied","recent","services","revision",
+  "pauseSeconds"}`. That is the provider message only; names never go over the 统计中转.
 - On stop: detach from the engine and the layer, then `close`.
-- If `MobileNewShield` fails, the session runs without blocking, and 监控 shows no report.
+- If `MobileNewShield` fails, the session runs without blocking, and the report reads `fault`
+  (「出现故障，已全部放行」).
+- A failed start detaches and closes the shield as stop does.
 
 **App**:
 - The `追踪器拦截` row in 设置 › 隐私与流量 is a staged draft field. It defaults per D-11, and carries a 实验 badge
@@ -144,7 +147,12 @@ storage approval is needed. The report says 「只计入在 HTTP/3 通道上的�
   - `PrivacyControl.allowed` sends the pairs; shield's `Apply` lets a service through only while its catalogue
     names that id the same. That is the enforcement.
   - `reconciled(names:)` only keeps the app's list in step.
-- Every control has a revision above every one the shield saw (pause and this connection's 放行 included).
+- Every control has a revision above every one the shield saw (pause and this connection's 放行 included). The
+  model learns the shield's revision from the first reply after a launch or connect. When the tunnel connects (and
+  when 监控 shows the card), `refresh` sends the app's state with a fresh revision, so the shield holds what the app
+  shows. A 放行 change keeps a running pause.
+- Remembered 放行 also survive every settings save: `writeConfiguration` writes `Trackers`.
+- The draft's switch follows D-11 (on where 防止应用绕过 VPN is in force) until the user sets the row.
 
 **Storage (needs the lead's approval):** the app keeps the remembered 放行 in UserDefaults `TrackerSettings` (app
 only, `StorageManifest` row 「追踪器放行」: catalogue service ids and names, no site, address or traffic). It is written

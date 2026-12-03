@@ -483,6 +483,8 @@ XCTMain([
         ("testSwitchDefaultsFollowD11", TrackerShieldTests.testSwitchDefaultsFollowD11),
         ("testRememberedAllowIsPinnedToTheShieldsName", asyncTest(TrackerShieldTests.testRememberedAllowIsPinnedToTheShieldsName)),
         ("testStrictAllowLastsThisConnectionAndPauseNeedsANewRevision", asyncTest(TrackerShieldTests.testStrictAllowLastsThisConnectionAndPauseNeedsANewRevision)),
+        ("testARelaunchedAppStaysAboveTheShieldsRevision", asyncTest(TrackerShieldTests.testARelaunchedAppStaysAboveTheShieldsRevision)),
+        ("testAChangeKeepsAPause", asyncTest(TrackerShieldTests.testAChangeKeepsAPause)),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

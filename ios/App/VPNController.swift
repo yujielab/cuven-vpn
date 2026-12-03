@@ -94,8 +94,9 @@ final class VPNController: ObservableObject {
     /// The revision of the 放行 list in the saved provider configuration.
     var providerTrackersRevision: Int64 = 0
     @Published var syncingTrackers = false
-    /// 追踪器拦截 (`VPNProfile.trackerBlocking`), in the draft.
-    @Published var trackerBlocking = true
+    /// 追踪器拦截 as the user set it in the draft; nil follows D-11's default for the draft
+    /// (on where 防止应用绕过 VPN is in force).
+    @Published var trackerBlockingChoice: Bool?
     /// The mailbox key K is being written into a saved configuration that has none (SPEC8-mailbox).
     @Published private(set) var syncingMailboxKey = false
 
@@ -275,6 +276,13 @@ final class VPNController: ObservableObject {
     /// The saved primary profile, read-only, for the protection rows shown while disconnected.
     var configuredProfile: VPNProfile? { savedProfile }
 
+    /// 追踪器拦截 in the draft: the user's choice, or D-11's default (on where 防止应用绕过 VPN is
+    /// in force, as `VPNProfile` decides it).
+    var trackerBlocking: Bool {
+        get { trackerBlockingChoice ?? (preventBypass || highSecurity || smartMode || alwaysOn) }
+        set { trackerBlockingChoice = newValue }
+    }
+
     /// When the current tunnel session connected, as iOS reports it.
     var connectedDate: Date? { manager?.connection.connectedDate }
 
@@ -418,6 +426,11 @@ final class VPNController: ObservableObject {
             queryActiveTransport()
             Task { await self.resendNotificationPreferencesIfNeeded() }
             Task { await self.resendExemptionsIfNeeded() }
+            // The remembered 放行 the app holds reach the new shield even if the saved
+            // configuration is older (written only while the tunnel is down).
+            if savedProfile?.trackerBlocking == true, previous != next {
+                Task { await PrivacyShieldModel.shared.refresh(vpn: self) }
+            }
         case .disconnected, .invalid:
             if previous != next {
                 ExperimentalCore.apply(savedProfile)
@@ -1117,6 +1130,11 @@ final class VPNController: ObservableObject {
         if let writtenExemptions {
             providerConfiguration[TunnelConfiguration.exemptionsKey] = writtenExemptions.encoded()
         }
+        // So do the remembered 放行 of 追踪器拦截.
+        let writtenTrackers: TrackerSettings? = trackerSettings.revision > 0 ? trackerSettings : nil
+        if let writtenTrackers, let encoded = writtenTrackers.encoded {
+            providerConfiguration[TunnelConfiguration.trackersKey] = encoded
+        }
         // The mailbox key K (SPEC8-mailbox) is kept across saves, with the time it was made; a
         // configuration without one gets a new one, made now.
         let keptMailboxKey = Self.mailboxKey(in: manager)
@@ -1167,6 +1185,7 @@ final class VPNController: ObservableObject {
         }
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
+        if let writtenTrackers { providerTrackersRevision = writtenTrackers.revision }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)
@@ -1259,7 +1278,7 @@ final class VPNController: ObservableObject {
             smartMode: smartMode, certificatePin: server.certificatePin,
             experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn,
             obfuscationLevel: obfuscationLevel, transportPreference: transportPreference,
-            experiments: Array(experiments), trackerBlocking: trackerBlocking
+            experiments: Array(experiments), trackerBlocking: trackerBlockingChoice
         )
     }
 
@@ -1283,8 +1302,8 @@ final class VPNController: ObservableObject {
         smartMode = server?.transport == .cuvenWG && server?.https3 == true
         experimentalShaping = false
         experiments = []
-        // D-11: on, since a new configuration prevents bypass.
-        trackerBlocking = true
+        // D-11: follows the draft's 防止应用绕过 VPN until the user sets the row.
+        trackerBlockingChoice = nil
         obfuscationLevel = .balanced
         transportPreference = .auto
         dnsPreset = .cloudflare
@@ -1306,7 +1325,7 @@ final class VPNController: ObservableObject {
         smartMode = profile.smartMode
         experimentalShaping = profile.experimentalShaping
         experiments = Set(profile.experiments)
-        trackerBlocking = profile.trackerBlocking
+        trackerBlockingChoice = profile.trackerBlocking
         obfuscationLevel = profile.obfuscationLevel
         transportPreference = profile.transportPreference
         let preset = DNSPreset(profile: profile)
@@ -2134,7 +2153,7 @@ extension VPNController: PrivacyShieldHost {
     /// while the tunnel is down (the running extension has them live).
     func syncTrackersIfNeeded() async {
         let current = trackerSettings
-        guard loaded, !busy, !syncingTrackers, savedProfile != nil, let manager,
+        guard idle, savedProfile != nil, let manager,
               status == .disconnected || status == .invalid, current.revision > providerTrackersRevision,
               let encoded = current.encoded else { return }
         syncingTrackers = true

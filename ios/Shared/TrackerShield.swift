@@ -298,6 +298,10 @@ struct PrivacyReport: Codable, Equatable, Sendable {
               report.v == 1 else { return nil }
         return report
     }
+
+    /// The report of a session whose shield could not start although 追踪器拦截 is on: nothing is
+    /// blocked, which the card shows as a fault.
+    static let unavailable = decode(Data(#"{"v":1,"state":"fault"}"#.utf8))!
 }
 
 /// How the extension starts the session's shield (`MobileNewShield`, handoff/shield.md §1).
@@ -330,14 +334,14 @@ enum ShieldStart {
         return result
     }
 
-    /// `NewShield`'s JSON: the in-place DNS answers only in 标准 (the layer that serves there), CNAME
-    /// checks except in 高安全模式.
+    /// `NewShield`'s JSON: the in-place DNS answers and the CNAME checks only in 标准, where the
+    /// in-place layer serves (handoff/shield.md §1).
     static func configJSON(highSecurity: Bool, smartMode: Bool, sessionHosts: [String]) -> String {
         let mode = mode(highSecurity: highSecurity, smartMode: smartMode)
         let config: [String: Any] = [
             "mode": mode,
             "dnsInPlace": mode == "standard",
-            "cname": mode != "strict",
+            "cname": mode == "standard",
             "sessionHosts": Array(sessionHosts.prefix(maxSessionHosts)),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]) else { return "" }
@@ -360,11 +364,39 @@ struct TrackerService: Codable, Equatable, Sendable {
 /// catalogue's services. Provider message only, never the 统计中转.
 struct PrivacyReply: Codable, Equatable, Sendable {
     static let maxRequestBytes = 128 << 10
-    static let maxEncodedBytes = 64 << 10
+    /// Room for a catalogue of a few thousand services.
+    static let maxEncodedBytes = 512 << 10
 
     var applied: Bool
     var recent: [PrivacyRecentBlock]
     var services: [TrackerService]
+    /// The highest control revision the shield has applied (its report's `revision`), so a
+    /// relaunched app sends above it; 0 from an older extension.
+    var revision: Int64 = 0
+    /// Seconds left of a pause (its report's `pauseSeconds`), so a control that is not a pause
+    /// keeps it.
+    var pauseSeconds: Int = 0
+
+    init(applied: Bool, recent: [PrivacyRecentBlock], services: [TrackerService], revision: Int64 = 0,
+         pauseSeconds: Int = 0) {
+        self.applied = applied
+        self.recent = recent
+        self.services = services
+        self.revision = revision
+        self.pauseSeconds = pauseSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey { case applied, recent, services, revision, pauseSeconds }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        applied = try c.decode(Bool.self, forKey: .applied)
+        recent = try c.decode([PrivacyRecentBlock].self, forKey: .recent)
+        services = try c.decode([TrackerService].self, forKey: .services)
+        revision = max(0, try c.decodeIfPresent(Int64.self, forKey: .revision) ?? 0)
+        pauseSeconds = min(max(0, try c.decodeIfPresent(Int.self, forKey: .pauseSeconds) ?? 0),
+                           PrivacyControl.maxPauseSeconds)
+    }
 
     /// The control JSON of a request, or nil when `data` is not one.
     static func controlJSON(_ data: Data) -> String? {
@@ -375,10 +407,13 @@ struct PrivacyReply: Codable, Equatable, Sendable {
 
     /// The reply from the shield's own JSON (`recentJSON`, `servicesJSON`); malformed parts read
     /// as empty.
-    static func compose(applied: Bool, recentJSON: String, servicesJSON: String) -> Data {
+    static func compose(applied: Bool, recentJSON: String, servicesJSON: String, statsJSON: String = "") -> Data {
         let recent = PrivacyRecentBlock.decode(Data(recentJSON.utf8)) ?? []
         let services = (try? JSONDecoder().decode([TrackerService].self, from: Data(servicesJSON.utf8))) ?? []
-        let reply = PrivacyReply(applied: applied, recent: recent, services: services)
+        let report = PrivacyReport.decode(Data(statsJSON.utf8))
+        let reply = PrivacyReply(applied: applied, recent: recent, services: services,
+                                 revision: report?.revision ?? 0,
+                                 pauseSeconds: report?.state == .paused ? report?.pauseSeconds ?? 0 : 0)
         return (try? JSONEncoder().encode(reply)) ?? Data(#"{"applied":false,"recent":[],"services":[]}"#.utf8)
     }
 

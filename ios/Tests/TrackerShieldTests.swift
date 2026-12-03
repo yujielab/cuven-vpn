@@ -21,6 +21,7 @@ final class TrackerShieldTests: XCTestCase {
         let smart = try config(false, true)
         XCTAssertEqual(smart["mode"] as? String, "smart")
         XCTAssertEqual(smart["dnsInPlace"] as? Bool, false, "the in-place layer serves 标准 only")
+        XCTAssertEqual(smart["cname"] as? Bool, false)
         let strict = try config(true, true)
         XCTAssertEqual(strict["mode"] as? String, "strict", "高安全模式 wins over 智能模式")
         XCTAssertEqual(strict["cname"] as? Bool, false)
@@ -80,6 +81,17 @@ final class TrackerShieldTests: XCTestCase {
     }
 
     func testReportTravelsInTheStatsSnapshot() throws {
+        let facts = TunnelStatsFacts(
+            session: UUID(), phase: .connected, phaseSeconds: 1, connectedSeconds: 1, transport: .cuvenWG,
+            reconnects: 0, transportSwitches: 0, alwaysOn: false, includeAllNetworks: true, systemServices: false,
+            blockLAN: true, strictInbound: false, dnsPath: .osDoH, requirePostQuantum: false, ipv4Tunneled: true,
+            ipv6Tunneled: false)
+        let withShield = TunnelStatsSnapshot.make(facts: facts, retired: CoreTotals(), live: nil, uptimeMillis: 1,
+                                                  privacy: .unavailable)
+        let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: JSONEncoder().encode(withShield))
+        XCTAssertEqual(decoded.privacy?.state, .fault, "a shield that could not start reads as a fault, not 读取中")
+        XCTAssertNil(TunnelStatsSnapshot.make(facts: facts, retired: CoreTotals(), live: nil, uptimeMillis: 1).privacy)
+
         let json = #"{"v":1,"state":"paused","strict":false,"version":3,"services":46,"gates":{"tls":{"checked":9,"blocked":2,"allowed":1,"unchecked":3,"observed":4}},"categories":{"ads":2},"byService":[[17,2]],"uncheckedECH":1,"ownDNS":0,"pauseSeconds":30,"revision":5}"#
         let report = try XCTUnwrap(PrivacyReport.decode(Data(json.utf8)))
         let again = try XCTUnwrap(PrivacyReport.decode(JSONEncoder().encode(report)))
@@ -106,16 +118,31 @@ final class TrackerShieldTests: XCTestCase {
 
     // MARK: App model
 
+    /// Answers like the shield: a control applies only above the last applied revision.
     private final class FakeHost: PrivacyShieldHost {
         var trackerSettings = TrackerSettings()
         var sent: [PrivacyControl] = []
         var services: [TrackerService] = []
         var answers = true
         var syncs = 0
+        /// The shield's last applied control.
+        var shieldRevision: Int64 = 0
+        var shieldAllowed: [TrackerSettings.Allowed] = []
+        var shieldSession: [Int] = []
+        var pauseSeconds = 0
 
         func sendPrivacyControl(_ control: PrivacyControl) async -> PrivacyReply? {
             sent.append(control)
-            return answers ? PrivacyReply(applied: true, recent: [], services: services) : nil
+            guard answers else { return nil }
+            let applied = control.rev > shieldRevision
+            if applied {
+                shieldRevision = control.rev
+                shieldAllowed = control.allowed
+                shieldSession = control.session
+                pauseSeconds = control.pause
+            }
+            return PrivacyReply(applied: applied, recent: [], services: services, revision: shieldRevision,
+                                pauseSeconds: pauseSeconds)
         }
 
         func syncTrackersIfNeeded() async { syncs += 1 }
@@ -140,14 +167,14 @@ final class TrackerShieldTests: XCTestCase {
         XCTAssertEqual(model.store.load(), host.trackerSettings, "kept between launches")
         let control = try XCTUnwrap(host.sent.last)
         XCTAssertEqual(control.allowed, [TrackerSettings.Allowed(id: 17, name: "AppsFlyer")])
-        XCTAssertGreaterThan(control.rev, host.sent[0].rev, "above every revision the shield has seen")
+        XCTAssertEqual(host.shieldAllowed, [TrackerSettings.Allowed(id: 17, name: "AppsFlyer")], "applied")
         XCTAssertEqual(host.syncs, 1)
         XCTAssertNil(model.deliveryNote)
 
         // An id the running shield does not name cannot be remembered: nothing to pin it to.
         await model.setAllowed(99, true, strict: false, vpn: host)
         XCTAssertEqual(host.trackerSettings.allowedIDs, [17])
-        XCTAssertEqual(model.deliveryNote, PrivacyShieldModel.undelivered)
+        XCTAssertEqual(model.deliveryNote, PrivacyShieldModel.notSaved)
 
         await model.setAllowed(17, false, strict: false, vpn: host)
         XCTAssertEqual(host.trackerSettings.allowed, [])
@@ -157,16 +184,17 @@ final class TrackerShieldTests: XCTestCase {
         let host = FakeHost()
         host.trackerSettings = TrackerSettings(revision: 40, allowed: [.init(id: 3, name: "Adjust")])
         let model = model()
+        host.shieldRevision = 40
         await model.setAllowed(17, true, strict: true, vpn: host)
         XCTAssertEqual(model.sessionAllowed, [17])
         XCTAssertEqual(host.trackerSettings.revision, 40, "高安全模式 remembers nothing")
-        XCTAssertEqual(host.sent.last?.session, [17])
+        XCTAssertEqual(host.shieldSession, [17])
         XCTAssertEqual(host.sent.last?.rev, 41)
 
         await model.pause(vpn: host)
-        XCTAssertEqual(host.sent.last?.pause, PrivacyControl.maxPauseSeconds)
+        XCTAssertEqual(host.pauseSeconds, PrivacyControl.maxPauseSeconds)
         XCTAssertEqual(host.sent.last?.rev, 42)
-        XCTAssertEqual(host.sent.last?.session, [17], "this connection's 放行 travel with every control")
+        XCTAssertEqual(host.shieldSession, [17], "this connection's 放行 travel with every control")
 
         host.answers = false
         await model.pause(vpn: host)
@@ -175,5 +203,45 @@ final class TrackerShieldTests: XCTestCase {
         model.reset()
         XCTAssertEqual(model.sessionAllowed, [], "they end with the connection")
         XCTAssertNil(model.deliveryNote)
+    }
+
+    /// A relaunched app (a fresh model) still sends above what the shield applied, and asserts its
+    /// own state on refresh: the shield cannot keep a 放行 the app no longer shows.
+    func testARelaunchedAppStaysAboveTheShieldsRevision() async throws {
+        let host = FakeHost()
+        host.services = [TrackerService(id: 17, name: "AppsFlyer", category: "attribution", verified: true)]
+        host.trackerSettings = TrackerSettings(revision: 10, allowed: [.init(id: 17, name: "AppsFlyer")])
+        // Before the relaunch: pauses and this connection's 放行 took the shield to 12.
+        host.shieldRevision = 12
+        host.shieldAllowed = host.trackerSettings.allowed
+        host.shieldSession = [5]
+        let model = model()
+        await model.setAllowed(17, false, strict: false, vpn: host)
+        XCTAssertEqual(host.shieldAllowed, [], "applied although the model started at 0")
+        XCTAssertGreaterThan(host.shieldRevision, 12)
+        XCTAssertNil(model.deliveryNote)
+
+        // 高安全模式: after a relaunch the app shows no session 放行, so refresh clears the shield's.
+        let fresh = self.model()
+        host.shieldSession = [5]
+        await fresh.refresh(vpn: host)
+        XCTAssertEqual(host.shieldSession, [], "the shield holds what the app shows")
+    }
+
+    /// A change of 放行 during a pause keeps the pause's remaining time.
+    func testAChangeKeepsAPause() async throws {
+        let host = FakeHost()
+        host.services = [TrackerService(id: 17, name: "AppsFlyer", category: "attribution", verified: true)]
+        let model = model()
+        var clock = Date(timeIntervalSinceReferenceDate: 1_000)
+        model.now = { clock }
+        await model.pause(vpn: host)
+        XCTAssertEqual(host.pauseSeconds, 600)
+        clock += 100
+        await model.setAllowed(17, true, strict: false, vpn: host)
+        XCTAssertEqual(host.pauseSeconds, 500, "not ended by a 放行 change")
+        clock += 600
+        await model.setAllowed(17, false, strict: false, vpn: host)
+        XCTAssertEqual(host.pauseSeconds, 0, "an ended pause is not renewed")
     }
 }

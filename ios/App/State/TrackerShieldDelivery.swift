@@ -30,12 +30,19 @@ final class PrivacyShieldModel {
     private(set) var sessionAllowed: Set<Int> = []
     /// 「未送达，下次连接生效」 after a change the shield did not confirm.
     private(set) var deliveryNote: String?
-    /// The highest control revision sent to this connection's shield.
+    /// The highest control revision this connection's shield has seen (sent, or reported in a
+    /// reply), so a relaunched app still sends above it.
     @ObservationIgnored private var revision: Int64 = 0
+    /// A reply of this connection's shield was read since launch, so `revision` is known.
+    @ObservationIgnored private var knowsShield = false
+    /// When the shield's pause ends, from its latest reply; controls that are not a pause keep it.
+    @ObservationIgnored private var pauseEnds: Date?
     /// Where remembered 放行 are kept between launches.
     @ObservationIgnored var store = TrackerSettingsStore()
+    @ObservationIgnored var now: () -> Date = Date.init
 
     static let undelivered = "未送达，下次连接生效"
+    static let notSaved = "未能读取追踪器列表，放行未保存，请稍后再试"
 
     func name(_ id: Int) -> String? { services[id]?.name }
 
@@ -45,29 +52,55 @@ final class PrivacyShieldModel {
         return revision
     }
 
+    /// Seconds left of the shield's pause.
+    private var pauseLeft: Int {
+        guard let pauseEnds else { return 0 }
+        return min(PrivacyControl.maxPauseSeconds, max(0, Int(pauseEnds.timeIntervalSince(now()).rounded(.up))))
+    }
+
+    private func control(_ settings: TrackerSettings, rev: Int64, pause: Int? = nil) -> PrivacyControl {
+        PrivacyControl(settings: settings, rev: rev, pause: pause ?? pauseLeft, session: Array(sessionAllowed).sorted())
+    }
+
+    @discardableResult
     private func deliver(_ control: PrivacyControl, vpn: PrivacyShieldHost) async -> Bool {
         guard let reply = await vpn.sendPrivacyControl(control) else { return false }
         services = Dictionary(reply.services.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        revision = max(revision, reply.revision)
+        knowsShield = true
+        pauseEnds = reply.pauseSeconds > 0 ? now().addingTimeInterval(TimeInterval(reply.pauseSeconds)) : nil
         return reply.applied
     }
 
-    /// Reads the names (and the ring) without changing anything: a control the shield has seen.
+    /// Learns the shield's revision once per launch and connection: a control it has seen changes
+    /// nothing.
+    private func learnShield(vpn: PrivacyShieldHost) async {
+        guard !knowsShield else { return }
+        await deliver(control(vpn.trackerSettings, rev: 0), vpn: vpn)
+    }
+
+    /// Makes the running shield hold the app's state (the remembered 放行 and this connection's)
+    /// and reads the catalogue's names. Called when the tunnel connects and when 监控 shows the card.
     func refresh(vpn: PrivacyShieldHost) async {
-        let control = PrivacyControl(settings: vpn.trackerSettings, rev: max(revision, vpn.trackerSettings.revision),
-                                     session: Array(sessionAllowed))
-        _ = await deliver(control, vpn: vpn)
+        await learnShield(vpn: vpn)
+        guard knowsShield else { return }
+        let settings = vpn.trackerSettings
+        await deliver(control(settings, rev: nextRevision(after: settings)), vpn: vpn)
     }
 
     /// 「暂停 10 分钟」: the running shield only; never in 高安全模式 (the shield ignores it there).
     func pause(vpn: PrivacyShieldHost) async {
-        let control = PrivacyControl(settings: vpn.trackerSettings, rev: nextRevision(after: vpn.trackerSettings),
-                                     pause: PrivacyControl.maxPauseSeconds, session: Array(sessionAllowed))
-        deliveryNote = await deliver(control, vpn: vpn) ? nil : Self.undelivered
+        await learnShield(vpn: vpn)
+        let settings = vpn.trackerSettings
+        let applied = await deliver(control(settings, rev: nextRevision(after: settings),
+                                            pause: PrivacyControl.maxPauseSeconds), vpn: vpn)
+        deliveryNote = applied ? nil : Self.undelivered
     }
 
     /// 放行 for `id` on or off. In 高安全模式 for this connection only; otherwise remembered as the
     /// service's (id, name), which the shield checks against its own catalogue.
     func setAllowed(_ id: Int, _ allowed: Bool, strict: Bool, vpn: PrivacyShieldHost) async {
+        await learnShield(vpn: vpn)
         var settings = vpn.trackerSettings
         if strict {
             if allowed { sessionAllowed.insert(id) } else { sessionAllowed.remove(id) }
@@ -77,7 +110,7 @@ final class PrivacyShieldModel {
                 // Pinned to the name the running shield's catalogue gives the id; without one it
                 // cannot be remembered.
                 guard let name = name(id) else {
-                    deliveryNote = Self.undelivered
+                    deliveryNote = Self.notSaved
                     return
                 }
                 entries.append(TrackerSettings.Allowed(id: id, name: name))
@@ -86,9 +119,8 @@ final class PrivacyShieldModel {
             vpn.trackerSettings = settings
             store.save(settings)
         }
-        let control = PrivacyControl(settings: settings, rev: strict ? nextRevision(after: settings) : settings.revision,
-                                     session: Array(sessionAllowed))
-        deliveryNote = await deliver(control, vpn: vpn) ? nil : Self.undelivered
+        let rev = strict ? nextRevision(after: settings) : settings.revision
+        deliveryNote = await deliver(control(settings, rev: rev), vpn: vpn) ? nil : Self.undelivered
         await vpn.syncTrackersIfNeeded()
     }
 
@@ -96,6 +128,8 @@ final class PrivacyShieldModel {
     func reset() {
         sessionAllowed = []
         revision = 0
+        knowsShield = false
+        pauseEnds = nil
         deliveryNote = nil
     }
 }
