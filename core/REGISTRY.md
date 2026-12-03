@@ -249,7 +249,11 @@ TestInboundSlotOrder).
 - **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → `synedit`
   (D17-A5, reserved) → flow detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
 - Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
-  the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
+  the shaper, if any), D17-A5 (`*synedit.Editor`, `core/internal/synedit`, built; decide wires the slot). WriteBatch
+  stays allocation-free (TestWriteBatchDoesNotAllocate).
+- D17-A5's pinned constants (`internal/synedit`): `MSSLow4` = 1114 and `MSSLow6` = 1094, the clamped MSS of a device
+  SYN or an inbound SYN-ACK; `FullEnvelope` = 1359 (1280 + 32 + 47), below which a direction's limit engages it.
+  Changing a value is a new row, never an edit (a site may learn which constant a client uses).
 
 ## 11. Ledgers (lead-owned)
 
