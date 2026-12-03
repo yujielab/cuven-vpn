@@ -118,7 +118,10 @@ type Config struct {
 	TunnelCC TunnelCC
 	// AddressRace (DESIGN19 REL-A, 实验性) races the relay's addresses RFC 8305
 	// style, 250 ms apart and families interleaved, instead of one after
-	// another. Client only; nothing changes on the wire.
+	// another. Client only; nothing changes on the wire. It helps the HTTPS
+	// carriers, whose phase 1 is a handshake; with the raw UDP carrier phase
+	// 1 only opens a socket, so the first address always wins it and the
+	// race behaves as the sequential order.
 	AddressRace bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
