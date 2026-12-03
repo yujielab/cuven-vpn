@@ -1,7 +1,10 @@
 package wg
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -13,57 +16,155 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
+	utls "github.com/refraction-networking/utls"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
+// datagramLimitLifetime is how long a learned QUIC datagram limit is kept
+// before full-size envelopes are tried again, since path MTU discovery can
+// raise the limit.
+const datagramLimitLifetime = 30 * time.Second
+
+// quicHandshakeIdle bounds a QUIC handshake that receives nothing.
+const quicHandshakeIdle = 3 * time.Second
+
+// quicDataQueue and quicCoverQueue bound the envelopes waiting for the
+// HTTPS/3 carrier's writer, as tcpDataQueue and tcpCoverQueue do for TCP.
+// quicReceiveQueue holds received envelopes; a full queue drops.
+const (
+	quicDataQueue    = 1024
+	quicCoverQueue   = 4
+	quicReceiveQueue = 1024
+)
+
+// personaCaches resume the HTTP/3 carrier's QUIC persona handshake (uTLS,
+// or cuventls in stage B), in memory only. They are kept apart from the TCP
+// carrier's uTLS cache so TCP and QUIC tickets are never offered on each
+// other's carrier.
+type personaCaches struct {
+	utls   utls.ClientSessionCache
+	stageB chrometls.StageBCache // nil in builds without stage B
+	// early remembers the relays' HTTP/3 SETTINGS for 快速恢复连接
+	// (https3_early.go); it is only used without a persona.
+	early *earlyMemory
+}
+
+func newPersonaCaches() personaCaches {
+	return personaCaches{
+		utls:   utls.NewLRUClientSessionCache(sessionCacheSize),
+		stageB: chrometls.NewStageBCache(sessionCacheSize),
+		early:  newEarlyMemory(),
+	}
+}
+
+type https3Options struct {
+	endpoint   netip.AddrPort
+	authority  string
+	serverName string
+	roots      *x509.CertPool
+	pin        []byte
+	relayKey   []byte
+	policy     cuventransport.SizePolicy
+	hint       netpath.Hint
+	// idleTimeout and keepAlive configure dead-path detection; see
+	// healthConfig.quicIdle. keepAlive is zero when the obfuscation sends
+	// the keepalives.
+	idleTimeout time.Duration
+	keepAlive   time.Duration
+	// sessionCache and tokenStore resume TLS and skip address validation
+	// on reconnects; both are shared per profile and may be nil.
+	sessionCache tls.ClientSessionCache
+	tokenStore   quic.TokenStore
+	// persona resumes the QUIC persona's handshake; per profile, its
+	// caches may be nil.
+	persona personaCaches
+	client  cuventransport.ClientFeatures
+	// cc is the tunnel congestion controller resolved for this connection
+	// (DESIGN17 E7): its upload half is applied after authorization, its
+	// download half is in client's NEG bits.
+	cc TunnelCC
+}
+
+// https3Pending is a QUIC connection after phase 1 (handshake and the
+// relay's HTTP/3 SETTINGS), before the CONNECT-UDP request.
+type https3Pending struct {
+	qc         *netpath.QUICConn
+	client     *http3.ClientConn
+	opts       https3Options
+	serverName string
+	port       string
+	transport  *http3.Transport
+	// early: the connection has 0-RTT keys and phase 2 sends the request
+	// and the probe as 0-RTT data (快速恢复连接, https3_early.go).
+	early bool
+}
+
+// https3Carrier is an authorized CONNECT-UDP request stream.
 type https3Carrier struct {
-	socket *net.UDPConn
-	conn   *quic.Conn
-	stream *http3.RequestStream
+	qc       *netpath.QUICConn
+	conn     *quic.Conn
+	stream   *http3.RequestStream
+	writer   *datagramLimiter
+	features cuventransport.RelayFeatures
+	// bypass is D15-I14's per-connection policy (WP-CC, agile's): with it on
+	// and tcc granted by the relay, data envelopes go out with quic-go
+	// patch 15's SendDatagramBypass. Off by default; see setDatagramBypass.
+	bypass atomic.Bool
+	// cc is the upload controller (https3_cc.go).
+	cc uplinkCC
+	// connID is UplinkCCStatus.Conn.
+	connID uint64
 
 	ctx      context.Context
 	cancel   context.CancelFunc
 	incoming chan []byte
-	writeMu  sync.Mutex
-	close    sync.Once
+	queue    *sendq.Queue
+	// writeMu is held while the writer goroutine writes an envelope.
+	writeMu sync.Mutex
+	close   sync.Once
 }
 
-func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, authority, serverName string, roots *x509.CertPool, relayKey []byte) (*relaySession, error) {
-	host, endpointPort, _ := net.SplitHostPort(authority)
+var _ carrierConn = (*https3Carrier)(nil)
+
+// dialHTTPS3 runs phase 1: the QUIC handshake and the relay's SETTINGS.
+// Nothing is sent at the HTTP layer yet. With 快速恢复连接 (https3_early.go)
+// and 0-RTT keys it returns at once, before the handshake.
+func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error) {
+	host, port, _ := net.SplitHostPort(opts.authority)
+	serverName := opts.serverName
 	if serverName == "" {
 		serverName = host
 		if addr, err := netip.ParseAddr(serverName); err == nil {
 			serverName = addr.WithZone("").String()
 		}
 	}
-	network := "udp6"
-	if endpoint.Addr().Is4() {
-		network = "udp4"
+	tlsConfig := &tls.Config{
+		ServerName:         serverName,
+		RootCAs:            opts.roots,
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{http3.NextProtoH3},
+		ClientSessionCache: opts.sessionCache,
 	}
-	socket, err := net.ListenUDP(network, &net.UDPAddr{Port: int(port)})
-	if err != nil {
-		return nil, err
+	if len(opts.pin) != 0 {
+		// The pin alone authenticates the relay, so a self-signed
+		// certificate on a bare IP address works. crypto/tls still checks
+		// the handshake signature against the leaf's key, and
+		// VerifyConnection runs although chain and name checks are skipped,
+		// on resumed connections too.
+		tlsConfig.RootCAs = nil
+		tlsConfig.InsecureSkipVerify = true
+		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
-	var connection *quic.Conn
-	keepOpen := false
-	defer func() {
-		if !keepOpen {
-			if connection != nil {
-				_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-			}
-			_ = socket.Close()
-		}
-	}()
-	connection, err = quic.Dial(ctx, socket, net.UDPAddrFromAddrPort(endpoint), &tls.Config{
-		ServerName: serverName,
-		RootCAs:    roots,
-		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{http3.NextProtoH3},
-	}, &quic.Config{
+	quicConfig := &quic.Config{
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -71,87 +172,240 @@ func dialHTTPS3Relay(ctx context.Context, endpoint netip.AddrPort, port uint16, 
 		MaxStreamReceiveWindow:         256 << 10,
 		InitialConnectionReceiveWindow: 256 << 10,
 		MaxConnectionReceiveWindow:     1 << 20,
-		MaxIdleTimeout:                 60 * time.Second,
-		KeepAlivePeriod:                25 * time.Second,
+		HandshakeIdleTimeout:           quicHandshakeIdle,
+		MaxIdleTimeout:                 opts.idleTimeout,
+		KeepAlivePeriod:                opts.keepAlive,
+		TokenStore:                     opts.tokenStore,
+	}
+	// D15-I14: quic-go patch 15 is armed on every HTTP/3 carrier; it only
+	// acts on datagrams sent with SendDatagramBypass, which the writer uses
+	// only when setDatagramBypass is on and the relay granted tcc.
+	quicConfig.DatagramCCBypass = true
+	if WireShaping() { // DESIGN14 P5a, experimental: see wireshape.go
+		quicConfig.PacketSizePolicy = cuventransport.NewWirePolicy()
+	}
+	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
+	// persona that cannot be applied fails this carrier, never falling back
+	// to a stock QUIC handshake; the TCP carrier remains.
+	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{
+		RootCAs: opts.roots, PinError: errCertificatePin,
+		SessionCache: opts.persona.utls, StageBCache: opts.persona.stageB,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
+	}
+	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
+	// never gives 0-RTT keys anyway.
+	var remembered *http3.Settings
+	if FastResume() && quicConfig.ClientTLSDriver == nil {
+		remembered, _ = opts.persona.early.get(earlyKey(opts, serverName))
+	}
+	dial := netpath.DialQUIC
+	if remembered != nil {
+		dial = netpath.DialQUICEarly
+	}
+	qc, err := dial(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
 	}
-
-	stopCancellation := context.AfterFunc(ctx, func() {
-		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-	})
-	defer stopCancellation()
-	transport := http3.Transport{
+	connection := qc.Conn
+	transport := &http3.Transport{
 		EnableDatagrams:        true,
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: 16 << 10,
+		RememberedSettings:     remembered,
 	}
 	client := transport.NewClientConn(connection)
+	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port}
+	if remembered != nil && connection.ConnectionState().Offered0RTT {
+		// 快速恢复连接: the request goes out with the probe in phase 2, as
+		// 0-RTT data; nothing has been sent yet.
+		pending.early = true
+		return pending, nil
+	}
+	if err := pending.awaitSettings(ctx); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+// awaitSettings waits for the relay's SETTINGS, which must enable Extended
+// CONNECT and HTTP datagrams. On any error the connection is closed.
+func (p *https3Pending) awaitSettings(ctx context.Context) error {
+	connection, client := p.qc.Conn, p.client
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		p.abandon()
+		return ctx.Err()
 	case <-connection.Context().Done():
-		return nil, context.Cause(connection.Context())
+		p.abandon()
+		return context.Cause(connection.Context())
 	case <-client.ReceivedSettings():
 		settings := client.Settings()
 		if !settings.EnableExtendedConnect || !settings.EnableDatagrams ||
 			!connection.ConnectionState().SupportsDatagrams.Remote {
-			return nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
+			p.abandon()
+			p.opts.persona.early.forget(earlyKey(p.opts, p.serverName))
+			return errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
+		}
+		if FastResume() {
+			p.opts.persona.early.put(earlyKey(p.opts, p.serverName), settings, connection.ConnectionStats().SmoothedRTT)
 		}
 	}
-	stream, err := client.OpenRequestStream(ctx)
+	return nil
+}
+
+// abandon closes a connection that lost the race.
+func (p *https3Pending) abandon() {
+	_ = p.qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+}
+
+// authorize runs phase 2: the CONNECT-UDP request with Cuven-Client and the
+// relay's answer. A status other than 200 wraps ErrRelayRejected. On any
+// error the connection is closed.
+func (p *https3Pending) authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error) {
+	return p.authorizeWithProbe(ctx, nil)
+}
+
+// authorizeWithProbe is authorize, with a Probe envelope carrying token sent
+// as a capsule right behind the request headers (earlyProber).
+func (p *https3Pending) authorizeWithProbe(ctx context.Context, token []byte) (carrierConn, *cuventransport.Codec, error) {
+	carrier, codec, err := p.connect(ctx, token)
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
+		p.abandon()
+		return nil, nil, err
 	}
-	tlsState := connection.ConnectionState().TLS
-	authorization, err := cuventransport.HTTPS3Authorization(relayKey, tlsState)
+	return carrier, codec, nil
+}
+
+func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carrier, *cuventransport.Codec, error) {
+	connection := p.qc.Conn
+	stopCancellation := context.AfterFunc(ctx, func() {
+		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+	})
+	defer stopCancellation()
+	if p.early {
+		p.early = false
+		carrier, codec, err := p.connectEarly(ctx, probe, stopCancellation)
+		if !errors.Is(err, errEarlyRetry) {
+			return carrier, codec, err
+		}
+		// Redo the request in 1-RTT on the same connection.
+	}
+	stream, err := p.client.OpenRequestStream(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
 	}
-	request := &http.Request{
-		Method: http.MethodConnect,
-		Proto:  cuventransport.ConnectUDPProtocol,
-		URL: &url.URL{
-			Scheme: "https",
-			Host:   net.JoinHostPort(serverName, endpointPort),
-			Path:   cuventransport.ConnectUDPPath,
-		},
-		Header: http.Header{
-			http3.CapsuleProtocolHeader: []string{cuventransport.ConnectUDPCapsuleValue},
-			"Authorization":             []string{authorization},
-		},
+	session := cuventransport.TLSSessionFromQUIC(connection.ConnectionState())
+	authorization, err := cuventransport.HTTPS3AuthorizationSession(p.opts.relayKey, session)
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
 	}
+	// The codec depends only on the TLS session and the stream, so the early
+	// probe can be sealed before the response.
+	codec, err := cuventransport.NewHTTPS3CodecSession(p.opts.relayKey, session, stream.StreamID())
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+	}
+	return p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, false, stopCancellation)
+}
+
+// exchange sends the CONNECT-UDP request and the probe capsule, reads the
+// relay's answer and starts the carrier. In a 0-RTT exchange (early) a 425
+// answer returns errEarlyRetry.
+func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
+	request *http.Request, probe []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+	connection := p.qc.Conn
+	codec = codec.WithSizePolicy(p.opts.policy)
 	if err := stream.SendRequestHeader(request); err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
+	}
+	stopped := false
+	if probe != nil {
+		// A capsule, never a datagram: datagrams that arrive before the relay
+		// knows the stream are dropped (http3/conn.go), while the stream keeps
+		// the capsule until the relay has authorized the request and reads it.
+		envelope, err := codec.SealLimit(cuventransport.ClientToServer, cuventransport.Probe, probe, cuventransport.MaxDatagramSize)
+		if err != nil {
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
+		}
+		if _, err := stream.Write(appendTCPCapsule(envelope)); err != nil {
+			// A relay that answers before reading the capsule (busy, a
+			// conflict, or a wrong key that reached the decoy) may stop the
+			// stream's send side first: its response, read below, says which.
+			if se, ok := errors.AsType[*quic.StreamError](err); !ok || !se.Remote {
+				return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
+			}
+			stopped = true
+		}
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w", err)
+		// Only an answer is a rejection: a stream the relay ends without one
+		// (a dying connection as much as a refusal) is a path failure, so
+		// the race keeps trying other endpoints.
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w", err)
+	}
+	if stopped && response.StatusCode == http.StatusOK {
+		// An accepted request never stops the probe's capsule.
+		return nil, nil, errors.New("Cuven HTTPS/3 early probe: the relay stopped the request stream")
+	}
+	if early && response.StatusCode == http.StatusTooEarly {
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		return nil, nil, errEarlyRetry
+	}
+	if response.StatusCode == http.StatusServiceUnavailable {
+		return nil, nil, errors.New("Cuven HTTPS/3 relay is busy")
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Cuven HTTPS/3 relay rejected CONNECT-UDP (HTTP %d)", response.StatusCode)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 relay rejected CONNECT-UDP (HTTP %d): %w", response.StatusCode, ErrRelayRejected)
 	}
 	if strings.TrimSpace(response.Header.Get(http3.CapsuleProtocolHeader)) != cuventransport.ConnectUDPCapsuleValue {
-		return nil, errors.New("Cuven HTTPS/3 relay did not negotiate the capsule protocol")
-	}
-	codec, err := cuventransport.NewHTTPS3Codec(relayKey, tlsState, stream.StreamID())
-	if err != nil {
-		return nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 relay did not negotiate the capsule protocol: %w", ErrRelayRejected)
 	}
 	if !stopCancellation() {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 
 	liveCtx, cancel := context.WithCancel(connection.Context())
 	carrier := &https3Carrier{
-		socket: socket, conn: connection, stream: stream, ctx: liveCtx,
-		cancel: cancel, incoming: make(chan []byte, packetQueueSize),
+		qc: p.qc, conn: connection, stream: stream, connID: carrierConnSeq.Add(1),
+		writer:   newDatagramLimiter(stream, stream.StreamID()),
+		queue:    sendq.New(quicDataQueue, quicCoverQueue),
+		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
+		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 	}
-	keepOpen = true
+	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
+	// controller; BBRv3 is installed now, or as soon as the client has
+	// confirmed the handshake (applyAtConnect).
+	carrier.applyAtConnect(p.opts.cc)
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
-	return &relaySession{relayCarrier: carrier, codec: codec}, nil
+	go carrier.writeLoop()
+	return carrier, codec, nil
+}
+
+// newConnectUDPRequest is the CONNECT-UDP request to the relay, with the
+// Cuven-Client header and authorization.
+func newConnectUDPRequest(opts https3Options, serverName, port, authorization string) *http.Request {
+	return &http.Request{
+		Method: http.MethodConnect,
+		Proto:  cuventransport.ConnectUDPProtocol,
+		URL: &url.URL{
+			Scheme: "https",
+			Host:   net.JoinHostPort(serverName, port),
+			Path:   cuventransport.ConnectUDPPathForKey(opts.relayKey),
+		},
+		Header: http.Header{
+			http3.CapsuleProtocolHeader: []string{cuventransport.ConnectUDPCapsuleValue},
+			"Authorization":             []string{authorization},
+			cuventransport.ClientHeader: []string{opts.client.Header()},
+			// quic-go sends "quic-go HTTP/3" unless the header is present;
+			// an empty value omits it.
+			"User-Agent": []string{""},
+		},
+	}
 }
 
 func (s *https3Carrier) receiveDatagrams() {
@@ -189,7 +443,9 @@ func (s *https3Carrier) enqueue(envelope []byte) {
 	}
 }
 
-func (s *https3Carrier) readPacket(_ []byte) ([]byte, error) {
+func (s *https3Carrier) kind() Carrier { return CarrierHTTPS3 }
+
+func (s *https3Carrier) readPacket() ([]byte, error) {
 	select {
 	case <-s.ctx.Done():
 		return nil, net.ErrClosed
@@ -198,24 +454,218 @@ func (s *https3Carrier) readPacket(_ []byte) ([]byte, error) {
 	}
 }
 
-func (s *https3Carrier) writePacket(packet []byte) error {
+// writePacket queues envelope for the writer goroutine; a full queue drops
+// it. The carrier keeps envelope.
+func (s *https3Carrier) writePacket(envelope []byte) error { return s.push(envelope, false) }
+
+// bypassEligibleWriter is a carrier that can send an envelope through the
+// datagram congestion-control bypass (D15-I14) when it is on.
+type bypassEligibleWriter interface {
+	// writeBypassEligible is writePacket for an envelope that may use the
+	// bypass: inner WireGuard data only, never a probe or a keepalive.
+	writeBypassEligible(envelope []byte) error
+}
+
+func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.push(envelope, true) }
+
+func (s *https3Carrier) push(envelope []byte, eligible bool) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return cuventransport.SendConnectUDP(s.stream, packet)
+	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
+	}
+	s.queue.PushDataMarked(envelope, eligible) // Dropped when full.
+	return nil
 }
 
-func (s *https3Carrier) localPort() uint16 {
-	return uint16(s.socket.LocalAddr().(*net.UDPAddr).Port)
+// writeCover queues envelope behind any data; it reports false when the
+// cover queue is full. The carrier keeps envelope.
+func (s *https3Carrier) writeCover(envelope []byte) bool {
+	if s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return false
+	}
+	return s.queue.PushCover(envelope)
 }
+
+// writeLoop hands the queued envelopes to quic-go, data first, until the
+// carrier closes. Writes go through this goroutine because SendDatagram
+// blocks once quic-go has 32 datagrams queued, until its congestion
+// controller sends one, which on a dead path does not happen before the
+// connection closes. Meanwhile the queue drops new envelopes, so the tunnel
+// keeps running: after a swap its packets go to the new carrier at once,
+// not stale and seconds late.
+func (s *https3Carrier) writeLoop() {
+	var datagram [1 + cuventransport.MaxDatagramSize]byte
+	var rttUpdated time.Time
+	for {
+		envelope, cover, eligible, ok := s.queue.PopMarked(s.ctx.Done())
+		if !ok {
+			return
+		}
+		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = now
+			s.queue.SetRTT(s.conn.ConnectionStats().SmoothedRTT)
+		}
+		s.writeMu.Lock()
+		switch {
+		case cover:
+			// One QUIC DATAGRAM and never the capsule fallback; an envelope
+			// that does not fit teaches the limiter the limit and is
+			// dropped.
+			_ = s.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
+		case eligible && s.bypassing():
+			// Only envelopes the carrier manager marked eligible: Data
+			// carrying a WireGuard transport message with content (type 4,
+			// more than 32 bytes). Keepalives, handshakes, probes, cover,
+			// capsules and stream frames stay under the congestion window.
+			_ = cuventransport.SendConnectUDP(bypassWriter{s.writer}, envelope)
+		default:
+			_ = cuventransport.SendConnectUDP(s.writer, envelope)
+		}
+		s.writeMu.Unlock()
+		s.queue.Written()
+	}
+}
+
+// setDatagramBypass turns D15-I14's datagram congestion-control bypass on or
+// off for this connection. It takes effect only where the relay granted tcc
+// (Cuven-Relay-X, WP-NEG). Never on by default: the user's 实验性 choice
+// 「断路器」 (Config.TunnelCC, or SetUplinkCC) turns it on, through
+// applyUplinkCC.
+func (s *https3Carrier) setDatagramBypass(on bool) { s.bypass.Store(on) }
+
+// granter is WP-NEG's RelayFeatures.Granted (wire's branch). Until it lands
+// RelayFeatures does not implement it and the bypass stays inert.
+type granter interface {
+	Granted(cuventransport.NegBit) bool
+}
+
+// bypassing reports whether data envelopes use the bypass now.
+func (s *https3Carrier) bypassing() bool {
+	if !s.bypass.Load() {
+		return false
+	}
+	g, ok := any(s.features).(granter)
+	return ok && g.Granted(cuventransport.NegTCC)
+}
+
+// bypassWriter is the carrier's datagram writer that sends through quic-go
+// patch 15's SendDatagramBypass, with the same learned limit.
+type bypassWriter struct{ *datagramLimiter }
+
+func (w bypassWriter) SendDatagram(data []byte) error { return w.send(data, true) }
+
+// maxDatagramPayload is the largest envelope one DATAGRAM can carry now: the
+// connection's limit (quic-go patch 20, D17-E2) less the quarter stream ID
+// and context ID, for A5's segment fitting and the capsule decision; 0 when
+// the relay does not accept datagrams.
+func (s *https3Carrier) maxDatagramPayload() int {
+	return max(0, s.conn.MaxDatagramPayload()-s.writer.prefix)
+}
+
+func (s *https3Carrier) maxEnvelope() int {
+	return s.writer.maxEnvelope(time.Now())
+}
+
+func (s *https3Carrier) stats() carrierStats {
+	stats := s.conn.ConnectionStats()
+	return carrierStats{
+		srtt: stats.SmoothedRTT, rttvar: stats.MeanDeviation, minRTT: stats.MinRTT,
+		packetsSent: stats.PacketsSent, packetsLost: stats.PacketsLost,
+		packetsReceived: stats.PacketsReceived, packetsMissing: stats.PacketsMissing,
+		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
+		queued:      s.queue.Waiting(),
+		keyExchange: s.conn.ConnectionState().TLS.CurveID,
+	}
+}
+
+func (s *https3Carrier) packetsReceived() uint64 {
+	return s.conn.ConnectionStats().PacketsReceived
+}
+
+func (s *https3Carrier) relayFeatures() cuventransport.RelayFeatures { return s.features }
+
+func (s *https3Carrier) migrate(ctx context.Context, hint netpath.Hint) error {
+	if s.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	return s.qc.Migrate(ctx, hint)
+}
+
+func (s *https3Carrier) setWriteErrorHandler(f func()) { s.qc.OnWriteError(f) }
+
+func (s *https3Carrier) done() <-chan struct{} { return s.ctx.Done() }
 
 func (s *https3Carrier) Close() error {
 	s.close.Do(func() {
 		s.cancel()
-		_ = s.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-		_ = s.socket.Close()
+		_ = s.qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	return nil
+}
+
+// verifyCertificatePin returns a VerifyConnection callback that accepts only
+// a leaf certificate whose SHA-256 digest of the DER encoding equals pin. The
+// error names neither digest.
+func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
+	return func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errCertificatePin
+		}
+		digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+		if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
+			return errCertificatePin
+		}
+		return nil
+	}
+}
+
+// datagramLimiter learns the largest envelope the QUIC connection accepts as
+// a datagram, so padding does not push envelopes onto the capsule fallback.
+// Writes are serialized by the caller; maxEnvelope may run concurrently.
+type datagramLimiter struct {
+	stream cuventransport.DatagramWriter
+	// prefix is the quarter stream ID and context ID that precede each
+	// envelope in a QUIC DATAGRAM frame.
+	prefix int
+	limit  atomic.Pointer[learnedLimit]
+}
+
+type learnedLimit struct {
+	envelope int
+	expires  time.Time
+}
+
+func newDatagramLimiter(stream cuventransport.DatagramWriter, id quic.StreamID) *datagramLimiter {
+	return &datagramLimiter{stream: stream, prefix: quicvarint.Len(uint64(id/4)) + 1}
+}
+
+func (w *datagramLimiter) maxEnvelope(now time.Time) int {
+	if limit := w.limit.Load(); limit != nil && now.Before(limit.expires) {
+		return limit.envelope
+	}
+	return cuventransport.MaxDatagramSize
+}
+
+func (w *datagramLimiter) SendDatagram(data []byte) error { return w.send(data, false) }
+
+// send sends one DATAGRAM, through SendDatagramBypass when bypass is set and
+// the stream has it (quic-go patch 15), and learns the limit from a refusal.
+func (w *datagramLimiter) send(data []byte, bypass bool) error {
+	var err error
+	if b, ok := w.stream.(interface{ SendDatagramBypass([]byte) error }); bypass && ok {
+		err = b.SendDatagramBypass(data)
+	} else {
+		err = w.stream.SendDatagram(data)
+	}
+	if tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
+		envelope := min(max(1, int(tooLarge.MaxDatagramPayloadSize)-w.prefix), cuventransport.MaxDatagramSize)
+		w.limit.Store(&learnedLimit{envelope: envelope, expires: time.Now().Add(datagramLimitLifetime)})
+	}
+	return err
+}
+
+func (w *datagramLimiter) TryWriteAll(data []byte) error {
+	return w.stream.TryWriteAll(data)
 }

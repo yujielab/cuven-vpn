@@ -1,0 +1,353 @@
+package cuventransport
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+// newTestRelay returns a raw UDP relay whose packets the test passes to
+// handle itself, so the test controls the time the rate limits see and can
+// inspect the relay's state without a data race.
+func newTestRelay(t *testing.T, cfg RelayConfig) (*udpRelay, *net.UDPConn) {
+	t.Helper()
+	upstream := localSocket(t)
+	cfg.Upstream = socketAddr(upstream)
+	r, err := newUDPRelay(localSocket(t), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.close)
+	return r, upstream
+}
+
+func (r *udpRelay) deliver(now time.Time, remote netip.AddrPort, packet []byte) {
+	var cleartext [MaxDatagramSize]byte
+	r.handle(now, remote, packet, cleartext[:0])
+}
+
+func (c *freshnessCache) size() int {
+	return len(c.current.nonces) + len(c.previous.nonces)
+}
+
+// transportData is a WireGuard transport data message header and payload.
+func transportData(index uint32, counter uint64) []byte {
+	data := make([]byte, 32)
+	data[0] = 4
+	binary.LittleEndian.PutUint32(data[4:8], index)
+	binary.LittleEndian.PutUint64(data[8:16], counter)
+	return data
+}
+
+func fakeSource(i int) netip.AddrPort {
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 1}), 40000)
+}
+
+// confirmSession creates a session for client and lets WireGuard answer it.
+func confirmSession(t *testing.T, r *udpRelay, upstream, client *net.UDPConn, codec *Codec, now time.Time) {
+	t.Helper()
+	r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(1, 0)))
+	_, peer := read(t, upstream)
+	write(t, upstream, peer, wireGuardData(9))
+	read(t, client)
+	if p := r.peers[socketAddr(client)]; p == nil || !p.confirmed.Load() {
+		t.Fatal("session was not confirmed")
+	}
+}
+
+func probeAnswered(t *testing.T, r *udpRelay, now time.Time, socket *net.UDPConn, codec *Codec) bool {
+	t.Helper()
+	r.deliver(now, socketAddr(socket), encode(t, codec, Probe, bytes.Repeat([]byte{5}, TokenSize)))
+	if err := socket.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [MaxDatagramSize]byte
+	n, _, err := socket.ReadFromUDPAddrPort(buf[:])
+	if err != nil {
+		return false
+	}
+	kind, _, err := codec.Open(ServerToClient, buf[:n])
+	return err == nil && kind == ProbeAck
+}
+
+// TestRelayReplayedSessionDataCannotFillFreshnessCache is the regression test
+// for an observer without the key that replayed a busy client's session data
+// from rotating ports of its own address. Every replay was a new nonce for the
+// shared cache, so after 65,536 of them no Probe and no new session was
+// accepted from anyone, and the client's own health probes failed too.
+func TestRelayReplayedSessionDataCannotFillFreshnessCache(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)})
+	codec := testVersionCodec(t, 7, Version3)
+	client, victim := localSocket(t), localSocket(t)
+	now := time.Now() // Fixed, so no rate limit refills during the attack.
+	confirmSession(t, r, upstream, client, codec, now)
+
+	// The client's traffic: some was carried, the rest the observer holds
+	// back and sends first.
+	captured := make([][]byte, freshNonceCapacity+4000)
+	for i := range captured {
+		captured[i] = encode(t, codec, Data, transportData(1, uint64(i+1)))
+		if i < 2000 {
+			r.deliver(now, socketAddr(client), captured[i])
+		}
+	}
+	before := r.fresh.size()
+	observer := netip.MustParseAddr("127.0.0.2")
+	for i := len(captured) - 1; i >= 0; i-- {
+		r.deliver(now, netip.AddrPortFrom(observer, uint16(40000+i%5)), captured[i])
+	}
+	if grown := r.fresh.size() - before; grown > 8*defaultMaxPeersPerIP {
+		t.Fatalf("one source added %d nonces to the shared cache", grown)
+	}
+	if !probeAnswered(t, r, now, victim, codec) {
+		t.Fatal("a new client's probe was refused after the replay flood")
+	}
+	if !probeAnswered(t, r, now, client, codec) {
+		t.Fatal("the session's own health probe was refused after the replay flood")
+	}
+}
+
+// TestRelayDropsCopiesOfSessionData checks that WireGuard transport data a
+// session has carried is dropped from any other address without using the
+// shared cache, while a client that moves to a new address keeps working.
+func TestRelayDropsCopiesOfSessionData(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)})
+	codec := testVersionCodec(t, 7, Version3)
+	client, moved := localSocket(t), localSocket(t)
+	now := time.Now()
+	confirmSession(t, r, upstream, client, codec, now)
+
+	var carried [][]byte
+	for _, index := range []uint32{1, 2} { // Data of two keypairs, as after a rekey.
+		for counter := range uint64(300) {
+			packet := encode(t, codec, Data, transportData(index, counter+1))
+			r.deliver(now, socketAddr(client), packet)
+			carried = append(carried, packet)
+		}
+	}
+	drain(upstream)
+	before := r.fresh.size()
+	for i, packet := range carried {
+		r.deliver(now, fakeSource(i), packet) // One packet per /24, below every rate limit.
+	}
+	if r.fresh.size() != before || len(r.peers) != 1 {
+		t.Fatalf("copies of session data added %d nonces and %d sessions", r.fresh.size()-before, len(r.peers)-1)
+	}
+	expectSilence(t, upstream, "relay forwarded a copy of session data")
+
+	r.deliver(now, socketAddr(moved), encode(t, codec, Data, transportData(2, 301)))
+	if request, from := read(t, upstream); !bytes.Equal(request, transportData(2, 301)) || from == socketAddr(client) {
+		t.Fatal("a client that moved to a new address was not admitted")
+	}
+}
+
+func socketOn(t *testing.T, ip net.IP) *net.UDPConn {
+	t.Helper()
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+	if err != nil {
+		t.Skipf("cannot bind %s: %v", ip, err)
+	}
+	t.Cleanup(func() { socket.Close() })
+	return socket
+}
+
+func drain(socket *net.UDPConn) {
+	var buf [MaxDatagramSize]byte
+	for {
+		_ = socket.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		if _, _, err := socket.ReadFromUDPAddrPort(buf[:]); err != nil {
+			return
+		}
+	}
+}
+
+// TestRelayFreshnessInsertLimits checks that sources together cannot fill the
+// shared cache, that confirmed sessions keep answering health probes while
+// the shared limit is exhausted, and that new clients get in once it refills.
+func TestRelayFreshnessInsertLimits(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)})
+	codec := testVersionCodec(t, 7, Version3)
+	client, victim := localSocket(t), localSocket(t)
+	now := time.Now()
+	confirmSession(t, r, upstream, client, codec, now)
+
+	before := r.fresh.size()
+	for i := range 4 * freshInsertBurst {
+		// New nonces, as from a key holder or a replay of a session that
+		// has ended, from many networks.
+		r.deliver(now, fakeSource(i), encode(t, codec, Probe, bytes.Repeat([]byte{4}, TokenSize)))
+	}
+	if grown := r.fresh.size() - before; grown > freshInsertBurst {
+		t.Fatalf("sources added %d nonces at once, want at most %d", grown, freshInsertBurst)
+	}
+	if !probeAnswered(t, r, now, client, codec) {
+		t.Fatal("a confirmed session's probe depended on the exhausted shared limit")
+	}
+	if probeAnswered(t, r, now, victim, codec) {
+		t.Fatal("shared insert limit was not enforced")
+	}
+	if !probeAnswered(t, r, now.Add(time.Second), victim, codec) {
+		t.Fatal("new clients stayed locked out after the limit refilled")
+	}
+	if limit := freshInsertBurst + freshInsertRate*int((freshNoncePeriod+freshNonceMaxHold)/time.Second); limit >= freshNonceCapacity {
+		t.Fatalf("the shared limit admits %d nonces per generation, above the capacity %d", limit, freshNonceCapacity)
+	}
+}
+
+func TestRelayConfirmedSessionProbeLimit(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)})
+	codec := testVersionCodec(t, 7, Version3)
+	client := localSocket(t)
+	now := time.Now()
+	confirmSession(t, r, upstream, client, codec, now)
+	shared := r.fresh.size()
+	for i := range int(sessionProbeLimit.burst) {
+		if !probeAnswered(t, r, now, client, codec) {
+			t.Fatalf("probe %d within the burst was refused", i)
+		}
+	}
+	if probeAnswered(t, r, now, client, codec) {
+		t.Fatal("a session sent probes above its limit")
+	}
+	if r.fresh.size() != shared || r.sessionProbes.size() != int(sessionProbeLimit.burst) {
+		t.Fatalf("confirmed session probes went to the wrong pool: %d shared, %d session", r.fresh.size()-shared, r.sessionProbes.size())
+	}
+	if !probeAnswered(t, r, now.Add(time.Second), client, codec) {
+		t.Fatal("session probe limit did not refill")
+	}
+}
+
+// TestRelayDoesNotSpendNoncesWithoutRoom checks that Data that cannot get a
+// session does not use the shared cache.
+func TestRelayDoesNotSpendNoncesWithoutRoom(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeers: 1})
+	codec := testVersionCodec(t, 7, Version3)
+	client := localSocket(t)
+	now := time.Now()
+	confirmSession(t, r, upstream, client, codec, now)
+	before := r.fresh.size()
+	for i := range 100 {
+		r.deliver(now, fakeSource(i), encode(t, codec, Data, transportData(uint32(1000+i), 1)))
+	}
+	if r.fresh.size() != before || len(r.peers) != 1 {
+		t.Fatal("relay recorded nonces for sessions it had no room for")
+	}
+}
+
+// TestRelayTrialDecryptionLimits is the regression test for unlimited trial
+// decryption with every key on the relay's only read loop.
+func TestRelayTrialDecryptionLimits(t *testing.T) {
+	keys := make([][]byte, maxRelayKeys)
+	for i := range keys {
+		keys[i] = bytes.Repeat([]byte{byte(i + 1)}, KeySize)
+	}
+	r, upstream := newTestRelay(t, RelayConfig{Keys: keys})
+	codec, other := testVersionCodec(t, 1, Version3), testVersionCodec(t, 2, Version3)
+	client, flooder := localSocket(t), socketOn(t, net.IPv4(127, 0, 0, 2))
+	now := time.Now()
+	confirmSession(t, r, upstream, client, codec, now)
+
+	// A session's packets are opened only with the session's key.
+	if probeAnswered(t, r, now, client, other) {
+		t.Fatal("relay tried other keys for a packet from a session's address")
+	}
+
+	// Junk from one address uses up only that address's allowance.
+	junk := bytes.Repeat([]byte{0x5a}, MaxDatagramSize)
+	for range 1000 {
+		r.deliver(now, socketAddr(flooder), junk)
+	}
+	if probeAnswered(t, r, now, flooder, codec) {
+		t.Fatal("trial decryption of one address was not limited")
+	}
+	probe := localSocket(t)
+	if !probeAnswered(t, r, now, probe, codec) {
+		t.Fatal("junk from one address blocked another address")
+	}
+	if !probeAnswered(t, r, now.Add(time.Second), flooder, codec) {
+		t.Fatal("per-address trial limit did not refill")
+	}
+
+	// Junk from many networks exhausts only the shared allowance, and
+	// sessions keep working.
+	for i := range 2 * trialRate / maxRelayKeys {
+		r.deliver(now, fakeSource(i), junk)
+	}
+	if probeAnswered(t, r, now, localSocket(t), codec) {
+		t.Fatal("shared trial decryption limit was not enforced")
+	}
+	r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(1, 1)))
+	if request, _ := read(t, upstream); !bytes.Equal(request, transportData(1, 1)) {
+		t.Fatal("session traffic was dropped during a junk flood")
+	}
+	if !probeAnswered(t, r, now, client, codec) {
+		t.Fatal("session probe was dropped during a junk flood")
+	}
+}
+
+// TestRelayLegacyProbeRingSurvivesData is the regression test for legacy
+// relays, whose session data pushed probe nonces out of the shared ring, so
+// a captured probe was answered again once the time-based cache rotated.
+func TestRelayLegacyProbeRingSurvivesData(t *testing.T) {
+	for _, version := range []Version{Version1, Version2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), Version: version})
+			codec := testVersionCodec(t, 7, version)
+			client, censor := localSocket(t), localSocket(t)
+			now := time.Now()
+			probe := encode(t, codec, Probe, bytes.Repeat([]byte{3}, TokenSize))
+			r.deliver(now, socketAddr(client), probe)
+			readPacket(t, client)
+			confirmSession(t, r, upstream, client, codec, now)
+			for i := range replayCapacity {
+				r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(1, uint64(i+1))))
+			}
+			later := now.Add(4 * (freshNoncePeriod + freshNonceMaxHold))
+			r.fresh.add(later, bytes.Repeat([]byte{0xee}, v3NonceSize)) // Rotates the time-based cache.
+			r.deliver(later, socketAddr(censor), probe)
+			expectSilence(t, censor, "legacy relay answered a replayed probe after session data")
+		})
+	}
+}
+
+func TestSourceLimiter(t *testing.T) {
+	l := newSourceLimiter(sourceLimit{rate: 1, burst: 2}, sourceLimit{rate: 2, burst: 3}, sourceLimit{rate: 10, burst: 5})
+	now := time.Now()
+	a, b, c := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("198.51.100.1")
+	if !l.allow(now, a, 1) || !l.allow(now, a, 1) || l.allow(now, a, 1) {
+		t.Fatal("per-address burst not enforced")
+	}
+	// The /24 has one token left; a refusal elsewhere takes none.
+	if !l.allow(now, b, 1) || l.allow(now, b, 1) {
+		t.Fatal("per-/24 burst not enforced")
+	}
+	if !l.allow(now, c, 1) || l.allow(now, c, 5) {
+		t.Fatal("shared cost not enforced")
+	}
+	if !l.allow(now.Add(time.Second), a, 1) {
+		t.Fatal("limiter did not refill")
+	}
+	v6 := newSourceLimiter(sourceLimit{rate: 0, burst: 1}, sourceLimit{rate: 0, burst: 2}, sourceLimit{rate: 0, burst: 100})
+	if !v6.allow(now, netip.MustParseAddr("2001:db8:1:1::1"), 1) || v6.allow(now, netip.MustParseAddr("2001:db8:1:1::2"), 1) {
+		t.Fatal("an IPv6 /64 was not limited as one source")
+	}
+	if !v6.allow(now, netip.MustParseAddr("2001:db8:1:2::1"), 1) || v6.allow(now, netip.MustParseAddr("2001:db8:1:3::1"), 1) {
+		t.Fatal("an IPv6 /48 was not limited as one network")
+	}
+	if !v6.allow(now, netip.MustParseAddr("2001:db8:2::1"), 1) {
+		t.Fatal("another IPv6 /48 was limited")
+	}
+	for _, test := range []struct{ in, want string }{
+		{"192.0.2.7", "192.0.2.0"},
+		{"::ffff:192.0.2.7", "192.0.2.0"},
+		{"2001:db8:1:2:3:4:5:6", "2001:db8:1::"},
+	} {
+		if got := widePrefix(netip.MustParseAddr(test.in)); got != netip.MustParseAddr(test.want) {
+			t.Errorf("widePrefix(%s) = %s, want %s", test.in, got, test.want)
+		}
+	}
+}

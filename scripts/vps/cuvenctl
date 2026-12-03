@@ -1,0 +1,1279 @@
+#!/usr/bin/env bash
+# cuvenctl manages a Cuven Solomon server installed by cuven-install.sh: it
+# adds multi-device codes and single-device clients and prints their QR
+# codes, lists, revokes and removes them, and sets up the firewall rules of
+# the WireGuard interface wg-cuven. Run `cuvenctl help` for the commands.
+set -euo pipefail
+
+# BEGIN SHARED HELPERS: keep this block identical in cuven-install.sh and
+# cuvenctl (scripts/vps/test/run.sh checks it).
+
+# CUVEN_TEST_ROOT is for the test suite only: it prefixes every file path
+# and lifts the root requirement, so nothing outside that directory changes.
+ROOT=${CUVEN_TEST_ROOT:-}
+if [[ -n $ROOT && ($ROOT != /* || ! -d $ROOT) ]]; then
+    printf 'error: CUVEN_TEST_ROOT must be an existing absolute directory\n' >&2
+    exit 1
+fi
+if [[ -z $ROOT ]]; then
+    # sudo and su may leave out the sbin directories.
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+fi
+export PATH LC_ALL=C
+
+# Not every script uses every name.
+# shellcheck disable=SC2034
+{
+    RELAY_BIN=$ROOT/usr/local/bin/cuven-wg-relay
+    CTL_BIN=$ROOT/usr/local/sbin/cuvenctl
+    CONF_DIR=$ROOT/etc/cuven
+    SETTINGS=$CONF_DIR/cuven.conf
+    DECOY_DEST=$CONF_DIR/decoy
+    RELAY_KEYS=$CONF_DIR/relay-keys
+    CLIENTS=$CONF_DIR/clients
+    TLS_DIR=$CONF_DIR/tls
+    TLS_CERT=$TLS_DIR/cert.pem
+    TLS_KEY=$TLS_DIR/key.pem
+    WG_DIR=$ROOT/etc/wireguard
+    WG_CONF=$WG_DIR/wg-cuven.conf
+    CODES=$CONF_DIR/codes
+    ENROLL_KEYS=$CONF_DIR/enroll-keys
+    REVOKED=$CONF_DIR/revoked
+    LOCK_FILE=$CONF_DIR/lock
+    TXN_DIR=$CONF_DIR/.txn
+    WG_TXN_DIR=$WG_DIR/.cuven-txn
+    UNIT_FILE=$ROOT/etc/systemd/system/cuven-relay.service
+    ENROLL_SOCKET_FILE=$ROOT/etc/systemd/system/cuven-enroll.socket
+    ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
+    WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
+    SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
+    MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
+    STATE_DIR=$ROOT/var/lib/cuven-relay
+    RUN_DIR=$ROOT/run
+
+    WG_IF=wg-cuven
+    WG_PORT=51820
+    RELAY_USER=cuven-relay
+    RELAY_UNIT=cuven-relay.service
+    WG_UNIT=wg-quick@wg-cuven.service
+    ENROLL_UNIT=cuven-enroll.socket
+    NET4=10.66.66
+    NET6=fd66:66:
+    # The relay accepts 256 keys over HTTPS; hosts 2-254 give 253 clients
+    # and devices; a server holds at most 64 multi-device codes.
+    MAX_RELAY_KEYS=256
+    MAX_CLIENTS=253
+    MAX_CODES=64
+}
+
+log() { printf '%s\n' "$*" >&2; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() {
+    printf 'error: %s\n' "$*" >&2
+    exit 1
+}
+
+valid_name() { [[ $1 =~ ^[A-Za-z0-9._-]{1,32}$ ]]; }
+
+# valid_code_name accepts a multi-device code name. It holds no '.', so the
+# name of a device (<code>.<n>) splits unambiguously.
+valid_code_name() { [[ $1 =~ ^[A-Za-z0-9_-]{1,24}$ ]]; }
+
+# valid_devices accepts a device limit of a code: 1 to 253.
+valid_devices() { [[ $1 =~ ^[1-9][0-9]{0,2}$ ]] && (($1 <= MAX_CLIENTS)); }
+
+# valid_expires accepts a new-device window: 1h-8760h, 1d-365d or never.
+valid_expires() {
+    [[ $1 == never ]] && return 0
+    [[ $1 =~ ^([1-9][0-9]{0,3})h$ ]] && ((BASH_REMATCH[1] <= 8760)) && return 0
+    [[ $1 =~ ^([1-9][0-9]{0,2})d$ ]] && ((BASH_REMATCH[1] <= 365))
+}
+
+valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (($1 <= 65535)); }
+
+valid_ipv4() {
+    local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    [[ $1 =~ ^$octet\.$octet\.$octet\.$octet$ ]]
+}
+
+# ipv6_groups prints the number of groups in a colon-separated list of 1-4
+# hexadecimal digits each, and fails on an empty group.
+ipv6_groups() {
+    local list=$1 count=0 group
+    if [[ -n $list ]]; then
+        while :; do
+            group=${list%%:*}
+            [[ $group =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+            count=$((count + 1))
+            [[ $list == *:* ]] || break
+            list=${list#*:}
+        done
+    fi
+    printf '%s\n' "$count"
+}
+
+# valid_ipv6 accepts a numeric IPv6 address without brackets or zone.
+valid_ipv6() {
+    local address=$1 head tail count_head count_tail
+    [[ $address == *:* && $address =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+    if [[ $address == *.* ]]; then
+        valid_ipv4 "${address##*:}" || return 1
+        address="${address%:*}:0:0"
+    fi
+    if [[ $address == *::* ]]; then
+        head=${address%%::*}
+        tail=${address#*::}
+        [[ $tail != *::* ]] || return 1
+        count_head=$(ipv6_groups "$head") || return 1
+        count_tail=$(ipv6_groups "$tail") || return 1
+        ((count_head + count_tail <= 7))
+    else
+        count_head=$(ipv6_groups "$address") || return 1
+        ((count_head == 8))
+    fi
+}
+
+valid_ip() { valid_ipv4 "$1" || valid_ipv6 "$1"; }
+
+# valid_domain accepts a lowercase DNS name with at least two labels whose
+# last label is not all digits, as cuven-wg-relay -acme-domain requires.
+valid_domain() {
+    local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    ((${#1} <= 253)) && [[ $1 =~ ^($label\.)+$label$ && ! ${1##*.} =~ ^[0-9]+$ ]]
+}
+
+# valid_decoy_url accepts an http or https origin URL without spaces, quotes
+# or shell characters, as cuven-wg-relay -decoy-url takes it.
+valid_decoy_url() {
+    ((${#1} <= 200)) && [[ $1 =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]
+}
+
+# valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
+# such as 2a01:4f8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+valid_hop_prefix() {
+    local group='[0-9a-f]{1,4}'
+    [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
+}
+
+# ipv6_expand prints an IPv6 address (no zone, no embedded IPv4) as 32 lowercase
+# hex digits, or fails.
+ipv6_expand() {
+    local address=${1,,} out=() head=() tail=() group i
+    valid_ipv6 "$address" && [[ $address != *.* ]] || return 1
+    if [[ $address == *::* ]]; then
+        [[ -z ${address%%::*} ]] || IFS=: read -r -a head <<<"${address%%::*}"
+        [[ -z ${address#*::} ]] || IFS=: read -r -a tail <<<"${address#*::}"
+        out=("${head[@]}")
+        for ((i = ${#head[@]} + ${#tail[@]}; i < 8; i++)); do out+=(0); done
+        out+=("${tail[@]}")
+    else
+        IFS=: read -r -a out <<<"$address"
+    fi
+    ((${#out[@]} == 8)) || return 1
+    for group in "${out[@]}"; do printf '%04x' "$((16#$group))"; done
+    printf '\n'
+}
+
+# ipv6_in_prefix64 reports whether an IPv6 address lies in a /64 prefix.
+ipv6_in_prefix64() {
+    local address prefix
+    address=$(ipv6_expand "$1") && prefix=$(ipv6_expand "${2%/64}") || return 1
+    [[ ${address:0:16} == "${prefix:0:16}" ]]
+}
+
+# host_ipv6_in_prefix prints the host's global IPv6 addresses inside a /64.
+host_ipv6_in_prefix() {
+    local line fields address
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        [[ ${#fields[@]} -ge 4 && ${fields[2]} == inet6 ]] || continue
+        address=${fields[3]%/*}
+        ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
+    done < <(ip -o -6 addr show scope global 2>/dev/null || true)
+}
+
+# valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
+# 4096 ports, without WireGuard's port.
+valid_port_range() {
+    [[ $1 =~ ^([1-9][0-9]{3,4})-([1-9][0-9]{3,4})$ ]] || return 1
+    local first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
+    ((first >= 1024 && first <= last && last <= 65535 && last - first < 4096)) &&
+        ((WG_PORT < first || WG_PORT > last))
+}
+
+# load_settings reads the settings that cuven-install.sh writes. It fails
+# when the file does not exist and exits on an invalid file.
+load_settings() {
+    S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
+    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
+    [[ -f $SETTINGS ]] || return 1
+    local line key value
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ -z $line || $line == '#'* ]] && continue
+        [[ $line == *=* ]] || die "$SETTINGS: invalid line"
+        key=${line%%=*} value=${line#*=}
+        case $key in
+        host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
+        port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
+        domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
+        hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
+        hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
+        r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
+        version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
+        firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
+        quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
+        esac
+        # shellcheck disable=SC2034 # Not every script uses every setting.
+        case $key in
+        host) S_HOST=$value ;;
+        port) S_PORT=$value ;;
+        domain) S_DOMAIN=$value ;;
+        ipv6) S_IPV6=$value ;;
+        version) S_VERSION=$value ;;
+        firewall) S_FIREWALL=$value ;;
+        firewalld_masquerade) S_MASQUERADE=$value ;;
+        quic_bbr) S_QUIC_BBR=$value ;;
+        decoy_dir) S_DECOY_DIR=$value ;;
+        decoy_url) S_DECOY_URL=$value ;;
+        hop_prefix) S_HOP_PREFIX=$value ;;
+        hop_ports) S_HOP_PORTS=$value ;;
+        r2_host) S_R2_HOST=$value ;;
+        pq_psk) S_PQ_PSK=$value ;;
+        no_server_persona) S_NO_PERSONA=$value ;;
+        quic_cc) S_QUIC_CC=$value ;;
+        tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
+        *) warn "$SETTINGS: ignoring unknown setting $key" ;;
+        esac
+    done <"$SETTINGS"
+    [[ -n $S_HOST && -n $S_PORT ]] || die "$SETTINGS lacks host or port"
+}
+
+# write_file atomically replaces path with standard input, owned by owner
+# with mode. The temporary file is created with mode 0600 before the content
+# is written.
+write_file() {
+    local path=$1 mode=$2 owner=$3 temporary
+    temporary=$(mktemp "${path%/*}/.${path##*/}.XXXXXX") || return 1
+    if cat >"$temporary" && chmod "$mode" "$temporary" && chown "$owner" "$temporary" &&
+        mv -f "$temporary" "$path"; then
+        return 0
+    fi
+    rm -f "$temporary"
+    return 1
+}
+
+# remove_secret_file overwrites a file before unlinking it where shred
+# exists. On journaling or copy-on-write file systems this is best effort.
+remove_secret_file() {
+    [[ -e $1 || -L $1 ]] || return 0
+    if [[ -f $1 && ! -L $1 ]] && command -v shred >/dev/null; then
+        shred -u -- "$1" 2>/dev/null && return 0
+    fi
+    rm -f -- "$1"
+}
+
+# default_iface prints the interface of the default route of family 4 or 6.
+default_iface() {
+    ip "-$1" route show default 2>/dev/null |
+        awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+}
+
+# count_relay_keys prints the number of key lines in the relay key file.
+count_relay_keys() {
+    [[ -f $RELAY_KEYS ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk '{ sub(/#.*/, ""); if ($0 ~ /[^ \t\r]/) n++ } END { print n + 0 }' "$RELAY_KEYS"
+}
+
+# count_codes prints the number of multi-device codes.
+count_codes() {
+    [[ -f $CODES ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk -F '\t' '$0 !~ /^#/ && NF >= 7 { n++ } END { print n + 0 }' "$CODES"
+}
+
+# name_taken succeeds when a client, a code or the code of a device has the
+# name: codes and clients share one namespace.
+name_taken() {
+    { cat -- "$CLIENTS" "$CODES" 2>/dev/null || true; } |
+        awk -F '\t' -v name="$1" '!/^#/ && ($1 == name || $6 == name) { found = 1 } END { exit !found }'
+}
+
+# client_count prints the number of clients in the client list.
+client_count() {
+    [[ -f $CLIENTS ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk -F '\t' '$0 !~ /^#/ && NF >= 4 { n++ } END { print n + 0 }' "$CLIENTS"
+}
+
+# confirm asks on the terminal unless --yes was given; without a terminal it
+# refuses.
+confirm() {
+    local answer
+    [[ ${ASSUME_YES:-0} == 1 ]] && return 0
+    if ! { printf '%s [y/N] ' "$1" >/dev/tty; } 2>/dev/null; then
+        die "$1 Pass --yes to confirm without a terminal."
+    fi
+    read -r answer </dev/tty || answer=''
+    [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
+}
+
+# wait_for_relay waits until the relay listens on its UDP port.
+wait_for_relay() {
+    local port=$1 attempt
+    for attempt in $(seq 1 50); do
+        if systemctl is-active --quiet "$RELAY_UNIT" &&
+            [[ -n $(ss -Hlnu "sport = :$port" 2>/dev/null) ]]; then
+            return 0
+        fi
+        ((attempt == 50)) || sleep 0.2
+    done
+    return 1
+}
+# END SHARED HELPERS
+
+usage() {
+    cat <<'EOF'
+Usage: cuvenctl COMMAND [arguments]
+
+Manages a Cuven Solomon server installed by cuven-install.sh. Run it as root.
+
+Multi-device codes (every device that scans one registers its own keys):
+  code add NAME [--max N] [--expires DUR|never] [--show-text | --payload-only]
+                    add a code for up to N devices (1 to 253, default 5) that
+                    new devices can join for DUR (1h to 8760h or 1d to 365d,
+                    default 7d) and print its QR code
+  code show NAME [--show-text | --payload-only]
+                    show the QR code of a code again
+  code open NAME [--max N] [--expires DUR|never]
+                    reopen a code, extend its window or raise its limit
+  code close NAME   stop new devices from joining; its devices keep working
+  code revoke NAME [--devices] [--yes]
+                    delete a code (final); --devices also revokes its devices
+  code list         list the codes
+  device revoke NAME [--reuse-slot] [--close-code]
+                    remove a device of a code: its peer, relay key and
+                    connections. --reuse-slot gives its place back to the
+                    code, --close-code closes the code.
+
+Single-device clients:
+  add-client NAME [--show-text | --payload-only]
+                    add a client and print its QR code once. The QR code
+                    holds the client's secret keys; the server keeps no copy
+                    of the private key. --show-text also prints the payload
+                    text, --payload-only prints only the payload text.
+  remove NAME       revoke a single-device client, or a device (as device
+                    revoke): remove its WireGuard peer and relay key
+
+  list              list the codes, the clients and the devices
+  status            show the services, the server settings and the counts
+  perf [SECONDS]    sample for SECONDS (5 to 300, default 30) the CPU of the
+                    relay, the enrollment helper and softirq, and the traffic
+                    of the default interface; run it during a 测速 relay test.
+                    It prints numbers only and stores nothing (D17-A6a).
+  uninstall [--yes] remove Cuven Solomon, its keys and its configuration
+  help              show this help
+
+Adding or removing a client or device reloads the relay's keys; the other
+devices stay connected. firewall-up and firewall-down are run by wg-quick for
+the interface wg-cuven.
+EOF
+}
+
+usage_error() {
+    printf 'error: %s\nRun cuvenctl help for the commands.\n' "$1" >&2
+    exit 2
+}
+
+require_root() {
+    [[ -n $ROOT || $EUID -eq 0 ]] || die "cuvenctl must run as root, for example: sudo cuvenctl $*"
+}
+
+require_installed() {
+    load_settings || die "Cuven Solomon is not installed ($SETTINGS is missing); run cuven-install.sh first"
+    [[ -f $WG_CONF && -f $RELAY_KEYS && -f $CLIENTS ]] || die "the Cuven Solomon installation is incomplete; run cuven-install.sh again"
+}
+
+# lock serialises the commands that change the configuration with the
+# enrollment helper (fd 9 on $LOCK_FILE), then finishes a change that a
+# crash interrupted.
+lock() {
+    exec 9>>"$LOCK_FILE"
+    flock -w 60 9 || die "another cuvenctl command or a device enrollment is still running"
+    admin recover || die "could not recover an interrupted change; see the message above"
+}
+
+# admin runs an enrollment admin operation of cuven-wg-relay under the lock.
+admin() {
+    local root_arguments=()
+    [[ -z $ROOT ]] || root_arguments=(-root "$ROOT")
+    "$RELAY_BIN" -enroll-admin "${root_arguments[@]}" -lock-fd 9 "$@"
+}
+
+# server_arguments prints the admin flags that describe the server in a
+# code's payload, one per line.
+server_arguments() {
+    local pin
+    printf '%s\n' -host "$S_HOST" -port "$S_PORT"
+    if [[ -n $S_DOMAIN ]]; then
+        printf '%s\n' -sni "$S_DOMAIN"
+    else
+        pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
+        printf '%s\n' -pin "$pin"
+    fi
+}
+
+SECRETS=''
+ROLLBACK=0
+ROLLBACK_PEER=''
+
+# make_secret_dir creates a private directory for the new client's keys, in
+# memory (/run) where possible.
+make_secret_dir() {
+    local base=$RUN_DIR
+    [[ -d $base && -w $base ]] || base=${TMPDIR:-/tmp}
+    SECRETS=$(mktemp -d "$base/cuvenctl.XXXXXX") || die "could not create a temporary directory"
+    chmod 0700 "$SECRETS"
+}
+
+# cleanup undoes a half-finished add-client and removes the key files.
+cleanup() {
+    local status=$? file
+    if ((ROLLBACK)); then
+        warn "restoring the previous configuration"
+        write_file "$WG_CONF" 0600 root:root <"$SECRETS/wg.backup" || true
+        write_file "$RELAY_KEYS" 0640 "root:$RELAY_USER" <"$SECRETS/keys.backup" || true
+        write_file "$CLIENTS" 0600 root:root <"$SECRETS/clients.backup" || true
+        if [[ -n $ROLLBACK_PEER ]]; then
+            wg set "$WG_IF" peer "$ROLLBACK_PEER" remove 2>/dev/null || true
+        fi
+        ROLLBACK=0
+    fi
+    if [[ -n $SECRETS && -d $SECRETS ]]; then
+        for file in "$SECRETS"/*; do
+            [[ ! -f $file ]] || remove_secret_file "$file"
+        done
+        rm -rf -- "$SECRETS"
+        SECRETS=''
+    fi
+    return "$status"
+}
+
+# find_client prints the client list entry of a name.
+find_client() {
+    awk -F '\t' -v name="$1" '!/^#/ && $1 == name { print; found = 1; exit } END { exit !found }' "$CLIENTS"
+}
+
+# client_code prints the code of a device, or "-" for a single-device client.
+client_code() {
+    awk -F '\t' -v name="$1" '!/^#/ && $1 == name { print (NF >= 6 && $6 != "" ? $6 : "-"); found = 1; exit }
+        END { exit !found }' "$CLIENTS"
+}
+
+# code_field prints field n of a code's row (2 state, 3 max, 4 used).
+code_field() {
+    awk -F '\t' -v name="$1" -v n="$2" '!/^#/ && $1 == name { print $n; found = 1; exit } END { exit !found }' "$CODES" 2>/dev/null
+}
+
+# code_devices prints the devices of a code, comma-separated.
+code_devices() {
+    awk -F '\t' -v code="$1" '!/^#/ && NF >= 6 && $6 == code { printf "%s%s", sep, $1; sep = ", " }' "$CLIENTS"
+}
+
+# free_host_number prints the lowest n from 2 to 254 for which neither
+# 10.66.66.n nor fd66:66::n is used by a client, the WireGuard
+# configuration or the running interface.
+free_host_number() {
+    {
+        cat -- "$CLIENTS" "$WG_CONF" 2>/dev/null || true
+        wg show "$WG_IF" allowed-ips 2>/dev/null || true
+    } | awk -v net4="$NET4." -v net6="${NET6}:" '
+        {
+            line = tolower($0)
+            while (match(line, /(10\.66\.66\.[0-9]+|fd66:66::[0-9a-f]+)/)) {
+                used[substr(line, RSTART, RLENGTH)] = 1
+                line = substr(line, RSTART + RLENGTH)
+            }
+        }
+        END {
+            for (n = 2; n <= 254; n++)
+                if (!((net4 n) in used) && !((net6 n) in used)) {
+                    print n
+                    exit 0
+                }
+            exit 1
+        }'
+}
+
+# reload_relay makes the relay load the current key files and waits until it confirms that
+# it read exactly these files. The caller holds the lock, so the files cannot change meanwhile.
+# The lock descriptor is closed for systemctl, so that a service manager that starts the relay
+# itself cannot hand the lock to it. The relay owns the status file's directory, so the file is
+# read without following a link, without blocking on a FIFO and at most 512 bytes of it.
+reload_relay() {
+    local keys codes want status
+    keys=$(count_relay_keys) codes=$(count_codes)
+    if ((keys + codes == 0)); then
+        systemctl disable --now "$RELAY_UNIT" >/dev/null 2>&1 9>&- || true
+        warn "no relay key and no code is left, so $RELAY_UNIT was stopped"
+        return 0
+    fi
+    want="relay-keys=$(sha256sum <"$RELAY_KEYS" | cut -d ' ' -f 1) enroll-keys=$(sha256sum <"$ENROLL_KEYS" | cut -d ' ' -f 1)"
+    if systemctl is-active --quiet "$RELAY_UNIT"; then
+        systemctl reload "$RELAY_UNIT" 9>&- || return 1
+    else
+        systemctl enable "$RELAY_UNIT" >/dev/null 2>&1 9>&- || true
+        systemctl start "$RELAY_UNIT" 9>&- || return 1 # Type=notify: returns once ready
+    fi
+    for _ in $(seq 1 30); do # up to 3 s
+        status=$(timeout 1 dd if="$STATE_DIR/reload-status" iflag=nofollow,nonblock bs=512 count=1 2>/dev/null 9>&- || true)
+        if [[ $status == *" $want "* ]]; then
+            [[ $status == *' result=ok '* ]] && return 0
+            return 2 # the relay kept its previous keys
+        fi
+        sleep 0.1
+    done
+    return 3 # no confirmation
+}
+
+# reload_message prints why reload_relay failed with status $1.
+reload_message() {
+    if (($1 == 2)); then
+        printf 'the relay could not load the new keys and keeps the previous ones; see: journalctl -u %s\n' "$RELAY_UNIT"
+    else
+        printf '%s did not confirm the change; see: journalctl -u %s\n' "$RELAY_UNIT" "$RELAY_UNIT"
+    fi
+}
+
+# qr_fits warns when the terminal is narrower than the QR code.
+qr_fits() {
+    local width columns
+    [[ -t 1 ]] || return 0
+    width=$(printf '%s' "$1" | qrencode -t ASCII -l L | awk 'NR == 1 { print int(length($0) / 2); exit }')
+    columns=$(tput cols 2>/dev/null || printf '0')
+    if [[ $width =~ ^[0-9]+$ && $columns =~ ^[0-9]+$ ]] && ((columns > 0 && columns < width)); then
+        warn "the terminal is $columns columns wide but the QR code needs $width; widen the window if the code does not scan"
+    fi
+}
+
+# show_payload prints a payload as a QR code, or as text with
+# --payload-only, and with --show-text as both.
+show_payload() {
+    local payload=$1 show_text=$2 payload_only=$3
+    if ((payload_only)); then
+        printf '%s\n' "$payload"
+        return 0
+    fi
+    log ""
+    qr_fits "$payload"
+    printf '%s' "$payload" | qrencode -t ANSIUTF8 -l L || die "qrencode failed"
+    if ((show_text)); then
+        printf '%s\n' "$payload"
+    fi
+}
+
+cmd_add_client() {
+    local name='' show_text=0 payload_only=0 argument
+    for argument in "$@"; do
+        case $argument in
+        --show-text) show_text=1 ;;
+        --payload-only) payload_only=1 ;;
+        -*) usage_error "unknown add-client option $argument" ;;
+        *)
+            [[ -z $name ]] || usage_error "add-client takes one NAME"
+            name=$argument
+            ;;
+        esac
+    done
+    [[ -n $name ]] || usage_error "add-client requires a NAME"
+    ((show_text + payload_only < 2)) || usage_error "--show-text and --payload-only cannot be combined"
+    valid_name "$name" || usage_error "NAME must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+    require_root add-client "$name"
+    require_installed
+    lock
+
+    if find_client "$name" >/dev/null; then
+        die "a client named $name already exists (cuvenctl remove $name revokes it)"
+    fi
+    if name_taken "$name"; then
+        die "the name $name is already used by a code or a client"
+    fi
+    wg show "$WG_IF" >/dev/null 2>&1 ||
+        die "the WireGuard interface $WG_IF is not up; start it with: systemctl start $WG_UNIT"
+    (($(client_count) < MAX_CLIENTS)) ||
+        die "no free tunnel address is left in $NET4.0/24 ($MAX_CLIENTS clients)"
+    (($(count_relay_keys) < MAX_RELAY_KEYS)) ||
+        die "the relay accepts at most $MAX_RELAY_KEYS keys; remove a client first (cuvenctl remove NAME)"
+    local number ipv4 ipv6='' allowed server_key pin
+    number=$(free_host_number) || die "no free tunnel address is left in $NET4.0/24 ($MAX_CLIENTS clients)"
+    ipv4=$NET4.$number
+    allowed=$ipv4/32
+    local payload_arguments=(-payload-address "$ipv4/32")
+    if ((S_IPV6)); then
+        ipv6=${NET6}:$number
+        allowed+=,$ipv6/128
+        payload_arguments+=(-payload-address "$ipv6/128")
+    fi
+    server_key=$(wg show "$WG_IF" public-key) || die "could not read the server's WireGuard public key"
+    if [[ -n $S_DOMAIN ]]; then
+        payload_arguments+=(-payload-sni "$S_DOMAIN")
+    else
+        pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
+        payload_arguments+=(-payload-pin "$pin")
+    fi
+
+    # Secrets stay in files and variables: none appears in a command line.
+    make_secret_dir
+    if ! wg genkey >"$SECRETS/private" || ! wg pubkey <"$SECRETS/private" >"$SECRETS/public" ||
+        ! wg genpsk >"$SECRETS/preshared" || ! "$RELAY_BIN" -generate-key >"$SECRETS/relay"; then
+        die "could not generate the client keys"
+    fi
+    local public payload preshared relay_key added
+    public=$(<"$SECRETS/public")
+    payload=$("$RELAY_BIN" -client-payload -payload-host "$S_HOST" -payload-port "$S_PORT" -payload-name "$name" \
+        -payload-server-public-key "$server_key" "${payload_arguments[@]}" \
+        -payload-private-key-file "$SECRETS/private" -payload-preshared-key-file "$SECRETS/preshared" \
+        -payload-relay-key-file "$SECRETS/relay") || die "could not create the QR payload"
+    [[ $payload == CUVEN1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected payload"
+
+    # Commit. Any failure from here restores the three files (see cleanup).
+    cp -p -- "$WG_CONF" "$SECRETS/wg.backup"
+    cp -p -- "$RELAY_KEYS" "$SECRETS/keys.backup"
+    cp -p -- "$CLIENTS" "$SECRETS/clients.backup"
+    ROLLBACK=1
+    preshared=$(<"$SECRETS/preshared")
+    relay_key=$(<"$SECRETS/relay")
+    added=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    {
+        awk 1 "$WG_CONF"
+        printf '\n[Peer]\n# Client = %s\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\n' \
+            "$name" "$public" "$preshared" "${allowed//,/, }"
+    } | write_file "$WG_CONF" 0600 root:root || die "could not update $WG_CONF"
+    ROLLBACK_PEER=$public
+    wg set "$WG_IF" peer "$public" preshared-key "$SECRETS/preshared" allowed-ips "$allowed" ||
+        die "could not add the WireGuard peer"
+    {
+        awk 1 "$RELAY_KEYS"
+        printf '%s # %s\n' "$relay_key" "$name"
+    } | write_file "$RELAY_KEYS" 0640 "root:$RELAY_USER" || die "could not update $RELAY_KEYS"
+    {
+        awk 1 "$CLIENTS"
+        printf '%s\t%s\t%s\t%s\t%s\t-\t-\n' "$name" "$public" "$ipv4" "${ipv6:--}" "$added"
+    } | write_file "$CLIENTS" 0600 root:root || die "could not update $CLIENTS"
+    ROLLBACK=0
+    preshared='' relay_key=''
+    cleanup
+
+    local reload=0
+    reload_relay || reload=$?
+
+    if ((payload_only)); then
+        log "The payload holds the secret keys of client $name; treat it like a password."
+    else
+        log ""
+        log "Client $name: $ipv4${ipv6:+ and $ipv6}"
+        log "WARNING: this QR code holds the client's secret keys. Scan it with Cuven Solomon (扫描二维码) only on"
+        log "the device it is for, and do not photograph or share it. It is shown only once: the server"
+        log "keeps no copy of the private key. Revoke it with: cuvenctl remove $name"
+    fi
+    show_payload "$payload" "$show_text" "$payload_only"
+    payload=''
+    if ((reload)); then
+        die "$(reload_message "$reload")"
+    fi
+}
+
+cmd_remove() {
+    (($# == 1)) || usage_error "remove takes one NAME"
+    local name=$1 entry public
+    valid_name "$name" || usage_error "NAME must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+    require_root remove "$name"
+    require_installed
+    lock
+    entry=$(find_client "$name") || die "there is no client named $name (see cuvenctl list)"
+    if [[ $(client_code "$name") != - ]]; then
+        device_revoke "$name" 0 0
+        return
+    fi
+    IFS=$'\t' read -r _ public _ <<<"$entry"
+    if wg show "$WG_IF" >/dev/null 2>&1; then
+        wg set "$WG_IF" peer "$public" remove || warn "could not remove the peer from the running interface"
+    fi
+    # A peer block runs from its [Peer] line to the next section. Blank lines
+    # before a section belong to it.
+    awk -v key="$public" '
+        function flush() {
+            if (!drop)
+                printf "%s", block
+            block = ""
+            drop = 0
+        }
+        /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
+        /^[[:space:]]*\[/ { flush() }
+        { block = block pending $0 "\n"; pending = "" }
+        /^[[:space:]]*PublicKey[[:space:]]*=/ {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*/, "", value)
+            sub(/[[:space:]]*$/, "", value)
+            if (value == key)
+                drop = 1
+        }
+        END { flush(); printf "%s", pending }' "$WG_CONF" |
+        write_file "$WG_CONF" 0600 root:root || die "could not update $WG_CONF"
+    awk -v name="$name" '{
+            i = index($0, "#")
+            if (i > 1) {
+                comment = substr($0, i + 1)
+                gsub(/^[ \t]+|[ \t\r]+$/, "", comment)
+                if (comment == name && substr($0, 1, i - 1) ~ /[^ \t]/)
+                    next
+            }
+            print
+        }' "$RELAY_KEYS" |
+        write_file "$RELAY_KEYS" 0640 "root:$RELAY_USER" || die "could not update $RELAY_KEYS"
+    awk -F '\t' -v name="$name" '/^#/ || $1 != name' "$CLIENTS" |
+        write_file "$CLIENTS" 0600 root:root || die "could not update $CLIENTS"
+    local reload=0
+    reload_relay || reload=$?
+    if ((reload)); then
+        die "the peer of $name was removed, but the relay may still accept its key: $(reload_message "$reload")"
+    fi
+    log "Removed client $name. Its QR code no longer connects."
+}
+
+# parse_code_options reads the arguments of a code or device command into
+# NAME, MAX, EXPIRES, SHOW_TEXT, PAYLOAD_ONLY, DEVICES, REUSE_SLOT,
+# CLOSE_CODE and ASSUME_YES; $2 lists the options the command takes.
+parse_code_options() {
+    local command=$1 allowed=$2 option value has_value
+    shift 2
+    NAME='' MAX='' EXPIRES='' SHOW_TEXT=0 PAYLOAD_ONLY=0 DEVICES=0 REUSE_SLOT=0 CLOSE_CODE=0
+    while (($# > 0)); do
+        option=$1 value='' has_value=0
+        if [[ $option == --*=* ]]; then
+            value=${option#*=} option=${option%%=*} has_value=1
+        fi
+        if [[ $option == -* ]]; then
+            [[ " $allowed " == *" $option "* ]] || usage_error "unknown $command option $option"
+            if [[ $option == --max || $option == --expires ]]; then
+                if ((!has_value)); then
+                    (($# >= 2)) || usage_error "$option requires a value"
+                    value=$2
+                    shift
+                fi
+                [[ -n $value ]] || usage_error "$option requires a value"
+            elif ((has_value)); then
+                usage_error "$option takes no value"
+            fi
+        fi
+        case $option in
+        --max) MAX=$value ;;
+        --expires) EXPIRES=$value ;;
+        --show-text) SHOW_TEXT=1 ;;
+        --payload-only) PAYLOAD_ONLY=1 ;;
+        --devices) DEVICES=1 ;;
+        --yes) ASSUME_YES=1 ;;
+        --reuse-slot) REUSE_SLOT=1 ;;
+        --close-code) CLOSE_CODE=1 ;;
+        *)
+            [[ -z $NAME ]] || usage_error "$command takes one NAME"
+            NAME=$option
+            ;;
+        esac
+        shift
+    done
+    [[ -n $NAME ]] || usage_error "$command requires a NAME"
+    ((SHOW_TEXT + PAYLOAD_ONLY < 2)) || usage_error "--show-text and --payload-only cannot be combined"
+    [[ -z $MAX ]] || valid_devices "$MAX" || die "--max must be from 1 to $MAX_CLIENTS"
+    [[ -z $EXPIRES ]] || valid_expires "$EXPIRES" || die "--expires must be 1h to 8760h, 1d to 365d or never"
+}
+
+cmd_code() {
+    local subcommand=${1:-}
+    (($# == 0)) || shift
+    case $subcommand in
+    add | show)
+        local options='--show-text --payload-only'
+        [[ $subcommand == show ]] || options+=' --max --expires'
+        parse_code_options "code $subcommand" "$options" "$@"
+        valid_code_name "$NAME" || usage_error "a code NAME must be 1 to 24 characters from A-Z a-z 0-9 _ -"
+        require_root code "$subcommand" "$NAME"
+        require_installed
+        lock
+        local server payload arguments=()
+        server=$(server_arguments) || exit 1
+        mapfile -t arguments <<<"$server"
+        if [[ $subcommand == add ]]; then
+            arguments+=(-max "${MAX:-5}" -expires "${EXPIRES:-7d}")
+        fi
+        payload=$(admin "code-$subcommand" "${arguments[@]}" "$NAME") || exit 1
+        [[ $payload == CUVEN1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected payload"
+        local reload=0
+        if [[ $subcommand == add ]]; then
+            reload_relay || reload=$?
+        fi
+        if ((PAYLOAD_ONLY)); then
+            log "The payload holds the secret of code $NAME; anyone who has it can add devices while the code is open."
+        fi
+        show_payload "$payload" "$SHOW_TEXT" "$PAYLOAD_ONLY"
+        payload=''
+        if ((reload)); then
+            die "$(reload_message "$reload")"
+        fi
+        ;;
+    open)
+        parse_code_options "code open" '--max --expires' "$@"
+        require_root code open "$NAME"
+        require_installed
+        lock
+        local arguments=()
+        [[ -z $MAX ]] || arguments+=(-max "$MAX")
+        [[ -z $EXPIRES ]] || arguments+=(-expires "$EXPIRES")
+        admin code-open "${arguments[@]}" "$NAME" || exit 1
+        ;;
+    close)
+        parse_code_options "code close" '' "$@"
+        require_root code close "$NAME"
+        require_installed
+        lock
+        admin code-close "$NAME" || exit 1
+        ;;
+    revoke)
+        parse_code_options "code revoke" '--devices --yes' "$@"
+        require_root code revoke "$NAME"
+        require_installed
+        lock
+        code_field "$NAME" 2 >/dev/null || die "there is no code named $NAME (see cuvenctl list)"
+        local devices count
+        devices=$(code_devices "$NAME")
+        count=$(awk -F '\t' -v code="$NAME" '!/^#/ && NF >= 6 && $6 == code { n++ } END { print n + 0 }' "$CLIENTS")
+        if ((DEVICES && count > 0)); then
+            confirm "Delete code $NAME and revoke its $count devices ($devices)?" || die "cancelled"
+        elif ((count > 0)); then
+            confirm "Delete code $NAME? Its $count devices ($devices) keep working; --devices revokes them too." || die "cancelled"
+        else
+            confirm "Delete code $NAME?" || die "cancelled"
+        fi
+        local arguments=()
+        ((DEVICES == 0)) || arguments+=(-devices)
+        admin code-revoke "${arguments[@]}" "$NAME" || exit 1
+        local reload=0
+        reload_relay || reload=$?
+        if ((reload)); then
+            die "code $NAME was deleted, but the relay may still accept it: $(reload_message "$reload")"
+        fi
+        if ((DEVICES && count > 0)); then
+            log "Revoked code $NAME: its QR code no longer works, and its $count devices were disconnected."
+        else
+            log "Revoked code $NAME: its QR code no longer works."
+        fi
+        ;;
+    list)
+        (($# == 0)) || usage_error "code list takes no arguments"
+        require_root code list
+        require_installed
+        lock
+        admin code-list
+        ;;
+    '') usage_error "code requires a command: add, show, open, close, revoke or list" ;;
+    *) usage_error "unknown code command $subcommand" ;;
+    esac
+}
+
+# device_revoke revokes the device $1 under the lock; $2 is --reuse-slot and
+# $3 --close-code.
+device_revoke() {
+    local name=$1 reuse_slot=$2 close_code=$3 code arguments=()
+    code=$(client_code "$name") || die "there is no device named $name (see cuvenctl list)"
+    ((reuse_slot == 0)) || arguments+=(-reuse-slot)
+    ((close_code == 0)) || arguments+=(-close-code)
+    admin device-revoke "${arguments[@]}" "$name" || exit 1
+    local reload=0
+    reload_relay || reload=$?
+    if ((reload)); then
+        die "the WireGuard peer of $name was removed, but the relay may still accept its relay key: $(reload_message "$reload")"
+    fi
+    local state used max
+    if ! state=$(code_field "$code" 2); then
+        log "Revoked $name (code $code, which was revoked earlier): its WireGuard peer and relay key were removed and its"
+        log "connections were closed."
+        return 0
+    fi
+    used=$(code_field "$code" 4) max=$(code_field "$code" 3)
+    log "Revoked $name (code $code): its WireGuard peer and relay key were removed and its connections"
+    log "were closed. This key can no longer join with the code."
+    if [[ $state == closed ]]; then
+        log "Code $code is closed, so no new device can join it."
+    else
+        log "Anyone who still has the code can add a new device while the code is open and not full; stop that with:"
+        log "cuvenctl code close $code (or use --close-code)."
+    fi
+    if ((reuse_slot)); then
+        log "Code $code has used $used of $max places (the place of $name was given back)."
+    else
+        log "Code $code has used $used of $max places (revoked devices keep their place; --reuse-slot gives it back)."
+    fi
+}
+
+cmd_device() {
+    local subcommand=${1:-}
+    (($# == 0)) || shift
+    case $subcommand in
+    revoke)
+        parse_code_options "device revoke" '--reuse-slot --close-code' "$@"
+        valid_name "$NAME" || usage_error "NAME must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+        require_root device revoke "$NAME"
+        require_installed
+        lock
+        [[ $(client_code "$NAME" 2>/dev/null || true) != - ]] ||
+            die "$NAME is a single-device client, not a device of a code; remove it with: cuvenctl remove $NAME"
+        device_revoke "$NAME" "$REUSE_SLOT" "$CLOSE_CODE"
+        ;;
+    '') usage_error "device requires a command: revoke" ;;
+    *) usage_error "unknown device command $subcommand" ;;
+    esac
+}
+
+cmd_list() {
+    (($# == 0)) || usage_error "list takes no arguments"
+    require_root list
+    require_installed
+    lock
+    admin list
+}
+
+cmd_status() {
+    (($# == 0)) || usage_error "status takes no arguments"
+    require_root status
+    require_installed
+    lock
+    local pin counts clients devices codes open keys
+    printf 'relay (%s): %s\n' "$RELAY_UNIT" "$(systemctl is-active "$RELAY_UNIT" 2>/dev/null || true)"
+    printf 'enrollment helper (%s): %s\n' "$ENROLL_UNIT" "$(systemctl is-active "$ENROLL_UNIT" 2>/dev/null || true)"
+    printf 'WireGuard (%s): %s\n' "$WG_UNIT" "$(systemctl is-active "$WG_UNIT" 2>/dev/null || true)"
+    printf 'server address: %s, UDP and TCP port %s\n' "$S_HOST" "$S_PORT"
+    if [[ -n $S_DOMAIN ]]; then
+        printf "certificate: Let's Encrypt for %s (QR codes carry the name)\n" "$S_DOMAIN"
+    else
+        pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT" 2>/dev/null || printf 'unreadable')
+        printf 'certificate: self-signed, pin %s (QR codes carry the pin)\n' "$pin"
+    fi
+    printf 'tunnel addresses: %s.0/24%s\n' "$NET4" "$( ((S_IPV6 == 0)) || printf ', %s:/64' "$NET6")"
+    counts=$(admin counts) || exit 1
+    read -r clients devices codes open keys <<<"$(sed -E 's/[a-z-]+=//g' <<<"$counts")"
+    printf 'clients: %s of %s (%s from multi-device codes); codes: %s (%s open); relay keys: %s of %s\n' \
+        "$clients" "$MAX_CLIENTS" "$devices" "$codes" "$open" "$keys" "$MAX_RELAY_KEYS"
+    printf 'installed release: %s\n' "${S_VERSION:-local build}"
+    if wg show "$WG_IF" >/dev/null 2>&1; then
+        printf '\n'
+        wg show "$WG_IF"
+    fi
+}
+
+# perf_cgroup_usec prints the CPU microseconds of a systemd unit or slice from
+# its cgroup (v2), or nothing when it has none now.
+perf_cgroup_usec() {
+    local cg file
+    cg=$(systemctl show -p ControlGroup --value "$1" 2>/dev/null || true)
+    [[ -n $cg ]] || return 0
+    file=$ROOT/sys/fs/cgroup$cg/cpu.stat
+    [[ -r $file ]] || return 0
+    awk '$1 == "usage_usec" { print $2; exit }' "$file"
+}
+
+# perf_sample prints one sample: the relay's and the helpers' CPU
+# microseconds (empty when unknown), the softirq ticks of all CPUs, and the
+# default interface's received and sent bytes.
+perf_sample() {
+    local iface=$1 relay helper softirq rx tx
+    relay=$(perf_cgroup_usec "$RELAY_UNIT")
+    helper=$(perf_cgroup_usec 'system-cuven\x2denroll.slice')
+    softirq=$(awk '$1 == "cpu" { print $8; exit }' "$ROOT/proc/stat")
+    # "eth0: 1 2" and, on older kernels with large counters, "eth0:1 2".
+    read -r rx tx < <(awk -v i="$iface" '{
+        line = $0; sub(/^[ \t]+/, "", line); n = index(line, ":")
+        if (n > 0 && substr(line, 1, n - 1) == i) { split(substr(line, n + 1), f, " "); print f[1], f[9]; exit }
+    }' "$ROOT/proc/net/dev")
+    printf '%s %s %s %s %s\n' "${relay:--}" "${helper:--}" "${softirq:--}" "${rx:--}" "${tx:--}"
+}
+
+cmd_perf() {
+    (($# <= 1)) || usage_error "perf takes at most one argument"
+    local seconds=${1:-30}
+    if [[ ! $seconds =~ ^[0-9]+$ ]] || ((seconds < 5 || seconds > 300)); then
+        usage_error "perf takes 5 to 300 seconds"
+    fi
+    require_installed
+    local iface hz r0 h0 s0 x0 t0 r1 h1 s1 x1 t1
+    iface=$(ip -o route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+    [[ -n $iface ]] || die "no default route"
+    hz=$(getconf CLK_TCK 2>/dev/null || printf '100')
+    read -r r0 h0 s0 x0 t0 <<<"$(perf_sample "$iface")"
+    log "Sampling for $seconds s; run the 测速 relay test now. Nothing is stored."
+    sleep "$seconds"
+    read -r r1 h1 s1 x1 t1 <<<"$(perf_sample "$iface")"
+    [[ $s0 != - && $s1 != - ]] || die "cannot read $ROOT/proc/stat"
+    [[ $x0 != - && $x1 != - && $t0 != - && $t1 != - ]] || die "cannot read the counters of $iface in $ROOT/proc/net/dev"
+    # Percentages are of one core; Mbit/s count the interface's IP traffic.
+    awk -v s="$seconds" -v hz="$hz" -v iface="$iface" -v r0="$r0" -v r1="$r1" -v h0="$h0" -v h1="$h1" \
+        -v s0="$s0" -v s1="$s1" -v x0="$x0" -v x1="$x1" -v t0="$t0" -v t1="$t1" 'BEGIN {
+        rx = (x1 - x0) * 8 / s / 1e6; tx = (t1 - t0) * 8 / s / 1e6
+        printf "seconds %d\n", s
+        printf "%s_rx_mbit %.1f\n%s_tx_mbit %.1f\n", iface, rx, iface, tx
+        if (r0 != "-" && r1 != "-") {
+            relay = (r1 - r0) / 1e4 / s
+            printf "relay_cpu_pct %.1f\n", relay
+            if (rx + tx > 0) printf "relay_cpu_pct_per_100mbit %.2f\n", relay * 100 / (rx > tx ? rx : tx)
+        } else print "relay_cpu_pct unknown"
+        # Helper instances come and go; their slice exists only while one runs.
+        if (h0 != "-" && h1 != "-") printf "helper_cpu_pct %.1f\n", (h1 - h0) / 1e4 / s
+        else print "helper_cpu_pct unknown"
+        printf "softirq_cpu_pct %.1f\n", (s1 - s0) * 100 / hz / s
+    }'
+}
+
+firewall_remove_chain() {
+    local command=$1 table=$2 parent=$3 chain=$4
+    while "$command" -w -t "$table" -D "$parent" -j "$chain" 2>/dev/null; do :; done
+    "$command" -w -t "$table" -F "$chain" 2>/dev/null || true
+    "$command" -w -t "$table" -X "$chain" 2>/dev/null || true
+}
+
+# firewall_family sets up or removes the rules of one address family in
+# chains of its own, so they come and go in one piece.
+firewall_family() {
+    local command=$1 action=$2 subnet=$3 egress=$4
+    firewall_remove_chain "$command" filter INPUT CUVEN-INPUT
+    firewall_remove_chain "$command" filter FORWARD CUVEN-FORWARD
+    firewall_remove_chain "$command" nat POSTROUTING CUVEN-POSTROUTING
+    [[ $action == up ]] || return 0
+    # Only the relay, over loopback, may reach WireGuard.
+    "$command" -w -N CUVEN-INPUT
+    "$command" -w -A CUVEN-INPUT -p udp --dport "$WG_PORT" ! -i lo -j DROP
+    "$command" -w -I INPUT -j CUVEN-INPUT
+    [[ -n $subnet ]] || return 0
+    # Clients reach the internet but not each other, and nothing else
+    # reaches them except replies.
+    "$command" -w -N CUVEN-FORWARD
+    "$command" -w -A CUVEN-FORWARD -i "$WG_IF" -o "$WG_IF" -j DROP
+    if [[ $command == iptables ]]; then
+        "$command" -w -A CUVEN-FORWARD -i "$WG_IF" -d 169.254.0.0/16 -j DROP
+    fi
+    "$command" -w -A CUVEN-FORWARD -i "$WG_IF" -j ACCEPT
+    "$command" -w -A CUVEN-FORWARD -o "$WG_IF" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    "$command" -w -A CUVEN-FORWARD -o "$WG_IF" -j DROP
+    "$command" -w -I FORWARD -j CUVEN-FORWARD
+    "$command" -w -t nat -N CUVEN-POSTROUTING
+    if [[ -n $egress ]]; then
+        "$command" -w -t nat -A CUVEN-POSTROUTING -s "$subnet" -o "$egress" -j MASQUERADE
+    else
+        "$command" -w -t nat -A CUVEN-POSTROUTING -s "$subnet" ! -o "$WG_IF" -j MASQUERADE
+    fi
+    "$command" -w -t nat -I POSTROUTING -j CUVEN-POSTROUTING
+}
+
+# firewall_hop sets up or removes DESIGN15 I8's endpoint hopping (installer
+# --hop-prefix, --hop-ports; experimental): the routed IPv6 /64 delivered to
+# this host as a whole (AnyIP), and the UDP port range redirected to the
+# relay port. Only new packets arriving from outside (not on wg-cuven) for a
+# local address are touched, so forwarded client traffic and replies of
+# established flows pass as before. Scanners see only the relay port on the
+# QR address: on hop addresses and ports, new QUIC long-header packets (new
+# connections), and on hop addresses new TCP, ICMPv6 echo and other UDP, are
+# dropped; hops are migrations of an existing connection and use short
+# headers only. Every step is best effort: a missing table or match module
+# warns and leaves the rest of the firewall as it is.
+firewall_hop() {
+    local action=$1 ports=$2 prefix=$3 command
+    for command in iptables ip6tables; do
+        [[ $command == iptables ]] || ip6tables -w -S INPUT >/dev/null 2>&1 || continue
+        firewall_remove_chain "$command" mangle PREROUTING CUVEN-HOP-NEW
+        firewall_remove_chain "$command" nat PREROUTING CUVEN-HOP
+        # Chains of earlier versions.
+        firewall_remove_chain "$command" raw PREROUTING CUVEN-HOP-RAW
+    done
+    # The prefix routed last time, which the settings may no longer name.
+    local applied=$RUN_DIR/cuven-hop-prefix previous=''
+    [[ ! -f $applied ]] || previous=$(<"$applied")
+    for previous in $previous $S_HOP_PREFIX; do
+        valid_hop_prefix "$previous" || continue
+        ip -6 route del local "$previous" dev lo >/dev/null 2>&1 || true
+    done
+    rm -f -- "$applied"
+    [[ $action == up ]] || return 0
+    local port=${S_PORT:-443} new=(-m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i "$WG_IF")
+    if [[ -n $ports ]]; then
+        local range=${ports/-/:}
+        {
+            iptables -w -t nat -N CUVEN-HOP &&
+                iptables -w -t nat -A CUVEN-HOP -p udp --dport "$range" -m addrtype --dst-type LOCAL ! -i "$WG_IF" \
+                    -j REDIRECT --to-ports "$port" &&
+                iptables -w -t nat -I PREROUTING -j CUVEN-HOP
+        } || warn "could not redirect the hop ports $ports to $port"
+        {
+            iptables -w -t mangle -N CUVEN-HOP-NEW &&
+                iptables -w -t mangle -I PREROUTING -j CUVEN-HOP-NEW &&
+                # The first byte of the UDP payload has its top bit set in a QUIC long header.
+                iptables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$range" "${new[@]}" \
+                    -m u32 --u32 "0>>22&0x3C@8>>24&0x80=0x80" -j DROP
+        } || warn "could not drop new QUIC connections on the hop ports (xt_u32 or the mangle table missing?)"
+    fi
+    if [[ -n $prefix ]]; then
+        if ip -6 route replace local "$prefix" dev lo; then
+            printf '%s\n' "$prefix" >"$applied" || true
+        else
+            warn "could not route $prefix to this host"
+        fi
+        {
+            ip6tables -w -t mangle -N CUVEN-HOP-NEW &&
+                ip6tables -w -t mangle -A CUVEN-HOP-NEW ! -d "$prefix" -j RETURN &&
+                ip6tables -w -t mangle -I PREROUTING -j CUVEN-HOP-NEW
+        } || {
+            warn "could not set up the scanner filter of the hop prefix"
+            return 0
+        }
+        # The QR address and the host's own addresses in the prefix keep answering as before.
+        local own
+        for own in $( [[ $S_HOST != *:* ]] || printf '%s\n' "$S_HOST"; host_ipv6_in_prefix "$prefix"); do
+            ip6tables -w -t mangle -A CUVEN-HOP-NEW -d "$own" -j RETURN || warn "could not exempt $own"
+        done
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" "${new[@]}" -m u32 --u32 "48>>24&0x80=0x80" -j DROP ||
+            warn "could not drop new QUIC connections on the hop prefix (xt_u32 missing?)"
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" -j RETURN || true
+        # Probes conntrack calls INVALID (FIN, NULL and XMAS scans) are dropped too, so no hop address answers
+        # them with a reset.
+        local states=NEW,INVALID
+        local probe=(-m conntrack --ctstate "$states" -m addrtype --dst-type LOCAL ! -i "$WG_IF")
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request "${probe[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp "${probe[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp "${probe[@]}" -j DROP || true
+    fi
+}
+
+cmd_firewall() {
+    local action=$1
+    require_root "firewall-$action"
+    load_settings || S_IPV6=0
+    firewall_family iptables "$action" "$NET4.0/24" "$(default_iface 4)"
+    if ip6tables -w -S INPUT >/dev/null 2>&1; then
+        if ((S_IPV6)); then
+            firewall_family ip6tables "$action" "${NET6}:/64" "$(default_iface 6)"
+        else
+            firewall_family ip6tables "$action" '' ''
+        fi
+    elif ((S_IPV6)) && [[ $action == up ]]; then
+        die "ip6tables does not work, so the IPv6 tunnel cannot be set up"
+    fi
+    # After the tunnel's own rules, and best effort: hopping never stops them.
+    firewall_hop "$action" "$S_HOP_PORTS" "$S_HOP_PREFIX"
+}
+
+cmd_uninstall() {
+    local argument
+    for argument in "$@"; do
+        case $argument in
+        --yes) ASSUME_YES=1 ;;
+        *) usage_error "unknown uninstall option $argument" ;;
+        esac
+    done
+    require_root uninstall
+    if ! load_settings; then
+        warn "$SETTINGS is missing; removing what is left"
+    fi
+    confirm "Remove Cuven Solomon: the relay, the WireGuard interface $WG_IF, $(client_count) client(s) and device(s), $(count_codes) code(s) and all their keys?" ||
+        die "cancelled"
+    if [[ -d $CONF_DIR ]]; then
+        exec 9>>"$LOCK_FILE"
+        flock -w 60 9 || die "another cuvenctl command or a device enrollment is still running"
+    fi
+    # The enrollment helper goes first, so no instance runs while the
+    # files and the user it serves are removed.
+    systemctl disable --now "$ENROLL_UNIT" >/dev/null 2>&1 9>&- || true
+    systemctl stop 'cuven-enroll@*.service' >/dev/null 2>&1 9>&- || true
+    systemctl reset-failed 'cuven-enroll@*' >/dev/null 2>&1 9>&- || true
+    rm -f -- "$ENROLL_SOCKET_FILE" "$ENROLL_SERVICE_FILE"
+    rm -rf -- "$WG_DROPIN_DIR"
+    systemctl daemon-reload >/dev/null 2>&1 9>&- || true
+    local file
+    for file in "$TXN_DIR"/* "$WG_TXN_DIR"/* "$CODES" "$ENROLL_KEYS" "$REVOKED" "$LOCK_FILE"; do
+        [[ ! -e $file ]] || remove_secret_file "$file"
+    done
+    rm -rf -- "$TXN_DIR" "$WG_TXN_DIR"
+
+    systemctl disable --now "$RELAY_UNIT" >/dev/null 2>&1 9>&- || true
+    systemctl disable --now "$WG_UNIT" >/dev/null 2>&1 9>&- || true
+    cmd_firewall down
+    case $S_FIREWALL in
+    ufw)
+        ufw delete allow "$S_PORT/udp" >/dev/null 2>&1 || true
+        ufw delete allow "$S_PORT/tcp" >/dev/null 2>&1 || true
+        ;;
+    firewalld)
+        firewall-cmd --permanent --remove-port="$S_PORT/udp" --remove-port="$S_PORT/tcp" >/dev/null 2>&1 || true
+        firewall-cmd --permanent --zone=trusted --remove-interface="$WG_IF" >/dev/null 2>&1 || true
+        if ((S_MASQUERADE)); then
+            firewall-cmd --permanent --remove-masquerade >/dev/null 2>&1 || true
+        fi
+        firewall-cmd --reload >/dev/null 2>&1 || true
+        ;;
+    esac
+    rm -f -- "$UNIT_FILE"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl reset-failed "$RELAY_UNIT" "$WG_UNIT" >/dev/null 2>&1 || true
+
+    for file in "$WG_CONF" "$RELAY_KEYS" "$TLS_KEY" "$CLIENTS"; do
+        remove_secret_file "$file"
+    done
+    if [[ -d $STATE_DIR ]]; then
+        while IFS= read -r -d '' file; do
+            remove_secret_file "$file"
+        done < <(find "$STATE_DIR" -type f -print0)
+    fi
+    rm -rf -- "$DECOY_DEST" "$CONF_DIR" "$STATE_DIR"
+    rm -f -- "$SYSCTL_FILE" "$MODULES_FILE"
+    if getent passwd "$RELAY_USER" >/dev/null; then
+        userdel "$RELAY_USER" >/dev/null 2>&1 || warn "could not delete the user $RELAY_USER"
+    fi
+    if getent group "$RELAY_USER" >/dev/null; then
+        groupdel "$RELAY_USER" >/dev/null 2>&1 || true
+    fi
+    rm -f -- "$RELAY_BIN" "$CTL_BIN" "$RUN_DIR/cuvenctl.lock"
+    log "Cuven Solomon was removed. The packages wireguard-tools and qrencode were kept, and IP forwarding and the network tuning stay until the next reboot."
+}
+
+main() {
+    umask 077
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    local command=${1:-help}
+    (($# == 0)) || shift
+    case $command in
+    code) cmd_code "$@" ;;
+    device) cmd_device "$@" ;;
+    add-client) cmd_add_client "$@" ;;
+    remove) cmd_remove "$@" ;;
+    list) cmd_list "$@" ;;
+    status) cmd_status "$@" ;;
+    perf) cmd_perf "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
+    firewall-up | firewall-down)
+        (($# == 0)) || usage_error "$command takes no arguments"
+        cmd_firewall "${command#firewall-}"
+        ;;
+    help | -h | --help) usage ;;
+    *) usage_error "unknown command $command" ;;
+    esac
+}
+
+main "$@"

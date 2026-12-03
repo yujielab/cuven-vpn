@@ -1,0 +1,15 @@
+# Services that echo the caller's address. Exempting one would let any app or page read the real address.
+api.ipify.org
+api64.ipify.org
+checkip.amazonaws.com
+cip.cc
+icanhazip.com
+ident.me
+ifconfig.co
+ifconfig.me
+ip.cn
+ip.sb
+ipecho.net
+ipinfo.io
+myip.ipip.net
+whatismyip.akamai.com

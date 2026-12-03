@@ -1,0 +1,414 @@
+package wg
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
+)
+
+const maxUpgradeBackoff = 10 * time.Minute
+
+// reconnectBackoff is the pause before each further race of a reconnect,
+// jittered by ±25 %; the last value repeats.
+var reconnectBackoff = []time.Duration{
+	0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second,
+}
+
+// supervisor is the state of the goroutine that replaces carriers. Only that
+// goroutine touches it.
+type supervisor struct {
+	// upgradeTimer returns the tunnel to the preferred carrier
+	// (scheduleUpgrade).
+	upgradeTimer   *time.Timer
+	upgradeBackoff time.Duration
+	// healthyTimer ends the probation after a return to the preferred
+	// carrier, which began at upgradedAt with that carrier on the network
+	// upgradedOn (netpath.Hint.Key). The probation belongs to that network:
+	// a move to another one ends it without the healthy reset.
+	healthyTimer *time.Timer
+	upgradedAt   time.Time
+	upgradedTo   Carrier
+	upgradedOn   string
+
+	throttle throttleState
+	// arbiter decides and budgets every carrier change (carriers_throttle.go).
+	arbiter arbiter
+	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
+	rot rotationState
+}
+
+func timerC(t *time.Timer) <-chan time.Time {
+	if t == nil {
+		return nil
+	}
+	return t.C
+}
+
+func stopTimer(t **time.Timer) {
+	if *t != nil {
+		(*t).Stop()
+		*t = nil
+	}
+}
+
+// supervise handles stalls, network changes, dead carriers, throttling and
+// upgrades until ctx ends.
+func (m *carrierManager) supervise(ctx context.Context) {
+	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter(), rot: newRotationState()}
+	defer func() {
+		stopTimer(&s.rot.timer)
+		stopTimer(&s.upgradeTimer)
+		stopTimer(&s.healthyTimer)
+		stopTimer(&s.throttle.windowTimer)
+		stopTimer(&s.throttle.trialTimer)
+	}()
+	for {
+		ac := m.current.Load()
+		var done <-chan struct{}
+		if ac != nil {
+			done = ac.conn.done()
+		}
+		m.scheduleUpgrade(s, ac)
+		m.scheduleRotation(s, ac)
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			if m.current.CompareAndSwap(ac, nil) {
+				m.retire(ac, 0)
+			}
+			if ac.conn.kind() == m.preferredCarrier(time.Now()) {
+				m.relapse(s)
+			}
+			m.recover(ctx, s)
+		case <-m.stallCh:
+			m.handleStall(ctx, s)
+		case <-m.checkCh:
+			m.handleStall(ctx, s)
+		case <-m.netCh:
+			m.handleNetwork(ctx, s)
+		case <-m.switchCh:
+			m.networkSwitched(s)
+		case <-m.throttle:
+			m.armWindow(s)
+		case <-timerC(s.throttle.windowTimer):
+			m.closeWindow(ctx, s)
+		case <-timerC(s.throttle.trialTimer):
+			m.endTrial(ctx, s)
+		case <-timerC(s.upgradeTimer):
+			m.tryUpgrade(ctx, s)
+		case <-timerC(s.healthyTimer):
+			m.healthy(s)
+		case <-timerC(s.rot.timer):
+			m.rotationDue(ctx, s)
+		}
+	}
+}
+
+// confirmStall sends one probe and reports whether nothing at all arrived
+// from the relay within max(250 ms, 2·SRTT).
+func (m *carrierManager) confirmStall(ctx context.Context, ac *activeCarrier) bool {
+	before := m.received()
+	m.sendProbe()
+	wait := max(250*time.Millisecond, 2*ac.conn.stats().srtt)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-ac.conn.done():
+		return true
+	case <-timer.C:
+	}
+	return m.received() == before
+}
+
+// handleStall confirms a stall, then migrates QUIC to a fresh socket or
+// replaces the carrier (make-before-break).
+func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
+	ac := m.current.Load()
+	if ac == nil || !m.pathUsable() {
+		return
+	}
+	if !m.confirmStall(ctx, ac) {
+		return
+	}
+	if ac.conn.kind() == CarrierHTTPS3 {
+		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
+			m.migrations.Add(1)
+			// The throttle windows measured the stalled path.
+			m.pathChanged(s)
+			return
+		}
+		if m.caches.memory.quicStalled(time.Now()) {
+			m.caches.memory.setImpaired(m.currentHint().Key(), true)
+		}
+	}
+	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
+		m.relapse(s)
+	}
+	m.recover(ctx, s)
+}
+
+// handleNetwork moves the carrier to the path NetworkChanged reported. The
+// upgrade backoff was evidence about the old network, so it starts over, and
+// a probation that began on another network ends without the healthy reset.
+//
+// QUIC migrates to the new path, except in 自动 onto a network whose TCP
+// better verdict is in force: the race then starts TCP there (connect),
+// keeping QUIC until TCP is installed and falling back to QUIC if TCP fails.
+// In 优先 TCP on QUIC, TCP is tried on the new network right after the
+// migration; a failure backs off from upgradeAfter.
+func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
+	stopTimer(&s.upgradeTimer)
+	s.upgradeBackoff = m.health.upgradeAfter
+	if !m.pathUsable() {
+		return
+	}
+	hint := m.currentHint()
+	if s.upgradedOn != hint.Key() {
+		m.endProbation(s)
+	}
+	ac := m.current.Load()
+	if ac == nil {
+		m.recover(ctx, s)
+		return
+	}
+	now := time.Now()
+	switch kind := ac.conn.kind(); {
+	case kind == CarrierHTTPS3 && m.tcpRemedy(now) &&
+		m.caches.memory.activeVerdict(hint.Key(), now) == verdictTCPBetter:
+		m.pathChanged(s)
+	case kind == CarrierHTTPS3 || kind == CarrierUDP:
+		if err := m.migrate(ctx, ac, hint); err == nil {
+			m.migrations.Add(1)
+			m.pathChanged(s)
+			if want := m.preferredCarrier(now); s.throttle.trial == nil && m.returnable(kind, want) {
+				m.upgradeTo(ctx, s, want, hint)
+			}
+			return
+		}
+	}
+	m.recover(ctx, s)
+}
+
+// migrate moves ac to a new socket on hint's path. Every call is counted on
+// ac: on QUIC it may leave a socket open until Close, and the connection opens
+// at most netpath.MaxPaths (once it hopped, D15-I8 实验性, retired sockets are
+// released instead).
+func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
+	ac.migrateCalls++
+	return ac.conn.migrate(ctx, hint)
+}
+
+// recover races for a new carrier, keeping the current one while it lives,
+// with backoff between attempts, until the outage budget is spent while a
+// path is usable; the tunnel then fails.
+func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
+	budget := m.health.outage
+	var online time.Duration
+	mark := time.Now()
+	lastErr := errRelayClosed
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		now := time.Now()
+		if m.pathUsable() {
+			online += now.Sub(mark)
+		}
+		mark = now
+		if online >= budget {
+			m.failTunnel(fmt.Errorf("%w: %w", errRelayClosed, lastErr))
+			return
+		}
+		if !m.pathUsable() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.netCh:
+			}
+			mark, attempt = time.Now(), -1
+			continue
+		}
+		raceCtx, cancel := context.WithTimeout(ctx, budget-online)
+		m.raceCancel.Store(&cancel)
+		ac, err := m.connectAny(raceCtx, m.currentHint(), m.resolveOnReconnect)
+		m.raceCancel.Store(nil)
+		interrupted := raceCtx.Err() != nil && ctx.Err() == nil && time.Since(mark) < budget-online
+		cancel()
+		if err == nil {
+			m.install(ac, swapReconnect)
+			s.arbiter.record(time.Now(), remedyReturn, causeForced, m.currentHint().Key())
+			// Stalls reported meanwhile were about the old carrier.
+			drain(m.stallCh)
+			drain(m.checkCh)
+			return
+		}
+		if err != context.Canceled && err != context.DeadlineExceeded {
+			lastErr = err
+		}
+		if cur := m.current.Load(); cur != nil {
+			select {
+			case <-cur.conn.done():
+				if m.current.CompareAndSwap(cur, nil) {
+					m.retire(cur, 0)
+				}
+			default:
+			}
+		}
+		if interrupted {
+			// A network change cancelled the race; start over at once.
+			drain(m.netCh)
+			attempt = -1
+			continue
+		}
+		timer := time.NewTimer(jitter(reconnectBackoff[min(attempt, len(reconnectBackoff)-1)]))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-m.netCh:
+			attempt = -1
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+func drain(ch chan struct{}) {
+	select {
+	case <-ch:
+	default:
+	}
+}
+
+func (m *carrierManager) failTunnel(err error) {
+	if m.failed.CompareAndSwap(false, true) {
+		m.fail(err)
+	}
+}
+
+// relapse records that the preferred carrier failed soon after a return to
+// it, or that the throttle controller left QUIC for TCP: the doubled upgrade
+// backoff then stays, and the network's memory is not reset.
+func (m *carrierManager) relapse(s *supervisor) { m.endProbation(s) }
+
+// endProbation ends a probation, if any, without the healthy reset.
+func (m *carrierManager) endProbation(s *supervisor) {
+	if !s.upgradedAt.IsZero() {
+		stopTimer(&s.healthyTimer)
+		s.upgradedAt = time.Time{}
+	}
+}
+
+// restartProbation starts the probation of a return to QUIC over when the
+// throttle controller acted on a suspicion without leaving QUIC: a period
+// with a suspicion is not healthy, but QUIC that a new source port cured
+// still reaches the healthy reset, healthyAfter after the last suspicion.
+func (m *carrierManager) restartProbation(s *supervisor) {
+	if s.upgradedAt.IsZero() || s.upgradedTo != CarrierHTTPS3 {
+		return
+	}
+	stopTimer(&s.healthyTimer)
+	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
+}
+
+// scheduleUpgrade arms the return to the preferred carrier: QUIC in 自动,
+// TCP in 优先 TCP. The first attempt waits upgradeAfter, each further one
+// twice as long; in 自动 none comes before a TCP better verdict on the
+// network expires. Nothing is scheduled during a TCP A/B.
+func (m *carrierManager) scheduleUpgrade(s *supervisor, ac *activeCarrier) {
+	now := time.Now()
+	want := m.preferredCarrier(now)
+	if ac == nil || s.throttle.trial != nil || !m.returnable(ac.conn.kind(), want) {
+		stopTimer(&s.upgradeTimer)
+		return
+	}
+	if s.upgradeTimer == nil {
+		delay := jitter(s.upgradeBackoff)
+		if want == CarrierHTTPS3 {
+			delay = max(delay, m.caches.memory.tcpBetterUntil(m.currentHint().Key()).Sub(now))
+		}
+		s.upgradeTimer = time.NewTimer(delay)
+	}
+}
+
+// returnable reports whether the supervisor moves a tunnel on carrier kind
+// to want: between HTTPS/3 and TCP, when want is allowed.
+func (m *carrierManager) returnable(kind, want Carrier) bool {
+	switch {
+	case kind == want || !m.allowed[want]:
+		return false
+	case kind == CarrierTCP && want == CarrierHTTPS3, kind == CarrierHTTPS3 && want == CarrierTCP:
+		return true
+	default:
+		return false
+	}
+}
+
+// tryUpgrade runs both phases of the preferred carrier in the background of
+// the other one and swaps to it on success. The backoff doubles each time
+// and resets only after the preferred carrier stayed healthy for
+// healthyAfter.
+func (m *carrierManager) tryUpgrade(ctx context.Context, s *supervisor) {
+	s.upgradeTimer = nil
+	ac := m.current.Load()
+	now := time.Now()
+	want := m.preferredCarrier(now)
+	if ac == nil || s.throttle.trial != nil || !m.returnable(ac.conn.kind(), want) {
+		return
+	}
+	hint := m.currentHint()
+	if want == CarrierHTTPS3 {
+		// The network may have changed to one with a TCP better verdict.
+		if until := m.caches.memory.tcpBetterUntil(hint.Key()); now.Before(until) {
+			s.upgradeTimer = time.NewTimer(until.Sub(now))
+			return
+		}
+	}
+	s.upgradeBackoff = min(2*s.upgradeBackoff, maxUpgradeBackoff)
+	m.upgradeTo(ctx, s, want, hint)
+}
+
+// upgradeTo runs both phases of want beside the current carrier on hint's
+// path and swaps to it on success.
+func (m *carrierManager) upgradeTo(ctx context.Context, s *supervisor, want Carrier, hint netpath.Hint) {
+	next, err := m.tryCarrier(ctx, want, m.currentEndpoint(), hint)
+	if err != nil {
+		if want == CarrierTCP && rejectedOrSilent(err) {
+			m.caches.memory.setTCPUnsupported(time.Now(), true)
+		}
+		return
+	}
+	m.install(next, swapUpgrade)
+	s.arbiter.record(time.Now(), remedyReturn, causeForced, hint.Key())
+	m.upgraded(s, want, hint.Key())
+}
+
+// upgraded starts the probation of a carrier the supervisor returned to, on
+// network, the key of the path it was dialed on. A network change during
+// the dial then ends the probation in handleNetwork, rather than crediting
+// the new network with it.
+func (m *carrierManager) upgraded(s *supervisor, kind Carrier, network string) {
+	s.upgradedAt, s.upgradedTo, s.upgradedOn = time.Now(), kind, network
+	stopTimer(&s.healthyTimer)
+	s.healthyTimer = time.NewTimer(m.health.healthyAfter)
+}
+
+// healthy ends a probation without a relapse, and on QUIC without a
+// suspicion the throttle controller acted on in its last healthyAfter: the
+// upgrade backoff resets and, after a return to QUIC, the impairment and the
+// throttle controller's verdicts of the network the probation began on are
+// forgotten (Chromium's reset of a broken alternative service). That is only
+// done while the tunnel is still on that network: a move that bypassed
+// handleNetwork (during a reconnect) must not credit one network with QUIC
+// time spent partly on another.
+func (m *carrierManager) healthy(s *supervisor) {
+	s.healthyTimer = nil
+	s.upgradedAt = time.Time{}
+	s.upgradeBackoff = m.health.upgradeAfter
+	if s.upgradedTo == CarrierHTTPS3 && m.currentHint().Key() == s.upgradedOn {
+		m.caches.memory.setImpaired(s.upgradedOn, false)
+		m.caches.memory.clearVerdicts(s.upgradedOn)
+	}
+}

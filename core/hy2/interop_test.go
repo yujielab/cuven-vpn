@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -19,7 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/hy2"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // TestOfficialHysteriaInterop exercises the custom client against the released
@@ -55,7 +59,8 @@ func TestOfficialHysteriaInterop(t *testing.T) {
 	}
 	defer logFile.Close()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	// The idle session check below runs for 40 s.
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, binary, "server", "--config", configFile, "--log-level", "debug", "--disable-update-check")
 	command.Stdout = logFile
@@ -194,6 +199,100 @@ func TestOfficialHysteriaInterop(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = tunnel.Close()
+	})
+	// A resumed session negotiates the hybrid group as well (C 2.1).
+	t.Run("resumed hybrid TLS", func(t *testing.T) {
+		hybrid := clientConfig
+		hybrid.RequirePostQuantum = true
+		hybrid.SessionCache = tls.NewLRUClientSessionCache(4)
+		hybrid.TokenStore = quic.NewLRUTokenStore(4, 4)
+		for round := range 3 {
+			attempt, stop := context.WithTimeout(ctx, 5*time.Second)
+			tunnel, err := hy2.Dial(attempt, hybrid)
+			stop()
+			if err != nil {
+				t.Fatalf("connection %d: %v", round+1, err)
+			}
+			curve := tunnel.KeyExchange()
+			_ = tunnel.Close()
+			if curve != tls.X25519MLKEM768 {
+				t.Fatalf("connection %d negotiated %v", round+1, curve)
+			}
+		}
+	})
+	// The official server follows a socket swap at once, so a proxied TCP
+	// flow survives it.
+	t.Run("TCP flow survives a swap", func(t *testing.T) {
+		local, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer local.Close()
+		go func() {
+			socket, err := local.Accept()
+			if err != nil {
+				return
+			}
+			defer socket.Close()
+			_ = socket.SetDeadline(time.Now().Add(10 * time.Second))
+			_, _ = io.Copy(socket, socket)
+		}()
+		session, err := hy2.DialSession(ctx, clientConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		stream, err := session.OpenTCP(ctx, local.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Close()
+		_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
+		echo := func(round byte) {
+			t.Helper()
+			want := bytes.Repeat([]byte{'s', round}, 2000)
+			if _, err := stream.Write(want); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(want))
+			if _, err := io.ReadFull(stream, got); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("echo %d: %v", round, err)
+			}
+		}
+		echo(1)
+		if !session.NetworkChanged(netpath.Hint{Available: true, Name: "en1", Type: netpath.InterfaceWiFi}) {
+			t.Fatal("NetworkChanged returned false")
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for session.Counters().PathMigrations != 1 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		echo(2)
+		echo(3)
+		if counters := session.Counters(); counters.PathMigrations != 1 || counters.CarrierReconnects != 0 {
+			t.Fatalf("counters %+v", counters)
+		}
+	})
+	t.Run("balanced session stays up while idle", func(t *testing.T) {
+		balanced := clientConfig
+		balanced.Obfuscation = cover.Balanced
+		session, err := hy2.DialSession(ctx, balanced)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		before := session.PacketsReceived()
+		select {
+		case <-session.Done():
+			t.Fatal("idle session ended")
+		case <-time.After(40 * time.Second):
+		}
+		if counters := session.Counters(); counters.CarrierReconnects != 0 {
+			t.Fatalf("idle session reconnected: %+v", counters)
+		}
+		if session.PacketsReceived() <= before {
+			t.Fatal("nothing arrived from the server while idle")
+		}
 	})
 }
 

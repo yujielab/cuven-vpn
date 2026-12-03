@@ -1,0 +1,128 @@
+package congestion
+
+import (
+	"time"
+
+	icc "github.com/quic-go/quic-go/internal/congestion"
+	"github.com/quic-go/quic-go/internal/congestion/bbr"
+	"github.com/quic-go/quic-go/internal/monotime"
+	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/utils"
+)
+
+// NewReno is quic-go's NewReno (without careful resume, which only applies to a connection's start) as a
+// Controller. It needs the connection's own RTT statistics (State.RTT), as every Controller from a connection gets.
+func NewReno() Controller { return &builtin{bbr: false} }
+
+// BBRv1 is the fork's BBRv1 (Config.CongestionControlBBR) as a Controller.
+func BBRv1() Controller { return &builtin{bbr: true} }
+
+// builtinSender is what the built-in senders implement beside icc.SendAlgorithm.
+type builtinSender interface {
+	icc.SendAlgorithm
+	PacingRateBytes() float64
+}
+
+// builtin adapts one of the fork's own senders. Start makes a new one, so a path migration starts it afresh.
+type builtin struct {
+	bbr bool
+	s   builtinSender
+	ex  icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
+	// their spurious reports are not forwarded either: the sender run directly hears of neither.
+	skipped []int64
+}
+
+type fixedClock monotime.Time
+
+func (c fixedClock) Now() monotime.Time { return monotime.Time(c) }
+
+func (b *builtin) Start(st State) {
+	b.skipped = b.skipped[:0]       // the ack handler forgets its abandoned packets on a migration too
+	rtt := st.RTT.(*utils.RTTStats) // the connection's own
+	size := protocol.ByteCount(st.MaxDatagramSize)
+	if b.bbr {
+		s := bbr.NewBbrSender(fixedClock(monotime.FromTime(st.Now)), size, bbr.ProfileStandard)
+		s.SetRTTStatsProvider(rtt)
+		b.s, b.ex = s, s
+		return
+	}
+	b.s, b.ex = icc.NewRenoSender(rtt, size, nil), nil
+}
+
+func (b *builtin) OnPacketSent(p SentPacket) {
+	t, pn, size := monotime.FromTime(p.Time), protocol.PacketNumber(p.PacketNumber), protocol.ByteCount(p.Bytes)
+	if b.ex != nil {
+		b.ex.OnPacketSentInFlight(t, protocol.ByteCount(p.PriorInFlight), pn, size, p.AckEliciting)
+		return
+	}
+	b.s.OnPacketSent(t, pn, size, p.AckEliciting)
+}
+
+func (b *builtin) OnRTTUpdated() { b.s.MaybeExitSlowStart() }
+
+func (b *builtin) OnCongestionEvent(pn int64, _ bool) {
+	b.s.OnCongestionEvent(protocol.PacketNumber(pn))
+}
+
+func (b *builtin) OnPacketAcked(pn int64, priorInFlight int) {
+	b.s.OnPacketAcked(protocol.PacketNumber(pn), protocol.ByteCount(priorInFlight))
+}
+
+func (b *builtin) OnAckEvent(e AckEvent) {
+	// NoCongestion losses are skipped; the abandoned ones, which alone may be reported spurious, are remembered as
+	// the ack handler does, so their spurious reports are skipped too, whichever sender this is (NewReno takes no
+	// ACK events, but hears spurious losses).
+	for _, p := range e.Lost {
+		if p.Abandoned {
+			if len(b.skipped) == MaxAbandoned {
+				b.skipped = b.skipped[1:]
+			}
+			b.skipped = append(b.skipped, p.PacketNumber)
+		}
+	}
+	if b.ex == nil {
+		return
+	}
+	acked := make([]icc.AckedPacketInfo, len(e.Acked))
+	for i, p := range e.Acked {
+		acked[i] = icc.AckedPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesAcked: protocol.ByteCount(p.Bytes)}
+	}
+	lost := make([]icc.LostPacketInfo, 0, len(e.Lost))
+	for _, p := range e.Lost {
+		if p.NoCongestion { // the sender run directly never hears of it
+			continue
+		}
+		lost = append(lost, icc.LostPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesLost: protocol.ByteCount(p.Bytes)})
+	}
+	if len(acked) == 0 && len(lost) == 0 {
+		return // as the ack handler does for an empty event
+	}
+	b.ex.OnCongestionEventEx(protocol.ByteCount(e.PriorInFlight), monotime.FromTime(e.Time), acked, lost)
+}
+
+func (b *builtin) OnSpuriousLoss(pn int64) {
+	for i, s := range b.skipped {
+		if s == pn { // a loss it never heard of
+			b.skipped = append(b.skipped[:i], b.skipped[i+1:]...)
+			return
+		}
+	}
+	b.s.OnSpuriousLoss(protocol.PacketNumber(pn))
+}
+func (b *builtin) OnPTO(time.Time) {}
+func (b *builtin) SetMaxDatagramSize(size int) {
+	b.s.SetMaxDatagramSize(protocol.ByteCount(size))
+}
+func (b *builtin) Window() int               { return int(b.s.GetCongestionWindow()) }
+func (b *builtin) CanSend(inFlight int) bool { return b.s.CanSend(protocol.ByteCount(inFlight)) }
+func (b *builtin) PacingRate() float64       { return b.s.PacingRateBytes() }
+
+// ExcludesBypass: NewReno leaves patch 15's bypass out of its window; BBR's samples include it.
+func (b *builtin) ExcludesBypass() bool { return !b.bbr }
+
+// The built-in senders pace themselves.
+func (b *builtin) TimeUntilSend() time.Time { return b.s.TimeUntilSend().ToTime() }
+func (b *builtin) HasPacingBudget(now time.Time) bool {
+	return b.s.HasPacingBudget(monotime.FromTime(now))
+}

@@ -1,0 +1,781 @@
+package wg
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+)
+
+// retireDelay is how long a replaced carrier stays open for packets in flight.
+const retireDelay = 2 * time.Second
+
+// sinkQueueSize bounds the envelopes waiting for WireGuard's receive loop.
+// Bursts arrive faster than one scheduling slice (BENCH7), so it is as large
+// as the carriers' receive queues.
+const sinkQueueSize = 1024
+
+var errNoCarrier = errors.New("Cuven relay carrier is reconnecting")
+
+// pendingCarrier is a carrier after phase 1 (TCP and TLS, or the QUIC
+// handshake), before its request is authorized.
+type pendingCarrier interface {
+	// authorize runs phase 2 and returns the carrier and its envelope
+	// codec. On error the connection is closed.
+	authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error)
+	// abandon closes a connection that lost the race.
+	abandon()
+}
+
+// earlyProber is a pendingCarrier that can send the first relay probe in its
+// request body, right behind the request headers (RFC 9298 §5: a client may
+// send optimistically). The relay reads the body only once it has authorized
+// the request, so the ProbeAck comes back with the response, one round trip
+// sooner than a probe sent after it. A relay that rejects the request never
+// reads it.
+type earlyProber interface {
+	pendingCarrier
+	authorizeWithProbe(ctx context.Context, token []byte) (carrierConn, *cuventransport.Codec, error)
+}
+
+// carrierDialers run phase 1 of each carrier; tests replace them.
+type carrierDialers struct {
+	quic func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error)
+	tcp  func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error)
+	udp  func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error)
+}
+
+// activeCarrier is an authorized carrier and its codec.
+type activeCarrier struct {
+	conn  carrierConn
+	codec *cuventransport.Codec
+	// retired holds the counters already added to the manager's retired
+	// totals when the carrier was replaced.
+	retired carrierTotals
+	// migrateCalls counts the supervisor's migrate calls on the carrier;
+	// each may leave a socket open on a QUIC connection (netpath.MaxPaths).
+	// Only the supervisor goroutine touches it.
+	migrateCalls int
+	// installed is when install made the carrier current, written before
+	// the carrier is published (CarrierLimits' age).
+	installed time.Time
+}
+
+type carrierTotals struct{ packets, sent, received uint64 }
+
+func (ac *activeCarrier) totals() carrierTotals {
+	var t carrierTotals
+	if ac.conn.kind() != CarrierUDP {
+		// Envelopes on raw UDP are already counted by the bind.
+		t.packets = ac.conn.packetsReceived()
+	}
+	stats := ac.conn.stats()
+	t.sent, t.received = stats.bytesSent, stats.bytesReceived
+	return t
+}
+
+// inboundItem is one envelope a carrier received, with the carrier that
+// received it, for the bind to open.
+type inboundItem struct {
+	buf  *[cuventransport.MaxDatagramSize]byte
+	n    int
+	from *activeCarrier
+}
+
+var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.MaxDatagramSize]byte) }}
+
+// carrierManager owns the tunnel's carriers: it selects, authorizes and
+// replaces them under the unchanged WireGuard device, feeds the bind and
+// implements coverLink.
+type carrierManager struct {
+	endpointSpec string
+	allowed      [4]bool // indexed by Carrier
+	// preferred is the first of Config.Carriers: the carrier the race starts
+	// with and the supervisor returns to.
+	preferred Carrier
+	dial      carrierDialers
+	caches    *SessionCaches
+	health    healthConfig
+	obf       *clientObfuscation
+
+	// endpoints are the relay addresses; the supervisor re-resolves host
+	// names on reconnects. endpoint is the one in use.
+	endpointsMu sync.Mutex
+	endpoints   []netip.AddrPort
+	endpoint    netip.AddrPort
+
+	current atomic.Pointer[activeCarrier]
+	sink    chan inboundItem
+	closing chan struct{}
+	close   sync.Once
+
+	waitMu  sync.Mutex
+	waiters map[[cuventransport.TokenSize]byte]chan struct{}
+
+	envelopes       atomic.Uint64
+	lastAct         atomic.Int64
+	paddingSent     atomic.Int64
+	paddingReceived atomic.Int64
+	reconnects      atomic.Int64
+	migrations      atomic.Int64
+	fallbacks       atomic.Int64
+	coverLevel      atomic.Uint32
+	curve           atomic.Uint32
+	lastSRTT        atomic.Int64
+	// changedAt is when a carrier was last installed or the path under the
+	// current one last changed (Unix nanoseconds); the throttle controller
+	// waits health.switchDwell after it.
+	changedAt atomic.Int64
+
+	retiredMu sync.Mutex
+	retired   carrierTotals
+	floors    struct{ packets, sent, received atomic.Uint64 }
+
+	hint      atomic.Pointer[netpath.Hint]
+	hintKnown atomic.Bool
+	// resolveOnReconnect is set when the endpoint is a host name.
+	resolveOnReconnect bool
+	// raceCancel cancels the reconnect race in progress, so a network
+	// change restarts it on the new path.
+	raceCancel atomic.Pointer[context.CancelFunc]
+	stallCh    chan struct{}
+	netCh      chan struct{}
+	// switchCh: another network on the same interface (Hint.Network changed without an interface change).
+	switchCh chan struct{}
+	checkCh  chan struct{}
+	throttle chan struct{}
+	sendSeen atomic.Bool
+	watchdog *netpath.Watchdog
+	// peerKeepalive is Peer.SendKeepalive once the peer is configured.
+	peerKeepalive atomic.Pointer[func()]
+	fail          func(error)
+	failed        atomic.Bool
+	// lastKind is the kind of the carrier before the current one; the
+	// supervisor owns it.
+	lastKind Carrier
+	// shadow is the throttle shadow (DESIGN12 U3(d)): display-only tallies of the rule against A/B outcomes.
+	shadow throttleShadow
+	// throttleView is the throttle controller's latest windows (carriers_throttle.go, DESIGN17 E5).
+	throttleView atomic.Pointer[ThrottleView]
+}
+
+func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
+	m := &carrierManager{
+		endpointSpec: spec,
+		preferred:    CarrierHTTPS3,
+		endpoints:    endpoints,
+		endpoint:     endpoints[0],
+		caches:       caches,
+		health:       health,
+		sink:         make(chan inboundItem, sinkQueueSize),
+		closing:      make(chan struct{}),
+		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
+		stallCh:      make(chan struct{}, 1),
+		netCh:        make(chan struct{}, 1),
+		switchCh:     make(chan struct{}, 1),
+		checkCh:      make(chan struct{}, 1),
+		throttle:     make(chan struct{}, 1),
+		fail:         func(error) {},
+	}
+	m.hint.Store(&hint)
+	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
+	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
+	if p := activeThrottle.Load(); p != nil {
+		m.shadow.classifier = p.Classifier
+	}
+	return m
+}
+
+// setCarriers allows carriers, Config.Carriers after validation; the first
+// is the preferred one.
+func (m *carrierManager) setCarriers(carriers []Carrier) {
+	for _, carrier := range carriers {
+		m.allowed[carrier] = true
+	}
+	m.preferred = carriers[0]
+}
+
+// preferredCarrier is the carrier the supervisor returns to: the first of
+// Config.Carriers, except that 优先 TCP behaves as 自动 while the relay does
+// not offer TCP.
+func (m *carrierManager) preferredCarrier(now time.Time) Carrier {
+	if m.preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
+		return CarrierHTTPS3
+	}
+	return m.preferred
+}
+
+// noteChange records a carrier change or a path change for the throttle
+// controller's dwell.
+func (m *carrierManager) noteChange() { m.changedAt.Store(time.Now().UnixNano()) }
+
+// sinceChange is the time since noteChange, or a very long time before it.
+func (m *carrierManager) sinceChange(now time.Time) time.Duration {
+	at := m.changedAt.Load()
+	if at == 0 {
+		return time.Duration(1<<63 - 1)
+	}
+	return now.Sub(time.Unix(0, at))
+}
+
+// currentEndpoint returns the relay address in use.
+func (m *carrierManager) currentEndpoint() netip.AddrPort {
+	m.endpointsMu.Lock()
+	defer m.endpointsMu.Unlock()
+	return m.endpoint
+}
+
+// post signals ch without blocking; signals coalesce.
+func post(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (m *carrierManager) currentHint() netpath.Hint { return *m.hint.Load() }
+
+// pathUsable reports whether a usable path exists; before the first
+// NetworkChanged the path is unknown and assumed usable.
+func (m *carrierManager) pathUsable() bool {
+	return !m.hintKnown.Load() || m.currentHint().Available
+}
+
+// received counts what arrived from the relay on any carrier: authenticated
+// envelopes plus transport packets (QUIC packets, TCP segments). The
+// watchdog and the stall confirmation only compare it.
+func (m *carrierManager) received() uint64 {
+	m.retiredMu.Lock()
+	total := m.envelopes.Load() + m.retired.packets
+	m.retiredMu.Unlock()
+	if ac := m.current.Load(); ac != nil && ac.conn.kind() != CarrierUDP {
+		total += ac.conn.packetsReceived()
+	}
+	return monotonic(&m.floors.packets, total)
+}
+
+// monotonic returns the larger of value and the largest value returned
+// before, so totals never decrease while a carrier is being replaced.
+func monotonic(floor *atomic.Uint64, value uint64) uint64 {
+	for {
+		old := floor.Load()
+		if value <= old {
+			return old
+		}
+		if floor.CompareAndSwap(old, value) {
+			return value
+		}
+	}
+}
+
+func (m *carrierManager) rtt() (time.Duration, time.Duration) {
+	if ac := m.current.Load(); ac != nil {
+		stats := ac.conn.stats()
+		return stats.srtt, stats.rttvar
+	}
+	return 0, 0
+}
+
+// pump moves one carrier's envelopes to the sink until the carrier closes.
+func (m *carrierManager) pump(ac *activeCarrier) {
+	for {
+		envelope, err := ac.conn.readPacket()
+		if err != nil {
+			return
+		}
+		if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+			continue
+		}
+		buf := envelopeBuffers.Get().(*[cuventransport.MaxDatagramSize]byte)
+		n := copy(buf[:], envelope)
+		select {
+		case m.sink <- inboundItem{buf: buf, n: n, from: ac}:
+		case <-m.closing:
+			envelopeBuffers.Put(buf)
+			return
+		case <-ac.conn.done():
+			envelopeBuffers.Put(buf)
+			return
+		}
+	}
+}
+
+// receive implements the bind's receive function: it opens envelopes from
+// the sink and returns WireGuard messages, handling probes and cover.
+func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint, packets [][]byte, sizes []int, endpoints []conn.Endpoint) (int, error) {
+	count := 0
+	for count < len(packets) {
+		if len(packets[count]) < cuventransport.MaxPayloadSize {
+			if count == 0 {
+				return 0, io.ErrShortBuffer
+			}
+			break
+		}
+		var item inboundItem
+		if count == 0 {
+			select {
+			case item = <-m.sink:
+			case <-closed:
+				return 0, net.ErrClosed
+			}
+		} else {
+			select {
+			case item = <-m.sink:
+			default:
+				return count, nil
+			}
+		}
+		if size, ok := m.open(item, packets[count]); ok {
+			sizes[count] = size
+			endpoints[count] = endpoint
+			count++
+		}
+	}
+	return count, nil
+}
+
+// open authenticates one envelope into dst and reports a Data payload's
+// length; other kinds are handled here.
+func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
+	wire := item.n
+	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.buf[:item.n])
+	envelopeBuffers.Put(item.buf)
+	if err != nil {
+		return 0, false
+	}
+	m.envelopes.Add(1)
+	if udp, ok := item.from.conn.(*udpCarrier); ok {
+		udp.envelopes.Add(1)
+	}
+	m.lastAct.Store(time.Now().UnixNano())
+	switch kind {
+	case cuventransport.Data:
+		m.obf.receivedData(wire, payload)
+		m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
+		return len(payload), true
+	case cuventransport.Cover:
+		m.obf.receivedCover(wire)
+	case cuventransport.ProbeAck:
+		m.ack(payload)
+	}
+	return 0, false
+}
+
+func (m *carrierManager) ack(token []byte) {
+	if len(token) != cuventransport.TokenSize {
+		return
+	}
+	var key [cuventransport.TokenSize]byte
+	copy(key[:], token)
+	m.waitMu.Lock()
+	defer m.waitMu.Unlock()
+	if ch, ok := m.waiters[key]; ok {
+		delete(m.waiters, key)
+		close(ch)
+	}
+}
+
+// probesPending reports whether a probe waits for its acknowledgment.
+func (m *carrierManager) probesPending() bool {
+	m.waitMu.Lock()
+	defer m.waitMu.Unlock()
+	return len(m.waiters) > 0
+}
+
+// send seals payload with ac's codec and writes it. It returns the envelope
+// length.
+func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, payload []byte) (int, error) {
+	if ac == nil {
+		return 0, errNoCarrier
+	}
+	limit := ac.conn.maxEnvelope()
+	if len(payload)+envelopeOverhead > limit {
+		// The envelope takes the fallback path whatever its padding, so
+		// pad it as usual rather than reveal its exact length there.
+		limit = cuventransport.MaxDatagramSize
+	}
+	envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
+	if err != nil {
+		return 0, err
+	}
+	// Only inner WireGuard data may use the HTTP/3 carrier's datagram
+	// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
+	// envelope whose WireGuard message is transport data with content (type
+	// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
+	// probes, cover, capsules and stream frames stay under the window.
+	write := ac.conn.writePacket
+	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
+		write = w.writeBypassEligible
+	}
+	if err := write(envelope); err != nil {
+		return 0, err
+	}
+	m.lastAct.Store(time.Now().UnixNano())
+	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
+		// A keepalive is never answered, so it cannot show a dead path.
+		m.watchdog.NoteSend()
+	}
+	if !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
+		post(m.throttle)
+	}
+	return len(envelope), nil
+}
+
+// isWireGuardTransportData reports a WireGuard transport message with content
+// (type 4, longer than a keepalive).
+func isWireGuardTransportData(message []byte) bool {
+	return len(message) > device.MessageKeepaliveSize && binary.LittleEndian.Uint32(message) == device.MessageTransportType
+}
+
+// isWireGuardKeepalive reports a WireGuard transport message without payload:
+// the type, receiver index and counter, and the empty payload's tag.
+func isWireGuardKeepalive(message []byte) bool {
+	return len(message) == device.MessageKeepaliveSize && binary.LittleEndian.Uint32(message) == device.MessageTransportType
+}
+
+// sendWireGuard sends WireGuard messages from the bind on the current
+// carrier; without one they are dropped.
+func (m *carrierManager) sendWireGuard(buffers [][]byte) {
+	for _, data := range buffers {
+		if m.obf.holdData(data) {
+			continue
+		}
+		m.sendData(data)
+	}
+}
+
+// sendData implements coverLink: it seals payload with the carrier current
+// at the call and drops it without one.
+func (m *carrierManager) sendData(payload []byte) {
+	wire, err := m.send(m.current.Load(), cuventransport.Data, payload)
+	if err != nil {
+		return
+	}
+	m.paddingSent.Add(int64(wire - len(payload) - envelopeOverhead))
+	m.obf.sentData(wire, payload)
+}
+
+func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
+	ac := m.current.Load()
+	if ac == nil {
+		return 0, false
+	}
+	envelope, err := ac.codec.SealCover(cuventransport.ClientToServer, body, dataLen, ac.conn.maxEnvelope())
+	if err != nil || !ac.conn.writeCover(envelope) {
+		return 0, false
+	}
+	m.lastAct.Store(time.Now().UnixNano())
+	return len(envelope), true
+}
+
+func (m *carrierManager) maxDataLen() int {
+	if ac := m.current.Load(); ac != nil {
+		return max(ac.conn.maxEnvelope()-envelopeOverhead, 0)
+	}
+	return 0
+}
+
+func (m *carrierManager) stats() carrierStats {
+	if ac := m.current.Load(); ac != nil {
+		return ac.conn.stats()
+	}
+	return carrierStats{}
+}
+
+func (m *carrierManager) carrier() Carrier {
+	if ac := m.current.Load(); ac != nil {
+		return ac.conn.kind()
+	}
+	return CarrierNone
+}
+
+func (m *carrierManager) relayCoverLevel() cover.Level {
+	if m.current.Load() == nil {
+		return cover.Off
+	}
+	return cover.Level(m.coverLevel.Load())
+}
+
+func (m *carrierManager) lastActivity() time.Time {
+	if at := m.lastAct.Load(); at != 0 {
+		return time.Unix(0, at)
+	}
+	return time.Time{}
+}
+
+func (m *carrierManager) keepalive() {
+	if f := m.peerKeepalive.Load(); f != nil {
+		(*f)()
+	}
+}
+
+var _ coverLink = (*carrierManager)(nil)
+
+// probeOn sends probes on ac every 350 ms until one is acknowledged.
+func (m *carrierManager) probeOn(ctx context.Context, ac *activeCarrier) error {
+	token, ack, done := m.newProbeWaiter()
+	defer done()
+	return m.awaitProbe(ctx, ac, token, ack, false)
+}
+
+// newProbeWaiter registers a fresh probe token; done unregisters it.
+func (m *carrierManager) newProbeWaiter() (token [cuventransport.TokenSize]byte, ack chan struct{}, done func()) {
+	_, _ = rand.Read(token[:]) // crypto/rand.Read never returns an error.
+	ack = make(chan struct{})
+	m.waitMu.Lock()
+	m.waiters[token] = ack
+	m.waitMu.Unlock()
+	return token, ack, func() {
+		m.waitMu.Lock()
+		delete(m.waiters, token)
+		m.waitMu.Unlock()
+	}
+}
+
+// awaitProbe waits for the acknowledgment of token on ac, sending the probe
+// every 350 ms; sent means the first one already went out (early probe).
+func (m *carrierManager) awaitProbe(ctx context.Context, ac *activeCarrier, token [cuventransport.TokenSize]byte,
+	ack chan struct{}, sent bool) error {
+	retry := time.NewTicker(350 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		if sent {
+			sent = false
+		} else if _, err := m.send(ac, cuventransport.Probe, token[:]); errors.Is(err, net.ErrClosed) || errors.Is(err, errNoCarrier) {
+			return fmt.Errorf("Cuven relay probe: %w", err)
+		}
+		select {
+		case <-ack:
+			return nil
+		case <-ac.conn.done():
+			return fmt.Errorf("Cuven relay probe: %w", errRelayClosed)
+		case <-ctx.Done():
+			return fmt.Errorf("Cuven relay probe: %w", ctx.Err())
+		case <-retry.C:
+		}
+	}
+}
+
+// probe probes the current carrier.
+func (m *carrierManager) probe(ctx context.Context) error {
+	ac := m.current.Load()
+	if ac == nil {
+		return fmt.Errorf("Cuven relay probe: %w", errNoCarrier)
+	}
+	return m.probeOn(ctx, ac)
+}
+
+// sendProbe sends one probe whose acknowledgment matches no waiter.
+func (m *carrierManager) sendProbe() {
+	var token [cuventransport.TokenSize]byte
+	_, _ = rand.Read(token[:])
+	_, _ = m.send(m.current.Load(), cuventransport.Probe, token[:])
+}
+
+// install makes ac the current carrier and retires the previous one.
+func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
+	if m.isClosed() {
+		// The tunnel closed while the carrier was connecting.
+		_ = ac.conn.Close()
+		return
+	}
+	kind := ac.conn.kind()
+	if wired, ok := ac.conn.(interface{ setWriteErrorHandler(func()) }); ok {
+		wired.setWriteErrorHandler(m.watchdog.Kick)
+	}
+	stats := ac.conn.stats()
+	if stats.srtt > 0 {
+		m.lastSRTT.Store(int64(stats.srtt))
+	}
+	if stats.keyExchange != 0 {
+		m.curve.Store(uint32(stats.keyExchange))
+	}
+	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
+	m.noteChange()
+	// The next send arms a throttle window on the new carrier: a QUIC
+	// carrier that follows TCP must not inherit the flag TCP's sends left.
+	m.sendSeen.Store(false)
+	// Only a TCP A/B or move the throttle controller chose keeps the shadow's episode (swapTrial).
+	if reason != swapTrial {
+		m.shadow.drop()
+	}
+	ac.installed = time.Now()
+	old := m.current.Swap(ac)
+	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
+		// shutdown ran meanwhile and missed the new carrier.
+		m.retire(ac, 0)
+	}
+	previous := m.lastKind
+	if old != nil {
+		previous = old.conn.kind()
+		m.retire(old, retireDelay)
+	}
+	m.lastKind = kind
+	switch reason {
+	case swapFirst:
+		m.obf.carrierUp(false)
+	case swapReconnect, swapTrial:
+		m.reconnects.Add(1)
+		m.obf.carrierUp(true)
+	}
+	if reason != swapFirst && previous == CarrierHTTPS3 && kind == CarrierTCP {
+		m.fallbacks.Add(1)
+	}
+	if reason != swapFirst {
+		m.keepalive()
+	}
+}
+
+func clampLevel(level int) cover.Level {
+	return cover.Level(min(max(level, 0), cuventransport.MaxCoverLevel))
+}
+
+// retire moves ac's counters to the retired totals and closes it after
+// delay; the counters it gathers meanwhile are added at close.
+func (m *carrierManager) retire(ac *activeCarrier, delay time.Duration) {
+	m.retiredMu.Lock()
+	ac.retired = ac.totals()
+	m.retired.packets += ac.retired.packets
+	m.retired.sent += ac.retired.sent
+	m.retired.received += ac.retired.received
+	m.retiredMu.Unlock()
+	finish := func() {
+		final := ac.totals()
+		_ = ac.conn.Close()
+		m.retiredMu.Lock()
+		m.retired.packets += final.packets - min(final.packets, ac.retired.packets)
+		m.retired.sent += final.sent - min(final.sent, ac.retired.sent)
+		m.retired.received += final.received - min(final.received, ac.retired.received)
+		m.retiredMu.Unlock()
+	}
+	select {
+	case <-ac.conn.done():
+		finish()
+		return
+	default:
+	}
+	if delay <= 0 {
+		finish()
+		return
+	}
+	time.AfterFunc(delay, finish)
+}
+
+// networkChanged implements Tunnel.NetworkChanged.
+func (m *carrierManager) networkChanged(h netpath.Hint) bool {
+	if m.failed.Load() || m.isClosed() {
+		return false
+	}
+	old := m.currentHint()
+	known := m.hintKnown.Swap(true)
+	m.hint.Store(&h)
+	if !h.Available {
+		m.watchdog.Pause()
+		return true
+	}
+	m.watchdog.Resume()
+	if !m.reachable(h) {
+		return false
+	}
+	if known && old.SameInterface(h) {
+		if old.Network != h.Network {
+			// Another network on the same interface (such as a Wi-Fi switch that keeps en0): the carrier stays,
+			// but what was measured belongs to the old network (networkSwitched). As on an interface change, the
+			// new network starts unimpaired.
+			m.caches.memory.setImpaired(h.Key(), false)
+			post(m.switchCh)
+		}
+		// Otherwise only cost or family flags changed.
+		return true
+	}
+	if old.Key() != h.Key() {
+		m.caches.memory.setImpaired(h.Key(), false)
+	}
+	if cancel := m.raceCancel.Load(); cancel != nil {
+		(*cancel)()
+	}
+	post(m.netCh)
+	return true
+}
+
+// reachable reports whether h can reach the relay address in use or, for a
+// host name, any address it resolved to.
+func (m *carrierManager) reachable(h netpath.Hint) bool {
+	m.endpointsMu.Lock()
+	defer m.endpointsMu.Unlock()
+	if h.Supports(m.endpoint.Addr()) {
+		return true
+	}
+	for _, endpoint := range m.endpoints {
+		if h.Supports(endpoint.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *carrierManager) isClosed() bool {
+	select {
+	case <-m.closing:
+		return true
+	default:
+		return false
+	}
+}
+
+// shutdown closes every carrier.
+func (m *carrierManager) shutdown() {
+	m.close.Do(func() {
+		close(m.closing)
+		m.watchdog.Stop()
+		if ac := m.current.Swap(nil); ac != nil {
+			m.retire(ac, 0)
+		}
+	})
+}
+
+// wireTotals returns the cumulative bytes of every carrier and the current
+// carrier's RTT.
+func (m *carrierManager) wireTotals() (sent, received uint64, srtt, minRTT time.Duration) {
+	m.retiredMu.Lock()
+	sent, received = m.retired.sent, m.retired.received
+	m.retiredMu.Unlock()
+	if ac := m.current.Load(); ac != nil {
+		stats := ac.conn.stats()
+		sent += stats.bytesSent
+		received += stats.bytesReceived
+		srtt, minRTT = stats.srtt, stats.minRTT
+	}
+	return monotonic(&m.floors.sent, sent), monotonic(&m.floors.received, received), srtt, minRTT
+}
+
+func (m *carrierManager) keyExchange() tls.CurveID {
+	if ac := m.current.Load(); ac != nil {
+		if curve := ac.conn.stats().keyExchange; curve != 0 {
+			return curve
+		}
+	}
+	return tls.CurveID(m.curve.Load())
+}
+
+// jitter returns d scaled by a uniform factor in [0.75, 1.25].
+func jitter(d time.Duration) time.Duration {
+	var random [8]byte
+	_, _ = rand.Read(random[:])
+	f := 0.75 + 0.5*float64(binary.LittleEndian.Uint64(random[:])>>11)/float64(1<<53)
+	return time.Duration(float64(d) * f)
+}

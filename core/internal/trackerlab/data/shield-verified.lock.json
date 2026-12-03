@@ -1,0 +1,434 @@
+[
+  {
+    "url": "https://developers.cloudflare.com/web-analytics/faq/index.md",
+    "sha256": "dfd85cbeab3ed7c1ced4a6fd6c3247fa21f7ff636767f422ffcbe6bda3b1a8dd",
+    "fetched": "2026-12-03",
+    "found": {
+      "cloudflareinsights.com": "h-cloudflare)), it will report back to `cloudflareinsights.com/cdn-cgi/rum` endpoint. Yes. Instead"
+    }
+  },
+  {
+    "url": "https://developers.google.com/tag-platform/security/guides/csp",
+    "sha256": "7d2bdafa2c49faf553f334a52d83a977c14582dc72bafa9d5b7f425c8754141a",
+    "fetched": "2026-12-03",
+    "found": {
+      "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
+      "google-analytics.com": "ps://www.googletagmanager.com https://*.google-analytics.com https://*.google.com https://*.google.\u0026",
+      "pagead2.googlesyndication.com": "gt; https://*.g.doubleclick.net https://pagead2.googlesyndication.com frame-src https://www.googl",
+      "www.googleadservices.com": "ttps://www.googletagmanager.com https://www.googleadservices.com https://www.google.com img-src",
+      "www.googletagmanager.com": "p;l='+l:'';j.async=true;j.src= 'https://www.googletagmanager.com/gtm.js?id='+i+dl;var n=d.querySelector("
+    }
+  },
+  {
+    "url": "https://docs.contentsquare.com/en/web/content-security-policy/index.md",
+    "sha256": "f08cb804697f1bf8c092ebe6a3f9902460b82f33ca4bfb82f70558740f15a5b7",
+    "fetched": "2026-12-03",
+    "found": {
+      "c.us.heap-api.com": "tsquare.net *.contentsquare.com https://c.us.heap-api.com https://heapanalytics.com; style-src ap",
+      "cdn.heapanalytics.com": "rent v5, also allow `script-src https://cdn.heapanalytics.com` for the SDK script. Heap SDK v4 sends",
+      "cdn.us.heap-api.com": "contentsquare.com 'unsafe-eval' https://cdn.us.heap-api.com https://heapanalytics.com; img-src http"
+    }
+  },
+  {
+    "url": "https://docs.parse.ly/privacy/content-security-policy/",
+    "sha256": "ec0c5ee376d0c392e48b83054aa04fa101ce9fc951f5784adb9fed34b900e5dd",
+    "fetched": "2026-12-03",
+    "found": {
+      "cdn.parsely.com": "urce in this directive: https://cdn.parsely.com : This URL loads the JavaScript that in",
+      "p1.parsely.com": ": Global Tracking: https://p1.parsely.com : This is the primary pixel server that"
+    }
+  },
+  {
+    "url": "https://docs.simpleanalytics.com/csp",
+    "sha256": "7c9a633afebf341a14b6240e4f7943c08d93030fab60f440c782f5ba24021e91",
+    "fetched": "2026-12-03",
+    "found": {
+      "queue.simpleanalyticscdn.com": "ticscdn.com; connect-src 'self' https://queue.simpleanalyticscdn.com; img-src 'self' https://queue.simpleana",
+      "scripts.simpleanalyticscdn.com": "ript-src 'self' 'unsafe-inline' https://scripts.simpleanalyticscdn.com; connect-src 'self' https://queue.simpl"
+    }
+  },
+  {
+    "url": "https://docs.tealium.com/server-side/settings/tealium-content-security-policies-reference-guide/",
+    "sha256": "1eb0683e6ce7f45d5e76b43a6d6a1b268ed66e7302ce9c480d38f44a0e40cfc3",
+    "fetched": "2026-12-03",
+    "found": {
+      "collect.tealiumiq.com": "iq.com collect-us-west-2.tealiumiq.com collect.tealiumiq.com Private cloud environments If you u",
+      "tags.tiqcdn.com": "ment data center domains to your CSP: tags.tiqcdn.com tags.tiqcdn.cn tags-eu.tiqcdn.com Te",
+      "visitor-service.tealiumiq.com": "visitor-service-us-west-2.tealiumiq.com visitor-service.tealiumiq.com Tealium API Add the following Teali"
+    }
+  },
+  {
+    "url": "https://experienceleague.adobe.com/en/docs/experience-platform/web-sdk/use-cases/configuring-a-csp",
+    "sha256": "48acb581b2f1657d1af02f4c8cb05f4a09e9c2532df369926ea7beb056cf8914",
+    "fetched": "2026-12-03",
+    "found": {
+      "*.adobedc.net": "EDGE-DOMAIN should be replaced with *.adobedc.net . If visitor migration is turned on usi"
+    }
+  },
+  {
+    "url": "https://experienceleague.adobe.com/en/docs/id-service/using/reference/csp",
+    "sha256": "65cc63b61aa925a9a46b526666a872ae837abe4b30cbf347e2a8d5f25e0207ca",
+    "fetched": "2026-12-03",
+    "found": {
+      "2o7.net": "ng: *.2o7.net *.omtrdc.net",
+      "demdex.net": "connect-src 'self' https://*.demdex.net https://cm.everesttech.net https://asse",
+      "omtrdc.net": "*.2o7.net *.omtrdc.net"
+    }
+  },
+  {
+    "url": "https://help.fullstory.com/hc/en-us/articles/360020622854",
+    "sha256": "df4183b572e256e47051fb6a06ce8d02b5e9c0647fad1f3967341e7674943b0c",
+    "fetched": "2026-12-03",
+    "found": {
+      "edge.fullstory.com": "th Fullstory. connect-src: https://edge.fullstory.com https://rs.fullstory.com script-sr",
+      "rs.fullstory.com": "src: https://edge.fullstory.com https://rs.fullstory.com script-src: https://edge.fullstory"
+    }
+  },
+  {
+    "url": "https://help.pinterest.com/en-gb/business/article/pinterest-tag-parameters-and-cookies",
+    "sha256": "99a4649c25749b73193ce64a20e23b5e14323ef1029883de5387a980af1cbaa0",
+    "fetched": "2026-12-03",
+    "found": {
+      "ct.pinterest.com": "ie needs to be present for a request to ct.pinterest.com to result in a _pinterest_ct_rt cookie"
+    }
+  },
+  {
+    "url": "https://help.smartlook.com/docs/content-security-policy-csp-smartlook",
+    "sha256": "2f809fd4e20ad83471b91ba5884f64af83266816f90cac7d2c81c2efad6d43eb",
+    "fetched": "2026-12-03",
+    "found": {
+      "*.smartlook.com": "e required: To add domains https://*.smartlook.com https://*.smartlook.cloud to script-s"
+    }
+  },
+  {
+    "url": "https://knowledge.hubspot.com/domains-and-urls/ssl-and-domain-security-in-hubspot",
+    "sha256": "de5c5b774a093676dea2f84c75e65eb6d9de39dcd286b531f5ddf127522b8e67",
+    "fetched": "2026-12-03",
+    "found": {
+      "hs-analytics.net": "rc Ads *.hs-analytics.net script-src\u0026nbsp; Analy"
+    }
+  },
+  {
+    "url": "https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_proc_uetv2addtag",
+    "sha256": "b14c35ac8ab122776683d603840ca19447c6f09d7acede7e059906f019d5578b",
+    "fetched": "2026-12-03",
+    "found": {
+      "bat.bing.com": ".bing\" (the one that looks like \"http://bat.bing.com/action/0?ti=...\"). This request tells M"
+    }
+  },
+  {
+    "url": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
+    "sha256": "78e059a7e4cf96dd39e9d5b2b34f879d541d4f0ca26f0b349ccd13a5fa3d3565",
+    "fetched": "2026-12-03",
+    "found": {
+      "clarity.ms": "Example: default-src 'self' https://*.clarity.ms https://c.bing.com 'unsafe-inline';"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/Kochava/Apple-SwiftPackage-KochavaTracker/fd40d123d6134de207d09dd935023c11ea51615b/KochavaTracker.xcframework/tvos-arm64/KochavaTracker.framework/KochavaTracker",
+    "sha256": "c016cf0ada21b8987758d0ce49e4d52d399a25c256bcbcb27f35c7c98b16057a",
+    "fetched": "2026-12-03",
+    "found": {
+      "control.kochava.com": "prerequisiteTaskIdentifierArray\u0000https://control.kochava.com/track/kvquery\u0000\u0000\u0000\u0000\u0000\u0000\u0000bodyDictionaryForma",
+      "kvinit-prod.api.kochava.com": "privacyRedactionKeySuffixString\u0000https://kvinit-prod.api.kochava.com/track/kvinit\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000ProductCont"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/Unity-Technologies/unity-ads-ios/e9fb5771c0bf8d40e02fa80928002d8b453d4f32/SourceCode/Private/Core/Configuration/SDKConfigurationReader/ConfigurationLoader/UADSConfigurationEndpointProvider.m",
+    "sha256": "f20434691988ccd9f4968866438e0216d5ea86b16eae2a2c0f62074b322a81c0",
+    "fetched": "2026-12-03",
+    "found": {
+      "unityads.unity3d.com": "g *const kDefaultConfigHostNameBase = @\"unityads.unity3d.com\"; @interface UADSConfigurationEndpoin"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-Swift/1b97b18f1d410641c171fbb20428e62c2f2663db/Sources/Amplitude/Constants.swift",
+    "sha256": "9de7ea68600976c52aca844f2fbc8642e4ee18c495521e9b6160d84e453f6cf1",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.eu.amplitude.com": "atic let EU_DEFAULT_API_HOST = \"https://api.eu.amplitude.com/2/httpapi\" static let BATCH_API_HOS",
+      "api2.amplitude.com": "static let DEFAULT_API_HOST = \"https://api2.amplitude.com/2/httpapi\" public static let EU_DEF"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-TypeScript/79460d3982f3a3a39d7256969c59c913c39a1cf6/packages/analytics-core/src/messenger/constants.ts",
+    "sha256": "43f5da10eab938da9d22253ffa59674c243dc5cfec4038c12326ba68eb9c28a9",
+    "fetched": "2026-12-03",
+    "found": {
+      "cdn.amplitude.com": "ACKGROUND_CAPTURE_SCRIPT_URL = 'https://cdn.amplitude.com/libs/background-capture-1.1.0.js.gz';"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-TypeScript/79460d3982f3a3a39d7256969c59c913c39a1cf6/packages/session-replay-browser/src/constants.ts",
+    "sha256": "30d1e4f329333aa3d890ac4b7657c9af384988b61d4169eafe8b3452d79fa5b1",
+    "fetched": "2026-12-03",
+    "found": {
+      "api-sr.amplitude.com": "st SESSION_REPLAY_SERVER_URL = 'https://api-sr.amplitude.com/sessions/v2/track'; export const SESSIO",
+      "api-sr.eu.amplitude.com": "const SESSION_REPLAY_EU_URL = 'https://api-sr.eu.amplitude.com/sessions/v2/track'; export const SESSIO"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/appmetrica/appmetrica-sdk-ios/eee0c5e5f00921c0e1512fb017d8bcd878830655/AppMetricaCore/Sources/Configuration/AMAMetricaInMemoryConfiguration.m",
+    "sha256": "618bb4381d50412dd8479648c910785c7d4af873bc18bcbdb34d86783ca1d8ee",
+    "fetched": "2026-12-03",
+    "found": {
+      "startup.mobile.yandex.net": "onst kAMADefaultStartupHost = @\"https://startup.mobile.yandex.net\"; NSUInteger const kAMADefaultDispatch"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/growingio/growingio-sdk-ios-autotracker/f310cb81004b3e97f1a6e2f4b3d8f04b4691d7fb/GrowingTrackerCore/GrowingTrackConfiguration.m",
+    "sha256": "ff30b86703e05683ffd85de0aabad1c37a0da9b92ed214410558fbb8564cce14",
+    "fetched": "2026-12-03",
+    "found": {
+      "napi.growingio.com": "ultDataCollectionServerHost = @\"https://napi.growingio.com\"; NSString *const kGrowingDefaultDeepLi"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-android/aea7a2c93e20d616b8cbcf7d2d950aa61257c31d/session-replay/src/main/java/com/mixpanel/android/sessionreplay/utils/Constants.kt",
+    "sha256": "2a943bc174d591a6e341e27d0d88a5f8fdde3a2b5bc53d9541849f30b7b640b8",
+    "fetched": "2026-12-03",
+    "found": {
+      "api-eu.mixpanel.com": "com\" const val EU = \"https://api-eu.mixpanel.com\" const val IN = \"https://api",
+      "api-in.mixpanel.com": "com\" const val IN = \"https://api-in.mixpanel.com\" } internal object EndPoints { c"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-js/bfcc779c97bc6b6e4120b94075de42ee7fcca7d1/src/loaders/mixpanel-jslib-snippet.js",
+    "sha256": "37e908060b40c7588b9c22aab930c895e6847881ae29acce4f2eebaef251e3d4",
+    "fetched": "2026-12-03",
+    "found": {
+      "cdn.mxpnl.com": "var MIXPANEL_LIB_URL = '//cdn.mxpnl.com/libs/mixpanel-2-latest.min.js'; (funct"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-js/bfcc779c97bc6b6e4120b94075de42ee7fcca7d1/src/mixpanel-core.js",
+    "sha256": "f326e3c26032c6a3dcad373eac213d1986ed375a1c8200b119c7de7ca30e01e3",
+    "fetched": "2026-12-03",
+    "found": {
+      "api-js.mixpanel.com": "ost': 'https://api-js.mixpanel.com', 'api_hosts':"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-swift/4f706844ae5e588e9f74bfba4bbf6e72d01ce77a/Sources/Network.swift",
+    "sha256": "05006350add9a0f30fea98930c70e6439133208710bebf54664f397739e2b812",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.mixpanel.com": "tatic let DefaultMixpanelAPI = \"https://api.mixpanel.com\" static func buildURL(base: String"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mparticle/mparticle-web-sdk/78eed16c1f53630f302de7747cfe2161b6617aac/snippet.js",
+    "sha256": "86ad965684699d3a2608d87a84cd10a522534922da24a35874bebfb08da28ba4",
+    "fetched": "2026-12-03",
+    "found": {
+      "jssdkcdns.mparticle.com": "c = true; mp.src = 'https://jssdkcdns.mparticle.com/js/v3/' + apiKey + '/mp"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mparticle/mparticle-web-sdk/78eed16c1f53630f302de7747cfe2161b6617aac/src/constants.ts",
+    "sha256": "47007b87ec64a883ab7c802622f4cacf4c9829eaf62c863d99be3a619486dcf5",
+    "fetched": "2026-12-03",
+    "found": {
+      "jssdks.mparticle.com": "aseUrls: { v1SecureServiceUrl: 'jssdks.mparticle.com/v1/JS/', v2SecureServiceUrl: 'j"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/appnexusBidAdapter.js",
+    "sha256": "98ac44c5ea5e1770640430c4bdcd57baca21f4cc2981eb636ea42240c8665841",
+    "fetched": "2026-12-03",
+    "found": {
+      "acdn.adnxs.com": "type: 'iframe', url: 'https://acdn.adnxs.com/dmp/async_usersync.html' }];",
+      "ib.adnxs.com": "CODE = 'appnexus'; const URL = 'https://ib.adnxs.com/ut/v3/prebid'; const URL_SIMPLE = 'http"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/criteoBidAdapter.js",
+    "sha256": "8e6456dceea063cc594e96a3bedf40168ebaa12e6a10bf76bd0817338d3dcc1e",
+    "fetched": "2026-12-03",
+    "found": {
+      "gum.criteo.com": "event.data || event.origin !== 'https://gum.criteo.com') { return; }",
+      "static.criteo.net": "PUBLISHER_TAG_OUTSTREAM_SRC = 'https://static.criteo.net/js/ld/publishertag.renderer.js'; const"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/id5IdSystem.js",
+    "sha256": "c4c2f14b713c674512602fac101b2c327d7f160ec5dc1381214a8ecef65e2ffb",
+    "fetched": "2026-12-03",
+    "found": {
+      "id5-sync.com": "'; const ID5_API_CONFIG_URL = 'https://id5-sync.com/api/config/prebid'; const ID5_DOMAIN ="
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/inmobiBidAdapter.js",
+    "sha256": "183963d63c365a102869f74016d7c2e4008be60621f0fe90736f96148e5387d2",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.w.inmobi.com": "'inmobi'; const BID_ENDPOINT = 'https://api.w.inmobi.com/openrtb/bidder/prebidjs'; export const"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/ixBidAdapter.js",
+    "sha256": "7b5277b411c228dd3bfde016382980052fff529e582548c58e3e6358cdd25d1e",
+    "fetched": "2026-12-03",
+    "found": {
+      "dsum.casalemedia.com": "' }; const IMG_USER_SYNC_URL = 'https://dsum.casalemedia.com/pbusermatch?origin=prebid'; const FIRST",
+      "htlb.casalemedia.com": "D = 10; const SECURE_BID_URL = 'https://htlb.casalemedia.com/openrtb/pbjs'; const SUPPORTED_AD_TYPES",
+      "js-sec.indexww.com": "; const IFRAME_USER_SYNC_URL = 'https://js-sec.indexww.com/um/ixmatch.html'; const FLOOR_SOURCE ="
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/lotamePanoramaIdSystem.js",
+    "sha256": "c331167a698e54e71e1d6efc571f4210575145b48c32c5d7854224dd56c392e7",
+    "fetched": "2026-12-03",
+    "found": {
+      "id.crwdcntrl.net": "111; const GVLID = 95; const ID_HOST = 'id.crwdcntrl.net'; const ID_HOST_COOKIELESS = 'c.ltmsphr"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/magniteBidAdapter.js",
+    "sha256": "c9d5bde10029e1a0c26621091dc7132759fec86bf404ccf2d079dc9cc8793275",
+    "fetched": "2026-12-03",
+    "found": {
+      "eus.rubiconproject.com": "json'; export const SYNC_URL = 'https://eus.rubiconproject.com/usync.html'; const DEFAULT_INTEGRATION",
+      "fastlane.rubiconproject.com": "52; export const REQUEST_URL = 'https://fastlane.rubiconproject.com/a/api/prebid-exchange.json'; export con"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/nextrollBidAdapter.js",
+    "sha256": "530977aca7ed7dc2c7f0061adb4f4d4e3b2e2ea1f320217a112fa6a40a29796d",
+    "fetched": "2026-12-03",
+    "found": {
+      "d.adroll.com": "= 130; const BIDDER_ENDPOINT = 'https://d.adroll.com/bid/prebid/'; const ADAPTER_VERSION = 5",
+      "s.adroll.com": "onalized'; const privacyIcon = 'https://s.adroll.com/j/ad-choices-small.png'; function _get"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/openxBidAdapter.js",
+    "sha256": "eeb8e7eb5d38a2c94700a1be40ebe4fad9edfeccb86d1101b36af365a75fd4e8",
+    "fetched": "2026-12-03",
+    "found": {
+      "rtb.openx.net": "0'; export const REQUEST_URL = 'https://rtb.openx.net/openrtbb/prebidjs'; export const SYNC_U",
+      "u.openx.net": "idjs'; export const SYNC_URL = 'https://u.openx.net/w/1.0/pd'; export const DEFAULT_PH = '2"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/pubmaticBidAdapter.js",
+    "sha256": "8e7541945f200a05d530672c7abfb30d359292122f35ee3802ddcf138f20dd9f",
+    "fetched": "2026-12-03",
+    "found": {
+      "ads.pubmatic.com": "; const USER_SYNC_URL_IFRAME = 'https://ads.pubmatic.com/AdServer/js/user_sync.html?kdntuid=1\u0026p=",
+      "hbopenbid.pubmatic.com": "'PubMatic: '; const ENDPOINT = 'https://hbopenbid.pubmatic.com/translator?source=prebid-client'; const"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/pubmaticIdSystem.js",
+    "sha256": "762f41e5ee8f085eee63bbaaf70280a3af02441287d83e8c6be584510a8a6c20",
+    "fetched": "2026-12-03",
+    "found": {
+      "image6.pubmatic.com": "VERSION = '1'; const API_URL = 'https://image6.pubmatic.com/AdServer/UCookieSetPug?oid=5\u0026p='; func"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/smaatoBidAdapter.js",
+    "sha256": "39bbb8da82fcabfe8e1db02aa5332dabd3504e849f32421a6416b6d4bcfefadb",
+    "fetched": "2026-12-03",
+    "found": {
+      "prebid.ad.smaato.net": "aato'; const SMAATO_ENDPOINT = 'https://prebid.ad.smaato.net/oapi/prebid'; const SMAATO_CLIENT = 'pr",
+      "s.ad.smaato.net": "ATIVE]; const IMAGE_SYNC_URL = 'https://s.ad.smaato.net/c/?adExInit=p'; const IFRAME_SYNC_URL ="
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/sovrnBidAdapter.js",
+    "sha256": "5490202837bc1e65f8ed90e39144354764e30f383446f45b8155a02aad76104b",
+    "fetched": "2026-12-03",
+    "found": {
+      "ap.lijit.com": "} } let url = `https://ap.lijit.com/rtb/bid?src=$$REPO_AND_VERSION$$`;",
+      "ce.lijit.com": ": 'iframe', url: 'https://ce.lijit.com/beacon?' + params.map(p =\u003e p.join('='))"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/taboolaBidAdapter.js",
+    "sha256": "ab5b51167a751c0f2705aca213d33df4079568d5a4cb7786ea7a2304f5b73c88",
+    "fetched": "2026-12-03",
+    "found": {
+      "cdn.taboola.com": "t const USER_SYNC_IFRAME_URL = 'https://cdn.taboola.com/scripts/prebid_iframe_sync.html'; const",
+      "trc.taboola.com": "port const USER_SYNC_IMG_URL = 'https://trc.taboola.com/sg/prebidJS/1/cm'; export const USER_SY"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/teadsBidAdapter.js",
+    "sha256": "427825cc3c8b3d18445cab95265bd285cbdb52d02e445a525ddb7bd6c46a9435",
+    "fetched": "2026-12-03",
+    "found": {
+      "a.teads.tv": "ID = 132; const ENDPOINT_URL = 'https://a.teads.tv/hb/bid-request'; const gdprStatus = {"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/tripleliftBidAdapter.js",
+    "sha256": "21e526b43adf69d46ac4087d57f8a588d9ebc7200128ea0480a8bfce99643dbb",
+    "fetched": "2026-12-03",
+    "found": {
+      "eb2.3lift.com": "; export const SYNC_ENDPOINT = 'https://eb2.3lift.com/sync?'; const BIDDER_CODE = 'triplelift",
+      "tlx.3lift.com": "'; export const TL_ENDPOINT = 'https://tlx.3lift.com/header/auction?'; export const SYNC_END"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/ttdBidAdapter.js",
+    "sha256": "2a19b70c8eaaafc0b0c142c2ecdec4949e262f0acc5d991c916057f0c7b4ba1b",
+    "fetched": "2026-12-03",
+    "found": {
+      "direct.adsrvr.org": "desk'; const BIDDER_ENDPOINT = 'https://direct.adsrvr.org/bid/bidder/'; const USER_SYNC_ENDPOINT",
+      "match.adsrvr.org": "/'; const USER_SYNC_ENDPOINT = 'https://match.adsrvr.org'; const DEFAULT_FAILOVER_DOMAIN = 'bid-"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/segmentio/analytics-next/d549330ad9bda3a6765c36057eb1b2f4c72f640c/packages/browser/src/lib/parse-cdn.ts",
+    "sha256": "a7b30c7f84354d68a711b3fbb87ede0dd227a9072b52f8921ff0f3ba6f195eeb",
+    "fetched": "2026-12-03",
+    "found": {
+      "cdn.segment.com": "tTag } else { return `https://cdn.segment.com` } } export const getNextIntegration"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/segmentio/analytics-next/d549330ad9bda3a6765c36057eb1b2f4c72f640c/packages/node/src/plugins/segmentio/publisher.ts",
+    "sha256": "14a5c4019048c576111ff69d88404224c33ba8fd79c8003829edba1d423853a2",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.segment.io": "ateFormattedUrl( host ?? 'https://api.segment.io', path ?? '/v1/batch' ) t"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/tenjin/tenjin-ios-sdk/25b43d49e53738e910586395f731a9b58e3e14dd/TenjinSDK.xcframework/ios-arm64/TenjinSDK.framework/TenjinSDK",
+    "sha256": "f5fd75b398701f3e2e9d34ff10cfdfd03c53e780c99d10478bbfae6fc2d1f1d9",
+    "fetched": "2026-12-03",
+    "found": {
+      "track.tenjin.com": "TENJIN_LAST_CONNECT_TIMESTAMP\u0000\u0000\u0000https://track.tenjin.com\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000com.tenjin.userProfile\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+    }
+  },
+  {
+    "url": "https://support.crazyegg.com/knowledge-base/troubleshooting-content-security-policy-csp/",
+    "sha256": "f11f807868f0de0eef06655d5f62edc965dbe9ebc6758440d4fa27531564d6e4",
+    "fetched": "2026-12-03",
+    "found": {
+      "*.crazyegg.com": "way: Default Policy: Add *.crazyegg.com to the default -src directive."
+    }
+  },
+  {
+    "url": "https://www.linkedin.com/help/lms/answer/a425696",
+    "sha256": "f1a3d372c2fcb1db267f8c478f56e00b52313ae01a8dbd9b4f2c13161755191d",
+    "fetched": "2026-12-03",
+    "found": {
+      "px.ads.linkedin.com": "px.ads.linkedin.com",
+      "snap.licdn.com": "snap.licdn.com"
+    }
+  },
+  {
+    "url": "https://yandex.ru/support/metrica/en/code/install-counter-csp",
+    "sha256": "cca9454cf92cce5857bc48c57e07e6d65f8ea9890779547d8a4e2380837c694e",
+    "fetched": "2026-12-03",
+    "found": {
+      "mc.yandex.com": "ndex.by https://mc.yandex.co.il https://mc.yandex.com https://mc.yandex.com.am https://mc.yan",
+      "mc.yandex.ru": "of addresses https://mc.yandex.ru https://mc.yandex.az https://mc.yandex."
+    }
+  }
+]

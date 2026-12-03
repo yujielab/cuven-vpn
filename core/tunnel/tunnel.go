@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -24,9 +25,14 @@ const (
 	defaultMTU      = 1280
 	maxPacketSize   = 65535 + header.IPv6MinimumSize
 	packetQueueSize = 256
-	tcpFlowLimit    = 96
-	udpFlowLimit    = 64
-	tcpBufferSize   = 64 << 10
+	// forwarderInFlight bounds the connects gVisor's forwarder holds from the SYN until the handler completes it: the
+	// handshake, and with DialFirst also the relay's open (a tunnel RTT plus the origin's). A SYN past it is dropped
+	// and costs the device a 1 s retransmit. The old 32 already lost SYNs in a burst of 50 connects without DialFirst
+	// (TestPageLoadUnderForwarderCap, 300 ms RTT), so the raise is on whatever DialFirst says. It equals the TCP flow
+	// limit: each pending connect is one handler goroutine (a few KiB) holding, or refused, one of those flow slots,
+	// with no endpoint or 64 KiB buffers until it is accepted, so the flow pool's bound holds.
+	forwarderInFlight = tcpFlowLimit
+	tcpBufferSize     = 64 << 10
 )
 
 var (
@@ -38,7 +44,12 @@ type Options struct {
 	// MTU must match the packet tunnel interface. Zero selects 1280.
 	MTU uint32
 	// BlockLAN rejects local TCP and UDP destinations before creating a relay.
+	// Destinations that IsAlwaysBlocked reports are rejected either way.
 	BlockLAN bool
+	// DialFirst answers a device's SYN only once the relay's open succeeded, and resets it before any handshake when
+	// the open fails (D17-A2b, 实验性, off by default). Off, a connect() is accepted at once and reset if the open
+	// then fails, as before.
+	DialFirst bool
 }
 
 type Tunnel struct {
@@ -49,13 +60,18 @@ type Tunnel struct {
 	link     *channel.Endpoint
 	nic      tcpip.NICID
 	blockLAN bool
+	// dialFirst is Options.DialFirst.
+	dialFirst bool
 
 	inputMu   sync.Mutex
 	closeOnce sync.Once
 	flowMu    sync.Mutex
 	flows     sync.WaitGroup
-	tcpSlots  chan struct{}
-	udpSlots  chan struct{}
+	epoch     time.Time
+	limits    flowLimits
+	tcpFlows  flowPool
+	udpFlows  flowPool
+	dnsFlows  flowPool
 }
 
 type relayTransport struct {
@@ -64,19 +80,43 @@ type relayTransport struct {
 	done    <-chan struct{}
 }
 
+// Relay is what the packet pipeline needs from a proxy transport, such as
+// an hy2.Session that replaces its connection by itself.
+type Relay struct {
+	// OpenTCP opens a proxied TCP connection to address.
+	OpenTCP func(context.Context, string) (net.Conn, error)
+	// OpenUDP opens a session for one local UDP flow.
+	OpenUDP func() (UDPSession, error)
+	// Done is closed when the transport can no longer proxy traffic; the
+	// pipeline then closes. Nil means never.
+	Done <-chan struct{}
+}
+
+// OpenRelay starts a packet pipeline on a relay. The caller owns the relay.
+func OpenRelay(ctx context.Context, relay Relay, options Options) (*Tunnel, error) {
+	if relay.OpenTCP == nil || relay.OpenUDP == nil {
+		return nil, errors.New("missing proxy transport")
+	}
+	return open(ctx, relayTransport{openTCP: relay.OpenTCP, openUDP: relay.OpenUDP, done: relay.Done}, options)
+}
+
 // Open starts a packet pipeline on an authenticated client. The caller owns client.
 func Open(ctx context.Context, client *hy2.Client, options Options) (*Tunnel, error) {
 	if client == nil {
 		return nil, errors.New("missing Hysteria 2 client")
 	}
-	return open(ctx, relayTransport{
-		openTCP: client.OpenTCP,
-		openUDP: func() (udpSession, error) { return client.OpenUDP() },
-		done:    client.Done(),
+	return OpenRelay(ctx, Relay{
+		OpenTCP: client.OpenTCP,
+		OpenUDP: func() (UDPSession, error) { return client.OpenUDP() },
+		Done:    client.Done(),
 	}, options)
 }
 
 func open(ctx context.Context, relay relayTransport, options Options) (*Tunnel, error) {
+	return openWithLimits(ctx, relay, options, defaultFlowLimits)
+}
+
+func openWithLimits(ctx context.Context, relay relayTransport, options Options, limits flowLimits) (*Tunnel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -95,9 +135,12 @@ func open(ctx context.Context, relay relayTransport, options Options) (*Tunnel, 
 		relay: relay,
 		ctx:   ctx, cancel: cancel,
 		stack: st, link: channel.New(packetQueueSize, options.MTU, ""), nic: st.NextNICID(),
-		blockLAN: options.BlockLAN,
-		tcpSlots: make(chan struct{}, tcpFlowLimit),
-		udpSlots: make(chan struct{}, udpFlowLimit),
+		blockLAN: options.BlockLAN, dialFirst: options.DialFirst,
+		epoch:    time.Now(),
+		limits:   limits,
+		tcpFlows: newFlowPool(limits.tcp, limits.tcpEvictIdle, limits.tcpEvictWait),
+		udpFlows: newFlowPool(limits.udp, 0, limits.udpEvictWait),
+		dnsFlows: newFlowPool(limits.dns, 0, limits.udpEvictWait),
 	}
 	if err := t.configure(); err != nil {
 		_ = t.Close()
@@ -124,7 +167,7 @@ func (t *Tunnel) configure() tcpip.Error {
 			return err
 		}
 	}
-	tcpForwarder := tcp.NewForwarder(st, tcpBufferSize, 32, t.forwardTCP)
+	tcpForwarder := tcp.NewForwarder(st, tcpBufferSize, forwarderInFlight, t.forwardTCP)
 	udpForwarder := udp.NewForwarder(st, t.forwardUDP)
 	st.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
 	st.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
@@ -213,26 +256,6 @@ func copyPacket(pkt *stack.PacketBuffer) []byte {
 		offset = 0
 	}
 	return out
-}
-
-func (t *Tunnel) beginFlow(slots chan struct{}) bool {
-	t.flowMu.Lock()
-	defer t.flowMu.Unlock()
-	if t.ctx.Err() != nil {
-		return false
-	}
-	select {
-	case slots <- struct{}{}:
-		t.flows.Add(1)
-		return true
-	default:
-		return false
-	}
-}
-
-func (t *Tunnel) endFlow(slots chan struct{}) {
-	<-slots
-	t.flows.Done()
 }
 
 // Close is safe to call concurrently and unblocks packet readers.

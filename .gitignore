@@ -4,7 +4,11 @@
 /DerivedData/
 /Vendor/
 /core/cuven-wg-relay
+/core/cuven-shaper-train
+/core/cuven-exempt-train
 *.xcuserstate
 *.xcarchive
 *.ipa
+*.ipa.sha256
+/ipa/
 .DS_Store

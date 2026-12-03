@@ -2,19 +2,28 @@
 package wg
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
-	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"golang.zx2c4.com/wireguard/device"
 )
@@ -22,51 +31,306 @@ import (
 const (
 	startupTimeout = 16 * time.Second
 	relayTimeout   = 4 * time.Second
-	healthInterval = 25 * time.Second
-	healthTimeout  = 8 * time.Second
 	wireGuardMTU   = (cuventransport.MaxPayloadSize - device.MessageTransportSize) / 16 * 16
+	// envelopeOverhead is the fixed size a version 3 envelope adds to its
+	// payload.
+	envelopeOverhead = cuventransport.MaxDatagramSize - cuventransport.MaxPayloadSize
 )
 
+var (
+	errCertificatePin = errors.New("Cuven HTTPS/3 certificate does not match the pinned SHA-256 fingerprint")
+	errStaleHandshake = errors.New("WireGuard peer has not completed a handshake recently")
+	errRelayClosed    = errors.New("Cuven relay connection closed")
+)
+
+// Config describes one Cuven WireGuard profile. Every envelope uses version 3,
+// so the relay must run version 3 as well.
 type Config struct {
 	Endpoint      string
 	PrivateKey    string
 	PeerPublicKey string
 	PresharedKey  string
 	TransportKey  string
-	// Camouflage selects the encrypted, padded v2 envelope. The relay must
-	// use the same version.
-	Camouflage bool
-	// HTTPS3 carries the v2 envelope over an authenticated CONNECT-UDP
-	// request. ServerName overrides the certificate name from Endpoint;
-	// a nil RootCAs uses the platform trust store.
+	// HTTPS3 carries the envelopes over an authenticated CONNECT-UDP
+	// request. ServerName overrides the TLS server name taken from
+	// Endpoint; without a pin the certificate must be valid for it and
+	// chain to RootCAs, where nil selects the platform trust store.
 	HTTPS3     bool
 	ServerName string
 	RootCAs    *x509.CertPool
+	// CertificatePin, when set, is the SHA-256 digest of the DER encoding of
+	// the HTTPS/3 relay's leaf certificate and alone authenticates the relay:
+	// the leaf must match it, and neither the chain nor the host name is
+	// checked, so RootCAs is ignored and a self-signed certificate on a bare
+	// IP address can be used. It requires HTTPS3.
+	CertificatePin []byte
+	// SizePolicy chooses the padded length of each envelope the client
+	// sends. Nil selects cuventransport.DefaultSizePolicy.
+	SizePolicy cuventransport.SizePolicy
+	// Carriers lists the carriers the tunnel may use, the preferred one first. Nil means
+	// [CarrierHTTPS3, CarrierTCP] with HTTPS3 and [CarrierUDP] without. CarrierHTTPS3 and
+	// CarrierTCP require HTTPS3; CarrierUDP requires !HTTPS3; no carrier may appear twice.
+	// The order is the transport preference (传输方式):
+	//   - [CarrierHTTPS3, CarrierTCP], 自动: QUIC first and TCP after its head start, or TCP
+	//     first on a network where QUIC is impaired; the throttle controller may move the
+	//     tunnel between them after measuring both (carriers_throttle.go).
+	//   - [CarrierTCP, CarrierHTTPS3], 优先 TCP: TCP first, QUIC only when TCP fails; while
+	//     on QUIC the tunnel retries TCP with the upgrade backoff and returns to it. A relay
+	//     without the TCP carrier makes it behave as 自动 without the move to TCP.
+	//   - [CarrierHTTPS3], 仅 HTTPS/3: QUIC only; the controller may only move QUIC to a
+	//     new source port.
+	//   - [CarrierTCP]: TCP only.
+	Carriers []Carrier
+	// Hint is the physical path the first sockets bind to; the zero Hint follows the default route.
+	Hint netpath.Hint
+	// SessionCaches keeps per-profile resumption, carrier memory and cover state; nil gives
+	// the tunnel its own.
+	SessionCaches *SessionCaches
+	// Obfuscation is the traffic obfuscation level; the zero value is cover.Off.
+	Obfuscation cover.Level
+	// Throttle, when set, replaces the throttle controller's parameters;
+	// nil selects the parameters UseThrottle set, or DefaultThrottleParams.
+	// Open rejects parameters the controller cannot work with.
+	Throttle *ThrottleParams
+	// Negotiate holds the WP-NEG positions the client asks HTTPS relays for
+	// (ClientFeatures.Bits). A relay grants at most these; the carriers'
+	// relay features report what it granted. Zero asks for nothing, which
+	// behaves exactly as before WP-NEG.
+	Negotiate cuventransport.NegSet
+	// MachineDigest is the cm item: the digest of the client's cover
+	// machine definitions, zero for the built-in machines.
+	MachineDigest [cuventransport.MachineDigestSize]byte
+	// DownstreamShaping asks HTTPS relays for DESIGN12-U6 (NEG bit shp,
+	// the 实验性功能 row 「下行整形」): a relay started with
+	// -shape then sizes its downstream envelopes with the provable channel.
+	// Tunnel.RelayGranted reports whether it did (已授予/未授予).
+	DownstreamShaping bool
+	// RawUDPPostQuantum turns on DESIGN15 I12a for the raw UDP carrier
+	// (后量子前向安全, 实验性): before any WireGuard packet the client and
+	// the relay agree a session key with X25519 and ML-KEM-768, and the
+	// carrier fails closed (ErrPostQuantumUnavailable) when the relay
+	// completes no exchange. It does nothing on HTTPS carriers, whose
+	// envelope key already comes from the hybrid TLS exporter.
+	RawUDPPostQuantum bool
+	// TunnelCC is the tunnel congestion controller (DESIGN17 E7, 实验性):
+	// HTTPS/3 asks the relay for it as the session's downlink controller
+	// (NEG tcc or bb3), and the client's own sender uses it for upload.
+	TunnelCC TunnelCC
+	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
+	// carrier connection (decide's 自动, E5); nil means NewReno.
+	CCChooser func() TunnelCC
+	// PQPresharedKeyRotation turns on DESIGN15 I12b for HTTPS carriers
+	// (后量子前向安全, 实验性): before the first WireGuard handshake, and
+	// every two hours, the client and the relay's root helper rotate the
+	// peer's pre-shared key with ML-KEM-768 (package pqpsk). It fails
+	// closed: against a relay that does not grant pqr, or when the rotation
+	// fails, Open returns ErrPostQuantumUnavailable and nothing is sent
+	// inside the tunnel. It requires HTTPS3.
+	PQPresharedKeyRotation bool
+}
+
+// carriers validates Carriers and applies its default.
+func (c Config) carriers() ([]Carrier, error) {
+	if c.Carriers == nil {
+		if c.HTTPS3 {
+			return []Carrier{CarrierHTTPS3, CarrierTCP}, nil
+		}
+		return []Carrier{CarrierUDP}, nil
+	}
+	if len(c.Carriers) == 0 {
+		return nil, errors.New("at least one Cuven carrier is required")
+	}
+	var listed [4]bool // indexed by Carrier
+	for _, carrier := range c.Carriers {
+		switch carrier {
+		case CarrierHTTPS3, CarrierTCP:
+			if !c.HTTPS3 {
+				return nil, errors.New("the HTTPS/3 and TCP carriers require Cuven HTTPS/3")
+			}
+		case CarrierUDP:
+			if c.HTTPS3 {
+				return nil, errors.New("the UDP carrier cannot be used with Cuven HTTPS/3")
+			}
+		default:
+			return nil, errors.New("unknown Cuven carrier")
+		}
+		if listed[carrier] {
+			return nil, errors.New("a Cuven carrier is listed twice")
+		}
+		listed[carrier] = true
+	}
+	return c.Carriers, nil
+}
+
+// healthConfig controls the checks that close an open tunnel. Tests shorten it.
+type healthConfig struct {
+	minInterval time.Duration
+	maxInterval time.Duration
+	timeout     time.Duration
+	// staleAfter is the largest accepted age of the latest WireGuard
+	// handshake. An active session rekeys every two minutes and WireGuard
+	// rejects keys older than three minutes, so an older handshake means
+	// the peer no longer answers even if the relay still does.
+	//
+	// The default of 200 s leaves little margin when the client is the
+	// responder of the current keypair: wireguard-go then rekeys only when
+	// the server receives data after 165 s (RejectAfterTime - KeepaliveTimeout
+	// - RekeyTimeout) or the client sends after 180 s (RejectAfterTime). If
+	// the keepalive that would trigger the server's rekey is lost, the next
+	// one follows 25 s later, so the handshake can reach about 205 s plus a
+	// round trip without a fault and a check in that window reconnects a
+	// working tunnel. The value is fixed by the specification.
+	staleAfter time.Duration
+	// quicIdle and quicKeepAlive configure the HTTPS/3 carrier's QUIC
+	// connection. quic-go closes it when it received nothing for the
+	// smaller of quicIdle and the relay's value (30 s with the relay's
+	// server persona, X5 P4b, matching what clients announce), so the
+	// effective timeout is normally 30 s. An idle connection sends a PING
+	// quicKeepAlive after the last packet it received (at most half the
+	// effective timeout). The carrier manager replaces a carrier that
+	// closed.
+	quicIdle      time.Duration
+	quicKeepAlive time.Duration
+	// udpKeepAlive bounds how long an idle tunnel on the plain UDP carrier
+	// goes without an envelope from the relay, as quicKeepAlive does on
+	// HTTPS/3. Nothing else arrives there on an idle tunnel: the relay only
+	// answers probes, neither wireguard-go nor kernel WireGuard answers a
+	// keepalive, and the server sets no persistent keepalive. Without it,
+	// the acknowledgments of health probes, up to maxInterval apart, would
+	// be all an idle tunnel receives. When half of udpKeepAlive passes
+	// without an envelope or a pending health probe, the client sends a
+	// probe, so on a reachable relay an envelope follows the previous one
+	// within about udpKeepAlive. Zero disables it.
+	udpKeepAlive time.Duration
+	// outage is how long the tunnel may go without a carrier while a path
+	// is usable before it fails and the app reconnects.
+	outage time.Duration
+	// upgradeAfter is the first delay before a TCP carrier tries QUIC again;
+	// it doubles up to 10 minutes and resets after healthyAfter of healthy
+	// QUIC.
+	upgradeAfter time.Duration
+	healthyAfter time.Duration
+	// throttleWindow is the length of one assessment window of the throttle
+	// controller (carriers_throttle.go). A window starts with the first send
+	// after the previous one ended, so windows run only while there is
+	// traffic.
+	throttleWindow time.Duration
+	// switchDwell is how long the controller waits after any carrier change
+	// or remedy before it acts again.
+	switchDwell time.Duration
+	// trialWindow is how long a TCP A/B carries the traffic on TCP before
+	// the controller compares the rates.
+	trialWindow time.Duration
+	// verdictBase is the life of a first verdict of the controller on a
+	// network, the shortest time between two TCP A/Bs there and between two
+	// source-port changes of one carrier. The n-th verdict of the same kind
+	// in a row lives verdictBase·2^(n−1), at most verdictMax.
+	verdictBase time.Duration
+	verdictMax  time.Duration
+	// suspectLoss, minPackets, shapedDelay and trialGain are the throttle
+	// controller's thresholds (carriers_throttle.go); the defaults are the
+	// constants of the same names.
+	suspectLoss float64
+	minPackets  uint64
+	// minLost (DESIGN12 TR1) is how many lost packets a direction needs
+	// besides minPackets before its loss counts; 0 is the built-in rule.
+	minLost     uint64
+	shapedDelay time.Duration
+	trialGain   float64
+}
+
+var defaultHealth = healthConfig{
+	minInterval:    15 * time.Second,
+	maxInterval:    35 * time.Second,
+	timeout:        8 * time.Second,
+	staleAfter:     200 * time.Second,
+	quicIdle:       30 * time.Second,
+	quicKeepAlive:  10 * time.Second,
+	udpKeepAlive:   10 * time.Second,
+	outage:         20 * time.Second,
+	upgradeAfter:   30 * time.Second,
+	healthyAfter:   5 * time.Minute,
+	throttleWindow: 10 * time.Second,
+	switchDwell:    60 * time.Second,
+	trialWindow:    15 * time.Second,
+	verdictBase:    5 * time.Minute,
+	verdictMax:     2 * time.Hour,
+	suspectLoss:    suspectLoss,
+	minPackets:     assessMinPackets,
+	shapedDelay:    shapedDelay,
+	trialGain:      trialGain,
 }
 
 type Tunnel struct {
 	device *device.Device
 	tun    *memoryTUN
 	bind   *relayBind
+	// mgr owns the carriers and replaces them under the device.
+	mgr    *carrierManager
+	obf    *clientObfuscation
 	cancel context.CancelFunc
+	health healthConfig
+	// failure records why the tunnel closed itself.
+	failure atomic.Pointer[error]
+}
+
+// peerKeys holds decoded WireGuard keys so they can be cleared in one place.
+type peerKeys struct {
+	private   [32]byte
+	public    [32]byte
+	preshared [32]byte
+	hasPSK    bool
+}
+
+func (k *peerKeys) clear() {
+	clear(k.private[:])
+	clear(k.preshared[:])
 }
 
 // Open authenticates the relay and the WireGuard peer before returning. The
-// tunnel closes when ctx is canceled, Close is called, or a health probe fails.
+// tunnel replaces a failed carrier by itself under the same WireGuard
+// session. It closes when ctx is canceled, Close is called, the peer's
+// handshake goes stale, or no carrier could be connected for the outage
+// budget (20 s while a network is usable).
 func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
+	return open(ctx, cfg, mtu, defaultHealth)
+}
+
+func open(ctx context.Context, cfg Config, mtu int, health healthConfig) (*Tunnel, error) {
+	return openWith(ctx, cfg, mtu, health, nil)
+}
+
+// openWith is open with replaced carrier dialers, for tests.
+func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dialers *carrierDialers) (*Tunnel, error) {
 	if mtu < 1280 || mtu > wireGuardMTU {
 		return nil, fmt.Errorf("Cuven tunnel MTU must be between 1280 and %d", wireGuardMTU)
 	}
-	if cfg.HTTPS3 && !cfg.Camouflage {
-		return nil, errors.New("Cuven HTTPS/3 requires the v2 envelope")
+	health, err := cfg.throttleHealth(health)
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.CertificatePin) != 0 {
+		if !cfg.HTTPS3 {
+			return nil, errors.New("a certificate pin requires Cuven HTTPS/3")
+		}
+		if len(cfg.CertificatePin) != sha256.Size {
+			return nil, errors.New("certificate pin must be a 32-byte SHA-256 digest")
+		}
+	}
+	carriers, err := cfg.carriers()
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Obfuscation.Valid() {
+		return nil, errors.New("invalid obfuscation level")
 	}
 
-	privateKey, err := decodeKey(cfg.PrivateKey)
-	if err != nil {
+	var keys peerKeys
+	defer keys.clear()
+	if keys.private, err = decodeKey(cfg.PrivateKey); err != nil {
 		return nil, errors.New("invalid WireGuard private key")
 	}
-	publicKey, err := decodeKey(cfg.PeerPublicKey)
-	if err != nil {
+	if keys.public, err = decodeKey(cfg.PeerPublicKey); err != nil {
 		return nil, errors.New("invalid WireGuard peer public key")
 	}
 	sharedKey, err := decodeKey(cfg.TransportKey)
@@ -74,24 +338,21 @@ func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
 		return nil, errors.New("invalid Cuven relay key")
 	}
 	defer clear(sharedKey[:])
-	var pskLine string
 	if cfg.PresharedKey != "" {
-		psk, err := decodeKey(cfg.PresharedKey)
-		if err != nil {
+		if keys.preshared, err = decodeKey(cfg.PresharedKey); err != nil {
 			return nil, errors.New("invalid WireGuard preshared key")
 		}
-		pskLine = "preshared_key=" + hex.EncodeToString(psk[:]) + "\n"
+		keys.hasPSK = true
 	}
-	var codec *cuventransport.Codec
+	// The carriers need the relay key for every reconnect.
+	relayKey := slices.Clone(sharedKey[:])
+	var udpCodec *cuventransport.Codec
 	if !cfg.HTTPS3 {
-		version := cuventransport.Version1
-		if cfg.Camouflage {
-			version = cuventransport.Version2
-		}
-		codec, err = cuventransport.NewCodecVersion(sharedKey[:], version)
+		udpCodec, err = cuventransport.NewCodecVersion(relayKey, cuventransport.Version3)
 		if err != nil {
 			return nil, err
 		}
+		udpCodec = udpCodec.WithSizePolicy(cfg.SizePolicy)
 	}
 
 	starting, stopStart := context.WithTimeout(ctx, startupTimeout)
@@ -100,111 +361,517 @@ func Open(ctx context.Context, cfg Config, mtu int) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	var connectionError error
-	for _, endpoint := range endpoints {
-		dial := func(port uint16) (*relaySession, error) {
-			if !cfg.HTTPS3 {
-				carrier, err := dialUDPRelay(endpoint, port)
-				if err != nil {
-					return nil, err
-				}
-				return &relaySession{relayCarrier: carrier, codec: codec}, nil
+	if len(endpoints) == 0 {
+		return nil, errors.New("Cuven relay did not resolve to a usable address")
+	}
+	caches := cfg.SessionCaches
+	if caches == nil {
+		caches = NewSessionCaches()
+	}
+	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
+	host, _, _ := net.SplitHostPort(cfg.Endpoint)
+	if _, err := netip.ParseAddr(host); err != nil {
+		m.resolveOnReconnect = true
+	}
+	m.setCarriers(carriers)
+	obf := newClientObfuscation(cfg.Obfuscation, caches.cover, func() (bool, bool) {
+		hint := m.currentHint()
+		return hint.Expensive(), hint.Constrained()
+	}, m)
+	m.obf = obf
+	quicKeepAlive := health.quicKeepAlive
+	persistentKeepalive := 25
+	if obf.ownsKeepalives() {
+		quicKeepAlive, persistentKeepalive = 0, 0
+	}
+	features := cuventransport.ClientFeatures{
+		SessionID:     carrierSessionID(relayKey, &keys.private),
+		CoverLevel:    int(cfg.Obfuscation),
+		Bits:          pqBits(cfg) &^ 1,
+		MachineDigest: cfg.MachineDigest,
+		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
+	}
+	m.dial = carrierDialers{
+		quic: func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
+			// The tunnel congestion controller, resolved once per carrier
+			// connection (自动 asks its chooser here): the NEG bits and the
+			// upload controller follow the same answer.
+			resolved := cfg
+			resolved.TunnelCC = resolveTunnelCC(cfg)
+			pending, err := dialHTTPS3(ctx, https3Options{
+				endpoint:     endpoint,
+				authority:    cfg.Endpoint,
+				serverName:   cfg.ServerName,
+				roots:        cfg.RootCAs,
+				pin:          cfg.CertificatePin,
+				relayKey:     relayKey,
+				policy:       cfg.SizePolicy,
+				hint:         hint,
+				idleTimeout:  health.quicIdle,
+				keepAlive:    quicKeepAlive,
+				sessionCache: caches.quicTLS,
+				tokenStore:   caches.tokens,
+				persona:      caches.persona,
+				client:       quicFeatures(resolved, features),
+				cc:           resolved.TunnelCC,
+			})
+			if err != nil {
+				return nil, err
 			}
-			dialCtx, stopDial := context.WithTimeout(starting, relayTimeout+time.Second)
-			defer stopDial()
-			return dialHTTPS3Relay(dialCtx, endpoint, port, cfg.Endpoint, cfg.ServerName, cfg.RootCAs, sharedKey[:])
-		}
-		t, usable, err := openEndpoint(starting, ctx, endpoint, dial, mtu, privateKey, publicKey, pskLine)
-		if err == nil {
-			return t, nil
-		}
-		if usable || starting.Err() != nil {
-			return nil, err
-		}
-		connectionError = err
+			return pending, nil
+		},
+		tcp: func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
+			carrier, err := dialTCPCarrier(ctx, tcpDialOptions{
+				endpoint:     endpoint,
+				authority:    cfg.Endpoint,
+				serverName:   tlsServerName(cfg.Endpoint, cfg.ServerName),
+				roots:        cfg.RootCAs,
+				pin:          cfg.CertificatePin,
+				relayKey:     relayKey,
+				policy:       cfg.SizePolicy,
+				hint:         hint,
+				sessionCache: caches.utls,
+				client:       features,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return tcpPending{carrier}, nil
+		},
+		udp: func(_ context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
+			carrier, err := dialUDPCarrier(endpoint, hint, udpCodec)
+			if err != nil {
+				return nil, err
+			}
+			return udpPending{carrier: carrier, pq: cfg.RawUDPPostQuantum}, nil
+		},
 	}
-	if connectionError == nil {
-		connectionError = errors.New("Cuven relay did not resolve to a usable address")
+	if dialers != nil {
+		m.dial = *dialers
 	}
-	return nil, connectionError
-}
 
-func openEndpoint(starting, lifetime context.Context, endpoint netip.AddrPort, dial relayDial, mtu int, privateKey, publicKey [32]byte, pskLine string) (*Tunnel, bool, error) {
+	// The WireGuard endpoint only labels the peer; the manager chooses the
+	// relay address.
+	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
-	bind := newRelayBind(endpoint, dial)
+	bind := newRelayBind(wgEndpoint, m)
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
+	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
 	defer func() {
 		if !applied {
+			cancel()
+			m.shutdown()
 			dev.Close()
 		}
 	}()
-	cfg := fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\n%sallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
-		hex.EncodeToString(privateKey[:]), hex.EncodeToString(publicKey[:]), endpoint, pskLine)
-	if err := dev.IpcSet(cfg); err != nil {
-		return nil, true, errors.New("could not configure WireGuard peer")
-	}
+	// The device runs before the peer exists, so nothing is sent before a
+	// carrier is authorized.
 	if err := dev.Up(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-
-	probeCtx, stopProbe := context.WithTimeout(starting, relayTimeout)
-	err := bind.probe(probeCtx)
-	stopProbe()
+	first, err := m.connectAny(starting, cfg.Hint, false)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if err := waitForHandshake(starting, dev); err != nil {
-		return nil, true, err
+	m.install(first, swapFirst)
+	var rotator *pqRotator
+	if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
+		if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
+			return nil, err
+		}
+		defer rotator.clear()
+	}
+	if cfg.PQPresharedKeyRotation {
+		// Fail closed: no rotation, no WireGuard packet.
+		if rotator == nil {
+			return nil, errPQRotation
+		}
+		psk, err := rotator.rotate(starting)
+		if err != nil {
+			return nil, errors.Join(ErrPostQuantumUnavailable, err)
+		}
+		copy(keys.preshared[:], psk)
+		clear(psk)
+		keys.hasPSK = true
+	}
+	go obf.run(lifetime)
+	// Adding the peer with a persistent keepalive sends the first
+	// handshake now, over the carrier.
+	if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
+		return nil, errors.New("could not configure WireGuard peer")
+	}
+	if peer := dev.LookupPeer(keys.public); peer != nil {
+		keepalive := peer.SendKeepalive
+		m.peerKeepalive.Store(&keepalive)
+		if obf.ownsKeepalives() {
+			peer.SendKeepalive()
+		}
+	}
+	if rotator != nil && !cfg.PQPresharedKeyRotation {
+		// A relay may still hold a rotated key for this device from a
+		// session with the switch on: restore the static key when the first
+		// handshake is slow to come. The goroutine has its own copy of the
+		// keys, since rotator is cleared when Open returns.
+		reverter := *rotator
+		reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+		go func() {
+			defer reverter.clear()
+			select {
+			case <-time.After(pqRevertAfter):
+			case <-starting.Done():
+				return
+			}
+			if last, err := lastHandshake(dev); err == nil && last == 0 {
+				_ = reverter.revert(starting)
+			}
+		}()
+	}
+	watch, err := waitForHandshake(starting, dev)
+	if err != nil {
+		return nil, err
 	}
 
-	ctx, cancel := context.WithCancel(lifetime)
-	t := &Tunnel{device: dev, tun: tun, bind: bind, cancel: cancel}
+	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health}
+	m.fail = func(err error) {
+		t.failure.Store(&err)
+		t.device.Close()
+	}
 	applied = true
-	go t.monitor(ctx)
-	return t, true, nil
+	if cfg.PQPresharedKeyRotation {
+		periodic := *rotator
+		periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+		go t.rotatePeriodically(lifetime, &periodic, keys.public)
+	}
+	go m.supervise(lifetime)
+	go t.monitor(lifetime, watch)
+	if m.allowed[CarrierUDP] {
+		if interval := t.udpKeepAliveInterval(cfg.Obfuscation); interval != nil {
+			go t.keepAlive(lifetime, interval)
+		}
+	}
+	return t, nil
 }
 
-func waitForHandshake(ctx context.Context, dev *device.Device) error {
+// tcpPending adapts the TCP carrier's phase 2 to the race.
+type tcpPending struct{ carrier *tcpCarrier }
+
+func (p tcpPending) authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error) {
+	codec, err := p.carrier.authorize(ctx)
+	if err != nil {
+		_ = p.carrier.Close()
+		return nil, nil, err
+	}
+	return p.carrier, codec, nil
+}
+
+func (p tcpPending) abandon() { p.carrier.abandon() }
+
+// tlsServerName is the TLS server name for an endpoint: serverName when set,
+// else the endpoint's host.
+func tlsServerName(endpoint, serverName string) string {
+	if serverName != "" {
+		return serverName
+	}
+	host, _, _ := net.SplitHostPort(endpoint)
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.WithZone("").String()
+	}
+	return host
+}
+
+// carrierSessionID is HMAC-SHA256(relayKey, "cuven/carrier-session/v1" ||
+// X25519(private, basepoint))[:16]: stable for one device configuration and
+// unlinkable without the relay key.
+func carrierSessionID(relayKey []byte, private *[32]byte) [cuventransport.SessionIDSize]byte {
+	var id [cuventransport.SessionIDSize]byte
+	key, err := ecdh.X25519().NewPrivateKey(private[:])
+	if err != nil {
+		return id
+	}
+	mac := hmac.New(sha256.New, relayKey)
+	mac.Write([]byte("cuven/carrier-session/v1"))
+	mac.Write(key.PublicKey().Bytes())
+	copy(id[:], mac.Sum(nil))
+	return id
+}
+
+// configurePeer applies the peer configuration from a byte buffer that is
+// cleared afterwards, so this package keeps no immutable string of the
+// hex-encoded keys. Copies made while wireguard-go parses the buffer are out
+// of its reach.
+func configurePeer(dev *device.Device, endpoint netip.AddrPort, keys *peerKeys, persistentKeepalive int) error {
+	buf := make([]byte, 0, 512)
+	defer func() { clear(buf[:cap(buf)]) }()
+	buf = append(buf, "private_key="...)
+	buf = hex.AppendEncode(buf, keys.private[:])
+	buf = append(buf, "\npublic_key="...)
+	buf = hex.AppendEncode(buf, keys.public[:])
+	buf = append(buf, "\nendpoint="...)
+	buf = endpoint.AppendTo(buf)
+	if keys.hasPSK {
+		buf = append(buf, "\npreshared_key="...)
+		buf = hex.AppendEncode(buf, keys.preshared[:])
+	}
+	buf = append(buf, "\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval="...)
+	buf = strconv.AppendInt(buf, int64(persistentKeepalive), 10)
+	buf = append(buf, '\n')
+	return dev.IpcSetOperation(bytes.NewReader(buf))
+}
+
+func waitForHandshake(ctx context.Context, dev *device.Device) (*handshakeWatch, error) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		state, err := dev.IpcGet()
+		handshake, err := lastHandshake(dev)
 		if err != nil {
-			return errors.New("could not inspect WireGuard peer state")
+			return nil, errors.New("could not inspect WireGuard peer state")
 		}
-		// The upstream device exposes handshake time through its UAPI. Do
-		// not retain or log the configuration snapshot, which includes keys.
-		for line := range strings.SplitSeq(state, "\n") {
-			if seconds, ok := strings.CutPrefix(line, "last_handshake_time_sec="); ok && seconds != "0" {
-				return nil
-			}
+		if handshake != 0 {
+			watch := &handshakeWatch{}
+			watch.observe(time.Now(), handshake)
+			return watch, nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("WireGuard peer handshake: %w", ctx.Err())
+			return nil, fmt.Errorf("WireGuard peer handshake: %w", ctx.Err())
 		case <-tick.C:
 		}
 	}
 }
 
-func (t *Tunnel) monitor(ctx context.Context) {
-	ticker := time.NewTicker(healthInterval)
-	defer ticker.Stop()
+// lastHandshake returns the peer's latest handshake time in Unix nanoseconds,
+// or zero if there has been none. The UAPI dump also contains the private
+// key; handshakeScanner parses it in place and keeps only the timestamp.
+func lastHandshake(dev *device.Device) (int64, error) {
+	var scan handshakeScanner
+	if err := dev.IpcGetOperation(&scan); err != nil {
+		return 0, err
+	}
+	if scan.sec < 0 || scan.nsec < 0 || scan.sec > (1<<63-1)/int64(time.Second)-1 {
+		return 0, errors.New("invalid WireGuard handshake time")
+	}
+	return scan.sec*int64(time.Second) + scan.nsec, nil
+}
+
+// handshakeScanner is an io.Writer that extracts the handshake time from a
+// UAPI "get" dump without retaining any other part of it.
+type handshakeScanner struct {
+	sec, nsec int64
+	// partial holds the start of a handshake line split across writes.
+	// Lines with other names, including key lines, are never held.
+	partial [64]byte
+	n       int
+}
+
+const handshakePrefix = "last_handshake_time_"
+
+func (s *handshakeScanner) Write(p []byte) (int, error) {
+	written := len(p)
+	for len(p) > 0 {
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			s.hold(p)
+			break
+		}
+		line := p[:end]
+		p = p[end+1:]
+		if s.n > 0 {
+			s.hold(line)
+			if s.n > 0 {
+				s.parse(s.partial[:s.n])
+			}
+			s.reset()
+			continue
+		}
+		s.parse(line)
+	}
+	return written, nil
+}
+
+// hold keeps a trailing fragment only if, together with what is already
+// held, it can still be a handshake line. The check runs before any copy.
+func (s *handshakeScanner) hold(fragment []byte) {
+	held := s.n + len(fragment)
+	if held > len(s.partial) {
+		s.reset()
+		return
+	}
+	for i := range min(held, len(handshakePrefix)) {
+		c := s.partial[i]
+		if i >= s.n {
+			c = fragment[i-s.n]
+		}
+		if c != handshakePrefix[i] {
+			s.reset()
+			return
+		}
+	}
+	s.n += copy(s.partial[s.n:], fragment)
+}
+
+func (s *handshakeScanner) reset() {
+	clear(s.partial[:])
+	s.n = 0
+}
+
+func (s *handshakeScanner) parse(line []byte) {
+	name, value, ok := bytes.Cut(line, []byte{'='})
+	if !ok || !bytes.HasPrefix(name, []byte(handshakePrefix)) {
+		return
+	}
+	number, err := strconv.ParseInt(string(value), 10, 64)
+	if err != nil {
+		number = -1
+	}
+	switch string(name[len(handshakePrefix):]) {
+	case "sec":
+		s.sec = number
+	case "nsec":
+		s.nsec = number
+	}
+}
+
+// handshakeWatch tracks the age of the latest handshake on both clocks and
+// uses the larger age. The monotonic age keeps a wall clock that is set back
+// from hiding a stale session. The wall-clock age, which is what the server
+// expires keys by, keeps device sleep from hiding one: Go's monotonic clock
+// stops while an iPhone sleeps.
+type handshakeWatch struct {
+	reported int64     // Handshake time as reported, in Unix nanoseconds.
+	at       time.Time // Local time of that handshake, with a monotonic reading.
+}
+
+func (w *handshakeWatch) observe(now time.Time, reported int64) {
+	if reported == 0 || reported == w.reported {
+		return
+	}
+	w.reported = reported
+	age := max(now.Sub(time.Unix(0, reported)), 0) // Wall-clock age when first seen.
+	w.at = now.Add(-age)
+}
+
+func (w *handshakeWatch) stale(now time.Time, limit time.Duration) bool {
+	return w.reported == 0 || now.Sub(w.at) > limit || now.Round(0).Sub(time.Unix(0, w.reported)) > limit
+}
+
+func (h healthConfig) interval() time.Duration {
+	spread := h.maxInterval - h.minInterval
+	if spread <= 0 {
+		return h.minInterval
+	}
+	// The modulo bias is below 2^-28 for spreads under a minute.
+	return h.minInterval + time.Duration(randomUint64()%uint64(spread+1))
+}
+
+func randomUint64() uint64 {
+	var random [8]byte
+	_, _ = rand.Read(random[:]) // crypto/rand.Read never returns an error.
+	return binary.LittleEndian.Uint64(random[:])
+}
+
+// monitor runs the health checks. A stale handshake closes the tunnel; a
+// relay probe that is not answered makes the carrier manager confirm the
+// stall and replace the carrier.
+func (t *Tunnel) monitor(ctx context.Context, watch *handshakeWatch) {
+	defer t.mgr.shutdown()
 	defer t.device.Close()
+	timer := time.NewTimer(t.health.interval())
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			probeCtx, cancel := context.WithTimeout(ctx, healthTimeout)
-			err := t.bind.probe(probeCtx)
-			cancel()
-			if err != nil {
-				return
+		case <-t.tun.done:
+			return
+		case <-timer.C:
+		}
+		fatal, err := t.check(ctx, watch)
+		if fatal {
+			if ctx.Err() == nil {
+				t.failure.Store(&err)
 			}
+			return
+		}
+		if err != nil && ctx.Err() == nil {
+			post(t.mgr.checkCh)
+		}
+		timer.Reset(t.health.interval())
+	}
+}
+
+// check verifies that the WireGuard peer still completes handshakes, since
+// the relay can answer while WireGuard is down (fatal), and probes the relay.
+func (t *Tunnel) check(ctx context.Context, watch *handshakeWatch) (fatal bool, err error) {
+	handshake, err := lastHandshake(t.device)
+	if err != nil {
+		return true, err
+	}
+	now := time.Now()
+	watch.observe(now, handshake)
+	if watch.stale(now, t.health.staleAfter) {
+		return true, errStaleHandshake
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, t.health.timeout)
+	defer cancel()
+	return false, t.mgr.probe(probeCtx)
+}
+
+// udpKeepAliveInterval returns the keep-alive interval of the plain UDP
+// carrier, or nil when keep-alives are disabled: half of udpKeepAlive, or a
+// fresh U[3 s, 7 s] each round when the obfuscation is on.
+func (t *Tunnel) udpKeepAliveInterval(level cover.Level) func() time.Duration {
+	if t.health.udpKeepAlive <= 0 {
+		return nil
+	}
+	if level >= cover.Balanced {
+		return func() time.Duration {
+			return 3*time.Second + time.Duration(randomUint64()%uint64(4*time.Second+1))
 		}
 	}
+	half := t.health.udpKeepAlive / 2
+	if half <= 0 {
+		return nil
+	}
+	return func() time.Duration { return half }
+}
+
+// keepAlive sends a probe at each tick that ends a whole interval in which
+// no envelope arrived from the relay and no health probe waited for its
+// acknowledgment, so on a reachable relay an envelope arrives at most about
+// two intervals after the previous one. Sending at most one probe per
+// interval keeps well within the relay's limit of one probe a second per
+// session. The acknowledgment matches no health probe and only counts as
+// received.
+func (t *Tunnel) keepAlive(ctx context.Context, interval func() time.Duration) {
+	timer := time.NewTimer(interval())
+	defer timer.Stop()
+	last := t.mgr.envelopes.Load()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.tun.done:
+			return
+		case <-timer.C:
+		}
+		timer.Reset(interval())
+		received := t.mgr.envelopes.Load()
+		if received != last || t.mgr.probesPending() {
+			last = received
+			continue
+		}
+		// A failed send is left to the stall handling.
+		t.mgr.sendProbe()
+	}
+}
+
+// failed returns the error that closed the tunnel, if any.
+func (t *Tunnel) failed() error {
+	if err := t.failure.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
 
 func (t *Tunnel) WritePacket(packet []byte) error {
@@ -239,15 +906,96 @@ func (t *Tunnel) TryReadPacket() []byte {
 	}
 }
 
+// Done is closed when the tunnel can no longer carry packets: on Close, a
+// stale handshake, or when no carrier could be connected for the outage
+// budget. A carrier that fails is replaced first.
 func (t *Tunnel) Done() <-chan struct{} {
 	return t.tun.done
+}
+
+// PacketsReceived counts the authenticated packets received from the relay
+// on every carrier the tunnel used: envelopes, including acknowledgments of
+// keep-alive probes on plain UDP, plus transport packets such as QUIC
+// acknowledgments of keep-alive PINGs on HTTPS/3 and TCP segments. It never
+// decreases, so a change shows that the relay was reachable in between.
+func (t *Tunnel) PacketsReceived() uint64 {
+	return t.mgr.received()
 }
 
 func (t *Tunnel) Close() error {
 	t.cancel()
 	t.device.Close()
+	t.mgr.shutdown()
 	return nil
 }
+
+// NetworkChanged moves the carrier to the path iOS reported. It never
+// blocks. It returns false when the tunnel has closed or failed, or when the
+// path cannot reach the relay's address family; the caller then reconnects.
+func (t *Tunnel) NetworkChanged(h netpath.Hint) bool {
+	select {
+	case <-t.tun.done:
+		return false
+	default:
+	}
+	return t.mgr.networkChanged(h)
+}
+
+// CheckConnection sends one probe in the background and replaces the
+// carrier if nothing answers. It never blocks and returns false only when
+// the tunnel has closed.
+func (t *Tunnel) CheckConnection() bool {
+	select {
+	case <-t.tun.done:
+		return false
+	default:
+	}
+	post(t.mgr.checkCh)
+	return true
+}
+
+// Carrier returns "https3", "tcp" or "udp", or "" while reconnecting.
+func (t *Tunnel) Carrier() string {
+	if t.mgr == nil {
+		return ""
+	}
+	return t.mgr.carrier().String()
+}
+
+// RelayCoverLevel is the obfuscation level the relay granted on the current
+// carrier.
+func (t *Tunnel) RelayCoverLevel() cover.Level {
+	if t.mgr == nil {
+		return cover.Off
+	}
+	return t.mgr.relayCoverLevel()
+}
+
+// RelayGranted returns the WP-NEG positions the relay granted the current
+// carrier: empty without one, on raw UDP and against a relay from before
+// WP-NEG. It is always a subset of Config.Negotiate.
+func (t *Tunnel) RelayGranted() cuventransport.NegSet {
+	if t.mgr == nil {
+		return 0
+	}
+	ac := t.mgr.current.Load()
+	if ac == nil {
+		return 0
+	}
+	if features := ac.conn.relayFeatures(); features.Present && features.X.Present {
+		return features.X.Granted
+	}
+	return 0
+}
+
+// FlowStarted reports a new inner flow to the obfuscation; innerRTT is 0
+// when unknown.
+func (t *Tunnel) FlowStarted(innerRTT time.Duration) {
+	t.obf.flowStarted(innerRTT)
+}
+
+// lookupNetIP resolves relay host names; tests replace it.
+var lookupNetIP = net.DefaultResolver.LookupNetIP
 
 func resolveEndpoints(ctx context.Context, endpoint string) ([]netip.AddrPort, error) {
 	host, port, err := net.SplitHostPort(endpoint)
@@ -261,7 +1009,7 @@ func resolveEndpoints(ctx context.Context, endpoint string) ([]netip.AddrPort, e
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return []netip.AddrPort{netip.AddrPortFrom(addr.Unmap(), uint16(value))}, nil
 	}
-	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	addresses, err := lookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, fmt.Errorf("resolve Cuven relay: %w", err)
 	}
@@ -282,6 +1030,7 @@ func decodeKey(encoded string) ([32]byte, error) {
 		decoded, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
 	}
 	if err != nil || len(decoded) != len(key) {
+		clear(decoded)
 		return key, errors.New("key must contain 32 bytes in Base64")
 	}
 	copy(key[:], decoded)

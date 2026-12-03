@@ -9,17 +9,26 @@ on:
 permissions:
   contents: read
 
+# A run in progress finishes; a newer push waits behind it (and replaces any run still waiting), so a busy
+# integration branch still gets complete results instead of a chain of cancelled runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Explicit bash adds -o pipefail to GitHub's default -e.
+    shell: bash
 
 jobs:
   core:
     name: Core tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The stage-B, tracker, Adversary Lab and controller-lab steps add several minutes to the race suite.
+    timeout-minutes: 25
     defaults:
       run:
+        shell: bash
         working-directory: core
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -27,24 +36,388 @@ jobs:
         with:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
+      - name: Verify downloaded modules against go.sum
+        run: go mod verify
+      - name: Check that core/vendor matches go.mod and go.sum
+        run: |
+          go mod vendor
+          git diff --exit-code -- vendor
+          # git diff misses files that are new, or hidden by a .gitignore inside vendor/.
+          extra="$(git status --porcelain --ignored --untracked-files=all -- vendor)"
+          if [ -n "$extra" ]; then
+            echo "core/vendor is missing files that go mod vendor creates:" >&2
+            echo "$extra" >&2
+            exit 1
+          fi
       - name: Install Hysteria 2 for interoperability tests
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --silent --show-error --location --retry 3 \
-            -o hysteria https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.0/hysteria-linux-amd64
+            -o hysteria https://github.com/apernet/hysteria/releases/download/app/v2.14.0/hysteria-linux-amd64
           echo 'fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2  hysteria' | sha256sum -c
           chmod +x hysteria
           echo "CUVEN_HYSTERIA_BIN=$PWD/hysteria" >> "$GITHUB_ENV"
       - run: go test -race ./...
+      # The race detector makes the floor tests draw 10^6 sizes instead of 10^7 and shortens their
+      # exhaustive checks, and it leaves out the deployed-accuracy record; run them in full here.
+      - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)
+        run: go test -count=1 -run '^TestFloor' ./shaping/...
       - run: go vet ./...
-      - run: go build ./cmd/cuven-wg-relay
+      - name: Vet the build-tagged code (sim seams, the Sim)
+        run: go vet -tags sim ./...
+      # Stage B (cuventls) is linked only with the cuvenstageb tag until the W6 gate; test it here.
+      - name: Vet and test stage B (cuvenstageb)
+        run: |
+          go vet -tags cuvenstageb ./chrometls/... ./wg/...
+          go test -race -tags cuvenstageb ./chrometls/...
+          go test -race -tags cuvenstageb -run 'HTTPS3|Https3|Persona|StageB' ./wg
+      # The fork is its own module, so `go test ./...` in core never reaches its tests (patch 19's conformance
+      # traces, the guard, the bypass and careful-resume tests). Run its Cuven-relevant packages here.
+      - name: The quic-go fork's own tests (patches 12, 15, 19, 20)
+        working-directory: core/third_party/quic-go
+        env:
+          GOFLAGS: -mod=mod
+        run: |
+          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/...
+          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
+      - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
+        run: |
+          go vet -tags trackercore ./modules
+          go test -count=1 -tags trackercore -run Tracker ./modules
+      - name: Tracker Lab (build tag trackerlab, never linked into the app or the relay)
+        run: |
+          go vet -tags trackerlab ./internal/trackerlab/... ./cmd/cuven-tracker-lab
+          go test -count=1 -tags trackerlab ./internal/trackerlab/... ./cmd/cuven-tracker-lab
+      - name: Adversary Lab (build tag advlab, never linked into the app or the relay)
+        run: |
+          go vet -tags advlab ./...
+          go test -count=1 -tags advlab ./internal/advlab/... ./cmd/cuven-advlab
+      - name: Controller lab, short cells (D17-E6; NewReno both ways, clean 80 ms and 1 % loss at 200 ms)
+        run: CUVEN_PERF=1 CUVEN_CCLAB_SHORT=1 go test -tags advlab -count=1 -run '^TestCCLab$' ./wg
+      - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
+      - name: Rebuild every shipped model and the built-in shaping tables, and compare them byte for byte
+        env:
+          CUVEN_SHAPER_REPRODUCE: "1"
+        run: |
+          go run ./cmd/cuven-nn verify --rebuild -all
+          go test -count=1 -run '^TestBuiltinChannelIsReproducible$' ./cmd/cuven-shaper-train
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Check the shell scripts with shellcheck
+        working-directory: .
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends shellcheck
+          fi
+          shellcheck --version
+          shellcheck scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh
+          # The VPS job runs the installer directly, and the test runner links commands to stub.sh.
+          for script in scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh; do
+            if [ ! -x "$script" ]; then
+              echo "$script must be executable (git update-index --chmod=+x $script)" >&2
+              exit 1
+            fi
+          done
+
+  formal:
+    name: Formal models (ProVerif)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Build ProVerif 2.05 from the upstream source
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Ubuntu has no ProVerif package; the upstream tarball is pinned by its SHA-256.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ocaml-nox
+          curl --fail --silent --show-error --location --retry 3 \
+            -o proverif.tar.gz https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz
+          echo '4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  proverif.tar.gz' | sha256sum -c
+          tar xzf proverif.tar.gz
+          (cd proverif2.05 && ./build -nointeract >/dev/null)
+          echo "PROVERIF=$PWD/proverif2.05/proverif" >> "$GITHUB_ENV"
+      - name: Check every formal model (all queries true; every mutant refuted)
+        run: scripts/check-models.sh
+
+  privacy:
+    # DESIGN13 H10: the privacy gate's own oracle, then its source checks on this tree. The bundle
+    # checks need the built IPA and run in the iOS job.
+    name: Privacy gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: The gate fails every must-fail fixture and passes the compliant one
+        run: bash scripts/privacy-gate-fixtures/run.sh
+      - name: The gate's source checks on this tree
+        run: |
+          # The compliant fixture bundle stands in for the IPA, so only the src-* checks say
+          # anything about this tree here.
+          work="$(mktemp -d)"
+          python3 -I scripts/privacy-gate-fixtures/make-fixture.py "$PWD" scripts/privacy-gate-fixtures "$work"
+          bash scripts/privacy-gate.sh --source "$PWD" "$work/good/Cuven.ipa"
+
+  vps-e2e:
+    name: VPS install and end-to-end test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Build cuven-wg-relay
+        working-directory: core
+        run: CGO_ENABLED=0 go build -trimpath -mod=vendor -o "$RUNNER_TEMP/cuven-wg-relay" ./cmd/cuven-wg-relay
+      - name: Run the VPS script tests
+        run: CUVEN_REQUIRE_SHELLCHECK=1 scripts/vps/test/run.sh "$RUNNER_TEMP/cuven-wg-relay"
+      - name: Install the server with a self-signed certificate
+        run: |
+          # The installer prints the QR code of the first multi-device code (ci) on standard
+          # output. It holds the code secret, so only its size goes to the log.
+          size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
+            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
+          test "$size" -gt 0
+      - name: Check the services and the TLS decoy on TCP 443
+        run: |
+          for unit in wg-quick@wg-cuven.service cuven-relay.service; do
+            if ! systemctl is-active --quiet "$unit"; then
+              systemctl status --no-pager "$unit" || true
+              exit 1
+            fi
+            systemctl is-enabled --quiet "$unit"
+          done
+          test "$(sudo wg show wg-cuven listen-port)" = 51820
+          test -n "$(ss -Hlnu 'sport = :443')"
+          # The installer waits for the relay's UDP socket; the TCP decoy may follow a moment later.
+          for attempt in $(seq 1 30); do
+            if [ -n "$(ss -Hlnt 'sport = :443')" ]; then
+              break
+            fi
+            if [ "$attempt" = 30 ]; then
+              echo "nothing listens on TCP 443" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          # The decoy serves the certificate whose pin the QR codes carry, over TLS 1.3.
+          pin=$(sudo /usr/local/bin/cuven-wg-relay -print-pin -tls-cert /etc/cuven/tls/cert.pem)
+          served=$(openssl s_client -connect 127.0.0.1:443 -tls1_3 </dev/null 2>/dev/null |
+            openssl x509 -outform der | sha256sum | cut -d ' ' -f 1)
+          echo "pin $pin, served $served"
+          test "$served" = "$pin"
+          # Without a -decoy-url or -decoy-dir the decoy answers 404 and advertises HTTP/3.
+          # The pin was checked above; curl only reads the response.
+          headers=$(curl --silent --show-error --insecure --max-time 10 --dump-header - --output /dev/null https://127.0.0.1/)
+          printf '%s\n' "$headers"
+          grep -q '^HTTP/[0-9.]* 404' <<<"$headers"
+          grep -qi '^alt-svc: h3=":443"' <<<"$headers"
+          sudo /usr/local/sbin/cuvenctl status
+          sudo /usr/local/sbin/cuvenctl list
+      - name: Add a client and connect through the relay
+        working-directory: core
+        run: |
+          umask 077
+          # The payload file belongs to the runner user, who runs the test, so the shell redirects.
+          # shellcheck disable=SC2024
+          sudo /usr/local/sbin/cuvenctl add-client e2e --payload-only >"$RUNNER_TEMP/e2e-payload"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/e2e-payload")"
+          grep -q '^CUVEN1:' "$RUNNER_TEMP/e2e-payload"
+          # HTTPS/3 at the strong obfuscation level with the neural size policy.
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" CUVEN_E2E_WANT_CARRIER=https3 \
+            CUVEN_E2E_OBFUSCATION=2 CUVEN_E2E_SHAPING=neural \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-connect.log"
+          # The test skips without a payload; make sure it ran.
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-connect.log"
+      - name: Connect over the TCP carrier with UDP 443 blocked
+        working-directory: core
+        run: |
+          # The rule carries no CUVEN name and the trap removes it, so the uninstall check below stays valid.
+          sudo iptables -w -I OUTPUT -o lo -p udp --dport 443 -j DROP
+          trap 'sudo iptables -w -D OUTPUT -o lo -p udp --dport 443 -j DROP' EXIT
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" CUVEN_E2E_WANT_CARRIER=tcp \
+            CUVEN_E2E_OBFUSCATION=1 \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-tcp.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-tcp.log"
+      - name: Fault injection for the post-quantum key rotation (D-25 gate)
+        run: |
+          (cd core && go test -c -o "$RUNNER_TEMP/wg.test" ./wg/)
+          scripts/vps/test/pq-chaos.sh "$RUNNER_TEMP/wg.test"
+      - name: Revoke the client and check that its payload no longer connects
+        working-directory: core
+        run: |
+          sudo /usr/local/sbin/cuvenctl remove e2e
+          clients=$(sudo /usr/local/sbin/cuvenctl list)
+          printf '%s\n' "$clients"
+          if grep -q '^e2e ' <<<"$clients"; then
+            echo "cuvenctl list still shows e2e" >&2
+            exit 1
+          fi
+          # The installer's --name ci made the multi-device code ci, which is listed, so the
+          # check above did not pass on an empty list. No device has joined it yet.
+          grep -q '^ci ' <<<"$clients"
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 0
+          # The relay keeps running for the code ci alone.
+          systemctl is-active --quiet cuven-relay.service
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-revoked.log"
+          # With UDP 443 blocked the client falls back to the TCP carrier, which rejects the key as well.
+          sudo iptables -w -I OUTPUT -o lo -p udp --dport 443 -j DROP
+          trap 'sudo iptables -w -D OUTPUT -o lo -p udp --dport 443 -j DROP' EXIT
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/e2e-payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-revoked-tcp.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-revoked-tcp.log"
+          rm -f "$RUNNER_TEMP/e2e-payload"
+      - name: Check the enrollment helper, key files and sandboxes
+        run: |
+          systemctl is-active --quiet cuven-enroll.socket
+          systemd-analyze verify /etc/systemd/system/cuven-enroll.socket \
+            /etc/systemd/system/cuven-enroll@.service /etc/systemd/system/cuven-relay.service
+          test "$(sudo stat -c '%U:%G %a' /run/cuven-enroll.sock)" = 'root:cuven-relay 660'
+          test "$(sudo stat -c '%U:%G %a' /etc/cuven/relay-keys)" = 'root:cuven-relay 640'
+          test "$(sudo stat -c '%U:%G %a' /etc/cuven/enroll-keys)" = 'root:cuven-relay 640'
+          test "$(sudo stat -c '%U:%G %a' /etc/cuven/codes)" = 'root:root 600'
+          # Pinned to the value measured when this landed (exposure 1.8 with systemd 255), so later
+          # edits cannot loosen the sandbox.
+          sudo systemd-analyze security --no-pager --threshold=18 cuven-enroll@probe.service
+          # "! command" never fails a bash -e step, so each check is an explicit if.
+          if sudo -u cuven-relay cat /etc/wireguard/wg-cuven.conf >/dev/null 2>&1 ||
+            sudo -u cuven-relay cat /etc/cuven/codes >/dev/null 2>&1 ||
+            sudo -u cuven-relay sh -c ': >>/etc/cuven/relay-keys' 2>/dev/null; then
+            echo "the relay user can read or change a file it must not" >&2
+            exit 1
+          fi
+          if sudo -u nobody python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect("/run/cuven-enroll.sock")' 2>/dev/null; then
+            echo "a user outside cuven-relay reached the enrollment helper" >&2
+            exit 1
+          fi
+      - name: Reload the relay right after it starts
+        run: |
+          for _ in 1 2 3 4 5; do
+            sudo systemctl restart cuven-relay.service
+            sudo systemctl reload cuven-relay.service
+          done
+          sleep 1
+          systemctl is-active --quiet cuven-relay.service
+          sudo grep -q ' result=ok ' /var/lib/cuven-relay/reload-status
+      - name: Enroll two devices from one code and connect both at once
+        working-directory: core
+        run: |
+          umask 077
+          # shellcheck disable=SC2024
+          sudo /usr/local/sbin/cuvenctl code add family --max 2 --expires 1h --payload-only >"$RUNNER_TEMP/code"
+          echo "::add-mask::$(cat "$RUNNER_TEMP/code")"
+          grep -q '^CUVEN1:' "$RUNNER_TEMP/code"
+          mkdir -m 0700 "$RUNNER_TEMP/devices"
+          CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/enroll.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/enroll.log"
+          list=$(sudo /usr/local/sbin/cuvenctl list)
+          printf '%s\n' "$list"
+          grep -Eq '^family +full +2/2 ' <<<"$list"
+          test "$(grep -c '^family\.[0-9]' <<<"$list")" = 2
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 2
+      - name: Re-enroll over the TCP carrier with UDP 443 blocked
+        working-directory: core
+        run: |
+          sudo iptables -w -I OUTPUT -o lo -p udp --dport 443 -j DROP
+          trap 'sudo iptables -w -D OUTPUT -o lo -p udp --dport 443 -j DROP' EXIT
+          CUVEN_E2E_CARRIER=tcp CUVEN_E2E_ENROLL_EXPECT=existing CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
+            CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/enroll-tcp.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/enroll-tcp.log"
+      - name: Revoke one device while the other stays connected
+        working-directory: core
+        run: |
+          a=$(cat "$RUNNER_TEMP/devices/a.name")
+          CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/b.payload")" CUVEN_E2E_HOLD_FILE="$RUNNER_TEMP/revoked" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ >"$RUNNER_TEMP/hold.log" 2>&1 &
+          holder=$!
+          for _ in $(seq 1 120); do
+            grep -q 'holding the tunnel' "$RUNNER_TEMP/hold.log" && break
+            sleep 1
+          done
+          grep -q 'holding the tunnel' "$RUNNER_TEMP/hold.log"
+          sudo /usr/local/sbin/cuvenctl device revoke "$a"
+          touch "$RUNNER_TEMP/revoked"
+          wait "$holder" || { cat "$RUNNER_TEMP/hold.log"; exit 1; }
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/hold.log"
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/a.payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/a-revoked.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/a-revoked.log"
+          CUVEN_E2E_ENROLL_EXPECT=device-revoked CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
+            CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/reenroll.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/reenroll.log"
+          list=$(sudo /usr/local/sbin/cuvenctl list)
+          printf '%s\n' "$list"
+          grep -Eq '^family +full +2/2 .*1 revoked' <<<"$list"
+          if grep -q "^$a " <<<"$list"; then
+            echo "cuvenctl list still shows $a" >&2
+            exit 1
+          fi
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 1
+      - name: Revoke the code with its devices
+        working-directory: core
+        run: |
+          sudo /usr/local/sbin/cuvenctl code revoke family --devices --yes
+          CUVEN_E2E_EXPECT=revoked CUVEN_E2E_PAYLOAD="$(cat "$RUNNER_TEMP/devices/b.payload")" \
+            go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/b-code-revoked.log"
+          grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/b-code-revoked.log"
+          CUVEN_E2E_ENROLL_EXPECT=code-revoked CUVEN_E2E_ENROLL_CODE="$(cat "$RUNNER_TEMP/code")" \
+            CUVEN_E2E_DEVICE_DIR="$RUNNER_TEMP/devices" \
+            go test -count=1 -run '^TestVPSEnrollEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/code-revoked.log"
+          grep -q -- '--- PASS: TestVPSEnrollEndToEnd' "$RUNNER_TEMP/code-revoked.log"
+          test "$(sudo wg show wg-cuven peers | wc -l)" = 0
+          rm -rf "$RUNNER_TEMP/devices" "$RUNNER_TEMP/code"
+      - name: Uninstall and check that nothing is left
+        run: |
+          sudo /usr/local/sbin/cuvenctl uninstall --yes
+          for unit in cuven-relay.service wg-quick@wg-cuven.service cuven-enroll.socket; do
+            if systemctl is-active --quiet "$unit"; then
+              echo "$unit is still active" >&2
+              exit 1
+            fi
+          done
+          if ip link show wg-cuven >/dev/null 2>&1; then
+            echo "the interface wg-cuven still exists" >&2
+            exit 1
+          fi
+          for path in /etc/cuven /etc/wireguard/wg-cuven.conf /etc/systemd/system/cuven-relay.service \
+            /etc/systemd/system/cuven-enroll.socket /etc/systemd/system/cuven-enroll@.service \
+            /etc/systemd/system/wg-quick@wg-cuven.service.d /run/cuven-enroll.sock /etc/wireguard/.cuven-txn \
+            /etc/sysctl.d/99-cuven.conf /var/lib/cuven-relay /usr/local/bin/cuven-wg-relay /usr/local/sbin/cuvenctl; do
+            if sudo test -e "$path"; then
+              echo "$path is still there" >&2
+              exit 1
+            fi
+          done
+          if getent passwd cuven-relay >/dev/null || getent group cuven-relay >/dev/null; then
+            echo "the user or group cuven-relay still exists" >&2
+            exit 1
+          fi
+          rules="$(sudo iptables-save; sudo ip6tables-save)"
+          if [[ $rules == *CUVEN* ]]; then
+            echo "Cuven firewall rules are left:" >&2
+            grep CUVEN <<<"$rules" >&2
+            exit 1
+          fi
+      - name: Show the service logs
+        if: failure()
+        run: |
+          sudo systemctl status --no-pager cuven-relay.service wg-quick@wg-cuven.service || true
+          sudo journalctl --no-pager -n 200 -u cuven-relay.service -u wg-quick@wg-cuven.service -u 'cuven-enroll@*' || true
 
   ios:
     name: iOS build and tests
-    runs-on: macos-15
-    timeout-minutes: 25
+    runs-on: xcode-27
+    timeout-minutes: 45
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -52,7 +425,6 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
       - name: Install XcodeGen
-        shell: bash
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --silent --show-error --location --retry 3 \
@@ -60,6 +432,14 @@ jobs:
           echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  xcodegen.zip' | shasum -a 256 -c
           unzip -q xcodegen.zip
           echo "$PWD/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Check that models and shaping tables rebuild identically on darwin/arm64
+        working-directory: core
+        env:
+          CUVEN_SHAPER_REPRODUCE: "1"
+        run: |
+          go run ./cmd/cuven-nn verify --rebuild -all
+          go test -count=1 -run '^(TestBuiltinTables|TestBuiltinDownTables|TestBuiltinChannelIsReproducible)$' \
+            ./shaping/channel/solve ./cmd/cuven-shaper-train
       - name: Generate the Xcode project
         run: |
           xcodebuild -version
@@ -67,12 +447,51 @@ jobs:
           xcodegen generate
       - name: Build iOS app and embedded packet tunnel
         run: |
+          # A build number per run (CFBundleVersion of the app and the extension), so installed
+          # builds can be told apart; the version stays MARKETING_VERSION.
           xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO -quiet build
           test -d DerivedData/Build/Products/Release-iphoneos/Cuven.app/PlugIns/CuvenTunnel.appex
-      - name: Run iOS simulator tests
+      - name: Package the unsigned IPA
         run: |
+          rm -rf ipa && mkdir -p ipa/Payload
+          ditto DerivedData/Build/Products/Release-iphoneos/Cuven.app ipa/Payload/Cuven.app
+          test -d ipa/Payload/Cuven.app/PlugIns/CuvenTunnel.appex
+          (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../Cuven-unsigned.ipa)
+          shasum -a 256 Cuven-unsigned.ipa | tee Cuven-unsigned.ipa.sha256
+      - name: Upload the unsigned IPA
+        id: ipa
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: Cuven-unsigned-ipa
+          path: |
+            Cuven-unsigned.ipa
+            Cuven-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: List the available simulators
+        run: xcrun simctl list devices available
+      # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
+      # camera behaviour are checked on a real iPhone.
+      - name: Run the unit tests on iPhone Duo
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-results"
           xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' -derivedDataPath DerivedData \
+            -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
+            -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit.xcresult" \
             CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test
+      - name: Upload the test results
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+      # Last, and whatever the tests did, as long as the IPA was built and uploaded: a gate failure
+      # and a test failure are both reported by the same run, and the IPA is there to inspect.
+      - name: Privacy gate on the built IPA
+        if: ${{ !cancelled() && steps.ipa.outcome == 'success' }}
+        run: bash scripts/privacy-gate.sh Cuven-unsigned.ipa

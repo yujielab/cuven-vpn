@@ -1,0 +1,198 @@
+[
+  {
+    "url": "https://developer.apple.com/tutorials/data/documentation/signinwithapplerestapi/generate-and-validate-tokens.json",
+    "sha256": "3d320b4e86a4db1a2ed25c6a374aa506b2c2d5db32cb1b5e0c98cd5047350918",
+    "fetched": "2026-12-03",
+    "found": {
+      "appleid.apple.com": "\"},{\"kind\":\"baseURL\",\"text\":\"https:\\/\\/appleid.apple.com\\/\"},{\"kind\":\"path\",\"text\":\"auth\\/token\""
+    }
+  },
+  {
+    "url": "https://developers.cloudflare.com/turnstile/reference/content-security-policy/",
+    "sha256": "ce04a9d48eef837c8b2cc10df3441541e0579f571b44d582887b96d12f4f6a7d",
+    "fetched": "2026-12-03",
+    "found": {
+      "challenges.cloudflare.com": "CSP header: script-src : https://challenges.cloudflare.com frame-src : https://challenges.clo"
+    }
+  },
+  {
+    "url": "https://developers.google.com/recaptcha/docs/faq",
+    "sha256": "60242a955302ad93023bc7ac32be25073dd263a1af8117fe9b037724b9f80bbb",
+    "fetched": "2026-12-03",
+    "found": {
+      "www.gstatic.com": "ps://www.google.com/recaptcha/, https://www.gstatic.com/recaptcha/ frame-src https://",
+      "www.recaptcha.net": "sets a necessary cookie but you can use www.recaptcha.net instead of www.google.com to avoid othe"
+    }
+  },
+  {
+    "url": "https://developers.google.com/tag-platform/security/guides/csp",
+    "sha256": "e0887af81791f18325e6ab35a065b2592f5fe135db218a9e319b882930b0ccdc",
+    "fetched": "2026-12-03",
+    "found": {
+      "g.doubleclick.net": "https://*.google.\u0026lt;TLD\u0026gt; https://*.g.doubleclick.net connect-src https://www.goo",
+      "google-analytics.com": "ps://www.googletagmanager.com https://*.google-analytics.com https://*.google.com https://*.google.\u0026",
+      "pagead2.googlesyndication.com": "gt; https://*.g.doubleclick.net https://pagead2.googlesyndication.com frame-src https://www.googl",
+      "www.googleadservices.com": "ttps://www.googletagmanager.com https://www.googleadservices.com https://www.google.com img-src"
+    }
+  },
+  {
+    "url": "https://docs.hcaptcha.com/",
+    "sha256": "52d727c56b494cbab7d848236711db1f052bb5e9c0c05bbcd5a75d425f4cdef9",
+    "fetched": "2026-12-03",
+    "found": {
+      "hcaptcha.com": "script-src should include https://hcaptcha.com, https://*.hcaptcha.com frame-src"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/BranchMetrics/ios-branch-deep-linking-attribution/0488608ca5f96c1565564423a950ce119c084d2a/Sources/BranchSDK/BNCConfig.m",
+    "sha256": "5e7fc3fb3a53acf5324f24acb85f104168acb8f443b48e5187dc109c8ebb0709",
+    "fetched": "2026-12-03",
+    "found": {
+      "api3-eu.branch.io": "ring * const BNC_EU_API_URL = @\"https://api3-eu.branch.io\"; NSString * const BNC_SAFETRACK_EU_API",
+      "api3.branch.io": "SString * const BNC_API_URL = @\"https://api3.branch.io\"; NSString * const BNC_SAFETRACK_API_UR"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/OneSignal/OneSignal-iOS-SDK/bfa66997e5649e325154b232a5eb5f6916964d2f/iOS_SDK/OneSignalSDK/OneSignalCore/Source/OneSignalCommonDefines.h",
+    "sha256": "fcc22ca83db960325941ecd8b99ade5a47ba91946ea40146bb9ea0396137361e",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.onesignal.com": "on\" #define OS_API_SERVER_URL @\"https://api.onesignal.com/\" #define OS_IAM_WEBVIEW_BASE_URL @\"htt"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/PostHog/posthog-ios/25822f8f7c82f49a1a1d0a862812a5191ae7360c/PostHog/PostHogConfig.swift",
+    "sha256": "fa6ed48b6529ada4af9f82a63a6912f690233c69a708dba032abcd09d9de87cd",
+    "fetched": "2026-12-03",
+    "found": {
+      "us.i.posthog.com": "atic let defaultHost: String = \"https://us.i.posthog.com\" #if os(iOS) @"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/RevenueCat/purchases-ios/2aaf1cbcb612f9fa2bf1e2df5c3c35da4a19f989/Sources/Misc/SystemInfo.swift",
+    "sha256": "68c80e468ec8cf66afcc686a3295bf6a1cd7e3025b4b27e79bb1018f427bd875",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.revenuecat.com": "efaultApiBaseURL = URL(string: \"https://api.revenuecat.com\")! private static let _apiBaseURL:"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/Unity-Technologies/unity-ads-ios/e9fb5771c0bf8d40e02fa80928002d8b453d4f32/SourceCode/Private/Core/Configuration/SDKConfigurationReader/ConfigurationLoader/UADSConfigurationEndpointProvider.m",
+    "sha256": "f20434691988ccd9f4968866438e0216d5ea86b16eae2a2c0f62074b322a81c0",
+    "fetched": "2026-12-03",
+    "found": {
+      "unityads.unity3d.com": "g *const kDefaultConfigHostNameBase = @\"unityads.unity3d.com\"; @interface UADSConfigurationEndpoin"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/adjust/ios_sdk/1264aa8a74f47a5eb2b8de99d2ed47f1d5bfff17/Adjust/Internal/ADJUrlStrategy.m",
+    "sha256": "b1054a6183f1e9ae9e0490b14efcd6a7633a9c06e085492ffe83e6c7cda1db7e",
+    "fetched": "2026-12-03",
+    "found": {
+      "analytics.adjust.com": "g * const kBaseAnalyticsUrl = @\"https://analytics.adjust.com\"; static NSString * const kBaseConsentU",
+      "analytics.adjust.io": "* const kBaseAnalyticsIoUrl = @\"https://analytics.adjust.io\"; static NSString * const kBaseConsentI",
+      "subscription.adjust.com": "ng * const kSubscriptionUrl = @\"https://subscription.adjust.com\"; static NSString * const kPurchaseVeri",
+      "subscription.adjust.io": "* const kSubscriptionIoUrl = @\"https://subscription.adjust.io\"; static NSString * const kPurchaseVeri"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/alipay/alipay-sdk-nodejs-all/e1676390871eb7a69b4f81aa15de8327ac15738a/README.md",
+    "sha256": "472c7135c769319118aa0e76401cfa86489bd925e43a0b55a6479ab9441b8412",
+    "fetched": "2026-12-03",
+    "found": {
+      "openapi.alipay.com": "}); ``` ```html \u003cform action=\"https://openapi.alipay.com/gateway.do?method=alipay.trade.app.pay\u0026"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/amplitude/Amplitude-Swift/1b97b18f1d410641c171fbb20428e62c2f2663db/Sources/Amplitude/Constants.swift",
+    "sha256": "9de7ea68600976c52aca844f2fbc8642e4ee18c495521e9b6160d84e453f6cf1",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.eu.amplitude.com": "atic let EU_DEFAULT_API_HOST = \"https://api.eu.amplitude.com/2/httpapi\" static let BATCH_API_HOS",
+      "api2.amplitude.com": "static let DEFAULT_API_HOST = \"https://api2.amplitude.com/2/httpapi\" public static let EU_DEF"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/bugsnag/bugsnag-cocoa/a5c7a907db0f81f29b83d103fa69db797063ba29/Bugsnag/Configuration/BugsnagEndpointConfiguration.m",
+    "sha256": "c1384fc2c3a4b005c58e0782de9138df965d153f18457a7c4ef28a1cfe26786c",
+    "fetched": "2026-12-03",
+    "found": {
+      "notify.bugsnag.com": "const BSGBugsnagNotifyURL = @\"https://notify.bugsnag.com\"; static NSString *const BSGBugsnagSess",
+      "sessions.bugsnag.com": "const BSGBugsnagSessionURL = @\"https://sessions.bugsnag.com\"; static NSString *const BSGHubNotifyUR"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/chartboost/chartboost-mediation-ios-sdk/4dc1f8b3e2d834b90bfb26bf6a3ff2452d35b5d1/Source/Networking/BackendAPI.swift",
+    "sha256": "90e15310c2badc02e17af37686aceaa726cca5179f90029662d1ff47752658e8",
+    "fetched": "2026-12-03",
+    "found": {
+      "mediation-sdk.chartboost.com": "um Constant { static let sdkHost = \"mediation-sdk.chartboost.com\" } enum BackendAPI { enum Endpoint"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/facebook/facebook-ios-sdk/4f1ea996cc946e03165914f02aacd808a5528c9c/samples/FacebookLoginSample/FacebookLoginSample/LoginDetailsViewController.swift",
+    "sha256": "aa173ee8c9f6c64e589df4888684327508eb3902fb19e53bdc7913ba80f43f62",
+    "fetched": "2026-12-03",
+    "found": {
+      "graph.facebook.com": "} let urlString = \"https://graph.facebook.com/v26.0/me/permissions?access_token=\\(acc"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/google/GoogleSignIn-iOS/1ed9addeb9e3adfaac7a62e2f51bb7cf1971fa2c/GoogleSignIn/Sources/GIDSignInPreferences.m",
+    "sha256": "f484baea4c89457ce7b52ece1e2a775b5ace5cabe04d8a086b11b6ff59195840",
+    "fetched": "2026-12-03",
+    "found": {
+      "accounts.google.com": "static NSString *const kLSOServer = @\"accounts.google.com\"; static NSString *const kTokenServer =",
+      "oauth2.googleapis.com": "static NSString *const kTokenServer = @\"oauth2.googleapis.com\"; static NSString *const kUserInfoServe",
+      "www.googleapis.com": "tic NSString *const kUserInfoServer = @\"www.googleapis.com\"; NSString *const kSDKVersionLoggingP"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/growingio/growingio-sdk-ios-autotracker/f310cb81004b3e97f1a6e2f4b3d8f04b4691d7fb/GrowingTrackerCore/GrowingTrackConfiguration.m",
+    "sha256": "ff30b86703e05683ffd85de0aabad1c37a0da9b92ed214410558fbb8564cce14",
+    "fetched": "2026-12-03",
+    "found": {
+      "napi.growingio.com": "ultDataCollectionServerHost = @\"https://napi.growingio.com\"; NSString *const kGrowingDefaultDeepLi"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-swift/4f706844ae5e588e9f74bfba4bbf6e72d01ce77a/Sources/Network.swift",
+    "sha256": "05006350add9a0f30fea98930c70e6439133208710bebf54664f397739e2b812",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.mixpanel.com": "tatic let DefaultMixpanelAPI = \"https://api.mixpanel.com\" static func buildURL(base: String"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/optimizely/swift-sdk/f5c9a865147483d994c1e6a70b9d605892559e1a/Sources/Data%20Model/DispatchEvents/EventForDispatch.swift",
+    "sha256": "ddcd0a54cc5aa9ea65fad04dc5280ee5583a66224a8b37fc8777559f5b89be8e",
+    "fetched": "2026-12-03",
+    "found": {
+      "logx.optimizely.com": "lic static var eventEndpoint = \"https://logx.optimizely.com/v1/events\" public static var euEven"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/segmentio/analytics-swift/8a56244d3a0c7b8880cdc0046ebf99f830f4a554/Sources/Segment/Utilities/Networking/HTTPClient.swift",
+    "sha256": "522182b69fe58d96392eaf31c314379bd5ae35ff98d8498a6bce290455213300",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.segment.io": "private static let defaultAPIHost = \"api.segment.io/v1\" private static let defaultCDNHo"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/stripe/stripe-ios/600b85300fa6c289eb5c9fc0b751e7e2e46d52a0/StripeCore/StripeCore/Source/API%20Bindings/STPAPIClient.swift",
+    "sha256": "9c88a0ee7c2b9ef9bdf4fcaefab24ee3e0cff474b83384ae271d1ac4cffa6218",
+    "fetched": "2026-12-03",
+    "found": {
+      "api.stripe.com": "dive\" private let APIBaseURL = \"https://api.stripe.com/v1\" extension STPAPIClient {"
+    }
+  },
+  {
+    "url": "https://raw.githubusercontent.com/tiktok/tiktok-business-ios-sdk/2a3a35560c2c0547f74869c58160946e29c0932c/TikTokBusinessSDK/Core/TikTokRequestHandler.m",
+    "sha256": "22d66eb4d3ae915208c189f12bb804181168ac9e6fa569a538fe558bd444c982",
+    "fetched": "2026-12-03",
+    "found": {
+      "analytics.us.tiktok.com": "sion = @\"v1.2\"; _apiDomain = @\"analytics.us.tiktok.com\"; _configTimeoutInterval = 2;"
+    }
+  }
+]

@@ -7,8 +7,10 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -16,7 +18,6 @@ import (
 )
 
 const (
-	ConnectUDPPath         = "/.well-known/masque/udp/cuven/51821/"
 	ConnectUDPProtocol     = "connect-udp"
 	ConnectUDPCapsuleValue = "?1"
 	datagramCapsule        = http3.CapsuleType(0)
@@ -28,13 +29,30 @@ type DatagramWriter interface {
 	TryWriteAll([]byte) error
 }
 
+// ConnectUDPPathForKey returns the CONNECT-UDP request path for one relay key.
+// It has the form of an RFC 9298 default template with a key-derived target
+// host, so the path names neither Cuven nor the key, and a relay with several
+// keys can select the key before it checks the authorization header.
+func ConnectUDPPathForKey(key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("cuven/connect-udp-path"))
+	return "/.well-known/masque/udp/" + hex.EncodeToString(mac.Sum(nil)[:12]) + "/443/"
+}
+
 // HTTPS3Authorization returns the CONNECT-UDP bearer value for one TLS session.
 // The relay key itself is never sent in HTTP headers.
 func HTTPS3Authorization(key []byte, state tls.ConnectionState) (string, error) {
+	return HTTPS3AuthorizationSession(key, TLSSessionFromState(state))
+}
+
+// HTTPS3AuthorizationSession is HTTPS3Authorization for any TLS stack that
+// fills a TLSSession (crypto/tls, a persona driver). A session without an
+// exporter fails.
+func HTTPS3AuthorizationSession(key []byte, s TLSSession) (string, error) {
 	if err := validateKey(key); err != nil {
 		return "", err
 	}
-	material, err := exportHTTPS3Key(state, "EXPORTER-Cuven-HTTP3-Authorization", nil)
+	material, err := exportHTTPS3Key(s, "EXPORTER-Cuven-HTTP3-Authorization", nil)
 	if err != nil {
 		return "", err
 	}
@@ -43,15 +61,139 @@ func HTTPS3Authorization(key []byte, state tls.ConnectionState) (string, error) 
 	return "Bearer " + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
-// NewHTTPS3Codec binds the relay key to one CONNECT-UDP request so its v2
-// envelopes cannot be reused on another stream or on the raw UDP relay.
+// EarlyNonceSize is the size of the single-use nonce in an early CONNECT-UDP authorization.
+const EarlyNonceSize = 16
+
+const earlyAuthorizationSize = EarlyNonceSize + sha256.Size
+
+var errEarlyAuthorization = errors.New("Cuven CONNECT-UDP early authorization is invalid")
+
+// HTTPS3EarlyAuthorization returns the bearer value for a CONNECT-UDP request sent as 0-RTT data (DESIGN19
+// REL-1b 快速恢复连接), where no TLS exporter exists yet: the nonce and an HMAC under a key derived from the relay
+// key over the nonce and the request's Cuven-Client value. It authenticates the request but does not bind it to the
+// TLS session, and protects nothing against replay by itself: the relay accepts 0-RTT only on a ticket used for early
+// data once and within 10 minutes, and each nonce once (its freshness cache), before it starts the session with the
+// early codec (NewHTTPS3EarlyCodec). Once the handshake completes, both sides move to the exporter-bound codec
+// (Codec.Upgrade), which binds the session to the TLS session. 0-RTT data has no forward secrecy (its keys come from
+// the resumption secret). The nonce must be fresh random bytes for every request.
+func HTTPS3EarlyAuthorization(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) (string, error) {
+	tag, err := earlyTag(key, nonce, clientHeader)
+	if err != nil {
+		return "", err
+	}
+	value := make([]byte, 0, earlyAuthorizationSize)
+	value = append(append(value, nonce[:]...), tag...)
+	return "Bearer " + base64.RawURLEncoding.EncodeToString(value), nil
+}
+
+// IsHTTPS3EarlyAuthorization reports whether a bearer value has the early form's length (48 bytes; the 1-RTT form
+// has 32). It checks nothing else.
+func IsHTTPS3EarlyAuthorization(value string) bool {
+	token, ok := strings.CutPrefix(value, "Bearer ")
+	return ok && len(token) == base64.RawURLEncoding.EncodedLen(earlyAuthorizationSize)
+}
+
+// VerifyHTTPS3EarlyAuthorization checks an early bearer value for the request's Cuven-Client value and returns its
+// nonce, which the caller must then accept only once.
+func VerifyHTTPS3EarlyAuthorization(key []byte, value, clientHeader string) ([EarlyNonceSize]byte, error) {
+	var nonce [EarlyNonceSize]byte
+	token, ok := strings.CutPrefix(value, "Bearer ")
+	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(earlyAuthorizationSize) {
+		return nonce, errEarlyAuthorization
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != earlyAuthorizationSize {
+		return nonce, errEarlyAuthorization
+	}
+	copy(nonce[:], raw)
+	tag, err := earlyTag(key, nonce, clientHeader)
+	if err != nil {
+		return nonce, err
+	}
+	if !hmac.Equal(tag, raw[EarlyNonceSize:]) {
+		return [EarlyNonceSize]byte{}, errEarlyAuthorization
+	}
+	return nonce, nil
+}
+
+// NewHTTPS3EarlyCodec is NewHTTPS3CodecSession for a CONNECT-UDP request sent as 0-RTT data with
+// HTTPS3EarlyAuthorization: its key comes from the relay key, the request's single-use nonce and the stream, not
+// from a TLS exporter (none exists before the handshake), so envelopes, the probe first, can travel in the same
+// flight. The relay derives it only after accepting the nonce once, so a replayed flight gets nothing new.
+func NewHTTPS3EarlyCodec(key []byte, nonce [EarlyNonceSize]byte, streamID quic.StreamID) (*Codec, error) {
+	if err := validateKey(key); err != nil {
+		return nil, err
+	}
+	salt := make([]byte, 0, EarlyNonceSize+8)
+	salt = binary.BigEndian.AppendUint64(append(salt, nonce[:]...), uint64(streamID))
+	derived, err := hkdf.Key(sha256.New, key, salt, "cuven/wireguard-envelope/https3-early", KeySize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(derived)
+	c, err := NewCodecVersion(derived, Version3)
+	if err != nil {
+		return nil, err
+	}
+	c.upgrade = &codecUpgrade{}
+	return c, nil
+}
+
+// Upgrade moves an early codec (NewHTTPS3EarlyCodec) to session, the exporter-bound codec of the same request
+// (NewHTTPS3CodecSession), once the TLS handshake has completed: from then on it seals with session, and opens with
+// session first. An envelope under the early key is still opened in a direction until the peer's first envelope
+// under session arrives (the peer may not have upgraded yet; the probe sent as 0-RTT data may be read late), and
+// refused after it, so the session's envelopes are bound to the TLS session for the rest of its life. It applies
+// to every copy of c (WithSizePolicy), each sealing with its own size policy. It is called once; a later call is
+// ignored. An envelope under the early key is refused in any case once earlyKeyGrace has passed since the upgrade.
+func (c *Codec) Upgrade(session *Codec) error {
+	if c.upgrade == nil || session == nil || session.upgrade != nil {
+		return errors.New("cuventransport: Upgrade needs an early codec and a session codec")
+	}
+	n := *session
+	n.now = c.now
+	c.upgrade.set(&n) // each copy seals with its own size policy (Codec.upgraded)
+	return nil
+}
+
+// Upgraded reports whether an early codec has been upgraded (always false for any other codec).
+func (c *Codec) Upgraded() bool { return c.upgraded() != nil }
+
+func earlyTag(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) ([]byte, error) {
+	if err := validateKey(key); err != nil {
+		return nil, err
+	}
+	derived, err := hkdf.Key(sha256.New, key, nil, "cuven/https3-early-authorization", KeySize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(derived)
+	mac := hmac.New(sha256.New, derived)
+	mac.Write([]byte("cuven/connect-udp-early"))
+	mac.Write(nonce[:])
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(clientHeader)))
+	mac.Write(length[:])
+	mac.Write([]byte(clientHeader))
+	return mac.Sum(nil), nil
+}
+
+// NewHTTPS3Codec binds the relay key to one CONNECT-UDP request so its
+// version 3 envelopes cannot be reused on another stream or on the raw UDP
+// relay.
 func NewHTTPS3Codec(key []byte, state tls.ConnectionState, streamID quic.StreamID) (*Codec, error) {
+	return NewHTTPS3CodecSession(key, TLSSessionFromState(state), streamID)
+}
+
+// NewHTTPS3CodecSession is NewHTTPS3Codec for any TLS stack that fills a
+// TLSSession. A session without an exporter fails.
+func NewHTTPS3CodecSession(key []byte, s TLSSession, streamID quic.StreamID) (*Codec, error) {
 	if err := validateKey(key); err != nil {
 		return nil, err
 	}
 	var stream [8]byte
 	binary.BigEndian.PutUint64(stream[:], uint64(streamID))
-	material, err := exportHTTPS3Key(state, "EXPORTER-Cuven-HTTP3-WireGuard", stream[:])
+	material, err := exportHTTPS3Key(s, "EXPORTER-Cuven-HTTP3-WireGuard", stream[:])
 	if err != nil {
 		return nil, err
 	}
@@ -59,14 +201,36 @@ func NewHTTPS3Codec(key []byte, state tls.ConnectionState, streamID quic.StreamI
 	if err != nil {
 		return nil, err
 	}
-	return NewCodecVersion(derived, Version2)
+	defer clear(derived)
+	return NewCodecVersion(derived, Version3)
 }
 
-func exportHTTPS3Key(state tls.ConnectionState, label string, context []byte) ([]byte, error) {
-	if !state.HandshakeComplete || state.Version != tls.VersionTLS13 || state.NegotiatedProtocol != http3.NextProtoH3 {
-		return nil, errors.New("Cuven CONNECT-UDP requires an authenticated HTTP/3 TLS session")
+// TLSSessionFromQUIC returns the exporter view of a QUIC connection's TLS
+// session, with the exporter of whichever TLS stack ran the handshake
+// (crypto/tls or a persona driver, quic-go patch 7). Without one it has none
+// and every Cuven exporter use fails.
+func TLSSessionFromQUIC(s quic.ConnectionState) TLSSession {
+	session := TLSSessionFromState(s.TLS)
+	session.ExportKeyingMaterial = s.ExportKeyingMaterial
+	return session
+}
+
+var errHTTPS3Session = errors.New("Cuven CONNECT-UDP requires an authenticated HTTP/3 TLS session")
+
+func exportHTTPS3Key(s TLSSession, label string, context []byte) ([]byte, error) {
+	if !s.HandshakeComplete || s.Version != tls.VersionTLS13 || s.NegotiatedProtocol != http3.NextProtoH3 ||
+		s.ExportKeyingMaterial == nil {
+		return nil, errHTTPS3Session
 	}
-	return state.ExportKeyingMaterial(label, context, KeySize)
+	material, err := s.ExportKeyingMaterial(label, context, KeySize)
+	if err != nil {
+		return nil, err
+	}
+	if len(material) != KeySize {
+		clear(material)
+		return nil, errHTTPS3Session
+	}
+	return material, nil
 }
 
 // SendConnectUDP sends a context-zero HTTP Datagram. If path MTU is too small,

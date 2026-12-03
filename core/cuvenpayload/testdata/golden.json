@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "t": "wg",
+  "n": "home-relay",
+  "h": "203.0.113.10",
+  "p": 443,
+  "sni": "relay.example.com",
+  "pin": "6fb70382ae6e98f5483059e5cf5ef71f167016f420214327181a25689f16b872",
+  "k": "WpvLPoOv20kTt570VwAZ13kPOBYnlDIVbUZYwO4ASy4=",
+  "pk": "BmAkMV/wQBpsSkPpxpkV3vlOxd/4WQj60mUv9x7D2YA=",
+  "psk": "h6VOfPESg1gptD46qIHOS14U1yJYod9X9shA8euU6kk=",
+  "rk": "Pur2SBYxFg9SFWnp+oenaTqc1RJ6QBEorZLhWABfRqw=",
+  "a": ["10.66.66.2/32", "fd66:66::2/128"]
+}

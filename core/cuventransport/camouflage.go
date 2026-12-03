@@ -17,12 +17,15 @@ func paddingLimit(size int) int {
 	return min(v2PaddingMax, MaxDatagramSize-v2Overhead-size)
 }
 
-func randomPadding(size int) (int, error) {
+// randomPadding chooses a uniform padding length that keeps the envelope
+// within maxWire when the unpadded envelope fits.
+func randomPadding(size, maxWire int) (int, error) {
+	limit := max(0, min(paddingLimit(size), maxWire-v2Overhead-size))
 	var choice [2]byte
 	if _, err := rand.Read(choice[:]); err != nil {
 		return 0, err
 	}
-	return int(binary.BigEndian.Uint16(choice[:])) * (paddingLimit(size) + 1) / 65536, nil
+	return int(binary.BigEndian.Uint16(choice[:])) * (limit + 1) / 65536, nil
 }
 
 func (c *Codec) sealV2(direction Direction, kind Kind, payload []byte, padding int) ([]byte, error) {
@@ -50,6 +53,17 @@ func (c *Codec) openV2(direction Direction, dst []byte, packet []byte) (Kind, []
 		return 0, nil, errFrame
 	}
 	const nonceSize = chacha20poly1305.NonceSizeX
+	if cleartextSize := len(packet) - nonceSize - chacha20poly1305.Overhead; cap(dst)-len(dst) < cleartextSize {
+		// Decrypt padding into scratch space so the payload still lands in dst.
+		var scratch [MaxDatagramSize]byte
+		kind, payload, err := c.openV2(direction, scratch[:0], packet)
+		if err != nil {
+			return 0, nil, err
+		}
+		dst = append(dst, payload...)
+		clear(scratch[:cleartextSize])
+		return kind, dst, nil
+	}
 	output, err := c.keys[direction].Open(dst, packet[:nonceSize], packet[nonceSize:], nil)
 	if err != nil {
 		return 0, nil, errFrame

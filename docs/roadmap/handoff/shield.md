@@ -1,0 +1,140 @@
+# Handoff: shield track → app (D13-EXT, 隐私报告 UI) and lead (docs)
+
+Track **shield**, branch `claude/r16-shield`. Go API landed in `core/mobile/shield.go`; everything below is what the
+extension and the app need to wire 追踪器拦截 (DESIGN13 C3–C6) and its report. Nothing here changes the wire, the relay
+or the QR code.
+
+## 1. Extension wiring (D13-EXT, `ios/Tunnel/PacketTunnelProvider.swift`)
+
+| When | Call | Notes |
+|---|---|---|
+| `begin`, switch on | `MobileNewShield(configJSON)` | JSON below; keep the object for the whole session, like `Bypass` |
+| each engine creation, before `start…` | `engine.setShield(shield)` | the shield outlives engines |
+| `makeBypass` (例外网络 on) | `bypass.setShield(shield)` | a listed name is never exempt; the layer's resolver answers blocked names |
+| always while running | a reader loop `shield.readBatch()` → `packetFlow.writePackets` | mirrors `readFromBypass`; returns an error once closed |
+| provider message / 统计中转 | `shield.statsJSON()` into `TunnelStatsSnapshot.privacy` | counts and catalogue service ids only (D-09) |
+| provider message only | `shield.recentJSON()` | D-12 ring: ≤ 32 blocks, ≤ 10 min; never over the 统计中转 |
+| app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear, allowExperimental}` (shape below); higher `rev` wins; `allowExperimental` 放行s the experimental blocks (仿冒域名, 未列名追踪) for this connection, also in 高安全模式 |
+| `stopTunnel` | `engine.setShield(nil)`, `bypass.setShield(nil)`, `shield.close()` | wipes counters and session sets |
+
+Control JSON (≤ 128 KiB, ≤ 1024 `allowed` pairs and ≤ 1024 `session` entries; over a cap that list is dropped):
+
+```json
+{"rev":12,"pause":0,"allowed":[{"id":17,"name":"AppsFlyer"}],"session":[{"id":54,"name":"Mixpanel"}],"clear":false,"allowExperimental":false}
+```
+
+- `allowed`: the remembered 放行s as **(id, name) pairs**, the name exactly as `servicesJSON()` gave it when the user
+  allowed it. The extension honours a pair only while the catalogue it runs with names that id the same (also
+  re-checked when a module update swaps the catalogue); a mismatched or unknown pair keeps the service blocked. The
+  old bare-id form (`"allowed":[17]`) still parses for one release but **放行s nothing** (fail closed). Ignored in
+  高安全模式.
+- `session`: this connection's 放行s, as (id, name) pairs checked the same way (send these). Bare ids from this
+  shield's own report (`statsJSON`, `recentJSON`) are still accepted, but only until a catalogue is swapped in live.
+
+`configJSON`:
+
+```json
+{"mode":"standard|smart|strict","dnsInPlace":true,"cname":true,"sessionHosts":["relay host","DoH host","raw.githubusercontent.com"]}
+```
+
+- `mode`: `strict` = 高安全模式 (no pause, remembered 放行 ignored, only `session` 放行 applies).
+- `dnsInPlace`: only honoured in `standard` (v1 mechanism A: port-53 queries for listed names answered NODATA).
+- `cname`: ignored in `strict`. Set it where the in-place layer serves (标准).
+- `personalLookalike` (optional, default false): 「个人仿冒防护（实验性）」 on 实验性功能. Copy: 「记住 24 小时内访问过的网站
+  （只保留截短的散列），拦截看起来与它们一样的国际化域名。内存里的散列无法列出你访问过的网站，但可以用来核对一个猜测的网址。」
+- `sessionHosts`: ≤ 64; the relay host(s), the profile's DoH host, the module source and the speed-test host. They are
+  never blocked even if a catalogue update listed them.
+
+Default of the switch (D-11, accepted recommendation): ON; **off and labelled 实验 in profiles with 防止应用绕过 VPN off**
+until device gate G1 has run. 高安全模式: not locked (D-10 needs G1–G4, G9).
+
+## 2. Report JSON (`statsJSON`)
+
+```json
+{"v":1,"state":"on|paused|fault","strict":false,"version":1,"services":117,
+ "gates":{"tls":{"checked":0,"blocked":0,"allowed":0,"unchecked":0},"quic":{…},"http":{…},"dns":{…},"cname":{…}},
+ "categories":{"ads":0,"analytics":0,"attribution":0,"fingerprint":0,"cloaked":0},
+ "byService":[[17,3]],"uncheckedECH":0,"ownDNS":0,"pauseSeconds":0,"revision":0}
+```
+
+`recentJSON`: `[{"service":17,"gate":"tls","category":"attribution","agoSeconds":12}]`, newest first.
+
+Service names for ids: `shield.servicesJSON()` (the catalogue this shield judges with) or `MobileTrackerServicesJSON()`
+(the catalogue new shields start with: the active `tracker-core` module, else the built-in), each
+`[{"id":17,"name":"…","category":"attribution","verified":true}]`.
+
+## 3. 隐私报告 UI (Chinese copy, DESIGN13 §3.6 and §10)
+
+- 监控 card 「隐私报告」: total blocked this connection (sum of `gates.*.blocked`), the category line
+  (广告 / 统计分析 / 归因 / 指纹与数据平台 / 伪装), button 「暂停 10 分钟」 (hidden when `strict`).
+- Tap → list of services (from `byService`) with 「放行」 (control `allowed`; in 高安全模式 `session`, copy 「仅本次连接」).
+- Lines: 「未核对」 = Σ `unchecked`; coverage per layer = checked ÷ (checked + unchecked);
+  「疑似 ECH 隐藏」 = `uncheckedECH`.
+- States: 未连接, 已关闭, 「本次连接尚未拦截」 (zero), 「已暂停（剩余 N 秒）」, 「出现故障，已全部放行」 (`fault`).
+- ⓘ limits text: 「次数是被重置的连接和被拒绝的查询的次数：应用重试会多计，系统缓存会少计；它不是“被阻止的追踪器数量”，零次也不代表没有追踪。」
+- 设置 › 隐私与流量: one `PanelToggleRow` 「追踪器拦截」 (staged VPN edit through the SaveBar; pause and 放行 apply live).
+
+## 3a. Evidence tiers and the README numbers (lead)
+
+- Only **verified** services (the Tracker Lab found every name on a pinned source) block. **Documented** services are
+  counted only: `gates.*.observed`, shown as 「疑似追踪（未核实）」, never blocked, never exempt.
+- Built-in tracker-core v1 after tlab batches 1–5: **46 verified services (84 names) block; 75 documented services and
+  the documented names of verified services (299 names) are counted only**; 121 never-block names in `allow.txt` plus a compiled floor of 21; 10 cloak targets: the 3 of Adobe (verified) block
+  CNAME cloaking into them, the other 7 belong to documented services and only count. `trackerdata.Catalog.TierCounts()` gives the numbers for any version.
+- tracker-core's must-block module cases on the built-in: **3 block** (google-analytics.com, api.mixpanel.com,
+  api2.amplitude.com probes) and **10 are counted** (「疑似追踪（未核实），只计数」); pinned in
+  `TestTrackerCaseOutputsFollowTiers`.
+- A counted-only name (a documented service's suffix, a verified service's documented name) inside a verified zone
+  is refused, in `trackerdata.Load` and by an update against the built-in's verified zones: it would make that subtree
+  count-only.
+- Built-in ids are append-only and a built-in service's name is frozen: an update that reuses a built-in id for another
+  name, moves a built-in verified zone to another id, or gives a verified suffix inside one to another id is refused.
+  An update's own new ids are not protected across updates, so **放行 is bound to (id, name) on the app side**: store
+  both, and drop a remembered 放行 whose id now names another service (`shield.servicesJSON()` or
+  `MobileTrackerServicesJSON()`: `[{"id","name","category","verified"}]`).
+- No consent, GDPR, purchase-verification or SDK-config host is listed.
+- Evidence rule: a source naming `*.zone` (the vendor's own documentation of its SDK's collection domain) verifies the
+  zone and every name inside it.
+- 隐私报告 copy for observed: 「疑似追踪（未核实）N 次：名单内、但证据尚未经实验室核实的地址，只计数，不拦截。」
+
+## 4. Experimental rows (实验性功能), all off by default
+
+| Row | Go | Copy |
+|---|---|---|
+| 个人仿冒防护 | `personalLookalike` in `NewShield` | above |
+| 拦截高置信度未列名追踪 | lands when the tracker.cvnn scorer (tlab/shape) lands; never in 高安全模式 | 「模型打分并有流量特征佐证时，从同一名称的下一次连接起拦截；每个名称会有一次上报通过。」 |
+| 仿冒域名防护 | lands with N4's brand list | 「用 Unicode 标准的易混淆字符表比对国际化域名与银行、支付、政府及常用服务的名称。」 |
+
+`ownDNS` (应用自带加密 DNS) stays 0 until C8's steering (dns track's Steerer) is armed; then it counts refused port-853
+flows only. The shield never refuses by name (`Steerer.RefuseListed` is not called) until tracker-core carries the
+DoH/HTTPDNS lists of DESIGN13 §3.8 (resolvers.txt, httpdns.txt).
+
+Report: `categories.lookalike` (仿冒域名 N 次, never the brand), `categories.suspect`, and `suspect` (疑似未列名追踪, a count).
+
+## 5. Not run here (device gates)
+
+G1 (blocked answer and iOS retry outside the tunnel), G3 (apps fail fast on RST/ICMP), G4 (memory with every EXP
+on), G7 (control over the 统计中转), G8 (owner's sign-in, payment and Chinese apps with the list), G14 (log silence).
+The QUIC detail text stays 实验性 until the device unchecked share is measured.
+
+## 6. DESIGN18 §2.2: the fully-encrypted-traffic cell (`core/internal/fieldlab/fet`, build tag `fieldlab`)
+
+「依据公开论文实现的规则，不代表实际审查系统」. Algorithm 1 of Wu et al., USENIX Security 2023 (§4), written from the paper's
+text: Ex1 popcount ≤ 3.4 or ≥ 4.6 bits/byte (§4.1), Ex2 first six printable, Ex3 more than half printable, Ex4 more
+than 20 contiguous printable (§4.2, printable = 0x20–0x7e), Ex5 TLS `[\x16-\x17]\x03[\x00-\x09]` and `GET␣ PUT␣ POST␣
+HEAD␣` in any case (§4.3); TCP only (§4.4); flagged connections blocked with p = 0.263 (§6.3, a parameter).
+
+For **shape's runner** (input): one JSON Line per lab connection, the client's first data packet only:
+
+```json
+{"protocol":"solomon","mode":"tcp-carrier","transport":"tcp","payload":"<hex>"}
+```
+
+`transport` is `tcp` or `udp`; no other field is accepted (no address, port, name or time). Lab-generated
+connections between lab processes only. Then `go run -tags fieldlab ./internal/fieldlab/fet/cmd/fetreport [-json] <
+samples.jsonl` prints per protocol and mode: n, the flagged share with a Wilson 95 % interval, flagged × p, for UDP
+rows the share flagged if the rule applied to UDP (Appendix A), and the exemption that saved the rest (first holding in
+the paper's order; the paper cannot tell the censor's order). Flagged × p is **not** a predicted blocking rate, and
+every output says so: p's own uncertainty is not in the interval, the paper saw blocking only for servers in certain
+data-center ranges (§6), and the 120–180 s blocking of the same client, server and port after a block (§4.4) is not
+modelled. Keys are matched exactly and one object per line; anything else on a line is refused.
