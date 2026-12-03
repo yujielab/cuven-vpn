@@ -38,9 +38,12 @@ type Options struct {
 	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
 	SessionCache utls.ClientSessionCache // nil: no resumption
 	// Persona is the persona (the fingerprint module), validated again at
-	// each handshake; nil uses the built-in, whose TCP hello is uTLS's
-	// HelloChrome_133.
+	// each handshake; nil uses the active one (UsePersona), by default the
+	// built-in, whose TCP hello is uTLS's HelloChrome_133.
 	Persona *persona.Spec
+	// ClientRandom, if set, chooses client_random (the Mirage token, X4).
+	// Old relays ignore the random's content, so it changes nothing for them.
+	ClientRandom ClientRandomFunc
 }
 
 // Client runs a TLS 1.3 handshake on conn with the persona's TCP ClientHello
@@ -51,7 +54,7 @@ func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) 
 	p := o.Persona
 	if p == nil {
 		var err error
-		if p, err = builtinPersona(); err != nil {
+		if p, err = Persona(); err != nil {
 			conn.Close()
 			return nil, errSpec
 		}
@@ -94,6 +97,12 @@ func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) 
 	if err := client.ApplyPreset(spec); err != nil {
 		client.Close()
 		return nil, errSpec
+	}
+	if o.ClientRandom != nil {
+		if err := applyClientRandom(client, o.ClientRandom); err != nil {
+			client.Close()
+			return nil, errClientRandom
+		}
 	}
 	if err := client.HandshakeContext(ctx); err != nil {
 		client.Close()

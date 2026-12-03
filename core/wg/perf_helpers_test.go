@@ -640,6 +640,22 @@ type perfPath struct {
 	// carriers, when set, is Config.Carriers instead of [carrier]; the
 	// tunnel must still start on carrier.
 	carriers []Carrier
+	// udpPath, when set with impaired, relays the UDP between front and the
+	// relay (or the WireGuard server) instead of perfForward: the controller
+	// lab's advlab/emulate path (wg/cc_lab_test.go).
+	udpPath func(t *testing.T, front *net.UDPConn, relay netip.AddrPort)
+	// relayOptions, when set, adjusts the HTTPS relay's options (the
+	// controller lab's relay-side controller).
+	relayOptions func(*cuventransport.HTTPS3Options)
+}
+
+// forward starts the impaired UDP path from front to relay.
+func (p perfPath) forward(t *testing.T, env *perfEnv, front *net.UDPConn, relay netip.AddrPort) {
+	if p.udpPath != nil {
+		p.udpPath(t, front, relay)
+		return
+	}
+	env.fwd = perfForward(t, front, relay, p.up, p.down)
 }
 
 func (p perfPath) carrierList() []Carrier {
@@ -735,7 +751,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		endpoint := env.server.addr
 		if p.impaired {
 			front := listenUDP()
-			env.fwd = perfForward(t, front, endpoint, p.up, p.down)
+			p.forward(t, env, front, endpoint)
 			endpoint = front.LocalAddr().(*net.UDPAddr).AddrPort()
 		}
 		started := time.Now()
@@ -763,7 +779,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		endpoint = relayUDP.LocalAddr().(*net.UDPAddr).AddrPort()
 		if p.impaired {
 			front := listenUDP()
-			env.fwd = perfForward(t, front, endpoint, p.up, p.down)
+			p.forward(t, env, front, endpoint)
 			endpoint = front.LocalAddr().(*net.UDPAddr).AddrPort()
 		}
 		perfRole("relay", func() {
@@ -781,7 +797,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 				t.Fatal(err)
 			}
 			frontUDP, frontTCP := itestListenPair(t)
-			env.fwd = perfForward(t, frontUDP, relayUDP.LocalAddr().(*net.UDPAddr).AddrPort(), p.up, p.down)
+			p.forward(t, env, frontUDP, relayUDP.LocalAddr().(*net.UDPAddr).AddrPort())
 			tcpUp, tcpDown := p.tcpImpairs()
 			env.proxy = perfProxy(t, frontTCP, relayTCP.Addr().String(), tcpUp, tcpDown)
 			endpoint = frontTCP.Addr().(*net.TCPAddr).AddrPort()
@@ -789,10 +805,13 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 			relayUDP, relayTCP = itestListenPair(t)
 			endpoint = relayTCP.Addr().(*net.TCPAddr).AddrPort()
 		}
+		opts := cuventransport.HTTPS3Options{MaxCoverLevel: 2, H2liteRelay: os.Getenv("CUVEN_H2LITE_RELAY") == "1"}
+		if p.relayOptions != nil {
+			p.relayOptions(&opts)
+		}
 		perfRole("relay", func() {
 			go func() {
-				done <- cuventransport.ServeHTTPSRelay(ctx, relayUDP, relayTCP, serverTLS, serverTLS, relayCfg,
-					cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+				done <- cuventransport.ServeHTTPSRelay(ctx, relayUDP, relayTCP, serverTLS, serverTLS, relayCfg, opts)
 			}()
 		})
 	}

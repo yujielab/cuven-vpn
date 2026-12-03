@@ -28,6 +28,8 @@ final class SpeedTestModel {
     /// Called with the relay segment's download when a test ends with that segment finished
     /// (对比测试 records it); never for a stopped or failed segment.
     @ObservationIgnored var onRelayFinished: ((Double) -> Void)?
+    /// Called when a test with a relay segment starts (对比测试 notes the carrier reading before it).
+    @ObservationIgnored var onRelayStarted: (() -> Void)?
 
     init(network: SpeedTestNetwork, plan: SpeedTestPlan = .standard, publishInterval: TimeInterval = 0.05) {
         self.network = network
@@ -61,6 +63,7 @@ final class SpeedTestModel {
         self.runner = runner
         self.relayRunner = relayRunner
         assign(recorder.snapshot)
+        if relay != nil { onRelayStarted?() }
         // Off the main actor: the runner's work never waits for the UI.
         runTask = Task.detached { [weak self] in
             if let relayRunner {

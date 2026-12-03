@@ -98,3 +98,26 @@ func TestInitialLayoutInvalidIsIgnored(t *testing.T) {
 		}
 	}
 }
+
+// TestInitialPacketNumber: the client's first Initial carries the configured
+// packet number, and the connection works.
+func TestInitialPacketNumber(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn, rec := dial(t, server, &quic.Config{EnableDatagrams: true, InitialPacketNumber: 1})
+	exchange(t, conn, 4<<10, 1, 100)
+	if pn := initialPacketNumber(t, rec.raw()[0]); pn != 1 {
+		t.Fatalf("first packet number %d", pn)
+	}
+	if _, err := quic.DialAddr(t.Context(), "127.0.0.1:1", nil, &quic.Config{InitialPacketNumber: 17}); err == nil {
+		t.Fatal("packet number 17 accepted")
+	}
+}
+
+func initialPacketNumber(t *testing.T, d []byte) uint64 {
+	t.Helper()
+	p, err := openClientInitial(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.number
+}

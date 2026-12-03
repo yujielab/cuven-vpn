@@ -910,7 +910,7 @@ func TestServeHTTPSDecoyAdvertisesHTTP3(t *testing.T) {
 		}
 		body, _ := io.ReadAll(response.Body)
 		response.Body.Close()
-		if got := response.Header.Get("Alt-Svc"); got != `h3=":8443"; ma=86400` {
+		if got := response.Header.Get("Alt-Svc"); got != `h3=":8443"; ma=2592000` { // the server persona (persona.go)
 			t.Fatalf("Alt-Svc = %q", got)
 		}
 		wantStatus, wantBody := http.StatusNotFound, ""

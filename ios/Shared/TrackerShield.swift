@@ -22,23 +22,72 @@ extension TunnelConfiguration {
 }
 
 /// The user's remembered 放行 (the switch is `VPNProfile.trackerBlocking`).
+///
+/// Each entry keeps the service's name with its id. A tracker-core update may give an id to another
+/// service (the core keeps ids append-only only against the built-in catalogue), so the app sends
+/// the pairs (`PrivacyControl.allowed`) and the shield lets a service through only when the
+/// catalogue it judges with names it the same (shield track). `reconciled(names:)` keeps the app's
+/// own list in step for 隐私报告; it is not what enforces the pinning. Once the extension wiring
+/// lands, a remembered 放行 whose id names another service will drop there. An entry without a name
+/// (no build wrote bare ids) is dropped: the user taps 放行 again.
 struct TrackerSettings: Codable, Equatable, Sendable {
     static let maxAllowed = 256
-    static let maxEncodedBytes = 4096
+    /// The longest name kept, in UTF-8 bytes (catalogue names are short).
+    static let maxNameBytes = 64
+    static let maxEncodedBytes = 32 << 10
+
+    /// One remembered service: its catalogue id and the name it had when the user let it through.
+    struct Allowed: Codable, Equatable, Hashable, Sendable {
+        var id: Int
+        var name: String
+    }
 
     /// Higher wins at the extension; the app bumps it on every change.
     var revision: Int64
-    /// Services the user lets through (catalogue ids), remembered across connections. 高安全模式
-    /// ignores them.
-    var allowed: [Int]
+    /// Services the user lets through, remembered across connections. 高安全模式 ignores them.
+    var allowed: [Allowed]
 
-    init(revision: Int64 = 0, allowed: [Int] = []) {
+    init(revision: Int64 = 0, allowed: [Allowed] = []) {
         self.revision = revision
         self.allowed = Self.normalized(allowed)
     }
 
+    /// The remembered ids, for the 隐私报告 list.
+    var allowedIDs: [Int] { allowed.map(\.id) }
+
+    /// Positive ids with a name, one entry per id (the first), names cut to `maxNameBytes`, sorted by
+    /// id, at most `maxAllowed`.
+    static func normalized(_ entries: [Allowed]) -> [Allowed] {
+        var seen = Set<Int>()
+        let kept = entries.compactMap { entry -> Allowed? in
+            let name = clipped(entry.name)
+            guard entry.id > 0, !name.isEmpty, seen.insert(entry.id).inserted else { return nil }
+            return Allowed(id: entry.id, name: name)
+        }
+        return Array(kept.sorted { $0.id < $1.id }.prefix(maxAllowed))
+    }
+
     static func normalized(_ ids: [Int]) -> [Int] {
         Array(Set(ids.filter { $0 > 0 }).sorted().prefix(maxAllowed))
+    }
+
+    private static func clipped(_ name: String) -> String {
+        var result = ""
+        for character in name {
+            guard result.utf8.count + String(character).utf8.count <= maxNameBytes else { break }
+            result.append(character)
+        }
+        return result
+    }
+
+    /// The app's list after its catalogue changed: `names` gives a service's name in the app's
+    /// catalogue, nil for an id it does not have. An entry stays only if its id still names the same
+    /// service. The revision goes up when anything changed. For the 隐私报告 list only: the shield
+    /// checks the pairs against its own catalogue.
+    func reconciled(names: (Int) -> String?) -> TrackerSettings {
+        let kept = allowed.filter { entry in names(entry.id).map(Self.clipped) == entry.name }
+        guard kept != allowed else { return self }
+        return TrackerSettings(revision: revision + 1, allowed: kept)
     }
 
     var encoded: Data? {
@@ -63,8 +112,9 @@ struct PrivacyControl: Codable, Equatable, Sendable {
     var rev: Int64
     /// Seconds to pause blocking (≤ 600); 0 resumes. 高安全模式 ignores it.
     var pause: Int
-    /// Remembered services to let through.
-    var allowed: [Int]
+    /// Remembered services to let through, with the name each had when the user let it through; the
+    /// shield lets one through only while its catalogue names that id the same.
+    var allowed: [TrackerSettings.Allowed]
     /// Services let through for this connection only.
     var session: [Int]
     /// Reset the counters and the ring.

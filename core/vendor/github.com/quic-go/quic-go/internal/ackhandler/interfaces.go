@@ -1,6 +1,8 @@
 package ackhandler
 
 import (
+	"time"
+
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/wire"
@@ -36,4 +38,16 @@ type SentPacketHandler interface {
 	OnLossDetectionTimeout(now monotime.Time) error
 
 	MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount)
+	// Cuven: SetCarefulResume arms patch 12 on the congestion controller, if
+	// it supports careful resume (NewReno; not BBR).
+	SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration)
+	// Cuven: CanSendBypass reports whether patch 15 may send a packet
+	// outside the congestion window: only while fewer than
+	// MaxOutstandingSentPackets are tracked, so the bypass never drives the
+	// handler to SendNone (no ACKs, no PTO probes), and not once feedback has
+	// stopped: after a PTO until an ACK arrives, or while the oldest
+	// outstanding packet is a PTO old with nothing acknowledged since.
+	CanSendBypass(now monotime.Time) bool
+	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
+	FeedbackStopped(now monotime.Time) bool
 }

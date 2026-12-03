@@ -13,11 +13,13 @@ import (
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 )
 
-// Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace). The cases judge the model file, so
-// they run the bare network at the true sizes (shaping.Simulator.TargetSize, as the trainer evaluates it). In the
-// tunnel shaping.Neural asks the same network at the default bucket draw and never goes below that draw (the interim
-// floor, identical for every version), which adds padding: on these traces about 29 % of the unpadded bytes against
-// the bare network's 18-20 %. The overhead case judges the bare network (a published case may hold it to 25 %) and
+// Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace). The cases judge the package's file:
+// a version 1 network, run bare at the true sizes (shaping.Simulator.TargetSize, as the trainer evaluates it), or a
+// version 2 package's channel tables. The connection (StartWireGuard shaping 1, shaping.Provable) uses only channel
+// tables: a v2 package's, else the built-in ones; a v1 network is checked and listed but no longer runs. Where
+// shaping.Neural ran a v1 network in the tunnel it asked it at the default bucket draw and never went below that draw
+// (the interim floor), which added padding: on these traces about 29 % of the unpadded bytes against the bare
+// network's 18-20 %. The overhead case judges the bare network (a published case may hold it to 25 %) and
 // also reports the upstream padding the tunnel actually adds, so the figure shown is not mistaken for the cost.
 //   - "bounds": every size lies within the envelope's [minWire, maxWire];
 //   - "deterministic": a second run with the same seed chooses the same sizes;
@@ -443,8 +445,10 @@ func shaperDefinition() *definition {
 			Expect: expect, Trace: &TraceCase{Seed: seed, Envelopes: envelopes, Limit: limit}}
 	}
 	return &definition{
-		id: Shaper, title: "神经网络流量整形模型", kind: KindModel, builtinVersion: 1,
-		notes: "实验性：先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否在此基础上加大，报文不会小于默认填充；不改变时序和包数，效果未经验证。",
+		id: Shaper, title: "报文大小整形表", kind: KindModel, builtinVersion: 1,
+		// The connection uses only a version 2 package's channel tables (shaping.NewProvable); a version 1 package's
+		// network is still checked and listed, and the built-in tables run while it is active.
+		notes: "实验性：先按默认桶填充选出每个报文的大小，再按一张预先算好的随机表决定是否在此基础上加长，报文不会小于默认填充；选择不读取报文的真实长度。不改变时序和包数。整形表随应用内置；版本 1 的神经网络模型仍会检查和列出，但连接不再使用它。在合成负载上，按大小猜中真实长度的最佳命中率为 0.463，未达到 0.43 的目标；对真实流量识别系统的效果未经验证。",
 		files: []string{"model.json"},
 		// BoundsVersion 2 (DESIGN12 U1, N8): the provable channel's tables replace the v1 network; apps before
 		// minCore 2 keep the v1 package. A selector network (selector.cvnn) joins as an optional file when it ships.

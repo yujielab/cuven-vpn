@@ -23,7 +23,7 @@ const streamDatagramQueueLen = 1024
 type stateTrackingStream struct {
 	*quic.Stream
 
-	sendDatagram func([]byte) error
+	sendDatagram func(b []byte, bypass bool) error
 	hasData      chan struct{}
 	queue        [][]byte // TODO: use a ring buffer
 
@@ -41,7 +41,7 @@ type streamClearer interface {
 	clearStream(quic.StreamID)
 }
 
-func newStateTrackingStream(s *quic.Stream, clearer streamClearer, sendDatagram func([]byte) error) *stateTrackingStream {
+func newStateTrackingStream(s *quic.Stream, clearer streamClearer, sendDatagram func(b []byte, bypass bool) error) *stateTrackingStream {
 	t := &stateTrackingStream{
 		Stream:       s,
 		clearer:      clearer,
@@ -126,7 +126,15 @@ func (s *stateTrackingStream) SendDatagram(b []byte) error {
 	if err := context.Cause(s.Context()); err != nil {
 		return err
 	}
-	return s.sendDatagram(b)
+	return s.sendDatagram(b, false)
+}
+
+// Cuven: SendDatagramBypass is SendDatagram through quic.Conn.SendDatagramBypass (patch 15).
+func (s *stateTrackingStream) SendDatagramBypass(b []byte) error {
+	if err := context.Cause(s.Context()); err != nil {
+		return err
+	}
+	return s.sendDatagram(b, true)
 }
 
 func (s *stateTrackingStream) signalHasDatagram() {

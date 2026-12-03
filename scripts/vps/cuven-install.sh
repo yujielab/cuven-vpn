@@ -216,6 +216,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -233,6 +234,8 @@ load_settings() {
         r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
+        quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
         case $key in
@@ -251,6 +254,8 @@ load_settings() {
         r2_host) S_R2_HOST=$value ;;
         pq_psk) S_PQ_PSK=$value ;;
         no_server_persona) S_NO_PERSONA=$value ;;
+        quic_cc) S_QUIC_CC=$value ;;
+        tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -378,6 +383,14 @@ Options:
                     of NewReno (lower queueing delay under random loss, but
                     slower on clean paths and under rate limits)
   --no-quic-bbr     switch the relay back to NewReno (the default)
+  --quic-cc CC      experimental: the relay's HTTP/3 congestion control for
+                    sessions that ask for none: newreno (the default), bbr1
+                    (the same as --quic-bbr) or bbr3 (needs a relay build
+                    whose BBRv3 passed its gate)
+  --tunnel-cc-allow LIST
+                    experimental: the downlink controllers clients may ask
+                    for per session: none, breaker, bbr3 or breaker,bbr3
+                    (default: the relay's own, breaker,bbr3)
   --decoy-dir PATH  serve this static website to anyone who is not a Cuven
                     client (copied to /etc/cuven/decoy); a real-looking site
                     makes probes of the relay see an ordinary web server
@@ -423,7 +436,7 @@ EOF
 
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
-OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0
+OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); until then --pq-psk is refused.
@@ -440,14 +453,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -466,6 +479,8 @@ parse_args() {
         --hop-prefix) OPT_HOP_PREFIX=${value,,} ;;
         --hop-ports) OPT_HOP_PORTS=$value ;;
         --r2-host) OPT_R2_HOST=${value,,} ;;
+        --quic-cc) OPT_QUIC_CC=${value,,} ;;
+        --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
         --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --server-persona | --no-server-persona | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
@@ -496,6 +511,15 @@ parse_args() {
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
     fi
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
+    if [[ -n $OPT_QUIC_CC ]]; then
+        ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
+        [[ $OPT_QUIC_CC =~ ^(newreno|bbr1|bbr3)$ ]] || usage_error "--quic-cc must be newreno, bbr1 or bbr3"
+    fi
+    if [[ -n $OPT_TUNNEL_CC_ALLOW ]]; then
+        [[ $OPT_TUNNEL_CC_ALLOW != bbr3,breaker ]] || OPT_TUNNEL_CC_ALLOW=breaker,bbr3
+        [[ $OPT_TUNNEL_CC_ALLOW =~ ^(none|breaker|bbr3|breaker,bbr3)$ ]] ||
+            usage_error "--tunnel-cc-allow must be none, breaker, bbr3 or breaker,bbr3"
+    fi
     [[ -z $OPT_HOST ]] || valid_ip "$OPT_HOST" ||
         usage_error "--host must be a numeric IPv4 or IPv6 address without brackets"
     [[ -z $OPT_PORT ]] || valid_port "$OPT_PORT" || usage_error "--port must be a number from 1 to 65535"
@@ -599,9 +623,18 @@ resolve_options() {
         NAME=${OPT_NAME:-home}
     fi
     VERSION=${OPT_VERSION:-$CUVEN_VERSION}
-    QUIC_BBR=$S_QUIC_BBR
-    ((OPT_QUIC_BBR == 0)) || QUIC_BBR=1
-    ((OPT_NO_QUIC_BBR == 0)) || QUIC_BBR=0
+    # quic_cc supersedes quic_bbr; settings written before it have only quic_bbr.
+    QUIC_CC=$S_QUIC_CC
+    if [[ -z $QUIC_CC ]]; then
+        QUIC_CC=newreno
+        ((S_QUIC_BBR == 0)) || QUIC_CC=bbr1
+    fi
+    ((OPT_QUIC_BBR == 0)) || QUIC_CC=bbr1
+    ((OPT_NO_QUIC_BBR == 0)) || QUIC_CC=newreno
+    [[ -z $OPT_QUIC_CC ]] || QUIC_CC=$OPT_QUIC_CC
+    QUIC_BBR=0
+    [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
+    TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -907,6 +940,7 @@ write_settings() {
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1254,8 +1288,25 @@ write_unit() {
     else
         arguments+=" -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem"
     fi
-    # --quic-bbr (experimental): BBR instead of NewReno for the HTTP/3 sends.
-    ((QUIC_BBR == 0)) || arguments+=" -bbr"
+    # --quic-cc (experimental, D17-E4): the relay-wide HTTP/3 controller. A build
+    # without -quic-cc still has -bbr for bbr1.
+    if [[ $QUIC_CC != newreno ]]; then
+        if relay_has_flag quic-cc; then
+            arguments+=" -quic-cc $QUIC_CC"
+        elif [[ $QUIC_CC == bbr1 ]]; then
+            arguments+=" -bbr"
+        else
+            warn "this relay build has no -quic-cc; --quic-cc $QUIC_CC takes effect after an update (NewReno until then)"
+        fi
+    fi
+    # --tunnel-cc-allow (experimental, D17-E4): the downlink controllers sessions may ask for.
+    if [[ -n $TUNNEL_CC_ALLOW ]]; then
+        if relay_has_flag tunnel-cc-allow; then
+            arguments+=" -tunnel-cc-allow $TUNNEL_CC_ALLOW"
+        else
+            warn "this relay build has no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update"
+        fi
+    fi
     # The decoy (R-06): a static site copied to $DECOY_DEST, or an origin.
     if ((DECOY_DIR)); then
         arguments+=" -decoy-dir /etc/cuven/decoy"
@@ -1309,6 +1360,7 @@ UMask=0077
 StateDirectory=cuven-relay
 StateDirectoryMode=0700
 LimitNOFILE=65536
+LimitCORE=0
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -1378,6 +1430,7 @@ User=root
 RuntimeMaxSec=20
 UMask=0077
 LimitNOFILE=64
+LimitCORE=0
 TasksMax=32
 MemoryMax=64M
 NoNewPrivileges=yes
@@ -1554,9 +1607,10 @@ main() {
     log ""
     log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
     log "Network tuning ($SYSCTL_FILE): $TUNING."
-    if ((QUIC_BBR)); then
-        log "QUIC congestion control: BBR (experimental; --no-quic-bbr returns to NewReno)."
+    if [[ $QUIC_CC != newreno ]]; then
+        log "QUIC congestion control: $QUIC_CC (experimental; --quic-cc newreno returns to NewReno)."
     fi
+    [[ -z $TUNNEL_CC_ALLOW ]] || log "Per-session downlink controllers clients may ask for: $TUNNEL_CC_ALLOW (experimental)."
     if ((DECOY_DIR)); then
         log "Decoy: the static site in /etc/cuven/decoy."
     elif [[ -n $DECOY_URL ]]; then

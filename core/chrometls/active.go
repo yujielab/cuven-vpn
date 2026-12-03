@@ -13,10 +13,19 @@ import (
 // (DESIGN14 P2) or as 实验性. While it is off, the HTTP/3 carrier, enrollment
 // and the speed test handshake exactly as before.
 var (
-	active  atomic.Pointer[persona.Spec]
-	quicOn  atomic.Bool
-	quicTLS = newSessionCache()
+	active atomic.Pointer[persona.Spec]
+	quicOn atomic.Bool
+	// stageB selects cuventls for the QUIC persona (off: uTLS).
+	stageB atomic.Bool
 )
+
+// SetQUICStageB makes the QUIC persona run on Cuven's own TLS stack
+// (cuventls, DESIGN14 P1 stage B) instead of uTLS. Builds without the
+// cuvenstageb tag (every shipping build until the W6 gate) do not contain
+// stage B: there it refuses the QUIC persona handshake (errQUICPersona),
+// never falling back to uTLS or stock. Experimental; off by
+// default; it only matters while the QUIC persona is on.
+func SetQUICStageB(on bool) { stageB.Store(on) }
 
 // UsePersona makes p the persona of every later handshake; nil restores the
 // built-in. p must be valid (it is validated again at each handshake).
@@ -59,8 +68,16 @@ func ActiveQUICConfig(base *quic.Config, pin []byte, o QUICOptions) (c *quic.Con
 	}
 	o.Pin = pin
 	o.Persona = p
-	if o.SessionCache == nil {
-		o.SessionCache = quicTLS
+	if o.SessionCache != nil {
+		o.SessionCache = scopedCache{inner: o.SessionCache, scope: pinScope(pin)}
+	}
+	if stageB.Load() {
+		o.StageB = true
+		if o.StageBCache != nil {
+			o.StageBCache = scopeStageBCache(o.StageBCache, pinScope(pin))
+		}
+	} else {
+		o.StageBCache = nil
 	}
 	c, err = QUICPersonaConfig(base, o)
 	if err != nil {

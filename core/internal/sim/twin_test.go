@@ -4,6 +4,7 @@ package sim
 
 import (
 	"context"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -54,12 +55,15 @@ func TestStackBulk(t *testing.T) {
 }
 
 // TestStackCalibration is F8 on the real stack: the cells that the real-time harness also ran
-// (pathclass/testdata/realtime-2026-12-02.jsonl), compared by their mean downstream loss and rate.
+// (pathclass/testdata/realtime-2026-12-02.jsonl), compared by their mean downstream loss and rate. By default it runs
+// one cell, policed-10mbit-64k, and holds its loss to the band path.go documents; CUVEN_SIM_CALIBRATE=1 runs all
+// five and prints them (the figures path.go quotes).
 func TestStackCalibration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("long")
+	all := os.Getenv("CUVEN_SIM_CALIBRATE") == "1"
+	want := map[string]bool{"policed-10mbit-64k": true}
+	if all {
+		want = map[string]bool{"clean": true, "udp-policed-2mbit": true, "policed-10mbit-64k": true, "bloat": true, "lossy-1pct": true}
 	}
-	want := map[string]bool{"clean": true, "udp-policed-2mbit": true, "policed-10mbit-64k": true, "bloat": true, "lossy-1pct": true}
 	for _, cell := range Cells() {
 		if !want[cell.Name] {
 			continue
@@ -74,7 +78,13 @@ func TestStackCalibration(t *testing.T) {
 			bytes += w.Window.Bytes
 		}
 		n := float64(len(ws) - 1)
+		loss := 100 * float64(missing) / float64(recv+missing)
 		t.Logf("%-20s down loss %.2f %%, %.2f Mbit/s, up/down packets %.2f, srtt %v",
-			cell.Name, 100*float64(missing)/float64(recv+missing), float64(bytes)*8/10e6/n, float64(sent)/float64(recv), ws[len(ws)-1].Window.SRTT)
+			cell.Name, loss, float64(bytes)*8/10e6/n, float64(sent)/float64(recv), ws[len(ws)-1].Window.SRTT)
+		// path.go: the Sim reads 1.36 % here, the real tunnel 1.16–1.29 %; a drift of more than 0.3 points means the
+		// documented calibration no longer holds.
+		if cell.Name == "policed-10mbit-64k" && (loss < 1.06 || loss > 1.66) {
+			t.Errorf("policed-10mbit-64k loses %.2f %%, outside the documented 1.36 ± 0.3 %%", loss)
+		}
 	}
 }

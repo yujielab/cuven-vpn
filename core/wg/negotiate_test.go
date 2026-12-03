@@ -2,6 +2,7 @@ package wg
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,5 +96,63 @@ func TestIntegrationDownstreamShaping(t *testing.T) {
 			}
 			itestOpenUntilEnd(t, client)
 		})
+	}
+}
+
+// TestIntegrationTunnelCC: Config.TunnelCC asks an HTTPS/3 relay for the downlink controller (E4); 自动 resolves
+// through CCChooser at the carrier connection; the TCP carrier never gets one; NewReno asks for nothing.
+func TestIntegrationTunnelCC(t *testing.T) {
+	cc := cuventransport.NegSetOf(cuventransport.NegTCC, cuventransport.NegBB3)
+	offer := cuventransport.Negotiation{Offer: cc}
+	var chosen atomic.Int32
+	for _, test := range []struct {
+		name    string
+		carrier Carrier
+		tunnel  TunnelCC
+		chooser func() TunnelCC
+		want    cuventransport.NegSet
+	}{
+		{"breaker", CarrierHTTPS3, TunnelCCBreaker, nil, cuventransport.NegSetOf(cuventransport.NegTCC)},
+		{"bbr3", CarrierHTTPS3, TunnelCCBBR3, nil, cuventransport.NegSetOf(cuventransport.NegBB3)},
+		{"newreno", CarrierHTTPS3, TunnelCCNewReno, nil, 0},
+		{"auto without chooser", CarrierHTTPS3, TunnelCCAuto, nil, 0},
+		{"auto choosing bbr3", CarrierHTTPS3, TunnelCCAuto, func() TunnelCC { chosen.Add(1); return TunnelCCBBR3 },
+			cuventransport.NegSetOf(cuventransport.NegBB3)},
+		{"tcp carrier", CarrierTCP, TunnelCCBBR3, nil, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
+			cfg := env.cfg
+			cfg.Carriers = []Carrier{test.carrier}
+			cfg.TunnelCC, cfg.CCChooser = test.tunnel, test.chooser
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			client := itestOpen(t, ctx, cfg, itestHealth())
+			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+			if got := client.RelayGranted() & cc; got != test.want {
+				t.Fatalf("granted %v, want %v", got, test.want)
+			}
+			itestOpenUntilEnd(t, client)
+		})
+	}
+	if chosen.Load() == 0 {
+		t.Fatal("自动 never asked its chooser")
+	}
+}
+
+func TestResolveTunnelCC(t *testing.T) {
+	for _, c := range []struct {
+		cfg  Config
+		want TunnelCC
+	}{
+		{Config{}, TunnelCCNewReno},
+		{Config{TunnelCC: TunnelCCBreaker}, TunnelCCBreaker},
+		{Config{TunnelCC: TunnelCCAuto, CCChooser: func() TunnelCC { return TunnelCCAuto }}, TunnelCCNewReno},
+		{Config{TunnelCC: TunnelCCAuto, CCChooser: func() TunnelCC { return 9 }}, TunnelCCNewReno},
+		{Config{TunnelCC: 9}, TunnelCCNewReno},
+	} {
+		if got := resolveTunnelCC(c.cfg); got != c.want {
+			t.Fatalf("%+v: %d, want %d", c.cfg.TunnelCC, got, c.want)
+		}
 	}
 }

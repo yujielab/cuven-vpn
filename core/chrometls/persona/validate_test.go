@@ -2,6 +2,7 @@ package persona
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,9 @@ func TestDecodeIsStrict(t *testing.T) {
 		"duplicate key": strings.Replace(string(good), `"grammar": 1,`, `"grammar": 1, "name": "x",`, 1),
 		"key case":      strings.Replace(string(good), `"tcp":`, `"TCP":`, 1),
 		"escaped key":   strings.Replace(string(good), `"tcp":`, `"\u0074cp":`, 1),
+		"short range":   strings.Replace(string(good), `"greaseLength": [0, 16]`, `"greaseLength": [16]`, 1),
+		"long range":    strings.Replace(string(good), `"fragments": [1, 1]`, `"fragments": [1, 1, 9]`, 1),
+		"null range":    strings.Replace(string(good), `"pings": [0, 0]`, `"pings": null`, 1),
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -90,6 +94,7 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 		"ALPS bad codepoint":       func(s *Spec) { ext(&s.TCP, ExtAppSettings).Codepoint = 0x1234 },
 		"ECH odd length":           func(s *Spec) { ext(&s.TCP, ExtECHGrease).Lengths = []uint16{145} },
 		"SHA-1 signatures":         func(s *Spec) { ext(&s.TCP, ExtSignatureAlgs).Algorithms = []uint16{0x0201} },
+		"SHA-1 offered on TCP":     func(s *Spec) { ext(&s.TCP, ExtSignatureAlgs).Algorithms = []uint16{0x0403, 0x0201} },
 		"psk not last":             func(s *Spec) { s.TCP.Extensions = append(s.TCP.Extensions, Extension{Type: ExtSCT}) },
 		"missing psk modes":        func(s *Spec) { remove(&s.TCP, ExtPSKModes) },
 		"missing key share":        func(s *Spec) { remove(&s.QUIC, ExtKeyShare) },
@@ -113,21 +118,32 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 			s.Transport.Order = append(s.Transport.Order, 0x3128)
 			s.Transport.Opaque = []Opaque{{ID: 0x3128, Value: strings.Repeat("00", 65)}}
 		},
-		"grease length 17":   func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
-		"DCID 4":             func(s *Spec) { s.Initial.DCIDLength = 4 },
-		"SCID 4":             func(s *Spec) { s.Initial.SCIDLength = 4 },
-		"initial 1100":       func(s *Spec) { s.Initial.PacketSize = 1100 },
-		"zero fragments":     func(s *Spec) { s.Initial.Fragments = [2]int{0, 1} },
-		"push enabled":       func(s *Spec) { s.H2.Settings = append(s.H2.Settings[:1:1], Setting{ID: 2, Value: 1}) },
-		"unknown setting":    func(s *Spec) { s.H2.Settings = append(s.H2.Settings, Setting{ID: 7, Value: 1}) },
-		"small h2 window":    func(s *Spec) { s.H2.Settings = []Setting{{ID: 4, Value: 1000}} },
-		"pseudo headers":     func(s *Spec) { s.H2.PseudoHeaderOrder = []string{":method", ":path", ":scheme", ":method"} },
-		"user agent newline": func(s *Spec) { s.UserAgent = "a\r\nX: y" },
-		"race delay":         func(s *Spec) { s.Carrier.RaceDelayMs = 10_000 },
-		"backoff":            func(s *Spec) { s.Carrier.BrokenBackoffSec = 1 },
-		"sizes not sorted":   func(s *Spec) { s.PacketSizes = []int{500, 400} },
-		"sizes too many":     func(s *Spec) { s.PacketSizes = []int{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200} },
-		"size too big":       func(s *Spec) { s.PacketSizes = []int{1500} },
+		"grease length 17":      func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
+		"DCID 4":                func(s *Spec) { s.Initial.DCIDLength = 4 },
+		"SCID 4":                func(s *Spec) { s.Initial.SCIDLength = 4 },
+		"initial 1100":          func(s *Spec) { s.Initial.PacketSize = 1100 },
+		"zero fragments":        func(s *Spec) { s.Initial.Fragments = [2]int{0, 1} },
+		"push enabled":          func(s *Spec) { s.H2.Settings = append(s.H2.Settings[:1:1], Setting{ID: 2, Value: 1}) },
+		"unknown setting":       func(s *Spec) { s.H2.Settings = append(s.H2.Settings, Setting{ID: 7, Value: 1}) },
+		"small h2 window":       func(s *Spec) { s.H2.Settings = []Setting{{ID: 4, Value: 1000}} },
+		"pseudo headers":        func(s *Spec) { s.H2.PseudoHeaderOrder = []string{":method", ":path", ":scheme", ":method"} },
+		"user agent newline":    func(s *Spec) { s.UserAgent = "a\r\nX: y" },
+		"race delay":            func(s *Spec) { s.Carrier.RaceDelayMs = 10_000 },
+		"backoff":               func(s *Spec) { s.Carrier.BrokenBackoffSec = 1 },
+		"sizes not sorted":      func(s *Spec) { s.PacketSizes = []int{500, 400} },
+		"sizes too many":        func(s *Spec) { s.PacketSizes = []int{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200} },
+		"size too big":          func(s *Spec) { s.PacketSizes = []int{1500} },
+		"omit initial_max_data": func(s *Spec) { s.Transport.Omit = []uint64{4} },
+		"omit listed":           func(s *Spec) { s.Transport.Omit = []uint64{14}; s.Transport.Order = append(s.Transport.Order, 14) },
+		"version info unlisted": func(s *Spec) { s.Transport.VersionInformation = true },
+		"udp payload 1500":      func(s *Spec) { s.Transport.Windows.MaxUDPPayloadSize = 1500 },
+		"opaque unknown codepoint": func(s *Spec) {
+			s.TCP.Extensions = append([]Extension{{Type: ExtOpaque, Codepoint: 0x1234, Data: ""}}, s.TCP.Extensions...)
+		},
+		"opaque extension too long": func(s *Spec) {
+			s.TCP.Extensions = append([]Extension{{Type: ExtOpaque, Codepoint: 0x12e0, Data: strings.Repeat("00", 17)}}, s.TCP.Extensions...)
+		},
+		"no ecdsa p256 signature": func(s *Spec) { ext(&s.TCP, ExtSignatureAlgs).Algorithms = []uint16{0x0804} },
 	} {
 		s, err := Builtin()
 		if err != nil {
@@ -148,6 +164,11 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 func FuzzParse(f *testing.F) {
 	f.Add(BuiltinJSON())
 	f.Add([]byte(`{"grammar":1}`))
+	f.Add([]byte(strings.Replace(string(BuiltinJSON()), `"fragments": [1, 1]`, `"fragments": [1, 1, 9]`, 1)))
+	f.Add([]byte(strings.Replace(string(BuiltinJSON()), `"greaseLength": [0, 16]`, `"greaseLength": [16]`, 1)))
+	if chromium, err := os.ReadFile("testdata/chromium-158-loopback.json"); err == nil {
+		f.Add(chromium)
+	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, err := Parse(data)
 		if err != nil {

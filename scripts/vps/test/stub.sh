@@ -83,6 +83,12 @@ systemctl)
     verb=${args[0]:-}
     units=("${args[@]:1}")
     case $verb in
+    show)
+        # show -p ControlGroup --value UNIT: the unit's cgroup while it runs.
+        if [[ ${args[1]:-} == -p && ${args[2]:-} == ControlGroup && ${args[3]:-} == --value ]]; then
+            [[ ! -e $state/active/${args[4]:-} ]] || printf '/system.slice/%s\n' "${args[4]}"
+        fi
+        ;;
     is-active)
         if [[ -e $state/active/${units[0]} ]]; then
             ((quiet)) || echo active
@@ -202,7 +208,7 @@ wg)
     ;;
 ip)
     case $* in
-    "-4 route show default") echo "default via 192.0.2.1 dev eth0 proto static" ;;
+    "-4 route show default" | "-o route show default") echo "default via 192.0.2.1 dev eth0 proto static" ;;
     "-6 route show default")
         [[ ${STUB_IPV6:-0} == 0 ]] || echo "default via fe80::1 dev eth0 proto ra metric 100"
         ;;
@@ -356,6 +362,10 @@ wg-quick)
         [[ ! -e $state/strip-fails ]] || exit 1
         cat "$CUVEN_TEST_ROOT/etc/wireguard/${2:?}.conf"
     fi
+    ;;
+sleep)
+    # cuvenctl perf's window: the counters move on to the values in $state/perf-after.
+    [[ ! -d $state/perf-after ]] || cp -R "$state/perf-after/." "$CUVEN_TEST_ROOT/"
     ;;
 timedatectl | apt-get | dnf | groupdel) ;;
 *)
