@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math/big"
 	"net/netip"
 	"os"
@@ -51,6 +52,11 @@ func generateCertificate(opts relayOptions, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if len(opts.certIPs) == 0 && len(opts.certDNSNames) == 0 {
+		// The installer always names the server's address; by hand, without a name, the certificate has an empty
+		// subject and no subjectAltName (RFC 5280 wants a critical SAN with an empty subject), a rare shape.
+		log.Print(noNamesWarning)
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
@@ -76,6 +82,11 @@ func generateCertificate(opts relayOptions, w io.Writer) error {
 	_, err = fmt.Fprintln(w, certificatePin(der))
 	return err
 }
+
+// noNamesWarning is logged by -generate-cert without -cert-ip or -cert-dns.
+const noNamesWarning = "warning: -generate-cert without -cert-ip or -cert-dns makes a certificate with an empty " +
+	"subject and no subjectAltName, which is rare among real servers; pass the server's address with -cert-ip " +
+	"(the installer does)"
 
 func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certificate, error) {
 	serial, err := randomSerial()

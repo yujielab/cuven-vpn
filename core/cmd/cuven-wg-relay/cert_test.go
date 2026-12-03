@@ -85,6 +85,11 @@ func TestGenerateCertificate(t *testing.T) {
 	if certificate.SerialNumber.Sign() <= 0 || certificate.SerialNumber.BitLen() > 128 {
 		t.Fatalf("serial number %v is not a positive 128-bit number", certificate.SerialNumber)
 	}
+	// A second certificate gets another serial: they are random, not fixed.
+	second, _, _ := generateFiles(t, "-cert-ip", "203.0.113.10")
+	if readCertificate(t, second).SerialNumber.Cmp(certificate.SerialNumber) == 0 {
+		t.Fatal("two certificates share a serial number")
+	}
 	// The subject CN is the first -cert-dns name (DESIGN19 PROBE-2: never "localhost").
 	if certificate.Subject.CommonName != "relay.example.com" || certificate.Issuer.CommonName != "relay.example.com" {
 		t.Fatalf("subject %v, issuer %v", certificate.Subject, certificate.Issuer)
