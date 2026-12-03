@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -199,6 +200,49 @@ jobs:
           cat repro-*.txt
           cmp repro-ubuntu-24.04.txt repro-ubuntu-22.04.txt
 
+  residue:
+    # DESIGN19 PRIV-2's residue cell (about 6.5 min, mostly waiting): on pushes to main, tags and by hand, and on pull
+    # requests that change the installer, the helper's store or pqpsk.
+    name: Relay residue at T+5 min (--peer-scrub)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Decide whether this event needs it
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            run=false
+            if git diff --name-only "origin/$BASE...HEAD" | grep -qE '^(scripts/vps/|core/cuvenenroll/store/|core/pqpsk/)'; then
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: steps.decide.outputs.run == 'true'
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Build and install the server
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          (cd core && CGO_ENABLED=0 go build -trimpath -mod=vendor -o "$RUNNER_TEMP/cuven-wg-relay" ./cmd/cuven-wg-relay)
+          # The QR code holds the code secret, so only its size goes to the log.
+          size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
+            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
+          test "$size" -gt 0
+      - name: Relay residue at T+5 min
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          (cd core && go test -c -o "$RUNNER_TEMP/wg-residue.test" ./wg/)
+          scripts/vps/test/residue.sh "$RUNNER_TEMP/wg-residue.test"
+
   vps-e2e:
     name: VPS install and end-to-end test
     runs-on: ubuntu-24.04
@@ -286,10 +330,6 @@ jobs:
         run: |
           (cd core && go test -c -o "$RUNNER_TEMP/wg.test" ./wg/)
           scripts/vps/test/pq-chaos.sh "$RUNNER_TEMP/wg.test"
-      - name: Relay residue at T+5 min (DESIGN19 PRIV-2, --peer-scrub)
-        run: |
-          (cd core && go test -c -o "$RUNNER_TEMP/wg-residue.test" ./wg/)
-          scripts/vps/test/residue.sh "$RUNNER_TEMP/wg-residue.test"
       - name: Revoke the client and check that its payload no longer connects
         working-directory: core
         run: |
