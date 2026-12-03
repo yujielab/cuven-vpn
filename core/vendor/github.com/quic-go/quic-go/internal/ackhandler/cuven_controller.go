@@ -2,6 +2,7 @@ package ackhandler
 
 import (
 	"math"
+	"time"
 
 	"github.com/quic-go/quic-go/congestion"
 	icc "github.com/quic-go/quic-go/internal/congestion"
@@ -12,7 +13,8 @@ import (
 )
 
 // Cuven: patch 19. controllerSender runs a public congestion.Controller as the ack handler's sender. Every call is
-// guarded: a Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a positive finite number,
+// guarded: a Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a finite number of at least
+// one packet per minRateInterval,
 // is replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks).
 type controllerSender struct {
 	c              congestion.Controller
@@ -33,6 +35,9 @@ type controllerSender struct {
 func (s *controllerSender) windowExcludesBypass() bool { return s.fallback != nil || s.excludesBypass }
 
 var _ icc.SendAlgorithmEx = &controllerSender{}
+
+// minRateInterval: a controller must pace at least one maximum-size packet per this interval.
+const minRateInterval = 64 * time.Second
 
 func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, connStats *utils.ConnectionStats,
 	maxDatagramSize protocol.ByteCount) *controllerSender {
@@ -75,8 +80,13 @@ func (s *controllerSender) call(f func()) {
 			}
 		}()
 		f()
+		// A rate below one packet per minRateInterval is a unit error, not a
+		// pacing decision: it would wedge the connection. (NewReno's own
+		// minimum, two packets per smoothed RTT, stays above it for any RTT
+		// below about two minutes.)
 		rate := s.c.PacingRate()
-		return s.c.Window() > 0 && rate > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
+		return s.c.Window() > 0 && rate >= float64(s.maxDatagramSize)/minRateInterval.Seconds() &&
+			!math.IsNaN(rate) && !math.IsInf(rate, 0)
 	}()
 	if !ok {
 		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, s.qlogger)

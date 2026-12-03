@@ -28,6 +28,16 @@ func openCCTunnelOffering(t *testing.T, offer cuventransport.NegSet, cc TunnelCC
 	t.Cleanup(func() { newBBR3 = saved })
 	env := newTestEnv(t, true, 0)
 	if offer != 0 {
+		// The relay grants a downlink controller only where it can switch it
+		// (edge's DownlinkSwitch): here through patch 19, BBRv1 standing in for BBRv3.
+		savedSwitch := cuventransport.DownlinkSwitch
+		cuventransport.DownlinkSwitch = func(conn *quic.Conn, controller cuventransport.NegBit) error {
+			if controller == cuventransport.NegBB3 {
+				return conn.SetCongestionControl(congestion.BBRv1())
+			}
+			return conn.SetCongestionControl(congestion.NewReno())
+		}
+		t.Cleanup(func() { cuventransport.DownlinkSwitch = savedSwitch })
 		restartRelayOffering(t, env, offer)
 	}
 	cfg := env.cfg
@@ -207,5 +217,34 @@ func TestTunnelUplinkCCRetriesUntilConfirmed(t *testing.T) {
 			t.Fatalf("BBRv3 never installed after the handshake was confirmed: %+v (%d attempts)", st, refusals.Load())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A healthy BBRv3 installed after an earlier fallback on the same connection
+// is reported in effect: only fallbacks since its install count.
+func TestTunnelUplinkCCAfterEarlierFallback(t *testing.T) {
+	var bad atomic.Bool
+	bad.Store(true)
+	tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, func() congestion.Controller {
+		if bad.Load() {
+			return zeroWindow{congestion.BBRv1()}
+		}
+		return congestion.BBRv1()
+	})
+	if st, _ := tunnel.UplinkCC(); st.CCFallbacks != 1 || st.InEffect != TunnelCCNewReno {
+		t.Fatalf("after the first, failing BBRv3: %+v", st)
+	}
+	interval := quic.CongestionControlInterval
+	quic.CongestionControlInterval = 0
+	t.Cleanup(func() { quic.CongestionControlInterval = interval })
+	bad.Store(false)
+	if err := tunnel.SetUplinkCC(TunnelCCNewReno); err != nil {
+		t.Fatal(err)
+	}
+	if err := tunnel.SetUplinkCC(TunnelCCBBR3); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCBBR3 || st.CCFallbacks != 1 {
+		t.Fatalf("a healthy BBRv3 after an earlier fallback: %+v", st)
 	}
 }

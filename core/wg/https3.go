@@ -459,9 +459,10 @@ func (s *https3Carrier) writeLoop() {
 }
 
 // setDatagramBypass turns D15-I14's datagram congestion-control bypass on or
-// off for this connection (WP-CC policy, agile's). It takes effect only where
-// the relay granted tcc (Cuven-Relay-X, WP-NEG); never on by default, and
-// nothing turns it on until agile's oracle passes.
+// off for this connection. It takes effect only where the relay granted tcc
+// (Cuven-Relay-X, WP-NEG). Never on by default: the user's 实验性 choice
+// 「断路器」 (Config.TunnelCC, or SetUplinkCC) turns it on, through
+// applyUplinkCC.
 func (s *https3Carrier) setDatagramBypass(on bool) { s.bypass.Store(on) }
 
 // granter is WP-NEG's RelayFeatures.Granted (wire's branch). Until it lands

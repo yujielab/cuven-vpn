@@ -44,7 +44,8 @@ var ErrBreakerNotGranted = errors.New("wg: 断路器 needs the relay's tcc grant
 type uplinkCC struct {
 	mu          sync.Mutex
 	requested   TunnelCC
-	bbr3        bool // a BBRv3 controller is installed
+	bbr3        bool   // a BBRv3 controller is installed
+	fallbacks   uint64 // the connection's CCFallbacks just before it was
 	unavailable bool
 	err         error
 }
@@ -73,9 +74,11 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 	wantBBR3 := cc == TunnelCCBBR3 && newBBR3 != nil
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
+		before := s.conn.ConnectionStats().CCFallbacks // a fallback from here on, Start included, replaced it
 		if err := setCongestionControl(s.conn, newBBR3()); err != nil {
 			return err
 		}
+		s.cc.fallbacks = before
 	case !wantBBR3 && s.cc.bbr3:
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
@@ -121,7 +124,7 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 	defer s.cc.mu.Unlock()
 	st := UplinkCCStatus{Requested: s.cc.requested, BBR3Unavailable: s.cc.unavailable, CCFallbacks: fallbacks, Err: s.cc.err}
 	switch {
-	case s.cc.bbr3 && fallbacks == 0: // a fallback replaced it with NewReno for good
+	case s.cc.bbr3 && fallbacks == s.cc.fallbacks: // a fallback since its install replaced it with NewReno
 		st.InEffect = TunnelCCBBR3
 	case s.bypass.Load() && s.bypassing():
 		st.InEffect = TunnelCCBreaker

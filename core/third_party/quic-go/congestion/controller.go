@@ -59,9 +59,9 @@ type State struct {
 // increase, OnCongestionEvent per lost packet, OnPacketAcked per acknowledged packet, then OnAckEvent. Packets sent
 // before Start may be acknowledged or lost afterwards.
 //
-// A Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a positive finite number, is
-// replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks). Pacing rates below 1 byte per
-// second count as 1. A wrapper around a Controller must forward the optional interfaces (SelfPacing,
+// A Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a finite number, is
+// replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks); so is a pacing rate below one
+// maximum-size packet per 64 s (a unit error that would wedge the connection). A wrapper around a Controller must forward the optional interfaces (SelfPacing,
 // BypassExcluding) it should keep.
 type Controller interface {
 	Start(State)

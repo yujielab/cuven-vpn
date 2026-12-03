@@ -80,12 +80,16 @@ func recordTrace(seed uint64, steps int) []ccOp {
 // switchableECN reports ECN CE when told to.
 type switchableECN struct {
 	ecnHandler
-	ce bool
+	ce    bool
+	fired int // CE increases reported
 }
 
 func (e *switchableECN) HandleNewlyAcked([]packetWithPacketNumber, int64, int64, int64) bool {
 	ce := e.ce
 	e.ce = false
+	if ce {
+		e.fired++
+	}
 	return ce
 }
 func (*switchableECN) SentPacket(monotime.Time, protocol.PacketNumber, protocol.ECN) {}
@@ -303,6 +307,7 @@ func (s spySender) OnSpuriousLoss(pn protocol.PacketNumber) {
 type spyController struct {
 	qcc.Controller
 	log *[]string
+	ecn *int // OnCongestionEvent calls flagged ECN
 }
 
 func (s spyController) OnPacketSent(p qcc.SentPacket) {
@@ -314,6 +319,9 @@ func (s spyController) OnRTTUpdated() {
 	s.Controller.OnRTTUpdated()
 }
 func (s spyController) OnCongestionEvent(pn int64, ecn bool) {
+	if ecn && s.ecn != nil {
+		*s.ecn++
+	}
 	*s.log = append(*s.log, fmt.Sprint("congestion ", protocol.PacketNumber(pn)))
 	s.Controller.OnCongestionEvent(pn, ecn)
 }
@@ -336,7 +344,7 @@ func TestControllerForwardsEveryCall(t *testing.T) {
 	randInt31n := bbr.RandInt31n
 	bbr.RandInt31n = func(n int32) int32 { return 3 % n }
 	t.Cleanup(func() { bbr.RandInt31n = randInt31n })
-	spurious := 0
+	spurious, ecnTotal := 0, 0
 	for _, useBBR := range []bool{false, true} {
 		for seed := uint64(1); seed <= 10; seed++ {
 			ops := recordTrace(seed, 300)
@@ -347,15 +355,16 @@ func TestControllerForwardsEveryCall(t *testing.T) {
 				r.h.DropPackets(protocol.EncryptionHandshake, t0)
 			}
 			var directLog, controllerLog []string
+			var ecnFlagged int
 			if useBBR {
 				s := bbr.NewBbrSender(fixedClock(t0), 1252, bbr.ProfileStandard)
 				s.SetRTTStatsProvider(direct.h.rttStats)
 				direct.h.congestion = spySender{SendAlgorithmEx: s, log: &directLog}
-				viaController.h.SetCongestionControl(spyController{Controller: qcc.BBRv1(), log: &controllerLog}, t0)
+				viaController.h.SetCongestionControl(spyController{Controller: qcc.BBRv1(), log: &controllerLog, ecn: &ecnFlagged}, t0)
 			} else {
 				// NewReno is no SendAlgorithmEx: the spy gives it the in-flight call's values.
 				direct.h.congestion = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(direct.h.rttStats, 1252, nil)}, log: &directLog}
-				viaController.h.SetCongestionControl(spyController{Controller: qcc.NewReno(), log: &controllerLog}, t0)
+				viaController.h.SetCongestionControl(spyController{Controller: qcc.NewReno(), log: &controllerLog, ecn: &ecnFlagged}, t0)
 			}
 			replay(t, direct, t0, ops, func(int, monotime.Time) {})
 			replay(t, viaController, t0, ops, func(int, monotime.Time) {})
@@ -367,6 +376,11 @@ func TestControllerForwardsEveryCall(t *testing.T) {
 				}
 				t.Fatalf("seed %d: %d calls direct, %d through the Controller", seed, len(directLog), len(controllerLog))
 			}
+			// Exactly the ECN CE events are flagged ECN; losses are not.
+			if ecnFlagged != viaController.ecn.fired {
+				t.Fatalf("seed %d: %d congestion events flagged ECN, %d CE increases", seed, ecnFlagged, viaController.ecn.fired)
+			}
+			ecnTotal += ecnFlagged
 			for _, l := range directLog {
 				if strings.HasPrefix(l, "spurious") {
 					spurious++
@@ -374,8 +388,8 @@ func TestControllerForwardsEveryCall(t *testing.T) {
 			}
 		}
 	}
-	if spurious == 0 {
-		t.Fatal("no trace had a spurious loss")
+	if spurious == 0 || ecnTotal == 0 {
+		t.Fatalf("%d spurious losses, %d ECN events in all traces", spurious, ecnTotal)
 	}
 }
 
@@ -415,21 +429,25 @@ type rateController struct {
 
 func (c rateController) PacingRate() float64 { return c.rate }
 
-// Rates below 1 byte per second and huge ones pace (clamped) without a
-// spurious fallback.
+// Huge rates pace (clamped) without a spurious fallback; a rate below one
+// packet per 64 s (a unit error) falls back instead of wedging the
+// connection.
 func TestControllerRateClamp(t *testing.T) {
-	for _, rate := range []float64{0.5, 1, 1e19, math.MaxFloat64} {
+	for _, c := range []struct {
+		rate     float64
+		fallback bool
+	}{{1e-9, true}, {0.5, true}, {19, true}, {20, false}, {1252, false}, {1e19, false}, {math.MaxFloat64, false}} {
 		r := newCCRun(false)
 		t0 := monotime.Now()
 		r.h.DropPackets(protocol.EncryptionInitial, t0)
 		r.h.DropPackets(protocol.EncryptionHandshake, t0)
-		r.h.SetCongestionControl(rateController{qcc.NewReno(), rate}, t0)
+		r.h.SetCongestionControl(rateController{qcc.NewReno(), c.rate}, t0)
 		replay(t, r, t0, recordTrace(3, 50), func(_ int, now monotime.Time) {
 			r.h.SendMode(now)
 			r.h.congestion.TimeUntilSend()
 		})
-		if n := r.h.connStats.CCFallbacks.Load(); n != 0 {
-			t.Fatalf("rate %g: %d fallbacks", rate, n)
+		if n := r.h.connStats.CCFallbacks.Load(); (n == 1) != c.fallback {
+			t.Fatalf("rate %g: %d fallbacks", c.rate, n)
 		}
 	}
 }

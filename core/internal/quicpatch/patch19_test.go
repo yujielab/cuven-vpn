@@ -159,3 +159,55 @@ func TestSetCongestionControlMigration(t *testing.T) {
 		t.Fatal("the controller was dropped at the migration")
 	}
 }
+
+// dropShortIn drops every short-header datagram the client receives while
+// armed: HANDSHAKE_DONE and every ACK of 1-RTT data, so the client completes
+// the handshake but cannot confirm it.
+type dropShortIn struct {
+	net.PacketConn
+	armed atomic.Bool
+}
+
+func (c *dropShortIn) ReadFrom(b []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.PacketConn.ReadFrom(b)
+		if err != nil || n == 0 || b[0]&0x80 != 0 || !c.armed.Load() {
+			return n, addr, err
+		}
+	}
+}
+
+// TestSetCongestionControlBeforeConfirmation: before the client has
+// confirmed the handshake SetCongestionControl is refused with
+// ErrHandshakeNotConfirmed; once HANDSHAKE_DONE gets through it is allowed.
+func TestSetCongestionControlBeforeConfirmation(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop := &dropShortIn{PacketConn: udp}
+	drop.armed.Store(true)
+	tr := &quic.Transport{Conn: drop}
+	t.Cleanup(func() { tr.Close() })
+	conn, err := tr.Dial(t.Context(), server, clientTLS(), &quic.Config{EnableDatagrams: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	if err := conn.SetCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+		t.Fatalf("before confirmation: %v", err)
+	}
+	drop.armed.Store(false)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := conn.SetCongestionControl(congestion.NewReno())
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, quic.ErrHandshakeNotConfirmed) || time.Now().After(deadline) {
+			t.Fatalf("after HANDSHAKE_DONE can arrive: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
