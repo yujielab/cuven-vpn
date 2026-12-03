@@ -121,3 +121,10 @@ func TestSweep(t *testing.T) {
 		}
 	}
 }
+
+// The inner packet must be protected: the simulation is void otherwise.
+func TestInnerPacketProtected(t *testing.T) {
+	if InnerPacket-4 > fec.MaxProtected {
+		t.Fatalf("InnerPacket %d is over fec.MaxProtected %d", InnerPacket, fec.MaxProtected)
+	}
+}

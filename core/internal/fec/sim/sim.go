@@ -107,8 +107,8 @@ func (r Result) Overhead() float64 {
 	return float64(r.RepairBytes+r.ARQBytes) / float64(max(1, r.SourceBytes))
 }
 
-// InnerPacket is the inner TCP packet's size on the tunnel (an MSS of 1360 plus headers), under fec.MaxProtected.
-const InnerPacket = 1400
+// InnerPacket is the inner TCP packet's size on the tunnel (an MSS of 1350 plus headers), under fec.MaxProtected.
+const InnerPacket = 1390
 
 type eventKind int
 

@@ -3,28 +3,35 @@ package fec
 import "encoding/binary"
 
 // span is the number of seqs the decoder tracks: twice the window, so a repair covering the newest Window sources
-// still fits after a run of losses.
+// still fits after a run of losses, and sources that arrive a little out of order at the start still fit.
 const span = 2 * MaxWindow
 
-// Decoder recovers lost sources of one direction. Not safe for concurrent use.
+// Decoder recovers lost sources of one direction. Not safe for concurrent use; deliver callbacks must not call back
+// into it.
 //
 // It keeps the sources it has (by seq % span) and up to MaxWindow repairs reduced to the sources still missing, in
-// reduced row-echelon form: each kept repair has a pivot column (a missing seq) with coefficient 1 that no other
-// repair has. A repair whose only nonzero coefficient is its pivot is that source, recovered.
+// reduced row-echelon form: each kept repair has a pivot column (a missing seq, the oldest it needs) with
+// coefficient 1 that no other repair has. A repair whose only nonzero coefficient is its pivot is that source,
+// recovered. Data stays until the span forces it out; Expire only stops reporting gaps as missing.
 type Decoder struct {
 	cfg     Config
 	started bool
 	base    uint32 // the lowest seq tracked
 	top     uint32 // one past the highest seq seen
 	present [span]bool
-	srcN    [span]int // symbol length of a present source; 0 for one that is not protected
+	covered [span]bool // a received repair covers this (missing) seq; a seq the sender skipped never is
+	srcN    [span]int  // symbol length of a present source; 0 for one that is not protected
 	src     [span][MaxSymbol]byte
 	rows    [MaxWindow]row
 	pivot   [span]int8 // the row whose pivot is this column, or -1
+	// expired: seqs before expireBefore are given up (not reported missing).
+	expired      bool
+	expireBefore uint32
 
-	// Recovered counts sources the repairs gave back; Refused counts repairs not used (malformed, too old, no room);
-	// Inconsistent counts repairs or recoveries that contradicted what was known (corruption or a hostile peer).
-	Recovered, Refused, Inconsistent uint64
+	// Recovered counts sources the repairs gave back; Expired gaps given up while a repair covered them; Refused
+	// repairs not used (malformed, too old, no room); Inconsistent repairs or recoveries that contradicted what was
+	// known (corruption or a hostile peer; 0 on an honest channel).
+	Recovered, Expired, Refused, Inconsistent uint64
 }
 
 type row struct {
@@ -54,12 +61,18 @@ func (d *Decoder) colSeq(c int) uint32 {
 	return d.base + uint32((c-col(d.base)+span)%span)
 }
 
+// start begins the window so that up to MaxWindow seqs before the first one seen still fit (reordering at the
+// start).
+func (d *Decoder) start(seq uint32) {
+	if !d.started {
+		d.started, d.base, d.top = true, seq-MaxWindow, seq
+	}
+}
+
 // fit makes seq trackable, sliding the window forward when it is too new. It reports false for a seq below the
 // window.
 func (d *Decoder) fit(seq uint32) bool {
-	if !d.started {
-		d.started, d.base, d.top = true, seq, seq
-	}
+	d.start(seq)
 	if int32(seq-d.base) < 0 {
 		return false
 	}
@@ -72,8 +85,9 @@ func (d *Decoder) fit(seq uint32) bool {
 	return true
 }
 
-// advance moves the window's base to to (forward only): sources leaving it are forgotten, and repairs that still
-// need one of them are dropped.
+// advance moves the window's base to to (forward only). A missing seq leaving the window is eliminated from the kept
+// repairs (one repair needing it is used up to cancel it from the others), so no equation about the remaining
+// sources is lost.
 func (d *Decoder) advance(to uint32) {
 	if int32(to-d.base) <= 0 {
 		return
@@ -83,7 +97,7 @@ func (d *Decoder) advance(to uint32) {
 			d.free(i)
 		}
 		for c := range span {
-			d.present[c], d.srcN[c] = false, 0
+			d.clearCol(c)
 		}
 		d.base = to
 		if int32(d.top-to) < 0 {
@@ -91,20 +105,63 @@ func (d *Decoder) advance(to uint32) {
 		}
 		return
 	}
+	rebuild := false
 	for s := d.base; s != to; s++ {
 		c := col(s)
 		if !d.present[c] {
-			for i := range d.rows {
-				if r := &d.rows[i]; r.used && r.coef[c] != 0 {
-					d.free(i)
-				}
-			}
+			rebuild = d.eliminate(c) || rebuild
 		}
-		d.present[c], d.srcN[c] = false, 0
+		d.clearCol(c)
 	}
 	d.base = to
 	if int32(d.top-to) < 0 {
 		d.top = to
+	}
+	if rebuild {
+		d.rebuild()
+	}
+}
+
+func (d *Decoder) clearCol(c int) {
+	d.present[c], d.covered[c], d.srcN[c] = false, false, 0
+}
+
+// eliminate removes column c from every kept repair: one repair needing it cancels it from the others and is
+// dropped. It reports whether the rows changed (the reduced form must be rebuilt).
+func (d *Decoder) eliminate(c int) bool {
+	x := -1
+	for i := range d.rows {
+		if d.rows[i].used && d.rows[i].coef[c] != 0 {
+			x = i
+			break
+		}
+	}
+	if x < 0 {
+		return false
+	}
+	xr := &d.rows[x]
+	inv := gfInv(xr.coef[c])
+	for i := range d.rows {
+		if r := &d.rows[i]; i != x && r.used && r.coef[c] != 0 {
+			d.addRow(r, xr, gfMulByte(r.coef[c], inv))
+		}
+	}
+	d.free(x)
+	return true
+}
+
+// rebuild puts the kept repairs back into reduced row-echelon form.
+func (d *Decoder) rebuild() {
+	for c := range d.pivot {
+		d.pivot[c] = -1
+	}
+	for i := range d.rows {
+		d.rows[i].pivot = -1
+	}
+	for i := range d.rows {
+		if d.rows[i].used {
+			d.insert(i)
+		}
 	}
 }
 
@@ -120,8 +177,9 @@ func (d *Decoder) free(i int) {
 	clear(r.coef[:])
 }
 
-// Source records a source that arrived (or that the caller delivered itself); pkt is copied. It may make kept
-// repairs solvable, so it takes deliver too (nil discards recoveries).
+// Source records a source that arrived (or that the caller delivered itself); pkt is copied. A seq below the window
+// is ignored; a newer one slides it. It may make kept repairs solvable, so it takes deliver too (nil discards
+// recoveries).
 func (d *Decoder) Source(seq uint32, pkt []byte, deliver func(seq uint32, pkt []byte)) {
 	if !d.fit(seq) {
 		return
@@ -132,7 +190,14 @@ func (d *Decoder) Source(seq uint32, pkt []byte, deliver func(seq uint32, pkt []
 	}
 	d.present[c] = true
 	if len(pkt) > MaxProtected {
-		d.srcN[c] = 0 // never covered by a repair
+		// Never covered by an honest repair; a repair that claimed it cannot be reduced: drop it.
+		d.srcN[c] = 0
+		for i := range d.rows {
+			if d.rows[i].used && d.rows[i].coef[c] != 0 {
+				d.Inconsistent++
+				d.free(i)
+			}
+		}
 		return
 	}
 	d.srcN[c] = 2 + len(pkt)
@@ -165,7 +230,7 @@ func (d *Decoder) known(c int) {
 }
 
 // Repair takes a repair packet and delivers the sources it (with those kept) recovers; pkt is valid only during
-// the call. It returns an error for a malformed repair.
+// the call. It returns an error for a malformed repair; a well-formed one it cannot use is counted in Refused.
 func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 	h, sym, err := parseHeader(b)
 	if err != nil {
@@ -180,10 +245,6 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 		d.Refused++
 		return errRepair
 	}
-	if !d.fit(h.first) || !d.fit(last) || int32(h.first-d.base) < 0 {
-		d.Refused++ // covers sources the window has forgotten
-		return nil
-	}
 	ri := -1
 	for i := range d.rows {
 		if !d.rows[i].used {
@@ -191,31 +252,48 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 			break
 		}
 	}
-	if ri < 0 {
-		d.Refused++
+	// Refusals come before anything moves the window.
+	if ri < 0 || d.started && int32(h.first-d.base) < 0 {
+		d.Refused++ // no room, or it covers sources the window has forgotten
 		return nil
 	}
+	d.start(h.first)
+	d.fit(last)
 	r := &d.rows[ri]
 	r.used, r.pivot, r.n = true, -1, h.symLen
 	copy(r.sym[:], sym)
 	clear(r.sym[h.symLen:])
 	unknown := false
-	for i := range MaxWindow {
+	for i := uint32(0); i <= last-h.first; i++ {
+		seq := h.first + i
+		c := col(seq)
 		if h.mask&(1<<i) == 0 {
-			continue
+			continue // not covered: the sender skipped it, or it is not protected
 		}
-		seq := h.first + uint32(i)
-		c, k := col(seq), coef(h.first, h.id, seq)
+		k := coef(h.first, h.id, seq)
 		if d.present[c] {
+			if d.srcN[c] == 0 { // a source that cannot be covered
+				d.Inconsistent++
+				d.free(ri)
+				return nil
+			}
 			mulAdd(r.sym[:], d.src[c][:d.srcN[c]], k)
 			r.n = max(r.n, d.srcN[c])
 		} else {
 			r.coef[c] = k
+			d.covered[c] = true
 			unknown = true
 		}
 	}
 	if !unknown {
-		d.free(ri) // every source it covers is here
+		// Every source it covers is here: it must cancel to zero.
+		for _, v := range r.sym[:r.n] {
+			if v != 0 {
+				d.Inconsistent++
+				break
+			}
+		}
+		d.free(ri)
 		return nil
 	}
 	d.insert(ri)
@@ -223,8 +301,8 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 	return nil
 }
 
-// insert reduces row i against the pivots and, if anything is left, makes it a pivot row (eliminating its pivot
-// column from the other rows).
+// insert reduces row i against the pivots and, if anything is left, makes it a pivot row on its oldest remaining
+// column (eliminating that column from the other rows).
 func (d *Decoder) insert(i int) {
 	r := &d.rows[i]
 	for c := range span {
@@ -235,8 +313,8 @@ func (d *Decoder) insert(i int) {
 		}
 	}
 	p := -1
-	for c := range span {
-		if r.coef[c] != 0 {
+	for k := range span {
+		if c := (col(d.base) + k) % span; r.coef[c] != 0 {
 			p = c
 			break
 		}
@@ -314,22 +392,41 @@ func alone(r *row) bool {
 	return true
 }
 
-// Missing calls fn for every seq inside the window, up to the highest seen, that has neither arrived nor been
-// recovered: the candidates for the caller's bounded retransmission.
+// givenUp reports whether seq is before the caller's deadline mark.
+func (d *Decoder) givenUp(seq uint32) bool { return d.expired && int32(seq-d.expireBefore) < 0 }
+
+// Missing calls fn for every seq inside the window, up to the highest seen, that a received repair covers and that
+// has neither arrived nor been recovered nor been given up: the candidates for the caller's bounded retransmission.
+// Seqs the sender skipped or never protected are not reported.
 func (d *Decoder) Missing(fn func(seq uint32)) {
 	if !d.started {
 		return
 	}
 	for s := d.base; s != d.top; s++ {
-		if !d.present[col(s)] {
+		c := col(s)
+		if !d.present[c] && d.covered[c] && !d.givenUp(s) {
 			fn(s)
 		}
 	}
 }
 
-// Expire gives up on every seq before before (the caller's deadline passed): the window slides past them.
+// Expire gives up on every seq before before (the caller's deadline passed): Missing no longer reports them. The
+// window keeps the sources it has, so repairs still covering them stay useful for newer losses.
 func (d *Decoder) Expire(before uint32) {
-	if d.started {
-		d.advance(before)
+	if !d.started {
+		return
 	}
+	if d.expired && int32(before-d.expireBefore) <= 0 {
+		return
+	}
+	from := d.base
+	if d.expired && int32(d.expireBefore-d.base) > 0 {
+		from = d.expireBefore
+	}
+	for s := from; int32(s-before) < 0 && int32(s-d.top) < 0; s++ {
+		if c := col(s); !d.present[c] && d.covered[c] {
+			d.Expired++
+		}
+	}
+	d.expired, d.expireBefore = true, before
 }
