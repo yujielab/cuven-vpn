@@ -4,7 +4,6 @@ package configs
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +57,15 @@ func TestEndToEnd(t *testing.T) {
 			if err != nil || !bytes.Contains(body, []byte("Field lab")) {
 				t.Fatalf("fetch through %s: %v\n%s", p, err, body)
 			}
+			// The request must have crossed the tunnel: a proxy's server fetches from its own address, the WireGuard
+			// family's from the client's tunnel address; the client's lab address would be a direct request.
+			want := lab.ServerIP
+			if setup.Access.SOCKS == "" {
+				want = lab.TunnelClientIP
+			}
+			if via, err := n.Via(setup.Access); err != nil || via != want {
+				t.Fatalf("%s: the request came from %q, want %s (through the tunnel): %v", p, via, want, err)
+			}
 		})
 	}
 }
@@ -83,15 +91,4 @@ func BuildSite(t *testing.T) string {
 		t.Fatalf("build the site: %v\n%s", err, out)
 	}
 	return site
-}
-
-// StartSite starts the lab site in the server namespace.
-func StartSite(n *Net, site string) error {
-	_, cert, key, err := certs(n.Lab)
-	if err != nil {
-		return err
-	}
-	return n.Start("server", "site", Command{Binary: site, Args: []string{
-		"-http", fmt.Sprintf("0.0.0.0:%d", n.Lab.TargetPort), "-https", fmt.Sprintf("%s:%d", n.Lab.ServerIP, n.Lab.SitePort),
-		"-cert", cert, "-key", key}}, filepath.Join(n.Lab.Dir, "run-site"))
 }

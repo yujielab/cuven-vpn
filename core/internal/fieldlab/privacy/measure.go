@@ -1,0 +1,212 @@
+//go:build fieldlab
+
+package privacy
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
+)
+
+// Measured is one protocol's measured privacy rows on the Linux lab (DESIGN18 §2.3), for one log level.
+type Measured struct {
+	Protocol configs.Protocol `json:"protocol"`
+	LogLevel string           `json:"logLevel"` // "default" or "debug"
+	// Logs: what the server's and the client's output holds after two sessions fetched a marked URL.
+	ServerLogs LogFindings `json:"serverLogs"`
+	ClientLogs LogFindings `json:"clientLogs"`
+	// Files written anywhere on the machine by the server and client (outside the render directory), relative names.
+	FilesWritten []string `json:"filesWritten"`
+	// Metadata on the client's link (default level only).
+	Hellos []Hello `json:"hellos,omitempty"`
+	// StableSame and StablePrefix compare the first client payload of two sessions (see StableBytes); FirstSize is
+	// the size of each session's first payload.
+	StableSame   int   `json:"stableSame"`
+	StablePrefix int   `json:"stablePrefix"`
+	FirstSize    []int `json:"firstSize,omitempty"`
+	// IdleSeconds is how long the tunnel stayed idle; IdlePackets the client-to-server packets sent meanwhile and
+	// KeepaliveMedianMs their median spacing (0: none).
+	IdleSeconds       int      `json:"idleSeconds"`
+	IdlePackets       int      `json:"idlePackets"`
+	KeepaliveMedianMs int64    `json:"keepaliveMedianMs"`
+	Notes             []string `json:"notes,omitempty"`
+}
+
+// LogFindings says which identifying values a process's output held.
+type LogFindings struct {
+	Bytes int `json:"bytes"`
+	// ClientAddress: the client's lab address (what a server log would hold of a real user's IP).
+	ClientAddress bool `json:"clientAddress"`
+	// Destination: the target's address (where the user went).
+	Destination bool `json:"destination"`
+	// URLPath: the marked path (the full URL of a plain-HTTP request).
+	URLPath bool `json:"urlPath"`
+}
+
+// Options control a measurement.
+type Options struct {
+	Bin, Site string        // the binaries directory and the lab site binary
+	Dir       string        // a fresh directory for the render and logs (excluded from FilesWritten)
+	RunDir    string        // where the processes' working directories and HOME go (included in FilesWritten)
+	Idle      time.Duration // the idle window for keepalives (default-level runs)
+	LogLevel  string        // "" or "debug"
+}
+
+// Measure runs protocol p twice through the lab (two client sessions, each fetching a marked URL), then idles, and
+// reports what the logs, the file system and the client's link show.
+func Measure(p configs.Protocol, o Options) (*Measured, error) {
+	lab := configs.DefaultLab(o.Dir)
+	lab.LogLevel = o.LogLevel
+	setup, err := configs.Render(p, lab)
+	if err != nil {
+		return nil, err
+	}
+	n, err := configs.NewNet(lab, o.Bin)
+	if err != nil {
+		return nil, err
+	}
+	defer n.Close()
+	level := o.LogLevel
+	if level == "" {
+		level = "default"
+	}
+	m := &Measured{Protocol: p, LogLevel: level}
+	if err := startSite(n, o.Site); err != nil {
+		return nil, err
+	}
+	pcap := filepath.Join(o.Dir, "client.pcap")
+	capture := exec.Command("ip", "netns", "exec", n.Namespace("client"), "tcpdump", "-i", n.Dev("client"), "-U", "-s", "0", "-w", pcap)
+	if err := capture.Start(); err != nil {
+		return nil, fmt.Errorf("tcpdump: %w", err)
+	}
+	defer func() { capture.Process.Signal(os.Interrupt); capture.Wait() }()
+	time.Sleep(300 * time.Millisecond)
+	stamp := filepath.Join(o.Dir, ".stamp")
+	os.WriteFile(stamp, nil, 0o600)
+	time.Sleep(10 * time.Millisecond)
+	runDir := func(label string) string { return filepath.Join(o.RunDir, string(p)+"-"+level+"-"+label) }
+	home := func(label string) string { return "HOME=" + runDir(label) }
+	if err := n.RunSide("server", "server", setup.Server, runDir("server"), home("server")); err != nil {
+		return nil, err
+	}
+	marker := "/privacy-marker-" + randomHex(6)
+	for i, label := range []string{"client", "client2"} {
+		if err := n.RunSide("client", label, setup.Client, runDir(label), home(label)); err != nil {
+			return nil, err
+		}
+		if body, err := n.Fetch(setup.Access, fmt.Sprintf("%s-%d", marker, i)); err != nil {
+			return nil, fmt.Errorf("fetch %d: %v: %s", i, err, body)
+		}
+		if label == "client" {
+			n.Stop(label)
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	idleFrom := time.Now()
+	if o.Idle > 0 {
+		time.Sleep(o.Idle)
+	}
+	m.IdleSeconds = int(o.Idle / time.Second)
+	n.Stop("client2")
+	n.Stop("server")
+	time.Sleep(200 * time.Millisecond)
+	capture.Process.Signal(os.Interrupt)
+	capture.Wait()
+
+	clientIP := "10.200.0.2"
+	target := strings.Split(setup.Access.Target, ":")[0]
+	for _, f := range []struct {
+		dst   *LogFindings
+		names []string
+	}{{&m.ServerLogs, []string{"server"}}, {&m.ClientLogs, []string{"client", "client2"}}} {
+		for _, name := range f.names {
+			data, _ := os.ReadFile(filepath.Join(o.Dir, name+".log"))
+			f.dst.Bytes += len(data)
+			f.dst.ClientAddress = f.dst.ClientAddress || bytes.Contains(data, []byte(clientIP))
+			f.dst.Destination = f.dst.Destination || bytes.Contains(data, []byte(target+":"+fmt.Sprint(lab.TargetPort))) ||
+				bytes.Contains(data, []byte(target+"]:"+fmt.Sprint(lab.TargetPort)))
+			f.dst.URLPath = f.dst.URLPath || bytes.Contains(data, []byte(marker))
+		}
+	}
+	m.FilesWritten, err = filesNewer(stamp, o.Dir, o.RunDir)
+	if err != nil {
+		m.Notes = append(m.Notes, "file scan: "+err.Error())
+	}
+	packets, err := ReadPcap(pcap)
+	if err != nil {
+		return nil, err
+	}
+	server := netip.AddrPortFrom(netip.MustParseAddr(lab.ServerIP), uint16(lab.ServerPort))
+	m.Hellos = ClientHellos(packets, server)
+	flows := FirstPayloads(packets, server, 1)
+	for _, f := range flows {
+		if len(f) > 0 {
+			m.FirstSize = append(m.FirstSize, len(f[0]))
+		}
+	}
+	if len(flows) >= 2 && len(flows[0]) > 0 && len(flows[len(flows)-1]) > 0 {
+		m.StableSame, m.StablePrefix = StableBytes(flows[0][0], flows[len(flows)-1][0])
+	}
+	// The idle window, relative to the capture's start: the capture began about 300 ms before the stamp, so take the
+	// last idle-window's worth of packets.
+	if o.Idle > 0 && len(packets) > 0 {
+		end := packets[len(packets)-1].At
+		_ = idleFrom
+		from := end - o.Idle + 2*time.Second
+		var idle int
+		for _, pk := range packets {
+			if pk.Dst == server && pk.At >= from {
+				idle++
+			}
+		}
+		m.IdlePackets = idle
+		m.KeepaliveMedianMs = Median(Intervals(packets, server, from)).Milliseconds()
+	}
+	return m, nil
+}
+
+func startSite(n *configs.Net, site string) error { return configs.StartSite(n, site) }
+
+func randomHex(k int) string {
+	b := make([]byte, k)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// filesNewer lists regular files modified after stamp anywhere on the root file system, except the render
+// directory, kernel and device trees, and caches the lab itself writes (Go, apt, the session's own directories).
+func filesNewer(stamp, renderDir, runDir string) ([]string, error) {
+	prune := []string{"/proc", "/sys", "/dev", "/root/.cache", "/root/go", "/home/user", "/var/lib/apt", "/var/cache",
+		"/var/lib/dpkg", "/tmp/claude-0", "/tmp/claude-code*", renderDir}
+	args := []string{"/", "-xdev", "("}
+	for i, p := range prune {
+		if i > 0 {
+			args = append(args, "-o")
+		}
+		args = append(args, "-path", p)
+	}
+	args = append(args, ")", "-prune", "-o", "-type", "f", "-newer", stamp, "-print")
+	out, err := exec.Command("find", args...).Output()
+	var files []string
+	for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if f == "" || strings.HasPrefix(f, "/tmp/go-build") {
+			continue
+		}
+		if rel, ok := strings.CutPrefix(f, runDir+"/"); ok {
+			f = "<run>/" + rel
+		}
+		files = append(files, f)
+	}
+	sort.Strings(files)
+	return files, err
+}

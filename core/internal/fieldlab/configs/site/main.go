@@ -2,7 +2,8 @@
 
 // Command site is the field lab's local website, run in the server namespace: a plain HTTP target the cells fetch
 // through each tunnel (-http), and an HTTPS site with TLS 1.3 and h2 (-https) that stands in for REALITY's borrowed
-// site, Trojan's fallback and Hysteria's masquerade upstream. /bytes?n=N returns N bytes for bulk transfers.
+// site, Trojan's fallback and Hysteria's masquerade upstream. /bytes?n=N returns N bytes for bulk transfers;
+// /whoami returns the address a request came from (a cell checks its traffic crossed the tunnel).
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 )
@@ -27,6 +29,10 @@ func main() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, page)
+	})
+	mux.HandleFunc("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		fmt.Fprintln(w, host)
 	})
 	mux.HandleFunc("/bytes", func(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(r.URL.Query().Get("n"))

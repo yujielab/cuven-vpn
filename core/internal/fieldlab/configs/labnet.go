@@ -81,9 +81,17 @@ func (n *Net) resolve(name string) string {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+// labEnv is the environment every lab process starts from: PATH and nothing else, so no proxy setting of the host
+// (HTTPS_PROXY, NO_PROXY: curl applies NO_PROXY to SOCKS proxies too) and no other variable leaks into a run.
+func labEnv(extra ...string) []string {
+	return append([]string{"PATH=" + os.Getenv("PATH")}, extra...)
+}
+
 // Exec runs a command in the side's namespace and returns its combined output.
 func (n *Net) Exec(side, name string, args ...string) ([]byte, error) {
-	return exec.Command("ip", append([]string{"netns", "exec", n.names[side], n.resolve(name)}, args...)...).CombinedOutput()
+	cmd := exec.Command("ip", append([]string{"netns", "exec", n.names[side], n.resolve(name)}, args...)...)
+	cmd.Env = labEnv("HOME=" + n.Lab.Dir)
+	return cmd.CombinedOutput()
 }
 
 // Start starts c in the side's namespace as process label, with its output in Lab.Dir/<label>.log, its working
@@ -97,7 +105,7 @@ func (n *Net) Start(side, label string, c Command, dir string, env ...string) er
 		return err
 	}
 	cmd := exec.Command("ip", append([]string{"netns", "exec", n.names[side], n.resolve(c.Binary)}, c.Args...)...)
-	cmd.Env = append(append(os.Environ(), c.Env...), env...)
+	cmd.Env = labEnv(append(append([]string{"HOME=" + dir}, c.Env...), env...)...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
@@ -172,7 +180,7 @@ func (n *Net) Ready(side, ready string) bool {
 }
 
 // Fetch GETs path from the target through the tunnel from the client namespace (retrying for up to 10 s) and
-// returns the body.
+// returns the body. FetchVia checks that the request really crossed the tunnel.
 func (n *Net) Fetch(a Access, path string) ([]byte, error) {
 	args := []string{"-sS", "--max-time", "10", "-o", "-"}
 	if a.SOCKS != "" {
@@ -187,4 +195,27 @@ func (n *Net) Fetch(a Access, path string) ([]byte, error) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	return out, err
+}
+
+// StartSite starts the lab site (configs/site, built at path site) in the server namespace: the plain target on
+// TargetPort and the HTTPS site on SitePort, with the render's test certificate.
+func StartSite(n *Net, site string) error {
+	_, cert, key, err := certs(n.Lab)
+	if err != nil {
+		return err
+	}
+	return n.Start("server", "site", Command{Binary: site, Args: []string{
+		"-http", fmt.Sprintf("0.0.0.0:%d", n.Lab.TargetPort), "-https", fmt.Sprintf("%s:%d", n.Lab.ServerIP, n.Lab.SitePort),
+		"-cert", cert, "-key", key}}, filepath.Join(n.Lab.Dir, "run-site"))
+}
+
+// Via asks the site's /whoami, through the tunnel, which address the request came from: the server's own address
+// for a proxy (the server fetched it), the client's tunnel address for the WireGuard family. Anything else, above all
+// the client's lab address (a direct request), means the request did not cross the tunnel.
+func (n *Net) Via(a Access) (string, error) {
+	body, err := n.Fetch(a, "/whoami")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(body)), nil
 }
