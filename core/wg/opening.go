@@ -38,10 +38,11 @@ const openingHoldMax = 4 * time.Second
 // maxCoalescingRelays bounds the relays remembered as granting cw.
 const maxCoalescingRelays = 16
 
-// coalesceFirstContact allows the initiation in the request flight to a relay not yet seen granting cw. It stays
-// false until the compatibility matrix (ROADMAP16 decision 10: new client × relays built from caa0d38) proves those
-// relays behave exactly as today; until then only relays remembered in memory get it.
-const coalesceFirstContact = false
+// coalesceFirstContact allows the initiation in the request flight to a relay not yet seen granting cw (ROADMAP16
+// decision 10). The compatibility matrix (wg/oldrelay_test.go: the new client × relays built from caa0d38 and
+// c18e88d, both carriers) showed those relays behave exactly as with the switch off, one round trip sooner, so it is
+// on; false limits coalescing to relays remembered in memory as granting cw.
+var coalesceFirstContact = true
 
 // coalesceTestFail, set only by tests, refuses a coalesced flight of a carrier kind as a relay that never reads the
 // request body does (busy, a stopped stream).

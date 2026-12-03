@@ -18,7 +18,10 @@ func spaceOpens() { time.Sleep(100 * time.Millisecond) }
 //     WireGuard's 5 s retransmission: the held initiation goes right after authorization;
 //   - the next tunnel to that relay carries the initiation in its request flight, and the handshake completes.
 func TestIntegrationCoalescing(t *testing.T) {
-	t.Cleanup(func() { EnableCoalescing(false) })
+	// The remembered-relays mode (first contact off), which the grant memory serves.
+	savedFirst := coalesceFirstContact
+	coalesceFirstContact = false
+	t.Cleanup(func() { EnableCoalescing(false); coalesceFirstContact = savedFirst })
 	EnableCoalescing(true)
 	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegCW)}
 	for _, test := range []struct {
@@ -61,9 +64,12 @@ func TestIntegrationCoalescing(t *testing.T) {
 	}
 }
 
-// TestIntegrationCoalescingOffRelay: a relay that does not offer cw is never coalesced to, and the tunnel works.
+// TestIntegrationCoalescingOffRelay: in the remembered-relays mode a relay that does not offer cw is never
+// coalesced to, and the tunnel works.
 func TestIntegrationCoalescingOffRelay(t *testing.T) {
-	t.Cleanup(func() { EnableCoalescing(false) })
+	savedFirst := coalesceFirstContact
+	coalesceFirstContact = false
+	t.Cleanup(func() { EnableCoalescing(false); coalesceFirstContact = savedFirst })
 	EnableCoalescing(true)
 	saved := processGrants
 	processGrants = &grantMemory{granted: map[string]struct{}{}}
@@ -133,14 +139,14 @@ func TestIntegrationCoalescingObfuscated(t *testing.T) {
 		Offer: cuventransport.NegSetOf(cuventransport.NegCW)}}, cuventransport.HTTPS3Options{})
 	cfg := env.cfg
 	cfg.Carriers, cfg.Obfuscation = []Carrier{CarrierHTTPS3}, 1
-	for i := range 2 {
+	for range 2 {
 		spaceOpens()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		before := coalescedFlights.Load()
 		client := itestOpen(t, ctx, cfg, itestHealth())
 		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
-		if got := coalescedFlights.Load() - before; (got > 0) != (i == 1) {
-			t.Fatalf("tunnel %d: %d coalesced flights", i, got)
+		if got := coalescedFlights.Load() - before; got == 0 {
+			t.Fatal("no coalesced flight with 流量混淆")
 		}
 		client.Close()
 		cancel()
@@ -201,5 +207,30 @@ func TestIntegrationCoalescingOff(t *testing.T) {
 	}
 	if coalescedFlights.Load() != before {
 		t.Fatal("a flight carried an initiation with the switch off")
+	}
+}
+
+// TestIntegrationCoalescingFirstContact: by default (coalesceFirstContact, after the old-relay matrix) the first
+// tunnel to a relay coalesces, even to one that does not offer cw.
+func TestIntegrationCoalescingFirstContact(t *testing.T) {
+	t.Cleanup(func() { EnableCoalescing(false) })
+	EnableCoalescing(true)
+	saved := processGrants
+	processGrants = &grantMemory{granted: map[string]struct{}{}}
+	t.Cleanup(func() { processGrants = saved })
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
+		cfg := env.cfg
+		cfg.Carriers = []Carrier{carrier}
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		before := coalescedFlights.Load()
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+		if coalescedFlights.Load() == before {
+			t.Fatalf("%v: first contact not coalesced", carrier)
+		}
+		client.Close()
+		cancel()
 	}
 }
