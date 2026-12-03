@@ -340,3 +340,92 @@ func Of(f *Features, name []byte) {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 func isAlnum(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'z' }
+
+// LabelSchema identifies the OfLabel feature set.
+const LabelSchema = 2 // distinct from Schema: a CVNN1 file says which featurizer it was trained on
+
+// Label namespaces, disjoint from the name namespaces.
+const (
+	nsLabelShape byte = 0x40 + iota
+	nsLabelTrigram
+	nsLabelBigram
+)
+
+// OfLabel featurizes a single DNS label (letters, digits, '-', '_'; at most
+// MaxLabel bytes; case-folded), as the domain-risk random-name model scores
+// the first label of a registrable domain: shape buckets, then character
+// trigrams with boundary marks, then bigrams, until MaxFeatures. An invalid
+// label gives no features. It never allocates.
+func OfLabel(f *Features, label []byte) {
+	*f = Features{}
+	if len(label) == 0 || len(label) > MaxLabel {
+		return
+	}
+	var l [MaxLabel]byte
+	for i, c := range label {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			c += 'a' - 'A'
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return
+		}
+		l[i] = c
+	}
+	s := l[:len(label)]
+	var digits, hyphens, hexRun, run, consonants, crun, vowels, switches int
+	for i, c := range s {
+		if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' {
+			run++
+			hexRun = max(hexRun, run)
+		} else {
+			run = 0
+		}
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+		case c == '-':
+			hyphens++
+		case c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u':
+			vowels++
+		}
+		if c >= 'a' && c <= 'z' && c != 'a' && c != 'e' && c != 'i' && c != 'o' && c != 'u' && c != 'y' {
+			crun++
+			consonants = max(consonants, crun)
+		} else {
+			crun = 0
+		}
+		if i > 0 && isDigit(s[i-1]) != isDigit(c) {
+			switches++
+		}
+	}
+	f.add(hash1(nsLabelShape, []byte{shapeLength, bucket(len(s), []int{6, 8, 10, 12, 15, 18, 22, 28, 40})}))
+	f.add(hash1(nsLabelShape, []byte{shapeDigits, bucket(digits, digitEdges)}))
+	f.add(hash1(nsLabelShape, []byte{shapeHexRun, bucket(hexRun, []int{4, 6, 8, 12, 16})}))
+	f.add(hash1(nsLabelShape, []byte{shapeConsonants, bucket(consonants, runEdges)}))
+	f.add(hash1(nsLabelShape, []byte{shapeHyphens, bucket(hyphens, digitEdges)}))
+	f.add(hash1(nsLabelShape, []byte{shapeLabels, bucket(vowels*8/len(s), []int{1, 2, 3, 4})}))
+	f.add(hash1(nsLabelShape, []byte{shapeLongest, bucket(switches, []int{1, 2, 4, 6})}))
+	var g [3]byte
+	at := func(p int) byte {
+		switch {
+		case p < 0:
+			return '^'
+		case p >= len(s):
+			return '$'
+		}
+		return s[p]
+	}
+	for j := -1; j < len(s); j++ {
+		g[0], g[1], g[2] = at(j), at(j+1), at(j+2)
+		if !f.add(hash1(nsLabelTrigram, g[:])) {
+			return
+		}
+	}
+	for j := -1; j < len(s); j++ {
+		g[0], g[1] = at(j), at(j+1)
+		if !f.add(hash1(nsLabelBigram, g[:2])) {
+			return
+		}
+	}
+}

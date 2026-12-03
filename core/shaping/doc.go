@@ -1,7 +1,39 @@
-// Package shaping is an EXPERIMENTAL neural-network size policy for Cuven
-// version 3 envelopes. It is off by default and must be selected explicitly.
+// Package shaping holds Cuven's EXPERIMENTAL size policies for version 3
+// envelopes. Both are off by default and must be selected explicitly.
 //
-// # What it does
+// # Provable (「报文大小整形」 mode 1, DESIGN12 U1)
+//
+// Provable is mode 1's policy once core/mobile's selectSizePolicy maps mode 1
+// to NewProvable (decide's engine.go change); until then mode 1 runs Neural
+// (below). For every envelope Provable:
+//
+//  1. draws the size the default bucket policy would choose
+//     (cuventransport.BucketSize);
+//  2. applies the W1 floor map: a draw that is not a bucket value (the
+//     default's 0 to 32 random bytes where no bucket fits under the limit)
+//     becomes maxWire, so no envelope with room is ever below BucketFloor or
+//     unpadded;
+//  3. post-processes that draw with a precomputed random table
+//     (core/shaping/channel; tables solved offline by cuven-shaper-train
+//     -solve), lengthening some envelopes, never shortening any, within a
+//     padding budget earned on the draws.
+//
+// Steps 2 and 3 read only the draw, the public datagram limit, earlier draws
+// and outputs (the budget) and the Low Data Mode and expensive-path switches;
+// never the true length, the kind or the time. So, by the data-processing
+// inequality, the sizes reveal about true lengths no more than default
+// padding does, for any traffic. Measured on the synthetic lab prior
+// (cuven-shaper-train -solve, limit 1452, +5 points): remaining length
+// uncertainty 1.40 -> 1.78 bits; the oracle's best-guess target (<= 0.43) is
+// NOT met (0.463), so it stays experimental. Low Data Mode sends the plain
+// default draw. The U10 meter (core/shaping/meter) counts this tunnel's own
+// envelopes for 诊断. The floor map costs padding only while a limit falls
+// between buckets: computed exactly on the lab prior at every limit from 1200
+// to 1452 it adds at most 0.15 point (worst at 1231, just below the 1232
+// bucket); over uniform lengths at those limits total padding is 19.5 % with
+// the floor against 19.2 % without (TestFloorCost, TestFloorCostUniform).
+//
+// # Neural (the W1 interim floor)
 //
 // Neural implements cuventransport.SizePolicy: for every envelope the codec
 // asks it for a total wire length between the unpadded length (minWire) and
