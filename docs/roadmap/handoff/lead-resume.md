@@ -30,7 +30,7 @@ lead sends each session a resume message and re-sends any review request that wa
 
 | Reviewer | Track and sha | Kind |
 |---|---|---|
-| R2 | agile 55df030: E4 relay flags and hop flags (HopSecret from the TLS key) | full |
+| R2 | agile 55df030: **REPORTED OK at the pause.** HopSecret is HKDF of the TLS key with label cuven/hop‖day, sent only to authorized sessions that asked for hop. Minors to relay: refuse unroutable prefixes (ULA, 2001:db8::/32, 64:ff9b::/96, 100::/64, 2002::/16); an -acme-domain test with cert/key; TestHopSecretIsTheTLSKey across midnight. Confirm claims flags_cc.go and flags_hop.go (+tests) for agile | done |
 | R4 | decide 508911e addendum: TunnelCC wiring, the 高安全 guard. Its 32160dc report: the range is clean, but a pre-existing v1-import amplification important was sent to decide | addendum |
 | R5 | app a5e10af: 放行 pairs to the extension, the dial-first row | light, plus full on the row |
 | lead, in this container (stopped) | tlab 30cbf0a: the 6 MiB bound against accepted cases, valueSpan | light. Re-run with wf-queue.js or send to a free reviewer |
@@ -41,7 +41,7 @@ lead sends each session a resume message and re-sends any review request that wa
   - bbr3's initial pacing must use SRTT: Config.SRTT, re-init on the first RTT sample.
   - Also: OnBeforeSend (or a doc) for idle restart, inRecovery on spurious loss, the crowding-boundary test.
   - Then merge 542a14b, edf7a7c, 3ef3878 and 55df030 together.
-  - **READY arrived at the pause: e77de58**, the bbr3 fix (Config.SRTT, OnBeforeSend, spurious-loss recovery, digests re-pinned). It sits on top of 55df030. On resume, send it as a light review together with 55df030's full review, then merge the whole agile chain.
+  - **READY arrived at the pause: e77de58**, the bbr3 fix (Config.SRTT, OnBeforeSend, spurious-loss recovery, digests re-pinned). It sits on top of 55df030, which R2 found OK. On resume, give e77de58 a light review, then merge the whole agile chain.
 - **shield:**
   - A test that deleting a built-in verified suffix fails (floor b).
   - Latent: session pairs or a catalogue version, an atomic {set, bits}, the 16 KiB control limit against 256 pairs.
