@@ -178,3 +178,32 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 - Server-side only; the app shows 「经过 2 个中继」 in 诊断 when `RelayFeatures.X.Hops == 2` (granted `ch`).
 - Copy (server README, DESIGN15 §9): 「双供应商链路：入口服务器只知道你的 IP，出口服务器只知道访问目标。两家供应商合谋或同时观察
   两端时仍可关联，单个用户没有匿名集。」
+
+## Signed relay releases — DESIGN19 PRIV-4
+
+- **What is signed.** A release's `SHA256SUMS`, whose first line is `# cuven-release v1 seq=N version=V`, signed with an
+  offline Ed25519 key into `SHA256SUMS.sig` (64 raw bytes, base64). The header binds the file list to one version and a
+  sequence that only grows.
+- **What checks it.** `cuven-install.sh` downloads `SHA256SUMS.sig` with the release and verifies it under
+  `RELEASE_KEYS` (two pinned public keys: current and next, for rotation) with OpenSSL 3. It refuses a tampered binary,
+  `SHA256SUMS`, signature or header, and a sequence below the one the server last installed (`release_seq` in
+  `/etc/cuven/cuven.conf`). Once a server installed a signed release, an unsigned one is refused. `cuvenctl
+  verify-release DIR VERSION` checks a downloaded release by hand. A local `--binary`/`--cuvenctl` is the operator's own
+  and is not checked.
+- **Today (owner Q13 open).** Both pinned keys are placeholders that never verify, so every signed release is refused
+  (fail closed), and `RELEASE_SIGNED_REQUIRED=0` keeps unsigned releases installable with a warning. When the owner
+  creates the key: pin both public forms in the shared block of `cuven-install.sh` and `cuvenctl` (identical), set
+  `RELEASE_SIGNED_REQUIRED=1`, and from then on sign every release.
+- **Owner steps (offline computer).** `scripts/release/sign-release.sh keygen release-1.pem` (and `release-2.pem`, the
+  rotation key, kept apart); for each release, download its assets, then `sign-release.sh sign DIR vX.Y.Z SEQ
+  release-1.pem` and upload `SHA256SUMS` and `SHA256SUMS.sig`, replacing the workflow's unsigned `SHA256SUMS`. SEQ only
+  grows. The private keys never leave that computer and are never committed.
+- **Reproducibility.** `scripts/release/repro-relay.sh` builds the relay twice from source archives at different paths
+  with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares. The
+  release workflow builds with the same flags (`-buildvcs=false`). The app and xcframework are not covered: their
+  reproducibility is "not verified".
+- **Honest threat model.** Upgrades are protected by the keys pinned at first install. First install is protected
+  only if the user checks the installer out of band: publish the public keys and the installer's SHA-256 outside the
+  release account, and document the two-command install (download `cuven-install.sh`, compare `sha256sum
+  cuven-install.sh` with the published value, then `sudo bash cuven-install.sh …`). Not "audited", not "signed
+  builds" for the app.

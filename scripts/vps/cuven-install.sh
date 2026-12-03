@@ -216,7 +216,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -235,6 +235,7 @@ load_settings() {
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        release_seq) [[ $value =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "$SETTINGS: invalid release_seq" ;;
         tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
@@ -256,6 +257,7 @@ load_settings() {
         no_server_persona) S_NO_PERSONA=$value ;;
         quic_cc) S_QUIC_CC=$value ;;
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
+        release_seq) S_RELEASE_SEQ=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -350,6 +352,43 @@ wait_for_relay() {
     done
     return 1
 }
+# Signed relay releases (DESIGN19 PRIV-4). The owner signs a release's
+# SHA256SUMS offline with an Ed25519 key (scripts/release/sign-release.sh). Its
+# first line is "# cuven-release v1 seq=N version=V", so a signature binds the
+# file list to one version and a sequence that never goes back; the signature
+# is SHA256SUMS.sig, the 64 raw bytes in standard base64. RELEASE_KEYS are the
+# pinned public keys, raw 32 bytes in standard base64: the current key and the
+# next one, for rotation. A placeholder never verifies, so until the owner pins
+# the real keys every signed release is refused (fail closed).
+RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT PLACEHOLDER-OWNER-RELEASE-KEY-NEXT)
+RELEASE_HEADER_RE='^# cuven-release v1 seq=([1-9][0-9]{0,8}) version=([A-Za-z0-9._+-]{1,64})$'
+
+# verify_release prints the sequence of SUMS ($1) when its first line is the
+# release header for VERSION ($3) and SIG ($2) verifies under a pinned key, and
+# fails otherwise. It needs OpenSSL 3 (Ed25519 with -rawin).
+verify_release() {
+    local sums=$1 sig=$2 version=$3 header seq key dir verified=1
+    header=$(head -n 1 -- "$sums" 2>/dev/null) || return 1
+    [[ $header =~ $RELEASE_HEADER_RE ]] || return 1
+    seq=${BASH_REMATCH[1]}
+    [[ ${BASH_REMATCH[2]} == "$version" ]] || return 1
+    command -v openssl >/dev/null || return 1
+    dir=$(mktemp -d) || return 1
+    if base64 -d <"$sig" >"$dir/sig" 2>/dev/null && [[ $(wc -c <"$dir/sig") == 64 ]]; then
+        for key in "${RELEASE_KEYS[@]}"; do
+            [[ $key =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]] || continue
+            printf -- '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA%s\n-----END PUBLIC KEY-----\n' "$key" >"$dir/key.pem"
+            if openssl pkeyutl -verify -pubin -inkey "$dir/key.pem" -rawin -in "$sums" -sigfile "$dir/sig" >/dev/null 2>&1; then
+                verified=0
+                break
+            fi
+        done
+    fi
+    rm -rf -- "$dir"
+    ((verified == 0)) || return 1
+    printf '%s\n' "$seq"
+}
+
 # END SHARED HELPERS
 
 # hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
@@ -475,6 +514,11 @@ PQ_PSK_GATE=1
 # with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
 # NewReno. --tunnel-cc-allow bbr3 is harmless: the relay offers only what it can.
 BBR3_GATE=0
+# RELEASE_SIGNED_REQUIRED is 1 once the owner pins the release keys (DESIGN19
+# PRIV-4, Q13): every downloaded release must then carry a valid SHA256SUMS.sig.
+# At 0 an unsigned release is accepted with a warning, but only while this
+# server has never installed a signed one; a signed release is always verified.
+RELEASE_SIGNED_REQUIRED=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -677,6 +721,8 @@ resolve_options() {
     QUIC_BBR=0
     [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
     TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
+    # The release sequence only grows; a local --binary keeps the last one.
+    RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
     CC_IN_EFFECT=newreno ALLOW_IN_EFFECT=''
@@ -771,12 +817,34 @@ fetch_artifacts() {
             printf '%s  %s\n' "${line%% *}" "$asset" >>"$WORK/download/check"
             download "$base/$asset" "$WORK/download/$asset" || die "could not download $base/$asset"
         done
+        check_release_signature "$base"
         (cd "$WORK/download" && sha256sum --check --strict --quiet check) ||
             die "SHA-256 verification of the downloaded files failed; nothing was installed"
         [[ -n $OPT_BINARY ]] || mv "$WORK/download/cuven-wg-relay-linux-$ARCH" "$WORK/cuven-wg-relay"
         [[ -n $OPT_CUVENCTL ]] || mv "$WORK/download/cuvenctl" "$WORK/cuvenctl"
     fi
     bash -n "$WORK/cuvenctl" || die "cuvenctl is not a valid bash script"
+}
+
+# check_release_signature verifies the downloaded SHA256SUMS against its
+# signature (PRIV-4) and sets RELEASE_SEQ. A release whose sequence is below the
+# one this server last installed is a rollback and is refused, as is an unsigned
+# release once a signed one was installed or when signatures are required.
+check_release_signature() {
+    local base=$1 seq
+    if download "$base/SHA256SUMS.sig" "$WORK/download/SHA256SUMS.sig" 2>/dev/null; then
+        seq=$(verify_release "$WORK/download/SHA256SUMS" "$WORK/download/SHA256SUMS.sig" "$VERSION") ||
+            die "the signature of release $VERSION does not verify under the pinned release keys (or OpenSSL 3 is missing); nothing was installed"
+        ((seq >= S_RELEASE_SEQ)) ||
+            die "release $VERSION has sequence $seq, below $S_RELEASE_SEQ installed before: a rollback; nothing was installed"
+        RELEASE_SEQ=$seq
+        log "Release $VERSION is signed (sequence $seq)"
+        return 0
+    fi
+    ((!RELEASE_SIGNED_REQUIRED)) || die "release $VERSION has no SHA256SUMS.sig and signatures are required; nothing was installed"
+    ((S_RELEASE_SEQ == 0)) ||
+        die "release $VERSION is not signed, but this server installed a signed release before (sequence $S_RELEASE_SEQ); nothing was installed"
+    warn "release $VERSION is not signed; it is checked against its SHA256SUMS only"
 }
 
 # install_relay_binary installs the relay next to its target and runs it
@@ -991,7 +1059,7 @@ write_settings() {
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
-        printf 'quic_cc=%s\ntunnel_cc_allow=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 

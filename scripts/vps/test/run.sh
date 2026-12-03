@@ -211,7 +211,7 @@ test_syntax() {
         bash -n "$script" || fail "bash -n $script"
     done
     if command -v shellcheck >/dev/null; then
-        shellcheck "$vps/cuven-install.sh" "$vps/cuvenctl" "$here"/*.sh || fail "shellcheck found problems"
+        shellcheck "$vps/cuven-install.sh" "$vps/cuvenctl" "$here"/*.sh "$here"/../../release/*.sh || fail "shellcheck found problems"
     elif [[ ${CUVEN_REQUIRE_SHELLCHECK:-0} == 1 ]]; then
         fail "shellcheck is not installed"
     else
@@ -317,6 +317,99 @@ test_release_download() {
     expect_status 0 bash "$installer" --yes --binary "$relay"
     expect_no_grep "^curl .*cuven-wg-relay-linux" "$STUB_LOG"
     expect_grep '^curl .*/cuvenctl$' "$STUB_LOG"
+}
+
+# PRIV-4 (DESIGN19): a release whose SHA256SUMS is signed is verified against the
+# pinned keys; a tampered binary, SHA256SUMS, signature or a lower sequence is
+# refused, as is an unsigned release once a signed one was installed. The pinned
+# keys are placeholders, so the real installer refuses every signed release. The
+# test signs with a throwaway key made here and never kept.
+test_release_signature() {
+    new_env release-sig
+    local release=$env/release installer=$env/cuven-install.sh key=$env/release-key.pem pub sign
+    sign=$here/../../release/sign-release.sh
+    mkdir -p "$release"
+    cp "$relay" "$release/cuven-wg-relay-linux-$arch"
+    cp "$vps/cuvenctl" "$release/cuvenctl"
+    "$sign" keygen "$key" >/dev/null
+    pub=$("$sign" public "$key")
+    sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' \
+        -e "s#^RELEASE_KEYS=(.*#RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT $pub)#" "$vps/cuven-install.sh" >"$installer"
+    grep -qF "$pub" "$installer" || fail "the test key was not pinned"
+    export STUB_RELEASE_DIR=$release
+    local settings=$root/etc/cuven/cuven.conf
+
+    # Signed with the pinned key: installed, sequence recorded.
+    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    expect_status 0 bash "$installer" --yes --host 203.0.113.10
+    expect_grep 'Release v9.8.7 is signed \(sequence 5\)' "$env/err"
+    expect_grep '^release_seq=5$' "$settings"
+    expect_grep '^curl .*/v9.8.7/SHA256SUMS.sig$' "$STUB_LOG"
+    local before
+    before=$(sha256sum <"$root/usr/local/bin/cuven-wg-relay")
+
+    # A tampered binary.
+    printf 'x' >>"$release/cuven-wg-relay-linux-$arch"
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'SHA-256 verification .* failed' "$env/err"
+    # A tampered SHA256SUMS that matches the tampered binary.
+    sed -i "s/^[0-9a-f]\{64\}  cuven-wg-relay-linux-$arch\$/$(sha256sum <"$release/cuven-wg-relay-linux-$arch" | cut -d ' ' -f 1)  cuven-wg-relay-linux-$arch/" "$release/SHA256SUMS"
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    cp "$relay" "$release/cuven-wg-relay-linux-$arch"
+    # A tampered signature.
+    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    local sig
+    sig=$(<"$release/SHA256SUMS.sig")
+    printf '%s\n' "${sig:0:10}$([[ ${sig:10:1} == A ]] && echo B || echo A)${sig:11}" >"$release/SHA256SUMS.sig"
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    # A header for another version.
+    "$sign" sign "$release" v9.9.9 6 "$key" >/dev/null
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'does not verify' "$env/err"
+    expect_eq "$(sha256sum <"$root/usr/local/bin/cuven-wg-relay")" "$before" "relay after refused releases"
+    # A lower sequence is a rollback; the same sequence reinstalls.
+    "$sign" sign "$release" v9.8.6 4 "$key" >/dev/null
+    expect_status 1 bash "$installer" --yes --version v9.8.6
+    expect_grep 'sequence 4, below 5 installed before: a rollback' "$env/err"
+    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    expect_status 0 bash "$installer" --yes
+    # An unsigned release after a signed one.
+    rm "$release/SHA256SUMS.sig"
+    (cd "$release" && sha256sum "cuven-wg-relay-linux-$arch" cuvenctl >SHA256SUMS)
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'is not signed, but this server installed a signed release before \(sequence 5\)' "$env/err"
+
+    # cuvenctl verify-release with the same pinned key.
+    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    local ctl_test=$env/cuvenctl
+    sed "s#^RELEASE_KEYS=(.*#RELEASE_KEYS=($pub)#" "$vps/cuvenctl" >"$ctl_test"
+    expect_status 0 bash "$ctl_test" verify-release "$release" v9.8.7
+    expect_grep 'signed release v9.8.7, sequence 5: 2 file\(s\) verified' "$env/out"
+    expect_status 1 bash "$vps/cuvenctl" verify-release "$release" v9.8.7
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    printf 'x' >>"$release/cuvenctl"
+    expect_status 1 bash "$ctl_test" verify-release "$release" v9.8.7
+    expect_grep 'cuvenctl does not match the signed SHA256SUMS' "$env/err"
+    cp "$vps/cuvenctl" "$release/cuvenctl"
+
+    # A fresh server: the placeholders refuse every signed release (fail closed); an unsigned release still
+    # installs with a warning while signatures are not required, and not once they are.
+    new_env release-sig-fresh
+    export STUB_RELEASE_DIR=$release
+    local real=$env/cuven-install.sh required=$env/cuven-install-required.sh
+    sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' "$vps/cuven-install.sh" >"$real"
+    expect_status 1 bash "$real" --yes --host 203.0.113.10
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    rm "$release/SHA256SUMS.sig"
+    (cd "$release" && sha256sum "cuven-wg-relay-linux-$arch" cuvenctl >SHA256SUMS)
+    sed 's/^RELEASE_SIGNED_REQUIRED=0$/RELEASE_SIGNED_REQUIRED=1/' "$real" >"$required"
+    expect_status 1 bash "$required" --yes --host 203.0.113.10
+    expect_grep 'has no SHA256SUMS.sig and signatures are required' "$env/err"
+    expect_status 0 bash "$real" --yes --host 203.0.113.10
+    expect_grep 'release v9.8.7 is not signed; it is checked against its SHA256SUMS only' "$env/err"
+    expect_grep '^release_seq=0$' "$root/etc/cuven/cuven.conf"
 }
 
 # check_payload decodes a payload and compares it with the server state. It
@@ -1745,7 +1838,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()
