@@ -3,6 +3,26 @@
 The owner paused all sessions. Every track and reviewer was told to push work in progress and stop. On resume, the
 lead sends each session a resume message and re-sends any review request that was dropped.
 
+## Owner directive for after the pause (2026-12-03, during the pause)
+
+「等休息结束后我要让Solomon协议全方位碾压市面上的所有竞品和协议。」 After the pause the owner wants the Solomon protocol to beat every competing product and protocol on the market, in every respect.
+
+Plan to propose on resume, before building anything new:
+1. **Finish the integration in flight first.** Remaining merges: decide, agile, tlab, app a5e10af, edge ce690ff7, wire f12bdcf and shield 0d80255. Then the two CI failures above. Then patch 19/20 and BBRv3 wiring.
+2. **A competitive benchmark matrix (an extension of the A7/E6 lab).**
+   - Protocols: Solomon in each mode, against bare WireGuard, Hysteria 2, TUIC v5, VLESS+REALITY (Vision), Trojan, Shadowsocks-2022, NaiveProxy, AmneziaWG, and the Proton Stealth/Accelerator behaviour as documented.
+   - Axes:
+     - goodput and probe latency on clean, lossy, policed and bloated paths, both directions;
+     - carrier QUIC throttling (thr7-exp cells);
+     - DPI and active-probe resistance (advlab fingerprint/probe, FOCI loss-response, the encapsulated-handshake test);
+     - privacy (what is logged or persisted, metadata exposure);
+     - resource cost (NE memory and CPU per packet, battery proxy);
+     - fail-closed behaviour.
+   - Every comparison comes from in-house measurement with honest claims (PRINCIPLES, A7e). We claim a lead only where a cell shows one, and say where we lose.
+3. **Close the gaps the matrix shows.** Use DESIGN17 E-items and the D12–D15 items still off. Then field A/B before any default-on, as D-31 requires.
+
+The proposal goes to the owner for approval before a new wave starts.
+
 ## Dev branch
 
 `claude/gifted-franklin-llf8cc`, at the commit that adds this note (after 576d7b3).
