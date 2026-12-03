@@ -1,0 +1,232 @@
+package ackhandler
+
+import (
+	"math"
+
+	"github.com/quic-go/quic-go/congestion"
+	icc "github.com/quic-go/quic-go/internal/congestion"
+	"github.com/quic-go/quic-go/internal/monotime"
+	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/utils"
+)
+
+// Cuven: patch 19. controllerSender runs a public congestion.Controller as the ack handler's sender. Every call is
+// guarded: a Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a positive finite number,
+// is replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks).
+type controllerSender struct {
+	c         congestion.Controller
+	selfPaced congestion.SelfPacing // c, when it paces itself
+	pacer     *icc.RatePacer        // otherwise
+
+	rttStats        *utils.RTTStats
+	connStats       *utils.ConnectionStats
+	maxDatagramSize protocol.ByteCount
+
+	fallback icc.SendAlgorithm // NewReno, once c failed
+}
+
+var _ icc.SendAlgorithmEx = &controllerSender{}
+
+func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, connStats *utils.ConnectionStats,
+	maxDatagramSize protocol.ByteCount) *controllerSender {
+	s := &controllerSender{c: c, rttStats: rttStats, connStats: connStats, maxDatagramSize: maxDatagramSize}
+	s.selfPaced, _ = c.(congestion.SelfPacing)
+	if s.selfPaced == nil {
+		s.pacer = icc.NewRatePacer(maxDatagramSize)
+	}
+	return s
+}
+
+// start (re)starts the controller: on installation and after a path migration.
+func (s *controllerSender) start(now monotime.Time, bytesInFlight protocol.ByteCount) {
+	if s.fallback != nil {
+		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, nil)
+		return
+	}
+	if s.pacer != nil {
+		s.pacer = icc.NewRatePacer(s.maxDatagramSize)
+	}
+	s.call(func() {
+		s.c.Start(congestion.State{
+			Now: now.ToTime(), RTT: s.rttStats, BytesInFlight: int(bytesInFlight), MaxDatagramSize: int(s.maxDatagramSize),
+		})
+	})
+}
+
+// call runs f on the controller, then checks its invariants; on a panic or a violation it falls back.
+func (s *controllerSender) call(f func()) {
+	if s.fallback != nil {
+		return
+	}
+	ok := func() (ok bool) {
+		defer func() {
+			if recover() != nil {
+				ok = false
+			}
+		}()
+		f()
+		rate := s.c.PacingRate()
+		return s.c.Window() > 0 && rate > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
+	}()
+	if !ok {
+		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, nil)
+		s.connStats.CCFallbacks.Add(1)
+	}
+}
+
+// failed reports whether the controller was replaced by NewReno.
+func (s *controllerSender) failed() bool { return s.fallback != nil }
+
+func (s *controllerSender) TimeUntilSend() monotime.Time {
+	if s.fallback != nil {
+		return s.fallback.TimeUntilSend()
+	}
+	var t monotime.Time
+	s.call(func() {
+		if s.selfPaced != nil {
+			t = monotime.FromTime(s.selfPaced.TimeUntilSend())
+		} else {
+			t = s.pacer.TimeUntilSend(s.c.PacingRate())
+		}
+	})
+	if s.fallback != nil {
+		return s.fallback.TimeUntilSend()
+	}
+	return t
+}
+
+func (s *controllerSender) HasPacingBudget(now monotime.Time) bool {
+	if s.fallback != nil {
+		return s.fallback.HasPacingBudget(now)
+	}
+	var ok bool
+	s.call(func() {
+		if s.selfPaced != nil {
+			ok = s.selfPaced.HasPacingBudget(now.ToTime())
+		} else {
+			ok = s.pacer.Budget(now, s.c.PacingRate()) >= s.maxDatagramSize
+		}
+	})
+	if s.fallback != nil {
+		return s.fallback.HasPacingBudget(now)
+	}
+	return ok
+}
+
+func (s *controllerSender) OnPacketSent(t monotime.Time, pn protocol.PacketNumber, size protocol.ByteCount, ackEliciting bool) {
+	s.OnPacketSentInFlight(t, 0, pn, size, ackEliciting)
+}
+
+func (s *controllerSender) OnPacketSentInFlight(t monotime.Time, prior protocol.ByteCount, pn protocol.PacketNumber, size protocol.ByteCount, ackEliciting bool) {
+	if s.fallback != nil {
+		s.fallback.OnPacketSent(t, pn, size, ackEliciting)
+		return
+	}
+	s.call(func() {
+		if s.pacer != nil {
+			s.pacer.SentPacket(t, size, s.c.PacingRate())
+		}
+		s.c.OnPacketSent(congestion.SentPacket{
+			Time: t.ToTime(), PacketNumber: int64(pn), Bytes: int(size), PriorInFlight: int(prior), AckEliciting: ackEliciting,
+		})
+	})
+}
+
+func (s *controllerSender) CanSend(inFlight protocol.ByteCount) bool {
+	if s.fallback != nil {
+		return s.fallback.CanSend(inFlight)
+	}
+	var ok bool
+	s.call(func() { ok = s.c.CanSend(int(inFlight)) })
+	if s.fallback != nil {
+		return s.fallback.CanSend(inFlight)
+	}
+	return ok
+}
+
+func (s *controllerSender) GetCongestionWindow() protocol.ByteCount {
+	if s.fallback != nil {
+		return s.fallback.GetCongestionWindow()
+	}
+	var w int
+	s.call(func() { w = s.c.Window() })
+	if s.fallback != nil {
+		return s.fallback.GetCongestionWindow()
+	}
+	return protocol.ByteCount(w)
+}
+
+func (s *controllerSender) MaybeExitSlowStart() {
+	if s.fallback != nil {
+		s.fallback.MaybeExitSlowStart()
+		return
+	}
+	s.call(s.c.OnRTTUpdated)
+}
+
+func (s *controllerSender) OnPacketAcked(pn protocol.PacketNumber, priorInFlight protocol.ByteCount) {
+	if s.fallback != nil {
+		s.fallback.OnPacketAcked(pn, priorInFlight)
+		return
+	}
+	s.call(func() { s.c.OnPacketAcked(int64(pn), int(priorInFlight)) })
+}
+
+func (s *controllerSender) OnCongestionEvent(pn protocol.PacketNumber) { s.congestionEvent(pn, false) }
+
+// onECNCongestion is OnCongestionEvent for an ECN CE increase.
+func (s *controllerSender) onECNCongestion(pn protocol.PacketNumber) { s.congestionEvent(pn, true) }
+
+func (s *controllerSender) congestionEvent(pn protocol.PacketNumber, ecn bool) {
+	if s.fallback != nil {
+		s.fallback.OnCongestionEvent(pn)
+		return
+	}
+	s.call(func() { s.c.OnCongestionEvent(int64(pn), ecn) })
+}
+
+func (s *controllerSender) OnCongestionEventEx(prior protocol.ByteCount, t monotime.Time, acked []icc.AckedPacketInfo, lost []icc.LostPacketInfo) {
+	if s.fallback != nil {
+		return
+	}
+	e := congestion.AckEvent{Time: t.ToTime(), PriorInFlight: int(prior)}
+	if len(acked) > 0 {
+		e.Acked = make([]congestion.AckedPacket, len(acked))
+		for i, p := range acked {
+			e.Acked[i] = congestion.AckedPacket{PacketNumber: int64(p.PacketNumber), Bytes: int(p.BytesAcked)}
+		}
+	}
+	if len(lost) > 0 {
+		e.Lost = make([]congestion.LostPacket, len(lost))
+		for i, p := range lost {
+			e.Lost[i] = congestion.LostPacket{PacketNumber: int64(p.PacketNumber), Bytes: int(p.BytesLost)}
+		}
+	}
+	s.call(func() { s.c.OnAckEvent(e) })
+}
+
+func (s *controllerSender) OnSpuriousLoss(pn protocol.PacketNumber) {
+	if s.fallback != nil {
+		s.fallback.OnSpuriousLoss(pn)
+		return
+	}
+	s.call(func() { s.c.OnSpuriousLoss(int64(pn)) })
+}
+
+func (s *controllerSender) onPTO(now monotime.Time) {
+	s.call(func() { s.c.OnPTO(now.ToTime()) })
+}
+
+func (s *controllerSender) SetMaxDatagramSize(size protocol.ByteCount) {
+	s.maxDatagramSize = size
+	if s.fallback != nil {
+		s.fallback.SetMaxDatagramSize(size)
+		return
+	}
+	if s.pacer != nil {
+		s.pacer.SetMaxDatagramSize(size)
+	}
+	s.call(func() { s.c.SetMaxDatagramSize(int(size)) })
+}
+
+func (s *controllerSender) SetRTTStatsProvider(icc.RTTStatsProvider) {}

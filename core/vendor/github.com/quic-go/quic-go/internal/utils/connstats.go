@@ -19,4 +19,6 @@ type ConnectionStats struct {
 	// Cuven: BytesAcked counts the bytes of acknowledged packets (patch 15's
 	// delivery rate).
 	BytesAcked atomic.Uint64
+	// Cuven: CCFallbacks counts patch 19 controllers replaced by NewReno after violating an invariant.
+	CCFallbacks atomic.Uint64
 }

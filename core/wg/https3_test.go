@@ -572,3 +572,27 @@ func TestHTTPS3BypassEligibility(t *testing.T) {
 	}
 	m.current.Store(nil)
 }
+
+// The carrier reads quic-go patch 20: the largest DATAGRAM payload the
+// connection accepts now (D17-E2).
+func TestHTTPS3MaxDatagramPayload(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pending, err := dialHTTPS3(ctx, https3Options{
+		endpoint: env.endpoint, authority: env.cfg.Endpoint, serverName: testServerName,
+		roots: env.roots, relayKey: env.relayKey, idleTimeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := pending.authorize(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrier := conn.(*https3Carrier)
+	defer carrier.Close()
+	if n := carrier.maxDatagramPayload(); n < 1000 || n > cuventransport.MaxDatagramSize+64 {
+		t.Fatalf("maxDatagramPayload %d", n)
+	}
+}

@@ -1,6 +1,7 @@
 package ackhandler
 
 import (
+	qcc "github.com/quic-go/quic-go/congestion"
 	"time"
 
 	"github.com/quic-go/quic-go/internal/monotime"
@@ -48,6 +49,10 @@ type SentPacketHandler interface {
 	// stopped: after a PTO until an ACK arrives, or while the oldest
 	// outstanding packet is a PTO old with nothing acknowledged since.
 	CanSendBypass(now monotime.Time) bool
+	// Cuven: SetCongestionControl installs c (patch 19); it is started with the
+	// connection's RTT statistics and bytes in flight, and again after a path
+	// migration.
+	SetCongestionControl(c qcc.Controller, now monotime.Time)
 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
 	FeedbackStopped(now monotime.Time) bool
 }

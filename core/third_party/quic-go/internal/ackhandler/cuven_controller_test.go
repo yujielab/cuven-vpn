@@ -1,0 +1,341 @@
+package ackhandler
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+	"time"
+
+	qcc "github.com/quic-go/quic-go/congestion"
+	icc "github.com/quic-go/quic-go/internal/congestion"
+	"github.com/quic-go/quic-go/internal/congestion/bbr"
+	"github.com/quic-go/quic-go/internal/monotime"
+	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/utils"
+	"github.com/quic-go/quic-go/internal/wire"
+)
+
+// ccOp is one step of a recorded trace: send n packets, receive an ACK of
+// [lo, hi] (with an ECN CE increase), or let the loss detection timer fire.
+type ccOp struct {
+	kind   int // 0 send, 1 ack, 2 timeout
+	n      int
+	lo, hi protocol.PacketNumber
+	ecnCE  bool
+	ackElc bool
+	wait   time.Duration
+}
+
+// recordTrace draws a trace from seed: bursts of sends, ACKs of ranges with
+// gaps (losses), some ECN CE increases, and loss timer firings.
+func recordTrace(seed uint64, steps int) []ccOp {
+	rng := rand.New(rand.NewPCG(seed, seed))
+	var ops []ccOp
+	next, acked := protocol.PacketNumber(1), protocol.PacketNumber(0)
+	rising := seed%2 == 0 // the RTT grows step by step (a filling queue): hybrid slow start exits
+	for step := range steps {
+		switch r := rng.IntN(10); {
+		case r < 5:
+			n := 1 + rng.IntN(12)
+			ops = append(ops, ccOp{kind: 0, n: n, ackElc: rng.IntN(8) != 0, wait: time.Duration(rng.IntN(3000)) * time.Microsecond})
+			next += protocol.PacketNumber(n)
+		case r < 9:
+			if acked+1 >= next {
+				continue
+			}
+			lo := acked + 1 + protocol.PacketNumber(rng.IntN(3)) // a gap: losses by threshold, eventually
+			if rising {
+				lo = acked + 1 // no loss: slow start ends by the RTT only
+			}
+			hi := lo + protocol.PacketNumber(rng.IntN(16))
+			if hi >= next {
+				hi = next - 1
+			}
+			if lo > hi {
+				continue
+			}
+			wait := time.Duration(5+rng.IntN(60)) * time.Millisecond
+			if rising {
+				wait = 20*time.Millisecond + time.Duration(step)*300*time.Microsecond
+			}
+			ops = append(ops, ccOp{kind: 1, lo: lo, hi: hi, ecnCE: rng.IntN(12) == 0, wait: wait})
+			acked = hi
+		default:
+			ops = append(ops, ccOp{kind: 2})
+		}
+	}
+	return ops
+}
+
+// switchableECN reports ECN CE when told to.
+type switchableECN struct {
+	ecnHandler
+	ce bool
+}
+
+func (e *switchableECN) HandleNewlyAcked([]packetWithPacketNumber, int64, int64, int64) bool {
+	ce := e.ce
+	e.ce = false
+	return ce
+}
+func (*switchableECN) SentPacket(monotime.Time, protocol.PacketNumber, protocol.ECN) {}
+func (*switchableECN) LostPacket(protocol.PacketNumber)                              {}
+func (*switchableECN) Mode() protocol.ECN                                            { return protocol.ECNNon }
+
+type ccRun struct {
+	h   *sentPacketHandler
+	ecn *switchableECN
+}
+
+func newCCRun(useBBR bool) ccRun {
+	var stats utils.ConnectionStats
+	h := NewSentPacketHandler(0, 1252, utils.NewRTTStats(), &stats, false, false,
+		func(protocol.PacketNumber) {}, protocol.PerspectiveClient, nil, utils.DefaultLogger, useBBR).(*sentPacketHandler)
+	e := &switchableECN{}
+	h.ecnTracker = e
+	return ccRun{h: h, ecn: e}
+}
+
+// replay runs ops on r from t0 and calls check after every step.
+func replay(t *testing.T, r ccRun, t0 monotime.Time, ops []ccOp, check func(step int, now monotime.Time)) {
+	now := t0
+	pn := protocol.PacketNumber(1)
+	for i, op := range ops {
+		switch op.kind {
+		case 0:
+			for range op.n {
+				var frames []Frame
+				if op.ackElc {
+					frames = []Frame{{Frame: &wire.PingFrame{}}}
+				}
+				r.h.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, frames, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+				pn++
+			}
+			now = now.Add(op.wait)
+		case 1:
+			now = now.Add(op.wait)
+			r.ecn.ce = op.ecnCE
+			ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: op.lo, Largest: op.hi}}}
+			if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, now); err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+		case 2:
+			if at := r.h.GetLossDetectionTimeout(); !at.IsZero() {
+				now = at
+				if err := r.h.OnLossDetectionTimeout(now); err != nil {
+					t.Fatalf("step %d: %v", i, err)
+				}
+			}
+		}
+		check(i, now)
+	}
+}
+
+// Cuven: patch 19's conformance. NewReno and BBRv1 run through the public
+// Controller interface (adapter and built-in) are bit-identical to the senders
+// the ack handler runs directly, on recorded traces of sends, partial ACKs
+// with losses, ECN CE marks and loss/PTO timers: same window, send mode,
+// pacing time and budget, and bytes in flight after every step.
+func TestControllerConformance(t *testing.T) {
+	// BBR draws a random gain-cycle offset: the same for both runs.
+	randInt31n := bbr.RandInt31n
+	bbr.RandInt31n = func(n int32) int32 { return 3 % n }
+	t.Cleanup(func() { bbr.RandInt31n = randInt31n })
+	for _, useBBR := range []bool{false, true} {
+		for seed := uint64(1); seed <= 20; seed++ {
+			ops := recordTrace(seed, 400)
+			t0 := monotime.Now()
+			direct, viaController := newCCRun(useBBR), newCCRun(useBBR)
+			for _, r := range []ccRun{direct, viaController} {
+				r.h.DropPackets(protocol.EncryptionInitial, t0)
+				r.h.DropPackets(protocol.EncryptionHandshake, t0)
+			}
+			if useBBR {
+				// The direct BBR starts at t0 too (the built-in starts at its Start time).
+				s := bbr.NewBbrSender(fixedClock(t0), 1252, bbr.ProfileStandard)
+				s.SetRTTStatsProvider(direct.h.rttStats)
+				direct.h.congestion = s
+				viaController.h.SetCongestionControl(qcc.BBRv1(), t0)
+			} else {
+				viaController.h.SetCongestionControl(qcc.NewReno(), t0)
+			}
+			type obs struct {
+				cwnd, inFlight protocol.ByteCount
+				mode           SendMode
+				until          monotime.Time
+				budget         bool
+			}
+			var want []obs
+			observe := func(h *sentPacketHandler, now monotime.Time) obs {
+				return obs{h.congestion.GetCongestionWindow(), h.bytesInFlight, h.SendMode(now), h.congestion.TimeUntilSend(), h.congestion.HasPacingBudget(now)}
+			}
+			replay(t, direct, t0, ops, func(_ int, now monotime.Time) { want = append(want, observe(direct.h, now)) })
+			replay(t, viaController, t0, ops, func(step int, now monotime.Time) {
+				if got := observe(viaController.h, now); got != want[step] {
+					t.Fatalf("BBR %v, seed %d, step %d (%+v): through the Controller %+v, direct %+v", useBBR, seed, step, ops[step], got, want[step])
+				}
+			})
+			if viaController.h.connStats.CCFallbacks.Load() != 0 {
+				t.Fatal("a built-in controller fell back")
+			}
+		}
+	}
+}
+
+type fixedClock monotime.Time
+
+func (c fixedClock) Now() monotime.Time { return monotime.Time(c) }
+
+// badController violates one invariant once armed.
+type badController struct {
+	qcc.Controller
+	armed bool
+	how   string
+}
+
+func (b *badController) OnPacketSent(p qcc.SentPacket) {
+	b.Controller.OnPacketSent(p)
+	if b.armed && b.how == "panic" {
+		panic("controller bug")
+	}
+}
+func (b *badController) Window() int {
+	if b.armed && b.how == "zero window" {
+		return 0
+	}
+	return b.Controller.Window()
+}
+func (b *badController) PacingRate() float64 {
+	if b.armed && b.how == "NaN rate" {
+		return math.NaN()
+	}
+	return b.Controller.PacingRate()
+}
+
+// The invariant guard: a controller that panics, reports a zero window or a
+// NaN pacing rate is replaced by NewReno, and CCFallbacks counts it; the
+// connection keeps sending.
+func TestControllerGuard(t *testing.T) {
+	for _, how := range []string{"panic", "zero window", "NaN rate"} {
+		r := newCCRun(false)
+		t0 := monotime.Now()
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		bad := &badController{Controller: qcc.NewReno(), how: how}
+		r.h.SetCongestionControl(bad, t0)
+		ops := recordTrace(7, 100)
+		replay(t, r, t0, ops, func(step int, _ monotime.Time) {
+			if step < 50 && r.h.connStats.CCFallbacks.Load() != 0 {
+				t.Fatalf("%s: fell back before the fault", how)
+			}
+			if step == 49 {
+				bad.armed = true // from the next step on
+			}
+		})
+		if r.h.connStats.CCFallbacks.Load() != 1 {
+			t.Fatalf("%s: %d fallbacks", how, r.h.connStats.CCFallbacks.Load())
+		}
+		if w := r.h.congestion.GetCongestionWindow(); w <= 0 {
+			t.Fatalf("%s: window %d after the fallback", how, w)
+		}
+		if m := r.h.SendMode(t0.Add(3 * time.Minute)); m == SendNone {
+			t.Fatalf("%s: the connection stopped sending (tracked %d, amplification %v)", how, r.h.hist.Len(), r.h.isAmplificationLimited())
+		}
+	}
+}
+
+// spySender logs the ack handler's calls on a sender, in the Controller's
+// terms; spyController logs the adapter's calls on a Controller.
+type spySender struct {
+	icc.SendAlgorithmEx
+	log *[]string
+}
+
+func (s spySender) OnPacketSentInFlight(t monotime.Time, prior protocol.ByteCount, pn protocol.PacketNumber, size protocol.ByteCount, ae bool) {
+	*s.log = append(*s.log, fmt.Sprint("sent ", t, prior, pn, size, ae))
+	s.SendAlgorithmEx.OnPacketSentInFlight(t, prior, pn, size, ae)
+}
+func (s spySender) MaybeExitSlowStart() {
+	*s.log = append(*s.log, "rtt")
+	s.SendAlgorithmEx.MaybeExitSlowStart()
+}
+func (s spySender) OnCongestionEvent(pn protocol.PacketNumber) {
+	*s.log = append(*s.log, fmt.Sprint("congestion ", pn))
+	s.SendAlgorithmEx.OnCongestionEvent(pn)
+}
+func (s spySender) OnPacketAcked(pn protocol.PacketNumber, prior protocol.ByteCount) {
+	*s.log = append(*s.log, fmt.Sprint("acked ", pn, prior))
+	s.SendAlgorithmEx.OnPacketAcked(pn, prior)
+}
+func (s spySender) OnCongestionEventEx(prior protocol.ByteCount, t monotime.Time, acked []icc.AckedPacketInfo, lost []icc.LostPacketInfo) {
+	*s.log = append(*s.log, fmt.Sprint("event ", prior, t, len(acked), len(lost)))
+	s.SendAlgorithmEx.OnCongestionEventEx(prior, t, acked, lost)
+}
+func (s spySender) OnSpuriousLoss(pn protocol.PacketNumber) {
+	*s.log = append(*s.log, fmt.Sprint("spurious ", pn))
+	s.SendAlgorithmEx.OnSpuriousLoss(pn)
+}
+
+type spyController struct {
+	qcc.Controller
+	log *[]string
+}
+
+func (s spyController) OnPacketSent(p qcc.SentPacket) {
+	*s.log = append(*s.log, fmt.Sprint("sent ", monotime.FromTime(p.Time), protocol.ByteCount(p.PriorInFlight), protocol.PacketNumber(p.PacketNumber), protocol.ByteCount(p.Bytes), p.AckEliciting))
+	s.Controller.OnPacketSent(p)
+}
+func (s spyController) OnRTTUpdated() {
+	*s.log = append(*s.log, "rtt")
+	s.Controller.OnRTTUpdated()
+}
+func (s spyController) OnCongestionEvent(pn int64, ecn bool) {
+	*s.log = append(*s.log, fmt.Sprint("congestion ", protocol.PacketNumber(pn)))
+	s.Controller.OnCongestionEvent(pn, ecn)
+}
+func (s spyController) OnPacketAcked(pn int64, prior int) {
+	*s.log = append(*s.log, fmt.Sprint("acked ", protocol.PacketNumber(pn), protocol.ByteCount(prior)))
+	s.Controller.OnPacketAcked(pn, prior)
+}
+func (s spyController) OnAckEvent(e qcc.AckEvent) {
+	*s.log = append(*s.log, fmt.Sprint("event ", protocol.ByteCount(e.PriorInFlight), monotime.FromTime(e.Time), len(e.Acked), len(e.Lost)))
+	s.Controller.OnAckEvent(e)
+}
+func (s spyController) OnSpuriousLoss(pn int64) {
+	*s.log = append(*s.log, fmt.Sprint("spurious ", protocol.PacketNumber(pn)))
+	s.Controller.OnSpuriousLoss(pn)
+}
+
+// The adapter forwards every call the ack handler makes on a sender, in the
+// same order and with the same values, whatever the sender does with them.
+func TestControllerForwardsEveryCall(t *testing.T) {
+	randInt31n := bbr.RandInt31n
+	bbr.RandInt31n = func(n int32) int32 { return 3 % n }
+	t.Cleanup(func() { bbr.RandInt31n = randInt31n })
+	for seed := uint64(1); seed <= 10; seed++ {
+		ops := recordTrace(seed, 300)
+		t0 := monotime.Now()
+		direct, viaController := newCCRun(true), newCCRun(true)
+		for _, r := range []ccRun{direct, viaController} {
+			r.h.DropPackets(protocol.EncryptionInitial, t0)
+			r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		}
+		var directLog, controllerLog []string
+		s := bbr.NewBbrSender(fixedClock(t0), 1252, bbr.ProfileStandard)
+		s.SetRTTStatsProvider(direct.h.rttStats)
+		direct.h.congestion = spySender{SendAlgorithmEx: s, log: &directLog}
+		viaController.h.SetCongestionControl(spyController{Controller: qcc.BBRv1(), log: &controllerLog}, t0)
+		replay(t, direct, t0, ops, func(int, monotime.Time) {})
+		replay(t, viaController, t0, ops, func(int, monotime.Time) {})
+		if len(directLog) == 0 || !slices.Equal(directLog, controllerLog) {
+			for i := range min(len(directLog), len(controllerLog)) {
+				if directLog[i] != controllerLog[i] {
+					t.Fatalf("seed %d, call %d: direct %q, through the Controller %q", seed, i, directLog[i], controllerLog[i])
+				}
+			}
+			t.Fatalf("seed %d: %d calls direct, %d through the Controller", seed, len(directLog), len(controllerLog))
+		}
+	}
+}
