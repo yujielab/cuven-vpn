@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -113,6 +114,10 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+
+	// client and authority carry side requests on this connection (sideRequester, DESIGN19 PRIV-1).
+	client    *http3.ClientConn
+	authority string
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -323,6 +328,7 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	liveCtx, cancel := context.WithCancel(connection.Context())
 	carrier := &https3Carrier{
 		qc: p.qc, conn: connection, stream: stream,
+		client: p.client, authority: net.JoinHostPort(p.serverName, p.port),
 		writer:   newDatagramLimiter(stream, stream.StreamID()),
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
@@ -598,4 +604,39 @@ func (w *datagramLimiter) send(data []byte, bypass bool) error {
 
 func (w *datagramLimiter) TryWriteAll(data []byte) error {
 	return w.stream.TryWriteAll(data)
+}
+
+// sideSession, sideAuthorization and sideRoundTrip make the carrier a sideRequester (DESIGN19 PRIV-1): one more
+// HTTP/3 request on the carrier's QUIC connection, beside the CONNECT-UDP stream.
+func (c *https3Carrier) sideSession() cuventransport.TLSSession {
+	return cuventransport.TLSSessionFromQUIC(c.conn.ConnectionState())
+}
+
+func (c *https3Carrier) sideAuthorization(relayKey []byte) (string, error) {
+	return cuventransport.HTTPS3AuthorizationSession(relayKey, c.sideSession())
+}
+
+func (c *https3Carrier) sideRoundTrip(ctx context.Context, path, authorization string, body []byte, limit int) (int, []byte, error) {
+	request := (&http.Request{
+		Method: http.MethodPost,
+		URL:    &url.URL{Scheme: "https", Host: c.authority, Path: path},
+		Host:   c.authority,
+		Header: http.Header{
+			"Authorization": {authorization},
+			"Content-Type":  {"application/octet-stream"},
+			"User-Agent":    {""},
+		},
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}).WithContext(ctx)
+	response, err := c.client.RoundTrip(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
+	if err != nil {
+		return 0, nil, err
+	}
+	return response.StatusCode, answer, nil
 }
