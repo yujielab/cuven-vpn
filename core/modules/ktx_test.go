@@ -1193,4 +1193,3 @@ func TestUnsignedHeadBounded(t *testing.T) {
 		t.Fatalf("an unsigned head of %d bytes: floor %d, %d bytes allocated", len(head.Index), floor, alloc)
 	}
 }
-
