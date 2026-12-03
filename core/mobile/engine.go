@@ -189,6 +189,16 @@ type session struct {
 	ackthin *ackthin.Thinner
 	// shaper is the provable size shaper of mode 1, for Stats; nil otherwise.
 	shaper shaperStatsSource
+	// synedit is the segment slot (DESIGN17 D17-A5, REGISTRY §10); nil passes every packet.
+	synedit segmentEditor
+}
+
+// segmentEditor fills the synedit slot (edge, core/internal/synedit): it may lower the MSS option of a TCP SYN in
+// place, on the way out (device SYNs) and on the way in (SYN-ACKs to the device). It never drops a packet or changes
+// its length.
+type segmentEditor interface {
+	Outbound(packet []byte)
+	Inbound(packet []byte)
 }
 
 // ackThinning turns on D14-P7's ACK thinning for the WireGuard carriers of sessions started afterwards. It stays off
@@ -704,7 +714,7 @@ func (e *Engine) writeCore(packets [][]byte) error {
 
 // writeFrom runs the outbound slots in the order ROADMAP16 decision 7 fixes, and sends what is left:
 //
-//	Intercept → packet policy (drops the resolver's addresses) → shield Outbound → connection tracking →
+//	Intercept → packet policy (drops the resolver's addresses) → shield Outbound → synedit → connection tracking →
 //	flow detector → ACK thinning → tunnel
 //
 // Empty slots pass every packet. Later lanes fill them (D13-CORE-INT the shield, X8 ACK thinning) without moving them.
@@ -723,6 +733,9 @@ func (e *Engine) writeFrom(live *session, packets [][]byte, origin packetOrigin)
 		}
 		if hooks != nil && hooks.Outbound(packet) == shield.Drop {
 			continue
+		}
+		if live.synedit != nil {
+			live.synedit.Outbound(packet)
 		}
 		allowed = append(allowed, packet)
 	}
@@ -822,7 +835,8 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 // deliver runs the inbound slots in the order ROADMAP16 decision 7 fixes and reports whether packet goes to the
 // device:
 //
-//	inbound filter → shield Divert (the core stack's replies) → flow detector → shield Inbound → exemption rewrite
+//	inbound filter → shield Divert (the core stack's replies) → synedit → flow detector → shield Inbound →
+//	exemption rewrite
 //
 // Empty slots pass every packet; D13-CORE-INT fills the shield's.
 func (e *Engine) deliver(live *session, packet []byte) bool {
@@ -832,6 +846,9 @@ func (e *Engine) deliver(live *session, packet []byte) bool {
 	hooks := e.shieldHooks()
 	if hooks != nil && hooks.Divert(packet) {
 		return false
+	}
+	if live.synedit != nil {
+		live.synedit.Inbound(packet)
 	}
 	live.flows.inbound(packet)
 	if hooks != nil && hooks.Inbound(packet) == shield.Drop {
