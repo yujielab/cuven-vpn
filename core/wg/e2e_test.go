@@ -59,8 +59,8 @@ const (
 	// e2ePQPSKEnvironment, when "1", turns on the post-quantum pre-shared
 	// key rotation (I12b): the tunnel opens only after a rotation.
 	e2ePQPSKEnvironment = "CUVEN_E2E_PQ_PSK"
-	e2eCoverWithin        = 15 * time.Second
-	e2eMTU                = 1280
+	e2eCoverWithin      = 15 * time.Second
+	e2eMTU              = 1280
 	// e2eRetryFor bounds the retries while the relay restarts after
 	// cuvenctl changed its keys.
 	e2eRetryFor = 60 * time.Second
