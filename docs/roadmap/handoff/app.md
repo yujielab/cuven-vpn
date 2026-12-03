@@ -65,7 +65,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
-| `git revert cd694c5` (restores the provider's `engine.setTunnelCC(mode)` call and the tunnel-CC `Stats` reads; the tip builds without them) plus `tunnelCCInEngine = true` | decide `Engine.SetTunnelCC` + stats fields |
+| (done: cd694c5 reverted with decide's spellings) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
@@ -88,7 +88,7 @@ What decide provides (built against it with stubs in `tools/swiftcheck/harness/s
   session (memory only, never written); the ⓘ says 「不写入存储」.
 - `Stats` fields as decide documents them (handoff/decide.md): `TunnelCCUpload`, `TunnelCCDownload` (`"none"` →
   「服务器未启用」, `""` unknown → 「—」), `TunnelCCAutoSwitches`, `TunnelCCFallbacks`. The stub and `CoreStatsValues` use
-  these names; reverting cd694c5 needs `tunnelCCSwitches`/`ccFallbacks` renamed in `SessionStatistics.swift`.
+  these names (cd694c5 reverted).
 
 监控 › 连接 shows 「拥塞控制」 only while the session runs a choice other than NewReno: 「上传 BBRv3 · 下载 服务器未启用」
 (「—」 while unknown), footnote 「已选自动 · 切换 2 次 · 回退 0 次」; off HTTPS/3 「仅用于 HTTP/3 通道」.
