@@ -149,7 +149,7 @@ index entry keeps its signed title until the v2 publication.
 | --- | --- |
 | `TunnelCCUpload` | the controller sending to the server now: `"newreno"`, `"breaker"`, `"bbr3"`; `""` when unknown (another carrier, no selectable controller yet, before start) |
 | `TunnelCCDownload` | the controller the server granted for its direction; `"none"` → show 「服务器未启用」; `""` unknown |
-| `TunnelCCAutoSwitches` | 自动's changes this connection; -1 unless 自动 is chosen |
+| `TunnelCCAutoSwitches` | 自动's changes this connection; -1 unless 自动 runs (chosen, started, not 高安全) |
 | `TunnelCCFallbacks` | connections that fell back to NewReno after a controller broke an invariant; -1 unknown, 0 before start |
 
 **高安全模式.** `StartWireGuard(highSecurity: true)` always runs NewReno and asks the relay for nothing, whatever

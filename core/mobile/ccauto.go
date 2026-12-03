@@ -74,7 +74,15 @@ func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.Tunne
 	if mode != tunnelCCAuto {
 		return wg.TunnelCC(mode), nil
 	}
-	return wg.TunnelCCAuto, func() wg.TunnelCC { return wg.TunnelCC(e.auto.choice(currentNetwork())) }
+	e.autoOn.Store(true)
+	return wg.TunnelCCAuto, func() wg.TunnelCC { return wg.TunnelCC(e.auto.choice(ccNetworkKey())) }
+}
+
+// ccNetworkKey is 自动's per-network key: the salted gateway digest of the path the carriers bind to (the latest
+// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed uses the same key.
+// Networks without an identity share "".
+func ccNetworkKey() string {
+	return currentHint().Network
 }
 
 // ccNames are the Stats names of the controllers.

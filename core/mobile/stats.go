@@ -76,7 +76,7 @@ type Stats struct {
 	// "newreno", "breaker" (断路器) or "bbr3". TunnelCCDownload is the one the server granted for its direction, or
 	// "none" when it granted nothing that was asked for (show 「服务器未启用」). Both are "" when unknown: another
 	// carrier, a build without the selectable controller, or before the relay answered. TunnelCCAutoSwitches counts
-	// 自动's changes (-1 unless 自动 is chosen); TunnelCCFallbacks counts connections that fell back to NewReno because
+	// 自动's changes (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts connections that fell back to NewReno because
 	// a controller broke an invariant (-1 when unknown, 0 before Start).
 	TunnelCCUpload, TunnelCCDownload string
 	TunnelCCAutoSwitches             int64
@@ -116,7 +116,7 @@ func (e *Engine) Stats() *Stats {
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCAutoSwitches = -1
-	if e.tunnelCCMode() == tunnelCCAuto {
+	if e.autoOn.Load() {
 		stats.TunnelCCAutoSwitches = e.auto.switchCount()
 	}
 	return stats

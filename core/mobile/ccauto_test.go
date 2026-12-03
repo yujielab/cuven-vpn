@@ -246,6 +246,9 @@ func TestTunnelCCConfig(t *testing.T) {
 		if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, test.high, true, "", "", 0); err != nil {
 			t.Fatal(err)
 		}
+		if switches := engine.Stats().TunnelCCAutoSwitches; (switches >= 0) != test.wantChooser {
+			t.Errorf("mode %d, 高安全 %v: 自动 switches %d", test.mode, test.high, switches)
+		}
 		if got.TunnelCC != test.want || (got.CCChooser != nil) != test.wantChooser {
 			t.Errorf("mode %d, 高安全 %v: TunnelCC %d, chooser %v", test.mode, test.high, got.TunnelCC, got.CCChooser != nil)
 		}
@@ -257,7 +260,7 @@ func TestTunnelCCConfig(t *testing.T) {
 			at := time.Unix(1_800_000_000, 0)
 			for range 2 {
 				at = at.Add(10 * time.Second)
-				engine.auto.observe(currentNetwork(), ccTestWindow(30, 150*time.Millisecond, false), at)
+				engine.auto.observe(ccNetworkKey(), ccTestWindow(30, 150*time.Millisecond, false), at)
 			}
 			if c := got.CCChooser(); c != wg.TunnelCC(ccLossyLong) {
 				t.Errorf("自动 on a lossy, long path chose %d", c)

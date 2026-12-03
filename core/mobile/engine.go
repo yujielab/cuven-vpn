@@ -126,6 +126,8 @@ type Engine struct {
 	// tunnelCC is the 隧道拥塞控制 choice for the next start (SetTunnelCC); auto is 自动's state when it is 3.
 	tunnelCC int64
 	auto     ccAuto
+	// autoOn is set when a start runs 自动 (not in 高安全模式).
+	autoOn atomic.Bool
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
 	inbound atomic.Pointer[func([]byte)]
 	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
