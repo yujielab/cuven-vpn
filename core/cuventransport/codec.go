@@ -77,11 +77,15 @@ const (
 // one of two fragments of PQInitFragmentSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
 // exchange on raw UDP (pq_raw.go), version 3 only, split so that each fits one envelope. DataReport is still
 // reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
-// after the prs bit (NegPrs) is negotiated.
+// after the prs bit (NegPrs) is negotiated. SeqData and Repair are reserved for DESIGN19 LOSSY-1 (NegFEC, HTTPS/3
+// only), refused until it lands: SeqData is a Data envelope with a 32-bit sequence number ahead of the packet, and
+// Repair carries one repair symbol of core/internal/fec.
 const (
 	PQInit     Kind = 5
 	PQAck      Kind = 6
 	DataReport Kind = 7
+	SeqData    Kind = 8
+	Repair     Kind = 9
 )
 
 var (
