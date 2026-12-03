@@ -285,6 +285,16 @@ func (m *carrierManager) pathChanged(s *supervisor) {
 	m.shadow.drop() // the kept marks measured the old path
 }
 
+// networkSwitched handles another network on the same interface: the carrier and its socket stay, but the
+// throttle windows measured the old network (they would carry its stamp while measuring the new one), a probation
+// begun there ends, and the controller waits switchDwell on the new network, as after a path change.
+func (m *carrierManager) networkSwitched(s *supervisor) {
+	if s.upgradedOn != m.currentHint().Key() {
+		m.endProbation(s)
+	}
+	m.pathChanged(s)
+}
+
 // closeWindow assesses the window that ended and acts on a suspicion.
 func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	t := &s.throttle
