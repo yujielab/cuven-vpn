@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -178,12 +179,85 @@ func ModulesHistory() string {
 	return marshalJSON(currentModules().History(), "[]")
 }
 
-// ModulesExportForExtension returns the opaque blob for the tunnel extension: the signed index and the package of
-// every active module the extension uses (shaper, exemption-guard, throttle). A blob without packages means
-// built-ins everywhere.
+// ModulesExportForExtension returns the opaque blob for the tunnel extension: a KTX container (CVMX2) of the signed
+// indexes and the packages of every active module the extension uses. A container without packages means built-ins
+// everywhere. The app writes it with ModulesTransferManifest in chunks (DESIGN13 §3.12).
 func ModulesExportForExtension() ([]byte, error) {
 	quiet()
-	return currentModules().Export()
+	return currentModules().ExportV2()
+}
+
+// ModulesTransferManifest returns the JSON manifest the app writes next to the container's 16 KiB chunks in one
+// keychain slot, as generation gen: every chunk's SHA-256, the total SHA-256, the size and the index seq.
+func ModulesTransferManifest(container []byte, gen int64) (string, error) {
+	quiet()
+	m, err := modules.NewTransferManifest(container, uint64(gen))
+	if err != nil {
+		return "", err
+	}
+	data, err := modules.EncodeTransferManifest(m)
+	return string(data), err
+}
+
+var modulesReceiver struct {
+	sync.Mutex
+	rc *modules.Receiver
+}
+
+// ModulesImportBegin starts reading a container from the keychain in the extension: it checks the slot's manifest
+// before anything is allocated. ModulesImportChunk then takes the chunks in order and ModulesImportCommit imports.
+func ModulesImportBegin(manifest []byte) error {
+	quiet()
+	rc, err := modules.NewReceiver(manifest)
+	modulesReceiver.Lock()
+	modulesReceiver.rc = rc
+	modulesReceiver.Unlock()
+	return err
+}
+
+// ModulesImportChunk adds the next chunk, checking its SHA-256. After a refusal the transfer is dead; start again
+// from head with ModulesImportBegin.
+func ModulesImportChunk(chunk []byte) error {
+	quiet()
+	modulesReceiver.Lock()
+	defer modulesReceiver.Unlock()
+	if modulesReceiver.rc == nil {
+		return modules.ErrFormat
+	}
+	return modulesReceiver.rc.Add(bytes.Clone(chunk))
+}
+
+// ModulesImportCommit checks the total SHA-256 and imports the container as ModulesImportWithFloor does, with the
+// same floor (the value it, or ModulesImportWithFloor, returned at the extension's previous start; 0 the first time),
+// then returns the transfer's memory to the system before the engine starts. It returns the floor to keep, which
+// never decreases; a transfer that did not complete imports nothing and returns floor unchanged, and the caller
+// retries from the head slot or calls ModulesImportUnavailable.
+func ModulesImportCommit(floor int64) (int64, error) {
+	quiet()
+	floor = max(floor, 0)
+	modulesReceiver.Lock()
+	rc := modulesReceiver.rc
+	modulesReceiver.rc = nil
+	modulesReceiver.Unlock()
+	defer debug.FreeOSMemory()
+	if rc == nil {
+		return floor, modules.ErrFormat
+	}
+	container, err := rc.Container()
+	if err != nil {
+		return floor, err
+	}
+	return importWithFloor(container, floor)
+}
+
+// ModulesImportUnavailable puts the modules on their built-in versions when the extension could not read them:
+// reason "locked" (started before the first unlock) or "transfer" (no intact copy after the retries).
+func ModulesImportUnavailable(reason string) {
+	quiet()
+	modulesReceiver.Lock()
+	modulesReceiver.rc = nil
+	modulesReceiver.Unlock()
+	currentModules().ImportUnavailable(reason)
 }
 
 // ModulesImport replaces the modules in use with those in blob, before the engine starts. It re-verifies each
@@ -203,7 +277,12 @@ func ModulesImport(blob []byte) error {
 // the floor to keep from now on, which never decreases; a negative floor counts as 0.
 func ModulesImportWithFloor(blob []byte, floor int64) (int64, error) {
 	quiet()
-	next, err := currentModules().ImportWithFloor(bytes.Clone(blob), uint64(max(floor, 0)))
+	return importWithFloor(bytes.Clone(blob), max(floor, 0))
+}
+
+// importWithFloor imports data (owned by the caller) with floor ≥ 0 and returns the next floor.
+func importWithFloor(data []byte, floor int64) (int64, error) {
+	next, err := currentModules().ImportWithFloor(data, uint64(floor))
 	if next > math.MaxInt64 {
 		next = math.MaxInt64
 	}

@@ -341,8 +341,8 @@ func lastElement(path string) string {
 }
 
 // dataNotices lists bundled data that is not a Go module of its own: the Public Suffix List compiled into
-// golang.org/x/net/publicsuffix (used by 例外网络's name checks) and the Majestic Million derived data of
-// core/exempt/clean (its well-known list and random-name model).
+// golang.org/x/net/publicsuffix (used by 例外网络's name checks), then the shipped third-party data of the
+// data-source ledger (datasources.go).
 func dataNotices(modules map[string]*linkedModule) []component {
 	var notices []component
 	if net, ok := modules["golang.org/x/net"]; ok {
@@ -356,15 +356,6 @@ func dataNotices(modules map[string]*linkedModule) []component {
 				"available at https://mozilla.org/MPL/2.0/, and the list's source at https://github.com/publicsuffix/list.\n"}},
 		})
 	}
-	notices = append(notices, component{
-		Module:  "majestic.com/majestic-million",
-		Name:    "Majestic Million",
-		Version: "2026-11",
-		License: "CC-BY-3.0",
-		Files: []licenseFile{{Name: "NOTICE", Text: "Cuven Solomon's well-known domain list and the training data of its " +
-			"random-name model are derived from the Majestic Million (https://majestic.com/reports/majestic-million) by " +
-			"Majestic-12 Ltd, licensed under Creative Commons Attribution 3.0 " +
-			"(https://creativecommons.org/licenses/by/3.0/). The list was reduced to the top registrable domains.\n"}},
-	})
+	notices = append(notices, dataSourceNotices()...)
 	return notices
 }

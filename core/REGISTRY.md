@@ -187,7 +187,7 @@ carriers: raw UDP has no exporter.
 | `cuven/pq-path` | HMAC label of D15-I12b's rotation route path | `cuventransport/routes_pq.go` | landed |
 | `EXPORTER-Cuven-PQ-PSK` | TLS exporter binding a D15-I12b request to its connection | `pqpsk/pqpsk.go` | landed |
 | `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | `resolver/probe.go` | landed |
-| `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | reserved |
+| `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | landed |
 
 ## 7. Modules (constants: `modules/definitions.go`, `slots`)
 
@@ -239,8 +239,8 @@ of the refusal that caused it.
 | `builtin` | refusal code: at or below the built-in version | landed |
 | `storage` | refusal code | landed |
 | `verify` | verification failed with an error that has no code | landed |
-| `locked` | the extension started before the first unlock and uses built-ins (KTX) | reserved |
-| `transfer` | the module data did not reach the extension intact (KTX) | reserved |
+| `locked` | the extension started before the first unlock and uses built-ins (KTX) | landed |
+| `transfer` | the module data did not reach the extension intact (KTX) | landed |
 
 ## 9. Security matrix rows (constants: `modules/definitions.go`, `fixedComponents` and `reservedRows`; N8)
 

@@ -119,6 +119,11 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesImport":             func() { _ = ModulesImport(nil) },
 		"ModulesImportWithFloor":    func() { _, _ = ModulesImportWithFloor(nil, 0) },
 		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
+		"ModulesTransferManifest":   func() { _, _ = ModulesTransferManifest(nil, 1) },
+		"ModulesImportBegin":        func() { _ = ModulesImportBegin(nil) },
+		"ModulesImportChunk":        func() { _ = ModulesImportChunk(nil) },
+		"ModulesImportCommit":       func() { _, _ = ModulesImportCommit(0) },
+		"ModulesImportUnavailable":  func() { ModulesImportUnavailable("locked") },
 
 		"Engine.SetResolverAddresses": func() { _ = NewEngine().SetResolverAddresses("198.19.255.53", "") },
 		"Engine.SetDialFirst":         func() { NewEngine().SetDialFirst(true) },

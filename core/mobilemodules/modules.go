@@ -77,6 +77,13 @@ func ExportForExtension() ([]byte, error) {
 	return mobile.ModulesExportForExtension()
 }
 
+// TransferManifest returns the keychain manifest of a container written as generation gen. See
+// mobile.ModulesTransferManifest.
+func TransferManifest(container []byte, gen int64) (string, error) {
+	quiet.Silence()
+	return mobile.ModulesTransferManifest(container, gen)
+}
+
 // SourceDefault returns the base URL of index.json, index.json.sig and the packages. See mobile.ModulesSourceDefault.
 func SourceDefault() string {
 	quiet.Silence()

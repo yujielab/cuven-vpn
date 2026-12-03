@@ -244,6 +244,48 @@ func TestModulesFlow(t *testing.T) {
 	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
 		t.Fatal("a fresh registry did not start on built-ins")
 	}
+	// The KTX path: the manifest and the chunks, one at a time, as the extension reads them from the keychain.
+	manifest, err := ModulesTransferManifest(blob, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ModulesImportBegin([]byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
+	for off := 0; off < len(blob); off += modules.TransferChunk {
+		if err := ModulesImportChunk(blob[off:min(off+modules.TransferChunk, len(blob))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The container carries the app's head (seq 1): the floor rises from 0 to 1.
+	if floor, err := ModulesImportCommit(0); err != nil || floor != 1 {
+		t.Fatalf("chunked import: floor %d, %v", floor, err)
+	}
+	if got := wg.CurrentThrottleParams(); got != params {
+		t.Fatalf("throttle parameters after the chunked import %+v", got)
+	}
+	if floor, err := ModulesImportCommit(7); err == nil || floor != 7 {
+		t.Fatalf("a second commit without a transfer: floor %d, %v", floor, err)
+	}
+	// A chunked container older than the floor is refused whole, and the floor stays.
+	if err := ModulesImportBegin([]byte(manifest)); err != nil {
+		t.Fatal(err)
+	}
+	for off := 0; off < len(blob); off += modules.TransferChunk {
+		if err := ModulesImportChunk(blob[off:min(off+modules.TransferChunk, len(blob))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if floor, err := ModulesImportCommit(2); err == nil || floor != 2 || wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
+		t.Fatalf("a chunked container below the floor: %d, %v", floor, err)
+	}
+	if list := decode[[]map[string]any](t, ModulesList()); list[3]["status"] != "fallback" || list[3]["reason"] != "rollback" {
+		t.Fatalf("after a refused container %v", list[3])
+	}
+	ModulesImportUnavailable("locked")
+	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() || !strings.Contains(ModulesList(), `"reason":"locked"`) {
+		t.Fatal("a locked extension kept the module")
+	}
 	if err := ModulesImport(blob); err != nil {
 		t.Fatal(err)
 	}
@@ -295,9 +337,18 @@ func TestModulesFlow(t *testing.T) {
 	if inUse, _ := shaping.ModelInUse(); reflect.DeepEqual(inUse, builtin) {
 		t.Fatal("rollback left the shaper module in use")
 	}
+	// The export of built-ins carries the head and no package: the extension uses its built-ins and keeps the floor.
 	empty, err := ModulesExportForExtension()
-	if err != nil || !strings.Contains(string(empty), `"packages": []`) {
-		t.Fatalf("export of built-ins %s, %v", empty, err)
+	if err != nil || !modules.IsContainerV2(empty) || len(empty) > 1024 {
+		t.Fatalf("export of built-ins %d bytes, %v", len(empty), err)
+	}
+	if floor, err := ModulesImportWithFloor(empty, 0); err != nil || floor != 1 {
+		t.Fatalf("import of built-ins: floor %d, %v", floor, err)
+	}
+	for _, entry := range decode[[]map[string]any](t, ModulesList()) {
+		if entry["status"] != "builtin" {
+			t.Fatalf("after the export of built-ins %v", entry)
+		}
 	}
 }
 

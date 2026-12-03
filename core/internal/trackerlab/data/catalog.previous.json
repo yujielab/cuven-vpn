@@ -1,0 +1,228 @@
+{
+  "v": 1,
+  "services": [
+    {
+      "id": 1,
+      "name": "Google Analytics",
+      "cat": "analytics",
+      "suffixes": [
+        "google-analytics.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://developers.google.com/tag-platform/security/guides/csp",
+          "covers": [
+            "google-analytics.com"
+          ]
+        }
+      ],
+      "ack": false
+    },
+    {
+      "id": 2,
+      "name": "Google Ads",
+      "cat": "ads",
+      "suffixes": [
+        "g.doubleclick.net",
+        "pagead2.googlesyndication.com",
+        "www.googleadservices.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://developers.google.com/tag-platform/security/guides/csp",
+          "covers": [
+            "g.doubleclick.net",
+            "pagead2.googlesyndication.com",
+            "www.googleadservices.com"
+          ]
+        }
+      ],
+      "breaks": "网页和应用内的 Google 广告不显示；点击搜索结果中的广告链接无法跳转。",
+      "ack": false
+    },
+    {
+      "id": 4,
+      "name": "Adjust",
+      "cat": "attribution",
+      "suffixes": [
+        "analytics.adjust.com",
+        "analytics.adjust.io",
+        "subscription.adjust.com",
+        "subscription.adjust.io"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/adjust/ios_sdk/1264aa8a74f47a5eb2b8de99d2ed47f1d5bfff17/Adjust/Internal/ADJUrlStrategy.m",
+          "covers": [
+            "analytics.adjust.com",
+            "analytics.adjust.io",
+            "subscription.adjust.com",
+            "subscription.adjust.io"
+          ]
+        }
+      ],
+      "breaks": "带归因参数的延迟深度链接（安装后首次打开跳转到指定页面）不再生效。",
+      "ack": false
+    },
+    {
+      "id": 5,
+      "name": "Mixpanel",
+      "cat": "analytics",
+      "suffixes": [
+        "api.mixpanel.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/mixpanel/mixpanel-swift/4f706844ae5e588e9f74bfba4bbf6e72d01ce77a/Sources/Network.swift",
+          "covers": [
+            "api.mixpanel.com"
+          ]
+        }
+      ],
+      "ack": false
+    },
+    {
+      "id": 6,
+      "name": "Amplitude",
+      "cat": "analytics",
+      "suffixes": [
+        "api.eu.amplitude.com",
+        "api2.amplitude.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/amplitude/Amplitude-Swift/1b97b18f1d410641c171fbb20428e62c2f2663db/Sources/Amplitude/Constants.swift",
+          "covers": [
+            "api.eu.amplitude.com",
+            "api2.amplitude.com"
+          ]
+        }
+      ],
+      "ack": false
+    },
+    {
+      "id": 7,
+      "name": "Segment",
+      "cat": "fingerprint",
+      "suffixes": [
+        "api.segment.io"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/segmentio/analytics-swift/8a56244d3a0c7b8880cdc0046ebf99f830f4a554/Sources/Segment/Utilities/Networking/HTTPClient.swift",
+          "covers": [
+            "api.segment.io"
+          ]
+        }
+      ],
+      "breaks": "经 Segment 云端转发的其他服务（可能包括推送令牌同步）也收不到数据。",
+      "ack": false
+    },
+    {
+      "id": 8,
+      "name": "PostHog",
+      "cat": "analytics",
+      "suffixes": [
+        "us.i.posthog.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/PostHog/posthog-ios/25822f8f7c82f49a1a1d0a862812a5191ae7360c/PostHog/PostHogConfig.swift",
+          "covers": [
+            "us.i.posthog.com"
+          ]
+        }
+      ],
+      "breaks": "同一主机还提供功能开关；依赖它的应用改用默认设置。",
+      "ack": false
+    },
+    {
+      "id": 9,
+      "name": "TikTok for Business",
+      "cat": "attribution",
+      "suffixes": [
+        "analytics.us.tiktok.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/tiktok/tiktok-business-ios-sdk/2a3a35560c2c0547f74869c58160946e29c0932c/TikTokBusinessSDK/Core/TikTokRequestHandler.m",
+          "covers": [
+            "analytics.us.tiktok.com"
+          ]
+        }
+      ],
+      "breaks": "TikTok 广告带来的延迟深度链接不再生效。",
+      "ack": false
+    },
+    {
+      "id": 10,
+      "name": "Unity Ads",
+      "cat": "ads",
+      "suffixes": [
+        "unityads.unity3d.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/Unity-Technologies/unity-ads-ios/e9fb5771c0bf8d40e02fa80928002d8b453d4f32/SourceCode/Private/Core/Configuration/SDKConfigurationReader/ConfigurationLoader/UADSConfigurationEndpointProvider.m",
+          "covers": [
+            "unityads.unity3d.com"
+          ]
+        }
+      ],
+      "breaks": "使用 Unity 广告的游戏里，激励广告无法播放。",
+      "ack": false
+    },
+    {
+      "id": 11,
+      "name": "GrowingIO",
+      "cat": "analytics",
+      "suffixes": [
+        "napi.growingio.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/growingio/growingio-sdk-ios-autotracker/f310cb81004b3e97f1a6e2f4b3d8f04b4691d7fb/GrowingTrackerCore/GrowingTrackConfiguration.m",
+          "covers": [
+            "napi.growingio.com"
+          ]
+        }
+      ],
+      "ack": false
+    },
+    {
+      "id": 12,
+      "name": "Optimizely",
+      "cat": "analytics",
+      "suffixes": [
+        "logx.optimizely.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/optimizely/swift-sdk/f5c9a865147483d994c1e6a70b9d605892559e1a/Sources/Data%20Model/DispatchEvents/EventForDispatch.swift",
+          "covers": [
+            "logx.optimizely.com"
+          ]
+        }
+      ],
+      "ack": false
+    },
+    {
+      "id": 13,
+      "name": "Chartboost Mediation",
+      "cat": "ads",
+      "suffixes": [
+        "mediation-sdk.chartboost.com"
+      ],
+      "evidence": [
+        {
+          "url": "https://raw.githubusercontent.com/chartboost/chartboost-mediation-ios-sdk/4dc1f8b3e2d834b90bfb26bf6a3ff2452d35b5d1/Source/Networking/BackendAPI.swift",
+          "covers": [
+            "mediation-sdk.chartboost.com"
+          ]
+        }
+      ],
+      "breaks": "使用 Chartboost 的游戏里，激励广告无法播放。",
+      "ack": false
+    }
+  ]
+}

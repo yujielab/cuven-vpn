@@ -1,0 +1,1593 @@
+{
+  "services": 117,
+  "suffixes": 390,
+  "verifiedSuffixes": 10,
+  "fullyVerifiedServices": 1,
+  "unreachableEvidence": 32,
+  "entries": [
+    {
+      "id": 1,
+      "name": "Google Ad Manager / AdMob / AdSense",
+      "evidence": "https://developers.google.com/tag-platform/security/guides/csp",
+      "sha256": "abb9b7fc866ac511e01ed580ed14755d9bb949c8075a54f0c0dc54b49993155e",
+      "fetched": "2026-12-02",
+      "verified": [
+        "adservice.google.com"
+      ],
+      "unverified": [
+        "2mdn.net",
+        "adservice.google.ae",
+        "adservice.google.at",
+        "adservice.google.be",
+        "adservice.google.ca",
+        "adservice.google.ch",
+        "adservice.google.cl",
+        "adservice.google.co.id",
+        "adservice.google.co.in",
+        "adservice.google.co.jp",
+        "adservice.google.co.kr",
+        "adservice.google.co.nz",
+        "adservice.google.co.th",
+        "adservice.google.co.uk",
+        "adservice.google.co.za",
+        "adservice.google.com.ar",
+        "adservice.google.com.au",
+        "adservice.google.com.br",
+        "adservice.google.com.co",
+        "adservice.google.com.hk",
+        "adservice.google.com.mx",
+        "adservice.google.com.my",
+        "adservice.google.com.ph",
+        "adservice.google.com.sg",
+        "adservice.google.com.tr",
+        "adservice.google.com.tw",
+        "adservice.google.com.vn",
+        "adservice.google.cz",
+        "adservice.google.de",
+        "adservice.google.dk",
+        "adservice.google.es",
+        "adservice.google.fi",
+        "adservice.google.fr",
+        "adservice.google.ie",
+        "adservice.google.it",
+        "adservice.google.nl",
+        "adservice.google.no",
+        "adservice.google.pl",
+        "adservice.google.pt",
+        "adservice.google.ru",
+        "adservice.google.se",
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googletagservices.com",
+        "imasdk.googleapis.com"
+      ],
+      "lab": {
+        "g.doubleclick.net": "https://developers.google.com/tag-platform/security/guides/csp",
+        "pagead2.googlesyndication.com": "https://developers.google.com/tag-platform/security/guides/csp"
+      }
+    },
+    {
+      "id": 2,
+      "name": "Google Ads 转化跟踪",
+      "evidence": "https://developers.google.com/tag-platform/security/guides/csp",
+      "sha256": "13ec463583dc5d26bef9c1dfb0e4dc977ee5832e6ef53d94706d40c031b128e8",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "googleadservices.com"
+      ],
+      "lab": {
+        "www.googleadservices.com": "https://developers.google.com/tag-platform/security/guides/csp"
+      }
+    },
+    {
+      "id": 3,
+      "name": "Google Analytics",
+      "evidence": "https://developers.google.com/tag-platform/security/guides/csp",
+      "sha256": "fbf5f185b0e17a927dd9712679e2dc3ae541250268d0f4f996aff22000aee626",
+      "fetched": "2026-12-02",
+      "verified": [
+        "google-analytics.com"
+      ],
+      "unverified": [
+        "region1.analytics.google.com"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Google Tag Manager",
+      "evidence": "https://developers.google.com/tag-platform/security/guides/csp",
+      "sha256": "e59108e1e68bdb423069eb7a663635dcbf0133893d83c1f5bd0088eed2682587",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "googletagmanager.com"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Google Analytics for Firebase",
+      "evidence": "https://firebase.google.com/docs/analytics/get-started?platform=ios",
+      "sha256": "83072787b1f71cd467bfbd4630cc9f35335584b776a228e79b75d64852665e2f",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "app-measurement.com"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Meta Audience Network",
+      "evidence": "https://developers.facebook.com/docs/audience-network",
+      "sha256": "76a33b1ee85758aaf832f6667c0953f14c9801779f47ad2f529f8e5f9105d6ff",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "an.facebook.com"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "TikTok Pixel",
+      "evidence": "https://business-api.tiktok.com/portal/docs",
+      "sha256": "75859fe00bf599246ec7652cfa6550f7ba0cae20d6dd23ebab353d95625c2fc5",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "analytics.tiktok.com"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "X (Twitter) 广告像素",
+      "evidence": "https://business.x.com/en/help/campaign-measurement-and-analytics/conversion-tracking-for-websites",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ads-twitter.com",
+        "analytics.twitter.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 9,
+      "name": "LinkedIn Insight Tag",
+      "evidence": "https://www.linkedin.com/help/lms/answer/a418880",
+      "sha256": "6e9bfd5877afae5a17309f1f4170fca480c8a4037872b7e2c1eeff0744894e55",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "px.ads.linkedin.com",
+        "snap.licdn.com"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Pinterest Tag",
+      "evidence": "https://help.pinterest.com/en/business/article/install-the-pinterest-tag",
+      "sha256": "cf782cca440e198f08170c68c1c38f17564316430243b9e2a20dd97e06143a63",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ct.pinterest.com"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "Snap Pixel",
+      "evidence": "https://businesshelp.snapchat.com/s/article/pixel-website-install",
+      "sha256": "262e8b213d9dbf5025a5ec2fef0080a97bcff45582a9f87c601771115b32f26a",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "tr.snapchat.com"
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Reddit Pixel",
+      "evidence": "https://business.reddithelp.com/",
+      "sha256": "f5d5789f7d2a06e54a39f7876a47baacae310ec9bbeff92e32b1f96c6798a1fb",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "alb.reddit.com",
+        "pixel-config.reddit.com"
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Quora Pixel",
+      "evidence": "https://quoraadsupport.zendesk.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "q.quora.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 14,
+      "name": "AppsFlyer",
+      "evidence": "https://dev.appsflyer.com/hc/docs",
+      "sha256": "cd6b17388d097d7402a76abe516e980819a221db13b9a6fef164257f81d278b0",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adrevenue.appsflyer.com",
+        "adrevenue.appsflyersdk.com",
+        "ars.appsflyer.com",
+        "ars.appsflyersdk.com",
+        "attr.appsflyer.com",
+        "attr.appsflyersdk.com",
+        "cdn-settings.appsflyer.com",
+        "cdn-settings.appsflyersdk.com",
+        "cdn-ssettings.appsflyer.com",
+        "cdn-ssettings.appsflyersdk.com",
+        "conversions.appsflyer.com",
+        "conversions.appsflyersdk.com",
+        "events.appsflyer.com",
+        "gcdsdk.appsflyer.com",
+        "gcdsdk.appsflyersdk.com",
+        "inapps.appsflyer.com",
+        "inapps.appsflyersdk.com",
+        "launches.appsflyer.com",
+        "launches.appsflyersdk.com",
+        "monitorsdk.appsflyer.com",
+        "monitorsdk.appsflyersdk.com",
+        "register.appsflyer.com",
+        "register.appsflyersdk.com",
+        "sars.appsflyer.com",
+        "sars.appsflyersdk.com",
+        "sdk-services.appsflyer.com",
+        "sdk-services.appsflyersdk.com",
+        "sviap.appsflyer.com",
+        "sviap.appsflyersdk.com",
+        "t.appsflyer.com",
+        "validate.appsflyer.com",
+        "validate.appsflyersdk.com",
+        "viap.appsflyer.com",
+        "viap.appsflyersdk.com",
+        "wa.appsflyer.com",
+        "websdk.appsflyer.com"
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Adjust",
+      "evidence": "https://dev.adjust.com/en/sdk/ios/",
+      "sha256": "3cd54ace6e3aee9b1731b18ebf54cc5b1e66cadd4b1b8e78d80f371a9c9b0c05",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "app.adjust.cn",
+        "app.adjust.com",
+        "app.adjust.net.in",
+        "app.adjust.world",
+        "app.eu.adjust.com",
+        "app.tr.adjust.com",
+        "app.us.adjust.com",
+        "gdpr.adjust.cn",
+        "gdpr.adjust.com",
+        "gdpr.adjust.net.in",
+        "gdpr.adjust.world",
+        "gdpr.eu.adjust.com",
+        "gdpr.tr.adjust.com",
+        "gdpr.us.adjust.com",
+        "s2s.adjust.com",
+        "subscription.adjust.cn",
+        "subscription.adjust.com",
+        "subscription.adjust.net.in",
+        "subscription.adjust.world",
+        "subscription.eu.adjust.com",
+        "subscription.tr.adjust.com",
+        "subscription.us.adjust.com",
+        "view.adjust.com"
+      ],
+      "lab": {
+        "subscription.adjust.com": "https://raw.githubusercontent.com/adjust/ios_sdk/1264aa8a74f47a5eb2b8de99d2ed47f1d5bfff17/Adjust/Internal/ADJUrlStrategy.m"
+      }
+    },
+    {
+      "id": 16,
+      "name": "Kochava",
+      "evidence": "https://support.kochava.com/",
+      "sha256": "0e6c1482d183f171fdd071e90f7b070b8aa562fca568ff9a299b0ed725f13678",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "control.kochava.com",
+        "kvinit-prod.api.kochava.com"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Singular",
+      "evidence": "https://support.singular.net/hc/en-us",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "s2s.singular.net",
+        "sdk-api-v1.singular.net"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 18,
+      "name": "Tenjin",
+      "evidence": "https://docs.tenjin.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "track.tenjin.com",
+        "track.tenjin.io"
+      ],
+      "error": "Get \"https://tenjin.com/docs/\": redirect to https://tenjin.com/docs/ refused"
+    },
+    {
+      "id": 19,
+      "name": "热云 TrackingIO",
+      "evidence": "https://www.trackingio.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "log.reyun.com",
+        "log.trackingio.com"
+      ],
+      "error": "Get \"https://www.trackingio.com/\": Bad Gateway"
+    },
+    {
+      "id": 20,
+      "name": "Unity Ads",
+      "evidence": "https://docs.unity.com/ads/",
+      "sha256": "732607342e05ca6e3d66575149669bfee46acc6f29b0554d579c276b5ed55f74",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "unityads.unity3d.com",
+        "unityads.unitychina.cn"
+      ],
+      "lab": {
+        "unityads.unity3d.com": "https://raw.githubusercontent.com/Unity-Technologies/unity-ads-ios/e9fb5771c0bf8d40e02fa80928002d8b453d4f32/SourceCode/Private/Core/Configuration/SDKConfigurationReader/ConfigurationLoader/UADSConfigurationEndpointProvider.m"
+      }
+    },
+    {
+      "id": 21,
+      "name": "Unity Analytics",
+      "evidence": "https://docs.unity.com/ugs/manual/analytics/manual/overview",
+      "sha256": "7dc8fdd020ff53d0320050884a6cac120f34ac2ce2ef04ac99ba13c119dbc0b6",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "api.uca.cloud.unity3d.com",
+        "cdp.cloud.unity3d.com",
+        "perf-events.cloud.unity3d.com"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "AppLovin",
+      "evidence": "https://developers.applovin.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "a.applovin.com",
+        "applvn.com",
+        "assets.applovin.com",
+        "d.applovin.com",
+        "img.applovin.com",
+        "ms.applovin.com",
+        "ms4.applovin.com",
+        "prod-a.applovin.com",
+        "prod-mediate-events.applovin.com",
+        "prod-ms.applovin.com",
+        "res1.applovin.com",
+        "rt.applovin.com"
+      ],
+      "error": "Get \"https://support.axon.ai:443/\": redirect to https://support.axon.ai:443/ refused"
+    },
+    {
+      "id": 23,
+      "name": "ironSource",
+      "evidence": "https://developers.is.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ironsrc.mobi",
+        "supersonicads.com"
+      ],
+      "error": "Get \"https://docs.unity.com/en-us/grow\": redirect to https://docs.unity.com/en-us/grow refused"
+    },
+    {
+      "id": 24,
+      "name": "Liftoff Monetize (Vungle)",
+      "evidence": "https://support.vungle.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ads.vungle.com",
+        "api.vungle.com",
+        "cdn-lb.vungle.com",
+        "ingest.vungle.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 25,
+      "name": "Chartboost",
+      "evidence": "https://docs.chartboost.com/",
+      "sha256": "9b4724917ad219ba635e2b2c08b4806e403292f5bd6f805544235dd337ab6665",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "da.chartboost.com",
+        "live.chartboost.com",
+        "ssp-events.chartboost.com"
+      ]
+    },
+    {
+      "id": 26,
+      "name": "InMobi",
+      "evidence": "https://support.inmobi.com/monetize",
+      "sha256": "0b86f96636267d50bcf488dce56c90297321db6c28d6e02abf08442cda39f60f",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "config.inmobi.com",
+        "inmobicdn.net",
+        "w.inmobi.com"
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Mintegral",
+      "evidence": "https://dev.mintegral.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "mtgglobals.com",
+        "rayjump.com"
+      ],
+      "error": "Get \"http://dev.mintegral.com/user/login\": redirect to http://dev.mintegral.com/user/login refused"
+    },
+    {
+      "id": 28,
+      "name": "Pangle (国际版)",
+      "evidence": "https://www.pangleglobal.com/integration",
+      "sha256": "367c0daa54f6f64dbabb90ac3e0ee375226da0e0037f39abd055bc14988b5889",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "pangle.io"
+      ]
+    },
+    {
+      "id": 29,
+      "name": "AdColony",
+      "evidence": "https://support.adcolony.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adc3-launch.adcolony.com",
+        "ads30.adcolony.com",
+        "events3alt.adcolony.com",
+        "wd.adcolony.com"
+      ],
+      "error": "Get \"https://support.adcolony.com/\": Bad Gateway"
+    },
+    {
+      "id": 30,
+      "name": "Digital Turbine Exchange (Fyber)",
+      "evidence": "https://developer.digitalturbine.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "inner-active.mobi"
+      ],
+      "error": "Get \"https://docs.digitalturbine.com/\": redirect to https://docs.digitalturbine.com/ refused"
+    },
+    {
+      "id": 31,
+      "name": "Smaato",
+      "evidence": "https://developers.smaato.com/",
+      "sha256": "8a286e858ffe1558c5b769ae76d0902ba6823665d4bc242ca5a204d566008c0f",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "smaato.net"
+      ]
+    },
+    {
+      "id": 32,
+      "name": "BidMachine",
+      "evidence": "https://docs.bidmachine.io/",
+      "sha256": "caab0ac75cc6a7ba28b4d81efd5c532bede487bafd7e56ed45d374f92d8e39bc",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "api.bidmachine.io"
+      ]
+    },
+    {
+      "id": 33,
+      "name": "Verve (PubNative)",
+      "evidence": "https://developers.verve.com/",
+      "sha256": "f0b9bc0ed5e490e6daebddabd4836b77b0499926a6ae1b0ccd42bdfc244be5eb",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "pubnative.net"
+      ]
+    },
+    {
+      "id": 34,
+      "name": "Start.io",
+      "evidence": "https://support.start.io/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "startappservice.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 35,
+      "name": "Tapjoy",
+      "evidence": "https://dev.tapjoy.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "connect.tapjoy.com",
+        "placements.tapjoy.com",
+        "tapjoyads.com"
+      ],
+      "error": "Get \"https://docs.unity.com:443/grow/offerwall\": redirect to https://docs.unity.com:443/grow/offerwall refused"
+    },
+    {
+      "id": 36,
+      "name": "Yandex Ads",
+      "evidence": "https://ads.yandex.com/helpcenter/",
+      "sha256": "e65311f992855101adcb54de6c1d58e136e0ecf8f2ffd88114ca9cdea775cc6d",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ads.adfox.ru",
+        "an.yandex.ru",
+        "banners.adfox.ru",
+        "yandexadexchange.net"
+      ]
+    },
+    {
+      "id": 37,
+      "name": "VK Ads (myTarget)",
+      "evidence": "https://target.my.com/help/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ad.mail.ru",
+        "mradx.net",
+        "top-fwz1.mail.ru"
+      ],
+      "error": "Get \"https://target.vk.ru:443/help/\": redirect to https://target.vk.ru:443/help/ refused"
+    },
+    {
+      "id": 38,
+      "name": "穿山甲 (Pangle 中国)",
+      "evidence": "https://www.csjplatform.com/",
+      "sha256": "9e3907d313d15cf3a45ec9067d016a79e2198eeead316b6a30a827f81c7c98b9",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "pangolin-sdk-toutiao-b.com",
+        "pangolin-sdk-toutiao.com",
+        "pglstatp-toutiao.com"
+      ]
+    },
+    {
+      "id": 39,
+      "name": "腾讯广告 / 优量汇",
+      "evidence": "https://developers.adnet.qq.com/",
+      "sha256": "875af9db4f10ab90b96c0756ce0f6db124157a6faebca0e246df1ecbc6c7d191",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "gdt.qq.com",
+        "pgdt.gtimg.cn",
+        "sdk.e.qq.com"
+      ]
+    },
+    {
+      "id": 40,
+      "name": "百度联盟 / 百青藤",
+      "evidence": "https://union.baidu.com/",
+      "sha256": "4511258583639b3a6e8214cf12f857d321958d8a11eb6c10e74a9ec04583cd8e",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "cbjs.baidu.com",
+        "cpro.baidu.com",
+        "cpro.baidustatic.com",
+        "dup.baidustatic.com",
+        "eclick.baidu.com",
+        "mobads-logs.baidu.com",
+        "mobads.baidu.com",
+        "pos.baidu.com"
+      ]
+    },
+    {
+      "id": 41,
+      "name": "快手联盟 (磁力引擎)",
+      "evidence": "https://u.kuaishou.com/",
+      "sha256": "fe0e1210304b063e79af3e1b383ce15c8264e495da51ccb08f94facfe4edbc35",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "open.e.kuaishou.com"
+      ]
+    },
+    {
+      "id": 42,
+      "name": "小米广告",
+      "evidence": "https://dev.mi.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "api.ad.xiaomi.com",
+        "sdkconfig.ad.xiaomi.com",
+        "tracking.miui.com"
+      ],
+      "error": "Get \"http://dev.mi.com/xiaomihyperos\": redirect to http://dev.mi.com/xiaomihyperos refused"
+    },
+    {
+      "id": 43,
+      "name": "Sigmob",
+      "evidence": "https://www.sigmob.com/",
+      "sha256": "376b2fa4b70f5d221108fab67b254b8346391fc1b9d88a61fbad865622e0b4c0",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adservice.sigmob.cn",
+        "dc.sigmob.cn"
+      ]
+    },
+    {
+      "id": 44,
+      "name": "阿里妈妈 Tanx",
+      "evidence": "https://www.alimama.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "tanx.com"
+      ],
+      "error": "Get \"http://www.alimama.com/index.htm\": redirect to http://www.alimama.com/index.htm refused"
+    },
+    {
+      "id": 45,
+      "name": "百度统计",
+      "evidence": "https://tongji.baidu.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "hm.baidu.com",
+        "hmma.baidu.com"
+      ],
+      "error": "Get \"https://cas.baidu.com/?action=check\u0026appid=12\u0026rb=1\u0026u=https%3A%2F%2Ftongji.baidu.com%2F\": redirect to https://cas.baidu.com/?action=check\u0026appid=12\u0026rb=1\u0026u=https%3A%2F%2Ftongji.baidu.com%2F refused"
+    },
+    {
+      "id": 46,
+      "name": "友盟+ U-App",
+      "evidence": "https://developer.umeng.com/docs",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "alogs.umeng.com",
+        "alogs.umengcloud.com",
+        "alogus.umeng.com",
+        "cnlogs.umeng.com",
+        "plbslog.umeng.com",
+        "pslog.umeng.com",
+        "ulogs.umeng.com",
+        "ulogs.umengcloud.com",
+        "utoken.umeng.com"
+      ],
+      "error": "Get \"https://devs.umeng.com/docs\": redirect to https://devs.umeng.com/docs refused"
+    },
+    {
+      "id": 47,
+      "name": "友盟 CNZZ 网站统计",
+      "evidence": "https://www.umeng.com/",
+      "sha256": "0c9db77eb70b4fbaefc3d284866669bf216f12bfa42cb9e6b3e5ed9617f1b219",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "c.cnzz.com",
+        "hzs1.cnzz.com",
+        "s4.cnzz.com",
+        "s9.cnzz.com",
+        "s95.cnzz.com",
+        "w.cnzz.com",
+        "z1.cnzz.com"
+      ]
+    },
+    {
+      "id": 48,
+      "name": "阿里巴巴 UT 日志",
+      "evidence": "https://www.alibabagroup.com/",
+      "sha256": "28516416fd9ee1e68ea22da00e574fb40ddd548022bfdf9ae5ebc3cf9af06dfd",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "mmstat.com"
+      ]
+    },
+    {
+      "id": 49,
+      "name": "腾讯移动分析 / 灯塔",
+      "evidence": "https://beacon.qq.com/",
+      "sha256": "cdc833a977667ba0d42b99967237b318f9fd7f045927d23afe15a0b8b774adf3",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "oth.str.beacon.qq.com",
+        "otheve.beacon.qq.com",
+        "pingma.qq.com"
+      ]
+    },
+    {
+      "id": 50,
+      "name": "神策数据",
+      "evidence": "https://manual.sensorsdata.cn/",
+      "sha256": "79fdb4b99c1a6329fc3accea45b0329548c3e95367a4f5340c894d1e9f81deeb",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "datasink.sensorsdata.cn",
+        "static.sensorsdata.cn"
+      ]
+    },
+    {
+      "id": 51,
+      "name": "GrowingIO",
+      "evidence": "https://docs.growingio.com/",
+      "sha256": "371ed2a5f4907520c33f85beb5e3e837cbda68c651fb91330235842fb5552bbe",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "api.growingio.com",
+        "giocdn.com",
+        "napi.growingio.com"
+      ],
+      "lab": {
+        "napi.growingio.com": "https://raw.githubusercontent.com/growingio/growingio-sdk-ios-autotracker/f310cb81004b3e97f1a6e2f4b3d8f04b4691d7fb/GrowingTrackerCore/GrowingTrackConfiguration.m"
+      }
+    },
+    {
+      "id": 52,
+      "name": "TalkingData",
+      "evidence": "https://doc.talkingdata.com/",
+      "sha256": "b3060a600e8ca1c439af30536af843b1c890cc1f2d3e7d08580faf68b18687d6",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "sdk.talkingdata.com",
+        "tdcv3.talkingdata.net"
+      ]
+    },
+    {
+      "id": 53,
+      "name": "小米统计",
+      "evidence": "https://dev.mi.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "data.mistat.xiaomi.com"
+      ],
+      "error": "Get \"http://dev.mi.com/xiaomihyperos\": redirect to http://dev.mi.com/xiaomihyperos refused"
+    },
+    {
+      "id": 54,
+      "name": "Mixpanel",
+      "evidence": "https://docs.mixpanel.com/docs/privacy/eu-residency",
+      "sha256": "bff4828d5772a9ac425c032a77c628a968d2eaf564fb140f0a4178be11f9ca00",
+      "fetched": "2026-12-02",
+      "verified": [
+        "api-eu.mixpanel.com",
+        "api.mixpanel.com"
+      ],
+      "unverified": [
+        "api-in.mixpanel.com",
+        "api-js.mixpanel.com",
+        "cdn.mxpnl.com"
+      ]
+    },
+    {
+      "id": 55,
+      "name": "Amplitude",
+      "evidence": "https://amplitude.com/docs/apis/analytics/http-v2",
+      "sha256": "0269721e4cde4ff942a24d907e1d45f5ce29e0697e1068d081161da43aff914b",
+      "fetched": "2026-12-02",
+      "verified": [
+        "api.eu.amplitude.com",
+        "api2.amplitude.com"
+      ],
+      "unverified": [
+        "api-secure.amplitude.com",
+        "api-sr.amplitude.com",
+        "api-sr.eu.amplitude.com",
+        "api.amplitude.com",
+        "cdn.amplitude.com",
+        "regionconfig.amplitude.com",
+        "sr-client-cfg.amplitude.com"
+      ]
+    },
+    {
+      "id": 56,
+      "name": "Segment",
+      "evidence": "https://segment.com/docs/connections/sources/catalog/libraries/server/http-api/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "api.segment.io",
+        "cdn.segment.com",
+        "cdn.segment.io",
+        "events.eu1.segmentapis.com"
+      ],
+      "error": "HTTP 403",
+      "lab": {
+        "api.segment.io": "https://raw.githubusercontent.com/segmentio/analytics-swift/8a56244d3a0c7b8880cdc0046ebf99f830f4a554/Sources/Segment/Utilities/Networking/HTTPClient.swift"
+      }
+    },
+    {
+      "id": 57,
+      "name": "mParticle",
+      "evidence": "https://docs.mparticle.com/developers/",
+      "sha256": "eb2351d706323ca8a0adf60f30d1f1d1c9427fadf02306f2cdd496d0e25ff5eb",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "config2.mparticle.com",
+        "identity.mparticle.com",
+        "jssdkcdns.mparticle.com",
+        "jssdks.mparticle.com",
+        "nativesdks.mparticle.com"
+      ]
+    },
+    {
+      "id": 58,
+      "name": "Heap",
+      "evidence": "https://developers.heap.io/",
+      "sha256": "5ba3d3ef54f5284e4ca53117b9395f5410927f365da3be276b4dbf22c80d62a6",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "c.us.heap-api.com",
+        "cdn.heapanalytics.com",
+        "cdn.us.heap-api.com"
+      ]
+    },
+    {
+      "id": 59,
+      "name": "Flurry",
+      "evidence": "https://www.flurry.com/",
+      "sha256": "b6ac5dbfa997be42b35de8279af285368a385fcef9a63fb604d5c3462f03986f",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "data.flurry.com"
+      ]
+    },
+    {
+      "id": 60,
+      "name": "Yandex Metrica",
+      "evidence": "https://yandex.com/support/metrica/",
+      "sha256": "ef4147609e64b4d1772bc7399d2cc01c9a93fecdd225876e967d1da99c87e93c",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "mc.webvisor.com",
+        "mc.webvisor.org",
+        "mc.yandex.by",
+        "mc.yandex.com",
+        "mc.yandex.com.tr",
+        "mc.yandex.kz",
+        "mc.yandex.ru",
+        "mc.yandex.ua"
+      ]
+    },
+    {
+      "id": 61,
+      "name": "AppMetrica",
+      "evidence": "https://appmetrica.yandex.com/docs/",
+      "sha256": "a218f360c3c3260c7f43e6d9a643389ce9e308e001d2cdf8c11d9ead1f3f026e",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "report.appmetrica.yandex.net",
+        "startup.mobile.yandex.net"
+      ]
+    },
+    {
+      "id": 62,
+      "name": "Hotjar",
+      "evidence": "https://help.hotjar.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "content.hotjar.io",
+        "in.hotjar.com",
+        "metrics.hotjar.io",
+        "script.hotjar.com",
+        "static.hotjar.com",
+        "vars.hotjar.com",
+        "ws.hotjar.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 63,
+      "name": "FullStory",
+      "evidence": "https://developer.fullstory.com/",
+      "sha256": "ce5152e4506bb9c808ae6c66a32fbff02d816c1693b88e09866a219d9735df3d",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "edge.eu1.fullstory.com",
+        "edge.fullstory.com",
+        "rs.eu1.fullstory.com",
+        "rs.fullstory.com"
+      ]
+    },
+    {
+      "id": 64,
+      "name": "Microsoft Clarity",
+      "evidence": "https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-csp",
+      "sha256": "1e6324bf959759af1181603bbbcb4204ec87a622447069fe185cde7272ea1409",
+      "fetched": "2026-12-02",
+      "verified": [
+        "clarity.ms"
+      ],
+      "unverified": []
+    },
+    {
+      "id": 65,
+      "name": "Mouseflow",
+      "evidence": "https://help.mouseflow.com/",
+      "sha256": "65d7fcfc1af6d2c4023a7938a79b1a24bd863bbb64abf15a04907202500b5b85",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "cdn.mouseflow.com",
+        "o2.mouseflow.com"
+      ]
+    },
+    {
+      "id": 66,
+      "name": "Crazy Egg",
+      "evidence": "https://support.crazyegg.com/",
+      "sha256": "f2b0fffc0e7e3e09492e020630ee5620a54ca51f5d4fc93596277745e9185d2c",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "script.crazyegg.com"
+      ]
+    },
+    {
+      "id": 67,
+      "name": "Smartlook",
+      "evidence": "https://help.smartlook.com/",
+      "sha256": "b3aec58816b10a629476070f9d599a189a67b7e83f356876201ffcafd03fd267",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "rec.smartlook.com",
+        "web-sdk.smartlook.com"
+      ]
+    },
+    {
+      "id": 68,
+      "name": "Cloudflare Web Analytics",
+      "evidence": "https://developers.cloudflare.com/web-analytics/",
+      "sha256": "5304d8cdef3d3ce9ebac1191b90b0469863bb193406c8bb5c60d9f0356138243",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "cloudflareinsights.com"
+      ]
+    },
+    {
+      "id": 69,
+      "name": "Simple Analytics",
+      "evidence": "https://docs.simpleanalytics.com/",
+      "sha256": "ae8336ceda5ca2742dbf5a0a28f20d7df3fd4e9752645fb6a9348ce62ad700cd",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "simpleanalyticscdn.com"
+      ]
+    },
+    {
+      "id": 70,
+      "name": "Chartbeat",
+      "evidence": "https://docs.chartbeat.com/",
+      "sha256": "090f4f21c79913ba970ded50faff5bb4882650f59ff81119d0696210dda104a3",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "chartbeat.net",
+        "static.chartbeat.com"
+      ]
+    },
+    {
+      "id": 71,
+      "name": "Parse.ly",
+      "evidence": "https://docs.parse.ly/",
+      "sha256": "640af263e33da980b5220473e30924745cdf12ef64074332f8862d59caa1f318",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "cdn.parsely.com",
+        "p1.parsely.com"
+      ]
+    },
+    {
+      "id": 72,
+      "name": "Comscore",
+      "evidence": "https://www.comscore.com/",
+      "sha256": "88c533ca3a08760237f5dde45f5a89e6db6ba3c2690e33ac3fe6854ad835be15",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "scorecardresearch.com"
+      ]
+    },
+    {
+      "id": 73,
+      "name": "Nielsen",
+      "evidence": "https://engineeringportal.nielsen.com/",
+      "sha256": "c30071087755ccb467b4aa1dcd16db4b4d04224bd2a526b7f56e90835c0255f4",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "imrworldwide.com"
+      ]
+    },
+    {
+      "id": 74,
+      "name": "Piano Analytics (AT Internet)",
+      "evidence": "https://developers.atinternet-solutions.com/piano-analytics/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "at-o.net",
+        "pa-cd.com",
+        "xiti.com"
+      ],
+      "error": "Get \"https://developers.piano.io/analytics/\": redirect to https://developers.piano.io/analytics/ refused"
+    },
+    {
+      "id": 75,
+      "name": "Mapp Intelligence (Webtrekk)",
+      "evidence": "https://documentation.mapp.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "webtrekk.net",
+        "wt-eu02.net",
+        "wt-safetag.com"
+      ],
+      "error": "Get \"https://docs.mapp.com/\": redirect to https://docs.mapp.com/ refused"
+    },
+    {
+      "id": 76,
+      "name": "Eulerian",
+      "evidence": "https://www.eulerian.com/",
+      "sha256": "d6eee48fe3055e4361f26db22d724b6fddc42868ff10335bbc4ec2e3e9a34dac",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "eulerian.net"
+      ]
+    },
+    {
+      "id": 77,
+      "name": "Keyade",
+      "evidence": "https://www.keyade.com/",
+      "sha256": "a628183e792fd0d7325e29ec2fbc8b395e1752dcd2308699700c47ef609cf6f3",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "k.keyade.com"
+      ]
+    },
+    {
+      "id": 78,
+      "name": "Commanders Act",
+      "evidence": "https://doc.commandersact.com/",
+      "sha256": "abadfa39babbe0440ea89e82a5692e5e5a188dd4d958ad436bc816a6ac6d78e3",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "tagcommander.com"
+      ]
+    },
+    {
+      "id": 79,
+      "name": "Tealium",
+      "evidence": "https://docs.tealium.com/",
+      "sha256": "1f2d5c1b121039eeeca6f858cac92f041629a7a3c4f41b50848072d65ffdffae",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "collect.tealiumiq.com",
+        "datacloud.tealiumiq.com",
+        "tiqcdn.com",
+        "visitor-service.tealiumiq.com"
+      ]
+    },
+    {
+      "id": 80,
+      "name": "Adobe Experience Cloud 数据收集",
+      "evidence": "https://experienceleague.adobe.com/docs/id-service/using/reference/csp.html",
+      "sha256": "65cc63b61aa925a9a46b526666a872ae837abe4b30cbf347e2a8d5f25e0207ca",
+      "fetched": "2026-12-02",
+      "verified": [
+        "2o7.net",
+        "demdex.net",
+        "omtrdc.net"
+      ],
+      "unverified": [
+        "adobedtm.com",
+        "edge.adobedc.net"
+      ]
+    },
+    {
+      "id": 81,
+      "name": "Adobe Advertising",
+      "evidence": "https://experienceleague.adobe.com/docs/advertising/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "everesttech.net"
+      ],
+      "error": "HTTP 404"
+    },
+    {
+      "id": 82,
+      "name": "HubSpot 网站分析",
+      "evidence": "https://knowledge.hubspot.com/",
+      "sha256": "541dc2725df705dc365f1610435d063f916c6abbfc1c38d2dfb2c3588c013cb7",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "hs-analytics.net"
+      ]
+    },
+    {
+      "id": 83,
+      "name": "Marketo Munchkin",
+      "evidence": "https://experienceleague.adobe.com/docs/marketo/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "mktoresp.com",
+        "munchkin.marketo.net"
+      ],
+      "error": "HTTP 404"
+    },
+    {
+      "id": 84,
+      "name": "Salesforce Pardot 跟踪",
+      "evidence": "https://help.salesforce.com/",
+      "sha256": "347345039ec8dc4ae26eaeb612c03ada8e1d3593ca1004a521da3073371d691b",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "pi.pardot.com"
+      ]
+    },
+    {
+      "id": 85,
+      "name": "Oracle Eloqua 跟踪",
+      "evidence": "https://docs.oracle.com/en/cloud/saas/marketing/eloqua-user/",
+      "sha256": "79bd3bd3ccda15bad758cd33dc3d935fcdbb776b7e13d8be50b7fad058d75cda",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "en25.com",
+        "t.eloqua.com"
+      ]
+    },
+    {
+      "id": 86,
+      "name": "Microsoft Advertising UET",
+      "evidence": "https://learn.microsoft.com/en-us/advertising/guides/universal-event-tracking",
+      "sha256": "69f4ed94a799c4f1f7e8069a231b5824e7dec57770ee5e36726da846525462fe",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "bat.bing.com"
+      ]
+    },
+    {
+      "id": 87,
+      "name": "Criteo",
+      "evidence": "https://help.criteo.com/",
+      "sha256": "f00dda23b632d30ba03175b273d319dd4d1012b677c04ee2e771aebceeb5826d",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "bidder.criteo.com",
+        "cas.criteo.com",
+        "criteo.net",
+        "dis.criteo.com",
+        "gum.criteo.com",
+        "sslwidget.criteo.com",
+        "widget.criteo.com"
+      ]
+    },
+    {
+      "id": 88,
+      "name": "Taboola",
+      "evidence": "https://developers.taboola.com/",
+      "sha256": "eadc856081bb4d33c45906fdda2d3549c8f1548a3d88fd1d0d615d2121649f1f",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "cdn.taboola.com",
+        "images.taboola.com",
+        "taboolasyndication.com",
+        "trc-events.taboola.com",
+        "trc.taboola.com"
+      ]
+    },
+    {
+      "id": 89,
+      "name": "Outbrain",
+      "evidence": "https://developer.outbrain.com/",
+      "sha256": "fb40de0d189a2612aa9dce5b9e9617edec948525d87c67730699cc73b8fbb14d",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "amplify.outbrain.com",
+        "odb.outbrain.com",
+        "outbrainimg.com",
+        "tr.outbrain.com",
+        "widgets.outbrain.com"
+      ]
+    },
+    {
+      "id": 90,
+      "name": "Amazon Ads",
+      "evidence": "https://advertising.amazon.com/API/docs/en-us",
+      "sha256": "ffa934d9155a698d6b3da2448449316ef904c53f3206090c9861171f4c52c2b8",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "amazon-adsystem.com",
+        "assoc-amazon.com"
+      ]
+    },
+    {
+      "id": 91,
+      "name": "Yahoo 广告",
+      "evidence": "https://developer.yahooinc.com/",
+      "sha256": "18dc4214d065a270089d623f52b38b0e424e74086496b2c5f19e4e3b31fab016",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ads.yahoo.com",
+        "analytics.yahoo.com"
+      ]
+    },
+    {
+      "id": 92,
+      "name": "The Trade Desk",
+      "evidence": "https://www.thetradedesk.com/",
+      "sha256": "16dae6e5981f04a6c2065c2108a7d1bac05ddf40d894885d2375fdb991e43ddd",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adsrvr.org"
+      ]
+    },
+    {
+      "id": 93,
+      "name": "Index Exchange",
+      "evidence": "https://kb.indexexchange.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "casalemedia.com",
+        "indexww.com"
+      ],
+      "error": "Get \"https://docs.indexexchange.com/\": redirect to https://docs.indexexchange.com/ refused"
+    },
+    {
+      "id": 94,
+      "name": "PubMatic",
+      "evidence": "https://help.pubmatic.com/",
+      "sha256": "970361bf2a1b2bc78d757f5d9edc3914a90c905997a58a69c55e051bede0f054",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ads.pubmatic.com",
+        "hbopenbid.pubmatic.com",
+        "image2.pubmatic.com",
+        "image6.pubmatic.com",
+        "openbid.pubmatic.com",
+        "ow.pubmatic.com",
+        "simage2.pubmatic.com"
+      ]
+    },
+    {
+      "id": 95,
+      "name": "Magnite",
+      "evidence": "https://help.magnite.com/",
+      "sha256": "ed38d04ea8585a82aa5daafd18ef3a345a6748545d644a02e3dab53b5d0d5307",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "ads.rubiconproject.com",
+        "eus.rubiconproject.com",
+        "fastlane.rubiconproject.com",
+        "pixel.rubiconproject.com",
+        "prebid-server.rubiconproject.com",
+        "spotxchange.com"
+      ]
+    },
+    {
+      "id": 96,
+      "name": "OpenX",
+      "evidence": "https://docs.openx.com/",
+      "sha256": "b01f3424c586e965dbb1a0b9cd066955ee6bc9cf25ad23ed592c8aca408b37f0",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "openx.net"
+      ]
+    },
+    {
+      "id": 97,
+      "name": "Microsoft Invest (Xandr)",
+      "evidence": "https://learn.microsoft.com/en-us/xandr/",
+      "sha256": "3949bb0149c188b8e5e733a1257b5f56b2e7b912212bcfb930e9f4d9661b7128",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adnxs.com"
+      ]
+    },
+    {
+      "id": 98,
+      "name": "Teads",
+      "evidence": "https://www.teads.com/",
+      "sha256": "aec736ff04ae33ea589137a6a516ae7d224254640f15808a798b54c1649ea4ad",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "a.teads.tv",
+        "cdn.teads.tv",
+        "sync.teads.tv",
+        "t.teads.tv"
+      ]
+    },
+    {
+      "id": 99,
+      "name": "MediaMath",
+      "evidence": "https://www.mediamath.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "mathtag.com"
+      ],
+      "error": "Get \"https://infillion.com/products/infillion-mediamath/\": redirect to https://infillion.com/products/infillion-mediamath/ refused"
+    },
+    {
+      "id": 100,
+      "name": "Adform",
+      "evidence": "https://www.adformhelp.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adform.net",
+        "adformdsp.net"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 101,
+      "name": "TripleLift",
+      "evidence": "https://triplelift.com/",
+      "sha256": "844eadbcfcd9b0e7515efb48b44424847fb96406ae72e94ee82c58bd0e40ef29",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "3lift.com"
+      ]
+    },
+    {
+      "id": 102,
+      "name": "Sovrn",
+      "evidence": "https://www.sovrn.com/",
+      "sha256": "1a59641142739df7ef4655b92f24dadd7baa5c279474d3f5f81e641c2a393c43",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "lijit.com"
+      ]
+    },
+    {
+      "id": 103,
+      "name": "Bidswitch",
+      "evidence": "https://protocol.bidswitch.com/",
+      "sha256": "c51a7439e6658187754e1a29a8234fce180ecc2a710dd9a5ad5247f9c1ac9844",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "bidswitch.net"
+      ]
+    },
+    {
+      "id": 104,
+      "name": "Media.net",
+      "evidence": "https://www.media.net/",
+      "sha256": "88c96420a4ab6b5485fb0614bab07e5148e3dc6792b3958620a80d507dae1eee",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "contextual.media.net"
+      ]
+    },
+    {
+      "id": 105,
+      "name": "Nexxen (Tremor)",
+      "evidence": "https://www.nexxen.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "tremorhub.com"
+      ],
+      "error": "Get \"https://nexxen.com/\": redirect to https://nexxen.com/ refused"
+    },
+    {
+      "id": 106,
+      "name": "AdRoll",
+      "evidence": "https://help.adroll.com/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "d.adroll.com",
+        "s.adroll.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 107,
+      "name": "Amazon Ad Server (Sizmek)",
+      "evidence": "https://advertising.amazon.com/",
+      "sha256": "8ff48998a923433c8f50820575e8b0e5b89a214df9c2900b89d98231ef0316ca",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "serving-sys.com"
+      ]
+    },
+    {
+      "id": 108,
+      "name": "Integral Ad Science",
+      "evidence": "https://integralads.com/",
+      "sha256": "43e9aedaeedb644e4df493f4e4ac69057d3f60e95d64b5df2271d7b754af23f5",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "adsafeprotected.com"
+      ]
+    },
+    {
+      "id": 109,
+      "name": "DoubleVerify",
+      "evidence": "https://doubleverify.com/",
+      "sha256": "bb8721140fa677fa173dca3b33bd54552a9b613130d6923c5d8c736d5ee43a81",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "cdn.doubleverify.com",
+        "dvtps.com",
+        "tps.doubleverify.com"
+      ]
+    },
+    {
+      "id": 110,
+      "name": "Oracle Moat",
+      "evidence": "https://www.oracle.com/advertising/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "moatads.com",
+        "moatpixel.com"
+      ],
+      "error": "HTTP 403"
+    },
+    {
+      "id": 111,
+      "name": "Quantcast",
+      "evidence": "https://help.quantcast.com/",
+      "sha256": "64dbc62df6f4bf0423f3936cd35fdf5766b39f4ca87fb6193b37252b7c68f17e",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "quantcount.com",
+        "quantserve.com"
+      ]
+    },
+    {
+      "id": 112,
+      "name": "Lotame",
+      "evidence": "https://www.lotame.com/",
+      "sha256": "85e841f8f1b4e4d101910df4359f3caf5900570c0dcf0e3e4ca83b935576609a",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "crwdcntrl.net"
+      ]
+    },
+    {
+      "id": 113,
+      "name": "LiveRamp",
+      "evidence": "https://docs.liveramp.com/",
+      "sha256": "0ba400fdad76aaef33af7347000c2ed632fb4292f0e67f38aff2710d0131b268",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "pippio.com",
+        "rlcdn.com"
+      ]
+    },
+    {
+      "id": 114,
+      "name": "Oracle BlueKai",
+      "evidence": "https://docs.oracle.com/en/cloud/saas/data-cloud/",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "bkrtx.com",
+        "stags.bluekai.com",
+        "tags.bluekai.com"
+      ],
+      "error": "HTTP 404"
+    },
+    {
+      "id": 115,
+      "name": "ID5",
+      "evidence": "https://wiki.id5.io/",
+      "sha256": "45587213eff150f5c61d86124f9a730e03e369fab4d49e12584a3eaf455396bf",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "id5-sync.com"
+      ]
+    },
+    {
+      "id": 116,
+      "name": "Nielsen eXelate",
+      "evidence": "https://www.nielsen.com/",
+      "sha256": "e9a90238540174d52336017c238cd7e80110f898595a9c44f21c824a29b2f7c5",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "exelator.com"
+      ]
+    },
+    {
+      "id": 117,
+      "name": "Salesforce Krux DMP",
+      "evidence": "https://help.salesforce.com/",
+      "sha256": "347345039ec8dc4ae26eaeb612c03ada8e1d3593ca1004a521da3073371d691b",
+      "fetched": "2026-12-02",
+      "verified": [],
+      "unverified": [
+        "krxd.net"
+      ]
+    }
+  ]
+}
