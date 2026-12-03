@@ -23,9 +23,8 @@ import (
 )
 
 const (
-	certificateLifetime  = 10 // years
-	maxCertificateSize   = 1 << 20
-	selfSignedCommonName = "localhost"
+	certificateLifetime = 10 // years: the pin in every QR code must outlive the install
+	maxCertificateSize  = 1 << 20
 )
 
 // generateCertificate writes a new self-signed ECDSA P-256 certificate to
@@ -85,7 +84,7 @@ func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certifica
 	}
 	template := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: selfSignedCommonName},
+		Subject:               pkix.Name{CommonName: commonName(ips, dnsNames)},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(certificateLifetime, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -106,6 +105,21 @@ func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certifica
 		template.DNSNames = append(template.DNSNames, name)
 	}
 	return template, nil
+}
+
+// commonName is a new certificate's subject CN (DESIGN19 PROBE-2): the first -cert-dns name, else the first -cert-ip
+// address, else none (an empty subject), as the common self-signed one-liners make it. It used to be "localhost",
+// a one-rule tell of the default install. Certificates already on disk are never regenerated (their pins are in
+// every QR code); only -generate-cert uses this. A bare-IP self-signed certificate has no real server to match: this
+// removes the tell, it does not claim parity with WebPKI (FP-3's domain path does).
+func commonName(ips, dnsNames []string) string {
+	if len(dnsNames) > 0 {
+		return dnsNames[0]
+	}
+	if len(ips) > 0 {
+		return ips[0]
+	}
+	return ""
 }
 
 // randomSerial returns a random nonzero 128-bit serial number.

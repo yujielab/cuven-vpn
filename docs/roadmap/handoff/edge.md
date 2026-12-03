@@ -152,3 +152,15 @@ passed verification, on either address of the relay, is routed as one without a 
 the origin on the twin address). Resources: one cache per relay, a 1.96 MiB ring allocated when Mirage or Twin is
 on and about 10 MiB of heap when full (65536 verified hellos in 6 minutes, about 180 a second); nothing written.
 The operator counter `mirage_replays` (PROBE-E) counts them.
+
+## DESIGN19 PROBE-2 — default-install hygiene
+
+- Without a decoy site the relay answers as a stock Go server that serves nothing (http.NotFound's 404, nosniff),
+  persona on or off; `TestRelayProbeParity/no decoy` holds it to that.
+- New installs (`-generate-cert`) no longer name `localhost`: the subject CN is the first `-cert-dns` name, else the
+  first `-cert-ip`, else none; ECDSA P-256, serverAuth, a random 128-bit serial, ten years (the QR pin must outlive
+  the install). Existing certificates are never regenerated (their pins are in every QR code).
+- Claim, stated: a bare-IP self-signed certificate has no real server to match. This removes the one-rule
+  `localhost` tell; it does not claim parity with WebPKI (FP-3's domain path). `TestNewInstallCertificate` (advlab)
+  captures a fresh install's leaf parameters through the probe suite.
+- The start warning for a relay without a decoy site stays (warn, do not refuse).
