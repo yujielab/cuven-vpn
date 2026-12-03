@@ -5,6 +5,7 @@ package fingerprint
 import (
 	"context"
 	"crypto/tls"
+	"math"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -144,8 +145,10 @@ func TestOracleOfTheOracle(t *testing.T) {
 		}
 		sum += h.AUC
 	}
-	if mean := sum / splits; mean > 0.53 {
-		t.Fatalf("Chromium halves: mean AUC %.3f > 0.53", mean)
+	// Two-sided: a classifier that anti-learns (AUC well below 0.5) has
+	// found structure too.
+	if mean := sum / splits; math.Abs(mean-0.5) > 0.03 {
+		t.Fatalf("Chromium halves: mean AUC %.3f, more than 0.03 from 0.5", mean)
 	} else {
 		t.Logf("Chromium halves: mean AUC %.3f over %d splits", mean, splits)
 	}

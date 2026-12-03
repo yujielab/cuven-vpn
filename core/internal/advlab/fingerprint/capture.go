@@ -146,15 +146,20 @@ func CaptureChromiumQUIC(ctx context.Context, binary string) ([][]byte, error) {
 		"--disable-component-update", "--disable-sync", "--disable-features=OptimizationHints,MediaRouter",
 		"--user-data-dir="+profile, "--enable-quic", "--no-proxy-server",
 		"--origin-to-force-quic-on="+CaptureName+":443",
-		"--host-resolver-rules=MAP "+CaptureName+":443 127.0.0.1:"+port+", EXCLUDE localhost",
+		// relay.test goes to the recorder; every other name resolves to nothing.
+		"--host-resolver-rules=MAP "+CaptureName+":443 127.0.0.1:"+port+", MAP * ~NOTFOUND",
+		"--disable-domain-reliability", "--disable-client-side-phishing-detection", "--no-pings",
 		"https://"+CaptureName+"/")
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	// Loopback only: no proxy, whatever the environment says.
+	// Loopback only: no proxy, whatever the environment says. Chromium's
+	// temporary files go into the profile, removed after the run.
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); !strings.HasSuffix(strings.ToLower(k), "_proxy") {
+		k, _, _ := strings.Cut(kv, "=")
+		if !strings.HasSuffix(strings.ToLower(k), "_proxy") && k != "TMPDIR" {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+profile)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

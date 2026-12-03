@@ -20,7 +20,13 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 	}
 	out := p.Clone()
 	var notes []string
-	note := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
+	noted := map[string]bool{}
+	note := func(format string, args ...any) {
+		if n := fmt.Sprintf(format, args...); !noted[n] {
+			noted[n] = true
+			notes = append(notes, n)
+		}
+	}
 
 	// Packetization.
 	sizes, dcids, scids, firstPNs := map[int]int{}, map[int]int{}, map[int]int{}, map[int]int{}
@@ -99,90 +105,93 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		set("paddingLength", &c.PaddingLength, padLen)
 	}
 	if len(greaseLen) > 0 {
+		old := out.Transport.GreaseLength
 		out.Transport.GreaseLength = span(greaseLen)
+		if out.Validate() != nil {
+			note("GREASE transport parameter lengths %v are outside the grammar's bounds; kept %v", span(greaseLen), old)
+			out.Transport.GreaseLength = old
+		}
 	}
 
 	// Deterministic fields: the QUIC ClientHello and the transport parameters.
-	h := flights[0].Hello
-	for _, f := range flights[1:] {
-		if a, b := nonGrease(h.CipherSuites), nonGrease(f.Hello.CipherSuites); !slices.Equal(a, b) {
-			note("captured cipher suites differ between connections: %x / %x", a, b)
-			break
-		}
-	}
-	if a, b := nonGrease(out.QUIC.CipherSuites), nonGrease(h.CipherSuites); !slices.Equal(a, b) {
-		note("QUIC cipher suites: persona %#04x, captured %#04x", a, b)
-	}
-	captured := map[uint16]Extension{}
-	for _, e := range h.Extensions {
-		if !IsGrease(e.Type) {
-			captured[e.Type] = e
-		}
-	}
+	// Every captured connection is compared (a note is listed once).
 	ours := map[uint16]persona.Extension{}
 	for _, e := range out.QUIC.Extensions {
 		if t, ok := e.TLSType(); ok {
 			ours[t] = e
 		}
 	}
-	for t := range captured {
-		if _, ok := ours[t]; !ok {
-			note("QUIC hello: captured extension %#04x is not in the persona", t)
-		}
-	}
-	for t, e := range ours {
-		c, ok := captured[t]
-		if !ok {
-			note("QUIC hello: persona extension %s (%#04x) was not captured", e.Type, t)
-			continue
-		}
-		switch e.Type {
-		case persona.ExtSupportedGroups, persona.ExtSignatureAlgs:
-			l, _ := u16List(c.Data)
-			want := e.Groups
-			if e.Type == persona.ExtSignatureAlgs {
-				want = e.Algorithms
-			}
-			if !slices.Equal(nonGrease(want), nonGrease(l)) {
-				note("QUIC hello %s: persona %#04x, captured %#04x", e.Type, nonGrease(want), nonGrease(l))
-			}
-		case persona.ExtKeyShare:
-			g, _ := keyShareGroups(c.Data)
-			if !slices.Equal(nonGrease(e.Groups), nonGrease(g)) {
-				note("QUIC hello key_share: persona %#04x, captured %#04x", nonGrease(e.Groups), nonGrease(g))
-			}
-		}
-	}
 	ids := map[uint64]TransportParameter{}
-	for _, tp := range flights[0].Params {
-		if !IsGreaseParam(tp.ID) {
-			ids[tp.ID] = tp
+	for _, fl := range flights {
+		h := fl.Hello
+		if a, b := nonGrease(out.QUIC.CipherSuites), nonGrease(h.CipherSuites); !slices.Equal(a, b) {
+			note("QUIC cipher suites: persona %#04x, captured %#04x", a, b)
 		}
-	}
-	for id := range ids {
-		if !slices.Contains(out.Transport.Order, id) && !slices.Contains(out.Transport.Omit, id) {
-			note("transport parameter %#x captured but not in the persona's order", id)
+		captured := map[uint16]Extension{}
+		for _, e := range h.Extensions {
+			if !IsGrease(e.Type) {
+				captured[e.Type] = e
+			}
 		}
-	}
-	for _, id := range out.Transport.Order {
-		if id == persona.GreaseID {
-			continue
+		for t := range captured {
+			if _, ok := ours[t]; !ok {
+				note("QUIC hello: captured extension %#04x is not in the persona", t)
+			}
 		}
-		if _, ok := ids[id]; !ok {
-			note("transport parameter %#x in the persona's order was not captured", id)
+		for t, e := range ours {
+			c, ok := captured[t]
+			if !ok {
+				note("QUIC hello: persona extension %s (%#04x) was not captured", e.Type, t)
+				continue
+			}
+			switch e.Type {
+			case persona.ExtSupportedGroups, persona.ExtSignatureAlgs:
+				l, _ := u16List(c.Data)
+				want := e.Groups
+				if e.Type == persona.ExtSignatureAlgs {
+					want = e.Algorithms
+				}
+				if !slices.Equal(nonGrease(want), nonGrease(l)) {
+					note("QUIC hello %s: persona %#04x, captured %#04x", e.Type, nonGrease(want), nonGrease(l))
+				}
+			case persona.ExtKeyShare:
+				g, _ := keyShareGroups(c.Data)
+				if !slices.Equal(nonGrease(e.Groups), nonGrease(g)) {
+					note("QUIC hello key_share: persona %#04x, captured %#04x", nonGrease(e.Groups), nonGrease(g))
+				}
+			}
 		}
-	}
-	w := out.Transport.Windows
-	for id, want := range map[uint64]uint64{
-		0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
-		0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize, 0x20: w.MaxDatagramFrameSize,
-	} {
-		tp, ok := ids[id]
-		if !ok {
-			continue
+		clear(ids)
+		for _, tp := range fl.Params {
+			if !IsGreaseParam(tp.ID) {
+				ids[tp.ID] = tp
+			}
 		}
-		if v, rest, ok := varint(tp.Value); ok && len(rest) == 0 && v != want {
-			note("transport parameter %#x: persona %d, captured %d", id, want, v)
+		for id := range ids {
+			if !slices.Contains(out.Transport.Order, id) && !slices.Contains(out.Transport.Omit, id) {
+				note("transport parameter %#x captured but not in the persona's order", id)
+			}
+		}
+		for _, id := range out.Transport.Order {
+			if id == persona.GreaseID {
+				continue
+			}
+			if _, ok := ids[id]; !ok {
+				note("transport parameter %#x in the persona's order was not captured", id)
+			}
+		}
+		w := out.Transport.Windows
+		for id, want := range map[uint64]uint64{
+			0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
+			0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize, 0x20: w.MaxDatagramFrameSize,
+		} {
+			tp, ok := ids[id]
+			if !ok {
+				continue
+			}
+			if v, rest, ok := varint(tp.Value); ok && len(rest) == 0 && v != want {
+				note("transport parameter %#x: persona %d, captured %d", id, want, v)
+			}
 		}
 	}
 	if err := out.Validate(); err != nil {
