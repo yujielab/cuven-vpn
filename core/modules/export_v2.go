@@ -50,6 +50,10 @@ const (
 	// decoder refuses. The exporter and the decoder charge the same bytes (containerCharge), so what one writes the
 	// other reads. A real container needs a few KiB (an index, its signature, a few cases per module).
 	maxContainerOverhead = 256 << 10
+	// maxContainerArrays bounds the proofs and cases JSON of all a container's packages together: decoded, checked
+	// and re-encoded (and parsed again at verification) they cost many times their bytes, unlike payload bytes. A
+	// real package carries well under 1 KiB of them.
+	maxContainerArrays = 32 << 10
 	// prefixSlack covers what no charge counts: length prefixes, forms and positions (a few bytes per element).
 	prefixSlack = 16 << 10
 
@@ -99,7 +103,7 @@ func exportV2(live map[string]*liveModule, head *exportIndex) ([]byte, []string,
 	var packages []entry
 	positions := map[uint64]int{}
 	var seq uint64
-	inflated, overhead := 0, 0
+	inflated, overhead, arrays := 0, 0, 0
 	if head != nil {
 		overhead = len(head.Index) + len(head.Sig)
 	}
@@ -108,12 +112,14 @@ func exportV2(live map[string]*liveModule, head *exportIndex) ([]byte, []string,
 		if !definitions[id].extension || lm.status != StatusActive || lm.raw == nil {
 			continue
 		}
-		form, data, size, charge, err := smallestForm(lm.raw.container)
+		f, err := smallestForm(lm.raw.container)
+		charge := f.charge
 		position, ok := positions[lm.raw.seq]
 		if !ok {
 			charge += len(lm.raw.index) + len(lm.raw.sig)
 		}
-		if err != nil || inflated+size > ExtensionTotalInflated || overhead+charge > maxContainerOverhead {
+		if err != nil || inflated+f.payload > ExtensionTotalInflated || overhead+charge > maxContainerOverhead ||
+			arrays+f.arrays > maxContainerArrays {
 			skipped = append(skipped, id)
 			continue
 		}
@@ -123,9 +129,10 @@ func exportV2(live map[string]*liveModule, head *exportIndex) ([]byte, []string,
 			indexes = append(indexes, exportIndex{Index: lm.raw.index, Sig: lm.raw.sig})
 		}
 		seq = max(seq, lm.raw.seq)
-		inflated += size
+		inflated += f.payload
 		overhead += charge
-		packages = append(packages, entry{form, position, data})
+		arrays += f.arrays
+		packages = append(packages, entry{f.form, position, f.data})
 	}
 	var body bytes.Buffer
 	writeUvarint(&body, uint64(len(indexes)))
@@ -195,23 +202,39 @@ func (r *Registry) exportHead() (*exportIndex, error) {
 	return &exportIndex{Index: index, Sig: sig}, nil
 }
 
-// smallestForm returns the form a package travels in, its bytes, its inflated payload size (the sum of its files)
-// and what it charges to the container's overhead (containerCharge). A package not in EncodePackage's layout has no
-// form the extension reads (every tool writes that layout): it is refused, so Activate refuses it and the export
-// leaves it out.
-func smallestForm(container []byte) (byte, []byte, int, int, error) {
+// exportForm is how a package travels: its form and bytes, its inflated payload size (the sum of its files), what
+// it charges to the container's overhead (containerCharge) and the bytes of its proofs and cases JSON (charged to
+// maxContainerArrays).
+type exportForm struct {
+	form    byte
+	data    []byte
+	payload int
+	charge  int
+	arrays  int
+}
+
+// smallestForm returns the smallest form a package travels in. A package not in EncodePackage's layout has no form
+// the extension reads (every tool writes that layout): it is refused, so Activate refuses it and the export leaves
+// it out.
+func smallestForm(container []byte) (exportForm, error) {
 	p, raw, err := packageRaw(container)
 	if errors.Is(err, errNotCanonical) {
-		return 0, nil, 0, 0, ErrFormat.with("模块包不是标准布局，隧道扩展无法读取")
+		return exportForm{}, ErrFormat.with("模块包不是标准布局，隧道扩展无法读取")
 	}
 	if err != nil {
-		return 0, nil, 0, 0, err
+		return exportForm{}, err
 	}
-	size := payloadSize(p)
+	proofs, cases, err := rawArrays(p)
+	if err != nil {
+		return exportForm{}, err
+	}
+	f := exportForm{form: formRaw, data: raw, payload: payloadSize(p), arrays: len(proofs) + len(cases)}
+	f.charge = containerCharge(formRaw, len(raw), f.payload, len(raw)-f.payload)
 	if delta, err := MakePackageDelta(container); err == nil && len(delta) < len(raw) {
-		return formDelta, delta, size, containerCharge(formDelta, len(delta), size, len(raw)-size), nil
+		f.form, f.data = formDelta, delta
+		f.charge = containerCharge(formDelta, len(delta), f.payload, len(raw)-f.payload)
 	}
-	return formRaw, raw, size, containerCharge(formRaw, len(raw), size, len(raw)-size), nil
+	return f, nil
 }
 
 // containerCharge is what a package charges to its container's overhead: a raw form its header (rawOverhead, the
@@ -239,7 +262,7 @@ func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 	if !definitions[id].extension {
 		return nil
 	}
-	if _, _, _, _, err := smallestForm(lm.raw.container); err != nil {
+	if _, err := smallestForm(lm.raw.container); err != nil {
 		return err
 	}
 	live := make(map[string]*liveModule, len(r.live))
@@ -313,8 +336,9 @@ type containerPackage struct {
 // passes (the first only counts), so it exists once at its true size; a module the extension does not use, or one
 // already seen in the container (the first copy decides, as in AdmitWithFloor), is refused from its id before any
 // case is decoded or any byte rebuilt; every payload is within its module's cap and the inflated total; everything
-// else is charged to one overhead allowance for the whole container. A rebuilt package has passed Package.check
-// and is not parsed again before verification.
+// else is charged to one overhead allowance for the whole container, and the proofs and cases JSON (which cost many
+// times their bytes once decoded and re-encoded) to a smaller budget of their own (maxContainerArrays). A rebuilt
+// package has passed Package.check; the decoder does not parse it again (verifyPackage does, at admission).
 func decodeContainerV2(data []byte) (*containerV2, error) {
 	refuse := ErrFormat.with("模块数据")
 	tooLarge := ErrTooLarge.with("模块数据")
@@ -350,7 +374,7 @@ func decodeContainerV2(data []byte) (*containerV2, error) {
 		return nil, refuse
 	}
 	r := deltaReader{data: buf.b}
-	allowance := maxContainerOverhead
+	allowance, arraysLeft := maxContainerOverhead, maxContainerArrays
 	charge := func(n int) bool {
 		allowance -= n
 		return allowance >= 0
@@ -405,12 +429,12 @@ func decodeContainerV2(data []byte) (*containerV2, error) {
 		var err error
 		switch form {
 		case formRaw:
-			rb, err = fromRawForm(blob, rebuildLimits{payload: budget, header: allowance, admit: admit})
+			rb, err = fromRawForm(blob, rebuildLimits{payload: budget, header: allowance, arrays: arraysLeft, admit: admit})
 		case formDelta:
 			if !charge(len(blob)) {
 				return nil, tooLarge
 			}
-			rb, err = applyPackageDelta(blob, rebuildLimits{payload: budget, header: allowance, admit: admit})
+			rb, err = applyPackageDelta(blob, rebuildLimits{payload: budget, header: allowance, arrays: arraysLeft, admit: admit})
 		default:
 			return nil, refuse
 		}
@@ -430,6 +454,7 @@ func decodeContainerV2(data []byte) (*containerV2, error) {
 				return nil, tooLarge
 			}
 		}
+		arraysLeft -= rb.arrays
 		p.id, p.size, p.err = rb.id, rb.payload, err
 		if err == nil {
 			p.sp.container = rb.container

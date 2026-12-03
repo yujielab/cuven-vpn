@@ -26,6 +26,7 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"unicode/utf8"
 )
 
 // Limits of deltas.
@@ -349,11 +350,7 @@ func rawForm(p *Package) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	proofs, err := json.Marshal(append([]Proof{}, m.Proofs...))
-	if err != nil {
-		return nil, err
-	}
-	cases, err := json.Marshal(append([]Case{}, p.Cases...))
+	proofs, cases, err := rawArrays(p)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +373,23 @@ func rawForm(p *Package) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// rawArrays returns the proofs and cases JSON of p's raw form.
+func rawArrays(p *Package) ([]byte, []byte, error) {
+	proofs, err := json.Marshal(append([]Proof{}, p.Manifest.Proofs...))
+	if err != nil {
+		return nil, nil, err
+	}
+	cases, err := json.Marshal(append([]Case{}, p.Cases...))
+	return proofs, cases, err
+}
+
+// Per-element byte caps of a raw form's arrays, checked before an element is decoded: a case's name and input at
+// their rune limits, every rune escaped (6 bytes), plus its other fields; a proof's four short strings.
+const (
+	maxCaseBytes  = (maxCaseName+maxCaseInput)*6 + 1024
+	maxProofBytes = 1024
+)
+
 // maxRawHeader bounds a raw form beyond its payload: its manifest, proofs, file names and up to maxCases cases.
 const maxRawHeader = 1 << 20
 
@@ -394,7 +408,10 @@ func payloadLimit(id string) int {
 type rebuildLimits struct {
 	payload int
 	header  int
-	admit   func(id string) error
+	// arrays is the most bytes of proofs and cases JSON together: decoded and re-encoded, they cost many times
+	// their size, so a container gives them a small budget of their own (maxContainerArrays).
+	arrays int
+	admit  func(id string) error
 }
 
 // rebuilt is a package rebuilt from a raw form: its module, its container (EncodePackage's bytes), its payload size
@@ -404,6 +421,7 @@ type rebuilt struct {
 	container []byte
 	payload   int
 	overhead  int
+	arrays    int // the bytes of proofs and cases JSON read (decoded or not)
 }
 
 // fromRawForm rebuilds a package container from its raw form. Before building anything it admits the module from
@@ -442,6 +460,10 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	if !ok {
 		return out, refuse
 	}
+	// rawForm writes json.Marshal's output, always valid UTF-8; anything else would be re-encoded larger (U+FFFD).
+	if !utf8.Valid(manifestBytes) {
+		return out, refuse
+	}
 	var m rawManifest
 	if err := decodeStrict(manifestBytes, &m); err != nil {
 		return out, refuse
@@ -449,10 +471,6 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	proofBytes, ok := part(header)
 	if !ok {
 		return out, refuse
-	}
-	proofs, err := decodeArray[Proof](proofBytes, maxPackageFiles*len(def.proofs))
-	if err != nil {
-		return out, err
 	}
 	count, ok := r.uvarint()
 	if !ok || count > maxPackageFiles {
@@ -477,13 +495,24 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 		return out, refuse
 	}
 	out.overhead = r.pos
+	out.arrays = len(proofBytes) + len(casesBytes)
+	if out.arrays > lim.arrays {
+		return out, ErrTooLarge.with("模块包的用例")
+	}
+	if !utf8.Valid(proofBytes) || !utf8.Valid(casesBytes) {
+		return out, refuse
+	}
 	if out.payload > len(r.data)-r.pos {
 		return out, refuse
 	}
 	if out.payload > payloadLimit(out.id) || out.payload > lim.payload {
 		return out, ErrTooLarge.with("隧道扩展的模块上限")
 	}
-	cases, err := decodeArray[Case](casesBytes, maxCases)
+	proofs, err := decodeArray[Proof](proofBytes, maxPackageFiles*len(def.proofs), maxProofBytes)
+	if err != nil {
+		return out, err
+	}
+	cases, err := decodeArray[Case](casesBytes, maxCases, maxCaseBytes)
 	if err != nil {
 		return out, err
 	}
@@ -508,9 +537,10 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	return out, err
 }
 
-// decodeArray decodes a JSON array one element at a time, refusing the (limit+1)th before it is decoded: an element
-// costs a struct however few bytes it takes ("{}"), so the count, not the byte length, bounds what it allocates.
-func decodeArray[T any](data []byte, limit int) ([]T, error) {
+// decodeArray decodes a JSON array one element at a time, refusing the (limit+1)th before it is decoded, and any
+// element whose bytes exceed elemCap before it is decoded: an element costs a struct however few bytes it takes
+// ("{}"), and its strings what they hold, so both the count and each element's size bound what it allocates.
+func decodeArray[T any](data []byte, limit, elemCap int) ([]T, error) {
 	refuse := ErrFormat.with("模块包")
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -521,6 +551,9 @@ func decodeArray[T any](data []byte, limit int) ([]T, error) {
 	for d.More() {
 		if len(out) == limit {
 			return nil, ErrFormat.with("模块包的条目过多")
+		}
+		if n, ok := valueSpan(data, int(d.InputOffset()), elemCap); !ok || n > elemCap {
+			return nil, ErrFormat.with("模块包的条目过大")
 		}
 		var v T
 		if err := d.Decode(&v); err != nil {
@@ -535,6 +568,48 @@ func decodeArray[T any](data []byte, limit int) ([]T, error) {
 		return nil, refuse
 	}
 	return out, nil
+}
+
+// valueSpan returns the length of the JSON value that starts at or after i (past whitespace and a separating
+// comma), scanning at most limit+1 of its bytes and allocating nothing; ok is false when the data ends first. It
+// only measures: the decoder still validates.
+func valueSpan(data []byte, i, limit int) (int, bool) {
+	for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r' || data[i] == ',') {
+		i++
+	}
+	start, depth, inString := i, 0, false
+	for ; i < len(data); i++ {
+		if i-start > limit {
+			return i - start, true
+		}
+		c := data[i]
+		switch {
+		case inString:
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inString = false
+				if depth == 0 {
+					return i + 1 - start, true
+				}
+			}
+		case c == '"':
+			inString = true
+		case c == '{' || c == '[':
+			depth++
+		case c == '}' || c == ']':
+			if depth == 0 {
+				return i - start, true // the end of a scalar, at the enclosing array's ']'
+			}
+			depth--
+			if depth == 0 {
+				return i + 1 - start, true
+			}
+		case depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			return i - start, true
+		}
+	}
+	return i - start, i > start
 }
 
 // dataNull is how encodeJSON writes a nil []byte field "data"; no other key of a package is "data", and a string
@@ -592,7 +667,7 @@ func packageRaw(container []byte) (*Package, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	again, err := fromRawForm(raw, rebuildLimits{payload: MaxPackageSize, header: maxRawHeader})
+	again, err := fromRawForm(raw, rebuildLimits{payload: MaxPackageSize, header: maxRawHeader, arrays: maxRawHeader})
 	if err != nil || !bytes.Equal(again.container, container) {
 		return nil, nil, errNotCanonical
 	}
@@ -625,7 +700,7 @@ func MakePackageDelta(container []byte) ([]byte, error) {
 // the result against the container digest the delta names. It returns the module id with the package. The caller
 // still verifies the package against a signed index. The result's payload is bounded by the module's extension cap.
 func ApplyPackageDelta(delta []byte) (string, []byte, error) {
-	out, err := applyPackageDelta(delta, rebuildLimits{payload: MaxPackageSize, header: maxRawHeader})
+	out, err := applyPackageDelta(delta, rebuildLimits{payload: MaxPackageSize, header: maxRawHeader, arrays: maxRawHeader})
 	return out.id, out.container, err
 }
 
@@ -668,12 +743,12 @@ func applyPackageDelta(delta []byte, lim rebuildLimits) (rebuilt, error) {
 		}
 		return nil
 	}
-	out, err := fromRawForm(raw, rebuildLimits{payload: limit, header: lim.header, admit: same})
+	out, err := fromRawForm(raw, rebuildLimits{payload: limit, header: lim.header, arrays: lim.arrays, admit: same})
 	if err != nil {
-		return rebuilt{id: id, overhead: out.overhead, payload: out.payload}, err
+		return rebuilt{id: id, overhead: out.overhead, payload: out.payload, arrays: out.arrays}, err
 	}
 	if sha256.Sum256(out.container) != want {
-		return rebuilt{id: id, overhead: out.overhead, payload: out.payload}, ErrHash.with("增量更新的结果")
+		return rebuilt{id: id, overhead: out.overhead, payload: out.payload, arrays: out.arrays}, ErrHash.with("增量更新的结果")
 	}
 	return out, nil
 }
