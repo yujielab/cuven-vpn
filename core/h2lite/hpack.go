@@ -211,10 +211,10 @@ func (e *Encoder) appendField(dst []byte, f HeaderField) []byte {
 }
 
 var (
-	errHPACK              = errors.New("h2lite: HPACK decoding error")
+	errHPACK = errors.New("h2lite: HPACK decoding error")
 	// errStringTooLong is a single header string longer than the list limit: a connection error, as x/net's
 	// SetMaxStringLength makes it (its server answers GOAWAY COMPRESSION_ERROR).
-	errStringTooLong = fmt.Errorf("%w: a header string longer than the header list limit", errHPACK)
+	errStringTooLong      = fmt.Errorf("%w: a header string longer than the header list limit", errHPACK)
 	errHeaderListTooLarge = errors.New("h2lite: header list too large")
 )
 
