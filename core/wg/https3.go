@@ -376,14 +376,26 @@ func (s *https3Carrier) readPacket() ([]byte, error) {
 
 // writePacket queues envelope for the writer goroutine; a full queue drops
 // it. The carrier keeps envelope.
-func (s *https3Carrier) writePacket(envelope []byte) error {
+func (s *https3Carrier) writePacket(envelope []byte) error { return s.push(envelope, false) }
+
+// bypassEligibleWriter is a carrier that can send an envelope through the
+// datagram congestion-control bypass (D15-I14) when it is on.
+type bypassEligibleWriter interface {
+	// writeBypassEligible is writePacket for an envelope that may use the
+	// bypass: inner WireGuard data only, never a probe or a keepalive.
+	writeBypassEligible(envelope []byte) error
+}
+
+func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.push(envelope, true) }
+
+func (s *https3Carrier) push(envelope []byte, eligible bool) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
 	}
-	s.queue.PushData(envelope) // Dropped when full.
+	s.queue.PushDataMarked(envelope, eligible) // Dropped when full.
 	return nil
 }
 
@@ -407,7 +419,7 @@ func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
 	var rttUpdated time.Time
 	for {
-		envelope, cover, ok := s.queue.Pop(s.ctx.Done())
+		envelope, cover, eligible, ok := s.queue.PopMarked(s.ctx.Done())
 		if !ok {
 			return
 		}
@@ -422,9 +434,10 @@ func (s *https3Carrier) writeLoop() {
 			// that does not fit teaches the limiter the limit and is
 			// dropped.
 			_ = s.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
-		case s.bypassing():
-			// Inner WireGuard data only (the sendq data queue): cover,
-			// keepers, probes and capsules stay under the congestion window.
+		case eligible && s.bypassing():
+			// Inner WireGuard data only (marked by the carrier manager):
+			// cover, keepalives, probes and capsules stay under the
+			// congestion window.
 			_ = cuventransport.SendConnectUDP(bypassWriter{s.writer}, envelope)
 		default:
 			_ = cuventransport.SendConnectUDP(s.writer, envelope)

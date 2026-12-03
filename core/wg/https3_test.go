@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"golang.zx2c4.com/wireguard/device"
 )
 
 type capturedRequest struct {
@@ -515,4 +517,54 @@ func TestHTTPS3DatagramBypass(t *testing.T) {
 	if _, granted := any(c.features).(granter); !granted && c.bypassing() {
 		t.Fatal("bypassing without tcc granted")
 	}
+}
+
+// eligibleCarrier records which envelopes the manager marked as eligible for
+// the datagram congestion-control bypass.
+type eligibleCarrier struct {
+	fixedLimitCarrier
+	eligible, plain int
+}
+
+func (c *eligibleCarrier) writePacket(p []byte) error { c.plain++; return nil }
+func (c *eligibleCarrier) writeBypassEligible(p []byte) error {
+	c.eligible++
+	return nil
+}
+
+// Only inner WireGuard data may use the bypass (D15-I14, agile's spec):
+// probes and WireGuard keepalives, the keepers' included, stay under the
+// congestion window (review of e14dbdb).
+func TestHTTPS3BypassEligibility(t *testing.T) {
+	codec, err := cuventransport.NewCodecVersion(make32(2), cuventransport.Version3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrier := &eligibleCarrier{fixedLimitCarrier: fixedLimitCarrier{limit: cuventransport.MaxDatagramSize}}
+	m := newTestManager()
+	ac := &activeCarrier{conn: carrier, codec: codec}
+	m.current.Store(ac)
+	data := make([]byte, 200)
+	binary.LittleEndian.PutUint32(data, device.MessageTransportType)
+	keepalive := make([]byte, device.MessageKeepaliveSize)
+	binary.LittleEndian.PutUint32(keepalive, device.MessageTransportType)
+	for _, c := range []struct {
+		name     string
+		kind     cuventransport.Kind
+		payload  []byte
+		eligible bool
+	}{
+		{"data", cuventransport.Data, data, true},
+		{"keepalive", cuventransport.Data, keepalive, false},
+		{"probe", cuventransport.Probe, make([]byte, 16), false},
+	} {
+		carrier.eligible, carrier.plain = 0, 0
+		if _, err := m.send(ac, c.kind, c.payload); err != nil {
+			t.Fatal(err)
+		}
+		if (carrier.eligible == 1) != c.eligible || carrier.eligible+carrier.plain != 1 {
+			t.Fatalf("%s: %d eligible, %d plain", c.name, carrier.eligible, carrier.plain)
+		}
+	}
+	m.current.Store(nil)
 }

@@ -239,7 +239,7 @@ func TestDatagramCCBypassStreamUnderLoss(t *testing.T) {
 	s := conn.ConnectionStats()
 	t.Logf("worst echo %v under 5 %% loss and a bypass flood (smoothed RTT %v, %d bypass packets, %d lost, %d trips, cwnd %d)",
 		worst, s.SmoothedRTT, s.BypassPackets, s.BypassLost, s.BreakerTrips, s.CongestionWindow)
-	// About 2 × PTO on a 40 ms path (PTO about 3 RTT): 500 ms.
+	// About 2 × PTO on a 20 ms RTT path, with margin for a loaded machine: 500 ms.
 	if worst > 500*time.Millisecond {
 		t.Fatalf("worst stream echo %v", worst)
 	}
@@ -351,5 +351,80 @@ func TestDatagramCCBypassBurstsNoTrip(t *testing.T) {
 	t.Logf("bursts: %d bypass packets, %d lost, %d trips", s.BypassPackets, s.BypassLost, s.BreakerTrips)
 	if s.BreakerTrips != 0 {
 		t.Fatalf("the breaker tripped on acknowledged bursts (%d bypass packets, %d lost)", s.BypassPackets, s.BypassLost)
+	}
+}
+
+// TestDatagramCCBypassMigration (review of e14dbdb): a migration declares the
+// old path's in-flight bypass packets lost; they say nothing about the new
+// path, so the breaker's interval starts over and the bypass keeps going.
+// With one-interval trips, counting them would trip the breaker.
+func TestDatagramCCBypassMigration(t *testing.T) {
+	intervals, interval := quic.BypassBreakerIntervals, quic.BypassBreakerInterval
+	quic.BypassBreakerIntervals, quic.BypassBreakerInterval = 1, 200*time.Millisecond
+	t.Cleanup(func() { quic.BypassBreakerIntervals, quic.BypassBreakerInterval = intervals, interval })
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	newPath := func() (*quic.Transport, *delayConn) {
+		udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		delay := &delayConn{PacketConn: udp, delay: 50 * time.Millisecond}
+		tr := &quic.Transport{Conn: delay}
+		t.Cleanup(func() { tr.Close(); delay.Close() })
+		return tr, delay
+	}
+	tr, _ := newPath()
+	conn, err := tr.Dial(t.Context(), server, clientTLS(), &quic.Config{EnableDatagrams: true, DatagramCCBypass: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	time.Sleep(300 * time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		payload := make([]byte, 1100)
+		for ctx.Err() == nil {
+			if conn.SendDatagramBypass(payload) != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond) // bypass packets in flight on the old path
+	// A switch at a moment with nothing in flight proves nothing: migrate
+	// again (up to three times) until one declares bypass packets lost.
+	var before, after quic.ConnectionStats
+	for attempt := range 3 {
+		tr2, _ := newPath()
+		path, err := conn.AddPath(tr2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probeCtx, probeCancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err = path.Probe(probeCtx)
+		probeCancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		before = conn.ConnectionStats()
+		if err := path.Switch(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		after = conn.ConnectionStats()
+		t.Logf("migration %d: bypass packets %d before the switch, %d after; lost %d, then %d; trips %d",
+			attempt+1, before.BypassPackets, after.BypassPackets, before.BypassLost, after.BypassLost, after.BreakerTrips)
+		if after.BreakerTrips != 0 {
+			t.Fatalf("the breaker tripped on the bypass packets the migration declared lost (%d trips)", after.BreakerTrips)
+		}
+		if after.BypassLost-before.BypassLost >= 5 {
+			break
+		}
+	}
+	if after.BypassLost-before.BypassLost < 5 {
+		t.Fatalf("only %d bypass packets declared lost at the migration: the test does not exercise it", after.BypassLost-before.BypassLost)
+	}
+	if after.BypassPackets-before.BypassPackets < 50 {
+		t.Fatalf("%d bypass packets after the migration", after.BypassPackets-before.BypassPackets)
 	}
 }

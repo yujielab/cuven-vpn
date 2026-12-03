@@ -201,9 +201,14 @@ type Config struct {
 	// Cuven: DatagramCCBypass enables Conn.SendDatagramBypass (patch 15,
 	// DESIGN15 I14): a 1-RTT packet that carries only such datagrams (and
 	// possibly an ACK) is sent even when the congestion window is full,
-	// Not-ECT, paced at max(1.25 × delivery rate, 2 Mbit/s), and a circuit
-	// breaker turns this off on sustained loss. Off: SendDatagramBypass is
-	// SendDatagram. Set it only after both ends negotiated it.
+	// Not-ECT, paced by its own budget at max(r × delivery rate, 2 Mbit/s),
+	// r 1.0 while the path is queueing and 1.25 otherwise; never once
+	// feedback has stopped; and a circuit breaker turns it off on sustained
+	// loss, queueing delay or stopped feedback (CUVEN.md, patch 15). Off:
+	// SendDatagramBypass is SendDatagram. It may be set before anything is
+	// negotiated: it only enables SendDatagramBypass, and until that is
+	// called nothing on the wire changes; the caller decides per datagram,
+	// after negotiation.
 	DatagramCCBypass bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
