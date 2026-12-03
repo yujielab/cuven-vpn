@@ -16,6 +16,9 @@ import (
 type Path struct {
 	Name     string
 	Up, Down emulate.Config
+	// MTU is the largest IP packet the path carries; 0 is 1500. The speed bridge (fieldlab/speed) drops and counts
+	// larger packets; UDPProxy does not apply it.
+	MTU int
 }
 
 // UDPProxy relays UDP between clients and one server address through a
