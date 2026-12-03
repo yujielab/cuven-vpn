@@ -39,6 +39,8 @@ type sealer interface {
 }
 
 type payload struct {
+	// Cuven: keepOrder writes frames in the order given (patch 9 layouts).
+	keepOrder    bool
 	streamFrames []ackhandler.StreamFrame
 	frames       []ackhandler.Frame
 	// The number of DATAGRAM frames in frames.
@@ -145,6 +147,13 @@ type packetPacker struct {
 
 	numNonAckElicitingAcks int
 	qlogger                qlogwriter.Recorder
+
+	// Cuven: sizePolicy is Config.PacketSizePolicy (patch 11); nil pads nothing.
+	sizePolicy PacketSizePolicy
+	// Cuven: initialLayout is Config.InitialLayout (patch 9, client only).
+	initialLayout func(int) InitialLayout
+	// Cuven: handshakePolicy is Config.HandshakeSizePolicy (patch 13).
+	handshakePolicy PacketSizePolicy
 }
 
 var _ packer = &packetPacker{}
@@ -288,7 +297,12 @@ func (p *packetPacker) packConnectionClose(
 			continue
 		}
 		if encLevel == protocol.Encryption1RTT {
-			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], 0, maxPacketSize, sealers[i], false, v)
+			// Cuven: patch 11 pads a 1-RTT CONNECTION_CLOSE alone in its datagram.
+			var padding protocol.ByteCount
+			if p.sizePolicy != nil && numLongHdrPackets == 0 {
+				padding = p.policyPadding(size, maxPacketSize, payloads[i])
+			}
+			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], padding, maxPacketSize, sealers[i], false, v)
 			if err != nil {
 				return nil, err
 			}
@@ -462,8 +476,18 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		}
 		packet.longHdrPackets = append(packet.longHdrPackets, cont)
 	}
+	// Cuven: patch 13 pads a datagram that carries a Handshake packet and no
+	// Initial; the PADDING goes into its last packet.
+	var handshakePadding protocol.ByteCount
+	if p.handshakePolicy != nil && initialPayload.length == 0 && handshakePayload.length > 0 && zeroRTTPayload.length == 0 {
+		handshakePadding = p.paddingFor(p.handshakePolicy, size, maxSize, handshakePayload)
+	}
 	if handshakePayload.length > 0 {
-		cont, err := p.appendLongHeaderPacket(buffer, handshakeHdr, handshakePayload, 0, handshakeSealer, v)
+		padding := handshakePadding
+		if oneRTTPayload.length > 0 {
+			padding = 0
+		}
+		cont, err := p.appendLongHeaderPacket(buffer, handshakeHdr, handshakePayload, padding, handshakeSealer, v)
 		if err != nil {
 			return nil, err
 		}
@@ -476,7 +500,14 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		}
 		packet.longHdrPackets = append(packet.longHdrPackets, longHdrPacket)
 	} else if oneRTTPayload.length > 0 {
-		shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, kp, oneRTTPayload, 0, maxSize, oneRTTSealer, false, v)
+		// Cuven: patch 11 pads a 1-RTT packet that has the datagram to itself.
+		var padding protocol.ByteCount
+		if p.sizePolicy != nil && len(packet.longHdrPackets) == 0 {
+			padding = p.policyPadding(size, maxSize, oneRTTPayload)
+		} else if handshakePadding > 0 { // Cuven: patch 13
+			padding = handshakePadding
+		}
+		shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, kp, oneRTTPayload, padding, maxSize, oneRTTSealer, false, v)
 		if err != nil {
 			return nil, err
 		}
@@ -519,7 +550,32 @@ func (p *packetPacker) appendPacket(
 	}
 	kp := sealer.KeyPhase()
 
-	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, 0, maxPacketSize, sealer, false, v)
+	// Cuven: patch 11, the packet size policy pads 1-RTT packets.
+	var padding protocol.ByteCount
+	if p.sizePolicy != nil {
+		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
+	}
+	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
+}
+
+// Cuven: policyPadding asks the packet size policy (patch 11) for the wire
+// size of a 1-RTT packet of the given size and returns the PADDING it needs,
+// clamped so that the packet neither shrinks nor exceeds maxPacketSize.
+func (p *packetPacker) policyPadding(size, maxPacketSize protocol.ByteCount, pl payload) protocol.ByteCount {
+	return p.paddingFor(p.sizePolicy, size, maxPacketSize, pl)
+}
+
+// Cuven: paddingFor asks policy (patch 11 or 13) for the size of a datagram.
+func (p *packetPacker) paddingFor(policy PacketSizePolicy, size, maxPacketSize protocol.ByteCount, pl payload) protocol.ByteCount {
+	if size >= maxPacketSize {
+		return 0
+	}
+	ackOnly := pl.ack != nil && len(pl.frames) == 0 && len(pl.streamFrames) == 0
+	target := protocol.ByteCount(policy.PacketSize(int(size), int(maxPacketSize), ackOnly))
+	if target <= size {
+		return 0
+	}
+	return min(target, maxPacketSize) - size
 }
 
 func (p *packetPacker) maybeGetCryptoPacket(
@@ -581,10 +637,32 @@ func (p *packetPacker) maybeGetCryptoPacket(
 		}
 		return hdr, pl
 	} else {
+		// Cuven: patch 9 keeps room for the layout's frame headers and PINGs.
+		layout := p.initialLayout != nil && encLevel == protocol.EncryptionInitial && p.perspective == protocol.PerspectiveClient
+		if layout {
+			if maxPacketSize <= initialLayoutReserve {
+				return hdr, pl
+			}
+			maxPacketSize -= initialLayoutReserve
+		}
 		for p.cryptoStreamManager.HasData(encLevel) {
 			cf := p.cryptoStreamManager.PopCryptoFrame(encLevel, maxPacketSize)
 			if cf == nil {
 				break
+			}
+			if layout {
+				frames, length := p.layoutCrypto(cf, v)
+				for _, f := range frames {
+					f.Handler = handler
+					if _, ok := f.Frame.(*wire.PingFrame); ok {
+						f.Handler = emptyHandler{}
+					}
+					pl.frames = append(pl.frames, f)
+				}
+				pl.length += length
+				pl.keepOrder = true
+				maxPacketSize -= length
+				continue
 			}
 			pl.frames = append(pl.frames, ackhandler.Frame{Frame: cf, Handler: handler})
 			pl.length += cf.Length(v)
@@ -592,6 +670,78 @@ func (p *packetPacker) maybeGetCryptoPacket(
 		}
 	}
 	return hdr, pl
+}
+
+// Cuven: initialLayoutReserve is the room patch 9 keeps in an Initial packet
+// for the extra CRYPTO frame headers and PINGs of a layout: at most
+// maxLayoutFragments-1 extra headers of 1+8+2 bytes and maxLayoutPings PINGs.
+const (
+	maxLayoutFragments   = 16
+	maxLayoutPings       = 8
+	initialLayoutReserve = (maxLayoutFragments-1)*11 + maxLayoutPings
+)
+
+// Cuven: layoutCrypto splits one CRYPTO frame by the Initial layout (patch 9)
+// and returns the frames to write and their length. A layout that does not
+// describe the frame is ignored: the frame is written whole.
+func (p *packetPacker) layoutCrypto(cf *wire.CryptoFrame, v protocol.Version) ([]ackhandler.Frame, protocol.ByteCount) {
+	whole := []ackhandler.Frame{{Frame: cf}}
+	l := p.initialLayout(len(cf.Data))
+	n := len(l.Cuts) + 1
+	if n > maxLayoutFragments || len(l.PingsBefore) > maxLayoutPings || (l.Order != nil && len(l.Order) != n) {
+		return whole, cf.Length(v)
+	}
+	prev := 0
+	for _, c := range l.Cuts {
+		if c <= prev || c >= len(cf.Data) {
+			return whole, cf.Length(v)
+		}
+		prev = c
+	}
+	seen := make([]bool, n)
+	for _, o := range l.Order {
+		if o < 0 || o >= n || seen[o] {
+			return whole, cf.Length(v)
+		}
+		seen[o] = true
+	}
+	for _, at := range l.PingsBefore {
+		if at < 0 || at > n {
+			return whole, cf.Length(v)
+		}
+	}
+	fragments := make([]*wire.CryptoFrame, 0, n)
+	start := 0
+	for i := 0; i < n; i++ {
+		end := len(cf.Data)
+		if i < len(l.Cuts) {
+			end = l.Cuts[i]
+		}
+		fragments = append(fragments, &wire.CryptoFrame{Offset: cf.Offset + protocol.ByteCount(start), Data: cf.Data[start:end]})
+		start = end
+	}
+	frames := make([]ackhandler.Frame, 0, n+len(l.PingsBefore))
+	var length protocol.ByteCount
+	addPings := func(at int) {
+		for _, b := range l.PingsBefore {
+			if b == at {
+				ping := &wire.PingFrame{}
+				frames = append(frames, ackhandler.Frame{Frame: ping})
+				length += ping.Length(v)
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		addPings(i)
+		f := fragments[i]
+		if l.Order != nil {
+			f = fragments[l.Order[i]]
+		}
+		frames = append(frames, ackhandler.Frame{Frame: f})
+		length += f.Length(v)
+	}
+	addPings(n)
+	return frames, length
 }
 
 func (p *packetPacker) maybeGetAppDataPacketFor0RTT(sealer sealer, maxSize protocol.ByteCount, now monotime.Time, v protocol.Version) (*wire.ExtendedHeader, payload) {
@@ -834,6 +984,8 @@ func (p *packetPacker) PackPTOProbePacket(
 	var padding protocol.ByteCount
 	if encLevel == protocol.EncryptionInitial {
 		padding = p.initialPaddingLen(pl.frames, size, maxPacketSize)
+	} else if p.handshakePolicy != nil { // Cuven: patch 13 pads Handshake probes too
+		padding = p.paddingFor(p.handshakePolicy, size, maxPacketSize, pl)
 	}
 
 	longHdrPacket, err := p.appendLongHeaderPacket(buffer, hdr, pl, padding, sealer, v)
@@ -862,9 +1014,14 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 		pl.frames = append(pl.frames, ackhandler.Frame{Frame: ping, Handler: emptyHandler{}})
 		pl.length += ping.Length(v)
 	}
+	// Cuven: patch 11 pads probe packets like every other 1-RTT packet.
+	var padding protocol.ByteCount
+	if p.sizePolicy != nil {
+		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(s.Overhead()), maxPacketSize, pl)
+	}
 	buffer := udp.GetPacketBuffer()
 	packet := &coalescedPacket{buffer: buffer}
-	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, 0, maxPacketSize, s, false, v)
+	shp, err := p.appendShortHeaderPacket(buffer, connID, pn, pnLen, kp, pl, padding, maxPacketSize, s, false, v)
 	if err != nil {
 		return nil, err
 	}
@@ -1043,7 +1200,7 @@ func (p *packetPacker) appendPacketPayload(raw []byte, pl payload, paddingLen pr
 	// DATAGRAM frames are not shuffled, as this would reorder the datagrams delivered to the application.
 	// The last DATAGRAM frame also needs to stay at the end, since it might omit its length field.
 	toShuffle := pl.frames[:len(pl.frames)-pl.numDatagramFrames]
-	if len(toShuffle) > 1 {
+	if len(toShuffle) > 1 && !pl.keepOrder { // Cuven: patch 9 keeps a layout's order
 		p.rand.Shuffle(
 			len(toShuffle),
 			func(i, j int) { toShuffle[i], toShuffle[j] = toShuffle[j], toShuffle[i] },

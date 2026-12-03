@@ -21,7 +21,7 @@ type Time int64
 
 // Now returns the current monotonic time.
 func Now() Time {
-	return Time(time.Since(start).Nanoseconds())
+	return now() // Cuven: patch 14, pinned to a simulated clock in builds tagged sim.
 }
 
 // Sub returns the duration t-t2. If the result exceeds the maximum (or minimum)

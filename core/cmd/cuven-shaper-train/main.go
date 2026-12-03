@@ -19,6 +19,9 @@
 // shows that a real censor's classifier is fooled. The model only chooses
 // padding lengths; Cuven's encryption never depends on it.
 //
+// With -solve as its first argument it instead solves the provable size
+// channel of DESIGN12-U1 (see solve.go).
+//
 // The model file records the flags that shape the model, with file paths
 // replaced by "<file>", and never stores addresses from a capture.
 package main
@@ -180,6 +183,9 @@ func parseFlags(args []string, output io.Writer) (*options, error) {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && (args[0] == "-solve" || args[0] == "--solve") {
+		return runSolve(args[1:], stdout, stderr)
+	}
 	opts, err := parseFlags(args, stderr)
 	if err != nil {
 		return err

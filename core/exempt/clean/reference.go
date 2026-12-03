@@ -120,3 +120,15 @@ var activeReference atomic.Pointer[Reference]
 // UseReference makes r the reference data Run uses; nil restores the built-in data. The module registry calls it
 // when the active domain-risk module changes.
 func UseReference(r *Reference) { activeReference.Store(r) }
+
+// RuleRisks returns the risk flags of a rule the user entered or saved (DESIGN12-U2: 「风险」 at manual entry and on
+// saved rules), with the reference data in effect, and whether the random-name model is available. A domain that
+// does not normalize has no flags. Flags only advise: they never block a rule.
+func RuleRisks(domain string, exact bool) (flags []Flag, modelAvailable bool) {
+	l := load()
+	normalized, _, code := names.Normalize(domain)
+	if code != names.OK {
+		return nil, l.model != nil
+	}
+	return risks(l, normalized, exact, nil), l.model != nil
+}

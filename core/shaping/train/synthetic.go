@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 )
 
 // The synthetic traces below are simple generative models written for this

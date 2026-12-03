@@ -86,6 +86,9 @@ type Output struct {
 	AlreadyExempt int         `json:"alreadyExempt"`
 	Capacity      int         `json:"capacity"`
 	Truncated     int         `json:"truncated"`
+	// ModelUnavailable is set when no random-name model is loaded (the built-in failed its checks), for the app to
+	// show 「随机域名检查不可用」 instead of silently scoring nothing.
+	ModelUnavailable bool `json:"modelUnavailable,omitempty"`
 }
 
 type group struct {
@@ -100,7 +103,7 @@ type group struct {
 func Run(input Input) Output {
 	l := load()
 	rules := names.NewRuleSet(input.Rules)
-	out := Output{V: 1, Capacity: max(0, names.MaxRules-rules.Len())}
+	out := Output{V: 1, Capacity: max(0, names.MaxRules-rules.Len()), ModelUnavailable: l.model == nil}
 	groups := map[string]*group{}
 	observations := append([]capture.Observation(nil), input.Observations...)
 	sort.Slice(observations, func(i, j int) bool { return observations[i].Name < observations[j].Name })
@@ -396,7 +399,12 @@ func load() *lists {
 }
 
 var builtinLists = sync.OnceValue(func() *lists {
-	model, _ := dga.Default()
+	// A built-in model that fails dga.Load leaves model nil: rules still run, and Output.ModelUnavailable says
+	// the random-name check is off.
+	model, err := dga.Default()
+	if err != nil {
+		model = nil
+	}
 	return buildLists(model, func(file string) []string { return read("data/" + file) })
 })
 
