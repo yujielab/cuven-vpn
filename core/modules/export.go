@@ -72,24 +72,38 @@ func (r *Registry) Export() ([]byte, error) {
 	if inflated > ExtensionTotalInflated {
 		return nil, ErrTooLarge.withf("扩展中的模块合计最多 %d MiB", ExtensionTotalInflated>>20)
 	}
-	if r.dir == "" && r.head != nil {
-		// The extension's registry exports again the head it imported.
-		head := *r.head
-		blob.Head = &head
-	} else if r.dir != "" && r.st.Seq > 0 {
-		// Without its head the blob would look older than it is and the extension could refuse it whole.
-		index, ierr := readBounded(r.path(indexFileName(r.st.Seq)), MaxIndexSize)
-		sig, serr := readBounded(r.path(sigFileName(r.st.Seq)), MaxSignatureSize)
-		if ierr != nil || serr != nil {
-			return nil, ErrStorage.with("更新索引")
-		}
-		blob.Head = &exportIndex{Index: index, Sig: sig}
+	head, err := r.exportHead()
+	if err != nil {
+		return nil, err
 	}
+	blob.Head = head
 	data, err := encodeJSON(blob)
 	if err != nil || len(data) > MaxExportSize {
 		return nil, ErrTooLarge
 	}
 	return data, nil
+}
+
+// exportHead is the head an export carries: the app's last accepted index, or the head the extension's registry
+// imported; nil when there is none. Without its head a blob would look older than it is and the extension could
+// refuse it whole. r.mu is held.
+func (r *Registry) exportHead() (*exportIndex, error) {
+	if r.dir == "" {
+		if r.head == nil {
+			return nil, nil
+		}
+		head := *r.head
+		return &head, nil
+	}
+	if r.st.Seq == 0 {
+		return nil, nil
+	}
+	index, ierr := readBounded(r.path(indexFileName(r.st.Seq)), MaxIndexSize)
+	sig, serr := readBounded(r.path(sigFileName(r.st.Seq)), MaxSignatureSize)
+	if ierr != nil || serr != nil {
+		return nil, ErrStorage.with("更新索引")
+	}
+	return &exportIndex{Index: index, Sig: sig}, nil
 }
 
 // Import replaces the versions in use with the blob's packages, in memory only, without a seq floor. See
@@ -100,11 +114,15 @@ func (r *Registry) Import(data []byte) error {
 }
 
 // ImportWithFloor replaces the versions in use with the blob's packages, in memory only. It decodes the blob and
-// hands its head and packages to AdmitWithFloor, which says what is checked and what floor is returned. A blob
-// larger than MaxImportSize is refused before it is decoded.
+// hands its head and packages to AdmitWithFloor, which says what is checked and what floor is returned. A CVMX2
+// container (KTX, export_v2.go) is decoded by importV2 and admitted the same way. A blob larger than MaxImportSize is
+// refused before it is decoded.
 func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
 	if len(data) == 0 {
 		return r.AdmitWithFloor(nil, nil, floor)
+	}
+	if IsContainerV2(data) {
+		return r.importV2(data, floor)
 	}
 	if len(data) > MaxImportSize {
 		r.AdmitWithFloor(nil, nil, floor) // built-ins everywhere
