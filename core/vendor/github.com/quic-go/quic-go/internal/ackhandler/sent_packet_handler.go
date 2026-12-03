@@ -109,6 +109,11 @@ type sentPacketHandler struct {
 	// Cuven: patch 12, careful resume waiting for the handshake to be confirmed.
 	resumeCwnd protocol.ByteCount
 	resumeRTT  time.Duration
+	// resumeCongested: congestion (a loss, an ECN CE mark or a PTO) was seen
+	// before the handshake was confirmed; careful resume is then never
+	// armed (draft-ietf-tsvwg-careful-resume: congestion during the
+	// handshake means the path is not the one measured before).
+	resumeCongested bool
 
 	ignorePacketsBelow func(protocol.PacketNumber)
 
@@ -510,6 +515,7 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 		if encLevel == protocol.Encryption1RTT && h.ecnTracker != nil && largestAcked > pnSpace.largestAcked {
 			congested := h.ecnTracker.HandleNewlyAcked(ackedPackets, int64(ack.ECT0), int64(ack.ECT1), int64(ack.ECNCE))
 			if congested {
+				h.noteCongestionBeforeResume() // Cuven: patch 12
 				h.congestion.OnCongestionEvent(largestAcked)
 			}
 		}
@@ -542,6 +548,9 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	var acked1RTTPacket bool
 	for _, p := range ackedPackets {
 		if p.includedInBytesInFlight {
+			if cr, ok := h.congestion.(congestion.CarefulResumer); ok { // Cuven: patch 12
+				cr.CarefulResumeAcked(p.PacketNumber, p.Length)
+			}
 			h.congestion.OnPacketAcked(p.PacketNumber, priorInFlight)
 			h.ackedInfo = append(h.ackedInfo, congestion.AckedPacketInfo{PacketNumber: p.PacketNumber, BytesAcked: p.Length})
 		}
@@ -1010,6 +1019,7 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 					h.connStats.PacketsLost.Add(1)
 					h.connStats.BytesLost.Add(int64(p.Length))
 					h.congestion.OnCongestionEvent(pn)
+					h.noteCongestionBeforeResume() // Cuven: patch 12
 					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
 				}
 			}
@@ -1084,6 +1094,11 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		return nil
 	}
 	h.ptoCount++
+	// Cuven: patch 12. quic-go answers a lost handshake packet with a PTO
+	// probe, which declares the original lost without a congestion event:
+	// for careful resume a PTO before the handshake is confirmed counts as
+	// congestion (it can only cancel a jump).
+	h.noteCongestionBeforeResume()
 	if h.logger.Debug() {
 		h.logger.Debugf("Loss detection alarm for %s fired in PTO mode. PTO count: %d", encLevel, h.ptoCount)
 	}
@@ -1324,8 +1339,20 @@ func (h *sentPacketHandler) SetCarefulResume(cwnd protocol.ByteCount, rtt time.D
 	}
 }
 
+// noteCongestionBeforeResume remembers congestion (a loss, an ECN CE mark or
+// a PTO) seen while careful resume waits for the handshake to be confirmed.
+func (h *sentPacketHandler) noteCongestionBeforeResume() {
+	if !h.handshakeConfirmed {
+		h.resumeCongested = true
+	}
+}
+
 func (h *sentPacketHandler) armCarefulResume() {
 	if h.resumeRTT <= 0 {
+		return
+	}
+	if h.resumeCongested {
+		h.resumeRTT = 0 // never jump after congestion during the handshake
 		return
 	}
 	if cr, ok := h.congestion.(congestion.CarefulResumer); ok {

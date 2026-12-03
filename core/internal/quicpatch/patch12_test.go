@@ -11,6 +11,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/qlogwriter"
+	"github.com/quic-go/quic-go/quicvarint"
 )
 
 // delayConn delays every datagram the client writes by delay (a path with a
@@ -21,12 +22,16 @@ type delayConn struct {
 	net.PacketConn
 	delay  time.Duration
 	dropAt int64
-	full   atomic.Int64
-	once   sync.Once
-	mu     sync.Mutex // guards closed and sends on queue
-	closed bool
-	queue  chan delayed
-	wg     sync.WaitGroup
+	// dropHandshake drops the first datagram that carries a Handshake
+	// packet (the client's Finished).
+	dropHandshake bool
+	droppedHS     atomic.Bool
+	full          atomic.Int64
+	once          sync.Once
+	mu            sync.Mutex // guards closed and sends on queue
+	closed        bool
+	queue         chan delayed
+	wg            sync.WaitGroup
 }
 
 type delayed struct {
@@ -37,6 +42,9 @@ type delayed struct {
 
 func (c *delayConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	if b[0]&0x80 == 0 && len(b) >= 1200 && c.full.Add(1) == c.dropAt {
+		return len(b), nil
+	}
+	if c.dropHandshake && hasHandshakePacket(b) && c.droppedHS.CompareAndSwap(false, true) {
 		return len(b), nil
 	}
 	c.once.Do(func() {
@@ -96,12 +104,18 @@ func (c *cwndTrace) RecordEvent(e qlogwriter.Event) {
 // congestion window the connection reported, the final one and the
 // smoothed RTT measured.
 func resumeRun(t *testing.T, server net.Addr, conf *quic.Config, size int, dropAt int64) (peak, final uint64, rtt time.Duration) {
+	return resumeRunDropping(t, server, conf, size, dropAt, false)
+}
+
+// resumeRunDropping is resumeRun that can also drop the client's first
+// datagram with a Handshake packet.
+func resumeRunDropping(t *testing.T, server net.Addr, conf *quic.Config, size int, dropAt int64, dropHandshake bool) (peak, final uint64, rtt time.Duration) {
 	t.Helper()
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := &delayConn{PacketConn: udp, delay: pathDelay, dropAt: dropAt}
+	conn := &delayConn{PacketConn: udp, delay: pathDelay, dropAt: dropAt, dropHandshake: dropHandshake}
 	tr := &quic.Transport{Conn: conn}
 	t.Cleanup(func() { tr.Close(); conn.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -160,4 +174,53 @@ func TestCarefulResumeRetreats(t *testing.T) {
 	if final >= previous/4 {
 		t.Fatalf("window %d after a loss in the unvalidated flight", final)
 	}
+}
+
+// TestCarefulResumeNotAfterHandshakeLoss loses the client's Finished:
+// congestion before the handshake is confirmed means the path is not the one
+// measured, so the window never jumps. quic-go recovers a lost handshake
+// packet with a PTO probe (no congestion event), which patch 12 counts as
+// congestion while careful resume waits.
+func TestCarefulResumeNotAfterHandshakeLoss(t *testing.T) {
+	server := echoServer(t, &quic.Config{})
+	const previous = 4 << 20
+	_, _, rtt := resumeRun(t, server, &quic.Config{}, 64<<10, 0)
+	// The same run without the loss jumps, so the loss is what decides.
+	if peak, _, _ := resumeRun(t, server, resumeWith(previous, rtt, true), 512<<10, 0); peak < previous/2 {
+		t.Fatalf("no jump without the loss (peak %d)", peak)
+	}
+	if peak, _, _ := resumeRunDropping(t, server, resumeWith(previous, rtt, true), 512<<10, 0, true); peak >= previous/2 {
+		t.Fatalf("jumped to %d after the Finished was lost", peak)
+	}
+}
+
+// hasHandshakePacket reports whether a datagram's coalesced long-header
+// packets include a Handshake packet (QUIC v1).
+func hasHandshakePacket(b []byte) bool {
+	for len(b) > 6 && b[0]&0x80 != 0 {
+		typ := b[0] >> 4 & 3
+		if typ == 2 {
+			return true
+		}
+		r := b[5:]
+		for range 2 { // DCID, SCID
+			if len(r) < 1 || len(r) < 1+int(r[0]) {
+				return false
+			}
+			r = r[1+int(r[0]):]
+		}
+		if typ == 0 { // Initial: token
+			n, m, err := quicvarint.Parse(r)
+			if err != nil || uint64(len(r)-m) < n {
+				return false
+			}
+			r = r[m+int(n):]
+		}
+		n, m, err := quicvarint.Parse(r)
+		if err != nil || uint64(len(r)-m) < n {
+			return false
+		}
+		b = r[m+int(n):]
+	}
+	return false
 }

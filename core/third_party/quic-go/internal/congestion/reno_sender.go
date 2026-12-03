@@ -80,6 +80,10 @@ var _ SendAlgorithm = &renoSender{}
 // window and RTT a previous connection on the same path measured (patch 12).
 type CarefulResumer interface {
 	SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration)
+	// CarefulResumeAcked reports the size of each acknowledged packet that
+	// counts in the bytes in flight, before OnPacketAcked: what was
+	// delivered after the jump is the retreat's PipeSize.
+	CarefulResumeAcked(number protocol.PacketNumber, bytes protocol.ByteCount)
 }
 
 // Cuven: carefulResume is patch 12's state. Phases: off; reconnaissance
@@ -95,7 +99,7 @@ type carefulResume struct {
 	// one that completes a jumped window's worth of data (sent counts it).
 	endPN protocol.PacketNumber
 	sent  protocol.ByteCount
-	pipe  protocol.ByteCount // bytes acknowledged since the jump
+	pipe  protocol.ByteCount // bytes acknowledged of packets sent after the jump
 }
 
 const (
@@ -140,12 +144,17 @@ func (c *renoSender) carefulResumeAcked(acked protocol.PacketNumber) {
 		}
 		c.cr.phase = crOff
 	case crUnvalidated:
-		if acked > c.cr.jumpPN { // delivered since the jump (an upper estimate per packet)
-			c.cr.pipe = min(c.cr.pipe+c.maxDatagramSize, c.cr.cwnd/2)
-		}
 		if c.cr.endPN != protocol.InvalidPacketNumber && acked > c.cr.endPN {
 			c.cr.phase = crOff // the whole unvalidated flight arrived: validated
 		}
+	}
+}
+
+// CarefulResumeAcked counts the bytes acknowledged of packets sent after the
+// jump: the PipeSize a safe retreat falls back from.
+func (c *renoSender) CarefulResumeAcked(number protocol.PacketNumber, bytes protocol.ByteCount) {
+	if c.cr.phase == crUnvalidated && number > c.cr.jumpPN {
+		c.cr.pipe += bytes
 	}
 }
 
@@ -162,17 +171,19 @@ func (c *renoSender) carefulResumeSent(pn protocol.PacketNumber, bytes protocol.
 }
 
 // carefulResumeLost reports whether a loss was a safe retreat, which replaces
-// the normal reaction: the window falls to what was delivered since the jump.
+// the normal reaction: the window falls to half of what was delivered since
+// the jump.
 func (c *renoSender) carefulResumeLost(lost protocol.PacketNumber) bool {
 	switch c.cr.phase {
 	case crReconnaissance:
 		c.cr.phase = crOff // a loss before the first sample: never jump
 	case crUnvalidated:
-		// Any loss before the jump is validated retreats: to what was
-		// delivered since the jump, never above the jumped window.
+		// Any loss before the jump is validated retreats: to half of what
+		// was delivered since the jump (the draft's PipeSize/2), below what
+		// NewReno's own reaction to the jumped window would leave.
 		if c.cr.endPN == protocol.InvalidPacketNumber || lost <= c.cr.endPN {
 			c.cr.phase = crOff
-			c.congestionWindow = max(min(c.cr.pipe, c.cr.cwnd/2), c.minCongestionWindow())
+			c.congestionWindow = max(min(c.cr.pipe, c.cr.cwnd/2)/2, c.minCongestionWindow())
 			c.slowStartThreshold = c.congestionWindow
 			c.largestSentAtLastCutback = c.largestSentPacketNumber
 			c.numAckedPackets = 0
