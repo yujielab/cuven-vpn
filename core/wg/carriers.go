@@ -164,6 +164,8 @@ type carrierManager struct {
 	lastKind Carrier
 	// shadow is the throttle shadow (DESIGN12 U3(d)): display-only tallies of the rule against A/B outcomes.
 	shadow throttleShadow
+	// throttleView is the throttle controller's latest windows (carriers_throttle.go, DESIGN17 E5).
+	throttleView atomic.Pointer[ThrottleView]
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
