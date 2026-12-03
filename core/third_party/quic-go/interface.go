@@ -198,6 +198,13 @@ type Config struct {
 	Allow0RTT bool
 	// Enable QUIC datagram support (RFC 9221).
 	EnableDatagrams bool
+	// Cuven: DatagramCCBypass enables Conn.SendDatagramBypass (patch 15,
+	// DESIGN15 I14): a 1-RTT packet that carries only such datagrams (and
+	// possibly an ACK) is sent even when the congestion window is full,
+	// Not-ECT, paced at max(1.25 × delivery rate, 2 Mbit/s), and a circuit
+	// breaker turns this off on sustained loss. Off: SendDatagramBypass is
+	// SendDatagram. Set it only after both ends negotiated it.
+	DatagramCCBypass bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.

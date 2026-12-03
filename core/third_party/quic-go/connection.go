@@ -163,6 +163,7 @@ type Conn struct {
 
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
+	bypass    ccBypass // Cuven: patch 15
 
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.SentPacketHandler
@@ -601,6 +602,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
+	c.bypass.enabled = c.config.DatagramCCBypass // Cuven: patch 15
 	c.connState.Version = c.version
 }
 
@@ -869,6 +871,12 @@ type ConnectionStats struct {
 	// sender's) does not include. The peer's deliberately skipped packet
 	// numbers count too, a handful per connection. Cuven.
 	PacketsMissing uint64
+	// Cuven: patch 15. BypassPackets counts the packets sent outside the
+	// congestion window, BypassLost those of them declared lost, and
+	// BreakerTrips how often the circuit breaker turned the bypass off.
+	BypassPackets uint64
+	BypassLost    uint64
+	BreakerTrips  uint64
 }
 
 // ConnectionStats returns statistics about the connection.
@@ -889,6 +897,9 @@ func (c *Conn) ConnectionStats() ConnectionStats {
 		BytesLost:       uint64(c.connStats.BytesLost.Load()),
 		PacketsLost:     uint64(c.connStats.PacketsLost.Load()),
 		PacketsMissing:  uint64(max(0, c.connStats.PacketsMissing.Load())), // Cuven
+		BypassPackets:   c.bypass.packets.Load(),                           // Cuven: patch 15
+		BypassLost:      c.bypass.lost.Load(),
+		BreakerTrips:    c.bypass.trips.Load(),
 	}
 }
 
@@ -942,6 +953,11 @@ func (c *Conn) maybeResetTimer() {
 		deadline = t
 	}
 	if c.blocked == blockModeCongestionLimited {
+		// Cuven: patch 15, bypass packets wait for their pacing budget, not
+		// for the congestion window.
+		if c.bypass.enabled && !c.pacingDeadline.IsZero() && c.pacingDeadline.Before(deadline) {
+			deadline = c.pacingDeadline
+		}
 		c.timer.Reset(monotime.Until(deadline))
 		return
 	}
@@ -2632,6 +2648,9 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 			deadline = deadlineSendImmediately
 		}
 		c.pacingDeadline = deadline
+		if err := c.sendBypassPackets(now); err != nil { // Cuven: patch 15
+			return err
+		}
 		// Allow sending of an ACK if we're pacing limit.
 		// This makes sure that a peer that is mostly receiving data (and thus has an inaccurate cwnd estimate)
 		// sends enough ACKs to allow its peer to utilize the bandwidth.
@@ -2641,6 +2660,9 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 		// There will only be a new ACK after receiving new packets.
 		// SendAck is only returned when we're congestion limited, so we don't need to set the pacing timer.
 		c.blocked = blockModeCongestionLimited
+		if err := c.sendBypassPackets(now); err != nil { // Cuven: patch 15
+			return err
+		}
 		return c.maybeSendAckOnlyPacket(now)
 	case ackhandler.SendPTOInitial, ackhandler.SendPTOHandshake, ackhandler.SendPTOAppData:
 		if err := c.sendProbePacket(sendMode, now); err != nil {
@@ -3238,7 +3260,9 @@ func (c *Conn) recordStreamPriorityUpdated(id protocol.StreamID, urgency int8, i
 // The payload of the datagram needs to fit into a single QUIC packet.
 // In addition, a datagram may be dropped before being sent out if the available packet size suddenly decreases.
 // If the payload is too large to be sent at the current time, a [DatagramTooLargeError] is returned.
-func (c *Conn) SendDatagram(p []byte) error {
+func (c *Conn) SendDatagram(p []byte) error { return c.sendDatagram(p, false) }
+
+func (c *Conn) sendDatagram(p []byte, bypass bool) error {
 	params := c.peerParams.Load()
 	if params.MaxDatagramFrameSize <= 0 {
 		return errors.New("datagram support disabled")
@@ -3257,7 +3281,14 @@ func (c *Conn) SendDatagram(p []byte) error {
 	}
 	f.Data = make([]byte, len(p))
 	copy(f.Data, p)
+	f.Bypass = bypass // Cuven: patch 15
 	return c.datagramQueue.Add(f)
+}
+
+// Cuven: SendDatagramBypass is SendDatagram for a datagram that may leave in a packet that skips the congestion
+// window (patch 15, see Config.DatagramCCBypass). Without DatagramCCBypass it is SendDatagram.
+func (c *Conn) SendDatagramBypass(p []byte) error {
+	return c.sendDatagram(p, c.config.DatagramCCBypass)
 }
 
 // ReceiveDatagram gets a message received in a QUIC datagram, as specified in RFC 9221.
@@ -3378,4 +3409,48 @@ func (c *Conn) NextConnection(ctx context.Context) (*Conn, error) {
 // connection ID length), and the size of the encryption tag.
 func estimateMaxPayloadSize(mtu protocol.ByteCount) protocol.ByteCount {
 	return mtu - 1 /* type byte */ - 20 /* maximum connection ID length */ - 16 /* tag size */
+}
+
+// Cuven: sendBypassPackets sends packets of bypass datagrams while the congestion window or the pacer blocks
+// everything else (patch 15): Not-ECT, paced by the bypass budget, while the circuit breaker allows. When the
+// budget runs out it sets the pacing deadline to when it will cover the next packet.
+func (c *Conn) sendBypassPackets(now monotime.Time) error {
+	if !c.bypass.enabled || !c.handshakeConfirmed {
+		return nil
+	}
+	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.connStats.BytesAcked.Load())
+	for c.bypass.active(now) {
+		size := c.maxPacketSize()
+		if ok, at := c.bypass.canSend(now, size); !ok {
+			if f := c.datagramQueue.Peek(); f != nil && f.Bypass {
+				if c.pacingDeadline.IsZero() || at.Before(c.pacingDeadline) {
+					c.pacingDeadline = at
+				}
+			}
+			return nil
+		}
+		buf := udp.GetPacketBuffer()
+		p, err := c.packer.AppendBypassPacket(buf, size, bypassFrameHandler{&c.bypass}, now, c.version)
+		if err != nil {
+			buf.Release()
+			if err == errNothingToPack {
+				return nil
+			}
+			return err
+		}
+		// Not-ECT where the socket does ECN at all.
+		ecn := protocol.ECNNon
+		if c.sentPacketHandler.ECNMode(true) == protocol.ECNUnsupported {
+			ecn = protocol.ECNUnsupported
+		}
+		c.logShortHeaderPacket(p, ecn, buf.Len())
+		c.registerPackedShortHeaderPacket(p, ecn, now)
+		c.bypass.sent(protocol.ByteCount(buf.Len()))
+		c.sendQueue.Send(buf, 0, ecn)
+		if c.sendQueue.WouldBlock() {
+			c.pacingDeadline = deadlineSendImmediately
+			return nil
+		}
+	}
+	return nil
 }

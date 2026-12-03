@@ -29,6 +29,8 @@ type packer interface {
 	PackApplicationClose(*qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)
 	PackPathProbePacket(protocol.ConnectionID, []ackhandler.Frame, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
 	PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
+	// Cuven: patch 15.
+	AppendBypassPacket(_ *udp.PacketBuffer, maxPacketSize protocol.ByteCount, handler ackhandler.FrameHandler, now monotime.Time, v protocol.Version) (shortHeaderPacket, error)
 
 	SetToken([]byte)
 	SetMaxDatagramFrameSize(protocol.ByteCount)
@@ -569,6 +571,64 @@ func (p *packetPacker) appendPacket(
 		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
 	}
 	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
+}
+
+// Cuven: AppendBypassPacket packs a 1-RTT packet of bypass datagrams only (patch 15): those at the head of the
+// datagram queue that fit, and an ACK if one is queued. Only the first datagram carries handler, so the breaker
+// counts lost packets. errNothingToPack when the queue does not start with a bypass datagram.
+func (p *packetPacker) AppendBypassPacket(
+	buf *udp.PacketBuffer,
+	maxPacketSize protocol.ByteCount,
+	handler ackhandler.FrameHandler,
+	now monotime.Time,
+	v protocol.Version,
+) (shortHeaderPacket, error) {
+	if p.datagramQueue == nil {
+		return shortHeaderPacket{}, errNothingToPack
+	}
+	if f := p.datagramQueue.Peek(); f == nil || !f.Bypass {
+		return shortHeaderPacket{}, errNothingToPack
+	}
+	sealer, err := p.cryptoSetup.Get1RTTSealer()
+	if err != nil {
+		return shortHeaderPacket{}, err
+	}
+	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+	connID := p.getDestConnID()
+	maxPayloadSize := maxPacketSize - wire.ShortHeaderLen(connID, pnLen) - protocol.ByteCount(sealer.Overhead())
+	var pl payload
+	if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true); ack != nil {
+		ack.Truncate(maxPayloadSize, v)
+		pl.ack = ack
+		pl.length += ack.Length(v)
+	}
+	for {
+		f := p.datagramQueue.Peek()
+		if f == nil || !f.Bypass {
+			break
+		}
+		f.DataLenPresent = true
+		size := f.Length(v)
+		if size > p.maxDatagramFrameSize || size > maxPayloadSize-pl.length {
+			break // the normal path sends or discards it
+		}
+		p.datagramQueue.Pop()
+		var h ackhandler.FrameHandler
+		if pl.numDatagramFrames == 0 {
+			h = handler
+		}
+		pl.frames = append(pl.frames, ackhandler.Frame{Frame: f, Handler: h})
+		pl.numDatagramFrames++
+		pl.length += size
+	}
+	if pl.numDatagramFrames == 0 {
+		return shortHeaderPacket{}, errNothingToPack
+	}
+	var padding protocol.ByteCount
+	if p.sizePolicy != nil { // patch 11 pads bypass packets like any other
+		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
+	}
+	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, sealer.KeyPhase(), pl, padding, maxPacketSize, sealer, false, v)
 }
 
 // Cuven: policyPadding asks the packet size policy (patch 11) for the wire

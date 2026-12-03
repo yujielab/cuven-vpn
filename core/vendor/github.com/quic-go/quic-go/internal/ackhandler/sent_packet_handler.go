@@ -552,6 +552,7 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 				cr.CarefulResumeAcked(p.PacketNumber, p.Length)
 			}
 			h.congestion.OnPacketAcked(p.PacketNumber, priorInFlight)
+			h.connStats.BytesAcked.Add(uint64(p.Length)) // Cuven: patch 15
 			h.ackedInfo = append(h.ackedInfo, congestion.AckedPacketInfo{PacketNumber: p.PacketNumber, BytesAcked: p.Length})
 		}
 		if p.EncryptionLevel == protocol.Encryption1RTT {

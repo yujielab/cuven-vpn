@@ -132,6 +132,7 @@ func populateConfig(config *Config) *Config {
 		RequireStreamCreditRelease:           config.RequireStreamCreditRelease,
 		TokenStore:                           config.TokenStore,
 		EnableDatagrams:                      config.EnableDatagrams,
+		DatagramCCBypass:                     config.DatagramCCBypass, // Cuven: patch 15
 		CongestionControlBBR:                 config.CongestionControlBBR,
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
