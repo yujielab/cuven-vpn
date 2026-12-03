@@ -16,6 +16,9 @@ enum SettingsRoute: Hashable {
     case privacy
     case licenses
     case license(String)
+    /// 通用 › 实验性功能, and its 对比测试.
+    case experimental
+    case comparison
 }
 
 /// Navigation state shared by both shells (tab bar and floating rail), so folding, unfolding,
