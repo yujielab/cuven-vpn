@@ -149,6 +149,9 @@ type carrierManager struct {
 	// freshAt is when the relay last showed it holds the session on a new path or carrier: an install, or a QUIC
 	// migration it validated (Unix nanoseconds). REL-B's wake redial spares a carrier fresh since the sleep began.
 	freshAt atomic.Int64
+	// installedAt is when the current carrier was installed (wall-clock Unix nanoseconds, so a sleep counts): the
+	// reconnect storm guard measures carrier lifetimes from it (carriers_supervise.go).
+	installedAt atomic.Int64
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
@@ -628,6 +631,7 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
 	m.noteChange()
 	m.freshAt.Store(time.Now().UnixNano())
+	m.installedAt.Store(time.Now().UnixNano())
 	// The next send arms a throttle window on the new carrier: a QUIC
 	// carrier that follows TCP must not inherit the flag TCP's sends left.
 	m.sendSeen.Store(false)
