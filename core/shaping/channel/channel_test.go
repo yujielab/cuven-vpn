@@ -296,6 +296,12 @@ func TestQuantize(t *testing.T) {
 func TestNoAllocs(t *testing.T) {
 	f, _ := builtin(t)
 	p := seeded(t, f)
+	p.SetFloor(true)
+	for _, c := range [][2]int{{100, 1452}, {1370, 1402}} { // bucket draw; non-bucket draw mapped to the limit
+		if n := testing.AllocsPerRun(1000, func() { p.TargetSize(cuventransport.ClientToServer, cuventransport.Data, c[0], c[1]) }); n != 0 {
+			t.Fatalf("TargetSize(%d, %d) with the floor allocates %v", c[0], c[1], n)
+		}
+	}
 	if n := testing.AllocsPerRun(1000, func() { p.Choose(cuventransport.ClientToServer, 128, 1452) }); n != 0 {
 		t.Fatalf("Choose allocates %v", n)
 	}
@@ -309,6 +315,15 @@ func BenchmarkChoose(b *testing.B) {
 	p := seeded(b, f)
 	for b.Loop() {
 		p.Choose(cuventransport.ClientToServer, 128, 1452)
+	}
+}
+
+func BenchmarkTargetSizeFloor(b *testing.B) {
+	f, _ := builtin(b)
+	p := seeded(b, f)
+	p.SetFloor(true)
+	for b.Loop() {
+		p.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 1370, 1402)
 	}
 }
 
@@ -362,7 +377,7 @@ func TestSessions(t *testing.T) {
 	if b.credit[1] != BudgetDepth*10000 {
 		t.Fatal("sessions share a budget")
 	}
-	if s := unsafe.Sizeof(Policy{}); s > 128 {
+	if s := unsafe.Sizeof(Policy{}); s > 64 {
 		t.Fatalf("a session is %d bytes", s)
 	}
 }
@@ -404,5 +419,69 @@ func TestIsolationThroughDrawAndChoose(t *testing.T) {
 	}
 	if a.credit != b.credit || a.Stats() != b.Stats() {
 		t.Fatal("budgets diverged")
+	}
+}
+
+// BenchmarkSharedTablesParallel measures relay sessions contending on the
+// one Tables mutex (U6 CPU line: <= 3 % of a core per 100 Mbit/s, about
+// 8,600 full envelopes per second).
+func BenchmarkSharedTablesParallel(b *testing.B) {
+	f, _, _ := BuiltinDown()
+	tb := compileSeeded(f, [32]byte{3})
+	b.RunParallel(func(pb *testing.PB) {
+		p := tb.NewSession()
+		for pb.Next() {
+			p.TargetSize(cuventransport.ServerToClient, cuventransport.Data, 1300, 1452)
+		}
+	})
+}
+
+// TestFloorDraw: buckets and draws at or above the limit stay; everything
+// else becomes the limit.
+func TestFloorDraw(t *testing.T) {
+	buckets := cuventransport.WireBuckets()
+	for limit := 1; limit <= cuventransport.MaxDatagramSize; limit++ {
+		for d := 1; d <= cuventransport.MaxDatagramSize; d++ {
+			want := limit
+			if d >= limit || slices.Contains(buckets, d) {
+				want = d
+			}
+			if got := FloorDraw(d, limit); got != want {
+				t.Fatalf("FloorDraw(%d, %d) = %d, want %d", d, limit, got, want)
+			}
+		}
+	}
+}
+
+// TestFloorEveryLimit: with the floor on, for every limit in [48, 1452] and
+// every length, no size is below the bucket floor and none with room is
+// unpadded, in both directions and with the budget drained or not.
+func TestFloorEveryLimit(t *testing.T) {
+	f, _ := builtin(t)
+	for _, drained := range []bool{false, true} {
+		p := seeded(t, f)
+		p.SetFloor(true)
+		for limit := 48; limit <= cuventransport.MaxDatagramSize; limit++ {
+			for minWire := 48; minWire <= limit; minWire++ {
+				if drained {
+					p.credit = [2]int64{}
+				}
+				floor := minWire
+				for _, b := range cuventransport.WireBuckets() {
+					if b >= minWire && b <= limit {
+						floor = b
+						break
+					}
+				}
+				if floor == minWire && minWire < limit && !slices.Contains(cuventransport.WireBuckets(), minWire) {
+					floor = limit
+				}
+				dir := cuventransport.Direction(minWire & 1)
+				_, w := p.DrawAndChoose(dir, minWire, limit)
+				if w < floor || w > limit {
+					t.Fatalf("limit %d minWire %d: %d outside [%d, %d]", limit, minWire, w, floor, limit)
+				}
+			}
+		}
 	}
 }

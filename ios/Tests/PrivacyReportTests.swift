@@ -135,7 +135,7 @@ final class PrivacyReportTests: XCTestCase {
     func testHugeCountsNeverTrap() throws {
         let max = "9223372036854775807"
         let json = """
-        {"v":1,"state":"on","gates":{"tls":{"checked":\(max),"blocked":\(max),"unchecked":\(max),"observed":\(max)},\
+        {"v":1,"state":"on","gates":{"tls":{"checked":\(max),"blocked":\(max),"allowed":\(max),"unchecked":\(max),"observed":\(max)},\
         "quic":{"checked":\(max),"blocked":\(max),"unchecked":\(max)},"dns":{"blocked":\(max)}},\
         "categories":{"ads":\(max),"x":\(max),"y":\(max),"z":\(max)},"byService":[[17,\(max)],[3,\(max)]],\
         "uncheckedECH":\(max),"ownDNS":\(max),"pauseSeconds":\(max)}
@@ -145,9 +145,16 @@ final class PrivacyReportTests: XCTestCase {
         XCTAssertEqual(r.unchecked, PrivacyReport.maxCount)
         XCTAssertEqual(r.pauseSeconds, PrivacyControl.maxPauseSeconds)
         XCTAssertEqual(r.byService.first?.blocked, PrivacyReport.maxCount)
+        XCTAssertEqual(r.categories["ads"], PrivacyReport.maxCount)
+        XCTAssertEqual(r.uncheckedECH, PrivacyReport.maxCount)
+        XCTAssertEqual(r.ownDNS, PrivacyReport.maxCount)
+        XCTAssertEqual(r.gates["tls"]?.checked, PrivacyReport.maxCount)
+        XCTAssertEqual(r.gates["tls"]?.allowed, PrivacyReport.maxCount)
         let c = card(r)
         XCTAssertEqual(c.headline, "已拦截 \(PrivacyReport.maxCount) 次")
-        XCTAssertNotNil(c.categoryLine)
+        XCTAssertEqual(c.categoryLine, "广告 \(PrivacyReport.maxCount) · 其他 \(PrivacyReport.maxCount)")
+        XCTAssertEqual(c.echLine, "疑似 ECH 隐藏 \(PrivacyReport.maxCount) 次")
+        XCTAssertEqual(c.ownDNSLine, "应用自带加密 DNS \(PrivacyReport.maxCount) 次")
         XCTAssertNotNil(c.coverageLine)
     }
 

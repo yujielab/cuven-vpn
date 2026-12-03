@@ -7,14 +7,14 @@ import Foundation
 struct ComparisonFileStore: ComparisonStoring {
     static let fileName = "Comparison.json"
 
-    static func url() -> URL? {
-        guard let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                         appropriateFor: nil, create: true) else { return nil }
-        return support.appendingPathComponent(fileName, isDirectory: false)
-    }
+    /// The folder: Application Support, or a test's.
+    var directory: URL? = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+
+    var url: URL? { directory?.appendingPathComponent(Self.fileName, isDirectory: false) }
 
     func load() -> Data? {
-        guard let url = Self.url() else { return nil }
+        guard let url else { return nil }
         return try? Data(contentsOf: url)
     }
 
@@ -23,7 +23,7 @@ struct ComparisonFileStore: ComparisonStoring {
     static let temporaryName = fileName + ".tmp"
 
     func save(_ data: Data) {
-        guard let url = Self.url() else { return }
+        guard let url else { return }
         var temporary = url.deletingLastPathComponent().appendingPathComponent(Self.temporaryName, isDirectory: false)
         do {
             try data.write(to: temporary, options: [.completeFileProtection])
@@ -41,7 +41,7 @@ struct ComparisonFileStore: ComparisonStoring {
     }
 
     func remove() {
-        guard let url = Self.url() else { return }
+        guard let url else { return }
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent().appendingPathComponent(Self.temporaryName))
     }

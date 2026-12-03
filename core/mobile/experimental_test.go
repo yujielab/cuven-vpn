@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"encoding/json"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -255,5 +256,35 @@ func TestWiredSwitchesAreListedByDefault(t *testing.T) {
 	}
 	if !strings.Contains(ExperimentalList(), `"id":"`+experimentACKThinning+`"`) {
 		t.Fatal("精简确认包 is wired but not listed")
+	}
+}
+
+// The 报文大小整形 copy is tied to the shaper mode 1 runs: while the Info promises 「不会小于默认填充」,
+// no size the policy draws is below the deterministic bucket of its envelope.
+func TestShapingCopyMatchesTheFloor(t *testing.T) {
+	var info string
+	for _, e := range experiments {
+		if e.ID == experimentShaping {
+			info = e.Info
+		}
+	}
+	if !strings.Contains(info, "不会小于默认填充") {
+		t.Skip("the copy makes no floor claim")
+	}
+	policy, err := selectSizePolicy(shapingNeural)
+	if err != nil || policy == nil {
+		t.Fatalf("mode 1 policy: %v", err)
+	}
+	const maxWire = 1400
+	draws := 0
+	for i := 0; draws < 10000; i++ {
+		minWire := 40 + i%1300
+		for _, direction := range []cuventransport.Direction{cuventransport.ClientToServer, cuventransport.ServerToClient} {
+			size := policy.TargetSize(direction, cuventransport.Data, minWire, maxWire)
+			if floor := cuventransport.BucketSize(1, minWire, maxWire); size < floor {
+				t.Fatalf("minWire %d: drew %d, below the default bucket %d, yet the copy says 「不会小于默认填充」", minWire, size, floor)
+			}
+			draws++
+		}
 	}
 }
