@@ -55,6 +55,11 @@ type Stats struct {
 	// without HTTPS/3), 0 before Start.
 	ThrottleRuleAgree, ThrottleRuleDiffer int64
 	ThrottleCandidateEarlier              int64
+	// IdlePacketsSent is the outer envelopes (datagrams on HTTPS/3 and raw UDP; envelopes on the TCP carrier, which
+	// share segments) sent while no inner packet crossed for 30 s, or while the system slept: what idleness costs on
+	// the wire, keepalives and cover (DESIGN19 COST-5a, COST-A). -1 when the transport does not count them (HY2),
+	// 0 before Start. Memory only.
+	IdlePacketsSent int64
 	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
 	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
 	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
@@ -113,6 +118,7 @@ func (e *Engine) Stats() *Stats {
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
+	stats.IdlePacketsSent = wire.idleSent
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCAutoSwitches = -1
@@ -212,7 +218,12 @@ type wireTotals struct {
 	// The tunnel's controllers ("" unknown) and fallbacks (-1 unknown), from ccReporter.
 	ccUpload, ccDownload string
 	ccFallbacks          int64
+	// idleSent is IdlePacketsSent (-1 unknown), from idleSource.
+	idleSent int64
 }
+
+// idleSource is implemented by *wg.Tunnel: envelopes sent while idle (DESIGN19 COST-5a).
+type idleSource interface{ IdlePacketsSent() int64 }
 
 // shaperStatsSource is implemented by *shaping.Provable.
 type shaperStatsSource interface{ Stats() shaping.ProvableStats }
@@ -270,6 +281,10 @@ func (s *session) wireSnapshot() wireTotals {
 	}
 	totals.shaper = shaperOff
 	totals.ccFallbacks = -1
+	totals.idleSent = -1
+	if source, ok := s.tunnel.(idleSource); ok {
+		totals.idleSent = source.IdlePacketsSent()
+	}
 	if reporter, ok := s.tunnel.(ccReporter); ok && s.carrier == carrierHTTPS3 {
 		upload, download, fallbacks := reporter.TunnelCC()
 		totals.ccUpload, totals.ccFallbacks = ccName(upload), clamp(fallbacks)
