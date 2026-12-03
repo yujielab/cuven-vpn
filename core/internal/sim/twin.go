@@ -56,6 +56,28 @@ type Stack struct {
 // StartStack builds the stack over path inside the caller's bubble. carriers is the client's carrier list (nil: 仅
 // HTTPS/3). Close it before the bubble ends.
 func StartStack(path *Path, carriers []wg.Carrier) (*Stack, error) {
+	return StartStackWith(path, StackOptions{Carriers: carriers})
+}
+
+// StackOptions varies StartStackWith.
+type StackOptions struct {
+	// Carriers is the client's carrier list (nil: 仅 HTTPS/3).
+	Carriers []wg.Carrier
+	// RelayConn, when set, is the relay's socket in place of the Path's relay end, and Endpoint the address the
+	// client dials over the real network (no SimRoute): the stack then runs in real time on real sockets, as the
+	// field lab's runs do (DESIGN18), and path may be nil.
+	RelayConn net.PacketConn
+	Endpoint  string
+	// Config, when set, changes the client's configuration before it opens.
+	Config func(*wg.Config)
+	// ToServer, when set, sees every WireGuard message the relay forwards to the server, when it arrives (the
+	// field lab marks the handshake initiation in its traces with it).
+	ToServer func(msg []byte)
+}
+
+// StartStackWith is StartStack with options.
+func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
+	carriers := o.Carriers
 	serverTLS, clientTLS, err := SelfSigned()
 	if err != nil {
 		return nil, err
@@ -68,6 +90,7 @@ func StartStack(path *Path, carriers []wg.Carrier) (*Stack, error) {
 
 	s := &Stack{Path: path, srvTUN: newChanTUN(1420), relay: make(chan error, 1)}
 	up := newUpstream()
+	up.observe = o.ToServer
 	s.up = up
 	s.server = device.NewDevice(s.srvTUN, up.bind(), device.NewLogger(device.LogLevelSilent, ""))
 	if err := s.server.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n",
@@ -79,24 +102,28 @@ func StartStack(path *Path, carriers []wg.Carrier) (*Stack, error) {
 		return nil, err
 	}
 	cuventransport.SimUpstream(up.dial)
-	netpath.SimRoute(func(remote netip.AddrPort) (net.PacketConn, net.Addr, error) {
-		if remote != relayAddr {
-			return nil, nil, errors.New("sim: unknown relay")
-		}
-		return path.Endpoint(0), path.Endpoint(0).RemoteAddr(), nil
-	})
+	relayConn, endpoint := o.RelayConn, o.Endpoint
+	if relayConn == nil {
+		netpath.SimRoute(func(remote netip.AddrPort) (net.PacketConn, net.Addr, error) {
+			if remote != relayAddr {
+				return nil, nil, errors.New("sim: unknown relay")
+			}
+			return path.Endpoint(0), path.Endpoint(0).RemoteAddr(), nil
+		})
+		relayConn, endpoint = path.Endpoint(1), relayAddr.String()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	go func() {
-		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, path.Endpoint(1), serverTLS,
+		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS,
 			cuventransport.RelayConfig{Key: relayKey, Upstream: upstreamAddr, MaxPeersPerIP: 64}, cuventransport.HTTPS3Options{})
 	}()
 	leaf := sha256.Sum256(serverTLS.Certificates[0].Certificate[0])
 	if carriers == nil {
 		carriers = []wg.Carrier{wg.CarrierHTTPS3}
 	}
-	s.Client, err = wg.Open(ctx, wg.Config{
-		Endpoint:       relayAddr.String(),
+	cfg := wg.Config{
+		Endpoint:       endpoint,
 		PrivateKey:     base64.StdEncoding.EncodeToString(clientKey.Bytes()),
 		PeerPublicKey:  base64.StdEncoding.EncodeToString(serverKey.PublicKey().Bytes()),
 		PresharedKey:   base64.StdEncoding.EncodeToString(psk),
@@ -105,10 +132,17 @@ func StartStack(path *Path, carriers []wg.Carrier) (*Stack, error) {
 		ServerName:     clientTLS.ServerName,
 		CertificatePin: leaf[:],
 		Carriers:       carriers,
-	}, 1280)
+	}
+	if o.Config != nil {
+		o.Config(&cfg)
+	}
+	s.Client, err = wg.Open(ctx, cfg, 1280)
 	if err != nil {
-		up2, down2 := path.Stats()
 		s.Close()
+		if path == nil {
+			return nil, fmt.Errorf("open the tunnel: %w", err)
+		}
+		up2, down2 := path.Stats()
 		return nil, fmt.Errorf("open the tunnel: %w (path up %+v down %+v; upstream dials %d, to server %d, from server %d)",
 			err, up2, down2, up.dials.get(), up.toServer.get(), up.fromServer.get())
 	}
@@ -148,6 +182,7 @@ type upstream struct {
 	in                          chan upstreamPacket
 	closed                      chan struct{}
 	once                        sync.Once
+	observe                     func([]byte)
 }
 
 type upstreamPacket struct {
@@ -181,6 +216,9 @@ func (u *upstream) dial(*net.UDPAddr) (net.Conn, error) {
 				return
 			}
 			u.toServer.add()
+			if u.observe != nil {
+				u.observe(buf[:n])
+			}
 			select {
 			case u.in <- upstreamPacket{data: append([]byte(nil), buf[:n]...), session: id}:
 			case <-u.closed:
