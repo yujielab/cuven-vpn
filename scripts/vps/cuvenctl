@@ -149,7 +149,7 @@ valid_decoy_url() {
 }
 
 # valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
-# such as 2001:db8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+# such as 2a01:4f8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
 valid_hop_prefix() {
     local group='[0-9a-f]{1,4}'
     [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
