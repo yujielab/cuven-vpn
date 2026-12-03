@@ -184,7 +184,7 @@ func random32() []byte {
 // startRole runs the test binary as role in ns with spec, and waits for its "ready" line.
 func startRole(b *Bridge, ns, role, spec string, wait time.Duration) (stop func(), err error) {
 	cmd := b.Command(ns, self())
-	cmd.Env = append(os.Environ(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
+	cmd.Env = append(CleanEnv(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
 	return startReady(cmd, wait)
 }
 
@@ -286,11 +286,11 @@ func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 		Private: hex.EncodeToString(client.private), PeerKey: hex.EncodeToString(server.public), PSK: psk,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 51820).String()})
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) })
-	if _, err := client0.restart(); err != nil {
+	if _, err := client0.restart(nil); err != nil {
 		stopServer()
 		return Session{}, err
 	}
-	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopServer() }, RestartClient: client0.restart}, nil
+	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopServer() }, RestartClient: client0.restart, Via: InnerClient}, nil
 }
 
 // Solomon is the app's engine against cuven-wg-relay, which forwards to a WireGuard server (wireguard-go on a kernel
@@ -353,14 +353,14 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
 		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]})
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) })
-	if _, err := client0.restart(); err != nil {
+	if _, err := client0.restart(nil); err != nil {
 		stopRelay()
 		stopWG()
 		cleanup()
 		return Session{}, err
 	}
 	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
-		RestartClient: client0.restart}, nil
+		RestartClient: client0.restart, Via: InnerClient}, nil
 }
 
 // startAfter starts cmd and returns once it has run for settle without exiting (for tools that print no "ready").
@@ -427,9 +427,13 @@ type restarter struct {
 
 func clientRestarter(start func() (func(), error)) *restarter { return &restarter{start: start} }
 
-// restart stops the running client, if any, and starts a fresh one; it returns the time from launch to ready.
-func (r *restarter) restart() (time.Duration, error) {
+// restart stops the running client, if any, calls beforeStart, and starts a fresh one; it returns the time from
+// launch to ready.
+func (r *restarter) restart(beforeStart func()) (time.Duration, error) {
 	r.stop()
+	if beforeStart != nil {
+		beforeStart()
+	}
 	launched := time.Now()
 	stop, err := r.start()
 	if err != nil {

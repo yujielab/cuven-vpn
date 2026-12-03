@@ -32,9 +32,15 @@ type Session struct {
 	Proxy  string
 	Target netip.Addr
 	Stop   func()
-	// RestartClient stops the client and starts a fresh one (no session state carried over), returning the time
-	// from launch to ready; nil for a row with no client (Direct).
-	RestartClient func() (time.Duration, error)
+	// Via is the address the origin must see the row's requests come from: the client namespace for Direct, the
+	// tunnel's client address for tunnels, the proxy server's address for proxies. A session whose requests arrive
+	// any other way (a client that silently went direct, say through NO_PROXY) is refused before any measurement.
+	Via netip.Addr
+	// RestartClient stops the client, calls beforeStart (when non-nil) once the old client is gone, and starts a
+	// fresh one (no session state carried over), returning the time from launch to ready; nil for a row with no
+	// client (Direct). The harness arms the bridge's first-packet timestamp in beforeStart, so the old client's
+	// last packets are not taken for the new one's first.
+	RestartClient func(beforeStart func()) (time.Duration, error)
 }
 
 // Direct is the path without any protocol: the driver connects to the origin across the bridge.
@@ -43,7 +49,7 @@ type Direct struct{}
 func (Direct) Name() string   { return "direct" }
 func (Direct) Config() string { return "no tunnel: kernel TCP across the emulated path" }
 func (Direct) Start(*Bridge) (Session, error) {
-	return Session{Target: ServerAddr, Stop: func() {}}, nil
+	return Session{Target: ServerAddr, Stop: func() {}, Via: ClientAddr}, nil
 }
 
 // self is the test binary, re-executed for the roles.
@@ -59,7 +65,7 @@ func self() string {
 // namespace default), and waits until it listens.
 func StartOrigin(b *Bridge, sender string) (stop func(), err error) {
 	cmd := b.Command(b.ServerNS, self())
-	cmd.Env = append(os.Environ(), roleEnv+"=origin", "FIELDLAB_SPEED_SENDER="+sender)
+	cmd.Env = append(CleanEnv(), roleEnv+"=origin", "FIELDLAB_SPEED_SENDER="+sender)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -97,7 +103,7 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), job.Deadline+30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ip", "netns", "exec", b.ClientNS, self())
-	cmd.Env = append(os.Environ(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
+	cmd.Env = append(CleanEnv(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -222,6 +228,28 @@ func checkTools() error {
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("the speed cells need root (netns and TUN)")
+	}
+	return nil
+}
+
+// CleanEnv is the environment every lab process starts with: PATH and HOME only. The session containers set proxy
+// variables (HTTPS_PROXY, NO_PROXY covering the lab's 10.x addresses), which tools and Go's ProxyFromEnvironment
+// would otherwise apply, silently sending a row's traffic another way.
+func CleanEnv() []string {
+	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+}
+
+// CheckVia confirms that s's requests reach the origin from s.Via.
+func CheckVia(b *Bridge, s Session) error {
+	if !s.Via.IsValid() {
+		return fmt.Errorf("the row names no Via address")
+	}
+	r, err := Run(b, s, Job{Kind: "who", Deadline: 30 * time.Second})
+	if err != nil {
+		return fmt.Errorf("who: %w", err)
+	}
+	if r.Who != s.Via.String() {
+		return fmt.Errorf("requests arrive from %s, not %s: the row's traffic went another way", r.Who, s.Via)
 	}
 	return nil
 }

@@ -116,6 +116,9 @@ func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bri
 		return fmt.Errorf("start %s: %w", p.Name(), err)
 	}
 	defer s.Stop()
+	if err := CheckVia(b, s); err != nil {
+		return err
+	}
 	return f(b, s)
 }
 
@@ -169,12 +172,13 @@ func ConnectCells(path Path, p Protocol, set Settings) ConnectResult {
 		err := withSession(path, p, set, uint64(2000+run), func(b *Bridge, s Session) error {
 			job := Job{Kind: "connect", Deadline: 30 * time.Second, Sender: set.Sender}
 			var d time.Duration
-			b.ArmFirstUp()
 			if s.RestartClient != nil {
 				var err error
-				if d, err = s.RestartClient(); err != nil {
+				if d, err = s.RestartClient(b.ArmFirstUp); err != nil {
 					return fmt.Errorf("restart client: %w", err)
 				}
+			} else {
+				b.ArmFirstUp()
 			}
 			if r, ok := res.Cold.measure(b, s, job); ok {
 				cold = append(cold, d.Seconds()+r.Seconds)
