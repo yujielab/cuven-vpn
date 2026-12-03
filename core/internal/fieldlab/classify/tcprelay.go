@@ -19,8 +19,13 @@ type TCPRelay struct {
 	ln      net.Listener
 	backend string
 	delay   time.Duration
-	rec     atomic.Pointer[capture.Recorder]
-	start   atomic.Pointer[time.Time] // the first read of the current recording
+	rec     atomic.Pointer[recording]
+}
+
+// recording is one recording: its connections and the time of its first read.
+type recording struct {
+	rec   *capture.Recorder
+	start atomic.Pointer[time.Time]
 }
 
 // NewTCPRelay listens on loopback and forwards each connection to backend with delay each way.
@@ -30,7 +35,7 @@ func NewTCPRelay(backend string, delay time.Duration) (*TCPRelay, error) {
 		return nil, err
 	}
 	r := &TCPRelay{ln: ln, backend: backend, delay: delay}
-	r.rec.Store(capture.NewRecorder())
+	r.rec.Store(&recording{rec: capture.NewRecorder()})
 	go r.serve()
 	return r, nil
 }
@@ -52,15 +57,15 @@ func (r *TCPRelay) serve() {
 		// Each side is read through a recording wrapper (its reads are what that side sent, timed on arrival) and
 		// written raw.
 		rec := r.rec.Load()
-		fromClient := &capture.Conn{Conn: c, Rec: rec, Dir: trace.Down}
-		fromServer := &capture.Conn{Conn: b, Rec: rec, Dir: trace.Up}
-		go r.pipe(fromClient, b)
-		go r.pipe(fromServer, c)
+		fromClient := &capture.Conn{Conn: c, Rec: rec.rec, Dir: trace.Down}
+		fromServer := &capture.Conn{Conn: b, Rec: rec.rec, Dir: trace.Up}
+		go r.pipe(rec, fromClient, b)
+		go r.pipe(rec, fromServer, c)
 	}
 }
 
 // pipe copies src to dst, each chunk delay after it was read, in order.
-func (r *TCPRelay) pipe(src io.Reader, dst net.Conn) {
+func (r *TCPRelay) pipe(rec *recording, src io.Reader, dst net.Conn) {
 	type chunk struct {
 		data []byte
 		due  time.Time
@@ -82,7 +87,7 @@ func (r *TCPRelay) pipe(src io.Reader, dst net.Conn) {
 		n, err := src.Read(buf)
 		if n > 0 {
 			now := time.Now()
-			r.start.CompareAndSwap(nil, &now)
+			rec.start.CompareAndSwap(nil, &now)
 			queue <- chunk{data: append([]byte(nil), buf[:n]...), due: time.Now().Add(r.delay)}
 		}
 		if err != nil {
@@ -93,17 +98,17 @@ func (r *TCPRelay) pipe(src io.Reader, dst net.Conn) {
 }
 
 // Trace returns what the relay recorded with meta.
-func (r *TCPRelay) Trace(meta trace.Meta) *trace.Trace { return r.rec.Load().Trace(meta) }
+func (r *TCPRelay) Trace(meta trace.Meta) *trace.Trace { return r.rec.Load().rec.Trace(meta) }
 
 // Reset starts a new recording for the connections accepted from now on (after a warm-up connection).
-func (r *TCPRelay) Reset() {
-	r.rec.Store(capture.NewRecorder())
-	r.start.Store(nil)
+func (r *TCPRelay) Reset() error {
+	r.rec.Store(&recording{rec: capture.NewRecorder()})
+	return nil
 }
 
 // Since returns how long after the current recording's first read t is (about the trace's clock).
 func (r *TCPRelay) Since(t time.Time) time.Duration {
-	if s := r.start.Load(); s != nil {
+	if s := r.rec.Load().start.Load(); s != nil {
 		return t.Sub(*s)
 	}
 	return 0

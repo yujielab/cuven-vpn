@@ -5,6 +5,7 @@ package classify
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"time"
@@ -14,15 +15,6 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/sim"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
-
-// recorder is what both relays offer the captures.
-type recorder interface {
-	Addr() string
-	Trace(trace.Meta) *trace.Trace
-	Reset()
-	Since(time.Time) time.Duration
-	Close()
-}
 
 // relaySide is the relay's sockets for one carrier: a UDP socket (HTTPS/3) or a TCP listener (the TCP carrier),
 // reopened on the same port after a warm-up.
@@ -117,7 +109,9 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 			return nil, 0, err
 		}
 		time.Sleep(4 * delay) // the first connection's last packets pass the relay
-		relay.Reset()
+		if err := relay.Reset(); err != nil {
+			return nil, 0, err
+		}
 	}
 	var initiationAt atomic.Pointer[time.Time]
 	o := side.options(relay.Addr(), relayKey, level, carrier)
@@ -131,45 +125,30 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 	if err != nil {
 		return nil, 0, err
 	}
-	defer stack.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	client, srv := stack.Conns(ctx)
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		buf := make([]byte, 2048)
-		if _, _, err := srv.ReadFrom(buf); err != nil {
-			return
-		}
-		chunk := make([]byte, 1100)
-		for sent := 0; sent < pageBytes; sent += len(chunk) {
-			if _, err := srv.WriteTo(chunk, nil); err != nil {
-				return
-			}
+	closed := false
+	defer func() {
+		if !closed {
+			stack.Close()
 		}
 	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client, srv := stack.Conns(ctx)
+	// The workload: a 300-byte request, then 40 KB from the server over the Sim's inner TCP (Reno with SACK, MSS
+	// 1200 to fill the tunnel's 1280-byte MTU), with its acknowledgments going up, as a page load inside the tunnel.
 	if _, err := client.WriteTo(make([]byte, 300), nil); err != nil {
 		return nil, 0, err
 	}
-	received := make(chan struct{})
-	go func() {
-		defer close(received)
-		buf := make([]byte, 2048)
-		for got := 0; got < pageBytes-1100; {
-			n, _, err := client.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			got += n
-		}
-	}()
-	select {
-	case <-received:
-	case <-time.After(3 * time.Second): // a lost datagram: the page is as complete as UDP makes it
+	buf := make([]byte, 2048)
+	if _, _, err := srv.ReadFrom(buf); err != nil {
+		return nil, 0, err
 	}
-	<-served
-	time.Sleep(2 * delay)
+	if r := sim.TCPTransfer(client, srv, sim.TCPOptions{Bytes: pageBytes, MSS: 1200, CC: sim.Reno, Deadline: 10 * time.Second}); r.Partial {
+		return nil, 0, fmt.Errorf("%s: the inner transfer did not complete", name)
+	}
+	stack.Close()
+	closed = true
+	time.Sleep(3 * delay) // the close passes the relay
 	at := time.Duration(-1)
 	if p := initiationAt.Load(); p != nil {
 		at = relay.Since(*p)
@@ -179,5 +158,5 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 		carrierName = "TCP"
 	}
 	return relay.Trace(trace.Meta{Name: name, Label: label, Source: trace.SourceInProcess,
-		Notes: "real wg.Tunnel over " + carrierName + ", real relay and WireGuard server, 40 KB inner response, field lab relay"}), at, nil
+		Notes: "real wg.Tunnel over " + carrierName + ", real relay and WireGuard server; 40 KB inner TCP; closed; field lab relay"}), at, nil
 }
