@@ -397,6 +397,8 @@ type ccSnapshot struct {
 	upload, download string
 	// fallbacks counts controllers replaced by NewReno this session, over every carrier connection.
 	fallbacks int64
+	// bbr3Unavailable: BBRv3 was asked for and NewReno sends instead (not passed its gate).
+	bbr3Unavailable bool
 }
 
 // watchCC keeps live.cc current while the session runs (HTTPS/3 sessions whose tunnel reports its controllers).
@@ -421,6 +423,7 @@ func watchCC(live *session, reporter ccReporter) {
 			}
 			last = st.CCFallbacks
 			snap.upload, snap.fallbacks = ccName(int64(st.InEffect)), clamp(base+last)
+			snap.bbr3Unavailable = st.BBR3Unavailable
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"
