@@ -63,22 +63,19 @@ type Shield struct {
 	// carry no catalogue service id to 放行 one by one: the undo DESIGN13 §2.3 asks for, also in 高安全模式.
 	lookalikeAllowed atomic.Bool
 
-	mu       sync.Mutex // the slow paths below
-	tcp      tcpGate
-	quic     quicGate
-	blocked  flowRing
-	sketch   sketch
-	suspect  suspectState
-	resolver atomic.Pointer[resolverSlot]
-	steer    atomic.Pointer[steerSlot]
+	mu      sync.Mutex // the slow paths below
+	tcp     tcpGate
+	quic    quicGate
+	blocked flowRing
+	sketch  sketch
+	suspect suspectState
+	steer   atomic.Pointer[steerSlot]
 
 	devMu  sync.Mutex
 	dev    [][]byte
 	ready  chan struct{}
 	signal func()
 }
-
-type resolverSlot struct{ r Resolver }
 
 // New starts a shield.
 func New(config Config) *Shield {
@@ -351,30 +348,13 @@ func (s *Shield) flowHash(p *pkt) uint64 {
 	return h.Sum64()
 }
 
-// Intercept takes packets for the resolver's addresses when a resolver is attached (D13-RESOLVE).
-func (s *Shield) Intercept(packet []byte) bool {
-	if slot := s.resolver.Load(); slot != nil {
-		return slot.r.Intercept(packet)
-	}
-	return false
-}
+// Intercept and Divert belong to the in-core resolver: core/mobile's hooks composer (composerOf, dns track) puts the
+// resolver's Intercept and Divert and the shield's Outbound and Inbound into the one shield.Hooks the engine holds
+// (lead decision). The shield itself takes no packet out of the path.
+func (s *Shield) Intercept(packet []byte) bool { return false }
 
-// Divert takes the replies of the resolver's own client stack.
-func (s *Shield) Divert(packet []byte) bool {
-	if slot := s.resolver.Load(); slot != nil {
-		return slot.r.Divert(packet)
-	}
-	return false
-}
-
-// SetResolver attaches the in-core resolver (nil detaches it).
-func (s *Shield) SetResolver(r Resolver) {
-	if r == nil {
-		s.resolver.Store(nil)
-		return
-	}
-	s.resolver.Store(&resolverSlot{r: r})
-}
+// Divert: see Intercept.
+func (s *Shield) Divert(packet []byte) bool { return false }
 
 // Outbound judges a device packet the policy allowed (Hooks).
 func (s *Shield) Outbound(packet []byte) Verdict {
