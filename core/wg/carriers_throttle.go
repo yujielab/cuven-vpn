@@ -641,6 +641,11 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 		t.trialTimer = time.NewTimer(m.health.trialWindow)
 		m.publishView(t)
 		return true
+	case remedyHopPort, remedyHopAddress:
+		// Not wired yet, on purpose: the plan offers a hop only when arbiterInput.hopPort or hopAddress is set,
+		// and remedy sets neither until the relay advertises hops (flags_hop.go, after WP-NEG) and
+		// netpath.QUICConn.Hop is wired here. Until then 端点跳跃 is off and today's order runs.
+		return false
 	}
 	return false
 }

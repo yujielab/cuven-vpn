@@ -90,7 +90,9 @@ func Run(cfg Config) ([]Candidate, error) {
 		return nil, errors.New("search: the base set fails a constraint or scores a non-finite value")
 	}
 	pop := []*individual{base}
-	for len(pop) < cfg.Population {
+	// As in the generations, a bounded number of attempts: an objective or constraint that discards nearly every
+	// mutant leaves a smaller population rather than a search that never starts.
+	for attempts := 0; len(pop) < cfg.Population && attempts < 20*cfg.Population; attempts++ {
 		if ind := s.evaluate(s.mutate(cfg.Base, 0.5)); ind != nil {
 			pop = append(pop, ind)
 		}
@@ -277,12 +279,19 @@ func crowd(front []*individual) {
 	}
 	for o := range front[0].scores {
 		slices.SortStableFunc(front, func(a, b *individual) int { return cmpFloat(a.scores[o], b.scores[o]) })
-		lo, hi := front[0].scores[o], front[len(front)-1].scores[o]
-		front[0].crowding, front[len(front)-1].crowding = math.Inf(1), math.Inf(1)
+		// The range is over finished members; Unfinished ones count as boundaries, so one of them does not flatten
+		// everyone else's distances.
+		last := len(front) - 1
+		for last > 0 && front[last].scores[o] == Unfinished {
+			front[last].crowding = math.Inf(1)
+			last--
+		}
+		lo, hi := front[0].scores[o], front[last].scores[o]
+		front[0].crowding, front[last].crowding = math.Inf(1), math.Inf(1)
 		if hi <= lo {
 			continue
 		}
-		for k := 1; k < len(front)-1; k++ {
+		for k := 1; k < last; k++ {
 			front[k].crowding += (front[k+1].scores[o] - front[k-1].scores[o]) / (hi - lo)
 		}
 	}

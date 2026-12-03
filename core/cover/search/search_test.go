@@ -1,8 +1,11 @@
 package search
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 )
@@ -107,15 +110,58 @@ func TestOverheadOfTruncatedRunIsUnfinished(t *testing.T) {
 	}
 }
 
-// TestCrowdingWithUnfinished: a front holding an unfinished candidate keeps finite, ordered crowding distances
-// (with +Inf scores the middle member's was NaN).
+// TestCrowdingWithUnfinished: a front holding an unfinished candidate keeps well-defined crowding distances (with
+// +Inf scores the middle member's was NaN), the unfinished member is a boundary, and the finished members' distances
+// are measured over the finished range (one Unfinished score would otherwise flatten them to about 0).
 func TestCrowdingWithUnfinished(t *testing.T) {
-	front := []*individual{{scores: []float64{1, 3}}, {scores: []float64{2, 2}}, {scores: []float64{Unfinished, 1}}}
+	front := []*individual{{scores: []float64{1, 3}}, {scores: []float64{2, 2}}, {scores: []float64{3, 1.5}},
+		{scores: []float64{Unfinished, 1}}}
 	rankAndCrowd(front)
 	for _, ind := range front {
 		if math.IsNaN(ind.crowding) || ind.rank != 0 {
 			t.Fatalf("crowding %v rank %d for %v", ind.crowding, ind.rank, ind.scores)
 		}
+		switch ind.scores[0] {
+		case Unfinished:
+			if !math.IsInf(ind.crowding, 1) {
+				t.Fatalf("unfinished member's crowding %v", ind.crowding)
+			}
+		case 2: // Objective 0: (3-1)/(3-1) = 1; objective 1: (3-1.5)/(3-1) = 0.75.
+			if math.Abs(ind.crowding-1.75) > 1e-9 {
+				t.Fatalf("middle member's crowding %v, want 1.75", ind.crowding)
+			}
+		}
+	}
+	if _, err := json.Marshal(Unfinished); err != nil {
+		t.Fatalf("Unfinished does not encode: %v", err)
+	}
+}
+
+// TestInitialPopulationIsBounded: an objective finite only for the base leaves a smaller population instead of a
+// search that never starts.
+func TestInitialPopulationIsBounded(t *testing.T) {
+	calls := 0
+	onlyBase := Objective{Name: "only-base", Evaluate: func(*cover.Set) float64 {
+		if calls++; calls == 1 {
+			return 1
+		}
+		return math.Inf(1)
+	}}
+	done := make(chan error, 1)
+	go func() {
+		out, err := Run(Config{Objectives: []Objective{onlyBase}, Population: 8, Generations: 2, Spread: 2})
+		if err == nil && len(out) != 1 {
+			err = fmt.Errorf("%d candidates, want the base alone", len(out))
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Run did not return")
 	}
 }
 
