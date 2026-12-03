@@ -1284,11 +1284,18 @@ func (h *sentPacketHandler) QueueProbePacket(space protocol.PacketNumberSpace) b
 	// TODO: don't declare the packet lost here.
 	// Keep track of acknowledged frames instead.
 	// Call DeclareLost before queueFramesForRetransmission, which clears the packet's frames.
+	wasInFlight, prior := p.includedInBytesInFlight, h.bytesInFlight
 	h.hist.DeclareLost(pn)
 	h.removeFromBytesInFlight(p)
 	h.queueFramesForRetransmission(p)
 	if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil && !p.isBypass { // Cuven: patch 15
 		h.ecnTracker.LostPacket(pn)
+	}
+	// Cuven: patch 19. The packet left bytes in flight: an installed controller hears of it as lost, in an AckEvent
+	// (quic-go's own senders get no callback here, so there is no OnCongestionEvent and no congestion response).
+	// A later ACK of it is reported as a spurious loss, as for any declared-lost packet.
+	if cs, ok := h.congestion.(*controllerSender); ok && wasInFlight {
+		cs.OnCongestionEventEx(prior, monotime.Now(), nil, []congestion.LostPacketInfo{{PacketNumber: pn, BytesLost: p.Length}})
 	}
 	return true
 }

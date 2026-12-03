@@ -576,3 +576,43 @@ func TestControllerHybridSlowStart(t *testing.T) {
 		}
 	})
 }
+
+// QueueProbePacket (a PTO with nothing new to send) declares the first outstanding packet lost and removes it from
+// bytes in flight: an installed controller hears of it as lost (an AckEvent, no congestion event); the built-in
+// path gets no call, as upstream.
+func TestControllerHearsProbeQueueLoss(t *testing.T) {
+	t0 := monotime.Now()
+	var log []string
+	r := newCCRun(false)
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	if err := r.h.SetCongestionControl(spyController{Controller: qcc.NewReno(), log: &log}, t0); err != nil {
+		t.Fatal(err)
+	}
+	for pn := protocol.PacketNumber(1); pn <= 3; pn++ {
+		r.h.SentPacket(t0, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+	}
+	log = nil
+	if !r.h.QueueProbePacket(protocol.Encryption1RTT.PacketNumberSpace()) {
+		t.Fatal("no packet to probe with")
+	}
+	if len(log) != 1 || !strings.HasPrefix(log[0], "event 3600 ") || !strings.HasSuffix(log[0], " 0 1") {
+		t.Fatalf("the controller heard %q, want one AckEvent with the packet lost and 3600 bytes in flight before", log)
+	}
+	if r.h.bytesInFlight != 2400 {
+		t.Fatalf("bytes in flight %d", r.h.bytesInFlight)
+	}
+
+	// Built-in: nothing (spySender logs every call it gets).
+	var direct []string
+	b := newCCRun(false)
+	b.h.DropPackets(protocol.EncryptionInitial, t0)
+	b.h.DropPackets(protocol.EncryptionHandshake, t0)
+	b.h.congestion = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(b.h.rttStats, 1252, nil)}, log: &direct}
+	b.h.SentPacket(t0, 1, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+	direct = nil
+	b.h.QueueProbePacket(protocol.Encryption1RTT.PacketNumberSpace())
+	if len(direct) != 0 {
+		t.Fatalf("the built-in sender got %q", direct)
+	}
+}
