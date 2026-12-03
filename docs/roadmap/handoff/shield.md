@@ -116,3 +116,25 @@ Report: `categories.lookalike` (仿冒域名 N 次, never the brand), `categorie
 G1 (blocked answer and iOS retry outside the tunnel), G3 (apps fail fast on RST/ICMP), G4 (memory with every EXP
 on), G7 (control over the 统计中转), G8 (owner's sign-in, payment and Chinese apps with the list), G14 (log silence).
 The QUIC detail text stays 实验性 until the device unchecked share is measured.
+
+## 6. DESIGN18 §2.2: the fully-encrypted-traffic cell (`core/internal/fieldlab/fet`, build tag `fieldlab`)
+
+「依据公开论文实现的规则，不代表实际审查系统」. Algorithm 1 of Wu et al., USENIX Security 2023 (§4), written from the paper's
+text: Ex1 popcount ≤ 3.4 or ≥ 4.6 bits/byte (§4.1), Ex2 first six printable, Ex3 more than half printable, Ex4 more
+than 20 contiguous printable (§4.2, printable = 0x20–0x7e), Ex5 TLS `[\x16-\x17]\x03[\x00-\x09]` and `GET␣ PUT␣ POST␣
+HEAD␣` in any case (§4.3); TCP only (§4.4); flagged connections blocked with p = 0.263 (§6.3, a parameter).
+
+For **shape's runner** (input): one JSON Line per lab connection, the client's first data packet only:
+
+```json
+{"protocol":"solomon","mode":"tcp-carrier","transport":"tcp","payload":"<hex>"}
+```
+
+`transport` is `tcp` or `udp`; no other field is accepted (no address, port, name or time). Lab-generated
+connections between lab processes only. Then `go run -tags fieldlab ./internal/fieldlab/fet/cmd/fetreport [-json] <
+samples.jsonl` prints per protocol and mode: n, the flagged share with a Wilson 95 % interval, flagged × p, for UDP
+rows the share flagged if the rule applied to UDP (Appendix A), and the exemption that saved the rest (first holding in
+the paper's order; the paper cannot tell the censor's order). Flagged × p is **not** a predicted blocking rate, and
+every output says so: p's own uncertainty is not in the interval, the paper saw blocking only for servers in certain
+data-center ranges (§6), and the 120–180 s blocking of the same client, server and port after a block (§4.4) is not
+modelled. Keys are matched exactly and one object per line; anything else on a line is refused.
