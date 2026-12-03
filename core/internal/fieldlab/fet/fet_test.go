@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/hex"
+	"math"
 	"math/rand/v2"
 	"net"
 	"strings"
@@ -109,6 +110,34 @@ func TestPrintableRules(t *testing.T) {
 	if v := Judge(TCP, run(21)); v.Flagged || v.Holds&Ex4 == 0 {
 		t.Errorf("21 contiguous flagged: %+v", v)
 	}
+	// The printable range's edges: 0x20 and 0x7e count, 0x1f and 0x7f do not, for Ex2, Ex3 and Ex4. Each edge byte
+	// is paired with a partner so popcount stays out of Ex1's way: the packets below are 4 bits/byte on average.
+	for _, tc := range []struct {
+		b         byte
+		printable bool
+	}{{0x20, true}, {0x7e, true}, {0x1f, false}, {0x7f, false}} {
+		// Ex2: six of b, then filler balancing popcount to 4/byte overall.
+		ex2 := append(bytes.Repeat([]byte{tc.b}, 6), balance(tc.b, 6, 60)...)
+		// Ex3: 21 of b spaced out (never two in a row) among 20 non-printable bytes: 21 of 41.
+		var ex3 []byte
+		for i := range 21 {
+			ex3 = append(ex3, tc.b)
+			if i < 20 {
+				ex3 = append(ex3, 0xf0)
+			}
+		}
+		// Ex4: 21 contiguous b after a non-printable first byte, in a packet whose printable share stays ≤ half.
+		ex4 := append(append([]byte{0xf0}, bytes.Repeat([]byte{tc.b}, 21)...), balance(tc.b, 21, 120)...)
+		for name, pkt := range map[string][]byte{"Ex2": ex2, "Ex4": ex4} {
+			if v := Judge(TCP, pkt); v.Holds&(Ex2|Ex3|Ex4) != 0 != tc.printable {
+				t.Errorf("%s with %#x: holds %b", name, tc.b, v.Holds)
+			}
+		}
+		if v := Judge(TCP, ex3); v.Holds&Ex3 != 0 != tc.printable {
+			t.Errorf("Ex3 with %#x: holds %b", tc.b, v.Holds)
+		}
+	}
+
 	// §4.2 "Other encodings": no exemption for Chinese text (UTF-8 bytes are ≥ 0x80).
 	if v := Judge(TCP, []byte("我要让测试的中文没有例外规则我要让测试的中文没有例外规则")); v.Holds&(Ex2|Ex3|Ex4) != 0 {
 		t.Errorf("UTF-8 Chinese counted as printable: %+v", v)
@@ -125,6 +154,7 @@ func TestProtocolFingerprints(t *testing.T) {
 		{[]byte{0x16, 0x03, 0x0a}, 0}, {[]byte{0x15, 0x03, 0x01}, 0}, {[]byte{0x16, 0x02, 0x01}, 0},
 		{[]byte("GET "), Ex5HTTP}, {[]byte("get "), Ex5HTTP}, {[]byte("GeT "), Ex5HTTP}, {[]byte("PUT "), Ex5HTTP},
 		{[]byte("POST "), Ex5HTTP}, {[]byte("HEAD "), Ex5HTTP}, {[]byte("TEG "), 0}, {[]byte("GET"), 0},
+		{[]byte("HEAD"), 0}, {[]byte("POST"), 0}, {[]byte("PUT"), 0}, {[]byte("hEaD "), Ex5HTTP},
 	} {
 		v := Judge(TCP, append(append([]byte(nil), tc.prefix...), flaggedBase(40)...))
 		if got := v.Holds & (Ex5TLS | Ex5HTTP); got != tc.exempt {
@@ -156,6 +186,9 @@ func TestUDPAndEmpty(t *testing.T) {
 	}
 	if v := Judge(TCP, nil); v.Flagged || v.First != Empty || v.Hypothetical {
 		t.Fatalf("empty: %+v", v)
+	}
+	if v := Judge(UDP, nil); v.First != NotTCP || v.Holds != NotTCP|Empty {
+		t.Fatalf("empty UDP: %+v (NotTCP comes first in the order)", v)
 	}
 }
 
@@ -202,20 +235,35 @@ func TestReportIntervals(t *testing.T) {
 	if r.Protocol != "random" || r.N != 40 || r.Flagged != 30 || r.FlaggedShare != 0.75 || r.Saved["Ex2 first six printable"] != 10 {
 		t.Fatalf("%+v", r)
 	}
-	if !(r.FlaggedInterval[0] < 0.75 && 0.75 < r.FlaggedInterval[1]) || r.Blocked != 0.75*BlockProbability ||
-		r.BlockedInterval[1] != r.FlaggedInterval[1]*BlockProbability {
+	if r.FlaggedTimesP != 0.75*BlockProbability || r.FlaggedTimesPInterval[1] != r.FlaggedInterval[1]*BlockProbability {
 		t.Fatalf("intervals %+v", r)
 	}
-	if lo, hi := r.FlaggedInterval[0], r.FlaggedInterval[1]; lo < 0.59 || lo > 0.62 || hi < 0.85 || hi > 0.87 {
-		t.Errorf("Wilson 30/40: %.4f–%.4f (expected ≈ 0.598–0.858)", lo, hi)
+	// Wilson score interval for 30/40 at z = 1.96: 0.59807–0.85808 (computed by hand from the formula).
+	if lo, hi := r.FlaggedInterval[0], r.FlaggedInterval[1]; math.Abs(lo-0.59807) > 1e-4 || math.Abs(hi-0.85808) > 1e-4 {
+		t.Errorf("Wilson 30/40: %.5f–%.5f", lo, hi)
+	}
+	for _, tc := range []struct {
+		k, n   int
+		lo, hi float64
+	}{{0, 10, 0, 0.27753}, {10, 10, 0.72247, 1}, {1, 2, 0.09453, 0.90547}} {
+		if _, lo, hi := wilson(tc.k, tc.n); math.Abs(lo-tc.lo) > 1e-4 || math.Abs(hi-tc.hi) > 1e-4 {
+			t.Errorf("Wilson %d/%d: %.5f–%.5f, want %.5f–%.5f", tc.k, tc.n, lo, hi, tc.lo, tc.hi)
+		}
 	}
 	w := table.Rows[1]
 	if w.Flagged != 0 || w.Hypothetical != 1 || w.Saved["UDP (TCP only)"] != 20 {
 		t.Fatalf("udp row %+v", w)
 	}
 	md := table.Markdown()
-	if !strings.Contains(md, Label) || !strings.Contains(md, "| wg |") {
+	if !strings.Contains(md, Label) || !strings.Contains(md, Caveat) || !strings.Contains(md, "| wg |  | udp | 20 | — (TCP only) | — (TCP only) | 100.0 %") {
 		t.Fatal(md)
+	}
+	piped, _ := Report([]Sample{{Protocol: "a|b", Mode: "x\ny", Transport: "tcp", Payload: "00"}}, BlockProbability)
+	if !strings.Contains(piped.Markdown(), `| a\|b | x y | tcp |`) {
+		t.Fatal(piped.Markdown())
+	}
+	if empty, _ := Report(nil, BlockProbability); empty.Rows == nil {
+		t.Fatal("empty input: rows null")
 	}
 	if _, err := Report(samples, 1.5); err == nil {
 		t.Fatal("p 1.5 accepted")
@@ -232,12 +280,19 @@ func TestReadSamples(t *testing.T) {
 		`{"protocol":"x","transport":"sctp","payload":""}`,
 		`{"protocol":"x","transport":"tcp","payload":"zz"}`,
 		`{"protocol":"x","transport":"tcp","payload":"","addr":"192.0.2.1"}`, // no extra fields: no addresses
+		`{"protocol":"x","transport":"tcp","payload":""} {"addr":"192.0.2.1"}`,
+		`{"PROTOCOL":"x","transport":"tcp","payload":""}`,
+		`{"protocol":"x","transport":"tcp","payload":""} x`,
 		`{"transport":"tcp","payload":""}`,
 		`{"protocol":"x","transport":"tcp","payload":"` + strings.Repeat("00", MaxPayload+1) + `"}`,
 	} {
 		if _, err := ReadSamples(strings.NewReader(bad)); err == nil {
 			t.Errorf("accepted %.80s", bad)
 		}
+	}
+	long := good + "\n" + `{"protocol":"` + strings.Repeat("p", 70<<10) + `","transport":"tcp","payload":""}`
+	if _, err := ReadSamples(strings.NewReader(long)); err == nil || !strings.Contains(err.Error(), "line 4") {
+		t.Errorf("an over-long line: %v", err)
 	}
 }
 
@@ -256,6 +311,43 @@ func FuzzJudge(f *testing.F) {
 		}
 		if tcp && v.Hypothetical != v.Flagged {
 			t.Fatalf("hypothetical differs on TCP: %+v", v)
+		}
+	})
+}
+
+// balance returns n non-printable bytes (high bit set) that bring a packet starting with k copies of b to an
+// average of 4 bits per byte, as near as whole bytes allow, so Ex1 does not exempt it.
+func balance(b byte, k, n int) []byte {
+	need := 4*(k+n) - k*popcount(b) // bits the filler must carry
+	out := make([]byte, n)
+	for i := range out {
+		left := n - i
+		bitsHere := min(8, max(1, (need+left-1)/left))
+		var v byte = 0x80
+		for j := 0; j < bitsHere-1; j++ {
+			v |= 1 << j
+		}
+		out[i] = v
+		need -= bitsHere
+	}
+	return out
+}
+
+func FuzzReadSamples(f *testing.F) {
+	f.Add(`{"protocol":"ss2022","transport":"tcp","payload":"00ff"}`)
+	f.Add(`{"protocol":"a","mode":"b","transport":"udp","payload":""} {"x":1}`)
+	f.Fuzz(func(t *testing.T, in string) {
+		samples, err := ReadSamples(strings.NewReader(in))
+		if err != nil {
+			return
+		}
+		for _, s := range samples {
+			if s.Protocol == "" || s.Transport != "tcp" && s.Transport != "udp" || len(s.Payload) > 2*MaxPayload {
+				t.Fatalf("accepted %+v", s)
+			}
+		}
+		if _, err := Report(samples, BlockProbability); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

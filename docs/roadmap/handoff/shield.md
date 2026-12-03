@@ -132,6 +132,9 @@ For **shape's runner** (input): one JSON Line per lab connection, the client's f
 
 `transport` is `tcp` or `udp`; no other field is accepted (no address, port, name or time). Lab-generated
 connections between lab processes only. Then `go run -tags fieldlab ./internal/fieldlab/fet/cmd/fetreport [-json] <
-samples.jsonl` prints per protocol and mode: n, the flagged share with a Wilson 95 % interval, the expected blocked
-share (× p), for UDP rows the share flagged if the rule applied to UDP (Appendix A), and the exemption that saved the
-rest (first holding in the paper's order; the paper cannot tell the censor's order).
+samples.jsonl` prints per protocol and mode: n, the flagged share with a Wilson 95 % interval, flagged × p, for UDP
+rows the share flagged if the rule applied to UDP (Appendix A), and the exemption that saved the rest (first holding in
+the paper's order; the paper cannot tell the censor's order). Flagged × p is **not** a predicted blocking rate, and
+every output says so: p's own uncertainty is not in the interval, the paper saw blocking only for servers in certain
+data-center ranges (§6), and the 120–180 s blocking of the same client, server and port after a block (§4.4) is not
+modelled. Keys are matched exactly and one object per line; anything else on a line is refused.

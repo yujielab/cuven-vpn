@@ -33,6 +33,7 @@ const MaxPayload = 16 << 10
 // ReadSamples reads JSON Lines of Sample, refusing an unknown field, transport or an oversized payload.
 func ReadSamples(r io.Reader) ([]Sample, error) {
 	var out []Sample
+	read := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), 4*MaxPayload)
 	for line := 1; sc.Scan(); line++ {
@@ -40,10 +41,8 @@ func ReadSamples(r io.Reader) ([]Sample, error) {
 		if text == "" {
 			continue
 		}
-		var s Sample
-		dec := json.NewDecoder(strings.NewReader(text))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&s); err != nil {
+		s, err := decodeSample(text)
+		if err != nil {
 			return nil, fmt.Errorf("fet: line %d: %w", line, err)
 		}
 		if s.Protocol == "" || s.Transport != "tcp" && s.Transport != "udp" {
@@ -56,8 +55,38 @@ func ReadSamples(r io.Reader) ([]Sample, error) {
 			return nil, fmt.Errorf("fet: line %d: payload: %w", line, err)
 		}
 		out = append(out, s)
+		read = line
 	}
-	return out, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("fet: line %d: %w", read+1, err)
+	}
+	return out, nil
+}
+
+// decodeSample decodes one line: exactly one JSON object whose keys are Sample's, spelled exactly (encoding/json
+// would match keys case-insensitively and ignore a second value on the line).
+func decodeSample(text string) (Sample, error) {
+	var s Sample
+	dec := json.NewDecoder(strings.NewReader(text))
+	var fields map[string]json.RawMessage
+	if err := dec.Decode(&fields); err != nil {
+		return s, err
+	}
+	if dec.More() {
+		return s, errors.New("more than one value on the line")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return s, errors.New("more than one value on the line")
+	}
+	for k := range fields {
+		switch k {
+		case "protocol", "mode", "transport", "payload":
+		default:
+			return s, fmt.Errorf("unknown field %q", k)
+		}
+	}
+	raw, _ := json.Marshal(fields)
+	return s, json.Unmarshal(raw, &s)
 }
 
 // Row is one protocol (and mode)'s result.
@@ -70,10 +99,10 @@ type Row struct {
 	Flagged         int        `json:"flagged"`
 	FlaggedShare    float64    `json:"flaggedShare"`
 	FlaggedInterval [2]float64 `json:"flaggedInterval"` // Wilson 95 %
-	// Blocked is the expected share of connections blocked: flagged × BlockProbability, the interval scaled the
-	// same way (the probability is the paper's point estimate, taken as fixed).
-	Blocked         float64    `json:"blocked"`
-	BlockedInterval [2]float64 `json:"blockedInterval"`
+	// FlaggedTimesP is FlaggedShare × p, its interval the flagged interval scaled by p. It is not a predicted
+	// blocking rate: see Table.Caveat.
+	FlaggedTimesP         float64    `json:"flaggedTimesP"`
+	FlaggedTimesPInterval [2]float64 `json:"flaggedTimesPInterval"`
 	// Hypothetical is the flagged share if the rule applied to the first datagram of a UDP protocol too (Appendix
 	// A: "the censor can enable their censorship for UDP"); equal to FlaggedShare on TCP rows.
 	Hypothetical         float64    `json:"hypothetical"`
@@ -87,8 +116,15 @@ type Table struct {
 	Label            string  `json:"label"`
 	Source           string  `json:"source"`
 	BlockProbability float64 `json:"blockProbability"`
+	Caveat           string  `json:"caveat"`
 	Rows             []Row   `json:"rows"`
 }
+
+// Caveat qualifies flagged × p in every output.
+const Caveat = "flagged × p takes p as the paper's point estimate (its uncertainty is not in the interval); the paper " +
+	"saw blocking only for servers in specific data-center ranges (§6: 98 % of scanned addresses unaffected); it ignores " +
+	"the 120–180 s blocking of the same client, server and port that follows a block (§4.4); UDP rows are not flagged " +
+	"because the paper found the system TCP only (§4.4)."
 
 // Report judges every sample and groups them by protocol, mode and transport. p is the block probability (use
 // BlockProbability for the paper's figure).
@@ -128,7 +164,7 @@ func Report(samples []Sample, p float64) (*Table, error) {
 			a.hyp++
 		}
 	}
-	table := &Table{Label: Label, BlockProbability: p,
+	table := &Table{Label: Label, BlockProbability: p, Caveat: Caveat, Rows: []Row{},
 		Source: "Wu et al., How the Great Firewall of China Detects and Blocks Fully Encrypted Traffic, USENIX Security 2023, Algorithm 1 (§4), p (§6.3)"}
 	for k, a := range groups {
 		share, lo, hi := wilson(a.flagged, a.n)
@@ -136,7 +172,7 @@ func Report(samples []Sample, p float64) (*Table, error) {
 		table.Rows = append(table.Rows, Row{
 			Protocol: k.protocol, Mode: k.mode, Transport: k.transport, N: a.n,
 			Flagged: a.flagged, FlaggedShare: share, FlaggedInterval: [2]float64{lo, hi},
-			Blocked: share * p, BlockedInterval: [2]float64{lo * p, hi * p},
+			FlaggedTimesP: share * p, FlaggedTimesPInterval: [2]float64{lo * p, hi * p},
 			Hypothetical: hshare, HypotheticalInterval: [2]float64{hlo, hhi},
 			Saved: a.saved,
 		})
@@ -163,8 +199,8 @@ func wilson(k, n int) (share, lo, hi float64) {
 // Markdown renders the table with its label.
 func (t *Table) Markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s**\n\n%s; block probability %.3f once flagged.\n\n", t.Label, t.Source, t.BlockProbability)
-	b.WriteString("| protocol | mode | transport | n | flagged (95 % CI) | expected blocked (95 % CI) | if applied to UDP | saved by |\n")
+	fmt.Fprintf(&b, "**%s**\n\n%s; p = %.3f.\n\n%s\n\n", t.Label, t.Source, t.BlockProbability, t.Caveat)
+	b.WriteString("| protocol | mode | transport | n | flagged (95 % CI) | flagged × p (95 % CI) | if applied to UDP | saved by |\n")
 	b.WriteString("|---|---|---|---|---|---|---|---|\n")
 	pct := func(x float64) string { return fmt.Sprintf("%.1f %%", 100*x) }
 	for _, r := range t.Rows {
@@ -174,12 +210,19 @@ func (t *Table) Markdown() string {
 		}
 		slices.Sort(saved)
 		hyp := "—"
+		flagged := fmt.Sprintf("%s (%s–%s)", pct(r.FlaggedShare), pct(r.FlaggedInterval[0]), pct(r.FlaggedInterval[1]))
+		timesP := fmt.Sprintf("%s (%s–%s)", pct(r.FlaggedTimesP), pct(r.FlaggedTimesPInterval[0]), pct(r.FlaggedTimesPInterval[1]))
 		if r.Transport == "udp" {
 			hyp = fmt.Sprintf("%s (%s–%s)", pct(r.Hypothetical), pct(r.HypotheticalInterval[0]), pct(r.HypotheticalInterval[1]))
+			flagged, timesP = "— (TCP only)", "— (TCP only)"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %d | %s (%s–%s) | %s (%s–%s) | %s | %s |\n", r.Protocol, r.Mode, r.Transport, r.N,
-			pct(r.FlaggedShare), pct(r.FlaggedInterval[0]), pct(r.FlaggedInterval[1]),
-			pct(r.Blocked), pct(r.BlockedInterval[0]), pct(r.BlockedInterval[1]), hyp, strings.Join(saved, ", "))
+		fmt.Fprintf(&b, "| %s | %s | %s | %d | %s | %s | %s | %s |\n", cell(r.Protocol), cell(r.Mode), r.Transport, r.N,
+			flagged, timesP, hyp, strings.Join(saved, ", "))
 	}
 	return b.String()
+}
+
+// cell escapes a Markdown table cell.
+func cell(s string) string {
+	return strings.NewReplacer("|", `\|`, "\n", " ", "\r", " ").Replace(s)
 }
