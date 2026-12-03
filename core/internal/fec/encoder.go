@@ -109,6 +109,20 @@ func (e *Encoder) NextRepair(dst []byte) []byte {
 	return dst
 }
 
+// Pending returns the sources added since the last burst became due.
+func (e *Encoder) Pending() int { return e.since }
+
+// ForceBurst makes a burst due now for the sources pending, and returns the repairs owed: the caller's time bound,
+// so a loss at a low packet rate is repaired within the inner sender's reordering window rather than after Step
+// more sources. It does nothing when no source is pending.
+func (e *Encoder) ForceBurst() int {
+	if e.since > 0 {
+		e.since = 0
+		e.due += e.cfg.Repairs
+	}
+	return e.due
+}
+
 // Due returns the repairs owed.
 func (e *Encoder) Due() int { return e.due }
 
