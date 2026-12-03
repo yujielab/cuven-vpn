@@ -36,8 +36,16 @@ func init() {
 // patch and edge's hook in https3_relay.go). Until then the relay never offers tcc, whatever -tunnel-cc-allow says.
 const breakerAvailable = false
 
-// bbr3Available is set in the commit that installs BBRv3 through patch 19 (relay-wide and per session).
+// bbr3Available is set in the commit that installs BBRv3 through patch 19 (relay-wide and per session). It is a
+// second switch beside bbr3.GatePassed: flipping GatePassed alone changes nothing here until BBRv3 can be installed,
+// and both must hold (bbr3Allowed).
 const bbr3Available = false
+
+// bbr3Allowed is the relay's rule for BBRv3, relay-wide or per session: the gate passed and patch 19 installs it.
+func bbr3Allowed(gatePassed, available bool) bool { return gatePassed && available }
+
+// relayBBR reports whether the HTTPS/3 sender is BBRv1: -bbr or -quic-cc bbr1. run reads it.
+func relayBBR(legacyBBR bool) bool { return legacyBBR || relayQUICCC == "bbr1" }
 
 // relayQUICCC is the parsed -quic-cc, which run reads for the HTTPS/3 sender (bbr1: BBRCongestionControl).
 var relayQUICCC = "newreno"
@@ -82,7 +90,7 @@ func offer(breaker, bbr bool) cuventransport.NegSet {
 	if breaker && breakerAvailable {
 		s = s.With(cuventransport.NegTCC)
 	}
-	if bbr && bbr3.GatePassed && bbr3Available {
+	if bbr && bbr3Allowed(bbr3.GatePassed, bbr3Available) {
 		s = s.With(cuventransport.NegBB3)
 	}
 	return s
@@ -97,23 +105,22 @@ func (o *ccOptions) apply(fs *flag.FlagSet, n *cuventransport.Negotiation, https
 	if f := fs.Lookup("bbr"); f != nil {
 		legacyBBR = f.Value.String() == "true"
 	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if !https && (explicit["quic-cc"] || explicit["tunnel-cc-allow"]) {
+		return errors.New("-quic-cc and -tunnel-cc-allow require -https3")
+	}
 	switch o.quicCC {
 	case "newreno":
 	case "bbr1":
-		if !https {
-			return errors.New("-quic-cc bbr1 requires -https3")
-		}
 	case "bbr3":
-		if !https {
-			return errors.New("-quic-cc bbr3 requires -https3")
-		}
-		if !bbr3.GatePassed || !bbr3Available {
+		if !bbr3Allowed(bbr3.GatePassed, bbr3Available) {
 			return errors.New("-quic-cc bbr3 is not available yet (its gate has not passed)")
 		}
 	default:
 		return fmt.Errorf("-quic-cc: %q is not newreno, bbr1 or bbr3", o.quicCC)
 	}
-	if legacyBBR && o.quicCC != "newreno" && o.quicCC != "bbr1" {
+	if legacyBBR && explicit["quic-cc"] && o.quicCC != "bbr1" {
 		return fmt.Errorf("-bbr is -quic-cc bbr1; it conflicts with -quic-cc %s", o.quicCC)
 	}
 	relayQUICCC = o.quicCC

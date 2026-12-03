@@ -37,6 +37,10 @@ func TestCCNeverOffersUngated(t *testing.T) {
 			t.Fatalf("%s: tcc offered %v with breakerAvailable %v", allow, n.Offer.Has(cuventransport.NegTCC), breakerAvailable)
 		}
 	}
+	// The rule itself: both the gate and the installer, each on its own.
+	if bbr3Allowed(false, true) || bbr3Allowed(true, false) || !bbr3Allowed(true, true) {
+		t.Fatal("bbr3Allowed does not need both the gate and patch 19")
+	}
 	if !bbr3.GatePassed && offer(true, true).Has(cuventransport.NegBB3) {
 		t.Fatal("offer adds bb3 before the gate")
 	}
@@ -54,6 +58,7 @@ func TestCCFlags(t *testing.T) {
 		"bad quic-cc":      {"-quic-cc", "cubic"},
 		"bbr3 before gate": {"-quic-cc", "bbr3"},
 		"bbr with bbr3":    {"-bbr", "-quic-cc", "bbr3"},
+		"bbr with newreno": {"-bbr", "-quic-cc", "newreno"},
 	}
 	for name, args := range bad {
 		if _, err := parseCC(t, args...); err == nil {
@@ -80,8 +85,18 @@ func TestCCFlags(t *testing.T) {
 	if err := fs.Parse([]string{"-quic-cc", "bbr1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := set.apply(false); err == nil || !strings.Contains(err.Error(), "requires -https3") {
+	if _, err := set.apply(false); err == nil || !strings.Contains(err.Error(), "require -https3") {
 		t.Fatalf("-quic-cc bbr1 without -https3: %v", err)
+	}
+	// The sender run installs: BBRv1 for -bbr or -quic-cc bbr1, NewReno otherwise.
+	for _, c := range []struct {
+		args   []string
+		legacy bool
+		want   bool
+	}{{nil, false, false}, {[]string{"-quic-cc", "bbr1"}, false, true}, {[]string{"-bbr"}, true, true}} {
+		if _, err := parseCC(t, c.args...); err != nil || relayBBR(c.legacy) != c.want {
+			t.Errorf("%v: BBR %v, %v", c.args, relayBBR(c.legacy), err)
+		}
 	}
 	if n, err := (relayExtensionSet{{ext: relayExtension{name: "cc"}, apply: func(n *cuventransport.Negotiation, https bool) error {
 		var o ccOptions
