@@ -160,9 +160,8 @@ the connect-time push decision (`PrivacyShieldModel.refreshes`), the reply's rev
 (device only): the provider's queue hops around `ShieldReading.step`, `writeConfiguration`'s merge of
 `ConfigurationCarry.values`, and the `.connected` branch calling `refresh`.
 
-**Order for later (lead, 3f8a303 review):** when the in-core resolver is attached (dns/app), call
-`resolver.attach(engine)` before `engine.setShield(shield)` on every engine: `SetShield` snapshots the resolver's
-steerer once, so attaching afterwards leaves C8 steering off without an error (shield may make the order irrelevant).
+**Order:** C8 steering follows the resolver attached to each engine in either order (shield e1141a4); call
+`engine.setShield(shield)` on every engine before it starts.
 
 **Storage (approved by the lead, 2026-12-03):** the app keeps the remembered 放行 in UserDefaults `TrackerSettings` (app
 only, `StorageManifest` row 「追踪器放行」: catalogue service ids and names, no site, address or traffic). It is written

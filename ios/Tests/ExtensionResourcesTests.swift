@@ -54,16 +54,16 @@ final class ExtensionResourcesTests: XCTestCase {
         XCTAssertEqual(resources.source, .message)
         XCTAssertEqual(resources.headline, "内存在预算内")
         XCTAssertEqual(resources.rows.map(\.key), ["内存占用", "峰值（本次扩展进程）", "距系统上限", "系统上限（推算）", "Go 堆（存活）",
-                                                  "Go 垃圾回收", "CPU 时间"])
+                                                  "Go 垃圾回收", "CPU 时间", "空闲时发出的包"])
         XCTAssertEqual(resources.rows.map(\.shownValue), ["✓ 21.0 MiB", "26.0 MiB", "29.0 MiB", "50.0 MiB", "✓ 9.0 MiB",
-                                                         "—", "—"])
+                                                         "—", "—", "—"])
 
         let over = Memory(footprint: 41 * Self.mib, peak: nil, available: nil, goHeap: nil)
         let heavy = ExtensionResources.make(connected: true, reply: .snapshot(try snapshot(memory: over)),
                                             monitor: nil, refused: false, now: Date())
         XCTAssertEqual(heavy.headline, "内存超出预算")
         // Not reported: 「—」 and no mark, and no derived limit.
-        XCTAssertEqual(heavy.rows.map(\.shownValue), ["⚠ 41.0 MiB", "—", "—", "—", "—", "—"])
+        XCTAssertEqual(heavy.rows.map(\.shownValue), ["⚠ 41.0 MiB", "—", "—", "—", "—", "—", "—"])
         XCTAssertEqual(heavy.rows.first { $0.key == "距系统上限" }?.footnote, "系统没有给出上限")
     }
 
@@ -141,7 +141,12 @@ final class ExtensionResourcesTests: XCTestCase {
         XCTAssertEqual(ExtensionResources.seconds(50), "0.1 s")
         XCTAssertEqual(ExtensionResources.seconds(-1), "—")
         XCTAssertNotNil(Memory.make(task: nil, goHeapLive: nil, gcCycles: 0, cpuMillis: nil), "one figure is enough")
-        XCTAssertNil(Memory.make(task: nil, goHeapLive: -1, gcCycles: -1, cpuMillis: -5))
+        XCTAssertNil(Memory.make(task: nil, goHeapLive: -1, gcCycles: -1, cpuMillis: -5, idlePackets: -1),
+                     "-1 is unknown: 「—」")
+        let idle = try XCTUnwrap(Memory.make(task: nil, goHeapLive: nil, idlePackets: 37))
+        let idleRows = ExtensionResources.make(connected: true, reply: .snapshot(try snapshot(memory: idle)),
+                                               monitor: nil, refused: false, now: Date()).rows
+        XCTAssertEqual(idleRows.first { $0.key == "空闲时发出的包" }?.shownValue, "37 个")
         // An extension that predates the figures: the memory still decodes.
         let older = try JSONDecoder().decode(Memory.self, from: Data(#"{"footprint":1048576}"#.utf8))
         XCTAssertNil(older.gcCycles)

@@ -95,6 +95,10 @@ struct ExtensionResources: Equatable, Sendable {
             key: "CPU 时间", value: Self.seconds(memory.cpuMillis),
             footnote: "扩展进程启动以来占用 CPU 的时间（用户态加内核态）；只在读取时计算，不保存"
         ))
+        rows.append(DiagnosticsDocument.Row(
+            key: "空闲时发出的包", value: memory.idlePackets.map { "\($0) 个" } ?? "—",
+            footnote: "本次连接中没有网页或应用流量时，通道仍发出的包（保活、掩护流量和探测）"
+        ))
         return rows
     }
 
