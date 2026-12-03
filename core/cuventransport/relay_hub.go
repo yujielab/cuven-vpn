@@ -311,6 +311,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		}
 	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	var workers sync.WaitGroup
 	var peer io.ReadWriteCloser
@@ -381,12 +382,14 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 						if session.send(Data, response[:n]) != nil {
 							return
 						}
+						relayed.downstream()
 					}
 				})
 			}
 			if _, err := peer.Write(payload); err != nil {
 				return
 			}
+			relayed.upstream()
 			activity.Reset(h.idleTimeout)
 		}
 	}
