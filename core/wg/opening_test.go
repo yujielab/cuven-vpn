@@ -66,8 +66,8 @@ func TestOpeningSchedulerCoalescesOnlyToGrantingRelays(t *testing.T) {
 	for i := range 3 * maxCoalescingRelays {
 		o.grant(string(rune('a'+i)), true)
 	}
-	if len(o.granted) != maxCoalescingRelays || len(o.order) != maxCoalescingRelays {
-		t.Fatalf("remembered %d relays", len(o.granted))
+	if len(o.grants.granted) != maxCoalescingRelays || len(o.grants.order) != maxCoalescingRelays {
+		t.Fatalf("remembered %d relays", len(o.grants.granted))
 	}
 }
 

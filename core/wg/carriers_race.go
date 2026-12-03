@@ -290,14 +290,34 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	var codec *cuventransport.Codec
 	var err error
 	early, sent := pending.(earlyProber)
-	if sent {
+	var plan openingPlan
+	coalesce, coalesces := pending.(coalescer)
+	if coalesces {
+		plan = m.opening.plan(coalesce.carrierKind(), m.relayID)
+	}
+	switch {
+	case plan.Initiation != nil:
+		// DESIGN15 I2b: the held WireGuard initiation rides in the request flight, behind the early probe where
+		// the carrier sends one.
+		var probe []byte
+		if sent {
+			probe = token[:]
+		}
+		coalescedFlights.Add(1)
+		conn, codec, err = coalesce.authorizeCoalesced(authorizeCtx, probe, plan.Initiation)
+	case sent:
 		conn, codec, err = early.authorizeWithProbe(authorizeCtx, token[:])
-	} else {
+	default:
 		conn, codec, err = pending.authorize(authorizeCtx)
 	}
 	cancel()
 	if err != nil {
 		return nil, err
+	}
+	if coalesces {
+		if features := conn.relayFeatures(); features.Present {
+			m.opening.grant(m.relayID, features.Granted(cuventransport.NegCW))
+		}
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
 	go m.pump(ac)
@@ -307,6 +327,13 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
+	}
+	if plan.Initiation == nil {
+		// An initiation held for a flight that did not carry it goes now, so WireGuard does not wait out its
+		// 5 s retransmission.
+		if held := m.opening.take(); held != nil {
+			_, _ = m.send(ac, cuventransport.Data, held)
+		}
 	}
 	return ac, nil
 }
