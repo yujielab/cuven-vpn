@@ -118,6 +118,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
 
 		"Engine.SetResolverAddresses": func() { _ = NewEngine().SetResolverAddresses("198.19.255.53", "") },
+		"Engine.SetDialFirst":         func() { NewEngine().SetDialFirst(true) },
 		"NewResolver":                 func() { _, _ = NewResolver("not json") },
 		"Resolver.Attach":             func() { sharedResolver.Attach(nil) },
 		"Resolver.Detach":             func() { sharedResolver.Detach() },
