@@ -1,9 +1,9 @@
 package cuventransport
 
 import (
-	"crypto/hmac"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"

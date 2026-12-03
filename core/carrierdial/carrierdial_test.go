@@ -46,7 +46,9 @@ func startB(t *testing.T, aKey []byte, allowance cuventransport.ChainAllowance) 
 	done := make(chan error, 1)
 	cfg := cuventransport.RelayConfig{Key: aKey, Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort(),
 		MaxSessionsPerKey: 2, MaxPeersPerIP: 64, Negotiation: cuventransport.Negotiation{ChainFrom: allowance}}
-	go func() { done <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, conf, conf, cfg, cuventransport.HTTPS3Options{}) }()
+	go func() {
+		done <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, conf, conf, cfg, cuventransport.HTTPS3Options{})
+	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
