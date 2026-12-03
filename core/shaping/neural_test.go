@@ -63,6 +63,18 @@ func checkRange(t testing.TB, size, minWire, maxWire int) {
 	}
 }
 
+// checkFloored checks a Neural result: checkRange, and with room to pad never
+// below BucketFloor.
+func checkFloored(t testing.TB, size, minWire, maxWire int) {
+	t.Helper()
+	checkRange(t, size, minWire, maxWire)
+	if maxWire > minWire && minWire >= 1 && minWire < cuventransport.MaxDatagramSize {
+		if floor := BucketFloor(minWire, min(maxWire, cuventransport.MaxDatagramSize)); size < floor {
+			t.Fatalf("TargetSize = %d below the floor %d of [%d, %d]", size, floor, minWire, maxWire)
+		}
+	}
+}
+
 func TestDefaultModelIsLabelledSynthetic(t *testing.T) {
 	n, err := NewNeural()
 	if err != nil {
@@ -113,7 +125,7 @@ func TestTargetSizeStaysInRange(t *testing.T) {
 				for _, kind := range []cuventransport.Kind{cuventransport.Data, cuventransport.Probe, cuventransport.ProbeAck} {
 					for direction := range cuventransport.Direction(2) {
 						size := policy.TargetSize(direction, kind, minWire, maxWire)
-						checkRange(t, size, minWire, maxWire)
+						checkFloored(t, size, minWire, maxWire)
 						if size > cuventransport.MaxDatagramSize && minWire <= cuventransport.MaxDatagramSize {
 							t.Fatalf("%s: size %d exceeds the datagram limit", name, size)
 						}
@@ -138,7 +150,7 @@ func FuzzTargetSize(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, direction, kind uint8, minWire, maxWire int) {
 		size := n.TargetSize(cuventransport.Direction(direction), cuventransport.Kind(kind), minWire, maxWire)
-		checkRange(t, size, minWire, maxWire)
+		checkFloored(t, size, minWire, maxWire)
 		if minWire < cuventransport.MaxDatagramSize && size > cuventransport.MaxDatagramSize {
 			t.Fatalf("size %d exceeds the datagram limit", size)
 		}
@@ -175,7 +187,7 @@ func TestPolicyPadsAndVaries(t *testing.T) {
 		seen := map[int]bool{}
 		for i := range 400 {
 			size := n.TargetSize(test.direction, test.kind, test.minWire, cuventransport.MaxDatagramSize)
-			checkRange(t, size, test.minWire, cuventransport.MaxDatagramSize)
+			checkFloored(t, size, test.minWire, cuventransport.MaxDatagramSize)
 			simulated, ok := s.TargetSize(test.direction, test.kind, test.minWire, cuventransport.MaxDatagramSize, time.Duration(i)*time.Millisecond)
 			if !ok {
 				t.Fatalf("%+v: simulator output unusable", test)
@@ -313,7 +325,7 @@ func TestNeuralUsesPrivateCopy(t *testing.T) {
 	}
 	m.Bins[0] = 0
 	for range 100 {
-		checkRange(t, n.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, 1452), 100, 1452)
+		checkFloored(t, n.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, 1452), 100, 1452)
 	}
 	if n.Fallbacks() != 0 {
 		t.Fatal("changes to the source model reached the policy")
@@ -334,10 +346,13 @@ func TestNaNFallsBackToDefaultPolicy(t *testing.T) {
 				n.net.firstT[i] = math.Inf(1)
 			}
 		}
+		// Up to 1232 every bucket draw lies below 1452, so the network is
+		// asked on every call; a draw of maxWire would leave it nothing to
+		// choose.
 		calls := 0
-		for minWire := 48; minWire < cuventransport.MaxDatagramSize; minWire += 11 {
+		for minWire := 48; minWire <= 1232; minWire += 11 {
 			size := n.TargetSize(cuventransport.ServerToClient, cuventransport.Data, minWire, cuventransport.MaxDatagramSize)
-			checkRange(t, size, minWire, cuventransport.MaxDatagramSize)
+			checkFloored(t, size, minWire, cuventransport.MaxDatagramSize)
 			calls++
 		}
 		if n.Fallbacks() == 0 {
@@ -347,9 +362,9 @@ func TestNaNFallsBackToDefaultPolicy(t *testing.T) {
 			t.Fatalf("fallbacks = %d of %d", n.Fallbacks(), calls)
 		}
 	}
-	// An invalid direction is also answered by the default policy.
+	// An invalid direction is also answered by the bucket draw.
 	n, _ := NewNeural()
-	checkRange(t, n.TargetSize(7, cuventransport.Data, 100, 1452), 100, 1452)
+	checkFloored(t, n.TargetSize(7, cuventransport.Data, 100, 1452), 100, 1452)
 	if n.Fallbacks() != 1 {
 		t.Fatal("invalid direction not counted as fallback")
 	}
@@ -369,7 +384,7 @@ func TestNeuralConcurrentUse(t *testing.T) {
 				minWire := 63 + (i*37+g*101)%1389
 				direction := cuventransport.Direction(i & 1)
 				size := n.TargetSize(direction, cuventransport.Data, minWire, cuventransport.MaxDatagramSize)
-				if size < minWire || size > cuventransport.MaxDatagramSize {
+				if size < BucketFloor(minWire, cuventransport.MaxDatagramSize) || size > cuventransport.MaxDatagramSize {
 					t.Errorf("size %d for minWire %d", size, minWire)
 					return
 				}
@@ -406,17 +421,17 @@ func TestInterArrivalTimeReachesModel(t *testing.T) {
 	clear(layer.Biases)
 	interArrival := InputSize(k) - InterArrivalBuckets
 	layer.Weights[(k-1)*layer.Inputs+interArrival] = 50
-	n, err := NewNeuralFromModel(m)
+	// The bare network, as the trainer and the module cases run it, reads
+	// the inter-arrival time.
+	s, err := NewSimulator(m, [32]byte{8})
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := time.Unix(1_000_000, 0)
-	n.start = clock
-	n.now = func() time.Time { return clock }
+	var at time.Duration
 	top := 0
 	for range 200 {
-		clock = clock.Add(10 * time.Microsecond)
-		if n.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, cuventransport.MaxDatagramSize) == cuventransport.MaxDatagramSize {
+		at += 10 * time.Microsecond
+		if size, _ := s.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, cuventransport.MaxDatagramSize, at); size == cuventransport.MaxDatagramSize {
 			top++
 		}
 	}
@@ -425,13 +440,28 @@ func TestInterArrivalTimeReachesModel(t *testing.T) {
 	}
 	top = 0
 	for range 200 {
-		clock = clock.Add(time.Second)
-		if n.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, cuventransport.MaxDatagramSize) == cuventransport.MaxDatagramSize {
+		at += time.Second
+		if size, _ := s.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, cuventransport.MaxDatagramSize, at); size == cuventransport.MaxDatagramSize {
 			top++
 		}
 	}
 	if top > 60 {
 		t.Fatalf("spaced envelopes chose the top bin %d of 200 times", top)
+	}
+	// The floor reads no clock: back-to-back envelopes are sized as after a
+	// long pause, so the top bin keeps its unweighted share (about 1/9).
+	n, err := NewNeuralFromModel(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top = 0
+	for range 200 {
+		if n.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, cuventransport.MaxDatagramSize) == cuventransport.MaxDatagramSize {
+			top++
+		}
+	}
+	if top > 60 {
+		t.Fatalf("the floored policy chose the top bin %d of 200 back-to-back times: it reads the clock", top)
 	}
 }
 

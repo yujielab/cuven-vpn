@@ -222,6 +222,42 @@ final class MailboxTests: XCTestCase {
         XCTAssertFalse(responder.isPublishing)
     }
 
+    /// The extension's reply with its memory figures and the installed DNS (W1 EXT) reaches 监控
+    /// unchanged through the mailbox, exactly as it does as a provider message.
+    func testExtensionReplyWithMemoryAndDNSPathCrossesTheMailbox() throws {
+        let facts = TunnelStatsFacts(
+            session: UUID(), phase: .connected, phaseSeconds: 5, connectedSeconds: 5, transport: .cuvenWG,
+            reconnects: 0, transportSwitches: 0, alwaysOn: true, includeAllNetworks: true, systemServices: true,
+            blockLAN: true, strictInbound: true, dnsPath: .corePlain, requirePostQuantum: false,
+            ipv4Tunneled: true, ipv6Tunneled: true
+        )
+        let memory = TunnelStatsSnapshot.Memory(footprint: 22_020_096, peak: 31_457_280, available: 30_408_704,
+                                                goHeap: 9_437_184)
+        let reply = try JSONEncoder().encode(
+            TunnelStatsSnapshot.make(facts: facts, retired: CoreTotals(), live: nil, uptimeMillis: 7, memory: memory)
+        )
+        guard case .snapshot(let direct) = StatsReply.classify(.reply(reply)) else {
+            return XCTFail("the provider message's reply should decode")
+        }
+        XCTAssertEqual(direct.memory, memory)
+        XCTAssertEqual(direct.protection.dns, "tunnel")
+        XCTAssertEqual(direct.protection.dnsPath, "core-plain")
+
+        let store = MemoryStore()
+        var reader = MailboxReader()
+        var responder = MailboxResponder(build: "89")
+        XCTAssertTrue(reader.renew(store, cipher: cipher, now: now))
+        XCTAssertEqual(responder.check(store, cipher: cipher, trigger: .poll, now: now), .started)
+        XCTAssertTrue(responder.publish(payload(reply), to: store, cipher: cipher, now: now))
+        // Still far below the largest item either side opens.
+        XCTAssertLessThan(try XCTUnwrap(store.items[.snapshot]).count, 4096)
+        guard case .accepted(let snapshot) = reader.read(store, cipher: cipher, now: now) else {
+            return XCTFail("the snapshot should be accepted")
+        }
+        XCTAssertEqual(snapshot.stats, reply, "the exact cuven.stats.v1 reply")
+        XCTAssertEqual(StatsReply.classify(.reply(snapshot.stats)), .snapshot(direct))
+    }
+
     func testRenewedRequestAndSupersededSnapshot() throws {
         let store = MemoryStore()
         var reader = MailboxReader()

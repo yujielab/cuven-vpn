@@ -4,11 +4,15 @@
 // it.
 //
 // The package holds the logic that does not depend on a carrier: the levels
-// and their parameters, the client's cover budget, FRONT episodes, the
-// downstream cover request carried in Cover envelopes, flow-blunting
-// decisions, adaptive gap filling, the order-preserving delay line, keeper
-// draws and the recent-size histogram. Every function takes its clock and its
-// random source from the caller, so tests are deterministic.
+// and their parameters, the client's cover budget and the per-source data
+// ledger, the downstream cover request carried in Cover envelopes, the
+// order-preserving delay line and its ReleaseSource, keeper draws, the
+// recent-size histogram, and the Cuven Machine Runtime (machine.go,
+// validate.go, interp.go): the bounded machine language, its validator and
+// interpreter, which decide when cover is scheduled. FRONT episodes, flow
+// blunting and adaptive gap filling are its built-in machines v1
+// (builtin_v1.go). Every function takes its clock and its random source from
+// the caller, so tests are deterministic.
 package cover
 
 import (

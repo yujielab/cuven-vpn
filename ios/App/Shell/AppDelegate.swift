@@ -13,6 +13,8 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         // 诊断 measures the process's age from here.
         _ = AppProcess.launchUptime
+        // One cover window per scene while it is not active (DESIGN13 H2).
+        PrivacyCoverWindows.shared.install()
         let center = UNUserNotificationCenter.current()
         center.delegate = notifications
         // Only the app registers categories: the call replaces the whole set, and the extension's
@@ -20,6 +22,16 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
         // notice can be allowed.
         center.setNotificationCategories([Self.statusCategory])
         return true
+    }
+
+    /// Third-party keyboards are refused (DESIGN13 H5): the rule editor, the app's only text field,
+    /// takes domains, and a keyboard extension with full access could send what is typed off the
+    /// device. The system keyboard is used instead.
+    func application(
+        _ application: UIApplication,
+        shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier
+    ) -> Bool {
+        extensionPointIdentifier != .keyboard
     }
 
     /// The status notice's category, whose hidden-preview text says only 「状态有更新」.

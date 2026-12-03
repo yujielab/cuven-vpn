@@ -9,6 +9,8 @@ struct ExemptionsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var capture = ExemptionCapture.shared
+    /// The rules' domains are hidden while the screen is recorded or mirrored (DESIGN13 H3).
+    @SceneRedaction private var redaction
 
     /// Confirmation before a switch change restarts the running tunnel.
     @State private var confirmsRestart: Bool?
@@ -83,6 +85,9 @@ struct ExemptionsView: View {
         } else if vpn.exemptions.enabled && vpn.exemptions.rules.isEmpty {
             PanelStrip("还没有规则。添加规则后，规则里的域名才会直接连接。", tone: .accent, systemImage: "plus.circle")
         }
+        if !vpn.exemptions.rules.isEmpty {
+            RedactionNotice(hiding: "域名")
+        }
     }
 
     // MARK: Rules (R5)
@@ -104,8 +109,8 @@ struct ExemptionsView: View {
                 } else {
                     ForEach(rules.prefix(Self.previewCount)) { rule in
                         NavigationLink(value: SettingsRoute.exemptionRules) {
-                            IconTileRow(rule.domain, subtitle: ExemptionCopy.scope(rule),
-                                        tile: .letter(LetterTile.letter(for: rule.domain))) {
+                            IconTileRow(redaction.domain(rule.domain), subtitle: ExemptionCopy.scope(rule),
+                                        tile: .letter(redaction.hides ? "·" : LetterTile.letter(for: rule.domain))) {
                                 PanelRowChevron(kind: .push)
                             }
                         }

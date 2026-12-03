@@ -50,19 +50,32 @@ struct ConfiguredProtection: Equatable, Sendable {
     var strict: Bool
     /// Hysteria 2 that requires a post-quantum key exchange.
     var postQuantumRequired: Bool
+    /// The start installs the 例外网络 layer and with it the extension's plain resolver, in place of
+    /// DNS over HTTPS (`ExemptionGate.installsResolver`, D13-TRUTH).
+    var exemptionResolver: Bool
 
-    init(alwaysOn: Bool, preventsBypass: Bool, strict: Bool, postQuantumRequired: Bool) {
+    init(alwaysOn: Bool, preventsBypass: Bool, strict: Bool, postQuantumRequired: Bool, exemptionResolver: Bool) {
         self.alwaysOn = alwaysOn
         self.preventsBypass = preventsBypass
         self.strict = strict
         self.postQuantumRequired = postQuantumRequired
+        self.exemptionResolver = exemptionResolver
     }
 
-    init(_ profile: VPNProfile) {
+    /// `exemptionsEnabled`: the 例外网络 switch as saved (`ExemptionSettings.enabled`).
+    init(_ profile: VPNProfile, exemptionsEnabled: Bool) {
         self.init(alwaysOn: profile.alwaysOn,
                   preventsBypass: profile.preventsBypass,
                   strict: profile.strict,
-                  postQuantumRequired: profile.transport == .hy2 && profile.requirePostQuantum)
+                  postQuantumRequired: profile.transport == .hy2 && profile.requirePostQuantum,
+                  exemptionResolver: ExemptionGate.installsResolver(enabled: exemptionsEnabled, profile: profile))
+    }
+
+    /// How the system's DNS will leave the device, as the extension decides it (`TunnelDNSChoice`):
+    /// the 例外网络 resolver first, then DNS over HTTPS in the strict modes, else plain DNS.
+    var dnsPath: TunnelDNSPath {
+        if exemptionResolver { return .corePlain }
+        return strict ? .osDoH : .plain
     }
 }
 
@@ -81,7 +94,7 @@ enum ProtectionStatus {
         var rows: [ProtectionRow] = []
         rows.append(killSwitch(alwaysOn: p.alwaysOn, reconnecting: phase == "reconnecting"))
         rows.append(bypass(on: p.includeAllNetworks, systemServices: p.systemServices))
-        rows.append(dns(https: p.dns == "https"))
+        rows.append(dns(path: p.dnsPathValue, https: p.dns == "https"))
         rows.append(postQuantum(p.postQuantum, keyExchange: keyExchange))
         if let obfuscation = p.obfuscation {
             rows.append(obfuscationRow(obfuscation, transport: transport, relayCover: p.relayCover))
@@ -93,8 +106,8 @@ enum ProtectionStatus {
 
     // MARK: Configured
 
-    static func configured(_ profile: VPNProfile, obfuscationTitle: String?) -> ProtectionSummary {
-        configured(ConfiguredProtection(profile), obfuscationTitle: obfuscationTitle)
+    static func configured(_ profile: VPNProfile, exemptionsEnabled: Bool, obfuscationTitle: String?) -> ProtectionSummary {
+        configured(ConfiguredProtection(profile, exemptionsEnabled: exemptionsEnabled), obfuscationTitle: obfuscationTitle)
     }
 
     /// What a configuration will enforce at the next connection. `obfuscationTitle` is the
@@ -103,7 +116,7 @@ enum ProtectionStatus {
         var rows: [ProtectionRow] = []
         rows.append(killSwitch(alwaysOn: c.alwaysOn, reconnecting: false))
         rows.append(bypass(on: c.preventsBypass, systemServices: c.strict))
-        rows.append(dns(https: c.strict))
+        rows.append(dns(path: c.dnsPath, https: c.strict))
         if c.postQuantumRequired {
             rows.append(ProtectionRow(kind: .postQuantum, title: "后量子", detail: "连接时要求后量子密钥交换",
                                       pill: "已强制", level: .on))
@@ -149,11 +162,20 @@ enum ProtectionStatus {
                              pill: "已强制", level: .on)
     }
 
-    private static func dns(https: Bool) -> ProtectionRow {
-        https
-            ? ProtectionRow(kind: .dns, title: "加密 DNS", detail: "DNS 经隧道以 HTTPS 查询", pill: "HTTPS", level: .on)
-            : ProtectionRow(kind: .dns, title: "加密 DNS", detail: "明文 DNS 经隧道发往所选服务，由服务器转发",
-                            pill: "经隧道", level: .off)
+    /// The DNS row from the path the extension installed (`dnsPath`); from an extension that predates
+    /// it, or a path this version does not know, from the legacy `dns` field (`https`).
+    private static func dns(path: TunnelDNSPath?, https: Bool) -> ProtectionRow {
+        switch path ?? (https ? .osDoH : .plain) {
+        case .osDoH:
+            ProtectionRow(kind: .dns, title: "加密 DNS", detail: "DNS 经隧道以 HTTPS 查询", pill: "HTTPS", level: .on)
+        case .corePlain:
+            ProtectionRow(kind: .dns, title: "加密 DNS",
+                          detail: "例外网络开启：例外网站直接解析，其他 DNS 以明文经隧道发往所选服务",
+                          pill: "经隧道", level: .off)
+        case .plain:
+            ProtectionRow(kind: .dns, title: "加密 DNS", detail: "明文 DNS 经隧道发往所选服务，由服务器转发",
+                          pill: "经隧道", level: .off)
+        }
     }
 
     private static func postQuantum(_ value: String, keyExchange: String?) -> ProtectionRow {
