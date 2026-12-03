@@ -156,12 +156,14 @@ index entry keeps its signed title until the v2 publication.
 `SetTunnelCC` chose; the picker may show the row locked there.
 
 **Status.** The API, the Stats fields and the 自动 rule are in, and `StartWireGuard` puts the choice in
-`wg.Config.TunnelCC`/`CCChooser` (wire's interface): the NEG bits now ask the relay for the downlink controller. Still missing: hs's upload side (patch 19,
-`SetUplinkCC`), the tunnel's `TunnelCC()` report, and agile's window accessor that feeds 自动.
+`wg.Config.TunnelCC`/`CCChooser` (wire's interface): the NEG bits now ask the relay for the downlink controller. 自动's window feed reads agile's
+`ThrottleView` (polled each second; `Closed` says how many windows are new) and moves the upload controller through
+`SetUplinkCC` when the tunnel has it. Still missing: hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's
+`TunnelCC()` report; until then 自动 changes only what the next carrier connection asks the relay for.
 
 **自动's key.** The chooser keys 自动's per-network state by the bound path's salted gateway digest,
 `ccNetworkKey()` = `currentHint().Network` (the latest NetworkChanged's), not `currentNetwork()` (a SetNetworkIdentity no
-path report has taken up yet). The window feed, when wired, must use the same key. Until they land, the fields read `""`/-1 and 自动 stays NewReno.
+path report has taken up yet). The window feed uses the same key. Until they land, the fields read `""`/-1 and 自动 stays NewReno.
 
 **自动 rule.** Fixed, per network (salted gateway digest), memory only:
 - Policer signal → NewReno at once.

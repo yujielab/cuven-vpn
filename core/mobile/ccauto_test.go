@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,12 +14,26 @@ import (
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
+// ccWindowOf is the view wg reports for a window of counters.
+func ccWindowOf(w pathclass.Window, policed bool) ccWindow {
+	ratio := func(lost, total uint64) float64 {
+		if total == 0 {
+			return 0
+		}
+		return float64(lost) / float64(total)
+	}
+	return ccWindow{WindowView: wg.WindowView{
+		UpLoss: ratio(w.Lost, w.Sent), DownLoss: ratio(w.Missing, w.Received+w.Missing),
+		UpLost: w.Lost, DownLost: w.Missing, SRTT: w.SRTT,
+	}, Policed: policed}
+}
+
 // ccTestWindow is a 10 s window: 3000 packets each way, the given loss in per mille downstream, and the SRTT.
 func ccTestWindow(perMille uint64, srtt time.Duration, policed bool) ccWindow {
-	return ccWindow{Window: pathclass.Window{
+	return ccWindowOf(pathclass.Window{
 		Elapsed: 10 * time.Second, Sent: 3000, Received: 3000, Missing: perMille * 3,
 		SRTT: srtt, MinRTT: srtt,
-	}, Policed: policed}
+	}, policed)
 }
 
 func TestCCAutoRule(t *testing.T) {
@@ -62,8 +77,7 @@ func TestCCAutoRule(t *testing.T) {
 		t.Fatalf("short or light: %d %d", a.choice("B"), a.choice("C"))
 	}
 	// Ten lost packets at least: 2 % of a small window is not lossy.
-	small := ccTestWindow(0, long, false)
-	small.Received, small.Missing = 300, 9
+	small := ccWindowOf(pathclass.Window{Sent: 300, Received: 300, Missing: 9, SRTT: long}, false)
 	for range 3 {
 		step("D", small)
 	}
@@ -143,11 +157,11 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 			if _, ok := cells[r.Cell]; !ok {
 				order = append(order, r.Cell)
 			}
-			cells[r.Cell] = append(cells[r.Cell], ccWindow{Window: pathclass.Window{
+			cells[r.Cell] = append(cells[r.Cell], ccWindowOf(pathclass.Window{
 				Elapsed: time.Duration(r.ElapsedMS) * time.Millisecond, Sent: r.Sent, Lost: r.Lost,
 				Received: r.Received, Missing: r.Missing,
 				SRTT: time.Duration(r.SRTTMicros) * time.Microsecond, MinRTT: time.Duration(r.MinRTTMicros) * time.Microsecond,
-			}, Policed: r.Class == "policed"})
+			}, r.Class == "policed"))
 		}
 		_ = f.Close()
 	}
@@ -158,7 +172,7 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 		at := time.Unix(1_800_000_000, 0)
 		var choices []int64
 		for _, w := range cells[cell] {
-			at = at.Add(w.Elapsed)
+			at = at.Add(10 * time.Second)
 			choice, _ := a.observe(cell, w, at)
 			choices = append(choices, choice)
 		}
@@ -282,5 +296,106 @@ func TestTunnelCCConfig(t *testing.T) {
 			}
 		}
 		engine.Stop()
+	}
+}
+
+// viewTunnel is a WireGuard tunnel whose throttle controller closes windows on demand and whose upload controller
+// can change mid-connection.
+type viewTunnel struct {
+	recordingTunnel
+	mu     sync.Mutex
+	view   wg.ThrottleView
+	uplink []wg.TunnelCC
+}
+
+func (v *viewTunnel) ThrottleView() wg.ThrottleView {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := v.view
+	out.Windows = append([]wg.WindowView(nil), v.view.Windows...)
+	return out
+}
+
+func (v *viewTunnel) SetUplinkCC(cc wg.TunnelCC) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.uplink = append(v.uplink, cc)
+	return nil
+}
+
+// close closes one window, newest first as wg keeps them (three at most).
+func (v *viewTunnel) close(w wg.WindowView, policed bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.view.Windows = append([]wg.WindowView{w}, v.view.Windows...)
+	if len(v.view.Windows) > 3 {
+		v.view.Windows = v.view.Windows[:3]
+	}
+	v.view.Closed++
+	v.view.Trial = policed
+}
+
+func (v *viewTunnel) uplinks() []wg.TunnelCC {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]wg.TunnelCC(nil), v.uplink...)
+}
+
+// 自动 runs on the throttle controller's windows: two lossy, long windows move the upload controller to L and the
+// chooser with it; a policer signal moves both back to NewReno at once. 高安全 runs no feed.
+func TestAutoFeed(t *testing.T) {
+	resetHint(t)
+	restore := ccPollInterval
+	ccPollInterval = time.Millisecond
+	t.Cleanup(func() { ccPollInterval = restore })
+	lossy := wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond}
+	for _, high := range []bool{false, true} {
+		stack := &viewTunnel{}
+		var cfg wg.Config
+		hookWireGuard(t, func(_ context.Context, c wg.Config, _ int) (packetTunnel, error) {
+			cfg = c
+			return stack, nil
+		})
+		engine := NewEngine()
+		if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, high, true, "", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		stack.close(lossy, false)
+		stack.close(lossy, false)
+		if high {
+			time.Sleep(50 * time.Millisecond)
+			if got := stack.uplinks(); len(got) != 0 || engine.auto.switchCount() != 0 {
+				t.Fatalf("高安全 ran 自动: %v", got)
+			}
+			engine.Stop()
+			continue
+		}
+		waitUntil(t, func() bool { return len(stack.uplinks()) == 1 })
+		if got := stack.uplinks(); got[0] != wg.TunnelCC(ccLossyLong) || cfg.CCChooser() != wg.TunnelCC(ccLossyLong) {
+			t.Fatalf("after two lossy, long windows: uplink %v, chooser %d", got, cfg.CCChooser())
+		}
+		stack.close(lossy, true)
+		waitUntil(t, func() bool { return len(stack.uplinks()) == 2 })
+		if got := stack.uplinks(); got[1] != wg.TunnelCCNewReno || cfg.CCChooser() != wg.TunnelCCNewReno {
+			t.Fatalf("under a policer: uplink %v, chooser %d", got, cfg.CCChooser())
+		}
+		if got := engine.Stats().TunnelCCAutoSwitches; got != 2 {
+			t.Fatalf("自动 switches %d", got)
+		}
+		engine.Stop()
+	}
+}
+
+func waitUntil(t *testing.T, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

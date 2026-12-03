@@ -676,6 +676,9 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	if live.received != nil {
 		go live.sampleReceived(receiveSampleInterval)
 	}
+	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
+		go e.feedAuto(live, viewer)
+	}
 	return nil
 }
 
