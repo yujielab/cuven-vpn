@@ -29,6 +29,9 @@ type packer interface {
 	PackApplicationClose(*qerr.ApplicationError, protocol.ByteCount, protocol.Version) (*coalescedPacket, error)
 	PackPathProbePacket(protocol.ConnectionID, []ackhandler.Frame, protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
 	PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
+	// Cuven: patch 15.
+	AppendBypassPacket(_ *udp.PacketBuffer, maxPacketSize protocol.ByteCount, handler ackhandler.FrameHandler, now monotime.Time, v protocol.Version) (shortHeaderPacket, error)
+	HasPendingFrames() bool
 
 	SetToken([]byte)
 	SetMaxDatagramFrameSize(protocol.ByteCount)
@@ -39,8 +42,11 @@ type sealer interface {
 }
 
 type payload struct {
-	// Cuven: keepOrder writes frames in the order given (patch 9 layouts).
+	// Cuven: keepOrder writes frames in the order given (patch 9 layouts);
+	// fill is a planned PADDING run sized when the packet is assembled
+	// (patch 9's InitialFill).
 	keepOrder    bool
+	fill         *fillFrame
 	streamFrames []ackhandler.StreamFrame
 	frames       []ackhandler.Frame
 	// The number of DATAGRAM frames in frames.
@@ -152,6 +158,11 @@ type packetPacker struct {
 	sizePolicy PacketSizePolicy
 	// Cuven: initialLayout is Config.InitialLayout (patch 9, client only).
 	initialLayout func(int) InitialLayout
+	// Cuven: initialPlan is Config.InitialPlan (patch 9); planQueue holds
+	// the planned Initial payloads not sent yet, planned that it ran.
+	initialPlan func(int, int) [][]InitialItem
+	planQueue   []payload
+	planned     bool
 	// Cuven: handshakePolicy is Config.HandshakeSizePolicy (patch 13).
 	handshakePolicy PacketSizePolicy
 }
@@ -470,6 +481,11 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 	}
 	if initialPayload.length > 0 {
 		padding := p.initialPaddingLen(initialPayload.frames, size, maxSize)
+		if initialPayload.fill != nil { // Cuven: patch 9, the plan's fill run takes the room
+			initialPayload.fill.n = padding
+			initialPayload.length += padding
+			padding = 0
+		}
 		cont, err := p.appendLongHeaderPacket(buffer, initialHdr, initialPayload, padding, initialSealer, v)
 		if err != nil {
 			return nil, err
@@ -558,6 +574,109 @@ func (p *packetPacker) appendPacket(
 	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
 }
 
+// Cuven: HasPendingFrames reports stream or control frames, or 1-RTT
+// retransmissions, waiting to be sent: patch 15 sends them before more bypass
+// packets whenever the congestion window allows (agile's 3a).
+func (p *packetPacker) HasPendingFrames() bool {
+	return p.framer.HasData() || p.retransmissionQueue.HasData(protocol.Encryption1RTT)
+}
+
+// minBypassAckRoom is the room an ACK needs beside a bypass datagram: the
+// largest one-range ACK_ECN (type, largest acknowledged, delay, range count,
+// first range and three ECN counts, the varints at 8 bytes), so Truncate
+// always keeps at least the first range and an ACK taken is never dropped.
+const minBypassAckRoom = 1 + 8 + 8 + 1 + 8 + 3*8
+
+// Cuven: AppendBypassPacket packs a 1-RTT packet of bypass datagrams only (patch 15): those at the head of the
+// datagram queue that fit, and an ACK if one is queued. Only the first datagram carries handler, so the breaker
+// counts lost packets. errNothingToPack when the bypass queue is empty.
+func (p *packetPacker) AppendBypassPacket(
+	buf *udp.PacketBuffer,
+	maxPacketSize protocol.ByteCount,
+	handler ackhandler.FrameHandler,
+	now monotime.Time,
+	v protocol.Version,
+) (shortHeaderPacket, error) {
+	if p.datagramQueue == nil {
+		return shortHeaderPacket{}, errNothingToPack
+	}
+	if p.datagramQueue.PeekBypass() == nil {
+		return shortHeaderPacket{}, errNothingToPack
+	}
+	sealer, err := p.cryptoSetup.Get1RTTSealer()
+	if err != nil {
+		return shortHeaderPacket{}, err
+	}
+	pn, pnLen := p.pnManager.PeekPacketNumber(protocol.PacketNumberSpaceAppData)
+	connID := p.getDestConnID()
+	maxPayloadSize := maxPacketSize - wire.ShortHeaderLen(connID, pnLen) - protocol.ByteCount(sealer.Overhead())
+	var pl payload
+	// Size the head datagram before taking an ACK: an ACK taken from the
+	// tracker cannot be put back. It rides along, cut to the room the head
+	// leaves, only when that room holds a minimal ACK; otherwise it stays
+	// queued for an ACK-only packet.
+	head := p.datagramQueue.PeekBypass()
+	head.DataLenPresent = true
+	headSize := head.Length(v)
+	for headSize > p.maxDatagramFrameSize {
+		// Larger than the peer allows (0-RTT rejected with a smaller limit): dropped, as the normal path does, so it
+		// never holds the bypass queue.
+		p.datagramQueue.PopFrom(true)
+		p.datagramQueue.logger.Debugf("dropping bypass DATAGRAM frame larger than the peer's max_datagram_frame_size")
+		if head = p.datagramQueue.PeekBypass(); head == nil {
+			return shortHeaderPacket{}, errNothingToPack
+		}
+		head.DataLenPresent = true
+		headSize = head.Length(v)
+	}
+	if headSize > maxPayloadSize {
+		// Like the normal path: it may still fit without the length field,
+		// alone in the packet.
+		head.DataLenPresent = false
+		if head.Length(v) > maxPayloadSize {
+			head.DataLenPresent = true
+			return shortHeaderPacket{}, errNothingToPack
+		}
+		p.datagramQueue.PopFrom(true)
+		pl.frames = append(pl.frames, ackhandler.Frame{Frame: head, Handler: handler})
+		pl.numDatagramFrames++
+		pl.length += head.Length(v)
+	} else if maxPayloadSize-headSize >= minBypassAckRoom {
+		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true); ack != nil {
+			ack.Truncate(maxPayloadSize-headSize, v)
+			pl.ack = ack
+			pl.length += ack.Length(v)
+		}
+	}
+	for pl.numDatagramFrames == 0 || pl.frames[len(pl.frames)-1].Frame.(*wire.DatagramFrame).DataLenPresent {
+		f := p.datagramQueue.PeekBypass()
+		if f == nil {
+			break
+		}
+		f.DataLenPresent = true
+		size := f.Length(v)
+		if size > p.maxDatagramFrameSize || size > maxPayloadSize-pl.length {
+			break // the normal path sends or discards it
+		}
+		p.datagramQueue.PopFrom(true)
+		var h ackhandler.FrameHandler
+		if pl.numDatagramFrames == 0 {
+			h = handler
+		}
+		pl.frames = append(pl.frames, ackhandler.Frame{Frame: f, Handler: h})
+		pl.numDatagramFrames++
+		pl.length += size
+	}
+	if pl.numDatagramFrames == 0 {
+		return shortHeaderPacket{}, errNothingToPack
+	}
+	var padding protocol.ByteCount
+	if p.sizePolicy != nil { // patch 11 pads bypass packets like any other
+		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
+	}
+	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, sealer.KeyPhase(), pl, padding, maxPacketSize, sealer, false, v)
+}
+
 // Cuven: policyPadding asks the packet size policy (patch 11) for the wire
 // size of a 1-RTT packet of the given size and returns the PADDING it needs,
 // clamped so that the packet neither shrinks nor exceeds maxPacketSize.
@@ -599,6 +718,11 @@ func (p *packetPacker) maybeGetCryptoPacket(
 	handler := p.retransmissionQueue.AckHandler(encLevel)
 	hasRetransmission := p.retransmissionQueue.HasData(encLevel)
 	hasCryptoData := p.cryptoStreamManager.HasData(encLevel)
+	// Cuven: patch 9, the planned first flight.
+	usePlan := p.initialPlan != nil && encLevel == protocol.EncryptionInitial && p.perspective == protocol.PerspectiveClient
+	if usePlan && len(p.planQueue) > 0 && !hasRetransmission {
+		hasCryptoData = true
+	}
 
 	ack := p.acks.GetAckFrame(encLevel, now, !hasRetransmission && !hasCryptoData)
 	var pl payload
@@ -636,6 +760,47 @@ func (p *packetPacker) maybeGetCryptoPacket(
 			maxPacketSize -= frameLen
 		}
 		return hdr, pl
+	} else if usePlan && (len(p.planQueue) > 0 || (!p.planned && pl.ack == nil && p.cryptoStreamManager.HasData(encLevel))) {
+		if !p.planned {
+			p.planned = true
+			cf := p.cryptoStreamManager.PopCryptoFrame(encLevel, protocol.MaxByteCount)
+			if cf == nil {
+				return hdr, pl
+			}
+			p.planQueue = p.buildPlan(cf, maxPacketSize, handler, v)
+		}
+		if len(p.planQueue) == 0 {
+			return hdr, pl
+		}
+		planned := p.planQueue[0]
+		if planned.length > maxPacketSize {
+			// The room shrank after the plan was cut (a Retry token, a
+			// longer DCID): give up the plan and send the rest of the
+			// ClientHello in order, split to fit, rather than stall.
+			for _, rest := range p.planQueue {
+				for _, f := range rest.frames {
+					if cf, ok := f.Frame.(*wire.CryptoFrame); ok {
+						p.retransmissionQueue.addInitial(cf)
+					}
+				}
+			}
+			p.planQueue = nil
+			for {
+				frame := p.retransmissionQueue.GetFrame(encLevel, maxPacketSize, v)
+				if frame == nil {
+					break
+				}
+				pl.frames = append(pl.frames, ackhandler.Frame{Frame: frame, Handler: p.retransmissionQueue.AckHandler(encLevel)})
+				frameLen := frame.Length(v)
+				pl.length += frameLen
+				maxPacketSize -= frameLen
+			}
+			return hdr, pl
+		}
+		p.planQueue = p.planQueue[1:]
+		planned.ack = pl.ack
+		planned.length += pl.length
+		return hdr, planned
 	} else {
 		// Cuven: patch 9 keeps room for the layout's frame headers and PINGs.
 		layout := p.initialLayout != nil && encLevel == protocol.EncryptionInitial && p.perspective == protocol.PerspectiveClient
@@ -670,6 +835,99 @@ func (p *packetPacker) maybeGetCryptoPacket(
 		}
 	}
 	return hdr, pl
+}
+
+// Cuven: fillFrame is a run of PADDING frames (0x00 bytes) inside a packet.
+type fillFrame struct{ n protocol.ByteCount }
+
+func (f *fillFrame) Append(b []byte, _ protocol.Version) ([]byte, error) {
+	return append(b, make([]byte, f.n)...), nil
+}
+
+func (f *fillFrame) Length(protocol.Version) protocol.ByteCount { return f.n }
+
+// Cuven: buildPlan turns InitialPlan's items into payloads that each fit
+// room. A plan that does not cover the ClientHello exactly once, or does not
+// fit, is replaced by in-order packets.
+func (p *packetPacker) buildPlan(cf *wire.CryptoFrame, room protocol.ByteCount, handler ackhandler.FrameHandler, v protocol.Version) []payload {
+	data := cf.Data
+	items := p.initialPlan(len(data), int(room))
+	var out []payload
+	covered := make([]bool, len(data))
+	ok := len(items) > 0 && len(items) <= 8
+	for _, packet := range items {
+		if !ok {
+			break
+		}
+		pl := payload{keepOrder: true}
+		for _, it := range packet {
+			var f wire.Frame
+			switch it.Kind {
+			case InitialCrypto:
+				if it.Length <= 0 || it.Offset < 0 || it.Offset > len(data) || it.Length > len(data)-it.Offset {
+					ok = false
+					break
+				}
+				for i := it.Offset; i < it.Offset+it.Length; i++ {
+					if covered[i] {
+						ok = false
+					}
+					covered[i] = true
+				}
+				f = &wire.CryptoFrame{Offset: cf.Offset + protocol.ByteCount(it.Offset), Data: data[it.Offset : it.Offset+it.Length]}
+				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f, Handler: handler})
+			case InitialPing:
+				f = &wire.PingFrame{}
+				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f, Handler: emptyHandler{}})
+			case InitialPadding:
+				if it.Length <= 0 || it.Length > 1500 {
+					ok = false
+					break
+				}
+				f = &fillFrame{n: protocol.ByteCount(it.Length)}
+				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f, Handler: emptyHandler{}})
+			case InitialFill:
+				if pl.fill != nil {
+					ok = false
+					break
+				}
+				pl.fill = &fillFrame{}
+				f = pl.fill
+				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f, Handler: emptyHandler{}})
+			default:
+				ok = false
+			}
+			if f != nil {
+				pl.length += f.Length(v)
+			}
+		}
+		if pl.length > room || pl.length == 0 {
+			ok = false
+		}
+		out = append(out, pl)
+	}
+	for _, c := range covered {
+		if !c {
+			ok = false
+			break
+		}
+	}
+	if ok {
+		return out
+	}
+	// In order, each packet as full as its room allows.
+	out = nil
+	for off := 0; off < len(data); {
+		f := &wire.CryptoFrame{Offset: cf.Offset + protocol.ByteCount(off)}
+		n := min(int(f.MaxDataLen(room)), len(data)-off)
+		if n <= 0 {
+			break
+		}
+		f.Data = data[off : off+n]
+		out = append(out, payload{frames: []ackhandler.Frame{{Frame: f, Handler: handler}}, length: f.Length(v)})
+		off += n
+	}
+	return out
 }
 
 // Cuven: initialLayoutReserve is the room patch 9 keeps in an Initial packet
@@ -843,8 +1101,14 @@ func (p *packetPacker) composeNextPacket(
 	var lastDatagram *wire.DatagramFrame
 	if p.datagramQueue != nil {
 		for {
-			f := p.datagramQueue.Peek()
+			f, fromBypass := p.datagramQueue.PeekAny()
 			if f == nil {
+				break
+			}
+			// Cuven: patch 15 (agile's 3a). Stream and control frames go
+			// before bypass datagrams in a packet the window allows; the
+			// bypass datagrams leave in bypass packets meanwhile.
+			if fromBypass && p.framer.HasData() {
 				break
 			}
 			size := f.Length(v)
@@ -859,7 +1123,7 @@ func (p *packetPacker) composeNextPacket(
 			// Frames queued during 0-RTT can exceed it if the server rejected 0-RTT and reduced the limit.
 			tooLarge := size > p.maxDatagramFrameSize
 			if !tooLarge && size <= maxPayloadSize-pl.length { // DATAGRAM frame fits
-				p.datagramQueue.Pop()
+				p.datagramQueue.PopFrom(fromBypass)
 				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f})
 				pl.numDatagramFrames++
 				pl.length += size
@@ -873,7 +1137,7 @@ func (p *packetPacker) composeNextPacket(
 				// or it doesn't fit and the packet doesn't contain an ACK or any other frames.
 				// Discard this frame. There's no point in retrying this in the next packet,
 				// as it's unlikely that the available packet size will increase.
-				p.datagramQueue.Pop()
+				p.datagramQueue.PopFrom(fromBypass)
 				if p.qlogger != nil {
 					p.qlogger.RecordEvent(qlog.DatagramDropped{
 						Direction: qlog.DirectionSending,
@@ -984,6 +1248,11 @@ func (p *packetPacker) PackPTOProbePacket(
 	var padding protocol.ByteCount
 	if encLevel == protocol.EncryptionInitial {
 		padding = p.initialPaddingLen(pl.frames, size, maxPacketSize)
+		if pl.fill != nil { // Cuven: patch 9
+			pl.fill.n = padding
+			pl.length += padding
+			padding = 0
+		}
 	} else if p.handshakePolicy != nil { // Cuven: patch 13 pads Handshake probes too
 		padding = p.paddingFor(p.handshakePolicy, size, maxPacketSize, pl)
 	}

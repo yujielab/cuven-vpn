@@ -64,7 +64,7 @@ func (t Time) ToTime() time.Time {
 	if t.IsZero() {
 		return time.Time{}
 	}
-	return start.Add(time.Duration(t))
+	return toTime(t) // Cuven: patch 14
 }
 
 // Since returns the time elapsed since t. It is shorthand for Now().Sub(t).
@@ -86,5 +86,5 @@ func FromTime(t time.Time) Time {
 	if t.IsZero() {
 		return 0
 	}
-	return Time(t.Sub(start).Nanoseconds())
+	return fromTime(t) // Cuven: patch 14
 }

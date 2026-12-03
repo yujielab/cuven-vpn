@@ -406,6 +406,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				keepAlive:    quicKeepAlive,
 				sessionCache: caches.quicTLS,
 				tokenStore:   caches.tokens,
+				persona:      caches.persona,
 				client:       quicFeatures(cfg, features),
 			})
 			if err != nil {
