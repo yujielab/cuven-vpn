@@ -81,12 +81,14 @@ func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Conf
 	if err != nil {
 		return nil, err
 	}
-	return &httpsRelay{
+	r := &httpsRelay{
 		udp: udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
 		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
 		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
 		decoy:        decoy, releaseDecoy: release,
-	}, nil
+	}
+	r.tcpAdmission.exempt = cfg.Negotiation.ChainFrom.exemptBucket
+	return r, nil
 }
 
 // httpsKeyRing makes cfg.KeyRing hold the keys of an HTTPS relay: without a
