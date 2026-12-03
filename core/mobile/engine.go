@@ -52,7 +52,7 @@ var receiveSampleInterval = 5 * time.Second
 // Values of StartWireGuard's shaping parameter.
 const (
 	shapingBucket int64 = 0 // cuventransport.DefaultSizePolicy
-	shapingNeural int64 = 1 // experimental shaping.Neural with the embedded model
+	shapingNeural int64 = 1 // experimental shaping.Provable (DESIGN12 U1), the module's tables or the built-in ones
 )
 
 // Values of SetTransportPreference (传输方式).
@@ -84,12 +84,13 @@ var (
 		}
 		return t, nil
 	}
-	newNeuralPolicy = func() (cuventransport.SizePolicy, error) {
-		n, err := shaping.NewNeural()
+	// newShaperPolicy builds mode 1's policy. It returns an untyped nil on error, never a nil *Provable.
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) {
+		p, err := shaping.NewProvable()
 		if err != nil {
 			return nil, err
 		}
-		return n, nil
+		return p, nil
 	}
 )
 
@@ -185,6 +186,8 @@ type session struct {
 	// ackthin, when set, thins the device's pure TCP acknowledgments before they are encrypted (DESIGN14 P7, X8);
 	// nil sends every packet.
 	ackthin *ackthin.Thinner
+	// shaper is the provable size shaper of mode 1, for Stats; nil otherwise.
+	shaper shaperStatsSource
 }
 
 // ackThinning turns on D14-P7's ACK thinning for the WireGuard carriers of sessions started afterwards. It stays off
@@ -376,7 +379,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 	policy := packetPolicy{blockPlainDNS: highSecurity}
 	level := e.obfuscationLevel()
 	caches := cachesFor("cuven/hy2", []byte(address), []byte(serverName), pin, secretDigest(auth))
-	return e.startCarrier(carrierHY2, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	return e.startCarrier(carrierHY2, mtu, policy, nil, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		session, err := dialHY2Session(ctx, hy2.Config{
 			Address:               address,
 			Auth:                  auth,
@@ -427,8 +430,9 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 // valid for serverName.
 // highSecurity rejects plaintext DNS and drops inbound packets that belong to
 // no flow the device opened. shaping selects the envelope padding: 0 for the
-// default bucket padding, 1 for the experimental neural shaper, which fails
-// the start if its model cannot be loaded.
+// default bucket padding, 1 for the experimental provable size channel
+// (报文大小整形, DESIGN12 U1), which fails the start if even the built-in
+// tables fail their checks.
 func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKey, transportKey string, mtu int64, blockLAN, highSecurity, https3 bool, serverName, certificatePin string, shaping int64) error {
 	quiet()
 	pin, err := parseCertificatePin(certificatePin)
@@ -452,7 +456,8 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
 	e.notePriorStart(https3, caches.wg)
-	return e.startCarrier(carrier, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	shaper, _ := sizePolicy.(shaperStatsSource)
+	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
 			PrivateKey:     privateKey,
@@ -502,14 +507,15 @@ func parseCertificatePin(pin string) ([]byte, error) {
 }
 
 // selectSizePolicy maps StartWireGuard's shaping mode to a size policy. A nil
-// policy selects cuventransport.DefaultSizePolicy. The neural shaper is never
-// replaced by the default policy when it cannot be loaded.
+// policy selects cuventransport.DefaultSizePolicy. The shaper is opt-in, so it
+// is never replaced by the default policy when its tables cannot be loaded
+// (SPEC11: the connection fails instead).
 func selectSizePolicy(mode int64) (cuventransport.SizePolicy, error) {
 	switch mode {
 	case shapingBucket:
 		return nil, nil
 	case shapingNeural:
-		policy, err := newNeuralPolicy()
+		policy, err := newShaperPolicy()
 		if err != nil {
 			return nil, fmt.Errorf("experimental traffic shaper: %w", err)
 		}
@@ -523,11 +529,12 @@ func selectSizePolicy(mode int64) (cuventransport.SizePolicy, error) {
 }
 
 func (e *Engine) start(mtu int64, policy packetPolicy, open func(context.Context) (packetTunnel, io.Closer, error)) error {
-	return e.startCarrier("", mtu, policy, open)
+	return e.startCarrier("", mtu, policy, nil, open)
 }
 
-// startCarrier is start with the carrier name that Stats reports.
-func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, open func(context.Context) (packetTunnel, io.Closer, error)) error {
+// startCarrier is start with the carrier name that Stats reports and the
+// size shaper whose counters it reports (nil for none).
+func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, shaper shaperStatsSource, open func(context.Context) (packetTunnel, io.Closer, error)) error {
 	if mtu < minMTU || mtu > maxMTU {
 		return errInvalidMTU
 	}
@@ -551,7 +558,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 		e.Stop()
 		return err
 	}
-	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy}
+	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy, shaper: shaper}
 	live.attachWireStats(carrier)
 	// Burst blunting watches the inner flows of Cuven WG only; it times
 	// SYN to SYN-ACK at the strong level.

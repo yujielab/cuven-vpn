@@ -206,8 +206,9 @@ func TestModulesFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := policy.(*shaping.Neural); !ok {
-		t.Fatalf("neural shaping returned %T", policy)
+	// A v1 shaper package carries no channel tables: the provable shaper runs on the built-in ones.
+	if p, ok := policy.(*shaping.Provable); !ok || p.Stats().Module {
+		t.Fatalf("shaping mode 1 returned %T", policy)
 	}
 	if inUse, _ := shaping.ModelInUse(); !reflect.DeepEqual(inUse, builtin) {
 		t.Fatal("the shaper module is not the model in use")

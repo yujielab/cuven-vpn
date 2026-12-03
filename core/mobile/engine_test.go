@@ -241,8 +241,8 @@ func TestSelectSizePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mode 1: %v", err)
 	}
-	if _, ok := policy.(*shaping.Neural); !ok {
-		t.Fatalf("mode 1 returned %T, want *shaping.Neural", policy)
+	if _, ok := policy.(*shaping.Provable); !ok {
+		t.Fatalf("mode 1 returned %T, want *shaping.Provable", policy)
 	}
 	for _, mode := range []int64{-1, 2, 255} {
 		if policy, err := selectSizePolicy(mode); policy != nil || !errors.Is(err, errInvalidShaping) {
@@ -251,16 +251,16 @@ func TestSelectSizePolicy(t *testing.T) {
 	}
 }
 
-func TestNeuralShaperFailureIsNotSubstituted(t *testing.T) {
-	broken := errors.New("model failed validation")
+func TestShaperFailureIsNotSubstituted(t *testing.T) {
+	broken := errors.New("built-in channel tables failed their checks")
 	for name, loader := range map[string]func() (cuventransport.SizePolicy, error){
 		"error":      func() (cuventransport.SizePolicy, error) { return nil, broken },
 		"nil policy": func() (cuventransport.SizePolicy, error) { return nil, nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			restore := newNeuralPolicy
-			newNeuralPolicy = loader
-			t.Cleanup(func() { newNeuralPolicy = restore })
+			restore := newShaperPolicy
+			newShaperPolicy = loader
+			t.Cleanup(func() { newShaperPolicy = restore })
 			opened := false
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) {
 				opened = true
@@ -299,13 +299,13 @@ func TestStartWireGuardConfiguration(t *testing.T) {
 		pin                     string
 		shaping                 int64
 		wantPin                 []byte
-		wantNeural, wantInbound bool
+		wantShaper, wantInbound bool
 	}{
 		{name: "default"},
 		{name: "LAN blocked", blockLAN: true},
 		{name: "high security", high: true, wantInbound: true},
 		{name: "pinned HTTPS/3", https3: true, pin: strings.ToUpper(hex.EncodeToString(digest[:])), wantPin: digest[:]},
-		{name: "neural shaping", shaping: 1, wantNeural: true},
+		{name: "provable shaping", shaping: 1, wantShaper: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var got wg.Config
@@ -330,8 +330,22 @@ func TestStartWireGuardConfiguration(t *testing.T) {
 			if !bytes.Equal(got.CertificatePin, test.wantPin) {
 				t.Fatalf("certificate pin %x, want %x", got.CertificatePin, test.wantPin)
 			}
-			if _, neural := got.SizePolicy.(*shaping.Neural); neural != test.wantNeural || (!test.wantNeural && got.SizePolicy != nil) {
-				t.Fatalf("size policy %T, want neural %v", got.SizePolicy, test.wantNeural)
+			shaper, provable := got.SizePolicy.(*shaping.Provable)
+			if provable != test.wantShaper || (!test.wantShaper && got.SizePolicy != nil) {
+				t.Fatalf("size policy %T, want the provable shaper %v", got.SizePolicy, test.wantShaper)
+			}
+			stats := engine.Stats()
+			if test.wantShaper {
+				// The counters are the session's own shaper's.
+				shaper.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, 1452)
+				stats = engine.Stats()
+				if stats.ShaperModel != "builtin" || !strings.HasPrefix(stats.ChannelVersion, "内置 v2 · ") || len(stats.ChannelVersion) != len("内置 v2 · ")+8 ||
+					stats.ChannelDraws != int64(shaper.Stats().Draws) || stats.ChannelBudgetEmpty < 0 || stats.LengthEnvelopes != 1 || stats.LengthShown {
+					t.Fatalf("shaper stats %+v", stats)
+				}
+			} else if stats.ShaperModel != "" || stats.ChannelVersion != "" || stats.ChannelDraws != -1 || stats.ChannelLengthened != -1 ||
+				stats.ChannelBudgetEmpty != -1 || stats.LengthEnvelopes != -1 || stats.LengthWireLow != -1 || stats.LengthDefaultPadding != -1 || stats.LengthShown {
+				t.Fatalf("stats without the shaper %+v", stats)
 			}
 			live := engine.current()
 			want := packetPolicy{blockLAN: test.blockLAN, blockPlainDNS: test.high, filterInbound: test.high}

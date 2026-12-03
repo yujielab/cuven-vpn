@@ -337,3 +337,19 @@ func BenchmarkReadMemory(b *testing.B) {
 		ReadMemory()
 	}
 }
+
+func TestShaperReadingModule(t *testing.T) {
+	var reading shaperReading
+	reading.on = true
+	reading.stats.Module = true
+	reading.stats.Digest[0], reading.stats.Digest[3] = 0x29, 0x88
+	reading.stats.Draws, reading.stats.Lengthened, reading.stats.BudgetEmpty = 10, 4, 1
+	reading.stats.Meter.N, reading.stats.Meter.WireLow, reading.stats.Meter.Shown = 12000, 1.7, true
+	var stats Stats
+	reading.fill(&stats)
+	if stats.ShaperModel != "module" || stats.ChannelVersion != "模块 v2 · 29000088" || stats.ChannelDraws != 10 ||
+		stats.ChannelLengthened != 4 || stats.ChannelBudgetEmpty != 1 || stats.LengthEnvelopes != 12000 ||
+		stats.LengthWireLow != 1.7 || !stats.LengthShown {
+		t.Fatalf("stats %+v", stats)
+	}
+}

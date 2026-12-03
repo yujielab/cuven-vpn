@@ -2,12 +2,14 @@ package mobile
 
 import (
 	"crypto/tls"
+	"fmt"
 	"math"
 	"runtime/metrics"
 	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
+	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -53,6 +55,22 @@ type Stats struct {
 	// without HTTPS/3), 0 before Start.
 	ThrottleRuleAgree, ThrottleRuleDiffer int64
 	ThrottleCandidateEarlier              int64
+	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
+	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
+	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 2934ac88」 or
+	// 「模块 v2 · …」 (the first 8 hex digits of the tables' SHA-256), "" when off. The counters are upstream envelope
+	// choices that reached a table, were lengthened, or found the padding budget empty; -1 when off.
+	ShaperModel, ChannelVersion                         string
+	ChannelDraws, ChannelLengthened, ChannelBudgetEmpty int64
+	// The length-privacy meter (DESIGN12 U10, upstream envelopes): LengthEnvelopes counted (-1 when the shaper is
+	// off), the remaining uncertainty of the 12-class true length in bits as an interval, with the channel (Wire) and
+	// for default padding (Default), and padding bytes over unpadded bytes, sent and default. LengthShown is false
+	// below 10,000 envelopes; the bit values are then not for display. Floats are -1 when the shaper is off.
+	LengthEnvelopes                     int64
+	LengthWireLow, LengthWireHigh       float64
+	LengthDefaultLow, LengthDefaultHigh float64
+	LengthPadding, LengthDefaultPadding float64
+	LengthShown                         bool
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -85,6 +103,7 @@ func (e *Engine) Stats() *Stats {
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
+	wire.shaper.fill(stats)
 	return stats
 }
 
@@ -173,6 +192,37 @@ type wireTotals struct {
 	shadowAgree, shadowDiffer, shadowEarlier int64
 	// shadowSuspicions is the throttle rule's suspicion episodes, for the start prior (not in Stats).
 	shadowSuspicions int64
+	// shaper is the size shaper's reading; on is false when the shaper is off.
+	shaper shaperReading
+}
+
+// shaperStatsSource is implemented by *shaping.Provable.
+type shaperStatsSource interface{ Stats() shaping.ProvableStats }
+
+// shaperReading is a size shaper's counters at one moment.
+type shaperReading struct {
+	on    bool
+	stats shaping.ProvableStats
+}
+
+// fill writes the reading into the Stats fields of 报文大小整形.
+func (r shaperReading) fill(stats *Stats) {
+	if !r.on {
+		stats.ChannelDraws, stats.ChannelLengthened, stats.ChannelBudgetEmpty, stats.LengthEnvelopes = -1, -1, -1, -1
+		stats.LengthWireLow, stats.LengthWireHigh, stats.LengthDefaultLow, stats.LengthDefaultHigh = -1, -1, -1, -1
+		stats.LengthPadding, stats.LengthDefaultPadding = -1, -1
+		return
+	}
+	s := r.stats
+	stats.ShaperModel, stats.ChannelVersion = "builtin", fmt.Sprintf("内置 v2 · %x", s.Digest[:4])
+	if s.Module {
+		stats.ShaperModel, stats.ChannelVersion = "module", fmt.Sprintf("模块 v2 · %x", s.Digest[:4])
+	}
+	stats.ChannelDraws, stats.ChannelLengthened, stats.ChannelBudgetEmpty = clamp(s.Draws), clamp(s.Lengthened), clamp(s.BudgetEmpty)
+	m := s.Meter
+	stats.LengthEnvelopes = clamp(m.N)
+	stats.LengthWireLow, stats.LengthWireHigh, stats.LengthDefaultLow, stats.LengthDefaultHigh = m.WireLow, m.WireHigh, m.DefaultLow, m.DefaultHigh
+	stats.LengthPadding, stats.LengthDefaultPadding, stats.LengthShown = m.Padding, m.DefaultPadding, m.Shown
 }
 
 // shadowSource is implemented by *wg.Tunnel: the throttle shadow's tally.
@@ -193,6 +243,9 @@ func (s *session) wireSnapshot() wireTotals {
 		sent: -1, received: -1, srttMillis: -1, minRTTMillis: -1,
 		carrier: s.carrier, keyExchange: s.keyExchange, counters: uncounted,
 		shadowAgree: -1, shadowDiffer: -1, shadowEarlier: -1,
+	}
+	if s.shaper != nil {
+		totals.shaper = shaperReading{on: true, stats: s.shaper.Stats()}
 	}
 	if source, ok := s.tunnel.(shadowSource); ok && s.carrier == carrierHTTPS3 {
 		tally := source.ThrottleShadow()

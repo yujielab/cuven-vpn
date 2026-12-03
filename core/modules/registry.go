@@ -815,7 +815,7 @@ func (r *Registry) Rollback(id string) error {
 
 // ListEntry is one element of ModulesList's JSON array:
 //
-//	{"id":"shaper","title":"神经网络流量整形模型","kind":"model","group":"智能模块","notes":"…",
+//	{"id":"shaper","title":"报文大小整形表","kind":"model","group":"智能模块","notes":"…",
 //	 "builtinVersion":1,"activeVersion":2,"stagedVersions":[3],"status":"active","notice":""}
 //
 // builtinVersion is the module's own built-in version. activeVersion is the version in use (the built-in one when
@@ -889,7 +889,7 @@ func (r *Registry) List() []ListEntry {
 }
 
 // Event is one element of ModulesHistory's JSON array, newest first:
-// {"id":"shaper","title":"神经网络流量整形模型","from":1,"to":2,"kind":"activated","at":"2026-12-02T12:48:00Z"}.
+// {"id":"shaper","title":"报文大小整形表","from":1,"to":2,"kind":"activated","at":"2026-12-02T12:48:00Z"}.
 // kind is "staged", "activated", "rolledBack", "refused" or "fallback"; from is the version in use before the
 // event and to the version concerned (for a fallback, the built-in version).
 type Event struct {
