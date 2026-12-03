@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The app's root. It owns the navigation chrome, keeps the controller in step with iOS (the
 /// lifecycle the former single-screen app had), and hosts what every destination shares: the
-/// scanner sheet, 主屏幕's server sheet, the 外观 setting and the privacy cover. Three pages
+/// scanner sheet, 主屏幕's server sheet and the 外观 setting (the privacy cover is a window of its
+/// own, `PrivacyCoverWindows`). Three pages
 /// (SPEC11 §1): 主屏幕, 诊断与安全 and 设置; the app opens on 主屏幕. The always-on disconnect confirmation
 /// is anchored to the connect control that asks for it (GUIDELINES-UI §6.3).
 ///
@@ -61,6 +62,7 @@ private struct ShellRoot: View {
                     .sheet(item: $router.scanRole) { role in
                         scanner(role)
                     }
+                    .cuvenRedactionScope()
             }
             // The cleaned capture opens over any tab (DESIGN6-capture §11.5).
             .sheet(isPresented: Binding(
@@ -76,6 +78,7 @@ private struct ShellRoot: View {
                         .environmentObject(vpn)
                         .tint(PageColor.accent)
                         .cuvenAppearance()
+                        .cuvenRedactionScope()
                 }
             }
             .task {
@@ -104,8 +107,8 @@ private struct ShellRoot: View {
                 }
             }
             .cuvenAppearance()
-            // Outermost, after every animation, so the app switcher never sees a half-faded cover.
-            .cuvenPrivacyCover()
+            // 「仍然显示」 while the screen is recorded or mirrored (DESIGN13 H3); each sheet has its own.
+            .cuvenRedactionScope()
             // One accent on all three pages (VISUAL11 C6).
             .tint(PageColor.accent)
             .environmentObject(vpn)
@@ -133,6 +136,7 @@ private struct ShellRoot: View {
         .environment(router)
         .tint(PageColor.accent)
         .cuvenAppearance()
+        .cuvenRedactionScope()
     }
 
     // MARK: Shell

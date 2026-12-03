@@ -11,7 +11,7 @@ final class StatsReadOutcomeTests: XCTestCase {
         let facts = TunnelStatsFacts(
             session: session, phase: .connected, phaseSeconds: 5, connectedSeconds: 5, transport: .cuvenWG,
             reconnects: 0, transportSwitches: 0, alwaysOn: false, includeAllNetworks: true,
-            systemServices: true, blockLAN: true, strictInbound: false, dnsOverHTTPS: true,
+            systemServices: true, blockLAN: true, strictInbound: false, dnsPath: .osDoH,
             requirePostQuantum: false, ipv4Tunneled: true, ipv6Tunneled: true
         )
         var s = TunnelStatsSnapshot.make(facts: facts, retired: CoreTotals(), live: nil, uptimeMillis: t)
