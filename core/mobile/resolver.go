@@ -114,10 +114,10 @@ type spreadPreset struct {
 
 // dohBudget is the answer bytes in flight across all of a resolver's DoH clients: a session holds at most half, and
 // 分散解析's presets together at most half, so the profile's provider always keeps half. With it the resolver's
-// steady memory is about 0.39 MiB (0.75 MiB with three presets) and its bounded peak about 1.52 MiB (1.88 MiB), the
-// device queue and the TCP terminator at 0.25 MiB each included. The peak counts against REGISTRY's 8.0 MiB peak
-// line, not the 2.0 MiB DESIGN13 steady line: DESIGN13's parts summed at their bounds come to about 2.5-2.85 MiB,
-// above 2.0 (handoff/dns.md §5).
+// steady memory is at most 0.53 MiB (1.00 MiB with three presets) and its bounded peak at most 1.62 MiB (2.10 MiB),
+// worst of several runs, the device queue and the TCP terminator at 0.25 MiB each included. The peak counts against
+// REGISTRY's 8.0 MiB peak line, not the 2.0 MiB DESIGN13 steady line: DESIGN13's parts summed at their bounds come to
+// about 2.6-3.1 MiB, above 2.0 (handoff/dns.md §5).
 const dohBudget = 512 << 10
 
 var (
