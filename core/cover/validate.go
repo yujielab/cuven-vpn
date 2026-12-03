@@ -75,7 +75,7 @@ func (m *Machine) Validate() error {
 		if bins < 2 || bins > MaxGapBins || len(g.Gap) != bins {
 			return fail("gap filler %d bins", i)
 		}
-		if g.Base < 100*time.Microsecond || g.Base > 100*time.Millisecond ||
+		if g.Base < MinWakeGap || g.Base > 100*time.Millisecond ||
 			g.Base<<(bins-1) > MaxOffset { // The largest finite deadline is below Base·2^(bins-1).
 			return fail("gap filler %d base %v", i, g.Base)
 		}
@@ -86,6 +86,10 @@ func (m *Machine) Validate() error {
 			}
 			if finite == 0 {
 				return fail("gap filler %d has an empty histogram", i)
+			}
+			if h[bins-1] == 0 {
+				// Without infinity tokens the filler never goes idle.
+				return fail("gap filler %d never goes idle", i)
 			}
 		}
 	}

@@ -25,6 +25,11 @@ type Inputs struct {
 // inside time.Duration.
 const valueLimit = 1 << 61
 
+// MinWakeGap is the shortest time between two timer wakes of one runtime, whatever wakes it (machine timers, gap
+// fillers, any number of machines): the machines wake the engine at most 1000 times a second. A timer event
+// sooner after the last one runs nothing; Deadline never reports a time before lastWake + MinWakeGap.
+const MinWakeGap = time.Millisecond
+
 // MinTimer is the shortest machine timer: a machine cannot wake the engine more than 20 times a second by its timer.
 const MinTimer = 50 * time.Millisecond
 
@@ -48,7 +53,8 @@ type Runtime struct {
 	offsets []time.Duration
 	classes []Class
 	request Request
-	emitted int // Dummies scheduled for the event being dispatched, at most MaxEmit.
+	lastWake int64 // Tick of the last timer event that ran machines; 0 before the first.
+	emitted int    // Dummies scheduled for the event being dispatched, at most MaxEmit.
 	work    int // Draws made for the event being dispatched, at most MaxWork.
 }
 
@@ -168,6 +174,9 @@ func (rt *Runtime) Deadline(p Profile) (time.Time, bool) {
 	if next == 0 {
 		return time.Time{}, false
 	}
+	if rt.lastWake != 0 {
+		next = max(next, rt.lastWake+int64(MinWakeGap))
+	}
 	return rt.at(next), true
 }
 
@@ -177,6 +186,9 @@ func (rt *Runtime) Deadline(p Profile) (time.Time, bool) {
 func (rt *Runtime) Dispatch(ev EventKind, p Profile, now time.Time, inputs Inputs, push func(Event)) (woke bool) {
 	t := rt.tick(now)
 	rt.emitted, rt.work = 0, 0
+	if ev == EvTimer && rt.lastWake != 0 && t < rt.lastWake+int64(MinWakeGap) {
+		return false
+	}
 	for i := range rt.inst {
 		in := &rt.inst[i]
 		if !in.enabled(p) {
@@ -193,6 +205,7 @@ func (rt *Runtime) Dispatch(ev EventKind, p Profile, now time.Time, inputs Input
 			if !due {
 				continue
 			}
+			rt.lastWake = t
 			if in.timer != 0 && in.timer <= t {
 				in.timer = 0
 			}

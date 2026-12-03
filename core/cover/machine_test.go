@@ -675,3 +675,56 @@ func TestHostileSetIsBounded(t *testing.T) {
 		t.Fatalf("%d events, %d draws for one event", n, rt.work)
 	}
 }
+
+// TestHostileWakesAreBounded: eight machines, each with two gap fillers at the shortest base, fillers that fire
+// on every timer and re-arm on every dummy, and a timer at its floor, drive the engine's loop for one simulated
+// second: the machines wake it at most once per MinWakeGap.
+func TestHostileWakesAreBounded(t *testing.T) {
+	filler := GapFiller{Base: MinWakeGap, Burst: []uint8{255, 1}, Gap: []uint8{255, 1}}
+	set := &Set{Side: SideClient}
+	for i := range MaxSetMachines {
+		set.Machines = append(set.Machines, Machine{Name: fmt.Sprintf("waker-%d", i), Side: SideClient,
+			Profiles: 1, States: 1, Consts: [][]int64{{}, {}, {}}, GapFillers: []GapFiller{filler, filler},
+			Handlers: []Handler{
+				{Event: EvRealSent, States: 1, Ops: []Op{{Code: OpGapReal, Kind: 0}, {Code: OpGapReal, Kind: 1}, {Code: OpTimer, A: Imm(1)}}},
+				{Event: EvTimer, States: 1, Ops: []Op{
+					{Code: OpGapFire, Kind: 0, A: Imm(0)}, {Code: OpGapFire, Kind: 1, A: Imm(0)},
+					{Code: OpGapReal, Kind: 0}, {Code: OpGapReal, Kind: 1}, {Code: OpTimer, A: Imm(1)},
+				}},
+			}})
+	}
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(set, SeededRand(9), machineEpoch, nil)
+	now := machineEpoch
+	rt.Dispatch(EvRealSent, ProfileBalanced, now, Inputs{}, func(Event) {})
+	wakes := 0
+	for {
+		d, ok := rt.Deadline(ProfileBalanced)
+		if !ok || d.Sub(machineEpoch) > time.Second {
+			break
+		}
+		if !d.After(now) && wakes > 0 {
+			t.Fatalf("deadline %v not after the last wake %v", d.Sub(machineEpoch), now.Sub(machineEpoch))
+		}
+		now = d
+		rt.Dispatch(EvTimer, ProfileBalanced, now, Inputs{}, func(Event) {})
+		wakes++
+	}
+	if wakes == 0 || wakes > int(time.Second/MinWakeGap) {
+		t.Fatalf("%d wakes in one second", wakes)
+	}
+	t.Logf("%d wakes in one second", wakes)
+	// The floors themselves.
+	bad := Machine{Name: "fast-filler", Side: SideClient, Profiles: 1, States: 1, Consts: [][]int64{{}, {}, {}},
+		GapFillers: []GapFiller{{Base: 100 * time.Microsecond, Burst: []uint8{1, 1}, Gap: []uint8{1, 1}}},
+		Handlers:   []Handler{{Event: EvRealSent, States: 1, Ops: []Op{{Code: OpGapReal}}}}}
+	if bad.Validate() == nil {
+		t.Fatal("gap filler below MinWakeGap accepted")
+	}
+	bad.GapFillers = []GapFiller{{Base: time.Millisecond, Burst: []uint8{1, 0}, Gap: []uint8{1, 1}}}
+	if bad.Validate() == nil {
+		t.Fatal("gap filler that never goes idle accepted")
+	}
+}
