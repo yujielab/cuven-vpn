@@ -286,6 +286,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
         // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
+        // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
+        session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -446,6 +448,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         session.engine = engine
+        if StartPipeline.preinstalls(enabled: session.earlySettingsEnabled, routesInstalled: session.routesInstalled,
+                                     hasAlternate: session.alternate != nil, adaptive: session.adaptive,
+                                     state: session.earlySettings) {
+            preinstallSettings(session)
+        }
         if session.hasStartupFallback || (!session.routesInstalled && session.nextEndpoint < session.endpoints.count) {
             let deadline = DispatchWorkItem { [weak self, weak session, weak engine] in
                 guard let self, let session, let engine, self.session === session, session.engine === engine else {
@@ -528,9 +535,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if session.adaptive {
                     self.selector.record(success: true, for: connection.profile.transport)
                 }
-                if session.appliedSettings.isCurrent(for: connection.profile.transport) {
-                    self.activate(session, engine: engine)
-                } else {
+                switch StartPipeline.next(early: session.earlySettings,
+                                          settingsCurrent: session.appliedSettings.isCurrent(for: connection.profile.transport)) {
+                case .wait:
+                    // The settings installed while it dialed finish it (preinstallSettings).
+                    session.awaitingSettings = engine
+                case .activate:
+                    self.settingsReady(session, engine: engine)
+                case .install:
                     self.applyNetworkSettings(session, engine: engine)
                 }
             }
@@ -561,12 +573,52 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
                 session.installedDNS = dns.path
-                if !session.routesInstalled {
-                    session.routesInstalled = true
-                    self.startPathMonitor(session)
-                    self.startBypassReader(session)
+                self.settingsReady(session, engine: engine)
+            }
+        }
+    }
+
+    /// The settings for `engine`'s connection are installed: the routes count from now on (so a
+    /// later failure keeps them and retries), then the connection is finished.
+    private func settingsReady(_ session: Session, engine: MobileEngine) {
+        if !session.routesInstalled {
+            session.routesInstalled = true
+            startPathMonitor(session)
+            startBypassReader(session)
+        }
+        activate(session, engine: engine)
+    }
+
+    /// 提前安装隧道设置 (REL-5): hands the first connection's settings to the system while the
+    /// carrier dials. From the install on, the device's traffic is routed into the tunnel and waits
+    /// there (nothing reads it until the connection is up), so nothing leaves outside it. The routes
+    /// do not count as installed until a connection comes up: a first attempt that fails ends the
+    /// start exactly as today, and iOS removes the settings with it.
+    private func preinstallSettings(_ session: Session) {
+        session.earlySettings = .pending
+        let transport = session.current.profile.transport
+        let dns = session.dnsChoice
+        let settings = Self.networkSettings(for: session.current.plan, dns: dns)
+        let apply = session.appliedSettings.begin()
+        setTunnelNetworkSettings(settings) { error in
+            self.state.async {
+                guard self.session === session else { return }
+                let waiting = session.awaitingSettings
+                session.awaitingSettings = nil
+                guard error == nil else {
+                    session.earlySettings = .failed
+                    // The connection that came up meanwhile installs its own, as today.
+                    if let engine = waiting, session.engine === engine {
+                        self.applyNetworkSettings(session, engine: engine)
+                    }
+                    return
                 }
-                self.activate(session, engine: engine)
+                session.appliedSettings.succeeded(apply, transport: transport)
+                session.installedDNS = dns.path
+                session.earlySettings = .done
+                if let engine = waiting, session.engine === engine {
+                    self.settingsReady(session, engine: engine)
+                }
             }
         }
     }
@@ -1180,6 +1232,11 @@ private final class Session {
     var tunnelCC: Int64 = 0
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
     var dialFirst = false
+    /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
+    var earlySettingsEnabled = false
+    var earlySettings = StartPipeline.EarlySettings.off
+    /// A connection that came up while the early install was pending; it finishes on the answer.
+    var awaitingSettings: MobileEngine?
     var current: ConnectionProfile {
         didSet { publishStats() }
     }

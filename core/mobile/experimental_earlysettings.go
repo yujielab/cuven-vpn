@@ -1,0 +1,30 @@
+package mobile
+
+// 提前安装隧道设置 (DESIGN19 REL-5): the extension installs the tunnel's routes and DNS while the carrier dials,
+// instead of after the dial returns. Only for a configuration with one fixed server profile (no automatic fallback,
+// no smart pair), only on a session's first attempt, after the server name is resolved. Traffic is held inside the
+// tunnel from the install on, so nothing leaves outside it; a first attempt that fails ends the start exactly as
+// today. The extension reads the switch from ExperimentalSet's result.
+
+const experimentEarlySettings = "early-settings"
+
+// earlySettingsInExtension: the provider honours the switch (ios/Tunnel/PacketTunnelProvider.swift).
+var earlySettingsInExtension = true
+
+func init() {
+	registerExperiment(experiment{
+		ID:     experimentEarlySettings,
+		Title:  "提前安装隧道设置",
+		Detail: "拨号的同时安装路由和 DNS，连接可能更快建立",
+		Info: "连接时，在连上服务器之前就安装隧道的路由和 DNS，省去连上后再安装的等待。从安装起，流量就留在隧道里等待，" +
+			"不会从隧道外发出；首次连接失败时和现在一样结束。只用于单一服务器的配置（没有自动切换、不是智能模式的配对）。" +
+			"只在实验室测过，尚未经过实地测试。下次连接时生效。",
+		Memory:     "不保留任何数据。",
+		Section:    experimentSectionConnection,
+		Requires:   []string{},
+		RelayBit:   experimentNoRelayBit,
+		Comparable: true,
+		order:      80,
+		engine:     &earlySettingsInExtension,
+	})
+}

@@ -75,6 +75,8 @@ enum ExperimentalStart {
 
     /// 连接前先确认目标 (core/mobile/experimental_dialfirst.go).
     static let dialFirst = "dial-first"
+    /// 提前安装隧道设置 (core/mobile/experimental_earlysettings.go).
+    static let earlySettings = "early-settings"
 
     /// Whether `on`, the ids `ExperimentalSet` returned, names `id`.
     static func isOn(_ id: String, in on: String) -> Bool {

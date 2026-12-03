@@ -497,6 +497,10 @@ XCTMain([
         ("testHysteria2AndUnknownTransports", KeyExchangeRowsTests.testHysteria2AndUnknownTransports),
     ]),
     testCase([
+        ("testPreinstallsOnlyOnAFixedProfilesFirstAttempt", StartPipelineTests.testPreinstallsOnlyOnAFixedProfilesFirstAttempt),
+        ("testAConnectionWaitsForAPendingInstall", StartPipelineTests.testAConnectionWaitsForAPendingInstall),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),
