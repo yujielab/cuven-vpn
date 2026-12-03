@@ -243,11 +243,19 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 
 - Go API: `wg.Config.AddressRace bool` (实验性, off by default). With it, a relay with several addresses (a host name
   with A and AAAA records) is raced RFC 8305 style: the address last used first, then families interleaved, the next
-  one 250 ms later or at once when one fails; the first authorized carrier wins and the rest are cancelled or closed.
-  Client only, nothing on the wire changes. Without it the addresses are tried one after another, as before.
+  one 250 ms later or at once when one fails. Only phase 1 (the TCP/TLS and QUIC handshakes) is raced; the first
+  pending carrier wins, the others are cancelled or abandoned before they send a request, and only the winner is
+  authorized. A loser therefore never reaches the relay's lease registry, whose takeover would end the winner 2 s
+  later (R5). A failure in phase 2, a rejection included (a stale address now serving another site), is that
+  address's alone: the race runs again over the addresses left. Client only, nothing on the wire changes. Without
+  it the addresses are tried one after another, as before.
 - Lab (`TestAddressRaceDeadAddress`, fake carriers): first address dead → connected in ≈ 250 ms with the race; the
   sequential order was still waiting for the dead address when the test's 3 s limit ended it. Healthy relay → same
   time as before (under 1 ms with fake carriers), second address never dialled.
+  `TestIntegrationAddressRaceOneSession` (real relay at 127.0.0.1 and 127.0.0.2, HTTPS/3, 200 ms and 100 ms one
+  way): no reconnect after 5 s and one session on the relay; the previous full-connect race failed it with one
+  forced reconnect. `TestAddressRaceRejectionFallsThrough`: a fast rejecting address does not stop a slower correct
+  one, and the correct address is authorized once.
 - Before listing: DESIGN19 §5's device gate (20 cold starts per network type, wake-to-first-byte). No claim before.
 
 ## Relay amnesia — DESIGN19 PRIV-2

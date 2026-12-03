@@ -3,13 +3,16 @@ package wg
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
@@ -32,7 +35,7 @@ type closeCounter struct {
 func (c *closeCounter) Close() error { c.closed.Add(1); return nil }
 
 // TestRaceAddresses: the next address starts after the delay or at once on a failure; the first success wins and
-// a late second success is closed; a rejection ends the race.
+// a late second success is discarded; a rejection is that address's failure only.
 func TestRaceAddresses(t *testing.T) {
 	a, b, c := netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("192.0.2.2:443"),
 		netip.MustParseAddrPort("192.0.2.3:443")
@@ -69,7 +72,7 @@ func TestRaceAddresses(t *testing.T) {
 				conns = append(conns, cc)
 				mu.Unlock()
 				return &activeCarrier{conn: cc}, nil
-			})
+			}, func(ac *activeCarrier) { _ = ac.conn.Close() })
 		// Late finishers (cancelled ones sleep out their plan) report within this.
 		time.Sleep(400 * time.Millisecond)
 		mu.Lock()
@@ -105,10 +108,15 @@ func TestRaceAddresses(t *testing.T) {
 	if closed != 1 {
 		t.Fatalf("%d carriers closed, want the loser only", closed)
 	}
-	// A rejection ends the race.
-	_, _, err, _, _ = run(map[netip.AddrPort]plan{a: {after: 5 * time.Millisecond, err: ErrRelayRejected}, b: dead, c: dead}, time.Second)
+	// R5's probe: a stale address that rejects quickly does not cancel a correct, slower one.
+	_, ep, err, _, _ = run(map[netip.AddrPort]plan{a: {after: 300 * time.Millisecond}, b: {after: 50 * time.Millisecond, err: ErrRelayRejected}, c: dead}, 10*time.Millisecond)
+	if err != nil || ep != a {
+		t.Fatalf("fast rejection, slow success: %v %v", ep, err)
+	}
+	// Only when every address failed is the rejection returned.
+	_, _, err, _, _ = run(map[netip.AddrPort]plan{a: {after: 5 * time.Millisecond, err: ErrRelayRejected}, b: {err: errors.New("y")}, c: {err: ErrRelayRejected}}, 10*time.Millisecond)
 	if !errors.Is(err, ErrRelayRejected) {
-		t.Fatalf("rejection: %v", err)
+		t.Fatalf("all failed: %v", err)
 	}
 	// Every address fails: the last error.
 	_, _, err, _, _ = run(map[netip.AddrPort]plan{a: {err: errors.New("x")}, b: {err: errors.New("y")}, c: {err: errors.New("z")}}, 10*time.Millisecond)
@@ -173,4 +181,101 @@ func TestAddressRaceDeadAddress(t *testing.T) {
 		t.Fatalf("race, healthy: %v to %v, dead dialed %d times, %v", healthy, endpoint, deadDials, err)
 	}
 	t.Logf("race, healthy relay: connected in %v without dialing the second address", healthy)
+}
+
+// TestIntegrationAddressRaceOneSession is R5's check of REL-A against a real relay reachable at two addresses (a
+// host name with two A records), over HTTPS/3. The first address is slower (200 ms one way), the second faster
+// (100 ms) and started addressRaceDelay later: the first finishes its handshake first, but its authorization would
+// reach the relay after the second's. Only phase 1 is raced, so only one carrier is ever authorized: the tunnel stays
+// up for more than 2·takeoverDelay (2 s) without a reconnect, and the relay holds one session.
+func TestIntegrationAddressRaceOneSession(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{MaxPeers: 2}, cuventransport.HTTPS3Options{})
+	port := env.endpoint.Port()
+	second, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: int(port)})
+	if err != nil {
+		t.Skipf("no second loopback address: %v", err)
+	}
+	fast := itestForward(t, second, env.quic.relay.AddrPort())
+	env.quic.delay.Store(int64(200 * time.Millisecond))
+	fast.delay.Store(int64(100 * time.Millisecond))
+
+	restore := lookupNetIP
+	lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}, nil
+	}
+	t.Cleanup(func() { lookupNetIP = restore })
+
+	cfg := env.cfg
+	cfg.Endpoint = net.JoinHostPort("relay.test", strconv.Itoa(int(port)))
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.AddressRace = true
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	// Past the takeover a late second authorization would have caused.
+	time.Sleep(5 * time.Second)
+	itestOpenUntilEnd(t, client)
+	if counters := client.Counters(); counters.CarrierReconnects != 0 {
+		t.Fatalf("%d carrier reconnects, want 0 (counters %+v)", counters.CarrierReconnects, counters)
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	// MaxPeers 2: one more session fits only if the tunnel holds one.
+	if !env.hasFreeSlot(ctx)() {
+		t.Fatal("the relay holds two sessions: a racing loser was authorized")
+	}
+}
+
+// countingPending counts phase 2 attempts per address.
+type countingPending struct {
+	pendingCarrier
+	authorized *atomic.Int32
+}
+
+func (p countingPending) authorize(ctx context.Context) (carrierConn, *cuventransport.Codec, error) {
+	p.authorized.Add(1)
+	return p.pendingCarrier.authorize(ctx)
+}
+
+// TestAddressRaceRejectionFallsThrough is R5's probe on the real manager: a stale address that wins phase 1 quickly
+// but is rejected in phase 2 (another site's 404) does not end the race; the correct, slower address connects. A
+// racing loser is never authorized: each address sees at most one phase 2.
+func TestAddressRaceRejectionFallsThrough(t *testing.T) {
+	stale, live := netip.MustParseAddrPort("192.0.2.9:443"), netip.MustParseAddrPort("127.0.0.1:443")
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, failoverHealth())
+	m.endpoints = []netip.AddrPort{live, stale}
+	m.endpoint = live
+	m.addressRace = true
+	authorized := map[netip.AddrPort]*atomic.Int32{stale: {}, live: {}}
+	wrap := func(kind Carrier, inner func(context.Context, netip.AddrPort, netpath.Hint) (pendingCarrier, error)) func(context.Context, netip.AddrPort, netpath.Hint) (pendingCarrier, error) {
+		return func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
+			if endpoint == stale {
+				return countingPending{failoverPending{carrier: newFailoverCarrier(t, kind, cuventransport.RelayFeatures{}), reject: true}, authorized[stale]}, nil
+			}
+			select {
+			case <-time.After(addressRaceDelay + 300*time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			pending, err := inner(ctx, endpoint, hint)
+			if err != nil {
+				return nil, err
+			}
+			return countingPending{pending, authorized[live]}, nil
+		}
+	}
+	m.dial.quic, m.dial.tcp = wrap(CarrierHTTPS3, m.dial.quic), wrap(CarrierTCP, m.dial.tcp)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ac, err := m.connectAny(ctx, netpath.Hint{}, false)
+	if err != nil || ac == nil || m.endpoint != live {
+		t.Fatalf("connected to %v: %v", m.endpoint, err)
+	}
+	if n := authorized[live].Load(); n != 1 {
+		t.Fatalf("the live address was authorized %d times, want 1", n)
+	}
+	if n := authorized[stale].Load(); n < 1 || n > 2 {
+		t.Fatalf("the stale address saw %d phase 2 attempts, want 1 or 2 (one per carrier)", n)
+	}
 }
