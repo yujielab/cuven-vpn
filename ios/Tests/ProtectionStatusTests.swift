@@ -136,6 +136,27 @@ final class ProtectionStatusTests: XCTestCase {
             .detail, "明文 DNS 经隧道发往所选服务，由服务器转发")
     }
 
+    /// 设置's DNS row says what 监控 says: with the 例外网络 resolver installed DNS is plain, in 智能模式
+    /// too, so the row never claims HTTPS then (D13-TRUTH).
+    func testSettingsDNSRowFollowsTheInstalledResolver() throws {
+        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let exempted = DNSCopy.rowDescription(
+            strict: true, exemptionResolver: ExemptionGate.installsResolver(enabled: true, profile: smart))
+        XCTAssertFalse(exempted.contains("HTTPS"), exempted)
+        XCTAssertTrue(exempted.contains("明文"), exempted)
+        XCTAssertEqual(ConfiguredProtection(smart, exemptionsEnabled: true).dnsPath, .corePlain)
+        // Without the layer the strict modes do use HTTPS, and the row says so.
+        XCTAssertTrue(DNSCopy.rowDescription(
+            strict: true, exemptionResolver: ExemptionGate.installsResolver(enabled: false, profile: smart)).contains("HTTPS"))
+        let high = try VPNProfile(host: "203.0.113.2", highSecurity: true)
+        XCTAssertTrue(DNSCopy.rowDescription(
+            strict: true, exemptionResolver: ExemptionGate.installsResolver(enabled: true, profile: high)).contains("HTTPS"))
+        let standard = try VPNProfile(host: "203.0.113.2")
+        XCTAssertFalse(DNSCopy.rowDescription(
+            strict: false, exemptionResolver: ExemptionGate.installsResolver(enabled: true, profile: standard))
+            .contains("HTTPS"))
+    }
+
     /// `ExemptionGate.installsResolver` has makeBypass's conditions, and the preview's DNS path is
     /// the one `TunnelDNSChoice` reports for the same start.
     func testInstallsResolverMirrorsTheExtension() throws {
