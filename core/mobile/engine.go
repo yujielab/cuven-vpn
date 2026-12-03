@@ -475,6 +475,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
+	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
 	applyShaperCost(sizePolicy)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
@@ -491,6 +492,8 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			Hint:           currentHint(),
 			SessionCaches:  caches.wg,
 			Obfuscation:    level,
+			TunnelCC:       tunnelCC,
+			CCChooser:      ccChooser,
 		}, int(mtu))
 		return stack, nil, err
 	})

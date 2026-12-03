@@ -215,3 +215,54 @@ func TestSetTunnelCC(t *testing.T) {
 		t.Fatalf("before the relay answered: %q", got)
 	}
 }
+
+// StartWireGuard hands the choice to wg: fixed controllers as chosen, 自动 as a chooser over this engine's rule, and in
+// 高安全模式 always NewReno without a chooser (wg sends what the config says).
+func TestTunnelCCConfig(t *testing.T) {
+	resetNetworkIdentity(t)
+	for _, test := range []struct {
+		mode        int64
+		high        bool
+		want        wg.TunnelCC
+		wantChooser bool
+	}{
+		{mode: tunnelCCNewReno, want: wg.TunnelCCNewReno},
+		{mode: tunnelCCBreaker, want: wg.TunnelCCBreaker},
+		{mode: tunnelCCBBR3, want: wg.TunnelCCBBR3},
+		{mode: tunnelCCAuto, want: wg.TunnelCCAuto, wantChooser: true},
+		{mode: tunnelCCBreaker, high: true, want: wg.TunnelCCNewReno},
+		{mode: tunnelCCBBR3, high: true, want: wg.TunnelCCNewReno},
+		{mode: tunnelCCAuto, high: true, want: wg.TunnelCCNewReno},
+	} {
+		var got wg.Config
+		hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+			got = cfg
+			return &recordingTunnel{}, nil
+		})
+		engine := NewEngine()
+		if err := engine.SetTunnelCC(test.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, test.high, true, "", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		if got.TunnelCC != test.want || (got.CCChooser != nil) != test.wantChooser {
+			t.Errorf("mode %d, 高安全 %v: TunnelCC %d, chooser %v", test.mode, test.high, got.TunnelCC, got.CCChooser != nil)
+		}
+		if test.wantChooser {
+			if c := got.CCChooser(); c != wg.TunnelCCNewReno {
+				t.Errorf("自动 before any window chose %d", c)
+			}
+			// 自动's rule on this network turns the chooser to L.
+			at := time.Unix(1_800_000_000, 0)
+			for range 2 {
+				at = at.Add(10 * time.Second)
+				engine.auto.observe(currentNetwork(), ccTestWindow(30, 150*time.Millisecond, false), at)
+			}
+			if c := got.CCChooser(); c != wg.TunnelCC(ccLossyLong) {
+				t.Errorf("自动 on a lossy, long path chose %d", c)
+			}
+		}
+		engine.Stop()
+	}
+}

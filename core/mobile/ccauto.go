@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/pathclass"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // 自动 (DESIGN17 E5): the tunnel's congestion controller chosen per connection from measured path conditions. It is a
@@ -39,8 +40,8 @@ var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 o
 
 // SetTunnelCC chooses 隧道拥塞控制 (实验性功能 slot 15, DESIGN17 E7) for the next start: 0 NewReno (the default), 1
 // 断路器, 2 BBRv3, 3 自动. It applies to the HTTPS/3 carrier only: upload through the connection's own controller,
-// download by asking the relay in the NEG bits, which it may not grant. It returns an error for other values and once
-// the engine has started.
+// download by asking the relay in the NEG bits, which it may not grant. 高安全模式 (StartWireGuard's highSecurity) always
+// runs NewReno and asks for nothing. It returns an error for other values and once the engine has started.
 func (e *Engine) SetTunnelCC(mode int64) error {
 	quiet()
 	if mode < tunnelCCNewReno || mode > tunnelCCAuto {
@@ -60,6 +61,20 @@ func (e *Engine) tunnelCCMode() int64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.tunnelCC
+}
+
+// tunnelCCConfig is what StartWireGuard puts in wg.Config: the chosen controller and, for 自动, the chooser the
+// tunnel asks at each HTTPS/3 carrier connection. 高安全模式 never changes controller (DESIGN17 E4): NewReno and no
+// chooser, whatever was chosen, because wg sends what the config says.
+func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
+	mode := e.tunnelCCMode()
+	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
+		return wg.TunnelCCNewReno, nil
+	}
+	if mode != tunnelCCAuto {
+		return wg.TunnelCC(mode), nil
+	}
+	return wg.TunnelCCAuto, func() wg.TunnelCC { return wg.TunnelCC(e.auto.choice(currentNetwork())) }
 }
 
 // ccNames are the Stats names of the controllers.

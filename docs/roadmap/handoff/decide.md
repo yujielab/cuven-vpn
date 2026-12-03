@@ -152,9 +152,12 @@ index entry keeps its signed title until the v2 publication.
 | `TunnelCCAutoSwitches` | 自动's changes this connection; -1 unless 自动 is chosen |
 | `TunnelCCFallbacks` | connections that fell back to NewReno after a controller broke an invariant; -1 unknown, 0 before start |
 
-**Status.** The API, the Stats fields and the 自动 rule are in. Nothing moves a controller yet. Three pieces are missing:
-hs's wg option (`wg.Config` gets the mode, `wg/https3.go` sets the NEG bits and calls patch 19), the tunnel's `TunnelCC()`
-report, and agile's window accessor for 自动. Until they land, the fields read `""`/-1 and 自动 stays NewReno.
+**高安全模式.** `StartWireGuard(highSecurity: true)` always runs NewReno and asks the relay for nothing, whatever
+`SetTunnelCC` chose; the picker may show the row locked there.
+
+**Status.** The API, the Stats fields and the 自动 rule are in, and `StartWireGuard` puts the choice in
+`wg.Config.TunnelCC`/`CCChooser` (wire's interface): the NEG bits now ask the relay for the downlink controller. Still missing: hs's upload side (patch 19,
+`SetUplinkCC`), the tunnel's `TunnelCC()` report, and agile's window accessor that feeds 自动. Until they land, the fields read `""`/-1 and 自动 stays NewReno.
 
 **自动 rule.** Fixed, per network (salted gateway digest), memory only:
 - Policer signal → NewReno at once.
