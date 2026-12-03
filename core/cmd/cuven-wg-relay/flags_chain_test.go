@@ -53,4 +53,23 @@ func TestChainFlags(t *testing.T) {
 			t.Fatalf("%v accepted", args)
 		}
 	}
+	// Relay B's allowance for its upstream relays.
+	fromFile := filepath.Join(t.TempDir(), "from")
+	if err := os.WriteFile(fromFile, []byte("# A\n"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err = apply(true, "-https3", "-chain-from-key", fromFile, "-chain-from", "192.0.2.9")
+	if err != nil || len(n.ChainFrom.Keys) != 1 || len(n.ChainFrom.Addrs) != 1 || n.Offer != 0 {
+		t.Fatalf("allowance %+v, %v", n.ChainFrom, err)
+	}
+	for _, args := range [][]string{
+		{"-https3", "-chain-from", "192.0.2.9"},
+		{"-chain-from-key", fromFile},
+		{"-https3", "-chain-from-key", fromFile, "-chain-from", "relay.example"},
+		{"-https3", "-chain-from-key", keyFile + ".missing"},
+	} {
+		if _, err := apply(args[0] == "-https3", args...); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
+	}
 }

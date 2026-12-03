@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"crypto/hmac"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -83,6 +84,37 @@ type Negotiation struct {
 	// failed dial or a closed connection ends the session: nothing reaches
 	// any other upstream.
 	Upstream func(ctx context.Context) (io.ReadWriteCloser, error)
+	// ChainFrom is relay B's allowance for the relays that chain to it (DESIGN15 I13): an upstream relay A
+	// carries every one of its clients' sessions with one relay key from one address, so those keys are exempt
+	// from MaxSessionsPerKey and those addresses (their IPv4 address or IPv6 /64) from the TCP port's per-address
+	// limits. The keys must also be among the relay's own keys.
+	ChainFrom ChainAllowance
+}
+
+// ChainAllowance lists the upstream relays of chain mode.
+type ChainAllowance struct {
+	Keys  [][]byte
+	Addrs []netip.Addr
+}
+
+// exemptKey reports whether key belongs to an upstream relay.
+func (c ChainAllowance) exemptKey(key []byte) bool {
+	for _, k := range c.Keys {
+		if hmac.Equal(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// exemptBucket reports whether an IP bucket (ipBucket) belongs to an upstream relay.
+func (c ChainAllowance) exemptBucket(bucket netip.Addr) bool {
+	for _, a := range c.Addrs {
+		if ipBucket(a.Unmap()) == bucket {
+			return true
+		}
+	}
+	return false
 }
 
 // WrapRoutes applies n.Routes to next.
@@ -95,7 +127,8 @@ func (n Negotiation) WrapRoutes(ring *KeyRing, next RouteHandler) RouteHandler {
 
 // IsZero reports whether n offers nothing.
 func (n Negotiation) IsZero() bool {
-	return n.Offer == 0 && n.Extras == nil && len(n.Routes) == 0 && n.Upstream == nil
+	return n.Offer == 0 && n.Extras == nil && len(n.Routes) == 0 && n.Upstream == nil &&
+		len(n.ChainFrom.Keys) == 0 && len(n.ChainFrom.Addrs) == 0
 }
 
 // applyRelayDefaults fills in and checks cfg. Without a KeyRing it returns

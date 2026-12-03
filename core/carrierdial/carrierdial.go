@@ -8,6 +8,7 @@ package carrierdial
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -47,6 +48,7 @@ type Conn struct {
 	open    [cuventransport.MaxDatagramSize]byte
 	writeMu sync.Mutex
 	close   sync.Once
+	stop    func() bool
 }
 
 var errRejected = errors.New("carrierdial: the next relay rejected the carrier")
@@ -95,6 +97,12 @@ func Dial(ctx context.Context, t Target) (*Conn, error) {
 	req.ContentLength = -1
 	req.Header.Set("Authorization", authorization)
 	req.Header.Set(http3.CapsuleProtocolHeader, cuventransport.ConnectUDPCapsuleValue)
+	// A session id of its own per carrier, so B tells A's sessions apart (and never takes one over with another).
+	var sid [cuventransport.SessionIDSize]byte
+	if _, err := rand.Read(sid[:]); err != nil {
+		return fail(err)
+	}
+	req.Header.Set(cuventransport.ClientHeader, cuventransport.ClientFeatures{SessionID: sid}.Header())
 	type result struct {
 		resp *http.Response
 		err  error
@@ -120,10 +128,13 @@ func Dial(ctx context.Context, t Target) (*Conn, error) {
 		_ = client.Close()
 		return fail(errRejected)
 	}
-	return &Conn{
+	c := &Conn{
 		tls: uconn, client: client, body: writer, resp: r.resp, codec: codec,
 		parser: http3.NewCapsuleParser(bufio.NewReaderSize(r.resp.Body, 64<<10)),
-	}, nil
+	}
+	// The session's context ends the carrier, so a stalled next relay never wedges A's session goroutine.
+	c.stop = context.AfterFunc(ctx, func() { _ = c.Close() })
+	return c, nil
 }
 
 // Write sends one WireGuard frame.
@@ -165,6 +176,9 @@ func (c *Conn) Read(b []byte) (int, error) {
 // Close ends the carrier.
 func (c *Conn) Close() error {
 	c.close.Do(func() {
+		if c.stop != nil {
+			c.stop()
+		}
 		c.body.Close()
 		c.resp.Body.Close()
 		_ = c.client.Close()

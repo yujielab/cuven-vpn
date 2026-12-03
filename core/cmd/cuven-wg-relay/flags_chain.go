@@ -31,7 +31,16 @@ func init() {
 				"relay at this IP:port instead of the local WireGuard")
 			pin := fs.String("chain-pin", "", "with -chain-to, the SHA-256 pin (hex) of the next relay's certificate")
 			keyFile := fs.String("chain-key-file", "", "with -chain-to, a file with this relay's own relay key at the next relay")
+			fromKeys := fs.String("chain-from-key", "", "on the next relay (B), experimental: a file with the relay keys of "+
+				"the relays that chain to this one, one standard base64 key per line; also list them in -key-file. Their "+
+				"sessions are exempt from -max-sessions-per-key")
+			var fromAddrs stringList
+			fs.Var(&fromAddrs, "chain-from", "with -chain-from-key, the IP address of a relay that chains to this one "+
+				"(repeatable): exempt from the TCP port's per-address limits")
 			return func(n *cuventransport.Negotiation, https bool) error {
+				if err := applyChainFrom(n, https, *fromKeys, fromAddrs); err != nil {
+					return err
+				}
 				if *to == "" {
 					if *pin != "" || *keyFile != "" {
 						return errors.New("-chain-pin and -chain-key-file require -chain-to")
@@ -62,6 +71,46 @@ func init() {
 			}
 		},
 	})
+}
+
+// applyChainFrom sets relay B's allowance for its upstream relays.
+func applyChainFrom(n *cuventransport.Negotiation, https bool, keyFile string, addrs []string) error {
+	if keyFile == "" {
+		if len(addrs) > 0 {
+			return errors.New("-chain-from requires -chain-from-key")
+		}
+		return nil
+	}
+	if !https {
+		return errors.New("-chain-from-key requires -https3")
+	}
+	data, err := os.ReadFile(keyFile)
+	if err != nil {
+		return errors.New("-chain-from-key cannot be read")
+	}
+	defer clear(data)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, err := base64.StdEncoding.DecodeString(line)
+		if err != nil || len(key) != cuventransport.KeySize {
+			return errors.New("-chain-from-key must hold standard base64 relay keys, one per line")
+		}
+		n.ChainFrom.Keys = append(n.ChainFrom.Keys, key)
+	}
+	if len(n.ChainFrom.Keys) == 0 {
+		return errors.New("-chain-from-key holds no key")
+	}
+	for _, a := range addrs {
+		addr, err := netip.ParseAddr(a)
+		if err != nil || addr.Zone() != "" {
+			return errors.New("-chain-from must be an IP address")
+		}
+		n.ChainFrom.Addrs = append(n.ChainFrom.Addrs, addr.Unmap())
+	}
+	return nil
 }
 
 func chainTarget(to, pinHex, keyFile string) (carrierdial.Target, error) {

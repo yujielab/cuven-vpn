@@ -131,7 +131,17 @@ func (h *relayHub) upstreamConn(ctx context.Context) (io.ReadWriteCloser, error)
 // removal of the key. It returns false once the key is removed. leave
 // unregisters the session.
 func (h *relayHub) join(entry *keyEntry, cancel context.CancelFunc) (leave func(), ok bool) {
-	leaveEntry, ok := entry.join(h.maxSessionsPerKey, cancel)
+	limit := h.maxSessionsPerKey
+	if len(h.negotiation.ChainFrom.Keys) > 0 {
+		// An upstream relay of chain mode carries many sessions on one key.
+		if key, ok := entry.copyKey(); ok {
+			if h.negotiation.ChainFrom.exemptKey(key) {
+				limit = 0
+			}
+			clear(key)
+		}
+	}
+	leaveEntry, ok := entry.join(limit, cancel)
 	if !ok {
 		return nil, false
 	}
