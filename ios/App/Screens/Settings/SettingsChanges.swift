@@ -19,6 +19,8 @@ enum SettingsField: String, CaseIterable, Hashable, Sendable {
     case preventBypass
     case obfuscation
     case shaping
+    /// 实验性功能 without a field of their own: one row per id on that page, one count here.
+    case experiments
 }
 
 /// What the 设置 rows show, from the draft or from the saved profile. Post-quantum and shaping
@@ -38,11 +40,13 @@ struct SettingsValues: Equatable, Sendable {
     var obfuscation: ObfuscationLevel
     var transportPreference: TransportPreference
     var shaping: Bool
+    var experiments: Set<String>
 
     /// The draft's values, made effective the way `VPNProfile` stores them.
     init(transport: VPNTransport, alwaysOn: Bool, autoConnect: AutoConnect, dns: DNSPreset?, smartMode: Bool,
          highSecurity: Bool, requirePostQuantum: Bool, blockLAN: Bool, preventBypass: Bool,
-         obfuscation: ObfuscationLevel, transportPreference: TransportPreference, shaping: Bool) {
+         obfuscation: ObfuscationLevel, transportPreference: TransportPreference, shaping: Bool,
+         experiments: Set<String> = []) {
         self.transport = transport
         self.alwaysOn = alwaysOn
         self.autoConnect = autoConnect
@@ -55,6 +59,7 @@ struct SettingsValues: Equatable, Sendable {
         self.obfuscation = obfuscation
         self.transportPreference = transportPreference
         self.shaping = smartMode && transport == .cuvenWG && shaping
+        self.experiments = Set(VPNProfile.experimentIDs(Array(experiments)))
     }
 
     /// The saved values.
@@ -64,7 +69,8 @@ struct SettingsValues: Equatable, Sendable {
             dns: DNSPreset(profile: profile), smartMode: profile.smartMode, highSecurity: profile.highSecurity,
             requirePostQuantum: profile.requirePostQuantum, blockLAN: profile.blockLAN,
             preventBypass: profile.preventBypass, obfuscation: profile.obfuscationLevel,
-            transportPreference: profile.transportPreference, shaping: profile.experimentalShaping
+            transportPreference: profile.transportPreference, shaping: profile.experimentalShaping,
+            experiments: Set(profile.experiments)
         )
     }
 }
@@ -93,8 +99,16 @@ enum SettingsChanges {
         if draft.preventBypass != saved.preventBypass { fields.insert(.preventBypass) }
         if draft.obfuscation != saved.obfuscation { fields.insert(.obfuscation) }
         if draft.shaping != saved.shaping { fields.insert(.shaping) }
+        if draft.experiments != saved.experiments { fields.insert(.experiments) }
         if fields.isEmpty { fields.insert(.protocolChoice) }
         return fields
+    }
+
+    /// The 实验性功能 ids whose draft value differs from the saved one, for the changed dots of
+    /// that page.
+    static func experimentIDs(draft: SettingsValues, saved: SettingsValues?, draftDiffers: Bool) -> Set<String> {
+        guard let saved, draftDiffers else { return [] }
+        return draft.experiments.symmetricDifference(saved.experiments)
     }
 
     /// The floating bar's message: 「2 项未保存」 (short, so the bar stays one capsule on a phone),

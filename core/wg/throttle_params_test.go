@@ -173,3 +173,33 @@ func TestAssessWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestRemedyPlan(t *testing.T) {
+	var none *RemedyPlan
+	if _, ok := none.Lookup(ClassPoliced, GainAny); ok {
+		t.Fatal("a nil plan has cells")
+	}
+	if got := DefaultRemedyOrder(true); len(got) != 2 || got[0] != RemedyPort || got[1] != RemedyTCP {
+		t.Fatalf("today's order after loss: %v", got)
+	}
+	if got := DefaultRemedyOrder(false); len(got) != 1 || got[0] != RemedyTCP {
+		t.Fatalf("today's order after queueing: %v", got)
+	}
+	p := DefaultThrottleParams()
+	p.Plan = &RemedyPlan{Cells: []RemedyCell{{Class: ClassPoliced, Gain: GainHigh, Order: []Remedy{RemedyTCP}, Return: p.VerdictBase}}}
+	if err := p.sane(); err != nil {
+		t.Fatal(err)
+	}
+	p.Plan = &RemedyPlan{Cells: []RemedyCell{{Class: ClassClean, Gain: GainAny, Order: []Remedy{RemedyPort}}}}
+	if p.sane() == nil {
+		t.Fatal("a plan acting on a clean path is sane")
+	}
+	p.Plan = &RemedyPlan{Cells: []RemedyCell{{Class: ClassQueue, Gain: GainAny, Return: p.VerdictMax + time.Second}}}
+	if p.sane() == nil {
+		t.Fatal("a return delay past the verdict maximum is sane")
+	}
+	// A tunnel refuses parameters with an invalid plan, as it refuses any insane parameters.
+	if _, err := (Config{Throttle: &p}).throttleHealth(defaultHealth); err == nil {
+		t.Fatal("throttleHealth accepted an invalid plan")
+	}
+}

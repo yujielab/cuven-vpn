@@ -88,6 +88,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// Cuven Solomon over HTTPS/3 uses it; Hysteria 2 and raw UDP ignore it. Profiles saved before
     /// this setting existed load with the default, 自动.
     let transportPreference: TransportPreference
+    /// 实验性功能 the user turned on (core/mobile/experimental.go ids), sorted, for the features
+    /// without a field of their own. The extension hands them to the core, which ignores ids it does
+    /// not have. Profiles saved before this list existed load with none.
+    let experiments: [String]
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -127,7 +131,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         name: String? = nil,
         alwaysOn: Bool = false,
         obfuscationLevel: ObfuscationLevel = .balanced,
-        transportPreference: TransportPreference = .auto
+        transportPreference: TransportPreference = .auto,
+        experiments: [String] = []
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,6 +175,22 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.alwaysOn = alwaysOn
         self.obfuscationLevel = obfuscationLevel
         self.transportPreference = transportPreference
+        self.experiments = Self.experimentIDs(experiments)
+    }
+
+    /// The longest list `experiments` keeps.
+    static let maxExperiments = 32
+
+    /// `ids` as the profile stores them: tokens of letters, digits and "-" (at most 64 bytes),
+    /// without repeats, sorted, at most `maxExperiments`. Anything else is dropped, so a saved list
+    /// never makes a profile unreadable and never names more than a feature id.
+    static func experimentIDs(_ ids: [String]) -> [String] {
+        let valid = ids.filter { id in
+            !id.isEmpty && id.utf8.count <= 64 && id.unicodeScalars.allSatisfy {
+                ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-"
+            }
+        }
+        return Array(Set(valid).sorted().prefix(maxExperiments))
     }
 
     var endpoint: String {
@@ -180,7 +201,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
         case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
-        case transportPreference
+        case transportPreference, experiments
     }
 
     init(from decoder: any Decoder) throws {
@@ -210,7 +231,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
             // Likewise for the transport preference.
             transportPreference: (try? saved.decodeIfPresent(
                 TransportPreference.self, forKey: .transportPreference
-            )) ?? .auto
+            )) ?? .auto,
+            experiments: (try? saved.decodeIfPresent([String].self, forKey: .experiments)) ?? []
         )
     }
 
@@ -223,7 +245,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
             smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
             name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference
+            transportPreference: transportPreference, experiments: experiments
         )
     }
 

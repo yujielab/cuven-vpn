@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -263,6 +264,20 @@ func ModulesImportUnavailable(reason string) {
 func ModulesImport(blob []byte) error {
 	quiet()
 	return currentModules().Import(bytes.Clone(blob))
+}
+
+// ModulesImportWithFloor is ModulesImport with the extension's anti-rollback floor (N8a): floor is the value this
+// function returned at the extension's previous start (0 the first time), which the extension keeps in its own
+// storage, never in the keychain item the blob travels in. A blob older than floor (its signed head index has a
+// lower seq) is refused whole: every module it carries uses its built-in version, with reason "rollback". It returns
+// the floor to keep from now on, which never decreases; a negative floor counts as 0.
+func ModulesImportWithFloor(blob []byte, floor int64) (int64, error) {
+	quiet()
+	next, err := currentModules().ImportWithFloor(bytes.Clone(blob), uint64(max(floor, 0)))
+	if next > math.MaxInt64 {
+		next = math.MaxInt64
+	}
+	return int64(next), err
 }
 
 // ModulesSourceDefault returns the base URL of index.json, index.json.sig and the packages.

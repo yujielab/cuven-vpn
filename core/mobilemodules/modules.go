@@ -89,3 +89,18 @@ func SourceDefault() string {
 	quiet.Silence()
 	return mobile.ModulesSourceDefault()
 }
+
+// ExperimentalList returns the catalogue of 设置 › 通用 › 实验性功能 as JSON (the app shows exactly these features).
+// See mobile.ExperimentalList.
+func ExperimentalList() string {
+	quiet.Silence()
+	return mobile.ExperimentalList()
+}
+
+// ExperimentalSet turns the 实验性功能 switches of the app process (enrollment and the relay speed test dial from
+// here) to the saved configuration's, plus 对比测试's arm for the connection the app starts. See
+// mobile.ExperimentalSet.
+func ExperimentalSet(saved, arm, conditions string) string {
+	quiet.Silence()
+	return mobile.ExperimentalSet(saved, arm, conditions)
+}

@@ -234,7 +234,7 @@ func (r *Registry) importV2(data []byte) error {
 	for _, p := range packages {
 		id, lm, err := p.id, (*liveModule)(nil), p.err
 		if err == nil {
-			id, lm, err = r.verifyPackage(&p.sp, "", 0, true)
+			id, lm, err = r.verifyPackage(&p.sp, "", 0, extensionCases)
 		}
 		def, known := definitions[id]
 		if !known {

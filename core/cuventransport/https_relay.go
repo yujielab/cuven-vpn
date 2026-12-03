@@ -23,7 +23,11 @@ import (
 // first server that fails.
 func ServeHTTPSRelay(ctx context.Context, udp *net.UDPConn, tcp net.Listener,
 	quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) error {
-	relay, err := newHTTPSRelay(udp, tcp, quicTLS, tcpTLS, cfg, opts)
+	var packets net.PacketConn
+	if udp != nil {
+		packets = udp // the same *net.UDPConn; quic-go still sees its type
+	}
+	relay, err := newHTTPSRelay(packets, tcp, quicTLS, tcpTLS, cfg, opts)
 	if err != nil {
 		if udp != nil {
 			udp.Close()
@@ -38,7 +42,7 @@ func ServeHTTPSRelay(ctx context.Context, udp *net.UDPConn, tcp net.Listener,
 
 // httpsRelay is one configured ServeHTTPSRelay.
 type httpsRelay struct {
-	udp          *net.UDPConn
+	udp          net.PacketConn
 	tcp          net.Listener
 	quicTLS      *tls.Config
 	tcpTLS       *tls.Config
@@ -51,7 +55,7 @@ type httpsRelay struct {
 	releaseDecoy func()
 }
 
-func newHTTPSRelay(udp *net.UDPConn, tcp net.Listener, quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) (*httpsRelay, error) {
+func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) (*httpsRelay, error) {
 	if udp == nil {
 		return nil, errors.New("HTTPS/3 relay requires a bound UDP socket")
 	}

@@ -193,7 +193,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	session := &hubSession{conn: conn, codec: codec}
 	rc := newRelayCover(granted, session, h.limiter)
 	var workers sync.WaitGroup
-	var peer *net.UDPConn
+	var peer net.Conn
 	defer func() {
 		cancel()
 		conn.close()
@@ -243,15 +243,10 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				continue
 			}
 			if peer == nil {
-				peer, err = net.DialUDP("udp", nil, h.upstream)
+				peer, err = dialUpstream(h.upstream)
 				if err != nil {
 					return
 				}
-				// Room for a burst from WireGuard while this session's
-				// goroutine is not scheduled; the default dropped most of a
-				// downstream flood in the kernel (BENCH7). The kernel caps it
-				// at net.core.rmem_max, which the installer raises.
-				_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
 				upstream := peer
 				workers.Go(func() {
 					defer cancel()
@@ -410,4 +405,17 @@ func (r *leaseRegistry) pruneDampersLocked(now time.Time) {
 			}
 		}
 	}
+}
+
+// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go) replace it
+// with the Cuven Sim's in-memory upstream.
+var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
+	peer, err := net.DialUDP("udp", nil, upstream)
+	if err != nil {
+		return nil, err
+	}
+	// Room for a burst from WireGuard while this session's goroutine is not scheduled; the default dropped most of
+	// a downstream flood in the kernel (BENCH7). The kernel caps it at net.core.rmem_max, which the installer raises.
+	_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
+	return peer, nil
 }
