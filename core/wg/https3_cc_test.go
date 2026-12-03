@@ -107,6 +107,35 @@ func TestTunnelUplinkCC(t *testing.T) {
 	assertPacketRoundTrip(t, ctx, tunnel, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
 }
 
+// 断路器 asked for without the relay's tcc grant while BBRv3 is installed falls
+// to NewReno (moving away from BBRv3 was asked), reporting why; packets flow.
+func TestTunnelUplinkCCBreakerNotGrantedLeavesBBR3(t *testing.T) {
+	tunnel, env := openCCTunnel(t, TunnelCCBBR3, nil, congestion.BBRv1)
+	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCBBR3 {
+		t.Fatalf("after connecting: %+v", st)
+	}
+	interval := quic.CongestionControlInterval
+	quic.CongestionControlInterval = 0
+	t.Cleanup(func() { quic.CongestionControlInterval = interval })
+	if err := tunnel.SetUplinkCC(TunnelCCBreaker); !errors.Is(err, ErrBreakerNotGranted) {
+		t.Fatalf("断路器 without tcc: %v", err)
+	}
+	st, _ := tunnel.UplinkCC()
+	if st.Requested != TunnelCCBreaker || st.InEffect != TunnelCCNewReno || !errors.Is(st.Err, ErrBreakerNotGranted) {
+		t.Fatalf("after 断路器 without tcc: %+v", st)
+	}
+	// Back to BBRv3 works: the state says NewReno is installed.
+	if err := tunnel.SetUplinkCC(TunnelCCBBR3); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCBBR3 || st.Err != nil {
+		t.Fatalf("back to BBRv3: %+v", st)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	assertPacketRoundTrip(t, ctx, tunnel, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+}
+
 // Until agile's BBRv3 lands, BBRv3 uploads with NewReno and says so.
 func TestTunnelUplinkCCWithoutBBR3(t *testing.T) {
 	tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, nil)
