@@ -8,7 +8,8 @@ import (
 
 // Local idle (DESIGN19 COST-5a): after innerIdleAfter without an inner packet — WireGuard transport data with
 // content, sent or received — or while the system sleeps (Tunnel.Sleep), the tunnel suspends the work that sends
-// nothing: the throttle controller stops arming windows, and work that waits on WaitInner (decide's feed) pauses.
+// nothing: the throttle controller stops arming windows, and work that waits on WaitInner (meant for decide's
+// feed; no caller yet) pauses.
 // Nothing changes on the wire: keepalives and cover go on as configured, and IdlePacketsSent counts them. The
 // engine's receive sampler keeps running: IdleSeconds counts every packet received, acknowledgements included, and
 // app's 唤醒后立即重连 relies on it staying low on a healthy, quiet connection (R5). Memory only.
@@ -80,7 +81,7 @@ func (t *Tunnel) Sleep() {
 	}
 }
 
-// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes the samplers; the idle timer itself runs on. After a sleep
+// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes WaitInner callers; the idle timer itself runs on. After a sleep
 // longer than the carrier's idle timeout (DESIGN19 REL-B) the relay has dropped the session, so the carrier is
 // replaced at once, without the stall watchdog's probe and wait. It reports whether it asked for that redial.
 func (t *Tunnel) Wake() bool {
