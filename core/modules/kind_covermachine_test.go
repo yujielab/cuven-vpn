@@ -2,6 +2,7 @@ package modules
 
 import (
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 )
@@ -57,5 +58,31 @@ func TestCoverMachineKind(t *testing.T) {
 	bad := Case{Name: "x", Expect: expectOverhead, Trace: &TraceCase{Envelopes: 10}}
 	if def.checkCase(bad) == nil {
 		t.Fatal("short trace accepted")
+	}
+}
+
+// TestCoverMachineFloodStopsEarly: a valid set that schedules as much as it may on every packet fails the overhead
+// case within a small time budget instead of running the whole bench.
+func TestCoverMachineFloodStopsEarly(t *testing.T) {
+	flood := cover.Machine{Name: "flood", Side: cover.SideClient, Profiles: 0b111, States: 1,
+		Consts: [][]int64{{cover.MaxEmit}, {cover.MaxEmit}, {cover.MaxEmit}},
+		Handlers: []cover.Handler{{Event: cover.EvRealSent, States: 1, Ops: []cover.Op{
+			{Code: cover.OpOffsets, Kind: cover.DistUniform, A: cover.Const(0), B: cover.Imm(0), C: cover.Imm(100)},
+			{Code: cover.OpRequest, A: cover.Const(0), B: cover.Imm(100), C: cover.Imm(0)},
+			{Code: cover.OpEmit, A: cover.Imm(0)},
+		}}}}
+	set := &cover.Set{Side: cover.SideClient, Machines: []cover.Machine{flood}}
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	def := coverMachineDefinition()
+	start := time.Now()
+	for _, c := range def.cases {
+		if r := def.run(set, c); r.Pass {
+			t.Fatalf("flood passes %s", c.Name)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("flood took %v to fail", elapsed)
 	}
 }

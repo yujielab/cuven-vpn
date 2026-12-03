@@ -14,8 +14,10 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// MaxPaths bounds the OS sockets one QUICConn has open at once, the first
-// included; retired sockets are released after releaseLinger (release.go).
+// MaxPaths bounds the sockets one QUICConn opens, the first included. Without
+// a hop every socket stays open until Close and counts; once the connection
+// hopped (D15-I8, 实验性) retired sockets are released after releaseLinger
+// and only open ones count (release.go).
 const MaxPaths = 6
 
 // connectionIDLength is used on every transport of a connection, so

@@ -777,3 +777,38 @@ func TestBluntRateCapMatchesReference(t *testing.T) {
 		}
 	}
 }
+
+// TestTimerDispatchGate: the engine dispatches EvTimer on every step, not only at Deadline. Dispatching it every
+// 50 µs for one simulated second to the hostile set of TestHostileWakesAreBounded runs machines at most once per
+// MinWakeGap.
+func TestTimerDispatchGate(t *testing.T) {
+	filler := GapFiller{Base: MinWakeGap, Burst: []uint8{255, 1}, Gap: []uint8{255, 1}}
+	set := &Set{Side: SideClient}
+	for i := range MaxSetMachines {
+		set.Machines = append(set.Machines, Machine{Name: fmt.Sprintf("waker-%d", i), Side: SideClient,
+			Profiles: 1, States: 1, Consts: [][]int64{{}, {}, {}}, GapFillers: []GapFiller{filler, filler},
+			Handlers: []Handler{
+				{Event: EvRealSent, States: 1, Ops: []Op{{Code: OpGapReal, Kind: 0}, {Code: OpGapReal, Kind: 1}}},
+				{Event: EvTimer, States: 1, Ops: []Op{
+					{Code: OpGapFire, Kind: 0, A: Imm(0)}, {Code: OpGapFire, Kind: 1, A: Imm(0)},
+					{Code: OpGapReal, Kind: 0}, {Code: OpGapReal, Kind: 1},
+				}},
+			}})
+	}
+	rt := NewRuntime(set, SeededRand(5), machineEpoch, nil)
+	for i := range MaxSetMachines {
+		// Stagger the machines so their deadlines interleave.
+		rt.Dispatch(EvRealSent, ProfileBalanced, machineEpoch.Add(time.Duration(i)*100*time.Microsecond), Inputs{}, func(Event) {})
+	}
+	runs, last := 0, rt.lastWake
+	for now := machineEpoch; now.Before(machineEpoch.Add(time.Second)); now = now.Add(50 * time.Microsecond) {
+		rt.Dispatch(EvTimer, ProfileBalanced, now, Inputs{}, func(Event) {})
+		if rt.lastWake != last {
+			runs++
+			last = rt.lastWake
+		}
+	}
+	if runs == 0 || runs > int(time.Second/MinWakeGap) {
+		t.Fatalf("%d timer runs in one second", runs)
+	}
+}

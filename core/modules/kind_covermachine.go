@@ -3,6 +3,7 @@ package modules
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -74,9 +75,16 @@ func runCoverMachines(payload any, c Case) CaseResult {
 	if c.Expect == expectOverheadBalanced {
 		profile = cover.ProfileBalanced
 	}
+	// The runs share one budget, the most the limit allows over all of them, so a set that asks for much more
+	// stops early instead of costing the extension minutes of CPU.
+	budget := int(math.Ceil(t.Limit*float64(t.Envelopes)*coverCaseSeeds)) + 1
 	var perPacket float64
 	for k := range uint64(coverCaseSeeds) {
-		r := cover.Simulate(set, t.Seed+k, t.Envelopes, profile)
+		r := cover.SimulateBounded(set, t.Seed+k, t.Envelopes, profile, budget)
+		if r.Truncated {
+			return result(false, "掩护开销超出上限，已提前停止")
+		}
+		budget -= r.Dummies + r.Requested
 		perPacket += float64(r.Dummies+r.Requested) / float64(max(r.Real, 1))
 	}
 	perPacket /= coverCaseSeeds

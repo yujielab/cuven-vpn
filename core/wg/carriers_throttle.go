@@ -13,9 +13,9 @@ import (
 //
 //  1. a new source port (QUIC migration to a fresh socket), only when a
 //     suspect window lost packets, tried at most once per carrier per
-//     health.verdictBase, and at most controllerMigrations times per carrier
-//     (netpath releases retired sockets; the bound keeps the controller's
-//     share of migrations what it was);
+//     health.verdictBase, and never into the last of the connection's
+//     netpath.MaxPaths sockets, which stays for a network change (once the
+//     connection hopped, D15-I8 实验性, retired sockets are released);
 //  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
 //     and stays only if it moved at least trialGain times QUIC's rate; a
 //     trial below assessMinPackets packets records no verdict.
@@ -51,8 +51,10 @@ const (
 	// trialGain is how much faster TCP must be to stay after an A/B.
 	trialGain = 1.5
 	// controllerMigrations bounds the controller's migrate calls on one
-	// carrier, counted with the supervisor's other ones (stage 11's bound,
-	// kept although netpath now releases retired sockets).
+	// carrier, counted with the supervisor's other ones: each may leave a
+	// socket open, and the last of netpath.MaxPaths stays for a network
+	// change or a stall (retired sockets are released only once the
+	// connection hopped, D15-I8 实验性).
 	controllerMigrations = netpath.MaxPaths - 2
 )
 
