@@ -76,7 +76,8 @@ type Stats struct {
 	// "newreno", "breaker" (断路器) or "bbr3". TunnelCCDownload is the one the server granted for its direction, or
 	// "none" when it granted neither (show 「服务器未启用」 where one was chosen). Both are "" while HTTPS/3 does not
 	// carry (TCP, raw UDP, HY2) or before it connected. TunnelCCAutoSwitches counts
-	// 自动's changes (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts the controllers replaced by NewReno because
+	// 自动's decisions (choice changes, whether or not the carrier could apply one at once: 断路器 without the relay's
+	// grant waits for the next connection) (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts the controllers replaced by NewReno because
 	// they broke an invariant, over this session's carrier connections (-1 when the tunnel does not report them, 0
 	// before Start). The cc fields are read about once a second, never on the Stats call itself.
 	TunnelCCUpload, TunnelCCDownload string

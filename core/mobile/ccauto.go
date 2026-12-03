@@ -105,6 +105,7 @@ func ccName(mode int64) string {
 type ccReporter interface {
 	UplinkCC() (wg.UplinkCCStatus, bool)
 	RelayGranted() cuventransport.NegSet
+	CarrierLimits() wg.CarrierLimits
 }
 
 // ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
@@ -152,6 +153,8 @@ type ccNetwork struct {
 	// switched is when choice last changed; zero before the first change.
 	switched time.Time
 	seen     time.Time
+	// bbr3Until is when BBRv3 may be chosen here again after it fell back to NewReno on this network.
+	bbr3Until time.Time
 }
 
 // ccAuto is 自动 for one engine. Safe for concurrent use.
@@ -181,6 +184,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 		want = tunnelCCNewReno
 	case n.lossyLong():
 		want = ccLossyLong
+		if want == tunnelCCBBR3 && now.Before(n.bbr3Until) {
+			want = tunnelCCBreaker // BBRv3 broke an invariant on this network not long ago
+		}
 	case n.clean >= ccCleanWindows:
 		want = tunnelCCNewReno
 	}
@@ -205,6 +211,35 @@ func (a *ccAuto) police(network string, now time.Time) {
 	n.clean = 0
 	if n.choice != tunnelCCNewReno {
 		n.choice, n.switched = tunnelCCNewReno, now
+		a.switches++
+	}
+}
+
+// noteBBR3Fallback: a BBRv3 the carrier installed and then replaced with NewReno (an invariant broke) is not asked
+// for again on this network for a while (bbr3FellBack).
+func (e *Engine) noteBBR3Fallback(tunnel any, network string, now time.Time) {
+	c, ok := tunnel.(uplinkController)
+	if !ok {
+		return
+	}
+	if st, ok := c.UplinkCC(); ok && st.Requested == wg.TunnelCCBBR3 && st.InEffect != wg.TunnelCCBBR3 &&
+		st.Err == nil && !st.BBR3Unavailable {
+		e.auto.bbr3FellBack(network, now)
+	}
+}
+
+// ccBBR3Avoid is how long a network avoids BBRv3 after BBRv3 fell back to NewReno there (an invariant broke).
+const ccBBR3Avoid = time.Hour
+
+// bbr3FellBack records that BBRv3 was replaced by NewReno on network: for ccBBR3Avoid 自动 chooses 断路器 where it
+// would choose BBRv3, and a current BBRv3 choice moves to 断路器 at once (so the next connection does not ask for bb3).
+func (a *ccAuto) bbr3FellBack(network string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.network(network, now)
+	n.bbr3Until = now.Add(ccBBR3Avoid)
+	if n.choice == tunnelCCBBR3 {
+		n.choice, n.switched = tunnelCCBreaker, now
 		a.switches++
 	}
 }
@@ -340,6 +375,7 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 			e.auto.police(key, now)
 		}
 		syncUplink(live.tunnel, e.auto.choice(key))
+		e.noteBBR3Fallback(live.tunnel, key, now)
 	}
 }
 
@@ -363,10 +399,18 @@ func watchCC(live *session, reporter ccReporter) {
 	ticker := time.NewTicker(ccPollInterval)
 	defer ticker.Stop()
 	var base, last uint64
+	var age time.Duration
 	for {
+		// A carrier connection's count starts at 0. A new one is known by its age (CarrierLimits restarts it at
+		// every install), or by a smaller count.
+		if limits := reporter.CarrierLimits(); limits.OK {
+			if limits.Age < age {
+				base, last = base+last, 0
+			}
+			age = limits.Age
+		}
 		snap := ccSnapshot{fallbacks: clamp(base + last)}
 		if st, ok := reporter.UplinkCC(); ok {
-			// A connection's count starts at 0: a smaller count is a new carrier connection.
 			if st.CCFallbacks < last {
 				base += last
 			}

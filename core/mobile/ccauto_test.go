@@ -214,6 +214,13 @@ type ccTunnel struct {
 	status  wg.UplinkCCStatus
 	https3  bool
 	granted cuventransport.NegSet
+	age     time.Duration
+}
+
+func (c *ccTunnel) CarrierLimits() wg.CarrierLimits {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return wg.CarrierLimits{Carrier: wg.CarrierHTTPS3, OK: true, Age: c.age}
 }
 
 func (c *ccTunnel) UplinkCC() (wg.UplinkCCStatus, bool) {
@@ -247,7 +254,7 @@ func TestSetTunnelCC(t *testing.T) {
 	if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
 		t.Fatal(err)
 	}
-	stack := &ccTunnel{status: wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCBBR3, CCFallbacks: 2}, https3: true}
+	stack := &ccTunnel{status: wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCBBR3, CCFallbacks: 2}, https3: true, age: time.Minute}
 	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
 	defer engine.Stop()
 	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 0); err != nil {
@@ -265,13 +272,25 @@ func TestSetTunnelCC(t *testing.T) {
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "breaker" })
 	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegBB3) })
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "bbr3" })
-	// A new carrier connection starts its count at 0: the session's total keeps the earlier fallbacks.
-	stack.set(func(c *ccTunnel) { c.status.CCFallbacks = 1 })
-	waitUntil(t, func() bool { return engine.Stats().TunnelCCFallbacks == 3 })
+	// A new carrier connection starts its count at 0: the session's total keeps the earlier fallbacks, even when the
+	// new connection's count is not smaller (it is known by its age).
+	stack.set(func(c *ccTunnel) { c.age, c.status.CCFallbacks = time.Second, 2 })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCFallbacks == 4 })
+	stack.set(func(c *ccTunnel) { c.age, c.status.CCFallbacks = 0, 0 })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCFallbacks == 4 })
+	// BBRv3 asked for but replaced by NewReno: the upload in effect is NewReno, and the fallback counts.
+	stack.set(func(c *ccTunnel) {
+		c.status = wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCNewReno, CCFallbacks: 1}
+		c.age = time.Second
+	})
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCFallbacks == 5 })
+	if got := engine.Stats().TunnelCCUpload; got != "newreno" {
+		t.Fatalf("upload after a fallback %q", got)
+	}
 	// On TCP the carrier has no controller of its own: unknown, with the session's fallbacks kept.
 	stack.set(func(c *ccTunnel) { c.https3 = false })
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCUpload == "" })
-	if got := engine.Stats(); got.TunnelCCDownload != "" || got.TunnelCCFallbacks != 3 {
+	if got := engine.Stats(); got.TunnelCCDownload != "" || got.TunnelCCFallbacks != 5 {
 		t.Fatalf("on another carrier: %+v", got)
 	}
 }
@@ -557,4 +576,58 @@ func TestSyncUplink(t *testing.T) {
 		}
 	}
 	syncUplink(&recordingTunnel{}, tunnelCCBBR3) // a tunnel without the switch: nothing happens
+}
+
+// A network where BBRv3 fell back to NewReno avoids it for an hour: 断路器 takes its place, at once and for new
+// lossy, long stretches; the carrier's status is what tells (requested BBRv3, NewReno in effect, no error).
+func TestCCAutoBBR3FallBack(t *testing.T) {
+	restore := ccLossyLong
+	ccLossyLong = tunnelCCBBR3
+	t.Cleanup(func() { ccLossyLong = restore })
+	engine := NewEngine()
+	at := time.Unix(1_800_000_000, 0)
+	lossy := func() (int64, bool) {
+		at = at.Add(10 * time.Second)
+		return engine.auto.observe("n", ccTestWindow(30, 150*time.Millisecond, false), at)
+	}
+	lossy()
+	if choice, _ := lossy(); choice != tunnelCCBBR3 {
+		t.Fatalf("L is %d", choice)
+	}
+	for _, st := range []wg.UplinkCCStatus{
+		{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCBBR3},
+		{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCNewReno, BBR3Unavailable: true},
+		{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCNewReno, Err: quic.ErrCongestionControlTooSoon},
+	} {
+		engine.noteBBR3Fallback(&uplinkFake{status: st}, "n", at)
+		if engine.auto.choice("n") != tunnelCCBBR3 {
+			t.Fatalf("%+v counted as a fallback", st)
+		}
+	}
+	engine.noteBBR3Fallback(&uplinkFake{status: wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCNewReno, CCFallbacks: 1}}, "n", at)
+	if engine.auto.choice("n") != tunnelCCBreaker {
+		t.Fatal("a fallen-back BBRv3 is still chosen")
+	}
+	// Back to NewReno after clean windows (past 10 minutes), then lossy again within the hour: 断路器.
+	at = at.Add(ccSwitchInterval)
+	for range ccCleanWindows {
+		at = at.Add(10 * time.Second)
+		engine.auto.observe("n", ccTestWindow(0, 150*time.Millisecond, false), at)
+	}
+	at = at.Add(ccSwitchInterval)
+	lossy()
+	if choice, _ := lossy(); choice != tunnelCCBreaker {
+		t.Fatalf("within the hour: %d", choice)
+	}
+	// After the hour, BBRv3 again (the 10-minute limit also passed).
+	at = at.Add(ccBBR3Avoid)
+	for range ccCleanWindows {
+		at = at.Add(10 * time.Second)
+		engine.auto.observe("n", ccTestWindow(0, 150*time.Millisecond, false), at)
+	}
+	at = at.Add(ccSwitchInterval)
+	lossy()
+	if choice, _ := lossy(); choice != tunnelCCBBR3 {
+		t.Fatalf("after the hour: %d", choice)
+	}
 }
