@@ -122,7 +122,7 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 - hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`,
   `cuventransport/wirepolicy{,_test}.go`, `wg/wireshape.go`.
 - shield: `mobile/shield_test.go`, `modules/kind_tracker_test.go`.
-- dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`.
+- dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`, `core/tunnel/{relay,tunnel}.go` (D17-A2b), `core/mobile/dialfirst{,_test}.go`.
 - decide: `wg/throttle_calib_test.go`, `wg/throttle_shadow{,_test}.go`, `wg/caches_prior_test.go`, `mobile/prior{,_test}.go`,
   `cmd/cuven-throttle-train/**`, and the sim seams `netpath/quic_sim.go`, `cuventransport/https_relay_sim.go`, `wg/tunnel_sim.go`.
 - agile: `core/netpath/socket.go`, `core/netpath/{release,hop,hop_test}.go`, `core/cover/search/**`,
