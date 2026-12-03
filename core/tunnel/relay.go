@@ -59,6 +59,19 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 	}
 	defer t.endFlow(flow)
 
+	// Dial first (D17-A2b): the device's SYN is answered only once the Hysteria 2 open has succeeded, so a refused,
+	// unreachable or silent origin fails connect() with a reset before any handshake, as a closed port does, instead of
+	// a connection that is accepted and then reset. Hysteria 2 reports only success or failure, so every failure is a
+	// reset. The pending request holds its forwarder slot for the open (forwarderInFlight).
+	ctx, cancel := context.WithTimeout(flow.ctx, tcpOpenTimeout)
+	remote, openErr := t.relay.openTCP(ctx, address.String())
+	cancel()
+	if openErr != nil {
+		request.Complete(t.ctx.Err() == nil)
+		return
+	}
+	defer remote.Close()
+
 	var events waiter.Queue
 	endpoint, err := request.CreateEndpoint(&events)
 	request.Complete(err != nil && t.ctx.Err() == nil)
@@ -67,15 +80,6 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 	}
 	local := gonet.NewTCPConn(&events, endpoint)
 	defer local.Close()
-
-	ctx, cancel := context.WithTimeout(flow.ctx, tcpOpenTimeout)
-	remote, openErr := t.relay.openTCP(ctx, address.String())
-	cancel()
-	if openErr != nil {
-		endpoint.Abort()
-		return
-	}
-	defer remote.Close()
 	// Tunnel shutdown and eviction both reset the flow.
 	stop := context.AfterFunc(flow.ctx, func() {
 		endpoint.Abort()

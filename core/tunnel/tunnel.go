@@ -25,7 +25,13 @@ const (
 	defaultMTU      = 1280
 	maxPacketSize   = 65535 + header.IPv6MinimumSize
 	packetQueueSize = 256
-	tcpBufferSize   = 64 << 10
+	// forwarderInFlight bounds the connects waiting for their Hysteria 2 open (D17-A2b dial-first: a tunnel RTT plus
+	// the origin's). A SYN past it is dropped and costs the device a 1 s retransmit, and a page load opens dozens of
+	// hosts at once (TestPageLoadUnderForwarderCap: 50 and 80 at 300 ms RTT; even 32 lost SYNs before dial-first). It
+	// equals the TCP flow limit: each pending connect is one handler goroutine (a few KiB) holding, or refused, one of
+	// those flow slots, with no endpoint or 64 KiB buffers until its open succeeds, so the flow pool's bound holds.
+	forwarderInFlight = tcpFlowLimit
+	tcpBufferSize     = 64 << 10
 )
 
 var (
@@ -154,7 +160,7 @@ func (t *Tunnel) configure() tcpip.Error {
 			return err
 		}
 	}
-	tcpForwarder := tcp.NewForwarder(st, tcpBufferSize, 32, t.forwardTCP)
+	tcpForwarder := tcp.NewForwarder(st, tcpBufferSize, forwarderInFlight, t.forwardTCP)
 	udpForwarder := udp.NewForwarder(st, t.forwardUDP)
 	st.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
 	st.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
