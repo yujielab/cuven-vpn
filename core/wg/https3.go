@@ -435,9 +435,10 @@ func (s *https3Carrier) writeLoop() {
 			// dropped.
 			_ = s.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
 		case eligible && s.bypassing():
-			// Inner WireGuard data only (marked by the carrier manager):
-			// cover, keepalives, probes and capsules stay under the
-			// congestion window.
+			// Only envelopes the carrier manager marked eligible: Data
+			// carrying a WireGuard transport message with content (type 4,
+			// more than 32 bytes). Keepalives, handshakes, probes, cover,
+			// capsules and stream frames stay under the congestion window.
 			_ = cuventransport.SendConnectUDP(bypassWriter{s.writer}, envelope)
 		default:
 			_ = cuventransport.SendConnectUDP(s.writer, envelope)

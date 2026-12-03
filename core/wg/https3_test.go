@@ -532,8 +532,9 @@ func (c *eligibleCarrier) writeBypassEligible(p []byte) error {
 	return nil
 }
 
-// Only inner WireGuard data may use the bypass (D15-I14, agile's spec):
-// probes and WireGuard keepalives, the keepers' included, stay under the
+// Only inner WireGuard data may use the bypass (D15-I14, the rule agreed with
+// agile): a Data envelope with a WireGuard transport message with content.
+// Probes, keepalives (the keepers' included) and handshakes stay under the
 // congestion window (review of e14dbdb).
 func TestHTTPS3BypassEligibility(t *testing.T) {
 	codec, err := cuventransport.NewCodecVersion(make32(2), cuventransport.Version3)
@@ -546,6 +547,8 @@ func TestHTTPS3BypassEligibility(t *testing.T) {
 	m.current.Store(ac)
 	data := make([]byte, 200)
 	binary.LittleEndian.PutUint32(data, device.MessageTransportType)
+	handshake := make([]byte, device.MessageInitiationSize)
+	binary.LittleEndian.PutUint32(handshake, device.MessageInitiationType)
 	keepalive := make([]byte, device.MessageKeepaliveSize)
 	binary.LittleEndian.PutUint32(keepalive, device.MessageTransportType)
 	for _, c := range []struct {
@@ -556,6 +559,7 @@ func TestHTTPS3BypassEligibility(t *testing.T) {
 	}{
 		{"data", cuventransport.Data, data, true},
 		{"keepalive", cuventransport.Data, keepalive, false},
+		{"handshake initiation", cuventransport.Data, handshake, false},
 		{"probe", cuventransport.Probe, make([]byte, 16), false},
 	} {
 		carrier.eligible, carrier.plain = 0, 0
