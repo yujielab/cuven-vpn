@@ -65,3 +65,10 @@ public func MobileModulesImportWithFloor(_ blob: Data?, _ floor: Int64, _ ret0_:
 public func MobileExperimentalSet(_ saved: String?, _ arm: String?, _ conditions: String?) -> String { "" }
 public func MobileModulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
 public func MobileModulesSourceDefault() -> String { "" }
+
+// W1 EXT (core/mobile/stats.go): the Go runtime's memory figures, as gomobile spells them.
+open class MobileMemory {
+    public init() {}
+    open var goHeapLive: Int64 = 0
+}
+public func MobileReadMemory() -> MobileMemory? { MobileMemory() }
