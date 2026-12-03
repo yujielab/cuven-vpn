@@ -99,7 +99,7 @@ type carefulResume struct {
 	// one that completes a jumped window's worth of data (sent counts it).
 	endPN protocol.PacketNumber
 	sent  protocol.ByteCount
-	pipe  protocol.ByteCount // bytes acknowledged of packets sent after the jump
+	pipe  protocol.ByteCount // PipeSize: the flight at the jump plus bytes acknowledged of packets sent after it
 }
 
 const (
@@ -122,7 +122,7 @@ func (c *renoSender) SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration
 }
 
 // carefulResumeAcked runs before the window grows on an ACK.
-func (c *renoSender) carefulResumeAcked(acked protocol.PacketNumber) {
+func (c *renoSender) carefulResumeAcked(acked protocol.PacketNumber, priorInFlight protocol.ByteCount) {
 	switch c.cr.phase {
 	case crReconnaissance:
 		srtt := c.rttStats.SmoothedRTT()
@@ -138,7 +138,10 @@ func (c *renoSender) carefulResumeAcked(acked protocol.PacketNumber) {
 			c.congestionWindow = jump
 			c.cr.jumpPN = c.largestSentPacketNumber
 			c.cr.endPN = protocol.InvalidPacketNumber
-			c.cr.sent, c.cr.pipe = 0, 0
+			// PipeSize starts at the flight size on entry to the
+			// unvalidated phase and grows by what is acknowledged of
+			// packets sent after the jump (draft §3.3).
+			c.cr.sent, c.cr.pipe = 0, priorInFlight
 			c.cr.phase = crUnvalidated
 			return
 		}
@@ -178,9 +181,9 @@ func (c *renoSender) carefulResumeLost(lost protocol.PacketNumber) bool {
 	case crReconnaissance:
 		c.cr.phase = crOff // a loss before the first sample: never jump
 	case crUnvalidated:
-		// Any loss before the jump is validated retreats: to half of what
-		// was delivered since the jump (the draft's PipeSize/2), below what
-		// NewReno's own reaction to the jumped window would leave.
+		// Any loss before the jump is validated retreats to PipeSize/2
+		// (the flight at the jump plus what was delivered since), never
+		// above half the jumped window, below NewReno's own 0.7 cut.
 		if c.cr.endPN == protocol.InvalidPacketNumber || lost <= c.cr.endPN {
 			c.cr.phase = crOff
 			c.congestionWindow = max(min(c.cr.pipe, c.cr.cwnd/2)/2, c.minCongestionWindow())
@@ -296,7 +299,7 @@ func (c *renoSender) MaybeExitSlowStart() {
 func (c *renoSender) OnPacketAcked(ackedPacketNumber protocol.PacketNumber, priorInFlight protocol.ByteCount) {
 	c.largestAckedPacketNumber = max(ackedPacketNumber, c.largestAckedPacketNumber)
 	if c.cr.phase != crOff { // Cuven: patch 12
-		c.carefulResumeAcked(ackedPacketNumber)
+		c.carefulResumeAcked(ackedPacketNumber, priorInFlight)
 	}
 	if c.inRecovery() {
 		return

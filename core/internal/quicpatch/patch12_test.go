@@ -137,7 +137,7 @@ func resumeWith(cwnd uint64, rtt time.Duration, ok bool) *quic.Config {
 	return &quic.Config{CarefulResume: func() (uint64, time.Duration, bool) { return cwnd, rtt, ok }}
 }
 
-// TestCarefulResume checks patch 12 on a 20 ms path: with a previous
+// TestCarefulResume checks patch 12 on a 50 ms path: with a previous
 // window of 4 MiB and a matching RTT the window jumps to 2 MiB; with an RTT
 // far off, or declined, it grows by slow start only.
 func TestCarefulResume(t *testing.T) {

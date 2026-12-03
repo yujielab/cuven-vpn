@@ -9,9 +9,10 @@ import (
 	"github.com/quic-go/quic-go/internal/utils"
 )
 
-// Cuven: patch 12's safe retreat falls to half of the bytes actually
-// delivered after the jump (the draft's PipeSize/2), not to a per-packet
-// estimate and never to the jumped window itself.
+// Cuven: patch 12's safe retreat falls to PipeSize/2 (draft §3.3): PipeSize
+// is the flight at the jump plus the bytes actually acknowledged of packets
+// sent after it, not a per-packet estimate, and acknowledgements of packets
+// sent before the jump do not count twice.
 func TestCarefulResumeSafeRetreat(t *testing.T) {
 	const rtt = 50 * time.Millisecond
 	const mtu = 1252
@@ -26,12 +27,14 @@ func TestCarefulResumeSafeRetreat(t *testing.T) {
 		c.OnPacketSent(now, pn, bytes, true)
 		return pn
 	}
-	ack := func(n protocol.PacketNumber, bytes protocol.ByteCount) {
+	ack := func(n protocol.PacketNumber, bytes, inFlight protocol.ByteCount) {
 		c.CarefulResumeAcked(n, bytes)
-		c.OnPacketAcked(n, 0)
+		c.OnPacketAcked(n, inFlight)
 	}
 	first := send(mtu)
-	ack(first, mtu) // the first sample: the path matches, jump
+	before := send(mtu)     // in flight at the jump
+	ack(first, mtu, 10*mtu) // the first sample: the path matches, jump with 10 packets in flight
+	ack(before, mtu, 9*mtu) // sent before the jump: already in PipeSize
 	if w := c.GetCongestionWindow(); w != 2<<20 {
 		t.Fatalf("jumped window %d", w)
 	}
@@ -41,16 +44,16 @@ func TestCarefulResumeSafeRetreat(t *testing.T) {
 		sent = append(sent, send(300))
 	}
 	for _, n := range sent[:50] {
-		ack(n, 300)
+		ack(n, 300, 0)
 	}
 	c.OnCongestionEvent(sent[60])
-	if w, want := c.GetCongestionWindow(), protocol.ByteCount(50*300/2); w != want {
-		t.Fatalf("window after the retreat %d, want %d (half the %d bytes delivered)", w, want, 50*300)
+	if w, want := c.GetCongestionWindow(), protocol.ByteCount((10*mtu+50*300)/2); w != want {
+		t.Fatalf("window after the retreat %d, want %d (PipeSize %d / 2)", w, want, 10*mtu+50*300)
 	}
 }
 
-// A safe retreat right after the jump, with nothing delivered, falls to the
-// minimum window, not to the jumped one.
+// A safe retreat right after the jump, with nothing delivered since, falls to
+// half the flight at the jump, not to the jumped window.
 func TestCarefulResumeRetreatWithoutDelivery(t *testing.T) {
 	const rtt = 50 * time.Millisecond
 	rs := utils.NewRTTStats()
@@ -60,10 +63,10 @@ func TestCarefulResumeRetreatWithoutDelivery(t *testing.T) {
 	now := monotime.Now()
 	c.OnPacketSent(now, 1, 1252, true)
 	c.CarefulResumeAcked(1, 1252)
-	c.OnPacketAcked(1, 0)
+	c.OnPacketAcked(1, 20*1252)
 	c.OnPacketSent(now, 2, 1252, true)
 	c.OnCongestionEvent(2)
-	if w := c.GetCongestionWindow(); w != c.minCongestionWindow() {
-		t.Fatalf("window %d, want the minimum %d", w, c.minCongestionWindow())
+	if w, want := c.GetCongestionWindow(), protocol.ByteCount(10*1252); w != want {
+		t.Fatalf("window %d, want half the flight at the jump %d", w, want)
 	}
 }
