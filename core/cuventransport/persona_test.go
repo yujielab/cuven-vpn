@@ -159,6 +159,9 @@ func testServerPersona(t *testing.T, h2lite bool) {
 // (testdata/persona/off*.json, captured at aa6d65a with the same production TLS configuration), with and without a
 // decoy directory; in particular TLS 1.2 is refused.
 func TestServerPersonaOff(t *testing.T) {
+	if os.Getenv("CUVEN_H2LITE_RELAY") == "1" {
+		t.Skip("h2lite's relay server always has the persona's HTTP/2 opening")
+	}
 	for dir, snapshot := range map[string]string{
 		"testdata/persona/site": "testdata/persona/off.json", "": "testdata/persona/off-nodir.json",
 	} {

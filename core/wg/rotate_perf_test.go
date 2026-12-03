@@ -65,7 +65,9 @@ func TestRotateKeepsTheTunnel(t *testing.T) {
 				t.Fatalf("rotation installed %v (same: %v)", after.conn.kind(), after == before)
 			}
 			link := perfConnect(t, env)
-			r := perfRunBulk(t, link, perfBulk{warm: 500 * time.Millisecond, measure: time.Second})
+			// A TCP rotation can cost the inner flow a retransmission timeout (the oracle's finding), and under a
+			// loaded test run its first second may carry nothing: measure past it.
+			r := perfRunBulk(t, link, perfBulk{warm: 2 * time.Second, measure: 2 * time.Second})
 			if r["goodput_mbit"].(float64) <= 0 {
 				t.Fatal("no traffic after a rotation")
 			}

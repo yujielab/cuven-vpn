@@ -33,6 +33,9 @@ type ServerConfig struct {
 	// ReadTimeout and WriteTimeout bound a request's body reads and its response writes from the request's start,
 	// as net/http's do (0: none); a handler clears or moves them with http.ResponseController.
 	ReadTimeout, WriteTimeout time.Duration
+	// WriteStall bounds every write to the connection (default 30 s; negative: none): a peer that stops reading
+	// cannot hold a handler or the read loop in a blocked write.
+	WriteStall time.Duration
 	// BaseContext is the parent context of every request (with the connection's values); nil is Background.
 	BaseContext context.Context
 }
@@ -68,6 +71,9 @@ func ServeConn(conn net.Conn, cfg ServerConfig, handler http.Handler) error {
 	}
 	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = 60 * time.Second
+	}
+	if cfg.WriteStall == 0 {
+		cfg.WriteStall = 30 * time.Second
 	}
 	base := cfg.BaseContext
 	if base == nil {
@@ -127,12 +133,15 @@ type serverConn struct {
 }
 
 type serverStream struct {
-	sc         *serverConn
-	id         uint32
-	ctx        context.Context
-	cancel     context.CancelFunc
-	body       chunkBuffer
-	bodyEnded  bool // END_STREAM received
+	sc        *serverConn
+	id        uint32
+	ctx       context.Context
+	cancel    context.CancelFunc
+	body      chunkBuffer
+	bodyEnded bool // END_STREAM received
+	// bodyClosed is set by the handler's Body.Close: later DATA is discarded and credited back at once. It is not
+	// an error of the stream, whose response goes on.
+	bodyClosed bool
 	err        error
 	recvLeft   int64
 	recvWindow uint32
@@ -198,6 +207,9 @@ func (sc *serverConn) writeLocked(p []byte) error {
 			return nil
 		}
 		sc.wbuf = p[:0]
+		if sc.cfg.WriteStall > 0 {
+			_ = sc.conn.SetWriteDeadline(time.Now().Add(sc.cfg.WriteStall))
+		}
 		if _, err := sc.conn.Write(p); err != nil {
 			sc.fail(err)
 			return err
@@ -269,9 +281,8 @@ func (sc *serverConn) serve() error {
 // idleDeadline sets the read deadline: the idle timeout while no stream is open, none otherwise.
 func (sc *serverConn) idleDeadline() {
 	sc.mu.Lock()
-	idle := len(sc.streams) == 0
-	sc.mu.Unlock()
-	if idle && sc.cfg.IdleTimeout > 0 {
+	defer sc.mu.Unlock()
+	if len(sc.streams) == 0 && sc.cfg.IdleTimeout > 0 {
 		_ = sc.conn.SetReadDeadline(time.Now().Add(sc.cfg.IdleTimeout))
 	} else {
 		_ = sc.conn.SetReadDeadline(time.Time{})
@@ -654,11 +665,16 @@ func (sc *serverConn) handleData(f *Frame) error {
 		sc.resetStream(f.StreamID, ErrCodeFlowControl)
 		return nil
 	}
-	s.body.Write(f.Payload)
+	credit := uint32(f.Padded)
+	if s.bodyClosed {
+		credit = uint32(length)
+	} else {
+		s.body.Write(f.Payload)
+	}
+	updates := s.creditLocked(credit)
 	if f.Has(FlagEndStream) {
 		s.bodyEnded = true
 	}
-	updates := s.creditLocked(uint32(f.Padded))
 	sc.cond.Broadcast()
 	sc.mu.Unlock()
 	sc.sendUpdates(updates)
@@ -686,6 +702,10 @@ func (b *requestBody) Read(p []byte) (int, error) {
 	s := b.s
 	sc := s.sc
 	sc.mu.Lock()
+	if s.bodyClosed {
+		sc.mu.Unlock()
+		return 0, http.ErrBodyReadAfterClose
+	}
 	for s.body.Len() == 0 && !s.bodyEnded && s.err == nil {
 		if !sc.waitLocked(s.readDeadline) {
 			sc.mu.Unlock()
@@ -714,9 +734,7 @@ func (b *requestBody) Close() error {
 	sc.mu.Lock()
 	updates := sc.creditConnLocked(uint32(s.body.Len()))
 	s.body.Reset()
-	if s.err == nil {
-		s.err = http.ErrBodyReadAfterClose
-	}
+	s.bodyClosed = true
 	sc.mu.Unlock()
 	sc.sendUpdates(updates)
 	return nil
@@ -749,12 +767,21 @@ func (sc *serverConn) runHandler(s *serverStream, req *http.Request) {
 
 func (sc *serverConn) forget(s *serverStream) {
 	sc.mu.Lock()
+	// A body received in full that the handler did not read still holds connection credit.
+	updates := sc.creditConnLocked(uint32(s.body.Len()))
+	s.body.Reset()
 	if sc.streams[s.id] == s {
 		delete(sc.streams, s.id)
 		sc.cond.Broadcast()
 	}
+	if len(sc.streams) == 0 && sc.err == nil && sc.cfg.IdleTimeout > 0 {
+		// The read loop set no deadline while the stream was open and may be blocked in a read now. Under mu, as
+		// idleDeadline's, so a stream opened meanwhile always clears it again.
+		_ = sc.conn.SetReadDeadline(time.Now().Add(sc.cfg.IdleTimeout))
+	}
 	s.cancel()
 	sc.mu.Unlock()
+	sc.sendUpdates(updates)
 }
 
 // handlerBuffer is how much a handler's body is held before the headers go out (x/net's 4 KiB), so a short
@@ -803,11 +830,14 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	return w.s.writeData(p, false)
 }
 
-func (w *responseWriter) Flush() {
+func (w *responseWriter) Flush() { _ = w.FlushError() }
+
+// FlushError is Flush that returns the write's error (http.ResponseController.Flush uses it).
+func (w *responseWriter) FlushError() error {
 	if !w.wroteHeader {
 		w.WriteHeader(http.StatusOK)
 	}
-	_ = w.flushHeader(nil)
+	return w.flushHeader(nil)
 }
 
 // flushHeader sends the response HEADERS (once) and any buffered body.
@@ -973,15 +1003,18 @@ func (s *serverStream) writeData(p []byte, end bool) (int, error) {
 	written := 0
 	for {
 		sc.mu.Lock()
-		for s.err == nil && len(p) > 0 && (s.sendWindow <= 0 || sc.sendConn <= 0) {
+		for s.err == nil && sc.err == nil && len(p) > 0 && (s.sendWindow <= 0 || sc.sendConn <= 0) {
 			if !sc.waitLocked(s.writeDeadline) {
 				sc.mu.Unlock()
 				sc.resetStream(s.id, ErrCodeCancel)
 				return written, errStreamTimeout
 			}
 		}
-		if s.err != nil && (s.reset || sc.err != nil) {
+		if s.err != nil || sc.err != nil {
 			err := s.err
+			if err == nil {
+				err = sc.err
+			}
 			sc.mu.Unlock()
 			return written, err
 		}
