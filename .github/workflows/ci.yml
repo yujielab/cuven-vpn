@@ -4,6 +4,11 @@ on:
   pull_request:
   push:
     branches: [main]
+    # Version tags (release.yml's pattern): the whole run, and the perf job, on the released tree.
+    tags: ['v*']
+  # Weekly on the default branch (main), for the perf job; every other job runs too.
+  schedule:
+    - cron: '41 2 * * 0'
   workflow_dispatch:
 
 permissions:
@@ -72,13 +77,15 @@ jobs:
           go test -race -tags cuvenstageb ./chrometls/...
           go test -race -tags cuvenstageb -run 'HTTPS3|Https3|Persona|StageB' ./wg
       # The fork is its own module, so `go test ./...` in core never reaches its tests (patch 19's conformance
-      # traces, the guard, the bypass and careful-resume tests). Run its Cuven-relevant packages here.
-      - name: The quic-go fork's own tests (patches 12, 15, 19, 20)
+      # traces, the guard, the bypass and careful-resume tests, and internal/handshake's driver test: no TLS driver,
+      # client (patch 7) or server (16), ever gets 0-RTT keys, which patch 21's Offered0RTT relies on). Run its
+      # Cuven-relevant packages here.
+      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21)
         working-directory: core/third_party/quic-go
         env:
           GOFLAGS: -mod=mod
         run: |
-          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/...
+          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
           go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
@@ -93,7 +100,17 @@ jobs:
           go vet -tags advlab ./...
           go test -count=1 -tags advlab ./internal/advlab/... ./cmd/cuven-advlab
       - name: Controller lab, short cells (D17-E6; NewReno both ways, clean 80 ms and 1 % loss at 200 ms)
-        run: CUVEN_PERF=1 CUVEN_CCLAB_SHORT=1 go test -tags advlab -count=1 -run '^TestCCLab$' ./wg
+        run: |
+          CUVEN_PERF=1 CUVEN_CCLAB_SHORT=1 \
+            go test -tags advlab -count=1 -run '^TestCCLab$' -v ./wg | tee "$RUNNER_TEMP/cclab.log"
+          # The test skips without CUVEN_PERF=1 or under -race; make sure it ran.
+          grep -q -- '--- PASS: TestCCLab' "$RUNNER_TEMP/cclab.log"
+          # A loss-response cell skips itself when the tunnel's setup ate into its episode (ccFOCI), and the parent
+          # still passes; such a run measured nothing.
+          if grep -- '--- SKIP' "$RUNNER_TEMP/cclab.log"; then
+            echo "a controller-lab cell was skipped" >&2
+            exit 1
+          fi
       - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
       - name: Rebuild every shipped model and the built-in shaping tables, and compare them byte for byte
         env:
@@ -119,6 +136,165 @@ jobs:
               exit 1
             fi
           done
+
+  labs:
+    # Build-tagged and environment-selected suites that `go test ./...` never reaches, beside the core job so they
+    # add no wall time to a pull request.
+    name: Labs and interop variants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: core
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      # The core job vets the sim tag; these are its tests. TestPathSim (CUVEN_SIM_OUT) and the Sim's long runs
+      # (CUVEN_SIM_LIBRARY, CUVEN_SIM_CALIBRATE) stay manual.
+      - name: Sim-tagged tests (the Sim, and patch 14's pinned monotime clock)
+        run: go test -count=1 -tags sim ./internal/sim ./internal/quicpatch
+      - name: Field lab FET cell (build tag fieldlab, never linked into the app or the relay)
+        run: |
+          go vet -tags fieldlab ./internal/fieldlab/...
+          go test -race -count=1 -tags fieldlab ./internal/fieldlab/...
+      # h2lite's interop oracles: the same suites with h2lite on one side of the TCP carrier, without -race.
+      - name: The TCP carrier on h2lite (the whole wg package)
+        env:
+          CUVEN_TCP_H2LITE: "1"
+        run: go test -count=1 ./wg
+      - name: The relay's TCP port on h2lite's server (wg and cuventransport)
+        env:
+          CUVEN_H2LITE_RELAY: "1"
+        run: go test -count=1 ./wg ./cuventransport
+      # agile's old-relay matrix goes here once agile is merged; it is not on the development branch yet.
+
+  perf:
+    # BENCH7's CUVEN_PERF suites in core/wg and the Linux ACK-thinning lab. They measure more than they gate and take
+    # about an hour, so they run on pushes to main, version tags, the weekly schedule and by hand, never on a pull
+    # request; a run on main holds the next push to main behind it (the concurrency group above). One run per
+    # scenario (the tests default to three) gives a trend line on this runner, not the medians the oracles' gates
+    # are stated over. CUVEN_CAPTURE and CUVEN_PROBE_* stay manual.
+    name: Performance harness and ACK-thinning lab
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: core
+    env:
+      CUVEN_PERF: "1"
+      CUVEN_PERF_RUNS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Collect the measurements in one directory
+        id: setup
+        run: |
+          mkdir -p "$RUNNER_TEMP/perf"
+          echo "CUVEN_PERF_OUT=$RUNNER_TEMP/perf/perf.jsonl" >> "$GITHUB_ENV"
+      # Each suite is its own go test run: CUVEN_PERF_CELLS means substrings to some tests and exact names to
+      # others. Every step checks its tests' PASS lines (each skips without CUVEN_PERF=1 or under -race) and that no
+      # subtest skipped, and the cell-filtered steps count their cells, so none passes having measured nothing. The
+      # suites are independent: each runs whatever the ones before it did, so one broken suite hides no other.
+      - name: Allocations per packet on the client's hot paths
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          go test -count=1 -timeout 15m -run '^TestPerfAllocs$' -v ./wg | tee "$RUNNER_TEMP/perf/allocs.log"
+          grep -q -- '^--- PASS: TestPerfAllocs ' "$RUNNER_TEMP/perf/allocs.log"
+      # TestProfileRoleCPU checks, on this runner, the CPU attribution TestPerfRelayCost reads.
+      - name: The relay's CPU per carrier (DESIGN17 A6a) and the harness's own ceiling
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          tests='TestPerfRelayCost|TestProfileRoleCPU|TestPerfCeiling'
+          go test -count=1 -timeout 15m -run "^(${tests})\$" -v ./wg | tee "$RUNNER_TEMP/perf/relay-cost.log"
+          test "$(grep -cE "^--- PASS: (${tests}) " "$RUNNER_TEMP/perf/relay-cost.log")" = 3
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/relay-cost.log")" = 0
+      - name: BENCH7 baseline (W1 floods, W3 latency, W2 bulk, the paced sweep) on every carrier and level
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          go test -count=1 -timeout 40m -run '^TestPerf(Raw|Bulk|Sweep)$' -v ./wg | tee "$RUNNER_TEMP/perf/baseline.log"
+          test "$(grep -cE '^--- PASS: TestPerf(Raw|Bulk|Sweep) ' "$RUNNER_TEMP/perf/baseline.log")" = 3
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/baseline.log")" = 0
+      # Substrings of the cell names: the 40 ms clean path with and without the 20 Mbit/s limit, and 1 % loss at
+      # 200 ms (HTTPS/3 and the inner TCP alone; the TCP carrier cannot lose packets), four cells.
+      - name: BENCH7 matrix behind emulated paths (fixed cells)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          CUVEN_PERF_CELLS: rtt40-loss0,rtt200-loss1
+        run: |
+          go test -count=1 -timeout 30m -run '^TestPerfMatrix$' -v ./wg | tee "$RUNNER_TEMP/perf/matrix.log"
+          grep -q -- '^--- PASS: TestPerfMatrix ' "$RUNNER_TEMP/perf/matrix.log"
+          test "$(grep -c -- '^    --- PASS: TestPerfMatrix/' "$RUNNER_TEMP/perf/matrix.log")" = 4
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/matrix.log")" = 0
+      # The test exists for -cpuprofile and -memprofile, which keep the test binary; -o puts it outside the checkout.
+      - name: CPU and memory profiles of the saturating HTTPS/3 scenarios
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          go test -count=1 -run '^TestPerfProfile$' -v -o "$RUNNER_TEMP/wg-profile.test" \
+            -cpuprofile "$RUNNER_TEMP/perf/cpu.out" -memprofile "$RUNNER_TEMP/perf/mem.out" ./wg |
+            tee "$RUNNER_TEMP/perf/profile.log"
+          grep -q -- '^--- PASS: TestPerfProfile ' "$RUNNER_TEMP/perf/profile.log"
+      - name: Key rotation under a bulk download (D14-P6's rotate cell, both carriers)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          go test -count=1 -timeout 20m -run '^TestPerfRotate$' -v ./wg | tee "$RUNNER_TEMP/perf/rotate.log"
+          grep -q -- '^--- PASS: TestPerfRotate ' "$RUNNER_TEMP/perf/rotate.log"
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/rotate.log")" = 0
+      - name: ACK thinning in the tunnel (D14-P7, X8; every carrier and cell)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          go test -count=1 -timeout 20m -run '^TestPerfAckThin$' -v ./wg | tee "$RUNNER_TEMP/perf/ackthin.log"
+          grep -q -- '^--- PASS: TestPerfAckThin ' "$RUNNER_TEMP/perf/ackthin.log"
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/ackthin.log")" = 0
+      # DESIGN12's throttle cells, one list each test reads its own way: TestPerfThrottle by substring (three cells),
+      # TestPerfThrottleWindows by exact name (four, written to CUVEN_PERF_WINDOWS for cmd/cuven-throttle-train).
+      # TestPerfThrottleTR1 runs its own two cells and gates: TCP within 150 s behind the 10 Mbit/s policer, no new
+      # source port on the bloated line.
+      - name: Throttle controller end to end, the Sim calibration windows and TR1's gate (240 s cells)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          CUVEN_PERF_CELLS: udp-policed-2mbit,policed-10mbit-64k,bloat,clean
+        run: |
+          CUVEN_PERF_WINDOWS="$RUNNER_TEMP/perf/windows.jsonl" \
+            go test -count=1 -timeout 45m -run '^TestPerfThrottle(Windows|TR1)?$' -v ./wg |
+            tee "$RUNNER_TEMP/perf/throttle.log"
+          test "$(grep -cE '^--- PASS: TestPerfThrottle(Windows|TR1)? ' "$RUNNER_TEMP/perf/throttle.log")" = 3
+          test "$(grep -c -- '^    --- PASS: TestPerfThrottle/' "$RUNNER_TEMP/perf/throttle.log")" = 3
+          test "$(grep -c -- '^    --- PASS: TestPerfThrottleWindows/' "$RUNNER_TEMP/perf/throttle.log")" = 4
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/throttle.log")" = 0
+      # Real Linux TCP senders (CUBIC and BBR) in two network namespaces: root, iproute2 and iperf3. The test binary
+      # is built as the runner user and run with sudo, which drops setup-go's PATH.
+      - name: ACK thinning against the Linux kernel's TCP (build tag ackthinlab)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          if ! command -v iperf3 >/dev/null; then
+            sudo apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends iperf3
+          fi
+          sudo modprobe tcp_bbr
+          go test -c -tags ackthinlab -o "$RUNNER_TEMP/ackthin.test" ./internal/ackthin
+          sudo CUVEN_ACKTHIN_RUNS=1 "$RUNNER_TEMP/ackthin.test" -test.run '^TestLinuxLab$' -test.count=1 \
+            -test.timeout=20m -test.v | tee "$RUNNER_TEMP/perf/ackthinlab.log"
+          grep -q -- '^--- PASS: TestLinuxLab ' "$RUNNER_TEMP/perf/ackthinlab.log"
+          test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/ackthinlab.log")" = 0
+      - name: Upload the measurements, windows, profiles and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: perf
+          path: ${{ runner.temp }}/perf
+          if-no-files-found: warn
+          retention-days: 30
 
   formal:
     name: Formal models (ProVerif)
