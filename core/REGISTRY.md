@@ -91,15 +91,16 @@ semantics are otherwise unchanged.
 | 5 | `PQInit` | client → relay, version 3 only, in two fragments: index byte (0, 1) + 608 B each (1216 B: X25519 + ML-KEM-768 key), sealed unpadded at 656 B so each fits 1232 B; the relay answers once per complete round (D15-I12a). Exception (lead, 2026-12-02): sent inline before the WireGuard handshake on raw UDP, which has no DPI-resistance goal, until WP-OPEN's opening scheduler lands; then it moves there | WP-PQ | landed |
 | 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
-| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: a Data envelope whose payload starts with a big-endian u32 sequence number per direction (set at seal time); its padding may hold one SeqData TLV (D19-LOSSY-1) | WP-LOSSY | reserved |
+| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: payload `seq u32 | tlvLen u8 | TLVs | WireGuard message` (big endian; seq per direction, set at seal time; the message may be empty when only a TLV is sent; `cuventransport/seqdata.go`) (D19-LOSSY-1) | WP-LOSSY | reserved |
 | 9 | `Repair` | both, version 3 only, HTTPS/3 only, after `fec`: one repair symbol of `core/internal/fec` with its header, at most the path's envelope payload (≤ 1405 B) (D19-LOSSY-1) | WP-LOSSY | reserved |
 
 DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
 (N10, reserved until `prs` is granted). New TLV types are added here before first use.
 
-SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands): type 1 is a NACK, a big-endian u32 first sequence
-number and a u32 mask of the 32 sequence numbers from it that the receiver still misses after repair, for the
-bounded retransmission. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
+SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands; in the payload's TLV area, not in the padding,
+which stays random): type 1, length 8, is a NACK, a big-endian u32 first sequence number and a u32 mask of the 32
+sequence numbers from it that the receiver still misses after repair, for the bounded retransmission. Unknown types
+are skipped. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
 dropped with it (storage check: no file, no log line per packet). Its repair and retransmitted bytes are tagged FEC
 in the data report (§11.3) and charged to the outer congestion window.
 
