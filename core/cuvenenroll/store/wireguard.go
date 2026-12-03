@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/netip"
 	"os"
@@ -173,4 +174,70 @@ func (w execWireGuard) LatestHandshakes(ctx context.Context) (map[string]time.Ti
 		handshakes[fields[0]] = t
 	}
 	return handshakes, nil
+}
+
+var _ PSKSetter = execWireGuard{}
+
+// PresharedKeys runs "wg show wg-cuven preshared-keys". Its output holds keys, so it is parsed in memory only.
+func (w execWireGuard) PresharedKeys(ctx context.Context) (map[string][]byte, error) {
+	out, err := w.output(ctx, "show", InterfaceName, "preshared-keys")
+	defer clear(out)
+	if err != nil {
+		return nil, errors.New("wg show preshared-keys failed")
+	}
+	keys := map[string][]byte{}
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 2 {
+			continue
+		}
+		if fields[1] == "(none)" {
+			keys[fields[0]] = nil
+			continue
+		}
+		key, err := base64.StdEncoding.DecodeString(fields[1])
+		if err != nil || len(key) != 32 {
+			continue
+		}
+		keys[fields[0]] = key
+	}
+	return keys, nil
+}
+
+// SetPresharedKey runs "wg set wg-cuven peer PEER preshared-key /proc/self/fd/3" with the key on an inherited
+// pipe, as SyncConf does: no key touches the disk or a command line. A nil key is removed (/dev/null).
+func (w execWireGuard) SetPresharedKey(ctx context.Context, peer string, psk []byte) error {
+	if w.path == "" {
+		return errNoWireGuard
+	}
+	if !validKeyText(peer) {
+		return errors.New("invalid peer key")
+	}
+	if psk == nil {
+		if err := w.command(ctx, "set", InterfaceName, "peer", peer, "preshared-key", "/dev/null").Run(); err != nil {
+			return errors.New("wg set failed")
+		}
+		return nil
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	cmd := w.command(ctx, "set", InterfaceName, "peer", peer, "preshared-key", "/proc/self/fd/3")
+	cmd.ExtraFiles = []*os.File{reader}
+	if err := cmd.Start(); err != nil {
+		reader.Close()
+		writer.Close()
+		return err
+	}
+	reader.Close()
+	text := []byte(base64.StdEncoding.EncodeToString(psk) + "\n")
+	_, _ = writer.Write(text)
+	clear(text)
+	writer.Close()
+	if err := cmd.Wait(); err != nil {
+		return errors.New("wg set failed")
+	}
+	return nil
 }

@@ -122,7 +122,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
-	w.Header().Set(RelayHeader, relayHeader)
+	relayHeader.set(w.Header())
 	w.WriteHeader(http.StatusOK)
 	if controller.Flush() != nil {
 		return true
