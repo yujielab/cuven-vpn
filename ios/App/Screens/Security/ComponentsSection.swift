@@ -12,6 +12,10 @@ enum SecurityRoute: Hashable {
     case component(String)
     /// 诊断 › 详细信息: the raw diagnostics blocks and 复制诊断信息.
     case diagnosticsDetails
+    /// 诊断 › 本机保存的内容: the storage audit (DESIGN13 H12).
+    case storedData
+    /// 诊断 › 扩展资源: the tunnel extension's memory (ROADMAP16 §1.7).
+    case extensionResources
 }
 
 struct ComponentsSection: View {

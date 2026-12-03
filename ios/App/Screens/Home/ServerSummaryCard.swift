@@ -9,15 +9,18 @@ struct ServerSummaryCard: View {
 
     @EnvironmentObject private var vpn: VPNController
     @EnvironmentObject private var router: AppRouter
+    /// A name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
+    @SceneRedaction private var redaction
 
     var body: some View {
-        Button {
+        let name = redaction.serverName(server.displayName)
+        return Button {
             router.showServerList()
         } label: {
             HStack(alignment: .center, spacing: Space.s) {
-                ServerLetterTile(name: server.displayName)
+                ServerLetterTile(name: name == server.displayName ? name : "")
                 VStack(alignment: .leading, spacing: Space.hair) {
-                    Text(server.displayName)
+                    Text(name)
                         .font(.body)
                         .foregroundStyle(PageColor.text)
                         .fixedSize(horizontal: false, vertical: true)
@@ -42,7 +45,7 @@ struct ServerSummaryCard: View {
         }
         .buttonStyle(PageCardButtonStyle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("当前服务器，\(server.displayName)，\(ServerLine.summary(server, preference: preference))"))
+        .accessibilityLabel(Text("当前服务器，\(name)，\(ServerLine.summary(server, preference: preference))"))
         .accessibilityHint("打开服务器列表")
     }
 

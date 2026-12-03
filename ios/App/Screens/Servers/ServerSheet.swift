@@ -73,6 +73,9 @@ struct ServerSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(PageColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if vpn.server != nil {
+                RedactionNotice(hiding: "服务器地址和证书指纹")
+            }
             if let loading = banner.loading {
                 PageStrip(text: loading, tone: .neutral, systemImage: "hourglass")
                     .transition(.opacity)
@@ -242,8 +245,11 @@ private struct ServerSheetRow: View {
     @EnvironmentObject private var vpn: VPNController
     @EnvironmentObject private var router: AppRouter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SceneRedaction private var redaction
 
     private var isExpanded: Bool { expanded == role }
+
+    private var shownName: String { redaction.serverName(server.displayName) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -273,9 +279,9 @@ private struct ServerSheetRow: View {
 
     private var row: some View {
         HStack(alignment: .center, spacing: Space.s) {
-            ServerLetterTile(name: server.displayName)
+            ServerLetterTile(name: shownName == server.displayName ? shownName : "")
             VStack(alignment: .leading, spacing: Space.hair) {
-                Text(server.displayName)
+                Text(shownName)
                     .font(.body)
                     .foregroundStyle(PageColor.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -329,14 +335,15 @@ private struct ServerSheetRow: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageValueRow("地址", value: server.endpoint)
-                .textSelection(.enabled)
-            PageValueRow("端口", value: server.portText)
-            PageValueRow(server.certificatePin != nil ? "证书指纹（SHA-256）" : "证书域名", value: server.certificateDetail)
-                .textSelection(.enabled)
+            PageValueRow("地址", value: redaction.value(server.endpoint))
+                .localCopyMenu(server.endpoint)
+            PageValueRow("端口", value: redaction.value(server.portText))
+            PageValueRow(server.certificatePin != nil ? "证书指纹（SHA-256）" : "证书域名",
+                         value: redaction.value(server.certificateDetail))
+                .localCopyMenu(server.certificatePin ?? server.certificateDetail)
             if let addresses = server.tunnelAddressesText {
-                PageValueRow("隧道地址", value: addresses)
-                    .textSelection(.enabled)
+                PageValueRow("隧道地址", value: redaction.value(addresses))
+                    .localCopyMenu(addresses)
             }
             if vpn.alternateServer != nil {
                 fallbackRow

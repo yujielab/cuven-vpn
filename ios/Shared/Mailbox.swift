@@ -9,8 +9,8 @@ import Foundation
 // - `snapshot`, written by the extension and replaced in place: {v, requestNonce, seq, at, build,
 //   trigger, stats, carrier, transport}. `stats` is the exact reply to `cuven.stats.v1`, which
 //   carries counters, durations, round-trip times, the phase, protocol names, the protection state
-//   and a random session ID (TunnelStats.swift): never a host, an address or a key. README and
-//   PrivacyView list the same.
+//   (with how DNS leaves the device), the extension's memory figures and a random session ID
+//   (TunnelStats.swift): never a host, an address or a key. README and PrivacyView list the same.
 //
 // Each item is sealed with ChaChaPoly under a key K that only this app's VPN configuration holds
 // (`TunnelConfiguration.mailboxKey`), with the item's account in the associated data. Another app

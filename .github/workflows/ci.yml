@@ -55,6 +55,10 @@ jobs:
           chmod +x hysteria
           echo "CUVEN_HYSTERIA_BIN=$PWD/hysteria" >> "$GITHUB_ENV"
       - run: go test -race ./...
+      # The race detector makes the floor tests draw 10^6 sizes instead of 10^7 and shortens their
+      # exhaustive checks, and it leaves out the deployed-accuracy record; run them in full here.
+      - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)
+        run: go test -count=1 -run '^TestFloor' ./shaping/...
       - run: go vet ./...
       - name: Vet the build-tagged code (sim seams, the Sim)
         run: go vet -tags sim ./...
@@ -104,6 +108,24 @@ jobs:
           echo "PROVERIF=$PWD/proverif2.05/proverif" >> "$GITHUB_ENV"
       - name: Check every formal model (all queries true; every mutant refuted)
         run: scripts/check-models.sh
+
+  privacy:
+    # DESIGN13 H10: the privacy gate's own oracle, then its source checks on this tree. The bundle
+    # checks need the built IPA and run in the iOS job.
+    name: Privacy gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: The gate fails every must-fail fixture and passes the compliant one
+        run: bash scripts/privacy-gate-fixtures/run.sh
+      - name: The gate's source checks on this tree
+        run: |
+          # The compliant fixture bundle stands in for the IPA, so only the src-* checks say
+          # anything about this tree here.
+          work="$(mktemp -d)"
+          python3 -I scripts/privacy-gate-fixtures/make-fixture.py "$PWD" scripts/privacy-gate-fixtures "$work"
+          bash scripts/privacy-gate.sh --source "$PWD" "$work/good/Cuven.ipa"
 
   vps-e2e:
     name: VPS install and end-to-end test
@@ -404,6 +426,7 @@ jobs:
           (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../Cuven-unsigned.ipa)
           shasum -a 256 Cuven-unsigned.ipa | tee Cuven-unsigned.ipa.sha256
       - name: Upload the unsigned IPA
+        id: ipa
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: Cuven-unsigned-ipa
@@ -431,3 +454,8 @@ jobs:
           path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
           retention-days: 7
+      # Last, and whatever the tests did, as long as the IPA was built and uploaded: a gate failure
+      # and a test failure are both reported by the same run, and the IPA is there to inspect.
+      - name: Privacy gate on the built IPA
+        if: ${{ !cancelled() && steps.ipa.outcome == 'success' }}
+        run: bash scripts/privacy-gate.sh Cuven-unsigned.ipa
