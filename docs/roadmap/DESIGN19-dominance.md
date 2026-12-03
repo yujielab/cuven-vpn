@@ -677,6 +677,17 @@ The line is applied as follows:
   - pinned versions.
 
   The clean-path gap stands: bare WireGuard about 18.2 Mbit/s against Solomon HTTPS/3 about 12.2 Mbit/s, at 20 Mbit/s and 80 ms. Goodput falls roughly with 1/RTT² at a fixed link rate. The lead is diagnosing it; the fix goes to the owning track with a failing test.
+- **LOSSY-1 starts now (LOSSY-0's gate is met in the lab).** tlab's first cells (claude/r16-tlab@f3d114a, raw and still under review) ran on dns's packet-level bridge, n = 10, 30 s windows, with the inner sender on CUBIC.
+  - At 3 % loss, 80 ms and 20 Mbit/s, every datagram tunnel carrying the user's own TCP collapses: direct 0.69, WireGuard 0.68 and Solomon HTTPS/3 0.59 Mbit/s.
+  - The QUIC proxies terminate TCP at the client and keep about 19: Hysteria 2 Brutal 19.13, Hysteria 2 BBR 18.45, TUIC 18.47.
+  - Solomon's TCP carrier sits between, at 9.49.
+
+  So the inner flow is loss-limited, and the TCP-carrier row does not answer the cell, which are the two conditions in §4 Phase C item 3. The work is split so it does not wait on wire's queue:
+  - **shield** builds the codec as a self-contained package (`core/internal/fec`): a systematic sliding-window code over GF(256), window ≤ 32 and r ≥ 2, with bounded memory. It also builds the lab harness for the loss cells (1/3/10 % and Gilbert-Elliott, at 80 and 200 ms, both directions).
+  - **wire** then integrates it: the sequence number in the envelope plaintext, hybrid ARQ under the inner RTO, the NEG bit, the envelope kind, the TLV and the data-ledger row.
+  - The pass lines stay as §5 states them, measured against Hysteria 2 and TUIC.
+  - **Caveat from R5's method review of those cells.** The tunnel rows carried cubic across the loss. The TCP-based proxies crossed on the network namespace's default sender, which is BBR on that kernel, and the QUIC proxies on their own controllers (Brutal, BBR). So the 3 % cell partly compares cubic against loss-insensitive senders, not only "terminating TCP" against "carrying it". LOSSY-1's start stands, because cubic is the sender the iOS apps inside our tunnel actually use. The bridge now sets each run's sender for every TCP connection that crosses the path. The cells are rerun with both cubic and bbr inside, and the conclusion is stated per sender before anything feeds the README.
+- **Clean-path gap on the bridge.** The same cells measure Solomon HTTPS/3 at 16.36 Mbit/s and the TCP carrier at 15.93, against WireGuard at 18.49 and the proxies at 18.7–19.2. That is 12–15 % behind, smaller than on the loopback proxy (MTU 1500 lets PMTU discovery fit more envelopes), but still behind. The capsule-reordering fix is the first answer; its rows are re-measured after it lands.
 
 ---
 
