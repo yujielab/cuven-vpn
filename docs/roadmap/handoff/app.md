@@ -128,3 +128,13 @@ service blocks again. `PrivacyControl.allowed` sends only named entries' ids.
   D13-MODULE" in handoff/shield.md). The provider, which reads `Trackers` at start, should hand the shield only
   `allowedIDs` after the same reconcile against the core's catalogue, or the shield should refuse an id whose name
   differs; until shield is wired, nothing writes the key.
+
+## H-APP-5 连接前先确认目标 (D17-A2b)
+
+Row `dial-first` (`core/mobile/experimental_dialfirst.go`), 实验性功能 › 连接, off by default, requires the new
+condition `hy2` (the saved profile is Hysteria 2; the app sends it with the others). Not excluded in 高安全模式: it
+only makes connect() stricter (handoff/dns.md §7). It is an engine switch (no seam): the extension reads it from
+`ExperimentalSet`'s result, calls `engine.setDialFirst` before every Hysteria 2 start and sets `"dialFirst"` in
+`NewBypass`'s JSON. Comparable. In a smart pair whose primary is Cuven Solomon, the Hysteria 2 alternate runs without
+it (the row follows the saved profile's transport).
+- Lead: the README sentences in handoff/dns.md §7.

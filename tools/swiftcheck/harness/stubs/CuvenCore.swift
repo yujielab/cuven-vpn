@@ -12,6 +12,7 @@ open class MobileEngine {
     open func setObfuscationLevel(_ level: Int64) throws {}
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}
+    open func setDialFirst(_ on: Bool) {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }

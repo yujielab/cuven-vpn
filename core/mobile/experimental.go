@@ -55,8 +55,9 @@ type experiment struct {
 
 	// order places the row on the page (ascending).
 	order int
-	// engine points at whether the engine takes a picker's choice as a start parameter (the extension reads the
-	// choice from ExperimentalSet's result); the picker is listed only once *engine is true.
+	// engine points at whether the engine takes the feature as a start parameter (the extension reads it from
+	// ExperimentalSet's result and calls the engine's setter): every picker, and a switch without a seam. Such a
+	// row is listed only once *engine is true.
 	engine *bool
 	// apply points at the feature's switch: the seam its owning code fills in (see experimental_*.go). A feature is
 	// listed only once *apply is set, so the page never shows a switch that does nothing. Profile features have none.
@@ -76,12 +77,14 @@ const (
 	experimentNeedsSmart  = "smart"  // 智能模式
 	experimentNeedsHTTPS3 = "https3" // Cuven Solomon over the HTTPS/3 carrier
 	experimentNeedsRawUDP = "rawudp" // Cuven Solomon over raw UDP
+	experimentNeedsHy2    = "hy2"    // Hysteria 2
 	// experimentHighSecurity is a condition, never a requirement: 高安全模式 is on, so no 对比测试 arm is accepted.
 	experimentHighSecurity = "high"
 )
 
 var experimentConditions = map[string]bool{
 	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
+	experimentNeedsHy2:     true,
 	experimentHighSecurity: true,
 }
 
@@ -133,7 +136,7 @@ func (e experiment) listed() bool {
 	if e.Profile {
 		return true
 	}
-	if e.Choices != nil {
+	if e.Choices != nil || e.engine != nil {
 		return experimentsReachExtension && e.engine != nil && *e.engine
 	}
 	return experimentsReachExtension && e.apply != nil && *e.apply != nil
@@ -213,7 +216,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 		}
 		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable)
 		enabled := wanted && experimentMeets(e, met)
-		(*e.apply)(enabled)
+		if e.apply != nil {
+			(*e.apply)(enabled)
+		}
 		if enabled {
 			active[e.ID] = true
 			on = append(on, e.ID)

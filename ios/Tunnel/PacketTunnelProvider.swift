@@ -275,6 +275,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         )
         // 隧道拥塞控制: the choice the core accepted for this session's connections.
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
+        // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
+        session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -324,6 +326,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             "ipv4": true,
             "ipv6": true,
             "mtu": TunnelConfiguration.mtu,
+            "dialFirst": session.dialFirst,
         ]
         guard let json = try? JSONSerialization.data(withJSONObject: config) else { return nil }
         var error: NSError?
@@ -440,6 +443,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let connection = session.current
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
+        let dialFirst = session.dialFirst
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
         // are installed (startPathMonitor).
@@ -459,6 +463,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
                 case .hy2(let password):
+                    // 连接前先确认目标 (实验性): from this start; off unless the core accepted it.
+                    engine.setDialFirst(dialFirst)
                     try engine.start(
                         endpoint,
                         auth: password,
@@ -1094,6 +1100,8 @@ private final class Session {
     let routing: TunnelRoutingPolicy
     /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
     var tunnelCC: Int64 = 0
+    /// 连接前先确认目标 (实验性), as the core accepted it for this session.
+    var dialFirst = false
     var current: ConnectionProfile {
         didSet { publishStats() }
     }

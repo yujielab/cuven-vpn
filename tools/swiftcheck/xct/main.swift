@@ -317,6 +317,7 @@ XCTMain([
         ("testDayNumbersAreConsecutiveAcrossDaylightSaving", ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving),
         ("testStartOptionIDs", ExperimentalTests.testStartOptionIDs),
         ("testCoreArgumentsAndConditions", ExperimentalTests.testCoreArgumentsAndConditions),
+        ("testDialFirstNeedsHysteria2", ExperimentalTests.testDialFirstNeedsHysteria2),
         ("testAppProcessArgumentsFollowTheExtensionsPath", ExperimentalTests.testAppProcessArgumentsFollowTheExtensionsPath),
         ("testArmOptionOnlyOnAppStarts", ExperimentalTests.testArmOptionOnlyOnAppStarts),
         ("testCarrierRequirements", ExperimentalTests.testCarrierRequirements),

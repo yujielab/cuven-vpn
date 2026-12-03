@@ -60,6 +60,8 @@ enum ExperimentalStart {
         if transport == .cuvenWG {
             keys.append("cuven")
             keys.append(smartMode || https3 ? "https3" : "rawudp")
+        } else if transport == .hy2 {
+            keys.append("hy2")
         }
         if smartMode { keys.append("smart") }
         if highSecurity { keys.append("high") }
@@ -69,6 +71,14 @@ enum ExperimentalStart {
     static func conditions(_ profile: VPNProfile) -> [String] {
         conditions(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage,
                    highSecurity: profile.highSecurity)
+    }
+
+    /// 连接前先确认目标 (core/mobile/experimental_dialfirst.go).
+    static let dialFirst = "dial-first"
+
+    /// Whether `on`, the ids `ExperimentalSet` returned, names `id`.
+    static func isOn(_ id: String, in on: String) -> Bool {
+        on.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == id }
     }
 
     /// 隧道拥塞控制 (core/mobile/experimental_tunnelcc.go): the choice ids in the order of the

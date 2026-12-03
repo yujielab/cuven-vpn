@@ -160,6 +160,7 @@ enum ExperimentalCatalog {
             case "smart": name = "智能模式"
             case "https3": name = "HTTPS/3 通道"
             case "rawudp": name = "UDP 通道"
+            case "hy2": name = "Hysteria 2"
             default: return "需要更新应用。"
             }
             if !met.contains(need) && !missing.contains(name) { missing.append(name) }

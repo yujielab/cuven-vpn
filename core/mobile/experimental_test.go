@@ -40,8 +40,8 @@ func TestExperimentalListShape(t *testing.T) {
 	}
 	for _, e := range experiments {
 		picker := e.Choices != nil
-		if !e.Profile && !picker && (e.apply == nil || e.engine != nil) {
-			t.Errorf("%s: a switch feature has a seam and no engine flag", e.ID)
+		if !e.Profile && !picker && (e.apply == nil) == (e.engine == nil) {
+			t.Errorf("%s: a switch feature has either a seam or an engine flag", e.ID)
 		}
 		if picker && (e.apply != nil || e.engine == nil || e.Profile) {
 			t.Errorf("%s: a picker has an engine flag, no seam and no profile field", e.ID)
@@ -411,4 +411,36 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 		return
 	}
 	t.Fatal("隧道拥塞控制 is not in the catalogue")
+}
+
+// 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, on for Hysteria 2 only,
+// in 高安全模式 too (it only makes connect() stricter), never for Cuven Solomon.
+func TestDialFirstIsAnEngineSwitch(t *testing.T) {
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	var listed []experimentJSON
+	if err := json.Unmarshal([]byte(ExperimentalList()), &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range listed {
+		found = found || e.ID == experimentDialFirst
+	}
+	if !found {
+		t.Fatal("连接前先确认目标 is not listed")
+	}
+	for _, c := range []struct {
+		saved, arm, conditions string
+		on                     bool
+	}{
+		{"dial-first", "", "hy2", true},
+		{"dial-first", "", "hy2,high", true},
+		{"", "dial-first", "hy2", true},
+		{"", "dial-first", "hy2,high", false},
+		{"dial-first", "", "cuven,https3", false},
+	} {
+		got := ExperimentalSet(c.saved, c.arm, c.conditions)
+		if strings.Contains(","+got+",", ",dial-first,") != c.on || experimentOn(experimentDialFirst) != c.on {
+			t.Errorf("%+v: on = %q", c, got)
+		}
+	}
 }
