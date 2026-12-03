@@ -27,11 +27,14 @@ const g: G [data].
 fun exp(G, exponent): G.
 equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
 
-(* ML-KEM as an ideal KEM. *)
+(* ML-KEM as an ideal KEM with implicit rejection, as ML-KEM-768 is: decapsulating a ciphertext that was not made
+   for the key never fails; it yields an unrelated secret. *)
 fun kpk(kemsk): bitstring.
 fun encap_ct(bitstring, nonce): bitstring.
 fun encap_ss(bitstring, nonce): bitstring.
-reduc forall sk: kemsk, r: nonce; decap(sk, encap_ct(kpk(sk), r)) = encap_ss(kpk(sk), r).
+fun rej(kemsk, bitstring): bitstring.
+reduc forall sk: kemsk, r: nonce; decap(sk, encap_ct(kpk(sk), r)) = encap_ss(kpk(sk), r)
+otherwise forall sk: kemsk, ct: bitstring; decap(sk, ct) = rej(sk, ct).
 
 (* HKDF-SHA256(ikm, salt, info) and SHA-256 as random oracles. *)
 fun hkdf(bitstring, bitstring, bitstring): bitstring.
