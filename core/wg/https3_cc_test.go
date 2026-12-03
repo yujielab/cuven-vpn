@@ -109,10 +109,17 @@ func TestTunnelUplinkCC(t *testing.T) {
 
 // 断路器 asked for without the relay's tcc grant while BBRv3 is installed falls
 // to NewReno (moving away from BBRv3 was asked), reporting why; packets flow.
-func TestTunnelUplinkCCBreakerNotGrantedLeavesBBR3(t *testing.T) {
+// Within patch 19's 10 s, that change is refused and BBRv3 honestly stays.
+func TestTunnelUplinkCCBreakerNotGrantedFallsToNewReno(t *testing.T) {
 	tunnel, env := openCCTunnel(t, TunnelCCBBR3, nil, congestion.BBRv1)
 	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCBBR3 {
 		t.Fatalf("after connecting: %+v", st)
+	}
+	if err := tunnel.SetUplinkCC(TunnelCCBreaker); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+		t.Fatalf("断路器 without tcc within 10 s: %v", err)
+	}
+	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCBBR3 || !errors.Is(st.Err, quic.ErrCongestionControlTooSoon) {
+		t.Fatalf("a refused fall to NewReno: %+v", st)
 	}
 	interval := quic.CongestionControlInterval
 	quic.CongestionControlInterval = 0

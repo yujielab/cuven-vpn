@@ -149,8 +149,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 
 // SetUplinkCC switches the upload controller of the current HTTPS/3 carrier (自动's mid-connection switch, E5). The
 // fork refuses a change within 10 s of the last one; callers rate-limit too. 断路器 takes effect only on a carrier
-// whose relay granted tcc, which is asked for at connection (Config.TunnelCC 断路器): elsewhere it returns
-// ErrBreakerNotGranted and changes nothing. The next carrier connection follows
+// whose relay granted tcc, which is asked for at connection (Config.TunnelCC 断路器): elsewhere the carrier sends
+// with NewReno (a BBRv3 in place is replaced) and it returns ErrBreakerNotGranted. The next carrier connection follows
 // Config.TunnelCC and Config.CCChooser again.
 func (t *Tunnel) SetUplinkCC(cc TunnelCC) error {
 	if cc > TunnelCCBBR3 {

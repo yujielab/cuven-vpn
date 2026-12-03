@@ -70,7 +70,7 @@ No new persistent storage: the persona session caches are per profile and in mem
     - `ErrUplinkCCUnsupported` on TCP/UDP;
     - the fork's 10 s error;
     - `ErrBreakerNotGranted` for 「断路器」 on a carrier whose relay did not grant tcc (asked for only when the carrier connects with 「断路器」; 自动 should choose it at the connection, not mid-connection). The carrier then sends with NewReno, the safe default: a BBRv3 in place is replaced, and the status reports Requested 断路器, InEffect NewReno, Err `ErrBreakerNotGranted`. Only if patch 19 refuses that change (10 s rule) does BBRv3 stay, reported as in effect with that error.
-    - A refused change leaves the controller and the bypass as they were. The next carrier follows the config again.
+    - A refused change (other than `ErrBreakerNotGranted`, which comes after the fall to NewReno) leaves the controller and the bypass as they were. The next carrier follows the config again.
   - `(*Tunnel).UplinkCC()` returns the requested controller, the one in effect, `BBR3Unavailable`, `CCFallbacks` and `Err` (why the last change did not take effect), for the stats row. In effect is what actually sends: NewReno after a fallback, and 「断路器」 only while the bypass is on.
   - A client that reads the relay's answer before confirming the handshake retries the BBRv3 install until it is confirmed.
 
@@ -78,27 +78,25 @@ No new persistent storage: the persona session caches are per profile and in mem
 
 实验性, off by default, 标准 only (never 高安全, 智能, or stage B), HTTPS/3 carrier only. Tickets live in memory only: every start after the extension is killed is cold.
 
-**Protocol (v1, 2026-12-03).**
-1. The client resumes with a ticket from its in-memory per-profile cache (`wg/caches.go`, already there for 1-RTT resumption) and dials with `DialEarly`. It offers 0-RTT only if the ticket allows early data, so nothing changes until the relay enables it (R1).
-2. It sends the CONNECT-UDP request as 0-RTT data, using the relay's SETTINGS remembered in memory from the last connection (quic-go patch 21, landed c743b98). Only the request headers are early data: no datagram and no capsule (no early probe).
-3. Early authorization (`cuventransport/connect_udp.go`): `Authorization: Bearer <base64url(nonce ‖ tag)>`, 48 bytes, where the nonce is 16 fresh random bytes and tag = HMAC-SHA256(K, "cuven/connect-udp-early" ‖ nonce ‖ len ‖ Cuven-Client value), K = HKDF-SHA256(relay key, info "cuven/https3-early-authorization"). The 1-RTT form (32 bytes, bound to the TLS exporter) is unchanged and tells itself apart by length. There is no early exporter: Go's TLS stack exposes none, and it would add no replay protection. The session binding comes after the handshake, from the codec (step 5).
-4. The relay accepts the early form only on a connection that used 0-RTT, and only:
-   - under a ticket key it holds in memory (rotated, never persisted, so every ticket dies with a restart);
-   - for a ticket not used for early data before (single-use, checked when the ticket is unwrapped; a reused ticket still resumes, without 0-RTT);
-   - for a ticket issued at most 10 minutes earlier (the early-data window);
-   - for a nonce not seen before (a freshness cache shared across connections, entries kept for the early-data window, insert-if-absent);
-   - within an early-data cap of 16 KiB.
-   A failed check is a rejection like a wrong key (no hint that 0-RTT was the reason).
-5. The relay may answer 200 at once (0.5-RTT), but an early request creates nothing (no session registration, no takeover of the client's live session, nothing forwarded; at most a discardable upstream socket) until the QUIC handshake completes. Then both sides build the codec from the 1-RTT exporter exactly as today (`NewHTTPS3CodecSession`), so every envelope proves the TLS session. A connection that never completes the handshake (a replayed flight cannot) is dropped with everything it held.
-6. The client builds its codec only once its handshake is complete. A rejected 0-RTT (`quic.Err0RTTRejected`) is redone on `Conn.NextConnection` with a new HTTP/3 client connection and the 1-RTT authorization (today's flow, one round trip later).
-7. Fail closed: with the persona on (TLS drivers never give 0-RTT keys, patches 7/16), in 高安全 or 智能, with stage B, or with the switch off, the dial is today's.
+**Protocol (v2, 2026-12-03; v1 saved no round trip: its probe waited for the handshake).** Agreed with edge for the relay side.
+1. The client resumes with a ticket from its in-memory per-profile cache (`wg/caches.go`) and dials with `DialEarly`. It offers 0-RTT only if the ticket allows early data, so nothing changes until a relay runs with `-early-data` (R1).
+2. With 0-RTT keys, phase 1 returns at once. Phase 2 sends the CONNECT-UDP request and the probe capsule as 0-RTT data, using the relay's SETTINGS remembered in memory (quic-go patch 21, c743b98). No datagram is early data. The handshake must complete within the race's head start (max(300 ms, 3 × the relay's last smoothed RTT)), or the connection is closed and TCP is tried, as the race would have done.
+3. Early authorization (`cuventransport/connect_udp.go`): `Authorization: Bearer <base64url(nonce ‖ tag)>`, 48 bytes; nonce = 16 fresh random bytes; tag = HMAC-SHA256(K, "cuven/connect-udp-early" ‖ nonce ‖ len32 ‖ Cuven-Client value), K = HKDF-SHA256(relay key, info "cuven/https3-early-authorization"). The 1-RTT form (32 bytes, exporter-bound) is unchanged and tells itself apart by length. There is no early exporter (Go's TLS exposes none, and it would add no replay protection).
+4. Early codec: the early session's envelopes (the probe first, then everything) use key = HKDF-SHA256(relay key, salt nonce ‖ stream ID, info "cuven/wireguard-envelope/https3-early") (`NewHTTPS3EarlyCodec`), not the 1-RTT exporter. It is bound to the nonce, which the relay accepts once; use it only for a request sent with the early form. The 1-RTT path keeps `NewHTTPS3CodecSession`.
+5. The relay (R1–R3, `cuventransport/early_relay.go` by hs for edge, Hooks at the call sites):
+   - takes the early form only on a connection whose 0-RTT was accepted (`Used0RTT`); a missing `Used0RTT` or a bad bearer is the decoy, like a wrong key;
+   - ticket keys: random, in memory, rotated; a ticket allows early data once and only within 10 minutes of issue (checked when it is unwrapped; a refused ticket still resumes without 0-RTT);
+   - the nonce must be fresh (a bounded freshness cache shared by every connection, 10 min). A seen nonce or a full cache answers **425 Too Early**, and the client redoes the request in 1-RTT on the same connection;
+   - then today's path (claim, join, 200, runSession) with the early codec, so the probe is acknowledged at 0.5-RTT. No downlink controller is granted to an early session in v1. At most 16 KiB of envelopes are read before the handshake completes. A session whose handshake never completes is torn down by the QUIC handshake timeout, releasing its lease, join and slot. carrier_sessions counts it at handshake completion.
+6. A rejected 0-RTT (`quic.Err0RTTRejected`) is redone on `Conn.NextConnection` with a new HTTP/3 client and today's 1-RTT authorization and codec.
+7. Fail closed: with the persona on (TLS drivers never give 0-RTT keys, patches 7/16), with stage B, with the switch off, or in 高安全 or 智能 (the row's exclusions), the dial is today's.
 
 **Parts.**
 | Part | What | Owner |
 |---|---|---|
-| C1 | quic-go fork patch 21: early extended CONNECT (remembered SETTINGS; a rejected stream is redone in 1-RTT) | hs |
+| C1 | quic-go fork patch 21: early extended CONNECT (remembered SETTINGS; a rejected stream is redone in 1-RTT; landed c743b98) | hs |
 | C2 | client 0-RTT dial: the in-memory ticket cache per profile; uTLS persona driver early data (Chromium sends 0-RTT on QUIC resumption; if uTLS cannot, REL-1b is unavailable with the persona until it can) | hs |
-| C3 | early authorization (early exporter) and the probe nonce header | hs (client), edge (relay check) |
+| C3 | early authorization (nonce + HMAC, no exporter) and the early codec (landed e74fbca, 37c8700) | hs (client), edge (relay check) |
 | C4 | wg option / 实验性 row 「快速恢复连接」, gated to 标准 | hs (wg), app/decide (row) |
 | R1–R3 | relay: Allow0RTT with in-memory ticket keys, the single-use ticket and nonce freshness caches, early data cap, early session with a discardable upstream socket | edge (Hooks or edge commits) |
 | M | ProVerif model extended to early data: a replayed ClientHello+early data creates no session and forwards nothing; injective agreement on forwarding after Finished | wire (Hook) |

@@ -55,7 +55,7 @@ type ShortHeaderSealer interface {
 type ConnectionState struct {
 	tls.ConnectionState
 	Used0RTT bool
-	// Cuven: patch 21. Offered0RTT says the client had 0-RTT keys (it may have sent 0-RTT data).
+	// Cuven: patch 21. Offered0RTT says the client has 0-RTT keys (false again after a rejection).
 	Offered0RTT bool
 	// Cuven: patch 7. Exporter exports keying material for either TLS stack.
 	Exporter func(label string, context []byte, length int) ([]byte, error)

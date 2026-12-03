@@ -599,6 +599,7 @@ func (h *cryptoSetup) rejected0RTT() {
 
 	had0RTTKeys := h.zeroRTTSealer != nil
 	h.zeroRTTSealer = nil
+	h.offered0RTT.Store(false) // Cuven: patch 21, nothing sent from now on is 0-RTT
 
 	if had0RTTKeys {
 		h.events = append(h.events, Event{Kind: EventDiscard0RTTKeys})

@@ -432,12 +432,14 @@ func (c *rawConn) earlyExtendedConnect() bool {
 		return false
 	default:
 	}
+	state := c.conn.ConnectionState()
 	select {
 	case <-c.conn.HandshakeComplete():
-		return c.conn.ConnectionState().Used0RTT
+		return state.Used0RTT || c.conn.ConnectionState().Used0RTT
 	default:
 		// Without 0-RTT keys the request would wait for 1-RTT, where the defaults apply.
-		return c.conn.ConnectionState().Offered0RTT
+		// A rejection clears Offered0RTT, so a request is never sent on keys already dropped.
+		return state.Offered0RTT
 	}
 }
 

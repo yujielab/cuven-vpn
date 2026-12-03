@@ -107,7 +107,9 @@ type Transport struct {
 	// instead of waiting for the SETTINGS. When the SETTINGS arrive on a connection that used
 	// 0-RTT, a server that no longer enables Extended CONNECT or HTTP datagrams that it enabled
 	// before closes the connection with H3_SETTINGS_ERROR. Without 0-RTT the remembered settings
-	// are never used. Nil is upstream.
+	// are never used. It applies to the connections of NewClientConn and NewRawClientConn only
+	// (not to RoundTrip's own dials), and is one server's: use one Transport per server. Nil is
+	// upstream.
 	RememberedSettings *Settings
 
 	// MaxResponseHeaderBytes specifies a limit on how many response bytes are

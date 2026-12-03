@@ -314,3 +314,45 @@ func TestEarlyExtendedConnectRejected(t *testing.T) {
 		t.Fatalf("the server saw %+v", seen)
 	}
 }
+
+// TestEarlySettingsReducedExtendedConnect: a server that accepted 0-RTT and then leaves Extended CONNECT out of its
+// SETTINGS gets H3_SETTINGS_ERROR. The http3 server always enables it, so this server writes its control stream
+// itself; it shares the first listener's ticket keys.
+func TestEarlySettingsReducedExtendedConnect(t *testing.T) {
+	tlsConf := h3ServerTLS(t)
+	first, requests := h3EarlyServer(t, tlsConf, true, &http3.Server{EnableDatagrams: true})
+	ln, err := quic.ListenAddrEarly("127.0.0.1:0", tlsConf, &quic.Config{Allow0RTT: true, EnableDatagrams: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		conn, err := ln.Accept(context.Background())
+		if err != nil {
+			return
+		}
+		str, err := conn.OpenUniStream()
+		if err != nil {
+			return
+		}
+		// Control stream (type 0), SETTINGS (type 4) with only H3_DATAGRAM (0x33) = 1.
+		_, _ = str.Write([]byte{0x00, 0x04, 0x03, 0x40, 0x33, 0x01})
+		<-conn.Context().Done()
+	}()
+	cache := newCache()
+	settings := primeTicket(t, first, cache, requests)
+	conn, h3 := h3Dial(t, ln.Addr(), cache, earlyDelay, settings)
+	if _, _, _, err := sendEarly(t, conn, h3); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-conn.Context().Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection stayed open without Extended CONNECT")
+	}
+	var appErr *quic.ApplicationError
+	if err := context.Cause(conn.Context()); !errors.As(err, &appErr) || appErr.Remote ||
+		appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeSettingsError) {
+		t.Fatalf("closed with %v", err)
+	}
+}
