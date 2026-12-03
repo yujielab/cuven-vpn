@@ -1,0 +1,101 @@
+package cuventransport
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+)
+
+// TestApplyDownlinkCC: a granted controller is switched and the grant kept; a failed switch, or none available,
+// withdraws the grant from Relay-X; a session that asked for nothing is not switched.
+func TestApplyDownlinkCC(t *testing.T) {
+	sid := [SessionIDSize]byte(bytes.Repeat([]byte{4}, SessionIDSize))
+	h := newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegTCC, NegBB3, NegHop)}}, HTTPS3Options{}, true)
+	t.Cleanup(func() { DownlinkSwitch = nil })
+	for _, c := range []struct {
+		name     string
+		asks     NegSet
+		switchE  error // nil: succeeds
+		noSwitch bool
+		called   NegBit
+		kept     NegSet
+	}{
+		{name: "tcc switched", asks: NegSetOf(NegTCC, NegHop), called: NegTCC, kept: NegSetOf(NegTCC, NegHop)},
+		{name: "bb3 switched", asks: NegSetOf(NegBB3), called: NegBB3, kept: NegSetOf(NegBB3)},
+		{name: "switch fails", asks: NegSetOf(NegTCC, NegHop), switchE: errors.New("refused"), called: NegTCC, kept: NegSetOf(NegHop)},
+		{name: "no switch yet", asks: NegSetOf(NegBB3, NegHop), noSwitch: true, kept: NegSetOf(NegHop)},
+		{name: "asked for nothing", asks: NegSetOf(NegHop), kept: NegSetOf(NegHop)},
+	} {
+		var called NegBit
+		DownlinkSwitch = func(_ *quic.Conn, controller NegBit) error {
+			called = controller
+			return c.switchE
+		}
+		if c.noSwitch {
+			DownlinkSwitch = nil
+		}
+		_, _, granted, headers := h.negotiateCarrier(ClientFeatures{SessionID: sid, Bits: c.asks}.Header(), true)
+		granted, headers = h.applyDownlinkCC(nil, granted, headers)
+		if called != c.called {
+			t.Errorf("%s: switched %v, want %v", c.name, called, c.called)
+		}
+		if granted.bits != c.kept || ParseRelayExtras(headers.x).Granted != c.kept {
+			t.Errorf("%s: granted %v, Relay-X %q, want %v", c.name, granted.bits, headers.x, c.kept)
+		}
+	}
+}
+
+// TestDownlinkCCOverHTTP3: the hook runs on the HTTPS/3 authorization path with the session's own connection; the
+// client learns the grant only if the switch succeeded.
+func TestDownlinkCCOverHTTP3(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	sid := [SessionIDSize]byte(bytes.Repeat([]byte{5}, SessionIDSize))
+	for _, switched := range []bool{true, false} {
+		t.Run(fmt.Sprintf("switched=%v", switched), func(t *testing.T) {
+			calls := make(chan *quic.Conn, 4)
+			// Set before the relay starts and cleared after it stopped (Cleanup is last-in, first-out).
+			t.Cleanup(func() { DownlinkSwitch = nil })
+			DownlinkSwitch = func(conn *quic.Conn, controller NegBit) error {
+				calls <- conn
+				if !switched {
+					return errors.New("refused")
+				}
+				return nil
+			}
+			f := startHTTPS3Relay(t, RelayConfig{Key: key, Negotiation: Negotiation{Offer: NegSetOf(NegTCC)}}, HTTPS3Options{})
+			client := newH3Client(t, f.mustDial(t))
+			authorization, err := HTTPS3Authorization(key, client.conn.ConnectionState().TLS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := client.http.OpenRequestStream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			header := http.Header{http3.CapsuleProtocolHeader: {ConnectUDPCapsuleValue}, "Authorization": {authorization}}
+			header.Set(ClientHeader, ClientFeatures{SessionID: sid, Bits: NegSetOf(NegTCC)}.Header())
+			if err := stream.SendRequestHeader(&http.Request{
+				Method: http.MethodConnect, Proto: ConnectUDPProtocol, Header: header,
+				URL: &url.URL{Scheme: "https", Host: "relay.test:443", Path: ConnectUDPPathForKey(key)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			response, err := stream.ReadResponse()
+			if err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("HTTP %v, %v", response, err)
+			}
+			granted := ParseRelayExtras(response.Header.Get(RelayXHeader)).Granted.Has(NegTCC)
+			if len(calls) != 1 || <-calls == nil || granted != switched {
+				t.Fatalf("tcc granted %v, switch calls %d", granted, len(calls))
+			}
+			stream.CancelRead(0)
+			client.conn.CloseWithError(0, "")
+		})
+	}
+}
