@@ -21,6 +21,6 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ExportForExtension": func() { _, _ = ExportForExtension() },
 		"SourceDefault":      func() { SourceDefault() },
 		"ExperimentalList":   func() { ExperimentalList() },
-		"ExperimentalSet":    func() { ExperimentalSet("", "") },
+		"ExperimentalSet":    func() { ExperimentalSet("", "", "") },
 	})
 }
