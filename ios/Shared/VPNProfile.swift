@@ -92,6 +92,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// without a field of their own. The extension hands them to the core, which ignores ids it does
     /// not have. Profiles saved before this list existed load with none.
     let experiments: [String]
+    /// 追踪器拦截 (DESIGN13 C3–C6). Profiles saved before this switch load with the default of D-11:
+    /// on where 防止应用绕过 VPN is in force, off otherwise (until device gate G1 has run).
+    let trackerBlocking: Bool
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -132,7 +135,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         alwaysOn: Bool = false,
         obfuscationLevel: ObfuscationLevel = .balanced,
         transportPreference: TransportPreference = .auto,
-        experiments: [String] = []
+        experiments: [String] = [],
+        trackerBlocking: Bool? = nil
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -176,6 +180,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.obfuscationLevel = obfuscationLevel
         self.transportPreference = transportPreference
         self.experiments = Self.experimentIDs(experiments)
+        self.trackerBlocking = trackerBlocking ?? (preventBypass || highSecurity || smartMode || alwaysOn)
     }
 
     /// The longest list `experiments` keeps.
@@ -201,7 +206,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
         case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
-        case transportPreference, experiments
+        case transportPreference, experiments, trackerBlocking
     }
 
     init(from decoder: any Decoder) throws {
@@ -232,7 +237,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
             transportPreference: (try? saved.decodeIfPresent(
                 TransportPreference.self, forKey: .transportPreference
             )) ?? .auto,
-            experiments: (try? saved.decodeIfPresent([String].self, forKey: .experiments)) ?? []
+            experiments: (try? saved.decodeIfPresent([String].self, forKey: .experiments)) ?? [],
+            trackerBlocking: try? saved.decodeIfPresent(Bool.self, forKey: .trackerBlocking)
         )
     }
 
@@ -245,7 +251,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
             smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
             name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, experiments: experiments
+            transportPreference: transportPreference, experiments: experiments, trackerBlocking: trackerBlocking
         )
     }
 

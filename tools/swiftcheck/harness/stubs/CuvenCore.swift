@@ -13,6 +13,7 @@ open class MobileEngine {
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}
     open func setDialFirst(_ on: Bool) {}
+    open func setShield(_ s: MobileShield?) {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
@@ -59,6 +60,7 @@ open class MobileBypass {
     open func readBatch() throws -> Data { Data() }
     open func statsJSON() -> String { "" }
     open func capture(_ requestJSON: String?) -> String { "" }
+    open func setShield(_ s: MobileShield?) {}
     open func close() {}
 }
 public func MobileNewBypass(_ configJSON: String?, _ error: UnsafeMutablePointer<NSError?>?) -> MobileBypass? { nil }
@@ -76,5 +78,18 @@ public func MobileModulesSourceDefault() -> String { "" }
 open class MobileMemory {
     public init() {}
     open var goHeapLive: Int64 = 0
+    open var gcCycles: Int64 = 0
 }
 public func MobileReadMemory() -> MobileMemory? { MobileMemory() }
+
+// gomobile binding of core/mobile.Shield (追踪器拦截, handoff/shield.md §1), as gobind spells it.
+open class MobileShield {
+    public init() {}
+    open func control(_ controlJSON: String?, ret0_: UnsafeMutablePointer<ObjCBool>?) throws {}
+    open func statsJSON() -> String { "" }
+    open func recentJSON() -> String { "[]" }
+    open func servicesJSON() -> String { "[]" }
+    open func readBatch() throws -> Data { Data() }
+    open func close() {}
+}
+public func MobileNewShield(_ configJSON: String?, _ error: UnsafeMutablePointer<NSError?>?) -> MobileShield? { MobileShield() }

@@ -80,6 +80,10 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
 - Package `core/internal/cc/bbr3`, written clean-room from the draft's text, as in §3 A3b. It implements E1's interface.
 - Gates: A3b's gate list, plus every lab cell in E6.
 - The relay grants BBRv3 to a session only after `bbr3.GatePassed` is flipped. That is a constant agile sets in the commit whose lab run meets the gate, like `PQ_PSK_GATE`. Until then the client's BBRv3 choice affects upload only.
+- **Lead decision, 2026-12-03 (supersedes the last sentence above):** the client gates upload on `bbr3.GatePassed` too. E6 on df99ab7 measured the adapter's
+  uplink as unresponsive to loss in FOCI (0.78 down, 0.87 up). That is a loss-blind sender, which is a fingerprint (DESIGN19 §3, conflict 1) and unfair to the user's other traffic.
+  - Until the gate passes, 「BBRv3（实验性）」 stays listed in the picker, as the owner asked. It runs NewReno with `BBR3Unavailable`, and both its ⓘ and 监控 say so.
+  - The lab keeps running bbr3 through its own hook. patch 19's `OnAppLimited` signal (hs) is expected to restore the loss response.
 
 **E4. Downlink choice, negotiated per session (wire for NEG, agile for the relay flag, edge for the hook).**
 - The download direction is the relay's sender. Download is what users feel most, so the client may ask for its downlink controller. It does this with two NEG bits; there is no new header item.
@@ -252,7 +256,7 @@ These are registry entries (ROADMAP16 §1.4) and §1 amendments.
     - New `vps-e2e` steps for `--accelerate` (A7c).
     - One new job on ubuntu-24.04 that runs A7b with kernel WireGuard. Today `ackthinlab` is not in CI.
 12. **DESIGN12 line 455.** The lead confirms the reading that A5 is not a "learned MTU": A5 chooses between two fixed constants, using a measurement quic-go already makes for the current connection, and keeps nothing.
-13. **ROADMAP16 §4 field A/B table** gains the row 「TCP 加速」 (A7d).
+13. **ROADMAP16 §4 field A/B table** gains the row 「TCP 加速」 (A7d). *Done differently (lead, 2026-12-03): A1 is dropped, so the row added is 「隧道拥塞控制」 (the E7 picker, NewReno vs one choice), with TCP 分段适配 and 连接前先确认目标 on their own row.*
 
 ### 0.6 Decisions for the owner
 

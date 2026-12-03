@@ -12,8 +12,9 @@ const (
 	experimentTunnelCCAuto    = experimentTunnelCC + "-auto"
 )
 
-// tunnelCCInEngine says the engine takes the choice (Engine.SetTunnelCC, decide). Until it does the picker is not
-// listed, so the page never offers a choice that changes nothing; decide sets it in the commit that adds the API.
+// tunnelCCInEngine says the engine applies the choice. Engine.SetTunnelCC is in (decide), but until hs's upload side
+// (patch 19, SetUplinkCC) and the tunnel's TunnelCC report land, only the downlink request moves and the stats read
+// unknown, so the ⓘ's upload sentence would be false: the picker stays unlisted until then (handoff/decide.md E7).
 var tunnelCCInEngine = false
 
 func init() {

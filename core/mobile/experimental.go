@@ -80,12 +80,16 @@ const (
 	experimentNeedsHy2    = "hy2"    // Hysteria 2
 	// experimentHighSecurity is a condition, never a requirement: 高安全模式 is on, so no 对比测试 arm is accepted.
 	experimentHighSecurity = "high"
+	// experimentFallback is a condition only exclusions name: the configuration has a second profile (automatic
+	// fallback or a smart pair), so the settings may change with it.
+	experimentFallback = "fallback"
 )
 
 var experimentConditions = map[string]bool{
 	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
 	experimentNeedsHy2:     true,
 	experimentHighSecurity: true,
+	experimentFallback:     true,
 }
 
 // experimentChoice is one option of a picker row.

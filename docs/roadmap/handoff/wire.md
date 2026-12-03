@@ -45,7 +45,10 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
   at most one, only on HTTPS/3 (`TestDownlinkCCMatrix`, `TestIntegrationTunnelCC`). 诊断 shows the granted downlink
   controller from `Tunnel.RelayGranted()` (`NegTCC`/`NegBB3`), else 「服务器未启用」. hs threads the upload side.
 - Installer: `--quic-cc newreno|bbr1|bbr3` (relay-wide controller for sessions that ask for none; `--quic-bbr` is
-  `bbr1`) and `--tunnel-cc-allow none|breaker|bbr3|breaker,bbr3`; both pass through once the relay has agile's flags.
+  `bbr1`) and `--tunnel-cc-allow none|breaker|bbr3|breaker,bbr3|default`; both pass through to a relay with agile's
+  flags (an older build gets `-bbr` for bbr1 and a warning otherwise). `--quic-cc bbr3` is refused while the
+  installer's `BBR3_GATE` is 0, because the relay refuses to start with it until BBRv3 passes its gate; agile's gate
+  commit and the installer's `BBR3_GATE=1` go together.
 
 ### E6 table (sets decide's `L`)
 

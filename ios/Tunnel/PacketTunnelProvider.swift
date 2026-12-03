@@ -19,9 +19,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case wake
     }
 
-    /// On wake, a connection that received nothing from the server for longer than this is
-    /// treated as dead: the relay and QUIC idle timeouts have likely closed it during sleep.
-    private static let wakeIdleLimit: Int64 = 30
     /// The first connection waits at most this long for the monitor's first path update.
     private static let firstPathWait: DispatchTimeInterval = .milliseconds(500)
 
@@ -88,11 +85,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.finishStart(TunnelFailure.cancelled)
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
+            let shield = session.takeShield()
             ExemptionBoard.shared.end(session: session.id)
             finished.enter()
             self.worker.async {
+                engine?.setShield(nil)
+                bypass?.setShield(nil)
                 engine?.stop()
                 bypass?.close()
+                // Wipes its counters and session sets; its reader ends.
+                shield?.close()
                 finished.leave()
             }
             finished.notify(queue: self.state) { completionHandler() }
@@ -114,16 +116,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.pathChanged(path, session: session)
             }
             guard session.ready, let engine = session.engine else { return }
+            let solomon = session.current.profile.transport == .cuvenWG
+            let pathAvailable = session.path?.available != false
+            let immediate = WakeCheck.applies(enabled: session.wakeRedialEnabled, solomon: solomon,
+                                              pathAvailable: pathAvailable)
             self.worker.async {
                 // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only
                 // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.
-                let verifies = engine.checkConnection()
-                let idle = engine.idleSeconds()
+                // 唤醒后立即重连 reads the idle time first and skips the probe for a long-idle
+                // connection (WakeCheck).
+                let early = immediate ? engine.idleSeconds() : 0
+                let skip = WakeCheck.redialsWithoutProbe(enabled: immediate, idle: early)
+                let verifies = skip ? false : engine.checkConnection()
+                let idle = skip ? early : engine.idleSeconds()
                 let carrier = engine.stats()?.carrier
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
-                    if idle < 0 || (!verifies && idle > Self.wakeIdleLimit) {
-                        self.connectionFailed(session, reason: .wake)
+                    let redial = skip || WakeCheck.redials(idle: idle, verifies: verifies)
+                    // 对比测试 compares only the wakes the switch may act on, in both arms.
+                    if solomon && pathAvailable {
+                        session.statistics.solomonWakes += 1
+                        if redial { session.statistics.wakeRedials += 1 }
+                    }
+                    if redial {
+                        self.connectionFailed(session, reason: .wake, immediate: skip)
                         return
                     }
                     self.sendCarrier(carrier, session: session)
@@ -195,6 +211,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         case .stats:
             replyStats(completionHandler)
+        case .privacy(let control):
+            state.async {
+                completionHandler?(self.applyPrivacyControl(control))
+            }
         case .activeTransport:
             replies.async {
                 guard let source = StatsBoard.shared.current, source.ready else {
@@ -241,7 +261,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         Self.importModules(credential: credential)
         // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
         // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
-        let experiments = ExperimentalStart.coreArguments(profile: profile, option: experimentsOption)
+        let experiments = ExperimentalStart.coreArguments(
+            profile: profile, option: experimentsOption,
+            fallback: values[TunnelConfiguration.automaticFallbackKey] as? Bool == true)
         let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
@@ -277,6 +299,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
         // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
+        // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
+        session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
+        session.wakeRedialEnabled = ExperimentalStart.isOn(ExperimentalStart.wakeRedial, in: experimentsOn)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -284,6 +309,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             exemptionCache.save(exemptions)
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
+        // 追踪器拦截: one shield for the session, attached to every engine and to the 例外网络 layer.
+        session.shieldWanted = profile.trackerBlocking
+        if profile.trackerBlocking {
+            session.shield = Self.makeShield(for: session, profile: profile,
+                                             trackers: values[TunnelConfiguration.trackersKey] as? Data)
+        }
+        session.exemptions?.bypass.setShield(session.shield)
         ExemptionBoard.shared.begin(session: session.id, bypass: session.exemptions?.bypass)
         self.session = session
         // The first connection waits for the physical path, so its first sockets bind to it and
@@ -430,6 +462,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         session.engine = engine
+        if StartPipeline.preinstalls(enabled: session.earlySettingsEnabled, routesInstalled: session.routesInstalled,
+                                     hasAlternate: session.alternate != nil, state: session.earlySettings) {
+            preinstallSettings(session)
+        }
         if session.hasStartupFallback || (!session.routesInstalled && session.nextEndpoint < session.endpoints.count) {
             let deadline = DispatchWorkItem { [weak self, weak session, weak engine] in
                 guard let self, let session, let engine, self.session === session, session.engine === engine else {
@@ -444,6 +480,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
         let dialFirst = session.dialFirst
+        let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
         // are installed (startPathMonitor).
@@ -455,10 +492,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                    // 隧道拥塞控制 (实验性): `engine.setTunnelCC(tunnelCC)` lands with decide's
-                    // Engine.SetTunnelCC (handoff/app.md H-APP-3); the picker is not listed until then.
-                    _ = tunnelCC
+                    // 隧道拥塞控制 (实验性): the engine applies it only over HTTPS/3. Not a reason to fail
+                    // the connection: an engine that refuses keeps NewReno.
+                    try? engine.setTunnelCC(tunnelCC)
                 }
+                // The shield outlives engines: attach it to each one before it starts.
+                engine.setShield(shield)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
@@ -509,9 +548,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if session.adaptive {
                     self.selector.record(success: true, for: connection.profile.transport)
                 }
-                if session.appliedSettings.isCurrent(for: connection.profile.transport) {
-                    self.activate(session, engine: engine)
-                } else {
+                switch StartPipeline.next(early: session.earlySettings,
+                                          settingsCurrent: session.appliedSettings.isCurrent(for: connection.profile.transport),
+                                          routesInstalled: session.routesInstalled) {
+                case .wait:
+                    // The settings installed while it dialed finish it (preinstallSettings); if they
+                    // do not answer in time, it installs its own as today.
+                    session.awaitingSettings = engine
+                    self.state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session, weak engine] in
+                        guard let self, let session, let engine, self.session === session, session.engine === engine,
+                              session.awaitingSettings === engine else { return }
+                        session.awaitingSettings = nil
+                        session.earlySettings = .failed
+                        self.applyNetworkSettings(session, engine: engine)
+                    }
+                case .activate:
+                    self.settingsReady(session, engine: engine)
+                case .install:
                     self.applyNetworkSettings(session, engine: engine)
                 }
             }
@@ -542,12 +595,65 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
                 session.installedDNS = dns.path
-                if !session.routesInstalled {
-                    session.routesInstalled = true
-                    self.startPathMonitor(session)
-                    self.startBypassReader(session)
+                self.settingsReady(session, engine: engine)
+            }
+        }
+    }
+
+    /// The settings for `engine`'s connection are installed: the routes count from now on (so a
+    /// later failure keeps them and retries), then the connection is finished.
+    private func settingsReady(_ session: Session, engine: MobileEngine) {
+        if !session.routesInstalled {
+            session.routesInstalled = true
+            startPathMonitor(session)
+            startBypassReader(session)
+        }
+        activate(session, engine: engine)
+    }
+
+    /// 提前安装隧道设置 (REL-5): hands the first connection's settings to the system while the
+    /// carrier dials. From the install on, the device's traffic is routed into the tunnel and waits
+    /// there (nothing reads it until the connection is up), so nothing leaves outside it. The routes
+    /// do not count as installed until a connection comes up: a first attempt that fails ends the
+    /// start exactly as today, and iOS removes the settings with it.
+    private func preinstallSettings(_ session: Session) {
+        session.earlySettings = .pending
+        let transport = session.current.profile.transport
+        let dns = session.dnsChoice
+        let settings = Self.networkSettings(for: session.current.plan, dns: dns)
+        let apply = session.appliedSettings.begin()
+        setTunnelNetworkSettings(settings) { error in
+            self.state.async {
+                guard self.session === session, session.earlySettings == .pending else { return }
+                let waiting = session.awaitingSettings
+                session.awaitingSettings = nil
+                if session.failClosedAwaitingSettings {
+                    // 始终开启's fail-closed start waited for this answer instead of installing beside it.
+                    session.failClosedAwaitingSettings = false
+                    session.earlySettings = error == nil ? .done : .failed
+                    guard error == nil else {
+                        self.failStart(session, failure: .settings)
+                        return
+                    }
+                    session.appliedSettings.succeeded(apply, transport: transport)
+                    session.installedDNS = dns.path
+                    self.finishFailClosed(session)
+                    return
                 }
-                self.activate(session, engine: engine)
+                guard error == nil else {
+                    session.earlySettings = .failed
+                    // The connection that came up meanwhile installs its own, as today.
+                    if let engine = waiting, session.engine === engine {
+                        self.applyNetworkSettings(session, engine: engine)
+                    }
+                    return
+                }
+                session.appliedSettings.succeeded(apply, transport: transport)
+                session.installedDNS = dns.path
+                session.earlySettings = .done
+                if let engine = waiting, session.engine === engine {
+                    self.settingsReady(session, engine: engine)
+                }
             }
         }
     }
@@ -672,8 +778,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// Delivers the 例外网络 layer's packets (DNS answers, direct flows) for the life of the session.
+    /// Delivers the 例外网络 layer's packets (DNS answers, direct flows) for the life of the session,
+    /// and the shield's (resets, refused queries).
     private func startBypassReader(_ session: Session) {
+        startShieldReader(session)
         guard let bypass = session.exemptions?.bypass, !session.bypassReading else { return }
         session.bypassReading = true
         readFromBypass(session, bypass: bypass)
@@ -689,6 +797,59 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.readFromBypass(session, bypass: bypass)
             }
         }
+    }
+
+    private func startShieldReader(_ session: Session) {
+        guard let shield = session.shield, !session.shieldReading else { return }
+        session.shieldReading = true
+        readFromShield(session, shield: shield)
+    }
+
+    private func readFromShield(_ session: Session, shield: MobileShield) {
+        worker.async {
+            let read = Result<Data, any Error> { try shield.readBatch() }
+            self.state.async {
+                let current = self.session === session && session.shield === shield
+                switch ShieldReading.step(read, current: current, mtu: TunnelConfiguration.mtu) {
+                case .stop:
+                    return
+                case .skip:
+                    break
+                case .deliver(let packets, let protocols):
+                    _ = self.packetFlow.writePackets(packets, withProtocols: protocols)
+                }
+                self.readFromShield(session, shield: shield)
+            }
+        }
+    }
+
+    /// The session's shield (追踪器拦截, handoff/shield.md §1), with the remembered 放行 of the saved
+    /// configuration applied. nil when it cannot start: the tunnel then runs without blocking, and
+    /// the app's report shows no shield.
+    private static func makeShield(for session: Session, profile: VPNProfile, trackers: Data?) -> MobileShield? {
+        let profiles = [session.current.profile] + (session.alternate.map { [$0.profile] } ?? [])
+        var hosts: [String?] = profiles.flatMap { [$0.host, $0.serverName] }
+        hosts.append(session.current.plan.dnsOverHTTPSURL?.host)
+        hosts.append(URL(string: MobileModulesSourceDefault())?.host)
+        hosts.append(ShieldStart.speedTestHost)
+        let config = ShieldStart.configJSON(highSecurity: profile.highSecurity, smartMode: profile.smartMode,
+                                            sessionHosts: ShieldStart.sessionHosts(hosts))
+        var error: NSError?
+        guard let shield = MobileNewShield(config, &error), error == nil else { return nil }
+        if let settings = trackers.flatMap(TrackerSettings.decode), let control = PrivacyControl(settings: settings).json {
+            var applied = ObjCBool(false)
+            try? shield.control(control, ret0_: &applied)
+        }
+        return shield
+    }
+
+    /// `cuven.privacy.v1`: applies the app's control to the session's shield; nil without one.
+    private func applyPrivacyControl(_ control: String) -> Data? {
+        guard let shield = session?.shield else { return nil }
+        var applied = ObjCBool(false)
+        let accepted = (try? shield.control(control, ret0_: &applied)) != nil
+        return PrivacyReply.compose(applied: accepted && applied.boolValue, recentJSON: shield.recentJSON(),
+                                    servicesJSON: shield.servicesJSON(), statsJSON: shield.statsJSON())
     }
 
     private func readFromCore(_ session: Session, engine: MobileEngine) {
@@ -714,7 +875,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func connectionFailed(_ session: Session, reason: FailureReason) {
+    /// `immediate`: a redial on wake without a probe (唤醒后立即重连), retried without the backoff delay.
+    private func connectionFailed(_ session: Session, reason: FailureReason, immediate: Bool = false) {
         let wasReady = session.ready
         let transport = session.current.profile.transport
         let engine = session.takeEngine()
@@ -750,7 +912,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.failedReconnects += 1
         }
         session.connectedAt = nil
-        scheduleReconnect(session)
+        scheduleReconnect(session, immediate: immediate)
     }
 
     /// Every address of the current profile failed, and none of them has connected. They may be
@@ -905,9 +1067,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         notices.send(.carrier(event))
     }
 
-    private func scheduleReconnect(_ session: Session) {
+    private func scheduleReconnect(_ session: Session, immediate: Bool = false) {
         guard session.path?.available != false, session.pendingRetry == nil else { return }
-        let delay = min(1 << session.reconnectAttempts, 30)
+        let delay = WakeCheck.retryDelay(attempts: session.reconnectAttempts, immediate: immediate)
         let retry = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, self.session === session else { return }
             session.pendingRetry = nil
@@ -952,10 +1114,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.cancelMonitoring()
         let engine = session.takeEngine()
         let bypass = session.takeBypass()
+        let shield = session.takeShield()
         ExemptionBoard.shared.end(session: session.id)
         worker.async {
+            engine?.setShield(nil)
+            bypass?.setShield(nil)
             engine?.stop()
             bypass?.close()
+            shield?.close()
         }
         notices.send(.startFailed(startFailureCategory(failure))) {
             session.finishStart(failure)
@@ -979,6 +1145,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.forgetEndpoints()
         }
         let transport = session.current.profile.transport
+        // 提前安装隧道设置: never a second install beside a pending early one (REL-5).
+        session.awaitingSettings = nil
+        switch StartPipeline.failClosed(early: session.earlySettings,
+                                        settingsCurrent: session.appliedSettings.isCurrent(for: transport)) {
+        case .useEarly:
+            finishFailClosed(session)
+            return
+        case .awaitEarly:
+            session.failClosedAwaitingSettings = true
+            // An answer that never comes must not stall the start: install as today after the wait.
+            state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session] in
+                guard let self, let session, self.session === session, session.failClosedAwaitingSettings else { return }
+                session.failClosedAwaitingSettings = false
+                session.earlySettings = .failed
+                self.startFailClosed(session)
+            }
+            return
+        case .install:
+            break
+        }
         let dns = session.dnsChoice
         let settings = Self.networkSettings(for: session.current.plan, dns: dns)
         let apply = session.appliedSettings.begin()
@@ -992,17 +1178,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
                 session.installedDNS = dns.path
-                session.routesInstalled = true
-                session.statistics.connectionLost(wasReady: false)
-                self.startPathMonitor(session)
-                session.finishStart(nil)
-                self.notices.send(.failClosedStart)
-                self.markBlocking(session)
-                self.schedulePacketRead()
-                self.startBypassReader(session)
-                self.scheduleReconnect(session)
+                self.finishFailClosed(session)
             }
         }
+    }
+
+    /// The fail-closed start's settings are installed: routes count, the start finishes, traffic
+    /// stays blocked and the connection is retried.
+    private func finishFailClosed(_ session: Session) {
+        session.routesInstalled = true
+        session.statistics.connectionLost(wasReady: false)
+        startPathMonitor(session)
+        session.finishStart(nil)
+        notices.send(.failClosedStart)
+        markBlocking(session)
+        schedulePacketRead()
+        startBypassReader(session)
+        scheduleReconnect(session)
     }
 }
 
@@ -1102,6 +1294,15 @@ private final class Session {
     var tunnelCC: Int64 = 0
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
     var dialFirst = false
+    /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
+    var earlySettingsEnabled = false
+    /// 唤醒后立即重连 is on for this connection (ExperimentalSet's result).
+    var wakeRedialEnabled = false
+    var earlySettings = StartPipeline.EarlySettings.off
+    /// A connection that came up while the early install was pending; it finishes on the answer.
+    var awaitingSettings: MobileEngine?
+    /// 始终开启's fail-closed start waits for the pending early install's answer.
+    var failClosedAwaitingSettings = false
     var current: ConnectionProfile {
         didSet { publishStats() }
     }
@@ -1257,6 +1458,21 @@ private final class Session {
     private(set) var exemptions: Exemptions?
     /// The layer's packet reader runs (started once the routes are installed).
     var bypassReading = false
+    /// 追踪器拦截's shield for the whole session; nil while the switch is off or it could not start.
+    var shield: MobileShield? {
+        didSet { publishStats() }
+    }
+    /// The shield's packet reader runs.
+    var shieldReading = false
+    /// 追踪器拦截 is on for this session (the report shows a fault when no shield could start).
+    var shieldWanted = false
+
+    /// Ends the shield's part of the session; the caller detaches and closes it.
+    func takeShield() -> MobileShield? {
+        let current = shield
+        shield = nil
+        return current
+    }
 
     func attachBypass(_ exemptions: Exemptions?) {
         self.exemptions = exemptions
@@ -1311,7 +1527,9 @@ private final class Session {
             ipv4Tunneled: current.plan.ipv4 != nil,
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
-            tunnelCC: tunnelCC
+            tunnelCC: tunnelCC,
+            shield: shield,
+            shieldWanted: shieldWanted
         )
     }
 

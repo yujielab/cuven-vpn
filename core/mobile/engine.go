@@ -196,6 +196,8 @@ type session struct {
 	ackthin *ackthin.Thinner
 	// shaper is the provable size shaper of mode 1, for Stats; nil otherwise.
 	shaper shaperStatsSource
+	// cc is the tunnel's controllers for Stats (watchCC); nil when the tunnel does not report them.
+	cc atomic.Pointer[ccSnapshot]
 	// synedit is the segment slot (DESIGN17 D17-A5, REGISTRY §10); nil passes every packet.
 	synedit segmentEditor
 }
@@ -675,6 +677,12 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	e.mu.Unlock()
 	if live.received != nil {
 		go live.sampleReceived(receiveSampleInterval)
+	}
+	if reporter, ok := stack.(ccReporter); ok && carrier == carrierHTTPS3 {
+		go watchCC(live, reporter)
+	}
+	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
+		go e.feedAuto(live, viewer)
 	}
 	return nil
 }

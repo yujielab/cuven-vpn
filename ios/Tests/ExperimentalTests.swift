@@ -184,6 +184,41 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.tally(.b), ComparisonTally())
     }
 
+    /// REL-B: 唤醒后立即重连's run counts Solomon wakes and redials per arm (the extension counts only
+    /// wakes on Cuven Solomon with a usable path); other runs keep no such count, and the record
+    /// keeps the old keys for them.
+    func testWakeRedialRunCountsWakesPerArm() throws {
+        var run = ComparisonRun(feature: Self.feature("wake-redial", requires: ["cuven"]))
+        _ = run.start(at: t0)
+        run.observe(wakes: 9, redials: 9) // before it is up: ignored
+        run.connected(at: t0 + 1, day: "d1")
+        run.observe(wakes: 3, redials: 1)
+        run.observe(wakes: 2, redials: 0) // an older reading
+        run.end(at: t0 + 30, requestedByApp: true)
+        _ = run.start(at: t0 + 40)
+        run.connected(at: t0 + 41, day: "d1")
+        run.observe(wakes: 1, redials: 1)
+        run.end(at: t0 + 50, requestedByApp: false)
+        XCTAssertEqual(run.tally(.a).solomonWakes, 4)
+        XCTAssertEqual(run.tally(.a).wakeRedials, 2)
+        XCTAssertNil(run.tally(.b).solomonWakes)
+        XCTAssertEqual(run.rows.suffix(2), [.init(title: "唤醒（Solomon）", a: "4", b: "0"),
+                                            .init(title: "唤醒后重连", a: "2", b: "0")])
+        XCTAssertTrue(run.report(appVersion: "1").contains("唤醒只计入连接在 Cuven Solomon 上"))
+        let restored = try XCTUnwrap(ComparisonRecord.decode(try XCTUnwrap(run.record.encoded)))
+        XCTAssertEqual(restored.a.solomonWakes, 4)
+
+        var other = ComparisonRun(feature: Self.feature("f"))
+        _ = other.start(at: t0)
+        other.connected(at: t0 + 1, day: "d1")
+        other.observe(wakes: 3, redials: 1)
+        other.end(at: t0 + 30, requestedByApp: true)
+        XCTAssertNil(other.tally(.a).solomonWakes)
+        XCTAssertFalse(other.rows.contains { $0.title.hasPrefix("唤醒") })
+        let object = try JSONSerialization.jsonObject(with: try XCTUnwrap(other.record.encoded)) as? [String: Any]
+        XCTAssertNil((object?["a"] as? [String: Any])?["solomonWakes"], "absent for other runs")
+    }
+
     func testAnUnendedConnectionIsClosedByTheNextStart() {
         var run = ComparisonRun(feature: Self.feature("f"))
         _ = run.start(at: t0)
@@ -271,7 +306,7 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(try day("2026-12-31T23:30:00Z", "Asia/Shanghai") - day("2026-12-31T12:00:00Z", "Asia/Shanghai"), 1)
         // Leap day and year boundary.
         XCTAssertEqual(try day("2028-03-01T12:00:00Z", "UTC") - day("2028-02-28T12:00:00Z", "UTC"), 2)
-        // The numbers of Foundation's Gregorian ordinal in the era, so tokens already kept stay valid.
+        // Pinned numbers (Foundation's Gregorian ordinal in the era on Linux gives the same).
         XCTAssertEqual(try day("2001-01-01T12:00:00Z", "UTC"), 730_486)
         XCTAssertEqual(try day("1970-01-01T12:00:00Z", "UTC"), 719_163)
         XCTAssertEqual(try day("2026-03-29T12:00:00Z", "UTC"), 739_704)

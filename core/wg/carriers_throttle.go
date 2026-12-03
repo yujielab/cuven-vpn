@@ -72,6 +72,8 @@ type assessment struct {
 	upLoss, downLoss float64
 	upLost, downLost uint64
 	srtt             time.Duration
+	// network is the salted gateway digest of the path the window was measured on (netpath.Hint.Network at arm).
+	network string
 }
 
 // throttleState is the controller's part of the supervisor.
@@ -82,9 +84,15 @@ type throttleState struct {
 	carrier     *activeCarrier
 	base        carrierStats
 	windowAt    time.Time
+	// windowNetwork is the path's network when the window was armed.
+	windowNetwork string
 	// windows are the latest windows, newest first; count are valid.
 	windows [assessWindows]assessment
 	count   int
+	// closed counts the windows closed on QUIC carriers over the tunnel's life (ThrottleView.Closed); recent are the
+	// latest of them, newest first, kept across the resets that drop windows (ThrottleView.Recent).
+	closed uint64
+	recent []assessment
 	// remedyAt is when the controller last acted.
 	remedyAt time.Time
 	// migrated is the carrier the controller last tried to move to a new
@@ -195,6 +203,9 @@ type WindowView struct {
 	SRTT             time.Duration
 	// Suspect: the window was suspect; Loss: for its loss.
 	Suspect, Loss bool
+	// Network is the salted gateway digest (netpath.Hint.Network) of the path the window was measured on, stamped
+	// when it was armed, so a reader keys it to that network even when the path changed before it looked.
+	Network string
 }
 
 // ThrottleView is a read-only copy of the throttle controller's latest
@@ -208,6 +219,13 @@ type ThrottleView struct {
 	Suspicion bool
 	Trial     bool
 	TCPBetter bool
+	// Closed counts the windows closed so far on the tunnel's QUIC carriers; it only grows. Recent are the latest
+	// of them, newest first, which no carrier change, migration or move to TCP clears, so a reader polling the view
+	// knows which windows are new since its last look (the newest Closed minus its last count of Recent). Recent
+	// holds at most assessWindows (3): a reader that misses more windows than that between looks (about 30 s
+	// without a look) loses the oldest of them.
+	Closed uint64
+	Recent []WindowView
 
 	trialNetwork string // The network of the A/B running when published.
 }
@@ -215,13 +233,19 @@ type ThrottleView struct {
 // publishView makes the controller's current windows the ThrottleView. The
 // supervisor goroutine calls it; readers load it without a lock.
 func (m *carrierManager) publishView(t *throttleState) {
-	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count)}
+	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count), Closed: t.closed}
 	if t.trial != nil {
 		v.trialNetwork = t.trial.network
 	}
+	view := func(w assessment) WindowView {
+		return WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
+			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss, Network: w.network}
+	}
 	for i, w := range t.windows[:t.count] {
-		v.Windows[i] = WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
-			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss}
+		v.Windows[i] = view(w)
+	}
+	for _, w := range t.recent {
+		v.Recent = append(v.Recent, view(w))
 	}
 	m.throttleView.Store(v)
 }
@@ -239,7 +263,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 		m.publishView(t)
 		m.shadow.forget()
 	}
-	t.base, t.windowAt = ac.conn.stats(), time.Now()
+	t.base, t.windowAt, t.windowNetwork = ac.conn.stats(), time.Now(), m.currentHint().Network
 	t.windowTimer = time.NewTimer(m.health.throttleWindow)
 }
 
@@ -261,6 +285,16 @@ func (m *carrierManager) pathChanged(s *supervisor) {
 	m.shadow.drop() // the kept marks measured the old path
 }
 
+// networkSwitched handles another network on the same interface: the carrier and its socket stay, but the
+// throttle windows measured the old network (they would carry its stamp while measuring the new one), a probation
+// begun there ends, and the controller waits switchDwell on the new network, as after a path change.
+func (m *carrierManager) networkSwitched(s *supervisor) {
+	if s.upgradedOn != m.currentHint().Key() {
+		m.endProbation(s)
+	}
+	m.pathChanged(s)
+}
+
 // closeWindow assesses the window that ended and acts on a suspicion.
 func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	t := &s.throttle
@@ -276,7 +310,10 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	now := time.Now()
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
+	t.windows[0].network = t.windowNetwork
 	t.count = min(t.count+1, assessWindows)
+	t.closed++
+	t.recent = append([]assessment{t.windows[0]}, t.recent[:min(len(t.recent), assessWindows-1)]...)
 	m.publishView(t)
 	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion(), t.windows[0].suspect)
 	s.arbiter.judged(t.windows[0].suspect)

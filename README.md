@@ -157,25 +157,40 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--devices N` | 第一个多设备二维码最多登记的设备数，1–253，默认 5 |
 | `--expires 时长` | 新设备可以用第一个多设备二维码登记的时长：`1h`–`8760h`、`1d`–`365d` 或 `never`，默认 `7d` |
 | `--single-device` | 添加单设备客户端（`cuvenctl add-client`），不添加多设备二维码 |
-| `--quic-bbr` | 实验性：中继的 HTTP/3 发送改用 BBR 拥塞控制（中继参数 `-bbr`），默认是 NewReno。随机丢包时排队延迟更低（1% 丢包时 p99 从 343 降到 105 毫秒），但在干净线路和限速线路上更慢（40 毫秒往返的干净线路从 67.8 降到 38.9 Mbit/s）。只影响 QUIC 载体，TCP 备用通道见「网络调优」 |
+| `--quic-bbr` | 实验性：中继的 HTTP/3 发送改用 BBR 拥塞控制，等同 `--quic-cc bbr1`（中继参数 `-quic-cc bbr1`；没有 `-quic-cc` 的旧版中继改用 `-bbr`），默认是 NewReno。随机丢包时排队延迟更低（1% 丢包时 p99 从 343 降到 105 毫秒），但在干净线路和限速线路上更慢（40 毫秒往返的干净线路从 67.8 降到 38.9 Mbit/s）。只影响 QUIC 载体，TCP 备用通道见「网络调优」 |
 | `--no-quic-bbr` | 改回 NewReno |
+| `--quic-cc 算法` | 实验性：中继 HTTP/3 发送使用的拥塞控制算法（中继参数 `-quic-cc`）：`newreno`（默认，不写参数）、`bbr1`（等同 `--quic-bbr`）或 `bbr3`。中继目前不会为单个会话改用别的算法，所以所有会话都使用这里设置的算法。BBRv3 尚未通过门槛，脚本拒绝 `bbr3`，设置中已有的 `bbr3` 按 NewReno 运行并给出警告。不能与 `--quic-bbr` 或 `--no-quic-bbr` 同用 |
+| `--tunnel-cc-allow 列表` | 实验性：客户端可以按会话请求的 HTTP/3 下行拥塞控制（中继参数 `-tunnel-cc-allow`）：`none`、`breaker`（断路器）、`bbr3` 或 `breaker,bbr3`；`default` 去掉该参数，改回中继自己的默认值 `breaker,bbr3`。目前没有效果：断路器尚未接入中继，BBRv3 尚未通过门槛、中继也还不能安装它，中继不向客户端提供其中任何一种 |
+| `--decoy-dir 目录` | 把该目录中的静态网站复制到 `/etc/cuven/decoy`（副本中的符号链接被删除），中继把所有未通过认证的请求交给它（中继参数 `-decoy-dir`）。目录中没有 `index.html` 时脚本给出警告，首页为 404。不能与 `--decoy-url` 同用 |
+| `--decoy-url URL` | 改为把这些请求反向代理到该 http 或 https 源站，例如本机上的网站服务器（中继参数 `-decoy-url`），并删除 `/etc/cuven/decoy`。主机只能由字母、数字、`.` 和 `-` 组成（不接受 IPv6 地址），之后是可选端口和由字母、数字及 `. _ ~ / -` 组成的路径，不能带查询参数，最长 200 个字符 |
+| `--no-decoy` | 删除伪装站点设置和 `/etc/cuven/decoy`，中继改回内置的空 404 回应。不能与 `--decoy-dir` 或 `--decoy-url` 同用 |
+| `--hop-prefix 前缀` | 实验性端点跳跃：整个路由到本机的 IPv6 /64，写成四组，如 `2a01:4f8:1:2::/64`（中继参数 `-hop-prefix`）。须是全局单播地址（2000::/3），不能是文档、Teredo、基准测试、6to4 等特殊范围，也不能包含本机的其他全局 IPv6 地址（`--host` 给出的或上次保存的二维码地址除外）。`wg-cuven` 启动时把它作为本地路由加到 `lo`；与本机同链路而没有 NDP 代理的 /64 无法使用。以前保存的前缀属于中继拒绝的范围时，再次运行会关闭端点跳跃（前缀和端口范围都删除）并给出警告。目前对连接没有效果：中继提供跳跃，但客户端尚未接入，不会跳跃 |
+| `--hop-ports 起-止` | 实验性端点跳跃：在 IPv4 上把该 UDP 端口范围重定向到中继端口（中继参数 `-hop-ports`）。范围在 1024–65535 内，最多 4096 个端口，不能包含 51820 或中继端口；云服务商防火墙或安全组中需手动开放该范围。与 `--hop-prefix` 一样，目前没有客户端会跳跃。两者都需要自签名证书：与 `--domain` 同用时中继拒绝启动，脚本目前不预先检查 |
+| `--no-hop` | 删除跳跃前缀和端口范围，以及对应的路由和防火墙规则 |
+| `--r2-host 主机名` | 实验性：存放签名端点公告的 Cloudflare R2 存储桶主机名。目前只写入 `/etc/cuven/cuven.conf` 并显示在安装摘要中，没有程序使用它；应用仍从 GitHub 加载模块 |
+| `--no-r2` | 删除记录的 R2 主机名 |
+| `--pq-psk` | 实验性：中继允许客户端用 ML-KEM-768 轮换各自的 WireGuard 预共享密钥，经登记助手完成（中继参数 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`），默认关闭。已在 CI 中通过形式化模型和故障注入测试，尚未在实际网络中验证。应用中的「后量子前向安全」开关尚未接入，目前不显示，客户端不会请求轮换，所以开启后暂无效果 |
+| `--no-pq-psk` | 关闭轮换（默认）；之前开启过时，把每个 Peer 的预共享密钥恢复为配置中的值 |
+| `--no-server-persona` | 备用开关：中继不再让探测者看到的协议栈参数（Alt-Svc、密钥交换组、QUIC 空闲超时等）与常见的 Go 网站服务器一致，改回早期版本的值（中继参数 `-server-persona=false`）。只在客户端与这些参数不兼容时使用 |
+| `--server-persona` | 改回与常见的 Go 网站服务器一致的参数（默认） |
 | `--version vX.Y.Z` | 安装指定 Release |
 | `--binary 路径`、`--cuvenctl 路径` | 使用本地文件，不下载 |
 | `--yes` | 不询问确认 |
+| `-h`、`--help` | 显示选项说明并退出 |
 
-再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）、全部客户端和多设备二维码，省略的选项（包括 `--quic-bbr`）沿用上次的值。每次运行都重新写入「网络调优」中的内核设置，所以旧安装只需再运行一次脚本即可得到新的调优。升级不添加二维码或客户端，除非 `--name` 给出一个还没有使用的名称。更换端口或在域名与自签名证书之间切换会使已有二维码失效，脚本会先确认，没有终端时需要 `--yes`。
+再次运行即升级，保留 WireGuard 服务器密钥、证书（指纹不变）、全部客户端和多设备二维码，省略的选项（包括 `--quic-bbr`）沿用上次的值。每次运行都重新写入「网络调优」中的内核设置，所以旧安装只需再运行一次脚本即可得到新的调优。升级不添加二维码或客户端，除非 `--name` 给出一个还没有使用的名称。更换端口或证书（换用另一个域名，或在域名与自签名证书之间切换）会使已有二维码失效。已有客户端、设备或多设备二维码时，脚本会先确认，没有终端时需要 `--yes`。已有客户端或设备时，用 `--host` 更换地址只给出警告，不要求确认，已发出的二维码仍使用原地址。
 
 安装内容：
 
 - 软件包 wireguard-tools、qrencode、iptables、ca-certificates、curl 和 iproute2，以及 `/usr/local/bin/cuven-wg-relay` 和 `/usr/local/sbin/cuvenctl`。
 - WireGuard 接口 `wg-cuven`（`/etc/wireguard/wg-cuven.conf`，服务 `wg-quick@wg-cuven`）：UDP 51820（已被其他 WireGuard 接口或程序占用时，脚本在写入 Cuven Solomon 的文件和配置前报错退出），MTU 1280，地址 10.66.66.1/24，服务器有全局 IPv6 地址时另加 fd66:66::1/64。
-- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数（使用 `--quic-bbr` 时另加 `-bbr`），只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
-- 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven` 和 `/etc/wireguard` 可写，20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
-- `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem` 和设置文件 `cuven.conf`。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
+- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，再按选项另加：`--quic-bbr` 或 `--quic-cc bbr1` 时加 `-quic-cc bbr1`（没有 `-quic-cc` 的旧版中继改加 `-bbr`），`--tunnel-cc-allow` 时加 `-tunnel-cc-allow 列表`（值为 `default` 时不加；目前中继不提供任何下行拥塞控制，这个参数暂无效果），`--decoy-dir` 时加 `-decoy-dir /etc/cuven/decoy`，`--decoy-url` 时加 `-decoy-url URL`，`--no-server-persona` 时加 `-server-persona=false`，`--pq-psk` 时加 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`，`--hop-prefix`、`--hop-ports` 时加 `-hop-prefix 前缀`、`-hop-ports 端口范围`。中继版本没有 `-tunnel-cc-allow`、`-server-persona`、`-pq-psk-rotation`，或缺少 `-hop-prefix` 和 `-hop-ports` 中的任何一个时，脚本给出警告，不加对应参数。服务只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
+- 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven`、`/etc/wireguard` 和 `/run/cuven-pq` 可写（`/run/cuven-pq` 在内存中，各实例共用，服务器重启后清空，保存 `--pq-psk` 开启的实验性后量子密钥轮换的限速记录），20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
+- `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem`、设置文件 `cuven.conf`（root 0600），以及使用 `--decoy-dir` 时伪装站点的副本 `decoy/`（属 root，目录 0755、文件 0644，不保留符号链接）。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
 - 多文件改动按事务进行：先把要改的文件备份到 `/etc/cuven/.txn`（WireGuard 配置备份到 `/etc/wireguard/.cuven-txn`，服务器私钥不离开该目录），写入清单后才改文件，完成后删除备份。改到一半断电或崩溃时，下一次 `cuvenctl` 命令、登记请求或开机时 `wg-quick@wg-cuven` 的 `ExecStartPre=-cuven-wg-relay -enroll-admin recover`（drop-in `/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf`）会恢复原状；恢复失败也不会阻止 WireGuard 启动。
-- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发，以及「网络调优」中的设置；允许的拥塞控制算法（如 BBR）是内核模块时另写 `/etc/modules-load.d/cuven.conf`，开机时先加载它们。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
+- `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发（IPv6 默认路由网卡的 `accept_ra` 为 1 时改为 2，开启转发后该网卡仍接受路由器通告），以及「网络调优」中的设置；允许的拥塞控制算法（如 BBR）是内核模块时另写 `/etc/modules-load.d/cuven.conf`，开机时先加载它们。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
 
-对外只需开放 UDP 和 TCP 443（或 `--port`），TCP 承载伪装站点和 Let's Encrypt 验证。ufw 或 firewalld 启用时，脚本放行这两个端口，更换端口时关闭旧端口（firewalld 尽力而为）。WireGuard 的 UDP 51820 只接受本机中继经环回发来的报文，其他来源一律丢弃（IPv4 和 IPv6）。`wg-cuven` 启动时把转发和 NAT 规则写入 iptables 链 CUVEN-INPUT、CUVEN-FORWARD 和 CUVEN-POSTROUTING：客户端可以访问互联网，但不能互访，也不能访问 169.254.0.0/16（云元数据地址），外部只有回包能到达客户端。
+对外只需开放 UDP 和 TCP 443（或 `--port`），TCP 承载伪装站点和 Let's Encrypt 验证。ufw 或 firewalld 启用时，脚本放行这两个端口，更换端口时关闭旧端口（firewalld 尽力而为）。WireGuard 的 UDP 51820 只接受本机中继经环回发来的报文，其他来源一律丢弃（IPv4 和 IPv6）。`wg-cuven` 启动时把转发和 NAT 规则写入 iptables 链 CUVEN-INPUT、CUVEN-FORWARD 和 CUVEN-POSTROUTING：客户端可以访问互联网，但不能互访，也不能访问 169.254.0.0/16（云元数据地址），外部只有回包能到达客户端。使用实验性的端点跳跃（`--hop-prefix`、`--hop-ports`）时，`wg-cuven` 启动时还把 `--hop-prefix` 的 /64 作为本地路由加到 `lo`，并写入 iptables 链 CUVEN-HOP（IPv4 nat 表，把发往本机 `--hop-ports` 端口范围的 UDP 重定向到中继端口）和 CUVEN-HOP-NEW（mangle 表：在跳跃端口上和跳跃地址的中继端口上丢弃新建 QUIC 连接的长头部报文；在跳跃地址上还丢弃新建或无效的 TCP、ICMPv6 回显请求和其他 UDP；二维码地址和本机在该 /64 中的地址除外）。这些步骤尽力而为，失败时给出警告或略过，不影响上面的规则。跳跃端口范围需另在云服务商防火墙或安全组中开放，该 /64 需整段路由到本机。客户端目前还不会跳跃。
 
 用 `sudo cuvenctl` 管理多设备二维码、设备和客户端：
 
@@ -192,6 +207,7 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `list` | 多设备二维码（状态 `open`、`closed`、`expired` 或 `full`，已用名额，新设备截止时间，已吊销的设备数），以及客户端和设备的名称、所属二维码、机型、地址、添加日期和最近一次握手（`wg-cuven` 未运行时握手显示为 `unknown`）。已吊销二维码的设备在二维码名后标 `*` |
 | `remove 名称` | 吊销单设备客户端：删除其 WireGuard Peer 和封装密钥；名称是设备时等同 `device revoke` |
 | `status` | 服务和登记助手状态、地址和端口、证书（指纹或域名）、客户端、设备、二维码和密钥数量、`wg show` |
+| `perf [秒数]` | 在给定时长内（5–300 秒，默认 30）采样中继、登记助手和软中断的 CPU 占用（单核的百分比）以及默认路由网卡的收发速率（Mbit/s），采样期间在 iPhone 上做[到中继的测速](#测速)。只输出数值，读不到的项（如采样时没有运行的登记助手）显示 `unknown`，不保存任何内容 |
 | `uninstall [--yes]` | 确认后先停止并移除登记助手，再移除服务、接口、全部密钥和配置（包括 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`）、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发和网络调优到重启前保持 |
 
 添加或删除客户端不再重启中继，已连接的其他设备不受影响：`cuvenctl` 让中继重新读取密钥文件（`systemctl reload`），并等待中继在 `/var/lib/cuven-relay/reload-status` 中确认读到的正是这些文件（最多 3 秒），没有确认时命令失败并提示查看 `journalctl -u cuven-relay.service`。吊销设备时，只有确认之后才报告“连接已断开”。既没有密钥也没有多设备二维码时中继停止，下次添加时再启动。
@@ -551,6 +567,8 @@ sysdiagnose 包含整台设备的日志，例如 Wi-Fi 名称、设备标识和�
 
 扫描 `hysteria2://` 或 `hy2://` 链接的二维码，支持 `sni` 和 `pinSHA256` 参数。服务器证书须由 iOS 信任的 CA 签发，或由 `pinSHA256` 固定，此时自签名证书也可使用（见「证书指纹」）。首版支持标准 HY2、TCP、UDP 和证书校验，服务端需启用 UDP 以承载隧道 DNS。含混淆、端口跳跃或跳过证书校验的链接会被拒绝。官方服务端 v2.14.0 在任一 TCP 方向结束时关闭连接，依赖发送端半关闭后继续收结果的应用可选择 Cuven Solomon。 [Hysteria 2 协议规范](https://v2.hysteria.network/docs/developers/Protocol/)
 
+Hysteria 2 模式下可在实验性功能中开启「连接前先确认目标」（默认关闭，下次连接生效，高安全模式下也可用）：只有目标接受连接后，设备上的连接才算建立。目标拒绝、不可达或无应答时，连接都会以重置失败，因为 Hysteria 2 只告诉客户端成功或失败。同时打开大量连接（例如一次加载几十个域名的网页）时，部分连接不再多等约 1 秒：隧道同时等待握手的连接上限从 32 提高到 96，与开关无关。
+
 ## 配置 Cuven Solomon
 
 建议使用[一键部署](#一键部署服务器)。手动部署时：
@@ -583,11 +601,25 @@ sysdiagnose 包含整台设备的日志，例如 Wi-Fi 名称、设备标识和�
 - `-enroll-helper`（内部）：设备登记助手，由 `cuven-enroll.socket` 为每个连接启动，在标准输入输出上处理一个登记请求，不接受其他参数。
 - `-enroll-admin [-root 目录] [-lock-fd N] 操作 [参数] [名称]`（内部）：`cuvenctl` 用它执行多设备二维码和设备的操作（`recover`、`code-add`、`code-show`、`code-open`、`code-close`、`code-revoke`、`device-revoke`、`code-list`、`list`、`counts`）。`-lock-fd` 是调用方已加锁的 `/etc/cuven/lock` 的描述符，使用前会核对它确实是该文件；`-root` 只供测试使用。
 
+服务模式下，`-listen`（默认 `:51821`）是中继的 UDP 监听地址；使用 `-https3` 且 `-tcp-decoy` 开启（默认）时，TCP 也监听同一地址和端口。`-upstream`（默认 `127.0.0.1:51820`）是本机 WireGuard 的地址，须为环回 IP 地址（不能用主机名）和非零端口，否则中继拒绝启动。
+
 `-tcp-carrier`（默认开启）在 `-tcp-decoy` 的 TCP 端口上提供 TCP 备用通道（见「TCP 备用通道」）。显式写 `-tcp-carrier=true` 却关闭 `-tcp-decoy` 或不带 `-https3` 时报错，默认值不会引起报错。`-cover-max-level`（0–2，默认 2）是中继最多授予的混淆强度，`-cover-max-mbps`（1–10000，默认 32）限制所有会话下行掩护流量的总速率（Mbit/s），两者都需要 `-https3`。一键部署使用这些默认值，安装脚本和服务的命令行不变。
 
-在 Linux 上，中继为 `-tcp-decoy` 的 TCP 端口选用 BBR（见「网络调优」），不可用时静默使用系统默认值。`-bbr`（实验性，需要 `-https3`）让 HTTP/3 发送使用 BBR 代替 NewReno，一键部署用 `--quic-bbr` 开启。
+在 Linux 上，中继为 `-tcp-decoy` 的 TCP 端口选用 BBR（见「网络调优」），不可用时静默使用系统默认值。`-bbr`（实验性，需要 `-https3`）让 HTTP/3 发送使用 BBR 代替 NewReno，等同于 `-quic-cc bbr1`，与其他 `-quic-cc` 值同用时报错。一键部署用 `--quic-bbr` 开启，写入的是 `-quic-cc bbr1`；中继版本没有 `-quic-cc` 时才写入 `-bbr`。
 
-`-acme-domain 域名` 让中继从 ACME CA（默认 Let's Encrypt）申请并自动续期该域名的证书，二维码用 `-payload-sni` 携带域名。它需要 `-https3`，不能与 `-tls-cert`/`-tls-key` 同用，`-tcp-decoy` 须开启且 `-listen` 使用 443 端口：验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。域名须已解析到本机。`-acme-cache 目录` 默认为 `$STATE_DIRECTORY/acme`（systemd 的 `StateDirectory=`），`-acme-email` 可选，`-acme-directory` 用于其他 CA（须为 https）。中继启动时申请证书，到期前约 30 天自动续期，只为该域名签发，不带 SNI 或使用其他名称的握手失败。此模式下 TCP 伪装站点接受 TLS 1.2 及以上（CA 可能用 TLS 1.2 验证），HTTP/3 中继仍只用 TLS 1.3。使用即表示接受 CA 的服务条款。
+`-quic-cc`（实验性，需要 `-https3`）选择中继 HTTP/3 发送的拥塞控制：`newreno`（默认）、`bbr1`（BBR，与 `-bbr` 相同）或 `bbr3`。它作用于没有获得下行控制器的会话，目前是全部 HTTPS/3 会话。BBRv3 尚未通过门槛，也尚未接入中继，用 `bbr3` 时中继拒绝启动。`-tunnel-cc-allow`（实验性，需要 `-https3`，默认 `breaker,bbr3`）列出客户端可为单个会话请求的下行控制器：`none`、`breaker`（断路器）、`bbr3` 或 `breaker,bbr3`。只有 HTTPS/3 会话能获得下行控制器，TCP 备用通道始终使用内核的拥塞控制，同时请求两种的会话一种也得不到。中继只提供它能执行的控制器：目前断路器尚未接入中继，BBRv3 尚未通过门槛也尚未接入，切换单个会话控制器的接口也没有接上，所以这个参数现在没有效果，中继不向任何会话授予下行控制器。一键部署用 `--quic-cc` 和 `--tunnel-cc-allow` 写入这两个参数：`--quic-cc` 不能与 `--quic-bbr` 或 `--no-quic-bbr` 同用，`--quic-cc bbr3` 被拒绝，`--tunnel-cc-allow default` 恢复中继的默认值。
+
+`-acme-domain 域名` 让中继从 ACME CA（默认 Let's Encrypt）申请并自动续期该域名的证书，二维码用 `-payload-sni` 携带域名。它需要 `-https3`，不能与 `-tls-cert`/`-tls-key` 同用，`-tcp-decoy` 须开启且 `-listen` 使用 443 端口：验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。域名须已解析到本机。`-acme-cache 目录` 默认为 `$STATE_DIRECTORY/acme`（systemd 的 `StateDirectory=`），`-acme-email` 可选，`-acme-directory` 用于其他 CA（须为 https）。中继启动时申请证书，到期前约 30 天自动续期，只为该域名签发，不带 SNI 或使用其他名称的握手失败。此模式下 TCP 伪装站点接受 TLS 1.2 及以上（CA 可能用 TLS 1.2 验证）。使用 `-tls-cert` 时，默认开启的 `-server-persona` 同样让 TCP 端口接受 TLS 1.2，只有 `-server-persona=false` 时只接受 TLS 1.3。TLS 1.2 连接只能到达伪装站点，TCP 备用通道、测速和 HTTP/3 中继仍只用 TLS 1.3。使用即表示接受 CA 的服务条款。
+
+`-server-persona`（默认开启）、`-pad-chain`、`-first-flight-padding` 和 Origin Twin（`-twin-origin`、`-twin-listen`、`-twin-origin-private`、`-twin-proxy-protocol`）见「HTTPS/3 载体与伪装站点」，`-h2lite-relay` 和 `-mirage` 见「TCP 备用通道」。除 `-server-persona` 外，这些参数都是实验性的，默认关闭。
+
+端点跳跃（实验性，默认关闭，需要 `-https3`）：`-hop-prefix` 是已路由到本机的一个 IPv6 /64，写成网络地址（如 `2a01:4f8:1:2::/64`），须为全局单播，不在私有、文档、NAT64、丢弃、Teredo、基准测试、6to4 等特殊范围内；中继把它通告给获准跳跃的会话，整个 /64 须作为本机地址接收（本地路由）。`-hop-ports 起-止`（1024–65535）是重定向到中继端口的 UDP 端口范围，不能包含 51820、`-upstream` 和 `-listen` 的端口。两个参数可以单独使用。跳跃密钥每天由 TLS 私钥派生，所以需要 `-tls-cert` 和 `-tls-key`，不能与 `-acme-domain` 同用。中继无法检查前缀是否路由到本机、端口是否被重定向，启动时记录警告。一键部署的 `--hop-prefix` 和 `--hop-ports` 写入这两个参数，并由 `cuvenctl firewall-up` 添加前缀的本机路由和 IPv4 端口重定向；与 `--domain` 同用时中继参数里同时有 `-acme-domain`，中继拒绝启动。目前的应用不请求端点跳跃，中继不会向任何会话授予它，所以 `-hop-prefix` 和 `-hop-ports` 现在不改变任何连接。
+
+中继链（实验性，需要 `-https3`，只在进程内测试过）：`-chain-to IP:端口` 让本中继不再把会话交给本机 WireGuard，而是为每个会话开一条到下一台中继 TCP 端口的 TCP 备用通道（下一台中继须开启 TCP 备用通道，默认开启），由下一台中继的 WireGuard 服务设备；同时需要 `-chain-pin`（下一台中继证书的指纹，64 位十六进制，格式同 `-print-pin` 的输出）和 `-chain-key-file`（本中继在下一台中继上的封装密钥，一个标准 Base64 密钥）。本中继不把设备登记和后量子密钥轮换请求转给下一台中继（`-pq-psk-rotation` 不能与 `-chain-to` 同用），设备要在下一台中继上登记；本中继也不检查下一台中继是否在另一家服务商，启动时记录警告。下一台中继用 `-chain-from-key 文件`（每行一个标准 Base64 密钥，`#` 开头的行为注释，这些密钥也要写入 `-key-file`）列出上游中继的密钥，这些密钥的会话不受 `-max-sessions-per-key` 限制，所以泄露的链密钥最多可占满 `-max-peers`；可重复的 `-chain-from IP`（需要 `-chain-from-key`）让上游中继的地址在认证前不受 TCP 端口的每地址连接上限，豁免覆盖该地址的整个 IPv6 /64，所以应给上游中继单独的 /64。
+
+`-pq-psk-rotation`（实验性，需要 `-https3`，默认关闭）让中继在客户端请求时用 ML-KEM-768 轮换该设备的 WireGuard 预共享密钥，由登记助手执行，`-pq-psk-socket`（默认 `/run/cuven-enroll.sock`）是助手的套接字；不能与 `-chain-to` 同用。它在 CI 中通过了形式化模型和故障注入测试，尚未在实际网络中验证，一键部署用 `--pq-psk` 开启。目前的应用还没有开启轮换的开关，只会在首次握手迟迟不来时请中继恢复该设备配置的预共享密钥，所以开启后中继不会收到轮换请求。不开启时，HTTPS 中继启动时请登记助手把每个 Peer 恢复为配置的预共享密钥：套接字不存在时跳过，多次失败后在日志中提示重启 wg-quick。
+
+`-shape`（实验性，需要 `-https3`，默认关闭）让中继对协商了 `shp` 的会话，在默认桶填充选出的大小上按内置的下行大小表加长下行报文，不会更短；其他会话仍用默认桶填充。`-shape-max-mbps`（Mbit/s，默认 200，0–100000，只在开启 `-shape` 时检查）是每个会话的下行速率阈值，不限制速率：会话的下行速率超过它期间改用默认桶填充，0 表示不设阈值。一键部署不开启 `-shape`。目前的应用不请求 `shp`，所以开启后不改变任何连接。
 
 手动添加客户端的示例（服务端接口为 `wg0`）：
 
@@ -607,11 +639,13 @@ shred -u "$d"/*; rmdir "$d"
 
 ### 中继密钥与连接限制
 
-`-key-file` 每行一个标准 Base64 的 32 字节密钥，`#` 开头的行为注释，HTTPS 中继最多 256 个，原始 UDP 中继最多 32 个。文件须为普通文件，不得有属组写、执行权限或其他用户的任何权限；属组可读（`0640`）时文件必须属于 root，所以 `root:cuven-relay 0640` 和 `0600` 都可以，`0644` 或属于中继用户的 `0640` 被拒绝。中继还读取 systemd 凭据 `$CREDENTIALS_DIRECTORY/cuven-relay-key`（格式相同，可用 `LoadCredential=cuven-relay-key:/etc/cuven/relay-keys` 提供）和环境变量 `CUVEN_RELAY_KEY`，几处来源的密钥合并使用。建议每台设备一个密钥：用 `./cuven-wg-relay -generate-key >> relay-keys` 追加，删除对应行并重启中继即可吊销。中继日志不记录密钥和客户端地址。勿把密钥写入仓库。
+`-key-file` 每行一个标准 Base64 的 32 字节密钥，`#` 之后的文字为注释（可写成 `<密钥> # <名称>`），空行忽略，文件不超过 64 KiB，HTTPS 中继最多 256 个，原始 UDP 中继最多 32 个。文件须为普通文件，不得有属组写、执行权限或其他用户的任何权限；属组可读（`0640`）时文件必须属于 root，所以 `root:cuven-relay 0640` 和 `0600` 都可以，`0644` 或属于中继用户的 `0640` 被拒绝。中继还读取 systemd 凭据 `$CREDENTIALS_DIRECTORY/cuven-relay-key`（格式相同，可用 `LoadCredential=cuven-relay-key:/etc/cuven/relay-keys` 提供）和环境变量 `CUVEN_RELAY_KEY`，几处来源的密钥合并使用。建议每台设备一个密钥：用 `./cuven-wg-relay -generate-key >> relay-keys` 追加，删除对应行并重启中继即可吊销。中继日志不记录密钥和客户端地址。勿把密钥写入仓库。
 
-`-enroll-key-file` 列出多设备二维码的密钥（格式和权限规则同 `-key-file`，最多 64 个，需要 `-https3`），`-enroll-socket`（默认 `/run/cuven-enroll.sock`）是登记助手的套接字。同一个密钥不能同时出现在两个文件中；有多设备二维码时可以没有中继密钥，两者都没有时中继拒绝启动。收到 SIGHUP（`systemctl reload`）时中继重新读取两个文件和其他密钥来源，校验通过才替换，已删除密钥的会话立即断开，其他会话不受影响；失败时保留原来的密钥并记录原因。每次启动和重新读取后，中继把结果、两个文件内容的 SHA-256 和密钥数量写入 `$STATE_DIRECTORY/reload-status`（一键部署为 `/var/lib/cuven-relay/reload-status`），`cuvenctl` 据此确认。
+`-enroll-key-file` 列出多设备二维码的密钥（格式和权限规则同 `-key-file`，最多 64 个，需要 `-https3`），`-enroll-socket`（默认 `/run/cuven-enroll.sock`）是登记助手的套接字。同一个密钥不能同时出现在两个文件中；有多设备二维码时可以没有中继密钥，两者都没有时中继拒绝启动。HTTPS 中继收到 SIGHUP（`systemctl reload`）时重新读取两个文件和其他密钥来源，校验通过才替换，已删除密钥的会话立即断开，其他会话不受影响；失败时保留原来的密钥并记录失败的阶段。每次启动和重新读取后，HTTPS 中继把结果、两个文件内容的 SHA-256 和密钥数量（失败时为失败的阶段）写入 `$STATE_DIRECTORY/reload-status`（一键部署为 `/var/lib/cuven-relay/reload-status`；未设置 `STATE_DIRECTORY` 时不写），`cuvenctl` 据此确认。原始 UDP 中继收到 SIGHUP 时不重新读取密钥，也不写 `reload-status`，改动密钥后需重启。
 
-`-max-peers`（默认 0：HTTPS 中继为 512，原始 UDP 中继为 64，最多 1024）限制并发会话（HTTP/3 和 TCP 备用通道共用），`-max-peers-per-ip`（默认 16）限制每个 IPv4 地址或 IPv6 /64 的会话和 HTTPS/3 连接数：同一公网 IP 后最多 16 台设备同时连接，家用路由器重启后超出的设备要等旧连接超时（约 30 秒）才能连上。`-max-sessions-per-key`（默认 0 不限，一键部署为 4，需要 `-https3`）限制每个封装密钥的并发会话数，新会话会关闭该密钥最早的会话。新会话在本机 WireGuard 回复前视为未确认，5 秒内未确认即被清除；会话数满时先清除最早的未确认会话。
+`-max-peers`（默认 0：HTTPS 中继为 512，原始 UDP 中继为 64，最多 1024）限制并发会话（HTTP/3 和 TCP 备用通道共用）。`-max-peers-per-ip`（默认 16，1–1024）在原始 UDP 中继上限制每个 IPv4 地址或 IPv6 /64 的会话数，在 HTTPS 中继上限制每个 IPv4 地址或 IPv6 /64 的 QUIC（HTTP/3）连接数，每个连接最多承载一个会话；TCP 端口另有固定的每地址上限（见「TCP 备用通道」），不受这个参数影响。所以默认设置下同一公网 IP 后最多 16 台设备同时经 QUIC 连接，家用路由器重启后超出的设备要等旧连接超时（约 30 秒）才能经 QUIC 连上。`-max-sessions-per-key`（默认 0 不限，一键部署为 4，需要 `-https3`）限制每个封装密钥的并发会话数，新会话会关闭该密钥最早的会话。原始 UDP 中继的新会话在本机 WireGuard 回复前视为未确认，5 秒内未确认即被清除；会话数满时先清除最早的未确认会话。HTTPS 中继不区分未确认的会话：`-max-peers` 个名额都在使用时，新的载体请求（HTTP/3 和 TCP 备用通道）收到 503，直到有会话结束。
+
+`-idle-timeout`（默认 `1m`，0 即默认值，不得小于 1 秒）：会话这么久没有转发客户端的 WireGuard 数据即被清除，健康探测和掩护流量不算。`-server-persona=false` 时，HTTPS 中继也用它作中继一方的 QUIC 空闲超时（不少于 15 秒）；`-server-persona` 默认开启，这时该值固定为 30 秒。
 
 原始 UDP 中继只用会话自己的密钥解开来自该会话地址的报文。来自其他地址的报文要逐个密钥试解密，新会话和探测还要占用防重放缓存，因此两者都按来源限速：每个 IPv4 地址或 IPv6 /64、每个 IPv4 /24 或 IPv6 /48 以及全体来源各有上限，单个来源用完额度不影响其他来源（速率随 `-max-peers-per-ip` 调整）。某个会话已转发过的 WireGuard 数据从其他地址重放时直接丢弃。WireGuard 已确认的会话，其健康探测使用单独的防重放缓存，每个会话每秒 1 个（可突发 4 个），所以大量重放或新连接不会让已连接的设备探测失败。来源很多的洪泛仍可在持续期间耗尽全体额度，使新设备暂时连不上。
 
@@ -624,11 +658,21 @@ shred -u "$d"/*; rmdir "$d"
   -tls-cert /path/to/fullchain.pem -tls-key /path/to/privkey.pem -decoy-url https://www.example.com
 ```
 
-每个封装密钥对应一个由密钥派生的 CONNECT-UDP 路径。路径或认证不符的请求和其他所有请求都交给伪装站点：`-decoy-url` 反向代理到指定的 http 或 https 源站，`-decoy-dir` 提供静态文件目录（不列出目录），两者都不设时一律返回空 404。这时中继启动时在日志中写一行警告：只回空 404 却宣告 HTTP/3 的服务器，主动探测者能把它和普通网站区分开；一键部署目前不设伪装站点，所以会看到这行警告。它只是日志，线上行为不变。`-tcp-decoy` 随 `-https3` 默认开启，在 `-listen` 的同一地址和端口上以 TCP TLS 提供同一伪装站点和 TCP 备用通道，并用 `Alt-Svc` 宣告 HTTP/3，因此需同时开放该端口的 UDP 和 TCP。QUIC 握手空闲 5 秒即放弃。HTTP/3 连接没有进行中的请求 60 秒后被关闭，请求头须在 10 秒内收齐，始终未认证的连接最长保留约 1 小时（±10%），所以浏览伪装站点的访问者不会像早期版本那样在固定的 5 秒后被断开。连接总数不超过 `-max-peers` 加 32，同一 IPv4 /24 或 IPv6 /48 的未认证连接不超过每 IP 上限的 4 倍；通过地址验证的新连接遇到这些上限时，先关闭没有进行中请求的未认证连接（最早的优先），没有时再取代已服务至少 1 秒、仍未认证的最早连接。负载较高或单个地址达到上限时，要求 QUIC 地址验证（Retry）：只有未认证的连接占用了约四分之一的未认证名额后才要求 Retry，已认证的设备不计入，所以大量设备在线时重连无需多一次往返。正在登记的设备的连接短时间内不会被新连接挤掉。 [HTTP CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298)
+每个封装密钥对应一个由密钥派生的 CONNECT-UDP 路径。路径或认证不符的请求和其他所有请求都交给伪装站点：`-decoy-url` 反向代理到指定的 http 或 https 源站，`-decoy-dir` 提供静态文件目录（不列出目录），两者都不设时一律返回空 404。这时中继启动时在日志中写一行警告：只回空 404 却宣告 HTTP/3 的服务器，主动探测者能把它和普通网站区分开。这行警告只是日志，线上行为不变。一键部署默认不设伪装站点，所以会看到这行警告；`--decoy-dir 目录` 把静态网站复制到 `/etc/cuven/decoy` 并以 `-decoy-dir` 提供（没有 `index.html` 时脚本给出警告），`--decoy-url URL` 改为反向代理到该源站，`--no-decoy` 改回空 404。`-decoy-url` 不向源站转发访问者的地址：中继不加 `X-Forwarded-For` 等头，访问者自带的 `Forwarded` 和 `X-Forwarded-*` 头也被去掉。源站回复中的 `Alt-Svc` 被去掉，TCP 伪装站点的回复只带中继自己宣告 HTTP/3 的 `Alt-Svc`。中继先收齐请求体再转发：请求体最多 1 MiB，超过时回 413；HTTP/3 和 TCP 上所有尚未交给源站的请求体合计最多约 64 MiB，超过时回 503；这两种情况都不询问源站，所以源站上超过 1 MiB 的上传经中继会失败。连不上源站或源站 15 秒内没有回复时回 502，源站自己的回复（包括错误状态）照常转发。
+
+`-tcp-decoy` 随 `-https3` 默认开启，在 `-listen` 的同一地址和端口上以 TCP TLS 提供同一伪装站点和 TCP 备用通道，并用 `Alt-Svc` 宣告 HTTP/3，因此需同时开放该端口的 UDP 和 TCP。QUIC 握手空闲 5 秒即放弃。HTTP/3 连接没有进行中的请求 60 秒后被关闭，请求头须在 10 秒内收齐，始终未认证的连接最长保留约 1 小时（±10%），所以浏览伪装站点的访问者不会像早期版本那样在固定的 5 秒后被断开。连接总数不超过 `-max-peers` 加 32，未认证的连接不超过 32 加 `-max-peers` 的八分之一（后一项最多 64，默认共 96 个），同一 IPv4 /24 或 IPv6 /48 的未认证连接不超过每 IP 上限的 4 倍；通过地址验证的新连接遇到这些上限时，关闭一个计入该上限、已服务至少 1 秒且仍未认证的连接并取代它：优先选没有进行中请求的最早连接，没有时选最早的连接；没有这样的连接时新连接被拒绝。负载较高或单个地址达到上限时，要求 QUIC 地址验证（Retry）：只有未认证的连接占用了约四分之一的未认证名额后才要求 Retry，已认证的设备不计入，所以大量设备在线时重连无需多一次往返。正在登记的设备的连接短时间内不会被新连接挤掉。 [HTTP CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298)
+
+`-server-persona`（默认开启，只在 `-https3` 下起作用）让探测者在认证前看到的以下参数，与用同一 Go 协议栈构建的常见网站服务器（参照为 Caddy）相同：TCP 端口回应中 `Alt-Svc` 的有效期为 30 天；TCP 端口也接受 TLS 1.2（只用 ECDHE 加 AEAD 的套件），但 TLS 1.2 连接只能访问伪装站点，载体、测速和登记仍要求 TLS 1.3，QUIC 端口仍只用 TLS 1.3；密钥交换组只有 X25519MLKEM768、X25519 和 P-256，按此顺序优先；中继宣告的 QUIC 空闲超时固定为 30 秒；`-decoy-dir` 按参照服务器回应：不存在的路径回空 404，目录给出其中的 `index.html`，非规范路径（包括 CONNECT）用 308 重定向到规范路径，文件的回应带 `Vary` 和 `ETag`，对已有文件使用 GET 和 HEAD 以外的方法时回 405 并带 `Allow`。仍与参照服务器不同、探测者可据此区分的参数见「仍可被观察的信息」。v0.2.0 及以后的客户端自己宣告 30 秒的 QUIC 空闲超时，使用默认 `-idle-timeout` 时协商结果不变；更早的客户端宣告 60 秒，协商结果降为 30 秒，连续丢失保活包的容忍时间从约 35 秒缩短到约 15 秒。`-server-persona=false` 恢复早期版本的值：`Alt-Svc` 有效期 1 天，使用 `-tls-cert` 时 TCP 端口只接受 TLS 1.3，使用 Go 的默认密钥交换组和 net/http 的文件服务，QUIC 空闲超时取 15 秒与 `-idle-timeout` 中较大者。一键部署用 `--no-server-persona` 关闭、`--server-persona` 恢复（省略时沿用上次的值），只在客户端因此出问题时使用。
+
+`-pad-chain 字节数`（实验性，0–16384，默认 0 关闭）只在 `-https3` 下对 `-tls-cert` 的证书起作用，不能与 `-acme-domain` 同用。TLS 1.3 加密证书，但不隐藏证书的长度，所以被动观察者能把单张自签名证书与 CA 证书链区分开。开启后，中继只发送文件中的第一张证书（叶证书），并在其后附加一张填充证书，使证书链的 DER 总长恰为给定字节数（例如伪装域名证书链的长度）。文件中的中间证书不再发送，只按域名认证、二维码不带指纹的客户端可能无法验证中继，因此这个参数只适合按指纹认证的证书；指纹和已保存的二维码不变。填充只改变长度：完成握手的探测者仍能看到自签名叶证书和填充证书，`-server-persona` 开启时 TCP 端口接受的 TLS 1.2 握手也以明文发送它们。填充证书每次启动时重新生成，不写入磁盘。给定字节数小于叶证书加最小填充证书时，中继不启动。
+
+`-first-flight-padding`（实验性，默认关闭，只在 `-https3` 下起作用）在 HTTPS/3 载体和 TCP 备用通道的 200 回应中加一个 `Cuven-Relay-P` 头，值为 0–255 个随机小写字母和数字，使回应长度不固定。客户端忽略这个头，旧客户端也不受影响。
+
+Origin Twin（实验性，需要 `-acme-domain`，一键部署不开启）：`-twin-listen 地址` 是中继的第二个 TCP 地址（域名的 DNS 也指向它），`-twin-origin 主机:端口` 是你自己的网站服务器，两者须同时给出。源站的证书须由系统信任的 CA 签发并覆盖 `-acme-domain`。ClientHello 带有效设备令牌的连接交给中继；中继有待完成的 TLS-ALPN-01 验证时，只带 `acme-tls/1` 的 ClientHello 也交给中继（CA 可能在这个地址上验证）；其他连接从第一个字节起原样转接到源站。中继启动时检查源站能解析、能连上且证书覆盖该域名，否则不启动。启动 1 分钟后及此后每 12 小时重新检查一次：成功时更新源站地址，失败时沿用原地址，不停止也不记录；中继证书的密钥类型或证书链长度与源站不同时在日志中警告，因为探测者能据此区分两者。源站须为公网地址：环回、私有、链路本地地址和 100.64.0.0/10 只在加 `-twin-origin-private` 时接受。源站看到的访问者都来自中继的地址，这样的源站会把他们当作本机或内网访问者，绕过只对本机开放的页面和按地址的限制。`-twin-proxy-protocol` 在每个转接连接前发送 PROXY protocol v2 头，把访问者地址告诉源站（源站须支持，启动检查发送 LOCAL 头）。目前的应用都不发送设备令牌，中继也不向客户端公布 twin 地址，所以没有应用能经这个地址连到中继，除 ACME 验证外的连接全部转接到源站。
 
 ### 中继测速
 
-HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测速)（HTTP/3；开启 TCP 备用通道时也在 TCP 端口的 HTTP/2 上），没有新的监听端口。路径前缀由封装密钥派生（与载体路径的方式相同），下面是 `speed/ping`、`speed/down?bytes=N`（ChaCha20 密钥流，不可压缩，不是全零）和 `speed/up`（丢弃请求体，回复收到的字节数），每个回复都带 `Server-Timing: cuven;dur=…`。认证使用与载体相同、绑定到这条 TLS 连接的令牌；路径或认证不符的请求与以前一样交给伪装站点，不多出可识别的特征。每个密钥同时最多 2 个测速请求，单个请求最多 100 MB，每小时最多 2 GB，以限制泄露的密钥能造成的用量；中继停止或删除密钥时回复随即结束。中继在 `Cuven-Relay` 回复头中以 `speed=1` 声明此功能：旧中继不声明，应用显示「更新服务器后可测到中继的速度」；旧客户端不使用这些路由。测速连接在准入上与未认证的访问者相同，不占用设备的连接名额。
+HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测速)（HTTP/3；开启 TCP 备用通道时也在 TCP 端口的 HTTP/2 上），没有新的监听端口。路径前缀由封装密钥派生（与载体路径的方式相同），下面是 `speed/ping`、`speed/down?bytes=N`（ChaCha20 密钥流，不可压缩，不是全零）和 `speed/up`（丢弃请求体，回复收到的字节数），每个回复都带 `Server-Timing: cuven;dur=…`。认证使用与载体相同、绑定到这条 TLS 连接的令牌；路径或认证不符的请求与以前一样交给伪装站点，不多出可识别的特征。每个密钥同时最多 2 个测速请求（超出时回 503 和 `Retry-After`），单个请求最多 100 MB（超出时回 413），每小时最多 2 GB（超出时回 429 和 `Retry-After`），以限制泄露的密钥能造成的用量。单个请求从认证起最长 60 秒；中继停止或删除密钥时，回复也随即结束。中继在 `Cuven-Relay` 回复头中以 `speed=1` 声明此功能：旧中继不声明，应用显示「更新服务器后可测到中继的速度」；旧客户端不使用这些路由。测速连接在准入上与未认证的访问者相同，不占用设备的连接名额。
 
 ### TCP 备用通道
 
@@ -637,11 +681,13 @@ HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测
 - 客户端用 uTLS 发出 Chrome 133 的 ClientHello，要求 TLS 1.3 和 h2，按二维码中的证书指纹或域名认证中继。随后在一个按密钥派生路径的 HTTP/2 POST 流上，用 RFC 9297 的 DATAGRAM 胶囊承载同样的 v3 报文。认证与 HTTPS/3 相同，是绑定 TLS 导出密钥的 HMAC，但标签不同，两种载体的令牌和封装密钥不能互换。客户端不发 HTTP/2 PING，判断连接是否存活用的是内核的 TCP 计数。
 - 未认证的请求照常交给伪装站点。形似载体请求（带 `Capsule-Protocol: ?1` 的 POST）但路径或认证不符时也交给伪装站点，回应与不带该头的同一请求相同，探测者无法据此认出中继；转发给源站的请求会去掉所有 `Cuven-` 开头的头以及 `Authorization` 和 `Capsule-Protocol`。
 - TCP 端口最多 512 个连接，每个 IPv4 地址或 IPv6 /64 最多 32 个，同一 IPv4 /24 或 IPv6 /48 中未承载过已认证载体的连接最多 128 个。新连接遇到这些上限时，取代已存在至少 1 秒、未承载过已认证载体、也不在登记设备的最早连接（没有进行中请求的优先），所以未认证的连接挤不掉 TCP 备用通道。每个 TCP 连接最多同时处理 16 个请求。
+- `-h2lite-relay`（实验性，默认关闭，一键部署不使用）让 TCP 端口的 HTTP/2 改由 Cuven 自己的服务器处理，只在开启 `-https3` 和 `-tcp-decoy` 时起作用：每个 HTTP/2 连接先收到与常见 Go 网站服务器相同的 SETTINGS 和窗口（流和连接各 1 MiB），只有并发请求仍为 16；TCP 备用通道通过认证后才把它的窗口提高到 8 MiB。测速的上传不提高窗口，所以开启后，TCP 端口上的上传测速受 1 MiB 窗口限制。
+- `-mirage`（实验性，默认 `off`，一键部署不设置）只作用于 `-https3` 中继的 TCP 端口，不带 `-https3` 时不起作用；设为 `compat` 或 `strict` 时须开启 `-tcp-decoy`，否则报错。中继检查每个 TCP 连接的 ClientHello 中是否带有设备令牌，只在内存中记录自启动以来哪些封装密钥带有效令牌出现过，每当又有一个密钥第一次带有效令牌出现，就在日志中写一行见过令牌的密钥数和密钥总数。`compat` 只计数，不改变任何连接的去向。`strict` 把不带有效令牌的 TCP 连接交给另一个服务器：那里没有 TCP 备用通道和测速，登记等路由仍可用，其余请求得到伪装站点。QUIC 端口还不在覆盖范围内。目前的应用都不发送设备令牌，所以 `compat` 统计不到任何密钥，也不会写出这行日志；`strict` 会让所有设备都无法使用 TCP 备用通道和 TCP 端口上的测速。
 - 选择，按[传输方式](#传输方式)：
   - 自动：先试 QUIC，稍后（0.3 秒或 3 倍往返时间中较大者，带 ±25% 随机抖动）并行连接 TCP，先完成握手的一方胜出，相差不到 50 毫秒时选 QUIC；在记为受阻的网络上先试 TCP。连接后按 10 秒的窗口衡量 QUIC：任一方向丢包达到 2%（该方向至少 300 个报文），或往返时间被排队拉长（平滑值达到最低值的 2 倍且至少多 100 毫秒），这个窗口就算可疑。最近 3 个窗口中有 2 个可疑时，先换一个源端口（只在有丢包时），然后让 TCP 承载 15 秒做对比，TCP 的速率至少是 QUIC 的 1.5 倍才留在 TCP。对比的结论保留 5 分钟，同样的结论连续出现时逐次加倍，最长 2 小时；「TCP 更快」的结论过期前不回到 QUIC。没有「TCP 更快」的结论而用 TCP 时（例如 TCP 先完成握手、QUIC 连不上，或在记为受阻的网络上先用了 TCP），约 30 秒后（随机抖动，逐次加倍，最长 10 分钟）在后台重试 QUIC，成功即切回。
   - 优先 TCP：先试 TCP，TCP 不通时才用 QUIC，之后在后台重试 TCP，成功即切回（网络切换后也会立即重试）。
   - 仅 HTTPS/3：从不使用 TCP。
-- 旧版中继没有 TCP 备用通道：QUIC 认证成功而 TCP 请求被拒绝（伪装站点的非 200 回应）或 4 秒内没有回应时，客户端把 TCP 记为不支持，1 小时内不再尝试；中继在 HTTP/3 上宣告支持后立即恢复。
+- 旧版中继没有 TCP 备用通道。以下情况客户端把 TCP 记为不支持，1 小时内不再尝试：QUIC 认证成功而 TCP 请求被拒绝（伪装站点除 503 以外的非 200 回应，或不带 `Capsule-Protocol: ?1` 的 200 回应）或 4 秒内没有回应；中继在 HTTP/3 上宣告不提供 TCP 备用通道（例如以 `-tcp-carrier=false` 启动）。503 回应视为中继繁忙，不记为不支持，客户端照常重试。中继在 HTTP/3 上宣告支持后立即恢复。
 
 ### 会话接管
 
@@ -655,11 +701,13 @@ HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测
 
 ### Cuven Solomon v3 封装
 
-每个 UDP 报文是 24 字节随机 nonce 加 XChaCha20-Poly1305 密文，两个方向的密钥由 HKDF-SHA256 从封装密钥分别派生。报文类型、Unix 时间戳、长度和随机填充都在密文内，线上没有明文标记或版本号。接收方拒绝时间戳与本机时钟相差超过 90 秒的报文。中继另用按时间分代的 nonce 缓存拒绝重放的探测和新会话报文，每个 nonce 至少保留 182 秒（时间戳只精确到秒，报文最长约 181 秒内仍算新鲜），服务器墙上时钟回拨时最多再多保留 180 秒；探测应答的大小独立选择。
+每个 UDP 报文是 24 字节随机 nonce 加 XChaCha20-Poly1305 密文，两个方向的密钥由 HKDF-SHA256 从封装密钥分别派生。报文类型、Unix 时间戳、长度和随机填充都在密文内，线上没有明文标记或版本号。接收方拒绝时间戳与本机时钟相差超过 90 秒的报文。原始 UDP 中继另用按时间分代的 nonce 缓存拒绝重放的探测和新会话报文，每个 nonce 至少保留 182 秒（时间戳只精确到秒，报文最长约 181 秒内仍算新鲜），服务器墙上时钟回拨时最多再多保留 180 秒；探测应答的大小独立选择。HTTPS/3 和 TCP 备用通道的报文密钥由封装密钥和该 TLS 连接的导出密钥（HTTPS/3 的导出密钥还绑定请求流编号）经 HKDF-SHA256 派生，报文不能在另一条连接、另一个请求流或原始 UDP 中继上重用；重放的报文由 QUIC 和 TLS 拒绝，中继不为这两种载体保留 nonce 缓存。
 
-报文类型 4（`Cover`，只用于 v3，两个方向都有）是掩护报文：接收方认证后丢弃，不交给 WireGuard，不在中继上创建上游套接字，也不刷新会话的空闲计时。负载开头是 1 或 9 字节的正文（接收方最多读 9 字节）：第 0 字节为标志，位 0 `REQUEST` 只由客户端发出；带 `REQUEST` 时，第 1–2 字节是请中继下发的掩护报文数（1–2000），第 3–4 字节是下行时间窗的瑞利分布尺度（50–20000 毫秒），第 5–6 字节是开始前的延迟（0–10000 毫秒），第 7 字节是大小组合（0 多为大报文，1 混合，2 多为小报文），第 8 字节保留为 0，多字节字段为大端序。任一字段超出范围的请求整个忽略，有效请求按中继的上限截短。掩护报文按同样负载长度的 Data 报文选择大小，在密文内填充，大小策略（桶填充和神经整形）看不到类型 4。旧版客户端和中继静默丢弃不认识的类型。
+报文类型 4（`Cover`，只用于 v3，两个方向都有）是掩护报文：接收方认证后丢弃，不交给 WireGuard，不在中继上创建上游套接字，也不刷新会话的空闲计时。负载开头是 1 或 9 字节的正文（接收方最多读 9 字节）：第 0 字节为标志，位 0 `REQUEST` 只由客户端发出；带 `REQUEST` 时，第 1–2 字节是请中继下发的掩护报文数（1–2000），第 3–4 字节是下行时间窗的瑞利分布尺度（50–20000 毫秒），第 5–6 字节是开始前的延迟（0–10000 毫秒），第 7 字节是大小组合（0 多为大报文，1 混合，2 多为小报文），第 8 字节保留为 0，多字节字段为大端序。任一字段超出范围的请求整个忽略，有效请求按中继的上限截短。掩护报文按同样负载长度的 Data 报文选择大小，在密文内填充，大小策略（默认桶填充和实验性报文大小整形）看不到类型 4。旧版客户端和中继静默丢弃不认识的类型。
 
-固定开销 47 字节，WireGuard 报文最长 1405 字节，UDP 负载不超过 1452 字节。默认填充把报文补到 96、128、192、256、384、512、768、1024、1232、1360、1452 字节中够用的最小一档，并以 1/4 的概率取更大一档。低路径 MTU 的网络可能需要使用 HY2。
+报文类型 5（`PQInit`，客户端发往中继）和 6（`PQAck`，中继发往客户端）只用于 v3，承载原始 UDP 上的实验性后量子密钥交换（X25519 加 ML-KEM-768）。PQInit 分成两个 656 字节的报文，PQAck 为 1183 字节，三者都用封装密钥加密、不填充，都不超过 1232 字节。v3 原始 UDP 中继收齐两个 PQInit 报文后回复 PQAck。PQInit 和新会话一样按来源限速；进行中的交换总数不超过 `-max-peers`，每个 IPv4 地址或 IPv6 /64 最多 4 个，在中继上最多保留 10 秒。客户端随后用新密钥发出 WireGuard 报文时，该地址的会话改用由封装密钥和这次交换共同派生的新密钥。日后得到封装密钥的被动记录者，除非同时攻破 X25519 和 ML-KEM-768，否则解不开此后的报文。内层 WireGuard 的密钥交换不变。HTTPS/3 和 TCP 载体忽略这两种类型。客户端目前不发起这一交换：「后量子前向安全」开关尚未接入，实验性功能中不显示。
+
+固定开销 47 字节，WireGuard 报文最长 1405 字节，UDP 负载不超过 1452 字节。默认填充把报文补到 96、128、192、256、384、512、768、1024、1232、1360、1452 字节中够用的最小一档，并以 1/4 的概率取更大一档。早期版本保存的原始 UDP 配置在路径 MTU 较低的网络上可能需要使用 HY2。HTTPS/3 载体遇到放不进一个 QUIC 数据报的报文时，改在同一请求流上用 DATAGRAM 胶囊发送；能放进数据报的报文，填充后也不超过已知的数据报上限。
 
 中继只有在认证外层报文后才会转发到本机 WireGuard。客户端先确认中继可达，再等待 WireGuard 完成对端认证；之后每隔 15 到 35 秒（随机）探测一次中继，WireGuard 握手超过 200 秒未更新即重连，时长取单调时钟和墙上时钟中较大者，因此 iPhone 休眠期间也计入。客户端作为当前密钥的响应方且恰好丢失一个保活包时，正常的握手间隔可能略超过 200 秒，这时会多一次重连。标准 WireGuard 客户端需要连接原生 WireGuard 端口。 [WireGuard 协议](https://www.wireguard.com/protocol/)
 
@@ -667,11 +715,12 @@ HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测
 
 - 接入网络能看到服务器 IP 和端口、连接时间、流量时序、包数和总量。填充只隐藏单个报文的确切长度。
 - HY2 和 HTTPS/3 载体的 QUIC/TLS 握手特征来自 quic-go，HTTP/3 的 SETTINGS 宣告支持 CONNECT 和数据报。保活在混淆强度为「关闭」时间隔固定，其他强度下随机（见「流量混淆」）。早期版本保存的原始 UDP 配置在空闲时会在最后一次收到中继报文后 5 到 10 秒发出一次探测（流量混淆开启时每轮间隔为 3–7 秒随机），用来及时发现断线。
-- TCP 回退可见：UDP 受阻时，同一 IP 和端口上出现一条长时间的 TLS 连接，ClientHello 类似 Chrome 133。这一指纹会随 Chrome 更新逐渐过时，只随经过审阅的 uTLS 升级更新。重连时 QUIC 和 TCP 可能并行尝试，落选的 TCP 连接空闲 2–8 秒后关闭。
+- TCP 备用通道可见：UDP 受阻、「自动」判断 TCP 更快或选择「优先 TCP」时，同一 IP 和端口上出现一条长时间的 TLS 连接，ClientHello 类似 Chrome 133。这一指纹会随 Chrome 更新逐渐过时，只随经过审阅的 uTLS 升级更新。重连时 QUIC 和 TCP 可能并行尝试，落选的 TCP 连接空闲 2–8 秒后关闭。
 - TLS 会话票据和 QUIC 地址令牌让重连更快，服务器可据此关联同一设备的多次连接；不使用 0-RTT。
 - WireGuard 约每两分钟重新握手一次；连接时长和总流量都可见。
 - 中继的连接上限和每 IP 限制可以从外部探测到。
-- 二维码只带指纹、不带域名时，客户端直接连接 IP，握手中没有服务器名称。使用自签名证书时，任何人连接 TCP 443 都会看到 CN 为 `localhost`、不含名称的自签名证书，一键部署时还会看到空的 404 站点，与常见网站不同。使用域名时，域名以明文出现在 TLS 握手中，公共 CA 签发的证书会记入公开的证书透明度日志。
+- `-https3` 中继默认开启服务器伪装参数（`-server-persona`，见「HTTPS/3 载体与伪装站点」）：探测者在认证前看到的 Alt-Svc 有效期、密钥交换组、QUIC 空闲超时，以及 `-decoy-dir` 静态站点的回应，与一种常见的 Go 网站服务器相同；TCP 端口也接受 TLS 1.2，但 TLS 1.2 连接只能访问伪装站点，载体、测速和登记都要求 TLS 1.3。仍与该服务器不同、探测者可据此区分的有：证书链长度（实验性的 `-pad-chain` 可把 `-tls-cert` 的证书链补到指定字节数）、QUIC 数据报和 HTTP/3 的 H3_DATAGRAM、QUIC 流数上限和接收窗口、HTTP/3 请求头上限、HTTP/2 的并发流上限和宣告的窗口、HTTP/2 不发送 `SETTINGS_NO_RFC7540_PRIORITIES`、没有 `Server` 回复头，以及较短的 TCP 空闲超时和请求头超时。`-server-persona=false`（一键部署 `--no-server-persona`）恢复早期中继的参数。
+- 二维码只带指纹、不带域名时，客户端直接连接 IP，握手中没有服务器名称。使用自签名证书时，任何人连接 TCP 443 都会看到 CN 为 `localhost`、不含名称的自签名证书，一键部署未用 `--decoy-dir` 或 `--decoy-url` 设置伪装站点时还会看到空的 404 站点，与常见网站不同。使用域名时，域名以明文出现在 TLS 握手中，公共 CA 签发的证书会记入公开的证书透明度日志。
 - 目标网站看到 VPN 出口 IP，并可结合 IP 归属及浏览器信号识别访问。所选 DNS 服务（默认 Cloudflare）能看到查询内容，权威 DNS 看到的是该服务的地址，可能与网站看到的 VPN 出口不同。
 
 ## 依赖与供应链

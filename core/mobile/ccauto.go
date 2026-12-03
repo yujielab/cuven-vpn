@@ -3,9 +3,12 @@ package mobile
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/pathclass"
+	"github.com/quic-go/quic-go"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -79,8 +82,8 @@ func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.Tunne
 }
 
 // ccNetworkKey is 自动's per-network key: the salted gateway digest of the path the carriers bind to (the latest
-// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed is not wired yet
-// (agile's accessor); when it is, it must use the same key, ccNetworkKey (currentHint().Network), not currentNetwork().
+// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed (feedAuto) uses
+// the same key.
 // Networks without an identity share "".
 func ccNetworkKey() string {
 	return currentHint().Network
@@ -97,11 +100,12 @@ func ccName(mode int64) string {
 	return ccNames[mode]
 }
 
-// ccReporter is implemented by a tunnel whose HTTPS/3 carrier runs a selectable controller (hs's wg option over
-// patch 19): the upload controller in effect, the download controller the relay granted (tunnelCCNewReno when it
-// granted nothing it was asked for, -1 before the relay answered) and the invariant fallbacks to NewReno.
+// ccReporter is implemented by *wg.Tunnel: the current HTTPS/3 carrier's upload controller (ok false on another
+// carrier or none) and the features its relay granted, among them the download controller (tcc 断路器, bb3 BBRv3).
 type ccReporter interface {
-	TunnelCC() (upload, download int64, fallbacks uint64)
+	UplinkCC() (wg.UplinkCCStatus, bool)
+	RelayGranted() cuventransport.NegSet
+	CarrierLimits() wg.CarrierLimits
 }
 
 // ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
@@ -121,10 +125,11 @@ const (
 	ccMaxNetworks = 32
 )
 
-// ccWindow is one closed QUIC window as agile's accessor reports it: the throttle controller's counters and whether a
-// policer signal (trial running or verdict in force on the network) holds after the window.
+// ccWindow is one closed QUIC window as the throttle controller reports it (wg.ThrottleView): loss ratios and counts
+// per direction and the SRTT, and whether a policer signal (an A/B running or a TCP-better verdict in force on the
+// network) holds after the window.
 type ccWindow struct {
-	pathclass.Window
+	wg.WindowView
 	Policed bool
 }
 
@@ -135,10 +140,7 @@ func (w ccWindow) lossyLong() bool {
 
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
 func (w ccWindow) lossy() bool {
-	high := func(lost, total uint64) bool {
-		return lost >= ccMinLost && total > 0 && float64(lost) >= ccLossRatio*float64(total)
-	}
-	return high(w.Lost, w.Sent) || high(w.Missing, w.Received+w.Missing)
+	return (w.UpLost >= ccMinLost && w.UpLoss >= ccLossRatio) || (w.DownLost >= ccMinLost && w.DownLoss >= ccLossRatio)
 }
 
 // ccNetwork is 自动's state for one network.
@@ -151,6 +153,8 @@ type ccNetwork struct {
 	// switched is when choice last changed; zero before the first change.
 	switched time.Time
 	seen     time.Time
+	// bbr3Until is when BBRv3 may be chosen here again after it fell back to NewReno on this network.
+	bbr3Until time.Time
 }
 
 // ccAuto is 自动 for one engine. Safe for concurrent use.
@@ -180,6 +184,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 		want = tunnelCCNewReno
 	case n.lossyLong():
 		want = ccLossyLong
+		if want == tunnelCCBBR3 && now.Before(n.bbr3Until) {
+			want = tunnelCCBreaker // BBRv3 broke an invariant on this network not long ago
+		}
 	case n.clean >= ccCleanWindows:
 		want = tunnelCCNewReno
 	}
@@ -193,6 +200,53 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	n.choice, n.switched = want, now
 	a.switches++
 	return want, true
+}
+
+// police records a policer signal on network without a window (an A/B runs on TCP, a verdict keeps QUIC away): back
+// to NewReno at once, as a policed window does.
+func (a *ccAuto) police(network string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.network(network, now)
+	n.clean = 0
+	if n.choice != tunnelCCNewReno {
+		n.choice, n.switched = tunnelCCNewReno, now
+		a.switches++
+	}
+}
+
+// noteBBR3Fallback: a BBRv3 the carrier installed and then replaced with NewReno (an invariant broke) is not asked
+// for again on this network for a while (bbr3FellBack).
+func (e *Engine) noteBBR3Fallback(tunnel any, network string, now time.Time) {
+	c, ok := tunnel.(uplinkController)
+	if !ok {
+		return
+	}
+	st, ok := c.UplinkCC()
+	if !ok || st.Requested != wg.TunnelCCBBR3 || st.BBR3Unavailable {
+		return
+	}
+	// Replaced after it ran (no error, NewReno in effect), or refused at install because it failed to start. The
+	// fork's passing refusals (too soon, handshake not confirmed) are not a verdict on BBRv3.
+	if (st.Err == nil && st.InEffect != wg.TunnelCCBBR3) || errors.Is(st.Err, quic.ErrCongestionControlStart) {
+		e.auto.bbr3FellBack(network, now)
+	}
+}
+
+// ccBBR3Avoid is how long a network avoids BBRv3 after BBRv3 fell back to NewReno there (an invariant broke).
+const ccBBR3Avoid = time.Hour
+
+// bbr3FellBack records that BBRv3 was replaced by NewReno on network: for ccBBR3Avoid 自动 chooses 断路器 where it
+// would choose BBRv3, and a current BBRv3 choice moves to 断路器 at once (so the next connection does not ask for bb3).
+func (a *ccAuto) bbr3FellBack(network string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.network(network, now)
+	n.bbr3Until = now.Add(ccBBR3Avoid)
+	if n.choice == tunnelCCBBR3 {
+		n.choice, n.switched = tunnelCCBreaker, now
+		a.switches++
+	}
 }
 
 // choice returns 自动's current choice on network: NewReno for a network it has not seen.
@@ -245,4 +299,144 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 	}
 	n.seen = now
 	return n
+}
+
+// ccPollInterval is how often 自动 reads the throttle controller's view; windows close every 10 s, so each is read
+// well within its own window. Tests shorten it.
+var ccPollInterval = time.Second
+
+// autoFeeds counts running feedAuto goroutines, for the tests.
+var autoFeeds atomic.Int64
+
+// throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
+type throttleViewer interface{ ThrottleView() wg.ThrottleView }
+
+// uplinkController is implemented by *wg.Tunnel (hs, patch 19): the current HTTPS/3 carrier's upload controller
+// and its mid-connection switch. 自动 rate-limits itself (one change per 10 minutes per network, except back to
+// NewReno under a policer); the fork also refuses a change within 10 s of the last.
+type uplinkController interface {
+	UplinkCC() (wg.UplinkCCStatus, bool)
+	SetUplinkCC(wg.TunnelCC) error
+}
+
+// syncUplink asks the current carrier for want unless it already asked for it. A request the carrier refused for a
+// passing reason (the fork's 10 s limit, a handshake not yet confirmed) is asked again at the next poll; one it
+// cannot grant on this connection (断路器 without the relay's tcc) waits for the next carrier connection, which asks
+// the relay through the chooser.
+func syncUplink(tunnel any, want int64) {
+	c, ok := tunnel.(uplinkController)
+	if !ok {
+		return
+	}
+	st, ok := c.UplinkCC()
+	if !ok {
+		return // not on HTTPS/3 now: the chooser decides at the next QUIC connection
+	}
+	// Only the fork's passing refusals are asked again; a controller that failed to start, 断路器 without the relay's
+	// grant or a closed connection are not (the next connection asks afresh).
+	retry := errors.Is(st.Err, quic.ErrCongestionControlTooSoon) || errors.Is(st.Err, quic.ErrHandshakeNotConfirmed)
+	if int64(st.Requested) != want || retry {
+		_ = c.SetUplinkCC(wg.TunnelCC(want))
+	}
+}
+
+// feedAuto feeds 自动 each window the throttle controller closes, oldest first, until the session ends:
+//   - windows come from ThrottleView.Recent, which no remedy clears, so the lossy window that led to one is fed too;
+//   - a policer signal (an A/B running on the network, which always runs on TCP, or a TCP-better verdict in force)
+//     is read at every poll, windows or not, and brings 自动 back to NewReno at once (ccAuto.police);
+//   - the upload controller follows 自动's choice for the current network whenever the carrier's requested one differs
+//     (syncUplink), so a network change or a reconnect moves it too.
+//
+// The download controller follows at the next carrier connection the arbiter makes for its own reasons (the
+// chooser), never by a reconnect of 自动's.
+func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
+	autoFeeds.Add(1)
+	defer autoFeeds.Add(-1)
+	ticker := time.NewTicker(ccPollInterval)
+	defer ticker.Stop()
+	var seen uint64 // the tunnel is new: every window it closes is this session's
+	for {
+		select {
+		case <-live.ctx.Done():
+			return
+		case <-live.closed: // the tunnel ended before Stop; a nil channel never fires
+			return
+		case <-ticker.C:
+		}
+		v := viewer.ThrottleView()
+		key, now := ccNetworkKey(), time.Now()
+		policed := v.Trial || v.TCPBetter
+		if v.Closed > seen {
+			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
+			seen = v.Closed
+			for i := fresh - 1; i >= 0; i-- {
+				// A window belongs to the network it was measured on (wg stamps it), even if the path changed since;
+				// the policer signal is the current network's.
+				windowKey := v.Recent[i].Network
+				e.auto.observe(windowKey, ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}, now)
+			}
+		}
+		if policed {
+			e.auto.police(key, now)
+		}
+		syncUplink(live.tunnel, e.auto.choice(key))
+		e.noteBBR3Fallback(live.tunnel, key, now)
+	}
+}
+
+// The tunnel must keep these methods: a changed signature would otherwise turn 自动 and its Stats off silently.
+var (
+	_ throttleViewer   = (*wg.Tunnel)(nil)
+	_ uplinkController = (*wg.Tunnel)(nil)
+	_ ccReporter       = (*wg.Tunnel)(nil)
+)
+
+// ccSnapshot is the tunnel's controllers as Stats shows them, read off the Stats path: wg's UplinkCC takes the
+// carrier's controller lock, which a controller change holds while it waits for the QUIC connection.
+type ccSnapshot struct {
+	upload, download string
+	// fallbacks counts controllers replaced by NewReno this session, over every carrier connection.
+	fallbacks int64
+}
+
+// watchCC keeps live.cc current while the session runs (HTTPS/3 sessions whose tunnel reports its controllers).
+func watchCC(live *session, reporter ccReporter) {
+	ticker := time.NewTicker(ccPollInterval)
+	defer ticker.Stop()
+	var base, last uint64
+	var age time.Duration
+	for {
+		// A carrier connection's count starts at 0. A new one is known by its age (CarrierLimits restarts it at
+		// every install), or by a smaller count.
+		if limits := reporter.CarrierLimits(); limits.OK {
+			if limits.Age < age {
+				base, last = base+last, 0
+			}
+			age = limits.Age
+		}
+		snap := ccSnapshot{fallbacks: clamp(base + last)}
+		if st, ok := reporter.UplinkCC(); ok {
+			if st.CCFallbacks < last {
+				base += last
+			}
+			last = st.CCFallbacks
+			snap.upload, snap.fallbacks = ccName(int64(st.InEffect)), clamp(base+last)
+			switch granted := reporter.RelayGranted(); {
+			case granted.Has(cuventransport.NegBB3):
+				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegTCC):
+				snap.download = "breaker"
+			default:
+				snap.download = "none"
+			}
+		}
+		live.cc.Store(&snap)
+		select {
+		case <-live.ctx.Done():
+			return
+		case <-live.closed:
+			return
+		case <-ticker.C:
+		}
+	}
 }

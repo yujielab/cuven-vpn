@@ -489,6 +489,10 @@ struct SettingsView: View {
         PanelSection("隐私与流量") {
             PanelCard {
                 obfuscationSlider
+                if CoreFeatures.trackerShield {
+                    TrackerShieldRow(isOn: $vpn.trackerBlocking, lock: lock, changed: changed(.trackerBlocking),
+                                     experimental: !(vpn.preventBypass || vpn.strict || vpn.alwaysOn))
+                }
                 exemptionsRow
                 notificationsRow
             }
@@ -574,7 +578,7 @@ struct SettingsView: View {
         let on = ExperimentalCatalog.onCount(
             ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
             in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode,
-                                                  https3: vpn.server?.https3 == true)
+                                                  https3: vpn.server?.https3 == true, fallback: vpn.automaticFallback)
         )
         return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
                             value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,
@@ -633,7 +637,7 @@ extension VPNController {
             smartMode: smartMode, highSecurity: highSecurity, requirePostQuantum: requirePostQuantum,
             blockLAN: blockLAN, preventBypass: preventBypass, obfuscation: obfuscationLevel,
             transportPreference: transportPreference, shaping: experimentalShaping,
-            experiments: experiments
+            experiments: experiments, trackerBlocking: trackerBlocking
         )
     }
 

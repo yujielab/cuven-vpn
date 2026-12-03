@@ -31,6 +31,10 @@ struct StatsSource {
     let constrainedPath: Bool
     /// 隧道拥塞控制's engine mode for the session (0 NewReno).
     var tunnelCC: Int64 = 0
+    /// The session's shield (追踪器拦截); its `statsJSON` never blocks.
+    var shield: MobileShield? = nil
+    /// 追踪器拦截 is on for the session: without a shield the report says it is not working.
+    var shieldWanted = false
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -55,7 +59,8 @@ struct StatsSource {
             ipv6Tunneled: ipv6Tunneled,
             obfuscation: effectiveObfuscation.rawValue,
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
-            tunnelCC: tunnelCC
+            tunnelCC: tunnelCC,
+            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes, redials: statistics.wakeRedials)
         )
     }
 
@@ -64,8 +69,10 @@ struct StatsSource {
     func read() -> (reply: Data, carrier: String?) {
         let live = engine?.stats()
         let relayCover = engine?.relayCoverLevel()
+        let privacy = shield.map { PrivacyReport.decode(Data($0.statsJSON().utf8)) ?? .unavailable }
+            ?? (shieldWanted ? .unavailable : nil)
         let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
-                                           memory: ExtensionMemory.sample())
+                                           memory: ExtensionMemory.sample(), privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }
@@ -78,7 +85,24 @@ struct StatsSource {
 /// through the mailbox). No timer, no wake-up, nothing kept.
 enum ExtensionMemory {
     static func sample() -> TunnelStatsSnapshot.Memory? {
-        TunnelStatsSnapshot.Memory.make(task: taskVMInfo(), goHeapLive: MobileReadMemory()?.goHeapLive)
+        let core = MobileReadMemory()
+        return TunnelStatsSnapshot.Memory.make(task: taskVMInfo(), goHeapLive: core?.goHeapLive,
+                                               gcCycles: core?.gcCycles, cpuMillis: cpuMillis())
+    }
+
+    /// CPU time this process has used since it started, user and system, in milliseconds (COST-A).
+    static func cpuMillis() -> Int64? {
+        var usage = rusage()
+        #if os(Linux)
+        // The Linux typecheck harness: glibc spells RUSAGE_SELF as an enum.
+        let who = __rusage_who_t(RUSAGE_SELF.rawValue)
+        #else
+        let who = RUSAGE_SELF
+        #endif
+        guard getrusage(who, &usage) == 0 else { return nil }
+        let seconds = Int64(usage.ru_utime.tv_sec) + Int64(usage.ru_stime.tv_sec)
+        let micros = Int64(usage.ru_utime.tv_usec) + Int64(usage.ru_stime.tv_usec)
+        return seconds * 1000 + micros / 1000
     }
 
     /// `task_info(TASK_VM_INFO)` of this process; nil when the call fails.

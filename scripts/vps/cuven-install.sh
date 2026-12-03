@@ -159,7 +159,7 @@ valid_decoy_url() {
 }
 
 # valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
-# such as 2001:db8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+# such as 2a01:4f8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
 valid_hop_prefix() {
     local group='[0-9a-f]{1,4}'
     [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
@@ -352,6 +352,25 @@ wait_for_relay() {
 }
 # END SHARED HELPERS
 
+# hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
+# relay's -hop-prefix accepts. It mirrors flags_hop.go's parseHopPrefix, a little
+# stricter: global unicast in 2000::/3 (which leaves out ULA, link-local, NAT64,
+# discard and 5f00::/16), outside documentation (2001:db8::/32, 3fff::/20),
+# Teredo and benchmarking (2001::/23) and 6to4 (2002::/16). A relay that refuses
+# the prefix does not start, so the two must agree: TestInstallerHopPrefix runs
+# this function against parseHopPrefix and fails when the relay refuses a prefix
+# the installer accepts.
+hop_prefix_routable() {
+    local first second
+    IFS=: read -r first second _ <<<"${1,,}"
+    first=$((16#$first)) second=$((16#$second))
+    ((first >= 16#2000 && first <= 16#3fff)) || return 1
+    ((first != 16#2002)) || return 1
+    ((first != 16#2001 || (second != 16#0db8 && second >= 16#0200))) || return 1
+    ((first != 16#3fff || second >= 16#1000)) || return 1
+    return 0
+}
+
 usage() {
     cat <<'EOF'
 Usage: cuven-install.sh [options]
@@ -360,6 +379,12 @@ Installs a Cuven Solomon server: kernel WireGuard (interface wg-cuven, UDP
 51820 on loopback only) behind cuven-wg-relay in HTTPS/3 mode on UDP and TCP
 443, adds a first multi-device code and prints its QR code: every device that
 scans it with Cuven Solomon registers its own keys. Run it as root.
+
+Recommended: a domain and a decoy, --domain NAME with --decoy-dir PATH or
+--decoy-url URL. The relay then shows a name and a real certificate, and
+probes see an ordinary website. A bare IP (the default) still works fully, but
+it is easier to identify: clients send no server name and probes get the
+relay's built-in empty answer.
 
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
@@ -385,8 +410,8 @@ Options:
   --no-quic-bbr     switch the relay back to NewReno (the default)
   --quic-cc CC      experimental: the relay's HTTP/3 congestion control for
                     sessions that ask for none: newreno (the default), bbr1
-                    (the same as --quic-bbr) or bbr3 (needs a relay build
-                    whose BBRv3 passed its gate)
+                    (the same as --quic-bbr) or bbr3 (refused until the
+                    relay's BBRv3 passes its gate)
   --tunnel-cc-allow LIST
                     experimental: the downlink controllers clients may ask
                     for per session: none, breaker, bbr3 or breaker,bbr3;
@@ -400,7 +425,7 @@ Options:
                     https origin, for example a web server on this host
   --no-decoy        go back to the relay's built-in empty answer
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
-                    server (such as 2001:db8:1:2::/64) that the relay accepts
+                    server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
   --hop-ports A-B   experimental endpoint hopping: redirect this UDP port
                     range (1024-65535, at most 4096 ports) to the relay port;
@@ -445,6 +470,11 @@ OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
 # run 47044612785. The rotation stays off unless --pq-psk asks for it.
 PQ_PSK_GATE=1
+# BBR3_GATE is 1 once the relay's BBRv3 passes its gate (agile flips
+# bbr3.GatePassed and patch 19 installs it); until then a relay refuses to start
+# with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
+# NewReno. --tunnel-cc-allow bbr3 is harmless: the relay offers only what it can.
+BBR3_GATE=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -518,6 +548,8 @@ parse_args() {
     if [[ -n $OPT_QUIC_CC ]]; then
         ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
         [[ $OPT_QUIC_CC =~ ^(newreno|bbr1|bbr3)$ ]] || usage_error "--quic-cc must be newreno, bbr1 or bbr3"
+        [[ $OPT_QUIC_CC != bbr3 ]] || ((BBR3_GATE)) ||
+            die "--quic-cc bbr3 is not available yet (its gate has not passed); use newreno or bbr1"
     fi
     if [[ -n $OPT_TUNNEL_CC_ALLOW ]]; then
         [[ $OPT_TUNNEL_CC_ALLOW != bbr3,breaker ]] || OPT_TUNNEL_CC_ALLOW=breaker,bbr3
@@ -550,7 +582,9 @@ parse_args() {
     ((OPT_NO_HOP == 0)) || [[ -z $OPT_HOP_PREFIX$OPT_HOP_PORTS ]] ||
         usage_error "--no-hop cannot be combined with --hop-prefix or --hop-ports"
     [[ -z $OPT_HOP_PREFIX ]] || valid_hop_prefix "$OPT_HOP_PREFIX" ||
-        usage_error "--hop-prefix must be an IPv6 /64 written as four groups, such as 2001:db8:1:2::/64"
+        usage_error "--hop-prefix must be an IPv6 /64 written as four groups, such as 2a01:4f8:1:2::/64"
+    [[ -z $OPT_HOP_PREFIX ]] || hop_prefix_routable "$OPT_HOP_PREFIX" ||
+        usage_error "--hop-prefix: $OPT_HOP_PREFIX is not a global unicast IPv6 /64 outside private and special ranges (documentation, Teredo, benchmarking, NAT64, discard, 6to4); the relay refuses it"
     [[ -z $OPT_HOP_PORTS ]] || valid_port_range "$OPT_HOP_PORTS" ||
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
@@ -636,6 +670,10 @@ resolve_options() {
     ((OPT_QUIC_BBR == 0)) || QUIC_CC=bbr1
     ((OPT_NO_QUIC_BBR == 0)) || QUIC_CC=newreno
     [[ -z $OPT_QUIC_CC ]] || QUIC_CC=$OPT_QUIC_CC
+    if [[ $QUIC_CC == bbr3 ]] && ((!BBR3_GATE)); then
+        warn "BBRv3 has not passed its gate; the relay runs NewReno"
+        QUIC_CC=newreno
+    fi
     QUIC_BBR=0
     [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
     TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
@@ -652,6 +690,12 @@ resolve_options() {
     fi
     HOP_PREFIX=${OPT_HOP_PREFIX:-$S_HOP_PREFIX} HOP_PORTS=${OPT_HOP_PORTS:-$S_HOP_PORTS}
     ((OPT_NO_HOP == 0)) || HOP_PREFIX='' HOP_PORTS=''
+    # A stored prefix from an earlier run that the relay now refuses would keep it
+    # from starting: hopping is dropped and the settings are rewritten.
+    if [[ -n $HOP_PREFIX ]] && ! hop_prefix_routable "$HOP_PREFIX"; then
+        warn "the stored hop prefix $HOP_PREFIX is one the relay refuses (a special or private range); endpoint hopping is turned off"
+        HOP_PREFIX='' HOP_PORTS=''
+    fi
     if [[ -n $OPT_HOP_PREFIX ]]; then
         # Hop addresses drop new TCP and other UDP, so the prefix must not hold
         # an address this host uses for anything else.
@@ -1593,6 +1637,7 @@ main() {
     detect_firewall
     check_port_free
 
+    fingerprint_advice
     install_relay_binary
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
     create_user
@@ -1635,7 +1680,30 @@ main() {
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
+    [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
+}
+
+# fingerprint_advice warns, in plain words, when the relay is easier to identify
+# than it needs to be (DESIGN19 FP-3): a bare IP (no server name, a pinned
+# self-signed certificate, the built-in probe answer) or a domain without a
+# decoy. It changes nothing: a bare IP stays fully supported. The summary
+# repeats a one-line FINGERPRINT_NOTE.
+fingerprint_advice() {
+    FINGERPRINT_NOTE=''
+    local decoy=0
+    if ((DECOY_DIR)) || [[ -n $DECOY_URL ]]; then
+        decoy=1
+    fi
+    if [[ -z $DOMAIN ]]; then
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。推荐使用 --domain 加 --decoy-dir 或 --decoy-url。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. Recommended: --domain with --decoy-dir or --decoy-url. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name. Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+    elif ((!decoy)); then
+        warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
+        warn "no decoy: probes get the relay's built-in empty answer. Recommended: --decoy-dir PATH or --decoy-url URL."
+        FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
+    fi
 }
 
 # Everything runs from main, so a partially downloaded script does nothing
