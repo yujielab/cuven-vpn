@@ -1,0 +1,251 @@
+//go:build fieldlab && advlab && linux
+
+// Package speed is DESIGN18 §2.1's speed cells: page load, connect time, working latency (RPM) and bulk goodput,
+// for Solomon and the field, over the same emulated paths. Everything here is lab-only (build tag fieldlab), runs in
+// session containers as root, and is never linked into the app.
+//
+// The path is a userspace netem: this container's kernel has netns, veth and TUN but no netem qdisc, so two network
+// namespaces ("client" and "server") each get a TUN device and one process moves every packet between them through
+// advlab/emulate links, one per direction. Every protocol then runs as real processes on real kernel TCP and UDP
+// across the same path, the TCP carrier included.
+package speed
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+)
+
+// Path is one emulated path: Up is client to server, Down the reverse.
+type Path struct {
+	Name     string
+	Up, Down emulate.Config
+}
+
+// Addresses on the emulated wire. The client namespace holds ClientAddr, the server namespace ServerAddr.
+var (
+	ClientAddr = netip.MustParseAddr("10.201.0.1")
+	ServerAddr = netip.MustParseAddr("10.201.0.2")
+)
+
+// bridgeMTU is the TUN MTU on both ends: an Ethernet path.
+const bridgeMTU = 1500
+
+// Bridge is a running path between two namespaces.
+type Bridge struct {
+	ClientNS, ServerNS string
+	Up, Down           *emulate.Link
+
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	files   []*os.File
+	cleanup []func()
+}
+
+// StartBridge creates the namespaces and the TUN pair for path and starts moving packets. name must be short and
+// unique among running bridges; seed makes the links' random draws repeatable.
+func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
+	b = &Bridge{ClientNS: "fl-" + name + "-c", ServerNS: "fl-" + name + "-s"}
+	defer func() {
+		if err != nil {
+			b.Close()
+		}
+	}()
+	for _, ns := range []string{b.ClientNS, b.ServerNS} {
+		_ = run("ip", "netns", "del", ns)
+		if err := run("ip", "netns", "add", ns); err != nil {
+			return nil, err
+		}
+		ns := ns
+		b.cleanup = append(b.cleanup, func() { _ = run("ip", "netns", "del", ns) })
+		if err := run("ip", "-n", ns, "link", "set", "lo", "up"); err != nil {
+			return nil, err
+		}
+	}
+	client, err := b.tun("flc"+name, b.ClientNS, ClientAddr, ServerAddr)
+	if err != nil {
+		return nil, err
+	}
+	server, err := b.tun("fls"+name, b.ServerNS, ServerAddr, ClientAddr)
+	if err != nil {
+		return nil, err
+	}
+	b.Up, b.Down = emulate.NewLink(path.Up, seed), emulate.NewLink(path.Down, seed^0x5bd1e995)
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.forward(ctx, client, server, b.Up, true)
+	b.forward(ctx, server, client, b.Down, false)
+	return b, nil
+}
+
+// tun opens a TUN device in this namespace, moves it into ns and gives it local, with a route to peer.
+func (b *Bridge) tun(dev, ns string, local, peer netip.Addr) (*os.File, error) {
+	f, err := tunFile(dev)
+	if err != nil {
+		return nil, err
+	}
+	b.files = append(b.files, f)
+	for _, args := range [][]string{
+		{"ip", "link", "set", dev, "netns", ns},
+		{"ip", "-n", ns, "link", "set", dev, "mtu", fmt.Sprint(bridgeMTU), "up"},
+		{"ip", "-n", ns, "addr", "add", local.String() + "/32", "dev", dev},
+		{"ip", "-n", ns, "route", "add", peer.String() + "/32", "dev", dev},
+	} {
+		if err := run(args...); err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// forward moves packets read from in through link to out, each at its arrival time. up says which end opened
+// a flow (the client namespace's end, for the emulate.Flow orientation).
+func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Link, up bool) {
+	type queued struct {
+		at   time.Time
+		data []byte
+	}
+	queue := make(chan queued, 1<<16)
+	b.wg.Go(func() {
+		buf := make([]byte, 1<<16)
+		for {
+			n, err := in.Read(buf)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, os.ErrClosed) {
+					close(queue)
+					return
+				}
+				continue
+			}
+			p, ok := packetOf(buf[:n], up)
+			if !ok {
+				continue
+			}
+			at, reason := link.Process(time.Now(), p)
+			if reason != emulate.Delivered {
+				continue
+			}
+			select {
+			case queue <- queued{at: at, data: append([]byte(nil), buf[:n]...)}:
+			default: // the bridge itself is overloaded: count it as the link's loss, never block the reader
+			}
+		}
+	})
+	b.wg.Go(func() {
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		for q := range queue {
+			if wait := time.Until(q.at); wait > 0 {
+				timer.Reset(wait)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					return
+				}
+			}
+			_, _ = out.Write(q.data)
+		}
+	})
+}
+
+// packetOf is what the link sees of one IP packet. up orients the flow: the client namespace's end is the client.
+func packetOf(b []byte, up bool) (emulate.Packet, bool) {
+	var src, dst netip.Addr
+	var proto byte
+	var l4 []byte
+	switch {
+	case len(b) >= 20 && b[0]>>4 == 4:
+		ihl := int(b[0]&0x0f) * 4
+		if ihl < 20 || len(b) < ihl {
+			return emulate.Packet{}, false
+		}
+		src, dst = netip.AddrFrom4([4]byte(b[12:16])), netip.AddrFrom4([4]byte(b[16:20]))
+		proto, l4 = b[9], b[ihl:]
+	case len(b) >= 40 && b[0]>>4 == 6:
+		src, dst = netip.AddrFrom16([16]byte(b[8:24])), netip.AddrFrom16([16]byte(b[24:40]))
+		proto, l4 = b[6], b[40:]
+	default:
+		return emulate.Packet{}, false
+	}
+	p := emulate.Packet{Size: len(b)}
+	var sport, dport uint16
+	if len(l4) >= 4 {
+		sport, dport = binary.BigEndian.Uint16(l4), binary.BigEndian.Uint16(l4[2:])
+	}
+	switch proto {
+	case unix.IPPROTO_TCP:
+		p.Flow.Proto = emulate.TCP
+	case unix.IPPROTO_UDP:
+		p.Flow.Proto = emulate.UDP
+		if len(l4) > 8 {
+			p.QUIC, p.QUICLong = emulate.QUICClassifier(l4[8:])
+		}
+	}
+	a, z := netip.AddrPortFrom(src, sport), netip.AddrPortFrom(dst, dport)
+	if up {
+		p.Flow.Client, p.Flow.Server = a, z
+	} else {
+		p.Flow.Client, p.Flow.Server = z, a
+	}
+	return p, true
+}
+
+// Command returns cmd run inside ns.
+func (b *Bridge) Command(ns string, name string, args ...string) *exec.Cmd {
+	return exec.Command("ip", append([]string{"netns", "exec", ns, name}, args...)...)
+}
+
+// Close stops the bridge and removes its namespaces.
+func (b *Bridge) Close() {
+	if b.cancel != nil {
+		b.cancel()
+	}
+	for _, f := range b.files {
+		_ = f.Close()
+	}
+	b.wg.Wait()
+	for i := len(b.cleanup) - 1; i >= 0; i-- {
+		b.cleanup[i]()
+	}
+}
+
+func run(args ...string) error {
+	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// tunFile creates a TUN device (IFF_TUN | IFF_NO_PI) in the calling process's namespace and returns it as a
+// non-blocking file on the runtime poller.
+func tunFile(dev string) (*os.File, error) {
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open tun: %w", err)
+	}
+	var req [unix.IFNAMSIZ + 64]byte
+	copy(req[:unix.IFNAMSIZ-1], dev)
+	binary.NativeEndian.PutUint16(req[unix.IFNAMSIZ:], unix.IFF_TUN|unix.IFF_NO_PI)
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.TUNSETIFF, uintptr(unsafe.Pointer(&req[0]))); errno != 0 {
+		unix.Close(fd)
+		return nil, fmt.Errorf("TUNSETIFF %s: %w", dev, errno)
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), dev), nil
+}
