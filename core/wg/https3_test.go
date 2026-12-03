@@ -418,3 +418,49 @@ func TestHTTPS3WireShaping(t *testing.T) {
 	t.Cleanup(func() { chrometls.SetQUICPersona(false) })
 	t.Run("persona", TestHTTPS3EarlyProbe)
 }
+
+// A server that ends the CONNECT-UDP stream both ways without any response
+// (after or before the early probe's capsule is written) is a path failure,
+// never ErrRelayRejected: only an answer rejects, so the race keeps trying
+// other endpoints.
+func TestHTTPS3EarlyProbeNoAnswerIsNotRejection(t *testing.T) {
+	serverTLS, roots, _ := newTLSConfig(t, testServerName)
+	serverTLS = http3.ConfigureTLSConfig(serverTLS.Clone())
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http3.Server{
+		TLSConfig:       serverTLS,
+		EnableDatagrams: true,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			str := w.(http3.HTTPStreamer).HTTPStream()
+			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+			str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+		}),
+	}
+	go server.Serve(udp)
+	t.Cleanup(func() { server.Close(); udp.Close() })
+	endpoint := udp.LocalAddr().(*net.UDPAddr).AddrPort()
+	for range 5 {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		pending, err := dialHTTPS3(ctx, https3Options{
+			endpoint:    endpoint,
+			authority:   endpoint.String(),
+			serverName:  testServerName,
+			roots:       roots,
+			relayKey:    make([]byte, 32),
+			idleTimeout: time.Minute,
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		var prober earlyProber = pending
+		_, _, err = prober.authorizeWithProbe(ctx, make([]byte, cuventransport.TokenSize))
+		cancel()
+		if err == nil || errors.Is(err, ErrRelayRejected) {
+			t.Fatalf("no answer: %v, want a path failure", err)
+		}
+	}
+}

@@ -15,6 +15,11 @@ import (
 // ranges, the GREASE transport parameter's length) and never weakens a bound: the result is validated again, and a
 // value the grammar refuses (an empty client SCID, until WP-HOP) stays as it was and is listed.
 func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, error) {
+	// Each step below changes one field of a valid persona, so a refusal
+	// names the field that caused it.
+	if err := p.Validate(); err != nil {
+		return nil, nil, err
+	}
 	if len(flights) == 0 {
 		return nil, nil, errFlight
 	}

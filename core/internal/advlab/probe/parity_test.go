@@ -130,7 +130,8 @@ func TestRelayProbeParity(t *testing.T) {
 	for _, d := range Diff(a, b) {
 		known := false
 		for prefix, why := range knownDifferences {
-			if strings.HasPrefix(d, prefix) {
+			// A key names one field ("probe field") or a whole probe.
+			if strings.HasPrefix(d, prefix+":") || (!strings.Contains(prefix, " ") && strings.HasPrefix(d, prefix+" ")) {
 				t.Logf("known: %s (%s)", d, why)
 				known = true
 				break
