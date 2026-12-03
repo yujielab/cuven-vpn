@@ -1013,17 +1013,30 @@ func atCap(t *testing.T, rng *rand.Rand, id string) []byte {
 	return raw
 }
 
-// casesPadding returns a raw form of module id whose header carries n bytes of case text (never decoded when the
-// decoder refuses the module from its id).
-func casesPadding(rng *rand.Rand, id string, n int) []byte {
-	head := []byte(`{"manifest":{"id":"` + id + `","version":9,"title":"x","kind":"` + string(definitions[id].kind) + `","bounds":1},"files":[]}`)
-	cases := append(append([]byte(`[{"name":"`), randomText(rng, n)...), `"}]`...)
+// rawParts writes a raw form from its parts: id, manifest JSON, proofs JSON, no files, cases JSON.
+func rawParts(id string, manifest, proofs, cases []byte) []byte {
 	var b bytes.Buffer
-	writeUvarint(&b, uint64(len(head)))
-	b.Write(head)
+	for _, part := range [][]byte{[]byte(id), manifest, proofs} {
+		writeUvarint(&b, uint64(len(part)))
+		b.Write(part)
+	}
+	writeUvarint(&b, 0)
 	writeUvarint(&b, uint64(len(cases)))
 	b.Write(cases)
 	return b.Bytes()
+}
+
+// emptyObjects returns a JSON array of n empty objects, the cheapest bytes per decoded element.
+func emptyObjects(n int) []byte {
+	a := append([]byte("["), bytes.Repeat([]byte("{},"), n)...)
+	return append(a[:len(a)-1], ']')
+}
+
+// casesPadding returns a raw form of module id whose proofs and cases are n bytes of amplifying empty objects (never
+// decoded when the decoder refuses the module from its id).
+func casesPadding(id string, n int) []byte {
+	manifest := []byte(`{"version":9,"title":"x","kind":"` + string(definitions[id].kind) + `","notes":"","bounds":1}`)
+	return rawParts(id, manifest, emptyObjects(n/6), emptyObjects(n/6))
 }
 
 // An app-only module is refused from its id: nothing of it is rebuilt or parsed, whatever its size.
@@ -1078,7 +1091,7 @@ func TestImportPeakWorstCase(t *testing.T) {
 	left := maxContainerOverhead - used - 4<<10
 	for i := 0; left > 1<<10 && len(parts) < len(slots); i++ {
 		n := min(left-512, 256<<10)
-		parts = append(parts, containerPart{formRaw, 0, casesPadding(rng, Throttle, n)})
+		parts = append(parts, containerPart{formRaw, 0, casesPadding(Throttle, n)})
 		left -= n + 512
 	}
 	container := buildContainer([]exportIndex{index}, &head, parts...)
@@ -1136,19 +1149,22 @@ func TestEncodePackageSized(t *testing.T) {
 // Cases cost a struct each however few bytes they take: the decoder stops at maxCases before decoding more, and a
 // header limit smaller than the head's own prefix is refused, not read as unbounded.
 func TestCasesBounded(t *testing.T) {
-	head := []byte(`{"manifest":{"id":"throttle","version":9,"title":"x","kind":"params","bounds":1},"files":[]}`)
-	cases := append([]byte("["), bytes.Repeat([]byte("{},"), 80_000)...)
-	cases = append(cases[:len(cases)-1], ']')
-	var raw bytes.Buffer
-	writeUvarint(&raw, uint64(len(head)))
-	raw.Write(head)
-	writeUvarint(&raw, uint64(len(cases)))
-	raw.Write(cases)
-	for name, header := range map[string]int{"many cases": maxRawHeader, "limit below the prefix": len(head)} {
+	manifest := []byte(`{"version":9,"title":"x","kind":"params","notes":"","bounds":1}`)
+	cases := emptyObjects(80_000)
+	raw := bytes.NewBuffer(rawParts("throttle", manifest, []byte("[]"), cases))
+	proofs := bytes.NewBuffer(rawParts("throttle", manifest, emptyObjects(80_000), []byte("[]")))
+	for name, try := range map[string]struct {
+		raw    []byte
+		header int
+	}{
+		"many cases":             {raw.Bytes(), maxRawHeader},
+		"many proofs":            {proofs.Bytes(), maxRawHeader},
+		"limit below the prefix": {raw.Bytes(), 9},
+	} {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		_, err := fromRawForm(raw.Bytes(), rebuildLimits{payload: MaxPackageSize, header: header})
+		_, err := fromRawForm(try.raw, rebuildLimits{payload: MaxPackageSize, header: try.header})
 		runtime.ReadMemStats(&after)
 		if err == nil {
 			t.Fatalf("%s: accepted", name)
@@ -1158,3 +1174,23 @@ func TestCasesBounded(t *testing.T) {
 		}
 	}
 }
+
+// An unsigned head of empty index entries is refused by its signature, never parsed: the whole import stays small.
+func TestUnsignedHeadBounded(t *testing.T) {
+	entries := append([]byte(`{"modules":`), emptyObjects(80_000)...)
+	head := &exportIndex{Index: append(entries, '}'), Sig: bytes.Repeat([]byte{1}, 64)}
+	container := buildContainer(nil, head)
+	extension, err := Open(Options{Keys: newPublisher(t).keys(), Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	floor, _ := extension.ImportWithFloor(container, 3)
+	runtime.ReadMemStats(&after)
+	if alloc := after.TotalAlloc - before.TotalAlloc; floor != 3 || alloc > 2<<20 {
+		t.Fatalf("an unsigned head of %d bytes: floor %d, %d bytes allocated", len(head.Index), floor, alloc)
+	}
+}
+

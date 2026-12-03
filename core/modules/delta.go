@@ -325,39 +325,49 @@ func baseForm(files map[string][]byte) []byte {
 	return b.Bytes()
 }
 
-// rawHead is the first JSON part of a package's raw form: the manifest and the files' names and sizes. The cases
-// follow as a second JSON part, so a decoder can refuse the module from its id before reading them.
-type rawHead struct {
-	Manifest Manifest  `json:"manifest"`
-	Files    []rawFile `json:"files"`
+// A package's raw form (rawForm) is, in order: the module id (uvarint-prefixed, at most 32 bytes), the manifest's
+// scalar fields as JSON (rawManifest, uvarint-prefixed, at most maxRawManifest bytes), the proofs as a JSON array
+// (uvarint-prefixed), the files' names and sizes in binary (a uvarint count, then for each a uvarint-prefixed name
+// and a uvarint size), the cases as a JSON array (uvarint-prefixed), then the files' bytes in order. A decoder admits
+// the module from the id alone, decodes nothing that can repeat before it, and decodes the two arrays one element
+// at a time against count limits (decodeArray): an element costs a struct however few bytes it takes.
+type rawManifest struct {
+	Version int64  `json:"version"`
+	Title   string `json:"title"`
+	Kind    string `json:"kind"`
+	Notes   string `json:"notes"`
+	Bounds  int    `json:"bounds"`
 }
 
-type rawFile struct {
-	Name string `json:"name"`
-	Size int    `json:"size"`
-}
+// maxRawManifest bounds rawManifest's JSON: maxTitle and maxNotes runes, escaped, and the rest.
+const maxRawManifest = 16 << 10
 
-// maxRawHead bounds a raw form's first part (a manifest and up to maxPackageFiles names).
-const maxRawHead = 16 << 10
-
-// rawForm returns a package's raw form: a uvarint-prefixed rawHead, the uvarint-prefixed cases (JSON), then the
-// files' bytes in order.
+// rawForm returns a package's raw form.
 func rawForm(p *Package) ([]byte, error) {
-	h := rawHead{Manifest: p.Manifest, Files: make([]rawFile, len(p.Files))}
-	for i, f := range p.Files {
-		h.Files[i] = rawFile{Name: f.Name, Size: len(f.Data)}
-	}
-	head, err := json.Marshal(h)
+	m := p.Manifest
+	manifest, err := json.Marshal(rawManifest{Version: m.Version, Title: m.Title, Kind: m.Kind, Notes: m.Notes, Bounds: m.Bounds})
 	if err != nil {
 		return nil, err
 	}
-	cases, err := json.Marshal(p.Cases)
+	proofs, err := json.Marshal(append([]Proof{}, m.Proofs...))
+	if err != nil {
+		return nil, err
+	}
+	cases, err := json.Marshal(append([]Case{}, p.Cases...))
 	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
-	writeUvarint(&b, uint64(len(head)))
-	b.Write(head)
+	for _, part := range [][]byte{[]byte(m.ID), manifest, proofs} {
+		writeUvarint(&b, uint64(len(part)))
+		b.Write(part)
+	}
+	writeUvarint(&b, uint64(len(p.Files)))
+	for _, f := range p.Files {
+		writeUvarint(&b, uint64(len(f.Name)))
+		b.WriteString(f.Name)
+		writeUvarint(&b, uint64(len(f.Data)))
+	}
 	writeUvarint(&b, uint64(len(cases)))
 	b.Write(cases)
 	for _, f := range p.Files {
@@ -366,7 +376,7 @@ func rawForm(p *Package) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// maxRawHeader bounds a raw form beyond its payload: its head and up to maxCases cases.
+// maxRawHeader bounds a raw form beyond its payload: its manifest, proofs, file names and up to maxCases cases.
 const maxRawHeader = 1 << 20
 
 // payloadLimit is the most payload a package of module id may carry: its extension cap (definition.capBytes, the
@@ -396,57 +406,99 @@ type rebuilt struct {
 	overhead  int
 }
 
-// fromRawForm rebuilds a package container from its raw form. It refuses, before building anything, a header above
-// lim.header, a module lim.admit refuses (seen from the head alone, before the cases are read), and a payload above
-// the module's limit or lim.payload; the package then passes Package.check (module caps included), so no caller
-// parses it again before verification. The container is written once, at its exact size (encodePackageSized).
+// fromRawForm rebuilds a package container from its raw form. Before building anything it admits the module from
+// its id (lim.admit) and refuses a header above lim.header and a payload above the module's limit or lim.payload;
+// the package then passes Package.check (module caps included), so no caller parses it again before verification.
+// The container is written once, at its exact size (encodePackageSized).
 func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
-	r := deltaReader{data: raw}
+	refuse := ErrFormat.with("模块包")
 	header := min(lim.header, maxRawHeader)
-	headBytes, ok := r.bytes(min(header, maxRawHead))
-	if !ok {
-		return rebuilt{}, ErrFormat.with("模块包")
+	r := deltaReader{data: raw}
+	part := func(limit int) ([]byte, bool) {
+		if left := header - r.pos; left < limit {
+			limit = left
+		}
+		if limit < 0 {
+			return nil, false
+		}
+		return r.bytes(limit)
 	}
-	var h rawHead
-	if err := decodeStrict(headBytes, &h); err != nil || len(h.Files) > maxPackageFiles {
-		return rebuilt{}, ErrFormat.with("模块包")
+	idBytes, ok := part(32)
+	if !ok || !idPattern.Match(idBytes) {
+		return rebuilt{}, refuse
 	}
-	out := rebuilt{id: h.Manifest.ID, overhead: r.pos}
+	out := rebuilt{id: string(idBytes)}
 	if lim.admit != nil {
 		if err := lim.admit(out.id); err != nil {
+			out.overhead = r.pos
 			return out, err
 		}
 	}
-	left := header - r.pos
-	if left < 0 {
-		return out, ErrTooLarge.with("模块包")
+	def, known := definitions[out.id]
+	if !known {
+		return out, ErrUnknownModule.with(out.id)
 	}
-	casesBytes, ok := r.bytes(left)
+	manifestBytes, ok := part(maxRawManifest)
 	if !ok {
-		return out, ErrFormat.with("模块包")
+		return out, refuse
+	}
+	var m rawManifest
+	if err := decodeStrict(manifestBytes, &m); err != nil {
+		return out, refuse
+	}
+	proofBytes, ok := part(header)
+	if !ok {
+		return out, refuse
+	}
+	proofs, err := decodeArray[Proof](proofBytes, maxPackageFiles*len(def.proofs))
+	if err != nil {
+		return out, err
+	}
+	count, ok := r.uvarint()
+	if !ok || count > maxPackageFiles {
+		return out, refuse
+	}
+	type sized struct {
+		name string
+		size int
+	}
+	files := make([]sized, 0, count)
+	for i := uint64(0); i < count; i++ {
+		name, ok1 := part(64)
+		size, ok2 := r.uvarint()
+		if !ok1 || !ok2 || size > uint64(len(r.data)) {
+			return out, refuse
+		}
+		files = append(files, sized{string(name), int(size)})
+		out.payload += int(size)
+	}
+	casesBytes, ok := part(header)
+	if !ok || r.pos > header {
+		return out, refuse
 	}
 	out.overhead = r.pos
-	for _, f := range h.Files {
-		if f.Size < 0 || f.Size > len(r.data)-r.pos-out.payload {
-			return out, ErrFormat.with("模块包")
-		}
-		out.payload += f.Size
+	if out.payload > len(r.data)-r.pos {
+		return out, refuse
 	}
 	if out.payload > payloadLimit(out.id) || out.payload > lim.payload {
 		return out, ErrTooLarge.with("隧道扩展的模块上限")
 	}
-	cases, err := decodeCases(casesBytes)
+	cases, err := decodeArray[Case](casesBytes, maxCases)
 	if err != nil {
 		return out, err
 	}
-	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: h.Manifest, Cases: cases}
-	for _, f := range h.Files {
-		data := r.data[r.pos : r.pos+f.Size : r.pos+f.Size]
-		r.pos += f.Size
-		p.Files = append(p.Files, File{Name: f.Name, SHA256: sha256Hex(data), Data: data})
+	manifest := Manifest{ID: out.id, Version: m.Version, Title: m.Title, Kind: m.Kind, Notes: m.Notes, Bounds: m.Bounds}
+	if len(proofs) > 0 {
+		manifest.Proofs = proofs
+	}
+	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: manifest, Cases: cases}
+	for _, f := range files {
+		data := r.data[r.pos : r.pos+f.size : r.pos+f.size]
+		r.pos += f.size
+		p.Files = append(p.Files, File{Name: f.name, SHA256: sha256Hex(data), Data: data})
 	}
 	if r.more() {
-		return out, ErrFormat.with("模块包")
+		return out, refuse
 	}
 	if err := p.check(); err != nil {
 		return out, err
@@ -456,25 +508,25 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	return out, err
 }
 
-// decodeCases decodes a raw form's cases one at a time, refusing the (maxCases+1)th before it is decoded: a case
-// costs a struct however few bytes it takes ("{}"), so the count, not the byte length, bounds what they allocate.
-func decodeCases(data []byte) ([]Case, error) {
-	refuse := ErrFormat.with("模块包用例")
+// decodeArray decodes a JSON array one element at a time, refusing the (limit+1)th before it is decoded: an element
+// costs a struct however few bytes it takes ("{}"), so the count, not the byte length, bounds what it allocates.
+func decodeArray[T any](data []byte, limit int) ([]T, error) {
+	refuse := ErrFormat.with("模块包")
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if t, err := d.Token(); err != nil || t != json.Delim('[') {
 		return nil, refuse
 	}
-	cases := []Case{}
+	out := []T{}
 	for d.More() {
-		if len(cases) == maxCases {
-			return nil, ErrFormat.with("用例过多")
+		if len(out) == limit {
+			return nil, ErrFormat.with("模块包的条目过多")
 		}
-		var c Case
-		if err := d.Decode(&c); err != nil {
+		var v T
+		if err := d.Decode(&v); err != nil {
 			return nil, refuse
 		}
-		cases = append(cases, c)
+		out = append(out, v)
 	}
 	if t, err := d.Token(); err != nil || t != json.Delim(']') {
 		return nil, refuse
@@ -482,7 +534,7 @@ func decodeCases(data []byte) ([]Case, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return nil, refuse
 	}
-	return cases, nil
+	return out, nil
 }
 
 // dataNull is how encodeJSON writes a nil []byte field "data"; no other key of a package is "data", and a string
