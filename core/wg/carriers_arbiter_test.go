@@ -167,6 +167,10 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 	if got := tun.ThrottleView(); len(got.Windows) != 0 || got.Suspicion {
 		t.Fatalf("view on TCP %+v", got)
 	}
+	// Recent keeps the windows the move to TCP cleared, so a poller still reads the one that led to it.
+	if got := tun.ThrottleView(); len(got.Recent) == 0 || !got.Recent[0].Suspect {
+		t.Fatalf("recent windows on TCP %+v", got.Recent)
+	}
 	waitFor(t, 30*time.Second, "the TCP better verdict in the view", func() bool {
 		got := tun.ThrottleView()
 		return got.TCPBetter && !got.Trial

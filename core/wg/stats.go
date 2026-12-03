@@ -98,7 +98,7 @@ func (t *Tunnel) ThrottleView() ThrottleView {
 		return out
 	}
 	out.Trial = v.trialNetwork != "" && v.trialNetwork == network
-	out.Closed = v.Closed
+	out.Closed, out.Recent = v.Closed, append([]WindowView(nil), v.Recent...)
 	// The windows describe the QUIC carrier they were measured on: none while another carrier carries (the
 	// supervisor keeps them for a return to QUIC, but they say nothing about TCP or UDP).
 	if ac := m.current.Load(); ac != nil && ac.conn.kind() == CarrierHTTPS3 {
