@@ -73,3 +73,30 @@ No new persistent storage: the persona session caches are per profile and in mem
     - A refused change leaves the controller and the bypass as they were. The next carrier follows the config again.
   - `(*Tunnel).UplinkCC()` returns the requested controller, the one in effect, `BBR3Unavailable`, `CCFallbacks` and `Err` (why the last change did not take effect), for the stats row. In effect is what actually sends: NewReno after a fallback, and 「断路器」 only while the bypass is on.
   - A client that reads the relay's answer before confirming the handshake retries the BBRv3 install until it is confirmed.
+
+## REL-1b 快速恢复连接 (replay-safe 0-RTT resume): plan (hs, DESIGN19 §2.6, owner Q2 「不允许落后」)
+
+实验性, off by default, 标准 only (never 高安全, 智能, or stage B), HTTPS/3 carrier only. Tickets live in memory only: every start after the extension is killed is cold.
+
+**Protocol.**
+1. The client resumes with a ticket from its in-memory per-profile cache.
+2. It sends the extended CONNECT as 0-RTT data, using the relay's remembered SETTINGS (RFC 9114 §7.2.4.2).
+3. The authorization is bound to the early exporter, and carries a fresh single-use 16-byte probe nonce in its own header.
+4. The relay accepts early data only:
+   - under a ticket key it holds in memory (rotated, never persisted, so all tickets die with a restart);
+   - for a ticket not used before (a single-use ticket cache);
+   - for a nonce not seen before (a freshness cache shared across connections, kept for the ticket lifetime);
+   - within an early-data cap.
+5. An early session gets a discardable upstream socket. No packet reaches WireGuard until the handshake completes (the client proved liveness) and the nonce has passed. A replayed flight never completes the handshake, so it creates nothing and forwards nothing.
+6. Rejected 0-RTT falls back to the 1-RTT path in the same connection (today's flow).
+
+**Parts.**
+| Part | What | Owner |
+|---|---|---|
+| C1 | quic-go fork patch 21: early extended CONNECT (remembered SETTINGS; a rejected stream is redone in 1-RTT) | hs |
+| C2 | client 0-RTT dial: the in-memory ticket cache per profile; uTLS persona driver early data (Chromium sends 0-RTT on QUIC resumption; if uTLS cannot, REL-1b is unavailable with the persona until it can) | hs |
+| C3 | early authorization (early exporter) and the probe nonce header | hs (client), edge (relay check) |
+| C4 | wg option / 实验性 row 「快速恢复连接」, gated to 标准 | hs (wg), app/decide (row) |
+| R1–R3 | relay: Allow0RTT with in-memory ticket keys, the single-use ticket and nonce freshness caches, early data cap, early session with a discardable upstream socket | edge (Hooks or edge commits) |
+| M | ProVerif model extended to early data: a replayed ClientHello+early data creates no session and forwards nothing; injective agreement on forwarding after Finished | wire (Hook) |
+| G | cells: replay (0 sessions, 0 packets forwarded; same and another address; before and after a relay restart), fingerprint with early data, warm connect against TUIC with its 0-RTT on and off | hs (replay, fingerprint), wire's lab (TUIC) |
