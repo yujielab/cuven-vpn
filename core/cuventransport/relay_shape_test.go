@@ -82,3 +82,27 @@ func TestRateGateClockStepBack(t *testing.T) {
 		t.Fatal("a backward clock step froze the gate")
 	}
 }
+
+// TestRateGateStaleReader is the review's race, replayed in order: a sender
+// that read the clock just before another opened a new window must not reset
+// the gate, or the window after an over-cap window would be shaped again.
+func TestRateGateStaleReader(t *testing.T) {
+	defer SetRelayShaper(nil, 0)
+	base := time.Unix(100, 0)
+	clock := base
+	setRelayShaper(padShaper{}, 1, func() time.Time { return clock }) // 125,000 B/s
+	p := relaySessionPolicy(shpBit)
+	for range 200 { // 290,400 bytes in the window starting at 100 s: over the cap
+		p.TargetSize(ServerToClient, Data, 1000, 1452)
+	}
+	clock = base.Add(time.Second + 100*time.Microsecond) // B opens the next window
+	p.TargetSize(ServerToClient, Data, 1000, 1452)
+	clock = base.Add(time.Second - 100*time.Microsecond) // A's stale reading
+	p.TargetSize(ServerToClient, Data, 1000, 1452)
+	clock = base.Add(time.Second + 200*time.Microsecond)
+	for i := range 3 {
+		if p.TargetSize(ServerToClient, Data, 1000, 1452) == 1452 {
+			t.Fatalf("envelope %d shaped in the window after an over-cap window", i)
+		}
+	}
+}

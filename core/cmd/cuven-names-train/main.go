@@ -311,6 +311,12 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 		flagged  int
 		perGen   map[string]float64
 	}
+	scoredTest := 0
+	for _, s := range testSet {
+		if scored(s.label) {
+			scoredTest++
+		}
+	}
 	results := make([]result, len(detectors))
 	for i, d := range detectors {
 		res := result{perGen: map[string]float64{}}
@@ -338,8 +344,8 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 			gens = append(gens, g)
 		}
 		sort.Strings(gens)
-		fmt.Fprintf(w, "%-14s false flags %.4f (%d of %d test labels), synthetic recall %.4f ± %.4f;", d.name,
-			res.fpr, res.flagged, len(testSet), res.rec, ci95(res.rec, len(synVal)))
+		fmt.Fprintf(w, "%-14s false flags %.4f of all %d test labels (%.4f of %d scored; %d labels), synthetic recall %.4f ± %.4f;", d.name,
+			res.fpr, len(testSet), float64(res.flagged)/float64(scoredTest), scoredTest, res.flagged, res.rec, ci95(res.rec, len(synVal)))
 		for _, g := range gens {
 			fmt.Fprintf(w, " %s %.3f", g, res.perGen[g])
 		}
@@ -347,7 +353,9 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 	}
 	now, retuned, cand := results[0], results[1], results[2]
 	beats := func(a, b result) bool {
-		return a.fpr <= b.fpr+ci95(b.fpr, len(testSet)) && a.rec-b.rec > ci95(a.rec, len(synVal))+ci95(b.rec, len(synVal))
+		// No more false flags on the same test labels, and recall higher
+		// beyond the 95 % interval.
+		return a.flagged <= b.flagged && a.rec-b.rec > ci95(a.rec, len(synVal))+ci95(b.rec, len(synVal))
 	}
 	worst, worstGen := 1.0, ""
 	for g, r := range cand.perGen {
@@ -380,16 +388,6 @@ const selectionN = 10000
 // train16 is the number of held-out labels used as the model's self-tests.
 const train16 = tinynn.MinSelfTests
 
-func quantile(set []sample, score func(string) int64, q float64) int64 {
-	var v []int64
-	for _, s := range set {
-		if s.rank <= 100000 && scored(s.label) {
-			v = append(v, score(s.label))
-		}
-	}
-	sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
-	return v[int(q*float64(len(v)-1))]
-}
 
 // thresholdForFlags returns the lowest threshold at which at most n test
 // labels are flagged.

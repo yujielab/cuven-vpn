@@ -200,3 +200,32 @@ func TestOfLabel(t *testing.T) {
 		t.Fatalf("%v allocs", n)
 	}
 }
+
+// TestOfLabelGolden pins OfLabel's features, as TestGolden pins Of's.
+func TestOfLabelGolden(t *testing.T) {
+	var f Features
+	OfLabel(&f, []byte("examplelabel"))
+	if got := f.Slice(); !slices.Equal(got, goldenLabel) {
+		t.Fatalf("examplelabel features %#v, golden %#v: the label schema changed; bump LabelSchema and retrain every model", got, goldenLabel)
+	}
+}
+
+var goldenLabel = []uint16{0x48, 0xcd, 0x10d, 0x126, 0x172, 0x1e7, 0x3a2, 0x3f0, 0x433, 0x50f, 0x567, 0x57c, 0x5f0, 0x6fb, 0x86b, 0x89a, 0xa6b, 0xa7f, 0xa8f, 0xb35, 0xb8f, 0xb9d, 0xbcd, 0xbf1, 0xc00, 0xc5d, 0xdae, 0xdfe, 0xec9, 0xecf, 0xf2d, 0xfa3}
+
+func FuzzOfLabel(f *testing.F) {
+	f.Add([]byte("examplelabel"))
+	f.Add([]byte(""))
+	f.Fuzz(func(t *testing.T, label []byte) {
+		var fs Features
+		OfLabel(&fs, label)
+		s := fs.Slice()
+		if len(s) > MaxFeatures || !slices.IsSorted(s) {
+			t.Fatalf("bad features %v", s)
+		}
+		for i := range s {
+			if s[i] >= Rows || (i > 0 && s[i] == s[i-1]) {
+				t.Fatal("index out of range or repeated")
+			}
+		}
+	})
+}

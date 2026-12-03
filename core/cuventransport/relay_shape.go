@@ -82,7 +82,10 @@ func (g *rateGated) TargetSize(direction Direction, kind Kind, minWire, maxWire 
 	now := int64(g.shape.now().Sub(g.shape.epoch))
 	g.mu.Lock()
 	switch elapsed := now - g.window; {
-	case elapsed < 0 || elapsed >= int64(2*time.Second):
+	case elapsed < -int64(time.Second) || elapsed >= int64(2*time.Second):
+		// A small negative elapsed time is a sender that read the clock just
+		// before another opened the window; it counts in the current window.
+		// Only a real backward step (over a second) restarts.
 		g.window, g.bytes, g.prev = now, 0, 0
 	case elapsed >= int64(time.Second):
 		g.window, g.prev, g.bytes = g.window+int64(time.Second), g.bytes, 0

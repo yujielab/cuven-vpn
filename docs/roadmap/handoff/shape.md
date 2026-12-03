@@ -46,9 +46,11 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
   validation only; the synthetic selection set was held out from the candidate but is training data of today's rule).
   Held out (Majestic split seed 1, 177,143 test labels; 10,000 synthetic-val labels from
   cuven-exempt-train's existing generators):
-  - today's rule: false flags 0.67 % (1,179), synthetic recall 0.912 ± 0.006 (syllables 0.624);
-  - candidate + rule: false flags 0.71 % (1,250), synthetic recall 0.955 ± 0.004 (syllables 0.825, no generator worse).
-- Verdict by rule R: **does not ship** (false flags above today's beyond the interval). U2 stays rules-only for W4.
+  - today's rule: false flags 0.67 % of all 177,143 test labels (0.90 % of the 130,900 scored; 1,179 labels), synthetic
+    recall 0.912 ± 0.006 (syllables 0.624);
+  - candidate + rule: false flags 0.71 % of all (0.95 % of scored; 1,250 labels), synthetic recall 0.955 ± 0.004 (syllables 0.825, no generator worse).
+- Verdict by rule R: **does not ship** (more false flags than today's rule on the same test labels; the tool now
+  compares counts, as its doc and DESIGN12's "≤ today's" say). DESIGN12's U2 row divides by scored labels: use 0.90 %. U2 stays rules-only for W4.
 - A future round needs a fresh, untouched test split (a later Majestic snapshot, or eval5's real families) and a
   threshold rule registered before the run. eval5, `.cn` and curated bank sets were not run here.
 
@@ -61,3 +63,8 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
   (line: 3 %). Per-session state 56 B (Policy) + 56 B (rate gate).
 - Memory, D12: U1 tables 1.1 KiB file, U10 meter ≈ 2.5 KB per direction; tinynn load 0.08 ms typical, 2.8 ms for a
   cap-size trackerflow file.
+
+## Reserved for N10 (not built now)
+
+- DESIGN17 A5 will want a `prs` DataReport TLV carrying the relay's downstream maximum datagram payload. Reserve a TLV
+  type for it next to the path report (type 1); N10 builds it when A5 asks.
