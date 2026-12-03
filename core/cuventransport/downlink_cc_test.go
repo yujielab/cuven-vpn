@@ -2,10 +2,12 @@ package cuventransport
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -84,10 +86,15 @@ func TestDownlinkCCOverHTTP3(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stream, err := client.http.OpenRequestStream(t.Context())
+			// A deadline, so a session left hanging (a panic escaping the hook) fails in seconds, not at the test timeout.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			stream, err := client.http.OpenRequestStream(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// ReadResponse and the probe read the stream, which the context does not bound: a deadline on it does.
+			_ = stream.SetDeadline(time.Now().Add(5 * time.Second))
 			header := http.Header{http3.CapsuleProtocolHeader: {ConnectUDPCapsuleValue}, "Authorization": {authorization}}
 			header.Set(ClientHeader, ClientFeatures{SessionID: sid, Bits: NegSetOf(NegTCC)}.Header())
 			if err := stream.SendRequestHeader(&http.Request{
