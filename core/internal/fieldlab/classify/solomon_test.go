@@ -4,6 +4,7 @@ package classify
 
 import (
 	"context"
+	"crypto/rand"
 	"net"
 	"sync/atomic"
 	"time"
@@ -18,7 +19,11 @@ import (
 // through the field lab relay with delay each way, carries the baseline's workload inside it (a small request, a
 // 40 KB response), and returns the relay's trace of the carrier and when, on the trace's clock, the WireGuard
 // handshake initiation reached the server (-1 if it never did).
-func solomonCapture(name, label string, level cover.Level, delay time.Duration) (*trace.Trace, time.Duration, error) {
+//
+// With warm set, a first connection to the same relay (its key and address) opens and closes before the captured
+// one, as a returning user's does: the client then knows whether the relay grants 握手合并 (cw), which it only uses
+// with relays it has seen grant it. Both arms of a comparison should be captured the same way.
+func solomonCapture(name, label string, level cover.Level, delay time.Duration, warm bool) (*trace.Trace, time.Duration, error) {
 	server, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return nil, 0, err
@@ -29,9 +34,26 @@ func solomonCapture(name, label string, level cover.Level, delay time.Duration) 
 		return nil, 0, err
 	}
 	defer relay.Close()
+	relayKey := make([]byte, 32)
+	_, _ = rand.Read(relayKey)
+	if warm {
+		first, err := sim.StartStackWith(nil, sim.StackOptions{RelayConn: server, Endpoint: relay.Addr(), RelayKey: relayKey,
+			Config: func(c *wg.Config) { c.Obfuscation = level }})
+		if err != nil {
+			return nil, 0, err
+		}
+		first.Close()
+		addr := server.LocalAddr().(*net.UDPAddr)
+		_ = server.Close()
+		if server, err = net.ListenUDP("udp", addr); err != nil {
+			return nil, 0, err
+		}
+		time.Sleep(4 * delay) // the first connection's last datagrams pass the relay
+		relay.Reset()
+	}
 	var initiationAt atomic.Pointer[time.Time]
 	stack, err := sim.StartStackWith(nil, sim.StackOptions{
-		RelayConn: server, Endpoint: relay.Addr(),
+		RelayConn: server, Endpoint: relay.Addr(), RelayKey: relayKey,
 		Config: func(c *wg.Config) { c.Obfuscation = level },
 		ToServer: func(msg []byte) {
 			if len(msg) == 148 && msg[0] == 1 {

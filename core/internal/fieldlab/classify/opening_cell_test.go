@@ -67,7 +67,7 @@ func TestOpeningCoalescingCell(t *testing.T) {
 		label := "solomon-h3-" + level.name
 		var plain, coalesced []*trace.Trace
 		for i := range n {
-			tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", label, i), label, level.level, delay)
+			tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", label, i), label, level.level, delay, false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -110,6 +110,14 @@ func (r *Relay) Trace(meta trace.Meta) *trace.Trace {
 	return &trace.Trace{Meta: meta, Records: trace.Normalize(append([]trace.Record(nil), r.records...))}
 }
 
+// Reset forgets what was recorded and restarts the clock at the next datagram, keeping the client and the backend:
+// a warm-up connection is not part of the trace.
+func (r *Relay) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.records, r.start = nil, time.Time{}
+}
+
 // Since returns how long after the relay's first record t is, on the trace's clock.
 func (r *Relay) Since(t time.Time) time.Duration {
 	r.mu.Lock()

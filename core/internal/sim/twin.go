@@ -70,6 +70,9 @@ type StackOptions struct {
 	Endpoint  string
 	// Config, when set, changes the client's configuration before it opens.
 	Config func(*wg.Config)
+	// RelayKey, when set, is the relay's transport key (32 bytes) in place of a random one, so stacks opened one
+	// after another meet the same relay identity (the client remembers relays by key and address).
+	RelayKey []byte
 	// ToServer, when set, sees every WireGuard message the relay forwards to the server, when it arrives (the
 	// field lab marks the handshake initiation in its traces with it).
 	ToServer func(msg []byte)
@@ -87,6 +90,9 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	psk, relayKey := make([]byte, 32), make([]byte, 32)
 	_, _ = rand.Read(psk)
 	_, _ = rand.Read(relayKey)
+	if len(o.RelayKey) == 32 {
+		relayKey = append([]byte(nil), o.RelayKey...)
+	}
 
 	s := &Stack{Path: path, srvTUN: newChanTUN(1420), relay: make(chan error, 1)}
 	up := newUpstream()
