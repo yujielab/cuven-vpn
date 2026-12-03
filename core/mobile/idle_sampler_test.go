@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// idleTunnel is a packetTunnel in local idle (wg.Tunnel's InnerIdle and WaitInner): no inner packet crosses.
+// idleTunnel is a packetTunnel that passes no inner packet.
 type idleTunnel struct{}
 
 func (idleTunnel) WritePacket([]byte) error { return nil }
@@ -15,10 +15,9 @@ func (idleTunnel) ReadPacket(ctx context.Context) ([]byte, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
-func (idleTunnel) TryReadPacket() []byte                   { return nil }
-func (idleTunnel) Close() error                            { return nil }
-func (idleTunnel) InnerIdle() (bool, time.Time)            { return true, time.Now().Add(-time.Hour) }
-func (idleTunnel) WaitInner(ctx context.Context) time.Time { <-ctx.Done(); return time.Time{} }
+func (idleTunnel) TryReadPacket() []byte        { return nil }
+func (idleTunnel) Close() error                 { return nil }
+func (idleTunnel) InnerIdle() (bool, time.Time) { return true, time.Now().Add(-time.Hour) }
 
 // TestIdleSecondsDuringLocalIdle (R5, COST-5a): while no inner packet crosses for longer than the local idle limit,
 // the relay's acknowledgements keep arriving, and IdleSeconds' contract (time since the last packet of any kind)

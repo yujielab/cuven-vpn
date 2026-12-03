@@ -8,8 +8,8 @@ type sleeper interface {
 }
 
 // Sleep tells the engine the system is going to sleep (NEPacketTunnelProvider.sleep): the WireGuard tunnel counts
-// as idle at once, so the samplers stop ticking and the throttle controller arms no window, until Wake or the next
-// inner packet. Nothing changes on the wire. It reports whether the running transport takes part (HY2 does not).
+// as idle at once, so the throttle controller arms no window and WaitInner callers wait, until Wake or the next
+// inner packet; IdleSeconds' sampler keeps running. Nothing changes on the wire. It reports whether the running transport takes part (HY2 does not).
 func (e *Engine) Sleep() bool {
 	quiet()
 	live := e.current()
