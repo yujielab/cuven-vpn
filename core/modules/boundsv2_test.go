@@ -529,3 +529,15 @@ func TestThrottleClassifier(t *testing.T) {
 		t.Fatal("a model for another site was packed")
 	}
 }
+
+// An unreadable last index is not a withdrawal: the notice says so and the reason is the storage refusal.
+func TestListUnreadableIndexIsNotWithdrawal(t *testing.T) {
+	_, app := fourModules(t, false)
+	if err := os.Remove(app.path(sigFileName(app.st.Seq))); err != nil {
+		t.Fatal(err)
+	}
+	entry := app.List()[3]
+	if entry.Status != StatusActive || entry.Reason == ErrNotInIndex.Code || entry.Reason == "" {
+		t.Fatalf("%+v", entry)
+	}
+}

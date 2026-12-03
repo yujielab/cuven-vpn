@@ -30,8 +30,9 @@ type ThrottleShadow struct {
 }
 
 // throttleShadow is the carrier manager's shadow state. An episode runs from the first window in which the rule or
-// the candidate holds a suspicion to the first window in which neither does, an A/B outcome, or a forget (a carrier
-// change, a network change or a remedy): leads are only credited within one episode.
+// the candidate holds a suspicion until neither does over at least suspectWindows kept windows (a lapse), or an A/B
+// outcome; a forget (a carrier change, a network change, a remedy, the start of an A/B) keeps its marks aside for
+// that outcome. Leads are only credited within one episode.
 type throttleShadow struct {
 	mu    sync.Mutex
 	tally ThrottleShadow
@@ -47,6 +48,10 @@ type throttleShadow struct {
 	// this episode (0: none); counted marks the candidate-only episode as counted.
 	windows, ruleAt, candidateAt int
 	counted                      bool
+	// heldRule and heldCandidate keep an open episode's marks across a forget: every TCP A/B starts with one
+	// (remedy, switchToTCP, resetWindows), and a new source port does too, so the episode that led to the A/B is
+	// judged by its own marks. They are cleared when an episode lapses and at every outcome.
+	heldRule, heldCandidate int
 }
 
 // observe records one closed QUIC window: its counters at start and end, its length, and whether the controller's
@@ -75,7 +80,11 @@ func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Durat
 	sh.count = min(sh.count+1, assessWindows)
 	candidateNow := suspicion(sh.candidate[:sh.count])
 	if !ruleNow && !candidateNow {
-		sh.endEpisode()
+		// A lapse needs as many windows as a suspicion does: the first window after a forget cannot hold one.
+		if sh.count >= suspectWindows {
+			sh.endEpisode()
+			sh.heldRule, sh.heldCandidate = 0, 0
+		}
 		return
 	}
 	if ruleNow && sh.ruleAt == 0 {
@@ -106,17 +115,23 @@ func suspicion(windows []pathclass.Verdict) bool {
 func (sh *throttleShadow) outcome(tcpBetter bool) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
+	// The episode that led to the A/B: the one a forget kept, else the live one.
+	ruleAt, candidateAt := sh.ruleAt, sh.candidateAt
+	if sh.heldRule != 0 || sh.heldCandidate != 0 {
+		ruleAt, candidateAt = sh.heldRule, sh.heldCandidate
+	}
 	if tcpBetter {
 		sh.tally.Agree++
 		switch {
-		case sh.candidateAt == 0:
+		case candidateAt == 0:
 			sh.tally.CandidateMissed++
-		case sh.ruleAt == 0 || sh.candidateAt < sh.ruleAt:
+		case ruleAt == 0 || candidateAt < ruleAt:
 			sh.tally.CandidateEarlier++
 		}
 	} else {
 		sh.tally.Differ++
 	}
+	sh.heldRule, sh.heldCandidate = 0, 0
 	sh.endEpisode()
 	sh.count = 0
 	sh.kept = sh.kept[:0]
@@ -127,13 +142,17 @@ func (sh *throttleShadow) endEpisode() {
 	sh.ruleAt, sh.candidateAt, sh.counted = 0, 0, false
 }
 
-// forget drops the kept windows and ends the episode whenever the controller drops its windows (a carrier change, a
-// network change, a remedy): what follows is new evidence.
+// forget drops the kept windows whenever the controller drops its windows (a carrier change, a network change, a
+// remedy): what follows is new evidence. An open episode's marks are kept aside (the first forget's), so the A/B the
+// episode leads to is judged by them.
 func (sh *throttleShadow) forget() {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.count = 0
 	sh.kept = sh.kept[:0]
+	if (sh.ruleAt != 0 || sh.candidateAt != 0) && sh.heldRule == 0 && sh.heldCandidate == 0 {
+		sh.heldRule, sh.heldCandidate = sh.ruleAt, sh.candidateAt
+	}
 	sh.endEpisode()
 }
 

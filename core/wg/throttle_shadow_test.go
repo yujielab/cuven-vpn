@@ -20,15 +20,40 @@ func TestThrottleShadow(t *testing.T) {
 		before, after := shadowWindow(perMille)
 		sh.observe(before, after, 10*time.Second, rule)
 	}
-	// A 1.5 % policer: the candidate (1.1 %) suspects from the second window, the rule only once loss rises.
+	// As in production, every A/B begins with the controller dropping its windows (remedy → switchToTCP →
+	// resetWindows → forget) before the outcome comes.
+	ab := func(tcpBetter bool) {
+		sh.forget()
+		sh.outcome(tcpBetter)
+	}
+	// A policer whose loss rises from 1.5 % to 3 %: TR1 (1.1 %) suspects from the second window, R1 (2 %) only at
+	// the fourth.
 	step(15, false)
 	step(15, false) // candidate suspicion at window 2
 	step(30, false)
 	step(30, true) // rule suspicion at window 4
-	sh.outcome(true)
+	ab(true)
 	got := sh.snapshot()
-	if got.Agree != 1 || got.CandidateEarlier != 1 || got.CandidateSuspicions != 1 || got.RuleSuspicions != 1 {
+	if got.Agree != 1 || got.CandidateEarlier != 1 || got.CandidateMissed != 0 || got.CandidateSuspicions != 1 || got.RuleSuspicions != 1 {
 		t.Fatalf("after a policer: %+v", got)
+	}
+	// Both suspect together (heavy loss): neither earlier nor missed.
+	step(50, false)
+	step(50, true)
+	ab(true)
+	if got = sh.snapshot(); got.CandidateEarlier != 1 || got.CandidateMissed != 0 || got.Agree != 2 {
+		t.Fatalf("a shared suspicion: %+v", got)
+	}
+	// A new source port between the suspicion and the A/B (a second forget) keeps the episode's marks.
+	step(15, false)
+	step(15, false)
+	step(30, true)
+	sh.forget() // the migration
+	step(30, false)
+	step(30, true)
+	ab(true)
+	if got = sh.snapshot(); got.CandidateEarlier != 2 {
+		t.Fatalf("a migration lost the episode: %+v", got)
 	}
 	// A candidate suspicion that lapses ends its episode: a much later rule suspicion gets no early credit.
 	step(15, false)
@@ -37,25 +62,15 @@ func TestThrottleShadow(t *testing.T) {
 	step(0, false)
 	step(0, false) // lapsed
 	step(30, true)
-	sh.outcome(true)
-	got = sh.snapshot()
-	if got.CandidateEarlier != 1 || got.CandidateSuspicions != 2 || got.CandidateMissed != 1 {
+	ab(true)
+	if got = sh.snapshot(); got.CandidateEarlier != 2 || got.CandidateMissed != 1 {
 		t.Fatalf("a stale candidate suspicion was credited: %+v", got)
 	}
 	// A rule suspicion the candidate never shares, TCP not faster.
 	step(0, true)
-	sh.outcome(false)
-	if got = sh.snapshot(); got.Differ != 1 || got.RuleSuspicions != 3 {
+	ab(false)
+	if got = sh.snapshot(); got.Differ != 1 {
 		t.Fatalf("after a queue: %+v", got)
-	}
-	// A forget (carrier or network change, remedy) ends the episode.
-	step(15, false)
-	step(15, false)
-	sh.forget()
-	step(30, true)
-	sh.outcome(true)
-	if got = sh.snapshot(); got.CandidateEarlier != 1 || got.CandidateMissed != 2 {
-		t.Fatalf("an episode survived a forget: %+v", got)
 	}
 }
 
@@ -72,7 +87,8 @@ func TestThrottleShadowInTheController(t *testing.T) {
 		return kind == verdictTCPBetter
 	})
 	got := m.shadow.snapshot()
-	if got.Agree != 1 || got.Differ != 0 || got.RuleSuspicions < 1 {
+	// 20 % upload loss: TR1 suspects in the same windows as R1, so it neither leads nor misses.
+	if got.Agree != 1 || got.Differ != 0 || got.RuleSuspicions < 1 || got.CandidateMissed != 0 {
 		t.Fatalf("shadow %+v", got)
 	}
 }
@@ -101,6 +117,7 @@ func TestThrottleShadowClassifier(t *testing.T) {
 		heavy := band
 		heavy.packetsMissing = 300
 		m.shadow.observe(carrierStats{}, heavy, 10*time.Second, true)
+		m.shadow.forget() // the A/B starts
 		m.shadow.outcome(true)
 		return m.shadow.snapshot()
 	}
