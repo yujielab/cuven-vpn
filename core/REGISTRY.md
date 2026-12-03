@@ -251,8 +251,10 @@ TestInboundSlotOrder).
 - Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
   the shaper, if any), D17-A5 (`*synedit.Editor`, `core/internal/synedit`, built; decide wires the slot). WriteBatch
   stays allocation-free (TestWriteBatchDoesNotAllocate).
-- D17-A5's pinned constants (`internal/synedit`): `MSSLow4` = 1114 and `MSSLow6` = 1094, the clamped MSS of a device
-  SYN or an inbound SYN-ACK; `FullEnvelope` = 1359 (1280 + 32 + 47), below which a direction's limit engages it.
+- D17-A5's pinned constants (`internal/synedit`): `MSSLow4` = 1112 and `MSSLow6` = 1092, the clamped MSS of a device
+  SYN or an inbound SYN-ACK (a full-size segment, padded to 16 by WireGuard, fits one DATAGRAM on a 1280-byte QUIC
+  path: envelope 1231 ≤ 1238; TestConstantsFit derives them); `FullEnvelope` = 1359 (1280 + 32 + 47), below which a
+  direction's limit engages it.
   Changing a value is a new row, never an edit (a site may learn which constant a client uses).
 
 ## 11. Ledgers (lead-owned)
