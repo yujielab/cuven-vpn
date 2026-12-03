@@ -58,6 +58,8 @@ type relayHub struct {
 	// speed serves the speed test routes; nil when they are disabled. It is
 	// announced in RelayHeader.
 	speed *speedService
+	// firstFlightPadding: carrier responses carry Cuven-Relay-P (D14-P5c, firstflight.go).
+	firstFlightPadding bool
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
 	// dialUpstream opens a session's upstream: the loopback WireGuard, or
@@ -94,18 +96,19 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		speed = newSpeedService(ring, tcpCarrier)
 	}
 	return &relayHub{
-		ring:              ring,
-		maxSessionsPerKey: cfg.MaxSessionsPerKey,
-		upstream:          net.UDPAddrFromAddrPort(cfg.Upstream),
-		idleTimeout:       cfg.IdleTimeout,
-		slots:             make(chan struct{}, cfg.MaxPeers),
-		leases:            newLeaseRegistry(cfg.MaxPeers),
-		maxCover:          cover.Level(opts.MaxCoverLevel),
-		limiter:           newCoverLimiter(opts.CoverBytesPerSecond),
-		tcpCarrier:        tcpCarrier,
-		speed:             speed,
-		negotiation:       cfg.Negotiation,
-		dialUpstream:      cfg.Negotiation.Upstream,
+		ring:               ring,
+		maxSessionsPerKey:  cfg.MaxSessionsPerKey,
+		upstream:           net.UDPAddrFromAddrPort(cfg.Upstream),
+		idleTimeout:        cfg.IdleTimeout,
+		slots:              make(chan struct{}, cfg.MaxPeers),
+		leases:             newLeaseRegistry(cfg.MaxPeers),
+		maxCover:           cover.Level(opts.MaxCoverLevel),
+		limiter:            newCoverLimiter(opts.CoverBytesPerSecond),
+		tcpCarrier:         tcpCarrier,
+		speed:              speed,
+		negotiation:        cfg.Negotiation,
+		dialUpstream:       cfg.Negotiation.Upstream,
+		firstFlightPadding: opts.FirstFlightPadding,
 	}
 }
 

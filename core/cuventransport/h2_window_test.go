@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -60,6 +61,9 @@ func relayWindows(t *testing.T, f *tcpRelayFixture) (stream, connection uint32) 
 // With the TCP carrier the relay grants TCPCarrierWindow per stream and per
 // connection; a decoy-only TCP port keeps Go's defaults.
 func TestTCPCarrierWindowSettings(t *testing.T) {
+	if os.Getenv("CUVEN_H2LITE_RELAY") == "1" {
+		t.Skip("h2lite's relay announces 1 MiB and raises after authorization (TestH2liteRelayAnnounceThenRaise)")
+	}
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
 	if stream, connection := relayWindows(t, f); stream != TCPCarrierWindow || connection != TCPCarrierWindow {

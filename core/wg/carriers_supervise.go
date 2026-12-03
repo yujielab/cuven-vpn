@@ -35,6 +35,8 @@ type supervisor struct {
 	throttle throttleState
 	// arbiter decides and budgets every carrier change (carriers_throttle.go).
 	arbiter arbiter
+	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
+	rot rotationState
 }
 
 func timerC(t *time.Timer) <-chan time.Time {
@@ -54,8 +56,9 @@ func stopTimer(t **time.Timer) {
 // supervise handles stalls, network changes, dead carriers, throttling and
 // upgrades until ctx ends.
 func (m *carrierManager) supervise(ctx context.Context) {
-	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter()}
+	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter(), rot: newRotationState()}
 	defer func() {
+		stopTimer(&s.rot.timer)
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
@@ -68,6 +71,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			done = ac.conn.done()
 		}
 		m.scheduleUpgrade(s, ac)
+		m.scheduleRotation(s, ac)
 		select {
 		case <-ctx.Done():
 			return
@@ -95,6 +99,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.tryUpgrade(ctx, s)
 		case <-timerC(s.healthyTimer):
 			m.healthy(s)
+		case <-timerC(s.rot.timer):
+			m.rotationDue(ctx, s)
 		}
 	}
 }

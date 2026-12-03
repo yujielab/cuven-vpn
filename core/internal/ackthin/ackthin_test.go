@@ -103,6 +103,14 @@ func TestThinDropsSupersededAcks(t *testing.T) {
 	}
 }
 
+// TestThinComparesWithTheNearestKeptCandidate pins the package doc: 300 is compared with 400 (the nearest later
+// candidate that is kept), not with 200 (dropped), so only 400 remains.
+func TestThinComparesWithTheNearestKeptCandidate(t *testing.T) {
+	if got := thin(build(pure(300)), build(pure(200)), build(pure(400))); !slices.Equal(got, []int{2}) {
+		t.Fatalf("kept %v, want [2]", got)
+	}
+}
+
 func TestThinKeeps(t *testing.T) {
 	with := func(f func(*tcpSpec)) []byte {
 		s := pure(1000)
