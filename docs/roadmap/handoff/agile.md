@@ -51,3 +51,14 @@ default, BBR the comparator.
 7. **Oracle (agile runs it):** BENCH7 goodput and probe delay; Jain fairness against one CUBIC flow ≥ bare WireGuard
    over UDP; an unresponsive inner flood trips the breaker; the throttle controller makes no more false TCP
    switches or migrations in the thr7-exp cells.
+
+### Patch 15 spec additions (after hs's first delivery and the lead's review, 2026-12-03)
+
+- **Separate bypass queue:** bypass DATAGRAMs have their own queue; a cwnd-blocked non-bypass datagram at the head
+  of the FIFO never holds them back.
+- **Stream and control frames first:** when cwnd allows a non-bypass packet and stream or control frames wait, it
+  goes before the next bypass packet; hard bound: no such frame waits longer than one PTO because of bypass traffic.
+- **Rate:** 1.0× delivery rate while the path shows queueing (srtt ≥ minRTT + max(minRTT/4, 20 ms)), 1.25× otherwise.
+- **Breaker:** also trips on queueing delay ≥ 250 ms for 3 consecutive intervals, and when acknowledgements stop
+  (no ACK for bypass packets for 3 intervals counts as 100 % loss). An interval with no bypass packets is clean.
+- **Path changes:** the delivery-rate estimate and the breaker's intervals restart on every path migration or hop.
