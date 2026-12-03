@@ -21,6 +21,12 @@ type experimentJSON struct {
 	FailsClosed *bool    `json:"failsClosed"`
 	Comparable  *bool    `json:"comparable"`
 	Profile     *bool    `json:"profile"`
+	Excludes    []string `json:"excludes"`
+	Locked      *string  `json:"locked"`
+	Choices     []struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	} `json:"choices"`
 }
 
 func TestExperimentalListShape(t *testing.T) {
@@ -33,10 +39,14 @@ func TestExperimentalListShape(t *testing.T) {
 		t.Fatal("no features")
 	}
 	for _, e := range experiments {
-		if !e.Profile && e.apply == nil {
-			t.Errorf("%s: a switch feature has no seam", e.ID)
+		picker := e.Choices != nil
+		if !e.Profile && !picker && (e.apply == nil || e.engine != nil) {
+			t.Errorf("%s: a switch feature has a seam and no engine flag", e.ID)
 		}
-		if e.Profile && e.apply != nil {
+		if picker && (e.apply != nil || e.engine == nil || e.Profile) {
+			t.Errorf("%s: a picker has an engine flag, no seam and no profile field", e.ID)
+		}
+		if e.Profile && (e.apply != nil || e.engine != nil) {
 			t.Errorf("%s: a profile feature has a seam", e.ID)
 		}
 		// Its field is the same in both arms, so arm B would be arm A.
@@ -73,6 +83,31 @@ func TestExperimentalListShape(t *testing.T) {
 		}
 		if e.Requires == nil || e.RelayBit == nil || e.FailsClosed == nil || e.Comparable == nil || e.Profile == nil {
 			t.Errorf("%s: a field is missing from the JSON", e.ID)
+		}
+		for _, r := range e.Excludes {
+			if !needs[r] {
+				t.Errorf("%s: unknown exclusion %q", e.ID, r)
+			}
+		}
+		if e.Locked == nil || (len(e.Excludes) > 0) != (*e.Locked != "") {
+			t.Errorf("%s: a feature with exclusions says why it is locked, and only then", e.ID)
+		}
+		if e.Choices != nil {
+			if len(e.Choices) < 2 || e.Choices[0].ID != "" {
+				t.Errorf("%s: a picker has today's behaviour first (no id) and at least one other choice", e.ID)
+			}
+			for i, c := range e.Choices {
+				if c.Title == "" {
+					t.Errorf("%s: choice %d has no title", e.ID, i)
+				}
+				if i == 0 {
+					continue
+				}
+				if !strings.HasPrefix(c.ID, e.ID+"-") || strings.ContainsAny(c.ID, ", ") || seen[c.ID] {
+					t.Errorf("%s: choice id %q is not \"<id>-<choice>\" or is repeated", e.ID, c.ID)
+				}
+				seen[c.ID] = true
+			}
 		}
 		if *e.RelayBit < -1 || *e.RelayBit > 63 {
 			t.Errorf("%s: relay bit %d is outside the NEG registry", e.ID, *e.RelayBit)
@@ -287,4 +322,93 @@ func TestShapingCopyMatchesTheFloor(t *testing.T) {
 			draws++
 		}
 	}
+}
+
+func TestExperimentalSetPicker(t *testing.T) {
+	saved, reach := experiments, experimentsReachExtension
+	experimentsReachExtension = true
+	t.Cleanup(func() {
+		experiments, experimentsReachExtension = saved, reach
+		ExperimentalSet("", "", "")
+	})
+	wired, unwired := true, false
+	var fitOn bool
+	fit := func(on bool) { fitOn = on }
+	choices := []experimentChoice{{Title: "默认"}, {ID: "cc-x", Title: "X"}, {ID: "cc-y", Title: "Y"}}
+	experiments = []experiment{
+		{ID: "cc", RelayBit: experimentNoRelayBit, Comparable: true, Requires: []string{experimentNeedsHTTPS3},
+			Excludes: []string{experimentHighSecurity}, Locked: "locked", Choices: choices, engine: &wired},
+		{ID: "dark", RelayBit: experimentNoRelayBit, Comparable: true,
+			Choices: []experimentChoice{{Title: "默认"}, {ID: "dark-z", Title: "Z"}}, engine: &unwired},
+		{ID: "fit", RelayBit: experimentNoRelayBit, Comparable: true, Requires: []string{experimentNeedsHTTPS3},
+			Excludes: []string{experimentHighSecurity, experimentNeedsSmart}, Locked: "locked", apply: &fit},
+	}
+	cases := []struct {
+		name, saved, arm, conditions, want string
+	}{
+		{"saved choice", "cc-x", "", "https3", "cc-x"},
+		{"the picker's own id turns nothing on", "cc", "", "https3", ""},
+		{"two saved choices conflict: today's behaviour", "cc-x,cc-y", "", "https3", ""},
+		{"arm choice from today's behaviour", "", "cc-y", "https3", "cc-y"},
+		{"the saved choice wins over the arm", "cc-x", "cc-y", "https3", "cc-x"},
+		{"two arm choices conflict", "", "cc-x,cc-y", "https3", ""},
+		{"no arm in 高安全模式", "", "cc-y", "https3,high", ""},
+		{"高安全模式 keeps today's behaviour", "cc-x", "", "https3,high", ""},
+		{"requirement not met", "cc-x", "", "rawudp", ""},
+		{"a picker the engine does not take is off", "dark-z", "dark-z", "https3", ""},
+		{"switch excluded in 智能模式", "fit", "", "https3,smart", ""},
+		{"switch excluded in 高安全模式", "fit", "", "https3,high", ""},
+		{"switch in 标准", "fit", "", "https3", "fit"},
+		{"switch arm in 标准", "", "fit", "https3", "fit"},
+		{"both", "cc-y,fit", "", "https3", "cc-y,fit"},
+	}
+	for _, c := range cases {
+		got := ExperimentalSet(c.saved, c.arm, c.conditions)
+		if got != c.want {
+			t.Errorf("%s: on = %q, want %q", c.name, got, c.want)
+		}
+		if fitOn != strings.Contains(c.want, "fit") {
+			t.Errorf("%s: the switch is %v", c.name, fitOn)
+		}
+		for _, id := range []string{"cc-x", "cc-y", "fit"} {
+			if experimentOn(id) != strings.Contains(","+c.want+",", ","+id+",") {
+				t.Errorf("%s: experimentOn(%s) = %v", c.name, id, experimentOn(id))
+			}
+		}
+	}
+	var listed []experimentJSON
+	if err := json.Unmarshal([]byte(ExperimentalList()), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 || listed[0].ID != "cc" || listed[1].ID != "fit" {
+		t.Errorf("listed %+v, want the wired picker and the switch only", listed)
+	}
+}
+
+// The extension maps the on choice to Engine.SetTunnelCC's mode by its place in the picker
+// (ios/Shared/ExperimentalStart.swift tunnelCCMode): 0 NewReno, 1 断路器, 2 BBRv3, 3 自动 (DESIGN17 E7).
+func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
+	for _, e := range experiments {
+		if e.ID != experimentTunnelCC {
+			continue
+		}
+		want := []string{"", "tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto"}
+		if len(e.Choices) != len(want) {
+			t.Fatalf("choices %+v", e.Choices)
+		}
+		for mode, c := range e.Choices {
+			if c.ID != want[mode] {
+				t.Errorf("mode %d is %q, want %q", mode, c.ID, want[mode])
+			}
+		}
+		if !strings.Contains(e.Info, "HTTP/3") || !strings.Contains(e.Info, "尚未经过实地测试") ||
+			!strings.Contains(e.Info, "服务器启用后") {
+			t.Error("the ⓘ says it is HTTP/3 only, untested in the field, and download needs the server")
+		}
+		if len(e.Excludes) != 1 || e.Excludes[0] != experimentHighSecurity {
+			t.Error("高安全模式 never changes the controller (E4)")
+		}
+		return
+	}
+	t.Fatal("隧道拥塞控制 is not in the catalogue")
 }

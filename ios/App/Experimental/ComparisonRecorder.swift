@@ -53,6 +53,10 @@ final class ComparisonRecorder {
     /// The key of this run's day tokens.
     @ObservationIgnored private var dayKey: Data?
     @ObservationIgnored var now: () -> Date = Date.init
+    /// Reads one statistics snapshot of the running tunnel (`VPNController` asks the extension), for
+    /// a run that counts only on one carrier (`ComparisonRun.carrierOnly`): when its connection
+    /// comes up and before a speed test result is kept. nil: only 监控's readings are seen.
+    @ObservationIgnored var statsRequest: (@MainActor () async -> TunnelStatsSnapshot?)?
     @ObservationIgnored var calendar = Calendar.current
 
     /// - Parameters:
@@ -73,7 +77,7 @@ final class ComparisonRecorder {
     private func restore(_ catalogue: [ExperimentalFeature]) {
         guard let store, let data = store.load() else { return }
         guard let record = ComparisonRecord.decode(data),
-              let feature = catalogue.first(where: {
+              let feature = ExperimentalCatalog.candidates(catalogue).first(where: {
                   $0.id == record.feature && $0.comparable && !$0.failsClosed && !$0.profile
               }),
               let key = dayKeys?.load(),
@@ -167,7 +171,9 @@ final class ComparisonRecorder {
     /// (empty for arm A); nil when no run is counting (the option is then left out).
     func experimentsForAppStart(saved: VPNProfile?) -> String? {
         guard var current = run, !paused else { return nil }
-        guard let saved, configuration != nil, Self.digest(saved) == configuration, !saved.experiments.contains(current.featureID) else {
+        guard let saved, configuration != nil, Self.digest(saved) == configuration,
+              !Set(saved.experiments).contains(current.featureID),
+              !current.alternatives.contains(where: Set(saved.experiments).contains) else {
             // Close what was tracked without counting more.
             if tracking { ended(requestedByApp: false) }
             pause()
@@ -205,6 +211,19 @@ final class ComparisonRecorder {
         current.connected(at: date, day: dayToken(date))
         run = current
         persist()
+        if current.carrierOnly != nil { readCarrier() }
+    }
+
+    /// Asks for one statistics snapshot, then runs `then`.
+    private func readCarrier(then: (() -> Void)? = nil) {
+        guard let statsRequest else {
+            then?()
+            return
+        }
+        Task { @MainActor [weak self] in
+            if let snapshot = await statsRequest() { self?.observe(snapshot) }
+            then?()
+        }
     }
 
     /// The VPN is down. `requestedByApp`: the app stopped it (disconnect, or a restart that applies
@@ -220,13 +239,26 @@ final class ComparisonRecorder {
 
     /// A statistics snapshot of the running tunnel.
     func observe(_ snapshot: TunnelStatsSnapshot) {
-        guard tracking, var current = run, let fallbacks = snapshot.carrierFallbacks else { return }
-        current.observe(switches: fallbacks)
+        guard tracking, var current = run else { return }
+        if let fallbacks = snapshot.carrierFallbacks { current.observe(switches: fallbacks) }
+        let counted = current.pendingCounts
+        current.observe(carrier: snapshot.carrier)
         run = current
+        if current.pendingCounts != counted { persist() }
     }
 
-    /// A relay-segment speed test that finished.
+    /// A relay-segment speed test that finished. A run that counts on one carrier first reads the
+    /// carrier the connection is on now.
     func observe(relayMbps: Double) {
+        guard tracking, let current = run else { return }
+        guard current.carrierOnly != nil else {
+            record(relayMbps: relayMbps)
+            return
+        }
+        readCarrier { [weak self] in self?.record(relayMbps: relayMbps) }
+    }
+
+    private func record(relayMbps: Double) {
         guard tracking, var current = run else { return }
         current.observe(relayMbps: relayMbps)
         run = current

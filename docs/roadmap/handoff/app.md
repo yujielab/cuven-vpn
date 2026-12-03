@@ -65,3 +65,51 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
+| the provider's `engine.setTunnelCC(mode)` call and the `MobileStats` fields below (the Swift build needs decide's API) | decide `Engine.SetTunnelCC` + stats fields |
+
+## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
+
+**隧道拥塞控制 (E7, slot 15 `tunnel-cc`).** One picker row in 实验性功能 › 连接
+(`core/mobile/experimental_tunnelcc.go`): 「NewReno（默认）」 · 「断路器（实验性）」 · 「BBRv3（实验性）」 ·
+「自动（实验性）」. Requires Cuven Solomon on HTTPS/3; excluded in 高安全模式 (locked: 「高安全模式下不可用：始终使用默认的
+NewReno。」). The configuration saves the choice like a switch id: none for NewReno, otherwise `tunnel-cc-breaker`,
+`tunnel-cc-bbr3`, `tunnel-cc-auto`; the core turns on at most one (two saved → NewReno) and holds 对比测试's arm to the
+usual rule. The extension maps `ExperimentalSet`'s result to the engine mode (`ExperimentalStart.tunnelCCMode`) and
+calls `engine.setTunnelCC(mode)` before every Cuven Solomon start; an error there keeps NewReno and never fails the
+connection.
+
+What decide provides (built against it with stubs in `tools/swiftcheck/harness/stubs/CuvenCore.swift`):
+- `func (e *Engine) SetTunnelCC(mode int) error`: 0 NewReno, 1 断路器, 2 BBRv3, 3 自动; for the next start; ignored
+  off HTTPS/3 (decide may also refuse 1–3 in 高安全; the core already never asks there).
+- In the same commit: `tunnelCCInEngine = true` in `core/mobile/experimental_tunnelcc.go` (one line, a hook; until
+  then the picker is not listed, so the page never offers a choice that changes nothing).
+- `Stats` fields, of the running connection (gomobile spellings as the app reads them):
+  - `TunnelCCUpload string`: the upload controller in effect, `"newreno" | "breaker" | "bbr3"`; `""` off HTTPS/3;
+  - `TunnelCCDownload string`: the granted download controller `"breaker" | "bbr3"`; `"none"` asked (NEG `tcc`/`bb3`)
+    and not granted; `""` nothing asked (the server's default);
+  - `TunnelCCSwitches int64`: 自动's controller changes on this connection, -1 unknown;
+  - `CCFallbacks int64`: E1's invariant-guard fallbacks to NewReno, -1 unknown.
+  If decide prefers other names, tell the app track; only `SessionStatistics.swift` and the stub change.
+
+监控 › 连接 shows 「拥塞控制」 only while the session runs a choice other than NewReno: 「上传 BBRv3 · 下载 服务器未启用」
+(下载 「服务器默认」 when nothing was asked), footnote 「已选自动 · 切换 2 次 · 回退 0 次」; off HTTPS/3 「仅用于 HTTP/3 通道」.
+
+**TCP 分段适配 (D17-A5).** A switch row (`core/mobile/experimental_segmentfit.go`), 标准 only: requires Cuven Solomon on
+HTTPS/3, excluded in 高安全 and 智能 with 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。」. The row's
+detail is shortened to one line (「HTTP/3 放不下完整数据报时，新 TCP 连接用较小分段」); the ⓘ starts with the design's
+sentence word for word. Comparable (D-31 asks for one field A/B before promotion).
+- decide (or edge) fills the seam `setSegmentFit func(on bool)` when the `synedit` slot is wired; the row is listed
+  from then on.
+- Lead (privacy page, PrivacyView.swift / README): while the switch is on, say 「TCP 分段适配开启时，网站可能看出你的网络允许的
+  包长较小（只有一个固定值，不学习也不保存）。」
+
+**A7d (field A/B of the picker).** 对比测试 offers each non-default choice as its own candidate
+(「隧道拥塞控制：BBRv3（实验性）」), only while the saved configuration runs NewReno, so arm A is today's behaviour. A run
+of a feature that needs HTTPS/3 (the picker's choices, TCP 分段适配) counts a connection (its period, day and handshake)
+only once a `cuven.stats.v1` reading shows it on `https3`, and keeps a 中转测速 result only while the connection is on
+`https3` (the recorder asks the extension for one reading when the connection comes up and before it keeps a result);
+a connection that came up and was never seen on HTTP/3 leaves the table. Days are the existing HMAC(day) tokens.
+**No new persisted field:** `Comparison.json` keeps the record of 2026-12-02 (the feature id is a choice id), so no
+storage approval is needed. The report says 「只计入在 HTTP/3 通道上的连接」.
+- Lead: ROADMAP16 §4's table gains 「隧道拥塞控制」 (arms: NewReno vs one choice; HTTP/3 only; decides promotion),
+  replacing DESIGN17's 「TCP 加速」 row, which the owner dropped with A1.

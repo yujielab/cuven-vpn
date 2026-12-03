@@ -57,7 +57,11 @@ extension CoreStatsValues {
             coverBytesReceived: stats.coverBytesReceived,
             carrierReconnects: stats.carrierReconnects,
             pathMigrations: stats.pathMigrations,
-            carrierFallbacks: stats.carrierFallbacks
+            carrierFallbacks: stats.carrierFallbacks,
+            tunnelCCUpload: stats.tunnelCCUpload,
+            tunnelCCDownload: stats.tunnelCCDownload,
+            tunnelCCSwitches: stats.tunnelCCSwitches,
+            ccFallbacks: stats.ccFallbacks
         )
     }
 }

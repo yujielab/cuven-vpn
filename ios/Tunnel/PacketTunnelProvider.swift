@@ -239,7 +239,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
         // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
         let experiments = ExperimentalStart.coreArguments(profile: profile, option: experimentsOption)
-        _ = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
+        let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,
@@ -270,6 +270,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             primary: primary, alternate: alternate, adaptive: adaptive, alwaysOn: profile.alwaysOn,
             routing: routing, completion: completionHandler
         )
+        // 隧道拥塞控制: the choice the core accepted for this session's connections.
+        session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -434,6 +436,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let connection = session.current
         let blockLAN = session.blockLAN
+        let tunnelCC = session.tunnelCC
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
         // are installed (startPathMonitor).
@@ -445,6 +448,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                    // 隧道拥塞控制 (实验性): the engine applies it only over HTTPS/3. Not a reason to fail
+                    // the connection: an engine that refuses keeps NewReno.
+                    try? engine.setTunnelCC(tunnelCC)
                 }
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
@@ -1083,6 +1089,8 @@ private final class Session {
     let alwaysOn: Bool
     /// The configuration's routing flags, for the protection facts in `cuven.stats.v1`.
     let routing: TunnelRoutingPolicy
+    /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
+    var tunnelCC: Int64 = 0
     var current: ConnectionProfile {
         didSet { publishStats() }
     }
@@ -1291,7 +1299,8 @@ private final class Session {
             dnsPath: installedDNS ?? dnsChoice.path,
             ipv4Tunneled: current.plan.ipv4 != nil,
             ipv6Tunneled: current.plan.ipv6 != nil,
-            constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false
+            constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
+            tunnelCC: tunnelCC
         )
     }
 

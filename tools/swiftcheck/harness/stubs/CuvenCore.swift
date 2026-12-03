@@ -11,6 +11,7 @@ open class MobileEngine {
     open func checkConnection() -> Bool { false }
     open func setObfuscationLevel(_ level: Int64) throws {}
     open func setTransportPreference(_ preference: Int64) throws {}
+    open func setTunnelCC(_ mode: Int64) throws {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
@@ -34,6 +35,10 @@ open class MobileStats {
     open var carrierReconnects: Int64 = -1
     open var pathMigrations: Int64 = -1
     open var carrierFallbacks: Int64 = -1
+    open var tunnelCCUpload: String = ""
+    open var tunnelCCDownload: String = ""
+    open var tunnelCCSwitches: Int64 = -1
+    open var ccFallbacks: Int64 = -1
 }
 extension MobileEngine {
     public func stats() -> MobileStats? { MobileStats() }

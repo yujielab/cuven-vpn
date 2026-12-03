@@ -71,6 +71,19 @@ enum ExperimentalStart {
                    highSecurity: profile.highSecurity)
     }
 
+    /// 隧道拥塞控制 (core/mobile/experimental_tunnelcc.go): the choice ids in the order of the
+    /// engine's modes, `Engine.setTunnelCC`: 0 NewReno (no id), 1 断路器, 2 BBRv3, 3 自动.
+    static let tunnelCCChoices = ["tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto"]
+
+    /// The engine's tunnel congestion control mode for `on`, the ids `ExperimentalSet` returned:
+    /// the mode of the one choice it turned on, otherwise 0 (NewReno). The core turns on at most one,
+    /// never in 高安全模式 and only over HTTPS/3.
+    static func tunnelCCMode(on: String) -> Int64 {
+        let ids = Set(on.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        let chosen = tunnelCCChoices.indices.filter { ids.contains(tunnelCCChoices[$0]) }
+        return chosen.count == 1 ? Int64(chosen[0] + 1) : 0
+    }
+
     private static func isTokenScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
         case "a"..."z", "A"..."Z", "0"..."9", "-": true

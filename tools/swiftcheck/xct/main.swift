@@ -461,6 +461,17 @@ XCTMain([
         ("testCopiedTextHoldsTheRowsAndNothingElse", ExtensionResourcesTests.testCopiedTextHoldsTheRowsAndNothingElse),
     ]),
     testCase([
+        ("testDecodesPickersExclusionsAndOlderRows", TunnelCCTests.testDecodesPickersExclusionsAndOlderRows),
+        ("testExclusionsLockTheRowWithItsOwnText", TunnelCCTests.testExclusionsLockTheRowWithItsOwnText),
+        ("testOneChoiceAtATime", TunnelCCTests.testOneChoiceAtATime),
+        ("testEngineMode", TunnelCCTests.testEngineMode),
+        ("testComparisonOffersEachChoiceFromNewRenoOnly", TunnelCCTests.testComparisonOffersEachChoiceFromNewRenoOnly),
+        ("testAPickerRunCountsOnlyOnHTTP3", TunnelCCTests.testAPickerRunCountsOnlyOnHTTP3),
+        ("testAnArmChangesOnlyAfterAnHTTP3Connection", TunnelCCTests.testAnArmChangesOnlyAfterAnHTTP3Connection),
+        ("testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice", TunnelCCTests.testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice),
+        ("testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest", asyncTest(TunnelCCTests.testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest)),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),

@@ -27,6 +27,52 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
     let comparable: Bool
     /// Carried by a field of its own in the configuration (报文大小整形).
     let profile: Bool
+    /// Conditions under which it is never on ("high" 高安全模式, "smart" 智能模式), and what the row
+    /// says while one holds. Absent from an older core.
+    let excludes: [String]?
+    let locked: String?
+    /// A picker's options, today's behaviour first (its id is ""); nil for a switch.
+    let choices: [Choice]?
+    /// For one choice of a picker offered to 对比测试 (`ExperimentalCatalog.candidates`): the ids of
+    /// all the picker's choices, which exclude one another. Not part of the core's JSON.
+    var alternatives: [String] = []
+
+    struct Choice: Decodable, Equatable, Identifiable, Sendable {
+        /// "" for today's behaviour, otherwise "<feature id>-<choice>", saved like a switch's id.
+        let id: String
+        let title: String
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, detail, info, memory, section, requires, relayBit, failsClosed, comparable, profile
+        case excludes, locked, choices
+    }
+
+    init(id: String, title: String, detail: String, info: String, memory: String, section: String,
+         requires: [String], relayBit: Int, failsClosed: Bool, comparable: Bool, profile: Bool,
+         excludes: [String]? = nil, locked: String? = nil, choices: [Choice]? = nil, alternatives: [String] = []) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.info = info
+        self.memory = memory
+        self.section = section
+        self.requires = requires
+        self.relayBit = relayBit
+        self.failsClosed = failsClosed
+        self.comparable = comparable
+        self.profile = profile
+        self.excludes = excludes
+        self.locked = locked
+        self.choices = choices
+        self.alternatives = alternatives
+    }
+
+    /// A picker rather than a switch.
+    var isPicker: Bool { choices != nil }
+
+    /// The ids of a picker's choices other than today's behaviour.
+    var choiceIDs: [String] { (choices ?? []).map(\.id).filter { !$0.isEmpty } }
 
     /// The relay has to support it.
     var needsRelay: Bool { relayBit >= 0 }
@@ -102,6 +148,11 @@ enum ExperimentalCatalog {
     static func unavailableReason(_ feature: ExperimentalFeature, in configuration: Configuration) -> String? {
         let met = configuration.conditions
         var missing: [String] = []
+        // A mode that rules the feature out says so first: no other change would make it available.
+        if let excludes = feature.excludes, excludes.contains(where: met.contains) {
+            if let locked = feature.locked, !locked.isEmpty { return locked }
+            return "当前模式下不可用。"
+        }
         for need in feature.requires {
             let name: String
             switch need {
@@ -132,20 +183,67 @@ enum ExperimentalCatalog {
     static func onCount(_ features: [ExperimentalFeature], experiments: Set<String>, shaping: Bool,
                         in configuration: Configuration) -> Int {
         features.filter { feature in
-            let on = feature.profile ? (feature.id == "shaping" && shaping) : experiments.contains(feature.id)
+            let on: Bool
+            if feature.profile {
+                on = feature.id == "shaping" && shaping
+            } else if feature.isPicker {
+                on = choice(feature, in: experiments) != nil
+            } else {
+                on = experiments.contains(feature.id)
+            }
             return on && unavailableReason(feature, in: configuration) == nil
         }.count
     }
 
-    /// The features 对比测试 can offer: comparable, never fail-closed, never carried by a profile field
-    /// (arm B would be arm A), available with the saved configuration and not already on in it (arm A
-    /// must be today's behaviour); none in 高安全模式.
+    /// The choice of `picker` that `ids` turn on: the one of its choice ids among them, or nil
+    /// (today's behaviour) when there is none or more than one, as the core decides.
+    static func choice(_ picker: ExperimentalFeature, in ids: Set<String>) -> String? {
+        let chosen = picker.choiceIDs.filter(ids.contains)
+        return chosen.count == 1 ? chosen[0] : nil
+    }
+
+    /// `ids` with `picker` set to `choice` ("" for today's behaviour): its other choices removed.
+    static func choosing(_ choice: String, of picker: ExperimentalFeature, in ids: Set<String>) -> Set<String> {
+        var result = ids.subtracting(picker.choiceIDs)
+        if !choice.isEmpty, picker.choiceIDs.contains(choice) { result.insert(choice) }
+        return result
+    }
+
+    /// What 对比测试 can compare: each switch, and each choice of a picker other than today's
+    /// behaviour as a feature of its own (「隧道拥塞控制：BBRv3（实验性）」), whose arm B adds that
+    /// choice's id.
+    static func candidates(_ features: [ExperimentalFeature]) -> [ExperimentalFeature] {
+        features.flatMap { feature -> [ExperimentalFeature] in
+            guard let choices = feature.choices else { return [feature] }
+            let ids = feature.choiceIDs
+            return choices.filter { !$0.id.isEmpty }.map { choice in
+                ExperimentalFeature(
+                    id: choice.id, title: "\(feature.title)：\(choice.title)", detail: feature.detail, info: feature.info,
+                    memory: feature.memory, section: feature.section, requires: feature.requires,
+                    relayBit: feature.relayBit, failsClosed: feature.failsClosed, comparable: feature.comparable,
+                    profile: feature.profile, excludes: feature.excludes, locked: feature.locked, choices: nil,
+                    alternatives: ids)
+            }
+        }
+    }
+
+    /// The features 对比测试 can offer (`candidates`): comparable, never fail-closed, never carried by
+    /// a profile field (arm B would be arm A), available with the saved configuration and not already
+    /// on in it, nor another choice of the same picker (arm A must be today's behaviour); none in
+    /// 高安全模式.
     static func comparable(_ features: [ExperimentalFeature], saved: Configuration?,
                            savedOn: Set<String>) -> [ExperimentalFeature] {
         guard let saved, !saved.highSecurity else { return [] }
-        return features.filter {
-            $0.comparable && !$0.failsClosed && !$0.profile && !savedOn.contains($0.id)
+        return candidates(features).filter {
+            $0.comparable && !$0.failsClosed && !$0.profile && !$0.conflicts(with: savedOn)
                 && unavailableReason($0, in: saved) == nil
         }
+    }
+}
+
+extension ExperimentalFeature {
+    /// Whether saved ids `ids` already turn this feature on, or another choice of its picker.
+    func conflicts(with ids: Set<String>) -> Bool {
+        ids.contains(id) || alternatives.contains(where: ids.contains)
     }
 }

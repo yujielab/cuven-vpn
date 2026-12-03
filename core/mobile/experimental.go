@@ -44,9 +44,20 @@ type experiment struct {
 	// Profile is true for a feature the configuration carries in its own field (the extension passes it to the
 	// engine as a start parameter) rather than through ExperimentalSet.
 	Profile bool `json:"profile"`
+	// Excludes lists conditions under which the feature is never on (experimentHighSecurity, experimentNeedsSmart);
+	// Locked is what the app shows while one of them holds.
+	Excludes []string `json:"excludes"`
+	Locked   string   `json:"locked"`
+	// Choices makes the row a picker rather than a switch: the first choice is today's behaviour and has no id;
+	// each other choice has an id of its own ("<feature id>-<choice>"), which the configuration saves and
+	// 对比测试's arm adds like a switch's id. At most one choice of a picker is on.
+	Choices []experimentChoice `json:"choices"`
 
 	// order places the row on the page (ascending).
 	order int
+	// engine points at whether the engine takes a picker's choice as a start parameter (the extension reads the
+	// choice from ExperimentalSet's result); the picker is listed only once *engine is true.
+	engine *bool
 	// apply points at the feature's switch: the seam its owning code fills in (see experimental_*.go). A feature is
 	// listed only once *apply is set, so the page never shows a switch that does nothing. Profile features have none.
 	apply *func(on bool)
@@ -72,6 +83,13 @@ const (
 var experimentConditions = map[string]bool{
 	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
 	experimentHighSecurity: true,
+}
+
+// experimentChoice is one option of a picker row.
+type experimentChoice struct {
+	// ID is "" for the first choice (today's behaviour), otherwise "<feature id>-<choice>".
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // experimentNoRelayBit marks a feature the relay does not take part in.
@@ -112,7 +130,13 @@ var experimentsReachExtension = true
 // listed reports whether the page shows e: a profile feature, or one whose switch is wired in the core and reached
 // by the extension.
 func (e experiment) listed() bool {
-	return e.Profile || (experimentsReachExtension && e.apply != nil && *e.apply != nil)
+	if e.Profile {
+		return true
+	}
+	if e.Choices != nil {
+		return experimentsReachExtension && e.engine != nil && *e.engine
+	}
+	return experimentsReachExtension && e.apply != nil && *e.apply != nil
 }
 
 // experimentsActive holds the ids the extension set for this connection. experimentsSetMu makes each
@@ -152,6 +176,10 @@ func ExperimentalList() string {
 //   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, and never in
 //     高安全模式, so an A/B arm cannot make a connection stricter or weaker than the user chose.
 //
+// A picker turns on at most one of its choices: the saved one when exactly one is saved, otherwise (today's
+// behaviour saved) the arm's under the arm rule; its exclusions (高安全模式 for 隧道拥塞控制) keep it on today's
+// behaviour. The extension hands the choice to the engine as a start parameter.
+//
 // It returns the ids now on, comma-separated in catalogue order.
 func ExperimentalSet(saved, arm, conditions string) string {
 	quiet()
@@ -170,7 +198,20 @@ func ExperimentalSet(saved, arm, conditions string) string {
 		if e.Profile || !e.listed() {
 			continue
 		}
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed && !met[experimentHighSecurity])
+		armable := e.Comparable && !e.FailsClosed && !met[experimentHighSecurity]
+		if e.Choices != nil {
+			// The saved choice, when exactly one is saved; otherwise the arm's, only from today's behaviour.
+			choice := experimentChoiceOf(e, fromSaved)
+			if choice == "" && experimentChoiceCount(e, fromSaved) == 0 && armable {
+				choice = experimentChoiceOf(e, fromArm)
+			}
+			if choice != "" && experimentMeets(e, met) {
+				active[choice] = true
+				on = append(on, choice)
+			}
+			continue
+		}
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable)
 		enabled := wanted && experimentMeets(e, met)
 		(*e.apply)(enabled)
 		if enabled {
@@ -194,15 +235,45 @@ func experimentIDs(list string) map[string]bool {
 	return ids
 }
 
-// experimentMeets reports whether the configuration meets every requirement of e. An unknown requirement is never
-// met.
+// experimentMeets reports whether the configuration meets every requirement of e and none of its exclusions. An
+// unknown requirement is never met.
 func experimentMeets(e experiment, met map[string]bool) bool {
 	for _, need := range e.Requires {
 		if !met[need] {
 			return false
 		}
 	}
+	for _, not := range e.Excludes {
+		if met[not] {
+			return false
+		}
+	}
 	return true
+}
+
+// experimentChoiceCount counts the choices of picker e among ids.
+func experimentChoiceCount(e experiment, ids map[string]bool) int {
+	n := 0
+	for _, c := range e.Choices {
+		if c.ID != "" && ids[c.ID] {
+			n++
+		}
+	}
+	return n
+}
+
+// experimentChoiceOf returns the one choice of picker e among ids, or "" when there is none or more than one (a
+// conflict keeps today's behaviour).
+func experimentChoiceOf(e experiment, ids map[string]bool) string {
+	if experimentChoiceCount(e, ids) != 1 {
+		return ""
+	}
+	for _, c := range e.Choices {
+		if c.ID != "" && ids[c.ID] {
+			return c.ID
+		}
+	}
+	return ""
 }
 
 // experimentOn reports whether the extension turned the feature on for this connection. Code that wires an EXP

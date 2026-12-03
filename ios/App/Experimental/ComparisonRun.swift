@@ -89,6 +89,14 @@ struct ComparisonRun: Equatable, Sendable {
 
     let featureID: String
     let featureTitle: String
+    /// The other choices of the feature's picker (隧道拥塞控制), which a saved configuration must not
+    /// turn on for arm A to be today's behaviour; empty for a switch.
+    let alternatives: [String]
+    /// The carrier the comparison counts on: "https3" for a feature that needs it (隧道拥塞控制,
+    /// TCP 分段适配; DESIGN17 A7d), whose arms differ only there. A connection of such a run counts
+    /// (its period, day and handshake) once a statistics reading shows it on that carrier, and only
+    /// speed tests made while it is there are kept. nil: every connection counts when it comes up.
+    let carrierOnly: String?
     private(set) var arm: ComparisonArm
     /// When the current arm began; nil before the first connection.
     private(set) var armSince: Date?
@@ -104,11 +112,23 @@ struct ComparisonRun: Equatable, Sendable {
         var connectedAt: Date?
         /// The highest switch count the statistics showed for this connection.
         var switches: Int64 = 0
+        /// The day token of when it came up, until it counts (`carrierOnly`).
+        var day: String?
+        /// Its period, day and handshake were counted.
+        var counted = false
+        /// The carrier the latest statistics reading showed.
+        var carrier: String?
+    }
+
+    static func carrierOnly(_ feature: ExperimentalFeature) -> String? {
+        feature.requires.contains("https3") ? "https3" : nil
     }
 
     init(feature: ExperimentalFeature) {
         featureID = feature.id
         featureTitle = feature.title
+        alternatives = feature.alternatives
+        carrierOnly = Self.carrierOnly(feature)
         arm = .a
         tallies = [.a: ComparisonTally(), .b: ComparisonTally()]
     }
@@ -120,6 +140,8 @@ struct ComparisonRun: Equatable, Sendable {
         guard record.v == ComparisonRecord.version, record.feature == feature.id else { return nil }
         featureID = feature.id
         featureTitle = feature.title
+        alternatives = feature.alternatives
+        carrierOnly = Self.carrierOnly(feature)
         arm = record.armB ? .b : .a
         armSince = now
         armCounted = record.armCounted
@@ -169,18 +191,36 @@ struct ComparisonRun: Equatable, Sendable {
         return change > now ? change : nil
     }
 
-    /// The tracked connection came up on `day`.
+    /// The tracked connection came up on `day`. It counts now, or for a `carrierOnly` run once a
+    /// reading shows it on that carrier (`observe(carrier:)`).
     mutating func connected(at now: Date, day: String) {
         guard var current = pending, current.connectedAt == nil else { return }
         current.connectedAt = now
+        current.day = day
+        pending = current
+        if carrierOnly == nil { countPending() }
+    }
+
+    /// Counts the tracked connection's period, day and handshake, once.
+    private mutating func countPending() {
+        guard var current = pending, let connectedAt = current.connectedAt, !current.counted else { return }
+        current.counted = true
         if current.arm == arm && !armCounted {
             armCounted = true
             tallies[arm, default: ComparisonTally()].periods += 1
         }
-        tallies[current.arm, default: ComparisonTally()].count(day: day)
+        if let day = current.day { tallies[current.arm, default: ComparisonTally()].count(day: day) }
         tallies[current.arm, default: ComparisonTally()]
-            .append(handshake: Int((now.timeIntervalSince(current.startedAt) * 1000).rounded()))
+            .append(handshake: Int((connectedAt.timeIntervalSince(current.startedAt) * 1000).rounded()))
+        current.day = nil
         pending = current
+    }
+
+    /// Whether the tracked connection's speed tests and switches count: it counted, and for a
+    /// `carrierOnly` run the latest reading shows it on that carrier.
+    var pendingCounts: Bool {
+        guard let current = pending, current.counted else { return false }
+        return carrierOnly == nil || current.carrier == carrierOnly
     }
 
     /// A statistics snapshot of the tracked connection: its carrier switch count so far.
@@ -190,9 +230,18 @@ struct ComparisonRun: Equatable, Sendable {
         pending = current
     }
 
+    /// A statistics snapshot of the tracked connection: the carrier it runs on now (nil while no
+    /// engine runs).
+    mutating func observe(carrier: String?) {
+        guard var current = pending, current.connectedAt != nil else { return }
+        current.carrier = carrier
+        pending = current
+        if let carrierOnly, carrier == carrierOnly { countPending() }
+    }
+
     /// A relay-segment speed test finished during the tracked connection.
     mutating func observe(relayMbps: Double) {
-        guard let current = pending, current.connectedAt != nil else { return }
+        guard let current = pending, pendingCounts else { return }
         tallies[current.arm, default: ComparisonTally()].append(relayMbps: relayMbps)
     }
 
@@ -208,6 +257,11 @@ struct ComparisonRun: Equatable, Sendable {
             } else {
                 tallies[current.arm, default: ComparisonTally()].failures += 1
             }
+            return
+        }
+        if !current.counted {
+            // Up, but never seen on the carrier the run compares on: not part of the comparison.
+            tallies[current.arm, default: ComparisonTally()].connections -= 1
             return
         }
         tallies[current.arm, default: ComparisonTally()].tcpSwitches += current.switches
@@ -267,8 +321,9 @@ struct ComparisonRun: Equatable, Sendable {
             "功能：\(featureTitle)（\(featureID)）",
             "应用：\(appVersion)",
             "状态：" + (remainingText ?? "已完成"),
-            "项目\tA 现状\tB 开启",
         ]
+        if carrierOnly == "https3" { lines.append("只计入在 HTTP/3 通道上的连接") }
+        lines.append("项目\tA 现状\tB 开启")
         lines += rows.map { "\($0.title)\t\($0.a)\t\($0.b)" }
         return lines.joined(separator: "\n")
     }

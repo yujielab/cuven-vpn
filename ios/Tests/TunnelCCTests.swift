@@ -1,0 +1,262 @@
+import XCTest
+@testable import Cuven
+
+/// DESIGN17 E7, A7d and A5 in the app: the 隧道拥塞控制 picker and the TCP 分段适配 row of 实验性功能
+/// (exclusions with their locked text, one choice at a time, the engine mode), 对比测试 counting a
+/// picker's arms only on HTTP/3, and 监控's 拥塞控制 line.
+@MainActor
+final class TunnelCCTests: XCTestCase {
+    typealias C = ExperimentalCatalog.Configuration
+
+    /// The rows as core/mobile/experimental_tunnelcc.go and experimental_segmentfit.go write them.
+    private static let catalogue = ExperimentalCatalog.decode("""
+    [{"id":"tunnel-cc","title":"隧道拥塞控制","detail":"HTTP/3 通道外层的拥塞控制算法","info":"只用于 HTTP/3 通道。",\
+    "memory":"内存。","section":"连接","requires":["cuven","https3"],"relayBit":-1,"failsClosed":false,\
+    "comparable":true,"profile":false,"excludes":["high"],"locked":"高安全模式下不可用：始终使用默认的 NewReno。",\
+    "choices":[{"id":"","title":"NewReno（默认）"},{"id":"tunnel-cc-breaker","title":"断路器（实验性）"},\
+    {"id":"tunnel-cc-bbr3","title":"BBRv3（实验性）"},{"id":"tunnel-cc-auto","title":"自动（实验性）"}]},\
+    {"id":"segment-fit","title":"TCP 分段适配","detail":"一行","info":"说明。","memory":"内存。","section":"连接",\
+    "requires":["cuven","https3"],"relayBit":-1,"failsClosed":false,"comparable":true,"profile":false,\
+    "excludes":["high","smart"],"locked":"高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。",\
+    "choices":null},\
+    {"id":"hop","title":"端点跳跃","detail":"一行","info":"说明。","memory":"内存。","section":"连接",\
+    "requires":[],"relayBit":7,"failsClosed":false,"comparable":true,"profile":false}]
+    """)
+
+    private var picker: ExperimentalFeature { Self.catalogue[0] }
+    private var segmentFit: ExperimentalFeature { Self.catalogue[1] }
+
+    // MARK: Catalogue
+
+    func testDecodesPickersExclusionsAndOlderRows() {
+        XCTAssertEqual(Self.catalogue.count, 3)
+        XCTAssertTrue(picker.isPicker)
+        XCTAssertEqual(picker.choices?.map(\.title), ["NewReno（默认）", "断路器（实验性）", "BBRv3（实验性）", "自动（实验性）"])
+        XCTAssertEqual(picker.choiceIDs, ExperimentalStart.tunnelCCChoices, "the engine's modes in the picker's order")
+        XCTAssertFalse(segmentFit.isPicker)
+        let hop = Self.catalogue[2]
+        XCTAssertNil(hop.excludes, "a row from an older core has no exclusions")
+        XCTAssertNil(hop.choices)
+    }
+
+    func testExclusionsLockTheRowWithItsOwnText() {
+        let standard = C(transport: .cuvenWG, smartMode: false, https3: true)
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(picker, in: standard))
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(segmentFit, in: standard))
+        let high = C(transport: .cuvenWG, smartMode: false, https3: true, highSecurity: true)
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(picker, in: high), "高安全模式下不可用：始终使用默认的 NewReno。")
+        let smart = C(transport: .cuvenWG, smartMode: true)
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(picker, in: smart), "智能模式 runs HTTP/3")
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(segmentFit, in: smart),
+                       "高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。")
+        // The mode is named first: no other change would make it available.
+        let highUDP = C(transport: .cuvenWG, smartMode: false, https3: false, highSecurity: true)
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(segmentFit, in: highUDP),
+                       "高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。")
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(picker, in: C(transport: .cuvenWG, smartMode: false)),
+                       "需要 HTTPS/3 通道。")
+    }
+
+    func testOneChoiceAtATime() {
+        XCTAssertNil(ExperimentalCatalog.choice(picker, in: []))
+        XCTAssertEqual(ExperimentalCatalog.choice(picker, in: ["hop", "tunnel-cc-bbr3"]), "tunnel-cc-bbr3")
+        XCTAssertNil(ExperimentalCatalog.choice(picker, in: ["tunnel-cc-bbr3", "tunnel-cc-auto"]),
+                     "two saved choices are today's behaviour, as in the core")
+        XCTAssertEqual(ExperimentalCatalog.choosing("tunnel-cc-auto", of: picker, in: ["hop", "tunnel-cc-bbr3"]),
+                       ["hop", "tunnel-cc-auto"])
+        XCTAssertEqual(ExperimentalCatalog.choosing("", of: picker, in: ["hop", "tunnel-cc-bbr3", "tunnel-cc-auto"]),
+                       ["hop"], "NewReno saves no id")
+        XCTAssertEqual(ExperimentalCatalog.choosing("withdrawn", of: picker, in: ["tunnel-cc-bbr3"]), [])
+        let standard = C(transport: .cuvenWG, smartMode: false, https3: true)
+        XCTAssertEqual(ExperimentalCatalog.onCount(Self.catalogue, experiments: ["tunnel-cc-bbr3"], shaping: false,
+                                                   in: standard), 1)
+        XCTAssertEqual(ExperimentalCatalog.onCount(Self.catalogue, experiments: ["tunnel-cc-bbr3"], shaping: false,
+                                                   in: C(transport: .cuvenWG, smartMode: false, https3: true,
+                                                         highSecurity: true)), 0)
+        XCTAssertEqual(VPNProfile.experimentIDs(ExperimentalStart.tunnelCCChoices), ExperimentalStart.tunnelCCChoices.sorted(),
+                       "the choice ids are tokens a profile keeps")
+    }
+
+    func testEngineMode() {
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: ""), 0)
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: "ack-thinning"), 0)
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: "tunnel-cc-breaker"), 1)
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: "ack-thinning,tunnel-cc-bbr3"), 2)
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: "tunnel-cc-auto,segment-fit"), 3)
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: "tunnel-cc-bbr3,tunnel-cc-auto"), 0, "never two")
+        XCTAssertEqual(ExperimentalStart.tunnelCCMode(on: "tunnel-cc"), 0)
+    }
+
+    func testComparisonOffersEachChoiceFromNewRenoOnly() {
+        let standard = C(transport: .cuvenWG, smartMode: false, https3: true)
+        let offered = ExperimentalCatalog.comparable(Self.catalogue, saved: standard, savedOn: [])
+        XCTAssertEqual(offered.map(\.id), ["tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto", "segment-fit", "hop"])
+        XCTAssertEqual(offered[1].title, "隧道拥塞控制：BBRv3（实验性）")
+        XCTAssertEqual(offered[1].alternatives, ExperimentalStart.tunnelCCChoices)
+        XCTAssertEqual(ExperimentalCatalog.comparable(Self.catalogue, saved: standard, savedOn: ["tunnel-cc-auto"]).map(\.id),
+                       ["segment-fit", "hop"], "arm A must be today's behaviour: no choice of the picker saved")
+        XCTAssertEqual(ExperimentalCatalog.comparable(Self.catalogue, saved: C(transport: .cuvenWG, smartMode: true),
+                                                      savedOn: []).map(\.id),
+                       ["tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto", "hop"], "TCP 分段适配 is 标准 only")
+    }
+
+    // MARK: 对比测试 on HTTP/3 only (A7d)
+
+    private let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    private var bbr3: ExperimentalFeature {
+        ExperimentalCatalog.candidates(Self.catalogue).first { $0.id == "tunnel-cc-bbr3" }!
+    }
+
+    func testAPickerRunCountsOnlyOnHTTP3() {
+        var run = ComparisonRun(feature: bbr3)
+        XCTAssertEqual(run.carrierOnly, "https3")
+        XCTAssertNil(ComparisonRun(feature: Self.catalogue[2]).carrierOnly)
+
+        // Up on the TCP carrier: nothing counts, and the connection leaves the table.
+        XCTAssertEqual(run.start(at: t0), .a)
+        run.connected(at: t0 + 1, day: "d1")
+        run.observe(carrier: "tcp")
+        run.observe(relayMbps: 40)
+        XCTAssertEqual(run.tally(.a).periods, 0)
+        XCTAssertEqual(run.tally(.a).dayCount, 0)
+        XCTAssertEqual(run.tally(.a).relayMbps, [])
+        run.end(at: t0 + 2, requestedByApp: false)
+        XCTAssertEqual(run.tally(.a).connections, 0)
+        XCTAssertEqual(run.tally(.a).drops, 0)
+
+        // Up, then seen on HTTP/3: the period, the day and the handshake of when it came up count.
+        _ = run.start(at: t0 + 10)
+        run.connected(at: t0 + 12, day: "d1")
+        XCTAssertEqual(run.tally(.a).periods, 0, "not before a reading shows the carrier")
+        run.observe(carrier: "https3")
+        XCTAssertEqual(run.tally(.a).periods, 1)
+        XCTAssertEqual(run.tally(.a).dayCount, 1)
+        XCTAssertEqual(run.tally(.a).handshakeMillis, [2000])
+        run.observe(carrier: "https3")
+        XCTAssertEqual(run.tally(.a).periods, 1, "once")
+        run.observe(relayMbps: 50)
+        // A speed test after the carrier fell back to TCP is not kept.
+        run.observe(carrier: "tcp")
+        run.observe(relayMbps: 5)
+        XCTAssertEqual(run.tally(.a).relayMbps, [50])
+        run.end(at: t0 + 20, requestedByApp: false)
+        XCTAssertEqual(run.tally(.a).connections, 1)
+        XCTAssertEqual(run.tally(.a).drops, 1)
+
+        // A failure never came up, on any carrier: it still counts against its arm.
+        _ = run.start(at: t0 + 30)
+        run.end(at: t0 + 31, requestedByApp: false)
+        XCTAssertEqual(run.tally(.a).failures, 1)
+        XCTAssertTrue(run.report(appVersion: "1").contains("只计入在 HTTP/3 通道上的连接"))
+    }
+
+    func testAnArmChangesOnlyAfterAnHTTP3Connection() {
+        var run = ComparisonRun(feature: bbr3)
+        _ = run.start(at: t0)
+        run.connected(at: t0 + 1, day: "d1")
+        run.observe(carrier: "tcp")
+        run.end(at: t0 + 2, requestedByApp: true)
+        XCTAssertEqual(run.start(at: t0 + ComparisonRun.minimumArmInterval + 5), .a,
+                       "arm A never ran on HTTP/3, so it has not had its period")
+    }
+
+    func testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest() async throws {
+        var clock = t0
+        let recorder = ComparisonRecorder(dayKeys: MemoryDayKeys())
+        recorder.now = { clock }
+        var carrier: String? = "https3"
+        var reads = 0
+        recorder.statsRequest = {
+            reads += 1
+            return Self.snapshot(carrier: carrier)
+        }
+        let saved = try VPNProfile(host: "203.0.113.1")
+        recorder.begin(bbr3, saved: saved)
+        XCTAssertEqual(recorder.experimentsForAppStart(saved: saved), "")
+        recorder.connected(since: clock)
+        try await waitUntil { recorder.run?.tally(.a).periods == 1 }
+        XCTAssertEqual(reads, 1)
+
+        carrier = "tcp"
+        recorder.observe(relayMbps: 30)
+        try await waitUntil { reads == 2 }
+        await Task.yield()
+        XCTAssertEqual(recorder.run?.tally(.a).relayMbps, [], "taken on TCP")
+        carrier = "https3"
+        recorder.observe(relayMbps: 60)
+        try await waitUntil { recorder.run?.tally(.a).relayMbps == [60] }
+
+        // A saved choice of the same picker means arm A is not NewReno: the run pauses.
+        recorder.ended(requestedByApp: true)
+        clock += 1
+        XCTAssertNil(recorder.experimentsForAppStart(saved: try VPNProfile(host: "203.0.113.1",
+                                                                         experiments: ["tunnel-cc-auto"])))
+        XCTAssertTrue(recorder.paused)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() {
+            await Task.yield()
+        }
+        XCTAssertTrue(condition())
+    }
+
+    private static func snapshot(carrier: String?, mode: Int64 = 0, live: CoreStatsValues? = nil) -> TunnelStatsSnapshot {
+        let facts = TunnelStatsFacts(
+            session: UUID(uuidString: "5E0F2C9A-6A0B-4C1E-9D1B-2C3D4E5F6A7B")!,
+            phase: .connected, phaseSeconds: 1, connectedSeconds: 1, transport: .cuvenWG,
+            reconnects: 0, transportSwitches: 0, alwaysOn: false, includeAllNetworks: true,
+            systemServices: false, blockLAN: true, strictInbound: false, dnsPath: .osDoH,
+            requirePostQuantum: false, ipv4Tunneled: true, ipv6Tunneled: false, tunnelCC: mode
+        )
+        var values = live ?? CoreStatsValues()
+        values.carrier = carrier ?? ""
+        return TunnelStatsSnapshot.make(facts: facts, retired: CoreTotals(), live: values, uptimeMillis: 1)
+    }
+
+    // MARK: 监控's 拥塞控制 line
+
+    func testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice() throws {
+        XCTAssertNil(Self.snapshot(carrier: "https3").tunnelCC, "NewReno: nothing to show")
+        var live = CoreStatsValues()
+        live.tunnelCCUpload = "bbr3"
+        live.tunnelCCDownload = "none"
+        live.tunnelCCSwitches = 2
+        live.ccFallbacks = 0
+        let cc = try XCTUnwrap(Self.snapshot(carrier: "https3", mode: 3, live: live).tunnelCC)
+        XCTAssertEqual(cc, TunnelStatsSnapshot.TunnelCC(mode: 3, live: live))
+        XCTAssertEqual(cc.upload, "bbr3")
+        XCTAssertEqual(cc.download, "none")
+        XCTAssertEqual(TunnelCCLine.value(cc, carrier: "https3"), "上传 BBRv3 · 下载 服务器未启用")
+        XCTAssertEqual(TunnelCCLine.footnote(cc), "已选自动 · 切换 2 次 · 回退 0 次")
+        XCTAssertEqual(TunnelCCLine.value(cc, carrier: "tcp"), "仅用于 HTTP/3 通道")
+
+        // Values the app does not know are not shown; -1 is unknown.
+        var odd = CoreStatsValues()
+        odd.tunnelCCUpload = "cubic"
+        odd.tunnelCCDownload = ""
+        let unknown = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: odd))
+        XCTAssertNil(unknown.upload)
+        XCTAssertNil(unknown.download)
+        XCTAssertNil(unknown.switches)
+        XCTAssertEqual(TunnelCCLine.value(unknown, carrier: "https3"), "上传 — · 下载 服务器默认")
+        XCTAssertEqual(TunnelCCLine.footnote(unknown), "已选BBRv3")
+        var granted = CoreStatsValues()
+        granted.tunnelCCUpload = "breaker"
+        granted.tunnelCCDownload = "breaker"
+        granted.ccFallbacks = 1
+        let breaker = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 1, live: granted))
+        XCTAssertEqual(TunnelCCLine.value(breaker, carrier: "https3"), "上传 断路器 · 下载 断路器")
+        XCTAssertEqual(TunnelCCLine.footnote(breaker), "已选断路器 · 回退 1 次")
+        XCTAssertNil(TunnelStatsSnapshot.TunnelCC(mode: 4, live: granted), "an unknown mode shows nothing")
+
+        // An extension that predates the field: the snapshot still decodes.
+        var older = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Self.snapshot(carrier: "https3")))
+            as! [String: Any]
+        older.removeValue(forKey: "tunnelCC")
+        let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.self,
+                                               from: JSONSerialization.data(withJSONObject: older))
+        XCTAssertNil(decoded.tunnelCC)
+    }
+}
