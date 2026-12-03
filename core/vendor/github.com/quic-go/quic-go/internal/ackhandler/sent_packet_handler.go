@@ -1221,7 +1221,7 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 	}
 	// Only send ACKs if we're congestion limited.
 	inFlight := h.bytesInFlight
-	if !h.useBBR { // Cuven: patch 15, see bypassInFlight
+	if h.windowExcludesBypass() { // Cuven: patch 15, see bypassInFlight
 		inFlight -= h.bypassInFlight
 	}
 	if !h.congestion.CanSend(inFlight) {
@@ -1461,7 +1461,17 @@ func (h *sentPacketHandler) reportCongestionEvent(priorInFlight protocol.ByteCou
 // Cuven: patch 19, see SentPacketHandler.SetCongestionControl.
 func (h *sentPacketHandler) SetCongestionControl(c qcc.Controller, now monotime.Time) {
 	cs := newControllerSender(c, h.rttStats, h.connStats, h.maxDatagramSize)
+	cs.qlogger = h.qlogger
 	cs.start(now, h.bytesInFlight)
 	h.congestion = cs
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
+}
+
+// Cuven: patches 15 and 19. windowExcludesBypass reports whether the sender in effect leaves the bypass out of its
+// window: NewReno yes, BBR no, an installed controller as it says (congestion.BypassExcluding).
+func (h *sentPacketHandler) windowExcludesBypass() bool {
+	if cs, ok := h.congestion.(*controllerSender); ok {
+		return cs.windowExcludesBypass()
+	}
+	return !h.useBBR
 }

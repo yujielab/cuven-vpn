@@ -3513,7 +3513,9 @@ type ccRequest struct {
 // handshake is confirmed, and again at most once per CongestionControlInterval. c takes over the connection's RTT
 // statistics and bytes in flight (congestion.State), and starts again after a path migration. NewReno and BBRv1 are
 // in package congestion. A controller that panics or reports an invalid window or pacing rate is replaced by NewReno
-// (ConnectionStats.CCFallbacks).
+// (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
+// (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
+// another callback): it waits for the run loop.
 func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 	if ctrl == nil {
 		return errors.New("quic: nil congestion controller")

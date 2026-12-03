@@ -60,7 +60,9 @@ type State struct {
 // before Start may be acknowledged or lost afterwards.
 //
 // A Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a positive finite number, is
-// replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks).
+// replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks). Pacing rates below 1 byte per
+// second count as 1. A wrapper around a Controller must forward the optional interfaces (SelfPacing,
+// BypassExcluding) it should keep.
 type Controller interface {
 	Start(State)
 	OnPacketSent(SentPacket)
@@ -83,6 +85,15 @@ type Controller interface {
 	CanSend(inFlight int) bool
 	// PacingRate is the rate packets are paced at, in bytes per second.
 	PacingRate() float64
+}
+
+// BypassExcluding is a Controller whose window leaves out patch 15's bypass packets: the connection then admits
+// other packets on the bytes in flight minus the bypass's, so the bypass never holds stream and control frames
+// behind it. Fit for a loss-based controller (NewReno: 「断路器」). A controller that does not implement it, or
+// reports false, counts the bypass in its window, as a controller whose bandwidth samples include the bypass must
+// (BBR): otherwise the bypass is sent on top of a window sized for the whole path.
+type BypassExcluding interface {
+	ExcludesBypass() bool
 }
 
 // SelfPacing is a Controller that paces itself. Otherwise the connection paces at PacingRate with quic-go's token

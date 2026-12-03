@@ -8,22 +8,29 @@ import (
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/utils"
+	"github.com/quic-go/quic-go/qlogwriter"
 )
 
 // Cuven: patch 19. controllerSender runs a public congestion.Controller as the ack handler's sender. Every call is
 // guarded: a Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a positive finite number,
 // is replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks).
 type controllerSender struct {
-	c         congestion.Controller
-	selfPaced congestion.SelfPacing // c, when it paces itself
-	pacer     *icc.RatePacer        // otherwise
+	c              congestion.Controller
+	selfPaced      congestion.SelfPacing // c, when it paces itself
+	pacer          *icc.RatePacer        // otherwise
+	excludesBypass bool                  // c leaves patch 15's bypass out of its window (congestion.BypassExcluding)
 
 	rttStats        *utils.RTTStats
 	connStats       *utils.ConnectionStats
 	maxDatagramSize protocol.ByteCount
 
 	fallback icc.SendAlgorithm // NewReno, once c failed
+	qlogger  qlogwriter.Recorder
 }
+
+// windowExcludesBypass reports whether the window in effect leaves patch 15's bypass out: the controller's choice,
+// and NewReno's (yes) after a fallback.
+func (s *controllerSender) windowExcludesBypass() bool { return s.fallback != nil || s.excludesBypass }
 
 var _ icc.SendAlgorithmEx = &controllerSender{}
 
@@ -31,6 +38,9 @@ func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, conn
 	maxDatagramSize protocol.ByteCount) *controllerSender {
 	s := &controllerSender{c: c, rttStats: rttStats, connStats: connStats, maxDatagramSize: maxDatagramSize}
 	s.selfPaced, _ = c.(congestion.SelfPacing)
+	if b, ok := c.(congestion.BypassExcluding); ok {
+		s.excludesBypass = b.ExcludesBypass()
+	}
 	if s.selfPaced == nil {
 		s.pacer = icc.NewRatePacer(maxDatagramSize)
 	}
@@ -40,7 +50,7 @@ func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, conn
 // start (re)starts the controller: on installation and after a path migration.
 func (s *controllerSender) start(now monotime.Time, bytesInFlight protocol.ByteCount) {
 	if s.fallback != nil {
-		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, nil)
+		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, s.qlogger)
 		return
 	}
 	if s.pacer != nil {
@@ -69,7 +79,7 @@ func (s *controllerSender) call(f func()) {
 		return s.c.Window() > 0 && rate > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0)
 	}()
 	if !ok {
-		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, nil)
+		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, s.qlogger)
 		s.connStats.CCFallbacks.Add(1)
 	}
 }

@@ -592,7 +592,17 @@ func TestHTTPS3MaxDatagramPayload(t *testing.T) {
 	}
 	carrier := conn.(*https3Carrier)
 	defer carrier.Close()
-	if n := carrier.maxDatagramPayload(); n < 1000 || n > cuventransport.MaxDatagramSize+64 {
-		t.Fatalf("maxDatagramPayload %d", n)
+	n := carrier.maxDatagramPayload()
+	if raw := carrier.conn.MaxDatagramPayload(); n < 1000 || n != raw-carrier.writer.prefix {
+		t.Fatalf("maxDatagramPayload %d (the connection's %d, prefix %d)", n, raw, carrier.writer.prefix)
+	}
+	// One envelope of that size goes as one DATAGRAM: the writer learns no
+	// smaller limit (one more byte would teach it one).
+	before := carrier.writer.maxEnvelope(time.Now())
+	if err := cuventransport.SendConnectUDP(carrier.writer, make([]byte, n)); err != nil {
+		t.Fatal(err)
+	}
+	if after := carrier.writer.maxEnvelope(time.Now()); after != before {
+		t.Fatalf("an envelope of maxDatagramPayload bytes did not fit a DATAGRAM (limit %d → %d)", before, after)
 	}
 }

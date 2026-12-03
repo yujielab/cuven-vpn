@@ -89,6 +89,9 @@ func (b *builtin) Window() int               { return int(b.s.GetCongestionWindo
 func (b *builtin) CanSend(inFlight int) bool { return b.s.CanSend(protocol.ByteCount(inFlight)) }
 func (b *builtin) PacingRate() float64       { return b.s.PacingRateBytes() }
 
+// ExcludesBypass: NewReno leaves patch 15's bypass out of its window; BBR's samples include it.
+func (b *builtin) ExcludesBypass() bool { return !b.bbr }
+
 // The built-in senders pace themselves.
 func (b *builtin) TimeUntilSend() time.Time { return b.s.TimeUntilSend().ToTime() }
 func (b *builtin) HasPacingBudget(now time.Time) bool {

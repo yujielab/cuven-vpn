@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 // ccOp is one step of a recorded trace: send n packets, receive an ACK of
 // [lo, hi] (with an ECN CE increase), or let the loss detection timer fire.
 type ccOp struct {
-	kind   int // 0 send, 1 ack, 2 timeout
+	kind   int // 0 send, 1 ack, 2 timeout, 3 a late ACK of an earlier gap (spurious loss)
 	n      int
 	lo, hi protocol.PacketNumber
 	ecnCE  bool
@@ -34,6 +35,7 @@ func recordTrace(seed uint64, steps int) []ccOp {
 	rng := rand.New(rand.NewPCG(seed, seed))
 	var ops []ccOp
 	next, acked := protocol.PacketNumber(1), protocol.PacketNumber(0)
+	var gaps []protocol.PacketNumber
 	rising := seed%2 == 0 // the RTT grows step by step (a filling queue): hybrid slow start exits
 	for step := range steps {
 		switch r := rng.IntN(10); {
@@ -49,6 +51,9 @@ func recordTrace(seed uint64, steps int) []ccOp {
 			if rising {
 				lo = acked + 1 // no loss: slow start ends by the RTT only
 			}
+			for g := acked + 1; g < lo; g++ {
+				gaps = append(gaps, g)
+			}
 			hi := lo + protocol.PacketNumber(rng.IntN(16))
 			if hi >= next {
 				hi = next - 1
@@ -62,6 +67,9 @@ func recordTrace(seed uint64, steps int) []ccOp {
 			}
 			ops = append(ops, ccOp{kind: 1, lo: lo, hi: hi, ecnCE: rng.IntN(12) == 0, wait: wait})
 			acked = hi
+		case r == 9 && len(gaps) > 0 && rng.IntN(2) == 0:
+			g := gaps[rng.IntN(len(gaps))]
+			ops = append(ops, ccOp{kind: 3, lo: g, hi: acked, wait: time.Millisecond})
 		default:
 			ops = append(ops, ccOp{kind: 2})
 		}
@@ -118,6 +126,17 @@ func replay(t *testing.T, r ccRun, t0 monotime.Time, ops []ccOp, check func(step
 			now = now.Add(op.wait)
 			r.ecn.ce = op.ecnCE
 			ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: op.lo, Largest: op.hi}}}
+			if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, now); err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+		case 3:
+			// The largest acknowledged again, and a packet below it that an
+			// earlier ACK skipped (declared lost by now, or not).
+			now = now.Add(op.wait)
+			ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: op.hi, Largest: op.hi}, {Smallest: op.lo, Largest: op.lo}}}
+			if op.lo >= op.hi {
+				break
+			}
 			if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, now); err != nil {
 				t.Fatalf("step %d: %v", i, err)
 			}
@@ -211,6 +230,9 @@ func (b *badController) PacingRate() float64 {
 	if b.armed && b.how == "NaN rate" {
 		return math.NaN()
 	}
+	if b.armed && b.how == "Inf rate" {
+		return math.Inf(1)
+	}
 	return b.Controller.PacingRate()
 }
 
@@ -218,7 +240,7 @@ func (b *badController) PacingRate() float64 {
 // NaN pacing rate is replaced by NewReno, and CCFallbacks counts it; the
 // connection keeps sending.
 func TestControllerGuard(t *testing.T) {
-	for _, how := range []string{"panic", "zero window", "NaN rate"} {
+	for _, how := range []string{"panic", "zero window", "NaN rate", "Inf rate"} {
 		r := newCCRun(false)
 		t0 := monotime.Now()
 		r.h.DropPackets(protocol.EncryptionInitial, t0)
@@ -314,28 +336,100 @@ func TestControllerForwardsEveryCall(t *testing.T) {
 	randInt31n := bbr.RandInt31n
 	bbr.RandInt31n = func(n int32) int32 { return 3 % n }
 	t.Cleanup(func() { bbr.RandInt31n = randInt31n })
-	for seed := uint64(1); seed <= 10; seed++ {
-		ops := recordTrace(seed, 300)
-		t0 := monotime.Now()
-		direct, viaController := newCCRun(true), newCCRun(true)
-		for _, r := range []ccRun{direct, viaController} {
-			r.h.DropPackets(protocol.EncryptionInitial, t0)
-			r.h.DropPackets(protocol.EncryptionHandshake, t0)
-		}
-		var directLog, controllerLog []string
-		s := bbr.NewBbrSender(fixedClock(t0), 1252, bbr.ProfileStandard)
-		s.SetRTTStatsProvider(direct.h.rttStats)
-		direct.h.congestion = spySender{SendAlgorithmEx: s, log: &directLog}
-		viaController.h.SetCongestionControl(spyController{Controller: qcc.BBRv1(), log: &controllerLog}, t0)
-		replay(t, direct, t0, ops, func(int, monotime.Time) {})
-		replay(t, viaController, t0, ops, func(int, monotime.Time) {})
-		if len(directLog) == 0 || !slices.Equal(directLog, controllerLog) {
-			for i := range min(len(directLog), len(controllerLog)) {
-				if directLog[i] != controllerLog[i] {
-					t.Fatalf("seed %d, call %d: direct %q, through the Controller %q", seed, i, directLog[i], controllerLog[i])
+	spurious := 0
+	for _, useBBR := range []bool{false, true} {
+		for seed := uint64(1); seed <= 10; seed++ {
+			ops := recordTrace(seed, 300)
+			t0 := monotime.Now()
+			direct, viaController := newCCRun(useBBR), newCCRun(useBBR)
+			for _, r := range []ccRun{direct, viaController} {
+				r.h.DropPackets(protocol.EncryptionInitial, t0)
+				r.h.DropPackets(protocol.EncryptionHandshake, t0)
+			}
+			var directLog, controllerLog []string
+			if useBBR {
+				s := bbr.NewBbrSender(fixedClock(t0), 1252, bbr.ProfileStandard)
+				s.SetRTTStatsProvider(direct.h.rttStats)
+				direct.h.congestion = spySender{SendAlgorithmEx: s, log: &directLog}
+				viaController.h.SetCongestionControl(spyController{Controller: qcc.BBRv1(), log: &controllerLog}, t0)
+			} else {
+				// NewReno is no SendAlgorithmEx: the spy gives it the in-flight call's values.
+				direct.h.congestion = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(direct.h.rttStats, 1252, nil)}, log: &directLog}
+				viaController.h.SetCongestionControl(spyController{Controller: qcc.NewReno(), log: &controllerLog}, t0)
+			}
+			replay(t, direct, t0, ops, func(int, monotime.Time) {})
+			replay(t, viaController, t0, ops, func(int, monotime.Time) {})
+			if len(directLog) == 0 || !slices.Equal(directLog, controllerLog) {
+				for i := range min(len(directLog), len(controllerLog)) {
+					if directLog[i] != controllerLog[i] {
+						t.Fatalf("seed %d, call %d: direct %q, through the Controller %q", seed, i, directLog[i], controllerLog[i])
+					}
+				}
+				t.Fatalf("seed %d: %d calls direct, %d through the Controller", seed, len(directLog), len(controllerLog))
+			}
+			for _, l := range directLog {
+				if strings.HasPrefix(l, "spurious") {
+					spurious++
 				}
 			}
-			t.Fatalf("seed %d: %d calls direct, %d through the Controller", seed, len(directLog), len(controllerLog))
+		}
+	}
+	if spurious == 0 {
+		t.Fatal("no trace had a spurious loss")
+	}
+}
+
+// renoEx gives NewReno the SendAlgorithmEx calls the ack handler makes on
+// an Ex sender, as the adapter does.
+type renoEx struct{ icc.SendAlgorithm }
+
+func (r renoEx) OnPacketSentInFlight(t monotime.Time, _ protocol.ByteCount, pn protocol.PacketNumber, size protocol.ByteCount, ae bool) {
+	r.OnPacketSent(t, pn, size, ae)
+}
+func (renoEx) OnCongestionEventEx(protocol.ByteCount, monotime.Time, []icc.AckedPacketInfo, []icc.LostPacketInfo) {
+}
+func (renoEx) SetRTTStatsProvider(icc.RTTStatsProvider) {}
+
+type panicStart struct{ qcc.Controller }
+
+func (panicStart) Start(qcc.State) { panic("start") }
+
+// A controller whose Start panics falls back at once.
+func TestControllerGuardStart(t *testing.T) {
+	r := newCCRun(false)
+	t0 := monotime.Now()
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	r.h.SetCongestionControl(panicStart{qcc.NewReno()}, t0)
+	if r.h.connStats.CCFallbacks.Load() != 1 || r.h.congestion.GetCongestionWindow() <= 0 {
+		t.Fatalf("%d fallbacks", r.h.connStats.CCFallbacks.Load())
+	}
+}
+
+// rateController is a fixed-window Controller paced by the connection at a
+// given rate.
+type rateController struct {
+	qcc.Controller
+	rate float64
+}
+
+func (c rateController) PacingRate() float64 { return c.rate }
+
+// Rates below 1 byte per second and huge ones pace (clamped) without a
+// spurious fallback.
+func TestControllerRateClamp(t *testing.T) {
+	for _, rate := range []float64{0.5, 1, 1e19, math.MaxFloat64} {
+		r := newCCRun(false)
+		t0 := monotime.Now()
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		r.h.SetCongestionControl(rateController{qcc.NewReno(), rate}, t0)
+		replay(t, r, t0, recordTrace(3, 50), func(_ int, now monotime.Time) {
+			r.h.SendMode(now)
+			r.h.congestion.TimeUntilSend()
+		})
+		if n := r.h.connStats.CCFallbacks.Load(); n != 0 {
+			t.Fatalf("rate %g: %d fallbacks", rate, n)
 		}
 	}
 }

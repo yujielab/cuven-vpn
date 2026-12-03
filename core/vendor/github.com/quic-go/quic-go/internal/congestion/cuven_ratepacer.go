@@ -1,6 +1,8 @@
 package congestion
 
 import (
+	"math"
+
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 )
@@ -13,7 +15,11 @@ func NewRatePacer(maxDatagramSize protocol.ByteCount) *RatePacer {
 	return &RatePacer{p: newPacer(maxDatagramSize)}
 }
 
-func rateOf(bytesPerSec float64) bandwidth { return bandwidth(bytesPerSec) * bytesPerSecond }
+// rateOf converts a rate in bytes per second, clamped to [1, the largest the bandwidth type holds].
+func rateOf(bytesPerSec float64) bandwidth {
+	const maxBytes = float64(math.MaxUint64 / uint64(bytesPerSecond) / 2)
+	return bandwidth(min(max(bytesPerSec, 1), maxBytes)) * bytesPerSecond
+}
 
 func (r *RatePacer) SentPacket(t monotime.Time, size protocol.ByteCount, rate float64) {
 	r.p.SentPacket(t, size, rateOf(rate))

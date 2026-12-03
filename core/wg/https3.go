@@ -475,10 +475,13 @@ type bypassWriter struct{ *datagramLimiter }
 
 func (w bypassWriter) SendDatagram(data []byte) error { return w.send(data, true) }
 
-// maxDatagramPayload is the largest DATAGRAM payload the connection can send
-// now (quic-go patch 20, D17-E2), for A5's segment fitting and the capsule
-// decision; 0 when the relay does not accept datagrams.
-func (s *https3Carrier) maxDatagramPayload() int { return s.conn.MaxDatagramPayload() }
+// maxDatagramPayload is the largest envelope one DATAGRAM can carry now: the
+// connection's limit (quic-go patch 20, D17-E2) less the quarter stream ID
+// and context ID, for A5's segment fitting and the capsule decision; 0 when
+// the relay does not accept datagrams.
+func (s *https3Carrier) maxDatagramPayload() int {
+	return max(0, s.conn.MaxDatagramPayload()-s.writer.prefix)
+}
 
 func (s *https3Carrier) maxEnvelope() int {
 	return s.writer.maxEnvelope(time.Now())
