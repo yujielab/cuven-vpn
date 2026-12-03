@@ -16,23 +16,27 @@ struct LengthMeterReading: Decodable, Equatable, Sendable {
     var defaultHigh: Double
     /// Fewer envelopes than the meter needs: show the count only.
     var shown: Bool
-    /// Distinct wire lengths, when known.
-    var levels: Int?
 }
 
 /// The channel the shaper runs (`ChannelVersion` and friends of the stats).
 struct ShaperChannelStatus: Decodable, Equatable, Sendable {
-    /// 「内置 v2 · 2934ac88」.
+    /// 「内置 v2 · 1721a449」 or 「模块 v2 · …」.
     var version: String
     /// Draws refused because the padding budget was empty.
     var budgetEmpty: Int64
-    /// Built-in, module or fallback.
+    /// "builtin" or "module"; "" while no provable shaper runs (before start, after a failed start).
+    /// Never a fallback: a table that cannot load fails the connection.
     var model: String
 }
 
 enum LengthMeterText {
     /// The meter needs this many envelopes before it shows an interval.
     static let minimumEnvelopes: Int64 = 10_000
+    /// The meter's true-length classes (a constant of the meter, not a reading).
+    static let lengthClasses = 12
+
+    /// The 诊断 rows show only while a provable shaper runs (decide's Stats: ShaperModel != "").
+    static func visible(model: String) -> Bool { !model.isEmpty }
 
     /// 「本次连接：长度不确定性 1.7–1.8 比特（默认填充 1.4–1.4）· 12 级长度」, or
     /// 「统计中（已计 N 个封装）」 before enough envelopes.
@@ -40,17 +44,15 @@ enum LengthMeterText {
         guard reading.shown, reading.n >= minimumEnvelopes else {
             return "统计中（已计 \(reading.n) 个封装）"
         }
-        var text = "本次连接：长度不确定性 \(range(reading.wireLow, reading.wireHigh)) 比特（默认填充 \(range(reading.defaultLow, reading.defaultHigh))）"
-        if let levels = reading.levels, levels > 0 { text += "· \(levels) 级长度" }
-        return text
+        return "本次连接：长度不确定性 \(range(reading.wireLow, reading.wireHigh)) 比特（默认填充 \(range(reading.defaultLow, reading.defaultHigh))）"
+            + "· \(lengthClasses) 级长度"
     }
 
     static let footnote = "仅为本机统计，不代表对抗真实识别系统的效果"
 
-    /// 「整形表：内置 v2 · 2934ac88」 and, when the budget ran out, 「· 预算用尽 3 次」.
+    /// 「整形表：内置 v2 · 1721a449」 and, when the budget ran out, 「· 预算用尽 3 次」.
     static func channel(_ status: ShaperChannelStatus) -> String {
         var text = "整形表：\(status.version)"
-        if status.model == "fallback" { text += "（已回落）" }
         if status.budgetEmpty > 0 { text += " · 预算用尽 \(status.budgetEmpty) 次" }
         return text
     }
