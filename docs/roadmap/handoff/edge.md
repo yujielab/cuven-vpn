@@ -277,7 +277,7 @@ Lab only (tags fieldlab and advlab). It contains:
 **Triage of the no-persona differences.** All 43 fall into the three classes advlab's
 TestRelayProbeParity/stock already lists, each with its reason:
 
-1. **Alt-Svc lifetime: `ma=86400` against quic-go's `ma=2592000`, 8 fields.** Kept as it is: the persona-off mode is
+1. **Alt-Svc lifetime: `ma=86400` against quic-go's `ma=2592000`, 11 fields.** Kept as it is: the persona-off mode is
    defined as "everything a prober sees equals the relay before the persona" (TestServerPersonaOff, captures in
    testdata/persona/off*.json). It is a compatibility mode for operators who opt out, not a claim to be a stock Go
    server. The default (persona on) sends 2592000, the reference's value. Changing it is one line
