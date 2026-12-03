@@ -1,0 +1,260 @@
+//go:build fieldlab && advlab
+
+package fieldlab
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/netip"
+	"os"
+	"time"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+// The WireGuard-based rows (Solomon in every mode, and bare WireGuard) share
+// one server side: a userspace wireguard-go device whose inner network is a
+// gVisor stack serving the bulk service at ServerInner:BulkPort. Solomon adds
+// its relay (cuventransport.ServeHTTPSRelay, the code cuven-wg-relay runs) in
+// front of it. The client side is either bare wireguard-go (the same vendored
+// module) or Solomon's client core (core/wg, what the app runs), each with a
+// gVisor stack inside. Server and client are separate processes; the
+// orchestrator's impairment proxy sits between them.
+
+var (
+	// ServerInner and ClientInner are the tunnel's inner addresses.
+	ServerInner = netip.MustParseAddr("10.77.0.1")
+	ClientInner = netip.MustParseAddr("10.77.0.2")
+)
+
+// BulkPort is the bulk service's port.
+const BulkPort = 9000
+
+// innerMTU is the tunnel MTU of every WireGuard-based row.
+const innerMTU = 1280
+
+// WGSetup is what the orchestrator hands a server and a client helper: keys
+// and the addresses each must use. It is written to a file in the run's
+// scratch directory, never to the repository.
+type WGSetup struct {
+	ServerPrivate, ServerPublic string // base64
+	ClientPrivate, ClientPublic string
+	PSK                         string
+	RelayKey                    string // base64; Solomon only
+	CertPEM, KeyPEM             string // the relay's self-signed certificate
+	ServerName                  string
+	// WGPort is the WireGuard server's UDP port; RelayPort the relay's UDP
+	// (QUIC) port; RelayTCPPort its TCP port (unused by the UDP cells).
+	WGPort, RelayPort, RelayTCPPort uint16
+	// Endpoint is where the client sends: the impairment proxy.
+	Endpoint string
+}
+
+// NewWGSetup makes fresh keys and a certificate.
+func NewWGSetup() (*WGSetup, error) {
+	s := &WGSetup{ServerName: "fieldlab.test"}
+	for _, kp := range []struct{ priv, pub *string }{{&s.ServerPrivate, &s.ServerPublic}, {&s.ClientPrivate, &s.ClientPublic}} {
+		k, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		*kp.priv = base64.StdEncoding.EncodeToString(k.Bytes())
+		*kp.pub = base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+	}
+	for _, k := range []*string{&s.PSK, &s.RelayKey} {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil {
+			return nil, err
+		}
+		*k = base64.StdEncoding.EncodeToString(b)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: s.ServerName}, DNSNames: []string{s.ServerName},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	s.CertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	s.KeyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	return s, nil
+}
+
+// Save writes the setup to path (mode 0600).
+func (s *WGSetup) Save(path string) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
+}
+
+// LoadWGSetup reads a setup.
+func LoadWGSetup(path string) (*WGSetup, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var s WGSetup
+	return &s, json.Unmarshal(b, &s)
+}
+
+func hexKey(b64 string) string {
+	b, _ := base64.StdEncoding.DecodeString(b64)
+	return hex.EncodeToString(b)
+}
+
+// ServeWireGuard runs the shared server side until ctx ends: the WireGuard
+// device on WGPort with the bulk service inside, and with relay the Solomon
+// relay on RelayPort (QUIC) and RelayTCPPort, forwarding to the device. ready
+// is called once everything listens.
+func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) error {
+	t, err := newStackTUN(ServerInner, innerMTU)
+	if err != nil {
+		return err
+	}
+	dev := device.NewDevice(t, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	defer dev.Close()
+	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n",
+		hexKey(s.ServerPrivate), s.WGPort, hexKey(s.ClientPublic), hexKey(s.PSK), ClientInner)); err != nil {
+		return err
+	}
+	if err := dev.Up(); err != nil {
+		return err
+	}
+	l, err := t.stack.Listen(BulkPort)
+	if err != nil {
+		return err
+	}
+	go ServeBulk(l)
+	if !relay {
+		ready()
+		<-ctx.Done()
+		return nil
+	}
+	cert, err := tls.X509KeyPair([]byte(s.CertPEM), []byte(s.KeyPEM))
+	if err != nil {
+		return err
+	}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(s.RelayPort)})
+	if err != nil {
+		return err
+	}
+	tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(s.RelayTCPPort)})
+	if err != nil {
+		return err
+	}
+	key, _ := base64.StdEncoding.DecodeString(s.RelayKey)
+	cfg := cuventransport.RelayConfig{
+		Key: key, Upstream: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.WGPort), MaxPeersPerIP: 64,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		errc <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, tlsConfig, tlsConfig, cfg, cuventransport.HTTPS3Options{})
+	}()
+	ready()
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-errc:
+		return err
+	}
+}
+
+// BareWireGuardClient opens a bare wireguard-go client towards s.Endpoint and
+// returns its inner stack.
+func BareWireGuardClient(s *WGSetup) (*Stack, func(), error) {
+	t, err := newStackTUN(ClientInner, innerMTU)
+	if err != nil {
+		return nil, nil, err
+	}
+	dev := device.NewDevice(t, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\npreshared_key=%s\nendpoint=%s\nallowed_ip=%s/32\n",
+		hexKey(s.ClientPrivate), hexKey(s.ServerPublic), hexKey(s.PSK), s.Endpoint, ServerInner)); err != nil {
+		dev.Close()
+		return nil, nil, err
+	}
+	if err := dev.Up(); err != nil {
+		dev.Close()
+		return nil, nil, err
+	}
+	return t.stack, dev.Close, nil
+}
+
+// SolomonOptions select a Solomon row's settings, as the app's switches do.
+type SolomonOptions struct {
+	Carriers    []wg.Carrier
+	Obfuscation int // cover level: 0 关闭, 1 平衡, 2 强
+}
+
+// SolomonClient opens Solomon's client core (core/wg.Open, what the app
+// runs) towards the relay at s.Endpoint and returns its inner stack.
+func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, func(), error) {
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(s.CertPEM)) {
+		return nil, nil, fmt.Errorf("fieldlab: bad certificate")
+	}
+	cfg := wg.Config{
+		Endpoint:      s.Endpoint,
+		PrivateKey:    s.ClientPrivate,
+		PeerPublicKey: s.ServerPublic,
+		PresharedKey:  s.PSK,
+		TransportKey:  s.RelayKey,
+		HTTPS3:        true,
+		ServerName:    s.ServerName,
+		RootCAs:       roots,
+		Carriers:      o.Carriers,
+	}
+	cfg.Obfuscation = coverLevel(o.Obfuscation)
+	tunnel, err := wg.Open(ctx, cfg, innerMTU)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := NewStack(ClientInner, innerMTU, tunnel.WritePacket)
+	if err != nil {
+		tunnel.Close()
+		return nil, nil, err
+	}
+	pumpCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for {
+			p, err := tunnel.ReadPacket(pumpCtx)
+			if err != nil {
+				return
+			}
+			st.Inject(p)
+		}
+	}()
+	return st, func() { cancel(); st.Close(); tunnel.Close() }, nil
+}
+
+func coverLevel(l int) cover.Level { return cover.Level(l) }

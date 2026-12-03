@@ -1,0 +1,11 @@
+# fieldlab's pinned competitor releases (DESIGN18 §1). One artifact per line:
+#   name  version  os/arch  url  sha256  hash-source
+# The runner downloads into a cache outside the repository and refuses any file whose SHA-256 differs. Nothing here
+# is vendored, linked or shipped; the binaries run only as separate lab processes in session containers.
+# A row marked "unpinned" has no verified release yet; its cells report "not run".
+hysteria  2.7.0  linux/amd64  https://github.com/apernet/hysteria/releases/download/app%2Fv2.7.0/hysteria-linux-amd64  2b0c8b49e4158822752f206fe714753797e0771163114cf39387f1a7d265e288  official hashes.txt of the release
+# unpinned: sing-box (TUIC v5, Trojan, Shadowsocks 2022), Xray-core (VLESS+REALITY Vision), naive + caddy forwardproxy,
+# amneziawg-go. github.com/<repo>/releases pages answer 403 through this container's proxy, so their current versions
+# are not discoverable here; direct release URLs work once a version is named.
+# Built from this repository, not fetched: WireGuard = golang.zx2c4.com/wireguard as vendored in core/go.mod
+# (userspace wireguard-go; kernel WireGuard needs root and is not run).
