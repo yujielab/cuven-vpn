@@ -112,6 +112,13 @@ type Config struct {
 	// completes no exchange. It does nothing on HTTPS carriers, whose
 	// envelope key already comes from the hybrid TLS exporter.
 	RawUDPPostQuantum bool
+	// TunnelCC is the tunnel congestion controller (DESIGN17 E7, 实验性):
+	// HTTPS/3 asks the relay for it as the session's downlink controller
+	// (NEG tcc or bb3), and the client's own sender uses it for upload.
+	TunnelCC TunnelCC
+	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
+	// carrier connection (decide's 自动, E5); nil means NewReno.
+	CCChooser func() TunnelCC
 	// PQPresharedKeyRotation turns on DESIGN15 I12b for HTTPS carriers
 	// (后量子前向安全, 实验性): before the first WireGuard handshake, and
 	// every two hours, the client and the relay's root helper rotate the
@@ -399,7 +406,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				keepAlive:    quicKeepAlive,
 				sessionCache: caches.quicTLS,
 				tokenStore:   caches.tokens,
-				client:       features,
+				client:       quicFeatures(cfg, features),
 			})
 			if err != nil {
 				return nil, err
