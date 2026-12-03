@@ -65,6 +65,9 @@ type Lab struct {
 	UpMbps, DownMbps int
 	// ServerName is the TLS name every certificate and client uses (a .test name; DNS never resolves it).
 	ServerName string
+	// AmneziaNoJunk drops AmneziaWG's junk packets (Jc, Jmin, Jmax) from the client, for the cells that compare
+	// AmneziaWG with and without them; everything else stays as recommended.
+	AmneziaNoJunk bool
 	// LogLevel is "" for each implementation's default logging, or "debug" for its most verbose level (the privacy
 	// rows run both).
 	LogLevel string

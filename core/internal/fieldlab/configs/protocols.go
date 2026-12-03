@@ -110,6 +110,9 @@ func renderAmneziaWG(lab Lab) (*Setup, error) {
 	shared := fmt.Sprintf("S1 = %d\nS2 = %d\nH1 = %d\nH2 = %d\nH3 = %d\nH4 = %d\n", s1, s2, headers[0], headers[1], headers[2], headers[3])
 	// Junk packets: client side only, Jc in the recommended 4–12, Jmax well under the path MTU.
 	junk := fmt.Sprintf("Jc = %d\nJmin = 40\nJmax = 70\n", 4+mrand.IntN(9))
+	if lab.AmneziaNoJunk {
+		junk = ""
+	}
 	server, err := lab.write("awg-server.conf", fmt.Sprintf(
 		"[Interface]\nPrivateKey = %s\nListenPort = %d\n%s\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n",
 		serverPriv, lab.ServerPort, shared, clientPub, lab.TunnelClientIP))
@@ -124,7 +127,7 @@ func renderAmneziaWG(lab Lab) (*Setup, error) {
 	}
 	return &Setup{
 		Protocol: AmneziaWG,
-		Label:    "AmneziaWG (amneziawg-go; Jc 4–12, Jmin 40, Jmax 70 on the client; S1, S2, H1–H4 random)",
+		Label:    amneziaLabel(lab),
 		Server:   wgSide("amneziawg-go", "awg", "amneziawg", "awgs0", server, lab.TunnelServerIP, lab),
 		Client:   wgSide("amneziawg-go", "awg", "amneziawg", "awgc0", client, lab.TunnelClientIP, lab),
 		Access:   Access{Target: net.JoinHostPort(lab.TunnelServerIP, fmt.Sprint(lab.TargetPort))},
@@ -475,3 +478,10 @@ func renderNaive(lab Lab) (*Setup, error) {
 // sitePage is the lab site's page: a small, ordinary HTML page.
 const sitePage = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Field lab</title></head>" +
 	"<body><h1>Field lab</h1><p>" + "An ordinary page served for the field lab." + "</p></body></html>\n"
+
+func amneziaLabel(lab Lab) string {
+	if lab.AmneziaNoJunk {
+		return "AmneziaWG (amneziawg-go; no junk packets; S1, S2, H1–H4 random)"
+	}
+	return "AmneziaWG (amneziawg-go; Jc 4–12, Jmin 40, Jmax 70 on the client; S1, S2, H1–H4 random)"
+}
