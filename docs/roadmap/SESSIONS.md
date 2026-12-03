@@ -134,7 +134,7 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 - decide: `core/mobile/ccauto{,_test}.go` (DESIGN17 E5).
 - hs: `wg/https3_cc{,_test}.go` (DESIGN17 E7, the HTTPS/3 carrier's upload controller).
 - app: `core/mobile/experimental_tunnelcc.go` (the 隧道拥塞控制 row, beside `experimental.go`).
-- DESIGN18 W7 (fieldlab): shape `core/internal/fieldlab/**` (runner, versions, scorecard) except `fieldlab/speed/**` (dns) and `fieldlab/privacy/**` + `fieldlab/configs/**` (tlab).
+- DESIGN18 W7 (fieldlab): shape `core/internal/fieldlab/**` (runner, versions, scorecard) except `fieldlab/speed/**` (dns), `fieldlab/privacy/**` + `fieldlab/configs/**` (tlab), `fieldlab/classify/**` (decide) and `fieldlab/fet/**` (shield).
 - Lead-owned `tools/swiftcheck` stub lines that a track's feature needs may arrive inside the feature commit when they are
   signature stubs only (accepted for app 3f8a303); anything more is a `Hook (<file>):` commit.
 - tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings
