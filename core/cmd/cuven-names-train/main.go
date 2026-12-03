@@ -388,7 +388,6 @@ const selectionN = 10000
 // train16 is the number of held-out labels used as the model's self-tests.
 const train16 = tinynn.MinSelfTests
 
-
 // thresholdForFlags returns the lowest threshold at which at most n test
 // labels are flagged.
 func thresholdForFlags(set []sample, score func(string) int64, n int) int64 {
