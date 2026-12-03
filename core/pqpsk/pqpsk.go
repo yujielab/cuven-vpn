@@ -17,7 +17,12 @@
 // own WireGuard device. PSK' lives only in the kernel and in the extension's memory. An attacker who records the
 // tunnel and later learns the static PSK and both WireGuard keys still needs ss, so the inner WireGuard gains
 // forward secrecy under ML-KEM-768. The static PSK stays in the mix, so a broken ML-KEM never makes it weaker
-// than today. The epoch (pqe= in Cuven-Client) names the PSK a client uses: zero for the static key.
+// than today.
+//
+// Nothing on the wire says which key a client holds (Cuven-Client's pqe= stays zero). A client returns its peer to
+// the static key with an explicit OpRevert request, under the same proof; a client that cannot (it lost PSK', or
+// left) is covered by the helper's stale sweep, which restores the static key of any peer on a rotated key that
+// has gone without a handshake for some minutes, so the client can always reconnect with the static key.
 package pqpsk
 
 import (
@@ -27,7 +32,6 @@ import (
 	"crypto/mlkem"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 )
 
@@ -160,19 +164,6 @@ func DerivePSK(ss, static, dh, ek, ct []byte) ([]byte, error) {
 	transcript.Write(ek)
 	transcript.Write(ct)
 	return hkdf.Key(sha256.New, ikm, transcript.Sum(nil), pskLabel, KeySize)
-}
-
-// Epoch names a pre-shared key in pqe=: zero for the static key, else the first four bytes of SHA-256(PSK'),
-// never zero.
-func Epoch(psk []byte) uint32 {
-	if psk == nil {
-		return 0
-	}
-	sum := sha256.Sum256(psk)
-	if e := binary.BigEndian.Uint32(sum[:4]); e != 0 {
-		return e
-	}
-	return 1
 }
 
 // Encapsulate is the helper's half for a verified rotation: it returns ct and PSK'.

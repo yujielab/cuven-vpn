@@ -162,8 +162,8 @@ type ClientFeatures struct {
 	// MachineDigest is the cm item: the digest of the client's cover
 	// machine definitions, all zero for the built-in machines (WP-CMR).
 	MachineDigest [MachineDigestSize]byte
-	// PSKEpoch is the pqe item: the epoch of the client's post-quantum
-	// WireGuard pre-shared key, zero for the static key (WP-PQ, I12b).
+	// PSKEpoch is the pqe item, reserved: clients send zero, and no relay
+	// reads it (I12b keeps no key epoch on the wire).
 	PSKEpoch uint32
 }
 

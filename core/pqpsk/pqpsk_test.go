@@ -74,9 +74,6 @@ func TestRoundTrip(t *testing.T) {
 	if _, err := rotation.Finish(ct, static, clientDH); err == nil {
 		t.Fatal("Finish ran twice")
 	}
-	if Epoch(clientPSK) == 0 || Epoch(nil) != 0 || Epoch(clientPSK) != Epoch(serverPSK) {
-		t.Fatal("epochs")
-	}
 	// A tampered request fails the proof.
 	tampered := bytes.Clone(body)
 	tampered[100] ^= 1
