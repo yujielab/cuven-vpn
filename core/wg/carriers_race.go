@@ -100,17 +100,7 @@ func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, reso
 		return nil, errFamilyUnsupported
 	}
 	if m.addressRace && len(candidates) > 1 {
-		ac, endpoint, err := raceAddresses(ctx, candidates, addressRaceDelay,
-			func(ctx context.Context, endpoint netip.AddrPort) (*activeCarrier, error) {
-				return m.connect(ctx, endpoint, hint)
-			})
-		if err != nil {
-			return nil, err
-		}
-		m.endpointsMu.Lock()
-		m.endpoint = endpoint
-		m.endpointsMu.Unlock()
-		return ac, nil
+		return m.connectRace(ctx, candidates, hint)
 	}
 	var lastErr error
 	for _, endpoint := range candidates {
@@ -141,12 +131,34 @@ func (m *carrierManager) endpointSupported(endpoint netip.AddrPort, hint netpath
 // 优先 TCP (TCP listed first), or on a network where QUIC is impaired, TCP
 // starts alone and QUIC is dialed only if TCP fails.
 func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (*activeCarrier, error) {
+	w, err := m.connectPhaseOne(ctx, endpoint, hint)
+	if err != nil {
+		return nil, err
+	}
+	return m.connectPhaseTwo(ctx, endpoint, hint, w)
+}
+
+// phaseOneWinner is the carrier that won phase 1 of connect against one
+// address, with what phase 2 needs to learn from it or fall back.
+type phaseOneWinner struct {
+	pending                 pendingCarrier
+	kind                    Carrier
+	udp                     bool
+	network                 string
+	failures                raceErrors
+	quicLost                bool
+	quicAllowed, tcpAllowed bool
+}
+
+// connectPhaseOne runs phase 1 of connect: the carriers' race to a pending
+// carrier, nothing authorized yet.
+func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (*phaseOneWinner, error) {
 	if m.allowed[CarrierUDP] {
 		pending, err := m.dial.udp(ctx, endpoint, hint)
 		if err != nil {
 			return nil, err
 		}
-		return m.finish(ctx, pending)
+		return &phaseOneWinner{pending: pending, kind: CarrierUDP, udp: true}, nil
 	}
 	now := time.Now()
 	network := hint.Key()
@@ -249,24 +261,40 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	if winner == nil {
 		return nil, failures.result()
 	}
-	// QUIC still handshaking after TCP's head start, TCP and TLS counts as
-	// failed on this network.
-	quicLost := winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil
+	return &phaseOneWinner{
+		pending:  winner.pending,
+		kind:     winner.kind,
+		network:  network,
+		failures: failures,
+		// QUIC still handshaking after TCP's head start, TCP and TLS counts
+		// as failed on this network.
+		quicLost:    winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil,
+		quicAllowed: quicAllowed,
+		tcpAllowed:  tcpAllowed,
+	}, nil
+}
 
-	ac, err := m.finish(ctx, winner.pending)
+// connectPhaseTwo authorizes the phase 1 winner w, and on failure runs both
+// phases of the other carrier against the same address.
+func (m *carrierManager) connectPhaseTwo(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint, w *phaseOneWinner) (*activeCarrier, error) {
+	if w.udp {
+		return m.finish(ctx, w.pending)
+	}
+	failures := w.failures
+	ac, err := m.finish(ctx, w.pending)
 	if err == nil {
-		m.learn(network, winner.kind, ac, &failures, quicLost)
+		m.learn(w.network, w.kind, ac, &failures, w.quicLost)
 		return ac, nil
 	}
-	failures.set(winner.kind, err)
+	failures.set(w.kind, err)
 	other := CarrierTCP
-	otherAllowed := tcpAllowed
-	if winner.kind == CarrierTCP {
-		other, otherAllowed = CarrierHTTPS3, quicAllowed
+	otherAllowed := w.tcpAllowed
+	if w.kind == CarrierTCP {
+		other, otherAllowed = CarrierHTTPS3, w.quicAllowed
 	}
 	if otherAllowed && ctx.Err() == nil && (other == CarrierHTTPS3 && failures.quic == nil || other == CarrierTCP && failures.tcp == nil) {
 		if ac, err := m.tryCarrier(ctx, other, endpoint, hint); err == nil {
-			m.learn(network, other, ac, &failures, false)
+			m.learn(w.network, other, ac, &failures, false)
 			return ac, nil
 		} else {
 			failures.set(other, err)
