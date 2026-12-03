@@ -65,7 +65,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
-| the provider's `engine.setTunnelCC(mode)` call and the `MobileStats` fields below (the Swift build needs decide's API) | decide `Engine.SetTunnelCC` + stats fields |
+| `git revert cd694c5` (restores the provider's `engine.setTunnelCC(mode)` call and the tunnel-CC `Stats` reads; the tip builds without them) plus `tunnelCCInEngine = true` | decide `Engine.SetTunnelCC` + stats fields |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
