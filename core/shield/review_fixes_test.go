@@ -1,10 +1,16 @@
 package shield
 
 import (
+	"bytes"
+	"encoding/json"
+	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/quic-go/quic-go"
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 )
 
 // segments returns the TCP segments of payload cut at cuts, with the stream starting at isn+1.
@@ -253,11 +259,11 @@ func TestFreshFlowsPruned(t *testing.T) {
 // Concurrent 放行 readers never see an empty set while Apply rebuilds it.
 func TestApplySwapsAllowedWhole(t *testing.T) {
 	s, _ := testShield(t, Config{})
-	s.Apply(Control{Rev: 1, Allowed: []uint16{7}})
+	s.Apply(Control{Rev: 1, Allowed: pairs(s, 7)})
 	done := make(chan bool)
 	go func() {
 		for i := range 2000 {
-			s.Apply(Control{Rev: int64(2 + i), Allowed: []uint16{7}})
+			s.Apply(Control{Rev: int64(2 + i), Allowed: pairs(s, 7)})
 		}
 		close(done)
 	}()
@@ -266,7 +272,7 @@ func TestApplySwapsAllowedWhole(t *testing.T) {
 		case <-done:
 			return
 		default:
-			if !s.isAllowed(7) {
+			if !s.isAllowed(s.set.Load(), 7) {
 				t.Fatal("放行 briefly missing")
 			}
 		}
@@ -320,5 +326,258 @@ func TestQUICBlockedConnectionSlidingWindow(t *testing.T) {
 	}
 	if g := s.Stats().Gates["quic"]; g.Blocked != 2 || g.Checked != 3 {
 		t.Fatalf("%+v", g)
+	}
+}
+
+// C5 keeps the strongest link of an alias chain: a counted-only question or an earlier counted hop never hides a
+// verified cloaking zone behind it (an update listing a first-party name as documented must not turn its block into
+// a count).
+func TestAliasChainStrongestLink(t *testing.T) {
+	answer := func(question string, chain ...string) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, Response: true})
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(question), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+		b.StartAnswers()
+		owner := question
+		for _, target := range chain {
+			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Class: dnsmessage.ClassINET},
+				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)})
+			owner = target
+		}
+		msg, _ := b.Finish()
+		return msg
+	}
+	c := &trackerdata.Catalog{
+		Services: []trackerdata.Service{
+			{ID: 1, Name: "counted", Category: trackerdata.Analytics, Tier: trackerdata.TierDocumented,
+				Suffixes: []string{"first.shop.example", "cdn-hop.example"}},
+			{ID: 2, Name: "verified", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified,
+				Suffixes: []string{"collect.cloak-v.example"}},
+		},
+		Cloak: []trackerdata.CloakTarget{{Suffix: "cloak-v.example", Service: 2}},
+	}
+	for _, tc := range []struct {
+		question string
+		chain    []string
+		block    bool
+	}{
+		{"first.shop.example.", []string{"x.cdn-hop.example.", "y.cloak-v.example."}, true},
+		{"m.shop.example.", []string{"x.cdn-hop.example.", "y.cloak-v.example."}, true},
+		{"first.shop.example.", []string{"y.cloak-v.example."}, true},
+		{"first.shop.example.", []string{"x.cdn-hop.example."}, false},
+		{"m.shop.example.", []string{"x.cdn-hop.example."}, false},
+	} {
+		s := New(Config{Catalog: c, Version: 1, CNAME: true})
+		if block, service := s.AnswerVerdict(answer(tc.question, tc.chain...)); block != tc.block || block && service != 2 {
+			t.Errorf("%s → %v: block %v, service %d", tc.question, tc.chain, block, service)
+		}
+	}
+}
+
+// Every built-in cloak target of a verified service is also a verified name of that service (the suffix or a parent
+// of it), so the update floor on verified suffixes keeps covering cloak.json.
+func TestBuiltinVerifiedCloakTargetsListed(t *testing.T) {
+	b := trackerdata.Builtin()
+	n := 0
+	for _, target := range b.Cloak {
+		sv := b.Service(target.Service)
+		if sv == nil || !sv.Verified() {
+			continue
+		}
+		n++
+		covered := false
+		for parent := range trackerdata.Suffixes(target.Suffix) {
+			covered = covered || slices.Contains(sv.Suffixes, parent)
+		}
+		if !covered {
+			t.Errorf("cloak target %s of verified service %d is not one of its verified suffixes", target.Suffix, sv.ID)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no verified cloak target in the built-in")
+	}
+}
+
+// A remembered 放行 is an (id, name) pair checked against the catalogue in force: a renamed (reused) id or an
+// unknown one stays blocked, the matching name 放行s, and a bare id (the form before pairs) 放行s nothing. A catalogue
+// swapped in live re-checks the pairs.
+func TestAllowedPairs(t *testing.T) {
+	catalog := func(name string) *trackerdata.Catalog {
+		return &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 5, Name: name, Category: trackerdata.Analytics,
+			Tier: trackerdata.TierVerified, Suffixes: []string{"collect.pair-test.example"}}}}
+	}
+	s, _ := testShield(t, Config{Catalog: catalog("Tracker A"), Version: 1})
+	decide := func() Decision {
+		d, _, _ := s.Decide([]byte("collect.pair-test.example"))
+		return d
+	}
+	apply := func(rev int64, js string) {
+		t.Helper()
+		var c Control
+		if err := json.Unmarshal([]byte(js), &c); err != nil {
+			t.Fatal(err)
+		}
+		c.Rev = rev
+		if !s.Apply(c) {
+			t.Fatal("not applied")
+		}
+	}
+	apply(1, `{"allowed":[{"id":5,"name":"Tracker A"}]}`)
+	if decide() != Allowed {
+		t.Fatal("a matching pair did not 放行")
+	}
+	s.SetCatalog(catalog("Tracker B"), 2) // the id now names another service
+	if decide() != Blocked {
+		t.Fatal("a reused id carried the 放行 over")
+	}
+	s.SetCatalog(catalog("Tracker A"), 3)
+	if decide() != Allowed {
+		t.Fatal("the pair was not re-checked against the catalogue in force")
+	}
+	apply(2, `{"allowed":[{"id":5,"name":"Tracker B"}]}`)
+	if decide() != Blocked {
+		t.Fatal("a pair naming another service 放行ed")
+	}
+	apply(3, `{"allowed":[{"id":6,"name":"Tracker A"},{"id":5}]}`)
+	if decide() != Blocked {
+		t.Fatal("an unknown id or a nameless pair 放行ed")
+	}
+	apply(4, `{"allowed":[5]}`)
+	if decide() != Blocked {
+		t.Fatal("a bare id 放行ed (must fail closed)")
+	}
+	// This connection's 放行: a pair is checked like a remembered one; a bare id from the report counts only until a
+	// catalogue is swapped in live (the shields above have swapped: a fresh one shows the bare form).
+	apply(5, `{"session":[{"id":5,"name":"Tracker A"}]}`)
+	if decide() != Allowed {
+		t.Fatal("a session pair ignored")
+	}
+	s.SetCatalog(catalog("Tracker B"), 4)
+	if decide() != Blocked {
+		t.Fatal("a session pair carried over to a reused id")
+	}
+	apply(6, `{"session":[5]}`) // re-sent after the swap: the bare id came from the old report
+	if decide() != Blocked {
+		t.Fatal("a bare session id counted after a live swap")
+	}
+	fresh, _ := testShield(t, Config{Catalog: catalog("Tracker A"), Version: 1})
+	fresh.Apply(Control{Rev: 1, Session: []ServiceRef{{ID: 5, Bare: true}}})
+	if d, _, _ := fresh.Decide([]byte("collect.pair-test.example")); d != Allowed {
+		t.Fatal("a bare session id ignored before any swap")
+	}
+	// Over the cap a list is dropped whole: MaxAllowed+1 session pairs (a Go caller, past the decoder's count).
+	over := make([]ServiceRef, MaxAllowed+1)
+	for i := range over {
+		over[i] = ServiceRef{ID: 5, Name: "Tracker B"}
+	}
+	s.Apply(Control{Rev: 7, Session: over})
+	if decide() != Blocked {
+		t.Fatal("a session list over MaxAllowed applied")
+	}
+	s.Apply(Control{Rev: 8, Session: over[:MaxAllowed]})
+	if decide() != Allowed {
+		t.Fatal("a session list at MaxAllowed ignored")
+	}
+	var c Control
+	if json.Unmarshal([]byte(`{"allowed":["x"]}`), &c) == nil {
+		t.Fatal("a string accepted as a 放行")
+	}
+}
+
+// A 放行 of one verified service in an alias chain never lets another verified service's zone through, whatever the
+// order of the links.
+func TestAliasChainAllowedLinkHidesNothing(t *testing.T) {
+	answer := func(chain ...string) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, Response: true})
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName("m.shop.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+		b.StartAnswers()
+		owner := "m.shop.example."
+		for _, target := range chain {
+			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Class: dnsmessage.ClassINET},
+				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)})
+			owner = target
+		}
+		msg, _ := b.Finish()
+		return msg
+	}
+	c := &trackerdata.Catalog{Services: []trackerdata.Service{
+		{ID: 1, Name: "A", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified, Suffixes: []string{"a-zone.example"}},
+		{ID: 2, Name: "B", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified, Suffixes: []string{"b-zone.example"}},
+	}}
+	s := New(Config{Catalog: c, Version: 1, CNAME: true})
+	s.Apply(Control{Rev: 1, Allowed: pairs(s, 1)})
+	for _, chain := range [][]string{{"x.a-zone.example.", "y.b-zone.example."}, {"y.b-zone.example.", "x.a-zone.example."}} {
+		if block, service := s.AnswerVerdict(answer(chain...)); !block || service != 2 {
+			t.Errorf("%v: block %v, service %d", chain, block, service)
+		}
+	}
+	if block, _ := s.AnswerVerdict(answer("x.a-zone.example.")); block {
+		t.Error("the 放行ed service alone was blocked")
+	}
+}
+
+// The 放行 bits are bound to the set they were checked against: a reader that took its match from the old set and
+// loads the bits after a live swap is allowed nothing, so a pair valid in the new catalogue never 放行s the old
+// catalogue's service with that id.
+func TestAllowedBoundToSet(t *testing.T) {
+	catalog := func(name string) *trackerdata.Catalog {
+		return &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 5, Name: name, Category: trackerdata.Analytics,
+			Tier: trackerdata.TierVerified, Suffixes: []string{"collect.pair-test.example"}}}}
+	}
+	s, _ := testShield(t, Config{Catalog: catalog("Tracker A"), Version: 1})
+	s.Apply(Control{Rev: 1, Allowed: []ServiceRef{{ID: 5, Name: "Tracker B"}}})
+	old := s.set.Load().lookup([]byte("collect.pair-test.example")) // a reader mid-decision under the old set
+	s.SetCatalog(catalog("Tracker B"), 2)
+	if d, _, _ := s.decideMatch(old, false); d != Blocked {
+		t.Fatalf("a match from the old set was %v under the new set's 放行", d)
+	}
+	if d, _, _ := s.Decide([]byte("collect.pair-test.example")); d != Allowed {
+		t.Fatalf("the new set's own match: %v", d)
+	}
+}
+
+// A 放行 list counts while it decodes: tiny elements past MaxAllowed are scanned, not kept, so a control message at
+// the byte cap cannot decode into tens of thousands of refs; a list at the cap is kept, one over is dropped whole.
+func TestServiceRefsDecodeBounded(t *testing.T) {
+	build := func(field, elem string, n int) []byte {
+		var b bytes.Buffer
+		b.WriteString(`{"rev":1,"pause":60,"` + field + `":[`)
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(elem)
+		}
+		b.WriteString(`]}`)
+		return b.Bytes()
+	}
+	for _, tc := range []struct{ field, elem string }{{"session", "1"}, {"allowed", "{}"}} {
+		msg := build(tc.field, tc.elem, 128<<10/(len(tc.elem)+1)) // ~128 KiB of tiny elements
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		var c Control
+		err := json.Unmarshal(msg, &c)
+		runtime.ReadMemStats(&after)
+		if err != nil || c.Pause != 60 || len(c.Session)+len(c.Allowed) != 0 {
+			t.Fatalf("%s: %v, pause %d, %d + %d refs kept", tc.field, err, c.Pause, len(c.Session), len(c.Allowed))
+		}
+		if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 4<<20 {
+			t.Errorf("%s: %d bytes allocated decoding %d bytes", tc.field, alloc, len(msg))
+		}
+		var at Control
+		if err := json.Unmarshal(build(tc.field, tc.elem, MaxAllowed), &at); err != nil || len(at.Session)+len(at.Allowed) != MaxAllowed {
+			t.Fatalf("%s: a list at the cap: %v", tc.field, err)
+		}
+	}
+	var c Control
+	for _, bad := range []string{`{"session":{}}`, `{"allowed":"x"}`, `{"session":[1,`} {
+		if json.Unmarshal([]byte(bad), &c) == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"allowed":null,"session":[]}`), &c); err != nil || c.Allowed != nil || len(c.Session) != 0 {
+		t.Fatalf("null and empty lists: %v", err)
 	}
 }

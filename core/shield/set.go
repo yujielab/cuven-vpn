@@ -36,12 +36,20 @@ type Set struct {
 	// Version is the catalogue's module version, for the report.
 	Version  int
 	services int
+	names    map[uint16]string // service id → name, for 放行 pairs
 }
+
+// serviceName returns the name of the catalogue's service id, "" when it has none.
+func (s *Set) serviceName(id uint16) string { return s.names[id] }
 
 // NewSet compiles a catalogue and the session's own hosts (the relay, the DoH and module-source hosts, which must
 // never be blocked: DESIGN13 I6).
 func NewSet(c *trackerdata.Catalog, version int, session []string) *Set {
-	s := &Set{seed: maphash.MakeSeed(), Version: version, services: len(c.Services)}
+	s := &Set{seed: maphash.MakeSeed(), Version: version, services: len(c.Services),
+		names: make(map[uint16]string, len(c.Services))}
+	for i := range c.Services {
+		s.names[c.Services[i].ID] = c.Services[i].Name
+	}
 	add := func(name string, e setEntry) {
 		buf := []byte(name)
 		n := normalize(buf)
@@ -115,6 +123,7 @@ func (s *Set) find(hash uint64) *setEntry {
 
 // match is what the set says about a name.
 type match struct {
+	set      *Set // the set the match was taken from (the 放行 bits are bound to it)
 	never    bool
 	session  bool // a never-block suffix is this session's own host
 	listed   bool
@@ -130,7 +139,7 @@ type match struct {
 // lookup walks the normalized name and its parents (≥ 2 labels). The longest listed suffix names the service; a
 // never-block suffix anywhere wins over it (DESIGN13 I6).
 func (s *Set) lookup(name []byte) match {
-	var m match
+	m := match{set: s}
 	for from := 0; from >= 0; from = nextSuffix(name, from) {
 		e := s.find(hashName(s.seed, name[from:]))
 		if e == nil {

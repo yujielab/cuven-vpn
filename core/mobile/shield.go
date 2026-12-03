@@ -44,6 +44,10 @@ type shieldConfig struct {
 	PersonalLookalike bool `json:"personalLookalike"`
 }
 
+// maxControlJSON bounds a control message: room for shield.MaxAllowed remembered pairs and as many session pairs
+// at ~60 bytes each (a catalogue name is short), so the pair cap, not the byte cap, is what a long 放行 list meets.
+const maxControlJSON = 128 << 10
+
 var (
 	errShieldConfig  = errors.New("invalid shield configuration")
 	errShieldClosed  = errors.New("the shield is closed")
@@ -234,7 +238,7 @@ func (s *Shield) rewrite(batch []byte) {
 func (s *Shield) Control(controlJSON string) (bool, error) {
 	quiet()
 	var c shield.Control
-	if len(controlJSON) > 16<<10 || json.Unmarshal([]byte(controlJSON), &c) != nil {
+	if len(controlJSON) > maxControlJSON || json.Unmarshal([]byte(controlJSON), &c) != nil {
 		return false, errShieldControl
 	}
 	return s.s.Apply(c), nil

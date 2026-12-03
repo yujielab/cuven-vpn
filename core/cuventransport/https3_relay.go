@@ -733,6 +733,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	client, valid, granted, relayHeader := h.hub.negotiate(r.Header.Get(ClientHeader))
+	// DESIGN17 E4: the granted downlink controller, or no grant (downlink_cc.go).
+	granted, relayHeader = h.hub.applyDownlinkCC(conn, granted, relayHeader)
 	defer h.hub.claim(entry, client, valid, cancel)()
 	leave, ok := h.hub.join(entry, cancel)
 	if !ok {

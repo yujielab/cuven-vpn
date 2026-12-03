@@ -382,6 +382,15 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 	}{
 		"many fields":  {many, []string{"431", "418"}},
 		"one long one": {long, []string{"GOAWAY 9"}},
+		// A size update after the first fields, with an empty dynamic table: accepted by x/net, so here.
+		"late size update, empty table": {func() [][]byte {
+			raw := []byte{0x82, 0x87, 0x84, 0x20, 0x01, 0x01, 'a'} // GET, https, /, size 0, :authority a
+			raw = append(raw, 0x00, 0x07)
+			raw = append(raw, "x-small"...)
+			raw = append(raw, 0x07)
+			raw = append(raw, "indexed"...)
+			return [][]byte{raw}
+		}, []string{"418"}},
 		// Name and value each within the limit, together past it: 431 on both (x/net bounds each string alone).
 		"long name and value": {func() [][]byte {
 			return [][]byte{block(hpack.HeaderField{Name: "x-" + strings.Repeat("n", 8000), Value: strings.Repeat("v", 9000)})}

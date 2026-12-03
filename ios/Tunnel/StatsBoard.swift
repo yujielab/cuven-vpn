@@ -29,6 +29,8 @@ struct StatsSource {
     let ipv6Tunneled: Bool
     /// The physical path is constrained (Low Data Mode).
     let constrainedPath: Bool
+    /// 隧道拥塞控制's engine mode for the session (0 NewReno).
+    var tunnelCC: Int64 = 0
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -52,7 +54,8 @@ struct StatsSource {
             ipv4Tunneled: ipv4Tunneled,
             ipv6Tunneled: ipv6Tunneled,
             obfuscation: effectiveObfuscation.rawValue,
-            relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil }
+            relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
+            tunnelCC: tunnelCC
         )
     }
 

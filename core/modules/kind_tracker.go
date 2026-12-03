@@ -110,26 +110,9 @@ func loadTracker(files map[string][]byte) (any, error) {
 	}
 	// Nor does a verified entry nested inside a built-in verified zone under another id take that subtree over (the
 	// longest listed suffix decides, so a 放行 of the other service would unblock it).
-	builtinOwner := map[string]uint16{}
-	for _, s := range builtin.Services {
-		if s.Verified() {
-			for _, suffix := range s.Suffixes {
-				builtinOwner[suffix] = s.ID
-			}
-		}
-	}
-	for _, s := range c.Services {
-		if !s.Verified() {
-			continue
-		}
-		for _, suffix := range s.Suffixes {
-			for parent := range trackerdata.Suffixes(suffix) {
-				// The suffix itself is the floor's (it keeps its built-in id); here its proper parents.
-				if owner, ok := builtinOwner[parent]; ok && parent != suffix && owner != s.ID {
-					return nil, ErrBounds.withf("更新把已核实的拦截范围 %s 内的 %s 交给了另一个服务", parent, suffix)
-				}
-			}
-		}
+	builtinOwner, err := keepsOwners(builtin, c)
+	if err != nil {
+		return nil, err
 	}
 	// Nor does a counted-only entry nested inside a built-in verified zone take that subtree over. Defence in depth:
 	// with the floor above, trackerdata.Load already refuses it; this keeps holding if that floor is ever relaxed.
@@ -147,6 +130,39 @@ func loadTracker(files map[string][]byte) (any, error) {
 		return nil, ErrBounds.with("更新删除了太多内置条目")
 	}
 	return &trackerPayload{catalog: c, set: shield.NewSet(c, 0, nil)}, nil
+}
+
+// keepsOwners refuses an update that hands a built-in verified name to another service: for each verified suffix
+// of the update, the longest built-in verified suffix of it (itself included; the built-in's own decision) must be
+// owned by the same id. It returns the built-in's verified suffixes with their ids.
+func keepsOwners(builtin, c *trackerdata.Catalog) (map[string]uint16, error) {
+	builtinOwner := map[string]uint16{}
+	for _, s := range builtin.Services {
+		if s.Verified() {
+			for _, suffix := range s.Suffixes {
+				builtinOwner[suffix] = s.ID
+			}
+		}
+	}
+	for _, s := range c.Services {
+		if !s.Verified() {
+			continue
+		}
+		for _, suffix := range s.Suffixes {
+			// The built-in's own decision: the longest built-in verified suffix of this one (itself included) names
+			// the service that blocks it today, and it must stay that service (a built-in that nests one verified
+			// service inside another still loads as an update).
+			for parent := range trackerdata.Suffixes(suffix) {
+				if owner, ok := builtinOwner[parent]; ok {
+					if owner != s.ID {
+						return nil, ErrBounds.withf("更新把已核实的拦截范围 %s 内的 %s 交给了另一个服务", parent, suffix)
+					}
+					break
+				}
+			}
+		}
+	}
+	return builtinOwner, nil
 }
 
 func builtinTracker() (any, error) {

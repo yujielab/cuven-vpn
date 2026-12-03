@@ -329,8 +329,9 @@ func (d *Decoder) Decode(block []byte, emit func(HeaderField) error) error {
 				return err
 			}
 			start = false
-		case b&0xe0 == 0x20: // dynamic table size update: only at the start of a block
-			if !start {
+		case b&0xe0 == 0x20: // dynamic table size update: at the start of a block, or later while the table is empty
+			// (x/net's rule: !firstField && dynTab.size > 0 is the error)
+			if !start && d.table.size > 0 {
 				return errHPACK
 			}
 			var size uint64

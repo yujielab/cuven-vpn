@@ -218,6 +218,10 @@ struct MonitorConnectionSection: View {
                 counterRow("通道内重连", snapshot.carrierReconnects)
                 counterRow("网络切换", snapshot.migrations)
                 counterRow("通道切换", snapshot.carrierFallbacks)
+                if let cc = snapshot.tunnelCC {
+                    KeyValueRow(TunnelCCLine.title, value: TunnelCCLine.value(cc, carrier: snapshot.carrier),
+                                footnote: TunnelCCLine.footnote(cc))
+                }
             }
         }
     }

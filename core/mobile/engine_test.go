@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"runtime/debug"
@@ -20,7 +21,9 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
+	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -241,8 +244,8 @@ func TestSelectSizePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mode 1: %v", err)
 	}
-	if _, ok := policy.(*shaping.Neural); !ok {
-		t.Fatalf("mode 1 returned %T, want *shaping.Neural", policy)
+	if _, ok := policy.(*shaping.Provable); !ok {
+		t.Fatalf("mode 1 returned %T, want *shaping.Provable", policy)
 	}
 	for _, mode := range []int64{-1, 2, 255} {
 		if policy, err := selectSizePolicy(mode); policy != nil || !errors.Is(err, errInvalidShaping) {
@@ -251,16 +254,16 @@ func TestSelectSizePolicy(t *testing.T) {
 	}
 }
 
-func TestNeuralShaperFailureIsNotSubstituted(t *testing.T) {
-	broken := errors.New("model failed validation")
+func TestShaperFailureIsNotSubstituted(t *testing.T) {
+	broken := errors.New("built-in channel tables failed their checks")
 	for name, loader := range map[string]func() (cuventransport.SizePolicy, error){
 		"error":      func() (cuventransport.SizePolicy, error) { return nil, broken },
 		"nil policy": func() (cuventransport.SizePolicy, error) { return nil, nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			restore := newNeuralPolicy
-			newNeuralPolicy = loader
-			t.Cleanup(func() { newNeuralPolicy = restore })
+			restore := newShaperPolicy
+			newShaperPolicy = loader
+			t.Cleanup(func() { newShaperPolicy = restore })
 			opened := false
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) {
 				opened = true
@@ -299,13 +302,13 @@ func TestStartWireGuardConfiguration(t *testing.T) {
 		pin                     string
 		shaping                 int64
 		wantPin                 []byte
-		wantNeural, wantInbound bool
+		wantShaper, wantInbound bool
 	}{
 		{name: "default"},
 		{name: "LAN blocked", blockLAN: true},
 		{name: "high security", high: true, wantInbound: true},
 		{name: "pinned HTTPS/3", https3: true, pin: strings.ToUpper(hex.EncodeToString(digest[:])), wantPin: digest[:]},
-		{name: "neural shaping", shaping: 1, wantNeural: true},
+		{name: "provable shaping", shaping: 1, wantShaper: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var got wg.Config
@@ -330,8 +333,26 @@ func TestStartWireGuardConfiguration(t *testing.T) {
 			if !bytes.Equal(got.CertificatePin, test.wantPin) {
 				t.Fatalf("certificate pin %x, want %x", got.CertificatePin, test.wantPin)
 			}
-			if _, neural := got.SizePolicy.(*shaping.Neural); neural != test.wantNeural || (!test.wantNeural && got.SizePolicy != nil) {
-				t.Fatalf("size policy %T, want neural %v", got.SizePolicy, test.wantNeural)
+			shaper, provable := got.SizePolicy.(*shaping.Provable)
+			if provable != test.wantShaper || (!test.wantShaper && got.SizePolicy != nil) {
+				t.Fatalf("size policy %T, want the provable shaper %v", got.SizePolicy, test.wantShaper)
+			}
+			stats := engine.Stats()
+			if test.wantShaper {
+				// The counters are the session's own shaper's.
+				shaper.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, 1452)
+				stats = engine.Stats()
+				_, tables, err := channel.Builtin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stats.ShaperModel != "builtin" || stats.ChannelVersion != fmt.Sprintf("内置 v2 · %x", tables[len(tables)-32:][:4]) ||
+					stats.ChannelDraws != int64(shaper.Stats().Draws) || stats.ChannelBudgetEmpty < 0 || stats.LengthEnvelopes != 1 || stats.LengthShown {
+					t.Fatalf("shaper stats %+v", stats)
+				}
+			} else if stats.ShaperModel != "" || stats.ChannelVersion != "" || stats.ChannelDraws != -1 || stats.ChannelLengthened != -1 ||
+				stats.ChannelBudgetEmpty != -1 || stats.LengthEnvelopes != -1 || stats.LengthWireLow != -1 || stats.LengthDefaultPadding != -1 || stats.LengthShown {
+				t.Fatalf("stats without the shaper %+v", stats)
 			}
 			live := engine.current()
 			want := packetPolicy{blockLAN: test.blockLAN, blockPlainDNS: test.high, filterInbound: test.high}
@@ -751,5 +772,171 @@ func TestMemoryLimitIsSetOnce(t *testing.T) {
 	}
 	if limit := debug.SetMemoryLimit(-1); limit != 64<<20 {
 		t.Fatalf("memory limit is %d after a later start, want it unchanged", limit)
+	}
+}
+
+// costShaper records the cost switches the engine sets.
+type costShaper struct {
+	sync.Mutex
+	lowData, expensive []bool
+}
+
+func (c *costShaper) TargetSize(_ cuventransport.Direction, _ cuventransport.Kind, minWire, _ int) int {
+	return minWire
+}
+func (c *costShaper) SetLowDataMode(on bool) { c.Lock(); c.lowData = append(c.lowData, on); c.Unlock() }
+func (c *costShaper) SetExpensivePath(on bool) {
+	c.Lock()
+	c.expensive = append(c.expensive, on)
+	c.Unlock()
+}
+func (c *costShaper) Stats() shaping.ProvableStats { return shaping.ProvableStats{} }
+
+// last returns the switches as last set; set is false when they were never set.
+func (c *costShaper) last() (lowData, expensive, set bool) {
+	c.Lock()
+	defer c.Unlock()
+	if len(c.lowData) == 0 || len(c.expensive) == 0 {
+		return false, false, false
+	}
+	return c.lowData[len(c.lowData)-1], c.expensive[len(c.expensive)-1], true
+}
+
+// The shaper's cost switches follow the path: at start from the last report, then from each NetworkChanged.
+func TestShaperFollowsPathCost(t *testing.T) {
+	resetHint(t)
+	shaper := &costShaper{}
+	restore := newShaperPolicy
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) { return shaper, nil }
+	t.Cleanup(func() { newShaperPolicy = restore })
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return &recordingTunnel{}, nil })
+
+	NewEngine().NetworkChanged(true, "pdp_ip0", 3, int64(netpath.InterfaceCellular), netpath.FlagExpensive|netpath.FlagIPv4)
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if low, expensive, _ := shaper.last(); low || !expensive {
+		t.Fatalf("at start: low data %v, expensive %v", low, expensive)
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
+	if low, expensive, _ := shaper.last(); !low || expensive {
+		t.Fatalf("after Low Data Mode: low data %v, expensive %v", low, expensive)
+	}
+	// A lost path keeps the switches until the next one is reported.
+	engine.NetworkChanged(false, "", 0, 0, 0)
+	if low, expensive, _ := shaper.last(); !low || expensive {
+		t.Fatalf("after losing the path: low data %v, expensive %v", low, expensive)
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
+	if low, expensive, _ := shaper.last(); low || expensive {
+		t.Fatalf("on an unmetered path: low data %v, expensive %v", low, expensive)
+	}
+}
+
+// In Low Data Mode the real shaper sends exactly the default draw: nothing is lengthened, and the meter finds the
+// padding sent equal to the default padding.
+func TestShaperLowDataModeIsDefaultPadding(t *testing.T) {
+	resetHint(t)
+	var sink wg.Config
+	hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+		sink = cfg
+		return &recordingTunnel{}, nil
+	})
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	shaper := sink.SizePolicy.(*shaping.Provable)
+	send := func(n int) {
+		for i := range n {
+			shaper.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 60+i%1300, cuventransport.MaxDatagramSize)
+		}
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
+	send(20000)
+	stats := engine.Stats()
+	if stats.ChannelLengthened != 0 || stats.LengthEnvelopes != 20000 || stats.LengthPadding != stats.LengthDefaultPadding {
+		t.Fatalf("Low Data Mode: %+v", stats)
+	}
+	// Off again, the channel lengthens; on again, it stops growing.
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
+	send(20000)
+	lengthened := engine.Stats().ChannelLengthened
+	if lengthened == 0 {
+		t.Fatal("the channel lengthened nothing off Low Data Mode")
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
+	send(20000)
+	if got := engine.Stats().ChannelLengthened; got != lengthened {
+		t.Fatalf("lengthened %d after Low Data Mode returned, was %d", got, lengthened)
+	}
+}
+
+// A path reported while the tunnel is still opening reaches the shaper once the session is live.
+func TestShaperTakesPathReportedDuringStart(t *testing.T) {
+	resetHint(t)
+	shaper := &costShaper{}
+	restore := newShaperPolicy
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) { return shaper, nil }
+	t.Cleanup(func() { newShaperPolicy = restore })
+	opening, release := make(chan struct{}), make(chan struct{})
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) {
+		close(opening)
+		<-release
+		return &recordingTunnel{}, nil
+	})
+	NewEngine().NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
+	engine := NewEngine()
+	defer engine.Stop()
+	started := make(chan error, 1)
+	go func() {
+		started <- engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1)
+	}()
+	<-opening
+	engine.NetworkChanged(true, "pdp_ip0", 3, int64(netpath.InterfaceCellular), netpath.FlagConstrained|netpath.FlagExpensive|netpath.FlagIPv4)
+	close(release)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if low, expensive, _ := shaper.last(); !low || !expensive {
+		t.Fatalf("after a report during the handshake: low data %v, expensive %v", low, expensive)
+	}
+}
+
+// Before any path report the shaper's switches are left alone; PathCostChanged reaches a live connection and the next
+// start without a NetworkChanged.
+func TestShaperPathCostChanged(t *testing.T) {
+	resetHint(t)
+	pathCost.Store(-1)
+	shaper := &costShaper{}
+	restore := newShaperPolicy
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) { return shaper, nil }
+	t.Cleanup(func() { newShaperPolicy = restore })
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return &recordingTunnel{}, nil })
+
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, set := shaper.last(); set {
+		t.Fatal("the switches were set before any path report")
+	}
+	engine.PathCostChanged(netpath.FlagConstrained | netpath.FlagIPv4)
+	if low, expensive, set := shaper.last(); !set || !low || expensive {
+		t.Fatalf("after PathCostChanged: low data %v, expensive %v, set %v", low, expensive, set)
+	}
+	engine.Stop()
+	NewEngine().PathCostChanged(netpath.FlagExpensive)
+	next := NewEngine()
+	defer next.Stop()
+	if err := next.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if low, expensive, _ := shaper.last(); low || !expensive {
+		t.Fatalf("next start: low data %v, expensive %v", low, expensive)
 	}
 }

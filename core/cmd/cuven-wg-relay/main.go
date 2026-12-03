@@ -495,7 +495,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
 		CoverBytesPerSecond:  opts.coverMaxMbps * 1_000_000 / 8,
-		BBRCongestionControl: opts.bbr,
+		BBRCongestionControl: relayBBR(opts.bbr), // -quic-cc (flags_cc.go); -bbr is its alias.
 		// The app's speed test of the segment to this relay, for each key
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
 		SpeedTest:          true,

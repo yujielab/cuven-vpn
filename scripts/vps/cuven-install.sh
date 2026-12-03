@@ -389,8 +389,10 @@ Options:
                     whose BBRv3 passed its gate)
   --tunnel-cc-allow LIST
                     experimental: the downlink controllers clients may ask
-                    for per session: none, breaker, bbr3 or breaker,bbr3
-                    (default: the relay's own, breaker,bbr3)
+                    for per session: none, breaker, bbr3 or breaker,bbr3;
+                    default returns to the relay's own (once the relay
+                    supports it: breaker, plus bbr3 when that build's BBRv3
+                    passed its gate)
   --decoy-dir PATH  serve this static website to anyone who is not a Cuven
                     client (copied to /etc/cuven/decoy); a real-looking site
                     makes probes of the relay see an ordinary web server
@@ -408,10 +410,10 @@ Options:
                     endpoint bulletins (实验性); the app keeps loading modules
                     from GitHub until you switch it
   --no-r2           forget the R2 hostname
-  --pq-psk          experimental, not available yet: let clients with
-                    后量子前向安全 rotate their WireGuard pre-shared key with
-                    ML-KEM-768; refused until it passes its formal model and
-                    fault-injection gates
+  --pq-psk          experimental: let clients with 后量子前向安全 rotate
+                    their WireGuard pre-shared key with ML-KEM-768 (off by
+                    default; it passed its formal model and fault-injection
+                    gates in CI, not yet in the field)
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -439,8 +441,10 @@ OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
-# scripts/vps/test/pq-chaos.sh); until then --pq-psk is refused.
-PQ_PSK_GATE=0
+# scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
+# 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
+# run 47044612785. The rotation stays off unless --pq-psk asks for it.
+PQ_PSK_GATE=1
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -517,8 +521,8 @@ parse_args() {
     fi
     if [[ -n $OPT_TUNNEL_CC_ALLOW ]]; then
         [[ $OPT_TUNNEL_CC_ALLOW != bbr3,breaker ]] || OPT_TUNNEL_CC_ALLOW=breaker,bbr3
-        [[ $OPT_TUNNEL_CC_ALLOW =~ ^(none|breaker|bbr3|breaker,bbr3)$ ]] ||
-            usage_error "--tunnel-cc-allow must be none, breaker, bbr3 or breaker,bbr3"
+        [[ $OPT_TUNNEL_CC_ALLOW =~ ^(none|breaker|bbr3|breaker,bbr3|default)$ ]] ||
+            usage_error "--tunnel-cc-allow must be none, breaker, bbr3, breaker,bbr3 or default"
     fi
     [[ -z $OPT_HOST ]] || valid_ip "$OPT_HOST" ||
         usage_error "--host must be a numeric IPv4 or IPv6 address without brackets"
@@ -635,6 +639,9 @@ resolve_options() {
     QUIC_BBR=0
     [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
     TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
+    [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
+    # What the relay unit actually runs with, for the summary (set where the unit is written).
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT=''
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1293,8 +1300,10 @@ write_unit() {
     if [[ $QUIC_CC != newreno ]]; then
         if relay_has_flag quic-cc; then
             arguments+=" -quic-cc $QUIC_CC"
+            CC_IN_EFFECT=$QUIC_CC
         elif [[ $QUIC_CC == bbr1 ]]; then
             arguments+=" -bbr"
+            CC_IN_EFFECT=bbr1
         else
             warn "this relay build has no -quic-cc; --quic-cc $QUIC_CC takes effect after an update (NewReno until then)"
         fi
@@ -1303,6 +1312,7 @@ write_unit() {
     if [[ -n $TUNNEL_CC_ALLOW ]]; then
         if relay_has_flag tunnel-cc-allow; then
             arguments+=" -tunnel-cc-allow $TUNNEL_CC_ALLOW"
+            ALLOW_IN_EFFECT=$TUNNEL_CC_ALLOW
         else
             warn "this relay build has no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update"
         fi
@@ -1607,10 +1617,10 @@ main() {
     log ""
     log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
     log "Network tuning ($SYSCTL_FILE): $TUNING."
-    if [[ $QUIC_CC != newreno ]]; then
-        log "QUIC congestion control: $QUIC_CC (experimental; --quic-cc newreno returns to NewReno)."
+    if [[ $CC_IN_EFFECT != newreno ]]; then
+        log "QUIC congestion control: $CC_IN_EFFECT (experimental; --quic-cc newreno returns to NewReno)."
     fi
-    [[ -z $TUNNEL_CC_ALLOW ]] || log "Per-session downlink controllers clients may ask for: $TUNNEL_CC_ALLOW (experimental)."
+    [[ -z $ALLOW_IN_EFFECT ]] || log "Per-session downlink controllers clients may ask for: $ALLOW_IN_EFFECT (experimental; --tunnel-cc-allow default returns to the relay's own)."
     if ((DECOY_DIR)); then
         log "Decoy: the static site in /etc/cuven/decoy."
     elif [[ -n $DECOY_URL ]]; then

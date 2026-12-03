@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"time"
 )
@@ -82,10 +81,6 @@ func EncodeHelperResponse(ct []byte, refused string) []byte {
 // ErrUnavailable means the helper could not be reached or did not understand the request.
 var ErrUnavailable = errors.New("pqpsk: the rotation helper is unavailable")
 
-// ErrOldHelper means the helper answered with a line it did not mean for this request: a helper from before
-// WP-PQ, which has never rotated a key. It is also ErrUnavailable.
-var ErrOldHelper = fmt.Errorf("%w (a helper without rotation)", ErrUnavailable)
-
 // Refusal is a helper's refusal code.
 type Refusal string
 
@@ -149,9 +144,7 @@ func (h UnixHelper) RevertAll(ctx context.Context) error {
 	if err != nil {
 		return ErrUnavailable
 	}
-	if _, err = ParseHelperResponse(answer); errors.Is(err, ErrUnavailable) {
-		return ErrOldHelper
-	}
+	_, err = ParseHelperResponse(answer)
 	return err
 }
 
