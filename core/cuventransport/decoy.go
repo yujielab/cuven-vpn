@@ -71,8 +71,11 @@ var discardLog = log.New(io.Discard, "", 0)
 
 // newDecoyHandler returns the handler for every request that is not an
 // authorized CONNECT-UDP request: a reverse proxy to opts.DecoyURL, static
-// files from opts.DecoyDir, or an empty 404 response. The returned function
-// releases the static file root.
+// files from opts.DecoyDir, or, without either (the default install), the
+// stock Go server's answer for a path it does not serve: http.NotFound's
+// 19-byte text/plain 404 with nosniff, for every method (DESIGN19 PROBE-2:
+// an empty 404 was a Cuven-specific answer). The returned function releases
+// the static file root.
 func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 	var handler http.Handler
 	release := func() {}
@@ -105,12 +108,10 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 			files.ServeHTTP(w, r)
 		})
 	default:
-		handler = dropBody(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		})
+		return dropBody(http.NotFound), release, nil
 	}
-	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); other decoys and the
-	// persona off keep the empty 404.
+	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); the other decoys keep
+	// the empty 404 for it.
 	personaConnect := opts.DecoyURL == "" && opts.DecoyDir != "" && !opts.NoServerPersona
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect && !personaConnect {

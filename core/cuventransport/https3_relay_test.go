@@ -294,6 +294,9 @@ func TestHTTPS3RelayRejectsLegacyVersions(t *testing.T) {
 	}
 }
 
+// stockNotFound is http.NotFound's body: the default install's answer (no decoy site), as from a stock Go server.
+const stockNotFound = "404 page not found\n"
+
 func TestHTTPS3DecoyDefaultsTo404(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{})
@@ -301,8 +304,13 @@ func TestHTTPS3DecoyDefaultsTo404(t *testing.T) {
 	for _, path := range []string{"/", "/healthz", "/index.html", "/robots.txt", ConnectUDPPathForKey(key)} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			response, body := get(t, conn, method, path)
-			if response.StatusCode != http.StatusNotFound || body != "" {
-				t.Fatalf("%s %s -> %d %q, want an empty 404", method, path, response.StatusCode, body)
+			want := stockNotFound // the stock server's answer (DESIGN19 PROBE-2)
+			if method == http.MethodHead {
+				want = ""
+			}
+			if response.StatusCode != http.StatusNotFound || body != want ||
+				response.Header.Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("%s %s -> %d %q %v, want the stock 404", method, path, response.StatusCode, body, response.Header)
 			}
 			if response.Header.Get("Server") != "" {
 				t.Fatalf("decoy sent a Server header %q", response.Header.Get("Server"))
@@ -913,7 +921,7 @@ func TestServeHTTPSDecoyAdvertisesHTTP3(t *testing.T) {
 		if got := response.Header.Get("Alt-Svc"); got != `h3=":8443"; ma=2592000` { // the server persona (persona.go)
 			t.Fatalf("Alt-Svc = %q", got)
 		}
-		wantStatus, wantBody := http.StatusNotFound, ""
+		wantStatus, wantBody := http.StatusNotFound, stockNotFound
 		if opts.DecoyDir != "" {
 			wantStatus, wantBody = http.StatusOK, "home"
 		}
