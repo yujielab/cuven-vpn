@@ -8,8 +8,13 @@ import (
 )
 
 // The cover engine v0: FRONT episodes, flow blunting and adaptive gap filling as Go code, exactly as they ran
-// before the Cuven Machine Runtime (stages 4–11). They are kept, test-only, as the reference the built-in machines
-// v1 are checked against (TestBuiltinMatchesReference) next to the recorded golden traces in wg and cuventransport.
+// before the Cuven Machine Runtime (stages 4–11). The engines no longer call them: the built-in machines v1
+// (builtin_v1.go) replace them and are checked against them (TestBuiltinMatchesReference) next to the recorded
+// golden traces in wg and cuventransport. They stay exported for offline tools that model today's cover
+// (shaping/train WithCover).
+//
+// Deprecated: the tunnel's cover is the machine runtime; use BuiltinClient, BuiltinRelay and Simulate.
+
 // Offsets draws n offsets from a Rayleigh distribution of scale w (mode at
 // w), drops those beyond 4w (probability e^-8 each) and returns the rest in
 // ascending order. This is the timing of one FRONT episode.
