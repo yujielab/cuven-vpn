@@ -48,3 +48,10 @@ func TestWireStatsWithoutRelay(t *testing.T) {
 		t.Fatalf("KeyExchange() = %v without a relay", curve)
 	}
 }
+
+func TestDataReportAtOff(t *testing.T) {
+	var tun Tunnel
+	if r := tun.DataReport(); r != (DataReport{}) {
+		t.Fatalf("report without obfuscation: %+v", r)
+	}
+}
