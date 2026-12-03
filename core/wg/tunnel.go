@@ -369,6 +369,10 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		caches = NewSessionCaches()
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
+	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
+	// the relay before the first handshake.
+	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
+	m.relayID = cfg.Endpoint
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
 		m.resolveOnReconnect = true
@@ -387,7 +391,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	features := cuventransport.ClientFeatures{
 		SessionID:     carrierSessionID(relayKey, &keys.private),
 		CoverLevel:    int(cfg.Obfuscation),
-		Bits:          pqBits(cfg) &^ 1,
+		Bits:          (pqBits(cfg) | m.opening.bits()) &^ 1,
 		MachineDigest: cfg.MachineDigest,
 		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
 	}
@@ -449,6 +453,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
 	bind := newRelayBind(wgEndpoint, m)
+	bind.opening = m.opening
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
@@ -463,6 +468,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// carrier is authorized.
 	if err := dev.Up(); err != nil {
 		return nil, err
+	}
+	if m.opening.coalescing() {
+		// The initiation must exist before the request flight: the bind holds it while no carrier is up, and the
+		// first carrier sends it in its flight or right after authorization (finish).
+		if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
+			return nil, errors.New("could not configure WireGuard peer")
+		}
 	}
 	first, err := m.connectAny(starting, cfg.Hint, false)
 	if err != nil {
@@ -491,9 +503,12 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 	go obf.run(lifetime)
 	// Adding the peer with a persistent keepalive sends the first
-	// handshake now, over the carrier.
-	if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
-		return nil, errors.New("could not configure WireGuard peer")
+	// handshake now, over the carrier (when coalescing, it was added before
+	// the dial).
+	if !m.opening.coalescing() {
+		if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
+			return nil, errors.New("could not configure WireGuard peer")
+		}
 	}
 	if peer := dev.LookupPeer(keys.public); peer != nil {
 		keepalive := peer.SendKeepalive
@@ -560,6 +575,19 @@ func (p tcpPending) authorize(ctx context.Context) (carrierConn, *cuventransport
 }
 
 func (p tcpPending) abandon() { p.carrier.abandon() }
+
+// carrierKind implements coalescer.
+func (p tcpPending) carrierKind() Carrier { return CarrierTCP }
+
+// authorizeCoalesced implements coalescer: the TCP carrier sends no early probe, only the initiation.
+func (p tcpPending) authorizeCoalesced(ctx context.Context, _, initiation []byte) (carrierConn, *cuventransport.Codec, error) {
+	codec, err := p.carrier.authorizeCoalesced(ctx, initiation)
+	if err != nil {
+		_ = p.carrier.Close()
+		return nil, nil, err
+	}
+	return p.carrier, codec, nil
+}
 
 // tlsServerName is the TLS server name for an endpoint: serverName when set,
 // else the endpoint's host.
