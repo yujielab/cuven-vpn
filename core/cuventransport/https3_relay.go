@@ -83,8 +83,10 @@ type HTTPS3Options struct {
 	DecoyURL string
 	// DecoyDir is a directory of static files served when DecoyURL is
 	// empty. Directories are never listed and dot files are hidden. With
-	// neither option every decoy request gets an empty 404 response.
+	// neither option every decoy request gets the stock 404 (http.NotFound).
 	DecoyDir string
+	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
+	Counters *RelayCounters
 	// MaxConnectionsPerIP limits concurrent QUIC connections per IPv4
 	// address or IPv6 /64 once their address is validated. While fewer than
 	// a quarter of the budget is in use, as many more may be in a handshake
