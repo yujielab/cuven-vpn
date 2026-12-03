@@ -100,7 +100,8 @@ func loadTracker(files map[string][]byte) (any, error) {
 			}
 		}
 	}
-	// Nor does a counted-only entry nested inside a built-in verified zone take that subtree over.
+	// Nor does a counted-only entry nested inside a built-in verified zone take that subtree over. Defence in depth:
+	// with the floor above, trackerdata.Load already refuses it; this keeps holding if that floor is ever relaxed.
 	builtinVerified := map[string]bool{}
 	for _, s := range builtin.Services {
 		if s.Verified() {
