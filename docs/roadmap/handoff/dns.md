@@ -125,38 +125,56 @@ figure is above the ledger's 0.49 / 0.97 because the resolver row's worst run is
 G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver's lines are measured in Go only: see §5
 (steady ≤ 0.53 MiB, bounded peak ≤ 1.62 MiB; ≤ 1.00 / ≤ 2.10 MiB with 分散解析, worst of several runs).
 
-## 7. D17-A2b: Hysteria 2 dial-first (`core/tunnel/relay.go`, `tunnel.go`)
+## 7. D17-A2b: Hysteria 2 dial-first (`core/tunnel/relay.go`, `tunnel.go`), 实验性, off by default
 
-- **What changed.** `forwardTCP` opens the Hysteria 2 stream before it answers the device's SYN.
+- **What it does when on.** `forwardTCP` opens the relayed connection before it answers the device's SYN.
   - If the open fails or times out (`tcpOpenTimeout`, 10 s), the device gets an RST before any handshake.
   - If it succeeds, the endpoint is created and the flow is pumped as before.
-  - The 例外网络 layer (`core/exempt/director.go`) uses the same pipeline (`OpenRelay` → `forwardTCP`), so its direct
-    dials are dial-first too. Its refusals (TCP 53/853, unmapped, no route) are now an RST before the handshake,
-    instead of a handshake followed by a reset.
-  - It applies in every mode, 高安全模式 included: connect() only becomes stricter. It is client-only and needs no
+  - With the switch off (the default), `forwardTCP` behaves exactly as on dev: accept at once, reset if the open fails.
+- **Where it applies.**
+  - The Hysteria 2 path.
+  - The 例外网络 layer's direct relay (`core/exempt/director.go`), which goes through the same `OpenRelay` → `forwardTCP`.
+    When on there, its refusals (TCP 53/853, unmapped, no route) are an RST before the handshake.
+  - It applies in every mode, 高安全模式 included: it only makes connect() stricter. It is client-only and needs no
     negotiation.
-- **Forwarder cap.** The cap on pending connects is raised from 32 to `tcpFlowLimit` (96), in `tunnel.go`, claimed by
-  dns.
+- **Go API (for app).**
+  - `Engine.SetDialFirst(on bool)`: takes effect from the next `Start` (Hysteria 2). Call it before `Start`, from the
+    row's state.
+  - `NewBypass` JSON: `"dialFirst": true|false`, from the same row's state (例外网络).
+  - Both are off when absent.
+- **App row (实验性功能).** 「连接前先确认目标（实验性）」, off by default. Shown only for Hysteria 2 profiles (the
+  WireGuard carriers do not use this path).
+  - ⓘ: 「Hysteria 2 模式下，只有目标接受连接后设备上的连接才算建立；目标拒绝、不可达或无应答时都会以重置失败。」
+  - Changing it takes effect at the next connection.
+- **Forwarder cap: on unconditionally.** The cap on connects gVisor's forwarder holds rises from 32 to `tcpFlowLimit`
+  (96), in `tunnel.go`, claimed by dns. This fixes a defect in today's code, whatever the switch says.
+  - gVisor holds a forwarder slot from the SYN through the handshake, and with dial-first through the open too.
   - The harness cell `TestPageLoadUnderForwarderCap` (`tunnel/tunneltest`) models 300 ms tunnel RTT plus 20 ms to the
-    origin, with bursts of 20, 50 and 80 hosts.
-  - With the old cap of 32, the 50- and 80-host bursts lose SYNs to the device's 1 s retransmit. This already happens
-    before dial-first, in about 2 of 3 runs at 50 hosts.
-  - With 96, every connect completes in one open time (≈ 0.32 s), and the first byte arrives one open time after the
-    connect started, as before.
-  - No new memory: each pending connect is a handler goroutine holding, or refused, one of the 96 TCP flow slots, with
-    no endpoint or 64 KiB buffers until the open succeeds.
+    origin, with bursts of 20, 50 and 80 hosts, in both modes.
+  - **Before (cap 32), dial-first off, as on dev:** 50- and 80-host bursts lose SYNs. Those connects take 1.0 s
+    (50 hosts) to 3.3 s (80 hosts), the device's SYN retransmits, instead of < 1 ms. It failed 3 of 3 runs.
+  - **Cap 32, dial-first on:** 50 hosts → connect 1.0 s, first byte 1.32 s for the SYNs past 32.
+  - **After (cap 96), both modes:** every connect completes in one open time or less, and the first byte arrives one
+    open time (≈ 0.32 s) after the connect started.
+- **Memory.**
+  - A pending connect holds no endpoint and no buffers until it is accepted.
+  - `TestPendingConnectMemory` (dial-first on): about 6.5–6.9 KiB each in the tunnel (handler goroutine, forwarder
+    request with its SYN segment, flow). So ≤ 7 KiB each, ≤ 0.65 MiB at the cap of 96, on the peak line.
+  - A Hysteria 2 stream being opened is held as before: opens were never capped by the forwarder.
 - **Tests.**
-  - `TestClosedPortResets` and `TestConnectWaitsForOrigin` (`tunnel/tunneltest`) fail on the old `forwardTCP` and pass
-    after.
-  - `TestPageLoadUnderForwarderCap` fails with the cap at 32.
-- **README sentence** (Hysteria 2 section; the README is the lead's): 「Hysteria 2 模式下，只有目标接受连接后，设备上的连接才算建立。目标拒绝、不可达或无应答时，连接都会以重置失败，因为 Hysteria 2 只告诉客户端成功或失败。」
-- **Pending connect memory** (`TestPendingConnectMemory`): about 6.6 KiB each in the tunnel (handler goroutine,
-  forwarder request with its SYN segment, flow), so ≤ 0.65 MiB at 96. A Hysteria 2 stream opening is held as before:
-  opens were never capped by the forwarder.
+  - `TestClosedPortResets`: dial-first on, RST before the handshake; off, accepted and then reset.
+  - `TestConnectWaitsForOrigin`: on.
+  - `TestConnectAcceptedAtOnceWithoutDialFirst`: off.
+  - All in `tunnel/tunneltest`. Forcing either mode for both fails the other mode's tests.
+  - `TestPageLoadUnderForwarderCap` fails with the cap at 32 in both modes.
+  - `TestDialFirstOffByDefault` (`mobile`).
+- **README sentences** (Hysteria 2 section; the README is the lead's):
+  - Dial-first: 「Hysteria 2 模式下可在实验性功能中开启「连接前先确认目标」：只有目标接受连接后，设备上的连接才算建立。目标拒绝、不可达或无应答时，连接都会以重置失败，因为 Hysteria 2 只告诉客户端成功或失败。」
+  - Cap: 「同时打开大量连接（例如一次加载几十个域名的网页）时，部分连接不再多等约 1 秒。」
 - **Known edge cases** (from review, left as they are):
   - An open that succeeds after the app gave up still sends a SYN-ACK. If the device drops it silently instead of
     answering with an RST, gVisor retries the SYN-ACK for about a minute, holding the stream and the flow slot. That
     is bounded by the flow limit.
   - A SYN retransmitted just as the RST goes out starts a second open, which costs at worst one extra open.
 - **Not run here.** The reachability grid against plain NAT on a device or in the A7b lab: open, closed, filtered and
-  ICMP-unreachable ports, IPv4 and IPv6, origin delay.
+  ICMP-unreachable ports, IPv4 and IPv6, origin delay. TTFB in the device harness.

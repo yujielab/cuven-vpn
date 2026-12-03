@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
@@ -59,27 +60,36 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 	}
 	defer t.endFlow(flow)
 
-	// Dial first (D17-A2b): the device's SYN is answered only once the Hysteria 2 open has succeeded, so a refused,
-	// unreachable or silent origin fails connect() with a reset before any handshake, as a closed port does, instead of
-	// a connection that is accepted and then reset. Hysteria 2 reports only success or failure, so every failure is a
-	// reset. The pending request holds its forwarder slot for the open (forwarderInFlight).
-	ctx, cancel := context.WithTimeout(flow.ctx, tcpOpenTimeout)
-	remote, openErr := t.relay.openTCP(ctx, address.String())
-	cancel()
-	if openErr != nil {
-		request.Complete(t.ctx.Err() == nil)
-		return
+	var (
+		local    *gonet.TCPConn
+		endpoint tcpip.Endpoint
+		remote   net.Conn
+	)
+	if t.dialFirst {
+		// Dial first (D17-A2b, 实验性): the device's SYN is answered only once the open has succeeded, so a refused,
+		// unreachable or silent origin fails connect() with a reset before any handshake, as a closed port does.
+		// Hysteria 2 reports only success or failure, so every failure is a reset. The pending request holds its
+		// forwarder slot for the open (forwarderInFlight).
+		if remote = t.open(flow, address); remote == nil {
+			request.Complete(t.ctx.Err() == nil)
+			return
+		}
+		defer remote.Close()
+		if local, endpoint = t.accept(request); local == nil {
+			return
+		}
+		defer local.Close()
+	} else {
+		if local, endpoint = t.accept(request); local == nil {
+			return
+		}
+		defer local.Close()
+		if remote = t.open(flow, address); remote == nil {
+			endpoint.Abort()
+			return
+		}
+		defer remote.Close()
 	}
-	defer remote.Close()
-
-	var events waiter.Queue
-	endpoint, err := request.CreateEndpoint(&events)
-	request.Complete(err != nil && t.ctx.Err() == nil)
-	if err != nil {
-		return
-	}
-	local := gonet.NewTCPConn(&events, endpoint)
-	defer local.Close()
 	// Tunnel shutdown and eviction both reset the flow.
 	stop := context.AfterFunc(flow.ctx, func() {
 		endpoint.Abort()
@@ -202,4 +212,26 @@ func (t *Tunnel) relayUDP(flow *flow, local *gonet.UDPConn, session udpSession, 
 	// Closing the session unblocks a Receive that does not observe ctx.
 	_ = session.Close()
 	<-readerDone
+}
+
+// accept answers the device's SYN and completes the request; nil when the endpoint could not be created.
+func (t *Tunnel) accept(request *tcp.ForwarderRequest) (*gonet.TCPConn, tcpip.Endpoint) {
+	var events waiter.Queue
+	endpoint, err := request.CreateEndpoint(&events)
+	request.Complete(err != nil && t.ctx.Err() == nil)
+	if err != nil {
+		return nil, nil
+	}
+	return gonet.NewTCPConn(&events, endpoint), endpoint
+}
+
+// open opens the relayed connection to address, bounded by tcpOpenTimeout and the flow; nil on failure.
+func (t *Tunnel) open(flow *flow, address netip.AddrPort) net.Conn {
+	ctx, cancel := context.WithTimeout(flow.ctx, tcpOpenTimeout)
+	defer cancel()
+	remote, err := t.relay.openTCP(ctx, address.String())
+	if err != nil {
+		return nil
+	}
+	return remote
 }

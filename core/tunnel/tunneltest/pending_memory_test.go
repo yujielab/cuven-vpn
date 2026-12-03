@@ -24,7 +24,7 @@ func TestPendingConnectMemory(t *testing.T) {
 	const n = 96
 	release := make(chan struct{})
 	var pending atomic.Int32
-	device := relayPipe(t, func(ctx context.Context, _ string) (net.Conn, error) {
+	device := relayPipe(t, true, func(ctx context.Context, _ string) (net.Conn, error) {
 		pending.Add(1)
 		select {
 		case <-release:

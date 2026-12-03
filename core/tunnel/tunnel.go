@@ -25,11 +25,12 @@ const (
 	defaultMTU      = 1280
 	maxPacketSize   = 65535 + header.IPv6MinimumSize
 	packetQueueSize = 256
-	// forwarderInFlight bounds the connects waiting for their open (D17-A2b dial-first: a tunnel RTT plus the
-	// origin's; the Hysteria 2 relay's, or the direct dial of the 例外网络 layer, which uses the same pipeline). A SYN past it is dropped and costs the device a 1 s retransmit, and a page load opens dozens of
-	// hosts at once (TestPageLoadUnderForwarderCap: 50 and 80 at 300 ms RTT; even 32 lost SYNs before dial-first). It
-	// equals the TCP flow limit: each pending connect is one handler goroutine (a few KiB) holding, or refused, one of
-	// those flow slots, with no endpoint or 64 KiB buffers until its open succeeds, so the flow pool's bound holds.
+	// forwarderInFlight bounds the connects gVisor's forwarder holds from the SYN until the handler completes it: the
+	// handshake, and with DialFirst also the relay's open (a tunnel RTT plus the origin's). A SYN past it is dropped
+	// and costs the device a 1 s retransmit. The old 32 already lost SYNs in a burst of 50 connects without DialFirst
+	// (TestPageLoadUnderForwarderCap, 300 ms RTT), so the raise is on whatever DialFirst says. It equals the TCP flow
+	// limit: each pending connect is one handler goroutine (a few KiB) holding, or refused, one of those flow slots,
+	// with no endpoint or 64 KiB buffers until it is accepted, so the flow pool's bound holds.
 	forwarderInFlight = tcpFlowLimit
 	tcpBufferSize     = 64 << 10
 )
@@ -45,6 +46,10 @@ type Options struct {
 	// BlockLAN rejects local TCP and UDP destinations before creating a relay.
 	// Destinations that IsAlwaysBlocked reports are rejected either way.
 	BlockLAN bool
+	// DialFirst answers a device's SYN only once the relay's open succeeded, and resets it before any handshake when
+	// the open fails (D17-A2b, 实验性, off by default). Off, a connect() is accepted at once and reset if the open
+	// then fails, as before.
+	DialFirst bool
 }
 
 type Tunnel struct {
@@ -55,6 +60,8 @@ type Tunnel struct {
 	link     *channel.Endpoint
 	nic      tcpip.NICID
 	blockLAN bool
+	// dialFirst is Options.DialFirst.
+	dialFirst bool
 
 	inputMu   sync.Mutex
 	closeOnce sync.Once
@@ -128,7 +135,7 @@ func openWithLimits(ctx context.Context, relay relayTransport, options Options, 
 		relay: relay,
 		ctx:   ctx, cancel: cancel,
 		stack: st, link: channel.New(packetQueueSize, options.MTU, ""), nic: st.NextNICID(),
-		blockLAN: options.BlockLAN,
+		blockLAN: options.BlockLAN, dialFirst: options.DialFirst,
 		epoch:    time.Now(),
 		limits:   limits,
 		tcpFlows: newFlowPool(limits.tcp, limits.tcpEvictIdle, limits.tcpEvictWait),
