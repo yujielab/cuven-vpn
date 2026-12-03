@@ -75,3 +75,35 @@ func TestSpreadRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestSpreadFallbackOnlyPrimary (the lead's review): with every provider failing, only the primary's own sites fall
+// back to the plain server (the primary's); another provider's site gets SERVFAIL, never a plain query.
+func TestSpreadFallbackOnlyPrimary(t *testing.T) {
+	down := func() *fakeUpstream {
+		return &fakeUpstream{answer: func([]byte) ([]byte, error) { return nil, errUpstream }}
+	}
+	spread := []Upstream{down(), down(), down()}
+	fallback := &fakeUpstream{}
+	r := newTest(t, spread[0], func(c *Config) { c.Spread = spread; c.Fallback = fallback })
+	primary := 0
+	for i := range 30 {
+		site := "site" + strconv.Itoa(i) + ".example"
+		if shardOf([]byte(site), 3) == 0 {
+			primary++
+		}
+		a := parseMsg(t, ask(t, r, client, r4, clientQuery{id: uint16(i), name: site + ".", qtype: dnsmessage.TypeA}.build(t), wait))
+		want := dnsmessage.RCodeServerFailure
+		if shardOf([]byte(site), 3) == 0 {
+			want = dnsmessage.RCodeSuccess
+		}
+		if a.Header.RCode != want {
+			t.Fatalf("%s (shard %d): %v", site, shardOf([]byte(site), 3), a.Header.RCode)
+		}
+	}
+	if primary == 0 || primary == 30 {
+		t.Fatal("the sample does not cover both cases")
+	}
+	if got := fallback.calls.Load(); got != int64(primary) {
+		t.Fatalf("%d plain fallbacks, want %d (the primary's sites only)", got, primary)
+	}
+}

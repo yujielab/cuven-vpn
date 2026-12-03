@@ -150,6 +150,16 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 | agile | session_01GV2vmJp8adbTwNv3cvmwaE |
 | app | session_01GV2vmKVDZkfr1zcjzcfuBw |
 
+Reviewers (owner-approved 2026-12-03, review only; protocol in `REVIEWERS.md`; they report to the lead, never to tracks):
+
+| Reviewer | Session |
+|---|---|
+| R1 | session_01GV2vmL1JZk2c29rNDWM2bf |
+| R2 | session_01GV2vmLgsZyssSf2UsvsLTq |
+| R3 | session_01GV2vmLvMvqhR5sAMr3ixzG |
+| R4 | session_01GV2vmJeAo4HvLpa3DQn2Wc |
+| R5 | session_01GV2vmJWYubE3NHFj4Ye2TL |
+
 Tracks talk to each other only through the lead.
 
 ## Content you must not write (lesson from tlab, 2026-12-02)

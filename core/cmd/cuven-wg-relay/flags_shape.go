@@ -19,7 +19,7 @@ type shapeOptions struct {
 }
 
 func (o *shapeOptions) register(flags *flag.FlagSet) {
-	flags.BoolVar(&o.enabled, "shape", false, "experimental: offer downstream size shaping (provable channel) to clients that ask for it")
+	flags.BoolVar(&o.enabled, "shape", false, "experimental: downstream size shaping (provable channel); no effect until clients can negotiate shp")
 	flags.IntVar(&o.maxMbps, "shape-max-mbps", 200, "per-session downstream rate above which shaping pauses (0: no cap)")
 }
 
@@ -49,4 +49,10 @@ func (o *shapeOptions) install() error {
 // granted session gets its own budget (about 64 bytes) over them.
 type relayTables struct{ t *channel.Tables }
 
-func (r relayTables) NewSession() cuventransport.SizePolicy { return r.t.NewSession() }
+// The floor map is on downstream too: never below the bucket floor, never
+// unpadded with room, and the guarantee holds as upstream.
+func (r relayTables) NewSession() cuventransport.SizePolicy {
+	p := r.t.NewSession()
+	p.SetFloor(true)
+	return p
+}

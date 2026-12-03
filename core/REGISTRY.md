@@ -49,7 +49,7 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 8 | `tcc` | D15-I14 tunnel congestion control | WP-CC | reserved |
 | 9 | `wsh` | D14-P5a relay pads downstream QUIC packets | X6 | reserved |
 | 10 | `rot` | D14-P6 rotation-aware takeover ledger | X7 | reserved |
-| 11 | `shp` | D12-U6 relay downstream size shaping | N10 | reserved |
+| 11 | `shp` | D12-U6 relay downstream size shaping (granted by relay_hub.go when -shape is available; asked by Config.DownstreamShaping) | N10 | landed |
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session (relay grants it only once `bbr3.GatePassed`) | WP-CC | reserved |
@@ -291,12 +291,12 @@ against its allotment. Memory in MiB only.
 <!-- table:memory -->
 | Line | Allotment | Measured | Gate |
 |---|---|---|---|
-| DESIGN13 | 2.0 | — | fails at 2.0; D13-G4 is this ledger's device check |
+| DESIGN13 | 2.0 | resolver steady ≤ 0.49 (≤ 0.97 with 分散解析), host-measured worst of runs; shield and C9 not yet | fails at 2.0; D13-G4 is this ledger's device check. The parts' bounded sum (≈ 2.5–2.85) exceeds 2.0, so they fit only at typical load; the resolver's bounded worst case (≤ 1.62, ≤ 2.10 with three presets) counts against the peak line |
 | DESIGN12 | 0.5 | — | — |
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10) |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 

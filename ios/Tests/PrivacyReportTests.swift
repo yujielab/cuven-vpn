@@ -111,9 +111,51 @@ final class PrivacyReportTests: XCTestCase {
     }
 
     func testRecentRing() throws {
-        let ring = try JSONDecoder().decode([PrivacyRecentBlock].self, from: Data(
+        let ring = PrivacyRecentBlock.decode(Data(
             #"[{"service":17,"gate":"tls","category":"attribution","agoSeconds":12}]"#.utf8))
         XCTAssertEqual(ring, [PrivacyRecentBlock(service: 17, gate: "tls", category: "attribution", agoSeconds: 12)])
+        func entries(_ entry: String, _ count: Int) -> Data {
+            Data(("[" + Array(repeating: entry, count: count).joined(separator: ",") + "]").utf8)
+        }
+        let long = #"{"service":17,"gate":"tls","category":"ads","agoSeconds":9223372036854775807}"#
+        XCTAssertGreaterThan(entries(long, 60).count, PrivacyRecentBlock.maxEncodedBytes)
+        XCTAssertNil(PrivacyRecentBlock.decode(entries(long, 60)), "more than 4 KiB")
+        let short = #"{"service":17,"gate":"t","category":"a","agoSeconds":-5}"#
+        let many = PrivacyRecentBlock.decode(entries(short, 40))
+        XCTAssertEqual(many?.count, PrivacyRecentBlock.maxEntries)
+        XCTAssertEqual(many?.first?.agoSeconds, 0)
+        XCTAssertNil(PrivacyRecentBlock.decode(Data(#"[{"service":17,"category":"a","agoSeconds":1}]"#.utf8)),
+                     "a malformed entry refuses the ring")
+        let clamped = PrivacyRecentBlock.decode(Data(
+            #"[{"service":9223372036854775807,"gate":"t","category":"a","agoSeconds":1},{"service":3,"gate":"t","category":"a","agoSeconds":9223372036854775807}]"#.utf8))
+        XCTAssertEqual(clamped?.map(\.service), [3], "a service id outside 1…Int32.max is dropped")
+        XCTAssertEqual(clamped?.first?.agoSeconds, 600)
+    }
+
+    func testHugeCountsNeverTrap() throws {
+        let max = "9223372036854775807"
+        let json = """
+        {"v":1,"state":"on","gates":{"tls":{"checked":\(max),"blocked":\(max),"allowed":\(max),"unchecked":\(max),"observed":\(max)},\
+        "quic":{"checked":\(max),"blocked":\(max),"unchecked":\(max)},"dns":{"blocked":\(max)}},\
+        "categories":{"ads":\(max),"x":\(max),"y":\(max),"z":\(max)},"byService":[[17,\(max)],[3,\(max)]],\
+        "uncheckedECH":\(max),"ownDNS":\(max),"pauseSeconds":\(max)}
+        """
+        let r = try report(json)
+        XCTAssertEqual(r.blocked, PrivacyReport.maxCount)
+        XCTAssertEqual(r.unchecked, PrivacyReport.maxCount)
+        XCTAssertEqual(r.pauseSeconds, PrivacyControl.maxPauseSeconds)
+        XCTAssertEqual(r.byService.first?.blocked, PrivacyReport.maxCount)
+        XCTAssertEqual(r.categories["ads"], PrivacyReport.maxCount)
+        XCTAssertEqual(r.uncheckedECH, PrivacyReport.maxCount)
+        XCTAssertEqual(r.ownDNS, PrivacyReport.maxCount)
+        XCTAssertEqual(r.gates["tls"]?.checked, PrivacyReport.maxCount)
+        XCTAssertEqual(r.gates["tls"]?.allowed, PrivacyReport.maxCount)
+        let c = card(r)
+        XCTAssertEqual(c.headline, "已拦截 \(PrivacyReport.maxCount) 次")
+        XCTAssertEqual(c.categoryLine, "广告 \(PrivacyReport.maxCount) · 其他 \(PrivacyReport.maxCount)")
+        XCTAssertEqual(c.echLine, "疑似 ECH 隐藏 \(PrivacyReport.maxCount) 次")
+        XCTAssertEqual(c.ownDNSLine, "应用自带加密 DNS \(PrivacyReport.maxCount) 次")
+        XCTAssertNotNil(c.coverageLine)
     }
 
     func testDelivery() {
