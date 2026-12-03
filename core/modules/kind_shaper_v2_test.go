@@ -196,7 +196,26 @@ func TestShaperV2OverheadIndependent(t *testing.T) {
 		base += float64(e.minWire)
 		pad += sum/n - float64(e.minWire)
 	}
-	if estimate := pad / base; estimate < 0.110 || estimate > 0.118 {
-		t.Fatalf("independent estimate %.4f, the case says 11.5 %%", estimate)
+	if estimate := pad / base; estimate < 0.1143 || estimate > 0.1155 { // 0.1148 floored, 0.1136 without the floor
+		t.Fatalf("independent estimate %.6f, the case says 11.5 %%", estimate)
+	}
+}
+
+// The load check simulates the channel floored, as mode 1 runs it: no size on the validation trace lies below its
+// bucket floor (48 of 3000 would without the floor).
+func TestShaperV2SimulationFloored(t *testing.T) {
+	payload, err := loadShaper(channelFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := syntheticTrace(validationSeed, validationEnvelopes)
+	run, err := simulateChannel(payload.(*shaperChannel), trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range trace {
+		if floor := shaping.BucketFloor(e.minWire, e.maxWire); run.sizes[i] < floor {
+			t.Fatalf("envelope %d of %d bytes sized %d, below its floor %d", i, e.minWire, run.sizes[i], floor)
+		}
 	}
 }
