@@ -194,7 +194,13 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	if setup.Access.SOCKS == "" {
 		target = netip.MustParseAddr(lab.TunnelServerIP)
 	}
-	s := speed.Session{Proxy: setup.Access.SOCKS, Target: target}
+	// The origin sees a proxy's requests from the server's own address, the WireGuard family's from the client's
+	// tunnel address (the harness checks it before measuring).
+	via := speed.ServerAddr
+	if setup.Access.SOCKS == "" {
+		via = netip.MustParseAddr(lab.TunnelClientIP)
+	}
+	s := speed.Session{Proxy: setup.Access.SOCKS, Target: target, Via: via}
 	s.Stop = func() {
 		client.stop()
 		server.stop()
@@ -202,8 +208,11 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 			os.RemoveAll(dir)
 		}
 	}
-	s.RestartClient = func() (time.Duration, error) {
+	s.RestartClient = func(beforeStart func()) (time.Duration, error) {
 		client.stop()
+		if beforeStart != nil {
+			beforeStart()
+		}
 		start := time.Now()
 		c, err := r.side(b, b.ClientNS, "client", dir, setup.Client)
 		if err != nil {
