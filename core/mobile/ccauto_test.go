@@ -359,6 +359,8 @@ type viewTunnel struct {
 	view      wg.ThrottleView
 	uplink    []wg.TunnelCC
 	requested wg.TunnelCC
+	// fellBack makes the carrier run NewReno whatever was asked (a controller replaced after an invariant broke).
+	fellBack bool
 }
 
 func (v *viewTunnel) PacketsReceived() uint64 { return 0 }
@@ -384,7 +386,11 @@ func (v *viewTunnel) SetUplinkCC(cc wg.TunnelCC) error {
 func (v *viewTunnel) UplinkCC() (wg.UplinkCCStatus, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return wg.UplinkCCStatus{Requested: v.requested, InEffect: v.requested}, true
+	st := wg.UplinkCCStatus{Requested: v.requested, InEffect: v.requested}
+	if v.fellBack {
+		st.InEffect, st.CCFallbacks = wg.TunnelCCNewReno, 1
+	}
+	return st, true
 }
 
 // close closes one window as wg does: newest first in Recent (three at most), and the controller's own Windows
@@ -604,6 +610,13 @@ func TestCCAutoBBR3FallBack(t *testing.T) {
 			t.Fatalf("%+v counted as a fallback", st)
 		}
 	}
+	// Refused at install because it failed to start: a fallback too (on another network, to see it alone).
+	engine.auto.observe("m", ccTestWindow(30, 150*time.Millisecond, false), at)
+	engine.auto.observe("m", ccTestWindow(30, 150*time.Millisecond, false), at.Add(10*time.Second))
+	engine.noteBBR3Fallback(&uplinkFake{status: wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: quic.ErrCongestionControlStart}}, "m", at)
+	if engine.auto.choice("m") != tunnelCCBreaker {
+		t.Fatal("a BBRv3 that failed to start is still chosen")
+	}
 	engine.noteBBR3Fallback(&uplinkFake{status: wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCNewReno, CCFallbacks: 1}}, "n", at)
 	if engine.auto.choice("n") != tunnelCCBreaker {
 		t.Fatal("a fallen-back BBRv3 is still chosen")
@@ -630,4 +643,31 @@ func TestCCAutoBBR3FallBack(t *testing.T) {
 	if choice, _ := lossy(); choice != tunnelCCBBR3 {
 		t.Fatalf("after the hour: %d", choice)
 	}
+}
+
+// The feed notices a BBRv3 fallback on the running carrier and moves 自动 to 断路器 on that network.
+func TestAutoFeedBBR3FallBack(t *testing.T) {
+	resetHint(t)
+	resetNetworkIdentity(t)
+	restoreL, restorePoll := ccLossyLong, ccPollInterval
+	ccLossyLong, ccPollInterval = tunnelCCBBR3, time.Millisecond
+	t.Cleanup(func() { ccLossyLong, ccPollInterval = restoreL, restorePoll })
+	stack := &viewTunnel{}
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	lossy := wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond}
+	stack.close(lossy, false)
+	stack.close(lossy, false)
+	waitUntil(t, func() bool { u := stack.uplinks(); return len(u) > 0 && u[len(u)-1] == wg.TunnelCCBBR3 })
+	stack.mu.Lock()
+	stack.fellBack = true
+	stack.mu.Unlock()
+	waitUntil(t, func() bool { return engine.auto.choice(ccNetworkKey()) == tunnelCCBreaker })
 }
