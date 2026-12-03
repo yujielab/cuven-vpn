@@ -222,8 +222,14 @@ func TestEarlyReplayCell(t *testing.T) {
 	initiation[0] = 1
 	stream, status, codec := earlyRequest(t, conn, h3, key, nonce, initiation)
 	flight := recorder.flight()
-	if len(flight) == 0 {
-		t.Fatal("no first flight recorded")
+	zeroRTT := 0
+	for _, d := range flight {
+		if d[0]&0x80 != 0 && (d[0]&0x30)>>4 == 1 {
+			zeroRTT++
+		}
+	}
+	if zeroRTT == 0 {
+		t.Fatal("the recorded first flight has no 0-RTT packet: the request, probe and initiation did not travel early")
 	}
 	if status != http.StatusOK || !conn.ConnectionState().Used0RTT {
 		t.Fatalf("early request: HTTP %d, used 0-RTT %v", status, conn.ConnectionState().Used0RTT)
@@ -368,7 +374,10 @@ func TestOnceCache(t *testing.T) {
 	if c.admit(9, now) {
 		t.Fatal("a full cache admitted a new key")
 	}
-	later := now.Add(earlyWindow + time.Second)
+	if c.admit(1, now.Add(earlyWindow+time.Second)) {
+		t.Fatal("an entry left after one ticket window: entries live 2 x earlyWindow")
+	}
+	later := now.Add(earlyCacheLifetime + time.Second)
 	if !c.admit(9, later) || !c.admit(1, later) {
 		t.Fatal("expired entries did not leave")
 	}
@@ -635,4 +644,108 @@ func TestEarlyHoldsUntilHandshake(t *testing.T) {
 		t.Fatal("the held initiation was not forwarded after the handshake")
 	}
 	<-done
+}
+
+// A full single-use ticket set admits (counted) rather than turning 0-RTT off for everyone; the previous ticket key
+// is dropped after two rotation intervals.
+func TestEarlyTicketSetFullAndRotation(t *testing.T) {
+	e := newEarlyData()
+	clock := e.start.Add(time.Hour)
+	e.now = func() time.Time { return clock }
+	stamp := func(id byte) *tls.SessionState {
+		x := append([]byte(nil), earlyStampPrefix...)
+		x = binary.BigEndian.AppendUint64(x, uint64(clock.Sub(e.start)))
+		x = append(x, make([]byte, 16)...)
+		x[len(x)-16] = id
+		return &tls.SessionState{Extra: [][]byte{x}, EarlyData: true}
+	}
+	e.tickets = newOnceCache[[16]byte](2)
+	e.admitTicket(stamp(1))
+	e.admitTicket(stamp(2))
+	full := earlyTicketCacheFull.Load()
+	if !e.admitTicket(stamp(3)) || earlyTicketCacheFull.Load() != full+1 {
+		t.Fatal("a full ticket set refused early data or did not count it")
+	}
+	if e.admitTicket(stamp(1)) {
+		t.Fatal("a ticket in the set admitted twice")
+	}
+	cfg := &tls.Config{}
+	if err := e.rotate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	first := e.keys[0]
+	clock = clock.Add(ticketKeyRotation + time.Second)
+	_ = e.rotate(cfg)
+	if len(e.keys) != 2 || e.keys[1] != first {
+		t.Fatal("the previous key was not kept for one interval")
+	}
+	clock = clock.Add(2*ticketKeyRotation + time.Second)
+	_ = e.rotate(cfg)
+	if len(e.keys) != 1 {
+		t.Fatal("a key older than two rotation intervals was kept")
+	}
+}
+
+// A resumption that offers no early data (a 1-RTT dial) burns no ticket ID: the same ticket still carries 0-RTT
+// afterwards.
+func TestEarlyTicketNotBurntWithoutEarlyData(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	serveEarlyRelay(t, listener, cert, key, upstream)
+	cache := tls.NewLRUClientSessionCache(4)
+	dial := func() *quic.Conn {
+		t.Helper()
+		transport := &quic.Transport{Conn: localSocket(t)}
+		t.Cleanup(func() { transport.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		conn, err := transport.Dial(ctx, relayAddr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	cold := dial()
+	awaitClientTicket(t, cache, nil)
+	ticket, _ := cache.Get("relay.test")
+	// A copy: the client marks the cached state as not allowing early data when it resumes without it.
+	identity, state, err := ticket.ResumptionState()
+	if err != nil || state == nil || !state.EarlyData {
+		t.Fatalf("the ticket allows no early data: %v", err)
+	}
+	raw, err := state.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold.CloseWithError(0, "")
+	plain := dial() // a 1-RTT resumption with the ticket
+	if !plain.ConnectionState().TLS.DidResume {
+		t.Fatal("no resumption")
+	}
+	awaitClientTicket(t, cache, ticket)
+	plain.CloseWithError(0, "")
+	copied, err := tls.ParseSessionState(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := tls.NewResumptionState(identity, copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.Put("relay.test", again) // the same ticket again, now with 0-RTT
+	conn, _ := dialEarly(t, localSocket(t), relayAddr, earlyClientTLS(cert, cache))
+	if !conn.ConnectionState().Offered0RTT {
+		t.Fatal("no 0-RTT keys")
+	}
+	select {
+	case <-conn.HandshakeComplete():
+	case <-time.After(3 * time.Second):
+		t.Fatal("no handshake")
+	}
+	if !conn.ConnectionState().Used0RTT {
+		t.Fatal("a plain resumption burnt the ticket: 0-RTT refused afterwards")
+	}
 }

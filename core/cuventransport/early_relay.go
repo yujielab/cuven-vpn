@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,7 +60,9 @@ const earlyStampSize = 8 + 16 // issue time (nanoseconds since the process's ear
 type earlyData struct {
 	now func() time.Time
 	// start anchors ticket stamps: a stamp is the monotonic time since start, so a wall-clock step (NTP, a VM
-	// resume) can never make an old ticket look young; tickets die with the process anyway.
+	// resume) can never make an old ticket look young. Stamps mean something only because the ticket keys die
+	// with the process: never persist the keys or share them between relay instances (a load balancer in front of
+	// several), or a stamp from another process would be read against this one's start.
 	start time.Time
 
 	mu      sync.Mutex
@@ -98,30 +101,46 @@ func (e *earlyData) configure(cfg *tls.Config) error {
 		ss.Extra = append(ss.Extra, append(stamp, id[:]...))
 		return cfg.EncryptTicket(cs, ss)
 	}
-	unwrap := func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
-		ss, err := cfg.DecryptTicket(identity, cs)
-		if err != nil || ss == nil {
-			return ss, err
-		}
-		if ss.EarlyData && !e.admitTicket(ss) {
-			ss.EarlyData = false // it still resumes, without 0-RTT
-		}
-		return ss, nil
-	}
-	cfg.WrapSession, cfg.UnwrapSession = wrap, unwrap
-	if gfc := cfg.GetConfigForClient; gfc != nil {
-		cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			conf, err := gfc(hello)
-			if conf == nil || err != nil {
-				return conf, err
+	// unwrap admits a ticket for early data only when the ClientHello offered early data (offersEarly): a plain
+	// resumption, or an identity that the binder check will refuse in a hello without early_data, burns no ticket ID.
+	unwrapFor := func(offersEarly bool) func([]byte, tls.ConnectionState) (*tls.SessionState, error) {
+		return func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
+			_ = e.rotate(cfg) // keys rotate on an idle relay too
+			ss, err := cfg.DecryptTicket(identity, cs)
+			if err != nil || ss == nil {
+				return ss, err
 			}
-			conf = conf.Clone()
-			conf.WrapSession, conf.UnwrapSession = wrap, unwrap
-			return conf, nil
+			if ss.EarlyData && (!offersEarly || !e.admitTicket(ss)) {
+				ss.EarlyData = false // it still resumes, without 0-RTT
+			}
+			return ss, nil
 		}
+	}
+	cfg.WrapSession, cfg.UnwrapSession = wrap, unwrapFor(true)
+	// Every connection gets its own configuration, whose unwrap knows whether its ClientHello offered early data
+	// (quic-go calls GetConfigForClient for each connection). A GetConfigForClient already set still chooses the
+	// configuration; the hooks are added to a copy of it.
+	gfc := cfg.GetConfigForClient
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		conf := cfg
+		if gfc != nil {
+			c, err := gfc(hello)
+			if c == nil || err != nil {
+				return c, err
+			}
+			conf = c
+		}
+		conf = conf.Clone()
+		conf.GetConfigForClient = nil
+		conf.WrapSession = wrap
+		conf.UnwrapSession = unwrapFor(slices.Contains(hello.Extensions, extensionEarlyData))
+		return conf, nil
 	}
 	return nil
 }
+
+// extensionEarlyData is TLS's early_data extension (RFC 8446).
+const extensionEarlyData = 42
 
 // rotate makes a new ticket key every ticketKeyRotation, keeping the previous one for decryption.
 func (e *earlyData) rotate(cfg *tls.Config) error {
@@ -136,7 +155,9 @@ func (e *earlyData) rotate(cfg *tls.Config) error {
 		return err
 	}
 	keys := [][32]byte{key}
-	if len(e.keys) != 0 {
+	if len(e.keys) != 0 && now.Sub(e.rotated) < 2*ticketKeyRotation {
+		// The previous key still decrypts for one more interval; one older than that is dropped, so no ticket
+		// key outlives 2 x ticketKeyRotation even on an idle relay.
 		keys = append(keys, e.keys[0])
 	}
 	clear(e.keys)
@@ -169,7 +190,18 @@ func (e *earlyData) admitTicket(ss *tls.SessionState) bool {
 	copy(id[:], stamp[8:])
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.tickets.admit(id, now)
+	switch e.tickets.admitOrFull(id, now) {
+	case onceFresh:
+		return true
+	case onceFull:
+		// The single-use ticket set is defence in depth: replay protection rests on the nonce cache, which only
+		// key holders can fill (the bearer is verified first). Anyone can fill this one with resumptions, so a
+		// full set admits the ticket rather than turning 0-RTT off for everyone (edge's review), and is counted.
+		earlyTicketCacheFull.Add(1)
+		return true
+	default:
+		return false
+	}
 }
 
 // admitNonce reports whether an early request's nonce is fresh, and remembers it.
@@ -198,8 +230,19 @@ func newOnceCache[K comparable](size int) *onceCache[K] {
 	return &onceCache[K]{ring: make([]onceEntry[K], size), seen: make(map[K]struct{}, size)}
 }
 
+type onceResult int
+
+const (
+	onceFresh onceResult = iota
+	onceSeen
+	onceFull
+)
+
 // admit inserts key at now unless it is present. Expired entries leave first; a cache still full refuses.
-func (c *onceCache[K]) admit(key K, now time.Time) bool {
+func (c *onceCache[K]) admit(key K, now time.Time) bool { return c.admitOrFull(key, now) == onceFresh }
+
+// admitOrFull is admit, telling a key seen before from a full cache.
+func (c *onceCache[K]) admitOrFull(key K, now time.Time) onceResult {
 	for c.n > 0 {
 		oldest := c.ring[c.head]
 		if now.Sub(oldest.at) <= earlyCacheLifetime { // monotonic: a wall-clock step never expires an entry early
@@ -211,15 +254,15 @@ func (c *onceCache[K]) admit(key K, now time.Time) bool {
 		c.n--
 	}
 	if _, ok := c.seen[key]; ok {
-		return false
+		return onceSeen
 	}
 	if c.n == len(c.ring) {
-		return false
+		return onceFull
 	}
 	c.ring[(c.head+c.n)%len(c.ring)] = onceEntry[K]{key: key, at: now}
 	c.n++
 	c.seen[key] = struct{}{}
-	return true
+	return onceFresh
 }
 
 // earlyGate holds an early session's envelopes before its QUIC handshake completes: the first one (the client's
@@ -258,6 +301,9 @@ func (g *earlyGate) admit(ctx context.Context) bool {
 // answered 425 (a seen nonce or a full cache). TODO(edge, PROBE-E): carrier_sessions should count an early session
 // when its handshake completes (counters.go is not on dev yet).
 var earlySessions, earlyTooEarly atomic.Int64
+
+// earlyTicketCacheFull counts tickets admitted for early data while the single-use ticket set was full.
+var earlyTicketCacheFull atomic.Int64
 
 // withdrawDownlinkCC removes a downlink controller grant (as applyDownlinkCC does when the switch fails): an early
 // session gets none in v1.
@@ -301,6 +347,7 @@ func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stre
 		select {
 		case <-conn.HandshakeComplete():
 		case <-ctx.Done():
+			once.Do(func() { clear(key) }) // never built: the session ended first
 			return
 		}
 		codec.upgrade.load()
