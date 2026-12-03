@@ -652,6 +652,32 @@ The line is applied as follows:
 2. A parity row is added: relay + origin against REALITY (Xray built from source by tlab) + its target, both in the same lab path, measuring the median added first-byte delay. We win the row only if our added median is lower and the intervals do not overlap. REALITY also forwards unauthenticated connections to a real server, so this is the fair rival comparison.
 3. The loopback test stays as a regression guard: it fails above a 2 ms median shift and logs the KS numbers. The handoff and the operator text recommend an origin on the same host, because the relay-to-origin round trip is added to every probe.
 
+**Lead notes, 2026-12-03 (afternoon).**
+- **REL-B has one owner, the core.** R5's review of agile's 813d861 found two independent wake redials:
+  - the core's, which was unconditional;
+  - app's 唤醒后立即重连, through connectionFailed(.wake).
+
+  With the switch on, one wake would reconnect twice, and each reconnect is a relay takeover.
+
+  Decision:
+  - `Engine.SetWakeRedial(bool)` is off by default. The extension sets it from the switch and calls `engine.sleep()` and `engine.wake()`.
+  - With the switch on, the core retires only the carrier: about 0.3 s, against about 1.8 s for an engine reconnect. It does this only when the sleep lasted over 30 s with no inner traffic and the path is usable. It skips the redial if a carrier was installed after the sleep began.
+  - Without the switch, `Wake` only ends `Sleep` (COST-5a).
+  - The app drops its own wake redial for Solomon.
+- **Today's HTTPS/3 opening is quic-go-shaped, not browser-shaped.** decide's real-capture cell (preliminary, being re-run with method fixes) separates Solomon HTTPS/3 from Chromium HTTP/3 at AUC ≈ 1.0, with or without 握手合并 (REL-1a). A stock quic-go client separates just as well.
+  - The QUIC persona is off on dev, and `experimental_quicpersona` is not wired.
+  - So the passive-classifier loss on the opening sits with FP-1/FP-2, not with REL-1a.
+  - REL-1a's coalescing saves one round trip on HTTPS/3 and two on TCP, with no extra classifier cost against the browser baseline in this cell. Coalesced and uncoalesced openings are separable from each other, which argues for one default for everyone.
+  - Figures go in the table only after decide's re-run.
+- **The first fieldlab table (shape a637903) is withdrawn.** R3 found that a failed WireGuard run (0.27 Mbit/s) was averaged in, which turned a clear WireGuard lead into a "tie". The method changes before re-issue:
+  - an outlier policy in code;
+  - paired, interleaved runs;
+  - every row on dns's packet bridge;
+  - the app's default 平衡 cover;
+  - pinned versions.
+
+  The clean-path gap stands: bare WireGuard about 18.2 Mbit/s against Solomon HTTPS/3 about 12.2 Mbit/s, at 20 Mbit/s and 80 ms. Goodput falls roughly with 1/RTT² at a fixed link rate. The lead is diagnosing it; the fix goes to the owning track with a failing test.
+
 ---
 
 ## 6. Open questions only the owner can decide

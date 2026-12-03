@@ -1,6 +1,7 @@
 package quicpatch
 
 import (
+	"context"
 	"errors"
 	"net"
 	"sync/atomic"
@@ -288,5 +289,96 @@ func TestSetCongestionControlSelfPacingNoSpin(t *testing.T) {
 	t.Logf("%d pacing checks in a second", checks)
 	if checks > 20000 {
 		t.Fatalf("%d pacing checks in a second: the run loop spins", checks)
+	}
+}
+
+// appLimitedController is a small fixed window that records the app-limited signal (congestion.AppLimitedAware).
+type appLimitedController struct {
+	countingController
+	window     int
+	calls      atomic.Int64
+	violations atomic.Int64 // calls while the window blocked sending
+	bulkFrom   atomic.Int64 // sent count at the start of the bulk phase; 0: not started
+	bulkEarly  atomic.Int64 // calls in the bulk phase's first packets, when data was certainly queued
+}
+
+func (c *appLimitedController) Window() int               { return c.window }
+func (c *appLimitedController) CanSend(inFlight int) bool { return inFlight < c.window }
+func (c *appLimitedController) OnAppLimited(bytesInFlight int) {
+	c.calls.Add(1)
+	if bytesInFlight >= c.window {
+		c.violations.Add(1)
+	}
+	if from := c.bulkFrom.Load(); from != 0 && c.sent.Load()-from < 60 {
+		c.bulkEarly.Add(1)
+	}
+}
+
+var _ congestion.AppLimitedAware = (*appLimitedController)(nil)
+
+// TestSetCongestionControlAppLimited (patch 19, congestion.AppLimitedAware): a controller is told when the
+// connection had nothing to send while it could (an application sending little), never while its window blocks
+// sending, and not while a queued upload is being sent under a small window.
+func TestSetCongestionControlAppLimited(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn := dialPatch19(t, server)
+	c := &appLimitedController{window: 8 * 1200}
+	if err := conn.SetCongestionControl(c); err != nil {
+		t.Fatal(err)
+	}
+	// Little to send: a few datagrams, each answered.
+	for range 10 {
+		echoDatagram(t, conn)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.calls.Load() == 0 {
+		t.Fatal("no app-limited signal while the application sent little")
+	}
+	// A queued 256 KiB upload under an 8-packet window (below the stream's flow-control window, so only the
+	// congestion window limits it).
+	c.bulkFrom.Store(c.sent.Load() + 1)
+	exchange(t, conn, 256<<10, 0, 0)
+	if n := c.bulkEarly.Load(); n != 0 {
+		t.Fatalf("%d app-limited signals while the upload was queued and the window limited it", n)
+	}
+	if n := c.violations.Load(); n != 0 {
+		t.Fatalf("%d app-limited signals while the window blocked sending", n)
+	}
+	if s := conn.ConnectionStats(); s.CCFallbacks != 0 {
+		t.Fatalf("%d fallbacks", s.CCFallbacks)
+	}
+}
+
+type appLimitedPanics struct{ countingController }
+
+func (*appLimitedPanics) OnAppLimited(int) { panic("app-limited") }
+
+// TestSetCongestionControlAppLimitedPanic: a panic in OnAppLimited is contained like any controller call: NewReno
+// takes over and CCFallbacks counts it.
+func TestSetCongestionControlAppLimitedPanic(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn := dialPatch19(t, server)
+	if err := conn.SetCongestionControl(&appLimitedPanics{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		echoDatagram(t, conn)
+	}
+	exchange(t, conn, 64<<10, 0, 0)
+	if s := conn.ConnectionStats(); s.CCFallbacks != 1 {
+		t.Fatalf("%d fallbacks", s.CCFallbacks)
+	}
+}
+
+// echoDatagram sends one datagram and waits for its echo (no stream: the echo server serves one).
+func echoDatagram(t *testing.T, conn *quic.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := conn.SendDatagram(make([]byte, 200)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ReceiveDatagram(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

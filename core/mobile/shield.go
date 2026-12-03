@@ -138,7 +138,9 @@ func servicesJSON(c *trackerdata.Catalog) string {
 //
 // The engine holds one composed set of hooks (composerOf, with the in-core resolver's Intercept and Divert): the
 // shield is its inner part. When the resolver attached to e steers apps' own encrypted DNS (C8), the shield's gates
-// follow its steering, in either order of SetShield and Resolver.Attach.
+// follow its steering, in either order of SetShield and Resolver.Attach. Call SetShield on every new engine, before
+// its Start: the steering followed is that of the engine the shield was last set on, so if a resolver moves to a new
+// engine before SetShield(newEngine), C8's refusals stop until that call.
 func (e *Engine) SetShield(s *Shield) {
 	quiet()
 	c := composerOf(e)
