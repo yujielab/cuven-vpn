@@ -86,11 +86,15 @@ func TestPeerScrubFlag(t *testing.T) {
 // helper writes nothing to its journal on success.
 func TestHelperPeerScrubFrame(t *testing.T) {
 	v := loadEnrollVectors(t)
-	answer, _, err := helperExchange(t, helperTestEnv(enrollRoot(t, v), &testWG{up: true}), []byte(pqpsk.PeerScrubLine))
+	answer, journal, err := helperExchange(t, helperTestEnv(enrollRoot(t, v), &testWG{up: true}), []byte(pqpsk.PeerScrubLine))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("unavailable") {
 		t.Fatalf("answer %q: %v", answer, err)
+	}
+	// The failure is logged at warning, so it passes --peer-scrub's LogLevelMax=notice (R1).
+	if journal != journalWarning+"peer scrub failed\n" {
+		t.Fatalf("journal %q", journal)
 	}
 }

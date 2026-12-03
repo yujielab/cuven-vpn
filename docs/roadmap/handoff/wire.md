@@ -298,7 +298,8 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 - Other residue the option handles: the helper's tmpfs rotation log (`/run/cuven-pq/rotations`, "hash(peer) kind
   time" lines) is pruned of entries past the 5-minute window on every scrub and removed when empty; a drop-in
   (`cuven-enroll@.service.d/cuven-quiet.conf`, `LogLevelMax=notice`) keeps the helper's info lines out of the
-  journal, enrollment lines included. Whether systemd's own per-instance lines (Started/Deactivated for each
+  journal, enrollment lines included; the helper logs its failures (refusals, a failed scrub, fatal errors) with
+  sd-daemon prefixes at warning or err, so they stay. Whether systemd's own per-instance lines (Started/Deactivated for each
   socket-activated request) are filtered by it depends on the systemd version and is not verified here:
   `residue.sh` prints the measured count of journal lines about the helper's instances on the runner. The summary
   line about the scrub appears only when the relay build has `-peer-scrub`.

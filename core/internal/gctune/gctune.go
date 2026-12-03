@@ -65,6 +65,7 @@ type arm struct {
 	applied int
 	stopped bool
 	stats   Stats
+	fired   int // finalizer runs, for tests: a stopped arm runs at most one more
 }
 
 var (
@@ -139,6 +140,7 @@ func (a *arm) watch() {
 	sentinel := new([16]byte)
 	runtime.SetFinalizer(sentinel, func(*[16]byte) {
 		a.mu.Lock()
+		a.fired++
 		stopped := a.stopped
 		a.mu.Unlock()
 		if stopped {

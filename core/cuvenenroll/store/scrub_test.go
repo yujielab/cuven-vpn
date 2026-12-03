@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -251,5 +252,57 @@ func TestPeerScrubPrunesRotationLog(t *testing.T) {
 	}
 	if _, err := os.Stat(log); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the log of expired rotations is still there: %v", err)
+	}
+}
+
+// TestPeerScrubRecoversFirst (R1): an interrupted transaction (manifest written, relConf changed, not committed) is
+// rolled back before the scrub syncs, so the uncommitted configuration never reaches the kernel.
+func TestPeerScrubRecoversFirst(t *testing.T) {
+	f := newPQFixture(t)
+	a, b := f.pub("a"), f.pub("b")
+	committed := f.read(relConf)
+	tx, err := f.s.begin(t.Context(), relConf, relClients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The uncommitted change drops every peer.
+	if err := tx.write(relConf, []byte(committed[:strings.Index(committed, "\n[Peer]")+1])); err != nil {
+		t.Fatal(err)
+	}
+	// b is stale, so the scrub syncs.
+	f.now = f.now.Add(scrubAfter + time.Second)
+	f.wg.handshakes[a] = f.now
+	if _, err := f.s.PeerScrub(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(relConf) != committed {
+		t.Fatal("the interrupted change was not rolled back")
+	}
+	handshakes, _ := f.wg.LatestHandshakes(t.Context())
+	for _, peer := range []string{a, b} {
+		if _, present := handshakes[peer]; !present {
+			t.Fatalf("peer %s left the interface: the uncommitted configuration was synced", peer)
+		}
+	}
+}
+
+// TestPeerScrubPruneErrorDoesNotBlockHeal (R1): a rotation log that cannot be rewritten (here a non-empty directory
+// in its place) still lets the scrub put a missing peer back, and its error is reported.
+func TestPeerScrubPruneErrorDoesNotBlockHeal(t *testing.T) {
+	f := newPQFixture(t)
+	a := f.pub("a")
+	if err := f.wg.RemovePeer(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(f.root, relPQRate)
+	if err := os.MkdirAll(filepath.Join(log, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.PeerScrub(t.Context()); err == nil {
+		t.Fatal("the prune error was swallowed")
+	}
+	handshakes, _ := f.wg.LatestHandshakes(t.Context())
+	if _, present := handshakes[a]; !present {
+		t.Fatal("a prune error kept a missing peer out of the interface")
 	}
 }

@@ -335,7 +335,25 @@ func (s *Store) writePQEvents(events []pqEvent) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o600)
+	// A temporary file and a rename, so a full /run never leaves a truncated log (which would lift the limits).
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".rotations-*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.WriteString(b.String()); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // prunePQEvents drops the log's entries older than pqStaleAfter now, and the log itself when none is left

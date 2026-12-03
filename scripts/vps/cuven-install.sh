@@ -1511,7 +1511,8 @@ write_unit() {
     fi
     # Relay amnesia (DESIGN19 PRIV-2, operator option): the helper clears idle peers' handshake times and counters.
     # With it, a drop-in caps the helper's journal at notice: systemd's per-request lines and the helper's info lines
-    # (enrollments included) would otherwise date every rotation and scrub.
+    # (enrollments included) would otherwise date every rotation and scrub. Its failures (refusals, a failed scrub,
+    # errors) are logged at warning or err and stay.
     PEER_SCRUB_IN_EFFECT=0
     if ((PEER_SCRUB)); then
         if relay_has_flag peer-scrub; then

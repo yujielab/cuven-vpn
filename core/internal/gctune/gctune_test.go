@@ -125,6 +125,12 @@ func TestRunsOnCollections(t *testing.T) {
 func TestStopThenCollect(t *testing.T) {
 	withLimit(t, 32<<20)
 	Start(400)
+	currentMu.Lock()
+	a := current
+	currentMu.Unlock()
+	a.mu.Lock()
+	before := a.fired
+	a.mu.Unlock()
 	Stop()
 	for range 5 {
 		runtime.GC()
@@ -135,5 +141,12 @@ func TestStopThenCollect(t *testing.T) {
 	}
 	if Current() != (Stats{}) {
 		t.Fatalf("stats after Stop: %+v", Current())
+	}
+	// The pending sentinel's finalizer runs once and does not re-arm: at most one run after Stop.
+	a.mu.Lock()
+	after := a.fired
+	a.mu.Unlock()
+	if after-before > 1 {
+		t.Fatalf("a stopped arm's finalizer ran %d times over 5 collections", after-before)
 	}
 }

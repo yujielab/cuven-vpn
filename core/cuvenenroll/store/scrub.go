@@ -45,10 +45,9 @@ func (s *Store) PeerScrub(ctx context.Context) (int, error) {
 	if _, err := s.Recover(ctx); err != nil {
 		return 0, err
 	}
-	// Rotation times past the stale window are residue too (connection times, per hashed key).
-	if err := s.prunePQEvents(); err != nil {
-		return 0, err
-	}
+	// Rotation times past the stale window are residue too (connection times, per hashed key). Best effort: a
+	// full or failing /run must not keep the healing sync below from running; its error is returned at the end.
+	pruneErr := s.prunePQEvents()
 	data, _, err := s.readFile(relConf, true)
 	if err != nil {
 		return 0, err
@@ -77,7 +76,7 @@ func (s *Store) PeerScrub(ctx context.Context) (int, error) {
 		stale = append(stale, peer.publicKey)
 	}
 	if len(stale) == 0 && !missing {
-		return 0, nil
+		return 0, pruneErr
 	}
 	removed := 0
 	for _, peer := range stale {
@@ -89,7 +88,7 @@ func (s *Store) PeerScrub(ctx context.Context) (int, error) {
 	if err := s.syncConf(ctx); err != nil {
 		return removed, err
 	}
-	return removed, nil
+	return removed, pruneErr
 }
 
 var errUnsupportedScrub = errors.New("this WireGuard cannot remove peers")
