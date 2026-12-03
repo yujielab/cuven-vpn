@@ -147,8 +147,9 @@ func TestOriginDialEarly(t *testing.T) {
 	if _, err := io.ReadAll(c); err != nil {
 		t.Fatalf("the silent connection did not end: %v", err)
 	}
-	if took := time.Since(start); took > originTimeout+time.Second {
-		t.Fatalf("the silent connection ended after %v, want about the origin's %v", took, originTimeout)
+	// The origin's 300 ms are within originPeekGrace (1 s): the peek ends at the grace, not at the 10 s budget.
+	if took := time.Since(start); took < originPeekGrace-50*time.Millisecond || took > originPeekGrace+time.Second {
+		t.Fatalf("the silent connection ended after %v, want about originPeekGrace (%v)", took, originPeekGrace)
 	}
 }
 
@@ -318,5 +319,127 @@ func TestSpliceEndsLikeTheOrigin(t *testing.T) {
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if answer, err := io.ReadAll(c); err != nil || string(answer) != "answer after the client's FIN" {
 		t.Fatalf("after the client's FIN it got %q, %v", answer, err)
+	}
+}
+
+// TestOriginDialSlowDevice: an origin that closes every connection at once (overloaded, restarting) does not cut
+// the peek of a device whose hello comes a little later: the device still reaches the relay.
+func TestOriginDialSlowDevice(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) { c.Close() })
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
+	raw, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the origin has closed its side by now
+	device := mirageClient(t, raw, f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("a device with a slow hello got HTTP %d", status)
+	}
+}
+
+// TestOriginDialRefused: when the origin refuses the connection, a silent client sees a reset at originPeekGrace,
+// not a FIN after the 10 s peek.
+func TestOriginDialRefused(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	served := make(chan struct{})
+	go func() {
+		c, err := ln.Accept() // the start check only
+		if err != nil {
+			return
+		}
+		tls.Server(c, cert.server.Clone()).Handshake()
+		c.Close()
+		ln.Close() // from now on the origin refuses
+		close(served)
+	}()
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, ln.Addr().String())})
+	<-served
+	start := time.Now()
+	c, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadAll(c); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("a refused origin reached the client as %v", err)
+	}
+	if took := time.Since(start); took > originPeekGrace+time.Second {
+		t.Fatalf("the client waited %v", took)
+	}
+}
+
+// TestSpliceClientReset: a client's reset reaches the origin as a reset.
+func TestSpliceClientReset(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	got := make(chan error, 1)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) {
+		defer c.Close()
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		_, err := io.ReadAll(c)
+		got <- err
+	})
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
+	c, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write([]byte("HELLO"))
+	time.Sleep(100 * time.Millisecond)
+	c.(*net.TCPConn).SetLinger(0)
+	c.Close()
+	select {
+	case err := <-got:
+		if !errors.Is(err, syscall.ECONNRESET) {
+			t.Fatalf("the client's reset reached the origin as %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the origin never saw the client end")
+	}
+}
+
+// TestMirageOriginDownAtStart: a relay whose origin is down at start starts, serves its devices, and gives everyone
+// else the decoy-only server; a misconfigured origin is still refused.
+func TestMirageOriginDownAtStart(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := ln.Addr().String()
+	ln.Close()
+	origin := mirageOriginOptions(cert, down)
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, MirageOrigin: origin})
+	if origin.active() {
+		t.Fatal("an unreachable origin is active")
+	}
+	if status := mirageCarrier(t, mirageDial(t, f.tcp, f.cert, key), key); status != http.StatusOK {
+		t.Fatalf("a device got HTTP %d", status)
+	}
+	if status, _ := visit(t, f.tcp, cert); status != http.StatusNotFound {
+		t.Fatalf("a visitor got HTTP %d, want the decoy-only server's 404", status)
+	}
+	bad := mirageOriginOptions(cert, down)
+	bad.AllowPrivateOrigin = false
+	if err := bad.CheckMirageOrigin(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}); err == nil {
+		t.Fatal("a private origin was accepted")
 	}
 }

@@ -25,6 +25,12 @@ func mirageDial(t *testing.T, addr string, cert testCertificate, key []byte) *ut
 	if err != nil {
 		t.Fatal(err)
 	}
+	return mirageClient(t, raw, cert, key)
+}
+
+// mirageClient runs mirageDial's handshake on raw.
+func mirageClient(t *testing.T, raw net.Conn, cert testCertificate, key []byte) *utls.UConn {
+	t.Helper()
 	conn := utls.UClient(raw, &utls.Config{ServerName: "relay.test", RootCAs: cert.roots, NextProtos: []string{"h2"}, Renegotiation: utls.RenegotiateNever},
 		utls.HelloCustom)
 	// As chrometls does: Chrome's hello with renegotiation_info in its RenegotiateNever form, so the exporter works.

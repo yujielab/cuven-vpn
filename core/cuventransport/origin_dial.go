@@ -14,16 +14,21 @@ import (
 // from then, as when the visitor reaches it directly, and the splice adds no connection setup to the first answer.
 //
 // While the hello is read the dial also watches the origin: when the origin sends or closes first (its own timeout
-// for a client that is silent or slow), the peek ends at once and the splice delivers what the origin did, instead of
-// the relay waiting out its own peek budget.
+// for a client that is silent or slow), or cannot be reached, the peek ends, and the splice delivers what the origin
+// did (its bytes, then its FIN or reset), instead of the relay waiting out its own peek budget. It never ends sooner
+// than originPeekGrace after the accept: an origin that closes at once (overloaded, restarting, a per-address limit)
+// would otherwise cut the peek of a device whose hello is still on its way and splice it to the origin. A device's
+// hello normally follows its connect within one round trip; one that arrives later than originPeekGrace while the
+// origin has already ended goes to the origin (stated residual).
 //
 // Cost, stated: every admitted connection, the relay's own included, opens one TCP connection to the origin (closed
 // without a byte, or after only the PROXY header, when the token verifies); the admission of the listener bounds
 // them.
 type originDial struct {
-	client net.Conn // the accepted connection, whose peek the watch may end
-	cancel context.CancelFunc
-	done   chan struct{} // closed once the dial and the watch have ended
+	client   net.Conn // the accepted connection, whose peek the watch may end
+	accepted time.Time
+	cancel   context.CancelFunc
+	done     chan struct{} // closed once the dial and the watch have ended
 
 	mu        sync.Mutex
 	peeking   bool // the hello is still being read
@@ -32,13 +37,17 @@ type originDial struct {
 	conn      net.Conn
 	err       error
 	early     []byte // what the origin sent while the hello was read
+	earlyErr  error  // how the origin's side ended while the hello was read (nil: it did not)
 }
+
+// originPeekGrace is how long after the accept the watch waits at least before it ends a peek.
+var originPeekGrace = time.Second
 
 // dialOrigin starts the dial to origin for client. With proxyProtocol the PROXY v2 header naming the client goes
 // first, right after the connection is made, as the origin expects it.
 func dialOrigin(ctx context.Context, origin string, client net.Conn, proxyProtocol bool) *originDial {
 	ctx, cancel := context.WithTimeout(ctx, twinDialTimeout)
-	d := &originDial{client: client, cancel: cancel, done: make(chan struct{}), peeking: true}
+	d := &originDial{client: client, accepted: time.Now(), cancel: cancel, done: make(chan struct{}), peeking: true}
 	var header []byte
 	if proxyProtocol {
 		header = proxyHeaderV2(client.RemoteAddr(), client.LocalAddr())
@@ -68,6 +77,10 @@ func (d *originDial) run(ctx context.Context, origin string, header []byte) {
 		return
 	}
 	d.conn, d.err = conn, err
+	if err != nil && d.peeking {
+		// The origin cannot be reached: the client sees that (a reset) instead of waiting out the peek.
+		d.endPeekLocked()
+	}
 	if err != nil || !d.peeking {
 		d.mu.Unlock()
 		return
@@ -75,14 +88,26 @@ func (d *originDial) run(ctx context.Context, origin string, header []byte) {
 	d.reading = true
 	d.mu.Unlock()
 	buf := make([]byte, 512)
-	n, _ := conn.Read(buf)
+	n, err := conn.Read(buf)
 	d.mu.Lock()
 	d.early = buf[:n]
 	if d.peeking {
-		// The origin spoke or ended first: the peek ends now and the connection is spliced.
-		_ = d.client.SetReadDeadline(time.Now())
+		// The origin spoke or ended first: the peek ends and the connection is spliced.
+		if n == 0 {
+			d.earlyErr = err
+		}
+		d.endPeekLocked()
 	}
 	d.mu.Unlock()
+}
+
+// endPeekLocked ends the client's peek now, or at originPeekGrace after the accept if that is later. d.mu is held.
+func (d *originDial) endPeekLocked() {
+	end := d.accepted.Add(originPeekGrace)
+	if now := time.Now(); now.After(end) {
+		end = now
+	}
+	_ = d.client.SetReadDeadline(end)
 }
 
 // peeked tells the watch that the hello has been read (or the peek ended): it stops touching the client and stops
@@ -114,7 +139,9 @@ func (d *originDial) discard() {
 
 // wait returns the origin connection, ready for the splice, and what the origin sent while the hello was read. It
 // needs peeked first.
-func (d *originDial) wait() (net.Conn, []byte, error) {
+//
+// earlyErr is how the origin's side ended while the hello was read, if it did (its reset is the client's to see).
+func (d *originDial) wait() (conn net.Conn, early []byte, earlyErr, err error) {
 	<-d.done
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -122,7 +149,7 @@ func (d *originDial) wait() (net.Conn, []byte, error) {
 		_ = d.conn.SetReadDeadline(time.Time{})
 	}
 	if d.err == nil && d.conn == nil {
-		return nil, nil, net.ErrClosed
+		return nil, nil, nil, net.ErrClosed
 	}
-	return d.conn, d.early, d.err
+	return d.conn, d.early, d.earlyErr, d.err
 }

@@ -709,6 +709,9 @@ func (c *limitConn) Read(p []byte) (int, error) {
 	if len(c.prefix) > 0 {
 		n := copy(p, c.prefix)
 		c.prefix = c.prefix[n:]
+		if len(c.prefix) == 0 {
+			c.prefix = nil // the peek's buffer (up to one TLS record) is not kept for the connection's life
+		}
 		return n, nil
 	}
 	return c.Conn.Read(p)

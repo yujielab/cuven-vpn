@@ -190,22 +190,30 @@ all, 5 min idle, never evicting).
 - Domain relays only. The domain is `-acme-domain`, or else the first DNS name of `-tls-cert`; the start check
   verifies the origin's chain for it against the system roots, so the origin must hold a WebPKI certificate.
 - The splice runs only while the origin presents the relay's very certificate chain, byte for byte. Give both the
-  same certificate files: `-tls-cert`/`-tls-key` pointing at the origin's certificate. The relay re-checks at
-  start, one minute later and then every hour. While the chains differ, or the origin is unreachable, those
-  connections get the decoy-only server, and the log says so. The relay does not reload `-tls-cert`, so restart it
+  same certificate files: `-tls-cert`/`-tls-key` pointing at the origin's certificate. The relay checks at start,
+  one minute later, then every hour while all is well, and every minute after a failed or mismatched check. While
+  the chains differ, or the origin is unreachable, those connections get the decoy-only server, and the log says
+  so. An origin that is down at start does not stop the relay: devices are served, and everyone else gets the
+  decoy-only server until a check succeeds. A configuration the relay can never use (not host:port, a private
+  origin without `-twin-origin-private`, the relay's own port) still refuses to start. The relay does not reload `-tls-cert`, so restart it
   after the origin renews: until then the hourly check keeps the decoy-only server. Residual: up to an hour can pass
   between a renewal and the check that notices it.
 - The origin is dialled when a connection is accepted, during the ClientHello peek, for every connection. A device's
   connection discards that dial, closing it without a byte (after only the PROXY header, if enabled). The origin's
-  own timeouts therefore run from the moment the visitor connected. If the origin sends or closes first, for example
-  a silent client hitting its handshake timeout, the peek ends at once and the client sees what the origin did.
+  own timeouts therefore run from the moment the visitor connected. If the origin sends, closes, resets or refuses
+  first, for example a silent client hitting its handshake timeout, the peek ends and the client sees what the
+  origin did. The peek never ends sooner than 1 s after the accept, so an origin that closes everything at once
+  (overloaded, restarting) cannot cut the peek of a device whose hello is still on its way. Residual: a device
+  whose hello comes more than 1 s after its connect, while the origin has already closed, goes to the origin. A
+  connection whose splice the bounds would refuse gets no early dial, so the bounds also bound the dials.
   Shape T gets the same change, which removes its "dialled after the peek" residual. With the PROXY protocol the
   header goes out at dial time.
-- The splice passes the origin's TCP reset to the client, and the client's reset to the origin. After the client's
+- The splice passes the origin's TCP reset to the client, and the client's reset to the origin, whether a read or
+  a write sees it. A refused origin connection becomes a reset to the client. After the client's
   FIN the origin's answer still flows. Before this fix shape T sent the client a FIN as soon as the client half-closed.
 - The peek reads whatever the kernel holds (up to one TLS record) and replays it as one prefix. The origin therefore
   reads a garbage first flight in the same chunk as when reached directly, where before it got the parser's
-  5 bytes first and then reset instead of sending a FIN.
+  5 bytes first and then reset instead of sending a FIN. The peek's buffer is released once replayed.
 - The pass line (advlab `TestMirageOriginProbeParity`; the origin is a plain Go server, Caddy not run): every TCP
   probe of the suite (35 of them) gives the same transcript through the relay as from the origin itself.
 - First-byte timing, measured on loopback (n = 300 each):
