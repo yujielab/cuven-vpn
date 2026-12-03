@@ -69,10 +69,26 @@ struct RedactionPolicy: Equatable, Sendable {
 
 /// Whether a piece of text carries a network address: an IPv4 or IPv6 literal, or a host name
 /// of at least two labels whose last label is alphabetic (`relay.example.com`, `home.lan`,
-/// `例子.中国`), with or without a port. Labels such as 「home」, 「HK-01」, 「东京 2」 or 「v1.2」 do not.
+/// `例子.中国`), with or without a port, also followed by a device's number (a multi-device code
+/// names its devices `<code>.<n>`, so a code named `203.0.113.5` registers `203.0.113.5.1`).
+/// Labels such as 「home」, 「home.1」, 「HK-01」, 「东京 2」 or 「v1.2」 do not.
 enum AddressText {
     static func looksLikeAddress(_ text: String) -> Bool {
-        tokens(text).contains { isIPv4($0) || isIPv6($0) || isHostName($0) }
+        tokens(text).contains { token in
+            isAddress(token) || withoutDeviceNumber(token).map(isAddress) == true
+        }
+    }
+
+    private static func isAddress(_ token: Substring) -> Bool {
+        isIPv4(token) || isIPv6(token) || isHostName(token)
+    }
+
+    /// `203.0.113.5` of `203.0.113.5.1`: the token without a trailing `.<n>` of 1–3 digits.
+    private static func withoutDeviceNumber(_ token: Substring) -> Substring? {
+        guard let dot = token.lastIndex(of: "."), dot > token.startIndex else { return nil }
+        let number = token[token.index(after: dot)...]
+        guard (1...3).contains(number.count), number.allSatisfy(\.isASCIIDigit) else { return nil }
+        return token[..<dot]
     }
 
     private static let separators = CharacterSet.whitespacesAndNewlines

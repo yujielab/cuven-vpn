@@ -30,6 +30,7 @@ struct QRScannerView: View {
     /// cleared on 「返回」, on close and on success.
     @State private var pendingCode: String?
     @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 24
+    @SceneRedaction private var redaction
 
     var body: some View {
         NavigationStack {
@@ -74,7 +75,8 @@ struct QRScannerView: View {
             // The camera rests while the registration card shows.
             if let phase {
                 camera.stop()
-                UIAccessibility.post(notification: .announcement, argument: DeviceRegistrationOverlay.title(of: phase))
+                // Redacted like the card: VoiceOver is recorded with the screen.
+                UIAccessibility.post(notification: .announcement, argument: phase.title(redaction))
             } else if !finished && scenePhase == .active {
                 camera.start()
             }
@@ -144,12 +146,17 @@ struct QRScannerView: View {
     /// The scan controls, or the registration card of a multi-device code in their place.
     @ViewBuilder private var controls: some View {
         if let phase = vpn.deviceRegistration {
-            DeviceRegistrationOverlay(
-                phase: phase,
-                onCancel: { vpn.cancelRegistration() },
-                onRetry: { retryRegistration() },
-                onBack: { leaveRegistration() }
-            )
+            VStack(spacing: Space.s) {
+                // The page's one notice (VISUAL11 M7), as over the scan controls: the camera stays
+                // covered, and a name that reads like an address is hidden.
+                RedactionNotice(hiding: "相机画面和服务器地址")
+                DeviceRegistrationOverlay(
+                    phase: phase,
+                    onCancel: { vpn.cancelRegistration() },
+                    onRetry: { retryRegistration() },
+                    onBack: { leaveRegistration() }
+                )
+            }
             .padding(Space.m)
             .frame(maxWidth: controlsMaxWidth)
             .transition(Motion.swap(reduceMotion))

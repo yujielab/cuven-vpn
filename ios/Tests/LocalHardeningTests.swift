@@ -69,17 +69,42 @@ final class LocalHardeningTests: XCTestCase {
             "HK relay.example.com", "[2001:db8::1]:443", "2001:db8::1", "::1", "fe80::1%en0",
             "2001:0db8:0000:0000:0000:ff00:0042:8329", "::ffff:192.0.2.1", "例子.中国", "xn--fiqs8s.xn--fiqz9s",
             "home.lan", "节点（relay.example.com）", "a@relay.example.com", "HK|203.0.113.7",
+            // A device of a multi-device code: the code's name and `.<n>`.
+            "203.0.113.7.1", "relay.example.com.12",
         ]
         for text in addresses {
             XCTAssertTrue(AddressText.looksLikeAddress(text), text)
         }
         let labels = [
             "", "home", "iphone", "HK-01", "东京 2", "v1.2", "Tokyo 12:30:45", "1.2.3", "999.1.1.1", "a..b",
-            "relay-01", "Relay.01", "未命名服务器", "备用 #2", "-bad.example", "x.y1",
+            "relay-01", "Relay.01", "未命名服务器", "备用 #2", "-bad.example", "x.y1", "home.1", "1.2.3.4567",
+            "v1.2.3",
         ]
         for text in labels {
             XCTAssertFalse(AddressText.looksLikeAddress(text), text)
         }
+    }
+
+    /// The scanner's registration card and its VoiceOver announcement name the code and the
+    /// device like any other server name (D13-H3).
+    func testRegistrationTitlesHideNamesThatReadLikeAddresses() {
+        let recorded = RedactionPolicy(captured: true)
+        XCTAssertEqual(DeviceRegistrationPhase.registering(codeName: "203.0.113.5").title(recorded), "正在登记到 名称已隐藏…")
+        XCTAssertEqual(DeviceRegistrationPhase.registering(codeName: "relay.example.com").title(recorded),
+                       "正在登记到 名称已隐藏…")
+        XCTAssertEqual(DeviceRegistrationPhase.registered(device: "203.0.113.5.1", unchanged: false).title(recorded),
+                       "已登记为 名称已隐藏")
+        XCTAssertEqual(DeviceRegistrationPhase.registered(device: "relay.example.com.2", unchanged: true).title(recorded),
+                       "此设备已登记为 名称已隐藏")
+        // A label stays, recorded or not; nothing is hidden while the screen is not captured.
+        XCTAssertEqual(DeviceRegistrationPhase.registered(device: "home.1", unchanged: false).title(recorded),
+                       "已登记为 home.1")
+        let shown = RedactionPolicy(captured: false)
+        XCTAssertEqual(DeviceRegistrationPhase.registering(codeName: "203.0.113.5").title(shown), "正在登记到 203.0.113.5…")
+        XCTAssertEqual(DeviceRegistrationPhase.registered(device: "203.0.113.5.1", unchanged: true).title(shown),
+                       "此设备已登记为 203.0.113.5.1")
+        XCTAssertEqual(DeviceRegistrationPhase.registering(codeName: nil).title(recorded), "正在登记设备…")
+        XCTAssertEqual(DeviceRegistrationPhase.cancelled.title(recorded), "已取消登记")
     }
 
     // MARK: H4 拷贝
