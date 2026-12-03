@@ -16,10 +16,12 @@ import (
 // Limits and versions of the module system.
 const (
 	// CoreVersion is the version of this module system. An index entry whose minCore is larger is not offered.
-	CoreVersion = 1
-	// BoundsVersion is the version of the bounds and case schema this core enforces. A package built for a larger
-	// one is refused.
-	BoundsVersion = 1
+	// Version 2 reads BoundsVersion 2 packages (MinCoreFor).
+	CoreVersion = 2
+	// BoundsVersion is the highest version of the bounds and case schema this core enforces. Each module accepts
+	// packages up to its own bounds version (at most this one); a package built for a larger one is refused.
+	// Version 2 adds optional payload files, case sites and proof digests.
+	BoundsVersion = 2
 	// IndexVersion is the index format version.
 	IndexVersion = 1
 

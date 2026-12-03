@@ -45,11 +45,16 @@ struct ExemptionRulesView: View {
         let messagesFailing = ProviderMessageLog.shared.allFailed
         List(selection: $selection) {
             Section {
-                PanelPageHeader("例外规则", description: "规则里的域名不经过 VPN，直接连接。")
-                    .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
-                    .listRowInsets(EdgeInsets(top: Space.xs, leading: 0, bottom: 0, trailing: 0))
-                    .listRowBackground(Color.clear)
-                    .selectionDisabled()
+                VStack(alignment: .leading, spacing: PanelMetrics.bannerGap) {
+                    PanelPageHeader("例外规则", description: "规则里的域名不经过 VPN，直接连接。")
+                        .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
+                    if !rules.isEmpty {
+                        RedactionNotice(hiding: "域名")
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: Space.xs, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(Color.clear)
+                .selectionDisabled()
             }
             if vpn.exemptionsDeliveryDeferred {
                 Section {
@@ -137,6 +142,7 @@ struct ExemptionRulesView: View {
         .sheet(item: $editor) { mode in
             RuleEditorSheet(mode: mode)
                 .environmentObject(vpn)
+                .cuvenRedactionScope()
         }
         .confirmationDialog(
             "删除 \(selection.count) 条规则？",
@@ -199,13 +205,16 @@ struct ExemptionRulesView: View {
     }
 }
 
-/// One rule: its letter tile, the domain and its scope.
+/// One rule: its letter tile, the domain and its scope. While the screen is recorded or mirrored the
+/// domain and its letter are hidden (DESIGN13 H3).
 private struct RuleRow: View {
     let rule: ExemptionRule
 
+    @SceneRedaction private var redaction
+
     var body: some View {
         HStack(alignment: .center, spacing: PanelMetrics.iconGap) {
-            Text(verbatim: LetterTile.letter(for: rule.domain))
+            Text(verbatim: redaction.hides ? "·" : LetterTile.letter(for: rule.domain))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(CuvenColor.panelTextSecondary)
                 .frame(width: PanelMetrics.letterTile, height: PanelMetrics.letterTile)
@@ -215,7 +224,7 @@ private struct RuleRow: View {
                                    color: CuvenColor.panelHairline)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(rule.domain)
+                Text(redaction.domain(rule.domain))
                     .font(.body)
                     .foregroundStyle(CuvenColor.panelText)
                     .lineLimit(2)

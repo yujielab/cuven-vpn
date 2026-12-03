@@ -17,8 +17,14 @@ targets:
     type: application
     platform: iOS
     sources:
-      - ios/App
+      - path: ios/App
+        excludes:
+          - PrivacyInfo.xcprivacy
       - ios/Shared
+      # The privacy manifest (DESIGN13 H8), named so it is copied as a resource whatever the
+      # XcodeGen default for its type; scripts/privacy-gate.sh checks it in the built bundle.
+      - path: ios/App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cuven.vpn
@@ -62,8 +68,12 @@ targets:
     type: app-extension
     platform: iOS
     sources:
-      - ios/Tunnel
+      - path: ios/Tunnel
+        excludes:
+          - PrivacyInfo.xcprivacy
       - ios/Shared
+      - path: ios/Tunnel/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.cuven.vpn.tunnel

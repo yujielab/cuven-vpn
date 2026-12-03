@@ -31,17 +31,25 @@ func DefaultModel() (*Model, error) {
 }
 
 // Neural is an experimental cuventransport.SizePolicy driven by a small
-// neural network. It only chooses how many padding bytes an envelope carries;
-// the envelope's encryption and authentication never depend on it.
+// neural network behind the interim floor (ROADMAP16 W1; DESIGN12 U1 replaces
+// it). It only chooses how many padding bytes an envelope carries; the
+// envelope's encryption and authentication never depend on it.
+//
+// For every envelope it first draws the size the default bucket policy would
+// choose (the smallest bucket that holds the envelope or, with probability
+// 1/4, the next one), then asks the network for a size at or above that draw
+// and clamps the answer to [draw, maxWire]. The network sees the draw instead
+// of the true length, always kind Data and no clock, so the sizes are a
+// randomised function of the draws (and of the direction and the datagram
+// limit an observer sees anyway): they reveal nothing about the true lengths
+// or kinds that the default padding does not, and at most the deterministic
+// bucket (BucketFloor). No envelope is ever smaller than its draw.
 //
 // A Neural is safe for concurrent use. Its per-direction history is shared by
 // all callers, so one policy should serve one tunnel.
 type Neural struct {
 	net      *network
-	fallback cuventransport.SizePolicy
 	failures atomic.Uint64
-	start    time.Time
-	now      func() time.Time // Tests replace the clock; nil means time.Now.
 
 	mu      sync.Mutex
 	rng     *mathrand.ChaCha8
@@ -106,52 +114,90 @@ func NewNeuralFromModel(m *Model) (*Neural, error) {
 		return nil, err
 	}
 	n := &Neural{
-		net:      net,
-		fallback: cuventransport.DefaultSizePolicy(),
-		start:    time.Now(),
-		rng:      mathrand.NewChaCha8(seed),
-		scratch:  net.newScratch(),
+		net:     net,
+		rng:     mathrand.NewChaCha8(seed),
+		scratch: net.newScratch(),
 	}
 	clear(seed[:])
 	return n, nil
 }
 
-// TargetSize implements cuventransport.SizePolicy. The result always lies in
-// [minWire, maxWire] when minWire <= maxWire, and is minWire otherwise. If the
-// network produces a non-finite score the call is answered by
-// cuventransport.DefaultSizePolicy instead.
-func (n *Neural) TargetSize(direction cuventransport.Direction, kind cuventransport.Kind, minWire, maxWire int) int {
+// TargetSize implements cuventransport.SizePolicy. When minWire < maxWire and
+// minWire lies in the codec's domain, the result lies in
+// [BucketFloor(minWire, maxWire), min(maxWire, MaxDatagramSize)]; otherwise it
+// is minWire. kind is ignored: the network is always asked as for Data, so
+// sizes cannot reveal probes. If the network produces a non-finite score, or
+// the direction is invalid, the call is answered by the bucket draw itself
+// and counted by Fallbacks.
+func (n *Neural) TargetSize(direction cuventransport.Direction, _ cuventransport.Kind, minWire, maxWire int) int {
 	if maxWire <= minWire || minWire < 1 || minWire >= cuventransport.MaxDatagramSize {
 		return minWire // No room to pad, or outside the codec's domain.
 	}
 	maxWire = min(maxWire, cuventransport.MaxDatagramSize)
-	if direction > cuventransport.ServerToClient {
-		return n.fallbackSize(direction, kind, minWire, maxWire)
-	}
-	var elapsed time.Duration
-	if n.now != nil {
-		elapsed = n.now().Sub(n.start)
-	} else {
-		elapsed = time.Since(n.start)
-	}
 	n.mu.Lock()
-	size, ok := n.net.choose(&n.scratch, &n.streams[direction], n.rng, uint8(direction), uint8(kind), minWire, maxWire, elapsed)
+	if direction > cuventransport.ServerToClient {
+		size := bucketDraw(n.rng.Uint64(), minWire, maxWire)
+		n.mu.Unlock()
+		n.failures.Add(1)
+		return size
+	}
+	size, ok := n.net.floored(&n.scratch, &n.streams[direction], n.rng, uint8(direction), minWire, maxWire)
 	n.mu.Unlock()
 	if !ok {
-		return n.fallbackSize(direction, kind, minWire, maxWire)
+		n.failures.Add(1)
 	}
 	return size
 }
 
-func (n *Neural) fallbackSize(direction cuventransport.Direction, kind cuventransport.Kind, minWire, maxWire int) int {
-	n.failures.Add(1)
-	return min(max(n.fallback.TargetSize(direction, kind, minWire, maxWire), minWire), maxWire)
-}
-
-// Fallbacks returns how many calls were answered by the default policy
+// Fallbacks returns how many calls were answered by the bucket draw alone
 // because the network produced an unusable result or the direction was
 // invalid.
 func (n *Neural) Fallbacks() uint64 { return n.failures.Load() }
+
+// wireBuckets are the envelope lengths of cuventransport.DefaultSizePolicy,
+// which keeps its list private; TestBucketsMatchDefaultPolicy keeps the two
+// equal.
+var wireBuckets = [...]int{96, 128, 192, 256, 384, 512, 768, 1024, 1232, 1360, cuventransport.MaxDatagramSize}
+
+// floorArrival is the inter-arrival class the floor asks the network with:
+// the class of a direction's first envelope. The floor reads no clock, so the
+// time an envelope is sized can never shift its size.
+const floorArrival = feature.InterArrivalBuckets - 1
+
+// BucketFloor returns the deterministic bucket of an envelope of minWire bytes
+// that may grow to maxWire bytes: the smallest default-policy bucket in
+// [minWire, maxWire], or maxWire when no bucket lies there. It returns minWire
+// when maxWire <= minWire. Neural never chooses a smaller size, and its sizes
+// reveal about the true length at most this value.
+func BucketFloor(minWire, maxWire int) int {
+	return bucketDraw(1, minWire, maxWire)
+}
+
+// bucketDraw applies the default policy's rule to one random word: the
+// smallest bucket in [minWire, maxWire] or, when the word's two low bits are
+// zero, the next bucket if it still fits. Where the default policy adds 0 to
+// 32 random bytes because no bucket fits, which depends on the true length,
+// it pads to maxWire instead, which does not. Every draw is therefore a
+// function of the default policy's own draw and maxWire: a bucket value stays,
+// anything else becomes maxWire.
+func bucketDraw(random uint64, minWire, maxWire int) int {
+	if maxWire <= minWire {
+		return minWire
+	}
+	for i, bucket := range wireBuckets {
+		if bucket < minWire {
+			continue
+		}
+		if bucket > maxWire {
+			break
+		}
+		if random&3 == 0 && i+1 < len(wireBuckets) && wireBuckets[i+1] <= maxWire {
+			return wireBuckets[i+1]
+		}
+		return bucket
+	}
+	return maxWire
+}
 
 // Simulator replays a model with a seeded generator and caller-supplied
 // timestamps, for offline evaluation and training. Its sizes are predictable
@@ -173,10 +219,12 @@ func NewSimulator(m *Model, seed [32]byte) (*Simulator, error) {
 	return &Simulator{net: net, rng: mathrand.NewChaCha8(seed), scratch: net.newScratch()}, nil
 }
 
-// TargetSize chooses a wire size like Neural.TargetSize for an envelope
-// sealed at offset at from the start of the trace. It reports false when the
-// network output was unusable or the arguments are outside the codec's
-// domain; the size is then minWire.
+// TargetSize chooses a wire size as the bare network does, without the floor,
+// for an envelope sealed at offset at from the start of the trace: the bin of
+// minWire, the direction, the kind, the history and the inter-arrival class
+// are its inputs. It is how the trainer and the module cases evaluate a model;
+// Neural pads live traffic with FlooredSize's construction instead. It reports false when the network output was unusable or the
+// arguments are outside the codec's domain; the size is then minWire.
 func (s *Simulator) TargetSize(direction cuventransport.Direction, kind cuventransport.Kind, minWire, maxWire int, at time.Duration) (int, bool) {
 	if maxWire <= minWire || minWire < 1 || minWire >= cuventransport.MaxDatagramSize ||
 		direction > cuventransport.ServerToClient {
@@ -188,6 +236,21 @@ func (s *Simulator) TargetSize(direction cuventransport.Direction, kind cuventra
 		return minWire, false
 	}
 	return size, true
+}
+
+// FlooredSize chooses a wire size exactly as Neural.TargetSize does, floor
+// included, with the simulator's seeded generator: the replay of the policy
+// the tunnel runs. It shares the per-direction history with TargetSize, so a
+// replay should use only one of the two. It reports false when the arguments
+// are outside the codec's domain (the size is then minWire) or the network
+// output was unusable (the size is then the bucket draw, as in Neural).
+func (s *Simulator) FlooredSize(direction cuventransport.Direction, minWire, maxWire int) (int, bool) {
+	if maxWire <= minWire || minWire < 1 || minWire >= cuventransport.MaxDatagramSize ||
+		direction > cuventransport.ServerToClient {
+		return minWire, false
+	}
+	maxWire = min(maxWire, cuventransport.MaxDatagramSize)
+	return s.net.floored(&s.scratch, &s.streams[direction], s.rng, uint8(direction), minWire, maxWire)
 }
 
 // stream is the per-direction state the model input depends on.
@@ -311,16 +374,44 @@ func (net *network) logits(sc *scratch, minBin int, direction, kind uint8, histo
 }
 
 // choose samples a wire size in [minWire, maxWire] (1 <= minWire < maxWire <=
-// MaxDatagramSize) and records it in the direction's history.
+// MaxDatagramSize) from the bare network and records it in the direction's
+// history.
 func (net *network) choose(sc *scratch, st *stream, rng *mathrand.ChaCha8, direction, kind uint8, minWire, maxWire int, at time.Duration) (int, bool) {
-	minBin := feature.Bin(net.bins, minWire)
 	interArrival := feature.InterArrivalClass(at-st.last, !st.seen)
-	scores := net.logits(sc, minBin, direction, kind, &st.history, interArrival)
-	sample, ok := feature.Draw(net.bins, scores, sc.weights, rng, minWire, maxWire)
+	sample, ok := net.sample(sc, &st.history, rng, direction, kind, minWire, maxWire, interArrival)
 	if !ok {
 		return 0, false
 	}
 	st.history.Push(sample.Bin)
 	st.last, st.seen = at, true
 	return sample.Size, true
+}
+
+// floored sizes one envelope by the interim floor (1 <= minWire < maxWire <=
+// MaxDatagramSize): it draws the default policy's bucket with one word from
+// rng, asks the network at that draw as a Data envelope of the inter-arrival
+// class floorArrival, and clamps the answer to [draw, maxWire]. minWire is
+// read only by bucketDraw, so everything after it depends on the draw alone.
+// A draw of maxWire leaves nothing to choose and is recorded in the history
+// like a choice. ok is false, and the size is the draw, when the network's
+// output was unusable.
+func (net *network) floored(sc *scratch, st *stream, rng *mathrand.ChaCha8, direction uint8, minWire, maxWire int) (int, bool) {
+	draw := bucketDraw(rng.Uint64(), minWire, maxWire)
+	if draw >= maxWire {
+		st.history.Push(feature.Bin(net.bins, maxWire))
+		return maxWire, true
+	}
+	sample, ok := net.sample(sc, &st.history, rng, direction, uint8(cuventransport.Data), draw, maxWire, floorArrival)
+	if !ok {
+		return draw, false
+	}
+	st.history.Push(sample.Bin)
+	return min(max(sample.Size, draw), maxWire), true
+}
+
+// sample evaluates the network for one envelope and draws a size in
+// [minWire, maxWire]; it leaves the history unchanged.
+func (net *network) sample(sc *scratch, history *feature.History, rng *mathrand.ChaCha8, direction, kind uint8, minWire, maxWire, interArrival int) (feature.Sample, bool) {
+	scores := net.logits(sc, feature.Bin(net.bins, minWire), direction, kind, history, interArrival)
+	return feature.Draw(net.bins, scores, sc.weights, rng, minWire, maxWire)
 }

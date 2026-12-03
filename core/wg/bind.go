@@ -15,6 +15,10 @@ import (
 type relayBind struct {
 	endpoint *conn.StdNetEndpoint
 	mgr      *carrierManager
+	// opening, when set, keeps the WireGuard initiation sent while no
+	// carrier is up for the next request flight (DESIGN15-I2b, off unless
+	// its switch is on).
+	opening *openingScheduler
 
 	mu     sync.Mutex
 	closed chan struct{} // nil while the bind is closed
@@ -81,6 +85,14 @@ func (b *relayBind) Send(buffers [][]byte, endpoint conn.Endpoint) error {
 	b.mu.Unlock()
 	if !open {
 		return net.ErrClosed
+	}
+	// A carrier installed between this check and the send may also carry the
+	// initiation; the held copy then goes in the next flight, which
+	// WireGuard's timestamp check makes harmless.
+	if b.opening != nil && b.mgr.current.Load() == nil {
+		for _, msg := range buffers {
+			b.opening.hold(msg)
+		}
 	}
 	b.mgr.sendWireGuard(buffers)
 	return nil

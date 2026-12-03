@@ -1,0 +1,97 @@
+package search
+
+import (
+	"math"
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
+)
+
+// constOf returns constant j of profile 1 (强) of machine name.
+func constOf(set *cover.Set, name string, j int) int64 {
+	for _, m := range set.Machines {
+		if m.Name == name {
+			return m.Consts[1][j]
+		}
+	}
+	return -1
+}
+
+func TestSearchConvergesAndIsDeterministic(t *testing.T) {
+	// A toy objective with a known optimum: front-v1's EpisodeMax (constant 3) at 300 instead of 100, within a
+	// spread of 4.
+	toy := Objective{Name: "toy", Evaluate: func(set *cover.Set) float64 {
+		return math.Abs(float64(constOf(set, "front-v1", 3)) - 300)
+	}}
+	cfg := Config{Machines: []string{"front-v1"}, Spread: 4, Population: 24, Generations: 30, Seed: 7,
+		Objectives: []Objective{toy}}
+	a, err := Run(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := Run(cfg)
+	if got := constOf(a[0].Set, "front-v1", 3); math.Abs(float64(got)-300) > 15 {
+		t.Fatalf("best EpisodeMax %d, want about 300", got)
+	}
+	for i := range a {
+		if a[i].Scores[0] != b[i].Scores[0] {
+			t.Fatal("not deterministic")
+		}
+	}
+	for _, c := range a {
+		if err := c.Set.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if constOf(c.Set, "blunt-v1", 3) != constOf(cover.BuiltinClient(), "blunt-v1", 3) {
+			t.Fatal("a machine outside the search changed")
+		}
+		if v := constOf(c.Set, "front-v1", 3); v < 25 || v > 400 {
+			t.Fatalf("constant %d outside the spread", v)
+		}
+	}
+}
+
+func TestSearchParetoAndConstraints(t *testing.T) {
+	// Two opposed objectives: fewer dummies, and episodes at least as long as the built-in ones.
+	length := Objective{Name: "short-episodes", Evaluate: func(set *cover.Set) float64 {
+		return -float64(constOf(set, "front-v1", 3))
+	}}
+	capMax := int64(150)
+	res, err := Run(Config{Machines: []string{"front-v1"}, Spread: 2, Population: 16, Generations: 8, Seed: 1,
+		Objectives:  []Objective{Overhead(3, 2000), length},
+		Constraints: []Constraint{{Name: "cap", Hold: func(set *cover.Set) bool { return constOf(set, "front-v1", 3) <= capMax }}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := 0
+	for _, c := range res {
+		if constOf(c.Set, "front-v1", 3) > capMax {
+			t.Fatal("constraint broken")
+		}
+		if c.Rank == 0 {
+			front++
+		}
+	}
+	if front < 2 {
+		t.Fatalf("Pareto front of %d", front)
+	}
+	for i := 1; i < len(res); i++ {
+		if res[i].Rank < res[i-1].Rank {
+			t.Fatal("not sorted by front")
+		}
+	}
+}
+
+func TestSearchRefusesBadConfig(t *testing.T) {
+	ok := []Objective{Overhead(1, 1000)}
+	for name, cfg := range map[string]Config{
+		"no objective":    {Spread: 2, Population: 8},
+		"population":      {Spread: 2, Population: 2, Objectives: ok},
+		"spread":          {Spread: 0.5, Population: 8, Objectives: ok},
+		"unknown machine": {Spread: 2, Population: 8, Objectives: ok, Machines: []string{"nope"}},
+	} {
+		if _, err := Run(cfg); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+}
