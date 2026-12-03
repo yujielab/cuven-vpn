@@ -14,15 +14,28 @@ import (
 // errBBR3NotInstallable: BBRv3 has no patch-19 adapter yet (agile's), so a bb3 grant is withdrawn.
 var errBBR3NotInstallable = errors.New("BBRv3 cannot be installed yet")
 
+// errBreakerNotInstallable: 断路器 is NewReno plus patch 15's datagram bypass, which the relay does not wire yet
+// (the relay-side bypass belongs in cuventransport/https3_relay.go, edge's), so a tcc grant is withdrawn rather than
+// served as plain NewReno.
+var errBreakerNotInstallable = errors.New("the breaker cannot be installed yet")
+
 // downlinkSwitch is the relay's cuventransport.DownlinkSwitch (DESIGN17 E4): it installs a granted downlink
 // controller on an authorized session's connection through patch 19's Conn.SetCongestionControl, all or nothing
-// (CUVEN.md row 19). tcc, 断路器, is NewReno (patch 15's datagram bypass on top is the send side's, agile's); bb3 is
-// BBRv3, only where bbr3Allowed holds and an adapter exists. Any error leaves the connection's controller as it was,
-// and the relay then withdraws the grant (cuventransport/downlink_cc.go). Which positions are offered at all is
-// flags_cc.go's (breakerAvailable, bbr3Available).
+// (CUVEN.md row 19). tcc, 断路器, is NewReno with patch 15's datagram bypass, only once breakerAvailable holds (the
+// commit that wires the bypass in https3_relay.go flips it); bb3 is BBRv3, only where bbr3Allowed holds and an
+// adapter exists. Any error leaves the connection's controller as it was, and the relay then withdraws the grant
+// (cuventransport/downlink_cc.go). Which positions are offered at all is flags_cc.go's (breakerAvailable,
+// bbr3Available).
 func downlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
+	return installDownlink(conn, controller, breakerAvailable)
+}
+
+func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker bool) error {
 	switch controller {
 	case cuventransport.NegTCC:
+		if !breaker {
+			return errBreakerNotInstallable
+		}
 		return conn.SetCongestionControl(congestion.NewReno())
 	case cuventransport.NegBB3:
 		if !bbr3Allowed(bbr3.GatePassed, bbr3Available) {

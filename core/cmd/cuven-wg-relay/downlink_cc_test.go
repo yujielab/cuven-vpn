@@ -12,14 +12,14 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// TestDownlinkSwitch runs the relay's switch on a real, confirmed QUIC connection: tcc installs NewReno through
-// patch 19; bb3 is refused (no adapter yet), as is an unknown position, and each refusal leaves the connection
-// working.
-func TestDownlinkSwitch(t *testing.T) {
+// confirmedConn returns the server side of a new, confirmed QUIC connection on loopback.
+func confirmedConn(t *testing.T) *quic.Conn {
+	t.Helper()
 	template, err := certificateTemplate([]string{"127.0.0.1"}, nil, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -49,32 +49,54 @@ func TestDownlinkSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.CloseWithError(0, "") })
-	server := <-accepted
+	var server *quic.Conn
+	select {
+	case server = <-accepted:
+	case <-ctx.Done():
+		t.Fatal("no connection")
+	}
 	select {
 	case <-server.HandshakeComplete():
 	case <-ctx.Done():
 		t.Fatal("no handshake")
 	}
-	// The server's handshake is confirmed once it completes; give the run loop a moment to process it.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		err = downlinkSwitch(server, cuventransport.NegTCC)
-		if err == nil || !errors.Is(err, quic.ErrHandshakeNotConfirmed) || time.Now().After(deadline) {
-			break
+	return server
+}
+
+// TestDownlinkSwitch runs the relay's switch on real, confirmed QUIC connections, a fresh one per case, as the relay
+// calls it (after HandshakeComplete). An install is proven by patch 19's rate limit refusing the next one
+// (ErrCongestionControlTooSoon); a refusal is proven to have installed nothing by an install that still succeeds.
+func TestDownlinkSwitch(t *testing.T) {
+	t.Run("tcc with the breaker wired installs NewReno", func(t *testing.T) {
+		server := confirmedConn(t)
+		if err := installDownlink(server, cuventransport.NegTCC, true); err != nil {
+			t.Fatalf("tcc: %v", err)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err != nil {
-		t.Fatalf("tcc: %v", err)
-	}
-	if err := downlinkSwitch(server, cuventransport.NegBB3); !errors.Is(err, errBBR3NotInstallable) {
-		t.Fatalf("bb3: %v", err)
-	}
-	if err := downlinkSwitch(server, cuventransport.NegHop); err == nil {
-		t.Fatal("a position that is no controller was accepted")
-	}
-	// Each refusal left the connection up.
-	if server.Context().Err() != nil {
-		t.Fatal("the connection closed")
+		if err := server.SetCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+			t.Fatalf("after tcc an install gave %v, want ErrCongestionControlTooSoon (nothing was installed)", err)
+		}
+	})
+	for _, c := range []struct {
+		name       string
+		controller cuventransport.NegBit
+		want       error
+	}{
+		{"tcc without the breaker", cuventransport.NegTCC, errBreakerNotInstallable},
+		{"bb3", cuventransport.NegBB3, errBBR3NotInstallable},
+		{"a position that is no controller", cuventransport.NegHop, nil},
+	} {
+		t.Run(c.name+" is refused", func(t *testing.T) {
+			server := confirmedConn(t)
+			err := downlinkSwitch(server, c.controller)
+			if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
+				t.Fatalf("got %v, want %v", err, c.want)
+			}
+			if server.Context().Err() != nil {
+				t.Fatal("the refusal closed the connection")
+			}
+			if err := server.SetCongestionControl(congestion.NewReno()); err != nil {
+				t.Fatalf("after the refusal an install gave %v: the refusal installed something", err)
+			}
+		})
 	}
 }
