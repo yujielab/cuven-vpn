@@ -194,3 +194,57 @@ iOS, a name on Linux):
    witness's 'O' for non-public special ranges (documentation, 6to4, NAT64, 198.18/15, 240/4), a witness 'I' under
    the tunnel judged as a pass (decide: 无法判断?), the silent 2-minute transition cap, config validation (port 0,
    zoneless link-local resolver, loopback or unspecified targets), and test names the lead's `-run` filter matches.
+
+## 8. LOSSY-1 隧道丢包修复: the codec and the simulation, for **wire**
+
+Codec `core/internal/fec` (pure Go, fixed memory, no allocation per packet):
+- `Config{Window ≤ 32, Step, Repairs, MaxRepair ≤ 1405}`; repairs are `firstSeq u32 | mask u32 | id u8 | symLen u16`
+  then the symbol (11-byte header), the payload of envelope kind 9.
+- Encoder: `Add(seq, pkt)` (the SeqData payload **without** its 4-byte seq; over 1392 B goes unprotected),
+  `Skip(seq)`, `NextRepair(dst)`, `SetSchedule(step, repairs)` (0 = off), `SetMaxRepair(n)`, `Pending()`,
+  `ForceBurst(n)`.
+- Decoder: `Source`, `Repair` (deliver must not re-enter), `Missing` (only seqs a received repair covered),
+  `Expire(before)` (stops reporting, keeps data), counters.
+- amd64 (Xeon 2.1 GHz): about 8–11 ms of CPU per MB each way, so 2–3 % of a core at 20 Mbit/s; about 140 KB per
+  decoder, 47 KB per encoder. arm64 not measured here.
+
+Recommended setting (the simulation, `core/internal/fec/sim`, `adaptive()`):
+- Window 32. The egress keeps a loss EWMA over tunnel seqs (256) and reports it every 50 ms on the reverse path; the
+  ingress starts **off** and picks a level with hysteresis both ways (up past 1.25 × the level's ceiling, down under
+  70 % of the lower one's): loss < 0.3 % off; < 1.5 % `SetSchedule(32, 2)`; < 4 % `(16, 2)`; < 8 % `(8, 2)`;
+  else `(8, 3)`.
+- Time bound: `ForceBurst(2)` once a source has waited min RTT/8 (inside Linux RACK's min RTT/4 reordering window;
+  one repair is too fragile).
+- NACK a covered gap after 10 ms; retransmit while younger than 2·RTT + 50 ms (one round, under the inner RTO).
+
+Simulated (inner TCP through the tunnel, 20 Mbit/s, n = 10, 30 s; the model without repair is about 2× more
+optimistic than tlab's bridge, so read the ratios, not the absolute figures):
+
+| loss | RTT | inner | no repair | adaptive (95 % CI) | residual % | overhead % |
+|---|---|---|---|---|---|---|
+| 0 % | 80ms | reno | 19.24 | 19.24 ± 0.00 | 0.0000 | 0.0 |
+| 0 % | 80ms | cubic | 19.24 | 19.24 ± 0.00 | 0.0000 | 0.0 |
+| 0 % | 200ms | reno | 13.08 | 13.08 ± 0.00 | 0.0000 | 0.0 |
+| 0 % | 200ms | cubic | 17.91 | 17.91 ± 0.00 | 0.0000 | 0.0 |
+| 1 % | 80ms | reno | 2.25 | 13.02 ± 1.07 | 0.0000 | 12.5 |
+| 1 % | 80ms | cubic | 2.05 | 14.16 ± 0.83 | 0.0003 | 12.1 |
+| 1 % | 200ms | reno | 2.40 | 5.46 ± 0.82 | 0.0000 | 9.8 |
+| 1 % | 200ms | cubic | 3.00 | 8.10 ± 1.39 | 0.0000 | 8.4 |
+| 3 % | 80ms | reno | 1.38 | 10.08 ± 1.50 | 0.0000 | 17.0 |
+| 3 % | 80ms | cubic | 1.19 | 9.40 ± 1.84 | 0.0000 | 18.8 |
+| 3 % | 200ms | reno | 1.19 | 4.36 ± 1.41 | 0.0046 | 17.1 |
+| 3 % | 200ms | cubic | 1.23 | 6.86 ± 2.19 | 0.0008 | 16.5 |
+| 10 % | 80ms | reno | 0.81 | 4.66 ± 1.09 | 0.0005 | 41.3 |
+| 10 % | 80ms | cubic | 0.97 | 3.07 ± 0.46 | 0.0016 | 45.2 |
+| 10 % | 200ms | reno | 0.40 | 1.06 ± 0.33 | 0.0118 | 45.4 |
+| 10 % | 200ms | cubic | 0.58 | 1.19 ± 0.60 | 0.0117 | 47.6 |
+| GE 3 % | 80ms | reno | 1.85 | 3.36 ± 0.22 | 0.0000 | 24.8 |
+| GE 3 % | 80ms | cubic | 1.83 | 3.17 ± 0.41 | 0.0000 | 30.1 |
+| GE 3 % | 200ms | reno | 1.49 | 1.36 ± 0.45 | 0.0058 | 21.1 |
+| GE 3 % | 200ms | cubic | 2.24 | 1.44 ± 0.31 | 0.0028 | 23.4 |
+
+Reading it: clean paths cost 0 bytes; residual inner loss is ≤ 0.005 % in every cell but 10 % at 200 ms (0.012 %);
+goodput rises 4–8× at 1–3 %. Not met in simulation: the rivals' ~19 Mbit/s at 3 %/80 ms (we reach ~10); bursts at
+200 ms are **worse** with repair than without (1.4 vs 2.2 Mbit/s CUBIC): repairs land after RACK's window during
+bursts and still cost bytes. The overhead floor at 1–3 % (12–19 %) comes from the time bound (two repairs per
+RTT/8), not from the loss. The bridge cells (fieldlab/loss) give the real figures.
