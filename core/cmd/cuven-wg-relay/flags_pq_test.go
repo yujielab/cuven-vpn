@@ -19,7 +19,8 @@ import (
 
 // TestPQRotationFlag: -pq-psk-rotation offers pqr and adds the rotation route, only with -https3; off by default.
 func TestPQRotationFlag(t *testing.T) {
-	opts, err := parseFlags([]string{"-https3"}, io.Discard)
+	// -coalesced-handshake=false: cw is offered by default (flags_open.go); this checks pq's own default.
+	opts, err := parseFlags([]string{"-https3", "-coalesced-handshake=false"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestPQRotationFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := opts.extensions.apply(true)
-	if err != nil || n.Offer != cuventransport.NegSetOf(cuventransport.NegPQR) || len(n.Routes) != 1 {
+	if err != nil || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW) != cuventransport.NegSetOf(cuventransport.NegPQR) || len(n.Routes) != 1 {
 		t.Fatalf("offer %v, routes %d, %v", n.Offer, len(n.Routes), err)
 	}
 	ring, err := cuventransport.NewKeyRing([][]byte{bytes.Repeat([]byte{7}, 32)})
