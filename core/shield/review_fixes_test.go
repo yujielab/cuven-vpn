@@ -448,6 +448,10 @@ func TestAllowedPairs(t *testing.T) {
 	if decide() != Allowed {
 		t.Fatal("this connection's 放行 ignored")
 	}
+	s.SetCatalog(catalog("Tracker B"), 4) // this connection's 放行 ids belong to the old catalogue's report
+	if decide() != Blocked {
+		t.Fatal("a session 放行 carried over to a reused id")
+	}
 	var c Control
 	if json.Unmarshal([]byte(`{"allowed":["x"]}`), &c) == nil {
 		t.Fatal("a string accepted as a 放行")

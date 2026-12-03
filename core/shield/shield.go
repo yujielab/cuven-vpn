@@ -102,8 +102,21 @@ func (s *Shield) SetCatalog(c *trackerdata.Catalog, version int) {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	set := NewSet(c, version, s.config.SessionHosts)
+	// This connection's 放行 ids came from the old catalogue's report: dropped (fail closed). A remembered pair is
+	// re-checked against the new names. The bitmap narrows first (old ∧ new), so no reader matches the new catalogue
+	// against an id the old one allowed; then the catalogue, then the new bitmap.
+	s.sessionIDs = nil
+	old := s.allowed.Load()
+	next := s.allowedBits(set)
+	narrowed := new([1024]uint64)
+	if old != nil {
+		for i := range narrowed {
+			narrowed[i] = old[i] & next[i]
+		}
+	}
+	s.allowed.Store(narrowed)
 	s.set.Store(set)
-	s.storeAllowed(set) // a remembered 放行 is re-checked against the new catalogue's names
+	s.allowed.Store(next)
 }
 
 func (s *Shield) now() uint32 { return s.clock() }
@@ -181,7 +194,10 @@ func (s *Shield) Listed(name []byte) bool {
 // storeAllowed builds the 放行 bitmap aside and swaps it in (readers never see a half-built set): a remembered pair
 // counts only when set's catalogue names its id the same; this connection's ids always count. Called with applyMu
 // held.
-func (s *Shield) storeAllowed(set *Set) {
+func (s *Shield) storeAllowed(set *Set) { s.allowed.Store(s.allowedBits(set)) }
+
+// allowedBits builds the 放行 bitmap for set's catalogue. Called with applyMu held.
+func (s *Shield) allowedBits(set *Set) *[1024]uint64 {
 	bits := new([1024]uint64)
 	for _, r := range s.allowedRefs {
 		if !r.Bare && r.ID != 0 && r.Name != "" && set.serviceName(r.ID) == r.Name {
@@ -191,7 +207,7 @@ func (s *Shield) storeAllowed(set *Set) {
 	for _, id := range s.sessionIDs {
 		bits[id/64] |= 1 << (id % 64)
 	}
-	s.allowed.Store(bits)
+	return bits
 }
 
 func (s *Shield) isAllowed(id uint16) bool {
