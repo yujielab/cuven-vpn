@@ -1,0 +1,214 @@
+package mobile
+
+import (
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Experimental features: the catalogue behind 设置 › 通用 › 实验性功能 (ROADMAP16 decision 30, owner decision D-05)
+// and the one switchboard the tunnel extension sets before the engine starts.
+//
+// Every feature whose only evidence is a lab oracle or an emulator ships here, off by default, until the owner's
+// field A/B (实验性功能 › 对比测试) promotes it. The catalogue lists only features whose code has landed: a track that
+// lands an EXP item adds its entry (the app track owns this file), and the app shows exactly what ExperimentalList
+// returns, in that order. Nothing here is stored: the app keeps the user's choices in the saved VPN configuration,
+// and the extension hands them to ExperimentalSet at every start, so a feature is on only for the connection it was
+// started with.
+
+// experiment is one row of the 实验性功能 page.
+type experiment struct {
+	// ID is stable: the app saves it in the VPN configuration and the extension passes it back. An id is never
+	// reused for another feature, even after its feature is withdrawn: a saved configuration may still name it.
+	ID string `json:"id"`
+	// Title is the row's label; Detail its one-line description.
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	// Info is the ⓘ text: what it does, what it costs and what it does not do (honest claims).
+	Info string `json:"info"`
+	// Memory says what the feature keeps, and that it keeps it in memory only (DESIGN13 §10.1: 每项注明它在内存里保留什么).
+	Memory string `json:"memory"`
+	// Section groups the rows: 连接, 隐私 or 诊断.
+	Section string `json:"section"`
+	// Requires lists the conditions the saved configuration must meet (experimentNeeds…). The app shows the row off
+	// and explains why while one is missing; ExperimentalSet keeps the feature off.
+	Requires []string `json:"requires"`
+	// RelayBit is the negotiation bit the relay must grant (core/REGISTRY.md NEG bits), or -1 when the feature needs
+	// nothing from the relay.
+	RelayBit int `json:"relayBit"`
+	// FailsClosed marks a feature that blocks traffic rather than fall back when it cannot work. Such a feature never
+	// takes part in 对比测试: an A/B arm must never be stricter or weaker than what the user chose.
+	FailsClosed bool `json:"failsClosed"`
+	// Comparable marks a feature 对比测试 may alternate against today's behaviour.
+	Comparable bool `json:"comparable"`
+	// Profile is true for a feature the configuration carries in its own field (the extension passes it to the
+	// engine as a start parameter) rather than through ExperimentalSet.
+	Profile bool `json:"profile"`
+
+	// order places the row on the page (ascending).
+	order int
+	// apply points at the feature's switch: the seam its owning code fills in (see experimental_*.go). A feature is
+	// listed only once *apply is set, so the page never shows a switch that does nothing. Profile features have none.
+	apply *func(on bool)
+}
+
+// Sections of the page, in order.
+const (
+	experimentSectionConnection = "连接"
+	experimentSectionPrivacy    = "隐私"
+	experimentSectionDiagnosis  = "诊断"
+)
+
+// Requirement keys, and the conditions ExperimentalSet receives.
+const (
+	experimentNeedsCuven  = "cuven"  // Cuven Solomon (WireGuard), not Hysteria 2
+	experimentNeedsSmart  = "smart"  // 智能模式
+	experimentNeedsHTTPS3 = "https3" // Cuven Solomon over the HTTPS/3 carrier
+	experimentNeedsRawUDP = "rawudp" // Cuven Solomon over raw UDP
+	// experimentHighSecurity is a condition, never a requirement: 高安全模式 is on, so no 对比测试 arm is accepted.
+	experimentHighSecurity = "high"
+)
+
+var experimentConditions = map[string]bool{
+	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
+	experimentHighSecurity: true,
+}
+
+// experimentNoRelayBit marks a feature the relay does not take part in.
+const experimentNoRelayBit = -1
+
+// experimentShaping is the size shaper of SPEC11 §3.2 (StartWireGuard's shaping parameter, VPNProfile
+// experimentalShaping). It moved here from 隐私与流量 with decision 30.
+const experimentShaping = "shaping"
+
+// experiments is the catalogue. Features register themselves (registerExperiment) from their own files; the page
+// lists them by order.
+var experiments = []experiment{
+	{
+		ID:          experimentShaping,
+		Title:       "报文大小整形",
+		Detail:      "神经网络决定填充大小；模型无法加载时连接失败",
+		Info:        "由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。模型无法加载时连接失败。",
+		Memory:      "不保留任何数据：只读取内置或已启用的整形模型。",
+		Section:     experimentSectionConnection,
+		Requires:    []string{experimentNeedsCuven, experimentNeedsSmart},
+		RelayBit:    experimentNoRelayBit,
+		FailsClosed: true,
+		Profile:     true,
+		order:       10,
+	},
+}
+
+// registerExperiment adds a feature to the catalogue, from an init function.
+func registerExperiment(e experiment) {
+	experiments = append(experiments, e)
+	sort.SliceStable(experiments, func(i, j int) bool { return experiments[i].order < experiments[j].order })
+}
+
+// experimentsReachExtension is set once the tunnel extension hands its start to ExperimentalSet (D13-EXT, app
+// track). Until then a wired switch would act only in the app process, so no switch feature is listed.
+var experimentsReachExtension = false
+
+// listed reports whether the page shows e: a profile feature, or one whose switch is wired in the core and reached
+// by the extension.
+func (e experiment) listed() bool {
+	return e.Profile || (experimentsReachExtension && e.apply != nil && *e.apply != nil)
+}
+
+// experimentsActive holds the ids the extension set for this connection. experimentsSetMu makes each
+// ExperimentalSet, switches included, one step.
+var (
+	experimentsMu     sync.RWMutex
+	experimentsSetMu  sync.Mutex
+	experimentsActive = map[string]bool{}
+)
+
+// ExperimentalList returns the 实验性功能 catalogue as a JSON array, in page order:
+//
+//	[{"id":"shaping","title":"报文大小整形","detail":"…","info":"…","memory":"…","section":"连接",
+//	  "requires":["cuven","smart"],"relayBit":-1,"failsClosed":true,"comparable":false,"profile":true}]
+//
+// It lists only features whose code is in this build and wired.
+func ExperimentalList() string {
+	quiet()
+	listed := []experiment{}
+	for _, e := range experiments {
+		if e.listed() {
+			listed = append(listed, e)
+		}
+	}
+	return marshalJSON(listed, "[]")
+}
+
+// ExperimentalSet turns on, for the connection about to start, exactly the features it accepts and turns every
+// other one off, calling each feature's switch. The tunnel extension calls it before the engine starts, and the app
+// at launch and after each save (enrollment and the relay speed test run in the app process). saved holds the ids
+// (comma-separated) of the saved configuration; arm the ids 对比测试's arm B adds to this connection only;
+// conditions the keys the configuration meets ("cuven,smart,https3", plus "high" in 高安全模式). The core enforces the
+// rules itself rather than trust the app:
+//   - unknown ids (saved by a newer app), unwired features and features carried in a field of their own are ignored,
+//     so an id can never turn on something this build does not have;
+//   - a feature whose requirements the configuration does not meet stays off;
+//   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, and never in
+//     高安全模式, so an A/B arm cannot make a connection stricter or weaker than the user chose.
+//
+// It returns the ids now on, comma-separated in catalogue order.
+func ExperimentalSet(saved, arm, conditions string) string {
+	quiet()
+	experimentsSetMu.Lock()
+	defer experimentsSetMu.Unlock()
+	fromSaved, fromArm := experimentIDs(saved), experimentIDs(arm)
+	met := map[string]bool{}
+	for c := range experimentIDs(conditions) {
+		if experimentConditions[c] {
+			met[c] = true
+		}
+	}
+	active := map[string]bool{}
+	var on []string
+	for _, e := range experiments {
+		if e.Profile || !e.listed() {
+			continue
+		}
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && e.Comparable && !e.FailsClosed && !met[experimentHighSecurity])
+		enabled := wanted && experimentMeets(e, met)
+		(*e.apply)(enabled)
+		if enabled {
+			active[e.ID] = true
+			on = append(on, e.ID)
+		}
+	}
+	experimentsMu.Lock()
+	experimentsActive = active
+	experimentsMu.Unlock()
+	return strings.Join(on, ",")
+}
+
+func experimentIDs(list string) map[string]bool {
+	ids := map[string]bool{}
+	for _, id := range strings.Split(list, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+// experimentMeets reports whether the configuration meets every requirement of e. An unknown requirement is never
+// met.
+func experimentMeets(e experiment, met map[string]bool) bool {
+	for _, need := range e.Requires {
+		if !met[need] {
+			return false
+		}
+	}
+	return true
+}
+
+// experimentOn reports whether the extension turned the feature on for this connection. Code that wires an EXP
+// feature asks here (or receives the answer through its switch) and keeps today's behaviour when it is off.
+func experimentOn(id string) bool {
+	experimentsMu.RLock()
+	defer experimentsMu.RUnlock()
+	return experimentsActive[id]
+}

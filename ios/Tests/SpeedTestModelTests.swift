@@ -55,7 +55,9 @@ final class SpeedTestModelTests: XCTestCase {
 
     @MainActor
     func testAFullTestRunsThePhasesInOrder() async throws {
-        let network = FakeSpeedNetwork()
+        // Virtual time: the phases, ladder steps and sample counts do not depend on how fast the
+        // machine runs (a slow CI simulator once ran this test out of real time).
+        let network = FakeSpeedNetwork(clock: VirtualClock())
         network.latencies = [500, 20, 22, 20, 22, 21]
         network.loadedLatency = 60
         network.dropEvery = 10
@@ -365,10 +367,21 @@ final class FakeSpeedNetwork: SpeedTestNetwork, @unchecked Sendable {
         return body()
     }
 
-    func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// Virtual time when set; the real clock otherwise (tests that race a stop against a run).
+    let clock: VirtualClock?
+
+    init(clock: VirtualClock? = nil) {
+        self.clock = clock
+    }
+
+    func now() -> TimeInterval { clock?.now() ?? ProcessInfo.processInfo.systemUptime }
 
     func sleep(_ seconds: TimeInterval) async throws {
-        try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        if let clock {
+            try await clock.sleep(seconds)
+        } else {
+            try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        }
     }
 
     func pathCost() async -> PathCost { locked { cost } }
@@ -436,7 +449,7 @@ private final class FakeHTTPClient: SpeedTestHTTPClient, @unchecked Sendable {
 
     func latencySample() async throws -> Double? {
         let request = try begin()
-        try await Task.sleep(nanoseconds: 2_000_000)
+        try await network.sleep(0.002)
         if index == 0 {
             if network.failLatency.contains(request) { throw SpeedTestError.unreachable }
             network.note(index, "latency")
@@ -472,7 +485,7 @@ private final class FakeHTTPClient: SpeedTestHTTPClient, @unchecked Sendable {
         defer { network.transfer(-1) }
         var delivered = 0
         while delivered < total {
-            try await Task.sleep(nanoseconds: network.chunkInterval)
+            try await network.sleep(Double(network.chunkInterval) / 1e9)
             let count = min(network.chunk, total - delivered)
             report(Int64(count))
             delivered += count
@@ -499,7 +512,7 @@ private final class FakeDatagramChannel: SpeedTestDatagramChannel, @unchecked Se
     }
 
     func open(received: @escaping @Sendable (Data) -> Void) async throws {
-        try await Task.sleep(nanoseconds: 1_000_000)
+        try await network.sleep(0.001)
         if network.channelFails { throw SpeedTestError.datagramChannel }
         adopt(received)
     }
@@ -520,16 +533,20 @@ private final class FakeDatagramChannel: SpeedTestDatagramChannel, @unchecked Se
         answer[2] |= 0x80
         answer[3] |= 0x80
         let reply = Data(answer)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.002) { [weak self] in
+        Task { [weak self] in
             guard let self else { return }
-            self.lock.lock()
-            let receiver = self.closed ? nil : self.receiver
-            self.lock.unlock()
-            if let receiver {
+            try? await self.network.sleep(0.002)
+            if let receiver = self.openReceiver() {
                 self.network.counted(datagram: Int64(reply.count))
                 receiver(reply)
             }
         }
+    }
+
+    private func openReceiver() -> (@Sendable (Data) -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed ? nil : receiver
     }
 
     func close() {
@@ -538,5 +555,90 @@ private final class FakeDatagramChannel: SpeedTestDatagramChannel, @unchecked Se
         receiver = nil
         lock.unlock()
         network.closedChannel()
+    }
+}
+
+/// Time that moves only when every sleeper is waiting: a driver resumes the sleepers whose wake time
+/// is the earliest pending one, after letting running tasks reach their next sleep. Durations then
+/// come out of the event order alone, however slowly the machine runs.
+final class VirtualClock: @unchecked Sendable {
+    private struct Sleeper {
+        let id: Int
+        let wake: TimeInterval
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private let lock = NSLock()
+    private var time: TimeInterval = 1000
+    private var sleepers: [Sleeper] = []
+    private var nextID = 0
+    private var cancelled: Set<Int> = []
+    private var driver: Task<Void, Never>?
+
+    init() {
+        driver = Task.detached { [weak self] in
+            while !Task.isCancelled {
+                // Running tasks reach their next sleep first.
+                for _ in 0..<50 { await Task.yield() }
+                guard let self else { return }
+                if !self.advance() { try? await Task.sleep(nanoseconds: 500_000) }
+            }
+        }
+    }
+
+    deinit { driver?.cancel() }
+
+    func now() -> TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return time
+    }
+
+    func sleep(_ seconds: TimeInterval) async throws {
+        try Task.checkCancellation()
+        let id: Int = {
+            lock.lock()
+            defer { lock.unlock() }
+            nextID += 1
+            return nextID
+        }()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if cancelled.remove(id) != nil {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                sleepers.append(Sleeper(id: id, wake: time + max(0, seconds), continuation: continuation))
+                lock.unlock()
+            }
+        } onCancel: {
+            lock.lock()
+            if let index = sleepers.firstIndex(where: { $0.id == id }) {
+                let sleeper = sleepers.remove(at: index)
+                lock.unlock()
+                sleeper.continuation.resume()
+            } else {
+                cancelled.insert(id)
+                lock.unlock()
+            }
+        }
+        try Task.checkCancellation()
+    }
+
+    /// Moves to the earliest wake time and resumes its sleepers; false when none waits.
+    private func advance() -> Bool {
+        lock.lock()
+        guard let wake = sleepers.map(\.wake).min() else {
+            lock.unlock()
+            return false
+        }
+        time = max(time, wake)
+        let due = sleepers.filter { $0.wake <= time }
+        sleepers.removeAll { $0.wake <= time }
+        lock.unlock()
+        for sleeper in due { sleeper.continuation.resume() }
+        return true
     }
 }

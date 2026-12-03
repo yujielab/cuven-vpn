@@ -58,6 +58,18 @@ enum KeychainCredential {
         return candidates
     }
 
+    /// `<team>.<bundle id>`: this app's own application-identifier group, which the tunnel
+    /// extension and other copies of the app (another bundle identifier) cannot reach. For items
+    /// only this app may read and delete.
+    static func privateAccessGroup(service: String) throws -> String {
+        let group = try defaultAccessGroup(service: service)
+        guard let dot = group.firstIndex(of: "."), dot != group.startIndex,
+              let bundle = Bundle.main.bundleIdentifier, !bundle.isEmpty else {
+            throw CredentialError.keychainSharingUnavailable
+        }
+        return String(group[..<dot]) + "." + bundle
+    }
+
     /// Adds and deletes a placeholder item to learn the access group the keychain assigns by
     /// default: the first keychain-access-groups entry, or the application identifier without one.
     private static func defaultAccessGroup(service: String) throws -> String {

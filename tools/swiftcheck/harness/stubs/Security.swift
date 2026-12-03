@@ -17,6 +17,8 @@ public let kSecAttrAccessGroup: CFString = "agrp"
 public let kSecAttrLabel: CFString = "labl"
 public let kSecAttrAccessible: CFString = "pdmn"
 public let kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFString = "cku"
+// iOS 8.0+: `let kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFString`
+public let kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFString = "aku"
 public let kSecAttrSynchronizable: CFString = "sync"
 public let kSecValueData: CFString = "v_Data"
 public let kSecValuePersistentRef: CFString = "v_PersistentRef"
