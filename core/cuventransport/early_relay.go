@@ -270,12 +270,14 @@ func (c *onceCache[K]) admitOrFull(key K, now time.Time) onceResult {
 // arrived as replayable 0-RTT data reaches WireGuard. A nil gate holds nothing.
 type earlyGate struct {
 	conn  *quic.Conn
+	codec *Codec // the session's, to see the first envelope's kind
 	first atomic.Bool
 }
 
-// admit reports, possibly after waiting for the handshake, whether the envelope may be read; false: ctx ended or
-// the connection closed first.
-func (g *earlyGate) admit(ctx context.Context) bool {
+// admit reports, possibly after waiting for the handshake, whether envelope may be read; false: ctx ended or the
+// connection closed first. Before the handshake completes only the first envelope may pass, and only if it is the
+// probe (R4): a first envelope of any other kind (Data: a WireGuard message) waits like the rest.
+func (g *earlyGate) admit(ctx context.Context, envelope []byte) bool {
 	if g == nil {
 		return true
 	}
@@ -285,7 +287,9 @@ func (g *earlyGate) admit(ctx context.Context) bool {
 	default:
 	}
 	if g.first.CompareAndSwap(false, true) {
-		return true
+		if kind, _, err := g.codec.Open(ClientToServer, envelope); err == nil && kind == Probe {
+			return true
+		}
 	}
 	select {
 	case <-g.conn.HandshakeComplete():

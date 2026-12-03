@@ -90,6 +90,11 @@ func awaitClientTicket(t *testing.T, cache tls.ClientSessionCache, old *tls.Clie
 // earlyRequest sends an early CONNECT-UDP request with nonce and a probe capsule on h3 (both 0-RTT data while the
 // handshake is running) and returns the stream, the answer's status and the early codec.
 func earlyRequest(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
+	return earlyRequestProbe(t, conn, h3, key, nonce, true, extra...)
+}
+
+// earlyRequestProbe is earlyRequest, without the probe capsule when !probe.
+func earlyRequestProbe(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, probe bool, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
 	t.Helper()
 	stream, err := h3.OpenRequestStream(t.Context())
 	if err != nil {
@@ -110,11 +115,14 @@ func earlyRequest(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byt
 	}); err != nil {
 		t.Fatal(err)
 	}
-	probe, err := codec.Seal(ClientToServer, Probe, bytes.Repeat([]byte{5}, TokenSize))
-	if err != nil {
-		t.Fatal(err)
+	var envelopes [][]byte
+	if probe {
+		sealed, err := codec.Seal(ClientToServer, Probe, bytes.Repeat([]byte{5}, TokenSize))
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelopes = append(envelopes, sealed)
 	}
-	envelopes := [][]byte{probe}
 	for _, data := range extra { // e.g. a coalesced WireGuard initiation in the 0-RTT flight
 		envelope, err := codec.Seal(ClientToServer, Data, data)
 		if err != nil {
@@ -684,6 +692,18 @@ func TestEarlyTicketSetFullAndRotation(t *testing.T) {
 	if len(e.keys) != 1 {
 		t.Fatal("a key older than two rotation intervals was kept")
 	}
+	// An idle relay: no ticket issued, only resumptions. Unwrapping rotates too, so a key never outlives two
+	// intervals just because nothing was issued.
+	cfg2 := &tls.Config{}
+	if err := e.configure(cfg2); err != nil {
+		t.Fatal(err)
+	}
+	stale := e.keys[0]
+	clock = clock.Add(2*ticketKeyRotation + time.Second)
+	_, _ = cfg2.UnwrapSession([]byte("not a ticket"), tls.ConnectionState{})
+	if len(e.keys) != 1 || e.keys[0] == stale {
+		t.Fatal("unwrapping on an idle relay did not rotate the ticket keys (the old key would still decrypt)")
+	}
 }
 
 // A resumption that offers no early data (a 1-RTT dial) burns no ticket ID: the same ticket still carries 0-RTT
@@ -748,4 +768,53 @@ func TestEarlyTicketNotBurntWithoutEarlyData(t *testing.T) {
 	if !conn.ConnectionState().Used0RTT {
 		t.Fatal("a plain resumption burnt the ticket: 0-RTT refused afterwards")
 	}
+}
+
+// R4: a 0-RTT flight whose first envelope is Data (a WireGuard initiation, no probe) gets no exception: before the
+// handshake completes nothing of it reaches WireGuard.
+func TestEarlyGateFirstEnvelopeData(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	serveEarlyRelay(t, listener, cert, key, upstream)
+	cache := tls.NewLRUClientSessionCache(4)
+	{
+		f := &https3Fixture{cert: cert, addr: relayAddr}
+		socket := localSocket(t)
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(ctx, f.addr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+	}
+	holder := &finishHolder{PacketConn: localSocket(t)}
+	conn, h3 := dialEarly(t, holder, relayAddr, earlyClientTLS(cert, cache))
+	initiation := make([]byte, 148)
+	initiation[0] = 1
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, status, _ := earlyRequestProbe(t, conn, h3, key, nonce, false, initiation); status != http.StatusOK {
+			t.Errorf("HTTP %d", status)
+		}
+	}()
+	expectSilence(t, upstream, "a first Data envelope reached WireGuard before the handshake")
+	time.Sleep(200 * time.Millisecond)
+	expectSilence(t, upstream, "a first Data envelope reached WireGuard before the handshake")
+	holder.release()
+	if got := readPacket(t, upstream); !bytes.Equal(got, initiation) {
+		t.Fatal("the held Data envelope was not forwarded after the handshake")
+	}
+	<-done
 }

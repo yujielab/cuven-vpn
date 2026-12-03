@@ -806,7 +806,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var err error
 	if early {
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
-		carrier.early = &earlyGate{conn: conn}
+		carrier.early = &earlyGate{conn: conn, codec: codec}
 		if err == nil {
 			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec)
 		}
@@ -869,7 +869,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 			if err != nil {
 				return
 			}
-			if !c.early.admit(ctx) { // REL-1b: later envelopes wait for the handshake
+			if !c.early.admit(ctx, packet) { // REL-1b: only the probe goes before the handshake
 				return
 			}
 			c.received()
@@ -885,11 +885,12 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 		if err != nil {
 			break
 		}
-		if !c.early.admit(ctx) { // REL-1b: later envelopes wait for the handshake
+		envelope, ok := ParseConnectUDPDatagram(packet)
+		if ok && !c.early.admit(ctx, envelope) { // REL-1b: only the probe goes before the handshake
 			break
 		}
 		c.received()
-		if envelope, ok := ParseConnectUDPDatagram(packet); ok {
+		if ok {
 			select {
 			case incoming <- envelope:
 			default:
