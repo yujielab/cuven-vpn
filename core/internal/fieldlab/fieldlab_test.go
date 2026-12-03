@@ -154,6 +154,18 @@ func TestArtifacts(t *testing.T) {
 	if a, ok := Lookup("hysteria"); !ok || a.Version == "" || len(a.SHA256) != 64 {
 		t.Fatalf("hysteria pin %+v", a)
 	}
+	src, err := Sources()
+	if err != nil || len(src) == 0 {
+		t.Fatalf("sources %v %v", src, err)
+	}
+	for _, s := range src {
+		if s.Name == "hysteria" && (s.Version != "v2.14.0" || !strings.Contains(s.Build, "c2b181e0b0e72b077e4b0b7297735af14d1f9929")) {
+			t.Fatalf("hysteria source pin %+v", s)
+		}
+	}
+	if _, err := Fetch(Artifact{Name: "x", Version: "1", Platform: "plan9/mips"}); err == nil || !strings.Contains(err.Error(), "pinned for") {
+		t.Fatalf("platform check: %v", err)
+	}
 }
 
 // TestUDPProxy: the proxy relays both ways and imposes its path's delay and
