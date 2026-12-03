@@ -82,6 +82,27 @@ jobs:
             fi
           done
 
+  formal:
+    name: Formal models (ProVerif)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Build ProVerif 2.05 from the upstream source
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Ubuntu has no ProVerif package; the upstream tarball is pinned by its SHA-256.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ocaml-nox
+          curl --fail --silent --show-error --location --retry 3 \
+            -o proverif.tar.gz https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz
+          echo '4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  proverif.tar.gz' | sha256sum -c
+          tar xzf proverif.tar.gz
+          (cd proverif2.05 && ./build -nointeract >/dev/null)
+          echo "PROVERIF=$PWD/proverif2.05/proverif" >> "$GITHUB_ENV"
+      - name: Check every formal model (all queries true; every mutant refuted)
+        run: scripts/check-models.sh
+
   vps-e2e:
     name: VPS install and end-to-end test
     runs-on: ubuntu-24.04
