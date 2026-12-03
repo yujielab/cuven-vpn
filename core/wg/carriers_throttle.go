@@ -164,8 +164,8 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 	}
 	sent, lost := delta(after.packetsSent, before.packetsSent), delta(after.packetsLost, before.packetsLost)
 	received, missing := delta(after.packetsReceived, before.packetsReceived), delta(after.packetsMissing, before.packetsMissing)
-	upLoss := sent >= h.minPackets && float64(lost) >= h.suspectLoss*float64(sent)
-	downLoss := received >= h.minPackets && float64(missing) >= h.suspectLoss*float64(received+missing)
+	upLoss := sent >= h.minPackets && lost >= h.minLost && float64(lost) >= h.suspectLoss*float64(sent)
+	downLoss := received >= h.minPackets && missing >= h.minLost && float64(missing) >= h.suspectLoss*float64(received+missing)
 	shaped := sent+received >= h.minPackets && after.minRTT > 0 &&
 		after.srtt >= max(2*after.minRTT, after.minRTT+h.shapedDelay)
 	a.loss = upLoss || downLoss
@@ -183,6 +183,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 	}
 	if t.carrier != ac {
 		t.carrier, t.count = ac, 0
+		m.shadow.forget()
 	}
 	t.base, t.windowAt = ac.conn.stats(), time.Now()
 	t.windowTimer = time.NewTimer(m.health.throttleWindow)
@@ -192,6 +193,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 func (m *carrierManager) resetWindows(s *supervisor) {
 	stopTimer(&s.throttle.windowTimer)
 	s.throttle.carrier, s.throttle.count = nil, 0
+	m.shadow.forget()
 	m.sendSeen.Store(false)
 }
 
@@ -211,12 +213,14 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	ac := m.current.Load()
 	if ac == nil || ac != t.carrier {
 		t.count = 0
+		m.shadow.forget()
 		return
 	}
 	now := time.Now()
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
+	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion())
 	s.arbiter.judged(t.windows[0].suspect)
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
@@ -630,7 +634,11 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	}
 	if measured && rate >= m.health.trialGain*trial.baseline {
 		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
+		m.shadow.outcome(true)
 		return
+	}
+	if measured {
+		m.shadow.outcome(false)
 	}
 	hint := m.currentHint()
 	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), hint)

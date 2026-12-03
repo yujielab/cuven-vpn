@@ -136,6 +136,8 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.PaddingBytesSent, test.want.PaddingBytesReceived = -1, -1
 		test.want.CoverBytesSent, test.want.CoverBytesReceived = -1, -1
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
+		// Nor does it have a throttle controller.
+		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()
@@ -235,5 +237,33 @@ func TestStatsConcurrentWithStop(t *testing.T) {
 	readers.Wait()
 	if stats := engine.Stats(); stats.Carrier != "https3" || stats.WireBytesSent != 10 || stats.SmoothedRTTMillis != -1 {
 		t.Fatalf("Stats() after Stop = %+v", *stats)
+	}
+}
+
+// shadowTunnel is a fake WireGuard stack with a throttle shadow.
+type shadowTunnel struct{ wireTunnel }
+
+func (*shadowTunnel) ThrottleShadow() wg.ThrottleShadow {
+	return wg.ThrottleShadow{Agree: 4, Differ: 1, CandidateEarlier: 2}
+}
+
+func TestStatsThrottleShadow(t *testing.T) {
+	for _, https3 := range []bool{true, false} {
+		stack := &shadowTunnel{wireTunnel{ok: true}}
+		hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
+		engine := NewEngine()
+		if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
+			false, false, https3, "relay.example", "", 0); err != nil {
+			t.Fatal(err)
+		}
+		got := engine.Stats()
+		want := [3]int64{4, 1, 2}
+		if !https3 {
+			want = [3]int64{-1, -1, -1}
+		}
+		if [3]int64{got.ThrottleRuleAgree, got.ThrottleRuleDiffer, got.ThrottleCandidateEarlier} != want {
+			t.Fatalf("https3 %v: %+v", https3, got)
+		}
+		engine.Stop()
 	}
 }
