@@ -188,8 +188,6 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 	}
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
-	// The throttle shadow's episodes belong to the network they began on.
-	m.shadow.network = func() string { return m.currentHint().Key() }
 	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
 	if p := activeThrottle.Load(); p != nil {
 		m.shadow.classifier = p.Classifier
@@ -591,6 +589,10 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	// The next send arms a throttle window on the new carrier: a QUIC
 	// carrier that follows TCP must not inherit the flag TCP's sends left.
 	m.sendSeen.Store(false)
+	// Only a TCP A/B or move the throttle controller chose keeps the shadow's episode (swapTrial).
+	if reason != swapTrial {
+		m.shadow.drop()
+	}
 	ac.installed = time.Now()
 	old := m.current.Swap(ac)
 	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
