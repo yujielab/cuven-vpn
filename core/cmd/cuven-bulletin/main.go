@@ -3,7 +3,7 @@
 //
 //	cuven-bulletin keygen -out signer.key                 # once, on the owner's offline computer
 //	cuven-bulletin seal -relay-key-file K -seq N -days D -endpoint IP:PORT ... -out NAME.sealed   # on the VPS
-//	cuven-bulletin sign -key signer.key -in NAME.sealed -out NAME                                 # owner's computer
+//	cuven-bulletin sign -key signer.key -in NAME.sealed [-name NAME] -out NAME                     # owner's computer
 //
 // then upload NAME to <module source>bulletins/NAME on the R2 store, overwriting the previous object (never to a
 // git repository: its history would keep every past address). The signer's public key (printed by keygen) must
@@ -103,9 +103,20 @@ func run(args []string, out io.Writer, now func() time.Time) error {
 	case "sign":
 		keyPath := fs.String("key", "", "the signing key file from keygen")
 		in := fs.String("in", "", "the sealed bulletin NAME.sealed")
+		nameFlag := fs.String("name", "", "the bulletin's name, 32 hex characters (default from a NAME.sealed file name)")
 		outPath := fs.String("out", "", "file for the object to upload (default NAME)")
 		if err := fs.Parse(args[1:]); err != nil || *keyPath == "" || *in == "" {
 			return errors.New("sign needs -key and -in")
+		}
+		name := *nameFlag
+		if name == "" {
+			name = strings.TrimSuffix(filepath.Base(*in), ".sealed")
+			if name == filepath.Base(*in) {
+				name = ""
+			}
+		}
+		if !validName(name) {
+			return errors.New("sign needs -name: the bulletin name seal printed (32 hex characters), unless -in is NAME.sealed")
 		}
 		seed, err := readBase64(*keyPath, ed25519.SeedSize)
 		if err != nil {
@@ -118,7 +129,6 @@ func run(args []string, out io.Writer, now func() time.Time) error {
 		if err != nil {
 			return err
 		}
-		name := strings.TrimSuffix(filepath.Base(*in), ".sealed")
 		object, err := bulletin.Sign(priv, name, sealed)
 		if err != nil {
 			return err
@@ -159,4 +169,17 @@ func writeNew(path string, data []byte) error {
 		return err
 	}
 	return f.Close()
+}
+
+// validName reports whether name has the form of bulletin.Name: 32 lowercase hex characters.
+func validName(name string) bool {
+	if len(name) != 32 {
+		return false
+	}
+	for _, c := range name {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

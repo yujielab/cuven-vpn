@@ -48,8 +48,30 @@ func TestSealSignOpen(t *testing.T) {
 	if err != nil || b.Seq != 3 || len(b.Endpoints) != 1 {
 		t.Fatalf("%+v, %v", b, err)
 	}
-	// Refusals: no endpoint, over 30 days, an existing output file.
+	// A sealed file under another name needs -name.
+	renamed := filepath.Join(dir, "upload.bin")
+	data, _ := os.ReadFile(sealed)
+	if err := os.WriteFile(renamed, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"sign", "-key", signer, "-in", renamed}, &out, now); err == nil ||
+		!strings.Contains(err.Error(), "-name") {
+		t.Fatalf("sign without a name: %v", err)
+	}
+	named := filepath.Join(dir, "named")
+	if err := run([]string{"sign", "-key", signer, "-in", renamed, "-name", bulletin.Name(rk), "-out", named},
+		&out, now); err != nil {
+		t.Fatal(err)
+	}
+	if object, _ := os.ReadFile(named); func() error {
+		_, err := bulletin.NewVerifier(rk, []ed25519.PublicKey{pub}).Open(object)
+		return err
+	}() != nil {
+		t.Fatal("the -name object does not open")
+	}
+	// Refusals: no endpoint, over 30 days, an existing output file, a malformed name.
 	for _, args := range [][]string{
+		{"sign", "-key", signer, "-in", renamed, "-name", "NOT-HEX"},
 		{"seal", "-relay-key-file", keyFile, "-seq", "4"},
 		{"seal", "-relay-key-file", keyFile, "-seq", "4", "-days", "31", "-endpoint", "203.0.113.4:443"},
 		{"keygen", "-out", signer},
