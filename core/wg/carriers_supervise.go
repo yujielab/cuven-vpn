@@ -37,7 +37,23 @@ type supervisor struct {
 	arbiter arbiter
 	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
 	rot rotationState
+	// storm carries the reconnect backoff across recoveries while carriers die young (recover).
+	storm stormState
 }
+
+// stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
+// it at once, or an on-path attacker resetting the TCP carrier, made the client reconnect at full handshake speed
+// forever, since each recovery started again at the first, immediate attempt and every race succeeded. A recovery
+// after a carrier that lived less than stormHealthy continues the previous one's backoff, and the carrier's short
+// life, the waits and the races count against the outage budget, so a sustained storm slows to the last backoff step
+// and then fails the tunnel. A carrier that lives stormHealthy ends the storm.
+type stormState struct {
+	attempt int           // the next recovery's first attempt index
+	spent   time.Duration // outage budget spent by the storm so far
+}
+
+// stormHealthy is how long a carrier must live for the next recovery to start afresh.
+const stormHealthy = 10 * time.Second
 
 func timerC(t *time.Timer) <-chan time.Time {
 	if t == nil {
@@ -216,10 +232,28 @@ func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint ne
 // path is usable; the tunnel then fails.
 func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 	budget := m.health.outage
-	var online time.Duration
+	lived := time.Duration(time.Now().UnixNano() - m.installedAt.Load())
+	if lived >= stormHealthy || lived < 0 {
+		s.storm = stormState{}
+	} else if m.installedAt.Load() != 0 {
+		s.storm.spent += lived // A carrier that died young counts as outage.
+	}
+	online, first := s.storm.spent, s.storm.attempt
 	mark := time.Now()
 	lastErr := errRelayClosed
-	for attempt := 0; ctx.Err() == nil; attempt++ {
+	if first > 0 {
+		// The storm goes on: wait the backoff step reached before racing again.
+		timer := time.NewTimer(jitter(reconnectBackoff[min(first, len(reconnectBackoff)-1)]))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-m.netCh: // A real network change: race now, still within the storm.
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	for attempt := first; ctx.Err() == nil; attempt++ {
 		now := time.Now()
 		if m.pathUsable() {
 			online += now.Sub(mark)
@@ -245,6 +279,10 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 		interrupted := raceCtx.Err() != nil && ctx.Err() == nil && time.Since(mark) < budget-online
 		cancel()
 		if err == nil {
+			if m.pathUsable() {
+				online += time.Since(mark)
+			}
+			s.storm = stormState{attempt: attempt + 1, spent: online}
 			m.install(ac, swapReconnect)
 			s.arbiter.record(time.Now(), remedyReturn, causeForced, m.currentHint().Key())
 			// Stalls reported meanwhile were about the old carrier.
