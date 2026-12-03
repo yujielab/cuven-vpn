@@ -109,7 +109,7 @@ struct PrivacyReportCard: Equatable {
         }
         let categories = counting?.categories ?? [:]
         let known = PrivacyCategory.order.compactMap { id in categories[id].map { (id, $0) } }
-        let others = categories.filter { !PrivacyCategory.order.contains($0.key) }.values.reduce(0, +)
+        let others = PrivacyReport.sum(categories.filter { !PrivacyCategory.order.contains($0.key) }.values)
         let parts = (known + (others > 0 ? [("other", others)] : [])).filter { $0.1 > 0 }
         let categoryLine = parts.isEmpty ? nil
             : parts.map { "\(PrivacyCategory.title($0.0)) \($0.1)" }.joined(separator: " · ")

@@ -227,3 +227,33 @@ func TestRealCatalogueWired(t *testing.T) {
 		}
 	}
 }
+
+// The 精简确认包 switch really reaches edge's ackThinning, and never through an arm in 高安全模式.
+func TestExperimentalSetFlipsACKThinning(t *testing.T) {
+	reach, was := experimentsReachExtension, ackThinning.Load()
+	experimentsReachExtension = true
+	t.Cleanup(func() {
+		ExperimentalSet("", "", "")
+		experimentsReachExtension = reach
+		ackThinning.Store(was)
+	})
+	if ExperimentalSet(experimentACKThinning, "", "cuven"); !ackThinning.Load() {
+		t.Fatal("saved 精简确认包 left ackThinning off")
+	}
+	if ExperimentalSet("", "", "cuven"); ackThinning.Load() {
+		t.Fatal("ackThinning stayed on without the switch")
+	}
+	if ExperimentalSet("", experimentACKThinning, "cuven,high"); ackThinning.Load() {
+		t.Fatal("an arm turned ackThinning on in 高安全模式")
+	}
+}
+
+// The extension hands every start to ExperimentalSet, so wired switches are listed by default.
+func TestWiredSwitchesAreListedByDefault(t *testing.T) {
+	if !experimentsReachExtension {
+		t.Fatal("experimentsReachExtension is off: the extension wiring (PacketTunnelProvider.begin) is in place")
+	}
+	if !strings.Contains(ExperimentalList(), `"id":"`+experimentACKThinning+`"`) {
+		t.Fatal("精简确认包 is wired but not listed")
+	}
+}

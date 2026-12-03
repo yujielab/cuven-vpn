@@ -75,8 +75,10 @@ struct ModuleTransferHead: Codable, Equatable, Sendable {
 struct ModuleTransferManifest: Codable, Equatable, Sendable {
     var v = 1
     var gen: Int64
-    /// The signed index's seq of the export (decision 28: the KTX manifest carries seq, for the
-    /// extension's anti-rollback floor); 0 when unknown.
+    /// The signed index's seq of the export, for display only (decision 28: the KTX manifest
+    /// carries seq). It is unsigned and never used as the anti-rollback floor: the floor comes only
+    /// from the verified index inside the container (the core's AdmitWithFloor, committed with
+    /// ModulesImportCommit(floor)). 0 when unknown.
     var seq: Int64 = 0
     var size: Int
     /// Lowercase hex SHA-256 of the whole blob.
