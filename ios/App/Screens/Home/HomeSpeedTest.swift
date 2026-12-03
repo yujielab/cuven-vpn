@@ -92,13 +92,16 @@ struct RelaySegmentLine: View {
 /// as its subtitle. A running test can always be stopped.
 struct HomeSpeedSlider: View {
     @EnvironmentObject private var vpn: VPNController
+    /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
+    @SceneRedaction private var redaction
 
     private var model: SpeedTestModel { SpeedTestModel.shared }
 
     var body: some View {
         let snapshot = model.snapshot
         let availability = SpeedTestAvailability.make(
-            status: vpn.status, applying: vpn.applyingSettings, serverName: vpn.displayedServer?.displayName
+            status: vpn.status, applying: vpn.applyingSettings,
+            serverName: vpn.displayedServer.map { redaction.serverName($0.displayName) }
         )
         VStack(alignment: .leading, spacing: Space.xs) {
             SlideToStartControl(

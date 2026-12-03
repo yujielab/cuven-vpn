@@ -125,7 +125,8 @@ struct MonitorSection: View {
     /// nil without any server (DESIGN-UI §2.2.6).
     private var configuredProtection: ProtectionSummary? {
         if let profile = vpn.configuredProfile {
-            return ProtectionStatus.configured(profile, obfuscationTitle: profile.obfuscationLevel.title)
+            return ProtectionStatus.configured(profile, exemptionsEnabled: vpn.exemptions.enabled,
+                                               obfuscationTitle: profile.obfuscationLevel.title)
         }
         guard vpn.server != nil else { return nil }
         // The same derivation as VPNProfile's init and computed switches.
@@ -134,7 +135,8 @@ struct MonitorSection: View {
             alwaysOn: alwaysOn,
             preventsBypass: vpn.preventBypass || vpn.strict || alwaysOn,
             strict: vpn.strict,
-            postQuantumRequired: vpn.transport == .hy2 && (vpn.requirePostQuantum || vpn.smartMode)
+            postQuantumRequired: vpn.transport == .hy2 && (vpn.requirePostQuantum || vpn.smartMode),
+            exemptionResolver: vpn.draftInstallsExemptionResolver
         )
         return ProtectionStatus.configured(draft, obfuscationTitle: vpn.obfuscationLevel.title)
     }

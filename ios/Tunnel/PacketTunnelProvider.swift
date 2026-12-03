@@ -495,7 +495,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// smart mode switches transport. Settings are never cleared while the tunnel runs.
     private func applyNetworkSettings(_ session: Session, engine: MobileEngine) {
         let transport = session.current.profile.transport
-        let settings = Self.networkSettings(for: session.current.plan, resolver: session.exemptions?.resolver)
+        let dns = session.dnsChoice
+        let settings = Self.networkSettings(for: session.current.plan, dns: dns)
         // The system may install these settings even when the completion below is discarded, for
         // example after a path change stopped the engine. Until it is confirmed the installed
         // addresses and DNS are unknown, so the next connection applies its own settings again.
@@ -513,6 +514,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
+                session.installedDNS = dns.path
                 if !session.routesInstalled {
                     session.routesInstalled = true
                     self.startPathMonitor(session)
@@ -523,9 +525,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// `resolver` is the 例外网络 layer's synthetic DNS address; with it the system sends every query to
-    /// the core, which answers exempt names and forwards the rest through the tunnel.
-    private static func networkSettings(for plan: TunnelNetworkPlan, resolver: String?) -> NEPacketTunnelNetworkSettings {
+    /// `dns` is the session's `dnsChoice`. With the 例外网络 layer's synthetic resolver the system sends
+    /// every query to the core, which answers exempt names and forwards the rest through the tunnel.
+    /// The caller records `dns.path` once the system confirmed the settings, so 监控 reports the DNS
+    /// that is installed.
+    private static func networkSettings(for plan: TunnelNetworkPlan, dns choice: TunnelDNSChoice)
+        -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         // Route both families so unsupported traffic cannot escape a single-stack tunnel.
         let v4 = plan.interfaceIPv4
@@ -537,14 +542,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         ipv6.includedRoutes = [.default()]
         settings.ipv6Settings = ipv6
         let dns: NEDNSSettings
-        if let resolver {
+        switch choice {
+        case .exemptionResolver(let resolver):
             dns = NEDNSSettings(servers: [resolver])
-        } else if let url = plan.dnsOverHTTPSURL {
-            let encrypted = NEDNSOverHTTPSSettings(servers: plan.dnsServers)
+        case .https(let url, let servers):
+            let encrypted = NEDNSOverHTTPSSettings(servers: servers)
             encrypted.serverURL = url
             dns = encrypted
-        } else {
-            dns = NEDNSSettings(servers: plan.dnsServers)
+        case .plain(let servers):
+            dns = NEDNSSettings(servers: servers)
         }
         if #available(iOS 26.0, *) {
             // Never fall back to the physical network's resolver: queries the tunnel cannot answer
@@ -946,7 +952,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.forgetEndpoints()
         }
         let transport = session.current.profile.transport
-        let settings = Self.networkSettings(for: session.current.plan, resolver: session.exemptions?.resolver)
+        let dns = session.dnsChoice
+        let settings = Self.networkSettings(for: session.current.plan, dns: dns)
         let apply = session.appliedSettings.begin()
         setTunnelNetworkSettings(settings) { error in
             self.state.async {
@@ -957,6 +964,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
+                session.installedDNS = dns.path
                 session.routesInstalled = true
                 session.statistics.connectionLost(wasReady: false)
                 self.startPathMonitor(session)
@@ -1085,6 +1093,11 @@ private final class Session {
     }
     /// The transport whose addresses and DNS are in the installed network settings, if known.
     var appliedSettings = AppliedNetworkSettings()
+    /// The DNS of the network settings the system last confirmed; nil before the first. A failed
+    /// apply leaves the previous settings, and this, in place.
+    var installedDNS: TunnelDNSPath? {
+        didSet { publishStats() }
+    }
     var ready = false {
         didSet { publishStats() }
     }
@@ -1199,6 +1212,11 @@ private final class Session {
         attemptDeadline = nil
     }
 
+    /// The DNS settings the current profile's network settings install.
+    var dnsChoice: TunnelDNSChoice {
+        TunnelDNSChoice(plan: current.plan, resolver: exemptions?.resolver)
+    }
+
     /// The 例外网络 layer and the synthetic resolver address the system uses with it.
     struct Exemptions {
         let bypass: MobileBypass
@@ -1256,7 +1274,9 @@ private final class Session {
             alwaysOn: alwaysOn,
             routing: routing,
             blockLAN: blockLAN,
-            dnsOverHTTPS: current.plan.dnsOverHTTPSURL != nil,
+            // What is installed (D13-TRUTH): 智能模式 with 例外网络 installs the plain resolver, not
+            // DNS over HTTPS. Before the first install, what the start installs.
+            dnsPath: installedDNS ?? dnsChoice.path,
             ipv4Tunneled: current.plan.ipv4 != nil,
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false

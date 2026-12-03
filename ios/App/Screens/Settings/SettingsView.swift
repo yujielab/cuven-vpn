@@ -23,6 +23,8 @@ struct SettingsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
+    /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
+    @SceneRedaction private var redaction
 
     @State private var included = PanelDisclosureState()
     @State private var selectionHaptics = 0
@@ -52,7 +54,7 @@ struct SettingsView: View {
 
     /// 「CUVEN SOLOMON · 东京」: whose settings these are, or the page's name before a scan.
     private var eyebrow: String {
-        "Cuven Solomon · " + (vpn.server.map(\.displayName) ?? "设置")
+        "Cuven Solomon · " + (vpn.server.map { redaction.serverName($0.displayName) } ?? "设置")
     }
 
     /// How the VPN rows' controls behave now.
@@ -282,7 +284,7 @@ struct SettingsView: View {
     private var dnsRow: some View {
         PanelMenuRow(
             "DNS",
-            description: vpn.strict ? "经隧道以 HTTPS 查询所选服务" : "经隧道以明文查询；智能和高安全模式改用 HTTPS",
+            description: DNSCopy.rowDescription(strict: vpn.strict, exemptionResolver: vpn.draftInstallsExemptionResolver),
             value: vpn.server == nil ? "—" : (vpn.dnsPreset?.title ?? "自定义"),
             lock: lock,
             changed: changed(.dns)
@@ -396,7 +398,7 @@ struct SettingsView: View {
             "智能模式",
             description: "全部流量经隧道，启用最严格的保护",
             badge: .recommended,
-            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS，HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
+            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
             isOn: $vpn.smartMode,
             lock: lock,
             disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,

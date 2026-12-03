@@ -308,7 +308,8 @@ struct CompareCard: View {
                 .font(.subheadline)
                 .foregroundStyle(CuvenColor.panelText)
                 .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+                // This device only, 10 minutes (DESIGN13 H4); no text selection.
+                .localCopyMenu(result.output)
         }
         .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .topLeading)
