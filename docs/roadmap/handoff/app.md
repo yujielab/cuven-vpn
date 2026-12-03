@@ -61,7 +61,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 
 | Commit(s) | Needs |
 |---|---|
-| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook. Wiring pq-forward must also pass whether the connection has it on to `KeyExchangeRows.rows(pqForward:)` (MonitorCards), or 监控's 信封 and WireGuard rows understate it |
+| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook. Wiring pq-forward must also feed `KeyExchangeRows.rows(pqEnvelope:pskRotated:)` (MonitorCards), or 监控's 信封 and WireGuard rows understate it: `pqEnvelope` when the raw-UDP envelope exchange (I12a) ran; `pskRotated` only once a PSK rotation (I12b) ran, i.e. an HTTPS/3 profile with the relay's pqr grant, not the switch alone (a raw-UDP-only profile gets I12a but no rotation). The WireGuard text says 「预共享密钥每次连接及每 2 小时以 ML-KEM-768 更换」: the rotation also runs before each connection's first handshake |
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
@@ -182,3 +182,30 @@ only makes connect() stricter (handoff/dns.md §7). It is an engine switch (no s
 `NewBypass`'s JSON. Comparable. In a smart pair whose primary is Cuven Solomon, the Hysteria 2 alternate runs without
 it (the row follows the saved profile's transport).
 - Lead: the README sentences in handoff/dns.md §7.
+
+## H-APP-6 DESIGN19 Phase B: device-only glue (not run on Linux)
+
+The decisions are pure and tested (`StartPipeline`, `WakeCheck`, `ExtensionResources`, `KeyExchangeRows`,
+`DiagnosticsFacts.ServerName`). The provider code around them compiles in check_main but runs only on a device:
+
+REL-5 提前安装隧道设置 (`early-settings`):
+- the preinstall call site in `connect()` after `resolve()` (`StartPipeline.preinstalls`: first attempt of a fixed
+  profile, routes not installed);
+- `preinstallSettings`' completion: acts only while `earlySettings == .pending`; on failure marks `.failed`, and a
+  fail-closed start waiting on it (`failClosedAwaitingSettings`) goes on to install as today;
+- both 8 s timers (`StartPipeline.settingsWait`): the connection's `.wait` (guarded by `self.session === session`,
+  `session.engine === engine`, `session.awaitingSettings === engine`) and the fail-closed `.awaitEarly` (guarded by
+  `self.session === session`, `failClosedAwaitingSettings`). After either fires, a late answer of the early install
+  is ignored and the system applies the same settings again;
+- `settingsReady` (activates the connection once the early settings are current, instead of installing again);
+- `finishFailClosed` (始终开启's fail-closed start using or awaiting the early install);
+- `values[automaticFallbackKey]` into `ExperimentalStart.coreArguments(…, fallback:)`, which locks the row with a
+  second profile.
+Device gate (not run): 20 cold starts per network type; the "during start" leak row.
+
+REL-B 唤醒后立即重连 (`wake-redial`): `wake()`'s early `idleSeconds()` read, the skipped `checkConnection()`, the
+0 s retry through `connectionFailed(.wake, immediate:)`, and the Solomon-wake counters in `SessionStatistics`.
+Device gate (not run): wake-to-first-byte (Solomon only).
+
+COST-A 扩展资源: 「空闲时发出的包」 stays 「—」 while e1bb87d holds the extension's read of `Stats.IdlePacketsSent`
+(agile's counter); 「Go 垃圾回收」 and 「CPU 时间」 read on a device only.

@@ -553,7 +553,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                           routesInstalled: session.routesInstalled) {
                 case .wait:
                     // The settings installed while it dialed finish it (preinstallSettings); if they
-                    // do not answer in time, it installs its own as today.
+                    // do not answer in time, it installs its own as today. The early
+                    // setTunnelNetworkSettings may still answer after that: its answer is ignored
+                    // (earlySettings is no longer .pending) and the system applies the same settings
+                    // again. "No second install beside a pending early one" holds only within the wait.
                     session.awaitingSettings = engine
                     self.state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session, weak engine] in
                         guard let self, let session, let engine, self.session === session, session.engine === engine,
@@ -1155,6 +1158,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case .awaitEarly:
             session.failClosedAwaitingSettings = true
             // An answer that never comes must not stall the start: install as today after the wait.
+            // The early setTunnelNetworkSettings may still answer after that: its answer is ignored
+            // (earlySettings is no longer .pending) and the system applies the same settings again.
             state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session] in
                 guard let self, let session, self.session === session, session.failClosedAwaitingSettings else { return }
                 session.failClosedAwaitingSettings = false
