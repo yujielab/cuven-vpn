@@ -53,16 +53,22 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session: asked by `wg/tunnel_cc.go`; the relay grants it only once `bbr3.GatePassed` and its `DownlinkSwitch` installed the controller | WP-CC | landed |
-| 15–63 | — | — | — | free |
+| 15 | `pqi` | D19-PRIV-1 PQ pre-shared key rotation inside the carrier connection, padded to `pqpsk.PaddedSize` (relay `-pq-psk-rotation`) | WP-PQ | landed |
+| 16–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
-them:
+them (the first now closed by `pqi` where it is granted):
 
-- *Transport.* Each rotation is its own TCP connection to the relay (`wg/pq_psk.go`), on the TCP carrier's path
-  (`netpath.DialTCP` with the carrier's hint), ClientHello and TLS session cache, not a request on the carrier's own
-  HTTP/2 connection, and not placed inside a cover episode. The request (1249 or 65 B) and answer (1088 B) are not
-  padded to size classes. It waits on WP-OPEN's opening scheduler; until then a size-and-timing observer can tell a
-  rotation from a page load. The feature stays 实验性 and off.
+- *Transport.* Under `pqr` alone each rotation is its own TCP connection to the relay (`wg/pq_psk.go`), on the TCP
+  carrier's path, ClientHello and TLS session cache, with the request (1249 or 65 B) and answer (1088 B) unpadded.
+  **Closed by D19-PRIV-1 (`pqi`, bit 15)** where the relay grants `pqi` and the carrier's TLS key exchange is
+  X25519MLKEM768: the rotation and the revert are one more request on the carrier's own connection (an HTTP/3
+  request, or an HTTP/2 stream), request and answer padded to `pqpsk.PaddedSize` (1280 B) each (`wg/pq_carrier.go`).
+  A relay older than `pqi`, a carrier without the hybrid group, or an in-carrier request that fails, still gets
+  the separate connection, unless
+  `wg.Config.PQInCarrierOnly` is set (the app's 智能 and 高安全), which fails closed instead. Not yet done: placing
+  the request inside a cover episode (WP-OPEN), and padding the refusals (400, 403, 429 carry no body). The feature
+  stays 实验性 and off.
 - *Revert.* `pqe=` is reserved and always zero; no relay reads it. A client restores its static key with an
   explicit `OpRevert` request under the same proof, and the helper's stale sweep restores any rotated peer with no
   handshake within 5 min of its last rotation.
