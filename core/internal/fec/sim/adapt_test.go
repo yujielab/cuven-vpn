@@ -12,12 +12,12 @@ import (
 // adaptive returns the recommended tunnel setting for a path of the given RTT: the adaptive schedule over a window
 // of 32, a flush of two repairs after RTT/8 (inside RACK's reordering window of min RTT/4; one repair is too
 // fragile: when it is lost the recovery misses the window), NACKs after 10 ms and an ARQ
-// deadline of 150 ms.
+// deadline of 2·RTT + 50 ms (one retransmission round, under the inner RTO).
 func adaptive(p Params) Params {
 	p.FEC = fec.Config{Window: 32, Step: 32, Repairs: 2}
 	p.Adaptive, p.Levels = true, DefaultLevels
 	p.FlushAfter, p.FlushRepairs = p.RTT/8, 2
-	p.NackDelay, p.Deadline = 10*time.Millisecond, 150*time.Millisecond
+	p.NackDelay, p.Deadline = 10*time.Millisecond, 2*p.RTT+50*time.Millisecond
 	return p
 }
 
