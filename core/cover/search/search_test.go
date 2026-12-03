@@ -132,6 +132,19 @@ func TestCrowdingWithUnfinished(t *testing.T) {
 			}
 		}
 	}
+	// An unfinished member in the middle of every other objective, all four on front 0: only the boundary rule
+	// makes its crowding +Inf.
+	front = []*individual{{scores: []float64{1, 3, 1}}, {scores: []float64{2, 2, 3}}, {scores: []float64{3, 1, 2}},
+		{scores: []float64{Unfinished, 2.5, 1.5}}}
+	rankAndCrowd(front)
+	for _, ind := range front {
+		if ind.rank != 0 {
+			t.Fatalf("%v not on front 0", ind.scores)
+		}
+		if ind.scores[0] == Unfinished && !math.IsInf(ind.crowding, 1) {
+			t.Fatalf("unfinished member in mid-range: crowding %v, want +Inf", ind.crowding)
+		}
+	}
 	if _, err := json.Marshal(Unfinished); err != nil {
 		t.Fatalf("Unfinished does not encode: %v", err)
 	}
