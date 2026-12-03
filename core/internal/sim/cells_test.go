@@ -1,0 +1,66 @@
+//go:build sim
+
+package sim
+
+import (
+	"encoding/json"
+	"os"
+	"strconv"
+	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/pathclass"
+)
+
+// TestCellsR1 runs every built-in cell and prints how today's rule R1 reads its windows: the baseline TR1 must beat.
+func TestCellsR1(t *testing.T) {
+	var all []pathclass.Labelled
+	for _, cell := range Cells() {
+		windows := Run(t, cell, 1)
+		suspect, loss := 0, 0
+		for _, w := range windows {
+			v := pathclass.R1.Assess(w.Window)
+			if v.Suspect {
+				suspect++
+			}
+			if v.Loss {
+				loss++
+			}
+		}
+		w := windows[len(windows)/2].Window
+		t.Logf("%-20s %2d windows, R1 suspect %2d, loss %2d; mid window: sent %d lost %d recv %d missing %d srtt %v min %v %.2f Mbit/s",
+			cell.Name, len(windows), suspect, loss, w.Sent, w.Lost, w.Received, w.Missing, w.SRTT, w.MinRTT, float64(w.Bytes*8)/w.Elapsed.Seconds()/1e6)
+		all = append(all, windows...)
+	}
+	s := pathclass.Evaluate(pathclass.R1, all)
+	t.Logf("R1: miss %.2f (%d/%d policed), false suspect %.3f (%d/%d), queue windows moved for loss %d/%d",
+		s.MissRate(), s.Missed, s.Policed, s.FalseSuspectRate(), s.FalseSuspect, s.Benign, s.QueueLoss, s.Queue)
+}
+
+// TestPathSim writes the Sim's labelled windows of every cell over CUVEN_SIM_SEEDS seeds (default 3) to the file
+// CUVEN_SIM_OUT as pathclass records, for cmd/cuven-throttle-train. (Go runs synctest bubbles only under testing,
+// so the path simulator is this test rather than a command.)
+func TestPathSim(t *testing.T) {
+	out := os.Getenv("CUVEN_SIM_OUT")
+	if out == "" {
+		t.Skip("set CUVEN_SIM_OUT to a file for the windows")
+	}
+	seeds := 3
+	if s, err := strconv.Atoi(os.Getenv("CUVEN_SIM_SEEDS")); err == nil && s > 0 {
+		seeds = s
+	}
+	file, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	encoder := json.NewEncoder(file)
+	for _, cell := range Cells() {
+		for seed := range seeds {
+			for _, l := range Run(t, cell, uint64(seed)+1) {
+				if err := encoder.Encode(pathclass.RecordOf("sim", l)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}

@@ -197,6 +197,9 @@ type healthConfig struct {
 	// constants of the same names.
 	suspectLoss float64
 	minPackets  uint64
+	// minLost (DESIGN12 TR1) is how many lost packets a direction needs
+	// besides minPackets before its loss counts; 0 is the built-in rule.
+	minLost     uint64
 	shapedDelay time.Duration
 	trialGain   float64
 }

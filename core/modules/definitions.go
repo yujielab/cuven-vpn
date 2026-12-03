@@ -51,8 +51,15 @@ type definition struct {
 	// builtinVersion is the version of the compiled-in payload. ModulesList reports it, a fallback returns to it,
 	// and a package at or below it is never staged or activated.
 	builtinVersion int64
-	// files are the payload's file names, sorted.
+	// files are the payload's required file names, sorted.
 	files []string
+	// optional are the file names a package may add from BoundsVersion 2 (ROADMAP16 §1.4: optional fields).
+	optional []string
+	// bounds is the highest BoundsVersion the module accepts; 0 means 1. A module raises it when its kind file
+	// adopts BoundsVersion 2 (optional files, case sites, proofs).
+	bounds int
+	// proofs are the release-time proofs a package must carry for each file it carries (BoundsVersion 2).
+	proofs []proofRule
 	// extension reports whether the tunnel extension uses the module, so ModulesExportForExtension carries it. It
 	// must agree with the module's site in the registry: true for ext and both.
 	extension bool
@@ -73,6 +80,33 @@ type definition struct {
 func (d *definition) hasFile(name string) bool {
 	_, found := slices.BinarySearch(d.files, name)
 	return found
+}
+
+// maxBounds returns the highest BoundsVersion the module accepts.
+func (d *definition) maxBounds() int { return min(max(d.bounds, 1), BoundsVersion) }
+
+// capBytes returns the module's cap on inflated payload bytes in the tunnel extension, 0 for an app-only module.
+func (d *definition) capBytes() int {
+	if !d.extension {
+		return 0
+	}
+	return slots[d.id].capKiB << 10
+}
+
+// proofRule is one proof a module requires of one payload file. check, when not nil, re-runs a cheap claim on the
+// device and returns its result; heavy claims (exhaustive enumeration) have no check and rest on the signed binding.
+type proofRule struct {
+	file, claim string
+	check       func(data []byte) (string, error)
+}
+
+func (d *definition) proofRule(file, claim string) (proofRule, bool) {
+	for _, rule := range d.proofs {
+		if rule.file == file && rule.claim == claim {
+			return rule, true
+		}
+	}
+	return proofRule{}, false
 }
 
 // slot is a module's row in the module registry of core/REGISTRY.md: its kind, its site, its order key (the order
@@ -131,6 +165,18 @@ func register(def *definition) {
 		panic(fmt.Sprintf("modules: %q extension flag disagrees with site %s", def.id, s.site))
 	case def.builtinVersion < 1:
 		panic(fmt.Sprintf("modules: %q has no built-in version", def.id))
+	case def.bounds > BoundsVersion:
+		panic(fmt.Sprintf("modules: %q accepts bounds %d above the core's %d", def.id, def.bounds, BoundsVersion))
+	}
+	for _, name := range def.optional {
+		if def.hasFile(name) || def.bounds < 2 {
+			panic(fmt.Sprintf("modules: %q optional file %q needs bounds 2 and a name of its own", def.id, name))
+		}
+	}
+	for _, rule := range def.proofs {
+		if !def.hasFile(rule.file) && !slices.Contains(def.optional, rule.file) {
+			panic(fmt.Sprintf("modules: %q proof for unknown file %q", def.id, rule.file))
+		}
 	}
 	definitions[def.id] = def
 	at, _ := slices.BinarySearchFunc(moduleOrder, s.order, func(id string, order int) int { return slots[id].order - order })

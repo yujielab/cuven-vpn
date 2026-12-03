@@ -1,0 +1,81 @@
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 4458, "lost": 0, "received": 38663, "missing": 6, "bytes": 52441450, "srtt_us": 40998, "min_rtt_us": 39958}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 8445, "lost": 0, "received": 101789, "missing": 2, "bytes": 139139671, "srtt_us": 40717, "min_rtt_us": 39787}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 9984, "lost": 0, "received": 120594, "missing": 20, "bytes": 165069197, "srtt_us": 41044, "min_rtt_us": 39744}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 7928, "lost": 0, "received": 86672, "missing": 0, "bytes": 119733405, "srtt_us": 40526, "min_rtt_us": 39744}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 12954, "lost": 0, "received": 144795, "missing": 1, "bytes": 200542990, "srtt_us": 41127, "min_rtt_us": 39744}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 18275, "lost": 0, "received": 200499, "missing": 167, "bytes": 278348466, "srtt_us": 41154, "min_rtt_us": 39744}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 14720, "lost": 0, "received": 150794, "missing": 1, "bytes": 209223979, "srtt_us": 40487, "min_rtt_us": 39744}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 16370, "lost": 0, "received": 190249, "missing": 1, "bytes": 266250042, "srtt_us": 40423, "min_rtt_us": 39744}
+{"source": "realtime", "cell": "clean", "class": "clean", "elapsed_ms": 10000, "sent": 15350, "lost": 0, "received": 168986, "missing": 1, "bytes": 235159982, "srtt_us": 40778, "min_rtt_us": 39732}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 509, "lost": 0, "received": 1385, "missing": 136, "bytes": 1776778, "srtt_us": 41175, "min_rtt_us": 40282}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 488, "lost": 0, "received": 1422, "missing": 105, "bytes": 1775573, "srtt_us": 41172, "min_rtt_us": 40282}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 494, "lost": 0, "received": 1408, "missing": 100, "bytes": 1762904, "srtt_us": 41284, "min_rtt_us": 40159}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 489, "lost": 0, "received": 1392, "missing": 104, "bytes": 1753682, "srtt_us": 41240, "min_rtt_us": 40159}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 484, "lost": 0, "received": 1368, "missing": 103, "bytes": 1724376, "srtt_us": 42200, "min_rtt_us": 40159}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 485, "lost": 0, "received": 1383, "missing": 107, "bytes": 1742040, "srtt_us": 41246, "min_rtt_us": 40159}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 556, "lost": 0, "received": 1443, "missing": 109, "bytes": 1819283, "srtt_us": 41257, "min_rtt_us": 40167}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 496, "lost": 0, "received": 1434, "missing": 103, "bytes": 1794977, "srtt_us": 41110, "min_rtt_us": 40167}
+{"source": "realtime", "cell": "udp-policed-2mbit", "class": "policed", "elapsed_ms": 10000, "sent": 530, "lost": 0, "received": 1454, "missing": 102, "bytes": 1829457, "srtt_us": 41357, "min_rtt_us": 40167}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 5424, "lost": 0, "received": 9411, "missing": 119, "bytes": 12396544, "srtt_us": 40976, "min_rtt_us": 39970}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 5011, "lost": 0, "received": 9467, "missing": 121, "bytes": 12570689, "srtt_us": 41024, "min_rtt_us": 39948}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 4850, "lost": 0, "received": 9070, "missing": 122, "bytes": 12123141, "srtt_us": 41183, "min_rtt_us": 39879}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 4903, "lost": 0, "received": 9213, "missing": 108, "bytes": 12406402, "srtt_us": 40724, "min_rtt_us": 39841}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 4941, "lost": 0, "received": 9333, "missing": 129, "bytes": 12499379, "srtt_us": 41359, "min_rtt_us": 39841}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 5077, "lost": 0, "received": 9384, "missing": 125, "bytes": 12590293, "srtt_us": 40978, "min_rtt_us": 39841}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 5263, "lost": 0, "received": 9339, "missing": 122, "bytes": 12642718, "srtt_us": 41088, "min_rtt_us": 39841}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 4823, "lost": 0, "received": 8917, "missing": 105, "bytes": 12100572, "srtt_us": 41214, "min_rtt_us": 39841}
+{"source": "realtime", "cell": "policed-10mbit-64k", "class": "policed", "elapsed_ms": 10000, "sent": 4933, "lost": 0, "received": 9291, "missing": 128, "bytes": 12531425, "srtt_us": 41189, "min_rtt_us": 39841}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10146, "lost": 0, "received": 11181, "missing": 5, "bytes": 13935913, "srtt_us": 95283, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10359, "lost": 0, "received": 11537, "missing": 1, "bytes": 14155911, "srtt_us": 178746, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10193, "lost": 0, "received": 11353, "missing": 1, "bytes": 14125043, "srtt_us": 206823, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10262, "lost": 0, "received": 11327, "missing": 0, "bytes": 14140844, "srtt_us": 230019, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10124, "lost": 0, "received": 11440, "missing": 0, "bytes": 14125648, "srtt_us": 245318, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10083, "lost": 0, "received": 11534, "missing": 0, "bytes": 14079676, "srtt_us": 249056, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10342, "lost": 0, "received": 10957, "missing": 0, "bytes": 14167789, "srtt_us": 186858, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10270, "lost": 0, "received": 11744, "missing": 0, "bytes": 14082615, "srtt_us": 294972, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "bloat", "class": "queue", "elapsed_ms": 10000, "sent": 10492, "lost": 0, "received": 11063, "missing": 1, "bytes": 14200362, "srtt_us": 230898, "min_rtt_us": 40116}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 2156, "lost": 0, "received": 4171, "missing": 39, "bytes": 5560350, "srtt_us": 41274, "min_rtt_us": 40023}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 2119, "lost": 0, "received": 4102, "missing": 42, "bytes": 5339396, "srtt_us": 41705, "min_rtt_us": 40023}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 1755, "lost": 0, "received": 3562, "missing": 38, "bytes": 4700055, "srtt_us": 41382, "min_rtt_us": 39819}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 1735, "lost": 0, "received": 3683, "missing": 40, "bytes": 4855065, "srtt_us": 41481, "min_rtt_us": 39819}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 2113, "lost": 0, "received": 4103, "missing": 43, "bytes": 5473409, "srtt_us": 41406, "min_rtt_us": 39819}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 2141, "lost": 0, "received": 4133, "missing": 39, "bytes": 5503541, "srtt_us": 41339, "min_rtt_us": 39819}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 1840, "lost": 0, "received": 4006, "missing": 39, "bytes": 5328701, "srtt_us": 41100, "min_rtt_us": 39819}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 2175, "lost": 0, "received": 3992, "missing": 39, "bytes": 5366998, "srtt_us": 41005, "min_rtt_us": 39819}
+{"source": "realtime", "cell": "lossy-1pct", "class": "lossy", "elapsed_ms": 10000, "sent": 2321, "lost": 0, "received": 4212, "missing": 39, "bytes": 5568639, "srtt_us": 41028, "min_rtt_us": 39819}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":981,"lost":0,"received":2241,"missing":83,"bytes":2980878,"srtt_us":41672,"min_rtt_us":40182}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":928,"lost":0,"received":2281,"missing":75,"bytes":2934810,"srtt_us":41354,"min_rtt_us":40024}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":988,"lost":0,"received":2275,"missing":61,"bytes":2910276,"srtt_us":40965,"min_rtt_us":40024}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":1031,"lost":0,"received":2210,"missing":70,"bytes":2848293,"srtt_us":40970,"min_rtt_us":40024}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":986,"lost":0,"received":2326,"missing":65,"bytes":3066194,"srtt_us":41134,"min_rtt_us":40024}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":741,"lost":0,"received":1909,"missing":70,"bytes":2477302,"srtt_us":40826,"min_rtt_us":40024}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":938,"lost":0,"received":2222,"missing":67,"bytes":2885993,"srtt_us":41165,"min_rtt_us":40165}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":853,"lost":0,"received":2092,"missing":65,"bytes":2707769,"srtt_us":41382,"min_rtt_us":40116}
+{"source":"realtime","cell":"lossy-3pct","class":"lossy","elapsed_ms":10000,"sent":903,"lost":0,"received":2128,"missing":69,"bytes":2772210,"srtt_us":41601,"min_rtt_us":40020}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":3937,"lost":0,"received":7780,"missing":24,"bytes":10386816,"srtt_us":41072,"min_rtt_us":39979}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":4382,"lost":0,"received":7946,"missing":23,"bytes":10773417,"srtt_us":41330,"min_rtt_us":39838}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":5157,"lost":0,"received":10038,"missing":22,"bytes":13663552,"srtt_us":40995,"min_rtt_us":39838}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":3555,"lost":0,"received":6822,"missing":26,"bytes":9305170,"srtt_us":41400,"min_rtt_us":39838}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":4608,"lost":0,"received":8479,"missing":21,"bytes":11558273,"srtt_us":41056,"min_rtt_us":39801}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":3815,"lost":0,"received":7038,"missing":22,"bytes":9505791,"srtt_us":41350,"min_rtt_us":39801}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":4022,"lost":0,"received":7781,"missing":21,"bytes":10524348,"srtt_us":41108,"min_rtt_us":39799}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":3861,"lost":0,"received":7266,"missing":19,"bytes":9865918,"srtt_us":41241,"min_rtt_us":39799}
+{"source":"realtime","cell":"clean-loss-0.3pct","class":"clean","elapsed_ms":10000,"sent":3758,"lost":0,"received":7553,"missing":22,"bytes":10302256,"srtt_us":41147,"min_rtt_us":39799}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":519,"lost":0,"received":1093,"missing":178,"bytes":1360923,"srtt_us":42531,"min_rtt_us":40178}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":480,"lost":0,"received":1096,"missing":147,"bytes":1316308,"srtt_us":41270,"min_rtt_us":40178}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":511,"lost":0,"received":1097,"missing":139,"bytes":1332124,"srtt_us":44172,"min_rtt_us":40178}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":476,"lost":0,"received":1070,"missing":137,"bytes":1290088,"srtt_us":41209,"min_rtt_us":40178}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":477,"lost":0,"received":1065,"missing":134,"bytes":1286227,"srtt_us":41275,"min_rtt_us":40178}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":493,"lost":0,"received":1121,"missing":143,"bytes":1350926,"srtt_us":41284,"min_rtt_us":40178}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":526,"lost":0,"received":1110,"missing":150,"bytes":1337267,"srtt_us":41059,"min_rtt_us":40228}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":495,"lost":0,"received":1089,"missing":137,"bytes":1304272,"srtt_us":42832,"min_rtt_us":40228}
+{"source":"realtime","cell":"policed-1mbit-8k","class":"policed","elapsed_ms":10000,"sent":469,"lost":0,"received":1085,"missing":140,"bytes":1295317,"srtt_us":41225,"min_rtt_us":40228}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2685,"lost":0,"received":4943,"missing":194,"bytes":6426962,"srtt_us":41103,"min_rtt_us":39924}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2568,"lost":0,"received":5014,"missing":146,"bytes":6500218,"srtt_us":41444,"min_rtt_us":39924}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2720,"lost":0,"received":4995,"missing":157,"bytes":6531612,"srtt_us":41366,"min_rtt_us":39924}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2786,"lost":0,"received":4975,"missing":150,"bytes":6518506,"srtt_us":41282,"min_rtt_us":39924}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2675,"lost":0,"received":4940,"missing":145,"bytes":6495064,"srtt_us":41345,"min_rtt_us":39857}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2588,"lost":0,"received":4968,"missing":145,"bytes":6567117,"srtt_us":41144,"min_rtt_us":39857}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2344,"lost":0,"received":4854,"missing":139,"bytes":6293624,"srtt_us":41373,"min_rtt_us":40030}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2510,"lost":0,"received":4916,"missing":146,"bytes":6392014,"srtt_us":41026,"min_rtt_us":39979}
+{"source":"realtime","cell":"policed-5mbit-32k","class":"policed","elapsed_ms":10000,"sent":2677,"lost":0,"received":5038,"missing":149,"bytes":6536667,"srtt_us":41551,"min_rtt_us":39979}
