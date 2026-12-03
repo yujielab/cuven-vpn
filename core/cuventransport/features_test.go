@@ -143,6 +143,13 @@ func TestRelayHeaderFrozen(t *testing.T) {
 					f := RelayFeatures{Present: true, TCP: tcp, Takeover: takeover, CoverLevel: level, Speed: speed}
 					value := f.Header()
 					got = append(got, value)
+					// X never reaches Cuven-Relay, however wide it is.
+					withX := f
+					withX.X = widestRelayExtras()
+					withX.X.Granted = ^NegSet(0)
+					if x := withX.Header(); x != value {
+						t.Fatalf("Relay-X leaked into Cuven-Relay: %q, want %q", x, value)
+					}
 					if parsed := ParseRelayFeatures(value); parsed != f {
 						t.Fatalf("%q parsed as %+v", value, parsed)
 					}
