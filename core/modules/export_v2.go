@@ -5,9 +5,10 @@ package modules
 // The v1 export is one JSON blob of base64 packages written as one keychain item. KTX replaces it with:
 //
 //   - CVMX2, a binary container: a small header, then one DEFLATE stream of length-prefixed indexes, signatures,
-//     packages and the app's last accepted index with its signature (the head, N8a). A package travels in its raw form (files as raw bytes, no base64), as a delta against its module's
-//     built-in payload when the module registered one (delta.go; none does yet: tracker-core will) and the delta is
-//     smaller, or, for a package not in the stable layout, as its exact bytes. The inflated body grows only with
+//     packages and the app's last accepted index with its signature (the head, N8a). A package travels in its raw
+//     form (files as raw bytes, no base64), or as a delta against its module's built-in payload when the module
+//     registered one (delta.go; none does yet: tracker-core will) and the delta is smaller; a package not in the
+//     stable layout (EncodePackage's) does not travel at all. The inflated body grows only with
 //     what the stream really holds, up to the announced size; each package's payload is checked against its module
 //     cap and the remaining total before it is rebuilt.
 //   - Chunking for the keychain: the app cuts the container into 16 KiB chunks and writes them to the A or B slot
@@ -45,14 +46,15 @@ const (
 	// containerHeader is the fixed header: magic, flags (0), seq (8 bytes), inflated body length (4 bytes).
 	containerHeader = len(ContainerV2Magic) + 1 + 8 + 4
 	// maxContainerOverhead is what one container may carry beyond its packages' payloads, all packages together:
-	// indexes, signatures, the head, raw-form headers (manifests and cases), package deltas, exact forms beyond
-	// their payloads, and any package the decoder refuses before rebuilding it. The exporter and the decoder charge
-	// the same bytes (containerCharge), so what one writes the other reads.
-	maxContainerOverhead = 1 << 20
+	// indexes, signatures, the head, raw-form headers (manifests and cases), package deltas, and any package the
+	// decoder refuses. The exporter and the decoder charge the same bytes (containerCharge), so what one writes the
+	// other reads. A real container needs a few KiB (an index, its signature, a few cases per module).
+	maxContainerOverhead = 256 << 10
+	// prefixSlack covers what no charge counts: length prefixes, forms and positions (a few bytes per element).
+	prefixSlack = 16 << 10
 
 	formRaw   = 0 // the package's raw form
 	formDelta = 1 // a CVPD1 delta against the built-in payload
-	formExact = 2 // the package's bytes as signed
 )
 
 // maxBody is the largest body a container may announce: one payload per module the extension uses, each at its cap,
@@ -62,7 +64,7 @@ func maxBody() int {
 	for _, def := range definitions {
 		sum += def.capBytes()
 	}
-	return min(sum, ExtensionTotalInflated) + maxContainerOverhead
+	return min(sum, ExtensionTotalInflated) + maxContainerOverhead + prefixSlack
 }
 
 // IsContainerV2 reports whether data is a CVMX2 container rather than a v1 JSON blob.
@@ -194,16 +196,13 @@ func (r *Registry) exportHead() (*exportIndex, error) {
 }
 
 // smallestForm returns the form a package travels in, its bytes, its inflated payload size (the sum of its files)
-// and what it charges to the container's overhead (containerCharge).
+// and what it charges to the container's overhead (containerCharge). A package not in EncodePackage's layout has no
+// form the extension reads (every tool writes that layout): it is refused, so Activate refuses it and the export
+// leaves it out.
 func smallestForm(container []byte) (byte, []byte, int, int, error) {
 	p, raw, err := packageRaw(container)
 	if errors.Is(err, errNotCanonical) {
-		p, err = ParsePackage(container)
-		if err != nil {
-			return 0, nil, 0, 0, err
-		}
-		size := payloadSize(p)
-		return formExact, container, size, containerCharge(formExact, len(container), size, 0), nil
+		return 0, nil, 0, 0, ErrFormat.with("模块包不是标准布局，隧道扩展无法读取")
 	}
 	if err != nil {
 		return 0, nil, 0, 0, err
@@ -216,17 +215,13 @@ func smallestForm(container []byte) (byte, []byte, int, int, error) {
 }
 
 // containerCharge is what a package charges to its container's overhead: a raw form its header (rawOverhead, the
-// raw form beyond the payload), a delta its own bytes and the header it rebuilds, an exact form its bytes beyond the
-// payload (base64 and JSON). The payload itself counts against the module's cap and the inflated total instead.
+// raw form beyond the payload), a delta its own bytes and the header it rebuilds. The payload itself counts against
+// the module's cap and the inflated total instead.
 func containerCharge(form byte, blob, payload, rawOverhead int) int {
-	switch form {
-	case formRaw:
-		return rawOverhead
-	case formDelta:
+	if form == formDelta {
 		return blob + rawOverhead
-	default:
-		return max(blob-payload, 0)
 	}
+	return rawOverhead
 }
 
 func payloadSize(p *Package) int {
@@ -235,15 +230,6 @@ func payloadSize(p *Package) int {
 		n += len(f.Data)
 	}
 	return n
-}
-
-// maxExtensionCap is the largest extension cap of the registry (definition.capBytes), in bytes.
-func maxExtensionCap() int {
-	largest := 0
-	for _, def := range definitions {
-		largest = max(largest, def.capBytes())
-	}
-	return largest
 }
 
 // fitsExtension reports whether the extension can carry lm as module id next to the other modules in use: the
@@ -383,7 +369,8 @@ func decodeContainerV2(data []byte) (*containerV2, error) {
 		if !charge(len(index) + len(sig)) {
 			return nil, tooLarge
 		}
-		indexes = append(indexes, exportIndex{Index: index, Sig: sig})
+		// Copies (within the allowance), so that nothing returned keeps the body alive.
+		indexes = append(indexes, exportIndex{Index: bytes.Clone(index), Sig: bytes.Clone(sig)})
 	}
 	count, ok = r.uvarint()
 	if !ok || count > uint64(len(slots)) {
@@ -424,35 +411,13 @@ func decodeContainerV2(data []byte) (*containerV2, error) {
 				return nil, tooLarge
 			}
 			rb, err = applyPackageDelta(blob, rebuildLimits{payload: budget, header: allowance, admit: admit})
-		case formExact:
-			// The module is known only once parsed: refuse from the length alone, before any copy or decode, what
-			// no module the extension uses could carry (base64 makes n payload bytes about 4n/3) with what is left
-			// of the allowance.
-			if len(blob) > (min(budget, maxExtensionCap())+2)/3*4+allowance {
-				err = ErrTooLarge.with("隧道扩展的模块上限")
-				break
-			}
-			var pkg *Package
-			if pkg, err = ParsePackage(blob); err == nil {
-				rb.id, rb.payload = pkg.Manifest.ID, payloadSize(pkg)
-				if err = admit(rb.id); err == nil && rb.payload > budget {
-					err = ErrTooLarge.with("隧道扩展的模块总量")
-				}
-				if err == nil {
-					rb.container = blob
-				}
-			}
 		default:
 			return nil, refuse
 		}
-		// Charges, as containerCharge: a rebuilt package's header (a delta's own bytes were charged above; an exact
-		// form pays its bytes beyond the payload); a refused package pays all its bytes, payload included.
+		// Charges, as containerCharge: a rebuilt package's header (a delta's own bytes were charged above); a refused
+		// package pays all its bytes, payload included.
 		if err == nil {
-			n := rb.overhead
-			if form == formExact {
-				n = len(blob) - rb.payload
-			}
-			if !charge(n) {
+			if !charge(rb.overhead) {
 				return nil, tooLarge
 			}
 			inflated += rb.payload
@@ -484,7 +449,7 @@ func decodeContainerV2(data []byte) (*containerV2, error) {
 		if !charge(len(index) + len(sig)) {
 			return nil, tooLarge
 		}
-		c.head = &SignedIndex{Index: index, Sig: sig}
+		c.head = &SignedIndex{Index: bytes.Clone(index), Sig: bytes.Clone(sig)}
 	}
 	if r.more() {
 		return nil, refuse

@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"sync"
 )
@@ -416,7 +417,11 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 			return out, err
 		}
 	}
-	casesBytes, ok := r.bytes(header - r.pos)
+	left := header - r.pos
+	if left < 0 {
+		return out, ErrTooLarge.with("模块包")
+	}
+	casesBytes, ok := r.bytes(left)
 	if !ok {
 		return out, ErrFormat.with("模块包")
 	}
@@ -430,12 +435,11 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	if out.payload > payloadLimit(out.id) || out.payload > lim.payload {
 		return out, ErrTooLarge.with("隧道扩展的模块上限")
 	}
-	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: h.Manifest, Cases: []Case{}}
-	// json.Unmarshal (not decodeStrict) for the cases: it allocates no growing read buffer, and an unknown field it
-	// drops cannot pass, since the rebuilt bytes must still match the signed hash.
-	if err := json.Unmarshal(casesBytes, &p.Cases); err != nil || p.Cases == nil {
-		return out, ErrFormat.with("模块包")
+	cases, err := decodeCases(casesBytes)
+	if err != nil {
+		return out, err
 	}
+	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: h.Manifest, Cases: cases}
 	for _, f := range h.Files {
 		data := r.data[r.pos : r.pos+f.Size : r.pos+f.Size]
 		r.pos += f.Size
@@ -450,6 +454,35 @@ func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	container, err := encodePackageSized(p)
 	out.container = container
 	return out, err
+}
+
+// decodeCases decodes a raw form's cases one at a time, refusing the (maxCases+1)th before it is decoded: a case
+// costs a struct however few bytes it takes ("{}"), so the count, not the byte length, bounds what they allocate.
+func decodeCases(data []byte) ([]Case, error) {
+	refuse := ErrFormat.with("模块包用例")
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return nil, refuse
+	}
+	cases := []Case{}
+	for d.More() {
+		if len(cases) == maxCases {
+			return nil, ErrFormat.with("用例过多")
+		}
+		var c Case
+		if err := d.Decode(&c); err != nil {
+			return nil, refuse
+		}
+		cases = append(cases, c)
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim(']') {
+		return nil, refuse
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, refuse
+	}
+	return cases, nil
 }
 
 // dataNull is how encodeJSON writes a nil []byte field "data"; no other key of a package is "data", and a string
@@ -576,10 +609,14 @@ func applyPackageDelta(delta []byte, lim rebuildLimits) (rebuilt, error) {
 	if err != nil {
 		return rebuilt{id: id}, err
 	}
-	out, err := fromRawForm(raw, rebuildLimits{payload: limit, header: lim.header})
-	if err == nil && out.id != id {
-		err = ErrDelta.with("增量更新的模块不符")
+	// The rebuilt package must be of the module the delta names, refused from its head before any other work.
+	same := func(got string) error {
+		if got != id {
+			return ErrDelta.with("增量更新的模块不符")
+		}
+		return nil
 	}
+	out, err := fromRawForm(raw, rebuildLimits{payload: limit, header: lim.header, admit: same})
 	if err != nil {
 		return rebuilt{id: id, overhead: out.overhead, payload: out.payload}, err
 	}
