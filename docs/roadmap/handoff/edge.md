@@ -120,7 +120,8 @@ A/B on their own relay. D-31: no promotion without it.
 the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
 `carrier_refused`, `carrier_relayed`, `carrier_sessions`, `decoy_requests`, `mirage_valid`, `mirage_misses`,
 `mirage_replays`, `twin_splices`, `twin_refused`. Read them with `curl -s 127.0.0.1:9471` (GET or HEAD only; at
-most 4 connections at once, 5 s timeouts, no keep-alive). A restart resets them.
+most 4 connections at once, 5 s timeouts, no keep-alive, headers up to about 8 KiB: MaxHeaderBytes 4 KiB plus
+net/http's 4 KiB slack). A restart resets them.
 
 - `carrier_relayed`: sessions that passed at least one WireGuard frame each way, counted once per session (both
   carriers).
@@ -131,28 +132,41 @@ most 4 connections at once, 5 s timeouts, no keep-alive). A restart resets them.
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
    arms (same host, version, keys, decoy, flags).
-2. Margin: before day 1, write down δ, the largest loss of availability B may cost, in percentage points (for
-   example δ = 2). It is not changed afterwards.
-3. Schedule: n pairs of whole days, n ≥ 7, with one A day and one B day in each pair, in an order drawn by a coin
-   flip per pair before day 1. Weekday effects and gradual trends then fall on both arms. Switch arms with a relay
-   restart at the same local time each day.
+2. Before day 1, write down and never change: the margin δ, the largest loss of availability B may cost, as a
+   fraction (for example δ = 0.02), and n, the number of day pairs (n ≥ 7). For Mirage features also δ_v, the
+   margin for the valid share (for example δ_v = 0.02). For Mirage features, A runs `-mirage compat`: it counts
+   tokens exactly as B does but routes nothing differently.
+3. Schedule: n pairs of whole days, with one A day and one B day in each pair, in an order drawn by a coin flip per
+   pair before day 1. Weekday effects and gradual trends then fall on both arms. Switch arms with a relay restart
+   at the same local time each day.
 4. Record: read the counters just before each daily restart (they reset with it) and write down every number with
    the date and arm. Nothing else is recorded.
-5. Per day compute the availability share `s = carrier_relayed / (carrier_relayed + carrier_refused)`. A day with
-   no authorized request at all has no share: its pair is dropped, and the run is extended so that n ≥ 7 pairs
-   remain.
+5. Per day compute the availability share `s = carrier_relayed / (carrier_sessions + carrier_refused)`: of every
+   authorized request, the share that relayed both ways (a session that starts and never relays counts against
+   it).
+   - A **B day** with no authorized request at all is a **failed day**: B stays off, whatever the other days show.
+     B may have broken every device.
+   - An A day with no authorized request is a dropped pair; extend the run by a pair, so n pairs are complete.
 6. Per pair i compute `d_i = s_B,i − s_A,i`. Over the n pairs, take the mean d̄ and the standard deviation sd.
    Compute the one-sided 95 % lower bound `L = d̄ − t(0.95, n−1) · sd / √n`, where t(0.95, n−1) is Student's t
-   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15).
-7. Decide: B may be promoted only if `L ≥ −δ`, and, for Origin Twin or the Mirage origin, `twin_refused` is 0 on
-   every B day (the splice bounds were never reached). Otherwise B stays off.
-8. Descriptive only, never part of the decision: `decoy_requests`, `mirage_misses`, `mirage_replays` and
-   `twin_splices`. Outsiders can drive these. Report them beside the result as context (probe pressure, replays
-   seen).
+   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15). Report the exact sign test on the d_i
+   beside it as a check that does not assume normal differences.
+7. For Mirage features (Mirage strict, the Mirage origin, Origin Twin), also per day the valid share
+   `v = mirage_valid / (mirage_valid + mirage_misses)`, paired the same way into `L_v`. A B that sends devices to
+   the decoy shows up here, while s, which counts only the devices that reached the relay, would not show it.
+   Outsiders can raise `mirage_misses` on either arm; the random pairing spreads that over both.
+8. Decide. B may be promoted only if:
+   - `L ≥ −δ`;
+   - for Mirage features: `mirage_valid > 0` on every B day, and `L_v ≥ −δ_v`;
+   - for Origin Twin or the Mirage origin: `twin_refused` is 0 on every B day (the splice bounds were never
+     reached).
+   Otherwise B stays off.
+9. Descriptive only, never part of the decision: `decoy_requests`, `mirage_replays` and `twin_splices`.
+   Outsiders can drive these. Report them beside the result as context (probe pressure, replays seen).
 
 The counters count sessions and requests, not devices: one device that reconnects often weighs more. A result is
-a claim about that relay's own traffic only. The write-up states δ, the dates, the arms, every daily number, d̄,
-sd, n and L.
+a claim about that relay's own traffic only. The write-up states δ (and δ_v), n, the dates, the arms, every daily
+number, d̄, sd, L (and L_v) and the sign test.
 
 The procedure measures availability for the operator's own devices; it does not measure resistance to blocking,
 which PROBE-6's lab cells do.
@@ -190,24 +204,27 @@ all, 5 min idle, never evicting).
 - Domain relays only. The domain is `-acme-domain`, or else the first DNS name of `-tls-cert`; the start check
   verifies the origin's chain for it against the system roots, so the origin must hold a WebPKI certificate.
 - The splice runs only while the origin presents the relay's very certificate chain, byte for byte. Give both the
-  same certificate files: `-tls-cert`/`-tls-key` pointing at the origin's certificate. The relay checks at start,
-  one minute later, then every hour while all is well, and every minute after a failed or mismatched check. While
-  the chains differ, or the origin is unreachable, those connections get the decoy-only server, and the log says
-  so. An origin that is down at start does not stop the relay: devices are served, and everyone else gets the
-  decoy-only server until a check succeeds. A configuration the relay can never use (not host:port, a private
-  origin without `-twin-origin-private`, the relay's own port) still refuses to start. The relay does not reload `-tls-cert`, so restart it
-  after the origin renews: until then the hourly check keeps the decoy-only server. Residual: up to an hour can pass
-  between a renewal and the check that notices it.
+  same certificate files: `-tls-cert`/`-tls-key` pointing at the origin's certificate.
+  - The relay checks at start, one minute later, then every 5 minutes while all is well, and every minute after a
+    failed or mismatched check. An early dial that cannot reach the origin takes the route down at once, with a
+    check a minute later.
+  - While the chains differ or the origin is unreachable, connections without a token get the decoy-only server,
+    and the log says so. No early dial is made then, so a slow device hello is never cut.
+  - An origin that is down at start does not stop the relay: devices are served, and everyone else gets the
+    decoy-only server until a check succeeds. A configuration the relay can never use (not host:port, a private
+    origin without `-twin-origin-private`, the relay's own port) still refuses to start.
+  - The relay does not reload `-tls-cert`, so restart it after the origin renews; until then the decoy-only
+    server answers. Residual: up to 5 minutes can pass between a renewal and the check that notices it.
 - The origin is dialled when a connection is accepted, during the ClientHello peek, for every connection. A device's
-  connection discards that dial, closing it without a byte (after only the PROXY header, if enabled). The origin's
+  connection discards that dial, closing it without a byte. With `-twin-proxy-protocol` the PROXY header is written
+  only when the connection is spliced, so a device's address never reaches the origin. The origin's
   own timeouts therefore run from the moment the visitor connected. If the origin sends, closes, resets or refuses
   first, for example a silent client hitting its handshake timeout, the peek ends and the client sees what the
   origin did. The peek never ends sooner than 1 s after the accept, so an origin that closes everything at once
   (overloaded, restarting) cannot cut the peek of a device whose hello is still on its way. Residual: a device
   whose hello comes more than 1 s after its connect, while the origin has already closed, goes to the origin. A
   connection whose splice the bounds would refuse gets no early dial, so the bounds also bound the dials.
-  Shape T gets the same change, which removes its "dialled after the peek" residual. With the PROXY protocol the
-  header goes out at dial time.
+  Shape T gets the same change, which removes its "dialled after the peek" residual.
 - The splice passes the origin's TCP reset to the client, and the client's reset to the origin, whether a read or
   a write sees it. A refused origin connection becomes a reset to the client. After the client's
   FIN the origin's answer still flows. Before this fix shape T sent the client a FIN as soon as the client half-closed.
@@ -228,8 +245,9 @@ all, 5 min idle, never evicting).
   prober on a real path to a real relay + origin, n = 300 each way, never on loopback. Until it is met PROBE-1 stays
   实验性 and off. A second row compares relay + origin with REALITY + its target on the same lab path (median added
   first-byte delay; we win only with a lower median and non-overlapping intervals).
-- **Operator text:** run the origin on the same host. The relay-to-origin round trip is added to every answer, and
-  a prober near the relay with sub-millisecond jitter can tell the splice apart by timing.
+- **Operator text** (also in the flag's help): "Experimental: a prober close to the relay, with sub-millisecond
+  jitter, can tell the splice by its timing. Put the origin on the same host; the round trip to it is added to
+  every probe."
 - QUIC is not covered: the UDP port is the relay's own, and the demultiplexer is later work.
 - Cost: every TCP connection, a device's included, opens one connection to the origin. Nothing new is persisted or
   logged; the logs name no addresses.

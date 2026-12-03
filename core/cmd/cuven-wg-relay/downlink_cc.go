@@ -27,10 +27,12 @@ var errBreakerNotInstallable = errors.New("the breaker cannot be installed yet")
 // (cuventransport/downlink_cc.go). Which positions are offered at all is flags_cc.go's (breakerAvailable,
 // bbr3Available).
 func downlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
-	return installDownlink(conn, controller, breakerAvailable)
+	return installDownlink(conn, controller, breakerAvailable, bbr3Allowed(bbr3.GatePassed, bbr3Available))
 }
 
-func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker bool) error {
+// installDownlink is downlinkSwitch with its two switches as parameters: breaker (the bypass is wired) and bbr3
+// (bbr3Allowed holds).
+func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker, bbr3 bool) error {
 	switch controller {
 	case cuventransport.NegTCC:
 		if !breaker {
@@ -38,7 +40,7 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker 
 		}
 		return conn.SetCongestionControl(congestion.NewReno())
 	case cuventransport.NegBB3:
-		if !bbr3Allowed(bbr3.GatePassed, bbr3Available) {
+		if !bbr3 {
 			return errBBR3NotInstallable
 		}
 		return errBBR3NotInstallable // until agile's adapter for congestion.Controller lands

@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -351,5 +352,27 @@ func TestCertificateWithoutNames(t *testing.T) {
 	}}).Handshake()
 	if err != nil {
 		t.Fatalf("pinned handshake: %v", err)
+	}
+}
+
+// TestGenerateCertificateNoNamesWarns: -generate-cert without names warns on the log; with -cert-ip it is silent.
+// An IPv4-mapped -cert-ip names the IPv4 address in both the CN and the SAN.
+func TestGenerateCertificateNoNamesWarns(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	generateFiles(t)
+	if !strings.Contains(logged.String(), "warning: -generate-cert without -cert-ip or -cert-dns") {
+		t.Fatalf("no warning: %q", logged.String())
+	}
+	logged.Reset()
+	cert, _, _ := generateFiles(t, "-cert-ip", "::ffff:203.0.113.5")
+	if logged.Len() != 0 {
+		t.Fatalf("a warning with -cert-ip: %q", logged.String())
+	}
+	certificate := readCertificate(t, cert)
+	if certificate.Subject.CommonName != "203.0.113.5" || len(certificate.IPAddresses) != 1 ||
+		certificate.IPAddresses[0].String() != "203.0.113.5" {
+		t.Fatalf("CN %q, SAN %v", certificate.Subject.CommonName, certificate.IPAddresses)
 	}
 }

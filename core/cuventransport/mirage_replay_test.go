@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,4 +139,38 @@ func TestMirageReplayAcrossAddresses(t *testing.T) {
 	wait("a main-port hello replayed on the twin address did not reach the origin", func() bool {
 		return spliced.Load() == before+1 && counters.MirageReplays.Load() == 2
 	})
+}
+
+// TestTokenCacheWallClock: the cache runs on the same wall clock as the tokens. A backward wall-clock step keeps a
+// seen hello refused; the router stores entries without a monotonic reading.
+func TestTokenCacheWallClock(t *testing.T) {
+	c := newTokenCache()
+	random := bytes.Repeat([]byte{9}, mirage.RandomSize)
+	t0 := time.Now().Round(0)
+	if !c.first(random, t0) {
+		t.Fatal("refused at first sight")
+	}
+	if c.first(random, t0.Add(-30*time.Second)) {
+		t.Fatal("a replay after a backward clock step passed")
+	}
+	if !c.first(random, t0.Add(tokenLifetime)) {
+		t.Fatal("refused after its lifetime")
+	}
+
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict})
+	if status := mirageCarrier(t, mirageDial(t, f.tcp, f.cert, key), key); status != http.StatusOK {
+		t.Fatalf("the device got HTTP %d", status)
+	}
+	f.relay.tokens.mu.Lock()
+	defer f.relay.tokens.mu.Unlock()
+	if len(f.relay.tokens.seen) != 1 {
+		t.Fatalf("%d entries", len(f.relay.tokens.seen))
+	}
+	for _, at := range f.relay.tokens.seen {
+		if strings.Contains(at.String(), "m=") {
+			t.Fatalf("an entry keeps a monotonic reading: %v", at)
+		}
+	}
 }

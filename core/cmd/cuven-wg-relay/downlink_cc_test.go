@@ -69,11 +69,20 @@ func confirmedConn(t *testing.T) *quic.Conn {
 func TestDownlinkSwitch(t *testing.T) {
 	t.Run("tcc with the breaker wired installs NewReno", func(t *testing.T) {
 		server := confirmedConn(t)
-		if err := installDownlink(server, cuventransport.NegTCC, true); err != nil {
+		if err := installDownlink(server, cuventransport.NegTCC, true, false); err != nil {
 			t.Fatalf("tcc: %v", err)
 		}
 		if err := server.SetCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
 			t.Fatalf("after tcc an install gave %v, want ErrCongestionControlTooSoon (nothing was installed)", err)
+		}
+	})
+	t.Run("bb3 with the gate open is still refused (no adapter)", func(t *testing.T) {
+		server := confirmedConn(t)
+		if err := installDownlink(server, cuventransport.NegBB3, false, true); !errors.Is(err, errBBR3NotInstallable) {
+			t.Fatalf("got %v", err)
+		}
+		if err := server.SetCongestionControl(congestion.NewReno()); err != nil {
+			t.Fatalf("after the refusal an install gave %v", err)
 		}
 	})
 	for _, c := range []struct {
@@ -82,7 +91,7 @@ func TestDownlinkSwitch(t *testing.T) {
 		want       error
 	}{
 		{"tcc without the breaker", cuventransport.NegTCC, errBreakerNotInstallable},
-		{"bb3", cuventransport.NegBB3, errBBR3NotInstallable},
+		{"bb3 with the gate closed", cuventransport.NegBB3, errBBR3NotInstallable},
 		{"a position that is no controller", cuventransport.NegHop, nil},
 	} {
 		t.Run(c.name+" is refused", func(t *testing.T) {

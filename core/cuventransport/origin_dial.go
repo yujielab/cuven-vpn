@@ -21,9 +21,10 @@ import (
 // hello normally follows its connect within one round trip; one that arrives later than originPeekGrace while the
 // origin has already ended goes to the origin (stated residual).
 //
-// Cost, stated: every admitted connection, the relay's own included, opens one TCP connection to the origin (closed
-// without a byte, or after only the PROXY header, when the token verifies); the admission of the listener bounds
-// them.
+// Cost, stated: every admitted connection, a device's included, opens one TCP connection to the origin, closed
+// without a byte when the token verifies; the admission of the listener bounds them. With the PROXY protocol the
+// header naming the client is written only once the connection is spliced, so a device's address never reaches the
+// origin (DESIGN19 PROBE-1, R2).
 type originDial struct {
 	client   net.Conn // the accepted connection, whose peek the watch may end
 	accepted time.Time
@@ -38,37 +39,33 @@ type originDial struct {
 	err       error
 	early     []byte // what the origin sent while the hello was read
 	earlyErr  error  // how the origin's side ended while the hello was read (nil: it did not)
+	header    []byte // the PROXY v2 header, written by wait for a splice (nil: none)
 }
 
 // originPeekGrace is how long after the accept the watch waits at least before it ends a peek.
 var originPeekGrace = time.Second
 
-// dialOrigin starts the dial to origin for client. With proxyProtocol the PROXY v2 header naming the client goes
-// first, right after the connection is made, as the origin expects it.
-func dialOrigin(ctx context.Context, origin string, client net.Conn, proxyProtocol bool) *originDial {
+// dialOrigin starts the dial to origin for client. With proxyProtocol, wait writes the PROXY v2 header naming the
+// client first, before any of the client's bytes: only for a connection that is spliced.
+//
+// onFail, when not nil, is called when the dial itself fails (not when it is discarded or ctx ends).
+func dialOrigin(ctx context.Context, origin string, client net.Conn, proxyProtocol bool, onFail func()) *originDial {
 	ctx, cancel := context.WithTimeout(ctx, twinDialTimeout)
 	d := &originDial{client: client, accepted: time.Now(), cancel: cancel, done: make(chan struct{}), peeking: true}
-	var header []byte
 	if proxyProtocol {
-		header = proxyHeaderV2(client.RemoteAddr(), client.LocalAddr())
+		d.header = proxyHeaderV2(client.RemoteAddr(), client.LocalAddr())
 	}
-	go d.run(ctx, origin, header)
+	go d.run(ctx, origin, onFail)
 	return d
 }
 
-func (d *originDial) run(ctx context.Context, origin string, header []byte) {
+func (d *originDial) run(ctx context.Context, origin string, onFail func()) {
 	defer close(d.done)
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", origin)
+	failed := err != nil && ctx.Err() == nil
 	d.cancel()
-	if err == nil && header != nil {
-		_ = conn.SetWriteDeadline(time.Now().Add(twinDialTimeout))
-		if _, err = conn.Write(header); err == nil {
-			err = conn.SetWriteDeadline(time.Time{})
-		}
-		if err != nil {
-			conn.Close()
-			conn = nil
-		}
+	if failed && onFail != nil {
+		onFail()
 	}
 	d.mu.Lock()
 	if conn != nil && d.discarded {
@@ -137,8 +134,8 @@ func (d *originDial) discard() {
 	}
 }
 
-// wait returns the origin connection, ready for the splice, and what the origin sent while the hello was read. It
-// needs peeked first.
+// wait returns the origin connection, ready for the splice (its PROXY header written), and what the origin sent
+// while the hello was read. It needs peeked first.
 //
 // earlyErr is how the origin's side ended while the hello was read, if it did (its reset is the client's to see).
 func (d *originDial) wait() (conn net.Conn, early []byte, earlyErr, err error) {
@@ -150,6 +147,15 @@ func (d *originDial) wait() (conn net.Conn, early []byte, earlyErr, err error) {
 	}
 	if d.err == nil && d.conn == nil {
 		return nil, nil, nil, net.ErrClosed
+	}
+	if d.err == nil && d.header != nil {
+		_ = d.conn.SetWriteDeadline(time.Now().Add(twinDialTimeout))
+		_, err := d.conn.Write(d.header)
+		_ = d.conn.SetWriteDeadline(time.Time{})
+		if err != nil {
+			d.conn.Close()
+			return nil, nil, nil, err
+		}
 	}
 	return d.conn, d.early, d.earlyErr, d.err
 }

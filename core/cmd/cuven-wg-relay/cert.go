@@ -107,6 +107,7 @@ func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certifica
 		if err != nil || addr.Zone() != "" {
 			return nil, fmt.Errorf("-cert-ip %q is not an IP address", value)
 		}
+		addr = addr.Unmap() // ::ffff:203.0.113.5 is 203.0.113.5, in the CN and the SAN alike
 		template.IPAddresses = append(template.IPAddresses, addr.AsSlice())
 	}
 	for _, name := range dnsNames {
@@ -128,6 +129,9 @@ func commonName(ips, dnsNames []string) string {
 		return dnsNames[0]
 	}
 	if len(ips) > 0 {
+		if addr, err := netip.ParseAddr(ips[0]); err == nil {
+			return addr.Unmap().String() // as in the SAN
+		}
 		return ips[0]
 	}
 	return ""

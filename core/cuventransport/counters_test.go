@@ -79,3 +79,34 @@ func TestRelayCounters(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestRelayCountersRefusals: carrier_refused counts a TCP 503 (relay busy) and an HTTP/3 409 (a second CONNECT-UDP
+// stream on a connection).
+func TestRelayCountersRefusals(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	counters := &RelayCounters{}
+	f := tcpStartRelay(t, RelayConfig{Key: key, MaxPeers: 1}, HTTPS3Options{Counters: counters})
+	first := f.dialTCP(t).open(t, key, "")
+	client := f.dialTCP(t)
+	if response, _ := client.post(t, StreamPathForKey(key), client.carrierHeader(t, key, "")); response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("carrier beyond MaxPeers got HTTP %d", response.StatusCode)
+	}
+	if got := counters.CarrierRefused.Load(); got != 1 {
+		t.Fatalf("after a TCP 503: carrier_refused %d", got)
+	}
+	first.exchangeProbe(t)
+
+	g := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{Counters: counters})
+	h3 := newH3Client(t, g.h3().mustDial(t))
+	authorize(t, h3, key)
+	authorization, err := HTTPS3Authorization(key, h3.conn.ConnectionState().TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := connectUDP(t, h3, ConnectUDPPathForKey(key), authorization); status != http.StatusConflict {
+		t.Fatalf("a second CONNECT-UDP got HTTP %d", status)
+	}
+	if got := counters.CarrierRefused.Load(); got != 2 {
+		t.Fatalf("after an HTTP/3 409: carrier_refused %d", got)
+	}
+}

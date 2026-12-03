@@ -107,7 +107,10 @@ func (m *mirageRouter) check(hello []byte) bool {
 	m.refreshLocked()
 	snap := m.snap
 	m.mu.Unlock()
-	now := m.now()
+	// One clock for the token and its cache entry: the wall clock alone (Round(0) drops the monotonic reading).
+	// Tokens verify on wall-clock minutes; a cache expiring on monotonic time would forget a hello while a backward
+	// wall-clock step makes its token valid again, and let its replay through (R2's probe).
+	now := m.now().Round(0)
 	verdict := snap.verifier.Verify(hello, now)
 	entries := snap.entries
 	if !verdict.Valid {

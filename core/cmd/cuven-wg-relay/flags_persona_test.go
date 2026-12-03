@@ -183,6 +183,25 @@ func TestOperatorCounters(t *testing.T) {
 	for _, c := range silent[1:] {
 		c.Close()
 	}
+	// A silent connection is closed by the 5 s read timeout.
+	quiet, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	quiet.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadAll(quiet); err != nil || time.Since(start) > 6*time.Second {
+		t.Fatalf("a silent connection ended after %v (%v)", time.Since(start), err)
+	}
+	quiet.Close()
+	// A header block past the limit (MaxHeaderBytes 4 KiB plus net/http's 4 KiB slack) gets 431.
+	request, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/", nil)
+	request.Header.Set("X-Filler", strings.Repeat("a", 9<<10))
+	if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("an oversized header: %v %v", response, err)
+	} else {
+		response.Body.Close()
+	}
 	cancel()
 	deadline := time.Now().Add(2 * time.Second)
 	for {

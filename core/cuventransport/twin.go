@@ -69,6 +69,9 @@ type TwinOptions struct {
 	primary bool
 	loop    net.Addr
 	same    atomic.Bool
+	// down is set by a failed check or a failed early dial, until a check succeeds: connections without a token
+	// then get the decoy-only server, and no early dial cuts a slow device's peek.
+	down atomic.Bool
 
 	mu       sync.Mutex
 	resolved string // Origin's address, resolved once by Check
@@ -87,8 +90,9 @@ var (
 	twinMaxSplicesIP = 32
 	// twinLinger is how long a spliced connection stays half-closed after the origin ended its side.
 	twinLinger = time.Second
-	// twinCompareEvery is how often the origin is checked again and the relay's certificate compared with its own.
-	twinCompareEvery = time.Hour
+	// twinCompareEvery is how often the origin is checked again and the relay's certificate compared with its own: a
+	// certificate the origin renewed on its own is noticed within this.
+	twinCompareEvery = 5 * time.Minute
 	// twinRecheck is how soon the origin is checked again after a failed check, or while its chain is not the
 	// relay's (the Mirage origin).
 	twinRecheck = time.Minute
@@ -98,6 +102,7 @@ var (
 // splice dials that address). cuven-wg-relay calls it before it reports ready; the relay calls it again at start.
 func (t *TwinOptions) Check() error {
 	err := t.check()
+	t.down.Store(err != nil)
 	if t.primary {
 		same := err == nil && t.sameChain()
 		if was := t.same.Swap(same); was != same || !same {
@@ -287,7 +292,7 @@ func (t *TwinOptions) sameChain() bool {
 
 // active reports whether connections without a token go to the origin now: always for shape T, and for the Mirage
 // origin only while the origin serves the relay's own chain.
-func (t *TwinOptions) active() bool { return !t.primary || t.same.Load() }
+func (t *TwinOptions) active() bool { return !t.down.Load() && (!t.primary || t.same.Load()) }
 
 func (t *TwinOptions) report(format string, args ...any) {
 	if t.Warn != nil {
@@ -358,6 +363,9 @@ func (r *httpsRelay) serveTwin(ctx context.Context) error {
 // it checks the origin again every twinCompareEvery, dials it early for every connection while it is active, and
 // splices within the twin's bounds. stop waits for the splices to end.
 func (r *httpsRelay) originRoute(ctx context.Context, origin *TwinOptions) (route *twinRoute, stop func()) {
+	// failed is signalled by an early dial that could not reach the origin: the route is down at once and the
+	// origin is checked again a twinRecheck later.
+	failed := make(chan struct{}, 1)
 	go func() {
 		timer := time.NewTimer(time.Minute)
 		defer timer.Stop()
@@ -365,6 +373,8 @@ func (r *httpsRelay) originRoute(ctx context.Context, origin *TwinOptions) (rout
 			select {
 			case <-ctx.Done():
 				return
+			case <-failed:
+				timer.Reset(twinRecheck)
 			case <-timer.C:
 				err := origin.Check()
 				origin.compare()
@@ -378,6 +388,16 @@ func (r *httpsRelay) originRoute(ctx context.Context, origin *TwinOptions) (rout
 			}
 		}
 	}()
+	onFail := func() {
+		if !origin.down.Swap(true) {
+			origin.report("the origin is unreachable: connections without a token get the decoy-only server " +
+				"until a check succeeds (within a minute)")
+		}
+		select {
+		case failed <- struct{}{}:
+		default:
+		}
+	}
 	splices := newTwinSplices()
 	route = &twinRoute{
 		relayHello: origin.acmeChallenge,
@@ -387,7 +407,7 @@ func (r *httpsRelay) originRoute(ctx context.Context, origin *TwinOptions) (rout
 				// the dials; such a connection, if it carries no token, is closed by splice as before.
 				return nil
 			}
-			return dialOrigin(ctx, origin.origin(), conn, origin.ProxyProtocol)
+			return dialOrigin(ctx, origin.origin(), conn, origin.ProxyProtocol, onFail)
 		},
 		splice: func(conn net.Conn, dial *originDial) {
 			if lc, ok := conn.(*limitConn); ok && lc.slot != nil {
@@ -398,7 +418,7 @@ func (r *httpsRelay) originRoute(ctx context.Context, origin *TwinOptions) (rout
 			if !splices.start(conn, func() {
 				if dial == nil {
 					// No early dial (the route was not active, or the bounds were full, at the accept): dial now.
-					dial = dialOrigin(ctx, origin.origin(), conn, origin.ProxyProtocol)
+					dial = dialOrigin(ctx, origin.origin(), conn, origin.ProxyProtocol, onFail)
 					dial.peeked()
 				}
 				spliceToOrigin(ctx, conn, dial)
