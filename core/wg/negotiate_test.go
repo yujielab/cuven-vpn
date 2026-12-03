@@ -2,6 +2,7 @@ package wg
 
 import (
 	"context"
+	"github.com/quic-go/quic-go"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,11 @@ func TestIntegrationNegotiation(t *testing.T) {
 		{"https3 asking nothing", CarrierHTTPS3, 0, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// The relay grants a downlink controller only once it switched the session to it (DESIGN17 E4,
+			// cuventransport/downlink_cc.go): a switch that always succeeds stands in for patch 19. Set before the
+			// relay starts, cleared after it stopped.
+			t.Cleanup(func() { cuventransport.DownlinkSwitch = nil })
+			cuventransport.DownlinkSwitch = func(*quic.Conn, cuventransport.NegBit) error { return nil }
 			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{test.carrier}
@@ -121,6 +127,11 @@ func TestIntegrationTunnelCC(t *testing.T) {
 		{"tcp carrier", CarrierTCP, TunnelCCBBR3, nil, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// The relay grants a downlink controller only once it switched the session to it (DESIGN17 E4,
+			// cuventransport/downlink_cc.go): a switch that always succeeds stands in for patch 19. Set before the
+			// relay starts, cleared after it stopped.
+			t.Cleanup(func() { cuventransport.DownlinkSwitch = nil })
+			cuventransport.DownlinkSwitch = func(*quic.Conn, cuventransport.NegBit) error { return nil }
 			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{test.carrier}
