@@ -642,6 +642,16 @@ Rough total if everything in Phase C were built: about 60–70 ew. That will not
 | REL-1b | Warm connect against TUIC (0-RTT on and off); replay cell: 0 sessions created and 0 packets forwarded, from the same and another address, before and after relay restart; fingerprint cell with early data | Owner reversal first; app A/B in 标准 only |
 | REL-5, REL-A, REL-B | Lab: address-race cell with one dead address. Device: 20 cold starts per network type; the "during start" leak row; wake-to-first-byte | Device gate; Solomon-only figures |
 
+**Lead note, PROBE-1 timing (2026-12-03).** Edge's lab result (claude/r16-edge c057cd2b, 6307fbab):
+- On loopback, relay + origin adds about 230 µs at the median over origin alone, and KS separates them at p ≈ 1e-55 (n = 300 each).
+- No splice can meet "KS p > 0.05" on loopback: a bare pre-dialled TCP proxy adds about 90 µs, and the early dial is still in flight when the hello arrives.
+- With Gaussian path jitter added per sample, KS separates them in about 70 % of trials at σ = 1 ms, about 25 % at 2 ms, and about 6 % (the false-positive floor) at 5 ms.
+
+The line is applied as follows:
+1. The KS line stays as written. It is the bar for **promotion only**, and it is measured from a prober on a real path to a real relay + origin, n = 300 each way. It is not measured on loopback. Until it is met, PROBE-1 stays 实验性 and off. The operator's flag text says that a nearby prober with sub-millisecond jitter can tell the splice by timing.
+2. A parity row is added: relay + origin against REALITY (Xray built from source by tlab) + its target, both in the same lab path, measuring the median added first-byte delay. We win the row only if our added median is lower and the intervals do not overlap. REALITY also forwards unauthenticated connections to a real server, so this is the fair rival comparison.
+3. The loopback test stays as a regression guard: it fails above a 2 ms median shift and logs the KS numbers. The handoff and the operator text recommend an origin on the same host, because the relay-to-origin round trip is added to every probe.
+
 ---
 
 ## 6. Open questions only the owner can decide

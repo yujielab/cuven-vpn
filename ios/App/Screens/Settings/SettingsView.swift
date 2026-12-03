@@ -578,7 +578,7 @@ struct SettingsView: View {
         let on = ExperimentalCatalog.onCount(
             ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
             in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode,
-                                                  https3: vpn.server?.https3 == true)
+                                                  https3: vpn.server?.https3 == true, fallback: vpn.automaticFallback)
         )
         return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
                             value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,

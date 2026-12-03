@@ -824,6 +824,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 	c.connState.TLS = cs.ConnectionState
 	c.connState.ExportKeyingMaterial = cs.Exporter // Cuven: patch 7
 	c.connState.Used0RTT = cs.Used0RTT
+	c.connState.Offered0RTT = cs.Offered0RTT // Cuven: patch 21
 	if p := c.peerParams.Load(); p != nil {
 		c.connState.SupportsDatagrams.Remote = p.MaxDatagramFrameSize > 0
 		c.connState.SupportsStreamResetPartialDelivery.Remote = p.EnableResetStreamAt

@@ -209,7 +209,10 @@ struct MonitorConnectionSection: View {
             MonitorChannelRow(chip: CarrierLabel.chip(snapshot?.carrier) ?? "—", session: snapshot?.session ?? "")
             KeyValueRow("延迟", value: TrafficFormat.milliseconds(snapshot?.rttMs),
                         footnote: minimumRTT(snapshot), numericValue: rtt(snapshot))
-            KeyValueRow("密钥交换", value: snapshot?.keyExchange ?? "—")
+            ForEach(KeyExchangeRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,
+                                         tlsGroup: snapshot?.keyExchange), id: \.title) { row in
+                KeyValueRow(row.title, value: row.value)
+            }
             KeyValueRow("重连", value: snapshot.map { "\($0.reconnects)" } ?? "—",
                         footnote: snapshot?.connectedFor.map { "本次连接 \(TrafficFormat.duration($0))" },
                         numericValue: snapshot.map { Double($0.reconnects) })

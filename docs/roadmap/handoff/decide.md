@@ -155,13 +155,14 @@ index entry keeps its signed title until the v2 publication.
 **高安全模式.** `StartWireGuard(highSecurity: true)` always runs NewReno and asks the relay for nothing, whatever
 `SetTunnelCC` chose; the picker may show the row locked there.
 
-**Status.** The API, the Stats fields and the 自动 rule are in, and `StartWireGuard` puts the choice in
-`wg.Config.TunnelCC`/`CCChooser` (wire's interface): the NEG bits now ask the relay for the downlink controller. 自动's window feed reads agile's
-`ThrottleView` (polled each second; `Closed` and `Recent` give the new windows, which no remedy clears; an A/B
-or TCP-better verdict brings 自动 to NewReno at once) and keeps the upload controller on 自动's choice for the current
-network through
-`SetUplinkCC` when the tunnel has it. Still missing: hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's
-`TunnelCC()` report; until then 自动 changes only what the next carrier connection asks the relay for.
+**Status.** Wired end to end. `StartWireGuard` puts the choice in `wg.Config.TunnelCC`/`CCChooser` (wire): the NEG
+bits ask the relay for the download controller at each HTTPS/3 connection, and the carrier's own upload controller
+starts with it (hs, patch 19). 自动's feed reads agile's `ThrottleView` each second (`Closed` and `Recent` give the new
+windows, which no remedy clears; each window is keyed by the network it was measured on; an A/B or TCP-better verdict
+brings 自动 to NewReno at once) and keeps the upload controller on 自动's choice for the current network with
+`SetUplinkCC`. A 断路器 upload needs the relay's tcc grant on that connection, so it starts at the next connection
+the arbiter makes. Stats read the carrier's `UplinkCC` and `RelayGranted`; on TCP or raw UDP the cc fields are ""
+and -1. BBRv3 uploads with NewReno until agile's bbr3 controller is registered (`UplinkCCStatus.BBR3Unavailable`).
 
 **自动's key.** The chooser keys 自动's per-network state by the bound path's salted gateway digest,
 `ccNetworkKey()` = `currentHint().Network` (the latest NetworkChanged's), not `currentNetwork()` (a SetNetworkIdentity no

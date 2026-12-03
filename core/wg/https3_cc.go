@@ -37,7 +37,8 @@ type UplinkCCStatus struct {
 	Err error
 }
 
-// ErrBreakerNotGranted: 断路器 needs the relay's tcc grant, which is asked for when the carrier connects.
+// ErrBreakerNotGranted: 断路器 needs the relay's tcc grant, which is asked for when the carrier connects. The
+// carrier then sends with NewReno (applyLocked).
 var ErrBreakerNotGranted = errors.New("wg: 断路器 needs the relay's tcc grant on this carrier connection")
 
 // uplinkCC is a carrier's upload controller state. InEffect is computed from what is actually installed.
@@ -72,10 +73,12 @@ func (s *https3Carrier) requestLocked(cc TunnelCC) error {
 	return err
 }
 
+// 断路器 without the relay's tcc grant falls to NewReno, the safe default: a BBRv3 in place is replaced (moving
+// away from it is what was asked), the bypass stays off, and ErrBreakerNotGranted is returned and reported as the
+// reason (InEffect NewReno). Should the change to NewReno itself be refused (patch 19's 10 s rule), that error is
+// returned instead and BBRv3 stays, reported as in effect.
 func (s *https3Carrier) applyLocked(cc TunnelCC) error {
-	if cc == TunnelCCBreaker && !s.features.Granted(cuventransport.NegTCC) {
-		return ErrBreakerNotGranted
-	}
+	granted := cc != TunnelCCBreaker || s.features.Granted(cuventransport.NegTCC)
 	wantBBR3 := cc == TunnelCCBBR3 && newBBR3 != nil
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
@@ -90,7 +93,10 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 		}
 	}
 	s.cc.bbr3 = wantBBR3
-	s.setDatagramBypass(cc == TunnelCCBreaker)
+	s.setDatagramBypass(cc == TunnelCCBreaker && granted)
+	if !granted {
+		return ErrBreakerNotGranted
+	}
 	return nil
 }
 
@@ -143,8 +149,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 
 // SetUplinkCC switches the upload controller of the current HTTPS/3 carrier (自动's mid-connection switch, E5). The
 // fork refuses a change within 10 s of the last one; callers rate-limit too. 断路器 takes effect only on a carrier
-// whose relay granted tcc, which is asked for at connection (Config.TunnelCC 断路器): elsewhere it returns
-// ErrBreakerNotGranted and changes nothing. The next carrier connection follows
+// whose relay granted tcc, which is asked for at connection (Config.TunnelCC 断路器): elsewhere the carrier sends
+// with NewReno (a BBRv3 in place is replaced) and it returns ErrBreakerNotGranted. The next carrier connection follows
 // Config.TunnelCC and Config.CCChooser again.
 func (t *Tunnel) SetUplinkCC(cc TunnelCC) error {
 	if cc > TunnelCCBBR3 {

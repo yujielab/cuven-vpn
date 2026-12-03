@@ -275,6 +275,8 @@ final class VPNController: ObservableObject {
 
     /// The saved primary profile, read-only, for the protection rows shown while disconnected.
     var configuredProfile: VPNProfile? { savedProfile }
+    /// Automatic fallback as saved (a second profile is configured).
+    var configuredAutomaticFallback: Bool { savedAutomaticFallback }
 
     /// 追踪器拦截 in the draft: the user's choice, or D-11's default (on where 防止应用绕过 VPN is
     /// in force, as `VPNProfile` decides it).
