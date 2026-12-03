@@ -38,6 +38,27 @@ Cuven code is cited at `a8eb49b` on `claude/gifted-franklin-llf8cc`; paths are u
 
 ---
 
+## Owner decisions (2026-12-03, binding; they override the rest of this document where they differ)
+
+1. **Scope.** Everything adopted below ships in this release, off by default and 实验性.
+2. **No split TCP.** The relay-side TCP split (D17-A1) is **not built**. Reason: the patent question in §5 Q9. The
+   connect-first gate that only exists to serve the split (D17-A2a) is dropped with it, together with:
+   - NEG bit 14 `acc`;
+   - the DSCP `ACCEL` codepoint;
+   - A1's `--accelerate` installer mode and its CI steps (A7c).
+3. **A better in-house control engine instead.** Acceleration comes from the outer controller of the tunnel:
+   - **D17-A3a.** Patch 19, per-connection controller selection after authorization.
+   - **D17-A3b.** An in-house, clean-room BBRv3.
+   - **The breaker of patch 15 (I14).**
+   - **One picker, `tunnel-cc`, in 实验性功能:** NewReno / 断路器 / BBRv3.
+   - **D17-A4 (redefined), 自动.** It picks the controller per connection from measured path conditions (loss, RTT, queueing), inside the carrier arbiter's rules. It is no longer a per-flow split.
+4. **Kept unchanged:**
+   - D17-A2b (Hysteria 2 dial-first);
+   - D17-A5 (TCP segments fitted to the carrier; needs the `synedit` slot and patch 20);
+   - D17-A1h (core-dump hardening);
+   - D17-A6 (measure relay cost, then batch);
+   - D17-A7 (A7a/b measure controllers instead of the split, A7d is the field A/B of the picker, A7e honest claims).
+
 ## 0. Summary and decisions
 
 ### 0.1 What Accelerator is
