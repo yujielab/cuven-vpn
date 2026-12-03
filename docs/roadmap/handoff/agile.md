@@ -60,11 +60,11 @@ default, BBR the comparator.
   goes before the next bypass packet; hard bound: no such frame waits longer than one PTO because of bypass traffic.
 - **Rate:** 1.0× delivery rate while the path shows queueing (srtt ≥ minRTT + max(minRTT/4, 20 ms)), 1.25× otherwise.
 - **Breaker:** also trips on queueing delay ≥ 250 ms for 3 consecutive intervals, and when acknowledgements stop
-  (no ACK for bypass packets for 3 intervals counts as 100 % loss). An interval with no bypass packets is clean.
+  (no ACK for bypass packets for 3 intervals counts as 100 % loss). An interval with no bypass datagram sent or
+  waiting is clean; one in which bypass datagrams waited while no acknowledgement arrived is lossy (below).
 - **Path changes:** the delivery-rate estimate and the breaker's intervals restart on every path migration or hop.
 - **Stopped feedback (RFC 8084):** an interval in which bypass datagrams waited while no acknowledgement arrived
-  counts as lossy; an interval with no bypass datagram sent or waiting is clean. (Replaces "no bypass packets
-  counts clean".)
+  counts as lossy; an interval with no bypass datagram sent or waiting is clean.
 - **Eligibility (agile's rule, for the hook on `wg/carriers.go`):** an envelope may take the bypass only if it is a
   `Data` envelope whose WireGuard message is transport data with content (type 4, longer than 32 bytes). WireGuard
   keepalives (type 4, 32 bytes), handshake messages (types 1–3), Probe, Cover and every other kind stay under cwnd.

@@ -96,13 +96,50 @@ func TestSearchRefusesBadConfig(t *testing.T) {
 	}
 }
 
-func TestOverheadOfTruncatedRunIsInfinite(t *testing.T) {
+func TestOverheadOfTruncatedRunIsUnfinished(t *testing.T) {
 	set := &cover.Set{Side: cover.SideClient, Machines: []cover.Machine{{Name: "draw-only", Side: cover.SideClient,
 		Profiles: 0b111, States: 1, Consts: [][]int64{{}, {}, {}},
 		Handlers: []cover.Handler{{Event: cover.EvRealSent, States: 1, Ops: []cover.Op{
 			{Code: cover.OpOffsets, Kind: cover.DistUniform, A: cover.Imm(100), B: cover.Imm(0), C: cover.Imm(0)},
 		}}}}}}
-	if v := Overhead(1, 5000).Evaluate(set); !math.IsInf(v, 1) {
+	if v := Overhead(1, 5000).Evaluate(set); v != Unfinished {
 		t.Fatalf("overhead %v of a run stopped at the work cut-off", v)
+	}
+}
+
+// TestCrowdingWithUnfinished: a front holding an unfinished candidate keeps finite, ordered crowding distances
+// (with +Inf scores the middle member's was NaN).
+func TestCrowdingWithUnfinished(t *testing.T) {
+	front := []*individual{{scores: []float64{1, 3}}, {scores: []float64{2, 2}}, {scores: []float64{Unfinished, 1}}}
+	rankAndCrowd(front)
+	for _, ind := range front {
+		if math.IsNaN(ind.crowding) || ind.rank != 0 {
+			t.Fatalf("crowding %v rank %d for %v", ind.crowding, ind.rank, ind.scores)
+		}
+	}
+}
+
+// TestRunDropsNonFiniteScores: a candidate scoring ±Inf is discarded like one scoring NaN, and a base that would be
+// discarded is an error rather than a nil member.
+func TestRunDropsNonFiniteScores(t *testing.T) {
+	inf := Objective{Name: "inf", Evaluate: func(*cover.Set) float64 { return math.Inf(1) }}
+	if _, err := Run(Config{Objectives: []Objective{inf}, Population: 4, Spread: 2}); err == nil {
+		t.Fatal("ran with a base scoring +Inf")
+	}
+	n := 0
+	some := Objective{Name: "some", Evaluate: func(*cover.Set) float64 {
+		if n++; n%2 == 0 {
+			return math.Inf(1)
+		}
+		return float64(n)
+	}}
+	out, err := Run(Config{Objectives: []Objective{some}, Population: 6, Generations: 2, Spread: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range out {
+		if math.IsInf(c.Scores[0], 0) {
+			t.Fatalf("kept a non-finite score: %v", c.Scores)
+		}
 	}
 }

@@ -22,8 +22,9 @@ type SimResult struct {
 	Truncated, WorkExceeded bool
 }
 
-// simWorkPerEvent bounds the draws a bounded simulation allows per trace event: the built-in machines v1 make
-// fewer than 2 on average.
+// simWorkPerEvent bounds the draws a simulation allows per trace event, on top of a fixed allowance of MaxWork for
+// the start and the final drain: the built-in machines v1 make fewer than 2 per event on long traces, and at most
+// 364 outside the loop on short ones.
 const simWorkPerEvent = 64
 
 // Simulate runs set (a client set) on a synthetic, seeded trace of real packets at profile p: bursts of traffic
@@ -31,18 +32,19 @@ const simWorkPerEvent = 64
 // the machine search's common bench (WP-KINDS, WP-SEARCH); it counts what was scheduled, before the engine's
 // budget and caps, so it bounds what a set asks for. events is capped at 100,000. A run stops early, with
 // Truncated and WorkExceeded set, once the machines made more than simWorkPerEvent (64) budgeted draws per trace
-// event (offsets, classes and gap-filler draws, as MaxWork counts them); the built-in machines make fewer than 2.
+// event plus MaxWork (offsets, classes and gap-filler draws, as MaxWork counts them); the built-in machines never
+// reach it (TestSimulateWorkCutoff pins that over profiles, trace lengths and seeds).
 func Simulate(set *Set, seed uint64, events int, p Profile) SimResult {
 	return SimulateBounded(set, seed, events, p, 0)
 }
 
 // SimulateBounded is Simulate with a cut-off, for code that runs an untrusted set (module cases in the extension):
 // it stops once the set scheduled more than maxScheduled dummies plus requested envelopes, or made more than
-// simWorkPerEvent draws per trace event, and reports Truncated (and WorkExceeded for the latter). maxScheduled 0
-// means no cut-off on scheduling; a negative maxScheduled allows nothing.
+// simWorkPerEvent draws per trace event plus MaxWork, and reports Truncated (and WorkExceeded for the latter).
+// maxScheduled 0 means no cut-off on scheduling; a negative maxScheduled allows nothing.
 func SimulateBounded(set *Set, seed uint64, events int, p Profile, maxScheduled int) SimResult {
 	events = min(max(events, 0), 100_000)
-	maxWork := int64(simWorkPerEvent) * int64(max(events, 1))
+	maxWork := int64(simWorkPerEvent)*int64(events) + MaxWork
 	script := rand.New(rand.NewPCG(seed, 0x636d72))
 	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	allow := 0

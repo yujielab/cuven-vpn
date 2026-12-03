@@ -85,7 +85,11 @@ func Run(cfg Config) ([]Candidate, error) {
 	}
 	r := rand.New(rand.NewPCG(cfg.Seed, 0x6936)) // "I6"
 	s := &searcher{cfg: cfg, r: r}
-	pop := []*individual{s.evaluate(clone(cfg.Base))}
+	base := s.evaluate(clone(cfg.Base))
+	if base == nil {
+		return nil, errors.New("search: the base set fails a constraint or scores a non-finite value")
+	}
+	pop := []*individual{base}
 	for len(pop) < cfg.Population {
 		if ind := s.evaluate(s.mutate(cfg.Base, 0.5)); ind != nil {
 			pop = append(pop, ind)
@@ -137,8 +141,8 @@ func (s *searcher) evaluate(set *cover.Set) *individual {
 	ind := &individual{set: set, scores: make([]float64, len(s.cfg.Objectives))}
 	for i, o := range s.cfg.Objectives {
 		v := o.Evaluate(set)
-		if math.IsNaN(v) {
-			return nil
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil // A non-finite score would make crowding distances NaN.
 		}
 		ind.scores[i] = v
 	}
@@ -310,13 +314,17 @@ func cmpFloat(a, b float64) int {
 }
 
 // Overhead is the bench objective: dummies plus requested downstream envelopes per real packet at 强 on
-// cover.Simulate's trace for seed.
+// cover.Simulate's trace for seed. A run stopped at the work cut-off scores Unfinished.
 func Overhead(seed uint64, packets int) Objective {
 	return Objective{Name: "overhead", Evaluate: func(set *cover.Set) float64 {
 		r := cover.Simulate(set, seed, packets, cover.ProfileStrong)
 		if r.Truncated {
-			return math.Inf(1) // Stopped at the work cut-off: worse than any finished candidate.
+			return Unfinished
 		}
 		return float64(r.Dummies+r.Requested) / float64(max(r.Real, 1))
 	}}
 }
+
+// Unfinished is the score of a run stopped at the work cut-off: worse than any finished candidate, and finite, so
+// crowding distances and the JSON report stay well defined.
+const Unfinished = math.MaxFloat64

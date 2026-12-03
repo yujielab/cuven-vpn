@@ -822,18 +822,29 @@ func drawOnlySet() *Set {
 		}}}}}}
 }
 
-// TestSimulateWorkCutoff: a set that only draws stops at simWorkPerEvent budgeted draws per trace event, with
-// WorkExceeded, although it schedules nothing; without the cut-off it would run all 20000 packets.
+// TestSimulateWorkCutoff: a set that only draws stops at simWorkPerEvent budgeted draws per trace event (plus the
+// fixed MaxWork allowance), with WorkExceeded, although it schedules nothing; without the cut-off it would run all
+// 20000 packets. The built-in machines never reach it, at any profile, trace length or seed.
 func TestSimulateWorkCutoff(t *testing.T) {
 	set := drawOnlySet()
 	if err := set.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	r := SimulateBounded(set, 1, 20000, ProfileStrong, 0)
-	if !r.Truncated || !r.WorkExceeded || r.Dummies != 0 || r.Real > 20000*simWorkPerEvent/100+1 {
+	if !r.Truncated || !r.WorkExceeded || r.Dummies != 0 || r.Real > (20000*simWorkPerEvent+MaxWork)/100+1 {
 		t.Fatalf("draw-only set: %+v", r)
 	}
-	// The built-in machines never reach it, and a negative budget allows nothing scheduled.
+	// The built-in machines never reach it, short traces included (their start and drain need up to 364 draws),
+	// and a negative budget allows nothing scheduled.
+	for _, p := range []Profile{ProfileBalanced, ProfileStrong, ProfileStrongExpensive} {
+		for _, n := range []int{0, 1, 2, 3, 5, 10, 100, 1000} {
+			for seed := uint64(1); seed <= 200; seed++ {
+				if b := Simulate(BuiltinClient(), seed, n, p); b.Truncated {
+					t.Fatalf("built-in machines stopped at profile %v, %d events, seed %d: %+v", p, n, seed, b)
+				}
+			}
+		}
+	}
 	if b := Simulate(BuiltinClient(), 1, 20000, ProfileStrong); b.Truncated {
 		t.Fatalf("built-in machines stopped: %+v", b)
 	}
