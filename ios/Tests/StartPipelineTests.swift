@@ -83,4 +83,13 @@ final class StartPipelineTests: XCTestCase {
         XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: true, idle: 0))
         XCTAssertEqual(WakeCheck.retryDelay(attempts: 4, immediate: true), 0)
     }
+
+    /// REL-B: the switch acts only on Cuven Solomon (not after a smart pair or fallback moved the
+    /// connection to Hysteria 2) and only with a usable path.
+    func testWakeSwitchAppliesOnlyToSolomonWithAPath() {
+        XCTAssertTrue(WakeCheck.applies(enabled: true, solomon: true, pathAvailable: true))
+        XCTAssertFalse(WakeCheck.applies(enabled: true, solomon: false, pathAvailable: true))
+        XCTAssertFalse(WakeCheck.applies(enabled: true, solomon: true, pathAvailable: false))
+        XCTAssertFalse(WakeCheck.applies(enabled: false, solomon: true, pathAvailable: true))
+    }
 }

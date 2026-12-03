@@ -116,7 +116,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.pathChanged(path, session: session)
             }
             guard session.ready, let engine = session.engine else { return }
-            let immediate = session.wakeRedialEnabled
+            let immediate = WakeCheck.applies(enabled: session.wakeRedialEnabled,
+                                              solomon: session.current.profile.transport == .cuvenWG,
+                                              pathAvailable: session.path?.available != false)
             self.worker.async {
                 // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only
                 // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.

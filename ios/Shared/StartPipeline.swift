@@ -75,6 +75,13 @@ enum WakeCheck {
     /// The relay and QUIC idle timeouts have likely closed a connection that received nothing for longer.
     static let idleLimit: Int64 = 30
 
+    /// Whether the switch acts on this wake: only while the connection runs Cuven Solomon (a smart pair
+    /// or a fallback may have moved it to Hysteria 2, whose rule stays today's), and only with a usable
+    /// path (without one the core pauses the connection and resumes it in place, as today).
+    static func applies(enabled: Bool, solomon: Bool, pathAvailable: Bool) -> Bool {
+        enabled && solomon && pathAvailable
+    }
+
     /// With the switch on, whether the idle time alone decides a redial, so no probe is sent.
     static func redialsWithoutProbe(enabled: Bool, idle: Int64) -> Bool {
         enabled && (idle < 0 || idle > idleLimit)

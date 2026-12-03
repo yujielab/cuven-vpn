@@ -503,6 +503,7 @@ XCTMain([
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
         ("testWakeSwitchOnRedialsLongIdleAtOnce", StartPipelineTests.testWakeSwitchOnRedialsLongIdleAtOnce),
+        ("testWakeSwitchAppliesOnlyToSolomonWithAPath", StartPipelineTests.testWakeSwitchAppliesOnlyToSolomonWithAPath),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
