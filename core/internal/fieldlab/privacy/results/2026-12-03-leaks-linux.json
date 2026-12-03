@@ -1,0 +1,221 @@
+{
+  "binaries": {
+    "amneziawg-go": "512c0650a2e3fd66b4a451fb7906ed0fa00f8ed3a55068ab9189a1b95d5a7293",
+    "awg": "69d1349275a1a97853478c75b62019fcd6707022f231c794e7f45b00e3d0f8e9",
+    "fieldlab-site": "e77d93ac8d1d3857022532b61ead7990d5d14ac451322613fd394dd5a3d6935a",
+    "hysteria": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+    "sing-box": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+    "wireguard": "260a633a96cffcc4bd35c2c42473ce0c02401a3bce3fc2fbe8b8d8e4c7d5cb62",
+    "xray": "07c0adc2a14c75f7a4fa13791bf457f503558b4b4624f8119d70028ba9f1e337"
+  },
+  "commit": "d36ce802e8740c84876e4b6b7afc8a18f1fd8d5f",
+  "rows": [
+    {
+      "protocol": "wireguard",
+      "label": "WireGuard (wireguard-go, userspace; kernel module unavailable in the lab); full device: AllowedIPs 0.0.0.0/0, ::/0 with wg-quick's fwmark routing",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out",
+        "「被杀」kills the userspace daemon, whose interface goes with it; kernel WireGuard has no daemon to crash, and its interface and wg-quick's routes would stay (traffic stopped, not leaked): 依据文档"
+      ]
+    },
+    {
+      "protocol": "amneziawg",
+      "label": "AmneziaWG (amneziawg-go; Jc 4–12, Jmin 40, Jmax 70 on the client; S1, S2, H1–H4 random); full device: AllowedIPs 0.0.0.0/0, ::/0 with wg-quick's fwmark routing",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out",
+        "「被杀」kills the userspace daemon, whose interface goes with it; kernel WireGuard has no daemon to crash, and its interface and wg-quick's routes would stay (traffic stopped, not leaked): 依据文档"
+      ]
+    },
+    {
+      "protocol": "hysteria2-brutal",
+      "label": "Hysteria 2, Brutal at 1000/1000 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs; full device: TUN, all routes, the server excluded",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out"
+      ]
+    },
+    {
+      "protocol": "hysteria2-bbr",
+      "label": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs; full device: TUN, all routes, the server excluded",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out"
+      ]
+    },
+    {
+      "protocol": "tuic-v5",
+      "label": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off; full device: TUN with auto_route, strict_route, DNS hijacked",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out"
+      ]
+    },
+    {
+      "protocol": "vless-reality-vision",
+      "label": "",
+      "phases": null,
+      "notes": [
+        "no full-device mode in the lab build (Xray's TUN is not in the configs): 依据文档"
+      ]
+    },
+    {
+      "protocol": "trojan",
+      "label": "Trojan (sing-box), fallback to the site, no uTLS; full device: TUN with auto_route, strict_route, DNS hijacked",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out"
+      ]
+    },
+    {
+      "protocol": "shadowsocks-2022",
+      "label": "Shadowsocks 2022 (sing-box), 2022-blake3-aes-128-gcm; full device: TUN with auto_route, strict_route, DNS hijacked",
+      "phases": [
+        {
+          "name": "before",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        },
+        {
+          "name": "up",
+          "ipv4": "tunnel",
+          "ipv6": "untested",
+          "dns": "none"
+        },
+        {
+          "name": "killed",
+          "ipv4": "leak",
+          "ipv6": "untested",
+          "dns": "leak"
+        }
+      ],
+      "notes": [
+        "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out"
+      ]
+    },
+    {
+      "protocol": "naive",
+      "label": "",
+      "phases": null,
+      "notes": [
+        "未测：实验环境无法获取 NaiveProxy 客户端"
+      ]
+    }
+  ]
+}
