@@ -383,6 +383,13 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 		"many fields":  {many, []string{"431", "418"}},
 		"one long one": {long, []string{"GOAWAY 9"}},
 		// A size update after the first fields, with an empty dynamic table: accepted by x/net, so here.
+		// Two leading size updates while the table holds an entry (request 1 indexed x-small): x/net refuses the
+		// second, as any representation ends its first-field state.
+		"two leading size updates": {func() [][]byte {
+			first := block(hpack.HeaderField{Name: "x-small", Value: "indexed"})
+			second := []byte{0x3f, 0xe1, 0x1f, 0x3f, 0xe1, 0x1f, 0x82, 0x87, 0x84, 0x01, 0x01, 'a'}
+			return [][]byte{first, second}
+		}, []string{"*", "GOAWAY 9"}}, // request 1's answer races the GOAWAY
 		"late size update, empty table": {func() [][]byte {
 			raw := []byte{0x82, 0x87, 0x84, 0x20, 0x01, 0x01, 'a'} // GET, https, /, size 0, :authority a
 			raw = append(raw, 0x00, 0x07)
@@ -404,7 +411,10 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 			enc = hpack.NewEncoder(&buf) // a fresh table per connection
 			got[server] = headerLimitOutcome(t, serve, c.blocks())
 		}
-		if !slices.Equal(got["h2lite"], c.want) || !slices.Equal(got["x/net"], c.want) {
+		matches := func(got []string) bool {
+			return slices.EqualFunc(got, c.want, func(g, w string) bool { return w == "*" || g == w })
+		}
+		if !matches(got["h2lite"]) || !matches(got["x/net"]) {
 			t.Errorf("%s: h2lite %q, x/net %q, want %q", name, got["h2lite"], got["x/net"], c.want)
 		}
 	}

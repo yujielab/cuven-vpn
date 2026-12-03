@@ -1,6 +1,10 @@
 package cuventransport
 
-import "github.com/quic-go/quic-go"
+import (
+	"errors"
+
+	"github.com/quic-go/quic-go"
+)
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
 // QUIC connection right after authorization, through quic-go patch 19's Conn.SetCongestionControl. The grant is
@@ -25,10 +29,24 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 	if want.Has(NegBB3) {
 		controller = NegBB3
 	}
-	if DownlinkSwitch != nil && DownlinkSwitch(conn, controller) == nil {
+	if DownlinkSwitch != nil && switchDownlink(conn, controller) == nil {
 		return granted, headers
 	}
 	granted.bits &^= downlinkCC
 	headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	return granted, headers
+}
+
+var errDownlinkSwitch = errors.New("downlink controller switch panicked")
+
+// switchDownlink calls DownlinkSwitch with a panic counted as a failed switch: the session was already authorized
+// (and exempted from eviction), so a panic left to the HTTP/3 handler's recovery would skip every close and leave the
+// connection open until the client idles out.
+func switchDownlink(conn *quic.Conn, controller NegBit) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errDownlinkSwitch
+		}
+	}()
+	return DownlinkSwitch(conn, controller)
 }
