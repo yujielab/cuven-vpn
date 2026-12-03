@@ -39,9 +39,10 @@ const openingHoldMax = 4 * time.Second
 const maxCoalescingRelays = 16
 
 // coalesceFirstContact allows the initiation in the request flight to a relay not yet seen granting cw (ROADMAP16
-// decision 10). The compatibility matrix (wg/oldrelay_test.go: the new client × relays built from caa0d38 and
-// c18e88d, both carriers) showed those relays behave exactly as with the switch off, one round trip sooner, so it is
-// on; false limits coalescing to relays remembered in memory as granting cw.
+// decision 10). The compatibility matrix (wg/oldrelay_test.go: the new client × relays built from caa0d38, c18e88d
+// and the releases v0.2.0 and v0.1.1, on each carrier they have) showed those relays behave exactly as with the
+// switch off, one round trip sooner, so it is on; false limits coalescing to relays remembered in memory as granting
+// cw.
 var coalesceFirstContact = true
 
 // coalesceTestFail, set only by tests, refuses a coalesced flight of a carrier kind as a relay that never reads the
@@ -55,8 +56,9 @@ var coalescedFlights atomic.Int64
 // is on coalesce.
 var coalescing atomic.Bool
 
-// EnableCoalescing turns 握手合并 (DESIGN15 I2b, DESIGN19 REL-1a) on or off for tunnels opened afterwards. It is
-// allowed in every mode: nothing is sent early that a non-coalescing client would not send one round trip later.
+// EnableCoalescing turns 握手合并 (DESIGN15 I2b, DESIGN19 REL-1a) on or off for tunnels opened afterwards. Nothing is
+// sent that a non-coalescing client would not send one round trip later, but the first flight's shape changes, so
+// 高安全模式 never turns it on (core/mobile/experimental_coalesce.go, enforced by ExperimentalSet).
 func EnableCoalescing(on bool) { coalescing.Store(on) }
 
 // grantMemory is the relays seen granting cw, in memory only, shared by the tunnels of one process.

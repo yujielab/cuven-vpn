@@ -39,8 +39,8 @@ func TestOldRelayMatrix(t *testing.T) {
 		name, commit string // commit in full, so a shallow clone can fetch it
 		carriers     []Carrier
 	}{
-		{"caa0d38", "caa0d38", both},
-		{"c18e88d", "c18e88d", both},
+		{"caa0d38", "caa0d38305872bacd2035410f0d8b43b994d6d72", both},
+		{"c18e88d", "c18e88d5d06800055a6dde58c484efcc39c2a0ab", both},
 		{"v0.2.0", "c98f880419b872ca3c770e6e4e9ac8bde7fec311", both},
 		{"v0.1.1", "e6f2f1dfdba47e5bf88b9cfd213e4181e34c5db0", h3},
 	} {
@@ -101,8 +101,8 @@ func buildOldRelay(t *testing.T, commit string) string {
 	}
 	root := strings.TrimSpace(string(top))
 	if exec.Command("git", "-C", root, "cat-file", "-e", commit+"^{commit}").Run() != nil {
-		// A shallow clone: fetch the commit itself (by full sha).
-		if out, err := exec.Command("git", "-C", root, "fetch", "--no-tags", "--depth=1", "origin", commit).CombinedOutput(); err != nil {
+		// A shallow clone: fetch the commit itself (by full sha), without making a full clone shallow.
+		if out, err := exec.Command("git", "-C", root, "fetch", "--no-tags", "origin", commit).CombinedOutput(); err != nil {
 			t.Fatalf("fetch %s: %v\n%s", commit, err, out)
 		}
 	}

@@ -89,7 +89,7 @@ func (q *QUIC) store(pn int64, state PacketState, priorInFlight int) {
 //   - It is below the largest acknowledged and older than twice quic-go's loss delay ceiling (2 × max(smoothed,
 //     latest RTT); its packet threshold is sooner) plus 10 ms for the loss timer: quic-go has declared it lost.
 //
-// A wrong call costs one sample, as at maxRing.
+// A wrong call forgets one packet, as at maxRing: its acknowledgement gives no sample and its loss is not counted.
 func (q *QUIC) stale(o slot, now int64, priorInFlight int) bool {
 	if q.tracked-o.state.size >= priorInFlight {
 		return true
