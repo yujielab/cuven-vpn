@@ -81,12 +81,20 @@ func loadTracker(files map[string][]byte) (any, error) {
 			return nil, ErrBounds.withf("更新删除了永不拦截的条目 %s", name)
 		}
 	}
-	// Verified only grows (the I4 floor): every name a built-in verified service blocks stays a verified suffix.
-	blocking := map[string]bool{}
+	// Ids are append-only (DESIGN13 §6): a built-in id keeps its service. Remembered 放行 is kept as service ids, so a
+	// reused id would carry a user's 放行 over to another service.
+	for _, s := range builtin.Services {
+		if u := c.Service(s.ID); u != nil && u.Name != s.Name {
+			return nil, ErrBounds.withf("更新把服务编号 %d 用于另一个服务", s.ID)
+		}
+	}
+	// Verified only grows (the I4 floor): every name a built-in verified service blocks stays a verified suffix of
+	// the same service id (a move would let a remembered 放行 of another service stop blocking it).
+	blocking := map[string]uint16{}
 	for _, s := range c.Services {
 		if s.Verified() {
 			for _, suffix := range s.Suffixes {
-				blocking[suffix] = true
+				blocking[suffix] = s.ID
 			}
 		}
 	}
@@ -95,7 +103,7 @@ func loadTracker(files map[string][]byte) (any, error) {
 			continue
 		}
 		for _, suffix := range s.Suffixes {
-			if !blocking[suffix] {
+			if blocking[suffix] != s.ID {
 				return nil, ErrBounds.withf("更新取消了已核实的拦截条目 %s", suffix)
 			}
 		}

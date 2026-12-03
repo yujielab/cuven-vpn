@@ -72,6 +72,8 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 - A counted-only name (a documented service's suffix, a verified service's documented name) inside a verified zone
   is refused, in `trackerdata.Load` and by an update against the built-in's verified zones: it would make that subtree
   count-only.
+- Service ids are append-only: an update that reuses a built-in id for another service, or moves a built-in verified
+  zone to another id, is refused (remembered 放行 is kept as service ids).
 - No consent, GDPR, purchase-verification or SDK-config host is listed.
 - Evidence rule: a source naming `*.zone` (the vendor's own documentation of its SDK's collection domain) verifies the
   zone and every name inside it.

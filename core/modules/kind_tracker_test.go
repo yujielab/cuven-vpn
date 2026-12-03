@@ -94,6 +94,56 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 		t.Fatalf("a demoted verified service: %v", err)
 	}
 
+	// Ids are append-only: a verified zone moved to another id (every field but id swapped between two verified
+	// services), or a built-in id reused for another service, is refused.
+	swap := func(a, b uint16, fields bool) map[string][]byte {
+		t.Helper()
+		var doc struct {
+			V        int              `json:"v"`
+			Services []map[string]any `json:"services"`
+		}
+		if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
+			t.Fatal(err)
+		}
+		var sa, sb map[string]any
+		for _, s := range doc.Services {
+			switch uint16(s["id"].(float64)) {
+			case a:
+				sa = s
+			case b:
+				sb = s
+			}
+		}
+		if sa == nil || sb == nil || sa["tier"] != "verified" || sb["tier"] != "verified" {
+			t.Fatalf("services %d and %d are not both verified in the built-in", a, b)
+		}
+		if fields {
+			for k := range sa {
+				if k != "id" {
+					sa[k], sb[k] = sb[k], sa[k]
+				}
+			}
+			for k := range sb {
+				if _, ok := sa[k]; !ok && k != "id" {
+					sa[k] = sb[k]
+					delete(sb, k)
+				}
+			}
+		} else {
+			sa["name"] = sb["name"]
+		}
+		out, _ := json.Marshal(doc)
+		edited := maps.Clone(files)
+		edited[trackerdata.CatalogFile] = out
+		return edited
+	}
+	if _, err := loadTracker(swap(3, 54, true)); !errors.Is(err, ErrBounds) {
+		t.Fatalf("services 3 and 54 swapped: %v", err)
+	}
+	if _, err := loadTracker(swap(3, 54, false)); !errors.Is(err, ErrBounds) {
+		t.Fatalf("id 3 reused for another service: %v", err)
+	}
+
 	// A documented service nested inside a built-in verified zone would make its names count-only.
 	if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
 		t.Fatal(err)
