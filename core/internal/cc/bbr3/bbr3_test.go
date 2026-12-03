@@ -732,3 +732,61 @@ func TestACKAggregation(t *testing.T) {
 		t.Fatalf("max_inflight %v without the aggregation allowance", c.maxInflight)
 	}
 }
+
+// TestStartupPacing: Startup paces at StartupPacingGain · InitialCwnd / SRTT (§5.6.2), from Config.SRTT, or from
+// the first RTT sample when none was given; never at the 1 ms placeholder once an RTT is known.
+func TestStartupPacing(t *testing.T) {
+	const iw, srtt = 10 * mss, 40 * time.Millisecond
+	want := startupPacingGain * iw / srtt.Seconds()
+	c := New(Config{MSS: mss, InitialCwnd: iw, SRTT: srtt}, epoch0)
+	if math.Abs(c.PacingRate()-want) > 0.01*want {
+		t.Fatalf("with SRTT: pacing %v, want %v", c.PacingRate(), want)
+	}
+	c = New(Config{MSS: mss, InitialCwnd: iw}, epoch0)
+	p := c.OnPacketSent(epoch0, mss, 0)
+	c.OnAck(&AckEvent{Now: epoch0.Add(srtt), Acked: []PacketState{p}, RTT: srtt})
+	if math.Abs(c.PacingRate()-want) > 0.01*want {
+		t.Fatalf("after the first RTT sample: pacing %v, want %v", c.PacingRate(), want)
+	}
+	// On the simulated clean path, Startup never paces far above what the first round trip allows.
+	l := cellNamed("clean-10mbit-40ms")
+	c = newTest()
+	l.run(c, 1, epoch0, 300*time.Millisecond, 0, false)
+	if c.mode == Startup && c.PacingRate() > 4*startupPacingGain*l.rate {
+		t.Fatalf("Startup pacing %v against a %v B/s link", c.PacingRate(), l.rate)
+	}
+}
+
+// TestSpuriousUndoEndsRecovery: undoing a spurious loss ends loss recovery (§5.6.4.4).
+func TestSpuriousUndoEndsRecovery(t *testing.T) {
+	c := newTest()
+	var ps []PacketState
+	for i := range 10 {
+		ps = append(ps, c.OnPacketSent(epoch0, mss, i*mss))
+	}
+	c.OnAck(&AckEvent{Now: epoch0.Add(40 * time.Millisecond), Acked: ps[:1], Lost: ps[1:2], RTT: 40 * time.Millisecond, InFlight: 8 * mss})
+	if !c.inRecovery {
+		t.Fatal("no recovery after a loss")
+	}
+	c.OnSpuriousLoss()
+	if c.inRecovery {
+		t.Fatal("still in recovery after the undo")
+	}
+}
+
+// TestBeforeSendRestartsFromIdle: OnBeforeSend after idle restarts at once (ProbeBW: pacing at bw), before the
+// packet is scheduled.
+func TestBeforeSendRestartsFromIdle(t *testing.T) {
+	c := newTest()
+	c.fullBwReached = true
+	c.maxBw.update(1e6, 0)
+	c.boundBWForModel()
+	c.startProbeBWDown(0)
+	c.startProbeBWCruise()
+	c.pacingRate = 5e6
+	c.SetAppLimited(0)
+	c.OnBeforeSend(epoch0.Add(time.Second), 0)
+	if !c.idleRestart || math.Abs(c.pacingRate-0.99e6) > 1 {
+		t.Fatalf("idle restart %v, pacing %v", c.idleRestart, c.pacingRate)
+	}
+}

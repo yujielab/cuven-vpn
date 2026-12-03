@@ -119,6 +119,9 @@ type Config struct {
 	MSS int
 	// InitialCwnd is the transport's initial window in bytes (§5.6.4.1).
 	InitialCwnd int
+	// SRTT is the connection's smoothed RTT when the controller is installed (E1 carries it over); 0 when none is
+	// known yet. It sets the initial pacing rate (§5.6.2).
+	SRTT time.Duration
 	// Rand draws the probe waits; a seeded source makes runs reproducible. nil draws a fresh random seed per
 	// controller, so connections never probe in step. A Rand must not be shared between connections whose
 	// controllers run on different goroutines.
@@ -189,6 +192,7 @@ type Controller struct {
 	bw                     float64
 	minRTT                 int64 // Nanoseconds; -1 is the draft's Infinity.
 	connMinRTT             int64 // The transport's C.min_rtt over the connection; 0 before a sample.
+	pacingFromRTT          bool  // The initial pacing rate used an RTT, not the 1 ms placeholder.
 	minRTTStamp            int64
 	minRTTExpired          bool
 	probeRTTCwnd           float64
@@ -249,14 +253,26 @@ func New(cfg Config, now time.Time) *Controller {
 	c.maxBw.len = maxBwFilterLen
 	c.extraAcked.len = 1
 	c.enterStartup()
-	// InitPacingRate (§5.6.2): StartupPacingGain · InitialCwnd / 1 ms while no RTT is known.
-	c.pacingRate = startupPacingGain * c.initialCwnd / time.Millisecond.Seconds()
+	c.initPacingRate(cfg.SRTT)
 	c.setSendQuantum()
 	return c
 }
 
 // clock is t on the internal clock. Sub uses the monotonic readings when both times carry one (time.Now's do), so a
 // wall-clock step never moves the controller's stamps.
+// initPacingRate is InitPacingRate (§5.6.2): StartupPacingGain · InitialCwnd / SRTT, or / 1 ms while no RTT is
+// known. New runs it with Config.SRTT; without one, the first RTT sample runs it again while there is no bandwidth
+// sample yet, so Startup is paced from the first round trip.
+func (c *Controller) initPacingRate(srtt time.Duration) {
+	if srtt <= 0 {
+		srtt = time.Millisecond
+	} else {
+		c.pacingFromRTT = true
+	}
+	c.pacingRate = startupPacingGain * c.initialCwnd / srtt.Seconds()
+	c.setSendQuantum()
+}
+
 func (c *Controller) clock(t time.Time) int64 { return int64(t.Sub(c.epoch)) }
 
 // Window returns the congestion window in bytes.
@@ -278,6 +294,14 @@ func (c *Controller) Check() error {
 		return ErrInvariant
 	}
 	return nil
+}
+
+// OnBeforeSend is the draft's restart from idle (§5.4.1), "before the flow sends": the transport calls it before it
+// schedules a packet's pacing slot, inflight being the bytes in flight, so the first packet after idle leaves at the
+// restarted rate. OnPacketSent runs the same check, for a transport that does not call it.
+func (c *Controller) OnBeforeSend(now time.Time, inflight int) {
+	c.inflight = fmin(float64(max(inflight, 0)), maxWindow)
+	c.handleRestartFromIdle(c.clock(now))
 }
 
 // OnPacketSent records a packet of size bytes sent at now (§4.1.2.2, §5.4.1), inflight being the bytes in flight
@@ -334,6 +358,9 @@ func (c *Controller) OnAck(ev *AckEvent) {
 		if c.connMinRTT == 0 || c.rs.rtt < c.connMinRTT {
 			c.connMinRTT = c.rs.rtt // C.min_rtt: the connection's, which never expires.
 		}
+		if !c.pacingFromRTT && c.maxBw.get() == 0 {
+			c.initPacingRate(ev.RTT)
+		}
 	}
 	for i := range ev.Acked {
 		p := &ev.Acked[i]
@@ -378,6 +405,7 @@ func (c *Controller) OnPTO(now time.Time, inflight int) {
 // OnSpuriousLoss undoes the reaction to losses later found spurious (§5.5.11).
 func (c *Controller) OnSpuriousLoss() {
 	c.restoreCwnd()
+	c.inRecovery = false // Recovery ends by undoing (§5.6.4.4).
 	c.lossInRound, c.lossEventsInRound = false, 0
 	c.resetFullBw()
 	c.bwShortterm = fmax(c.bwShortterm, c.undoBwShortterm)
