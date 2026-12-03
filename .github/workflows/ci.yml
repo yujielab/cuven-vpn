@@ -160,8 +160,11 @@ jobs:
           bash scripts/privacy-gate.sh --source "$PWD" "$work/good/Cuven.ipa"
 
   repro:
-    # DESIGN19 PRIV-4: the relay must build to the same bytes on two runners (and twice on each).
+    # DESIGN19 PRIV-4: the relay must build to the same bytes on two runners (and twice on each). Four cold builds
+    # per runner, so not on pull requests: on pushes to main and by hand. The release workflow checks its own
+    # binaries against a reproducible build of the tag.
     name: Reproducible relay build (${{ matrix.os }})
+    if: github.event_name != 'pull_request'
     strategy:
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
@@ -183,6 +186,7 @@ jobs:
   repro-compare:
     name: Reproducible relay build (two runners agree)
     needs: repro
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

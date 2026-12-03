@@ -73,6 +73,17 @@ jobs:
           # The installer runs the binary before installing it; do the same here.
           "$RUNNER_TEMP/dist/cuven-wg-relay-linux-amd64" -generate-key >/dev/null
           file "$RUNNER_TEMP"/dist/cuven-wg-relay-linux-*
+      - name: The binaries equal a reproducible build of the tag (DESIGN19 PRIV-4)
+        run: |
+          # Two more builds from source archives at other paths with empty caches; the published bytes must match.
+          REPRO_REF=HEAD scripts/release/repro-relay.sh amd64 arm64 | while read -r arch sum; do
+            built=$(sha256sum <"$RUNNER_TEMP/dist/cuven-wg-relay-linux-$arch" | cut -d ' ' -f 1)
+            if [[ $built != "$sum" ]]; then
+              echo "cuven-wg-relay-linux-$arch ($built) differs from a reproducible build ($sum)." >&2
+              exit 1
+            fi
+            echo "cuven-wg-relay-linux-$arch reproducible: $sum"
+          done
       - name: Prepare cuven-install.sh and cuvenctl
         run: |
           dist=$RUNNER_TEMP/dist
