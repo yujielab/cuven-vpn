@@ -1,6 +1,4 @@
 import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 
 /// 诊断与安全 › 诊断 (RESEARCH7-ipc-verdict §5, SPEC7-diag, VISUAL11 §3.2 SD6–SD9; formerly
 /// 设置 › 关于 › 诊断). The primary surface says only what matters:
@@ -10,7 +8,8 @@ import UniformTypeIdentifiers
 /// 3. 「运行正常 (n)」, collapsed: the passing checks as bare ✓ lines;
 /// 4. 详细信息, one tap deeper: what the app reads about its own signature and its extension's
 ///    (A), how its messages to the extension ended in this run (B), the tunnel and its
-///    configurations (C), the statistics mailbox (D), and 复制诊断信息.
+///    configurations (C), the statistics mailbox (D), and 复制诊断信息; then 本机保存的内容 (the
+///    storage audit, DESIGN13 H12) and 扩展资源 (the extension's memory, ROADMAP16 §1.7).
 ///
 /// Everything is read on the device when the section opens and kept in memory; `cuven.ping` is
 /// sent once, only while connected. Team identifiers are masked on screen and in the copied text,
@@ -44,10 +43,16 @@ struct DiagnosticsSection: View {
                 if !passing.isEmpty {
                     passingCard(passing)
                 }
-                PanelCard {
+            }
+            PanelCard {
+                if model.document != nil {
                     PanelLinkRow("详细信息", description: "签名、消息、隧道和统计中转的原始结果",
                                  route: SecurityRoute.diagnosticsDetails)
                 }
+                PanelLinkRow("本机保存的内容", description: "核对本机实际保存的数据是否与声明一致",
+                             route: SecurityRoute.storedData)
+                PanelLinkRow("扩展资源", description: "隧道扩展的内存占用、峰值和 Go 堆",
+                             route: SecurityRoute.extensionResources)
             }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: model.document)
@@ -243,9 +248,6 @@ struct DiagnosticsDetailView: View {
 
     @State private var copied = false
 
-    /// How long the copied text stays on the pasteboard.
-    private static let pasteboardLifetime: TimeInterval = 600
-
     var body: some View {
         PanelPage("详细信息", description: "只在本机读取，不保存") {
             if let document = model.document {
@@ -264,12 +266,9 @@ struct DiagnosticsDetailView: View {
                         }
                         .accessibilityElement(children: .combine)
                         Button {
-                            // Not handed to Universal Clipboard, and gone from the pasteboard after a while.
-                            UIPasteboard.general.setItems(
-                                [[UTType.utf8PlainText.identifier: document.text]],
-                                options: [.localOnly: true,
-                                          .expirationDate: Date().addingTimeInterval(Self.pasteboardLifetime)]
-                            )
+                            // Not handed to Universal Clipboard, and gone from the pasteboard after
+                            // 10 minutes (DESIGN13 H4).
+                            LocalPasteboard.copy(document.text)
                             copied = true
                         } label: {
                             PanelPillLabel(copied ? "已复制" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc")

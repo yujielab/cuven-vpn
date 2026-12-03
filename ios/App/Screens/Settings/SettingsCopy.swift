@@ -3,14 +3,7 @@ import Foundation
 // The words of 设置's in-place choices. 自动连接, DNS and 外观 are menu rows, 传输方式 a segmented
 // control and 混淆强度 a step slider (SPEC11 §2.2), so their former picker pages are gone; their
 // option lines became menu subtitles and their footers the ⓘ explanations. The texts are the
-// pickers' own, unchanged.
-
-/// Why the VPN draft cannot change now: the controller's reason, or the missing server.
-@MainActor
-func settingsDraftBlockReason(_ vpn: VPNController) -> String? {
-    if let reason = vpn.editBlockReason { return reason }
-    return vpn.server == nil ? "扫描二维码后可修改连接设置。" : nil
-}
+// pickers' own, unchanged. Plain values only, so the tests check the words on every platform.
 
 /// 设置 › 连接 › 自动连接.
 enum AutoConnectCopy {
@@ -27,6 +20,16 @@ enum AutoConnectCopy {
 /// 设置 › 连接 › DNS. 「已保存的自定义 DNS」 is offered only while a profile from an earlier version
 /// carries it; choosing a preset replaces it for good.
 enum DNSCopy {
+    /// The row's subtitle: how the draft's next connection resolves, as 监控 reports it
+    /// (D13-TRUTH). With the 例外网络 resolver installed (`ExemptionGate.installsResolver`) DNS is
+    /// plain in every mode that allows it, 智能模式 included, so the row never claims HTTPS then.
+    static func rowDescription(strict: Bool, exemptionResolver: Bool) -> String {
+        if exemptionResolver { return "例外网络开启：例外网站直接解析，其他经隧道以明文查询所选服务" }
+        // Here 例外网络 is off, not allowed or without IPv4 to work on, so either strict mode does
+        // bring DNS over HTTPS.
+        return strict ? "经隧道以 HTTPS 查询所选服务" : "经隧道以明文查询；智能和高安全模式改用 HTTPS"
+    }
+
     static func detail(_ preset: DNSPreset) -> String {
         switch preset {
         case .cloudflare: "1.1.1.1 · 默认"

@@ -2,6 +2,8 @@ package cuventransport
 
 import (
 	"encoding/base64"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -103,6 +105,61 @@ func TestRelayFeaturesSpeedCompatibility(t *testing.T) {
 	items, ok := featureItems(value)
 	if !ok || items["tcp"] != "1" || items["takeover"] != "1" || items["cover"] != "1" {
 		t.Fatalf("an old client's view of %q: %v %v", value, items, ok)
+	}
+}
+
+// TestRelayHeaderFrozen pins Cuven-Relay as of wf11 (ROADMAP16 §1.3): the items
+// v, tcp, takeover, cover and the optional speed, in this order and spelling,
+// and nothing else. A value over 256 bytes makes old clients drop every
+// feature, so new relay items go only in Cuven-Relay-X; operator-side changes
+// such as the missing-decoy warning (DESIGN14 P4a) never reach the header.
+func TestRelayHeaderFrozen(t *testing.T) {
+	frozen := []string{
+		"v=1, tcp=0, takeover=0, cover=0", "v=1, tcp=0, takeover=0, cover=0, speed=1",
+		"v=1, tcp=0, takeover=0, cover=1", "v=1, tcp=0, takeover=0, cover=1, speed=1",
+		"v=1, tcp=0, takeover=0, cover=2", "v=1, tcp=0, takeover=0, cover=2, speed=1",
+		"v=1, tcp=0, takeover=1, cover=0", "v=1, tcp=0, takeover=1, cover=0, speed=1",
+		"v=1, tcp=0, takeover=1, cover=1", "v=1, tcp=0, takeover=1, cover=1, speed=1",
+		"v=1, tcp=0, takeover=1, cover=2", "v=1, tcp=0, takeover=1, cover=2, speed=1",
+		"v=1, tcp=1, takeover=0, cover=0", "v=1, tcp=1, takeover=0, cover=0, speed=1",
+		"v=1, tcp=1, takeover=0, cover=1", "v=1, tcp=1, takeover=0, cover=1, speed=1",
+		"v=1, tcp=1, takeover=0, cover=2", "v=1, tcp=1, takeover=0, cover=2, speed=1",
+		"v=1, tcp=1, takeover=1, cover=0", "v=1, tcp=1, takeover=1, cover=0, speed=1",
+		"v=1, tcp=1, takeover=1, cover=1", "v=1, tcp=1, takeover=1, cover=1, speed=1",
+		"v=1, tcp=1, takeover=1, cover=2", "v=1, tcp=1, takeover=1, cover=2, speed=1",
+	}
+	var got []string
+	for _, tcp := range []bool{false, true} {
+		for _, takeover := range []bool{false, true} {
+			for level := range MaxCoverLevel + 1 {
+				for _, speed := range []bool{false, true} {
+					f := RelayFeatures{Present: true, TCP: tcp, Takeover: takeover, CoverLevel: level, Speed: speed}
+					value := f.Header()
+					got = append(got, value)
+					if parsed := ParseRelayFeatures(value); parsed != f {
+						t.Fatalf("%q parsed as %+v", value, parsed)
+					}
+					if len(value) > 40 || len(value) > maxFeatureHeader {
+						t.Fatalf("%q is %d bytes", value, len(value))
+					}
+				}
+			}
+		}
+	}
+	if !slices.Equal(got, frozen) {
+		t.Fatalf("Cuven-Relay values changed:\n%q\nwant\n%q", got, frozen)
+	}
+	// The value has these fields and no others: a new field would be a new
+	// item, which belongs in Cuven-Relay-X.
+	var fields []string
+	for f := range reflect.TypeFor[RelayFeatures]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	if want := []string{"Present", "TCP", "Takeover", "CoverLevel", "Speed"}; !slices.Equal(fields, want) {
+		t.Fatalf("RelayFeatures fields %v, want %v", fields, want)
+	}
+	if RelayHeader != "Cuven-Relay" {
+		t.Fatalf("RelayHeader = %q", RelayHeader)
 	}
 }
 

@@ -13,13 +13,19 @@ import (
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 )
 
-// Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace):
+// Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace). The cases judge the model file, so
+// they run the bare network at the true sizes (shaping.Simulator.TargetSize, as the trainer evaluates it). In the
+// tunnel shaping.Neural asks the same network at the default bucket draw and never goes below that draw (the interim
+// floor, identical for every version), which adds padding: on these traces about 29 % of the unpadded bytes against
+// the bare network's 18-20 %. The overhead case judges the bare network (a published case may hold it to 25 %) and
+// also reports the upstream padding the tunnel actually adds, so the figure shown is not mistaken for the cost.
 //   - "bounds": every size lies within the envelope's [minWire, maxWire];
 //   - "deterministic": a second run with the same seed chooses the same sizes;
-//   - "finite": the network never produces an unusable output (which would hand the envelope to the default policy);
-//   - "overhead": the padding adds at most Trace.Limit of the unpadded bytes;
-//   - "padding": at least Trace.Limit of the envelopes that have room are padded, so a neural-shaping profile never
-//     runs effectively unshaped.
+//   - "finite": the network never produces an unusable output (which would hand the envelope to the bucket draw);
+//   - "overhead": the bare network's padding adds at most Trace.Limit of the unpadded bytes; the output also gives
+//     the padding of the trace's upstream envelopes with the floor, as the tunnel pads them (flooredUpstreamOverhead);
+//   - "padding": at least Trace.Limit of the envelopes that have room are padded by the bare network. (In the tunnel
+//     the floor already pads every envelope at least as the default policy does.)
 const (
 	expectBounds        = "bounds"
 	expectDeterministic = "deterministic"
@@ -170,6 +176,32 @@ func simulateWith(trace []envelope, size sizer) shaperRun {
 	return run
 }
 
+// flooredUpstreamOverhead replays the trace's upstream envelopes as the tunnel sizes them, the network with the interim
+// floor (shaping.Simulator.FlooredSize), and returns their padding as a fraction of their unpadded bytes. The tunnel
+// shapes only upstream; the relay pads downstream envelopes with buckets.
+func flooredUpstreamOverhead(m *shaping.Model, trace []envelope, seed uint64) (float64, bool) {
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], seed)
+	copy(key[8:], "cuven-modules-shaper-floored")
+	sim, err := shaping.NewSimulator(m, key)
+	if err != nil {
+		return 0, false
+	}
+	var pad, base int
+	for _, e := range trace {
+		if e.direction != cuventransport.ClientToServer {
+			continue
+		}
+		size, _ := sim.FlooredSize(e.direction, e.minWire, e.maxWire) // never below minWire
+		pad += size - e.minWire
+		base += e.minWire
+	}
+	if base == 0 {
+		return 0, false
+	}
+	return float64(pad) / float64(base), true
+}
+
 func loadShaper(files map[string][]byte) (any, error) {
 	if data, ok := files["channel.cvch"]; ok {
 		// BoundsVersion 2: the channel's tables. Parse checks every row is a distribution over [draw, limit] in the
@@ -285,7 +317,11 @@ func runShaper(payload any, c Case) CaseResult {
 		return r
 	case expectOverhead:
 		overhead := share(run.pad, run.base)
-		r := result(overhead <= t.Limit, fmt.Sprintf("额外流量 %.1f%%，上限 %.0f%%", overhead*100, t.Limit*100))
+		text := fmt.Sprintf("网络本身额外流量 %.1f%%，上限 %.0f%%", overhead*100, t.Limit*100)
+		if floored, ok := flooredUpstreamOverhead(m, trace, t.Seed); ok {
+			text += fmt.Sprintf("；隧道只整形上行，加上填充下限后上行额外流量 %.1f%%", floored*100)
+		}
+		r := result(overhead <= t.Limit, text)
 		r.Score = roundScore(max(0, 1-overhead/(2*t.Limit)))
 		return r
 	default: // expectPadding
@@ -408,7 +444,7 @@ func shaperDefinition() *definition {
 	}
 	return &definition{
 		id: Shaper, title: "神经网络流量整形模型", kind: KindModel, builtinVersion: 1,
-		notes: "实验性：由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。",
+		notes: "实验性：先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否在此基础上加大，报文不会小于默认填充；不改变时序和包数，效果未经验证。",
 		files: []string{"model.json"},
 		// BoundsVersion 2 (DESIGN12 U1, N8): the provable channel's tables replace the v1 network; apps before
 		// minCore 2 keep the v1 package. A selector network (selector.cvnn) joins as an optional file when it ships.
