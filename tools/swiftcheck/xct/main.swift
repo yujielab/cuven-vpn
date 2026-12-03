@@ -50,6 +50,7 @@ XCTMain([
         ("testLaunchCleanupKeepsAnotherCopysCredentials", DiagnosticsTests.testLaunchCleanupKeepsAnotherCopysCredentials),
         ("testRemovedDuplicatesLeaveNoOrphanedCredentials", DiagnosticsTests.testRemovedDuplicatesLeaveNoOrphanedCredentials),
         ("testChecksShowEachProblemOnceAndNameSharedKeys", DiagnosticsTests.testChecksShowEachProblemOnceAndNameSharedKeys),
+        ("testVersionTextCarriesTheCommit", DiagnosticsTests.testVersionTextCarriesTheCommit),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
