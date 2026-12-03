@@ -12,9 +12,23 @@
 //     says, capped at 63;
 //   - on a PTO the window is cut to the bytes in flight plus one SMSS (§5.6.4.4), as the prose says.
 //
+// Where the draft leaves something open:
+//   - C.is_cwnd_limited (undefined in the draft) is "a send found the window full in this round or the last";
+//   - C.min_rtt, which filters rate samples (§4.1.2.3), is the connection's lowest RTT sample, never expiring;
+//   - the windowed max filters keep exactly the current unit and len-1 before it (max_bw: this ProbeBW cycle and
+//     the last, §2.11), one slot per unit, decaying as the count advances;
+//   - the pacing rate never drops to 0: with no bandwidth sample (bw 0) it keeps its last value.
+//
+// As the draft's pseudo-code does, a lost packet's tx_in_flight, lost and app-limited fields replace the ACK's in
+// the rate sample (HandleLostPacket, §5.5.10.2), and the model update that follows in the same event sees them.
+//
 // QUIC specifics: the connection always has selective acknowledgements; the offload budget is one send quantum
-// (§5.5.8); a packet acknowledged that was sent after loss recovery began ends recovery (RFC 9002 §7.3.2), which
-// restores the window (§5.6.4.4).
+// (§5.5.8); a packet acknowledged that was sent after loss recovery began (strictly later) ends recovery (RFC 9002
+// §7.3.2), which restores the window (§5.6.4.4). ECN CE marks count as loss events (§3.7).
+//
+// The transport's contract: it reports each packet acknowledged or lost once, with the PacketState OnPacketSent
+// returned for it, and gives event times from one clock that carries a monotonic reading (time.Now), so a
+// wall-clock step moves nothing.
 //
 // The controller ships 实验性 and off: the relay grants it only once GatePassed is true, set in the commit whose
 // lab run (wire's E6 cells) meets DESIGN17 A3b's gate.
@@ -57,6 +71,10 @@ const (
 	drainMaxRounds      = 3
 	renoMaxRounds       = 63
 	sendQuantumMax      = 64 << 10
+	// maxDatagram bounds MSS and packet sizes (a UDP payload); maxWindow bounds the window (1 TiB).
+	maxDatagram    = 65535
+	maxWindow      = 1 << 40
+	maxInitialCwnd = 1 << 26
 )
 
 // Mode is BBR's state (§5.1.1).
@@ -101,7 +119,9 @@ type Config struct {
 	MSS int
 	// InitialCwnd is the transport's initial window in bytes (§5.6.4.1).
 	InitialCwnd int
-	// Rand draws the probe waits; a seeded source makes runs reproducible.
+	// Rand draws the probe waits; a seeded source makes runs reproducible. nil draws a fresh random seed per
+	// controller, so connections never probe in step. A Rand must not be shared between connections whose
+	// controllers run on different goroutines.
 	Rand *rand.Rand
 }
 
@@ -112,7 +132,7 @@ type Controller struct {
 
 	// epoch is the instant the internal clock counts nanoseconds from, a second before New's now so that no event
 	// time is 0, which the draft uses for "unset".
-	epochNano int64
+	epoch time.Time
 
 	// Connection state the sampler keeps (§4.1.2).
 	delivered     float64
@@ -168,6 +188,7 @@ type Controller struct {
 	inflightLongterm       float64
 	bw                     float64
 	minRTT                 int64 // Nanoseconds; -1 is the draft's Infinity.
+	connMinRTT             int64 // The transport's C.min_rtt over the connection; 0 before a sample.
 	minRTTStamp            int64
 	minRTTExpired          bool
 	probeRTTCwnd           float64
@@ -206,15 +227,15 @@ var ErrInvariant = errors.New("bbr3: invariant broken")
 
 // New returns a controller in Startup (§5.3.1).
 func New(cfg Config, now time.Time) *Controller {
-	mss := float64(max(cfg.MSS, 1200))
-	initial := fmax(float64(cfg.InitialCwnd), minPipeCwndPackets*mss)
+	mss := float64(min(max(cfg.MSS, 1200), maxDatagram))
+	initial := fmin(fmax(float64(cfg.InitialCwnd), minPipeCwndPackets*mss), maxInitialCwnd)
 	rng := cfg.Rand
 	if rng == nil {
-		rng = rand.New(rand.NewPCG(1, 2))
+		rng = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
 	}
 	c := &Controller{
 		mss: mss, initialCwnd: initial, rng: rng,
-		epochNano:          now.Add(-time.Second).UnixNano(),
+		epoch:              now.Add(-time.Second),
 		cwnd:               initial,
 		minRTT:             -1,
 		bwShortterm:        inf,
@@ -234,9 +255,9 @@ func New(cfg Config, now time.Time) *Controller {
 	return c
 }
 
-// clock is t on the internal clock. It reads the wall clock's nanoseconds, cheaper than Sub: the transport's event
-// times come from one clock reading, so the two agree.
-func (c *Controller) clock(t time.Time) int64 { return t.UnixNano() - c.epochNano }
+// clock is t on the internal clock. Sub uses the monotonic readings when both times carry one (time.Now's do), so a
+// wall-clock step never moves the controller's stamps.
+func (c *Controller) clock(t time.Time) int64 { return int64(t.Sub(c.epoch)) }
 
 // Window returns the congestion window in bytes.
 func (c *Controller) Window() int { return int(c.cwnd) }
@@ -250,10 +271,10 @@ func (c *Controller) Mode() Mode { return c.mode }
 // CanSend reports whether a packet may be sent with inflight bytes in flight.
 func (c *Controller) CanSend(inflight int) bool { return float64(inflight) < c.cwnd }
 
-// Check reports ErrInvariant when the state is unusable: a window that is not a positive finite number, a pacing
-// rate that is NaN, infinite or negative, or negative bytes in flight.
+// Check reports ErrInvariant when the state is unusable: a window that is not positive or above maxWindow (Window
+// would not fit an int), or a pacing rate that is not a positive finite number.
 func (c *Controller) Check() error {
-	if !(c.cwnd > 0) || math.IsInf(c.cwnd, 0) || !(c.pacingRate >= 0) || math.IsInf(c.pacingRate, 0) || !(c.inflight >= 0) {
+	if !(c.cwnd > 0) || !(c.cwnd <= maxWindow) || !(c.pacingRate > 0) || math.IsInf(c.pacingRate, 0) {
 		return ErrInvariant
 	}
 	return nil
@@ -263,15 +284,16 @@ func (c *Controller) Check() error {
 // before it. The transport keeps the returned state with the packet and returns it in AckEvent.
 func (c *Controller) OnPacketSent(now time.Time, size int, inflight int) PacketState {
 	t := c.clock(now)
-	c.inflight = float64(max(inflight, 0))
+	c.inflight = fmin(float64(max(inflight, 0)), maxWindow)
+	size = min(max(size, 0), maxDatagram)
 	c.handleRestartFromIdle(t)
 	if c.inflight == 0 {
 		c.firstSendTime, c.deliveredTime = t, t
 	}
 	p := PacketState{
-		size: max(size, 0), sendTime: t, delivered: c.delivered, deliveredTime: c.deliveredTime,
+		size: size, sendTime: t, delivered: c.delivered, deliveredTime: c.deliveredTime,
 		firstSendTime: c.firstSendTime, appLimited: c.appLimited != 0,
-		txInFlight: c.inflight + float64(max(size, 0)), lost: c.lostTotal,
+		txInFlight: c.inflight + float64(size), lost: c.lostTotal,
 	}
 	c.inflight = p.txInFlight
 	if c.inflight+c.mss > c.cwnd {
@@ -283,7 +305,7 @@ func (c *Controller) OnPacketSent(now time.Time, size int, inflight int) PacketS
 // SetAppLimited marks the connection application-limited (§4.1.2.4): the transport calls it at each write, ACK
 // and timer that finds nothing to send while the window has room, inflight being the bytes in flight.
 func (c *Controller) SetAppLimited(inflight int) {
-	c.appLimited = fmax(c.delivered+float64(max(inflight, 0)), 1)
+	c.appLimited = fmax(c.delivered+fmin(float64(max(inflight, 0)), maxWindow), 1)
 }
 
 // AckEvent is one acknowledgement: the packets it newly acknowledges and those declared lost while processing it,
@@ -295,7 +317,10 @@ type AckEvent struct {
 	RTT time.Duration
 	// InFlight is the bytes in flight after the event.
 	InFlight int
-	// ECNCE counts packets newly reported with CE marks; each is a congestion signal (§3.7).
+	// ECNCE counts packets newly reported with CE marks; each counts as a loss event in the round (§3.7: CE is
+	// congestion). As the draft's loss path, they lower the short-term bounds outside the probing states (Drain,
+	// DOWN, CRUISE, ProbeRTT); they neither end Startup (that needs loss recovery) nor stop ProbeBW_UP (that needs
+	// lost bytes over LossThresh).
 	ECNCE int
 }
 
@@ -306,6 +331,9 @@ func (c *Controller) OnAck(ev *AckEvent) {
 	c.rs.rtt = -1
 	if ev.RTT > 0 {
 		c.rs.rtt = int64(ev.RTT)
+		if c.connMinRTT == 0 || c.rs.rtt < c.connMinRTT {
+			c.connMinRTT = c.rs.rtt // C.min_rtt: the connection's, which never expires.
+		}
 	}
 	for i := range ev.Acked {
 		p := &ev.Acked[i]
@@ -325,12 +353,13 @@ func (c *Controller) OnAck(ev *AckEvent) {
 			c.saveStateUponLoss()
 			c.inRecovery, c.recoveryStart = true, t
 		}
-		c.handleLostPacket(p)
+		c.handleLostPacket(t, p)
 	}
-	for range min(ev.ECNCE, 1<<16) {
+	if ev.ECNCE > 0 {
 		c.noteLoss()
+		c.lossEventsInRound += min(ev.ECNCE, 1<<20) - 1
 	}
-	c.inflight = float64(max(ev.InFlight, 0))
+	c.inflight = fmin(float64(max(ev.InFlight, 0)), maxWindow)
 	c.generateRateSample()
 	c.updateModelAndState(t)
 	c.updateControlParameters()
@@ -342,8 +371,8 @@ func (c *Controller) OnAck(ev *AckEvent) {
 func (c *Controller) OnPTO(now time.Time, inflight int) {
 	c.saveStateUponLoss()
 	c.inRecovery, c.recoveryStart = true, c.clock(now)
-	c.inflight = float64(max(inflight, 0))
-	c.cwnd = c.inflight + c.mss
+	c.inflight = fmin(float64(max(inflight, 0)), maxWindow)
+	c.cwnd = fmin(c.inflight+c.mss, maxWindow)
 }
 
 // OnSpuriousLoss undoes the reaction to losses later found spurious (§5.5.11).
@@ -402,7 +431,7 @@ func (c *Controller) generateRateSample() {
 	}
 	c.rs.interval = max(c.rs.sendElapsed, c.rs.ackElapsed)
 	c.rs.delivered = c.delivered - c.rs.priorDelivered
-	if c.rs.interval <= 0 || (c.minRTT >= 0 && c.rs.interval < c.minRTT) {
+	if c.rs.interval <= 0 || (c.connMinRTT > 0 && c.rs.interval < c.connMinRTT) {
 		return
 	}
 	c.rs.deliveryRate = c.rs.delivered * 1e9 / float64(c.rs.interval)
@@ -454,7 +483,10 @@ func (c *Controller) updateMaxBw() {
 	}
 }
 
-func (c *Controller) advanceMaxBwFilter() { c.cycleCount++ }
+func (c *Controller) advanceMaxBwFilter() {
+	c.cycleCount++
+	c.maxBw.advance(c.cycleCount)
+}
 
 func (c *Controller) boundBWForModel() { c.bw = fmin(c.maxBw.get(), c.bwShortterm) }
 
@@ -772,9 +804,10 @@ func (c *Controller) updateACKAggregation(t int64) {
 	}
 	c.extraAckedDelivered += c.rs.newlyAcked
 	extra := fmin(c.extraAckedDelivered-expected, c.cwnd)
-	c.extraAcked.len = 1
 	if c.fullBwReached {
-		c.extraAcked.len = extraAckedFilterLen
+		c.extraAcked.setLen(extraAckedFilterLen)
+	} else {
+		c.extraAcked.setLen(1)
 	}
 	c.extraAcked.update(extra, c.roundCount)
 }
@@ -796,7 +829,7 @@ func (c *Controller) noteLoss() {
 	c.lossEventsInRound++
 }
 
-func (c *Controller) handleLostPacket(p *PacketState) {
+func (c *Controller) handleLostPacket(t int64, p *PacketState) {
 	c.noteLoss()
 	if !c.checkProbeLoss {
 		return
@@ -806,7 +839,7 @@ func (c *Controller) handleLostPacket(p *PacketState) {
 	c.rs.isAppLimited = p.appLimited
 	if c.isInflightTooHigh() {
 		c.rs.txInFlight = c.inflightAtLoss(p)
-		c.handleInflightTooHigh()
+		c.handleInflightTooHigh(t)
 	}
 }
 
@@ -820,7 +853,7 @@ func (c *Controller) inflightAtLoss(p *PacketState) float64 {
 	return inflightPrev + lostPrefix
 }
 
-func (c *Controller) handleInflightTooHigh() {
+func (c *Controller) handleInflightTooHigh(t int64) {
 	c.prevProbeTooHigh = true
 	c.checkProbeLoss = false
 	if !c.rs.isAppLimited {
@@ -828,7 +861,7 @@ func (c *Controller) handleInflightTooHigh() {
 	}
 	if c.mode == ProbeBWUp {
 		c.undoMode, c.undoValid = ProbeBWUp, true
-		c.startProbeBWDown(c.deliveredTime)
+		c.startProbeBWDown(t)
 	}
 }
 
@@ -894,7 +927,8 @@ func (c *Controller) handleRestartFromIdle(t int64) {
 
 func (c *Controller) setPacingRateWithGain(gain float64) {
 	rate := gain * c.bw * (100 - pacingMarginPercent) / 100
-	if c.fullBwReached || rate > c.pacingRate {
+	// With no bandwidth sample yet (bw 0) the rate keeps its last value rather than stalling the pacer at 0.
+	if rate > 0 && (c.fullBwReached || rate > c.pacingRate) {
 		c.pacingRate = rate
 	}
 }
@@ -902,7 +936,7 @@ func (c *Controller) setPacingRateWithGain(gain float64) {
 func (c *Controller) setPacingRate() { c.setPacingRateWithGain(c.pacingGain) }
 
 func (c *Controller) setSendQuantum() {
-	c.sendQuantum = fmin(fmax(c.pacingRate*time.Millisecond.Seconds(), 2*c.mss), sendQuantumMax)
+	c.sendQuantum = fmax(fmin(c.pacingRate*time.Millisecond.Seconds(), sendQuantumMax), 2*c.mss)
 }
 
 func (c *Controller) minPipeCwnd() float64 { return minPipeCwndPackets * c.mss }
@@ -949,54 +983,57 @@ func (c *Controller) setCwnd() {
 		capv = c.inflightWithHeadroom()
 	}
 	capv = fmax(fmin(capv, c.inflightShortterm), c.minPipeCwnd())
-	c.cwnd = fmin(c.cwnd, capv)
+	c.cwnd = fmin(fmin(c.cwnd, capv), maxWindow)
 }
 
-// windowedMax is a max filter over a window of len units of a monotonic clock (cycles or rounds): the classic
-// three-sample windowed min/max filter (the draft suggests Kathleen Nichols' algorithm, §5.5.4).
+// windowedMax is a max filter over the current unit of a monotonic count (ProbeBW cycles or rounds) and the len-1
+// before it: one slot per unit, the exact form of the draft's windowed filters (§5.5.4: max_bw over 2 cycles, §5.5.9:
+// extra_acked over 10 rounds or 1). A unit with no sample holds 0, so the filter decays as the count advances.
 type windowedMax struct {
-	len uint64
-	s   [3]struct {
-		v float64
-		t uint64
-	}
-	ok bool
+	len  uint64 // 1..maxFilterLen.
+	t    uint64 // The current unit.
+	slot [maxFilterLen]float64
+	max  float64
 }
 
-func (w *windowedMax) get() float64 {
-	if !w.ok {
-		return 0
+const maxFilterLen = extraAckedFilterLen
+
+func (w *windowedMax) get() float64 { return w.max }
+
+// advance moves the filter to unit t, dropping the units that left the window.
+func (w *windowedMax) advance(t uint64) {
+	if t <= w.t {
+		return
 	}
-	return w.s[0].v
+	for u, n := w.t+1, 0; u <= t && n < maxFilterLen; u, n = u+1, n+1 {
+		w.slot[u%maxFilterLen] = 0
+	}
+	w.t = t
+	w.recompute()
+}
+
+func (w *windowedMax) recompute() {
+	w.max = 0
+	for k := range min(w.len, maxFilterLen) {
+		w.max = fmax(w.max, w.slot[(w.t-k)%maxFilterLen])
+	}
 }
 
 func (w *windowedMax) update(v float64, t uint64) {
-	if !w.ok || v >= w.s[0].v || t-w.s[2].t > w.len {
-		for i := range w.s {
-			w.s[i].v, w.s[i].t = v, t
-		}
-		w.ok = true
-		return
+	w.advance(t)
+	if t < w.t {
+		return // An old unit: already out of the window or folded in.
 	}
-	if v >= w.s[1].v {
-		w.s[2].v, w.s[2].t = v, t
-		w.s[1] = w.s[2]
-	} else if v >= w.s[2].v {
-		w.s[2].v, w.s[2].t = v, t
-	}
-	dt := t - w.s[0].t
-	switch {
-	case dt > w.len:
-		w.s[0], w.s[1] = w.s[1], w.s[2]
-		w.s[2].v, w.s[2].t = v, t
-		if t-w.s[0].t > w.len {
-			w.s[0], w.s[1] = w.s[1], w.s[2]
-		}
-	case w.s[1].t == w.s[0].t && dt > w.len/4:
-		w.s[1].v, w.s[1].t = v, t
-		w.s[2] = w.s[1]
-	case w.s[2].t == w.s[1].t && dt > w.len/2:
-		w.s[2].v, w.s[2].t = v, t
+	k := t % maxFilterLen
+	w.slot[k] = fmax(w.slot[k], v)
+	w.max = fmax(w.max, w.slot[k])
+}
+
+// setLen changes the window, as extra_acked's does when the pipe is first full.
+func (w *windowedMax) setLen(n uint64) {
+	if w.len != n {
+		w.len = n
+		w.recompute()
 	}
 }
 
