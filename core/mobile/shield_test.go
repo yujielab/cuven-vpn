@@ -447,3 +447,66 @@ func TestShieldControlLargeAllowed(t *testing.T) {
 		t.Fatal("the pause in a large control was lost")
 	}
 }
+
+// C8's steering reaches the shield whichever is attached first, the resolver or the shield; a shield with no
+// resolver on its engine refuses nothing.
+func TestShieldSteeringEitherOrder(t *testing.T) {
+	syn853 := func(port uint16) []byte {
+		tcp := make([]byte, 20)
+		binary.BigEndian.PutUint16(tcp[0:2], port)
+		binary.BigEndian.PutUint16(tcp[2:4], 853)
+		binary.BigEndian.PutUint32(tcp[4:8], 1000)
+		tcp[12], tcp[13] = 5<<4, 0x02 // SYN
+		return testIPv4("172.16.0.2", "93.184.216.34", protocolTCP, tcp)
+	}
+	for _, resolverFirst := range []bool{true, false} {
+		res, err := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","steer":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := NewShield(`{"mode":"standard"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, sink := NewEngine(), newQueueTunnel()
+		open := func(context.Context) (packetTunnel, io.Closer, error) { return sink, nil, nil }
+		if err := engine.start(1280, packetPolicy{}, open); err != nil {
+			t.Fatal(err)
+		}
+		if resolverFirst {
+			res.Attach(engine)
+			engine.SetShield(s)
+		} else {
+			engine.SetShield(s)
+			_ = engine.WriteBatch(encodeTestBatch(syn853(52000))) // no resolver yet: nothing refused
+			if s.s.Stats().OwnDNS != 0 {
+				t.Fatal("refused with no resolver attached")
+			}
+			res.Attach(engine)
+		}
+		res.steering.ProbePassed(time.Now())
+		_ = engine.WriteBatch(encodeTestBatch(syn853(52001)))
+		if got := s.s.Stats().OwnDNS; got != 1 {
+			t.Errorf("resolver first %v: ownDNS %d, steering not on", resolverFirst, got)
+		}
+		engine.Stop()
+		s.Close()
+		res.Close()
+	}
+}
+
+// The per-call steering lookup allocates nothing (the gate calls it for every new flow).
+func TestComposerSteererAllocations(t *testing.T) {
+	res, err := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","steer":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	engine := NewEngine()
+	res.Attach(engine)
+	l := &composerSteerer{composerOf(engine)}
+	name := []byte("dns.example")
+	if n := testing.AllocsPerRun(100, func() { l.FlowStarted(); l.RefusePort(853); l.RefuseListed(name) }); n != 0 {
+		t.Fatalf("%v allocations per call", n)
+	}
+}
