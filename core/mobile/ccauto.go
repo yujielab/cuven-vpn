@@ -286,6 +286,8 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		select {
 		case <-live.ctx.Done():
 			return
+		case <-live.closed: // the tunnel ended before Stop; a nil channel never fires
+			return
 		case <-ticker.C:
 		}
 		v := viewer.ThrottleView()
@@ -295,7 +297,10 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
 			seen = v.Closed
 			for i := fresh - 1; i >= 0; i-- {
-				e.auto.observe(key, ccWindow{WindowView: v.Recent[i], Policed: policed}, now)
+				// A window belongs to the network it was measured on (wg stamps it), even if the path changed since;
+				// the policer signal is the current network's.
+				windowKey := v.Recent[i].Network
+				e.auto.observe(windowKey, ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}, now)
 			}
 		}
 		if policed {

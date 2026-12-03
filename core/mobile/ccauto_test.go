@@ -328,6 +328,9 @@ func (v *viewTunnel) SetUplinkCC(cc wg.TunnelCC) error {
 func (v *viewTunnel) close(w wg.WindowView, reset bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if w.Network == "" {
+		w.Network = ccNetworkKey() // wg stamps the path it measured
+	}
 	v.view.Recent = append([]wg.WindowView{w}, v.view.Recent...)
 	if len(v.view.Recent) > 3 {
 		v.view.Recent = v.view.Recent[:3]
@@ -413,6 +416,16 @@ func TestAutoFeed(t *testing.T) {
 		waitUntil(t, func() bool { return len(stack.uplinks()) == 4 })
 		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong) || got[3] != wg.TunnelCCNewReno {
 			t.Fatalf("across a network change: uplink %v", got)
+		}
+		// Windows measured on the old network, read after the change, count for the old network.
+		old := engine.auto.choice("")
+		before := engine.auto.switchCount()
+		for range 2 {
+			stack.close(wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond, Network: "previous"}, false)
+		}
+		waitUntil(t, func() bool { return engine.auto.choice("previous") == ccLossyLong })
+		if engine.auto.choice(ccNetworkKey()) != tunnelCCNewReno || engine.auto.choice("") != old || engine.auto.switchCount() != before+1 {
+			t.Fatal("windows of the old network moved the new one")
 		}
 		engine.Stop()
 	}
