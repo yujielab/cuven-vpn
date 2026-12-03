@@ -505,3 +505,28 @@ func TestFastResumeConditions(t *testing.T) {
 		t.Fatal("listed without its seam")
 	}
 }
+
+// 快速恢复连接's claims: where the tickets live (the extension process, not the app; not cleared on disconnect) and
+// what goes without forward secrecy.
+func TestFastResumeClaims(t *testing.T) {
+	var row experiment
+	for _, e := range experiments {
+		if e.ID == experimentFastResume {
+			row = e
+		}
+	}
+	if row.Memory != "恢复凭据只在内存里，不写入存储；隧道扩展进程结束时清除（断开连接不会立即清除）。" {
+		t.Errorf("memory = %q", row.Memory)
+	}
+	for _, want := range []string{"隧道扩展重新启动后的第一次连接仍是普通连接。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
+		"开启 QUIC 握手伪装时不生效", "-early-data", "效果尚未测量"} {
+		if !strings.Contains(row.Info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"应用重新启动", "断开或退出即清除", "更快"} {
+		if strings.Contains(row.Info+row.Memory, wrong) {
+			t.Errorf("claims %q", wrong)
+		}
+	}
+}

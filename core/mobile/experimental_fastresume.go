@@ -8,6 +8,16 @@ package mobile
 
 const experimentFastResume = "fast-resume"
 
+// The row's honest claims, pinned by TestFastResumeClaims. The tickets live in the profile's session caches for the
+// life of the tunnel extension's process (profileCaches), as does the relay's remembered SETTINGS: disconnecting
+// clears nothing. Only the connect request and the probe are early data (no datagram), so no user data is sent
+// without forward secrecy.
+const (
+	fastResumeMemory         = "恢复凭据只在内存里，不写入存储；隧道扩展进程结束时清除（断开连接不会立即清除）。"
+	fastResumeRestart        = "隧道扩展重新启动后的第一次连接仍是普通连接。"
+	fastResumeForwardSecrecy = "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。"
+)
+
 // setFastResume is the switch, process-wide and in memory only, read at each HTTPS/3 dial. It stays nil, and the row
 // unlisted, until hs's engine option lands (claude/r16-hs dcb11cb); then: func init() { setFastResume = wg.SetFastResume }.
 var setFastResume func(on bool)
@@ -19,8 +29,8 @@ func init() {
 		Detail: "再次连接同一服务器时，在握手完成前就发送连接请求",
 		Info: "再次连接同一服务器时，在握手完成前就发送连接请求，节省一次往返。服务器只接受一次、并在重启后失效；" +
 			"被重放的请求不会建立会话。需要服务器开启 -early-data（实验性，默认关闭），否则和现在一样。" +
-			"开启 QUIC 握手伪装时不生效。应用重新启动后的第一次连接仍是普通连接。效果尚未测量。下次连接时生效。",
-		Memory:     "恢复凭据只在内存里，断开或退出即清除。",
+			"开启 QUIC 握手伪装时不生效。" + fastResumeForwardSecrecy + fastResumeRestart + "效果尚未测量。下次连接时生效。",
+		Memory:     fastResumeMemory,
 		Section:    experimentSectionConnection,
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
 		Excludes:   []string{experimentHighSecurity, experimentNeedsSmart},
