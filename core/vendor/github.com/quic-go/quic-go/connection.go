@@ -988,7 +988,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
-	c.bypass.migrated() // Cuven: patch 15
+	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
 	// Cuven: publish the new send conn under connStateMutex. ConnectionState, LocalAddr and RemoteAddr read c.conn
@@ -1393,7 +1393,7 @@ func (c *Conn) handleShortHeaderPacket(
 	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
-	c.bypass.migrated() // Cuven: patch 15
+	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
 	if !c.config.DisablePathMTUDiscovery && c.conn.capabilities().DF {
@@ -3435,7 +3435,7 @@ func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.rttStats.MinRTT(), c.rttStats.PTO(true), c.connStats.BytesAcked.Load())
 	// Waiting stream and control frames go first: when the pacer is the limit, the next slot is theirs; after a PTO
 	// without a packet of their own, the bypass pauses until one leaves.
-	if c.datagramQueue.PeekBypass() != nil && c.bypass.active(now) && c.sentPacketHandler.FeedbackStopped(now) {
+	if c.datagramQueue.PeekBypass() != nil && !c.bypass.newPath && c.bypass.active(now) && c.sentPacketHandler.FeedbackStopped(now) {
 		c.bypass.noFeedbackIv = true
 	}
 	if pending := c.packer.HasPendingFrames(); pending && (pacingLimited || c.bypass.starving(now, pending)) {

@@ -395,12 +395,21 @@ func TestBypassMigrated(t *testing.T) {
 	b.sampleDelivery(now.Add(50*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 0, 500_000)
 	b.canSend(now, 1200)
 	b.trip(now)
-	b.migrated()
+	b.migrated(500_000)
 	if b.pacingRate() != bypassMinRate || b.budget != 0 || !b.refillAt.IsZero() || !b.sampleAt.IsZero() {
 		t.Fatalf("after migration: rate %v, budget %v", b.pacingRate(), b.budget)
 	}
 	if b.trips.Load() != 1 || b.lastTrip.IsZero() || b.offUntil.IsZero() {
 		t.Fatal("migration cleared the breaker's history")
+	}
+	// Until the first ACK on the new path, stopped feedback is not counted.
+	b.sampleDelivery(now, 0, 0, 0, 500_000)
+	if !b.newPath {
+		t.Fatal("new path left without an ACK")
+	}
+	b.sampleDelivery(now, 0, 0, 0, 501_200)
+	if b.newPath {
+		t.Fatal("still a new path after an ACK on it")
 	}
 }
 

@@ -54,6 +54,11 @@ type ccBypass struct {
 	sampleAcks        uint64
 	// When the last packet that was not a bypass packet and was ack-eliciting left.
 	normalSentAt monotime.Time
+	// After a migration, until the first ACK on the new path (acknowledged bytes beyond migratedAcked), stopped
+	// feedback says nothing about the path: the RTT estimate was reset, so a path slower than the initial PTO
+	// looks silent at first.
+	newPath       bool
+	migratedAcked uint64
 
 	// Pacing budget, in bytes.
 	budget   float64
@@ -102,6 +107,9 @@ func (b *ccBypass) pacingRate() float64 {
 func (b *ccBypass) sampleDelivery(now monotime.Time, srtt, minRTT, pto time.Duration, acked uint64) {
 	b.rollInterval(now)
 	b.srtt, b.minRTT, b.pto = srtt, minRTT, pto
+	if b.newPath && acked > b.migratedAcked {
+		b.newPath = false
+	}
 	if minRTT > 0 && srtt-minRTT >= BypassBreakerQueueing {
 		b.queuedIv = true
 	}
@@ -151,7 +159,8 @@ func (b *ccBypass) starving(now monotime.Time, pending bool) bool {
 
 // migrated forgets the old path's rate and budget (client migration, a WP-HOP hop, a server rebinding), keeping the
 // breaker's history.
-func (b *ccBypass) migrated() {
+func (b *ccBypass) migrated(acked uint64) {
+	b.newPath, b.migratedAcked = true, acked
 	b.rate, b.srtt, b.minRTT = 0, 0, 0
 	b.sampleAt, b.sampleAcks = 0, 0
 	b.budget, b.refillAt = 0, 0

@@ -359,9 +359,23 @@ func TestDatagramCCBypassBurstsNoTrip(t *testing.T) {
 // path, so the breaker's interval starts over and the bypass keeps going.
 // With one-interval trips, counting them would trip the breaker.
 func TestDatagramCCBypassMigration(t *testing.T) {
-	intervals, interval := quic.BypassBreakerIntervals, quic.BypassBreakerInterval
-	quic.BypassBreakerIntervals, quic.BypassBreakerInterval = 1, 200*time.Millisecond
-	t.Cleanup(func() { quic.BypassBreakerIntervals, quic.BypassBreakerInterval = intervals, interval })
+	if raceEnabled {
+		// Under the race detector the flood never fills the window, so no
+		// bypass packet is in flight at a switch and nothing is tested.
+		t.Skip("needs a flood that fills the window; not under -race")
+	}
+	intervals, interval, off, window, loss := quic.BypassBreakerIntervals, quic.BypassBreakerInterval, quic.BypassBreakerOff, quic.BypassBreakerWindow, quic.BypassBreakerLoss
+	// One-interval trips at 25 % loss over 100 ms intervals, the path's RTT:
+	// a switch declares a whole interval's worth of bypass packets lost, far
+	// above it, while the flood's ordinary loss stays below. A trip before a
+	// switch only turns the bypass off briefly and never for good, so the
+	// next attempt runs.
+	quic.BypassBreakerIntervals, quic.BypassBreakerInterval, quic.BypassBreakerLoss = 1, 100*time.Millisecond, 0.25
+	quic.BypassBreakerOff, quic.BypassBreakerWindow = 300*time.Millisecond, time.Nanosecond
+	t.Cleanup(func() {
+		quic.BypassBreakerIntervals, quic.BypassBreakerInterval, quic.BypassBreakerLoss = intervals, interval, loss
+		quic.BypassBreakerOff, quic.BypassBreakerWindow = off, window
+	})
 	server := echoServer(t, &quic.Config{EnableDatagrams: true})
 	newPath := func() (*quic.Transport, *delayConn) {
 		udp, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -379,10 +393,11 @@ func TestDatagramCCBypassMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseWithError(0, "")
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(time.Second) // the handshake is confirmed
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
+		// A flood: the window fills, so bypass packets leave.
 		payload := make([]byte, 1100)
 		for ctx.Err() == nil {
 			if conn.SendDatagramBypass(payload) != nil {
@@ -390,11 +405,12 @@ func TestDatagramCCBypassMigration(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(500 * time.Millisecond) // bypass packets in flight on the old path
+	time.Sleep(time.Second) // bypass packets in flight on the old path
 	// A switch at a moment with nothing in flight proves nothing: migrate
-	// again (up to three times) until one declares bypass packets lost.
+	// again (up to five times) until one declares bypass packets lost.
 	var before, after quic.ConnectionStats
-	for attempt := range 3 {
+	for attempt := range 5 {
+		time.Sleep(400 * time.Millisecond) // any earlier trip has ended
 		tr2, _ := newPath()
 		path, err := conn.AddPath(tr2)
 		if err != nil {
@@ -414,8 +430,8 @@ func TestDatagramCCBypassMigration(t *testing.T) {
 		after = conn.ConnectionStats()
 		t.Logf("migration %d: bypass packets %d before the switch, %d after; lost %d, then %d; trips %d",
 			attempt+1, before.BypassPackets, after.BypassPackets, before.BypassLost, after.BypassLost, after.BreakerTrips)
-		if after.BreakerTrips != 0 {
-			t.Fatalf("the breaker tripped on the bypass packets the migration declared lost (%d trips)", after.BreakerTrips)
+		if after.BreakerTrips != before.BreakerTrips {
+			t.Fatalf("the breaker tripped on the bypass packets the migration declared lost (%d trips)", after.BreakerTrips-before.BreakerTrips)
 		}
 		if after.BypassLost-before.BypassLost >= 5 {
 			break

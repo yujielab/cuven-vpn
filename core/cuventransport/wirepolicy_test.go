@@ -112,7 +112,7 @@ func TestWirePolicyEnvelopeOverhead(t *testing.T) {
 	tr := &quic.Transport{Conn: rec}
 	defer udp.Close()
 	defer tr.Close()
-	conn, err := tr.Dial(t.Context(), ln.Addr(), cert.client("wire"), &quic.Config{EnableDatagrams: true})
+	conn, err := tr.Dial(t.Context(), ln.Addr(), cert.client("wire"), &quic.Config{EnableDatagrams: true, DisablePathMTUDiscovery: true})
 	if err != nil {
 		t.Fatal(err)
 	}

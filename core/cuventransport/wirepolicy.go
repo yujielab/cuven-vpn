@@ -18,7 +18,9 @@ import (
 // WireOverhead is what a 1-RTT packet carrying one envelope in a DATAGRAM frame adds to the envelope, as the HTTP/3
 // carrier frames it: a short header with quic-go's 4-byte connection ID and a packet number of up to 4 bytes (quic-go
 // usually sends 2), the frame's type and 2-byte length, the quarter stream ID, the CONNECT-UDP context ID and the
-// AEAD tag: 30 bytes at most, so a packet with one bucketed envelope never overshoots its target. Measured, quic-go
+// AEAD tag: 30 bytes at most with a 4-byte destination connection ID (upstream: the relay's, quic-go's default), so
+// such a packet with one bucketed envelope never overshoots its target. Downstream the destination is the client's
+// ID, 8 bytes with a persona: a relay that pads would need targets 4 bytes larger. Measured, quic-go
 // sends such a packet with a 2-byte packet number and no length on its last frame, 26 bytes: it gets 4 bytes of
 // padding.
 const WireOverhead = 1 + 4 + 4 + 1 + 2 + 1 + 1 + 16
