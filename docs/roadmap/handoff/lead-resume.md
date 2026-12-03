@@ -45,6 +45,12 @@ lead sends each session a resume message and re-sends any review request that wa
 - **shield:**
   - A test that deleting a built-in verified suffix fails (floor b).
   - Latent: session pairs or a catalogue version, an atomic {set, bits}, the 16 KiB control limit against 256 pairs.
+  - **READY arrived at the pause: 0d80255**, which addresses all of it:
+    - floor (b) deletion test;
+    - session pairs, with bare ids dead after a swap;
+    - allowedSet bound to its *Set;
+    - control cap 128 KiB.
+    On resume, send it to a reviewer (light; check the allowedSet binding).
 - **decide:**
   - The pre-existing v1 import DoS: count caps in decodeStrict, verify before ParsePackage.
   - Minors: escaped keys, a dominance test, the second-hold pin, the slot-order log, ccauto/CarrierLimits asserts, the relay_hub comment Hook.
