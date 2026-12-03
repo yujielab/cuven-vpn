@@ -158,3 +158,75 @@ func TestSpeedTables(t *testing.T) {
 		}
 	}
 }
+
+// TestBulkTables runs the bulk goodput cells (both directions) and the RPM cells. CUVEN_FIELDLAB_SECONDS sets the
+// window after warm-up (default 30); CUVEN_FIELDLAB_CELLS picks "bulk", "rpm" or both; CUVEN_FIELDLAB_PATHS, when
+// set, keeps only paths whose names contain one of its comma-separated parts.
+func TestBulkTables(t *testing.T) {
+	requireLab(t)
+	runs := 10
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_RUNS")); err == nil && v > 0 {
+		runs = v
+	}
+	measure := 30 * time.Second
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_SECONDS")); err == nil && v > 0 {
+		measure = time.Duration(v) * time.Second
+	}
+	keep := func(paths []Path) []Path {
+		f := os.Getenv("CUVEN_FIELDLAB_PATHS")
+		if f == "" {
+			return paths
+		}
+		var out []Path
+		for _, p := range paths {
+			for _, part := range strings.Split(f, ",") {
+				if strings.Contains(p.Name, part) {
+					out = append(out, p)
+					break
+				}
+			}
+		}
+		return out
+	}
+	which := os.Getenv("CUVEN_FIELDLAB_CELLS")
+	relay, err := BuildRelay(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocols := []Protocol{Direct{}, BareWireGuard{}, Solomon{Carrier: "https3", Relay: relay}, Solomon{Carrier: "tcp", Relay: relay}}
+	var out strings.Builder
+	n := 0
+	name := func() string { n++; return fmt.Sprintf("y%d", n) }
+	if which == "" || which == "bulk" {
+		for _, up := range []bool{false, true} {
+			dir := map[bool]string{false: "download", true: "upload"}[up]
+			cells := map[[2]string]Cell{}
+			for _, path := range keep(BulkPaths()) {
+				for _, p := range protocols {
+					c := BulkCell(name(), path, p, up, runs, measure)
+					cells[[2]string{c.Protocol, c.Path}] = c
+					t.Logf("bulk %s %s / %s: %s %s", dir, c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.Err)
+				}
+			}
+			out.WriteString(Table(fmt.Sprintf("Bulk goodput, %s, %v after warm-up", dir, measure), protocols, keep(BulkPaths()), cells, 1, "Mbit/s", 2))
+			out.WriteString("\n")
+		}
+	}
+	if which == "" || which == "rpm" {
+		cells := map[[2]string]Cell{}
+		for _, path := range keep(RPMPaths()) {
+			for _, p := range protocols {
+				c := RPMCell(name(), path, p, runs, measure)
+				cells[[2]string{c.Protocol, c.Path}] = c
+				t.Logf("rpm %s / %s: %s %s", c.Protocol, c.Path, c.Summary.Fmt(1, 0), c.Err)
+			}
+		}
+		out.WriteString(Table("Working latency under a bulk download, RPM (higher is better)", protocols, keep(RPMPaths()), cells, 1, "RPM", 0))
+	}
+	t.Log("\n" + out.String())
+	if file := os.Getenv("CUVEN_FIELDLAB_TABLE"); file != "" {
+		if err := os.WriteFile(file, []byte(out.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

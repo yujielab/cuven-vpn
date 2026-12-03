@@ -4,6 +4,7 @@ package speed
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -172,4 +173,94 @@ func Table(title string, protocols []Protocol, paths []Path, cells map[[2]string
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// BulkPaths are DESIGN18's bulk cells: clean 20 and 100 Mbit/s at 20, 80 and 200 ms; random loss of 1, 3 and 10 %
+// at 20 Mbit/s, 80 ms; a 10 Mbit/s token-bucket policer (30 KB burst, everything matched) on a 100 Mbit/s, 80 ms
+// line; a 1 s drop-tail FIFO on a 20 Mbit/s, 80 ms line (bloat); and a QUIC-only throttle: a 1 Mbit/s policer on
+// QUIC packets only, on a 100 Mbit/s, 80 ms line.
+func BulkPaths() []Path {
+	policed := symmetric("policer 10 Mbit/s", 80*time.Millisecond, 100*mbit, 0, nil)
+	policed.Up.Policers = []emulate.Policer{{Scope: emulate.ScopeLink, Bps: 10 * mbit, Burst: 30_000}}
+	policed.Down.Policers = policed.Up.Policers
+	bloat := symmetric("bloat 1 s FIFO", 80*time.Millisecond, 20*mbit, 0, nil)
+	bloat.Up.QueueBytes, bloat.Down.QueueBytes = 20*mbit/8, 20*mbit/8
+	quic := symmetric("QUIC-only throttle 1 Mbit/s", 80*time.Millisecond, 100*mbit, 0, nil)
+	quic.Up.Policers = []emulate.Policer{{Scope: emulate.ScopeLink, Match: emulate.MatchQUIC, Bps: 1 * mbit, Burst: 30_000}}
+	quic.Down.Policers = quic.Up.Policers
+	return []Path{
+		symmetric("clean 20 Mbit/s 20 ms", 20*time.Millisecond, 20*mbit, 0, nil),
+		symmetric("clean 20 Mbit/s 80 ms", 80*time.Millisecond, 20*mbit, 0, nil),
+		symmetric("clean 20 Mbit/s 200 ms", 200*time.Millisecond, 20*mbit, 0, nil),
+		symmetric("clean 100 Mbit/s 20 ms", 20*time.Millisecond, 100*mbit, 0, nil),
+		symmetric("clean 100 Mbit/s 80 ms", 80*time.Millisecond, 100*mbit, 0, nil),
+		symmetric("clean 100 Mbit/s 200 ms", 200*time.Millisecond, 100*mbit, 0, nil),
+		symmetric("1 % loss", 80*time.Millisecond, 20*mbit, 0.01, nil),
+		symmetric("3 % loss", 80*time.Millisecond, 20*mbit, 0.03, nil),
+		symmetric("10 % loss", 80*time.Millisecond, 20*mbit, 0.10, nil),
+		policed, bloat, quic,
+	}
+}
+
+// RPMPaths are the working-latency cells: clean 20 Mbit/s at 80 ms, and the same line with a 1 s FIFO.
+func RPMPaths() []Path {
+	bloat := symmetric("bloat 1 s FIFO", 80*time.Millisecond, 20*mbit, 0, nil)
+	bloat.Up.QueueBytes, bloat.Down.QueueBytes = 20*mbit/8, 20*mbit/8
+	return []Path{symmetric("clean 20 Mbit/s 80 ms", 80*time.Millisecond, 20*mbit, 0, nil), bloat}
+}
+
+// warmFor is the bulk warm-up: at least 20 round trips and 5 s.
+func warmFor(p Path) time.Duration { return max(5*time.Second, 20*2*p.Up.Delay) }
+
+// BulkCell runs runs bulk transfers in one direction (each a fresh connection on one session), measure long after
+// the warm-up, and summarizes the goodput in Mbit/s.
+func BulkCell(name string, path Path, p Protocol, up bool, runs int, measure time.Duration) Cell {
+	cell := Cell{Protocol: p.Name(), Path: path.Name}
+	var rates []float64
+	failed := 0
+	kind := map[bool]string{false: "down", true: "up"}[up]
+	err := withSession(name, path, p, 13, func(b *Bridge, s Session) error {
+		job := Job{Kind: kind, Warm: warmFor(path), Measure: measure, Deadline: warmFor(path) + measure + time.Minute}
+		for range runs {
+			r, err := Run(b, s, job)
+			if err != nil {
+				failed++
+				continue
+			}
+			rates = append(rates, r.Mbit)
+		}
+		return nil
+	})
+	if err != nil {
+		cell.Err = err.Error()
+	}
+	cell.Summary = Summarize(rates, failed, "Mbit/s")
+	return cell
+}
+
+// RPMCell runs runs bulk downloads, each with RTT probes on a separate idle connection during the window, and
+// summarizes RPM = 60 000 / the run's median probe round trip in ms (RFC-draft responsiveness, application level).
+func RPMCell(name string, path Path, p Protocol, runs int, measure time.Duration) Cell {
+	cell := Cell{Protocol: p.Name(), Path: path.Name}
+	var rpms []float64
+	failed := 0
+	err := withSession(name, path, p, 17, func(b *Bridge, s Session) error {
+		job := Job{Kind: "rpm", Warm: warmFor(path), Measure: measure, Deadline: warmFor(path) + measure + time.Minute}
+		for range runs {
+			r, err := Run(b, s, job)
+			if err != nil || len(r.RTTs) == 0 {
+				failed++
+				continue
+			}
+			rtts := append([]float64(nil), r.RTTs...)
+			slices.Sort(rtts)
+			rpms = append(rpms, 60_000/quantile(rtts, 0.5))
+		}
+		return nil
+	})
+	if err != nil {
+		cell.Err = err.Error()
+	}
+	cell.Summary = Summarize(rpms, failed, "RPM")
+	return cell
 }
