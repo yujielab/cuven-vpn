@@ -31,6 +31,10 @@ func TestOpeningSchedulerDefaultsToToday(t *testing.T) {
 }
 
 func TestOpeningSchedulerCoalescesOnlyToGrantingRelays(t *testing.T) {
+	// The remembered-relays mode: first contact off.
+	saved := coalesceFirstContact
+	coalesceFirstContact = false
+	t.Cleanup(func() { coalesceFirstContact = saved })
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	o := newOpeningScheduler(true, func() time.Time { return now })
 	if o.hold(coverKeepaliveMessage()) || o.hold(testInitiation(1)[:100]) {

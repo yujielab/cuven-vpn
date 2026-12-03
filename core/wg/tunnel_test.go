@@ -98,6 +98,7 @@ func testTunnelThroughCuvenRelay(t *testing.T, https3 bool) {
 			}
 		})
 		t.Run("right certificate pin", func(t *testing.T) {
+			spaceOpens() // past the WireGuard server's 50 ms flood protection (the shared tunnel's handshake)
 			pinned := env.cfg
 			digest := sha256.Sum256(env.leaf)
 			pinned.CertificatePin = digest[:]
@@ -145,6 +146,9 @@ func testTunnelThroughCuvenRelay(t *testing.T, https3 bool) {
 			tunnel.Close()
 		})
 		t.Run("pin with other host name", func(t *testing.T) {
+			// The previous subtest's handshake was moments ago: wait out the WireGuard server's 50 ms flood
+			// protection, which drops another initiation from the same peer.
+			spaceOpens()
 			pinned := env.cfg
 			digest := sha256.Sum256(env.leaf)
 			pinned.CertificatePin = digest[:]
