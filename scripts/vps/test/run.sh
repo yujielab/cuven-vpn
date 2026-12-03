@@ -939,7 +939,7 @@ test_quic_bbr() {
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
     expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr$' "$unit"
     expect_grep '^quic_bbr=1$' "$settings"
-    expect_grep 'QUIC congestion control: BBR \(experimental' "$env/err"
+    expect_grep 'QUIC congestion control: bbr1 \(experimental' "$env/err"
     expect_status 0 install_cuven
     expect_grep ' -bbr$' "$unit"
     expect_status 0 ctl list
@@ -948,6 +948,67 @@ test_quic_bbr() {
     expect_no_grep ' -bbr' "$unit"
     expect_grep '^quic_bbr=0$' "$settings"
     expect_no_grep 'QUIC congestion control' "$env/err"
+}
+
+# --quic-cc and --tunnel-cc-allow (D17-E4) pass through to a relay that has the flags; this relay build has
+# neither, so bbr1 falls back to -bbr, bbr3 and the allow list only warn, and the settings keep the choice.
+test_quic_cc() {
+    new_env quic-cc
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --quic-cc bbr1 --tunnel-cc-allow bbr3,breaker
+    expect_grep ' -bbr$' "$unit"
+    expect_grep '^quic_cc=bbr1$' "$settings"
+    expect_grep '^quic_bbr=1$' "$settings"
+    expect_grep '^tunnel_cc_allow=breaker,bbr3$' "$settings"
+    expect_grep 'no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update' "$env/err"
+    expect_no_grep 'tunnel-cc-allow breaker' "$unit"
+    expect_status 0 install_cuven --quic-cc bbr3
+    expect_no_grep ' -bbr' "$unit"
+    expect_grep '^quic_cc=bbr3$' "$settings"
+    expect_grep '^quic_bbr=0$' "$settings"
+    expect_grep 'no -quic-cc; --quic-cc bbr3 takes effect after an update' "$env/err"
+    expect_grep '^tunnel_cc_allow=breaker,bbr3$' "$settings"
+    # Settings from before quic_cc keep their quic_bbr choice.
+    sed -i -e '/^quic_cc=/d' -e 's/^quic_bbr=0$/quic_bbr=1/' "$settings"
+    expect_status 0 install_cuven
+    expect_grep ' -bbr$' "$unit"
+    expect_grep '^quic_cc=bbr1$' "$settings"
+    expect_status 0 ctl list
+    expect_no_grep 'unknown setting' "$env/err"
+    expect_status 0 install_cuven --quic-cc newreno
+    expect_no_grep ' -bbr' "$unit"
+    expect_no_grep 'QUIC congestion control' "$env/err"
+    expect_status 2 install_cuven --quic-cc cubic
+    expect_status 2 install_cuven --quic-cc bbr1 --quic-bbr
+    expect_status 2 install_cuven --tunnel-cc-allow all
+    printf 'quic_cc=cubic\n' >>"$settings"
+    expect_status 1 ctl list
+}
+
+# cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
+# from /proc and the relay's cgroup, and writes nothing.
+test_perf() {
+    new_env perf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    ln -s "$here/stub.sh" "$env/bin/sleep"
+    local cg=sys/fs/cgroup/system.slice/cuven-relay.service after=$STUB_STATE/perf-after
+    mkdir -p "$root/proc/net" "$root/$cg" "$after/proc/net" "$after/$cg"
+    printf 'cpu  10 0 10 1000 0 0 1000 0 0 0\n' >"$root/proc/stat"
+    printf 'cpu  10 0 10 1000 0 0 1500 0 0 0\n' >"$after/proc/stat"
+    printf 'Inter-|\n face |\n  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' >"$root/proc/net/dev"
+    printf 'Inter-|\n face |\n  eth0: 125000000 0 0 0 0 0 0 0 62500000 0 0 0 0 0 0 0\n' >"$after/proc/net/dev"
+    printf 'usage_usec 1000000\nuser_usec 1\n' >"$root/$cg/cpu.stat"
+    printf 'usage_usec 2000000\nuser_usec 1\n' >"$after/$cg/cpu.stat"
+    local before
+    before=$(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l)
+    expect_status 0 ctl perf 10
+    expect_lines "$env/out" 'seconds 10' 'eth0_rx_mbit 100.0' 'eth0_tx_mbit 50.0' 'relay_cpu_pct 10.0' \
+        'relay_cpu_pct_per_100mbit 10.00' 'helper_cpu_pct 0.0' 'softirq_cpu_pct 50.0'
+    [[ $(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l) == "$before" ]] ||
+        fail "cuvenctl perf wrote a file"
+    expect_status 2 ctl perf 4
+    expect_status 2 ctl perf 301
+    expect_status 2 ctl perf 10 20
 }
 
 # --decoy-dir copies a static site the relay serves to non-clients, --decoy-url
@@ -1074,6 +1135,9 @@ test_pq_psk() {
     expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
+    # D17-A1h: neither the relay nor the root helper may leave a core dump.
+    expect_grep '^LimitCORE=0$' "$root/etc/systemd/system/cuven-enroll@.service"
+    expect_grep '^LimitCORE=0$' "$unit"
     # An earlier version left pq_psk=1: the next run turns it off and restores the keys.
     sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
     local peers_before
@@ -1580,7 +1644,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

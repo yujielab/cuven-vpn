@@ -63,8 +63,9 @@ var (
 )
 
 // revertAllAtStartup asks the helper to restore every peer's configured key, retrying. A relay without a helper
-// socket (deployed without the installer) has nothing to restore and skips it quietly; only a helper that was
-// reached and refused every time is logged.
+// socket (deployed without the installer) has nothing to restore and skips it quietly, as does one whose helper
+// predates WP-PQ (it never rotated a key). A helper that refused, or never answered (a timeout or a crash), is
+// logged once, with what the operator should do.
 func revertAllAtStartup(h pqpsk.UnixHelper) {
 	if _, err := os.Stat(h.Path); errors.Is(err, fs.ErrNotExist) {
 		return
@@ -74,12 +75,10 @@ func revertAllAtStartup(h pqpsk.UnixHelper) {
 		if attempt > 0 {
 			time.Sleep(revertAllBackoff)
 		}
-		if err = h.RevertAll(context.Background()); err == nil {
+		if err = h.RevertAll(context.Background()); err == nil || errors.Is(err, pqpsk.ErrOldHelper) {
 			return
 		}
 	}
-	var refused pqpsk.Refusal
-	if errors.As(err, &refused) {
-		log.Printf("could not restore the configured WireGuard pre-shared keys: %v; restart wg-quick to restore them", err)
-	}
+	log.Printf("could not restore the configured WireGuard pre-shared keys: %v; if post-quantum rotation was ever on, "+
+		"restart wg-quick to restore them", err)
 }

@@ -248,3 +248,19 @@ func TestPacketConnOrder(t *testing.T) {
 		t.Fatalf("write after close: %v", err)
 	}
 }
+
+// TestLossWindows: the extra loss applies only inside its window, at about its rate.
+func TestLossWindows(t *testing.T) {
+	l := NewLink(Config{LossWindows: []LossWindow{{Window: Window{From: time.Second, To: 2 * time.Second}, Loss: 0.2}}}, 5)
+	f := flow(1, 443, "198.51.100.1")
+	lost := [3]int{}
+	for i := range 30000 {
+		at := time.Duration(i) * 100 * time.Microsecond
+		if _, r := l.Process(t0.Add(at), Packet{Size: 100, Flow: f}); r == DroppedLoss {
+			lost[at/time.Second]++
+		}
+	}
+	if lost[0] != 0 || lost[2] != 0 || lost[1] < 1800 || lost[1] > 2200 {
+		t.Fatalf("losses per second %v, want 0, about 2000, 0", lost)
+	}
+}
