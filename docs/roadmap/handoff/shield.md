@@ -143,3 +143,44 @@ included). Solomon TCP carrier (IP and `--domain`): flagged 0/12 each, saved by 
 HTTPS/3: UDP, not applicable (the sensitivity note flags its QUIC Initials 12/12, as it does Hysteria 2's, TUIC's and
 a browser's). Shadowsocks 2022 12/12 flagged; Trojan and VLESS+REALITY 0/12 (Ex5). `2026-12-03-rivals` is the
 earlier run, kept for history (Solomon pending there).
+
+## 7. 泄漏自检 (DESIGN19 PRIV-3): the core half, for **app**
+
+Go: `core/mobile/leakcheck.go` (in CuvenCore). Results are JSON for the screen only: never store, upload or send them
+over the 统计中转.
+
+**Run the check from the app process, not the extension.** The extension's own sockets are excluded from the tunnel,
+so a check there would test nothing.
+
+| Step | Call | Notes |
+|---|---|---|
+| prepare | `MobileNewLeakCheck(configJSON)` | contacts nothing; JSON below |
+| tunnel **off** | `check.control()` → JSON | the positive controls: a probe not answered here is 「无法判断」 in every verdict |
+| tunnel up | `check.test()` → JSON | one round, judged against the control |
+| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | probes every 0.5 s in between, ≤ 2 min; any answered round is a leak |
+| done | `check.close()` | wipes the relay key and the readings |
+
+`configJSON`:
+
+```json
+{"interfaceIndex":4,"interfaceName":"en0","relay4":"203.0.113.5:443","relay6":"[2001:db8::5]:443",
+ "relayKey":"<base64>","sni":"","pin":"<64 hex>","resolver4":"192.168.1.1","resolver6":"fe80::1",
+ "gateway":"192.168.1.1","gatewayPort":53,"timeoutMs":3000}
+```
+
+- `interfaceIndex`: the **physical** interface's index (`if_nametoindex` of the Wi-Fi or cellular interface the
+  check is about). The core binds every probe socket to it (`IP_BOUND_IF` / `IPV6_BOUND_IF`); a socket that cannot
+  be bound fails, it never takes the default route.
+- `relay4`/`relay6`: the relay's **TCP carrier** address (the witness speaks HTTP/2 with the speed test's
+  authorization). The relay needs the speed test routes on.
+- `resolver4`/`resolver6`/`gateway`: the physical network's own DNS servers and router. No third-party server is
+  contacted. Omit a field to skip its probe.
+
+Reading JSON: `{"phase":"control|test|reconnect|network_change","results":[{"probe":"dns4","answered":true}],
+"verdicts":[{"probe":"dns4","outcome":"leak|no_leak_observed|undetermined","text":"发现泄漏|本次检查未发现泄漏|无法判断"}],
+"beforeUnlock":{"probe":"before_unlock","outcome":"documented","text":"依据文档"}}`. Show `text` as is: the pass
+wording is 「本次检查未发现泄漏」, never "no leaks". It is an evidence tool, not a published lead.
+
+Probes: `witness4`/`witness6` (the relay says whether the bound request arrived from outside the tunnel),
+`dns4`/`dns6` (any answer from the network's resolver on the bound socket), `lan` (the gateway accepts or refuses a
+TCP connection). Before-unlock cannot be tested by software: always 「依据文档」.

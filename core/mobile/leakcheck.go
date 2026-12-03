@@ -1,0 +1,214 @@
+package mobile
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuvenpayload"
+	"github.com/yujielab/cuven-vpn/core/leakcheck"
+)
+
+// LeakCheck is one run of 泄漏自检 (DESIGN19 PRIV-3) as the app drives it:
+//
+//  1. NewLeakCheck with the targets and the physical interface;
+//  2. Control, with the tunnel off: the positive controls;
+//  3. with the tunnel up, Test (one round), and for each transition StartTransition, the transition itself (the app
+//     reconnects under 始终开启, or the user switches Wi-Fi and cellular), then FinishTransition;
+//  4. Close.
+//
+// Every result is JSON for the screen only. The object keeps its readings in memory until Close; nothing is stored,
+// uploaded, logged or sent through the stats relay.
+type LeakCheck struct {
+	dialer leakcheck.Dialer
+	cfg    leakcheck.Config
+
+	mu         sync.Mutex
+	control    []leakcheck.Result
+	transition leakcheck.Transition
+	cancel     context.CancelFunc
+	done       chan [][]leakcheck.Result
+	closed     bool
+}
+
+// leakCheckConfig is NewLeakCheck's JSON. interfaceName and interfaceIndex name the physical interface (iOS binds
+// by index, the Linux lab by name); relay4/relay6 are the relay's TCP carrier "address:port"; relayKey is padded
+// standard base64 of 32 bytes; pin is 64 lowercase hex digits; resolver4/resolver6/gateway are the physical
+// network's DNS servers and router.
+type leakCheckConfig struct {
+	InterfaceName  string `json:"interfaceName"`
+	InterfaceIndex int    `json:"interfaceIndex"`
+	Relay4         string `json:"relay4"`
+	Relay6         string `json:"relay6"`
+	RelayKey       string `json:"relayKey"`
+	SNI            string `json:"sni"`
+	Pin            string `json:"pin"`
+	Resolver4      string `json:"resolver4"`
+	Resolver6      string `json:"resolver6"`
+	Gateway        string `json:"gateway"`
+	GatewayPort    uint16 `json:"gatewayPort"`
+	TimeoutMs      int    `json:"timeoutMs"`
+}
+
+var (
+	errLeakConfig = errors.New("invalid leak check configuration")
+	errLeakState  = errors.New("the leak check is not in that state")
+)
+
+// NewLeakCheck prepares a check from configJSON (see leakCheckConfig). It contacts nothing.
+func NewLeakCheck(configJSON string) (*LeakCheck, error) {
+	quiet()
+	var in leakCheckConfig
+	if len(configJSON) > 8<<10 || json.Unmarshal([]byte(configJSON), &in) != nil {
+		return nil, errLeakConfig
+	}
+	if in.InterfaceName == "" && in.InterfaceIndex <= 0 || in.TimeoutMs < 0 || in.TimeoutMs > 30_000 {
+		return nil, errLeakConfig
+	}
+	var cfg leakcheck.Config
+	parsePort := func(s string, out *netip.AddrPort) bool {
+		if s == "" {
+			return true
+		}
+		a, err := netip.ParseAddrPort(s)
+		*out = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+		return err == nil
+	}
+	parseAddr := func(s string, out *netip.Addr) bool {
+		if s == "" {
+			return true
+		}
+		a, err := netip.ParseAddr(s)
+		*out = a.Unmap()
+		return err == nil
+	}
+	if !parsePort(in.Relay4, &cfg.Relay4) || !parsePort(in.Relay6, &cfg.Relay6) ||
+		!parseAddr(in.Resolver4, &cfg.Resolver4) || !parseAddr(in.Resolver6, &cfg.Resolver6) || !parseAddr(in.Gateway, &cfg.Gateway) {
+		return nil, errLeakConfig
+	}
+	if cfg.Relay4.IsValid() && !cfg.Relay4.Addr().Is4() || cfg.Relay6.IsValid() && !cfg.Relay6.Addr().Is6() ||
+		cfg.Resolver4.IsValid() && !cfg.Resolver4.Is4() || cfg.Resolver6.IsValid() && !cfg.Resolver6.Is6() {
+		return nil, errLeakConfig
+	}
+	if cfg.Relay4.IsValid() || cfg.Relay6.IsValid() {
+		if !cuvenpayload.ValidKey(in.RelayKey) {
+			return nil, errLeakConfig
+		}
+		cfg.RelayKey, _ = base64.StdEncoding.DecodeString(in.RelayKey)
+	}
+	if in.SNI != "" && !cuvenpayload.ValidServerName(in.SNI) {
+		return nil, errLeakConfig
+	}
+	cfg.ServerName = in.SNI
+	if in.Pin != "" {
+		pin, err := hex.DecodeString(in.Pin)
+		if err != nil || len(pin) != 32 {
+			return nil, errLeakConfig
+		}
+		cfg.Pin = pin
+	}
+	cfg.GatewayPort = in.GatewayPort
+	cfg.Timeout = time.Duration(in.TimeoutMs) * time.Millisecond
+	if len(cfg.Probes()) == 0 {
+		return nil, errLeakConfig
+	}
+	return &LeakCheck{dialer: leakcheck.BoundDialer(in.InterfaceName, in.InterfaceIndex), cfg: cfg}, nil
+}
+
+// leakReport is the JSON every reading returns.
+type leakReport struct {
+	Phase        string              `json:"phase"` // "control", "test" or a transition
+	Results      []leakcheck.Result  `json:"results,omitempty"`
+	Verdicts     []leakcheck.Verdict `json:"verdicts,omitempty"`
+	BeforeUnlock leakcheck.Verdict   `json:"beforeUnlock"`
+}
+
+func (r leakReport) json() string {
+	r.BeforeUnlock = leakcheck.BeforeUnlock
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+// Control runs the positive controls: call it with the tunnel off. It returns the readings; a probe that is not
+// answered here is 「无法判断」 in every later verdict.
+func (c *LeakCheck) Control() string {
+	quiet()
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return leakReport{Phase: "control"}.json()
+	}
+	results := leakcheck.Round(context.Background(), c.dialer, c.cfg)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return leakReport{Phase: "control"}.json()
+	}
+	c.control = results
+	return leakReport{Phase: "control", Results: results}.json()
+}
+
+// Test runs one round with the tunnel up and returns the verdicts against the control.
+func (c *LeakCheck) Test() (string, error) {
+	quiet()
+	c.mu.Lock()
+	control := c.control
+	c.mu.Unlock()
+	if control == nil {
+		return "", errLeakState
+	}
+	round := leakcheck.Round(context.Background(), c.dialer, c.cfg)
+	return leakReport{Phase: "test", Results: round, Verdicts: leakcheck.Judge(control, round)}.json(), nil
+}
+
+// StartTransition starts probing every half second while the app drives the transition ("reconnect" or
+// "network_change"). It needs the control and no transition in progress.
+func (c *LeakCheck) StartTransition(kind string) error {
+	quiet()
+	t := leakcheck.Transition(kind)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !t.Valid() || c.control == nil || c.cancel != nil || c.closed {
+		return errLeakState
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	done := make(chan [][]leakcheck.Result, 1)
+	c.transition, c.cancel, c.done = t, cancel, done
+	go func() { done <- leakcheck.During(ctx, c.dialer, c.cfg, 500*time.Millisecond) }()
+	return nil
+}
+
+// FinishTransition stops the probing (call it once things have settled) and returns the transition's verdicts: a
+// probe answered in any round is a leak.
+func (c *LeakCheck) FinishTransition() (string, error) {
+	quiet()
+	c.mu.Lock()
+	cancel, done, t, control := c.cancel, c.done, c.transition, c.control
+	c.cancel, c.done = nil, nil
+	c.mu.Unlock()
+	if cancel == nil {
+		return "", errLeakState
+	}
+	cancel()
+	rounds := <-done
+	return leakReport{Phase: string(t), Verdicts: leakcheck.Judge(control, rounds...)}.json(), nil
+}
+
+// Close ends the check: a transition in progress stops, and the readings and the relay key are wiped.
+func (c *LeakCheck) Close() {
+	quiet()
+	c.mu.Lock()
+	cancel := c.cancel
+	c.cancel, c.done, c.control, c.closed = nil, nil, nil, true
+	clear(c.cfg.RelayKey)
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
