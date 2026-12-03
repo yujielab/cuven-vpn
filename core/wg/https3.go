@@ -275,8 +275,8 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		}
 		if _, err := stream.Write(appendTCPCapsule(envelope)); err != nil {
 			// A relay that answers before reading the capsule (busy, a
-			// conflict, or a wrong key that reached the decoy) stops the
-			// stream's send side: its response, read below, says which.
+			// conflict, or a wrong key that reached the decoy) may stop the
+			// stream's send side first: its response, read below, says which.
 			if se, ok := errors.AsType[*quic.StreamError](err); !ok || !se.Remote {
 				return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 			}
@@ -285,10 +285,9 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
-		if se, ok := errors.AsType[*quic.StreamError](err); ok && se.Remote && stopped {
-			// The relay stopped both directions without an answer.
-			return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w (%w)", ErrRelayRejected, err)
-		}
+		// Only an answer is a rejection: a stream the relay ends without one
+		// (a dying connection as much as a refusal) is a path failure, so
+		// the race keeps trying other endpoints.
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP response: %w", err)
 	}
 	if stopped && response.StatusCode == http.StatusOK {
