@@ -47,6 +47,7 @@ The proposal goes to the owner for approval before a new wave starts.
   - This is app's test of the A7d day numbering, and it is probably time-zone dependent on the runner.
   - The log is in the scratchpad: ios-fail.log.
   - On resume: route it to app first thing. Fix the test or the code without loosening it, then confirm on the next dev run.
+  - Also: on e149942, iOS instead failed `SpeedTestModelTests.testAFullTestRunsThePhasesInOrder`, and the DST test passed there. Both look timing- or clock-dependent on the runner. app must make both deterministic, e.g. VirtualClock and a fixed TimeZone/Calendar.
 - **FAILED during the pause: Core tests on 645c2e6, the advlab step: internal/advlab/probe TestRelayProbeParity.**
   - This is a semantic clash between hs's X0 probe parity test and edge's decoy, which merged after it.
   - The unlisted differences of the relay decoy against net/http.FileServer:
