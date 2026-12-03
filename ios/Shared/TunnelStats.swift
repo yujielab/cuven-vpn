@@ -94,6 +94,14 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// 追踪器拦截's report (`Shield.statsJSON`: counts and catalogue ids only); nil while the switch
     /// is off and from an extension that predates it.
     var privacy: PrivacyReport? = nil
+    /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
+    /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
+    var wakes: Wakes? = nil
+
+    struct Wakes: Codable, Equatable, Sendable {
+        let solomon: Int64
+        let redials: Int64
+    }
 
     /// The running connection's tunnel congestion control.
     struct TunnelCC: Codable, Equatable, Sendable {
@@ -448,6 +456,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var relayCover: Int64? = nil
     /// 隧道拥塞控制's engine mode for the session (`ExperimentalStart.tunnelCCMode`); 0 NewReno.
     var tunnelCC: Int64 = 0
+    /// Solomon wakes and their redials (`TunnelStatsSnapshot.wakes`).
+    var wakes: TunnelStatsSnapshot.Wakes? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -517,7 +527,8 @@ extension TunnelStatsSnapshot {
             carrierFallbacks: totals.carrierFallbacks,
             memory: memory,
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
-            privacy: privacy
+            privacy: privacy,
+            wakes: facts.wakes
         )
     }
 }

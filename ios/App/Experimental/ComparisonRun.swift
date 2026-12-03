@@ -42,6 +42,11 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     var tcpSwitches: Int64 = 0
     /// Relay-segment speed test results in Mbit/s (the newest `sampleLimit`).
     var relayMbps: [Double] = []
+    /// 唤醒后立即重连's runs only (nil otherwise, and absent from the record): wakes while the
+    /// connection ran Cuven Solomon with a usable path, and how many redialled, as far as the
+    /// statistics were read.
+    var solomonWakes: Int64?
+    var wakeRedials: Int64?
     /// On how many days a connection of this arm came up.
     var dayCount = 0
     /// An opaque token of the latest of those days (an HMAC of the day under a key kept on this
@@ -92,6 +97,9 @@ struct ComparisonRun: Equatable, Sendable {
     /// The other choices of the feature's picker (隧道拥塞控制), which a saved configuration must not
     /// turn on for arm A to be today's behaviour; empty for a switch.
     let alternatives: [String]
+    /// The run counts wakes and their redials (唤醒后立即重连, DESIGN19 REL-B).
+    var countsWakes: Bool { featureID == Self.wakeRedial }
+    static let wakeRedial = "wake-redial"
     /// The carrier the comparison counts on: "https3" for a feature that needs it (隧道拥塞控制,
     /// TCP 分段适配; DESIGN17 A7d), whose arms differ only there. A connection of such a run counts
     /// (its period, day and handshake) once a statistics reading shows it on that carrier, and only
@@ -112,6 +120,9 @@ struct ComparisonRun: Equatable, Sendable {
         var connectedAt: Date?
         /// The highest switch count the statistics showed for this connection.
         var switches: Int64 = 0
+        /// The highest Solomon wake and redial counts the statistics showed for this connection.
+        var wakes: Int64 = 0
+        var wakeRedials: Int64 = 0
         /// The day token of when it came up, until it counts (`carrierOnly`).
         var day: String?
         /// Its period, day and handshake were counted.
@@ -240,6 +251,14 @@ struct ComparisonRun: Equatable, Sendable {
         pending = current
     }
 
+    /// A statistics snapshot of the tracked connection: its Solomon wakes and their redials so far.
+    mutating func observe(wakes: Int64, redials: Int64) {
+        guard countsWakes, var current = pending, current.connectedAt != nil else { return }
+        current.wakes = max(current.wakes, wakes)
+        current.wakeRedials = max(current.wakeRedials, redials)
+        pending = current
+    }
+
     /// A statistics snapshot of the tracked connection: the carrier it runs on now (nil while no
     /// engine runs).
     mutating func observe(carrier: String?) {
@@ -292,6 +311,12 @@ struct ComparisonRun: Equatable, Sendable {
         // Up, but never seen on the carrier the run compares on: not part of the comparison.
         guard current.counted else { return }
         tallies[current.arm, default: ComparisonTally()].tcpSwitches += current.switches
+        if countsWakes {
+            var tally = tallies[current.arm, default: ComparisonTally()]
+            tally.solomonWakes = (tally.solomonWakes ?? 0) + current.wakes
+            tally.wakeRedials = (tally.wakeRedials ?? 0) + current.wakeRedials
+            tallies[current.arm] = tally
+        }
         if !requestedByApp { tallies[current.arm, default: ComparisonTally()].drops += 1 }
     }
 
@@ -329,7 +354,7 @@ struct ComparisonRun: Equatable, Sendable {
         let a = tally(.a), b = tally(.b)
         func ms(_ value: Int?) -> String { value.map { "\($0) ms" } ?? "—" }
         func mbps(_ value: Double?) -> String { value.map { String(format: "%.1f Mbit/s", $0) } ?? "—" }
-        return [
+        var rows = [
             Row(title: "轮次", a: "\(a.periods)", b: "\(b.periods)"),
             Row(title: "连接", a: "\(a.connections)", b: "\(b.connections)"),
             Row(title: "失败", a: "\(a.failures)", b: "\(b.failures)"),
@@ -339,6 +364,13 @@ struct ComparisonRun: Equatable, Sendable {
             Row(title: "中转测速中位数", a: mbps(a.medianRelayMbps), b: mbps(b.medianRelayMbps)),
             Row(title: "天数", a: "\(a.dayCount)", b: "\(b.dayCount)"),
         ]
+        if countsWakes {
+            rows += [
+                Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"),
+                Row(title: "唤醒后重连", a: "\(a.wakeRedials ?? 0)", b: "\(b.wakeRedials ?? 0)"),
+            ]
+        }
+        return rows
     }
 
     /// The table the owner copies: plain text, counts and durations only.
@@ -351,6 +383,9 @@ struct ComparisonRun: Equatable, Sendable {
         ]
         if carrierOnly == "https3" {
             lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
+        }
+        if countsWakes {
+            lines.append("唤醒只计入连接在 Cuven Solomon 上且有可用网络时的唤醒（智能模式切到 Hysteria 2 时不计）；只统计读到的部分")
         }
         lines.append("项目\tA 现状\tB 开启")
         lines += rows.map { "\($0.title)\t\($0.a)\t\($0.b)" }

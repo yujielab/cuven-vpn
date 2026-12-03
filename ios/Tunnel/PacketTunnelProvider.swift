@@ -116,9 +116,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.pathChanged(path, session: session)
             }
             guard session.ready, let engine = session.engine else { return }
-            let immediate = WakeCheck.applies(enabled: session.wakeRedialEnabled,
-                                              solomon: session.current.profile.transport == .cuvenWG,
-                                              pathAvailable: session.path?.available != false)
+            let solomon = session.current.profile.transport == .cuvenWG
+            let pathAvailable = session.path?.available != false
+            let immediate = WakeCheck.applies(enabled: session.wakeRedialEnabled, solomon: solomon,
+                                              pathAvailable: pathAvailable)
             self.worker.async {
                 // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only
                 // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.
@@ -131,7 +132,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let carrier = engine.stats()?.carrier
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
-                    if skip || WakeCheck.redials(idle: idle, verifies: verifies) {
+                    let redial = skip || WakeCheck.redials(idle: idle, verifies: verifies)
+                    // 对比测试 compares only the wakes the switch may act on, in both arms.
+                    if solomon && pathAvailable {
+                        session.statistics.solomonWakes += 1
+                        if redial { session.statistics.wakeRedials += 1 }
+                    }
+                    if redial {
                         self.connectionFailed(session, reason: .wake, immediate: skip)
                         return
                     }

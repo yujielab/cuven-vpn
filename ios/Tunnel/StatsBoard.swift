@@ -59,7 +59,8 @@ struct StatsSource {
             ipv6Tunneled: ipv6Tunneled,
             obfuscation: effectiveObfuscation.rawValue,
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
-            tunnelCC: tunnelCC
+            tunnelCC: tunnelCC,
+            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes, redials: statistics.wakeRedials)
         )
     }
 
