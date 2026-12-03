@@ -217,3 +217,14 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares; the
   release workflow builds with the same flags (`-buildvcs=false`), and a release-style build matched the reproducible
   one in a local check. The app and xcframework are not covered: their reproducibility is "not verified".
+
+## GC arm — DESIGN19 COST-B
+
+- Go API (NE): `mobile.SetGCArm(percent int64)` (0 off, the default; otherwise GOGC clamped to 200–400) and
+  `mobile.GCArmStats()` → "arm-GOGC applied-GOGC checks backoffs live-heap-bytes" for the device read-out (COST-A).
+  Package `core/internal/gctune`.
+- Behaviour: GOGC raised while the Go live heap is under 24 MiB; above it GOGC returns to 100 until the heap is under
+  18 MiB again; the engine's 32 MiB soft memory limit stays the backstop. The arm looks only after a collection
+  (finalizer sentinel), never on a timer, so an idle tunnel wakes nothing. Nothing stored.
+- Not listed yet: the app lists it in 实验性功能 only after a device reading shows live heap ≤ 24 MiB and the GC
+  share of CPU down (DESIGN19 §5). No claim before that.
