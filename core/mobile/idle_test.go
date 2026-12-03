@@ -12,8 +12,8 @@ type sleepyTunnel struct {
 	slept, woke int
 }
 
-func (t *sleepyTunnel) Sleep() { t.slept++ }
-func (t *sleepyTunnel) Wake()  { t.woke++ }
+func (t *sleepyTunnel) Sleep()     { t.slept++ }
+func (t *sleepyTunnel) Wake() bool { t.woke++; return false }
 
 // TestEngineSleepWake: Sleep and Wake reach a running WireGuard tunnel, and report false without one.
 func TestEngineSleepWake(t *testing.T) {

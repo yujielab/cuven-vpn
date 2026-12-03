@@ -3,7 +3,8 @@ package mobile
 // sleeper is implemented by *wg.Tunnel: local idle (DESIGN19 COST-5a).
 type sleeper interface {
 	Sleep()
-	Wake()
+	// Wake reports whether it replaced the carrier at once (a sleep longer than the idle timeout, REL-B).
+	Wake() bool
 }
 
 // Sleep tells the engine the system is going to sleep (NEPacketTunnelProvider.sleep): the WireGuard tunnel counts
@@ -22,7 +23,9 @@ func (e *Engine) Sleep() bool {
 	return false
 }
 
-// Wake ends Sleep (NEPacketTunnelProvider.wake). It reports whether the running transport takes part.
+// Wake ends Sleep (NEPacketTunnelProvider.wake). After a sleep longer than the carrier's idle timeout the tunnel
+// redials at once instead of probing the old carrier first (DESIGN19 REL-B). It reports whether the running
+// transport takes part.
 func (e *Engine) Wake() bool {
 	quiet()
 	live := e.current()
