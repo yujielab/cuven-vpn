@@ -1,6 +1,6 @@
 # DESIGN19 — Dominance plan (draft for the owner)
 
-Status: **draft, not approved**. Proposed file: `docs/roadmap/DESIGN19-dominance.md`. Written 2026-12-03 against HEAD 17b0422a (branch `claude/gifted-franklin-llf8cc`).
+Status: **draft; Q1, Q2, Q3 and Q6 answered by the owner (§6), the rest open**. Proposed file: `docs/roadmap/DESIGN19-dominance.md`. Written 2026-12-03 against HEAD 17b0422a (branch `claude/gifted-franklin-llf8cc`).
 
 Basis: the factual brief of Solomon today, six per-axis designs and their adversarial critiques. File and line citations are carried over from those reviews and were not re-checked for this draft. **No competitor has been measured.** Every figure about a rival, and every gain stated for a proposal, is an expectation until a DESIGN18 cell replaces it.
 
@@ -645,6 +645,18 @@ Rough total if everything in Phase C were built: about 60–70 ew. That will not
 ---
 
 ## 6. Open questions only the owner can decide
+
+**Answered by the owner on 2026-12-03 (binding):**
+- **Q1, start order: start now.** The Phase B items start in parallel with the rest of the integration. They do not wait for the final IPA. Each one still goes through READY, review and CI, and ships 实验性 and off, or as an operator option, like everything else. DESIGN18's W7 measurement still follows the final IPA.
+- **Q2, 0-RTT: 「不允许落后」.** We may not trail. DESIGN15's "No 0-RTT" is lifted for 标准 mode so we don't lose the warm-connect row to TUIC, and REL-1b is built.
+  - Safety gates still apply before it is listed: the formal model extended to early data, the replay cell (0 sessions created and 0 packets forwarded from the same and another address, before and after a relay restart), and the persona's browser emitting early data the same way.
+  - It stays out of 高安全 and 智能 (Q8's default holds).
+  - It ships 实验性 and off until its field A/B (D-31).
+  - README:673's promise is rewritten in the same change that lists it.
+- **Q3, Mirage on the primary address: allowed, operator opt-in.** I11's "separate endpoint only" is lifted for PROBE-1: domain (WebPKI) relays only, TCP first, off by default (D-20). PROBE-6 stays its measurement.
+- **Q6, installer default: recommend a domain and decoy, with a plain warning on bare IP.** This is FP-3. Bare IP stays fully supported, and the comparison table shows its loss on the SNI and default-probe rows.
+- Q4, Q5 and Q7–Q16 are still open.
+
 
 1. **Start order.** May the Phase B hygiene items (FP-3, PROBE-2, PROBE-A, PRIV-4) start before the final IPA ships, or does DESIGN18's "W7/W8 only after W0–W6" hold for them too?
 2. **0-RTT.** Do you lift DESIGN15's "No 0-RTT" (and README:673) for 标准 mode if a cell shows a measured warm-connect gap? Without that, REL-1b is not built and the loss to TUIC with 0-RTT is published.
