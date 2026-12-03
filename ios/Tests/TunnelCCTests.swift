@@ -200,9 +200,10 @@ final class TunnelCCTests: XCTestCase {
         recorder.now = { clock }
         var carrier: String? = "https3"
         var reads = 0
+        var unanswered = false
         recorder.statsRequest = {
             reads += 1
-            return Self.snapshot(carrier: carrier)
+            return unanswered ? nil : Self.snapshot(carrier: carrier)
         }
         let saved = try VPNProfile(host: "203.0.113.1")
         recorder.begin(bbr3, saved: saved)
@@ -222,6 +223,16 @@ final class TunnelCCTests: XCTestCase {
         recorder.relayStarted()
         recorder.observe(relayMbps: 60)
         try await waitUntil { recorder.run?.tally(.a).relayMbps == [60] }
+
+        // A stats request that times out (nil) leaves the carrier after the test unknown: dropped.
+        recorder.observe(Self.snapshot(carrier: "https3"))
+        unanswered = true
+        recorder.relayStarted()
+        recorder.observe(relayMbps: 70)
+        try await waitUntil { reads == 4 }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(recorder.run?.tally(.a).relayMbps, [60], "no fresh reading after the test")
+        unanswered = false
 
         // A saved choice of the same picker means arm A is not NewReno: the run pauses.
         recorder.ended(requestedByApp: true)
