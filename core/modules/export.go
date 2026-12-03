@@ -144,9 +144,9 @@ type SignedIndex struct {
 type ImportPackage struct {
 	Index SignedIndex
 	Data  []byte
-	// failed, when set, is why a transfer format could not rebuild the package (KTX: over the total, a delta
-	// against another base); id names its module when known. The package then falls back like one that fails
-	// verification, in its place in the order, and still counts for the head and floor checks.
+	// id names the module when a transfer format already knows it (KTX); failed, when set, is why that format
+	// could not rebuild the package (over the total, a delta against another base). A failed package falls back
+	// like one that fails verification, in its place in the order, and still counts for the head and floor checks.
 	id     string
 	failed error
 }
@@ -279,9 +279,12 @@ func importFallback(id string, err error) *liveModule {
 // versions, and returns err. The packages are parsed only to name their modules; nothing in them is used.
 func (r *Registry) refuseAll(live map[string]*liveModule, packages []ImportPackage, err error) error {
 	for _, p := range packages {
+		// A transfer format names the module (KTX); only a v1 package is parsed to find it.
 		id := p.id
-		if pkg, perr := ParsePackage(p.Data); perr == nil {
-			id = pkg.Manifest.ID
+		if id == "" {
+			if pkg, perr := ParsePackage(p.Data); perr == nil {
+				id = pkg.Manifest.ID
+			}
 		}
 		if _, known := definitions[id]; known {
 			live[id] = importFallback(id, err)
