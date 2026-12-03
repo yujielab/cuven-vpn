@@ -1,15 +1,18 @@
 package wg
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 func TestRotationSchedule(t *testing.T) {
@@ -135,7 +138,7 @@ func TestPerfRotate(t *testing.T) {
 // TestRotationThroughTheArbiter: a connection past its lifetime is rotated through the arbiter (recorded as
 // remedyRotate, causeRotation), and refused in a minute that already holds a hop or three takeovers.
 func TestRotationThroughTheArbiter(t *testing.T) {
-	env := perfStart(t, perfPath{carrier: CarrierHTTPS3, level: cover.Off})
+	env := perfStart(t, perfPath{carrier: CarrierHTTPS3, level: cover.Strong})
 	m := env.client.mgr
 	network := m.currentHint().Key()
 	setup := func() *supervisor {
@@ -190,6 +193,28 @@ func TestRotationThroughTheArbiter(t *testing.T) {
 		t.Fatal("a rotation during an upgrade's probation")
 	}
 
+	// A constrained path (Low Data Mode turns P6 off): waits.
+	s = setup()
+	unconstrained := m.currentHint()
+	constrained := unconstrained
+	constrained.Flags |= netpath.FlagConstrained
+	m.hint.Store(&constrained)
+	m.rotationDue(t.Context(), s)
+	m.hint.Store(&unconstrained)
+	if m.current.Load() != before || rotations(s) != 0 {
+		t.Fatal("a rotation on a constrained path")
+	}
+
+	// A failed connect: no rotation, and the next try backs off.
+	s = setup()
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	m.rotationDue(cancelled, s)
+	m.rotationDue(cancelled, s)
+	if m.current.Load() != before || rotations(s) != 0 || s.rot.failures != 2 {
+		t.Fatalf("failed rotations: %d failures recorded", s.rot.failures)
+	}
+
 	// No usable path (offline, every connection looks idle): waits, nothing dialled.
 	s = setup()
 	online := m.currentHint()
@@ -219,6 +244,65 @@ func TestRotationThroughTheArbiter(t *testing.T) {
 	link := perfConnect(t, env)
 	if r := perfRunBulk(t, link, perfBulk{warm: time.Second, measure: time.Second}); r["goodput_mbit"].(float64) <= 0 {
 		t.Fatal("no traffic after the rotation")
+	}
+}
+
+// TestRotationBackoff: failed rotations back off from rotationRetry, doubling, up to rotationMax.
+func TestRotationBackoff(t *testing.T) {
+	for n, want := range map[int]time.Duration{1: 30 * time.Second, 2: time.Minute, 3: 2 * time.Minute,
+		5: 8 * time.Minute, 7: 32 * time.Minute, 8: rotationMax, 100: rotationMax} {
+		if got := rotationBackoff(n); got != want {
+			t.Errorf("after %d failures: %v, want %v", n, got, want)
+		}
+	}
+}
+
+// TestRotationOnlyAtStrong: at 关闭 (no obfuscation) and below 强, rotation never schedules, even with the switch on.
+func TestRotationOnlyAtStrong(t *testing.T) {
+	for _, level := range []cover.Level{cover.Off, cover.Balanced} {
+		env := perfStart(t, perfPath{carrier: CarrierHTTPS3, level: level})
+		m := env.client.mgr
+		s := &supervisor{rot: rotationState{on: true}}
+		m.scheduleRotation(s, m.current.Load())
+		if s.rot.timer != nil {
+			stopTimer(&s.rot.timer)
+			t.Fatalf("a rotation was scheduled at level %v", level)
+		}
+	}
+}
+
+// TestRotationInTheSupervisor runs the hook lines with rotation on: the tunnel's own supervisor rotates once to the
+// same kind and the arbiter records it; with the switch off it never does.
+func TestRotationInTheSupervisor(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on=%v", on), func(t *testing.T) {
+			var recorded atomic.Int32
+			t.Cleanup(func() {
+				carrierRotation.Store(false)
+				rotationTest.Store(nil)
+			})
+			carrierRotation.Store(on)
+			rotationTest.Store(&rotationOverrides{lifetime: 300 * time.Millisecond, recorded: func() { recorded.Add(1) }})
+			env := perfStart(t, perfPath{carrier: CarrierHTTPS3, level: cover.Strong})
+			m := env.client.mgr
+			before := m.current.Load()
+			// The carrier change of the start is outside switchDwell for this test.
+			m.changedAt.Store(time.Now().Add(-2 * m.health.switchDwell).UnixNano())
+			deadline := time.Now().Add(3 * time.Second)
+			for recorded.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			after := m.current.Load()
+			if on {
+				if recorded.Load() < 1 || after == before || after.conn.kind() != CarrierHTTPS3 {
+					t.Fatalf("no rotation in the supervisor (recorded %d, same carrier %v)", recorded.Load(), after == before)
+				}
+				return
+			}
+			if recorded.Load() != 0 || after != before {
+				t.Fatal("a rotation with the switch off")
+			}
+		})
 	}
 }
 

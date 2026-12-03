@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"math"
 	"math/rand/v2"
 	"sync/atomic"
@@ -38,6 +39,24 @@ const (
 	rotationGrace = 2 * time.Minute
 )
 
+// rotationOverrides are the supervisor tests' settings: a lifetime, a grace and a callback after each recorded
+// rotation. An atomic pointer, since a tunnel's supervisor may still read it after the tunnel closed; nil in
+// production.
+type rotationOverrides struct {
+	lifetime time.Duration
+	grace    time.Duration
+	recorded func()
+}
+
+var rotationTest atomic.Pointer[rotationOverrides]
+
+func rotationGraceNow() time.Duration {
+	if o := rotationTest.Load(); o != nil {
+		return o.grace
+	}
+	return rotationGrace
+}
+
 // rotation is the supervisor's rotation state. Only the supervisor goroutine uses it.
 type rotation struct {
 	deadline time.Time // when the current connection's lifetime ends; zero: not scheduled
@@ -53,11 +72,15 @@ func drawLifetime(normal func() float64) time.Duration {
 
 // schedule starts the lifetime of a connection installed at now.
 func (r *rotation) schedule(now time.Time) {
-	normal := rand.NormFloat64
 	if r.rand != nil {
-		normal = r.rand
+		r.deadline = now.Add(drawLifetime(r.rand))
+		return
 	}
-	r.deadline = now.Add(drawLifetime(normal))
+	if o := rotationTest.Load(); o != nil {
+		r.deadline = now.Add(o.lifetime)
+		return
+	}
+	r.deadline = now.Add(drawLifetime(rand.NormFloat64))
 }
 
 // due reports whether the connection should be rotated at now, given when it last sent (lastSend).
@@ -69,7 +92,7 @@ func (r *rotation) due(now, lastSend time.Time) bool {
 		return true // an idle gap: rotate now
 	}
 	// Under load: only after the grace period, and at most once per rotationMinUnderLoad.
-	return now.Sub(r.deadline) >= rotationGrace && (r.last.IsZero() || now.Sub(r.last) >= rotationMinUnderLoad)
+	return now.Sub(r.deadline) >= rotationGraceNow() && (r.last.IsZero() || now.Sub(r.last) >= rotationMinUnderLoad)
 }
 
 var errRotationSkipped = errors.New("rotation skipped")
@@ -119,7 +142,8 @@ func (m *carrierManager) rotate(ctx context.Context) error {
 const (
 	// rotationPoll is how often a connection past its lifetime looks for an idle gap.
 	rotationPoll = time.Second
-	// rotationRetry is the wait after the arbiter refused a rotation or a connect failed.
+	// rotationRetry is the wait after the arbiter refused a rotation or while it must wait; after a failed connect
+	// the wait doubles per failure up to rotationMax (a network that blocks new handshakes sees no regular retries).
 	rotationRetry = 30 * time.Second
 )
 
@@ -131,6 +155,8 @@ type rotationState struct {
 	// carrier is the connection the deadline belongs to; a new current connection starts a new lifetime.
 	carrier *activeCarrier
 	timer   *time.Timer
+	// failures counts the failed connects since the last rotation.
+	failures int
 }
 
 func newRotationState() rotationState { return rotationState{on: carrierRotation.Load()} }
@@ -144,10 +170,11 @@ func (r *rotationState) arm(d time.Duration) {
 }
 
 // scheduleRotation starts a lifetime for each new current connection (an install for any reason: a rotation, a
-// reconnect, an upgrade, a TCP A/B).
+// reconnect, an upgrade, a TCP A/B). Rotation runs at 混淆强度 强 only (DESIGN14 P6: 强 first, never at 关闭; until
+// its gate passes, 强 alone).
 func (m *carrierManager) scheduleRotation(s *supervisor, ac *activeCarrier) {
 	r := &s.rot
-	if !r.on || ac == nil || ac == r.carrier {
+	if !r.on || m.obf == nil || m.obf.level != cover.Strong || ac == nil || ac == r.carrier {
 		return
 	}
 	r.carrier = ac
@@ -158,8 +185,8 @@ func (m *carrierManager) scheduleRotation(s *supervisor, ac *activeCarrier) {
 
 // rotationDue handles the rotation timer: once the lifetime is over and rotation.due holds, it asks the arbiter
 // (remedyRotate, causeRotation: the relay's takeover budget, never in a hop's minute), then rotates and records it.
-// It waits while no path is usable (offline every connection looks idle), while a TCP A/B or an upgrade's probation
-// runs, and while a change or remedy is within switchDwell, as the throttle remedies do. The rotation's connect is
+// It waits while no path is usable (offline every connection looks idle), on a constrained path (Low Data Mode turns
+// P6 off, REGISTRY §11.3), while a TCP A/B or an upgrade's probation runs, and while a change or remedy is within switchDwell, as the throttle remedies do. The rotation's connect is
 // cancelled by a network change (raceCancel, as a reconnect's is).
 func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
 	r := &s.rot
@@ -173,7 +200,7 @@ func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
 		return
 	}
 	t := &s.throttle
-	if !m.pathUsable() || t.trial != nil || s.healthyTimer != nil || m.sinceChange(now) < m.health.switchDwell ||
+	if !m.pathUsable() || m.currentHint().Constrained() || t.trial != nil || s.healthyTimer != nil || m.sinceChange(now) < m.health.switchDwell ||
 		now.Sub(t.remedyAt) < m.health.switchDwell || m.rotationBlocked(ac) != nil {
 		r.arm(rotationRetry)
 		return
@@ -189,9 +216,20 @@ func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
 	m.raceCancel.Store(nil)
 	cancel()
 	if err != nil {
-		r.arm(rotationRetry)
+		r.failures++
+		r.arm(rotationBackoff(r.failures))
 		return
 	}
+	r.failures = 0
 	r.last = time.Now()
 	s.arbiter.record(r.last, remedyRotate, causeRotation, network)
+	if o := rotationTest.Load(); o != nil && o.recorded != nil {
+		o.recorded()
+	}
+}
+
+// rotationBackoff is the wait after the n-th failed rotation in a row: rotationRetry doubled per failure, at most
+// rotationMax.
+func rotationBackoff(n int) time.Duration {
+	return min(rotationRetry<<min(n-1, 16), rotationMax)
 }

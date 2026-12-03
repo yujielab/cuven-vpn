@@ -52,7 +52,9 @@ in `core/wg` or by asking edge for one):** `carrierRotation.Store(on)`; applies 
 - Title: 「连接轮换（实验性）」
 - Footnote: 「隔一段时间（通常几分钟到几十分钟，优先在空闲时）换一条新的加密连接，避免一条连接持续数小时。每次轮换都重新完成
   完整的证书校验。只在实验室测过，对真实识别系统的效果未经验证；可能偶尔多一次握手的耗时。」
-- Default off; offered at 强 first. Never changes the carrier kind (高安全 unaffected). Off in Low Data Mode.
+- Default off. Runs at 混淆强度 强 only (the core ignores the switch at 关闭 and 平衡 until the gate passes) and waits
+  on a constrained path (Low Data Mode). Only the HTTPS/3 and TCP carriers rotate; never changes the carrier kind
+  (高安全 unaffected). A failed rotation backs off from 30 s, doubling, up to 45 min.
 
 ## D14-P5c — first-flight padding (TCP carrier)
 
