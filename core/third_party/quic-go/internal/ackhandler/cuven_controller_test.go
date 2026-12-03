@@ -675,3 +675,64 @@ func TestControllerHearsLostMTUProbe(t *testing.T) {
 		}
 	}
 }
+
+// appLimitedSpy records what OnAppLimited is told.
+type appLimitedSpy struct {
+	qcc.Controller
+	excludes bool
+	panics   bool
+	got      []int
+}
+
+func (s *appLimitedSpy) ExcludesBypass() bool { return s.excludes }
+func (s *appLimitedSpy) OnAppLimited(inFlight int) {
+	if s.panics {
+		panic("app-limited")
+	}
+	s.got = append(s.got, inFlight)
+}
+
+// OnAppLimited gets the bytes in flight the window admits against: without patch 15's bypass bytes for a
+// controller that excludes them, with them otherwise; a controller without AppLimitedAware is not called, and
+// nothing reaches a controller after a fallback.
+func TestOnAppLimitedBytesInFlight(t *testing.T) {
+	t0 := monotime.Now()
+	setup := func(c qcc.Controller) *sentPacketHandler {
+		r := newCCRun(false)
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		if err := r.h.SetCongestionControl(c, t0); err != nil {
+			t.Fatal(err)
+		}
+		r.h.SentPacket(t0, 1, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+		bypass := []Frame{{Frame: &wire.DatagramFrame{}, Handler: testBypassHandler{}}}
+		r.h.SentPacket(t0, 2, protocol.InvalidPacketNumber, nil, bypass, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
+		return r.h
+	}
+	for _, excludes := range []bool{true, false} {
+		spy := &appLimitedSpy{Controller: qcc.NewReno(), excludes: excludes}
+		h := setup(spy)
+		h.OnAppLimited()
+		want := 2200
+		if excludes {
+			want = 1200
+		}
+		if len(spy.got) != 1 || spy.got[0] != want {
+			t.Fatalf("excludes bypass %v: OnAppLimited got %v, want [%d]", excludes, spy.got, want)
+		}
+	}
+	// Not AppLimitedAware: nothing to call, nothing breaks.
+	setup(qcc.NewReno()).OnAppLimited()
+	// A panic falls back to NewReno; after it the controller hears nothing more.
+	spy := &appLimitedSpy{Controller: qcc.NewReno(), panics: true}
+	h := setup(spy)
+	h.OnAppLimited()
+	if !h.congestion.(*controllerSender).failed() {
+		t.Fatal("a panicking OnAppLimited did not fall back")
+	}
+	spy.panics = false
+	h.OnAppLimited()
+	if len(spy.got) != 0 {
+		t.Fatalf("a controller replaced by NewReno still heard %v", spy.got)
+	}
+}
