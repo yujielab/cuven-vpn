@@ -222,8 +222,13 @@ func (e *Engine) noteBBR3Fallback(tunnel any, network string, now time.Time) {
 	if !ok {
 		return
 	}
-	if st, ok := c.UplinkCC(); ok && st.Requested == wg.TunnelCCBBR3 && st.InEffect != wg.TunnelCCBBR3 &&
-		st.Err == nil && !st.BBR3Unavailable {
+	st, ok := c.UplinkCC()
+	if !ok || st.Requested != wg.TunnelCCBBR3 || st.BBR3Unavailable {
+		return
+	}
+	// Replaced after it ran (no error, NewReno in effect), or refused at install because it failed to start. The
+	// fork's passing refusals (too soon, handshake not confirmed) are not a verdict on BBRv3.
+	if (st.Err == nil && st.InEffect != wg.TunnelCCBBR3) || errors.Is(st.Err, quic.ErrCongestionControlStart) {
 		e.auto.bbr3FellBack(network, now)
 	}
 }
