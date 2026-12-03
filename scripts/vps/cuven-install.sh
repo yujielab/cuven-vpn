@@ -1255,7 +1255,15 @@ setup_tls() {
         remove_secret_file "$TLS_KEY"
         rm -f "$TLS_CERT"
         log "Creating a self-signed certificate; the QR codes carry its pin"
-        "$RELAY_BIN" -generate-cert -tls-cert "$TLS_CERT" -tls-key "$TLS_KEY" >/dev/null ||
+        # The certificate names the server's address (CN and subjectAltName), as an ordinary self-signed server's
+        # does: an empty subject without a SAN is rare in the wild and breaks RFC 5280 (DESIGN19 PROBE-2).
+        local names=()
+        if valid_ip "$HOST"; then
+            names=(-cert-ip "$HOST")
+        elif [[ -n $HOST ]]; then
+            names=(-cert-dns "$HOST")
+        fi
+        "$RELAY_BIN" -generate-cert -tls-cert "$TLS_CERT" -tls-key "$TLS_KEY" "${names[@]}" >/dev/null ||
             die "could not create the self-signed certificate"
     fi
     chown "$RELAY_USER:$RELAY_USER" "$TLS_KEY"
