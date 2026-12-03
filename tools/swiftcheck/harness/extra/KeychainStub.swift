@@ -12,6 +12,7 @@ enum KeychainCredential {
     static func removeItems(service: String, where shouldRemove: (String?) -> Bool) throws {}
     static func removeAll(service: String) throws {}
     static func accessGroupCandidates(defaultGroup: String, bundleIdentifier: String?) -> [String] { [] }
+    static func privateAccessGroup(service: String) throws -> String { "" }
 }
 enum CredentialError: LocalizedError {
     case missing

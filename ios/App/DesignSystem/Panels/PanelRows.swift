@@ -324,19 +324,22 @@ struct PanelLinkRow<Route: Hashable>: View {
     private let value: String?
     private let valueTone: PanelStrip.Tone?
     private let route: Route
+    private let changed: Bool
 
+    /// - Parameter changed: the pushed page holds an unsaved change (the dot sits on the value).
     init(_ title: String, description: String? = nil, value: String? = nil,
-         valueTone: PanelStrip.Tone? = nil, route: Route) {
+         valueTone: PanelStrip.Tone? = nil, route: Route, changed: Bool = false) {
         self.title = title
         self.description = description
         self.value = value
         self.valueTone = valueTone
         self.route = route
+        self.changed = changed
     }
 
     var body: some View {
         NavigationLink(value: route) {
-            PanelRow(PanelRowText(title: title, description: description)) {
+            PanelRow(PanelRowText(title: title, description: description), changed: changed) {
                 HStack(spacing: Space.xs) {
                     if let value {
                         Text(value)
