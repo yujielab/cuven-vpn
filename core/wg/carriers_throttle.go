@@ -13,9 +13,9 @@ import (
 //
 //  1. a new source port (QUIC migration to a fresh socket), only when a
 //     suspect window lost packets, tried at most once per carrier per
-//     health.verdictBase, and at most controllerMigrations times per carrier
-//     (netpath releases retired sockets; the bound keeps the controller's
-//     share of migrations what it was);
+//     health.verdictBase, and never into the last of the connection's
+//     netpath.MaxPaths sockets, which stays for a network change (once the
+//     connection hopped, D15-I8 实验性, retired sockets are released);
 //  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
 //     and stays only if it moved at least trialGain times QUIC's rate; a
 //     trial below assessMinPackets packets records no verdict.
@@ -51,8 +51,10 @@ const (
 	// trialGain is how much faster TCP must be to stay after an A/B.
 	trialGain = 1.5
 	// controllerMigrations bounds the controller's migrate calls on one
-	// carrier, counted with the supervisor's other ones (stage 11's bound,
-	// kept although netpath now releases retired sockets).
+	// carrier, counted with the supervisor's other ones: each may leave a
+	// socket open, and the last of netpath.MaxPaths stays for a network
+	// change or a stall (retired sockets are released only once the
+	// connection hopped, D15-I8 实验性).
 	controllerMigrations = netpath.MaxPaths - 2
 )
 
@@ -64,6 +66,12 @@ type assessment struct {
 	loss bool
 	// rate is the bytes per second on the wire, both directions.
 	rate float64
+	// The window's measurements, for ThrottleView (QUIC only; zero
+	// otherwise): loss ratios and counts per direction and the SRTT at its
+	// end.
+	upLoss, downLoss float64
+	upLost, downLost uint64
+	srtt             time.Duration
 }
 
 // throttleState is the controller's part of the supervisor.
@@ -168,7 +176,54 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 		after.srtt >= max(2*after.minRTT, after.minRTT+h.shapedDelay)
 	a.loss = upLoss || downLoss
 	a.suspect = a.loss || shaped
+	a.upLost, a.downLost, a.srtt = lost, missing, after.srtt
+	if sent > 0 {
+		a.upLoss = min(float64(lost)/float64(sent), 1) // quic-go's lost count can include earlier windows' packets.
+	}
+	if received+missing > 0 {
+		a.downLoss = float64(missing) / float64(received+missing)
+	}
 	return a
+}
+
+// WindowView is one closed throttle window as ThrottleView shows it.
+type WindowView struct {
+	// UpLoss and DownLoss are the loss ratios per direction (0–1); UpLost
+	// and DownLost the packets lost (upload) and missing (download).
+	UpLoss, DownLoss float64
+	UpLost, DownLost uint64
+	SRTT             time.Duration
+	// Suspect: the window was suspect; Loss: for its loss.
+	Suspect, Loss bool
+}
+
+// ThrottleView is a read-only copy of the throttle controller's latest
+// windows on the current QUIC carrier (DESIGN17 E5: the input of 自动).
+// Windows are newest first; Suspicion is the controller's own suspicion
+// over them. Trial and TCPBetter concern the current network: a TCP A/B is
+// running on it, a TCP better verdict is in force on it (decide reads either
+// as "policed"). Memory only, counters only.
+type ThrottleView struct {
+	Windows   []WindowView
+	Suspicion bool
+	Trial     bool
+	TCPBetter bool
+
+	trialNetwork string // The network of the A/B running when published.
+}
+
+// publishView makes the controller's current windows the ThrottleView. The
+// supervisor goroutine calls it; readers load it without a lock.
+func (m *carrierManager) publishView(t *throttleState) {
+	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count)}
+	if t.trial != nil {
+		v.trialNetwork = t.trial.network
+	}
+	for i, w := range t.windows[:t.count] {
+		v.Windows[i] = WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
+			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss}
+	}
+	m.throttleView.Store(v)
 }
 
 // armWindow starts a window on the first send after the previous window
@@ -181,6 +236,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 	}
 	if t.carrier != ac {
 		t.carrier, t.count = ac, 0
+		m.publishView(t)
 		m.shadow.forget()
 	}
 	t.base, t.windowAt = ac.conn.stats(), time.Now()
@@ -191,6 +247,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 func (m *carrierManager) resetWindows(s *supervisor) {
 	stopTimer(&s.throttle.windowTimer)
 	s.throttle.carrier, s.throttle.count = nil, 0
+	m.publishView(&s.throttle)
 	m.shadow.forget()
 	m.sendSeen.Store(false)
 }
@@ -212,6 +269,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	ac := m.current.Load()
 	if ac == nil || ac != t.carrier {
 		t.count = 0
+		m.publishView(t)
 		m.shadow.forget()
 		return
 	}
@@ -219,6 +277,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
+	m.publishView(t)
 	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion(), t.windows[0].suspect)
 	s.arbiter.judged(t.windows[0].suspect)
 	if t.suspicion() {
@@ -586,7 +645,13 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 		}
 		t.trial = &tcpTrial{carrier: tcpCarrier, network: network, base: tcpCarrier.conn.stats(), start: time.Now(), baseline: baseline}
 		t.trialTimer = time.NewTimer(m.health.trialWindow)
+		m.publishView(t)
 		return true
+	case remedyHopPort, remedyHopAddress:
+		// Not wired yet, on purpose: the plan offers a hop only when arbiterInput.hopPort or hopAddress is set,
+		// and remedy sets neither until the relay advertises hops (flags_hop.go, after WP-NEG) and
+		// netpath.QUICConn.Hop is wired here. Until then 端点跳跃 is off and today's order runs.
+		return false
 	}
 	return false
 }
@@ -624,6 +689,7 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	t.trialTimer = nil
 	trial := t.trial
 	t.trial = nil
+	m.publishView(t)
 	ac := m.current.Load()
 	if trial == nil || ac != trial.carrier {
 		m.shadow.drop() // no outcome

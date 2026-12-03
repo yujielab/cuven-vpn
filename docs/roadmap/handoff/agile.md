@@ -51,3 +51,22 @@ default, BBR the comparator.
 7. **Oracle (agile runs it):** BENCH7 goodput and probe delay; Jain fairness against one CUBIC flow ≥ bare WireGuard
    over UDP; an unresponsive inner flood trips the breaker; the throttle controller makes no more false TCP
    switches or migrations in the thr7-exp cells.
+
+### Patch 15 spec additions (after hs's first delivery and the lead's review, 2026-12-03)
+
+- **Separate bypass queue:** bypass DATAGRAMs have their own queue; a cwnd-blocked non-bypass datagram at the head
+  of the FIFO never holds them back.
+- **Stream and control frames first:** when cwnd allows a non-bypass packet and stream or control frames wait, it
+  goes before the next bypass packet; hard bound: no such frame waits longer than one PTO because of bypass traffic.
+- **Rate:** 1.0× delivery rate while the path shows queueing (srtt ≥ minRTT + max(minRTT/4, 20 ms)), 1.25× otherwise.
+- **Breaker:** also trips on queueing delay ≥ 250 ms for 3 consecutive intervals, and when acknowledgements stop
+  (no ACK for bypass packets for 3 intervals counts as 100 % loss). An interval with no bypass datagram sent or
+  waiting is clean; one in which bypass datagrams waited while no acknowledgement arrived is lossy (below).
+- **Path changes:** the delivery-rate estimate and the breaker's intervals restart on every path migration or hop.
+- **Stopped feedback (RFC 8084):** an interval in which bypass datagrams waited while no acknowledgement arrived
+  counts as lossy; an interval with no bypass datagram sent or waiting is clean.
+- **Eligibility (agile's rule, for the hook on `wg/carriers.go`):** an envelope may take the bypass only if it is a
+  `Data` envelope whose WireGuard message is transport data with content (type 4, longer than 32 bytes). WireGuard
+  keepalives (type 4, 32 bytes), handshake messages (types 1–3), Probe, Cover and every other kind stay under cwnd.
+  The mark is computed where the envelope is sealed and carried into `sendq` with it; the carrier calls
+  `SendDatagramBypass` only for marked envelopes, and only while the per-connection WP-CC flag is set.
