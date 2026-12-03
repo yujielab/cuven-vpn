@@ -31,7 +31,15 @@ lead sends each session a resume message and re-sends any review request that wa
 | Reviewer | Track and sha | Kind |
 |---|---|---|
 | R2 | agile 55df030: **REPORTED OK at the pause.** HopSecret is HKDF of the TLS key with label cuven/hop‖day, sent only to authorized sessions that asked for hop. Minors to relay: refuse unroutable prefixes (ULA, 2001:db8::/32, 64:ff9b::/96, 100::/64, 2002::/16); an -acme-domain test with cert/key; TestHopSecretIsTheTLSKey across midnight. Confirm claims flags_cc.go and flags_hop.go (+tests) for agile | done |
-| R4 | decide 508911e addendum: TunnelCC wiring, the 高安全 guard. Its 32160dc report: the range is clean, but a pre-existing v1-import amplification important was sent to decide | addendum |
+| R4 | decide 508911e: **REPORTED at the pause.** The range is clean; the only important is the pre-existing v1-import amplification, already sent to decide | done |
+
+decide merge plan:
+- Merge 508911e. The range is clean and the pre-existing DoS is a follow-up.
+- On the merge, fix edge's core/mobile/engine_ackthin_test.go:58: `engine.startCarrier(carrier, 1280, packetPolicy{}, nil, open)`. decide added the shaper as a 5th argument.
+- Relay R4's minors:
+  - the ccauto window feed isn't wired yet; it must key by currentHint().Network (fix the comment and handoff);
+  - autoOn is never cleared (optional).
+- Then tell app to revert cd694c5 and tell shape to update doc.go, since mode 1 now runs Provable.
 | R5 | app a5e10af: 放行 pairs to the extension, the dial-first row | light, plus full on the row |
 | lead, in this container (stopped) | tlab 30cbf0a: the 6 MiB bound against accepted cases, valueSpan | light. Re-run with wf-queue.js or send to a free reviewer |
 
