@@ -115,7 +115,7 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            func n(_ key: CodingKeys) throws -> Int64 { max(0, try c.decodeIfPresent(Int64.self, forKey: key) ?? 0) }
+            func n(_ key: CodingKeys) throws -> Int64 { PrivacyReport.clamp(try c.decodeIfPresent(Int64.self, forKey: key) ?? 0) }
             self.init(checked: try n(.checked), blocked: try n(.blocked), allowed: try n(.allowed),
                       unchecked: try n(.unchecked), observed: try n(.observed))
         }
@@ -146,10 +146,19 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
     var revision: Int64
 
     static let maxEncodedBytes = 32 << 10
+    /// The largest count kept (2^53): sums of clamped counts saturate there instead of overflowing.
+    static let maxCount: Int64 = 1 << 53
 
-    var blocked: Int64 { gates.values.reduce(0) { $0 + $1.blocked } }
-    var unchecked: Int64 { gates.values.reduce(0) { $0 + $1.unchecked } }
-    var observed: Int64 { gates.values.reduce(0) { $0 + $1.observed } }
+    static func clamp(_ value: Int64) -> Int64 { min(max(0, value), maxCount) }
+
+    /// The sum of counts, saturating at `maxCount`.
+    static func sum<S: Sequence>(_ values: S) -> Int64 where S.Element == Int64 {
+        values.reduce(0) { min($0 + clamp($1), maxCount) }
+    }
+
+    var blocked: Int64 { Self.sum(gates.values.map(\.blocked)) }
+    var unchecked: Int64 { Self.sum(gates.values.map(\.unchecked)) }
+    var observed: Int64 { Self.sum(gates.values.map(\.observed)) }
 
     private enum CodingKeys: String, CodingKey {
         case v, state, strict, version, gates, categories, byService, uncheckedECH, ownDNS, pauseSeconds, revision
@@ -162,16 +171,17 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
         strict = try c.decodeIfPresent(Bool.self, forKey: .strict) ?? false
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 0
         gates = try c.decodeIfPresent([String: Gate].self, forKey: .gates) ?? [:]
-        categories = try c.decodeIfPresent([String: Int64].self, forKey: .categories) ?? [:]
+        categories = (try c.decodeIfPresent([String: Int64].self, forKey: .categories) ?? [:]).mapValues(Self.clamp)
         // [[id, blocks]]; pairs that are not two non-negative numbers with a catalogue id are dropped.
         let pairs = try c.decodeIfPresent([[Int64]].self, forKey: .byService) ?? []
         byService = pairs.compactMap { pair in
             guard pair.count == 2, pair[0] > 0, pair[0] <= Int64(Int32.max), pair[1] >= 0 else { return nil }
-            return Service(id: Int(pair[0]), blocked: pair[1])
+            return Service(id: Int(pair[0]), blocked: Self.clamp(pair[1]))
         }
-        uncheckedECH = max(0, try c.decodeIfPresent(Int64.self, forKey: .uncheckedECH) ?? 0)
-        ownDNS = max(0, try c.decodeIfPresent(Int64.self, forKey: .ownDNS) ?? 0)
-        pauseSeconds = max(0, try c.decodeIfPresent(Int.self, forKey: .pauseSeconds) ?? 0)
+        uncheckedECH = Self.clamp(try c.decodeIfPresent(Int64.self, forKey: .uncheckedECH) ?? 0)
+        ownDNS = Self.clamp(try c.decodeIfPresent(Int64.self, forKey: .ownDNS) ?? 0)
+        pauseSeconds = min(max(0, try c.decodeIfPresent(Int.self, forKey: .pauseSeconds) ?? 0),
+                           PrivacyControl.maxPauseSeconds)
         revision = try c.decodeIfPresent(Int64.self, forKey: .revision) ?? 0
     }
 
@@ -186,6 +196,22 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
 /// minutes, newest first, provider message only.
 struct PrivacyRecentBlock: Decodable, Equatable, Sendable {
     static let maxEntries = 32
+    static let maxEncodedBytes = 4 << 10
+    /// The ring keeps 10 minutes.
+    static let maxAgeSeconds = 600
+
+    /// The ring as `recentJSON` returns it: nil above 4 KiB or when malformed; at most
+    /// `maxEntries`, ages clamped to 0…600 s, entries without a catalogue id dropped.
+    static func decode(_ data: Data) -> [PrivacyRecentBlock]? {
+        guard data.count <= maxEncodedBytes,
+              let entries = try? JSONDecoder().decode([PrivacyRecentBlock].self, from: data) else { return nil }
+        return entries.prefix(maxEntries).compactMap { entry in
+            guard entry.service >= 1, entry.service <= Int(Int32.max) else { return nil }
+            var entry = entry
+            entry.agoSeconds = min(max(0, entry.agoSeconds), maxAgeSeconds)
+            return entry
+        }
+    }
 
     var service: Int
     var gate: String

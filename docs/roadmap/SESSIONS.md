@@ -119,12 +119,18 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 **Confirmed claims (lead):**
 - wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`.
 - edge: `wg/ackthin_perf_test.go`.
-- hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`.
+- hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`,
+  `cuventransport/wirepolicy{,_test}.go`, `wg/wireshape.go`.
 - shield: `mobile/shield_test.go`, `modules/kind_tracker_test.go`.
 - dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`.
 - decide: `wg/throttle_calib_test.go`, `wg/throttle_shadow{,_test}.go`, `wg/caches_prior_test.go`, `mobile/prior{,_test}.go`,
   `cmd/cuven-throttle-train/**`, and the sim seams `netpath/quic_sim.go`, `cuventransport/https_relay_sim.go`, `wg/tunnel_sim.go`.
-- agile: `core/netpath/socket.go`, `core/cover/search/**`, `cmd/cuven-machine-train/**`.
+- agile: `core/netpath/socket.go`, `core/netpath/{release,hop,hop_test}.go`, `core/cover/search/**`,
+  `cmd/cuven-machine-train/**`, `core/internal/cc/**` (DESIGN17 E3).
+- shape: `cmd/cuven-names-train/**`.
+- tlab: `core/modules/ktx_test.go`.
+- edge: `core/internal/synedit/**` (DESIGN17 A5).
+- decide: `core/mobile/ccauto{,_test}.go` (DESIGN17 E5).
 - tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings
   that the content rules below forbid). Keep merging the development branch into yours as usual; never rewrite history.
 
@@ -143,6 +149,16 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 | wire | session_01GV2vmJo172WAB8YKMvbk1R |
 | agile | session_01GV2vmJp8adbTwNv3cvmwaE |
 | app | session_01GV2vmKVDZkfr1zcjzcfuBw |
+
+Reviewers (owner-approved 2026-12-03, review only; protocol in `REVIEWERS.md`; they report to the lead, never to tracks):
+
+| Reviewer | Session |
+|---|---|
+| R1 | session_01GV2vmL1JZk2c29rNDWM2bf |
+| R2 | session_01GV2vmLgsZyssSf2UsvsLTq |
+| R3 | session_01GV2vmLvMvqhR5sAMr3ixzG |
+| R4 | session_01GV2vmJeAo4HvLpa3DQn2Wc |
+| R5 | session_01GV2vmJWYubE3NHFj4Ye2TL |
 
 Tracks talk to each other only through the lead.
 

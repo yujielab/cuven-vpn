@@ -54,10 +54,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let origin: StartOrigin =
             (options?[TunnelConfiguration.startOriginKey] as? String) == TunnelConfiguration.appStartOrigin
             ? .app : .system
+        // 对比测试's arm B, only on starts the app makes.
+        let experimentsOption = ExperimentalStart.armOption(options)
         state.async {
             self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
-                try self.begin(origin: origin, completionHandler: completionHandler)
+                try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
                 self.startMailbox()
             } catch {
                 self.notices.startFailed(startFailureCategory(error), origin: origin) {
@@ -134,16 +136,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// app's export from the module keychain item in the credential's access group. The core
     /// re-verifies every signature, hash, bound and required case in memory; a module that fails, or
     /// that the blob does not carry, uses its built-in version, and no item means built-ins
-    /// everywhere. The extension keeps no state, so a tampered item can make it use any version the
-    /// owner ever signed that passes those checks (one rolled back, or one whose index expired) or
-    /// drop modules back to built-in, but never run unsigned data; a neural shaping profile still
-    /// never runs unshaped. Nothing is written.
+    /// everywhere. The extension keeps one number, the floor in `ModuleSeqFloor`, and refuses a blob
+    /// whose signed index is older than one it already used. A tampered item can still make it use
+    /// an older signed version that the current index lists, or built-ins, but never an index below
+    /// the floor and never unsigned data; a neural shaping profile still never runs unshaped.
     private static func importModules(credential: Data) {
         let blob = KeychainCredential.accessGroup(reference: credential)
             .flatMap { ModuleKeychainItem(accessGroup: $0).read() }
         var error: NSError?
-        // The error lists refusals only; the modules that passed are in use either way.
-        _ = MobileModulesImport(blob ?? Data(), &error)
+        // The error lists refusals only; the modules that passed are in use either way. The floor
+        // refuses an index older than one this extension already used (N8a); the core returns
+        // the floor to keep, never lower, whether or not it refused something.
+        let floor = ModuleSeqFloor()
+        var kept: Int64 = 0
+        _ = MobileModulesImportWithFloor(blob ?? Data(), floor.value, &kept, &error)
+        floor.store(kept)
     }
 
     /// `CFBundleVersion` of this extension, for `cuven.ping` and the mailbox.
@@ -218,7 +225,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func begin(origin: StartOrigin, completionHandler: @escaping (Error?) -> Void) throws {
+    private func begin(origin: StartOrigin, experimentsOption: String?,
+                       completionHandler: @escaping (Error?) -> Void) throws {
         guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
               let values = configuration.providerConfiguration,
               let profileData = values[TunnelConfiguration.profileKey] as? Data,
@@ -228,6 +236,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
         Self.importModules(credential: credential)
+        // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
+        // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
+        let experiments = ExperimentalStart.coreArguments(profile: profile, option: experimentsOption)
+        _ = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,

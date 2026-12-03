@@ -161,12 +161,12 @@ struct StoredDataView: View {
         }
         switch area {
         case .keychain:
-            parts.append("都只保存在本机、不同步，首次解锁后可读。卸载应用不会删除它们，请先用「删除配置和密钥」。")
+            parts.append("都只保存在本机、不同步，首次解锁后可读（对比测试的密钥仅在解锁时可读）。卸载应用不会删除它们，请先用「删除配置和密钥」。")
         case .defaults:
             parts.append("偏好设置文件会进入设备备份。")
             if report.systemDefaults > 0 { parts.append("另有 \(report.systemDefaults) 项是 iOS 写入的。") }
         case .files:
-            parts.append("模块文件完全保护，锁屏后不可读，也不进入设备备份。")
+            parts.append("模块文件和对比测试的统计完全保护，锁屏后不可读，也不进入设备备份。")
             if report.systemFiles > 0 {
                 parts.append("iOS 另保存了 \(report.systemFiles) 个文件：启动画面和应用切换器的快照、界面状态、缓存和临时文件。")
             }
