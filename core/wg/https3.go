@@ -121,6 +121,8 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// connID is UplinkCCStatus.Conn.
+	connID uint64
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -368,7 +370,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 
 	liveCtx, cancel := context.WithCancel(connection.Context())
 	carrier := &https3Carrier{
-		qc: p.qc, conn: connection, stream: stream,
+		qc: p.qc, conn: connection, stream: stream, connID: carrierConnSeq.Add(1),
 		writer:   newDatagramLimiter(stream, stream.StreamID()),
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),

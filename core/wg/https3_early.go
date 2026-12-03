@@ -191,9 +191,20 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 		_ = carrier.Close()
 		return nil, nil, errors.New("Cuven HTTPS/3: an early answer before the handshake")
 	}
-	if state := connection.ConnectionState(); !state.Used0RTT || !state.SupportsDatagrams.Remote {
+	state := connection.ConnectionState()
+	if !state.Used0RTT || !state.SupportsDatagrams.Remote {
 		_ = carrier.Close()
 		return nil, nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
+	}
+	// From here the session's envelopes are bound to the TLS session: the exporter-bound codec, as on the 1-RTT
+	// path (Codec.Upgrade); no envelope has been opened yet (the carrier only queues them).
+	session, err := cuventransport.NewHTTPS3CodecSession(p.opts.relayKey, cuventransport.TLSSessionFromQUIC(state), carrier.stream.StreamID())
+	if err == nil {
+		err = codec.Upgrade(session)
+	}
+	if err != nil {
+		_ = carrier.Close()
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
 	return carrier, codec, nil
 }

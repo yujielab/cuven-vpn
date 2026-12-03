@@ -53,6 +53,9 @@ func connectProbed(t *testing.T, opts https3Options) (carrier *https3Carrier, ea
 	}
 	carrier = conn.(*https3Carrier)
 	t.Cleanup(func() { carrier.Close() })
+	if early && carrier.conn.ConnectionState().Used0RTT && !codec.Upgraded() {
+		t.Fatal("an early session kept the early codec after the handshake")
+	}
 	acked := make(chan bool, 1)
 	go func() {
 		for {
@@ -146,10 +149,16 @@ func TestHTTPS3FastResumeOff(t *testing.T) {
 			setFastResume(t, tc.switchOn)
 			env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: tc.relayAccepts})
 			opts := fastResumeOptions(env, NewSessionCaches())
+			var lastConn uint64
 			for range 2 {
 				carrier, early, used := connectProbed(t, opts)
 				if early || used {
 					t.Fatalf("0-RTT: early %v, used %v", early, used)
+				}
+				if c := carrier.uplinkCCStatus().Conn; c == 0 || c == lastConn {
+					t.Fatalf("UplinkCCStatus.Conn %d after %d", c, lastConn)
+				} else {
+					lastConn = c
 				}
 				time.Sleep(50 * time.Millisecond) // the ticket
 				carrier.Close()
