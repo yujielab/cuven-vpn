@@ -206,6 +206,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -223,6 +224,8 @@ load_settings() {
         r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
+        quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
         case $key in
@@ -241,6 +244,8 @@ load_settings() {
         r2_host) S_R2_HOST=$value ;;
         pq_psk) S_PQ_PSK=$value ;;
         no_server_persona) S_NO_PERSONA=$value ;;
+        quic_cc) S_QUIC_CC=$value ;;
+        tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
