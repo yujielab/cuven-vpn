@@ -36,9 +36,11 @@ type Session struct {
 	// tunnel's client address for tunnels, the proxy server's address for proxies. A session whose requests arrive
 	// any other way (a client that silently went direct, say through NO_PROXY) is refused before any measurement.
 	Via netip.Addr
-	// RestartClient stops the client and starts a fresh one (no session state carried over), returning the time
-	// from launch to ready; nil for a row with no client (Direct).
-	RestartClient func() (time.Duration, error)
+	// RestartClient stops the client, calls beforeStart (when non-nil) once the old client is gone, and starts a
+	// fresh one (no session state carried over), returning the time from launch to ready; nil for a row with no
+	// client (Direct). The harness arms the bridge's first-packet timestamp in beforeStart, so the old client's
+	// last packets are not taken for the new one's first.
+	RestartClient func(beforeStart func()) (time.Duration, error)
 }
 
 // Direct is the path without any protocol: the driver connects to the origin across the bridge.

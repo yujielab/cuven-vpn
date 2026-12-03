@@ -202,6 +202,10 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 		// millisecond late, which at 100 Mbit/s releases several packets at once (measured: lag p99 > 1 ms).
 		runtime.LockOSThread()
 		_ = unix.Prctl(unix.PR_SET_TIMERSLACK, 1, 0, 0, 0)
+		// Real-time priority, so the tunnel processes sharing the CPUs cannot delay a delivery by a time slice.
+		if err := unix.SchedSetAttr(0, &unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_FIFO, Priority: 10}, 0); err != nil {
+			b.health.noRealtime.Store(true)
+		}
 		for q := range queue {
 			for {
 				wait := time.Until(q.at)
@@ -316,6 +320,14 @@ func tunFile(dev string) (*os.File, error) {
 // run above it measured the bridge, not the path, and is void.
 const MaxLagP99 = 500 * time.Microsecond
 
+// minLagPackets is the run size from which the p99 bound applies: in a run of a few packets (a connect) the p99 is
+// the worst single packet, typically the first after idle, when the pacing thread wakes from a channel receive.
+// MaxLag bounds every run.
+const (
+	minLagPackets = 1000
+	MaxLag        = 5 * time.Millisecond
+)
+
 // lagStep is the histogram's resolution; the last bucket holds everything from lagBuckets-1 steps up.
 const (
 	lagStep    = 25 * time.Microsecond
@@ -328,6 +340,8 @@ type health struct {
 	// oversize counts packets above the path MTU (dropped); filtered those a Filter dropped; maxUp and maxDown the
 	// largest packets seen.
 	oversize, filtered atomic.Uint64
+	// noRealtime is set when the pacing thread could not get SCHED_FIFO.
+	noRealtime atomic.Bool
 	maxUp, maxDown     atomic.Int64
 	buckets            [lagBuckets]atomic.Uint64 // bucket i: lag in [i, i+1) steps
 }
@@ -353,6 +367,8 @@ type Health struct {
 	Oversize, Filtered uint64
 	// MaxUp and MaxDown are the largest packets seen since the bridge started (not differenced by Since).
 	MaxUp, MaxDown int
+	// Realtime is false when a pacing thread ran without SCHED_FIFO.
+	Realtime bool
 	// Buckets is the delivery-lag histogram, lagStep wide each.
 	Buckets [lagBuckets]uint64
 }
@@ -362,6 +378,7 @@ func (b *Bridge) Health() Health {
 	var h Health
 	h.Overflow = b.health.overflow.Load()
 	h.Oversize, h.Filtered = b.health.oversize.Load(), b.health.filtered.Load()
+	h.Realtime = !b.health.noRealtime.Load()
 	h.MaxUp, h.MaxDown = int(b.health.maxUp.Load()), int(b.health.maxDown.Load())
 	for i := range h.Buckets {
 		h.Buckets[i] = b.health.buckets[i].Load()
@@ -372,7 +389,7 @@ func (b *Bridge) Health() Health {
 // Since is the counters accumulated after before.
 func (h Health) Since(before Health) Health {
 	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
-		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown}
+		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown, Realtime: h.Realtime}
 	for i := range d.Buckets {
 		d.Buckets[i] = h.Buckets[i] - before.Buckets[i]
 	}
@@ -410,8 +427,13 @@ func (h Health) Void() string {
 	if h.Overflow > 0 {
 		return fmt.Sprintf("bridge queue overflow (%d packets)", h.Overflow)
 	}
-	if p99 := h.LagQuantile(0.99); p99 > MaxLagP99 {
-		return fmt.Sprintf("bridge delivery lag p99 ≤ %v exceeds %v", p99, MaxLagP99)
+	if n := h.Packets(); n >= minLagPackets {
+		if p99 := h.LagQuantile(0.99); p99 > MaxLagP99 {
+			return fmt.Sprintf("bridge delivery lag p99 ≤ %v over %d packets exceeds %v", p99, n, MaxLagP99)
+		}
+	}
+	if m := h.MaxLag(); m > MaxLag {
+		return fmt.Sprintf("bridge delivery lag max ≤ %v exceeds %v", m, MaxLag)
 	}
 	return ""
 }

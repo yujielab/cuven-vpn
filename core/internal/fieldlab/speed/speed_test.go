@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 )
 
 func TestMain(m *testing.M) {
@@ -183,8 +185,8 @@ func TestSpeedTables(t *testing.T) {
 					r := ConnectCells(path, p, set)
 					k := [2]string{p.Name(), path.Name}
 					cold[k], launch[k], wire[k], warm[k] = r.Cold, r.Launch, r.Wire, r.Warm
-					t.Logf("connect %s / %s: cold %s (launch %s, wire %s) warm %s %v", p.Name(), path.Name, r.Cold.Summary.Fmt(1000, 0),
-						r.Launch.Summary.Fmt(1000, 0), r.Wire.Summary.Fmt(1000, 0), r.Warm.Summary.Fmt(1000, 0), r.Cold.Errs)
+					t.Logf("connect %s / %s: cold %s (launch %s, wire %s) warm %s; cold errors %v; warm errors %v", p.Name(), path.Name, r.Cold.Summary.Fmt(1000, 0),
+						r.Launch.Summary.Fmt(1000, 0), r.Wire.Summary.Fmt(1000, 0), r.Warm.Summary.Fmt(1000, 0), r.Cold.Errs, r.Warm.Errs)
 				}
 			}
 			paths := keep(ConnectPaths())
@@ -239,4 +241,64 @@ func TestBulkTables(t *testing.T) {
 		}
 	}
 	writeTable(t, out.String())
+}
+
+// TestBridgeHooks checks the Filter hook (a reset answers the client's SYN, so connect fails at once), Path.MTU
+// (an oversize packet is dropped and counted) and the source check (a direct session's requests come from the
+// client namespace, and a wrong Via is refused).
+func TestBridgeHooks(t *testing.T) {
+	requireLab(t)
+	b, err := StartBridge("h0", symmetric("hooks", 20*time.Millisecond, 20*mbit, 0, nil), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	stop, err := StartOrigin(b, "cubic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	s, _ := Direct{}.Start(b)
+	if err := CheckVia(b, s); err != nil {
+		t.Fatalf("direct session: %v", err)
+	}
+	wrong := s
+	wrong.Via = InnerClient
+	if err := CheckVia(b, wrong); err == nil {
+		t.Fatal("a wrong Via was accepted")
+	}
+	b.SetFilter(func(pkt []byte, up bool, now time.Time) (bool, bool) {
+		return up && len(pkt) > 33 && pkt[9] == 6 && int(pkt[22])<<8|int(pkt[23]) == OriginBase, true
+	})
+	start := time.Now()
+	_, err = Run(b, s, Job{Kind: "connect", Deadline: 5 * time.Second})
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("connect through a resetting filter: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("the reset took %v", d)
+	}
+	if h := b.Health(); h.Filtered == 0 {
+		t.Fatal("no packet counted as filtered")
+	}
+	b.SetFilter(nil)
+	if _, err := Run(b, s, Job{Kind: "connect", Deadline: 5 * time.Second}); err != nil {
+		t.Fatalf("connect after removing the filter: %v", err)
+	}
+	// A 1280-byte path MTU: the bulk download's 1500-byte packets are dropped and counted (a black hole).
+	b2, err := StartBridge("h1", Path{Name: "mtu", MTU: 1280, Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	stop2, err := StartOrigin(b2, "cubic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop2()
+	s2, _ := Direct{}.Start(b2)
+	_, _ = Run(b2, s2, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 5 * time.Second})
+	if h := b2.Health(); h.Oversize == 0 || h.MaxDown <= 1280 {
+		t.Fatalf("oversize %d, max down %d", h.Oversize, h.MaxDown)
+	}
 }
