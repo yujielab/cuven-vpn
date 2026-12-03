@@ -53,3 +53,47 @@ func TestIntegrationNegotiation(t *testing.T) {
 	}
 	itestOpenUntilEnd(t, client)
 }
+
+type itestFullShaper struct{}
+
+func (itestFullShaper) NewSession() cuventransport.SizePolicy { return itestFullPolicy{} }
+
+type itestFullPolicy struct{}
+
+func (itestFullPolicy) TargetSize(_ cuventransport.Direction, _ cuventransport.Kind, _, maxWire int) int {
+	return maxWire
+}
+
+// TestIntegrationDownstreamShaping: Config.DownstreamShaping asks for shp, which a relay grants only with a shaper
+// (-shape); a client that does not ask, or a relay without one, gets no shp, and the tunnel works every way.
+func TestIntegrationDownstreamShaping(t *testing.T) {
+	shp := cuventransport.NegSetOf(cuventransport.NegShp)
+	for _, test := range []struct {
+		name         string
+		shaper, asks bool
+		want         cuventransport.NegSet
+	}{
+		{"asking, relay with a shaper", true, true, shp},
+		{"not asking, relay with a shaper", true, false, 0},
+		{"asking, relay without a shaper", false, true, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.shaper {
+				cuventransport.SetRelayShaper(itestFullShaper{}, 0)
+				defer cuventransport.SetRelayShaper(nil, 0)
+			}
+			env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+			cfg := env.cfg
+			cfg.Carriers = []Carrier{CarrierHTTPS3}
+			cfg.DownstreamShaping = test.asks
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			client := itestOpen(t, ctx, cfg, itestHealth())
+			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+			if got := client.RelayGranted() & shp; got != test.want {
+				t.Fatalf("granted %v, want %v", got, test.want)
+			}
+			itestOpenUntilEnd(t, client)
+		})
+	}
+}

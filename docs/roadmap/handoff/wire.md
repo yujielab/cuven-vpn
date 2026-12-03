@@ -25,6 +25,17 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - `Tunnel.RelayGranted()` returns the positions the relay granted (`cuventransport.NegSet`, names via `String()`).
   Useful for a 诊断 row 「服务器支持」; items show 「未授予」 when a relay does not grant them.
 
+## 下行整形（实验性，需服务器支持） — WP-NEG client half of D12-U6
+
+- Go API: `wg.Config.DownstreamShaping bool` asks HTTPS relays for NEG bit `shp`. A relay started with `-shape`
+  grants it and sizes that session's downstream envelopes with the provable channel; a relay without it, or an old
+  relay, grants nothing and the tunnel works as before (TestIntegrationDownstreamShaping). Raw UDP profiles ignore it.
+- Switch: its own row on 设置 › 通用 › 实验性功能, 「下行整形」, off by default (ROADMAP16 §6: not part of
+  「报文与时序整形」). It takes effect at the next connect.
+- Copy (DESIGN12 §9): 「服务器开启后，下行封装按同样的方法加长。旧服务器不支持时显示“未授予”，流量照常。」
+- 诊断 row 「下行整形：已授予 / 未授予」 from `Tunnel.RelayGranted().Has(cuventransport.NegShp)`; hide the row while the
+  switch is off.
+
 ## 失联时获取新地址（实验性） — WP-BULLETIN
 
 - Go API: `bulletin.Watcher{Enabled, FailedFor, Interval, Base: bulletin.BaseURL(ModulesSourceDefault),
