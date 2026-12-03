@@ -223,6 +223,8 @@ enum StorageManifest {
                          detail: "是否在主服务器受阻时切换到备用服务器", holds: .setting),
         ConfigurationKey(name: "Exemptions", group: "例外网络",
                          detail: "开关和例外域名，供隧道扩展启动时读取", holds: .sites),
+        ConfigurationKey(name: "Trackers", group: "追踪器放行",
+                         detail: "你放行的追踪服务在追踪器列表中的编号和名称，供隧道扩展读取", holds: .setting),
         ConfigurationKey(name: "Notifications", group: "通知偏好",
                          detail: "供隧道扩展发送状态通知时读取", holds: .setting),
         ConfigurationKey(name: "MailboxKey", group: "统计中转密钥",

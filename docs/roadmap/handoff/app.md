@@ -116,3 +116,15 @@ a connection that came up and was never seen on HTTP/3 leaves the table. Days ar
 storage approval is needed. The report says 「只计入在 HTTP/3 通道上的连接」.
 - Lead: ROADMAP16 §4's table gains 「隧道拥塞控制」 (arms: NewReno vs one choice; HTTP/3 only; decides promotion),
   replacing DESIGN17's 「TCP 加速」 row, which the owner dropped with A1.
+
+## H-APP-4 Remembered 放行 pinned to the service name (shield review)
+
+`TrackerSettings.allowed` (providerConfiguration key `Trackers`, now in `StorageManifest`) keeps `{"id","name"}`
+pairs; bare ids from older settings decode as nameless entries, which let nothing through until
+`reconciled(names:)` records the current name. On every tracker-catalogue change (and on first read) the app
+reconciles: an entry whose id is gone or now names another service is dropped and the revision goes up, so that
+service blocks again. `PrivacyControl.allowed` sends only named entries' ids.
+- Needed for wiring: the app's name lookup for the catalogue in use (shield's Go accessor, "lands with
+  D13-MODULE" in handoff/shield.md). The provider, which reads `Trackers` at start, should hand the shield only
+  `allowedIDs` after the same reconcile against the core's catalogue, or the shield should refuse an id whose name
+  differs; until shield is wired, nothing writes the key.

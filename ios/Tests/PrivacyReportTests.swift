@@ -21,20 +21,58 @@ final class PrivacyReportTests: XCTestCase {
     private func card(_ report: PrivacyReport?, connected: Bool = true, enabled: Bool = true,
                       allowed: [Int] = [], session: Set<Int> = [], strict: Bool = false, alwaysOn: Bool = false,
                       dnsPath: String? = "core-doh", name: (Int) -> String? = { _ in nil }) -> PrivacyReportCard {
-        .make(report: report, connected: connected, enabled: enabled, settings: TrackerSettings(revision: 4, allowed: allowed),
+        .make(report: report, connected: connected, enabled: enabled, settings: TrackerSettings(revision: 4, allowed: allowed.map { .init(id: $0, name: "服务 \($0)") }),
               session: session, strict: strict, alwaysOn: alwaysOn, dnsPath: dnsPath, name: name)
     }
 
+    private typealias Allowed = TrackerSettings.Allowed
+
     func testSettingsCodec() throws {
-        let settings = TrackerSettings(revision: 3, allowed: [9, 3, 9, -1, 0])
-        XCTAssertEqual(settings.allowed, [3, 9])
+        let settings = TrackerSettings(revision: 3, allowed: [Allowed(id: 9, name: "B"), Allowed(id: 3, name: "A"),
+                                                              Allowed(id: 9, name: "C"), Allowed(id: -1, name: "X"),
+                                                              Allowed(id: 0, name: "Y")])
+        XCTAssertEqual(settings.allowed, [Allowed(id: 3, name: "A"), Allowed(id: 9, name: "B")])
+        XCTAssertEqual(settings.allowedIDs, [3, 9])
         XCTAssertEqual(TrackerSettings.decode(try XCTUnwrap(settings.encoded)), settings)
         XCTAssertNil(TrackerSettings.decode(Data(count: TrackerSettings.maxEncodedBytes + 1)))
-        XCTAssertEqual(TrackerSettings(allowed: Array(1...400)).allowed.count, TrackerSettings.maxAllowed)
+        let many = TrackerSettings(allowed: (1...400).map { Allowed(id: $0, name: String(repeating: "名", count: 40)) })
+        XCTAssertEqual(many.allowed.count, TrackerSettings.maxAllowed)
+        XCTAssertEqual(many.allowed[0].name.utf8.count, 63, "names are cut on a character within 64 bytes")
+        XCTAssertNotNil(many.encoded, "a full list still fits")
+    }
+
+    /// A remembered 放行 is pinned to the service's name: a catalogue update that gives its id to
+    /// another service, or drops the id, makes that service block again (fail closed).
+    func testAllowedFollowsTheServiceNotTheID() throws {
+        let settings = TrackerSettings(revision: 7, allowed: [Allowed(id: 3, name: "AppsFlyer"),
+                                                              Allowed(id: 9, name: "Adjust")])
+        let unchanged = settings.reconciled { [3: "AppsFlyer", 9: "Adjust", 12: "New"][$0] }
+        XCTAssertEqual(unchanged, settings, "same names: kept, revision unchanged")
+
+        let renamed = settings.reconciled { [3: "Branch", 9: "Adjust"][$0] }
+        XCTAssertEqual(renamed.allowed, [Allowed(id: 9, name: "Adjust")], "id 3 now names another service")
+        XCTAssertEqual(renamed.revision, 8, "the extension takes the shorter list")
+        XCTAssertEqual(PrivacyControl(settings: renamed).allowed, [9])
+
+        let withdrawn = settings.reconciled { [9: "Adjust"][$0] }
+        XCTAssertEqual(withdrawn.allowedIDs, [9], "an id the catalogue no longer has")
+    }
+
+    func testBareIDsMigrateByRecordingTheCurrentName() throws {
+        let stored = Data(#"{"revision":2,"allowed":[9,3,44]}"#.utf8)
+        let legacy = try XCTUnwrap(TrackerSettings.decode(stored))
+        XCTAssertEqual(legacy.allowed, [Allowed(id: 3, name: ""), Allowed(id: 9, name: ""), Allowed(id: 44, name: "")])
+        XCTAssertEqual(legacy.allowedIDs, [], "unmigrated entries let nothing through")
+        let migrated = legacy.reconciled { [3: "AppsFlyer", 9: "Adjust"][$0] }
+        XCTAssertEqual(migrated.allowed, [Allowed(id: 3, name: "AppsFlyer"), Allowed(id: 9, name: "Adjust")])
+        XCTAssertEqual(migrated.revision, 3)
+        XCTAssertEqual(TrackerSettings.decode(try XCTUnwrap(migrated.encoded)), migrated)
+        XCTAssertEqual(migrated.reconciled { [3: "Branch", 9: "Adjust"][$0] }.allowedIDs, [9],
+                       "after migration a rename drops the entry")
     }
 
     func testControlMatchesShield() throws {
-        let control = PrivacyControl(settings: TrackerSettings(revision: 5, allowed: [1]), pause: 3600, session: [2, 2],
+        let control = PrivacyControl(settings: TrackerSettings(revision: 5, allowed: [.init(id: 1, name: "A")]), pause: 3600, session: [2, 2],
                                      allowExperimental: true)
         XCTAssertEqual(control.pause, PrivacyControl.maxPauseSeconds)
         XCTAssertEqual(control.session, [2])

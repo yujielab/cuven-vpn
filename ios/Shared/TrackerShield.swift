@@ -22,23 +22,91 @@ extension TunnelConfiguration {
 }
 
 /// The user's remembered 放行 (the switch is `VPNProfile.trackerBlocking`).
+///
+/// Each entry keeps the service's name with its id. A tracker-core update may give an id to another
+/// service (the core keeps ids append-only only against the built-in catalogue), so whenever the
+/// catalogue changes `reconciled(names:)` drops every entry whose id is gone or now names another
+/// service: that service blocks again (fail closed). Settings saved as bare ids are migrated there by
+/// recording the current name; until then a nameless entry lets nothing through.
 struct TrackerSettings: Codable, Equatable, Sendable {
     static let maxAllowed = 256
-    static let maxEncodedBytes = 4096
+    /// The longest name kept, in UTF-8 bytes (catalogue names are short).
+    static let maxNameBytes = 64
+    static let maxEncodedBytes = 32 << 10
+
+    /// One remembered service: its catalogue id and the name it had when the user let it through.
+    struct Allowed: Codable, Equatable, Hashable, Sendable {
+        var id: Int
+        /// "" for an entry migrated from a bare id and not yet reconciled.
+        var name: String
+
+        init(id: Int, name: String) {
+            self.id = id
+            self.name = name
+        }
+
+        /// A bare id (settings saved before names were kept) or `{"id":…,"name":…}`.
+        init(from decoder: Decoder) throws {
+            if let id = try? decoder.singleValueContainer().decode(Int.self) {
+                self.init(id: id, name: "")
+                return
+            }
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(id: try container.decode(Int.self, forKey: .id), name: try container.decode(String.self, forKey: .name))
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, name }
+    }
 
     /// Higher wins at the extension; the app bumps it on every change.
     var revision: Int64
-    /// Services the user lets through (catalogue ids), remembered across connections. 高安全模式
-    /// ignores them.
-    var allowed: [Int]
+    /// Services the user lets through, remembered across connections. 高安全模式 ignores them.
+    var allowed: [Allowed]
 
-    init(revision: Int64 = 0, allowed: [Int] = []) {
+    init(revision: Int64 = 0, allowed: [Allowed] = []) {
         self.revision = revision
         self.allowed = Self.normalized(allowed)
     }
 
+    /// The ids that let a service through: only entries that carry a name.
+    var allowedIDs: [Int] { allowed.filter { !$0.name.isEmpty }.map(\.id) }
+
+    /// Positive ids, one entry per id (the first), names cut to `maxNameBytes`, sorted by id, at
+    /// most `maxAllowed`.
+    static func normalized(_ entries: [Allowed]) -> [Allowed] {
+        var seen = Set<Int>()
+        let kept = entries.compactMap { entry -> Allowed? in
+            guard entry.id > 0, seen.insert(entry.id).inserted else { return nil }
+            return Allowed(id: entry.id, name: clipped(entry.name))
+        }
+        return Array(kept.sorted { $0.id < $1.id }.prefix(maxAllowed))
+    }
+
     static func normalized(_ ids: [Int]) -> [Int] {
         Array(Set(ids.filter { $0 > 0 }).sorted().prefix(maxAllowed))
+    }
+
+    private static func clipped(_ name: String) -> String {
+        var result = ""
+        for character in name {
+            guard result.utf8.count + String(character).utf8.count <= maxNameBytes else { break }
+            result.append(character)
+        }
+        return result
+    }
+
+    /// The settings after the catalogue changed (or was first read): `names` gives a service's name
+    /// in the catalogue in use, nil for an id it does not have. An entry stays only if its id still
+    /// names the same service; a migrated entry takes the current name. The revision goes up when
+    /// anything changed, so the extension takes the new list.
+    func reconciled(names: (Int) -> String?) -> TrackerSettings {
+        let kept = allowed.compactMap { entry -> Allowed? in
+            guard let current = names(entry.id).map(Self.clipped), !current.isEmpty else { return nil }
+            if entry.name.isEmpty { return Allowed(id: entry.id, name: current) }
+            return entry.name == current ? entry : nil
+        }
+        guard kept != allowed else { return self }
+        return TrackerSettings(revision: revision + 1, allowed: kept)
     }
 
     var encoded: Data? {
@@ -76,7 +144,7 @@ struct PrivacyControl: Codable, Equatable, Sendable {
          allowExperimental: Bool = false) {
         rev = settings.revision
         self.pause = min(max(0, pause), Self.maxPauseSeconds)
-        allowed = settings.allowed
+        allowed = settings.allowedIDs
         self.session = TrackerSettings.normalized(session)
         self.clear = clear
         self.allowExperimental = allowExperimental
