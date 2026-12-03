@@ -724,7 +724,7 @@ func TestResolverDiscovery(t *testing.T) {
 		}()
 		res.Attach(engine)
 		var stats resolverStats
-		<-res.discoverDone // ended by discovery's own bound, not a wall clock here
+		waitDiscovery(t, res)
 		_ = json.Unmarshal([]byte(res.StatsJSON()), &stats)
 		if got := stats.DNSPath == "core-doh"; got != c.upgraded {
 			t.Errorf("plain %s: path %s", c.plain, stats.DNSPath)
@@ -904,7 +904,7 @@ func TestDiscoveryKeepsFallback(t *testing.T) {
 		}
 	}()
 	res.Attach(engine)
-	<-res.discoverDone // discovery's own bound (15 s) ends it; no wall clock here
+	waitDiscovery(t, res)
 	if !containsPath(res.StatsJSON(), "core-doh") {
 		t.Fatal("no upgrade")
 	}
@@ -1017,5 +1017,16 @@ func TestDoHClientsShareBudget(t *testing.T) {
 		if c.SharedBudget() != presets {
 			t.Fatalf("spread client %d has its own budget", i)
 		}
+	}
+}
+
+// waitDiscovery waits for discovery to finish; its own 15 s bound ends it, so the 60 s here only catches a discovery
+// that never started.
+func waitDiscovery(t *testing.T, res *Resolver) {
+	t.Helper()
+	select {
+	case <-res.discoverDone:
+	case <-time.After(60 * time.Second):
+		t.Fatal("discovery never finished")
 	}
 }

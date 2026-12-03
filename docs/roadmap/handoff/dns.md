@@ -97,25 +97,28 @@ are in MiB (1 MiB = 1024 KiB).
 
 | Part | Steady (typical) | Bounded peak | Measured |
 |---|---|---|---|
-| Resolver: jobs, the device queue (≤ 0.25 MiB) and the TCP terminator (≤ 0.25 MiB) | 0.15 MiB | 0.69 MiB | `TestResolverMemory`: 156 KiB with 64 queries in flight and 16 TCP connections. `TestResolverMemoryLargeAnswers`: 705 KiB with 64 KiB answers to 64 clients and nobody reading |
+| Resolver: jobs, the device queue (≤ 0.25 MiB) and the TCP terminator (≤ 0.25 MiB) | 0.15 MiB | 0.78 MiB | `TestResolverMemory`: 156 KiB with 64 queries in flight and 16 TCP connections. `TestResolverMemoryLargeAnswers`: 571–801 KiB over eight runs (live heap, noisy) with 64 KiB answers to 64 clients and nobody reading; the worst run is counted |
 | DoH answers in flight, one budget per resolver: a session ≤ half, the 分散解析 presets together ≤ half | in the session figure | 0.50 MiB | `TestSharedBudget`, `TestDoHClientsShareBudget` |
 | DoH session state, per provider | 0.09 MiB | 0.09 MiB | `TestSessionMemory`: 92 KiB with 64 exchanges in flight |
 | Client stack (idle) + one TCP connection per provider | 0.12 + 0.03 MiB | 0.12 + 0.03 MiB per provider | `TestClientMemory`: 119 KiB idle; ≤ 32 KiB per open connection |
-| **Resolver total, one provider** | **≈ 0.39 MiB** | **≈ 1.43 MiB** | |
-| **Resolver total, 分散解析 with three presets** (four providers) | **≈ 0.75 MiB** | **≈ 1.79 MiB** | |
+| **Resolver total, one provider** | **≈ 0.39 MiB** | **≈ 1.52 MiB** | |
+| **Resolver total, 分散解析 with three presets** (four providers) | **≈ 0.75 MiB** | **≈ 1.88 MiB** | |
 
-For the ledger: **resolver steady 0.39 MiB (0.75 MiB with 分散解析) / peak 1.43 MiB (1.79 MiB)**.
+For the ledger: **resolver steady 0.39 MiB (0.75 MiB with 分散解析) / peak 1.52 MiB (1.88 MiB)**.
 
 - The steady figure counts against `core/REGISTRY.md`'s 2.0 MiB DESIGN13 line, which is a steady line. With the shield's typical
   base (< 0.06 MiB) and the name slots and tables (≤ 0.06 MiB), the resolver fits there with room for C9.
 - The bounded peak counts against the 8.0 MiB peak line.
-- To be plain about it: DESIGN13's parts **summed at their bounds do not fit 2.0 MiB**. Resolver 1.43–1.79 + shield base
-  0.6 + C9 tables 0.3 + name slots 0.06 ≈ **2.4–2.75 MiB**. The parts fit inside 2.0 MiB only at typical load. The resolver's
+- To be plain about it: DESIGN13's parts **summed at their bounds do not fit 2.0 MiB**. Resolver 1.52–1.88 + shield base
+  0.6 + C9 tables 0.3 + name slots 0.06 ≈ **2.5–2.85 MiB**. The parts fit inside 2.0 MiB only at typical load. The resolver's
   bound is also above DESIGN13 §7.1's 1 MiB resolver row, because it covers 64 KiB answers with a stalled reader, which that
   row did not. Lowering `dohBudget` to 256 KiB would take 0.25 MiB off each peak figure. It stays at 512 KiB (lead's decision).
+- The DoH row counts the whole 0.50 MiB, which is conservative. The profile's provider can use at most half of it
+  (0.25 MiB, about four 64 KiB answers), and each 分散解析 preset at most a quarter (0.125 MiB). With fewer than three
+  presets, part of the budget can never be used. So halving `dohBudget` would also halve every provider's room.
 - The device check is LEDGER / D13-G4.
 
 ## 6. Not run here (device gates)
 
 G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver's lines are measured in Go only: see §5
-(steady 0.39 MiB, bounded peak 1.43 MiB; 0.75 / 1.79 MiB with 分散解析).
+(steady 0.39 MiB, bounded peak 1.52 MiB; 0.75 / 1.88 MiB with 分散解析).
