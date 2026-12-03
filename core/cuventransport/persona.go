@@ -43,9 +43,11 @@ import (
 const (
 	// personaAltSvcMaxAge is the reference's Alt-Svc max age (30 days).
 	personaAltSvcMaxAge = 30 * 24 * 60 * 60
-	// personaQUICIdleTimeout is the reference's QUIC max_idle_timeout. Cuven clients announce 30 s themselves
-	// (wg/tunnel.go quicIdle), so the negotiated value is unchanged with the default -idle-timeout (60 s); with an
-	// -idle-timeout below 30 s the negotiated value rises to 30 s.
+	// personaQUICIdleTimeout is the reference's QUIC max_idle_timeout. Clients since v0.2.0 announce 30 s themselves
+	// (wg/tunnel.go quicIdle), so for them the negotiated value is unchanged with the default -idle-timeout (60 s);
+	// with an -idle-timeout below 30 s it rises to 30 s. Older clients (the cuven tag's HTTPS/3 carrier) announce
+	// 60 s, so for them it halves to 30 s: an old-client change, safe because their keepalive (25 s) is shorter.
+	// TestPersonaOldClientsHoldTheTunnel (CUVEN_COMPAT=1) holds both clients' QUIC parameters idle for 45 s.
 	personaQUICIdleTimeout = 30 * time.Second
 )
 

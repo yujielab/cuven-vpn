@@ -3,11 +3,13 @@ package cuventransport
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"io"
 	"io/fs"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +22,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 )
 
@@ -413,5 +417,98 @@ func TestPersonaStaticClosesFiles(t *testing.T) {
 				t.Fatalf("%s %s left %d files open", method, target, n)
 			}
 		}
+	}
+}
+
+// TestRelayPaddingHeaderHTTP3: P5c on the HTTP/3 carrier's response, as on the TCP carrier's: Cuven-Relay-P of
+// varying length with FirstFlightPadding, none without (the default).
+func TestRelayPaddingHeaderHTTP3(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	for _, on := range []bool{false, true} {
+		f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{FirstFlightPadding: on})
+		lengths := map[int]bool{}
+		for range 6 {
+			client := newH3Client(t, f.mustDial(t))
+			authorization, err := HTTPS3Authorization(key, client.conn.ConnectionState().TLS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := client.http.OpenRequestStream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.SendRequestHeader(&http.Request{
+				Method: http.MethodConnect, Proto: ConnectUDPProtocol,
+				Header: http.Header{http3.CapsuleProtocolHeader: {ConnectUDPCapsuleValue}, "Authorization": {authorization}},
+				URL:    &url.URL{Scheme: "https", Host: "relay.test:443", Path: ConnectUDPPathForKey(key)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			response, err := stream.ReadResponse()
+			if err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("HTTP %v, %v", response, err)
+			}
+			value, present := response.Header[RelayPaddingHeader]
+			if present != on {
+				t.Fatalf("padding %v: header present %v", on, present)
+			}
+			if present {
+				lengths[len(value[0])] = true
+			}
+			stream.CancelRead(0)
+			client.conn.CloseWithError(0, "")
+		}
+		if on && len(lengths) < 2 {
+			t.Fatalf("padding lengths %v do not vary", lengths)
+		}
+	}
+}
+
+// TestPersonaOldClientsHoldTheTunnel is the compatibility gate of the persona's 30 s QUIC idle timeout: clients
+// released before it announce their own idle and keepalive (the cuven tag's HTTPS/3 carrier: 60 s and 25 s; v0.2.0
+// and later: 30 s and 10 s), and with each the tunnel survives 45 s without traffic after its first WireGuard frame. CUVEN_COMPAT=1 only (45 s).
+func TestPersonaOldClientsHoldTheTunnel(t *testing.T) {
+	if os.Getenv("CUVEN_COMPAT") != "1" {
+		t.Skip("CUVEN_COMPAT=1 runs the 45 s compatibility gate")
+	}
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	for name, config := range map[string]*quic.Config{
+		"cuven tag": {EnableDatagrams: true, MaxIdleTimeout: 60 * time.Second, KeepAlivePeriod: 25 * time.Second},
+		"v0.2.0":    {EnableDatagrams: true, MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &quic.Transport{Conn: socket}
+			t.Cleanup(func() { transport.Close(); socket.Close() })
+			conn, err := transport.Dial(t.Context(), f.addr, f.cert.client(http3.NextProtoH3), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseWithError(0, "")
+			client := newH3Client(t, conn)
+			stream, codec := authorize(t, client, key)
+			exchangeProbe(t, stream, codec)
+			// The first WireGuard frame, which every client sends at once (the session waits 5 s for it). After it
+			// the WireGuard session's idle limit (60 s by default) is longer than the 45 s here: only QUIC's
+			// keepalives hold the connection.
+			data, err := codec.Seal(ClientToServer, Data, wireGuardData(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := SendConnectUDP(stream, data); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-conn.Context().Done():
+				t.Fatalf("the tunnel closed while idle: %v", context.Cause(conn.Context()))
+			case <-time.After(45 * time.Second):
+			}
+			exchangeProbe(t, stream, codec)
+		})
 	}
 }

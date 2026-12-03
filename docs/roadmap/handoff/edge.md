@@ -68,7 +68,11 @@ the clean, 60 ms/50 Mbit, asymmetric and 1 % loss cells, within run-to-run noise
 
 ## Relay operator flags (for WP-OPS, the installer)
 
-- `-server-persona` (default on; `=false` restores the old stack values).
+- `-server-persona` (default on; `=false` restores the old stack values). Old-client change, for the lead to
+  record: the relay's QUIC idle timeout becomes 30 s, so clients older than v0.2.0 (which announce 60 s) negotiate
+  30 s instead of 60 s. Their keepalive is 25 s; the gate `TestPersonaOldClientsHoldTheTunnel` (CUVEN_COMPAT=1,
+  both released clients' QUIC parameters against the new relay, 45 s idle after the first WireGuard frame) passes.
+  Run with the parameters, not the old binaries.
 - `-mirage off|compat|strict` (default off). Offer strict only after compat's log line
   「Mirage: N of M relay keys seen with a device token since start」 shows N = M, and say: 「严格模式下，不支持此功能的旧版
   App 无法通过 TCP 连接，但仍可用注册码注册新设备。」 QUIC is not covered until quic-go patch 10.
