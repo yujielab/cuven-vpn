@@ -66,6 +66,12 @@ type assessment struct {
 	loss bool
 	// rate is the bytes per second on the wire, both directions.
 	rate float64
+	// The window's measurements, for ThrottleView (QUIC only; zero
+	// otherwise): loss ratios and counts per direction and the SRTT at its
+	// end.
+	upLoss, downLoss float64
+	upLost, downLost uint64
+	srtt             time.Duration
 }
 
 // throttleState is the controller's part of the supervisor.
@@ -170,7 +176,45 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 		after.srtt >= max(2*after.minRTT, after.minRTT+h.shapedDelay)
 	a.loss = upLoss || downLoss
 	a.suspect = a.loss || shaped
+	a.upLost, a.downLost, a.srtt = lost, missing, after.srtt
+	if sent > 0 {
+		a.upLoss = float64(lost) / float64(sent)
+	}
+	if received+missing > 0 {
+		a.downLoss = float64(missing) / float64(received+missing)
+	}
 	return a
+}
+
+// WindowView is one closed throttle window as ThrottleView shows it.
+type WindowView struct {
+	// UpLoss and DownLoss are the loss ratios per direction; UpLost and
+	// DownLost the packets lost (upload) and missing (download).
+	UpLoss, DownLoss float64
+	UpLost, DownLost uint64
+	SRTT             time.Duration
+	// Suspect: the window was suspect; Loss: for its loss.
+	Suspect, Loss bool
+}
+
+// ThrottleView is a read-only copy of the throttle controller's latest
+// windows on the current QUIC carrier (DESIGN17 E5: the input of 自动).
+// Windows are newest first; Suspicion is the controller's own suspicion
+// over them. Memory only, counters only.
+type ThrottleView struct {
+	Windows   []WindowView
+	Suspicion bool
+}
+
+// publishView makes the controller's current windows the ThrottleView. The
+// supervisor goroutine calls it; readers load it without a lock.
+func (m *carrierManager) publishView(t *throttleState) {
+	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count)}
+	for i, w := range t.windows[:t.count] {
+		v.Windows[i] = WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
+			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss}
+	}
+	m.throttleView.Store(v)
 }
 
 // armWindow starts a window on the first send after the previous window
@@ -183,6 +227,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 	}
 	if t.carrier != ac {
 		t.carrier, t.count = ac, 0
+		m.publishView(t)
 		m.shadow.forget()
 	}
 	t.base, t.windowAt = ac.conn.stats(), time.Now()
@@ -193,6 +238,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 func (m *carrierManager) resetWindows(s *supervisor) {
 	stopTimer(&s.throttle.windowTimer)
 	s.throttle.carrier, s.throttle.count = nil, 0
+	m.publishView(&s.throttle)
 	m.shadow.forget()
 	m.sendSeen.Store(false)
 }
@@ -213,6 +259,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	ac := m.current.Load()
 	if ac == nil || ac != t.carrier {
 		t.count = 0
+		m.publishView(t)
 		m.shadow.forget()
 		return
 	}
@@ -220,6 +267,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
+	m.publishView(t)
 	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion())
 	s.arbiter.judged(t.windows[0].suspect)
 	if t.suspicion() {

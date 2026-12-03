@@ -115,3 +115,32 @@ func TestArbiterBudgets(t *testing.T) {
 		t.Fatal("ring overflow")
 	}
 }
+
+// TestThrottleViewPublishesWindows: the read-only view (DESIGN17 E5) shows each closed window's loss per direction,
+// lost counts and SRTT, and the controller's suspicion, without touching the supervisor's state.
+func TestThrottleViewPublishesWindows(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	quic := clean(10_000)
+	quic.received, quic.missing = 97, 3
+	drivePath(t, m, byKind(quic, clean(30_000)))
+	var v ThrottleView
+	waitFor(t, 15*time.Second, "a suspicion in the view", func() bool {
+		if p := m.throttleView.Load(); p != nil {
+			v = *p
+		}
+		return v.Suspicion
+	})
+	if len(v.Windows) < suspectWindows {
+		t.Fatalf("view %+v", v)
+	}
+	w := v.Windows[0]
+	if !w.Suspect || !w.Loss || w.DownLost == 0 || w.DownLoss < 0.02 || w.UpLoss != 0 {
+		t.Fatalf("window %+v", w)
+	}
+	var none Tunnel
+	if got := none.ThrottleView(); len(got.Windows) != 0 || got.Suspicion {
+		t.Fatalf("empty tunnel view %+v", got)
+	}
+}

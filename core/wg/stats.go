@@ -79,3 +79,18 @@ func (t *Tunnel) DataReport() DataReport {
 	r.OverTodayUp, r.OverTodayDown = l.OverToday(cover.Upstream), l.OverToday(cover.Downstream)
 	return r
 }
+
+// ThrottleView returns a copy of the throttle controller's latest windows on
+// the current QUIC carrier, newest first (DESIGN17 E5, the input of 自动):
+// empty without a QUIC carrier or before the first window closes. It never
+// blocks.
+func (t *Tunnel) ThrottleView() ThrottleView {
+	if t == nil || t.mgr == nil {
+		return ThrottleView{}
+	}
+	v := t.mgr.throttleView.Load()
+	if v == nil {
+		return ThrottleView{}
+	}
+	return ThrottleView{Windows: append([]WindowView(nil), v.Windows...), Suspicion: v.Suspicion}
+}
