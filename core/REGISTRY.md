@@ -52,7 +52,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 11 | `shp` | D12-U6 relay downstream size shaping | N10 | reserved |
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
-| 14–63 | — | — | — | free |
+| 14 | `bb3` | D17-E4 downlink BBRv3 for this session (relay grants it only once `bbr3.GatePassed`) | WP-CC | reserved |
+| 15–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them:
@@ -132,7 +133,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 16 | server TLS driver for cuventls | X1 | reserved |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
 | 18 | stream-window hook (`AllowStreamWindowIncrease`; stage 11, numbered 7 before W0) | — | landed |
-| 19–99 | — | — | free |
+| 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | reserved |
+| 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | reserved |
+| 21–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -173,8 +176,8 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | X4 | reserved |
-| `cuven/flight` | HMAC label varying D15-I2a's flight per relay | WP-OPEN | reserved |
-| `cuven/hop` | HKDF info of D15-I8's daily hop secret | WP-HOP | reserved |
+| `cuven/flight` | HMAC label varying D15-I2a's flight per relay (key pin ‖ host) | `wg/opening_morph.go` | landed |
+| `cuven/hop` | HKDF info prefix of D15-I8's daily hop secret (+ UTC `YYYYMMDD`) | `netpath/hop.go` | landed |
 | `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | `bulletin/bulletin.go` | landed |
 | `cuven/bulletin-name` | HMAC label of a bulletin's object name | `bulletin/bulletin.go` | landed |
 | `cuven/bulletin-sig/v1` | signature context of bulletins (Ed25519), key id = SHA-256 of the public key, first 8 bytes | `bulletin/bulletin.go` | landed |
@@ -183,7 +186,7 @@ carriers: raw UDP has no exporter.
 | `cuven/pq-psk/proof` | HKDF info of D15-I12b's proof key (from the device/server DH, salted with the EKM) | `pqpsk/pqpsk.go` | landed |
 | `cuven/pq-path` | HMAC label of D15-I12b's rotation route path | `cuventransport/routes_pq.go` | landed |
 | `EXPORTER-Cuven-PQ-PSK` | TLS exporter binding a D15-I12b request to its connection | `pqpsk/pqpsk.go` | landed |
-| `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | D13-REPORT | reserved |
+| `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | `resolver/probe.go` | landed |
 | `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | reserved |
 
 ## 7. Modules (constants: `modules/definitions.go`, `slots`)
@@ -262,7 +265,7 @@ shows a row for something that does not exist.
 | 12 | `mirage` | Mirage | X4 | reserved |
 | 13 | `pq-forward-secrecy` | 后量子前向安全 | WP-PQ | reserved |
 | 14 | `chain-mode` | 链路模式 | WP-CHAIN | reserved |
-| 15 | `tunnel-cc` | 隧道拥塞控制 | WP-CC | reserved |
+| 15 | `tunnel-cc` | 隧道拥塞控制 (NewReno · 断路器 · BBRv3 · 自动; D17-E7) | WP-CC | reserved |
 
 ## 10. Engine slots (`mobile/engine.go`, ROADMAP16 decision 7; N8)
 
@@ -270,10 +273,10 @@ Fixed by the W0 SEAM commit; every slot exists, empty slots pass every packet (T
 TestInboundSlotOrder).
 
 - **Device → tunnel** (`writeFrom`): shield `Intercept` → packet policy (drops the resolver's addresses, DESIGN13 I7)
-  → shield `Outbound` → connection tracking (`recordOutbound`) → flow detector (`flows.outbound`) → ACK thinning (X8)
+  → shield `Outbound` → `synedit` (D17-A5, reserved) → connection tracking (`recordOutbound`) → flow detector (`flows.outbound`) → ACK thinning (X8)
   → `tunnel.WritePacket`. The core's own client stack (`writeCore`) skips `Intercept` and `Outbound`.
-- **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → flow
-  detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
+- **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → `synedit`
+  (D17-A5, reserved) → flow detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
 - Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
   the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
 
@@ -295,10 +298,13 @@ against its allotment. Memory in MiB only.
 | total steady | 4.0 | — | — |
 | peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
+| W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 
 Ceilings: `phys_footprint` p99 ≤ 40 MiB; live Go heap ≤ 24 MiB (the core's soft limit is 32 MiB). Rules: no P6
 rotation while the capsule fallback is active; utls or cuventls and x/net or h2lite are never both instantiated for
-one connection; hop sockets keep default socket buffers until measured. B0: not measured yet (needs a device).
+one connection; hop sockets keep default socket buffers until measured. B0: not measured yet (needs a device); since W1
+it is read on the device in 诊断 › 扩展资源 (footprint, ledger peak, headroom to the system limit, live Go heap), whose
+拷贝 text the owner sends back.
 
 ### 11.2 CPU (µs per packet at 平衡, against BENCH7's 36 µs)
 
@@ -312,6 +318,7 @@ one connection; hop sockets keep default socket buffers until measured. B0: not 
 | reserve | 0.1 | — | — |
 | total | 1.8 | — | 5 % of 36 µs |
 | W0 contracts | 0 | ≤ 0.003 | empty slots and `quiet()`: BenchmarkEngineWriteBatch/ReadBatch within one standard deviation of 9827cba |
+| W1 floor | 0 | 0 | the interim floor costs what the v1 network did (2.1–2.5 µs per upstream envelope, 0 allocs, BenchmarkNeuralTargetSize), only under the opt-in EXP switch; replaced by U1 in W3 |
 
 ### 11.3 Data (per direction; `cover/budget.go`, WP-CMR)
 

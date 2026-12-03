@@ -47,6 +47,36 @@
 // strictly: unknown fields, trailing data, a file the module does not define or a missing one are refused. bounds
 // is the BoundsVersion it was built for; a larger one needs a newer app.
 //
+// # BoundsVersion 2 (N8a)
+//
+// BoundsVersion is per module: each kind file declares the highest version it accepts (definition.bounds), and the
+// index entry's minCore follows the package's bounds (MinCoreFor: 2 from bounds 2), so an older app is never offered
+// a package it would refuse. Bounds 2 adds, per module:
+//
+//   - per-bounds payload formats (definition.filesV2): a bounds-2 shaper package carries channel.cvch, the provable
+//     channel's tables (core/shaping/channel; structural check = the safety proof, re-run on the device as the proof
+//     "post-processing of the default draw"), instead of the v1 network's model.json; apps before minCore 2 keep
+//     the v1 package;
+//   - optional payload files (definition.optional): the throttle module's rule.json ({"minLost": 5–50}, TR1) and
+//     plan.json (the D12-U8 remedy table: {"v":1,"cells":[{"class","gain","order":["port","hop","tcp"],
+//     "returnSeconds"}]}; at most one cell per class and gain level, each remedy at most once, no remedy at all for
+//     the clean class, return delays 0 or within the verdict life and maximum);
+//   - case sites (Case.Site, ROADMAP16 decision 29): "app" cases are heavy and run only in the app, at evaluation
+//     and activation; the signed hash binds the bytes they evaluated, so re-verification at load, rollback and the
+//     extension's import run only the "both" cases;
+//   - proof digests (Manifest.Proofs): every proof a module requires of a file it carries, bound to the file's
+//     exact bytes by ProofDigest; cheap claims are re-run on the device, heavy ones rest on the signed binding.
+//
+// Caps (core/REGISTRY.md §7): an extension module's inflated payload must fit its cap (shaper 56 KiB, throttle 32,
+// exemption-guard 64, …), checked whenever a package is parsed, so at packing, staging, activation and import; the
+// export and the import also keep the extension's total of 4 MiB inflated.
+//
+// Seq anti-rollback in the extension: the export carries the app's last accepted index as its head, and the
+// extension keeps a floor of its own (Registry.ImportWithFloor, mobile.ModulesImportWithFloor). A blob whose head is
+// older than the floor is refused whole and its modules use their built-in versions with reason "rollback"; a package
+// the head does not list falls back. This stops stale and replayed items and withdrawn versions, not someone who can
+// rewrite the keychain item and picks another version the current head lists.
+//
 // # Bounds (never weaker than built-in)
 //
 //   - shaper: model.json loads in core/shaping (format, dimensions, finite weights within ±1000); on a fixed
@@ -91,6 +121,6 @@
 // The tunnel extension has no shared container: the app exports the signed indexes and packages of the active
 // modules the extension uses as one blob (Registry.Export) through the keychain, and the extension re-verifies
 // everything (Registry.Import). Changing that keychain item can make the extension use only versions the owner
-// signed that pass their bounds and required cases (Import keeps no state, so possibly one rolled back or whose
-// index expired) or fall back to built-in; it never runs unsigned data.
+// signed that pass their bounds and required cases (possibly one rolled back or whose index expired, but only one the
+// newest head the extension accepted lists) or fall back to built-in; it never runs unsigned data.
 package modules

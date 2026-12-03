@@ -172,7 +172,7 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // their room or an address reaches its per-IP limit, so spoofed handshakes
 // cannot exhaust the budget or the per-IP limit of another address, and they
 // never displace another connection.
-func serveHTTP3(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
+func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
 	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy}
 	transport := &quic.Transport{

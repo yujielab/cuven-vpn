@@ -57,8 +57,8 @@ const (
 // clients behave exactly as before.
 type NegBit uint8
 
-// Assigned positions. Bit 0 is never assigned (DESIGN15's pad bit was dropped: padding is shp or wsh); 14 to
-// MaxNegBit are reserved.
+// Assigned positions. Bit 0 is never assigned (DESIGN15's pad bit was dropped: padding is shp or wsh); 15 to
+// MaxNegBit are free.
 const (
 	NegMorph NegBit = 1  // DESIGN15 I2a: morphed first flight
 	NegCW    NegBit = 2  // DESIGN15 I2b: WireGuard initiation coalesced with the carrier request
@@ -73,6 +73,7 @@ const (
 	NegShp   NegBit = 11 // DESIGN12 U6: relay downstream size shaping
 	NegPrs   NegBit = 12 // DESIGN12 U3c: relay-reported path statistics in DataReport envelopes
 	NegRel   NegBit = 13 // DESIGN12 U7: the relay half of the release scheduler
+	NegBB3   NegBit = 14 // DESIGN17 E4: downlink BBRv3 for this session (granted only once bbr3.GatePassed)
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -81,6 +82,7 @@ const (
 var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
+	NegBB3: "bb3",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.

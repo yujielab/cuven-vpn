@@ -8,8 +8,9 @@ import UserNotifications
 /// 2. 安全: 智能模式 first; when a mode includes settings, the rows it enforces collapse into one
 ///    quiet 「已包含：…」 line that expands to show them (ST8); then 高安全模式, 后量子加密,
 ///    阻止局域网访问, 防止应用绕过 VPN.
-/// 3. 隐私与流量: 混淆强度 (step slider), 报文大小整形, 例外网络, 通知.
-/// 4. 通用: 外观 (menu), 隐私说明, 开源许可, 版本.
+/// 3. 隐私与流量: 混淆强度 (step slider), 例外网络, 通知.
+/// 4. 通用: 外观 (menu), 实验性功能, 隐私说明, 开源许可, 版本.
+/// Every 实验性 switch lives on 实验性功能 (ROADMAP16 decision 30, D-05); 报文大小整形 moved there.
 /// 诊断 moved to 诊断与安全 (SPEC11 §1).
 ///
 /// The VPN rows edit the draft, which the floating bar saves exactly as before (SaveBar.swift):
@@ -22,6 +23,8 @@ struct SettingsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
+    /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
+    @SceneRedaction private var redaction
 
     @State private var included = PanelDisclosureState()
     @State private var selectionHaptics = 0
@@ -51,15 +54,11 @@ struct SettingsView: View {
 
     /// 「CUVEN SOLOMON · 东京」: whose settings these are, or the page's name before a scan.
     private var eyebrow: String {
-        "Cuven Solomon · " + (vpn.server.map(\.displayName) ?? "设置")
+        "Cuven Solomon · " + (vpn.server.map { redaction.serverName($0.displayName) } ?? "设置")
     }
 
     /// How the VPN rows' controls behave now.
-    private var lock: PanelRowLock {
-        if vpn.server == nil { return .locked }
-        if vpn.canEdit { return .none }
-        return persistentLock ? .locked : .busy
-    }
+    private var lock: PanelRowLock { vpn.settingsRowLock }
 
     /// A lock that lasts until the user acts (disconnect, or reload), as opposed to a save or a
     /// read in progress.
@@ -285,7 +284,7 @@ struct SettingsView: View {
     private var dnsRow: some View {
         PanelMenuRow(
             "DNS",
-            description: vpn.strict ? "经隧道以 HTTPS 查询所选服务" : "经隧道以明文查询；智能和高安全模式改用 HTTPS",
+            description: DNSCopy.rowDescription(strict: vpn.strict, exemptionResolver: vpn.draftInstallsExemptionResolver),
             value: vpn.server == nil ? "—" : (vpn.dnsPreset?.title ?? "自定义"),
             lock: lock,
             changed: changed(.dns)
@@ -399,7 +398,7 @@ struct SettingsView: View {
             "智能模式",
             description: "全部流量经隧道，启用最严格的保护",
             badge: .recommended,
-            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS，HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
+            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
             isOn: $vpn.smartMode,
             lock: lock,
             disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,
@@ -490,7 +489,6 @@ struct SettingsView: View {
         PanelSection("隐私与流量") {
             PanelCard {
                 obfuscationSlider
-                shapingRow
                 exemptionsRow
                 notificationsRow
             }
@@ -512,22 +510,6 @@ struct SettingsView: View {
             changed: changed(.obfuscation)
         )
         .disabled(lock == .busy)
-    }
-
-    private var shapingRow: some View {
-        // The profile keeps shaping only for Cuven Solomon in smart mode, so elsewhere the row
-        // shows off without touching the draft.
-        let available = vpn.transport == .cuvenWG && vpn.smartMode
-        return PanelToggleRow(
-            "报文大小整形",
-            description: "神经网络决定填充大小；模型无法加载时连接失败",
-            badge: .experimental,
-            info: "由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。模型无法加载时连接失败。",
-            isOn: available ? $vpn.experimentalShaping : .constant(false),
-            lock: lock,
-            disabledReason: available || lock != .none ? nil : "需要 Cuven Solomon 和智能模式。",
-            changed: changed(.shaping)
-        )
     }
 
     /// 例外网络: not part of the draft, so a code never locks it and it never needs the bar.
@@ -574,6 +556,7 @@ struct SettingsView: View {
                         }
                     }
                 }
+                experimentalRow
                 PanelLinkRow("隐私说明", route: SettingsRoute.privacy)
                 PanelLinkRow("开源许可", route: SettingsRoute.licenses)
                 PanelRow(PanelRowText(title: "版本")) {
@@ -583,6 +566,19 @@ struct SettingsView: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// 实验性功能: the value counts the switches on in the draft; a changed one carries the dot.
+    private var experimentalRow: some View {
+        let values = vpn.settingsDraftValues
+        let on = ExperimentalCatalog.onCount(
+            ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
+            in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode,
+                                                  https3: vpn.server?.https3 == true)
+        )
+        return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
+                            value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,
+                            changed: changed(.shaping) || changed(.experiments))
     }
 
     /// 「{CFBundleShortVersionString} ({CFBundleVersion})」.
@@ -610,6 +606,10 @@ struct SettingsView: View {
             LicensesView()
         case .license(let module):
             LicenseDetailView(module: module)
+        case .experimental:
+            ExperimentalView()
+        case .comparison:
+            ComparisonView()
         }
     }
 }
@@ -617,13 +617,23 @@ struct SettingsView: View {
 // MARK: - Draft values for the rows and the floating bar
 
 extension VPNController {
+    /// How the VPN rows' controls of 设置 and its pages behave now: locked before a scan and while
+    /// a lock lasts until the user acts (connected without 始终开启, or a failed read), busy while a
+    /// save or a read is in progress.
+    var settingsRowLock: PanelRowLock {
+        if server == nil { return .locked }
+        if canEdit { return .none }
+        return (tunnelRunning && !savedAlwaysOn) || (!loaded && !busy) ? .locked : .busy
+    }
+
     /// What the 设置 rows show from the draft.
     var settingsDraftValues: SettingsValues {
         SettingsValues(
             transport: transport, alwaysOn: alwaysOn, autoConnect: autoConnect, dns: dnsPreset,
             smartMode: smartMode, highSecurity: highSecurity, requirePostQuantum: requirePostQuantum,
             blockLAN: blockLAN, preventBypass: preventBypass, obfuscation: obfuscationLevel,
-            transportPreference: transportPreference, shaping: experimentalShaping
+            transportPreference: transportPreference, shaping: experimentalShaping,
+            experiments: experiments
         )
     }
 

@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,12 +115,69 @@ func TestRelayFeaturesSpeedCompatibility(t *testing.T) {
 	}
 }
 
-// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 14 to 63 unassigned.
+// TestRelayHeaderFrozen pins Cuven-Relay as of wf11 (ROADMAP16 §1.3): the items
+// v, tcp, takeover, cover and the optional speed, in this order and spelling,
+// and nothing else. A value over 256 bytes makes old clients drop every
+// feature, so new relay items go only in Cuven-Relay-X; operator-side changes
+// such as the missing-decoy warning (DESIGN14 P4a) never reach the header.
+func TestRelayHeaderFrozen(t *testing.T) {
+	frozen := []string{
+		"v=1, tcp=0, takeover=0, cover=0", "v=1, tcp=0, takeover=0, cover=0, speed=1",
+		"v=1, tcp=0, takeover=0, cover=1", "v=1, tcp=0, takeover=0, cover=1, speed=1",
+		"v=1, tcp=0, takeover=0, cover=2", "v=1, tcp=0, takeover=0, cover=2, speed=1",
+		"v=1, tcp=0, takeover=1, cover=0", "v=1, tcp=0, takeover=1, cover=0, speed=1",
+		"v=1, tcp=0, takeover=1, cover=1", "v=1, tcp=0, takeover=1, cover=1, speed=1",
+		"v=1, tcp=0, takeover=1, cover=2", "v=1, tcp=0, takeover=1, cover=2, speed=1",
+		"v=1, tcp=1, takeover=0, cover=0", "v=1, tcp=1, takeover=0, cover=0, speed=1",
+		"v=1, tcp=1, takeover=0, cover=1", "v=1, tcp=1, takeover=0, cover=1, speed=1",
+		"v=1, tcp=1, takeover=0, cover=2", "v=1, tcp=1, takeover=0, cover=2, speed=1",
+		"v=1, tcp=1, takeover=1, cover=0", "v=1, tcp=1, takeover=1, cover=0, speed=1",
+		"v=1, tcp=1, takeover=1, cover=1", "v=1, tcp=1, takeover=1, cover=1, speed=1",
+		"v=1, tcp=1, takeover=1, cover=2", "v=1, tcp=1, takeover=1, cover=2, speed=1",
+	}
+	var got []string
+	for _, tcp := range []bool{false, true} {
+		for _, takeover := range []bool{false, true} {
+			for level := range MaxCoverLevel + 1 {
+				for _, speed := range []bool{false, true} {
+					f := RelayFeatures{Present: true, TCP: tcp, Takeover: takeover, CoverLevel: level, Speed: speed}
+					value := f.Header()
+					got = append(got, value)
+					if parsed := ParseRelayFeatures(value); parsed != f {
+						t.Fatalf("%q parsed as %+v", value, parsed)
+					}
+					if len(value) > 40 || len(value) > maxFeatureHeader {
+						t.Fatalf("%q is %d bytes", value, len(value))
+					}
+				}
+			}
+		}
+	}
+	if !slices.Equal(got, frozen) {
+		t.Fatalf("Cuven-Relay values changed:\n%q\nwant\n%q", got, frozen)
+	}
+	// The value has these fields and no others: a new field would be a new
+	// item, which belongs in Cuven-Relay-X.
+	var fields []string
+	for f := range reflect.TypeFor[RelayFeatures]().Fields() {
+		fields = append(fields, f.Name)
+	}
+	// X is the separately parsed Cuven-Relay-X value (ParseRelayHeaders); Header never serialises it into
+	// Cuven-Relay, as the frozen values above show.
+	if want := []string{"Present", "TCP", "Takeover", "CoverLevel", "Speed", "X"}; !slices.Equal(fields, want) {
+		t.Fatalf("RelayFeatures fields %v, want %v", fields, want)
+	}
+	if RelayHeader != "Cuven-Relay" {
+		t.Fatalf("RelayHeader = %q", RelayHeader)
+	}
+}
+
+// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 15 to 63 unassigned.
 func TestNegBitNames(t *testing.T) {
 	seen := map[string]NegBit{}
 	for b := NegBit(0); b <= MaxNegBit; b++ {
 		name := b.String()
-		if (b == 0 || b > NegRel) != (name == "") {
+		if (b == 0 || b > NegBB3) != (name == "") {
 			t.Fatalf("bit %d has name %q", b, name)
 		}
 		if name == "" {
@@ -129,7 +188,7 @@ func TestNegBitNames(t *testing.T) {
 		}
 		seen[name] = b
 	}
-	if len(seen) != 13 || NegBit(MaxNegBit+1).String() != "" {
+	if len(seen) != 14 || NegBit(MaxNegBit+1).String() != "" {
 		t.Fatalf("assigned bits: %v", seen)
 	}
 }
