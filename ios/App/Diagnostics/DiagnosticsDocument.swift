@@ -83,6 +83,27 @@ struct DiagnosticsFacts: Sendable {
     var appVersion: String
     var now: Date
     var mailbox = MailboxState(keyConfigured: false)
+    /// How the saved profile names its server on a TLS carrier (DESIGN19 FP-3); nil without one.
+    var serverName: ServerName? = nil
+
+    /// FP-3: a server reached by bare IP with a certificate pin and no TLS server name (SNI) is
+    /// easier to identify than one behind a domain; the owner chose to recommend a domain relay and
+    /// warn on bare IP (DESIGN19 Q6).
+    enum ServerName: Equatable, Sendable {
+        /// A domain is sent as SNI.
+        case domain
+        /// Bare IP + pin, no SNI.
+        case bareIP
+        /// No TLS carrier (raw UDP): the question does not arise.
+        case notApplicable
+
+        static func of(_ profile: VPNProfile) -> ServerName {
+            guard profile.transport == .hy2 || profile.https3Camouflage else { return .notApplicable }
+            if let name = profile.serverName, !name.isEmpty, !VPNProfile.isIP(name) { return .domain }
+            if !VPNProfile.isIP(profile.host) { return .domain }
+            return .bareIP
+        }
+    }
 }
 
 struct DiagnosticsDocument: Equatable, Sendable {
@@ -437,6 +458,15 @@ struct DiagnosticsDocument: Equatable, Sendable {
                             footnote: matches ? nil : "与本应用的扩展不同；断开 VPN 后点「连接」时更正"))
         } else {
             rows.append(Row(key: "配置中的扩展", value: "—", footnote: "尚未保存配置"))
+        }
+        switch facts.serverName {
+        case .bareIP:
+            rows.append(Row(key: "服务器名称", value: "仅 IP 地址（无 SNI）", mark: .warn,
+                            footnote: "直接用 IP 地址和证书指纹连接、不发送域名，这种连接更容易被识别。建议在服务器上改用域名中继（安装时加 --domain 和伪装站点），IP 地址方式仍可继续使用。"))
+        case .domain:
+            rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
+        case .notApplicable, nil:
+            break
         }
         rows.append(Row(key: "路由", value: [
             "全部网络 \(onOff(connection.includeAllNetworks))",

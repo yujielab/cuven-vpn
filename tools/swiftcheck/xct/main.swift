@@ -45,6 +45,7 @@ XCTMain([
         ("testMailboxRowsWithoutAKeyOrWithoutSnapshots", DiagnosticsTests.testMailboxRowsWithoutAKeyOrWithoutSnapshots),
         ("testDeleteKeepsOnlyAnotherCopysCredentials", DiagnosticsTests.testDeleteKeepsOnlyAnotherCopysCredentials),
         ("testLaunchFinishesAFailedDelete", DiagnosticsTests.testLaunchFinishesAFailedDelete),
+        ("testBareIPServerIsAWarning", DiagnosticsTests.testBareIPServerIsAWarning),
         ("testRevisionRowsWithoutATunnel", DiagnosticsTests.testRevisionRowsWithoutATunnel),
         ("testLaunchCleanupKeepsAnotherCopysCredentials", DiagnosticsTests.testLaunchCleanupKeepsAnotherCopysCredentials),
         ("testRemovedDuplicatesLeaveNoOrphanedCredentials", DiagnosticsTests.testRemovedDuplicatesLeaveNoOrphanedCredentials),

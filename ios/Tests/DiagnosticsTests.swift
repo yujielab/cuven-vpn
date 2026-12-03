@@ -466,6 +466,35 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertFalse(removes(0, nil, pending: false))
     }
 
+    /// DESIGN19 FP-3: bare IP + pin without SNI on a TLS carrier is a ⚠ line recommending a domain
+    /// relay; a domain passes; raw UDP has no line.
+    func testBareIPServerIsAWarning() throws {
+        typealias Name = DiagnosticsFacts.ServerName
+        let wg = WireGuardProfile(tunnelAddresses: ["10.66.66.2/32"], peerPublicKey: "BmAkMV/wQBpsSkPpxpkV3vlOxd/4WQj60mUv9x7D2YA=")
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1")), .bareIP, "Hysteria 2 by IP, no SNI")
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", serverName: "relay.example.com")), .domain)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com")), .domain)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", serverName: "203.0.113.1")), .bareIP)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .cuvenWG, wireGuard: wg,
+                                              https3Camouflage: true)), .bareIP)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .cuvenWG, wireGuard: wg)), .notApplicable,
+                       "raw UDP sends no TLS")
+
+        func row(_ name: Name?) -> DiagnosticsDocument.Row? {
+            var base = facts()
+            base.serverName = name
+            return DiagnosticsDocument.make(base).sections.flatMap(\.rows).first { $0.key == "服务器名称" }
+        }
+        let bare = try XCTUnwrap(row(.bareIP))
+        XCTAssertEqual(bare.mark, .warn)
+        XCTAssertTrue(bare.footnote?.contains("更容易被识别") == true)
+        XCTAssertTrue(bare.footnote?.contains("--domain") == true)
+        XCTAssertTrue(bare.footnote?.contains("仍可继续使用") == true, "bare IP stays supported")
+        XCTAssertEqual(row(.domain)?.mark, .pass)
+        XCTAssertNil(row(.notApplicable))
+        XCTAssertNil(row(nil))
+    }
+
     func testRevisionRowsWithoutATunnel() {
         func revisionRows(_ revisions: DiagnosticsFacts.Revisions) -> [DiagnosticsDocument.Row] {
             var base = facts()
