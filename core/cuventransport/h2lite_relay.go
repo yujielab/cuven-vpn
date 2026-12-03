@@ -21,7 +21,9 @@ var h2liteRelayConfig = h2lite.ServerConfig{
 		{ID: h2lite.SettingNoRFC7540Priorities, Value: 1},
 	},
 	ConnWindowUpdate: 1<<20 - 65535,
-	IdleTimeout:      decoyIdleTimeout,
+	// The limit announced above, enforced as announced (a list past it gets 431, as from x/net).
+	MaxHeaderListSize: 16704,
+	IdleTimeout:       decoyIdleTimeout,
 }
 
 // useH2lite makes server serve HTTP/2 with h2lite: net/http still accepts, admits and runs the TLS handshake, then

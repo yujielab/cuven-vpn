@@ -512,7 +512,10 @@ func (sc *serverConn) handleHeaders(id uint32, block []byte, end bool) error {
 		fields = append(fields, f)
 		return nil
 	})
-	if err != nil {
+	// A list past MaxHeaderListSize was decoded to its end (the table is consistent): the request gets 431, as from
+	// x/net, from the fields before the limit.
+	tooLarge := errors.Is(err, errHeaderListTooLarge)
+	if err != nil && !tooLarge {
 		sc.mu.Unlock()
 		return ConnError{Code: ErrCodeCompression, Reason: "request header block"}
 	}
@@ -564,9 +567,19 @@ func (sc *serverConn) handleHeaders(id uint32, block []byte, end bool) error {
 	if end {
 		req.Body = http.NoBody
 	}
+	handler := sc.handler
+	if tooLarge {
+		handler = http.HandlerFunc(headerListTooLarge)
+	}
 	sc.handlers.Add(1)
-	go sc.runHandler(s, req)
+	go sc.runHandler(s, req, handler)
 	return nil
+}
+
+// headerListTooLarge is x/net's answer to a header list past the limit (RFC 9113 §10.5.1).
+func headerListTooLarge(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusRequestHeaderFieldsTooLarge)
+	io.WriteString(w, "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>")
 }
 
 // newRequest builds the http.Request of a header list (RFC 9113 §8.3.1); malformed is set for any violation.
@@ -755,7 +768,7 @@ func (b *requestBody) Close() error {
 }
 
 // runHandler runs the handler of one stream and ends the stream.
-func (sc *serverConn) runHandler(s *serverStream, req *http.Request) {
+func (sc *serverConn) runHandler(s *serverStream, req *http.Request, handler http.Handler) {
 	defer sc.handlers.Done()
 	w := &responseWriter{s: s, req: req, header: make(http.Header)}
 	defer func() {
@@ -766,7 +779,7 @@ func (sc *serverConn) runHandler(s *serverStream, req *http.Request) {
 			return
 		}
 	}()
-	sc.handler.ServeHTTP(w, req)
+	handler.ServeHTTP(w, req)
 	w.finish()
 	// A body the handler did not read to its end: tell the client to stop sending (RST_STREAM NO_ERROR, RFC 9113
 	// §8.1), which also returns its credit.

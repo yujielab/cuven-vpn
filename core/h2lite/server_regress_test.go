@@ -1,14 +1,17 @@
 package h2lite
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 // rawServe serves one TCP connection with a small send buffer (the review's rig).
@@ -237,5 +240,91 @@ func TestServerRegressFlushError(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("handler did not see the reset")
+	}
+}
+
+// TestServerRegressOpenStreamClearsIdle: an open stream stops the idle timeout, so a handler busy longer than
+// IdleTimeout (a carrier: hours) keeps its connection; without the clear every carrier ended at the idle timeout.
+func TestServerRegressOpenStreamClearsIdle(t *testing.T) {
+	cfg := relaySettings
+	cfg.IdleTimeout = 300 * time.Millisecond
+	c, done := rawServe(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(time.Second)
+		w.Write([]byte("late"))
+	}))
+	c.Write([]byte(ClientPreface))
+	fr := http2.NewFramer(c, c)
+	fr.WriteSettings()
+	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: hdr("GET"), EndHeaders: true, EndStream: true})
+	reader := NewFrameReader(c, 1<<20)
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		f, err := reader.ReadFrame()
+		if err != nil {
+			select {
+			case err := <-done:
+				t.Fatalf("the connection ended during the request: %v", err)
+			default:
+			}
+			t.Fatalf("no response: %v", err)
+		}
+		if f.Type == FrameData && f.StreamID == 1 {
+			return
+		}
+	}
+}
+
+// TestServerRegressHeaderListTooLarge: a header list past MaxHeaderListSize gets x/net's 431 and the connection
+// goes on, its HPACK table consistent (the next request reuses a field the oversized block added to the table).
+func TestServerRegressHeaderListTooLarge(t *testing.T) {
+	cfg := relaySettings
+	cfg.MaxHeaderListSize = 16704
+	c, _ := rawServe(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Small") != "indexed" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	c.Write([]byte(ClientPreface))
+	fr := http2.NewFramer(c, c)
+	fr.WriteSettings()
+	var buf bytes.Buffer
+	enc := hpack.NewEncoder(&buf)
+	block := func(fields ...hpack.HeaderField) []byte {
+		buf.Reset()
+		for _, f := range append([]hpack.HeaderField{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "https"},
+			{Name: ":authority", Value: "a"}, {Name: ":path", Value: "/"}}, fields...) {
+			enc.WriteField(f)
+		}
+		return bytes.Clone(buf.Bytes())
+	}
+	// X-Small after the limit is crossed: decoded (and indexed) but not emitted.
+	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true,
+		BlockFragment: block(hpack.HeaderField{Name: "x-big", Value: strings.Repeat("a", 17000)},
+			hpack.HeaderField{Name: "x-small", Value: "indexed"})})
+	// Indexed from the table the first block filled.
+	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 3, EndHeaders: true, EndStream: true,
+		BlockFragment: block(hpack.HeaderField{Name: "x-small", Value: "indexed"})})
+	reader := NewFrameReader(c, 1<<20)
+	decoder := NewDecoder(4096, 1<<20)
+	statuses := map[uint32]string{}
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for len(statuses) < 2 {
+		f, err := reader.ReadFrame()
+		if err != nil {
+			t.Fatalf("connection ended: %v (statuses %v)", err, statuses)
+		}
+		if f.Type == FrameHeaders {
+			decoder.Decode(f.Payload, func(h HeaderField) error {
+				if h.Name == ":status" {
+					statuses[f.StreamID] = h.Value
+				}
+				return nil
+			})
+		}
+	}
+	if statuses[1] != "431" || statuses[3] != "418" {
+		t.Fatalf("statuses %v, want 431 then 418", statuses)
 	}
 }
