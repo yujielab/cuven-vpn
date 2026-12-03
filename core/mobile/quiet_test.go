@@ -57,6 +57,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.IdleSeconds":     func() { engine.IdleSeconds() },
 		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
 		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
+		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},
