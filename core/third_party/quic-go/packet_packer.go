@@ -581,9 +581,11 @@ func (p *packetPacker) HasPendingFrames() bool {
 	return p.framer.HasData() || p.retransmissionQueue.HasData(protocol.Encryption1RTT)
 }
 
-// minBypassAckRoom is the room an ACK needs beside a bypass datagram: a
-// one-range ACK with multi-byte varints.
-const minBypassAckRoom = 16
+// minBypassAckRoom is the room an ACK needs beside a bypass datagram: the
+// largest one-range ACK_ECN (type, largest acknowledged, delay, range count,
+// first range and three ECN counts, the varints at 8 bytes), so Truncate
+// always keeps at least the first range and an ACK taken is never dropped.
+const minBypassAckRoom = 1 + 8 + 8 + 1 + 8 + 3*8
 
 // Cuven: AppendBypassPacket packs a 1-RTT packet of bypass datagrams only (patch 15): those at the head of the
 // datagram queue that fit, and an ACK if one is queued. Only the first datagram carries handler, so the breaker
@@ -617,7 +619,11 @@ func (p *packetPacker) AppendBypassPacket(
 	head.DataLenPresent = true
 	headSize := head.Length(v)
 	if headSize > p.maxDatagramFrameSize {
-		return shortHeaderPacket{}, errNothingToPack // the normal path discards it
+		// Larger than the peer allows (0-RTT rejected with a smaller limit): dropped, as the normal path does, so it
+		// never holds the bypass queue.
+		p.datagramQueue.PopFrom(true)
+		p.datagramQueue.logger.Debugf("dropping bypass DATAGRAM frame larger than the peer's max_datagram_frame_size")
+		return shortHeaderPacket{}, errNothingToPack
 	}
 	if headSize > maxPayloadSize {
 		// Like the normal path: it may still fit without the length field,

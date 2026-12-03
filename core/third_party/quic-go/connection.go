@@ -988,6 +988,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
+	c.bypass.migrated() // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
 	// Cuven: publish the new send conn under connStateMutex. ConnectionState, LocalAddr and RemoteAddr read c.conn
@@ -1392,6 +1393,7 @@ func (c *Conn) handleShortHeaderPacket(
 	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
+	c.bypass.migrated() // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
 	if !c.config.DisablePathMTUDiscovery && c.conn.capabilities().DF {
@@ -2960,6 +2962,11 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 	if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && (len(p.StreamFrames) > 0 || ackhandler.HasAckElicitingFrames(p.Frames)) {
 		c.firstAckElicitingPacketAfterIdleSentTime = now
 	}
+	if len(p.StreamFrames) > 0 || ackhandler.HasAckElicitingFrames(p.Frames) { // Cuven: patch 15
+		if len(p.Frames) == 0 || !isBypassHandler(p.Frames[0].Handler) {
+			c.bypass.normalSentAt = now
+		}
+	}
 
 	largestAcked := protocol.InvalidPacketNumber
 	if p.Ack != nil {
@@ -3427,11 +3434,13 @@ func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 	if !c.bypass.enabled || !c.handshakeConfirmed {
 		return nil
 	}
-	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.rttStats.MinRTT(), c.connStats.BytesAcked.Load())
-	if pacingLimited && c.packer.HasPendingFrames() {
+	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.rttStats.MinRTT(), c.rttStats.PTO(true), c.connStats.BytesAcked.Load())
+	// Waiting stream and control frames go first: when the pacer is the limit, the next slot is theirs; after a PTO
+	// without a packet of their own, the bypass pauses until one leaves.
+	if pending := c.packer.HasPendingFrames(); pending && (pacingLimited || c.bypass.starving(now, pending)) {
 		return nil
 	}
-	for c.bypass.active(now) && c.sentPacketHandler.CanSendBypass() {
+	for c.bypass.active(now) && c.sentPacketHandler.CanSendBypass(now) {
 		size := c.maxPacketSize()
 		if ok, at := c.bypass.canSend(now, size); !ok {
 			if c.datagramQueue.PeekBypass() != nil {
@@ -3457,7 +3466,7 @@ func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 		}
 		c.logShortHeaderPacket(p, ecn, buf.Len())
 		c.registerPackedShortHeaderPacket(p, ecn, now)
-		c.bypass.sent(protocol.ByteCount(buf.Len()))
+		c.bypass.sent(now, protocol.ByteCount(buf.Len()))
 		c.sendQueue.Send(buf, 0, ecn)
 		if c.sendQueue.WouldBlock() {
 			c.pacingDeadline = deadlineSendImmediately

@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,7 +77,7 @@ func (c *bottleneckConn) Close() error {
 // streamWaits floods the bypass with 1100-byte datagrams over a 10 Mbit/s
 // uplink (30 ms drop-tail queue, 20 ms delay) while a stream pings 64 bytes
 // back and forth, and returns the stream round trips, sorted.
-func streamWaits(t *testing.T, server net.Addr) []time.Duration {
+func streamWaits(t *testing.T, server net.Addr) ([]time.Duration, quic.ConnectionStats) {
 	t.Helper()
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -120,7 +121,7 @@ func streamWaits(t *testing.T, server net.Addr) []time.Duration {
 		time.Sleep(20 * time.Millisecond)
 	}
 	slices.Sort(waits)
-	return waits
+	return waits, conn.ConnectionStats()
 }
 
 // TestDatagramCCBypassStreamsFirst (patch 15, agile's 3a and 3b): with the
@@ -129,10 +130,170 @@ func streamWaits(t *testing.T, server net.Addr) []time.Duration {
 // stream waited 300–400 ms on average and seconds at worst).
 func TestDatagramCCBypassStreamsFirst(t *testing.T) {
 	server := echoServer(t, &quic.Config{EnableDatagrams: true})
-	waits := streamWaits(t, server)
+	waits, stats := streamWaits(t, server)
 	p50, p99 := waits[len(waits)/2], waits[len(waits)*99/100]
-	t.Logf("stream round trips under a bypass flood: p50 %v, p99 %v, max %v", p50, p99, waits[len(waits)-1])
+	t.Logf("stream round trips under a bypass flood: p50 %v, p99 %v, max %v (%d bypass packets, %d lost, %d trips)",
+		p50, p99, waits[len(waits)-1], stats.BypassPackets, stats.BypassLost, stats.BreakerTrips)
 	if p50 > 100*time.Millisecond || p99 > 300*time.Millisecond {
 		t.Fatalf("stream round trips p50 %v, p99 %v under a bypass flood", p50, p99)
+	}
+	// The bypass kept flowing meanwhile (over 4 s at 2 Mbit/s or more), and the breaker stayed closed.
+	if stats.BypassPackets < 1000 || stats.BreakerTrips != 0 {
+		t.Fatalf("%d bypass packets, %d trips", stats.BypassPackets, stats.BreakerTrips)
+	}
+}
+
+// dropConn drops a share of the short-header datagrams a client writes once
+// armed: every nth, or all of them with n 1.
+type dropConn struct {
+	net.PacketConn
+	n     int64
+	armed atomic.Bool
+	count atomic.Int64
+}
+
+func (c *dropConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.armed.Load() && b[0]&0x80 == 0 && c.count.Add(1)%c.n == 0 {
+		return len(b), nil
+	}
+	return c.PacketConn.WriteTo(b, addr)
+}
+
+// floodOver dials over a 20 ms path behind drop, waits for the handshake,
+// arms drop and floods the bypass until ctx ends.
+func floodOver(t *testing.T, ctx context.Context, server net.Addr, n int64) (*quic.Conn, *dropConn) {
+	t.Helper()
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delay := &delayConn{PacketConn: udp, delay: 20 * time.Millisecond}
+	drop := &dropConn{PacketConn: delay, n: n}
+	tr := &quic.Transport{Conn: drop}
+	t.Cleanup(func() { tr.Close(); delay.Close() })
+	conn, err := tr.Dial(t.Context(), server, clientTLS(), &quic.Config{EnableDatagrams: true, DatagramCCBypass: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.CloseWithError(0, "") })
+	// The handshake is confirmed (no exchange: the echo server serves one
+	// stream, the caller's).
+	time.Sleep(200 * time.Millisecond)
+	drop.armed.Store(true)
+	go func() {
+		payload := make([]byte, 1100)
+		for ctx.Err() == nil {
+			if conn.SendDatagramBypass(payload) != nil {
+				return
+			}
+		}
+	}()
+	return conn, drop
+}
+
+// TestDatagramCCBypassStopsWithoutFeedback (lead's review, RFC 8084): when
+// every packet is lost nothing is ever declared lost, but after a PTO the
+// bypass stops until an ACK arrives.
+func TestDatagramCCBypassStopsWithoutFeedback(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, _ := floodOver(t, ctx, server, 1)
+	time.Sleep(time.Second) // several PTOs
+	before := conn.ConnectionStats()
+	time.Sleep(time.Second)
+	after := conn.ConnectionStats()
+	t.Logf("bypass packets %d, then %d more in 1 s of total loss (trips %d)", before.BypassPackets, after.BypassPackets-before.BypassPackets, after.BreakerTrips)
+	if after.BypassPackets != before.BypassPackets && after.BreakerTrips == 0 {
+		t.Fatalf("%d bypass packets in a second without feedback", after.BypassPackets-before.BypassPackets)
+	}
+}
+
+// TestDatagramCCBypassStreamUnderLoss (lead's probe): 5 % loss, below the
+// breaker's threshold, and a bypass flood: a 64-byte stream echo still
+// completes promptly (it took over 4 s before).
+func TestDatagramCCBypassStreamUnderLoss(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, _ := floodOver(t, ctx, server, 20)
+	stream, err := conn.OpenStreamSync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second) // the flood fills the path
+	var worst time.Duration
+	buf := make([]byte, 64)
+	for range 20 {
+		start := time.Now()
+		if _, err := stream.Write(buf); err != nil {
+			t.Fatal(err)
+		}
+		_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(stream, buf); err != nil {
+			t.Fatal(err)
+		}
+		worst = max(worst, time.Since(start))
+		time.Sleep(20 * time.Millisecond)
+	}
+	s := conn.ConnectionStats()
+	t.Logf("worst echo %v under 5 %% loss and a bypass flood (smoothed RTT %v, %d bypass packets, %d lost, %d trips, cwnd %d)",
+		worst, s.SmoothedRTT, s.BypassPackets, s.BypassLost, s.BreakerTrips, s.CongestionWindow)
+	// About 2 × PTO on a 40 ms path (PTO about 3 RTT): 500 ms.
+	if worst > 500*time.Millisecond {
+		t.Fatalf("worst stream echo %v", worst)
+	}
+}
+
+// TestDatagramCCBypassBBRBulk (review of 85c781b): under BBR, whose samples
+// include the bypass, bypass bytes stay in the window check. A bulk stream
+// and a paced 2 Mbit/s bypass over a 10 Mbit/s bottleneck then share the
+// path: few bypass datagrams are lost and the breaker stays closed (with the
+// bypass excluded from BBR's window, about 45 % were lost and it tripped).
+func TestDatagramCCBypassBBRBulk(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := &bottleneckConn{PacketConn: udp, rate: 10e6 / 8, queueLimit: 30 * time.Millisecond, delay: 20 * time.Millisecond}
+	tr := &quic.Transport{Conn: link}
+	t.Cleanup(func() { tr.Close(); link.Close() })
+	conn, err := tr.Dial(t.Context(), server, clientTLS(), &quic.Config{EnableDatagrams: true, DatagramCCBypass: true, CongestionControlBBR: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	stream, err := conn.OpenStreamSync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	go func() { // the echo comes back; read it so the stream keeps flowing
+		buf := make([]byte, 64<<10)
+		for {
+			if _, err := stream.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		buf := make([]byte, 16<<10)
+		for ctx.Err() == nil {
+			if _, err := stream.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	payload := make([]byte, 1100)
+	for tick := time.NewTicker(4400 * time.Microsecond); ctx.Err() == nil; <-tick.C { // 2 Mbit/s
+		_ = conn.SendDatagramBypass(payload)
+	}
+	s := conn.ConnectionStats()
+	t.Logf("BBR, bulk stream and a 2 Mbit/s bypass: %d bypass packets, %d lost, %d trips, %d dropped at the bottleneck",
+		s.BypassPackets, s.BypassLost, s.BreakerTrips, link.dropped)
+	if s.BreakerTrips != 0 || s.BypassLost*10 > s.BypassPackets {
+		t.Fatalf("%d of %d bypass packets lost, %d trips", s.BypassLost, s.BypassPackets, s.BreakerTrips)
 	}
 }

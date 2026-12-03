@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go/internal/ackhandler"
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/wire"
@@ -49,9 +50,14 @@ type ccBypass struct {
 	// Delivery rate (bytes per second), sampled once per smoothed RTT.
 	rate float64
 	// The path's RTTs at the last sample: queueing is srtt − minRTT.
-	srtt, minRTT time.Duration
-	sampleAt     monotime.Time
-	sampleAcks   uint64
+	srtt, minRTT, pto time.Duration
+	sampleAt          monotime.Time
+	sampleAcks        uint64
+	// Feedback: the connection's acknowledged bytes when last seen, and when they last grew.
+	lastAcked uint64
+	lastAckAt monotime.Time
+	// When the last packet that was not a bypass packet and was ack-eliciting left.
+	normalSentAt monotime.Time
 
 	// Pacing budget, in bytes.
 	budget   float64
@@ -60,6 +66,7 @@ type ccBypass struct {
 	// Circuit breaker.
 	intervalAt     monotime.Time
 	sentIv         uint64
+	firstSentIvAt  monotime.Time // the interval's first bypass packet
 	lostIv         uint64
 	queuedIv       bool // queueing delay ≥ BypassBreakerQueueing was seen in the interval
 	badIntervals   int
@@ -94,9 +101,14 @@ func (b *ccBypass) pacingRate() float64 {
 	return max(gain*b.rate, bypassMinRate)
 }
 
-// sampleDelivery updates the delivery rate from the connection's acknowledged bytes once per smoothed RTT.
-func (b *ccBypass) sampleDelivery(now monotime.Time, srtt, minRTT time.Duration, acked uint64) {
-	b.srtt, b.minRTT = srtt, minRTT
+// sampleDelivery updates the delivery rate from the connection's acknowledged bytes once per smoothed RTT, after
+// closing the breaker intervals that ended, so the sample counts in the interval it was taken in.
+func (b *ccBypass) sampleDelivery(now monotime.Time, srtt, minRTT, pto time.Duration, acked uint64) {
+	b.rollInterval(now)
+	b.srtt, b.minRTT, b.pto = srtt, minRTT, pto
+	if acked != b.lastAcked || b.lastAckAt.IsZero() {
+		b.lastAcked, b.lastAckAt = acked, now
+	}
 	if minRTT > 0 && srtt-minRTT >= BypassBreakerQueueing {
 		b.queuedIv = true
 	}
@@ -138,9 +150,26 @@ func (b *ccBypass) canSend(now monotime.Time, size protocol.ByteCount) (bool, mo
 	return false, now.Add(max(wait, time.Millisecond))
 }
 
+// starving reports whether frames that wait (pending) have had no packet of their own for a PTO: the bypass then
+// pauses until one leaves, a hard bound on how long it can hold stream and control frames back.
+func (b *ccBypass) starving(now monotime.Time, pending bool) bool {
+	return pending && b.pto > 0 && now.Sub(b.normalSentAt) >= b.pto
+}
+
+// migrated forgets the old path's rate and budget (client migration, a WP-HOP hop, a server rebinding), keeping the
+// breaker's history.
+func (b *ccBypass) migrated() {
+	b.rate, b.srtt, b.minRTT = 0, 0, 0
+	b.sampleAt, b.sampleAcks = 0, 0
+	b.budget, b.refillAt = 0, 0
+}
+
 // sent records a bypass packet.
-func (b *ccBypass) sent(size protocol.ByteCount) {
+func (b *ccBypass) sent(now monotime.Time, size protocol.ByteCount) {
 	b.budget -= float64(size)
+	if b.sentIv == 0 {
+		b.firstSentIvAt = now
+	}
 	b.sentIv++
 	b.packets.Add(1)
 }
@@ -152,10 +181,14 @@ func (b *ccBypass) rollInterval(now monotime.Time) {
 		b.intervalAt = now
 		return
 	}
-	for !now.Before(b.intervalAt.Add(BypassBreakerInterval)) {
+	for end := b.intervalAt.Add(BypassBreakerInterval); !now.Before(end); end = b.intervalAt.Add(BypassBreakerInterval) {
 		// An interval without bypass packets is clean, whatever was seen in
-		// it, so a quiet connection never trips on a stale interval.
-		if b.sentIv > 0 && float64(b.lostIv) >= BypassBreakerLoss*float64(b.sentIv) {
+		// it, so a quiet connection never trips on a stale interval. An
+		// interval whose bypass packets went out a PTO or more before it
+		// ended, with nothing acknowledged in its last PTO, counts as lossy:
+		// feedback has stopped (RFC 8084).
+		stalled := b.sentIv > 0 && b.pto > 0 && end.Sub(b.firstSentIvAt) >= b.pto && end.Sub(b.lastAckAt) >= b.pto
+		if stalled || b.sentIv > 0 && float64(b.lostIv) >= BypassBreakerLoss*float64(b.sentIv) {
 			b.badIntervals++
 		} else {
 			b.badIntervals = 0
@@ -184,6 +217,11 @@ func (b *ccBypass) trip(now monotime.Time) {
 	}
 	b.lastTrip = now
 	b.offUntil = now.Add(BypassBreakerOff)
+}
+
+func isBypassHandler(h ackhandler.FrameHandler) bool {
+	_, ok := h.(bypassFrameHandler)
+	return ok
 }
 
 // bypassFrameHandler counts the losses of bypass datagrams for the breaker.

@@ -121,9 +121,16 @@ type sentPacketHandler struct {
 
 	bytesInFlight protocol.ByteCount
 	// Cuven: patch 15. bypassInFlight is the part of bytesInFlight sent in
-	// bypass packets: the congestion window admits other packets on the
-	// rest, so stream and control frames are never shut out by the bypass.
+	// bypass packets. With NewReno the congestion window admits other
+	// packets on the rest, so the bypass never holds stream and control
+	// frames behind it (bypass datagrams sent in ordinary packets, when the
+	// window is open, still count). BBR keeps them in the window check: its
+	// bandwidth and in-flight samples include the bypass, so excluding them
+	// would send the bypass on top of a window sized for the whole path.
 	bypassInFlight protocol.ByteCount
+	// Cuven: patch 15. lastNewAck is when an ACK last acknowledged a 1-RTT
+	// packet for the first time.
+	lastNewAck monotime.Time
 
 	congestion congestion.SendAlgorithm
 	rttStats   *utils.RTTStats
@@ -495,6 +502,9 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	// update the RTT, if:
 	// * the largest acked is newly acknowledged, AND
 	// * at least one new ack-eliciting packet was acknowledged
+	if len(ackedPackets) > 0 && encLevel == protocol.Encryption1RTT { // Cuven: patch 15
+		h.lastNewAck = rcvTime
+	}
 	if len(ackedPackets) > 0 {
 		if p := ackedPackets[len(ackedPackets)-1]; p.PacketNumber == ack.LargestAcked() && !p.isPathProbePacket && hasAckEliciting {
 			// don't use the ack delay for Initial and Handshake packets
@@ -1039,7 +1049,7 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				}
 			}
 			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
-			if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
+			if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil && !p.isBypass { // Cuven: patch 15, bypass packets are Not-ECT
 				h.ecnTracker.LostPacket(pn)
 			}
 		}
@@ -1198,7 +1208,11 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 		return h.ptoMode
 	}
 	// Only send ACKs if we're congestion limited.
-	if !h.congestion.CanSend(h.bytesInFlight - h.bypassInFlight) { // Cuven: patch 15, see bypassInFlight
+	inFlight := h.bytesInFlight
+	if !h.useBBR { // Cuven: patch 15, see bypassInFlight
+		inFlight -= h.bypassInFlight
+	}
+	if !h.congestion.CanSend(inFlight) {
 		if h.logger.Debug() {
 			h.logger.Debugf("Congestion limited: bytes in flight %d, window %d", h.bytesInFlight, h.congestion.GetCongestionWindow())
 		}
@@ -1217,8 +1231,18 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 }
 
 // Cuven: patch 15, see SentPacketHandler.CanSendBypass.
-func (h *sentPacketHandler) CanSendBypass() bool {
-	return h.hist.Len() < protocol.MaxOutstandingSentPackets
+func (h *sentPacketHandler) CanSendBypass(now monotime.Time) bool {
+	if h.ptoCount != 0 || h.hist.Len() >= protocol.MaxOutstandingSentPackets {
+		return false
+	}
+	// Feedback has stopped when the oldest outstanding packet left a PTO ago and nothing was acknowledged for a PTO.
+	// The PTO itself would say so, but every bypass packet moves its deadline.
+	if _, p := h.hist.FirstOutstanding(protocol.PacketNumberSpaceAppData); p != nil {
+		if pto := h.rttStats.PTO(true); now.Sub(p.SendTime) >= pto && now.Sub(h.lastNewAck) >= pto {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
@@ -1248,7 +1272,7 @@ func (h *sentPacketHandler) QueueProbePacket(space protocol.PacketNumberSpace) b
 	h.hist.DeclareLost(pn)
 	h.removeFromBytesInFlight(p)
 	h.queueFramesForRetransmission(p)
-	if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
+	if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil && !p.isBypass { // Cuven: patch 15
 		h.ecnTracker.LostPacket(pn)
 	}
 	return true

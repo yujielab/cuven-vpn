@@ -22,13 +22,13 @@ func TestBypassPacing(t *testing.T) {
 		t.Fatalf("rate without samples %v, want the floor %v", r, bypassMinRate)
 	}
 	// 10 MB/s delivered over one RTT.
-	b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 0)
-	b.sampleDelivery(now.Add(50*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 500_000)
+	b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 0, 0)
+	b.sampleDelivery(now.Add(50*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 0, 500_000)
 	if r := b.pacingRate(); r != 1.25*10_000_000 {
 		t.Fatalf("rate %v, want 1.25 × 10 MB/s", r)
 	}
 	// The EWMA moves by 1/8 towards a new sample.
-	b.sampleDelivery(now.Add(100*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 500_000)
+	b.sampleDelivery(now.Add(100*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 0, 500_000)
 	if r := b.rate; r != 10_000_000*7/8 {
 		t.Fatalf("rate after an idle RTT %v", r)
 	}
@@ -38,7 +38,7 @@ func TestBypassPacing(t *testing.T) {
 		t.Fatal("the first packet waits")
 	}
 	for range bypassBurst {
-		b.sent(1200)
+		b.sent(now, 1200)
 	}
 	if ok, at := b.canSend(now, 1200); ok || !at.After(now) {
 		t.Fatalf("an empty budget sends (%v, %v)", ok, at)
@@ -57,7 +57,7 @@ func TestBypassBreaker(t *testing.T) {
 	interval := func(sent, lost int) {
 		b.active(now)
 		for range sent {
-			b.sent(0)
+			b.sent(now, 0)
 		}
 		for range lost {
 			bypassFrameHandler{&b}.OnLost(nil)
@@ -145,6 +145,12 @@ func bigAck() *wire.AckFrame {
 	return ack
 }
 
+// ecnAck is a one-range ACK_ECN with 8-byte varints: 50 bytes.
+func ecnAck() *wire.AckFrame {
+	const big = 1 << 40
+	return &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: big}}, DelayTime: time.Hour, ECT0: big, ECT1: big, ECNCE: big}
+}
+
 // Cuven: AppendBypassPacket never takes an ACK it then drops: when the head
 // datagram leaves no room for one, the ACK stays queued for an ACK-only
 // packet, and a datagram that fits only without its length field still goes.
@@ -154,13 +160,14 @@ func TestAppendBypassPacketKeepsTheACK(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		payload int
+		ack     *wire.AckFrame
 		withAck bool
 	}{
-		{"small datagram: the ACK rides along", 200, true},
-		{"datagram near the maximum: the ACK stays queued", int(estimateMaxPayloadSize(maxSize)) - 3, false},
+		{"small datagram: the ACK rides along", 200, bigAck(), true},
+		{"datagram near the maximum: the ACK stays queued", int(estimateMaxPayloadSize(maxSize)) - 3, bigAck(), false},
 	} {
 		dq := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
-		acks := &bypassAcks{ack: bigAck()}
+		acks := &bypassAcks{ack: tc.ack}
 		p := newPacketPacker(protocol.ConnectionID{}, func() protocol.ConnectionID { return connID }, nil, &bypassPNs{},
 			nil, bypassSealing{}, nil, acks, dq, protocol.PerspectiveClient, nil)
 		p.SetMaxDatagramFrameSize(protocol.MaxByteCount)
@@ -180,6 +187,41 @@ func TestAppendBypassPacketKeepsTheACK(t *testing.T) {
 		}
 		if dq.Peek() != nil {
 			t.Fatalf("%s: the datagram was not sent", tc.name)
+		}
+	}
+}
+
+// Whatever room the head datagram leaves (0–60 bytes), a one-range ACK_ECN
+// of up to 50 bytes is either in the packet or still queued, and the datagram
+// is sent.
+func TestAppendBypassPacketACKRoomSweep(t *testing.T) {
+	const maxSize = 1280
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	for room := 0; room <= 60; room++ {
+		dq := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
+		acks := &bypassAcks{ack: ecnAck()}
+		p := newPacketPacker(protocol.ConnectionID{}, func() protocol.ConnectionID { return connID }, nil, &bypassPNs{},
+			nil, bypassSealing{}, nil, acks, dq, protocol.PerspectiveClient, nil)
+		p.SetMaxDatagramFrameSize(protocol.MaxByteCount)
+		// maxPayloadSize as AppendBypassPacket computes it, then a head that leaves room bytes.
+		maxPayload := maxSize - wire.ShortHeaderLen(connID, protocol.PacketNumberLen2) - 16
+		f := &wire.DatagramFrame{DataLenPresent: true, Bypass: true}
+		f.Data = make([]byte, int(maxPayload)-room-3)
+		for f.Length(protocol.Version1) > maxPayload-protocol.ByteCount(room) {
+			f.Data = f.Data[1:]
+		}
+		if err := dq.Add(f); err != nil {
+			t.Fatal(err)
+		}
+		packet, err := p.AppendBypassPacket(udp.GetPacketBuffer(), maxSize, nil, monotime.Now(), protocol.Version1)
+		if err != nil {
+			t.Fatalf("room %d: %v", room, err)
+		}
+		if packet.Ack == nil && acks.ack == nil {
+			t.Fatalf("room %d: the ACK was taken and dropped", room)
+		}
+		if dq.PeekBypass() != nil {
+			t.Fatalf("room %d: the datagram was not sent", room)
 		}
 	}
 }
@@ -215,9 +257,9 @@ func TestBypassBreakerQueueing(t *testing.T) {
 	b.active(now)
 	interval := func(sent int, queueing time.Duration) {
 		b.active(now)
-		b.sampleDelivery(now, 50*time.Millisecond+queueing, 50*time.Millisecond, 0)
+		b.sampleDelivery(now, 50*time.Millisecond+queueing, 50*time.Millisecond, 0, 0)
 		for range sent {
-			b.sent(0)
+			b.sent(now, 0)
 		}
 		now = now.Add(BypassBreakerInterval)
 	}
@@ -272,5 +314,133 @@ func TestDatagramQueueBypassSeparate(t *testing.T) {
 	}
 	if f, bypass := q.PeekAny(); f == nil || bypass || f.Data[0] != 0 {
 		t.Fatalf("non-bypass head %v (bypass %v)", f, bypass)
+	}
+}
+
+// RFC 8084: when feedback stops (nothing acknowledged since bypass packets
+// went out a PTO or more before the interval ended), the interval counts
+// against the bypass like a lossy one; with feedback it is clean.
+func TestBypassBreakerFeedbackStops(t *testing.T) {
+	for _, acks := range []bool{true, false} {
+		b := ccBypass{enabled: true}
+		now := monotime.Now()
+		b.active(now)
+		var acked uint64
+		for range 3 {
+			b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond, acked)
+			for range 10 {
+				b.sent(now, 1200)
+			}
+			if acks {
+				acked += 12000
+				b.sampleDelivery(now.Add(900*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond, acked)
+			}
+			now = now.Add(BypassBreakerInterval)
+		}
+		b.active(now)
+		if tripped := b.trips.Load() > 0; tripped == acks {
+			t.Fatalf("acknowledged %v: tripped %v", acks, tripped)
+		}
+	}
+}
+
+// A sample taken at the start of an interval counts in it, not in the
+// interval it closes (the connection samples before it sends).
+func TestBypassSampleCountsInItsInterval(t *testing.T) {
+	b := ccBypass{enabled: true}
+	now := monotime.Now()
+	b.active(now)
+	for _, queueing := range []bool{true, true, false} {
+		q := time.Duration(0)
+		if queueing {
+			q = 300 * time.Millisecond
+		}
+		b.sampleDelivery(now, 50*time.Millisecond+q, 50*time.Millisecond, 0, 0)
+		b.sent(now, 0)
+		now = now.Add(BypassBreakerInterval)
+	}
+	// The next interval starts with a queueing sample: the clean third
+	// interval stays clean.
+	b.sampleDelivery(now, 350*time.Millisecond, 50*time.Millisecond, 0, 0)
+	if b.trips.Load() != 0 {
+		t.Fatal("a queueing sample of a new interval tripped the breaker for the interval before")
+	}
+}
+
+// After a path migration the bypass forgets the old path's rate and budget
+// and keeps the breaker's history.
+func TestBypassMigrated(t *testing.T) {
+	b := ccBypass{enabled: true}
+	now := monotime.Now()
+	b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 0, 0)
+	b.sampleDelivery(now.Add(50*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 0, 500_000)
+	b.canSend(now, 1200)
+	b.trip(now)
+	b.migrated()
+	if b.pacingRate() != bypassMinRate || b.budget != 0 || !b.refillAt.IsZero() || !b.sampleAt.IsZero() {
+		t.Fatalf("after migration: rate %v, budget %v", b.pacingRate(), b.budget)
+	}
+	if b.trips.Load() != 1 || b.lastTrip.IsZero() || b.offUntil.IsZero() {
+		t.Fatal("migration cleared the breaker's history")
+	}
+}
+
+// The bypass pauses after a PTO in which waiting frames had no packet of
+// their own.
+func TestBypassStarving(t *testing.T) {
+	b := ccBypass{enabled: true, pto: 100 * time.Millisecond}
+	now := monotime.Now()
+	b.normalSentAt = now
+	if b.starving(now.Add(99*time.Millisecond), true) || b.starving(now.Add(time.Second), false) {
+		t.Fatal("starving before a PTO, or with nothing waiting")
+	}
+	if !b.starving(now.Add(100*time.Millisecond), true) {
+		t.Fatal("not starving after a PTO")
+	}
+}
+
+// A blocked SendDatagramBypass wakes when a bypass datagram leaves, even
+// while a SendDatagram waits on the full other queue.
+func TestDatagramQueueBypassWakeup(t *testing.T) {
+	q := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
+	for range maxDatagramSendQueueLen {
+		_ = q.Add(&wire.DatagramFrame{})
+		_ = q.Add(&wire.DatagramFrame{Bypass: true})
+	}
+	plain, bypass := make(chan error, 1), make(chan error, 1)
+	go func() { plain <- q.Add(&wire.DatagramFrame{}) }()
+	go func() { bypass <- q.Add(&wire.DatagramFrame{Bypass: true}) }()
+	time.Sleep(20 * time.Millisecond) // both wait
+	q.PopFrom(true)
+	select {
+	case <-bypass:
+	case <-time.After(time.Second):
+		t.Fatal("the bypass Add did not wake")
+	}
+	select {
+	case <-plain:
+		t.Fatal("the other Add went into a full queue")
+	case <-time.After(20 * time.Millisecond):
+	}
+	q.CloseWithError(errors.New("done"))
+	<-plain
+}
+
+// A bypass datagram larger than the peer now allows is dropped, never left
+// to hold the bypass queue.
+func TestAppendBypassPacketDropsOversizedHead(t *testing.T) {
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	dq := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
+	p := newPacketPacker(protocol.ConnectionID{}, func() protocol.ConnectionID { return connID }, nil, &bypassPNs{},
+		nil, bypassSealing{}, nil, &bypassAcks{}, dq, protocol.PerspectiveClient, nil)
+	p.SetMaxDatagramFrameSize(100)
+	_ = dq.Add(&wire.DatagramFrame{Data: make([]byte, 200), Bypass: true})
+	_ = dq.Add(&wire.DatagramFrame{Data: make([]byte, 50), Bypass: true})
+	if _, err := p.AppendBypassPacket(udp.GetPacketBuffer(), 1280, nil, monotime.Now(), protocol.Version1); err != errNothingToPack {
+		t.Fatalf("oversized head: %v", err)
+	}
+	packet, err := p.AppendBypassPacket(udp.GetPacketBuffer(), 1280, nil, monotime.Now(), protocol.Version1)
+	if err != nil || len(packet.Frames) != 1 || len(packet.Frames[0].Frame.(*wire.DatagramFrame).Data) != 50 {
+		t.Fatalf("the datagram behind it: %v, %d frames", err, len(packet.Frames))
 	}
 }

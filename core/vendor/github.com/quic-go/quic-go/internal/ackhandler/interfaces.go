@@ -44,6 +44,8 @@ type SentPacketHandler interface {
 	// Cuven: CanSendBypass reports whether patch 15 may send a packet
 	// outside the congestion window: only while fewer than
 	// MaxOutstandingSentPackets are tracked, so the bypass never drives the
-	// handler to SendNone (no ACKs, no PTO probes).
-	CanSendBypass() bool
+	// handler to SendNone (no ACKs, no PTO probes), and not once feedback has
+	// stopped: after a PTO until an ACK arrives, or while the oldest
+	// outstanding packet is a PTO old with nothing acknowledged since.
+	CanSendBypass(now monotime.Time) bool
 }

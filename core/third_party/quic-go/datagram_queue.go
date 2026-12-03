@@ -31,6 +31,7 @@ type datagramQueue struct {
 	// back user data, and the reverse.
 	bypassQueue ringbuffer.RingBuffer[*wire.DatagramFrame]
 	sent        chan struct{} // used to notify Add that a datagram was dequeued
+	bypassSent  chan struct{} // Cuven: patch 15, the same for the bypass queue
 
 	rcvMx    sync.Mutex
 	rcvQueue [][]byte
@@ -50,9 +51,11 @@ func newDatagramQueue(hasData func(), logger utils.Logger, qlogger qlogwriter.Re
 		hasData: hasData,
 		rcvd:    make(chan struct{}, 1),
 		sent:    make(chan struct{}, 1),
-		closed:  make(chan struct{}),
-		logger:  logger,
-		qlogger: qlogger,
+		// Cuven: patch 15
+		bypassSent: make(chan struct{}, 1),
+		closed:     make(chan struct{}),
+		logger:     logger,
+		qlogger:    qlogger,
 	}
 }
 
@@ -71,9 +74,9 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 		default:
 		}
 
-		queue := &h.sendQueue
+		queue, sent := &h.sendQueue, h.sent
 		if f.Bypass { // Cuven: patch 15
-			queue = &h.bypassQueue
+			queue, sent = &h.bypassQueue, h.bypassSent
 		}
 		if queue.Len() < maxDatagramSendQueueLen {
 			queue.PushBack(f)
@@ -82,7 +85,7 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 			return nil
 		}
 		select {
-		case <-h.sent: // drain any stale notification, so we don't wake up immediately below
+		case <-sent: // drain any stale notification, so we don't wake up immediately below
 		default:
 		}
 		h.sendMx.Unlock()
@@ -90,7 +93,7 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 		select {
 		case <-h.closed:
 			return h.closeErr
-		case <-h.sent:
+		case <-sent:
 		}
 		h.sendMx.Lock()
 	}
@@ -141,7 +144,7 @@ func (h *datagramQueue) PopFrom(bypass bool) {
 	defer h.sendMx.Unlock()
 	_ = h.bypassQueue.PopFront()
 	select {
-	case h.sent <- struct{}{}:
+	case h.bypassSent <- struct{}{}:
 	default:
 	}
 }
