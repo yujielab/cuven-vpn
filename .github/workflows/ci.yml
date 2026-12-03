@@ -219,7 +219,10 @@ jobs:
           run=true
           if [ "$EVENT" = pull_request ]; then
             run=false
-            if git diff --name-only "origin/$BASE...HEAD" | grep -qE '^(scripts/vps/|core/cuvenenroll/store/|core/pqpsk/)'; then
+            # No pipe into grep -q: under pipefail a long list would end git with SIGPIPE (141). A failing diff
+            # fails the step.
+            files=$(git diff --name-only "origin/$BASE...HEAD")
+            if grep -qE '^(scripts/vps/|core/cuvenenroll/store/|core/pqpsk/)' <<<"$files"; then
               run=true
             fi
           fi
