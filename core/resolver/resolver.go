@@ -124,15 +124,27 @@ type filterSlot struct{ f Filter }
 type upstreamSlot struct {
 	up        Upstream
 	encrypted bool
+	// fallback is 标准's plain upstream inside the tunnel, or nil; it stays with the slot when discovery upgrades it.
+	fallback Upstream
 }
 
 func (r *Resolver) upstream() *upstreamSlot { return r.up.Load() }
 
-// SetUpstream replaces the upstream for the queries that start from now on; encrypted says whether it is.
-func (r *Resolver) SetUpstream(up Upstream, encrypted bool) {
+// SetUpstream replaces the upstream for the queries that start from now on; encrypted says whether it is, and
+// fallback is what a failed query falls back to (标准's plain server inside the tunnel, or nil).
+func (r *Resolver) SetUpstream(up Upstream, encrypted bool, fallback Upstream) {
 	if up != nil {
-		r.up.Store(&upstreamSlot{up: up, encrypted: encrypted})
+		r.up.Store(&upstreamSlot{up: up, encrypted: encrypted, fallback: fallback})
 	}
+}
+
+// fallbackFor returns the fallback of a query, or nil. With 分散解析 only the primary provider's own queries fall
+// back: the plain fallback is the primary's server, and another provider's sites must not reach it.
+func (r *Resolver) fallbackFor(j *job) Upstream {
+	if len(r.cfg.Spread) > 1 && j.shard != 0 {
+		return nil
+	}
+	return r.upstream().fallback
 }
 
 // upstreamFor returns the upstream of a query: its 分散解析 provider when spreading, else the upstream in use.
@@ -163,7 +175,7 @@ func New(cfg Config) (*Resolver, error) {
 		r.naddrs++
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
-	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted})
+	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted, fallback: cfg.Fallback})
 	r.tcp = newTerminator(r)
 	if cfg.Filter != nil {
 		r.SetFilter(cfg.Filter)
@@ -431,9 +443,9 @@ func (r *Resolver) exchange(j *job, limit int, to replier) {
 		r.stats.latency.observe(time.Since(start))
 	} else {
 		r.stats.upstreamFailures.Add(1)
-		if r.cfg.Fallback != nil && r.ctx.Err() == nil {
+		if fb := r.fallbackFor(j); fb != nil && r.ctx.Err() == nil {
 			r.stats.fallback.Add(1)
-			answer, err = r.cfg.Fallback.Exchange(ctx, j.query, nil)
+			answer, err = fb.Exchange(ctx, j.query, nil)
 		}
 	}
 	r.answer(j, limit, to, answer, err)
@@ -449,18 +461,24 @@ func (r *Resolver) startAsync(up AsyncUpstream, j *job, limit int, to replier) {
 			r.stats.latency.observe(time.Since(start))
 		} else {
 			r.stats.upstreamFailures.Add(1)
-			if r.cfg.Fallback != nil && r.ctx.Err() == nil {
+			r.mu.RLock()
+			if fb := r.fallbackFor(j); fb != nil && r.ctx.Err() == nil && !r.closed.Load() {
+				// Close waits for this goroutine (wg), so no plain query starts after Close returns.
+				r.wg.Add(1)
+				r.mu.RUnlock()
 				r.stats.fallback.Add(1)
 				go func() {
+					defer r.wg.Done()
 					defer r.finishJob(j)
 					// exchangeTimeout bounds the whole query, the upstream's attempt included.
 					ctx, cancel := context.WithDeadline(r.ctx, start.Add(exchangeTimeout))
 					defer cancel()
-					answer, err := r.cfg.Fallback.Exchange(ctx, j.query, nil)
+					answer, err := fb.Exchange(ctx, j.query, nil)
 					r.answerSafe(j, limit, to, answer, err)
 				}()
 				return
 			}
+			r.mu.RUnlock()
 		}
 		defer r.finishJob(j)
 		r.answerSafe(j, limit, to, answer, err)

@@ -511,8 +511,15 @@ func (r *Resolver) Close() {
 	}
 	r.AttachExemptions(nil)
 	r.cancel()
-	// The connections and the stack close first, while the engine still diverts the stack's packets: their late
-	// segments are dropped, never delivered to the device. The resolver leaves the path after the linger.
+	// The resolver first: once it is closed no query of it can reach the plain fallback, so the DoH failures the
+	// next lines cause never turn into plain queries. Then the connections and the stack, while the engine still
+	// diverts the stack's packets (their late segments are dropped, never delivered); the path last, after the linger.
+	if r.res != nil {
+		r.res.Close()
+	}
+	if r.shadow != nil {
+		r.shadow.Close()
+	}
 	if r.doh != nil {
 		r.doh.Close()
 	}
@@ -521,12 +528,6 @@ func (r *Resolver) Close() {
 	}
 	for _, c := range r.spread {
 		c.Close()
-	}
-	if r.res != nil {
-		r.res.Close()
-	}
-	if r.shadow != nil {
-		r.shadow.Close()
 	}
 	r.stack.Close()
 	r.Detach()
@@ -587,7 +588,7 @@ func (r *Resolver) discover() {
 		if r.steering != nil {
 			r.steering.NeverRefuse(client.Endpoint().Host)
 		}
-		r.res.SetUpstream(client, true)
+		r.res.SetUpstream(client, true, r.plain) // 标准 keeps its plain fallback inside the tunnel
 		return
 	}
 }

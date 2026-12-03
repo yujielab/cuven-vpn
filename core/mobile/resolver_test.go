@@ -832,3 +832,97 @@ func tcpSegment(src, dst netip.AddrPort, seq, ack uint32, flags byte, data strin
 	binary.BigEndian.PutUint16(b[start+16:], onesComplement(sum, b[start:]))
 	return b
 }
+
+// plainFromStack counts the client stack's packets to port 53 in what reached the tunnel.
+func plainFromStack(packets [][]byte) int {
+	n := 0
+	for _, p := range packets {
+		if len(p) < 24 || p[0]>>4 != 4 || (p[9] != 6 && p[9] != 17) {
+			continue
+		}
+		ihl := int(p[0]&0x0f) * 4
+		src, dst := binary.BigEndian.Uint16(p[ihl:]), binary.BigEndian.Uint16(p[ihl+2:])
+		if src >= 20000 && src < 21000 && dst == 53 {
+			n++
+		}
+	}
+	return n
+}
+
+// TestCloseSendsNoPlain (the lead's review of fad05f9): closing a 标准 resolver while DoH queries are in flight must
+// not turn their failures into plain queries. Several rounds, each closing at a different point.
+func TestCloseSendsNoPlain(t *testing.T) {
+	for round := range 8 {
+		rig := newResolverRig(t, "standard", true)
+		rig.doh.SetAnswer(func(q []byte) []byte {
+			time.Sleep(150 * time.Millisecond)
+			return answerA(q)
+		})
+		// Warm the connection, so the queries below are in flight on it.
+		if rig.ask(resR4, 1, 3*time.Second) == nil {
+			t.Fatal("no answer while warm")
+		}
+		for i := range 12 {
+			_ = rig.engine.WriteBatch(encodeTestBatch(appendTestUDP(netip.AddrPortFrom(deviceAddr, uint16(43000+i)),
+				netip.AddrPortFrom(resR4, 53), dnsQuery(t, uint16(100+i), "www.example.com."))))
+		}
+		time.Sleep(time.Duration(round*20) * time.Millisecond)
+		rig.res.Close()
+		time.Sleep(300 * time.Millisecond)
+		if n := plainFromStack(rig.tun.packets()); n != 0 || rig.plain.Load() != 0 {
+			t.Fatalf("round %d: %d plain packets (%d at the server) after Close", round, n, rig.plain.Load())
+		}
+	}
+}
+
+// TestDiscoveryKeepsFallback (the lead's review): after RFC 9462 discovery upgrades 标准 to DoH, a failing DoH query
+// still falls back to the plain server inside the tunnel and gets an answer.
+func TestDiscoveryKeepsFallback(t *testing.T) {
+	pool, _ := dohtest.Cert(t)
+	saved := resolverRootCAs
+	resolverRootCAs = pool
+	defer func() { resolverRootCAs = saved }()
+	peer := tunneltest.NewPeer(t, dohServer)
+	tun := &peerTunnel{peer: peer, closed: make(chan struct{})}
+	srv := dohtest.Serve(t, peer, dohServer, answerA)
+	plain := dohtest.ServePlain(t, peer, dohServer, answerDDR)
+	res, err := NewResolver(`{"stage":"serve","mode":"standard","plain":"192.0.2.1","discover":true,"r4":"198.19.255.53","local4":"10.7.0.2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	engine := NewEngine()
+	if err := engine.start(1280, packetPolicy{}, func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Stop()
+	go func() {
+		for {
+			if _, err := engine.ReadBatch(); err != nil {
+				return
+			}
+		}
+	}()
+	res.Attach(engine)
+	deadline := time.Now().Add(5 * time.Second)
+	for !containsPath(res.StatsJSON(), "core-doh") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !containsPath(res.StatsJSON(), "core-doh") {
+		t.Fatal("no upgrade")
+	}
+	srv.SetAnswer(func([]byte) []byte { return nil }) // DoH now fails (HTTP 502)
+	before := plain.Load()
+	_ = engine.WriteBatch(encodeTestBatch(appendTestUDP(netip.AddrPortFrom(deviceAddr, 44000), netip.AddrPortFrom(resR4, 53), dnsQuery(t, 7, "www.example.com."))))
+	batch, err := res.ReadBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m dnsmessage.Message
+	if err := m.Unpack(batch[2+28:]); err != nil || m.Header.RCode != dnsmessage.RCodeSuccess || len(m.Answers) != 1 {
+		t.Fatalf("answer %+v %v", m.Header, err)
+	}
+	if plain.Load() != before+1 {
+		t.Fatalf("the plain server was asked %d times", plain.Load()-before)
+	}
+}

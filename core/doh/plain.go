@@ -39,6 +39,9 @@ func (p *Plain) Exchange(ctx context.Context, query, buf []byte) ([]byte, error)
 	if len(query) < 12 || len(query) > MaxMessage {
 		return nil, errTooLarge
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // never start a plain query for a caller that has given up (a closing resolver)
+	}
 	id := uint16(rand.Uint32())
 	wire := append(make([]byte, 0, len(query)), query...)
 	defer clear(wire)
