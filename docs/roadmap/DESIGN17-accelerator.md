@@ -879,7 +879,11 @@ Cuven also fixes 1280. Comparing the two exposed a cost specific to Cuven:
   - `MSSLow4`, pinned in REGISTRY;
   - `MSSLow6`, pinned in REGISTRY.
 
-  Each is computed from quic-go's 1280-byte initial packet, the longest connection ID (20 B), the DATAGRAM and context prefix, the envelope (47 B), WireGuard (32 B) and the IP and TCP headers. That gives 1114 for IPv4 and 1094 for IPv6. There is no learned value, so the only thing a site could learn is one bit.
+  Each value comes from the budget of quic-go's 1280-byte packet: the longest connection ID (20 B), the DATAGRAM and context prefix, the envelope (47 B), WireGuard (32 B), WireGuard's padding of the inner packet to a multiple of 16 bytes, and the IP and TCP headers.
+  - The values are 1112 for IPv4 and 1092 for IPv6. The inner packet is then 1152 B, already a multiple of 16, and the envelope 1231 B fits the fork's 1239-byte DATAGRAM bound at 1280 (review R1). The first draft's 1114 and 1094 forgot the padding and would have overflowed.
+  - A test derives both values from the codec constants.
+  - The clamp covers paths of at least 1280 B. If quic-go falls back to 1200-byte packets, it cannot help.
+  - There is no learned value. Still, the clamped MSS is product-specific, so a site that sees the SYN can learn "a Cuven client with this switch on", which identifies the client and not only the path.
 - **Which direction uses which limit.**
   - A device SYN's MSS governs what the other end sends, so downloads: it uses the downstream limit.
   - An inbound SYN-ACK's MSS governs what the device sends, so uploads: it uses the upstream limit.
