@@ -1,0 +1,95 @@
+package cuventransport
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func earlyTestKey() []byte { return bytes.Repeat([]byte{7}, KeySize) }
+
+func TestHTTPS3EarlyAuthorization(t *testing.T) {
+	key := earlyTestKey()
+	nonce := [EarlyNonceSize]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	const client = "v=1; s=abc; n=8"
+	value, err := HTTPS3EarlyAuthorization(key, nonce, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsHTTPS3EarlyAuthorization(value) {
+		t.Fatalf("%q is not the early form", value)
+	}
+	got, err := VerifyHTTPS3EarlyAuthorization(key, value, client)
+	if err != nil || got != nonce {
+		t.Fatalf("verify: %x, %v", got, err)
+	}
+	other := bytes.Repeat([]byte{8}, KeySize)
+	if _, err := VerifyHTTPS3EarlyAuthorization(other, value, client); err == nil {
+		t.Fatal("another relay key verified")
+	}
+	if _, err := VerifyHTTPS3EarlyAuthorization(key, value, client+"x"); err == nil {
+		t.Fatal("another Cuven-Client value verified")
+	}
+	if _, err := VerifyHTTPS3EarlyAuthorization(key, value, ""); err == nil {
+		t.Fatal("no Cuven-Client value verified")
+	}
+	raw, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(value, "Bearer "))
+	for i := range raw {
+		flipped := bytes.Clone(raw)
+		flipped[i] ^= 1
+		if _, err := VerifyHTTPS3EarlyAuthorization(key, "Bearer "+base64.RawURLEncoding.EncodeToString(flipped), client); err == nil {
+			t.Fatalf("a flipped byte %d verified", i)
+		}
+	}
+	for _, bad := range []string{"", "Bearer", "Bearer ", "bearer " + value[7:], value + "A", value[:len(value)-1], "Basic " + value[7:],
+		"Bearer " + strings.Repeat("!", len(value)-7)} {
+		if _, err := VerifyHTTPS3EarlyAuthorization(key, bad, client); err == nil {
+			t.Fatalf("%q verified", bad)
+		}
+	}
+	if _, err := HTTPS3EarlyAuthorization(make([]byte, KeySize), nonce, client); err == nil {
+		t.Fatal("a zero key signed")
+	}
+	// Fixed vector, for the relay and the formal model.
+	const want = "Bearer AQIDBAUGBwgJCgsMDQ4PEJlIAdz1lFmXwRLN2gnuxlyb3e_CVM3rN_pAdUBmzsX0"
+	if value != want {
+		t.Fatalf("encoding changed: %q", value)
+	}
+}
+
+// The 1-RTT bearer value (32 bytes, from the exporter) is never taken for the early form, and the other way round.
+func TestHTTPS3EarlyAuthorizationForms(t *testing.T) {
+	key := earlyTestKey()
+	session := TLSSession{HandshakeComplete: true, Version: tls.VersionTLS13, NegotiatedProtocol: "h3",
+		ExportKeyingMaterial: func(label string, context []byte, n int) ([]byte, error) { return bytes.Repeat([]byte{3}, n), nil }}
+	full, err := HTTPS3AuthorizationSession(key, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsHTTPS3EarlyAuthorization(full) {
+		t.Fatal("the 1-RTT form looks early")
+	}
+	if _, err := VerifyHTTPS3EarlyAuthorization(key, full, ""); err == nil {
+		t.Fatal("the 1-RTT form verified as early")
+	}
+}
+
+func FuzzVerifyHTTPS3EarlyAuthorization(f *testing.F) {
+	key := earlyTestKey()
+	good, _ := HTTPS3EarlyAuthorization(key, [EarlyNonceSize]byte{9}, "c")
+	f.Add(good, "c")
+	f.Add("Bearer ", "")
+	f.Add(good[:len(good)-2]+"==", "c")
+	f.Fuzz(func(t *testing.T, value, client string) {
+		nonce, err := VerifyHTTPS3EarlyAuthorization(key, value, client)
+		if err != nil {
+			return
+		}
+		again, err := HTTPS3EarlyAuthorization(key, nonce, client)
+		if err != nil || again != value {
+			t.Fatalf("verified %q but signs %q", value, again)
+		}
+	})
+}

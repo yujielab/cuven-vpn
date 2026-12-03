@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -58,6 +59,78 @@ func HTTPS3AuthorizationSession(key []byte, s TLSSession) (string, error) {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(material)
 	return "Bearer " + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+// EarlyNonceSize is the size of the single-use nonce in an early CONNECT-UDP authorization.
+const EarlyNonceSize = 16
+
+const earlyAuthorizationSize = EarlyNonceSize + sha256.Size
+
+var errEarlyAuthorization = errors.New("Cuven CONNECT-UDP early authorization is invalid")
+
+// HTTPS3EarlyAuthorization returns the bearer value for a CONNECT-UDP request sent as 0-RTT data (DESIGN19
+// REL-1b 快速恢复连接), where no TLS exporter exists yet: the nonce and an HMAC under a key derived from the relay
+// key over the nonce and the request's Cuven-Client value. It authenticates the request but does not bind it to the
+// TLS session, and protects nothing against replay by itself: the relay accepts each nonce once (its freshness cache)
+// and creates nothing before the handshake completes, after which the codec (NewHTTPS3CodecSession, from the 1-RTT
+// exporter) binds the session. The nonce must be fresh random bytes for every request.
+func HTTPS3EarlyAuthorization(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) (string, error) {
+	tag, err := earlyTag(key, nonce, clientHeader)
+	if err != nil {
+		return "", err
+	}
+	value := make([]byte, 0, earlyAuthorizationSize)
+	value = append(append(value, nonce[:]...), tag...)
+	return "Bearer " + base64.RawURLEncoding.EncodeToString(value), nil
+}
+
+// IsHTTPS3EarlyAuthorization reports whether a bearer value has the early form's length (48 bytes; the 1-RTT form
+// has 32). It checks nothing else.
+func IsHTTPS3EarlyAuthorization(value string) bool {
+	token, ok := strings.CutPrefix(value, "Bearer ")
+	return ok && len(token) == base64.RawURLEncoding.EncodedLen(earlyAuthorizationSize)
+}
+
+// VerifyHTTPS3EarlyAuthorization checks an early bearer value for the request's Cuven-Client value and returns its
+// nonce, which the caller must then accept only once.
+func VerifyHTTPS3EarlyAuthorization(key []byte, value, clientHeader string) ([EarlyNonceSize]byte, error) {
+	var nonce [EarlyNonceSize]byte
+	token, ok := strings.CutPrefix(value, "Bearer ")
+	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(earlyAuthorizationSize) {
+		return nonce, errEarlyAuthorization
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != earlyAuthorizationSize {
+		return nonce, errEarlyAuthorization
+	}
+	copy(nonce[:], raw)
+	tag, err := earlyTag(key, nonce, clientHeader)
+	if err != nil {
+		return nonce, err
+	}
+	if !hmac.Equal(tag, raw[EarlyNonceSize:]) {
+		return [EarlyNonceSize]byte{}, errEarlyAuthorization
+	}
+	return nonce, nil
+}
+
+func earlyTag(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) ([]byte, error) {
+	if err := validateKey(key); err != nil {
+		return nil, err
+	}
+	derived, err := hkdf.Key(sha256.New, key, nil, "cuven/https3-early-authorization", KeySize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(derived)
+	mac := hmac.New(sha256.New, derived)
+	mac.Write([]byte("cuven/connect-udp-early"))
+	mac.Write(nonce[:])
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(clientHeader)))
+	mac.Write(length[:])
+	mac.Write([]byte(clientHeader))
+	return mac.Sum(nil), nil
 }
 
 // NewHTTPS3Codec binds the relay key to one CONNECT-UDP request so its

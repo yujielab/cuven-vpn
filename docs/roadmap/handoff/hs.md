@@ -78,17 +78,20 @@ No new persistent storage: the persona session caches are per profile and in mem
 
 实验性, off by default, 标准 only (never 高安全, 智能, or stage B), HTTPS/3 carrier only. Tickets live in memory only: every start after the extension is killed is cold.
 
-**Protocol.**
-1. The client resumes with a ticket from its in-memory per-profile cache.
-2. It sends the extended CONNECT as 0-RTT data, using the relay's remembered SETTINGS (RFC 9114 §7.2.4.2).
-3. The authorization is bound to the early exporter, and carries a fresh single-use 16-byte probe nonce in its own header.
-4. The relay accepts early data only:
-   - under a ticket key it holds in memory (rotated, never persisted, so all tickets die with a restart);
-   - for a ticket not used before (a single-use ticket cache);
-   - for a nonce not seen before (a freshness cache shared across connections, kept for the ticket lifetime);
-   - within an early-data cap.
-5. An early session gets a discardable upstream socket. No packet reaches WireGuard until the handshake completes (the client proved liveness) and the nonce has passed. A replayed flight never completes the handshake, so it creates nothing and forwards nothing.
-6. Rejected 0-RTT falls back to the 1-RTT path in the same connection (today's flow).
+**Protocol (v1, 2026-12-03).**
+1. The client resumes with a ticket from its in-memory per-profile cache (`wg/caches.go`, already there for 1-RTT resumption) and dials with `DialEarly`. It offers 0-RTT only if the ticket allows early data, so nothing changes until the relay enables it (R1).
+2. It sends the CONNECT-UDP request as 0-RTT data, using the relay's SETTINGS remembered in memory from the last connection (quic-go patch 21, landed c743b98). Only the request headers are early data: no datagram and no capsule (no early probe).
+3. Early authorization (`cuventransport/connect_udp.go`): `Authorization: Bearer <base64url(nonce ‖ tag)>`, 48 bytes, where the nonce is 16 fresh random bytes and tag = HMAC-SHA256(K, "cuven/connect-udp-early" ‖ nonce ‖ len ‖ Cuven-Client value), K = HKDF-SHA256(relay key, info "cuven/https3-early-authorization"). The 1-RTT form (32 bytes, bound to the TLS exporter) is unchanged and tells itself apart by length. There is no early exporter: Go's TLS stack exposes none, and it would add no replay protection. The session binding comes after the handshake, from the codec (step 5).
+4. The relay accepts the early form only on a connection that used 0-RTT, and only:
+   - under a ticket key it holds in memory (rotated, never persisted, so every ticket dies with a restart);
+   - for a ticket not used for early data before (single-use, checked when the ticket is unwrapped; a reused ticket still resumes, without 0-RTT);
+   - for a ticket issued at most 10 minutes earlier (the early-data window);
+   - for a nonce not seen before (a freshness cache shared across connections, entries kept for the early-data window, insert-if-absent);
+   - within an early-data cap of 16 KiB.
+   A failed check is a rejection like a wrong key (no hint that 0-RTT was the reason).
+5. The relay may answer 200 at once (0.5-RTT), but an early request creates nothing (no session registration, no takeover of the client's live session, nothing forwarded; at most a discardable upstream socket) until the QUIC handshake completes. Then both sides build the codec from the 1-RTT exporter exactly as today (`NewHTTPS3CodecSession`), so every envelope proves the TLS session. A connection that never completes the handshake (a replayed flight cannot) is dropped with everything it held.
+6. The client builds its codec only once its handshake is complete. A rejected 0-RTT (`quic.Err0RTTRejected`) is redone on `Conn.NextConnection` with a new HTTP/3 client connection and the 1-RTT authorization (today's flow, one round trip later).
+7. Fail closed: with the persona on (TLS drivers never give 0-RTT keys, patches 7/16), in 高安全 or 智能, with stage B, or with the switch off, the dial is today's.
 
 **Parts.**
 | Part | What | Owner |
