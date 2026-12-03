@@ -136,32 +136,6 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// TestFullyEncrypted: Wu et al.'s exemptions, one by one.
-func TestFullyEncrypted(t *testing.T) {
-	random := randomBytes(300, 2)
-	if !fullyEncrypted(random) {
-		t.Fatal("random bytes are exempt")
-	}
-	for name, data := range map[string][]byte{
-		"Ex1 low popcount":  bytes.Repeat([]byte{0x01, 0x80, 0x03}, 100),
-		"Ex2 printable six": append([]byte("abcdef"), random[6:]...),
-		"Ex3 half printable": func() []byte {
-			b := bytes.Clone(random)
-			for i := 0; i < len(b); i += 2 {
-				b[i], b[i+1] = 'a'+byte(i%26), 'A'+byte(i%26)
-			}
-			return b
-		}(),
-		"Ex4 printable run": append(bytes.Clone(random[:100]), append([]byte("abcdefghijklmnopqrstuvwxyz"), random[126:]...)...),
-		"Ex5 TLS header":    append([]byte{0x17, 3, 3}, random[3:]...),
-		"Ex5 HTTP":          append([]byte("GET "), random[4:]...),
-	} {
-		if fullyEncrypted(data) {
-			t.Errorf("%s: not exempt", name)
-		}
-	}
-}
-
 func TestCensorRules(t *testing.T) {
 	now := time.Unix(1000, 0)
 	other := netip.MustParseAddrPort("10.201.0.1:40001")

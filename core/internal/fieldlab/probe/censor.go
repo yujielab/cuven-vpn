@@ -4,6 +4,8 @@ package probe
 
 import (
 	"context"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/fet"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
@@ -118,6 +120,7 @@ type flow struct {
 	seqKnown    bool
 	serverBytes int
 	lastSeen    time.Time
+	fet         bool // fet.Judge's verdict on the first data packet
 }
 
 type probeJob struct {
@@ -236,8 +239,12 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 			return Pass // only in-order bytes are read (no reassembly of reordered segments)
 		}
 		f.nextSeq, f.seqKnown = s.seq+uint32(len(s.payload)), true
+		if len(f.buf) == 0 {
+			f.fet = fet.Judge(fet.TCP, s.payload).Flagged
+		}
 		f.buf = append(f.buf, s.payload[:min(len(s.payload), maxFirstFlight-len(f.buf))]...)
 		f.first = classifyTCP(f.buf)
+		f.first.FullyEncrypted = f.fet
 		if f.first.Kind == Undecided {
 			return Pass
 		}

@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"math/bits"
 
 	"github.com/quic-go/quic-go/quicvarint"
 
@@ -45,7 +44,8 @@ type FirstFlight struct {
 	// SNI and ALPN of a TLS or QUIC ClientHello ("" and nil when absent).
 	SNI  string
 	ALPN []string
-	// FullyEncrypted is Wu et al.'s verdict on the first TCP payload (rules.go, ruleFET): no exemption applies.
+	// FullyEncrypted is Wu et al.'s verdict on the flow's first TCP data packet (fieldlab/fet.Judge): no exemption
+	// holds. The paper's censor judges that one packet only, without reassembly.
 	FullyEncrypted bool
 	// Raw is the first flight as the censor saw it (the TCP bytes read, or the first UDP datagram): what a replay
 	// probe sends again.
@@ -58,7 +58,7 @@ const maxFirstFlight = 16 << 10
 
 // classifyTCP reads the client's first bytes of a TCP flow. Undecided means more bytes are needed.
 func classifyTCP(data []byte) FirstFlight {
-	f := FirstFlight{Raw: data, FullyEncrypted: fullyEncrypted(data)}
+	f := FirstFlight{Raw: data}
 	switch {
 	case len(data) == 0:
 		f.Kind = Undecided
@@ -101,61 +101,6 @@ func isPrefixOfMethod(data []byte) bool {
 		}
 	}
 	return false
-}
-
-// fullyEncrypted is the GFW's "fully encrypted traffic" test on a first TCP payload, as Wu et al. measured it
-// (USENIX Security 2023, "How the Great Firewall of China Detects and Blocks Fully Encrypted Traffic", §4): the
-// payload is treated as fully encrypted unless one exemption holds:
-//
-//	Ex1: the average number of set bits per byte is ≤ 3.4 or ≥ 4.6;
-//	Ex2: the first six bytes are printable ASCII (0x20–0x7e);
-//	Ex3: more than half of the bytes are printable ASCII;
-//	Ex4: more than 20 contiguous bytes are printable ASCII;
-//	Ex5: the payload matches a TLS or HTTP fingerprint.
-func fullyEncrypted(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-	ones, printable, run, longest := 0, 0, 0, 0
-	for _, b := range data {
-		ones += bits.OnesCount8(b)
-		if b >= 0x20 && b <= 0x7e {
-			printable++
-			run++
-			longest = max(longest, run)
-		} else {
-			run = 0
-		}
-	}
-	average := float64(ones) / float64(len(data))
-	switch {
-	case average <= 3.4 || average >= 4.6: // Ex1
-		return false
-	case len(data) >= 6 && printableASCII(data[:6]): // Ex2
-		return false
-	case printable*2 > len(data): // Ex3
-		return false
-	case longest > 20: // Ex4
-		return false
-	case tlsFingerprint(data) || httpMethod(data): // Ex5
-		return false
-	}
-	return true
-}
-
-func printableASCII(b []byte) bool {
-	for _, c := range b {
-		if c < 0x20 || c > 0x7e {
-			return false
-		}
-	}
-	return true
-}
-
-// tlsFingerprint is Ex5's TLS match as Wu et al. describe it: the first three bytes are a TLS record header
-// (content type 0x16–0x17, version 0x0301–0x0303).
-func tlsFingerprint(data []byte) bool {
-	return len(data) >= 3 && data[0] >= 0x16 && data[0] <= 0x17 && data[1] == 3 && data[2] >= 1 && data[2] <= 3
 }
 
 // classifyUDP reads a flow's first datagram.

@@ -4,6 +4,8 @@ package probe
 
 import (
 	"net/netip"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/fet"
 	"time"
 )
 
@@ -21,8 +23,8 @@ const (
 	// BasisFET: Wu et al., "How the Great Firewall of China Detects and Blocks Fully Encrypted Traffic", USENIX
 	// Security 2023. Taken: the five exemptions on the first client payload
 	// (classify.go, fullyEncrypted), blocking applied to a fraction of matching connections, and residual blocking of
-	// the (client IP, server IP, server port) triple for 180 s. The fraction (about a quarter of connections in their
-	// measurement) varies; FETRate is a lab parameter set from it.
+	// the (client IP, server IP, server port) triple for 180 s. The rule itself is fieldlab/fet's implementation of
+	// the paper's Algorithm 1 (on dev, reviewed); FETRate is its 26.3 % fit.
 	BasisFET = "Wu et al., USENIX Security 2023 (GFW fully encrypted traffic): exemptions Ex1–Ex5, probabilistic " +
 		"blocking, 180 s residual block on (client IP, server IP, port)"
 	// BasisReplay: Alice, Wu, et al. ("GFW Report"), "How China Detects and Blocks Shadowsocks", ACM IMC 2020. Taken:
@@ -65,12 +67,13 @@ func GFW(prober Prober, quicSNI []string, seed uint64) Profile {
 	return Profile{
 		Name: "gfw",
 		Rules: Rules{Name: "gfw", Action: Reset,
-			FET: true, FETRate: 0.25, FETResidual: 180 * time.Second,
+			FET: true, FETRate: fet.BlockProbability, FETResidual: 180 * time.Second,
 			QUICBlock: quicSNI != nil, QUICBlockSNI: quicSNI,
 			Prober: prober, ProbeDelay: time.Second, ReprobeAfter: 10 * time.Minute, BlockFor: time.Hour,
 			Seed: seed},
 		Basis: []string{BasisFET, BasisReplay, BasisTorProbe, BasisQUIC,
-			"lab parameters: FETRate 0.25, ProbeDelay 1 s, ReprobeAfter 10 min, BlockFor 1 h, Action reset"},
+			"lab parameters: ProbeDelay 1 s, ReprobeAfter 10 min, BlockFor 1 h, Action reset; FETRate is the " +
+				"paper's 26.3 % (fieldlab/fet.BlockProbability)"},
 	}
 }
 
