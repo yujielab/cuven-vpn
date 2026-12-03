@@ -40,6 +40,8 @@ type Config struct {
 	TunnelIPv4, TunnelIPv6 bool
 	// MTU of the system-facing interface.
 	MTU int
+	// DialFirst makes the direct relay answer a device's SYN only once the direct dial succeeded (D17-A2b, 实验性).
+	DialFirst bool
 }
 
 // Sink is where non-exempt packets go: the attached engine.
@@ -162,7 +164,7 @@ func New(cfg Config, hint func() netpath.Hint) (*Director, error) {
 		now:       time.Now,
 	}
 	d.rules.Store(names.NewRuleSet(nil))
-	direct, err := tunnel.OpenRelay(ctx, tunnel.Relay{OpenTCP: d.openTCP, OpenUDP: d.openUDP}, tunnel.Options{MTU: uint32(max(cfg.MTU, 1280))})
+	direct, err := tunnel.OpenRelay(ctx, tunnel.Relay{OpenTCP: d.openTCP, OpenUDP: d.openUDP}, tunnel.Options{MTU: uint32(max(cfg.MTU, 1280)), DialFirst: cfg.DialFirst})
 	if err != nil {
 		cancel()
 		return nil, err
