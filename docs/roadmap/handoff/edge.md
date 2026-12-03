@@ -104,7 +104,8 @@ wires the engine's `synedit` slot (REGISTRY §10) and its `Limits` accessor in `
 netns cell) runs once those land; LEDGER with the switch on is a device gate (not run).
 
 **UI row (实验性功能, 标准 only):**
-- Row: 「TCP 分段适配」 — 「当前网络放不下完整的 HTTP/3 数据报时，新 TCP 连接改用较小的固定分段。网站可能因此看出你的网络允许的包长较小。」
+- Row: 「TCP 分段适配」 — 「当前网络放不下完整的 HTTP/3 数据报时，新 TCP 连接改用较小的固定分段。网站可能因此看出你的网络允许的包长较小，并可能看出你在使用本功能。」
+- What it covers (for the ⓘ): paths of at least 1280 bytes; when QUIC falls back to 1200-byte packets it cannot help.
 - Locked in 高安全 and 智能: 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。」
 - The privacy page says the same while the switch is on. Default off; promotion to on in 标准 only after one field
   A/B (D-31).

@@ -4,8 +4,10 @@
 // connections keeps their segments within one DATAGRAM.
 //
 // The rewrite has exactly two outcomes per address family: the MSS stays, or it becomes MSSLow4 (IPv4) or MSSLow6
-// (IPv6), constants pinned in core/REGISTRY.md. Nothing is learned or kept, so a site can learn one bit at most
-// ("this path is below about 1,400 bytes").
+// (IPv6), constants pinned in core/REGISTRY.md. Nothing is learned or kept. A site that sees the SYN may still learn
+// more than a path fact: an MSS of exactly these values says "a Cuven client with this feature on", a client
+// fingerprint, besides "this path is below about 1,400 bytes". The clamp covers paths of at least 1280 B: when
+// quic-go falls back to 1200-byte packets no full envelope fits and the clamp cannot help.
 //
 //   - A device SYN (SYN without ACK, device → tunnel): its MSS governs what the other end sends, so the downstream
 //     limit decides.
@@ -25,12 +27,15 @@ import (
 )
 
 const (
-	// MSSLow4 and MSSLow6 are the clamped MSS values (REGISTRY): quic-go's 1280-byte initial packet less the
-	// QUIC short header with the longest connection ID (1 + 20 + 4 packet number + 16 AEAD tag), the DATAGRAM
-	// frame and the HTTP/3 quarter stream ID and context prefix, the envelope (47 B), WireGuard (32 B) and the
-	// inner IP and TCP headers (20 + 20, or 40 + 20 for IPv6, without TCP options).
-	MSSLow4 = 1114
-	MSSLow6 = 1094
+	// MSSLow4 and MSSLow6 are the clamped MSS values (REGISTRY), the largest whose full-size segment fits one
+	// DATAGRAM on a 1280-byte QUIC path: the fork's SendDatagram bound at 1280 (estimateMaxPayloadSize: 1280 − 1
+	// type − 20 connection ID − 16 tag = 1243) less the DATAGRAM frame's type and 2-byte length (3) and the HTTP/3
+	// quarter stream ID and context ID (2) leaves 1238 for the envelope; the envelope is the inner packet padded to
+	// a multiple of 16 by WireGuard (at most the 1280 inner MTU), + 32 (WireGuard transport) + 47 (envelope v3).
+	// With 1112 + 40 = 1152 (a multiple of 16) the envelope is 1231; 1113 would pad to 1168 and need 1247.
+	// TestConstantsFit derives both from the codec constants, so an overhead change fails CI.
+	MSSLow4 = 1112
+	MSSLow6 = 1092
 	// FullEnvelope is the envelope of a full-size inner packet: 1280 (the inner MTU) + 32 (WireGuard) + 47 (envelope
 	// v3). A limit below it sends full-size inner packets to the capsule fallback.
 	FullEnvelope = 1280 + 32 + 47
@@ -148,18 +153,22 @@ func synSegment(packet []byte, synACK bool) (tcp []byte, low uint16, ok bool) {
 	return tcp, low, true
 }
 
-// clampMSS lowers the segment's MSS option to low when it is higher, updating the checksum incrementally, and
-// reports whether it did. Options are walked as RFC 9293 defines them; any malformed option leaves the segment as
-// it is.
+// clampMSS lowers every MSS option of the segment above low to low (a SYN with two MSS options: the stacks that
+// take the last and those that take the first both see low), updating the checksum incrementally, and reports
+// whether it changed anything. Options are walked as RFC 9293 defines them; any malformed option, including an MSS
+// option whose length is not 4, leaves the whole segment as it is.
 func clampMSS(tcp []byte, low uint16) bool {
 	header := int(tcp[12]>>4) * 4
 	if header < 20 || header > len(tcp) {
 		return false
 	}
+	var at [20]int // MSS value offsets; 40 option bytes hold at most 10 MSS options
+	n := 0
+walk:
 	for i := 20; i < header; {
-		switch kind := tcp[i]; kind {
+		switch tcp[i] {
 		case 0: // end of options
-			return false
+			break walk
 		case 1: // no-op
 			i++
 			continue
@@ -175,16 +184,17 @@ func clampMSS(tcp []byte, low uint16) bool {
 			if size != 4 {
 				return false
 			}
-			old := binary.BigEndian.Uint16(tcp[i+2 : i+4])
-			if old <= low {
-				return false
+			if binary.BigEndian.Uint16(tcp[i+2:i+4]) > low {
+				at[n] = i + 2
+				n++
 			}
-			setWord(tcp, i+2, low)
-			return true
 		}
 		i += size
 	}
-	return false
+	for _, offset := range at[:n] {
+		setWord(tcp, offset, low)
+	}
+	return n > 0
 }
 
 // setWord writes value at tcp[at:at+2] and updates the TCP checksum (tcp[16:18]) incrementally: RFC 1624 eqn. 3,

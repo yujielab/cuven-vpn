@@ -1,8 +1,11 @@
 package synedit
 
 import (
+	"golang.zx2c4.com/wireguard/device"
+
 	"bytes"
 	"encoding/binary"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -312,7 +315,8 @@ func FuzzEdit(f *testing.F) {
 				diff++
 			}
 		}
-		if diff > 4 {
+		// At most the checksum and the values of the (at most ten) MSS options.
+		if diff > 2+2*10 {
 			t.Fatalf("%d bytes changed", diff)
 		}
 		// A packet whose checksum was valid stays valid.
@@ -352,5 +356,69 @@ func BenchmarkClampSYN(b *testing.B) {
 	for b.Loop() {
 		binary.BigEndian.PutUint16(syn[at:], 1240)
 		e.Outbound(syn)
+	}
+}
+
+// TestConstantsFit derives MSSLow4 and MSSLow6 from the codec constants: each is the largest MSS whose full-size
+// segment, padded by WireGuard to a multiple of 16, fits one DATAGRAM on a 1280-byte QUIC path as an envelope. A
+// change of any overhead fails here.
+func TestConstantsFit(t *testing.T) {
+	const quicPath = 1280
+	// The fork's SendDatagram bound: estimateMaxPayloadSize (third_party/quic-go/connection.go), the short header
+	// with the longest connection ID and the AEAD tag.
+	datagramBound := quicPath - 1 - 20 - 16
+	// The DATAGRAM frame's type and 2-byte length, then the HTTP/3 quarter stream ID and context ID.
+	budget := datagramBound - 3 - 2
+	envelopeOverhead := cuventransport.MaxDatagramSize - cuventransport.MaxPayloadSize // envelope v3
+	envelope := func(inner int) int {
+		padded := min((inner+device.PaddingMultiple-1)/device.PaddingMultiple*device.PaddingMultiple, 1280)
+		return padded + device.MessageTransportSize + envelopeOverhead
+	}
+	if got := envelope(1280); got != FullEnvelope {
+		t.Fatalf("FullEnvelope %d, derived %d", FullEnvelope, got)
+	}
+	largest := func(headers int) int {
+		mss := 0
+		for m := 500; m <= 1500; m++ {
+			if envelope(m+headers) <= budget {
+				mss = m
+			}
+		}
+		return mss
+	}
+	if got := largest(20 + 20); got != MSSLow4 {
+		t.Errorf("MSSLow4 %d, derived %d", MSSLow4, got)
+	}
+	if got := largest(40 + 20); got != MSSLow6 {
+		t.Errorf("MSSLow6 %d, derived %d", MSSLow6, got)
+	}
+	t.Logf("budget %d: IPv4 envelope %d, IPv6 envelope %d", budget, envelope(MSSLow4+40), envelope(MSSLow6+60))
+}
+
+// TestLimitBoundary: a limit one byte short of a full envelope engages the clamp.
+func TestLimitBoundary(t *testing.T) {
+	edge := limits{https3: true, age: Settle, up: FullEnvelope - 1, down: FullEnvelope - 1}
+	if !New(edge).Outbound(ipv4(tcpSegment(flagSYN, mssOption(1240), nil))) ||
+		!New(edge).Inbound(ipv4(tcpSegment(flagSYN|flagACK, mssOption(1460), nil))) {
+		t.Fatal("a limit of FullEnvelope − 1 did not clamp")
+	}
+}
+
+// TestTwoMSSOptions: every MSS option above the clamp is lowered (stacks differ on which one counts); a malformed
+// MSS option anywhere leaves the SYN as it is.
+func TestTwoMSSOptions(t *testing.T) {
+	options := append(append(mssOption(1460), 1, 1), mssOption(1400)...)
+	p := ipv4(tcpSegment(flagSYN, options, nil))
+	if !New(short).Outbound(p) || checksum(p) != 0 {
+		t.Fatalf("two MSS options: not clamped, or checksum residue %#x", checksum(p))
+	}
+	tcp := p[20:]
+	if binary.BigEndian.Uint16(tcp[22:]) != MSSLow4 || binary.BigEndian.Uint16(tcp[28:]) != MSSLow4 {
+		t.Fatalf("MSS options %d and %d", binary.BigEndian.Uint16(tcp[22:]), binary.BigEndian.Uint16(tcp[28:]))
+	}
+	malformed := ipv4(tcpSegment(flagSYN, append(mssOption(1460), 2, 3, 5), nil))
+	before := bytes.Clone(malformed)
+	if New(short).Outbound(malformed) || !bytes.Equal(before, malformed) {
+		t.Fatal("a SYN with a malformed second MSS option was edited")
 	}
 }
