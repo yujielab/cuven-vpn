@@ -272,3 +272,97 @@ func TestQUICAdapterRingStale(t *testing.T) {
 		}
 	}
 }
+
+// TestQUICAdapterNeverForgetsReported is R4's second probe, a model of quic-go's reporting: packets arrive with
+// reordering or are lost on the path, ACKs come as they arrive, loss detection declares packets lost by the packet
+// threshold (3, unless reordering disabled it) and the time threshold (9/8 up to 2 × the RTT), and now and then a
+// PTO with nothing new takes the oldest outstanding packet out of flight without a report (QueueProbePacket); the
+// sending rate changes so the ring is at times sized for a smaller window. No packet still in flight is ever
+// forgotten, no acknowledgement or loss is reported for a forgotten one, and the ring stays within four times the
+// packets in flight. (This model does not reproduce R4's failures of the collider eviction, which it replaces.)
+func TestQUICAdapterNeverForgetsReported(t *testing.T) {
+	const rtt = 20 * time.Millisecond
+	type pkt struct {
+		sent, arrive time.Time
+		dropped      bool
+	}
+	for seed := range uint64(200) {
+		rng := rand.New(rand.NewPCG(seed, 7))
+		q := NewQUIC().(*QUIC)
+		q.Start(congestion.State{Now: epoch0, RTT: &fakeRTT{smoothed: rtt, latest: rtt, min: rtt}, MaxDatagramSize: mss})
+		out := map[int64]pkt{}
+		var largest int64 = -1
+		packetThreshold := rng.IntN(2) == 0
+		eighths := []int{1, 2, 4, 8}[rng.IntN(4)]
+		now, forgot, maxOut := epoch0, 0, 0
+		pn, rate := int64(0), 1
+		for step := range 3000 {
+			now = now.Add(time.Millisecond)
+			if step%300 == 0 { // the window grows and shrinks: the ring is sized for an earlier, smaller one
+				rate = rng.IntN(8)
+			}
+			for range rng.IntN(rate + 1) {
+				q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, PriorInFlight: len(out) * mss, AckEliciting: true})
+				out[pn] = pkt{sent: now, arrive: now.Add(rtt + time.Duration(rng.IntN(1+int(seed%4)*20))*time.Millisecond), dropped: rng.IntN(30) == 0}
+				pn++
+			}
+			maxOut = max(maxOut, len(out))
+			for p := range out { // every packet still in flight is tracked
+				if !q.has(p) {
+					forgot++
+				}
+			}
+			if len(out) > 0 && rng.IntN(50) == 0 { // a PTO with nothing new: the oldest packet leaves, unreported
+				oldest := int64(-1)
+				for p := range out {
+					if oldest < 0 || p < oldest {
+						oldest = p
+					}
+				}
+				delete(out, oldest)
+			}
+			ev := congestion.AckEvent{Time: now, PriorInFlight: len(out) * mss}
+			for p, k := range out {
+				if !k.dropped && !k.arrive.After(now) {
+					ev.Acked = append(ev.Acked, congestion.AckedPacket{PacketNumber: p, Bytes: mss})
+					largest = max(largest, p)
+				}
+			}
+			for _, a := range ev.Acked {
+				delete(out, a.PacketNumber)
+			}
+			lossDelay := rtt * time.Duration(8+eighths) / 8
+			for p, k := range out {
+				if p < largest && ((packetThreshold && largest-p >= 3) || !k.sent.After(now.Add(-lossDelay))) {
+					ev.Lost = append(ev.Lost, congestion.LostPacket{PacketNumber: p, Bytes: mss})
+					delete(out, p)
+				}
+			}
+			if len(ev.Acked)+len(ev.Lost) == 0 {
+				continue
+			}
+			for _, a := range ev.Acked {
+				if !q.has(a.PacketNumber) {
+					forgot++
+				}
+			}
+			for _, l := range ev.Lost {
+				if !q.has(l.PacketNumber) {
+					forgot++
+				}
+			}
+			q.OnAckEvent(ev)
+		}
+		if forgot != 0 {
+			t.Fatalf("seed %d: %d reports for packets the adapter forgot", seed, forgot)
+		}
+		if len(q.ring) > max(initialRing, 4*maxOut) {
+			t.Fatalf("seed %d: ring %d slots for at most %d packets in flight", seed, len(q.ring), maxOut)
+		}
+	}
+}
+
+// has reports whether the adapter tracks pn.
+func (q *QUIC) has(pn int64) bool {
+	return pn >= 0 && len(q.ring) > 0 && q.ring[pn&int64(len(q.ring)-1)].pn == pn
+}

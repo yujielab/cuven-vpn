@@ -67,7 +67,13 @@ func (q *QUIC) store(pn int64, state PacketState, priorInFlight int) {
 	}
 	for {
 		i := pn & int64(len(q.ring)-1)
-		if o := q.ring[i]; o.pn < 0 || o.pn == pn || len(q.ring) >= maxRing || q.stale(o, state.sendTime, priorInFlight) {
+		o := q.ring[i]
+		if o.pn >= 0 && o.pn != pn {
+			// A collision: first forget the packets the transport dropped without a report, then see again.
+			q.dropUnreported(priorInFlight)
+			o = q.ring[i]
+		}
+		if o.pn < 0 || o.pn == pn || len(q.ring) >= maxRing || q.lost(o, state.sendTime) {
 			if o.pn >= 0 {
 				q.tracked -= o.state.size
 			}
@@ -79,21 +85,35 @@ func (q *QUIC) store(pn int64, state PacketState, priorInFlight int) {
 	}
 }
 
-// stale reports whether an occupant can no longer be reported, so its slot is free. Some packets leave bytes in
-// flight with no callback (quic-go's QueueProbePacket takes the first outstanding packet out when a PTO has nothing
-// new to send), and growing past such a packet would double the ring up to maxRing (R4: one such packet and 200k
-// send/ack pairs held 4.5 MiB). Either of two signs marks it:
-//   - The ring holds at least the transport's bytes in flight without it: the surplus is packets the transport no
-//     longer counts, and the occupant, older than every other packet in its slot's line, is the likeliest of them.
-//     This keeps the ring within twice the packets in flight.
-//   - It is below the largest acknowledged and older than twice quic-go's loss delay ceiling (2 × max(smoothed,
-//     latest RTT); its packet threshold is sooner) plus 10 ms for the loss timer: quic-go has declared it lost.
-//
-// A wrong call forgets one packet, as at maxRing: its acknowledgement gives no sample and its loss is not counted.
-func (q *QUIC) stale(o slot, now int64, priorInFlight int) bool {
-	if q.tracked-o.state.size >= priorInFlight {
-		return true
+// dropUnreported forgets the packets the transport no longer counts in flight but never reported: quic-go's
+// QueueProbePacket takes the first outstanding packet out of bytes in flight when a PTO has nothing new to send,
+// with no callback, and so does a lost MTU probe (and every older packet is then declared lost with it). Without
+// this, growing past such a packet doubled the ring up to maxRing (R4: one such packet and 200k send/ack pairs held
+// 4.5 MiB). While the ring holds more than the transport's bytes in flight, the surplus is those packets, and they
+// are the oldest: the lowest packet number goes first, so a packet still in flight is never forgotten for them
+// (R4's second probe: evicting the colliding packet instead lost reports under reordering). Packets sent before
+// Start count in the transport's bytes but not here, which only makes this more cautious.
+func (q *QUIC) dropUnreported(priorInFlight int) {
+	for q.tracked > priorInFlight {
+		low := -1
+		for i, s := range q.ring {
+			if s.pn >= 0 && (low < 0 || s.pn < q.ring[low].pn) {
+				low = i
+			}
+		}
+		if low < 0 || q.tracked-q.ring[low].state.size < priorInFlight {
+			return
+		}
+		q.tracked -= q.ring[low].state.size
+		q.ring[low].pn = -1
 	}
+}
+
+// lost reports whether an occupant was declared lost by quic-go without the report reaching here: it is below the
+// largest acknowledged and older than twice quic-go's loss delay ceiling (2 × max(smoothed, latest RTT); its packet
+// threshold is sooner) plus 10 ms for the loss timer. A wrong call forgets one packet, as at maxRing: its
+// acknowledgement gives no sample and its loss is not counted.
+func (q *QUIC) lost(o slot, now int64) bool {
 	if o.pn > q.largestAcked || q.rtt == nil {
 		return false
 	}
