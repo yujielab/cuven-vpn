@@ -196,7 +196,7 @@ host_ipv6_in_prefix() {
     local line fields address
     while IFS= read -r line; do
         read -r -a fields <<<"$line"
-        ((${#fields[@]} >= 4)) && [[ ${fields[2]} == inet6 ]] || continue
+        [[ ${#fields[@]} -ge 4 && ${fields[2]} == inet6 ]] || continue
         address=${fields[3]%/*}
         ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
     done < <(ip -o -6 addr show scope global 2>/dev/null || true)

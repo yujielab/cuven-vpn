@@ -1009,7 +1009,8 @@ test_hop() {
     # The host's own address inside the prefix is exempt; one outside it needs no rule.
     expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -d 2001:db8:1:2::77 -j RETURN$' "$STUB_LOG"
     expect_no_grep 'CUVEN-HOP-NEW -d 2001:db8:9::1' "$STUB_LOG"
-    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp -m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i wg-cuven -j DROP$' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp -m conntrack --ctstate NEW,INVALID -m addrtype --dst-type LOCAL ! -i wg-cuven -j DROP$' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request -m conntrack --ctstate NEW,INVALID ' "$STUB_LOG"
     expect_no_grep ' -t raw -A ' "$STUB_LOG"
     # The tunnel's own rules come first.
     local tunnel hop

@@ -186,7 +186,7 @@ host_ipv6_in_prefix() {
     local line fields address
     while IFS= read -r line; do
         read -r -a fields <<<"$line"
-        ((${#fields[@]} >= 4)) && [[ ${fields[2]} == inet6 ]] || continue
+        [[ ${#fields[@]} -ge 4 && ${fields[2]} == inet6 ]] || continue
         address=${fields[3]%/*}
         ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
     done < <(ip -o -6 addr show scope global 2>/dev/null || true)
@@ -1079,9 +1079,13 @@ firewall_hop() {
         ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" "${new[@]}" -m u32 --u32 "48>>24&0x80=0x80" -j DROP ||
             warn "could not drop new QUIC connections on the hop prefix (xt_u32 missing?)"
         ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" -j RETURN || true
-        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request "${new[@]}" -j DROP || true
-        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp "${new[@]}" -j DROP || true
-        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp "${new[@]}" -j DROP || true
+        # Probes conntrack calls INVALID (FIN, NULL and XMAS scans) are dropped too, so no hop address answers
+        # them with a reset.
+        local states=NEW,INVALID
+        local probe=(-m conntrack --ctstate "$states" -m addrtype --dst-type LOCAL ! -i "$WG_IF")
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request "${probe[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp "${probe[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp "${probe[@]}" -j DROP || true
     fi
 }
 
