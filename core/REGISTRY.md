@@ -155,6 +155,9 @@ carriers: raw UDP has no exporter.
 | `cuven/wireguard-envelope/https3` | HKDF info of the HTTP/3 carrier key | `cuventransport/connect_udp.go` | landed |
 | `cuven/wireguard-envelope/h2` | HKDF info of the HTTP/2 carrier key | `cuventransport/h2_carrier.go` | landed |
 | `cuven/connect-udp-path` | HMAC label of the CONNECT-UDP path | `cuventransport/connect_udp.go` | landed |
+| `cuven/https3-early-authorization` | HKDF info of the early CONNECT-UDP authorization key (REL-1b) | `cuventransport/connect_udp.go` | landed |
+| `cuven/connect-udp-early` | HMAC label of the early CONNECT-UDP authorization (REL-1b) | `cuventransport/connect_udp.go` | landed |
+| `cuven/wireguard-envelope/https3-early` | HKDF info of an early HTTP/3 session's envelope key (REL-1b) | `cuventransport/connect_udp.go` | landed |
 | `cuven/h2-stream-path` | HMAC label of the HTTP/2 stream path | `cuventransport/h2_carrier.go` | landed |
 | `cuven/speed-path` | HMAC label of the speed-test path | `cuventransport/speed.go` | landed |
 | `cuven/enroll/v1` | HKDF salt of a code's derived values | `cuvenenroll/derive.go`, `DeviceRegistration.swift` | landed |
