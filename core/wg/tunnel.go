@@ -116,6 +116,10 @@ type Config struct {
 	// HTTPS/3 asks the relay for it as the session's downlink controller
 	// (NEG tcc or bb3), and the client's own sender uses it for upload.
 	TunnelCC TunnelCC
+	// AddressRace (DESIGN19 REL-A, 实验性) races the relay's addresses RFC 8305
+	// style, 250 ms apart and families interleaved, instead of one after
+	// another. Client only; nothing changes on the wire.
+	AddressRace bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -369,6 +373,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		caches = NewSessionCaches()
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
+	m.addressRace = cfg.AddressRace
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
 		m.resolveOnReconnect = true

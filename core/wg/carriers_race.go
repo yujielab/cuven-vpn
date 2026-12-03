@@ -99,6 +99,19 @@ func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, reso
 	if len(candidates) == 0 {
 		return nil, errFamilyUnsupported
 	}
+	if m.addressRace && len(candidates) > 1 {
+		ac, endpoint, err := raceAddresses(ctx, candidates, addressRaceDelay,
+			func(ctx context.Context, endpoint netip.AddrPort) (*activeCarrier, error) {
+				return m.connect(ctx, endpoint, hint)
+			})
+		if err != nil {
+			return nil, err
+		}
+		m.endpointsMu.Lock()
+		m.endpoint = endpoint
+		m.endpointsMu.Unlock()
+		return ac, nil
+	}
 	var lastErr error
 	for _, endpoint := range candidates {
 		ac, err := m.connect(ctx, endpoint, hint)
