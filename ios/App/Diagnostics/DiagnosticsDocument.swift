@@ -99,9 +99,9 @@ struct DiagnosticsFacts: Sendable {
 
         static func of(_ profile: VPNProfile) -> ServerName {
             guard profile.transport == .hy2 || profile.https3Camouflage else { return .notApplicable }
-            if let name = profile.serverName, !name.isEmpty, !VPNProfile.isIP(name) { return .domain }
-            if !VPNProfile.isIP(profile.host) { return .domain }
-            return .bareIP
+            // The core sends serverName when set (an IP literal sends no SNI), the host otherwise.
+            if let name = profile.serverName, !name.isEmpty { return VPNProfile.isIP(name) ? .bareIP : .domain }
+            return VPNProfile.isIP(profile.host) ? .bareIP : .domain
         }
     }
 }

@@ -61,7 +61,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 
 | Commit(s) | Needs |
 |---|---|
-| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook |
+| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook. Wiring pq-forward must also pass whether the connection has it on to `KeyExchangeRows.rows(pqForward:)` (MonitorCards), or 监控's 信封 and WireGuard rows understate it |
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |

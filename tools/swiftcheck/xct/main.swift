@@ -494,6 +494,7 @@ XCTMain([
     ]),
     testCase([
         ("testCuvenSolomonShowsEveryLayer", KeyExchangeRowsTests.testCuvenSolomonShowsEveryLayer),
+        ("testPostQuantumForwardSecrecyRows", KeyExchangeRowsTests.testPostQuantumForwardSecrecyRows),
         ("testHysteria2AndUnknownTransports", KeyExchangeRowsTests.testHysteria2AndUnknownTransports),
     ]),
     testCase([

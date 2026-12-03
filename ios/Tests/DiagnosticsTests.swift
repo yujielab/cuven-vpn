@@ -475,6 +475,8 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", serverName: "relay.example.com")), .domain)
         XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com")), .domain)
         XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", serverName: "203.0.113.1")), .bareIP)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com", serverName: "203.0.113.1")), .bareIP,
+                       "serverName decides when set: an IP literal sends no SNI")
         XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .cuvenWG, wireGuard: wg,
                                               https3Camouflage: true)), .bareIP)
         XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .cuvenWG, wireGuard: wg)), .notApplicable,
