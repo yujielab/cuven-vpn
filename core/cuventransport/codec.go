@@ -26,6 +26,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -294,31 +295,76 @@ func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == 
 
 // REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
 
+// earlyKeyGrace is how long after the upgrade an envelope under the early key is still opened (until the peer's
+// first envelope under the session key, at most this long): enough for the probe and packets in flight.
+const earlyKeyGrace = 3 * time.Second
+
+// upgraded returns the session codec to seal with, carrying this copy's size policy, or nil before the upgrade.
 func (c *Codec) upgraded() *Codec {
 	if c.upgrade == nil {
 		return nil
 	}
-	return c.upgrade.next.Load()
+	n := c.upgrade.load()
+	if n == nil {
+		return nil
+	}
+	if n.policy == c.policy {
+		return n
+	}
+	withPolicy := *n
+	withPolicy.policy = c.policy
+	return &withPolicy
 }
 
 // codecUpgrade is the shared upgrade state of an early codec and its copies.
 type codecUpgrade struct {
 	next atomic.Pointer[Codec]
+	at   atomic.Int64 // when next was set (time.Since(upgradeEpoch), monotonic), for earlyKeyGrace
 	// peer[d]: an envelope in direction d opened under next, so the early key is refused in d from now on.
 	peer [2]atomic.Bool
+	// lazy, when set before the codec is shared, returns the session codec once it can be made (the relay: once its
+	// handshake has completed), so an envelope under the session key that arrives before the upgrading goroutine
+	// has run is not dropped.
+	lazy   func() *Codec
+	lazyMu sync.Mutex
+}
+
+var upgradeEpoch = time.Now()
+
+// set installs next once.
+func (u *codecUpgrade) set(next *Codec) {
+	if u.next.CompareAndSwap(nil, next) {
+		u.at.Store(int64(time.Since(upgradeEpoch)))
+	}
+}
+
+// load returns next, trying lazy first when it is not set yet.
+func (u *codecUpgrade) load() *Codec {
+	if n := u.next.Load(); n != nil || u.lazy == nil {
+		return n
+	}
+	u.lazyMu.Lock()
+	defer u.lazyMu.Unlock()
+	if n := u.next.Load(); n != nil {
+		return n
+	}
+	if n := u.lazy(); n != nil {
+		u.set(n)
+	}
+	return u.next.Load()
 }
 
 func (u *codecUpgrade) open(c *Codec, direction Direction, dst, packet []byte) (Kind, []byte, error) {
 	if direction > ServerToClient {
 		return 0, nil, errDirection
 	}
-	if n := u.next.Load(); n != nil {
+	if n := u.load(); n != nil {
 		kind, payload, err := n.OpenTo(direction, dst, packet)
 		if err == nil {
 			u.peer[direction].Store(true)
 			return kind, payload, nil
 		}
-		if u.peer[direction].Load() {
+		if u.peer[direction].Load() || time.Since(upgradeEpoch)-time.Duration(u.at.Load()) > earlyKeyGrace {
 			return 0, nil, err
 		}
 	}
