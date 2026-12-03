@@ -1,8 +1,8 @@
 package modules
 
 import (
+	"math"
 	"testing"
-	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 )
@@ -61,8 +61,9 @@ func TestCoverMachineKind(t *testing.T) {
 	}
 }
 
-// TestCoverMachineFloodStopsEarly: a valid set that schedules as much as it may on every packet fails the overhead
-// case within a small time budget instead of running the whole bench.
+// TestCoverMachineFloodStopsEarly: a valid set that schedules as much as it may on every packet fails both cases
+// at the shared scheduling budget, long before the end of its first run; a set that only draws fails at the work
+// cut-off with its own output. Both are deterministic.
 func TestCoverMachineFloodStopsEarly(t *testing.T) {
 	flood := cover.Machine{Name: "flood", Side: cover.SideClient, Profiles: 0b111, States: 1,
 		Consts: [][]int64{{cover.MaxEmit}, {cover.MaxEmit}, {cover.MaxEmit}},
@@ -76,13 +77,23 @@ func TestCoverMachineFloodStopsEarly(t *testing.T) {
 		t.Fatal(err)
 	}
 	def := coverMachineDefinition()
-	start := time.Now()
 	for _, c := range def.cases {
-		if r := def.run(set, c); r.Pass {
-			t.Fatalf("flood passes %s", c.Name)
+		if r := def.run(set, c); r.Pass || r.Output != coverOverBudget {
+			t.Fatalf("flood on %s: %+v", c.Name, r)
+		}
+		budget := int(math.Ceil(c.Trace.Limit*float64(c.Trace.Envelopes)*coverCaseSeeds)) + 1
+		if r := cover.SimulateBounded(set, c.Trace.Seed, c.Trace.Envelopes, cover.ProfileStrong, budget); !r.Truncated || r.Real > c.Trace.Envelopes/10 {
+			t.Fatalf("flood's first run: %+v", r)
 		}
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("flood took %v to fail", elapsed)
+	drawOnly := &cover.Set{Side: cover.SideClient, Machines: []cover.Machine{{Name: "draw-only", Side: cover.SideClient,
+		Profiles: 0b111, States: 1, Consts: [][]int64{{}, {}, {}},
+		Handlers: []cover.Handler{{Event: cover.EvRealSent, States: 1, Ops: []cover.Op{
+			{Code: cover.OpOffsets, Kind: cover.DistUniform, A: cover.Imm(100), B: cover.Imm(0), C: cover.Imm(0)},
+		}}}}}}
+	for _, c := range def.cases {
+		if r := def.run(drawOnly, c); r.Pass || r.Output != coverOverWork {
+			t.Fatalf("draw-only on %s: %+v", c.Name, r)
+		}
 	}
 }

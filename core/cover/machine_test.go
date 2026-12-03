@@ -812,3 +812,32 @@ func TestTimerDispatchGate(t *testing.T) {
 		t.Fatalf("%d timer runs in one second", runs)
 	}
 }
+
+// drawOnlySet draws 100 offsets on every real packet and never schedules them.
+func drawOnlySet() *Set {
+	return &Set{Side: SideClient, Machines: []Machine{{Name: "draw-only", Side: SideClient, Profiles: 0b111, States: 1,
+		Consts: [][]int64{{}, {}, {}},
+		Handlers: []Handler{{Event: EvRealSent, States: 1, Ops: []Op{
+			{Code: OpOffsets, Kind: DistUniform, A: Imm(100), B: Imm(0), C: Imm(0)},
+		}}}}}}
+}
+
+// TestSimulateWorkCutoff: a set that only draws stops at simWorkPerEvent budgeted draws per trace event, with
+// WorkExceeded, although it schedules nothing; without the cut-off it would run all 20000 packets.
+func TestSimulateWorkCutoff(t *testing.T) {
+	set := drawOnlySet()
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r := SimulateBounded(set, 1, 20000, ProfileStrong, 0)
+	if !r.Truncated || !r.WorkExceeded || r.Dummies != 0 || r.Real > 20000*simWorkPerEvent/100+1 {
+		t.Fatalf("draw-only set: %+v", r)
+	}
+	// The built-in machines never reach it, and a negative budget allows nothing scheduled.
+	if b := Simulate(BuiltinClient(), 1, 20000, ProfileStrong); b.Truncated {
+		t.Fatalf("built-in machines stopped: %+v", b)
+	}
+	if b := SimulateBounded(BuiltinClient(), 1, 1000, ProfileStrong, -1); !b.Truncated || b.WorkExceeded {
+		t.Fatalf("negative budget: %+v", b)
+	}
+}

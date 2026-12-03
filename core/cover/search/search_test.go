@@ -95,3 +95,14 @@ func TestSearchRefusesBadConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestOverheadOfTruncatedRunIsInfinite(t *testing.T) {
+	set := &cover.Set{Side: cover.SideClient, Machines: []cover.Machine{{Name: "draw-only", Side: cover.SideClient,
+		Profiles: 0b111, States: 1, Consts: [][]int64{{}, {}, {}},
+		Handlers: []cover.Handler{{Event: cover.EvRealSent, States: 1, Ops: []cover.Op{
+			{Code: cover.OpOffsets, Kind: cover.DistUniform, A: cover.Imm(100), B: cover.Imm(0), C: cover.Imm(0)},
+		}}}}}}
+	if v := Overhead(1, 5000).Evaluate(set); !math.IsInf(v, 1) {
+		t.Fatalf("overhead %v of a run stopped at the work cut-off", v)
+	}
+}

@@ -314,6 +314,9 @@ func cmpFloat(a, b float64) int {
 func Overhead(seed uint64, packets int) Objective {
 	return Objective{Name: "overhead", Evaluate: func(set *cover.Set) float64 {
 		r := cover.Simulate(set, seed, packets, cover.ProfileStrong)
+		if r.Truncated {
+			return math.Inf(1) // Stopped at the work cut-off: worse than any finished candidate.
+		}
 		return float64(r.Dummies+r.Requested) / float64(max(r.Real, 1))
 	}}
 }

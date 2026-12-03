@@ -233,7 +233,8 @@ func (rt *Runtime) Dispatch(ev EventKind, p Profile, now time.Time, inputs Input
 	return woke
 }
 
-// Work returns every random draw the machines made since the runtime started.
+// Work returns the budgeted draws (offsets, classes and gap-filler draws, as MaxWork counts them) the machines made
+// since the runtime started.
 func (rt *Runtime) Work() int64 { return rt.workTotal }
 
 func (in *instance) handler(ev EventKind) *Handler {
