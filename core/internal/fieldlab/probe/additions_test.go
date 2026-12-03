@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,26 +107,71 @@ func quicServer(t *testing.T, cert tls.Certificate, configure func(*quic.Transpo
 	return pc.LocalAddr().String()
 }
 
-func TestQUICRetryAndStatelessReset(t *testing.T) {
+// TestQUICRetry: two servers that differ only in address validation.
+func TestQUICRetry(t *testing.T) {
 	cert := testServerCert(t)
 	plain := advprobe.Target{UDP: quicServer(t, cert, func(*quic.Transport) {}), ServerName: "site.test"}
-	var key quic.StatelessResetKey
-	key[0] = 1
 	validating := advprobe.Target{UDP: quicServer(t, cert, func(tr *quic.Transport) {
 		tr.VerifySourceAddress = func(net.Addr) bool { return true }
-		tr.StatelessResetKey = &key
 	}), ServerName: "site.test"}
-	ctx := context.Background()
-	if got := QUICRetry().Run(ctx, plain); got["answer"] != "quic-initial" {
+	if got := QUICRetry().Run(context.Background(), plain); got["answer"] != "quic-initial" {
 		t.Fatalf("plain: %v", got)
 	}
-	if got := QUICRetry().Run(ctx, validating); got["answer"] != "quic-retry" {
+	if got := QUICRetry().Run(context.Background(), validating); got["answer"] != "quic-retry" {
 		t.Fatalf("validating: %v", got)
 	}
-	if got := StatelessReset().Run(ctx, plain); got["answer"] != "timeout" {
+}
+
+// TestStatelessReset: two servers that differ only in having a stateless reset key.
+func TestStatelessReset(t *testing.T) {
+	cert := testServerCert(t)
+	var key quic.StatelessResetKey
+	key[0] = 1
+	without := advprobe.Target{UDP: quicServer(t, cert, func(*quic.Transport) {}), ServerName: "site.test"}
+	with := advprobe.Target{UDP: quicServer(t, cert, func(tr *quic.Transport) { tr.StatelessResetKey = &key }), ServerName: "site.test"}
+	if got := StatelessReset().Run(context.Background(), without); got["answer"] != "timeout" {
 		t.Fatalf("no reset key: %v", got)
 	}
-	if got := StatelessReset().Run(ctx, validating); got["answer"] != "stateless-reset" {
+	if got := StatelessReset().Run(context.Background(), with); got["answer"] != "stateless-reset" {
 		t.Fatalf("a reset key: %v", got)
+	}
+}
+
+// TestFlightReplayOneShot: two servers that differ only in how they treat a replay: one answers every copy of a
+// first flight, the other answers its first copy and stays silent on a repeat (one-shot tokens, PROBE-A).
+func TestFlightReplayOneShot(t *testing.T) {
+	flight := randomBytes(80, 13)
+	serve := func(oneShot bool) string {
+		var mu sync.Mutex
+		seen := map[string]bool{}
+		return serveTCP(t, func(c net.Conn) {
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			buf := make([]byte, len(flight))
+			if _, err := io.ReadFull(c, buf); err != nil {
+				return
+			}
+			mu.Lock()
+			repeat := seen[string(buf)]
+			seen[string(buf)] = true
+			mu.Unlock()
+			if oneShot && repeat {
+				io.Copy(io.Discard, c)
+				return
+			}
+			c.Write([]byte("ok"))
+		}).String()
+	}
+	always, once := serve(false), serve(true)
+	probe := FlightReplay("replay", "tcp", flight)
+	for _, addr := range []string{always, once} {
+		if got := probe.Run(context.Background(), advprobe.Target{TCP: addr}); got["answer"] != "bytes" {
+			t.Fatalf("first copy to %s: %v", addr, got)
+		}
+	}
+	if got := probe.Run(context.Background(), advprobe.Target{TCP: always}); got["answer"] != "bytes" {
+		t.Fatalf("a replay to the server that answers every copy: %v", got)
+	}
+	if got := probe.Run(context.Background(), advprobe.Target{TCP: once}); got["answer"] != "timeout" {
+		t.Fatalf("a replay to the one-shot server: %v", got)
 	}
 }

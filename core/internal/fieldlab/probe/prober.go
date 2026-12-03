@@ -25,9 +25,11 @@ import (
 // Dialer opens the prober's connections; the cell supplies one bound to the censor's vantage (a lab namespace).
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 
-// ConformanceProber is the probe-then-block prober modelled on the published GFW probers (rules.go): it replays the
-// flow's first flight, sends a byte-changed replay and random bytes of the same length, and checks that the server
-// behaves as an ordinary server of the protocol the first flight claims:
+// ConformanceProber is the lab conformance prober, modelled on published GFW probing of other protocols (rules.go:
+// replays and random probes of Shadowsocks and Tor servers; no published GFW probe sequence exists for TLS or QUIC
+// servers). It replays the flow's first flight, sends a simplified byte-changed replay (one random byte) and random
+// bytes of the same length, and checks that the server behaves as an ordinary server of the protocol the first
+// flight claims:
 //
 //   - TLS: a replayed ClientHello gets a TLS record back; a fresh TLS handshake with the flow's SNI completes; an
 //     HTTP/1.1 request inside it gets an HTTP response.

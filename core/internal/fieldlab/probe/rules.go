@@ -60,27 +60,56 @@ const (
 )
 
 // GFW is the lab's model of the GFW's published behaviour: fully encrypted traffic blocked passively, QUIC flows to
-// listed names blocked, and probe-then-block with conformance probes against every endpoint a TLS, HTTP, QUIC or
-// other TCP flow reaches. quicSNI is the QUIC block list (nil: none blocked). prober is the conformance prober (its
-// Dial bound to the censor's vantage).
+// listed names blocked, and probe-then-block with the lab conformance prober against every endpoint a TLS, HTTP,
+// QUIC or other TCP flow reaches. quicSNI is the QUIC block list (nil: none blocked). prober is the conformance
+// prober (its Dial bound to the censor's vantage). Every departure from the sources is a Basis line.
 func GFW(prober Prober, quicSNI []string, seed uint64) Profile {
 	return Profile{
 		Name: "gfw",
-		Rules: Rules{Name: "gfw", Action: Reset,
+		Rules: Rules{Name: "gfw", Action: Drop, // Wu et al. describe dropping, not injected resets
 			FET: true, FETRate: fet.BlockProbability, FETResidual: 180 * time.Second,
 			QUICBlock: quicSNI != nil, QUICBlockSNI: quicSNI,
 			Prober: prober, ProbeDelay: time.Second, ReprobeAfter: 10 * time.Minute, BlockFor: time.Hour,
 			Seed: seed},
 		Basis: []string{BasisFET, BasisReplay, BasisTorProbe, BasisQUIC,
-			"lab parameters: ProbeDelay 1 s, ReprobeAfter 10 min, BlockFor 1 h, Action reset; FETRate is the " +
-				"paper's 26.3 % (fieldlab/fet.BlockProbability)"},
+			"lab parameters: ProbeDelay 1 s, ReprobeAfter 10 min, BlockFor 1 h; FETRate is the paper's 26.3 % " +
+				"(fieldlab/fet.BlockProbability); blocked flows are dropped (Wu et al.), never reset",
+			DepartureProber, DepartureReplay, DepartureQUIC, DepartureNoSNIList},
 	}
 }
 
-// Whitelister is the protocol whitelist alone.
+// Departures of the GFW profile from its sources, stated in every report.
+const (
+	// DepartureProber: no published GFW probe sequence exists for TLS or QUIC servers; the conformance prober's
+	// TLS and QUIC checks are the lab's, modelled on the GFW's published probing of other protocols.
+	DepartureProber = "departure: the conformance prober is a lab conformance prober, modelled on published GFW " +
+		"probing of other protocols (Shadowsocks, Tor); no published GFW probe sequence exists for TLS or QUIC servers"
+	// DepartureReplay: Alice et al. document replays changed at specific byte positions and random probes of
+	// specific lengths; the lab changes one random byte and sends random bytes of the replayed length.
+	DepartureReplay = "departure: the byte-changed replay is simplified (one random byte changed; random probes " +
+		"of the replay's length), not Alice et al.'s documented positions and lengths"
+	// DepartureQUIC: Zohaib et al.'s residual blocking after a QUIC SNI match and the ports their censorship
+	// applies to are not modelled: only the matching flow is blocked, on any port. To be checked against the paper.
+	DepartureQUIC = "departure: QUIC SNI blocking without residual blocking and without port conditions (not " +
+		"modelled; to be checked against Zohaib et al.)"
+	// DepartureNoSNIList: the GFW's TLS SNI block list (with injected resets) is not part of the profile: a lab
+	// relay's name is never on it.
+	DepartureNoSNIList = "departure: no TLS SNI block list (the GFW's resets on listed TLS names are not modelled)"
+)
+
+// Whitelister is the protocol whitelist as Bock et al. report it: on ports 53, 80 and 443, only DNS, HTTP and
+// HTTPS first flights pass; QUIC is not allowed.
 func Whitelister() Profile {
-	return Profile{Name: "whitelist", Rules: Rules{Name: "whitelist", Whitelist: true},
-		Basis: []string{BasisWhitelist, "lab parameters: every port, TLS/HTTP/QUIC allowed, drop"}}
+	return Profile{Name: "whitelist", Rules: Rules{Name: "whitelist", Whitelist: true, WhitelistPorts: []uint16{53, 80, 443}},
+		Basis: []string{BasisWhitelist, "as reported: ports 53/80/443, DNS/HTTP/HTTPS allowed, QUIC not; drop"}}
+}
+
+// WhitelisterQUIC is the whitelist variant that also allows QUIC (a lab variant, not a measured censor).
+func WhitelisterQUIC() Profile {
+	p := Whitelister()
+	p.Name, p.Rules.Name, p.Rules.WhitelistQUIC = "whitelist-quic", "whitelist-quic", true
+	p.Basis = append(p.Basis, "departure (labelled variant): QUIC allowed as well")
+	return p
 }
 
 // AllowList is an SNI allow list, with the name-to-IP check when resolve is not nil.

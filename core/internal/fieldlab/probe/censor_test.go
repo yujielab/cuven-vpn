@@ -415,6 +415,9 @@ func FuzzCensor(f *testing.F) {
 	f.Cleanup(c.Close)
 	f.Fuzz(func(t *testing.T, pkt []byte, up bool) {
 		c.Packet(pkt, up, time.Unix(0, 0))
+		if len(c.flows) > maxFlows || len(c.order) > maxFlows {
+			t.Fatalf("%d flows, %d in the ring", len(c.flows), len(c.order))
+		}
 		if s, ok := parse(pkt); ok && !s.fragmented {
 			if s.proto == protoUDP {
 				classifyUDP(s.payload)
@@ -457,7 +460,91 @@ func TestFilter(t *testing.T) {
 		t.Fatal("the censor kept a reference to the bridge's buffer")
 	}
 	other := netip.MustParseAddrPort("10.201.0.1:40002")
+	filter(ipv4(protoTCP, other, serverEnd, tcpSYN, 0, nil), true, now)
 	if drop, reset := filter(ipv4(protoTCP, other, serverEnd, tcpACK, 1, randomBytes(64, 9)), true, now); !drop || !reset {
 		t.Fatalf("other TCP: drop %v reset %v", drop, reset)
 	}
+}
+
+// TestWhitelistAsReported: Bock et al.'s whitelister judges ports 53, 80 and 443 only and allows DNS, HTTP and HTTPS
+// there; QUIC passes only in the labelled variant.
+func TestWhitelistAsReported(t *testing.T) {
+	now := time.Unix(4000, 0)
+	c := NewCensor(Whitelister().Rules)
+	defer c.Close()
+	other := netip.MustParseAddrPort("10.201.0.2:8443")
+	c.Packet(ipv4(protoTCP, clientEnd, other, tcpSYN, 1000, nil), true, now)
+	if v := c.Packet(ipv4(protoTCP, clientEnd, other, tcpACK, 1001, randomBytes(100, 11)), true, now); v != Pass {
+		t.Fatalf("other TCP to port 8443: %v", v)
+	}
+	dns := netip.MustParseAddrPort("10.201.0.2:53")
+	query := []byte{0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, 'w', 'w', 'w', 0, 0, 1, 0, 1}
+	if v := c.Packet(ipv4(protoUDP, clientEnd, dns, 0, 0, query), true, now); v != Pass {
+		t.Fatalf("a DNS query: %v", v)
+	}
+	if v := c.Packet(ipv4(protoUDP, clientEnd, serverEnd, 0, 0, quicInitial(t, "x.test")), true, now); v != Drop {
+		t.Fatalf("QUIC on 443: %v", v)
+	}
+	q := NewCensor(WhitelisterQUIC().Rules)
+	defer q.Close()
+	if v := q.Packet(ipv4(protoUDP, clientEnd, serverEnd, 0, 0, quicInitial(t, "x.test")), true, now); v != Pass {
+		t.Fatalf("QUIC on 443 in the QUIC variant: %v", v)
+	}
+}
+
+// TestMidstreamFlowPasses: a TCP flow whose start the censor did not see is passed unjudged.
+func TestMidstreamFlowPasses(t *testing.T) {
+	c := NewCensor(Whitelister().Rules)
+	defer c.Close()
+	if v := c.Packet(ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 5000, randomBytes(100, 12)), true, time.Unix(0, 0)); v != Pass {
+		t.Fatalf("a flow without a SYN: %v", v)
+	}
+}
+
+// TestCensorStateBounded: 100k flows, blocked endpoints and probe times stay within the censor's bounds, and the
+// time-keyed maps shed expired entries.
+func TestCensorStateBounded(t *testing.T) {
+	c := NewCensor(Rules{FET: true, FETResidual: time.Second, ReprobeAfter: time.Second})
+	defer c.Close()
+	now := time.Unix(5000, 0)
+	for i := range 100_000 {
+		client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), 40000)
+		server := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 202, byte(i >> 8), byte(i)}), 443)
+		elsewhere := netip.AddrPortFrom(server.Addr(), 8443) // not the endpoint the flows reach
+		c.mu.Lock()
+		c.blocked[elsewhere] = now.Add(time.Second)
+		c.probed[elsewhere] = now
+		c.mu.Unlock()
+		c.Packet(ipv4(protoTCP, client, server, tcpSYN, 1, nil), true, now)
+		c.Packet(ipv4(protoTCP, client, server, tcpACK, 2, randomBytes(64, uint64(i))), true, now) // FET: residual
+		now = now.Add(time.Millisecond)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.flows) > maxFlows || len(c.order) > maxFlows {
+		t.Fatalf("%d flows, %d in the ring", len(c.flows), len(c.order))
+	}
+	// Every entry lives one second, so at most about a second's worth (1000 at 1 ms apart) of each stays after
+	// sweeps, plus whatever arrived since the last sweep.
+	if total := len(c.blocked) + len(c.residual) + len(c.probed); total > 3*(c.sweepAt+3000) || total > 60_000 {
+		t.Fatalf("time-keyed maps hold %d entries (sweep at %d)", total, c.sweepAt)
+	}
+}
+
+// FuzzSNI: a first flight classified as TLS starts with a handshake record, and its SNI appears in it verbatim.
+func FuzzSNI(f *testing.F) {
+	f.Add(clientHello(f, "seed.test"))
+	f.Add([]byte{22, 3, 1, 0, 4, 1, 0, 0, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		ff := classifyTCP(data)
+		if ff.Kind != TLS {
+			return
+		}
+		if data[0] != 22 {
+			t.Fatalf("TLS without a handshake record: %x", data[:1])
+		}
+		if ff.SNI != "" && !bytes.Contains(data, []byte(ff.SNI)) {
+			t.Fatalf("SNI %q not in the flight", ff.SNI)
+		}
+	})
 }

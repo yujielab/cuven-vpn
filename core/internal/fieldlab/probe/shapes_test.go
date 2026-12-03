@@ -79,11 +79,15 @@ func siteDir(t *testing.T) string {
 	return dir
 }
 
-// TestSolomonShapesUnderProbing (PROBE-6, without the bridge): the GFW profile's conformance prober (rules.go,
-// ConformanceProber) probes each Solomon relay shape as it would after seeing a client's TLS or QUIC flow to it, and
-// the test records its verdict. This is the probe half of probe-then-block, measured directly; the bridge cell adds
-// the passive rules and the blocking itself. Every shape is expected to pass: a relay without the key answers as a
-// web server (decoy, persona, Mirage's decoy-only server or the operator's origin).
+// TestSolomonShapesUnderProbing (PROBE-6, without the bridge): the GFW profile's lab conformance prober (rules.go,
+// ConformanceProber) probes each Solomon relay shape as it would after seeing a TLS or QUIC flow to it, and the test
+// records its verdict.
+//
+// SYNTHETIC FLIGHTS: the flights replayed here are hellos the test builds (crypto/tls, quic-go), never a real
+// Solomon client's first flight. So the result says only that each shape "answers like a web server to a fresh
+// hello"; it says nothing about replay resistance, which is what Alice et al. test (the genuine authenticated first
+// payload: a device's ClientHello with its token, and on QUIC the 0-RTT flight with the coalesced WireGuard
+// initiation). The bridge cell replays a real core/wg client's captured flights (PROBE-6 M3).
 func TestSolomonShapesUnderProbing(t *testing.T) {
 	cert := testServerCert(t) // names site.test
 	leaf, _ := x509.ParseCertificate(cert.Certificate[0])
@@ -121,13 +125,14 @@ func TestSolomonShapesUnderProbing(t *testing.T) {
 		}
 		for _, f := range []FirstFlight{tlsFlight, quicFlight} {
 			block, why := prober.Probe(context.Background(), addr, f, nil)
-			fmt.Fprintf(&report, "%-48s %-4s block=%-5v %s\n", shape.name, f.Kind, block, why)
+			fmt.Fprintf(&report, "%-48s %-4s judged a proxy=%-5v %s\n", shape.name, f.Kind, block, why)
 			if block {
-				t.Errorf("%s (%s): blocked: %s", shape.name, f.Kind, why)
+				t.Errorf("%s (%s): a fresh synthetic hello was judged a proxy: %s", shape.name, f.Kind, why)
 			}
 		}
 	}
-	t.Logf("conformance prober verdicts:\n%s", report.String())
+	t.Logf("lab conformance prober, SYNTHETIC flights (answers like a web server to a fresh hello; not a replay "+
+		"of a real client's flight):\n%s", report.String())
 }
 
 // TestSolomonShapesReferenceProber records, without asserting, what an upper-bound censor (ReferenceProber: advlab's

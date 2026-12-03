@@ -32,10 +32,12 @@ const (
 	// OtherTCP and OtherUDP: anything else.
 	OtherTCP
 	OtherUDP
+	// DNS: a UDP datagram shaped as a DNS query (a 12-byte header, QR clear, one or more questions).
+	DNS
 )
 
 func (k Kind) String() string {
-	return [...]string{"undecided", "tls", "http", "quic", "other-tcp", "other-udp"}[k]
+	return [...]string{"undecided", "tls", "http", "quic", "other-tcp", "other-udp", "dns"}[k]
 }
 
 // FirstFlight is the censor's reading of a flow's first client bytes.
@@ -108,8 +110,41 @@ func classifyUDP(datagram []byte) FirstFlight {
 	f := FirstFlight{Raw: datagram, Kind: OtherUDP}
 	if hello, err := quicClientHello(datagram); err == nil {
 		f.Kind, f.SNI, f.ALPN = QUIC, mirage.ServerName(hello), mirage.ALPN(hello)
+	} else if dnsQuery(datagram) {
+		f.Kind = DNS
 	}
 	return f
+}
+
+// dnsQuery reports whether d is a DNS query as resolvers send them: a header with QR clear and opcode 0, one
+// question, no answers or authority records, at most one additional record (EDNS), and a question whose name
+// parses as labels and ends with its type and class. A QUIC long-header packet is never one.
+func dnsQuery(d []byte) bool {
+	if len(d) < 17 || len(d) > 4096 || d[0]&0xc0 == 0xc0 || d[2]&0xf8 != 0 ||
+		binary.BigEndian.Uint16(d[4:6]) != 1 || binary.BigEndian.Uint16(d[6:8]) != 0 ||
+		binary.BigEndian.Uint16(d[8:10]) != 0 || binary.BigEndian.Uint16(d[10:12]) > 1 {
+		return false
+	}
+	i, name := 12, 0
+	for {
+		if i >= len(d) {
+			return false
+		}
+		n := int(d[i])
+		if n == 0 {
+			i++
+			break
+		}
+		if n > 63 || i+1+n > len(d) {
+			return false
+		}
+		name += n + 1
+		if name > 255 {
+			return false
+		}
+		i += 1 + n
+	}
+	return i+4 <= len(d)
 }
 
 // quicInitialSalt is RFC 9001 §5.2's version 1 salt.

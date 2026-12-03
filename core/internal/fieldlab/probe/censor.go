@@ -42,8 +42,12 @@ type Rules struct {
 	// SNIResolve, with SNIAllow, adds the name-to-IP check: an allowed SNI must resolve (in this table, the
 	// censor's own resolver) to the server's address, or the flow is blocked.
 	SNIResolve map[string][]netip.Addr
-	// Whitelist passes only flows whose first flight is TLS, HTTP or QUIC; any other first flight is blocked.
-	Whitelist bool
+	// Whitelist passes only flows whose first flight is an allowed protocol: TLS, HTTP and DNS, plus QUIC with
+	// WhitelistQUIC. With WhitelistPorts set, only flows to those server ports are judged (Bock et al.: 53, 80
+	// and 443); flows to other ports pass.
+	Whitelist      bool
+	WhitelistPorts []uint16
+	WhitelistQUIC  bool
 	// ByteBudget, when > 0, blocks a TCP flow once the server has sent more payload bytes than this.
 	ByteBudget int
 	// QUICBlock blocks QUIC flows whose Initial names an SNI on QUICBlockSNI (nil: every QUIC Initial read).
@@ -99,6 +103,9 @@ type Censor struct {
 	exempt   map[netip.AddrPort]bool      // the prober's own endpoints
 	probed   map[netip.AddrPort]time.Time // last probe start per server endpoint
 	events   []Event
+	order    []flowKey // flows in insertion order: a ring of maxFlows, oldest at head
+	head     int
+	sweepAt  int // the time-keyed maps are swept when their total reaches this
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -202,11 +209,17 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 	}
 	f := c.flows[key]
 	if f == nil {
-		if !up || !c.room(now) {
+		if !up {
 			return Pass
 		}
+		c.track(key, now)
 		f = &flow{}
 		c.flows[key] = f
+		if s.proto == protoTCP && s.flags&tcpSYN == 0 {
+			// The censor missed the flow's start (it began before the censor, or was evicted): it passes it
+			// unjudged, as a DPI box that never saw the first flight.
+			f.decided = true
+		}
 	}
 	f.lastSeen = now
 	if f.blocked {
@@ -268,8 +281,11 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 // judge applies the passive rules to a decided first flight and names the rule that blocks it, or "".
 func (c *Censor) judge(key flowKey, first FirstFlight, now time.Time) (rule, reason string) {
 	r := &c.rules
-	if r.Whitelist && first.Kind != TLS && first.Kind != HTTP && first.Kind != QUIC {
-		return "protocol-whitelist", first.Kind.String()
+	if r.Whitelist && (r.WhitelistPorts == nil || slices.Contains(r.WhitelistPorts, key.server.Port())) {
+		allowed := first.Kind == TLS || first.Kind == HTTP || first.Kind == DNS || (r.WhitelistQUIC && first.Kind == QUIC)
+		if !allowed {
+			return "protocol-whitelist", first.Kind.String()
+		}
 	}
 	if r.SNIAllow != nil && (first.Kind == TLS || first.Kind == QUIC) {
 		if !nameMatches(first.SNI, r.SNIAllow) {
@@ -353,17 +369,35 @@ func (c *Censor) exemptEndpoint(local netip.AddrPort) {
 	}
 }
 
-// room makes space for a new flow: idle flows go first; when none is idle the new flow is not tracked (passed).
-func (c *Censor) room(now time.Time) bool {
-	if len(c.flows) < maxFlows {
-		return true
+// track records key as the newest flow; at maxFlows the oldest-inserted flow is forgotten (O(1)). It also sweeps
+// the time-keyed maps (blocks, residual blocks, probe times) of expired entries, amortised: a sweep runs when their
+// total doubles past the size the last sweep left.
+func (c *Censor) track(key flowKey, now time.Time) {
+	if len(c.order) < maxFlows {
+		c.order = append(c.order, key)
+	} else {
+		delete(c.flows, c.order[c.head])
+		c.order[c.head] = key
+		c.head = (c.head + 1) % maxFlows
 	}
-	for k, f := range c.flows {
-		if now.Sub(f.lastSeen) > flowIdle {
-			delete(c.flows, k)
+	if total := len(c.blocked) + len(c.residual) + len(c.probed); total >= max(c.sweepAt, 1024) {
+		for k, until := range c.blocked {
+			if !now.Before(until) {
+				delete(c.blocked, k)
+			}
 		}
+		for k, until := range c.residual {
+			if !now.Before(until) {
+				delete(c.residual, k)
+			}
+		}
+		for k, at := range c.probed {
+			if now.Sub(at) >= c.rules.ReprobeAfter {
+				delete(c.probed, k)
+			}
+		}
+		c.sweepAt = 2 * (len(c.blocked) + len(c.residual) + len(c.probed))
 	}
-	return len(c.flows) < maxFlows
 }
 
 func (c *Censor) action(s segment) Verdict {
