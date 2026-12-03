@@ -208,6 +208,9 @@ type healthConfig struct {
 	// stormHealthy is how long a carrier must live, or the tunnel go without a recovery, for the reconnect storm
 	// guard to start afresh (carriers_supervise.go stormState).
 	stormHealthy time.Duration
+	// relayIdle is the relay's -idle-timeout for TCP and UDP sessions (its default): REL-B's wake redial treats a
+	// longer sleep as having outlasted the session.
+	relayIdle time.Duration
 	// upgradeAfter is the first delay before a TCP carrier tries QUIC again;
 	// it doubles up to 10 minutes and resets after healthyAfter of healthy
 	// QUIC.
@@ -252,6 +255,7 @@ var defaultHealth = healthConfig{
 	udpKeepAlive:   10 * time.Second,
 	outage:         20 * time.Second,
 	stormHealthy:   10 * time.Second,
+	relayIdle:      60 * time.Second,
 	upgradeAfter:   30 * time.Second,
 	healthyAfter:   5 * time.Minute,
 	throttleWindow: 10 * time.Second,
