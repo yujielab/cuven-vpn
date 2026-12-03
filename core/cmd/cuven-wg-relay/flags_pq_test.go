@@ -191,8 +191,8 @@ func TestPQRevertAllWithoutHelper(t *testing.T) {
 	}
 }
 
-// TestPQRevertAllLogs: a helper from before WP-PQ (an answer it did not mean for revert-all) is left quietly after
-// one attempt; a helper that never answers is logged once, after every attempt.
+// TestPQRevertAllLogs: a helper that answers a line it cannot read (the enrollment frame of a request it failed to
+// read) or never answers is asked every attempt and logged once.
 func TestPQRevertAllLogs(t *testing.T) {
 	defer func(a int, b time.Duration) { revertAllAttempts, revertAllBackoff = a, b }(revertAllAttempts, revertAllBackoff)
 	revertAllAttempts, revertAllBackoff = 3, time.Millisecond
@@ -205,7 +205,7 @@ func TestPQRevertAllLogs(t *testing.T) {
 		asked  int
 		logs   bool
 	}{
-		{"old helper", `{"enrolled":false}` + "\n", 1, false},
+		{"unreadable answer", `{"v":1,"ok":false,"error":"bad_request"}` + "\n", 3, true},
 		{"silent helper", "", 3, true},
 	} {
 		logged.Reset()

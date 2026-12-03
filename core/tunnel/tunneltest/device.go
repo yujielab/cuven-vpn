@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -31,6 +32,38 @@ type Device struct {
 	Stack *stack.Stack
 	nic   tcpip.NICID
 	proto tcpip.NetworkProtocolNumber
+	// synAcks counts the SYN-ACKs that reached the device, by the remote port they came from: what the wire says
+	// about a handshake, whatever the app's connect() later reports.
+	synAcks sync.Map // uint16 -> *atomic.Int32
+}
+
+// SYNACKs returns how many SYN-ACKs reached the device from remote port port.
+func (d *Device) SYNACKs(port uint16) int {
+	if n, ok := d.synAcks.Load(port); ok {
+		return int(n.(*atomic.Int32).Load())
+	}
+	return 0
+}
+
+// noteSYNACK records a SYN-ACK in a packet toward the device.
+func (d *Device) noteSYNACK(packet []byte) {
+	var proto byte
+	var tcp []byte
+	switch {
+	case packet[0]>>4 == 4 && len(packet) >= header.IPv4MinimumSize:
+		ihl := int(packet[0]&0x0f) * 4
+		proto, tcp = packet[9], packet[min(ihl, len(packet)):]
+	case packet[0]>>4 == 6 && len(packet) >= header.IPv6MinimumSize:
+		proto, tcp = packet[6], packet[header.IPv6MinimumSize:]
+	default:
+		return
+	}
+	if proto != 6 || len(tcp) < header.TCPMinimumSize || tcp[13]&0x12 != 0x12 { // SYN and ACK
+		return
+	}
+	port := uint16(tcp[0])<<8 | uint16(tcp[1])
+	n, _ := d.synAcks.LoadOrStore(port, new(atomic.Int32))
+	n.(*atomic.Int32).Add(1)
 }
 
 // NewDevice returns a device with address source wired to pipe, stopped with the test.
@@ -83,6 +116,7 @@ func NewDevice(t testing.TB, pipe Pipe, source netip.Addr) *Device {
 			if (data[0]>>4 == 4) != (d.proto == ipv4.ProtocolNumber) {
 				continue
 			}
+			d.noteSYNACK(data)
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(data)})
 			link.InjectInbound(d.proto, pkt)
 			pkt.DecRef()

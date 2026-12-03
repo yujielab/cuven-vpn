@@ -86,19 +86,20 @@ func parseHop(t *testing.T, https bool, args ...string) (cuventransport.Negotiat
 func TestHopSecretIsTheTLSKey(t *testing.T) {
 	cert, keys, der := hopTestKeys(t)
 	now := time.Now()
-	want := netpath.HopSecret(der, now)
 	for _, key := range keys {
 		n, err := parseHop(t, true, "-tls-cert", cert, "-tls-key", key, "-hop-ports", "20000-20999")
 		if err != nil {
 			t.Fatalf("%s: %v", filepath.Base(key), err)
 		}
 		e := n.Extras(cuventransport.NegSetOf(cuventransport.NegHop))
+		// Compared for the day the extras name, so the test holds across UTC midnight.
+		want := netpath.HopSecret(der, time.Unix(int64(e.HopEpoch)*86400, 0))
 		if !bytes.Equal(e.HopSecret[:], want) {
 			t.Fatalf("%s: hop secret not from the TLS private key", filepath.Base(key))
 		}
 	}
 	public := netpath.HopSecret([]byte{0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07}, now)
-	if bytes.Equal(want, public) {
+	if bytes.Equal(netpath.HopSecret(der, now), public) {
 		t.Fatal("hop secret equals the public OID's")
 	}
 }
@@ -113,14 +114,14 @@ func TestHopExtension(t *testing.T) {
 	if err != nil || n.Offer.Has(cuventransport.NegHop) {
 		t.Fatalf("off by default: %v, %v", n.Offer, err)
 	}
-	n, err = parseHop(t, true, "-tls-cert", cert, "-tls-key", key, "-hop-prefix", "2001:db8:1:2::/64", "-hop-ports", "20000-20999")
+	n, err = parseHop(t, true, "-tls-cert", cert, "-tls-key", key, "-hop-prefix", "2a01:4f8:1:2::/64", "-hop-ports", "20000-20999")
 	if err != nil || !n.Offer.Has(cuventransport.NegHop) || n.Extras == nil {
 		t.Fatalf("on: %v, %v", n.Offer, err)
 	}
-	now := time.Now()
 	e := n.Extras(cuventransport.NegSetOf(cuventransport.NegHop))
-	if !bytes.Equal(e.HopSecret[:], netpath.HopSecret(der, now)) || e.HopEpoch != uint32(now.Unix()/86400) ||
-		e.V6Prefix != netip.MustParsePrefix("2001:db8:1:2::/64") || e.HopPorts != (cuventransport.PortRange{First: 20000, Last: 20999}) {
+	day := time.Unix(int64(e.HopEpoch)*86400, 0)
+	if !bytes.Equal(e.HopSecret[:], netpath.HopSecret(der, day)) || time.Since(day) < 0 || time.Since(day) > 48*time.Hour ||
+		e.V6Prefix != netip.MustParsePrefix("2a01:4f8:1:2::/64") || e.HopPorts != (cuventransport.PortRange{First: 20000, Last: 20999}) {
 		t.Fatalf("extras %+v", e)
 	}
 	if h := e.Header(); !strings.Contains(h, "hs=") || !strings.Contains(h, "v6p=") || !strings.Contains(h, "hr=") {
@@ -135,11 +136,22 @@ func TestHopExtension(t *testing.T) {
 		"no -tls-cert":     {"-tls-key", key, "-hop-ports", "20000-20999"},
 		"acme":             {"-acme-domain", "relay.example.com", "-hop-ports", "20000-20999"},
 		"v4 prefix":        append(tls, "-hop-prefix", "192.0.2.0/24"),
-		"/48":              append(tls, "-hop-prefix", "2001:db8::/48"),
-		"unmasked":         append(tls, "-hop-prefix", "2001:db8::1/64"),
+		"/48":              append(tls, "-hop-prefix", "2a01:4f8::/48"),
+		"unmasked":         append(tls, "-hop-prefix", "2a01:4f8:1:2::1/64"),
 		"link-local":       append(tls, "-hop-prefix", "fe80::/64"),
 		"multicast":        append(tls, "-hop-prefix", "ff02::/64"),
 		"unspecified":      append(tls, "-hop-prefix", "::/64"),
+		"loopback":         append(tls, "-hop-prefix", "::1/64"),
+		"ula":              append(tls, "-hop-prefix", "fd00:1:2:3::/64"),
+		"documentation":    append(tls, "-hop-prefix", "2001:db8:1:2::/64"),
+		"nat64":            append(tls, "-hop-prefix", "64:ff9b::/64"),
+		"discard":          append(tls, "-hop-prefix", "100::/64"),
+		"6to4":             append(tls, "-hop-prefix", "2002:c000:204::/64"),
+		"documentation 2":  append(tls, "-hop-prefix", "3fff:1:2:3::/64"),
+		"local nat64":      append(tls, "-hop-prefix", "64:ff9b:1:2::/64"),
+		"teredo":           append(tls, "-hop-prefix", "2001:0:1:2::/64"),
+		"benchmarking":     append(tls, "-hop-prefix", "2001:2:0:1::/64"),
+		"srv6":             append(tls, "-hop-prefix", "5f00:1:2:3::/64"),
 		"reversed ports":   append(tls, "-hop-ports", "21000-20000"),
 		"privileged":       append(tls, "-hop-ports", "80-90"),
 		"not a range":      append(tls, "-hop-ports", "20000"),
@@ -152,6 +164,10 @@ func TestHopExtension(t *testing.T) {
 		if _, err := parseHop(t, true, args...); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	if _, err := parseHop(t, true, "-acme-domain", "relay.example.com", "-tls-cert", cert, "-tls-key", key,
+		"-hop-ports", "20000-20999"); err == nil || !strings.Contains(err.Error(), "-acme-domain") {
+		t.Fatalf("hop with -acme-domain: %v", err)
 	}
 	if _, err := parseHop(t, false, append(tls, "-hop-ports", "20000-20999")...); err == nil {
 		t.Fatal("hop without -https3 accepted")

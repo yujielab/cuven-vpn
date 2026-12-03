@@ -258,8 +258,6 @@ func New(cfg Config, now time.Time) *Controller {
 	return c
 }
 
-// clock is t on the internal clock. Sub uses the monotonic readings when both times carry one (time.Now's do), so a
-// wall-clock step never moves the controller's stamps.
 // initPacingRate is InitPacingRate (§5.6.2): StartupPacingGain · InitialCwnd / SRTT, or / 1 ms while no RTT is
 // known. New runs it with Config.SRTT; without one, the first RTT sample runs it again while there is no bandwidth
 // sample yet, so Startup is paced from the first round trip.
@@ -273,6 +271,8 @@ func (c *Controller) initPacingRate(srtt time.Duration) {
 	c.setSendQuantum()
 }
 
+// clock is t on the internal clock. Sub uses the monotonic readings when both times carry one (time.Now's do), so a
+// wall-clock step never moves the controller's stamps.
 func (c *Controller) clock(t time.Time) int64 { return int64(t.Sub(c.epoch)) }
 
 // Window returns the congestion window in bytes.

@@ -1,8 +1,10 @@
 package shield
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"hash/maphash"
 	"slices"
 	"sync"
@@ -226,8 +228,8 @@ type Control struct {
 	// while the catalogue in force names that id so (a reused or unknown id stays blocked). A bare id, the form
 	// before pairs, 放行s nothing (fail closed). Session are this connection's 放行s: pairs (checked the same way), or
 	// bare ids from this shield's own report, which count only until a catalogue is swapped in live.
-	Allowed []ServiceRef `json:"allowed"`
-	Session []ServiceRef `json:"session"`
+	Allowed ServiceRefs `json:"allowed"`
+	Session ServiceRefs `json:"session"`
 	// Clear wipes the report and the session's hashed sets.
 	Clear bool `json:"clear"`
 	// AllowExperimental 放行s the experimental blocks (look-alikes, suspects) for this connection.
@@ -259,8 +261,47 @@ func (r *ServiceRef) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// MaxAllowed caps the remembered 放行 pairs a control message may carry.
+// MaxAllowed caps the 放行 pairs (remembered, and this connection's) a control message may carry; a longer list is
+// dropped whole.
 const MaxAllowed = 1024
+
+// ServiceRefs is a 放行 list that counts while it decodes: at element MaxAllowed+1 it stops and decodes as an empty
+// list (dropped whole), so a control message's byte cap also bounds its memory.
+type ServiceRefs []ServiceRef
+
+// UnmarshalJSON decodes null or an array of ServiceRef.
+func (rs *ServiceRefs) UnmarshalJSON(b []byte) error {
+	*rs = nil
+	dec := json.NewDecoder(bytes.NewReader(b))
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		return nil
+	}
+	if d, ok := t.(json.Delim); !ok || d != '[' {
+		return errors.New("shield: a 放行 list is not an array")
+	}
+	var refs []ServiceRef
+	for dec.More() {
+		if len(refs) == MaxAllowed {
+			// One element too many: the list is dropped whole. json.Unmarshal has already checked that the value
+			// is well formed, so the rest is not read at all.
+			return nil
+		}
+		var r ServiceRef
+		if err := dec.Decode(&r); err != nil {
+			return err
+		}
+		refs = append(refs, r)
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	*rs = refs
+	return nil
+}
 
 // MaxPauseSeconds caps a pause.
 const MaxPauseSeconds = 600

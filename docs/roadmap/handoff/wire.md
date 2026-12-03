@@ -15,8 +15,9 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Honest-claims limit: forward secrecy against a recorder who later learns the QR, keychain or server keys, under
   one assumption (ML-KEM-768). Not against an active attacker who already holds those keys. Never "quantum-proof".
 - Known gap (REGISTRY §1, `pqr`): each rotation is a separate, unpadded TCP connection on the carrier's path and
-  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default and the installer
-  refuses `--pq-psk` until the formal model and fault-injection gates are green in CI.
+  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default; installer
+  `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models; pq-chaos.sh in the VPS job, Actions
+  run 47044612785); it has not been tested in the field.
 - 诊断 › PQ status per layer (TLS · 信封 · WireGuard): 信封 = 后量子（会话密钥） when the raw UDP carrier's codec is a PQ
   session (`Tunnel` will expose it with I12b; ask wire for the getter when the card is built).
 
@@ -35,6 +36,130 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Copy (DESIGN12 §9): 「服务器开启后，下行封装按同样的方法加长。旧服务器不支持时显示“未授予”，流量照常。」
 - 诊断 row 「下行整形：已授予 / 未授予」 from `Tunnel.RelayGranted().Has(cuventransport.NegShp)`; hide the row while the
   switch is off.
+
+## 隧道拥塞控制 — DESIGN17 E4 (NEG) and E6 (controller lab)
+
+- Go API (E4/E7): `wg.Config.TunnelCC` (`TunnelCCNewReno` 0, `TunnelCCBreaker` 1, `TunnelCCBBR3` 2, `TunnelCCAuto` 3)
+  and `Config.CCChooser func() wg.TunnelCC` for 自动 (decide's ccauto; nil means NewReno). On HTTPS/3 each carrier
+  connection asks the relay for the downlink controller with NEG `tcc` (断路器) or `bb3` (BBRv3); the relay grants
+  at most one, only on HTTPS/3 (`TestDownlinkCCMatrix`, `TestIntegrationTunnelCC`). 诊断 shows the granted downlink
+  controller from `Tunnel.RelayGranted()` (`NegTCC`/`NegBB3`), else 「服务器未启用」. hs threads the upload side.
+- Installer: `--quic-cc newreno|bbr1|bbr3` (relay-wide controller for sessions that ask for none; `--quic-bbr` is
+  `bbr1`) and `--tunnel-cc-allow none|breaker|bbr3|breaker,bbr3`; both pass through once the relay has agile's flags.
+
+### E6 table (sets decide's `L`)
+
+Lab numbers, not field numbers. `TestCCLab` (`-tags advlab`, `CUVEN_PERF=1`): one HTTPS/3 tunnel per cell over
+advlab/emulate links in both directions, inner gVisor TCP (Reno; CUBIC in the fairness cells), 2 s warm-up and a 6 s
+window, **one run per cell**, on a 4-core container. Two full runs differed by up to about 30 % in single cells
+(bare WireGuard's Jain index was 0.999 in one and 0.939 in the other), so read only large differences.
+
+Cells: clean at 20/80/200 ms RTT (50 Mbit/s); random loss 1 % at 200 ms and 3 % at 80 and 200 ms; a 20 Mbit/s
+token-bucket policer (30 KB burst) on a 100 Mbit/s line; a 20 Mbit/s token-bucket shaper (BDP queue); bloat
+(20 Mbit/s, 2 s queue); jitter 0-30 ms; app-limited (a paced 2 Mbit/s flow). Probes measure **one-way** delay in the
+transfer's direction (half the RTT is the floor). Fairness: the tunnel and a bare WireGuard tunnel, both carrying
+CUBIC, share one 20 Mbit/s, 40 ms bottleneck; Jain's index of the two goodputs (bare's row pairs two bare flows).
+FOCI: the tunnel carries a fixed-rate inner flood (15 Mbit/s on a 20 Mbit/s link, so it never backs off by itself)
+and the sender's link gets a 10 % loss episode for 2 s; "responsive" when the sender's offered rate during it falls
+to ≤ 0.7 of the 4 s before. Bare WireGuard is the negative control and must be unresponsive.
+
+| Controller | Dir | Cell | Goodput Mbit/s | Probe one-way p99 ms | Jain vs CUBIC | FOCI | Note |
+|---|---|---|---|---|---|---|---|
+| newreno | down | clean_20ms | 42.9 | 41.6 |  |  |  |
+| newreno | down | clean_80ms | 31.7 | 61.6 |  |  |  |
+| newreno | down | clean_200ms | 4.1 | 102.8 |  |  |  |
+| newreno | down | loss1_200ms | 0.4 | 1077.8 |  |  |  |
+| newreno | down | loss3_80ms | 0.8 | 193.8 |  |  |  |
+| newreno | down | loss3_200ms | 0.3 | 808.8 |  |  |  |
+| newreno | down | policer_20mbit | 9.7 | 66.2 |  |  |  |
+| newreno | down | tokenbucket_20mbit | 16.2 | 83.5 |  |  |  |
+| newreno | down | bloat_2s | 15.5 | 86.9 |  |  |  |
+| newreno | down | jitter_30ms | 6.1 | 79.8 |  |  |  |
+| newreno | down | applimited_2mbit | 2.0 | 41.9 |  |  |  |
+| newreno | down | fairness | 7.6 | — | 0.976 |  | CUBIC 10.4 Mbit/s |
+| newreno | down | foci | — | — |  | responsive | rate in loss episode 0.10 of before |
+| newreno | up | clean_20ms | 42.7 | 42.3 |  |  |  |
+| newreno | up | clean_80ms | 29.4 | 120.0 |  |  |  |
+| newreno | up | clean_200ms | 3.6 | 102.7 |  |  |  |
+| newreno | up | loss1_200ms | 0.7 | 255.7 |  |  |  |
+| newreno | up | loss3_80ms | 0.7 | 261.5 |  |  |  |
+| newreno | up | loss3_200ms | 0.3 | 1111.9 |  |  |  |
+| newreno | up | policer_20mbit | 10.6 | 60.4 |  |  |  |
+| newreno | up | tokenbucket_20mbit | 14.9 | 77.0 |  |  |  |
+| newreno | up | bloat_2s | 15.3 | 80.4 |  |  |  |
+| newreno | up | jitter_30ms | 4.4 | 75.0 |  |  |  |
+| newreno | up | applimited_2mbit | 2.0 | 43.1 |  |  |  |
+| newreno | up | fairness | 6.9 | — | 0.948 |  | CUBIC 11.1 Mbit/s |
+| newreno | up | foci | — | — |  | responsive | rate in loss episode 0.11 of before |
+| bbr1 | down | clean_20ms | 43.0 | 36.0 |  |  |  |
+| bbr1 | down | clean_80ms | 26.9 | 44.3 |  |  |  |
+| bbr1 | down | clean_200ms | 5.0 | 103.7 |  |  |  |
+| bbr1 | down | loss1_200ms | 0.8 | 102.3 |  |  |  |
+| bbr1 | down | loss3_80ms | 1.4 | 42.4 |  |  |  |
+| bbr1 | down | loss3_200ms | 0.6 | 101.9 |  |  |  |
+| bbr1 | down | policer_20mbit | 4.4 | 43.2 |  |  |  |
+| bbr1 | down | tokenbucket_20mbit | 14.4 | 61.3 |  |  |  |
+| bbr1 | down | bloat_2s | 14.2 | 61.7 |  |  |  |
+| bbr1 | down | jitter_30ms | 6.4 | 94.6 |  |  |  |
+| bbr1 | down | applimited_2mbit | 2.0 | 41.8 |  |  |  |
+| bbr1 | down | fairness | 7.9 | — | 0.986 |  | CUBIC 10.0 Mbit/s |
+| bbr1 | down | foci | — | — |  | unresponsive | rate in loss episode 1.00 of before |
+| bbr1 | up | every cell | pending | | | | client option (hs, E7) not landed |
+| breaker | down | every cell | pending | | | | patch 15 (I14) not landed |
+| breaker | up | every cell | pending | | | | patch 15 (I14) not landed |
+| bbr3 | down | every cell | pending | | | | bbr3 (agile, E3) not landed |
+| bbr3 | up | every cell | pending | | | | bbr3 (agile, E3) not landed |
+| auto | down | every cell | pending | | | | ccauto (decide, E5) not landed |
+| auto | up | every cell | pending | | | | ccauto (decide, E5) not landed |
+| bare WireGuard | down | foci | — | — |  | unresponsive | rate in loss episode 1.00 of before (negative control) |
+| bare WireGuard | down | fairness | 6.9 | — | 0.939 |  | CUBIC 11.6 Mbit/s |
+
+Reading (with the limits above):
+- **L cannot be set yet.** E5's `L` is BBRv3 or 断路器, whichever wins the lossy-long cells, and neither has landed.
+  Their rows fill in when patch 15 and `bbr3` land; the lab never measures a stand-in.
+- **BBRv1 is unresponsive to loss** (offered rate 1.00 of before during the episode, like bare WireGuard), so the
+  FOCI detector can tell it from a congestion-controlled tunnel; NewReno is responsive (0.10-0.11). This matters for
+  E3's gate ("the FOCI detector labels the tunnel responsive") and for any use of BBRv1 as a default.
+- In all three loss cells BBRv1 (download) gets 1.75-2× NewReno's goodput (0.6-1.4 vs 0.3-0.8 Mbit/s) and keeps
+  one-way probe p99 near its floor (42-102 ms against NewReno's 194-1078 ms), the BENCH7 pattern.
+- Under the 20 Mbit/s policer BBRv1 gets 4.4 Mbit/s against NewReno's 9.7. That is evidence for E5's rule to pick
+  NewReno when the throttle controller detects a policer; this lab says nothing about plain loss suspicion.
+- Fairness against CUBIC: NewReno 0.98 (down) / 0.95 (up), BBRv1 0.99, bare WireGuard 0.94 in this run (0.999 in the
+  previous one): no measured controller is less fair than bare WireGuard beyond the noise.
+- App-limited: every measured controller delivers the 2 Mbit/s with one-way probe p99 ≈ 42 ms; no controller acts.
+
+**高安全模式.** E4 says 高安全 users never change controller. `wg` has no security mode, so the engine must enforce
+it: app and decide set `Config.TunnelCC = TunnelCCNewReno` (and no CCChooser) in 高安全模式 and 智能模式 and lock the
+「隧道拥塞控制」 row there.
+
+CI runs the short cells (NewReno both ways on clean 80 ms and 1 % loss at 200 ms, 3 s windows, plus NewReno's and
+bare WireGuard's FOCI checks; about 1.5 min); it checks goodput on the clean cells and that the detector separates
+NewReno from bare WireGuard. Rerun the full table with `cd core && CUVEN_PERF=1 CUVEN_CCLAB_TABLE=/path/table.md go
+test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minutes).
+
+## Relay forwarding cost — DESIGN17 A6a
+
+- Harness: `TestPerfRelayCost` (`CUVEN_PERF=1`) floods 1280-byte inner packets each way per carrier and attributes
+  CPU with BENCH7's role labels. On the 4-core container (in-process, no softirq, no kernel WireGuard):
+
+  | Carrier | Dir | Delivered Mbit/s | Relay cores | Relay µs per delivered packet |
+  |---|---|---|---|---|
+  | https3 | up | 782 | 0.54 | 7.1 |
+  | https3 | down | 228 | 1.10 | 49.3 |
+  | tcp | up | 1082 | 1.07 | 10.1 |
+  | tcp | down | 213 | 1.02 | 49.1 |
+  | udp | up | 1810 | 0.88 | 5.0 |
+  | udp | down | 1043 | 0.61 | 6.0 |
+
+  The downstream HTTPS figures count CPU per delivered packet of a flood that the client side drops much of, so they
+  overstate the per-packet cost; they are an upper bound until a paced run replaces them. Three cells show the
+  in-process relay at about one core: in a loopback flood with no emulated link, the relay is what limits the rate.
+  That is not A6b's trigger, which needs the owner's VPS reading or an A7b cell whose relay saturates before its
+  emulated link; the harness only says where to look if the VPS reading fires.
+- VPS reading (owner gate): during the 测速 relay segment run `sudo cuvenctl perf 30` on the server and send the text
+  back. It prints the relay's, the enrollment helper's and softirq's CPU as % of one core, the default interface's
+  Mbit/s each way and the relay's % per 100 Mbit/s; it stores nothing. A6b's trigger: relay plus softirq ≥ 50 % of
+  one core at line rate.
 
 ## 失联时获取新地址（实验性） — WP-BULLETIN
 

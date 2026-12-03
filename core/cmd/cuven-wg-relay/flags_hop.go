@@ -59,16 +59,32 @@ type hopConfig struct {
 	secret [cuventransport.HopSecretSize]byte
 }
 
-// parseHopPrefix accepts what the v6p item can carry (cuventransport's rule): a masked, routable IPv6 /64.
+// unroutablePrefixes are global-looking IPv6 ranges a relay's /64 can never be in: documentation (RFC 3849,
+// RFC 9637), NAT64 (well-known and local-use), discard, Teredo and benchmarking (2001::/23, IANA special-purpose),
+// 6to4 and SRv6 SIDs.
+var unroutablePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("5f00::/16"),
+}
+
+// parseHopPrefix accepts a masked, global unicast IPv6 /64 outside private (ULA) and special ranges, which the v6p
+// item can carry.
 func parseHopPrefix(v string) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(v)
-	if err == nil && p.Addr().Is6() && !p.Addr().Is4In6() && p.Bits() == 64 && p.Masked() == p {
+	special := false
+	for _, u := range unroutablePrefixes {
+		special = special || (err == nil && u.Overlaps(p))
+	}
+	if err == nil && p.Addr().Is6() && !p.Addr().Is4In6() && p.Bits() == 64 && p.Masked() == p &&
+		p.Addr().IsGlobalUnicast() && !p.Addr().IsPrivate() && !special {
 		e := cuventransport.RelayExtras{Granted: cuventransport.NegSetOf(cuventransport.NegHop), V6Prefix: p}
 		if strings.Contains(e.Header(), "v6p=") {
 			return p, nil
 		}
 	}
-	return netip.Prefix{}, fmt.Errorf("-hop-prefix: %q is not a masked, routable IPv6 /64", v)
+	return netip.Prefix{}, fmt.Errorf("-hop-prefix: %q is not a masked, global unicast IPv6 /64 outside private and special ranges", v)
 }
 
 // reservedPorts are ports a hop range must not redirect: WireGuard's own and the relay's upstream and listen ports.

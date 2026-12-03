@@ -149,6 +149,7 @@ func simulateChannel(c *shaperChannel, trace []envelope) (shaperRun, error) {
 	if err != nil {
 		return shaperRun{}, err
 	}
+	p.SetFloor(true) // as shaping.NewProvable runs it
 	return simulateWith(trace, func(e envelope) (int, bool) {
 		_, w := p.DrawAndChoose(e.direction, e.minWire, e.maxWire)
 		return w, true
@@ -359,7 +360,8 @@ func runChannel(ch *shaperChannel, c Case, trace []envelope) CaseResult {
 	var violations, room, padded int
 	var base, pad float64
 	for _, e := range trace {
-		d := cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire)
+		// The W1 floor map, as shaping.NewProvable applies it before the channel (channel.Policy.SetFloor).
+		d := channel.FloorDraw(cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire), e.maxWire)
 		lo, hi, mean := channelRow(ch.file, d, e.maxWire)
 		if lo < e.minWire || hi > e.maxWire {
 			violations++

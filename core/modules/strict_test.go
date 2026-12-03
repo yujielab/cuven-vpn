@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"runtime"
 	"testing"
 )
@@ -47,6 +48,14 @@ var strictInputs = []string{
 	`{"v":1e3}`,
 	`{"manifest":null,"files":null}`,
 	` { "format" : "x" , "v" : 1 } `,
+	// Escaped keys, and keys that match a field only by Unicode case folding (ſ folds to s, the Kelvin sign to k).
+	`{"\u0076":1}`,
+	`{"files":[{"n\u0061me":"a"}]}`,
+	`{"files":[{"\u017fha256":"x"}]}`,
+	`{"files":[{"ſha256":"x"}]}`,
+	`{"manifest":{"\u212aind":"x"}}`,
+	`{"manifest":{"Kind":"x","KIND":"y"}}`,
+	`{"files":[{"n\u0061mex":"a"}]}`,
 }
 
 func TestDecodeStrictMatchesDecoder(t *testing.T) {
@@ -76,6 +85,9 @@ func FuzzDecodeStrict(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var a, b Package
 		errA, errB := decodeStrict(data, &a), decodeWithDecoder(data, &b)
+		if errors.Is(errA, errTooMany) {
+			return // past the element limits, which the Decoder did not have
+		}
 		if (errA == nil) != (errB == nil) {
 			t.Fatalf("decodeStrict %v, Decoder %v", errA, errB)
 		}
@@ -102,5 +114,40 @@ func TestDecodeStrictAllocation(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	if got := after.TotalAlloc - before.TotalAlloc; got > 3<<19 {
 		t.Fatalf("decodeStrict allocated %.2f MiB for a 1 MiB payload", float64(got)/(1<<20))
+	}
+}
+
+// The walker lists fields without encoding/json's dominance rules for embedded structs, and passes an interface
+// value unchecked: every type decodeStrict decodes must have neither, or the walk and the decoder could disagree.
+func TestDecodeStrictTargetTypes(t *testing.T) {
+	var throttleRule throttleRuleFile
+	for _, v := range []any{exportBlob{}, Package{}, Index{}, state{}, []event{}, Signature{}, throttleFile{}, throttleRule, throttlePlanFile{}} {
+		seen := map[reflect.Type]bool{}
+		var walk func(reflect.Type, string)
+		walk = func(t2 reflect.Type, path string) {
+			for t2.Kind() == reflect.Pointer || t2.Kind() == reflect.Slice || t2.Kind() == reflect.Array || t2.Kind() == reflect.Map {
+				t2 = t2.Elem()
+			}
+			if seen[t2] {
+				return
+			}
+			seen[t2] = true
+			switch t2.Kind() {
+			case reflect.Interface:
+				t.Errorf("%s: an interface value is not checked", path)
+			case reflect.Struct:
+				if reflect.PointerTo(t2).Implements(unmarshalerType) {
+					return
+				}
+				for i := range t2.NumField() {
+					f := t2.Field(i)
+					if f.Anonymous {
+						t.Errorf("%s.%s: an embedded field", path, f.Name)
+					}
+					walk(f.Type, path+"."+f.Name)
+				}
+			}
+		}
+		walk(reflect.TypeOf(v), reflect.TypeOf(v).String())
 	}
 }

@@ -120,7 +120,7 @@ func (h *relayHub) upstreamConn(ctx context.Context) (io.ReadWriteCloser, error)
 	return dialUpstream(h.upstream)
 }
 
-// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go, decide's)
+// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (https_relay_sim.go, decide's)
 // replace it with the Cuven Sim's in-memory upstream.
 var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
 	peer, err := net.DialUDP("udp", nil, upstream)
@@ -199,12 +199,8 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		relay: RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted.cover), Speed: h.speed != nil}.Header(),
 	}
 	if ok && client.Negotiates {
-		offer := h.negotiation.Offer
-		if RelayShapeAvailable() {
-			// DESIGN12-U6: a relay started with -shape offers downstream size shaping.
-			offer = offer.With(NegShp)
-		}
-		granted.bits = client.Bits & offer &^ 1
+		// Every offered position comes from the relay flag registry (shp from -shape's flags_shape.go).
+		granted.bits = client.Bits & h.negotiation.Offer &^ 1
 		// One downlink controller at most: a client asking for both gets neither, and only HTTPS/3 sessions
 		// have an outer controller to choose.
 		if !quic || client.Bits&downlinkCC == downlinkCC {
