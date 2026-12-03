@@ -88,11 +88,13 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if !state.claimed.CompareAndSwap(false, true) {
 		w.WriteHeader(http.StatusConflict)
+		h.counters.refused()
 		return true
 	}
 	if !h.acquire() {
 		state.claimed.Store(false)
 		w.WriteHeader(http.StatusServiceUnavailable)
+		h.counters.refused()
 		return true
 	}
 	defer h.release()
@@ -101,6 +103,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	defer state.conn.Close()
 	if state.slot != nil && !state.slot.authorize() {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		h.counters.refused()
 		return true
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -110,6 +113,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	leave, ok := h.join(entry, cancel)
 	if !ok {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		h.counters.refused()
 		return true
 	}
 	defer leave()
@@ -123,6 +127,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	codec, err := NewHTTPS2Codec(key, session)
 	if err != nil {
+		h.counters.refused()
 		return true
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)

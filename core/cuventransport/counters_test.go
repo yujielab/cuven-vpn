@@ -18,9 +18,22 @@ func TestRelayCounters(t *testing.T) {
 	counters := &RelayCounters{}
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Twin: twin, Counters: counters})
 
-	// A carrier session over the TCP port, then a decoy request on the same connection.
+	// A carrier session over the TCP port that relays a WireGuard frame each way (twice: counted once), a second
+	// carrier stream on the connection (refused, 409), then a decoy request on the same connection.
 	client := f.dialTCP(t)
-	client.open(t, key, "").exchangeProbe(t)
+	stream := client.open(t, key, "")
+	stream.exchangeProbe(t)
+	for range 2 {
+		stream.send(t, Data, wireGuardData(0x44))
+		_, peer := read(t, f.upstream)
+		write(t, f.upstream, peer, wireGuardData(0x55))
+		if kind, _ := stream.receive(t); kind != Data {
+			t.Fatalf("got %v, want data", kind)
+		}
+	}
+	if response, _ := client.post(t, StreamPathForKey(key), client.carrierHeader(t, key, "")); response.StatusCode != http.StatusConflict {
+		t.Fatalf("second carrier stream got HTTP %d", response.StatusCode)
+	}
 	request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://relay.test/missing", nil)
 	response, err := client.http.RoundTrip(request)
 	if err != nil {
@@ -48,7 +61,7 @@ func TestRelayCounters(t *testing.T) {
 	defer visitor.Close()
 	visitor.Write([]byte("GET / HTTP/1.1\r\nHost: relay.test\r\n\r\n"))
 
-	want := map[string]uint64{"carrier_sessions": 2, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
+	want := map[string]uint64{"carrier_sessions": 2, "carrier_refused": 1, "carrier_relayed": 1, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
 		"mirage_misses": 1, "twin_splices": 2, "twin_refused": 0}
 	deadline := time.Now().Add(3 * time.Second)
 	for {

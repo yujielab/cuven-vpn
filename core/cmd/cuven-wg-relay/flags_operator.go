@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -42,10 +43,23 @@ func (o *operatorOptions) start(ctx context.Context) (*cuventransport.RelayCount
 	}
 	counters := &cuventransport.RelayCounters{}
 	server := &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeCounters(w, counters) }),
-		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			writeCounters(w, counters)
+		}),
+		ReadHeaderTimeout: operatorTimeout,
+		ReadTimeout:       operatorTimeout,
+		WriteTimeout:      operatorTimeout,
+		IdleTimeout:       operatorTimeout,
+		MaxHeaderBytes:    4 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // no addresses in any log
 	}
+	server.SetKeepAlivesEnabled(false)
+	listener = &capListener{Listener: listener, slots: make(chan struct{}, operatorConnections)}
 	context.AfterFunc(ctx, func() { server.Close() })
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -69,4 +83,40 @@ func writeCounters(w http.ResponseWriter, counters *cuventransport.RelayCounters
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte(b.String()))
+}
+
+const (
+	// operatorTimeout bounds every phase of an operator endpoint connection.
+	operatorTimeout = 5 * time.Second
+	// operatorConnections is how many connections the operator endpoint serves at once; more wait in Accept.
+	operatorConnections = 4
+)
+
+// capListener holds at most cap(slots) accepted connections open at once: Accept waits for a slot.
+type capListener struct {
+	net.Listener
+	slots chan struct{}
+}
+
+func (l *capListener) Accept() (net.Conn, error) {
+	l.slots <- struct{}{}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &slotConn{Conn: c, release: func() { <-l.slots }}, nil
+}
+
+// slotConn gives its slot back once, when it is closed.
+type slotConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *slotConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
 }

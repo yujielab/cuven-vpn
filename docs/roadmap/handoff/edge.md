@@ -118,29 +118,41 @@ A/B on their own relay. D-31: no promotion without it.
 
 **Counters.** `-operator-counters 127.0.0.1:9471` (with `-https3`; loopback only, off by default) serves totals since
 the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
-`carrier_sessions`, `decoy_requests`, `mirage_valid`, `mirage_misses`, `mirage_replays`, `twin_splices`,
-`twin_refused`. Read them with `curl -s 127.0.0.1:9471`. A restart resets them.
+`carrier_refused`, `carrier_relayed`, `carrier_sessions`, `decoy_requests`, `mirage_valid`, `mirage_misses`,
+`mirage_replays`, `twin_splices`, `twin_refused`. Read them with `curl -s 127.0.0.1:9471` (GET or HEAD only; at
+most 4 connections at once, 5 s timeouts, no keep-alive). A restart resets them.
+
+- `carrier_relayed`: sessions that passed at least one WireGuard frame each way, counted once per session (both
+  carriers).
+- `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
+  (relay busy), a failed join or a codec error (both carriers).
+- `carrier_sessions`: authorized sessions started (a session can start and never relay).
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
    arms (same host, version, keys, decoy, flags).
-2. Schedule: whole days, at least 14 (7 per arm). The arm of each day is chosen in advance, before the first day,
-   from a coin flip per pair of days (one A and one B in each pair, in random order), so weekday effects and
-   gradual trends fall on both arms. Switch arms with a relay restart at the same local time each day.
-3. Record: read the counters just before each daily restart (they reset with it) and write down the seven numbers
-   with the date and arm. Nothing else is recorded.
-4. Per day compute: `carrier_sessions` (successful connects; the outcome that matters), the miss share
-   `mirage_misses / (mirage_valid + mirage_misses)` (Mirage features), `mirage_replays`, `twin_refused`, and
-   `decoy_requests` (probe pressure; context, not an outcome).
-5. Decide: B may be promoted only if
-   - B's mean daily `carrier_sessions` is not lower than A's beyond the spread of A's own days (B's mean ≥ A's mean
-     − 2 × the standard error of A's daily values), and
-   - no device reported a connection failure attributable to B during its days, and
-   - for Mirage features, `mirage_valid` > 0 on every B day (devices still reach the relay) and the miss share of
-     B is not above A's beyond the same margin, and
-   - `twin_refused` is 0 on B days (Twin).
-   Otherwise B stays off. A result is a claim about that relay's users only; the write-up states the dates, the
-   arms and the numbers.
+2. Margin: before day 1, write down δ, the largest loss of availability B may cost, in percentage points (for
+   example δ = 2). It is not changed afterwards.
+3. Schedule: n pairs of whole days, n ≥ 7, with one A day and one B day in each pair, in an order drawn by a coin
+   flip per pair before day 1. Weekday effects and gradual trends then fall on both arms. Switch arms with a relay
+   restart at the same local time each day.
+4. Record: read the counters just before each daily restart (they reset with it) and write down every number with
+   the date and arm. Nothing else is recorded.
+5. Per day compute the availability share `s = carrier_relayed / (carrier_relayed + carrier_refused)`. A day with
+   no authorized request at all has no share: its pair is dropped, and the run is extended so that n ≥ 7 pairs
+   remain.
+6. Per pair i compute `d_i = s_B,i − s_A,i`. Over the n pairs, take the mean d̄ and the standard deviation sd.
+   Compute the one-sided 95 % lower bound `L = d̄ − t(0.95, n−1) · sd / √n`, where t(0.95, n−1) is Student's t
+   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15).
+7. Decide: B may be promoted only if `L ≥ −δ`, and, for Origin Twin or the Mirage origin, `twin_refused` is 0 on
+   every B day (the splice bounds were never reached). Otherwise B stays off.
+8. Descriptive only, never part of the decision: `decoy_requests`, `mirage_misses`, `mirage_replays` and
+   `twin_splices`. Outsiders can drive these. Report them beside the result as context (probe pressure, replays
+   seen).
+
+The counters count sessions and requests, not devices: one device that reconnects often weighs more. A result is
+a claim about that relay's own traffic only. The write-up states δ, the dates, the arms, every daily number, d̄,
+sd, n and L.
 
 The procedure measures availability for the operator's own devices; it does not measure resistance to blocking,
 which PROBE-6's lab cells do.
@@ -148,8 +160,10 @@ which PROBE-6's lab cells do.
 ## DESIGN19 PROBE-A — one-shot Mirage tokens (relay only)
 
 No UI and no flag: with Mirage (`-mirage compat|strict`) or Origin Twin on, a ClientHello whose client_random already
-passed verification, on either address of the relay, is routed as one without a token (the decoy-only server, or
-the origin on the twin address). Resources: one cache per relay, a 1.96 MiB ring allocated when Mirage or Twin is
+passed verification, on either address of the relay, is treated as one without a token. In strict mode it goes to
+the decoy-only server (or the origin, with `-mirage-origin`); on the twin address it is spliced to the origin. In
+compat mode the TCP port routes nothing differently, so a replay there still reaches the relay and is only counted.
+Resources: one cache per relay, a 2 MiB ring (65536 × 32 bytes) allocated when Mirage or Twin is
 on and about 10 MiB of heap when full (65536 verified hellos in 6 minutes, about 180 a second); nothing written.
 The operator counter `mirage_replays` (PROBE-E) counts them.
 

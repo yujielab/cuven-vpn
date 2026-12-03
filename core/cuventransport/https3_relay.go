@@ -723,16 +723,19 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	if !slot.claimed.CompareAndSwap(false, true) {
 		http.Error(w, "one CONNECT-UDP stream per connection", http.StatusConflict)
+		h.hub.counters.refused()
 		return true
 	}
 	defer slot.claimed.Store(false)
 	if !h.hub.acquire() {
 		http.Error(w, "relay busy", http.StatusServiceUnavailable)
+		h.hub.counters.refused()
 		return true
 	}
 	defer h.hub.release()
 	if !slot.authorize() {
 		http.Error(w, "relay busy", http.StatusServiceUnavailable)
+		h.hub.counters.refused()
 		return true
 	}
 	// From here the connection is exempt from the pre-auth maximum age and
@@ -751,12 +754,14 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	defer h.hub.claim(entry, client, valid, cancel)()
 	leave, ok := h.hub.join(entry, cancel)
 	if !ok {
+		h.hub.counters.refused()
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
 	defer leave()
 	codec, err := NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
 	if err != nil {
+		h.hub.counters.refused()
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}

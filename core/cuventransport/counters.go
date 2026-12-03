@@ -14,6 +14,12 @@ type RelayCounters struct {
 	DecoyRequests atomic.Uint64
 	// CarrierSessions counts authorized carrier sessions started (HTTPS/3 and TCP).
 	CarrierSessions atomic.Uint64
+	// CarrierRefused counts authorized carrier requests the relay refused, on both carriers: 409 (a second stream
+	// on the connection), 503 (relay busy, admission), a failed join or a codec error.
+	CarrierRefused atomic.Uint64
+	// CarrierRelayed counts sessions that passed at least one WireGuard frame each way, once per session: the
+	// availability measure of the operator A/B (relayed / (relayed + refused)).
+	CarrierRelayed atomic.Uint64
 	// MirageValid, MirageMisses and MirageReplays count ClientHellos with a valid token, without one (or invalid),
 	// and with a token already seen (PROBE-A), on every port Mirage examines (the TCP port in compat or strict, the
 	// twin address).
@@ -28,6 +34,8 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 	return map[string]uint64{
 		"decoy_requests":   c.DecoyRequests.Load(),
 		"carrier_sessions": c.CarrierSessions.Load(),
+		"carrier_refused":  c.CarrierRefused.Load(),
+		"carrier_relayed":  c.CarrierRelayed.Load(),
 		"mirage_valid":     c.MirageValid.Load(),
 		"mirage_misses":    c.MirageMisses.Load(),
 		"mirage_replays":   c.MirageReplays.Load(),
@@ -40,6 +48,31 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 func (c *RelayCounters) add(field func(*RelayCounters) *atomic.Uint64) {
 	if c != nil {
 		field(c).Add(1)
+	}
+}
+
+// refused counts an authorized carrier request the relay refused.
+func (c *RelayCounters) refused() {
+	c.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierRefused })
+}
+
+// relayedOnce counts one session in CarrierRelayed the first time it has passed a WireGuard frame each way.
+type relayedOnce struct {
+	counters       *RelayCounters
+	up, down, done atomic.Bool
+}
+
+// upstream marks a frame passed to WireGuard; downstream one passed to the client.
+func (r *relayedOnce) upstream()   { r.mark(&r.up, &r.down) }
+func (r *relayedOnce) downstream() { r.mark(&r.down, &r.up) }
+
+func (r *relayedOnce) mark(this, other *atomic.Bool) {
+	if r.counters == nil || this.Load() {
+		return
+	}
+	this.Store(true)
+	if other.Load() && r.done.CompareAndSwap(false, true) {
+		r.counters.CarrierRelayed.Add(1)
 	}
 }
 

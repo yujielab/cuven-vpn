@@ -152,8 +152,36 @@ func TestOperatorCounters(t *testing.T) {
 	body, _ := io.ReadAll(response.Body)
 	response.Body.Close()
 	if !strings.Contains(string(body), "decoy_requests 3\n") || !strings.Contains(string(body), "mirage_replays 1\n") ||
-		!strings.HasPrefix(string(body), "carrier_sessions 0\n") {
+		!strings.HasPrefix(string(body), "carrier_refused 0\ncarrier_relayed 0\ncarrier_sessions 0\n") {
 		t.Fatalf("counters:\n%s", body)
+	}
+	// Only GET and HEAD.
+	if response, err := http.Post("http://"+addr+"/", "text/plain", strings.NewReader("x")); err != nil ||
+		response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: %v %v", response, err)
+	}
+	// operatorConnections at once: a fifth waits until one of four silent connections ends.
+	var silent []net.Conn
+	for range operatorConnections {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		silent = append(silent, c)
+	}
+	time.Sleep(100 * time.Millisecond)
+	impatient := &http.Client{Timeout: 500 * time.Millisecond}
+	if _, err := impatient.Get("http://" + addr + "/"); err == nil {
+		t.Fatal("a fifth connection was served while four were open")
+	}
+	silent[0].Close()
+	if response, err := (&http.Client{Timeout: 3 * time.Second}).Get("http://" + addr + "/"); err != nil {
+		t.Fatalf("after a slot freed: %v", err)
+	} else {
+		response.Body.Close()
+	}
+	for _, c := range silent[1:] {
+		c.Close()
 	}
 	cancel()
 	deadline := time.Now().Add(2 * time.Second)

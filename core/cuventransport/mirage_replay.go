@@ -16,7 +16,7 @@ import (
 // entry lives while its token could still verify: a token minted at minute m verifies until the end of minute
 // m + Skew, so tokenLifetime covers 2·Skew + 1 minutes after the earliest acceptance, plus a minute for clock
 // steps. Memory only; nothing is written anywhere. The relay has one cache, shared by the TCP port and the twin
-// address. Cost: a 1.96 MiB ring when Mirage or Twin is on, about 10 MiB of heap when full (measured).
+// address. Cost: a 2 MiB ring (65536 × 32 bytes) when Mirage or Twin is on, about 10 MiB of heap when full (measured).
 
 const (
 	tokenLifetime  = (2*mirage.Skew + 2) * time.Minute
