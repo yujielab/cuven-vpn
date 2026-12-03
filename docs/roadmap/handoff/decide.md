@@ -95,3 +95,77 @@ QUIC，是的话下次先用 TCP 两分钟。不记录网络名称、地址或�
 
 **StorageManifest** (D13-HARDEN): 「起步通道计数」, extension, cleared by turning the setting off and by
 「删除配置和密钥」.
+
+## 报文大小整形 mode 1: the provable channel (DESIGN12 U1 stage 1)
+
+`StartWireGuard(…, shaping: 1)` now runs `shaping.Provable` (the default bucket draw post-processed by the provable
+channel; the active shaper module's v2 tables, else the built-in ones). It stays 实验性 and fails closed: if its tables
+cannot be loaded, `StartWireGuard` returns an error and nothing opens; it never falls back to bucket padding. Mode 0 is unchanged.
+
+**Stats fields** (all for this connection, memory only; the "off" values when shaping is 0 and for HY2):
+
+| Field | Meaning | Off |
+| --- | --- | --- |
+| `ShaperModel` | `"builtin"` or `"module"`; there is no fallback (fail closed) | `""` |
+| `ChannelVersion` | 「内置 v2 · 1721a449」 (the current built-in tables) or 「模块 v2 · …」 (first 8 hex digits of the tables' SHA-256) | `""` |
+| `ChannelDraws`, `ChannelLengthened`, `ChannelBudgetEmpty` | upstream choices that reached a table, were lengthened, found the budget empty | -1 |
+| `LengthEnvelopes` | envelopes the U10 meter counted (upstream) | -1 |
+| `LengthWireLow/High`, `LengthDefaultLow/High` | bits of remaining length uncertainty, with the channel and for default padding | -1 |
+| `LengthPadding`, `LengthDefaultPadding` | padding bytes over unpadded bytes, sent and default | -1 |
+| `LengthShown` | false below 10,000 envelopes: show 「统计中（已计 N 个封装）」 instead of bits | false |
+
+Before Start, and after a start that failed, every one of these is 0, "" or false: show the rows only while
+`ShaperModel != ""`.
+
+`ShaperFallbacks` (asked for in shape's handoff) is not added: a fallback cannot happen. `LengthMeterReading` and
+`ShaperChannelStatus` in `LengthMeter.swift` map one to one (`model` is never `"fallback"`). DESIGN12's 「12 级长度」 is the meter's 12 true-length classes, a constant, not
+a Stats field; `LengthMeterReading.levels` documents "distinct wire lengths", which is not what the line means, so
+show 「· 12 级长度」 or drop it. The example digest in `LengthMeter.swift` should read 1721a449.
+
+**Low Data Mode and expensive paths.** The shaper follows the path's cost: Low Data Mode gives exactly default
+padding, an expensive path halves the rate at which the padding budget earns (β/2). NetworkChanged carries the cost
+(flags 1 expensive, 2 constrained). For a change the app sees while the tunnel connects or reconnects, or with no other
+change of path, call the new `Engine.PathCostChanged(flags int64)` with `NWPath.isExpensive` → 1 and
+`NWPath.isConstrained` → 2 (other bits ignored). It applies at once to the running connection and to the next start;
+it never blocks. The last cost survives a "no path" report. Only the size shaper follows `PathCostChanged`: cover
+traffic and the carrier read the cost from `NetworkChanged`, so keep calling it for every path change as today.
+
+**Module.** The shaper module is renamed 「报文大小整形表」. Its notes state the unmet gate. Only a v2 package's
+`channel.cvch` changes what the connection does; while a v1 package is active the built-in tables run. The published v1
+index entry keeps its signed title until the v2 publication.
+
+**Copy for `experimental.go` (app's file).** Proposed `Detail` 「按预先算好的随机表加长部分报文；整形表无法加载时连接失败」;
+`Info`: shape's switch text, ending with 「在合成负载上，按大小猜中真实长度的最佳命中率为 0.463，未达到 0.43 的目标，所以仍是实验性功能。
+整形表无法加载时连接失败。」; `Memory` 「不保留任何数据：只读取内置或已启用的整形表；本次连接的长度统计只在内存中，断开即清除。」
+
+## DESIGN17 E7: 隧道拥塞控制 Engine API (E5 自动 in `core/mobile/ccauto.go`)
+
+**Go API.** `func (e *Engine) SetTunnelCC(mode int64) error`, before `StartWireGuard` (like `SetTransportPreference`):
+0 NewReno (default), 1 断路器, 2 BBRv3, 3 自动. Other values and calls after start return an error. HTTPS/3 only.
+
+**Stats fields:**
+
+| Field | Meaning |
+| --- | --- |
+| `TunnelCCUpload` | the controller sending to the server now: `"newreno"`, `"breaker"`, `"bbr3"`; `""` when unknown (another carrier, no selectable controller yet, before start) |
+| `TunnelCCDownload` | the controller the server granted for its direction; `"none"` → show 「服务器未启用」; `""` unknown |
+| `TunnelCCAutoSwitches` | 自动's changes this connection; -1 unless 自动 runs (chosen, started, not 高安全) |
+| `TunnelCCFallbacks` | connections that fell back to NewReno after a controller broke an invariant; -1 unknown, 0 before start |
+
+**高安全模式.** `StartWireGuard(highSecurity: true)` always runs NewReno and asks the relay for nothing, whatever
+`SetTunnelCC` chose; the picker may show the row locked there.
+
+**Status.** The API, the Stats fields and the 自动 rule are in, and `StartWireGuard` puts the choice in
+`wg.Config.TunnelCC`/`CCChooser` (wire's interface): the NEG bits now ask the relay for the downlink controller. Still missing: hs's upload side (patch 19,
+`SetUplinkCC`), the tunnel's `TunnelCC()` report, and agile's window accessor that feeds 自动. Until they land, the fields read `""`/-1 and 自动 stays NewReno.
+
+**自动 rule.** Fixed, per network (salted gateway digest), memory only:
+- Policer signal → NewReno at once.
+- Two of the last three windows lossy (≥ 2 %, ≥ 10 lost, either direction) and SRTT ≥ 80 ms → L (断路器 until wire's E6
+  table sets it).
+- Six clean windows in a row → NewReno.
+- At most one change per 10 minutes per network, except the move to NewReno under a policer.
+
+The policer signal (lead, binding): an A/B trial running on the network, a TCP-better verdict in force on it, or the
+promoted U3 classifier's policed class. A bare loss suspicion is not one. Wiring follows the agreed interface: wire's
+`wg.TunnelCC` and `Config.TunnelCC`/`CCChooser`, hs's `(*Tunnel).SetUplinkCC`; ccauto supplies the chooser.
