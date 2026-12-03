@@ -228,3 +228,14 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   (finalizer sentinel), never on a timer, so an idle tunnel wakes nothing. Nothing stored.
 - Not listed yet: the app lists it in 实验性功能 only after a device reading shows live heap ≤ 24 MiB and the GC
   share of CPU down (DESIGN19 §5). No claim before that.
+
+## Staggered address race — DESIGN19 REL-A
+
+- Go API: `wg.Config.AddressRace bool` (实验性, off by default). With it, a relay with several addresses (a host name
+  with A and AAAA records) is raced RFC 8305 style: the address last used first, then families interleaved, the next
+  one 250 ms later or at once when one fails; the first authorized carrier wins and the rest are cancelled or closed.
+  Client only, nothing on the wire changes. Without it the addresses are tried one after another, as before.
+- Lab (`TestAddressRaceDeadAddress`, fake carriers): first address dead → connected in ≈ 250 ms with the race; the
+  sequential order was still waiting for the dead address when the test's 3 s limit ended it. Healthy relay → same
+  time as before (under 1 ms with fake carriers), second address never dialled.
+- Before listing: DESIGN19 §5's device gate (20 cold starts per network type, wake-to-first-byte). No claim before.
