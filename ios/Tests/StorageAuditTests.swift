@@ -33,7 +33,13 @@ final class StorageAuditTests: XCTestCase {
         #if canImport(Security)
         XCTAssertNotNil(StorageManifest.keychainService(TunnelConfiguration.moduleService))
         XCTAssertNotNil(StorageManifest.keychainService(DeviceIdentityStore.service))
+        XCTAssertEqual(StorageManifest.keychainService(ComparisonDayKeychain.service)?.accessibility,
+                       .whenUnlockedThisDeviceOnly)
         #endif
+        XCTAssertTrue(StorageManifest.files.contains {
+            $0.path == "Library/Application Support"
+                && $0.names == [ComparisonFileStore.fileName, ComparisonFileStore.temporaryName]
+        })
         #if canImport(UIKit)
         XCTAssertEqual(StorageManifest.defaultsKey(named: AppAppearance.storageKey)?.site, .app)
         #endif
@@ -49,8 +55,9 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertEqual(Set(services).count, services.count)
         let keys = StorageManifest.configuration.map(\.name)
         XCTAssertEqual(Set(keys).count, keys.count)
-        // Every keychain item of the app is readable after the first unlock, on this device only.
-        XCTAssertTrue(StorageManifest.keychain.allSatisfy { $0.accessibility == .afterFirstUnlockThisDeviceOnly })
+        // Every keychain item of the app is on this device only: readable after the first unlock,
+        // or only while unlocked (对比测试's key).
+        XCTAssertTrue(StorageManifest.keychain.allSatisfy { $0.accessibility != .other })
         // Every file the app writes is completely protected and kept out of backups.
         XCTAssertTrue(StorageManifest.files.allSatisfy { $0.protection == .complete && $0.excludedFromBackup })
         // What holds sites or secrets is said so.
@@ -96,6 +103,11 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertEqual(place("Library/HTTPStorages/dev.cuven.vpn/httpstorages.sqlite"), .undeclared("网络存储"))
         XCTAssertEqual(place("Documents/export.json"), .undeclared("文稿"))
         XCTAssertEqual(place("Library/Application Support/servers.json"), .undeclared("应用支持文件夹"))
+        XCTAssertEqual(place("Library/Application Support/Comparison.json"), .declared(1))
+        XCTAssertEqual(place("Library/Application Support/Modules/state.json"), .declared(0), "the deeper area wins")
+        XCTAssertEqual(place("Library/Application Support/Comparison.json.tmp"), .declared(1))
+        XCTAssertEqual(place("Library/Application Support/com.apple.foo/bar"), .system,
+                       "a framework's folder under Application Support stays the system's")
         XCTAssertEqual(place("Library/Logs/run.log"), .undeclared("资料库"))
     }
 
