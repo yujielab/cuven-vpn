@@ -14,8 +14,21 @@ or the QR code.
 | always while running | a reader loop `shield.readBatch()` → `packetFlow.writePackets` | mirrors `readFromBypass`; returns an error once closed |
 | provider message / 统计中转 | `shield.statsJSON()` into `TunnelStatsSnapshot.privacy` | counts and catalogue service ids only (D-09) |
 | provider message only | `shield.recentJSON()` | D-12 ring: ≤ 32 blocks, ≤ 10 min; never over the 统计中转 |
-| app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear, allowExperimental}`; higher `rev` wins; `allowExperimental` 放行s the experimental blocks (仿冒域名, 未列名追踪) for this connection, also in 高安全模式 |
+| app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear, allowExperimental}` (shape below); higher `rev` wins; `allowExperimental` 放行s the experimental blocks (仿冒域名, 未列名追踪) for this connection, also in 高安全模式 |
 | `stopTunnel` | `engine.setShield(nil)`, `bypass.setShield(nil)`, `shield.close()` | wipes counters and session sets |
+
+Control JSON (≤ 16 KiB, ≤ 1024 `allowed` pairs):
+
+```json
+{"rev":12,"pause":0,"allowed":[{"id":17,"name":"AppsFlyer"}],"session":[54],"clear":false,"allowExperimental":false}
+```
+
+- `allowed`: the remembered 放行s as **(id, name) pairs**, the name exactly as `servicesJSON()` gave it when the user
+  allowed it. The extension honours a pair only while the catalogue it runs with names that id the same (also
+  re-checked when a module update swaps the catalogue); a mismatched or unknown pair keeps the service blocked. The
+  old bare-id form (`"allowed":[17]`) still parses for one release but **放行s nothing** (fail closed). Ignored in
+  高安全模式.
+- `session`: this connection's 放行 ids, taken from this shield's own report (`statsJSON`, `recentJSON`).
 
 `configJSON`:
 

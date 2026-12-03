@@ -1,6 +1,7 @@
 package shield
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -256,11 +257,11 @@ func TestFreshFlowsPruned(t *testing.T) {
 // Concurrent 放行 readers never see an empty set while Apply rebuilds it.
 func TestApplySwapsAllowedWhole(t *testing.T) {
 	s, _ := testShield(t, Config{})
-	s.Apply(Control{Rev: 1, Allowed: []uint16{7}})
+	s.Apply(Control{Rev: 1, Allowed: pairs(s, 7)})
 	done := make(chan bool)
 	go func() {
 		for i := range 2000 {
-			s.Apply(Control{Rev: int64(2 + i), Allowed: []uint16{7}})
+			s.Apply(Control{Rev: int64(2 + i), Allowed: pairs(s, 7)})
 		}
 		close(done)
 	}()
@@ -392,5 +393,63 @@ func TestBuiltinVerifiedCloakTargetsListed(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no verified cloak target in the built-in")
+	}
+}
+
+// A remembered 放行 is an (id, name) pair checked against the catalogue in force: a renamed (reused) id or an
+// unknown one stays blocked, the matching name 放行s, and a bare id (the form before pairs) 放行s nothing. A catalogue
+// swapped in live re-checks the pairs.
+func TestAllowedPairs(t *testing.T) {
+	catalog := func(name string) *trackerdata.Catalog {
+		return &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 5, Name: name, Category: trackerdata.Analytics,
+			Tier: trackerdata.TierVerified, Suffixes: []string{"collect.pair-test.example"}}}}
+	}
+	s, _ := testShield(t, Config{Catalog: catalog("Tracker A"), Version: 1})
+	decide := func() Decision {
+		d, _, _ := s.Decide([]byte("collect.pair-test.example"))
+		return d
+	}
+	apply := func(rev int64, js string) {
+		t.Helper()
+		var c Control
+		if err := json.Unmarshal([]byte(js), &c); err != nil {
+			t.Fatal(err)
+		}
+		c.Rev = rev
+		if !s.Apply(c) {
+			t.Fatal("not applied")
+		}
+	}
+	apply(1, `{"allowed":[{"id":5,"name":"Tracker A"}]}`)
+	if decide() != Allowed {
+		t.Fatal("a matching pair did not 放行")
+	}
+	s.SetCatalog(catalog("Tracker B"), 2) // the id now names another service
+	if decide() != Blocked {
+		t.Fatal("a reused id carried the 放行 over")
+	}
+	s.SetCatalog(catalog("Tracker A"), 3)
+	if decide() != Allowed {
+		t.Fatal("the pair was not re-checked against the catalogue in force")
+	}
+	apply(2, `{"allowed":[{"id":5,"name":"Tracker B"}]}`)
+	if decide() != Blocked {
+		t.Fatal("a pair naming another service 放行ed")
+	}
+	apply(3, `{"allowed":[{"id":6,"name":"Tracker A"},{"id":5}]}`)
+	if decide() != Blocked {
+		t.Fatal("an unknown id or a nameless pair 放行ed")
+	}
+	apply(4, `{"allowed":[5]}`)
+	if decide() != Blocked {
+		t.Fatal("a bare id 放行ed (must fail closed)")
+	}
+	apply(5, `{"session":[5]}`)
+	if decide() != Allowed {
+		t.Fatal("this connection's 放行 ignored")
+	}
+	var c Control
+	if json.Unmarshal([]byte(`{"allowed":["x"]}`), &c) == nil {
+		t.Fatal("a string accepted as a 放行")
 	}
 }

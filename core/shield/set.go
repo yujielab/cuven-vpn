@@ -36,12 +36,20 @@ type Set struct {
 	// Version is the catalogue's module version, for the report.
 	Version  int
 	services int
+	names    map[uint16]string // service id → name, for 放行 pairs
 }
+
+// serviceName returns the name of the catalogue's service id, "" when it has none.
+func (s *Set) serviceName(id uint16) string { return s.names[id] }
 
 // NewSet compiles a catalogue and the session's own hosts (the relay, the DoH and module-source hosts, which must
 // never be blocked: DESIGN13 I6).
 func NewSet(c *trackerdata.Catalog, version int, session []string) *Set {
-	s := &Set{seed: maphash.MakeSeed(), Version: version, services: len(c.Services)}
+	s := &Set{seed: maphash.MakeSeed(), Version: version, services: len(c.Services),
+		names: make(map[uint16]string, len(c.Services))}
+	for i := range c.Services {
+		s.names[c.Services[i].ID] = c.Services[i].Name
+	}
 	add := func(name string, e setEntry) {
 		buf := []byte(name)
 		n := normalize(buf)
