@@ -142,7 +142,8 @@ final class DiagnosticsModel {
             mailbox: DiagnosticsFacts.MailboxState(
                 keyConfigured: vpn.mailboxKey != nil, keyAwaitsReconnect: vpn.mailboxKeyAwaitsReconnect,
                 tally: MailboxLog.shared.tally
-            )
+            ),
+            serverName: vpn.configuredProfile.map(DiagnosticsFacts.ServerName.of)
         )
         document = DiagnosticsDocument.make(facts)
     }
