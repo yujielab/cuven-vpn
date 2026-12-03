@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/yujielab/cuven-vpn/core/shield"
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 )
 
 // Shield is a tunnel session's privacy shield (DESIGN13 C3–C6, 追踪器拦截) as the extension drives it. It lives like
@@ -19,9 +20,10 @@ import (
 // with ReadBatch, and closes it at stop. Everything it keeps is in memory; nothing it reports holds a name or an
 // address.
 type Shield struct {
-	s      *shield.Shield
-	done   chan struct{}
-	closed sync.Once
+	s       *shield.Shield
+	catalog *trackerdata.Catalog // the catalogue this shield judges with (service ids in its report)
+	done    chan struct{}
+	closed  sync.Once
 
 	mu     sync.Mutex
 	engine *Engine
@@ -66,6 +68,9 @@ func NewShield(configJSON string) (*Shield, error) {
 	}
 	strict := config.Mode == "strict"
 	catalog, version := shield.CurrentCatalog()
+	if catalog == nil {
+		catalog, version = trackerdata.Builtin(), trackerdata.BuiltinVersion
+	}
 	var personal shield.Registrable
 	if config.PersonalLookalike {
 		personal = registrableStart
@@ -80,8 +85,48 @@ func NewShield(configJSON string) (*Shield, error) {
 			Catalog:      catalog,
 			Version:      version,
 		}),
-		done: make(chan struct{}),
+		catalog: catalog,
+		done:    make(chan struct{}),
 	}, nil
+}
+
+// ServicesJSON lists the services of the catalogue this shield judges with: the names for the service ids in
+// StatsJSON, RecentJSON and control's allowed. The app keeps a remembered 放行 as (id, name) and drops one whose id
+// now names another service (ids of the built-in are append-only, an update's are not).
+func (s *Shield) ServicesJSON() string {
+	quiet()
+	return servicesJSON(s.catalog)
+}
+
+// TrackerServicesJSON lists the services of the catalogue new shields start with (the active tracker-core module,
+// else the built-in): [{"id":17,"name":"…","category":"attribution","verified":true}], by id.
+func TrackerServicesJSON() string {
+	quiet()
+	catalog, _ := shield.CurrentCatalog()
+	if catalog == nil {
+		catalog = trackerdata.Builtin()
+	}
+	return servicesJSON(catalog)
+}
+
+type serviceJSON struct {
+	ID       uint16 `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+	Verified bool   `json:"verified"`
+}
+
+func servicesJSON(c *trackerdata.Catalog) string {
+	out := make([]serviceJSON, 0, len(c.Services))
+	for i := range c.Services {
+		sv := &c.Services[i]
+		out = append(out, serviceJSON{ID: sv.ID, Name: sv.Name, Category: sv.Category.Code(), Verified: sv.Verified()})
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 // SetShield attaches the shield's gates to the engine's packet path, or detaches them with nil. The shield outlives

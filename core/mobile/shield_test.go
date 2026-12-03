@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
 	"net/netip"
@@ -360,5 +361,35 @@ func TestShieldWithArmedSteering(t *testing.T) {
 	_ = engine.WriteBatch(encodeTestBatch(testIPv4("172.16.0.2", "93.184.216.34", protocolTCP, tcp)))
 	if st := s.s.Stats(); st.OwnDNS != 1 || st.Gates["tls"].Checked != 3 || st.Gates["tls"].Blocked != 0 {
 		t.Fatalf("ownDNS %d, tls %+v: the armed steering did not refuse port 853 alone", st.OwnDNS, st.Gates["tls"])
+	}
+}
+
+// ServicesJSON names the service ids the report carries, for the app's 放行 list bound to (id, name).
+func TestShieldServicesJSON(t *testing.T) {
+	s, err := NewShield(`{"mode":"standard"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, list := range []string{s.ServicesJSON(), TrackerServicesJSON()} {
+		var services []struct {
+			ID       uint16 `json:"id"`
+			Name     string `json:"name"`
+			Category string `json:"category"`
+			Verified bool   `json:"verified"`
+		}
+		if err := json.Unmarshal([]byte(list), &services); err != nil {
+			t.Fatal(err)
+		}
+		builtin := trackerdata.Builtin()
+		if len(services) != len(builtin.Services) {
+			t.Fatalf("%d services, the built-in has %d", len(services), len(builtin.Services))
+		}
+		for _, sv := range services {
+			want := builtin.Service(sv.ID)
+			if want == nil || sv.Name != want.Name || sv.Name == "" || sv.Category != want.Category.Code() || sv.Verified != want.Verified() {
+				t.Fatalf("service %+v", sv)
+			}
+		}
 	}
 }

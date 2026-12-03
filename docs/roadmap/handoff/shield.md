@@ -45,8 +45,9 @@ until device gate G1 has run. 高安全模式: not locked (D-10 needs G1–G4, G
 
 `recentJSON`: `[{"service":17,"gate":"tls","category":"attribution","agoSeconds":12}]`, newest first.
 
-Service names for ids come from the catalogue the app has (built-in `core/shield/trackerdata/data/catalog.json` or
-the active `tracker-core` module); a Go accessor for the app side lands with D13-MODULE.
+Service names for ids: `shield.servicesJSON()` (the catalogue this shield judges with) or `MobileTrackerServicesJSON()`
+(the catalogue new shields start with: the active `tracker-core` module, else the built-in), each
+`[{"id":17,"name":"…","category":"attribution","verified":true}]`.
 
 ## 3. 隐私报告 UI (Chinese copy, DESIGN13 §3.6 and §10)
 
@@ -72,8 +73,11 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 - A counted-only name (a documented service's suffix, a verified service's documented name) inside a verified zone
   is refused, in `trackerdata.Load` and by an update against the built-in's verified zones: it would make that subtree
   count-only.
-- Service ids are append-only: an update that reuses a built-in id for another service, or moves a built-in verified
-  zone to another id, is refused (remembered 放行 is kept as service ids).
+- Built-in ids are append-only and a built-in service's name is frozen: an update that reuses a built-in id for another
+  name, moves a built-in verified zone to another id, or gives a verified suffix inside one to another id is refused.
+  An update's own new ids are not protected across updates, so **放行 is bound to (id, name) on the app side**: store
+  both, and drop a remembered 放行 whose id now names another service (`shield.servicesJSON()` or
+  `MobileTrackerServicesJSON()`: `[{"id","name","category","verified"}]`).
 - No consent, GDPR, purchase-verification or SDK-config host is listed.
 - Evidence rule: a source naming `*.zone` (the vendor's own documentation of its SDK's collection domain) verifies the
   zone and every name inside it.

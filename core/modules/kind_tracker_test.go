@@ -144,6 +144,70 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 		t.Fatalf("id 3 reused for another service: %v", err)
 	}
 
+	// A built-in verified zone handed to another service with every Name unchanged: cdn.mxpnl.com (Mixpanel, 54)
+	// moved to 3, or a more specific verified suffix inside google-analytics.com (3) given to 54. Either way a 放行 of
+	// the other service would unblock it.
+	edit := func(f func(byID map[uint16]map[string]any)) map[string][]byte {
+		t.Helper()
+		var doc struct {
+			V        int              `json:"v"`
+			Services []map[string]any `json:"services"`
+		}
+		if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
+			t.Fatal(err)
+		}
+		byID := map[uint16]map[string]any{}
+		for _, s := range doc.Services {
+			byID[uint16(s["id"].(float64))] = s
+		}
+		f(byID)
+		out, _ := json.Marshal(doc)
+		edited := maps.Clone(files)
+		edited[trackerdata.CatalogFile] = out
+		return edited
+	}
+	give := func(s map[string]any, name string) {
+		s["suffixes"] = append(s["suffixes"].([]any), name)
+		s["sources"] = append(s["sources"].([]any), map[string]any{"url": "https://example.com/doc", "names": []any{name}})
+	}
+	moved := edit(func(byID map[uint16]map[string]any) {
+		mixpanel := byID[54]
+		kept := []any{}
+		for _, n := range mixpanel["suffixes"].([]any) {
+			if n != "cdn.mxpnl.com" {
+				kept = append(kept, n)
+			}
+		}
+		if len(kept) != len(mixpanel["suffixes"].([]any))-1 {
+			t.Fatal("cdn.mxpnl.com is not Mixpanel's in the built-in")
+		}
+		mixpanel["suffixes"] = kept
+		for _, src := range mixpanel["sources"].([]any) {
+			src := src.(map[string]any)
+			names := []any{}
+			for _, n := range src["names"].([]any) {
+				if n != "cdn.mxpnl.com" {
+					names = append(names, n)
+				}
+			}
+			src["names"] = names
+		}
+		give(byID[3], "cdn.mxpnl.com")
+	})
+	if _, err := loadTracker(moved); !errors.Is(err, ErrBounds) {
+		t.Fatalf("cdn.mxpnl.com moved from 54 to 3: %v", err)
+	}
+	if _, err := trackerdata.Load(moved, 1); err != nil {
+		t.Fatalf("the moved catalogue must be well formed, so only the floor refuses it: %v", err)
+	}
+	inner := edit(func(byID map[uint16]map[string]any) { give(byID[54], "ssl.google-analytics.com") })
+	if _, err := loadTracker(inner); !errors.Is(err, ErrBounds) {
+		t.Fatalf("ssl.google-analytics.com given to 54: %v", err)
+	}
+	if _, err := trackerdata.Load(inner, 1); err != nil {
+		t.Fatalf("the nested catalogue must be well formed, so only loadTracker refuses it: %v", err)
+	}
+
 	// A documented service nested inside a built-in verified zone would make its names count-only.
 	if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
 		t.Fatal(err)

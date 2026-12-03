@@ -108,15 +108,34 @@ func loadTracker(files map[string][]byte) (any, error) {
 			}
 		}
 	}
-	// Nor does a counted-only entry nested inside a built-in verified zone take that subtree over. Defence in depth:
-	// with the floor above, trackerdata.Load already refuses it; this keeps holding if that floor is ever relaxed.
-	builtinVerified := map[string]bool{}
+	// Nor does a verified entry nested inside a built-in verified zone under another id take that subtree over (the
+	// longest listed suffix decides, so a 放行 of the other service would unblock it).
+	builtinOwner := map[string]uint16{}
 	for _, s := range builtin.Services {
 		if s.Verified() {
 			for _, suffix := range s.Suffixes {
-				builtinVerified[suffix] = true
+				builtinOwner[suffix] = s.ID
 			}
 		}
+	}
+	for _, s := range c.Services {
+		if !s.Verified() {
+			continue
+		}
+		for _, suffix := range s.Suffixes {
+			for parent := range trackerdata.Suffixes(suffix) {
+				// The suffix itself is the floor's (it keeps its built-in id); here its proper parents.
+				if owner, ok := builtinOwner[parent]; ok && parent != suffix && owner != s.ID {
+					return nil, ErrBounds.withf("更新把已核实的拦截范围 %s 内的 %s 交给了另一个服务", parent, suffix)
+				}
+			}
+		}
+	}
+	// Nor does a counted-only entry nested inside a built-in verified zone take that subtree over. Defence in depth:
+	// with the floor above, trackerdata.Load already refuses it; this keeps holding if that floor is ever relaxed.
+	builtinVerified := map[string]bool{}
+	for suffix := range builtinOwner {
+		builtinVerified[suffix] = true
 	}
 	for i := range c.Services {
 		if name, _ := c.Services[i].UnderVerified(builtinVerified); name != "" {
