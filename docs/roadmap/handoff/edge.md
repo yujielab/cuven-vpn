@@ -38,8 +38,12 @@ packets and download speed; also the batch size the extension receives from `rea
 
 ## X7 / D14-P6 — connection rotation (连接轮换)
 
-**State:** core built (`core/wg/rotate.go`), **off** (实验性). Its supervisor timer and the arbiter's admit/record
-(WP-HOP's `remedyRotate` / `causeRotation`) are hook lines that land after the arbiter merges.
+**State:** built and wired, **off** (实验性). The supervisor's rotation timer (`core/wg/rotate.go`, hooked into
+`carriers_supervise.go`) asks WP-HOP's arbiter for each rotation (`remedyRotate` / `causeRotation`: within the
+relay's takeover damper, never in a hop's minute) and records it. **Gate not met:** the oracle (`TestPerfRotate`,
+`CUVEN_PERF=1`) keeps 94.5 % (HTTPS/3) and 73.5 % (TCP) of no-rotation goodput against the 97 % line, with inner
+retransmission timeouts at the swaps; it needs hs's quic-go patch 12 (careful resume) and a relay takeover that keeps
+the old connection's in-flight data. The row stays unlisted until the gate passes.
 
 **Go API (package `wg`, set from `core/mobile/experimental.go` through a one-line exported setter the app track adds
 in `core/wg` or by asking edge for one):** `carrierRotation.Store(on)`; applies to tunnels started afterwards.

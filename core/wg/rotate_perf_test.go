@@ -130,3 +130,82 @@ func TestPerfRotate(t *testing.T) {
 		})
 	}
 }
+
+// TestRotationThroughTheArbiter: a connection past its lifetime is rotated through the arbiter (recorded as
+// remedyRotate, causeRotation), and refused in a minute that already holds a hop or three takeovers.
+func TestRotationThroughTheArbiter(t *testing.T) {
+	env := perfStart(t, perfPath{carrier: CarrierHTTPS3, level: cover.Off})
+	m := env.client.mgr
+	network := m.currentHint().Key()
+	setup := func() *supervisor {
+		s := &supervisor{arbiter: newArbiter(), rot: rotationState{on: true}}
+		t.Cleanup(func() { stopTimer(&s.rot.timer) })
+		ac := m.current.Load()
+		m.scheduleRotation(s, ac)
+		// Past the lifetime and its grace: due whatever the load; the last carrier change outside switchDwell.
+		s.rot.deadline = time.Now().Add(-rotationGrace - time.Second)
+		m.changedAt.Store(time.Now().Add(-2 * m.health.switchDwell).UnixNano())
+		return s
+	}
+	rotations := func(s *supervisor) int {
+		return s.arbiter.count(time.Now(), time.Minute, func(e arbiterEvent) bool {
+			return e.kind == remedyRotate && e.cause == causeRotation
+		})
+	}
+
+	// A hop in the same minute: refused, nothing changes.
+	s := setup()
+	before := m.current.Load()
+	s.arbiter.record(time.Now(), remedyHopPort, causeMeasured, network)
+	m.rotationDue(t.Context(), s)
+	if m.current.Load() != before || rotations(s) != 0 {
+		t.Fatal("a rotation shared a minute with a hop")
+	}
+
+	// Three takeovers this minute: refused (the relay's damper).
+	s = setup()
+	for range arbiterTakeovers {
+		s.arbiter.record(time.Now(), remedyReturn, causeForced, network)
+	}
+	m.rotationDue(t.Context(), s)
+	if m.current.Load() != before || rotations(s) != 0 {
+		t.Fatal("a rotation went past the takeover damper")
+	}
+
+	// A carrier change within switchDwell: waits, as the throttle remedies do.
+	s = setup()
+	m.changedAt.Store(time.Now().UnixNano())
+	m.rotationDue(t.Context(), s)
+	if m.current.Load() != before || rotations(s) != 0 {
+		t.Fatal("a rotation within switchDwell of a carrier change")
+	}
+
+	// Admitted: rotated to the same kind and recorded.
+	s = setup()
+	m.rotationDue(t.Context(), s)
+	after := m.current.Load()
+	if after == before || after.conn.kind() != CarrierHTTPS3 || rotations(s) != 1 || s.rot.last.IsZero() {
+		t.Fatalf("no rotation through the arbiter (same carrier %v, recorded %d)", after == before, rotations(s))
+	}
+	// The next lifetime starts for the new connection.
+	m.scheduleRotation(s, after)
+	if s.rot.carrier != after || !s.rot.deadline.After(time.Now().Add(rotationMin-time.Second)) {
+		t.Fatal("no new lifetime for the new connection")
+	}
+	link := perfConnect(t, env)
+	if r := perfRunBulk(t, link, perfBulk{warm: time.Second, measure: time.Second}); r["goodput_mbit"].(float64) <= 0 {
+		t.Fatal("no traffic after the rotation")
+	}
+}
+
+// TestRotationOffByDefault: a tunnel started with carrierRotation off never schedules a rotation.
+func TestRotationOffByDefault(t *testing.T) {
+	if newRotationState().on {
+		t.Fatal("rotation on by default")
+	}
+	s := &supervisor{rot: newRotationState()}
+	(&carrierManager{}).scheduleRotation(s, &activeCarrier{})
+	if s.rot.timer != nil {
+		t.Fatal("a rotation was scheduled with rotation off")
+	}
+}
