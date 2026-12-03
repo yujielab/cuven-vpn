@@ -1,0 +1,90 @@
+package cuventransport
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/mirage"
+)
+
+func TestTokenCacheOneShot(t *testing.T) {
+	c := newTokenCache()
+	now := time.Unix(1_800_000_000, 0)
+	a, b := bytes.Repeat([]byte{1}, mirage.RandomSize), bytes.Repeat([]byte{2}, mirage.RandomSize)
+	if !c.first(a, now) || !c.first(b, now) {
+		t.Fatal("a fresh token was refused")
+	}
+	if c.first(a, now.Add(time.Second)) || c.first(b, now.Add(tokenLifetime-time.Second)) {
+		t.Fatal("a replay within the token's lifetime passed")
+	}
+	// After the lifetime the token no longer verifies anyway; the entry is gone.
+	if !c.first(a, now.Add(tokenLifetime+time.Second)) {
+		t.Fatal("an expired entry still refused")
+	}
+	if c.first(a[:5], now) {
+		t.Fatal("a short random passed")
+	}
+}
+
+// TestTokenCacheBounded: at capacity the oldest entry gives way and the cache never grows past tokenCacheSize.
+func TestTokenCacheBounded(t *testing.T) {
+	c := newTokenCache()
+	now := time.Unix(1_800_000_000, 0)
+	random := func(i int) []byte {
+		r := make([]byte, mirage.RandomSize)
+		binary.BigEndian.PutUint64(r, uint64(i))
+		return r
+	}
+	for i := range tokenCacheSize + 10 {
+		if !c.first(random(i), now) {
+			t.Fatalf("token %d refused", i)
+		}
+	}
+	if len(c.seen) != tokenCacheSize || c.size != tokenCacheSize {
+		t.Fatalf("%d entries, size %d", len(c.seen), c.size)
+	}
+	if !c.first(random(0), now) || c.first(random(tokenCacheSize+9), now) {
+		t.Fatal("the oldest entry was not the one that gave way")
+	}
+}
+
+// TestMirageReplayGoesToTheOrigin: on shape T's twin address a device's hello reaches the relay; the same hello
+// replayed on a new connection is spliced to the origin like a hello without a token (DESIGN19 PROBE-A).
+func TestMirageReplayGoesToTheOrigin(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	var spliced atomic.Int32
+	origin := scriptedOrigin(t, cert, func(c net.Conn) { spliced.Add(1); io.Copy(io.Discard, c); c.Close() })
+	twin := twinOptions(t, cert, origin, cert.roots)
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Twin: twin})
+	addr := twin.Listener.Addr().String()
+
+	device := mirageDial(t, addr, f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("the device got HTTP %d", status)
+	}
+	if spliced.Load() != 0 {
+		t.Fatal("the device's connection was spliced")
+	}
+	hello := device.HandshakeState.Hello.Raw
+	record := append([]byte{22, 3, 1, byte(len(hello) >> 8), byte(len(hello))}, hello...)
+	replay, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	replay.Write(record)
+	deadline := time.Now().Add(3 * time.Second)
+	for spliced.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if spliced.Load() != 1 {
+		t.Fatal("a replayed token reached the relay, not the origin")
+	}
+}

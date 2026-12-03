@@ -21,7 +21,8 @@ const (
 	// MirageStrict: a TCP connection whose ClientHello carries no valid token reaches a decoy-only server, which has
 	// no carrier and no speed test but keeps the enrollment routes (their paths are code-authenticated and anything
 	// else gets the decoy), so an app without Mirage can always enroll and nothing a prober sees changes when a code
-	// opens or closes; one with a valid token, replayed or not, reaches the relay.
+	// opens or closes; one with a valid token reaches the relay, once: a replayed token is routed as no token
+	// (mirage_replay.go, DESIGN19 PROBE-A).
 	MirageStrict
 )
 
@@ -40,12 +41,14 @@ type mirageRouter struct {
 	table *keyTable // the key table the current snapshot was built from
 	snap  *mirageSnapshot
 	seen  map[*keyEntry]bool
+	// tokens makes each token one-shot (PROBE-A).
+	tokens *tokenCache
 
-	valid, invalid atomic.Uint64
+	valid, invalid, replays atomic.Uint64
 }
 
 func newMirageRouter(mode MirageMode, ring *KeyRing) *mirageRouter {
-	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool)}
+	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool), tokens: newTokenCache()}
 }
 
 // mirageSnapshot is a verifier with the key entries in the same order, so a verdict's index names the right entry
@@ -97,10 +100,15 @@ func (m *mirageRouter) check(hello []byte) bool {
 	m.refreshLocked()
 	snap := m.snap
 	m.mu.Unlock()
-	verdict := snap.verifier.Verify(hello, m.now())
+	now := m.now()
+	verdict := snap.verifier.Verify(hello, now)
 	entries := snap.entries
 	if !verdict.Valid {
 		m.invalid.Add(1)
+		return false
+	}
+	if random, _, err := mirage.Digest(hello); err != nil || !m.tokens.first(random, now) {
+		m.replays.Add(1)
 		return false
 	}
 	m.valid.Add(1)
