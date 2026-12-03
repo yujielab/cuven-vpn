@@ -54,7 +54,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session. Side: client landed (asked by `wg/tunnel_cc.go`); the relay grants nothing yet. That needs `bbr3.GatePassed` (false: E6 gate not met), `bbr3Available` and a `DownlinkSwitch` that installs it | WP-CC | landed |
 | 15 | `pqi` | D19-PRIV-1 PQ pre-shared key rotation inside the carrier connection, padded to `pqpsk.PaddedSize` (relay `-pq-psk-rotation`) | WP-PQ | landed |
-| 16–63 | — | — | — | free |
+| 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
+| 17–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -90,9 +91,17 @@ semantics are otherwise unchanged.
 | 5 | `PQInit` | client → relay, version 3 only, in two fragments: index byte (0, 1) + 608 B each (1216 B: X25519 + ML-KEM-768 key), sealed unpadded at 656 B so each fits 1232 B; the relay answers once per complete round (D15-I12a). Exception (lead, 2026-12-02): sent inline before the WireGuard handshake on raw UDP, which has no DPI-resistance goal, until WP-OPEN's opening scheduler lands; then it moves there | WP-PQ | landed |
 | 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
+| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: a Data envelope whose payload starts with a big-endian u32 sequence number per direction (set at seal time); its padding may hold one SeqData TLV (D19-LOSSY-1) | WP-LOSSY | reserved |
+| 9 | `Repair` | both, version 3 only, HTTPS/3 only, after `fec`: one repair symbol of `core/internal/fec` with its header, at most the path's envelope payload (≤ 1405 B) (D19-LOSSY-1) | WP-LOSSY | reserved |
 
 DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
 (N10, reserved until `prs` is granted). New TLV types are added here before first use.
+
+SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands): type 1 is a NACK, a big-endian u32 first sequence
+number and a u32 mask of the 32 sequence numbers from it that the receiver still misses after repair, for the
+bounded retransmission. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
+dropped with it (storage check: no file, no log line per packet). Its repair and retransmitted bytes are tagged FEC
+in the data report (§11.3) and charged to the outer congestion window.
 
 ## 3. Cover body flags (constants: `cover/request.go`)
 
@@ -339,6 +348,9 @@ it is read on the device in 诊断 › 扩展资源 (footprint, ledger peak, hea
 ### 11.3 Data (per direction; `cover/budget.go`, WP-CMR)
 
 One report tags every non-payload byte by source: U1, U5, U6, morph, CMR, P5, P8; the 混淆强度 hint shows its total.
+FEC (D19-LOSSY-1, reserved: repair symbols and bounded retransmissions) is its own tag, outside the 混淆 caps: it is
+charged to the outer congestion window, shown on its own, and a FOCI cell must show offered bytes do not rise under
+injected loss.
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 
