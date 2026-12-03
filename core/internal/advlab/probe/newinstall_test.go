@@ -21,7 +21,7 @@ import (
 // TestNewInstallCertificate (DESIGN19 PROBE-2): the certificate a new install makes (cuven-wg-relay -generate-cert,
 // built from source), served by the relay, as the probe suite's TLS probes capture it: no localhost, and the
 // parameters the installer means to produce. The installer (scripts/vps/cuven-install.sh, setup_tls) runs
-// -generate-cert with -cert-ip and the server's address (-cert-dns for a host name): the first case below, which
+// -generate-cert with -cert-ip and the server's address (always numeric there): the first case below, which
 // the check of the script's own command line ties to it. The other cases are what an operator may run by hand,
 // including bare -generate-cert (an empty subject and no subjectAltName, with a warning). A bare-IP self-signed
 // certificate has no real server to match; this pins the parameters and the absence of the one-rule tell.
