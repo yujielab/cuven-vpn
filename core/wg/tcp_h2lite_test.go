@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -192,19 +193,27 @@ func TestTCPCarrierFirstFlightPadding(t *testing.T) {
 	}
 }
 
-// TestTCPCarrierH2liteNegotiation: with h2lite the carrier reads the relay's grants as x/net's path does (both call
-// storeRelayFeatures).
+// TestTCPCarrierH2liteNegotiation: with h2lite the carrier reads the relay's grants, Relay-X (WP-NEG) included,
+// exactly as x/net's path does on the same relay (both call storeRelayFeatures).
 func TestTCPCarrierH2liteNegotiation(t *testing.T) {
-	tcpCarrierH2lite.Store(true)
-	t.Cleanup(func() { tcpCarrierH2lite.Store(false) })
 	relay := tcpStartRelay(t, cuventransport.HTTPS3Options{MaxCoverLevel: 1})
 	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, CoverLevel: 2})
+	reference, _ := tcpOpen(t, o)
+	want := reference.relayFeatures()
+	if !want.Present || !want.X.Present || want.CoverLevel != 1 {
+		t.Fatalf("x/net's carrier read %+v: not the negotiation this test needs", want)
+	}
+	reference.Close()
+
+	tcpCarrierH2lite.Store(true)
+	t.Cleanup(func() { tcpCarrierH2lite.Store(false) })
+	o.client.SessionID = [cuventransport.SessionIDSize]byte{2}
 	carrier, codec := tcpOpen(t, o)
 	if _, ok := carrier.client.(*h2lite.ClientConn); !ok {
 		t.Fatalf("the carrier runs on %T, not h2lite", carrier.client)
 	}
-	if want := (cuventransport.RelayFeatures{Present: true, TCP: true, Takeover: true, CoverLevel: 1}); carrier.relayFeatures() != want {
-		t.Fatalf("relay features over h2lite %+v, want %+v", carrier.relayFeatures(), want)
+	if got := carrier.relayFeatures(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("relay features over h2lite %+v, over x/net %+v", got, want)
 	}
 	tcpProbe(t, carrier, codec)
 }

@@ -15,13 +15,25 @@ Statuses: **landed** (in use today), **reserved** (assigned, not used yet), **fr
 
 ## 1. Negotiation (WP-NEG; constants: `cuventransport/features.go`, `NegBit`)
 
-Header items. `Cuven-Relay` is frozen as of stage 11: `v`, `tcp`, `takeover`, `cover`, `speed`. `Cuven-Client`
-keeps one length per client version (< 256 B): today `v`, `sid`, `cover`; reserved, fixed width, always sent by new
-clients: `x=<16 hex>` (the bits below), `cm=<16 hex>` (cover-machine digest, zeros = built-in), `pqe=<8 hex>` (PSK
-epoch). Relay items go only in `Cuven-Relay-X` (≤ 512 B, tested with every key at maximum width): `x` (granted bits,
-same positions), `hs`, `he`, `v6p`, `hr`, `hops`, `cg`, `tw` (twin address). DESIGN14 P5c's random-length response
-header is `Cuven-Relay-P`, outside the 512 B budget. Anything sent before a relay header is seen ships only after the
-compatibility matrix proves today's relays unaffected, else only to relays remembered in memory (ROADMAP16 §1.3).
+Header items (landed with WP-NEG, W2). `Cuven-Relay` is frozen as of stage 11: `v`, `tcp`, `takeover`, `cover`,
+`speed`. `Cuven-Client` keeps one length per client version (< 256 B; 95 B since WP-NEG, `TestClientHeaderFixedLength`):
+`v`, `sid`, `cover`, then, always sent, `x=<16 hex>` (the bits below, lowercase, big-endian, bit 0 never set),
+`cm=<16 hex>` (cover-machine digest, zeros = built-in) and `pqe=<8 hex>` (reserved, always zero; see `pqr` below); they count
+only all three together and valid, else the relay treats the client as one from before WP-NEG (session id and level
+still count). Relays from `caa0d38` on read the new header exactly as the old one
+(`TestOldRelaysReadNewClientHeader` runs their parser). Relay items go only in `Cuven-Relay-X` (≤ 512 B; every key at
+maximum width is 203 B, `TestRelayXMaximumWidth`), sent only to a client that sent `x`, only next to `Cuven-Relay`:
+`v=1`, `x=<16 hex>` (granted bits, same positions, always a subset of the client's), then the optional items, each
+present only with a value: `hs=<43 base64url>` (32-byte hop secret), `he=<8 hex>` (hop epoch, UTC day), `v6p=<IPv6
+/64>` (canonical, masked), `hr=<first>-<last>` (decimal UDP ports), `hops=<1-9>`, `cg=<8 hex>` (cover grant, kbit/s),
+`tw=<address:port>` (twin address); addresses must be routable (not unspecified, loopback, multicast or link-local).
+Items belong to a position and are dropped, on both ends, when it is not granted: `hs`, `he`, `v6p`, `hr` to `hop`,
+`hops` to `ch`, `cg` to `cmr`; `tw` has none. Any invalid item voids the whole `Cuven-Relay-X`, which then grants
+nothing; unknown items are ignored. Relay flags that offer a position live in `cmd/cuven-wg-relay/flags_<wp>.go` and register
+with `registerRelayExtension` (`flags.go`), which refuses positions owned by another extension. DESIGN14 P5c's
+random-length response header is `Cuven-Relay-P`, outside the 512 B budget. Anything sent before a relay header is
+seen ships only after the compatibility matrix proves today's relays unaffected, else only to relays remembered in
+memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane first grants it.
 
 <!-- table:neg -->
 | Bit | Name | Item | Owner | Status |
@@ -30,18 +42,32 @@ compatibility matrix proves today's relays unaffected, else only to relays remem
 | 1 | `morph` | D15-I2a morphed first flight | WP-OPEN | reserved |
 | 2 | `cw` | D15-I2b WireGuard initiation coalesced with the carrier request | WP-OPEN | reserved |
 | 3 | `cmr` | D15 cover-machine runtime (`cm=` stays the digest) | WP-CMR | reserved |
-| 4 | `pqr` | D15-I12 post-quantum PSK ratchet | WP-PQ | reserved |
+| 4 | `pqr` | D15-I12b post-quantum PSK rotation (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 5 | `boot` | D14-R1 (D15-I4) QUIC handshake hiding bootstrap | X11 | reserved |
-| 6 | `ch` | D15-I13 chain mode | WP-CHAIN | reserved |
+| 6 | `ch` | D15-I13 chain mode (relay `-chain-to`; `hops=2`) | WP-CHAIN | landed |
 | 7 | `hop` | D15-I8 endpoint hopping | WP-HOP | reserved |
 | 8 | `tcc` | D15-I14 tunnel congestion control | WP-CC | reserved |
 | 9 | `wsh` | D14-P5a relay pads downstream QUIC packets | X6 | reserved |
 | 10 | `rot` | D14-P6 rotation-aware takeover ledger | X7 | reserved |
-| 11 | `shp` | D12-U6 relay downstream size shaping | N10 | reserved |
+| 11 | `shp` | D12-U6 relay downstream size shaping (granted by relay_hub.go when -shape is available; asked by Config.DownstreamShaping) | N10 | landed |
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session (relay grants it only once `bbr3.GatePassed`) | WP-CC | reserved |
 | 15–63 | — | — | — | free |
+
+`pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
+them:
+
+- *Transport.* Each rotation is its own TCP connection to the relay (`wg/pq_psk.go`), on the TCP carrier's path
+  (`netpath.DialTCP` with the carrier's hint), ClientHello and TLS session cache, not a request on the carrier's own
+  HTTP/2 connection, and not placed inside a cover episode. The request (1249 or 65 B) and answer (1088 B) are not
+  padded to size classes. It waits on WP-OPEN's opening scheduler; until then a size-and-timing observer can tell a
+  rotation from a page load. The feature stays 实验性 and off.
+- *Revert.* `pqe=` is reserved and always zero; no relay reads it. A client restores its static key with an
+  explicit `OpRevert` request under the same proof, and the helper's stale sweep restores any rotated peer with no
+  handshake within 5 min of its last rotation.
+- *Rate.* The helper allows 3 rotations (and 3 reverts) per peer per minute, not 1, so a client whose answer was
+  lost recovers at once; the relay also allows 12 per relay key per minute and 30 in a burst across all keys.
 
 ## 2. Envelope kinds (constants: `cuventransport/codec.go`, Cover in `cover_codec.go`)
 
@@ -55,8 +81,8 @@ semantics are otherwise unchanged.
 | 2 | `Probe` | client → relay | — | landed |
 | 3 | `ProbeAck` | relay → client | — | landed |
 | 4 | `Cover` | both, version 3 only | WP-CMR | landed |
-| 5 | `PQInit` | client → relay; split from PQAck so each fits a 1232 B path | WP-PQ | reserved |
-| 6 | `PQAck` | relay → client | WP-PQ | reserved |
+| 5 | `PQInit` | client → relay, version 3 only, in two fragments: index byte (0, 1) + 608 B each (1216 B: X25519 + ML-KEM-768 key), sealed unpadded at 656 B so each fits 1232 B; the relay answers once per complete round (D15-I12a). Exception (lead, 2026-12-02): sent inline before the WireGuard handshake on raw UDP, which has no DPI-resistance goal, until WP-OPEN's opening scheduler lands; then it moves there | WP-PQ | landed |
+| 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
 
 DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
@@ -152,11 +178,14 @@ carriers: raw UDP has no exporter.
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |
 | `cuven/flight` | HMAC label varying D15-I2a's flight per relay (key pin ‖ host) | `wg/opening_morph.go` | landed |
 | `cuven/hop` | HKDF info prefix of D15-I8's daily hop secret (+ UTC `YYYYMMDD`) | `netpath/hop.go` | landed |
-| `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | WP-BULLETIN | reserved |
-| `cuven/bulletin-name` | HMAC label of a bulletin's object name | WP-BULLETIN | reserved |
-| `cuven/bulletin-sig/v1` | signature context of bulletins, with their own key id | WP-BULLETIN | reserved |
-| `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum key | WP-PQ | reserved |
-| `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | WP-PQ | reserved |
+| `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | `bulletin/bulletin.go` | landed |
+| `cuven/bulletin-name` | HMAC label of a bulletin's object name | `bulletin/bulletin.go` | landed |
+| `cuven/bulletin-sig/v1` | signature context of bulletins (Ed25519), key id = SHA-256 of the public key, first 8 bytes | `bulletin/bulletin.go` | landed |
+| `cuven/v4` | HKDF info of D15-I12a's raw UDP post-quantum schedule (root from rk, then the session key) | `cuventransport/pq_raw.go` | landed |
+| `cuven/pq-psk` | HKDF info of D15-I12b's PSK' | `pqpsk/pqpsk.go` | landed |
+| `cuven/pq-psk/proof` | HKDF info of D15-I12b's proof key (from the device/server DH, salted with the EKM) | `pqpsk/pqpsk.go` | landed |
+| `cuven/pq-path` | HMAC label of D15-I12b's rotation route path | `cuventransport/routes_pq.go` | landed |
+| `EXPORTER-Cuven-PQ-PSK` | TLS exporter binding a D15-I12b request to its connection | `pqpsk/pqpsk.go` | landed |
 | `cuven/dns-probe` | HKDF info of D13-C6's probe key `Kp` | `resolver/probe.go` | landed |
 | `cuven/tracker-core` | id of the tracker catalogue's licence notice (D13 §10.2) | lead (docs), N4 | reserved |
 
@@ -268,12 +297,12 @@ against its allotment. Memory in MiB only.
 <!-- table:memory -->
 | Line | Allotment | Measured | Gate |
 |---|---|---|---|
-| DESIGN13 | 2.0 | — | fails at 2.0; D13-G4 is this ledger's device check |
+| DESIGN13 | 2.0 | resolver steady ≤ 0.49 (≤ 0.97 with 分散解析), host-measured worst of runs; shield and C9 not yet | fails at 2.0; D13-G4 is this ledger's device check. The parts' bounded sum (≈ 2.5–2.85) exceeds 2.0, so they fit only at typical load; the resolver's bounded worst case (≤ 1.62, ≤ 2.10 with three presets) counts against the peak line |
 | DESIGN12 | 0.5 | — | — |
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10) |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 

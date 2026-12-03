@@ -129,6 +129,7 @@ type Policy struct {
 	t *Tables
 
 	lowData   atomic.Bool
+	floor     atomic.Bool
 	expensive atomic.Bool
 
 	credit [2]int64 // per direction, in byte-basis-points (bytes * 10,000); guarded by t.mu
@@ -184,7 +185,46 @@ func (p *Policy) DrawAndChoose(direction cuventransport.Direction, minWire, maxW
 	p.t.mu.Lock()
 	defer p.t.mu.Unlock()
 	d := cuventransport.BucketSize(p.t.rng.Uint64(), minWire, maxWire)
-	return d, p.choose(direction, d, maxWire)
+	return d, p.choose(direction, p.floored(d, maxWire), maxWire)
+}
+
+// SetFloor turns on the W1 floor map (ROADMAP16 W1, shaping.BucketFloor):
+// a draw that is not a bucket value (the default policy's 0-32 random bytes
+// when no bucket fits under the limit) becomes maxWire before Choose, so no
+// envelope with room is sent below its bucket floor or unpadded. The map is a
+// deterministic function of the draw and the public limit, so the channel's
+// guarantee still holds; it costs padding only while a limit below the next
+// bucket is in force. Low Data Mode still sends the plain default draw.
+func (p *Policy) SetFloor(on bool) { p.floor.Store(on) }
+
+// floored applies FloorDraw when the floor is on. It reads only the draw and
+// the limit (a full envelope's draw is minWire >= maxWire and stays), so the
+// value passed to choose is a function of (draw, limit) alone.
+func (p *Policy) floored(d, maxWire int) int {
+	if !p.floor.Load() || p.lowData.Load() {
+		return d
+	}
+	return FloorDraw(d, maxWire)
+}
+
+// isBucketValue[s] is true for the default policy's bucket values.
+var isBucketValue = func() (t [cuventransport.MaxDatagramSize + 1]bool) {
+	for _, b := range cuventransport.WireBuckets() {
+		t[b] = true
+	}
+	return t
+}()
+
+// FloorDraw is the W1 floor map on one default draw d under limit maxWire: a
+// bucket value, or a draw at or above maxWire, stays; anything else (the
+// default's 0-32 random bytes where no bucket fits) becomes maxWire. It is a
+// pure function of the draw and the public limit, so a channel applied after
+// it keeps its guarantee. Module evaluation applies it as Policy does.
+func FloorDraw(d, maxWire int) int {
+	if d >= maxWire || (d >= 0 && d < len(isBucketValue) && isBucketValue[d]) {
+		return d
+	}
+	return maxWire
 }
 
 // Choose post-processes one default draw d under limit maxWire. It reads d,

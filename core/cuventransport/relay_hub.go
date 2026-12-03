@@ -2,7 +2,9 @@ package cuventransport
 
 import (
 	"context"
+	"io"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 
@@ -58,6 +60,34 @@ type relayHub struct {
 	speed *speedService
 	// firstFlightPadding: carrier responses carry Cuven-Relay-P (D14-P5c, firstflight.go).
 	firstFlightPadding bool
+	// negotiation is the relay's WP-NEG offer.
+	negotiation Negotiation
+	// dialUpstream opens a session's upstream: the loopback WireGuard, or
+	// the next relay in chain mode.
+	dialUpstream func(ctx context.Context) (io.ReadWriteCloser, error)
+}
+
+// grant is what negotiate granted one carrier session.
+type grant struct {
+	// cover is the granted cover level.
+	cover cover.Level
+	// bits are the granted WP-NEG positions: those the client asked for and
+	// the relay offers.
+	bits NegSet
+}
+
+// relayHeaders are the response headers negotiate chose for one session.
+type relayHeaders struct {
+	relay string // RelayHeader, always sent.
+	x     string // RelayXHeader; empty for a client from before WP-NEG.
+}
+
+// set writes the headers to h.
+func (r relayHeaders) set(h http.Header) {
+	h.Set(RelayHeader, r.relay)
+	if r.x != "" {
+		h.Set(RelayXHeader, r.x)
+	}
 }
 
 func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier bool) *relayHub {
@@ -76,8 +106,31 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		limiter:            newCoverLimiter(opts.CoverBytesPerSecond),
 		tcpCarrier:         tcpCarrier,
 		speed:              speed,
+		negotiation:        cfg.Negotiation,
+		dialUpstream:       cfg.Negotiation.Upstream,
 		firstFlightPadding: opts.FirstFlightPadding,
 	}
+}
+
+// upstreamConn opens a session's upstream: chain mode's (Negotiation.Upstream) when set, else dialUpstream's.
+func (h *relayHub) upstreamConn(ctx context.Context) (io.ReadWriteCloser, error) {
+	if h.dialUpstream != nil {
+		return h.dialUpstream(ctx)
+	}
+	return dialUpstream(h.upstream)
+}
+
+// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go, decide's)
+// replace it with the Cuven Sim's in-memory upstream.
+var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
+	peer, err := net.DialUDP("udp", nil, upstream)
+	if err != nil {
+		return nil, err
+	}
+	// Room for a burst from WireGuard while this session's goroutine is not scheduled; the default dropped most of
+	// a downstream flood in the kernel (BENCH7). The kernel caps it at net.core.rmem_max, which the installer raises.
+	_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
+	return peer, nil
 }
 
 // join registers a carrier session of entry's key, which cancel ends: a
@@ -85,7 +138,17 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 // removal of the key. It returns false once the key is removed. leave
 // unregisters the session.
 func (h *relayHub) join(entry *keyEntry, cancel context.CancelFunc) (leave func(), ok bool) {
-	leaveEntry, ok := entry.join(h.maxSessionsPerKey, cancel)
+	limit := h.maxSessionsPerKey
+	if len(h.negotiation.ChainFrom.Keys) > 0 {
+		// An upstream relay of chain mode carries many sessions on one key.
+		if key, ok := entry.copyKey(); ok {
+			if h.negotiation.ChainFrom.exemptKey(key) {
+				limit = 0
+			}
+			clear(key)
+		}
+	}
+	leaveEntry, ok := entry.join(limit, cancel)
 	if !ok {
 		return nil, false
 	}
@@ -109,16 +172,43 @@ func (h *relayHub) acquire() bool {
 func (h *relayHub) release() { <-h.slots }
 
 // negotiate reads the client's ClientHeader value and returns it, whether it
-// was valid, the granted cover level and the RelayHeader value. An absent or
-// invalid header means an old client: no takeover and level 0.
-func (h *relayHub) negotiate(value string) (ClientFeatures, bool, cover.Level, string) {
+// was valid, the grant and the response headers. An absent or invalid header
+// means an old client: no takeover, level 0, nothing granted and no
+// RelayXHeader. A client that sent the WP-NEG items gets RelayXHeader with
+// the positions it asked for that the relay offers.
+func (h *relayHub) negotiate(value string) (ClientFeatures, bool, grant, relayHeaders) {
 	client, ok := ParseClientFeatures(value)
-	granted := cover.Off
+	var granted grant
 	if ok {
-		granted = min(cover.Level(client.CoverLevel), h.maxCover)
+		granted.cover = min(cover.Level(client.CoverLevel), h.maxCover)
 	}
-	header := RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted), Speed: h.speed != nil}.Header()
-	return client, ok, granted, header
+	headers := relayHeaders{
+		relay: RelayFeatures{TCP: h.tcpCarrier, Takeover: true, CoverLevel: int(granted.cover), Speed: h.speed != nil}.Header(),
+	}
+	if ok && client.Negotiates {
+		offer := h.negotiation.Offer
+		if RelayShapeAvailable() {
+			// DESIGN12-U6: a relay started with -shape offers downstream size shaping.
+			offer = offer.With(NegShp)
+		}
+		granted.bits = client.Bits & offer &^ 1
+		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
+	}
+	return client, ok, granted, headers
+}
+
+// relayExtrasHeader formats the RelayXHeader value of a session granted
+// bits. Items whose position was not granted are dropped. Every item has a
+// fixed maximum width, so the value never exceeds MaxRelayXHeader
+// (TestRelayXMaximumWidth).
+func relayExtrasHeader(n Negotiation, bits NegSet) string {
+	var extras RelayExtras
+	if n.Extras != nil && bits != 0 {
+		extras = n.Extras(bits)
+	}
+	extras.Granted = bits
+	extras.dropUngranted()
+	return extras.Header()
 }
 
 // claim registers the lease of an authorized session of entry's key (SPEC4
@@ -157,6 +247,9 @@ type envelopeConn interface {
 type hubSession struct {
 	conn  envelopeConn
 	codec *Codec
+	// granted holds the WP-NEG positions this session was granted, for the
+	// session's features (WP-PQ, N10, WP-CHAIN) to consult.
+	granted NegSet
 	// sendMu serializes sends, so QUIC capsule fallbacks never interleave.
 	sendMu sync.Mutex
 }
@@ -192,11 +285,18 @@ func (s *hubSession) busy() bool { return s.conn.busy() }
 // the first one), or ctx ends. cancel cancels ctx. Every exit closes the
 // carrier's connection. Replays need no relay-side cache: the codec key is
 // unique to the stream or connection, and QUIC and TLS discard duplicates.
-func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, conn envelopeConn, codec *Codec, granted cover.Level) {
-	session := &hubSession{conn: conn, codec: codec}
-	rc := newRelayCover(granted, session, h.limiter)
+func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, conn envelopeConn, codec *Codec, granted grant) {
+	if granted.bits.Has(NegShp) {
+		// Only a session whose client asked for shp, on a relay with a shaper: its downstream envelopes follow
+		// the provable size channel (relay_shape.go); every other session keeps the default padding.
+		if policy := relaySessionPolicy(uint64(granted.bits)); policy != nil {
+			codec = codec.WithSizePolicy(policy)
+		}
+	}
+	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	rc := newRelayCover(granted.cover, session, h.limiter)
 	var workers sync.WaitGroup
-	var peer net.Conn
+	var peer io.ReadWriteCloser
 	defer func() {
 		cancel()
 		conn.close()
@@ -246,8 +346,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				continue
 			}
 			if peer == nil {
-				peer, err = dialUpstream(h.upstream)
-				if err != nil {
+				if peer, err = h.upstreamConn(ctx); err != nil {
 					return
 				}
 				upstream := peer
@@ -408,17 +507,4 @@ func (r *leaseRegistry) pruneDampersLocked(now time.Time) {
 			}
 		}
 	}
-}
-
-// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go) replace it
-// with the Cuven Sim's in-memory upstream.
-var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
-	peer, err := net.DialUDP("udp", nil, upstream)
-	if err != nil {
-		return nil, err
-	}
-	// Room for a burst from WireGuard while this session's goroutine is not scheduled; the default dropped most of
-	// a downstream flood in the kernel (BENCH7). The kernel caps it at net.core.rmem_max, which the installer raises.
-	_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
-	return peer, nil
 }

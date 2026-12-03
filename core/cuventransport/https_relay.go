@@ -96,13 +96,15 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		router = newMirageRouter(opts.Mirage, cfg.KeyRing)
 		router.report = opts.MirageReport
 	}
-	return &httpsRelay{
+	r := &httpsRelay{
 		mirage: router,
 		udp:    udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
 		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
 		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
 		decoy:        decoy, releaseDecoy: release,
-	}, nil
+	}
+	r.tcpAdmission.exempt = cfg.Negotiation.ChainFrom.exemptBucket
+	return r, nil
 }
 
 // httpsKeyRing makes cfg.KeyRing hold the keys of an HTTPS relay: without a

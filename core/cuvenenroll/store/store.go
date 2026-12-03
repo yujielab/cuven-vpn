@@ -385,7 +385,8 @@ func (s *Store) syncConf(ctx context.Context) error {
 	stripped := stripConf(data)
 	defer clear(stripped)
 	defer clear(data)
-	return s.wg.SyncConf(ctx, stripped)
+	// Rotated pre-shared keys (DESIGN15 I12b, pq.go) live only in the kernel; syncconf would reset them.
+	return s.keepRotated(ctx, func() error { return s.wg.SyncConf(ctx, stripped) })
 }
 
 // commit ends the transaction: the manifest goes first, then the backups.

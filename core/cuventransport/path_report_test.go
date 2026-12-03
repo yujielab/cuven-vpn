@@ -15,10 +15,21 @@ func TestPathReportRoundTrip(t *testing.T) {
 	if err != nil || got != r {
 		t.Fatalf("%+v %v", got, err)
 	}
-	for _, bad := range [][]byte{nil, b[:10], append([]byte{2}, b[1:]...), AppendPathReport(nil, PathReport{PacketsSent: 1, PacketsLost: 2})} {
+	lost := AppendPathReport(nil, PathReport{PacketsSent: 1})
+	lost[2+7] = 2 // PacketsLost 2 > PacketsSent 1
+	for _, bad := range [][]byte{nil, b[:10], append([]byte{2}, b[1:]...), lost} {
 		if _, err := ParsePathReport(bad); err == nil {
 			t.Errorf("accepted %x", bad)
 		}
+	}
+	// A newer relay's controller code reads as unknown; senders clamp.
+	newer := AppendPathReport(nil, r)
+	newer[PathReportSize-1] = 9
+	if got, err := ParsePathReport(newer); err != nil || got.CC != 0 {
+		t.Fatalf("unknown controller: %+v %v", got, err)
+	}
+	if got, _ := ParsePathReport(AppendPathReport(nil, PathReport{PacketsSent: 1, PacketsLost: 5, CC: 7})); got.PacketsLost != 1 || got.CC != 0 {
+		t.Fatalf("not clamped: %+v", got)
 	}
 	// SRTT saturates instead of wrapping.
 	big, _ := ParsePathReport(AppendPathReport(nil, PathReport{SRTT: 100 * time.Hour}))
@@ -55,6 +66,13 @@ func TestPathReporterPacing(t *testing.T) {
 	if !p.Take(t0.Add(21*time.Second), 40) {
 		t.Fatal("fresh request after the interval not answered")
 	}
+	// A lapsed pending request does not block a fresh one.
+	var q PathReporter
+	q.Request(t0)
+	q.Request(t0.Add(3 * time.Second))
+	if !q.Take(t0.Add(3100*time.Millisecond), 40) {
+		t.Fatal("a lapsed request blocked a fresh one")
+	}
 }
 
 func FuzzParsePathReport(f *testing.F) {
@@ -64,8 +82,9 @@ func FuzzParsePathReport(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if again := AppendPathReport(nil, r); string(again) != string(b[:PathReportSize]) {
-			t.Fatalf("round trip differs: %x vs %x", again, b[:PathReportSize])
+		again, err := ParsePathReport(AppendPathReport(nil, r))
+		if err != nil || again != r {
+			t.Fatalf("round trip differs: %+v vs %+v (%v)", again, r, err)
 		}
 	})
 }

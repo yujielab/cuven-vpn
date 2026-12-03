@@ -336,7 +336,7 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 // storeRelayFeatures parses the relay's answer header: the one place both HTTP/2 layers (x/net and h2lite) read
 // the relay's grants from, so a change to the negotiation (WP-NEG's ParseRelayHeaders) reaches both.
 func (c *tcpCarrier) storeRelayFeatures(header http.Header) {
-	features := cuventransport.ParseRelayFeatures(header.Get(cuventransport.RelayHeader))
+	features := cuventransport.ParseRelayHeaders(header, c.opts.client)
 	c.features.Store(&features)
 }
 
