@@ -436,3 +436,28 @@ func FuzzQUICInitial(f *testing.F) {
 		cryptoClientHello(d)
 	})
 }
+
+// TestFilter: the bridge adapter maps verdicts to (drop, reset), and the censor keeps no reference to pkt.
+func TestFilter(t *testing.T) {
+	c := NewCensor(Rules{Whitelist: true, Action: Reset})
+	defer c.Close()
+	filter := c.Filter()
+	now := time.Unix(3000, 0)
+	pkt := ipv4(protoTCP, clientEnd, serverEnd, tcpSYN, 1000, nil)
+	if drop, reset := filter(pkt, true, now); drop || reset {
+		t.Fatal("a SYN was filtered")
+	}
+	hello := clientHello(t, "x.test")
+	pkt = ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 1001, hello)
+	if drop, _ := filter(pkt, true, now); drop {
+		t.Fatal("TLS was dropped")
+	}
+	clear(pkt) // the bridge reuses its buffer
+	if f := c.flows[flowKey{protoTCP, clientEnd, serverEnd}]; f == nil || f.first.SNI != "x.test" || !bytes.Equal(f.first.Raw, hello) {
+		t.Fatal("the censor kept a reference to the bridge's buffer")
+	}
+	other := netip.MustParseAddrPort("10.201.0.1:40002")
+	if drop, reset := filter(ipv4(protoTCP, other, serverEnd, tcpACK, 1, randomBytes(64, 9)), true, now); !drop || !reset {
+		t.Fatalf("other TCP: drop %v reset %v", drop, reset)
+	}
+}

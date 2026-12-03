@@ -378,3 +378,19 @@ func (c *Censor) event(at time.Time, rule string, server netip.AddrPort, sni, re
 		c.events = append(c.events, Event{At: at, Rule: rule, Server: server, SNI: sni, Reason: reason})
 	}
 }
+
+// Filter returns the censor as a fieldlab/speed bridge Filter (Bridge.SetFilter): the same signature, so the cell
+// installs it without this package importing the bridge. It never blocks: Packet takes the censor's lock for a
+// bounded amount of work, and probes run on the censor's own goroutine. Packet copies whatever it keeps, as the
+// bridge reuses pkt.
+func (c *Censor) Filter() func(pkt []byte, up bool, now time.Time) (drop, reset bool) {
+	return func(pkt []byte, up bool, now time.Time) (bool, bool) {
+		switch c.Packet(pkt, up, now) {
+		case Drop:
+			return true, false
+		case Reset:
+			return true, true
+		}
+		return false, false
+	}
+}
