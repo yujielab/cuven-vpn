@@ -198,3 +198,41 @@ func TestHopRefusesAnotherFamily(t *testing.T) {
 		t.Fatal("hop to another family")
 	}
 }
+
+// TestMigrateWithoutHopKeepsSockets: with hopping off (no Hop ever), Migrate behaves as in stage 11: retired
+// sockets stay open until Close and every socket counts towards MaxPaths, whatever releaseLinger is.
+func TestMigrateWithoutHopKeepsSockets(t *testing.T) {
+	defer func(d time.Duration) { releaseLinger = d }(releaseLinger)
+	releaseLinger = time.Millisecond
+	server := startQUICServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	conn, err := DialQUIC(ctx, server.addr, Hint{}, server.tlsConfig, &quic.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(0, "")
+	stream, err := conn.Conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ask(t, stream)
+	for conn.paths() < MaxPaths {
+		if err := conn.Migrate(ctx, Hint{}); err != nil {
+			t.Fatal(err)
+		}
+		last = askUntilMoved(t, stream, last)
+		time.Sleep(10 * releaseLinger)
+	}
+	conn.mu.Lock()
+	sockets := append([]*pathConn(nil), conn.sockets...)
+	conn.mu.Unlock()
+	for i, s := range sockets {
+		if s.released.Load() || s.isClosed() {
+			t.Fatalf("socket %d released without a hop", i)
+		}
+	}
+	if err := conn.Migrate(ctx, Hint{}); err == nil {
+		t.Fatal("migrated beyond MaxPaths without a hop")
+	}
+}

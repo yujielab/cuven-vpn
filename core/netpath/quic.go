@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -37,6 +38,11 @@ type QUICConn struct {
 	active     *pathConn
 	onWrite    func()
 	closeOnce  sync.Once
+	// hopped is set by the first Hop (D15-I8, 实验性). Only then are retired
+	// sockets released (release.go); a connection that never hops keeps
+	// stage 11's behaviour: retired sockets stay open until Close and every
+	// socket counts towards MaxPaths.
+	hopped atomic.Bool
 }
 
 // DialQUIC opens a socket for hint and runs the QUIC handshake to remote.
@@ -91,6 +97,7 @@ func (c *QUICConn) Hop(ctx context.Context, hint Hint, target netip.AddrPort) er
 	if !target.IsValid() || target.Port() == 0 || target.Addr().Is4() != c.remote.Addr().Is4() {
 		return ErrMigrationUnsupported
 	}
+	c.hopped.Store(true)
 	return c.migrate(ctx, hint, target)
 }
 
@@ -143,7 +150,7 @@ func (c *QUICConn) migrate(ctx context.Context, hint Hint, target netip.AddrPort
 	}
 	if err != nil {
 		_ = path.Close()
-		retireLater(socket)
+		c.retire(socket)
 		if c.Conn.Context().Err() != nil {
 			return net.ErrClosed
 		}
@@ -155,7 +162,7 @@ func (c *QUICConn) migrate(ctx context.Context, hint Hint, target netip.AddrPort
 	socket.setWriteErrorHandler(c.onWrite)
 	c.mu.Unlock()
 	if old != nil {
-		retireLater(old)
+		c.retire(old)
 	}
 	return nil
 }
@@ -171,9 +178,19 @@ func (c *QUICConn) OnWriteError(f func()) {
 	}
 }
 
-// Close closes the connection, then every socket, then every transport: a
-// released socket's reads wait for its Close, and a transport waits for its
-// reads.
+// retire retires a socket that no longer sends: released after releaseLinger
+// once the connection hopped, else kept open until Close as in stage 11.
+func (c *QUICConn) retire(socket *pathConn) {
+	if c.hopped.Load() {
+		retireLater(socket)
+		return
+	}
+	socket.retire()
+}
+
+// Close closes the connection, then every transport, then every socket. Once
+// the connection hopped the sockets close first: a released socket's reads
+// wait for its Close, and a transport waits for its reads.
 func (c *QUICConn) Close(code quic.ApplicationErrorCode, reason string) error {
 	var err error
 	c.closeOnce.Do(func() {
@@ -182,18 +199,23 @@ func (c *QUICConn) Close(code quic.ApplicationErrorCode, reason string) error {
 		transports, sockets := c.transports, c.sockets
 		c.active = nil
 		c.mu.Unlock()
-		for _, socket := range sockets {
-			_ = socket.Close()
+		if c.hopped.Load() {
+			for _, socket := range sockets {
+				_ = socket.Close()
+			}
 		}
 		for _, transport := range transports {
 			_ = transport.Close()
+		}
+		for _, socket := range sockets {
+			_ = socket.Close()
 		}
 	})
 	return err
 }
 
-// openSocketsLocked returns the sockets whose OS socket is still open. The
-// caller holds mu.
+// openSocketsLocked returns the sockets whose OS socket is still open: every
+// socket, unless the connection hopped. The caller holds mu.
 func (c *QUICConn) openSocketsLocked() int {
 	n := 0
 	for _, socket := range c.sockets {
