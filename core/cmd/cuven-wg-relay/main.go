@@ -568,6 +568,8 @@ func run(ctx context.Context, opts relayOptions) error {
 	// systemd may deliver reloads from now on.
 	reloader.started(set)
 	go reloader.serveHangups(ctx, hangups)
+	// DESIGN17 E4: a session granted a downlink controller gets it through patch 19 (downlink_cc.go).
+	cuventransport.DownlinkSwitch = downlinkSwitch
 	if https3.Counters, err = opts.operator.start(ctx); err != nil {
 		return err
 	}
