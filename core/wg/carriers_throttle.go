@@ -85,6 +85,8 @@ type throttleState struct {
 	// windows are the latest windows, newest first; count are valid.
 	windows [assessWindows]assessment
 	count   int
+	// closed counts the windows closed on QUIC carriers over the tunnel's life (ThrottleView.Closed).
+	closed uint64
 	// remedyAt is when the controller last acted.
 	remedyAt time.Time
 	// migrated is the carrier the controller last tried to move to a new
@@ -208,6 +210,9 @@ type ThrottleView struct {
 	Suspicion bool
 	Trial     bool
 	TCPBetter bool
+	// Closed counts the windows closed so far on the tunnel's QUIC carriers; it only grows, so a reader polling the
+	// view knows how many of Windows are new since its last look.
+	Closed uint64
 
 	trialNetwork string // The network of the A/B running when published.
 }
@@ -215,7 +220,7 @@ type ThrottleView struct {
 // publishView makes the controller's current windows the ThrottleView. The
 // supervisor goroutine calls it; readers load it without a lock.
 func (m *carrierManager) publishView(t *throttleState) {
-	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count)}
+	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count), Closed: t.closed}
 	if t.trial != nil {
 		v.trialNetwork = t.trial.network
 	}
@@ -277,6 +282,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
+	t.closed++
 	m.publishView(t)
 	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion(), t.windows[0].suspect)
 	s.arbiter.judged(t.windows[0].suspect)

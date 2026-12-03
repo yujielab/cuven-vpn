@@ -132,7 +132,7 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 		}
 		return v.Suspicion
 	})
-	if len(v.Windows) < suspectWindows {
+	if len(v.Windows) < suspectWindows || v.Closed < uint64(len(v.Windows)) {
 		t.Fatalf("view %+v", v)
 	}
 	w := v.Windows[0]
@@ -148,6 +148,10 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 		if again := tun.ThrottleView(); len(again.Windows) > 0 && again.Windows[0].UpLost == 1<<60 {
 			t.Fatal("ThrottleView aliases the published windows")
 		}
+	}
+	// Closed only grows, so a poller knows how many windows are new.
+	if got := tun.ThrottleView().Closed; got < v.Closed {
+		t.Fatalf("Closed went from %d to %d", v.Closed, got)
 	}
 	waitFor(t, 15*time.Second, "the A/B in the view", func() bool { return tun.ThrottleView().Trial })
 	// TCP carries the A/B. QUIC windows left in the view (as after a fallback from a QUIC carrier that died idle,
