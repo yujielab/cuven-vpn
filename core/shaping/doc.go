@@ -3,9 +3,9 @@
 //
 // # Provable (「报文大小整形」 mode 1, DESIGN12 U1)
 //
-// Provable is mode 1's policy once core/mobile's selectSizePolicy maps mode 1
-// to NewProvable (decide's engine.go change); until then mode 1 runs Neural
-// (below). For every envelope Provable:
+// Provable is mode 1's policy: core/mobile's selectSizePolicy maps mode 1 to
+// NewProvable, and a failure to load it fails the connection. For every
+// envelope Provable:
 //
 //  1. draws the size the default bucket policy would choose
 //     (cuventransport.BucketSize);
@@ -33,7 +33,7 @@
 // with it), worst at 1231, just below the 1232 bucket; over uniform lengths at those limits total padding is 19.5 % with
 // the floor against 19.2 % without (TestFloorCost, TestFloorCostUniform).
 //
-// # Neural (the W1 interim floor)
+// # Neural (the W1 interim floor; no longer selected by mode 1)
 //
 // Neural implements cuventransport.SizePolicy: for every envelope the codec
 // asks it for a total wire length between the unpadded length (minWire) and
