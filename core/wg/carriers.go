@@ -494,7 +494,9 @@ func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
 	if err != nil || !ac.conn.writeCover(envelope) {
 		return 0, false
 	}
-	m.lastAct.Store(time.Now().UnixNano())
+	now := time.Now()
+	m.lastAct.Store(now.UnixNano())
+	m.idle.noteSend(now, false) // Counted in IdlePacketsSent while idle; never inner, so it arms no throttle window.
 	return len(envelope), true
 }
 
