@@ -40,7 +40,8 @@ compatibility matrix proves today's relays unaffected, else only to relays remem
 | 11 | `shp` | D12-U6 relay downstream size shaping | N10 | reserved |
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
-| 14–63 | — | — | — | free |
+| 14 | `bb3` | D17-E4 downlink BBRv3 for this session (relay grants it only once `bbr3.GatePassed`) | WP-CC | reserved |
+| 15–63 | — | — | — | free |
 
 ## 2. Envelope kinds (constants: `cuventransport/codec.go`, Cover in `cover_codec.go`)
 
@@ -106,7 +107,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 16 | server TLS driver for cuventls | X1 | landed |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
 | 18 | stream-window hook (`AllowStreamWindowIncrease`; stage 11, numbered 7 before W0) | — | landed |
-| 19–99 | — | — | free |
+| 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | reserved |
+| 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | reserved |
+| 21–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -233,7 +236,7 @@ shows a row for something that does not exist.
 | 12 | `mirage` | Mirage | X4 | reserved |
 | 13 | `pq-forward-secrecy` | 后量子前向安全 | WP-PQ | reserved |
 | 14 | `chain-mode` | 链路模式 | WP-CHAIN | reserved |
-| 15 | `tunnel-cc` | 隧道拥塞控制 | WP-CC | reserved |
+| 15 | `tunnel-cc` | 隧道拥塞控制 (NewReno · 断路器 · BBRv3 · 自动; D17-E7) | WP-CC | reserved |
 
 ## 10. Engine slots (`mobile/engine.go`, ROADMAP16 decision 7; N8)
 
@@ -241,10 +244,10 @@ Fixed by the W0 SEAM commit; every slot exists, empty slots pass every packet (T
 TestInboundSlotOrder).
 
 - **Device → tunnel** (`writeFrom`): shield `Intercept` → packet policy (drops the resolver's addresses, DESIGN13 I7)
-  → shield `Outbound` → connection tracking (`recordOutbound`) → flow detector (`flows.outbound`) → ACK thinning (X8)
+  → shield `Outbound` → `synedit` (D17-A5, reserved) → connection tracking (`recordOutbound`) → flow detector (`flows.outbound`) → ACK thinning (X8)
   → `tunnel.WritePacket`. The core's own client stack (`writeCore`) skips `Intercept` and `Outbound`.
-- **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → flow
-  detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
+- **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → `synedit`
+  (D17-A5, reserved) → flow detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
 - Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
   the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
 
