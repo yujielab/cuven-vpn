@@ -1,0 +1,381 @@
+package cuventransport
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"net"
+	"net/http"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
+)
+
+// serveEarlyRelay runs an HTTPS/3 relay with -early-data on listener until the returned stop is called.
+func serveEarlyRelay(t *testing.T, listener *net.UDPConn, cert testCertificate, key []byte, upstream *net.UDPConn) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)},
+			HTTPS3Options{EarlyData: true})
+	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("relay did not stop")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+// flightRecorder records what a client writes until stopped: its first flight (Initial and 0-RTT packets).
+type flightRecorder struct {
+	net.PacketConn // an interface: quic-go must write through WriteTo, not the socket's WriteMsgUDP
+	mu             sync.Mutex
+	stopped        bool
+	captured       [][]byte
+}
+
+func (r *flightRecorder) WriteTo(b []byte, addr net.Addr) (int, error) {
+	r.mu.Lock()
+	if !r.stopped {
+		r.captured = append(r.captured, bytes.Clone(b))
+	}
+	r.mu.Unlock()
+	return r.PacketConn.WriteTo(b, addr)
+}
+
+func (r *flightRecorder) flight() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	return r.captured
+}
+
+func earlyClientTLS(cert testCertificate, cache tls.ClientSessionCache) *tls.Config {
+	c := cert.client(http3.NextProtoH3)
+	c.ClientSessionCache = cache
+	return c
+}
+
+// awaitClientTicket waits for a ticket other than old (nil: any). A ticket allows early data once.
+func awaitClientTicket(t *testing.T, cache tls.ClientSessionCache, old *tls.ClientSessionState) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if s, ok := cache.Get("relay.test"); ok && s != nil && s != old {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no session ticket")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// earlyRequest sends an early CONNECT-UDP request with nonce and a probe capsule on h3 (both 0-RTT data while the
+// handshake is running) and returns the stream, the answer's status and the early codec.
+func earlyRequest(t *testing.T, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte) (*http3.RequestStream, int, *Codec) {
+	t.Helper()
+	stream, err := h3.OpenRequestStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization, err := HTTPS3EarlyAuthorization(key, nonce, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.SendRequestHeader(&http.Request{
+		Method: http.MethodConnect, Proto: ConnectUDPProtocol,
+		Header: http.Header{http3.CapsuleProtocolHeader: {ConnectUDPCapsuleValue}, "Authorization": {authorization}},
+		URL:    &url.URL{Scheme: "https", Host: "relay.test:443", Path: ConnectUDPPathForKey(key)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := codec.Seal(ClientToServer, Probe, bytes.Repeat([]byte{5}, TokenSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capsule := quicvarint.Append(quicvarint.Append(nil, uint64(datagramCapsule)), uint64(1+len(probe)))
+	capsule = append(append(capsule, 0), probe...)
+	if _, err := stream.Write(capsule); err != nil {
+		t.Fatal(err)
+	}
+	response, err := stream.ReadResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream, response.StatusCode, codec
+}
+
+// dialEarly dials with 0-RTT from socket, which may record the first flight.
+func dialEarly(t *testing.T, socket net.PacketConn, addr net.Addr, tlsConf *tls.Config) (*quic.Conn, *http3.ClientConn) {
+	t.Helper()
+	transport := &quic.Transport{Conn: socket}
+	t.Cleanup(func() { transport.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	conn, err := transport.DialEarly(ctx, addr, tlsConf, &quic.Config{EnableDatagrams: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.CloseWithError(0, "") })
+	remembered := &http3.Settings{EnableDatagrams: true, EnableExtendedConnect: true}
+	return conn, (&http3.Transport{EnableDatagrams: true, RememberedSettings: remembered}).NewClientConn(conn)
+}
+
+// replayFlight sends a recorded first flight to addr from socket.
+func replayFlight(t *testing.T, socket *net.UDPConn, addr *net.UDPAddr, flight [][]byte) {
+	t.Helper()
+	for _, datagram := range flight {
+		if _, err := socket.WriteToUDP(datagram, addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// REL-1b's replay cell (DESIGN19 §2.6 gate b): an honest client's 0-RTT first flight (ClientHello, the early
+// CONNECT-UDP request and its probe), captured off the wire and replayed, creates no session and forwards nothing:
+// from the client's own address and from another, before and after a relay restart. The honest session itself
+// forwards (the baseline). A replay sends the 0-RTT packets of a ticket already used for early data, so the relay
+// resumes it without 0-RTT and drops them; the nonce cache is the second line, tested below.
+func TestEarlyReplayCell(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	stop := serveEarlyRelay(t, listener, cert, key, upstream)
+
+	// A cold connection gets a ticket.
+	cache := tls.NewLRUClientSessionCache(4)
+	{
+		f := &https3Fixture{cert: cert, addr: relayAddr}
+		socket := localSocket(t)
+		transport := &quic.Transport{Conn: socket}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(ctx, f.addr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+		transport.Close()
+	}
+
+	// The honest early session, its first flight recorded.
+	sessions := earlySessions.Load()
+	clientSocket := localSocket(t)
+	clientAddr := clientSocket.LocalAddr().(*net.UDPAddr)
+	recorder := &flightRecorder{PacketConn: clientSocket}
+	conn, h3 := dialEarly(t, recorder, relayAddr, earlyClientTLS(cert, cache))
+	if !conn.ConnectionState().Offered0RTT {
+		t.Fatal("no 0-RTT keys")
+	}
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	stream, status, codec := earlyRequest(t, h3, key, nonce)
+	flight := recorder.flight()
+	if len(flight) == 0 {
+		t.Fatal("no first flight recorded")
+	}
+	if status != http.StatusOK || !conn.ConnectionState().Used0RTT {
+		t.Fatalf("early request: HTTP %d, used 0-RTT %v", status, conn.ConnectionState().Used0RTT)
+	}
+	if kind, _ := receiveEnvelope(t, stream, codec); kind != ProbeAck {
+		t.Fatalf("relay answered the early probe with kind %v", kind)
+	}
+	data := wireGuardData(0x44)
+	envelope, err := codec.Seal(ClientToServer, Data, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SendConnectUDP(stream, envelope); err != nil {
+		t.Fatal(err)
+	}
+	if got := readPacket(t, upstream); !bytes.Equal(got, data) {
+		t.Fatal("the honest early session forwarded different data")
+	}
+	if n := earlySessions.Load() - sessions; n != 1 {
+		t.Fatalf("the honest early request started %d sessions", n)
+	}
+	// The client goes away; its address is free for the replay. The relay forgets a closed connection's IDs after
+	// three PTOs (well under a second here); until then it drops a replay as a late packet of that connection, so
+	// an attacker waits, and so does the cell.
+	conn.CloseWithError(0, "")
+	clientSocket.Close()
+	time.Sleep(1500 * time.Millisecond)
+
+	replayFrom := func(phase string) {
+		t.Helper()
+		before := earlySessions.Load()
+		same, err := net.ListenUDP("udp4", clientAddr)
+		if err != nil {
+			t.Fatalf("%s: rebinding the client's address: %v", phase, err)
+		}
+		defer same.Close()
+		other := localSocket(t)
+		for range 3 {
+			replayFlight(t, same, relayAddr, flight)
+			replayFlight(t, other, relayAddr, flight)
+		}
+		time.Sleep(500 * time.Millisecond)
+		expectSilence(t, upstream, phase+": a replay forwarded a packet")
+		if n := earlySessions.Load() - before; n != 0 {
+			t.Fatalf("%s: replays started %d sessions", phase, n)
+		}
+	}
+	replayFrom("before a restart")
+
+	// A restart: a new relay process on the same address, with the same key and certificate.
+	stop()
+	restarted, err := net.ListenUDP("udp4", relayAddr)
+	if err != nil {
+		t.Fatalf("rebinding the relay's address: %v", err)
+	}
+	t.Cleanup(func() { restarted.Close() })
+	serveEarlyRelay(t, restarted, cert, key, upstream)
+	replayFrom("after a restart")
+}
+
+// A nonce is admitted once: an early request that repeats one, on another connection with another ticket, is
+// answered 425 and starts nothing; the client can then redo its request in 1-RTT on the same connection.
+func TestEarlyNonceOnce(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	serveEarlyRelay(t, listener, cert, key, upstream)
+	cache := tls.NewLRUClientSessionCache(4)
+	f := &https3Fixture{cert: cert, addr: relayAddr}
+	{
+		socket := localSocket(t)
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(ctx, f.addr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+	}
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	for i, want := range []int{http.StatusOK, http.StatusTooEarly} {
+		sessions, tooEarly := earlySessions.Load(), earlyTooEarly.Load()
+		used, _ := cache.Get("relay.test")
+		conn, h3 := dialEarly(t, localSocket(t), relayAddr, earlyClientTLS(cert, cache))
+		if !conn.ConnectionState().Offered0RTT {
+			t.Fatalf("connection %d: no 0-RTT keys", i)
+		}
+		_, status, _ := earlyRequest(t, h3, key, nonce)
+		if status != want || !conn.ConnectionState().Used0RTT {
+			t.Fatalf("connection %d: HTTP %d (want %d), used 0-RTT %v", i, status, want, conn.ConnectionState().Used0RTT)
+		}
+		if want == http.StatusTooEarly {
+			if earlySessions.Load() != sessions || earlyTooEarly.Load() != tooEarly+1 {
+				t.Fatal("a repeated nonce started a session or was not counted")
+			}
+			// The 1-RTT redo on the same connection.
+			stream, codec := authorize(t, &h3Client{conn: conn, http: h3}, key)
+			exchangeProbe(t, stream, codec)
+		}
+		awaitClientTicket(t, cache, used)
+		conn.CloseWithError(0, "")
+	}
+}
+
+// The early form is refused (the decoy) on a connection without accepted 0-RTT, so it never bypasses the
+// exporter-bound 1-RTT form.
+func TestEarlyFormNeeds0RTT(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{EarlyData: true})
+	client := newH3Client(t, f.mustDial(t))
+	authorization, err := HTTPS3EarlyAuthorization(key, [EarlyNonceSize]byte{1}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := connectUDP(t, client, ConnectUDPPathForKey(key), authorization); status != http.StatusNotFound {
+		t.Fatalf("the early form on a 1-RTT connection got HTTP %d", status)
+	}
+}
+
+func TestOnceCache(t *testing.T) {
+	c := newOnceCache[int](3)
+	now := time.Now()
+	for i := range 3 {
+		if !c.admit(i, now) {
+			t.Fatalf("%d refused", i)
+		}
+	}
+	if c.admit(1, now) {
+		t.Fatal("a repeat admitted")
+	}
+	if c.admit(9, now) {
+		t.Fatal("a full cache admitted a new key")
+	}
+	later := now.Add(earlyWindow + time.Second)
+	if !c.admit(9, later) || !c.admit(1, later) {
+		t.Fatal("expired entries did not leave")
+	}
+	if c.admit(9, later) {
+		t.Fatal("a repeat admitted after expiry of others")
+	}
+}
+
+func TestEarlyTicketAdmission(t *testing.T) {
+	e := newEarlyData()
+	now := time.Unix(1_000_000, 0)
+	e.now = func() time.Time { return now }
+	stamp := func(at time.Time, id byte) *tls.SessionState {
+		x := append([]byte(nil), earlyStampPrefix...)
+		x = append(x, make([]byte, earlyStampSize)...)
+		b := x[len(earlyStampPrefix):]
+		u := uint64(at.UnixNano())
+		for i := range 8 {
+			b[i] = byte(u >> (56 - 8*i))
+		}
+		b[8] = id
+		return &tls.SessionState{Extra: [][]byte{[]byte("quic-go"), x}, EarlyData: true}
+	}
+	if !e.admitTicket(stamp(now.Add(-time.Minute), 1)) {
+		t.Fatal("a fresh ticket refused")
+	}
+	if e.admitTicket(stamp(now.Add(-time.Minute), 1)) {
+		t.Fatal("a ticket admitted twice")
+	}
+	if e.admitTicket(stamp(now.Add(-earlyWindow-time.Second), 2)) {
+		t.Fatal("an old ticket admitted")
+	}
+	if e.admitTicket(stamp(now.Add(time.Minute), 3)) {
+		t.Fatal("a ticket from the future admitted")
+	}
+	if e.admitTicket(&tls.SessionState{EarlyData: true}) {
+		t.Fatal("a ticket without the relay's stamp admitted")
+	}
+}
