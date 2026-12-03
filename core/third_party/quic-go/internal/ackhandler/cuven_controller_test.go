@@ -616,3 +616,62 @@ func TestControllerHearsProbeQueueLoss(t *testing.T) {
 		t.Fatalf("the built-in sender got %q", direct)
 	}
 }
+
+// lostRecorder records the Lost entries of every AckEvent and the congestion events.
+type lostRecorder struct {
+	qcc.Controller
+	lost       []qcc.LostPacket
+	congestion []int64
+}
+
+func (r *lostRecorder) OnAckEvent(e qcc.AckEvent) {
+	r.lost = append(r.lost, e.Lost...)
+	r.Controller.OnAckEvent(e)
+}
+func (r *lostRecorder) OnCongestionEvent(pn int64, ecn bool) {
+	r.congestion = append(r.congestion, pn)
+	r.Controller.OnCongestionEvent(pn, ecn)
+}
+
+// A lost path MTU probe leaves bytes in flight without a congestion signal: an installed controller hears of it as
+// lost, marked NoCongestion, with no congestion event; the sender run directly hears nothing of it (as upstream).
+func TestControllerHearsLostMTUProbe(t *testing.T) {
+	t0 := monotime.Now()
+	run := func(install func(r ccRun)) ccRun {
+		r := newCCRun(false)
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		install(r)
+		ping := []Frame{{Frame: &wire.PingFrame{}}}
+		r.h.SentPacket(t0, 1, protocol.InvalidPacketNumber, nil, ping, protocol.Encryption1RTT, protocol.ECNNon, 1400, true, false)
+		for pn := protocol.PacketNumber(2); pn <= 5; pn++ {
+			r.h.SentPacket(t0, pn, protocol.InvalidPacketNumber, nil, ping, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+		}
+		ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 2, Largest: 5}}}
+		if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, t0.Add(50*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	rec := &lostRecorder{Controller: qcc.NewReno()}
+	run(func(r ccRun) {
+		if err := r.h.SetCongestionControl(rec, t0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(rec.lost) != 1 || rec.lost[0].PacketNumber != 1 || !rec.lost[0].NoCongestion || rec.lost[0].Bytes != 1400 {
+		t.Fatalf("the controller heard losses %+v", rec.lost)
+	}
+	if len(rec.congestion) != 0 {
+		t.Fatalf("a lost MTU probe was a congestion event: %v", rec.congestion)
+	}
+	var direct []string
+	run(func(r ccRun) {
+		r.h.congestion = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(r.h.rttStats, 1252, nil)}, log: &direct}
+	})
+	for _, l := range direct {
+		if strings.HasPrefix(l, "congestion") || (strings.HasPrefix(l, "event") && !strings.HasSuffix(l, " 0")) {
+			t.Fatalf("the sender run directly heard of the MTU probe: %q", direct)
+		}
+	}
+}

@@ -73,9 +73,15 @@ func (b *builtin) OnAckEvent(e AckEvent) {
 	for i, p := range e.Acked {
 		acked[i] = icc.AckedPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesAcked: protocol.ByteCount(p.Bytes)}
 	}
-	lost := make([]icc.LostPacketInfo, len(e.Lost))
-	for i, p := range e.Lost {
-		lost[i] = icc.LostPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesLost: protocol.ByteCount(p.Bytes)}
+	lost := make([]icc.LostPacketInfo, 0, len(e.Lost))
+	for _, p := range e.Lost {
+		if p.NoCongestion { // the sender run directly never hears of it
+			continue
+		}
+		lost = append(lost, icc.LostPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesLost: protocol.ByteCount(p.Bytes)})
+	}
+	if len(acked) == 0 && len(lost) == 0 {
+		return // as the ack handler does for an empty event
 	}
 	b.ex.OnCongestionEventEx(protocol.ByteCount(e.PriorInFlight), monotime.FromTime(e.Time), acked, lost)
 }

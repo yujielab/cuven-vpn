@@ -1046,6 +1046,7 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				continue
 			}
 			if p.IsAckEliciting() {
+				wasInFlight := p.includedInBytesInFlight // Cuven: patch 19
 				// the bytes in flight need to be reduced no matter if the frames in this packet will be retransmitted
 				h.removeFromBytesInFlight(p)
 				h.queueFramesForRetransmission(p)
@@ -1055,6 +1056,10 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 					h.congestion.OnCongestionEvent(pn)
 					h.noteCongestionBeforeResume() // Cuven: patch 12
 					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
+				} else if _, ok := h.congestion.(*controllerSender); ok && wasInFlight {
+					// Cuven: patch 19. A lost path MTU probe left bytes in flight without a congestion signal: an
+					// installed controller hears of it (NoCongestion), quic-go's own senders do not.
+					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length, NoCongestion: true})
 				}
 			}
 			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
@@ -1295,7 +1300,7 @@ func (h *sentPacketHandler) QueueProbePacket(space protocol.PacketNumberSpace) b
 	// (quic-go's own senders get no callback here, so there is no OnCongestionEvent and no congestion response).
 	// A later ACK of it is reported as a spurious loss, as for any declared-lost packet.
 	if cs, ok := h.congestion.(*controllerSender); ok && wasInFlight {
-		cs.OnCongestionEventEx(prior, monotime.Now(), nil, []congestion.LostPacketInfo{{PacketNumber: pn, BytesLost: p.Length}})
+		cs.OnCongestionEventEx(prior, monotime.Now(), nil, []congestion.LostPacketInfo{{PacketNumber: pn, BytesLost: p.Length, NoCongestion: true}})
 	}
 	return true
 }

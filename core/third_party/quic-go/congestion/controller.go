@@ -27,6 +27,10 @@ type AckedPacket struct {
 type LostPacket struct {
 	PacketNumber int64
 	Bytes        int
+	// NoCongestion: the packet left bytes in flight without being a congestion signal (a PTO probe's declared loss
+	// with nothing new to send, a lost path MTU probe). quic-go's own senders never hear of these; a controller
+	// should drop the packet from its books and not react to it as congestion. NewReno() and BBRv1() skip them.
+	NoCongestion bool
 }
 
 // AckEvent is one ACK frame's outcome, or one loss timer's: what it newly acknowledged and newly declared lost (in

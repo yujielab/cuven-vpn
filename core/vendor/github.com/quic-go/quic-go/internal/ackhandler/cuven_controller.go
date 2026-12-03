@@ -265,7 +265,7 @@ func (s *controllerSender) OnCongestionEventEx(prior protocol.ByteCount, t monot
 	if len(lost) > 0 {
 		e.Lost = make([]congestion.LostPacket, len(lost))
 		for i, p := range lost {
-			e.Lost[i] = congestion.LostPacket{PacketNumber: int64(p.PacketNumber), Bytes: int(p.BytesLost)}
+			e.Lost[i] = congestion.LostPacket{PacketNumber: int64(p.PacketNumber), Bytes: int(p.BytesLost), NoCongestion: p.NoCongestion}
 		}
 	}
 	s.call(func() { s.c.OnAckEvent(e) })
