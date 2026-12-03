@@ -144,14 +144,15 @@ func NewHTTPS3EarlyCodec(key []byte, nonce [EarlyNonceSize]byte, streamID quic.S
 // session first. An envelope under the early key is still opened in a direction until the peer's first envelope
 // under session arrives (the peer may not have upgraded yet; the probe sent as 0-RTT data may be read late), and
 // refused after it, so the session's envelopes are bound to the TLS session for the rest of its life. It applies
-// to every copy of c (WithSizePolicy), and keeps c's size policy. It is called once; a later call is ignored.
+// to every copy of c (WithSizePolicy), each sealing with its own size policy. It is called once; a later call is
+// ignored. An envelope under the early key is refused in any case once earlyKeyGrace has passed since the upgrade.
 func (c *Codec) Upgrade(session *Codec) error {
 	if c.upgrade == nil || session == nil || session.upgrade != nil {
 		return errors.New("cuventransport: Upgrade needs an early codec and a session codec")
 	}
-	n := session.WithSizePolicy(c.policy)
+	n := *session
 	n.now = c.now
-	c.upgrade.next.CompareAndSwap(nil, n)
+	c.upgrade.set(&n) // each copy seals with its own size policy (Codec.upgraded)
 	return nil
 }
 
