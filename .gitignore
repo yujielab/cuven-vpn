@@ -12,3 +12,8 @@
 *.ipa.sha256
 /ipa/
 .DS_Store
+
+# Release signing keys (scripts/release/sign-release.sh) belong on the owner's offline computer, never here.
+*.pem
+*.pem.seq
+!core/third_party/cuventls/testdata/*.pem

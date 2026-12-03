@@ -2,7 +2,8 @@
 # Builds cuven-wg-relay twice the way the release workflow does (CGO off, -trimpath, vendored modules, -s -w),
 # from two copies of the source at different paths with empty build caches, and requires identical binaries
 # (DESIGN19 PRIV-4). It prints "GOARCH sha256" per architecture, so two runners can compare their output; a
-# mismatch between the two local builds exits 1. Usage: repro-relay.sh [GOARCH ...] (default: amd64 arm64).
+# mismatch between the two local builds exits 1. Usage: repro-relay.sh [GOARCH ...] (default: amd64 arm64). REPRO_REF
+# selects the commit or tag to build (default HEAD).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -14,7 +15,7 @@ trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 for copy in a b; do
     mkdir -p "$work/$copy/src-$copy"
     # The tracked tree only: what a tag checkout holds.
-    git -C "$root" archive --format=tar HEAD core | tar -x -C "$work/$copy/src-$copy"
+    git -C "$root" archive --format=tar "${REPRO_REF:-HEAD}" core | tar -x -C "$work/$copy/src-$copy"
 done
 status=0
 for arch in "${arches[@]}"; do

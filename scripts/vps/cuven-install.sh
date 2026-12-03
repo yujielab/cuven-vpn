@@ -363,6 +363,13 @@ wait_for_relay() {
 RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT PLACEHOLDER-OWNER-RELEASE-KEY-NEXT)
 RELEASE_HEADER_RE='^# cuven-release v1 seq=([1-9][0-9]{0,8}) version=([A-Za-z0-9._+-]{1,64})$'
 
+# openssl_ed25519 succeeds when this host's OpenSSL can verify Ed25519 over raw
+# data (OpenSSL 3: pkeyutl -rawin). OpenSSL 1.1 cannot, and then no signed
+# release can be verified here.
+openssl_ed25519() {
+    command -v openssl >/dev/null && openssl pkeyutl -help 2>&1 | grep -q -- '-rawin'
+}
+
 # verify_release prints the sequence of SUMS ($1) when its first line is the
 # release header for VERSION ($3) and SIG ($2) verifies under a pinned key, and
 # fails otherwise. It needs OpenSSL 3 (Ed25519 with -rawin).
@@ -833,8 +840,10 @@ fetch_artifacts() {
 check_release_signature() {
     local base=$1 seq
     if download "$base/SHA256SUMS.sig" "$WORK/download/SHA256SUMS.sig" 2>/dev/null; then
+        openssl_ed25519 ||
+            die "release $VERSION is signed, and verifying it needs OpenSSL 3 (Ed25519 with -rawin); this host has $(openssl version 2>/dev/null || echo no OpenSSL). Nothing was installed"
         seq=$(verify_release "$WORK/download/SHA256SUMS" "$WORK/download/SHA256SUMS.sig" "$VERSION") ||
-            die "the signature of release $VERSION does not verify under the pinned release keys (or OpenSSL 3 is missing); nothing was installed"
+            die "the signature of release $VERSION does not verify under the pinned release keys; nothing was installed"
         ((seq >= S_RELEASE_SEQ)) ||
             die "release $VERSION has sequence $seq, below $S_RELEASE_SEQ installed before: a rollback; nothing was installed"
         RELEASE_SEQ=$seq
@@ -845,6 +854,18 @@ check_release_signature() {
     ((S_RELEASE_SEQ == 0)) ||
         die "release $VERSION is not signed, but this server installed a signed release before (sequence $S_RELEASE_SEQ); nothing was installed"
     warn "release $VERSION is not signed; it is checked against its SHA256SUMS only"
+}
+
+# record_release_seq raises release_seq in the existing settings right after the
+# new binaries are in place, so a later failure in this run cannot leave a
+# signed upgrade without its sequence (write_settings rewrites it again later).
+record_release_seq() {
+    ((RELEASE_SEQ > S_RELEASE_SEQ)) && [[ -f $SETTINGS ]] || return 0
+    if grep -q '^release_seq=' "$SETTINGS"; then
+        sed -i "s/^release_seq=.*/release_seq=$RELEASE_SEQ/" "$SETTINGS" || die "could not record release sequence $RELEASE_SEQ"
+    else
+        printf 'release_seq=%s\n' "$RELEASE_SEQ" >>"$SETTINGS" || die "could not record release sequence $RELEASE_SEQ"
+    fi
 }
 
 # install_relay_binary installs the relay next to its target and runs it
@@ -1708,6 +1729,7 @@ main() {
     fingerprint_advice
     install_relay_binary
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
+    record_release_seq
     create_user
     setup_directories
     MASQUERADE=$S_MASQUERADE

@@ -183,27 +183,37 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 
 - **What is signed.** A release's `SHA256SUMS`, whose first line is `# cuven-release v1 seq=N version=V`, signed with an
   offline Ed25519 key into `SHA256SUMS.sig` (64 raw bytes, base64). The header binds the file list to one version and a
-  sequence that only grows.
-- **What checks it.** `cuven-install.sh` downloads `SHA256SUMS.sig` with the release and verifies it under
-  `RELEASE_KEYS` (two pinned public keys: current and next, for rotation) with OpenSSL 3. It refuses a tampered binary,
-  `SHA256SUMS`, signature or header, and a sequence below the one the server last installed (`release_seq` in
-  `/etc/cuven/cuven.conf`). Once a server installed a signed release, an unsigned one is refused. `cuvenctl
-  verify-release DIR VERSION` checks a downloaded release by hand. A local `--binary`/`--cuvenctl` is the operator's own
-  and is not checked.
+  sequence that only grows. The installer itself (`cuven-install.sh`) is one of the signed files.
+- **What checks it.** The pinned public keys `RELEASE_KEYS` (current and next, for rotation) live in the shared block
+  of `cuven-install.sh` and `cuvenctl`. `cuven-install.sh` verifies a downloaded release's `SHA256SUMS.sig` with
+  OpenSSL 3 and refuses a tampered binary, `SHA256SUMS`, signature or header, a sequence below the server's
+  `release_seq` (recorded in `/etc/cuven/cuven.conf` as soon as the new binaries are in place), and an unsigned
+  release once a signed one was installed. A local `--binary`/`--cuvenctl` is the operator's own and is not checked.
+- **Upgrading safely.** Pinning protects an upgrade only if the code that checks it is the code already on the server.
+  `curl … | sudo bash` runs whatever installer the release now holds, with its own keys. The protected path is two
+  commands: download the new release's `cuven-install.sh`, `SHA256SUMS` and `SHA256SUMS.sig` into a directory, then
+  `sudo cuvenctl upgrade DIR vX.Y.Z`. The installed `cuvenctl` verifies the installer, the signature and the sequence
+  with the keys pinned on this server, and only then runs it; the installer then verifies its own downloads.
+  `cuvenctl verify-release DIR VERSION` checks a downloaded release by hand.
+- **First install.** Protected only if the user checks the installer out of band: publish the public keys and the
+  installer's SHA-256 outside the release account, and document the two-command install (download `cuven-install.sh`,
+  compare `sha256sum cuven-install.sh` with the published value, then `sudo bash cuven-install.sh …`).
+- **OpenSSL 3.** Verification needs `openssl pkeyutl -rawin` (OpenSSL 3: Debian 12, Ubuntu 22.04 and later). On
+  Debian 11 or Ubuntu 20.04 (OpenSSL 1.1) a signed release is refused with a message that says so, and once signatures
+  are required those hosts cannot install at all. That needs an owner decision (drop them, or accept it).
 - **Today (owner Q13 open).** Both pinned keys are placeholders that never verify, so every signed release is refused
-  (fail closed), and `RELEASE_SIGNED_REQUIRED=0` keeps unsigned releases installable with a warning. When the owner
-  creates the key: pin both public forms in the shared block of `cuven-install.sh` and `cuvenctl` (identical), set
-  `RELEASE_SIGNED_REQUIRED=1`, and from then on sign every release.
-- **Owner steps (offline computer).** `scripts/release/sign-release.sh keygen release-1.pem` (and `release-2.pem`, the
-  rotation key, kept apart); for each release, download its assets, then `sign-release.sh sign DIR vX.Y.Z SEQ
-  release-1.pem` and upload `SHA256SUMS` and `SHA256SUMS.sig`, replacing the workflow's unsigned `SHA256SUMS`. SEQ only
-  grows. The private keys never leave that computer and are never committed.
+  (fail closed), and `RELEASE_SIGNED_REQUIRED=0` keeps unsigned releases installable with a warning. Rule, enforced by
+  `test_release_signature`: pinning real keys and `RELEASE_SIGNED_REQUIRED=1` go in the same commit, so there is no
+  window in which a release can drop its signature.
+- **Owner steps (offline computer, in a checkout that has the release tag).** `scripts/release/sign-release.sh keygen
+  release-1.pem` (and `release-2.pem`, the rotation key, kept apart); for each release, download its assets into DIR,
+  then `sign-release.sh sign DIR vX.Y.Z SEQ release-1.pem`. Before signing it checks that DIR holds exactly what the
+  tag builds: the relay binaries against a reproducible build of the tag, `cuvenctl` and `cuven-install.sh` against the
+  tag's sources, and refuses anything else, so a release tampered with before the owner downloads it is never
+  signed. `release-1.pem.seq` records the highest sequence signed, and a sequence at or below it is refused. Upload
+  `SHA256SUMS` and `SHA256SUMS.sig`, replacing the workflow's unsigned `SHA256SUMS`. The private keys never leave that
+  computer; `.gitignore` excludes `*.pem`.
 - **Reproducibility.** `scripts/release/repro-relay.sh` builds the relay twice from source archives at different paths
-  with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares. The
-  release workflow builds with the same flags (`-buildvcs=false`). The app and xcframework are not covered: their
-  reproducibility is "not verified".
-- **Honest threat model.** Upgrades are protected by the keys pinned at first install. First install is protected
-  only if the user checks the installer out of band: publish the public keys and the installer's SHA-256 outside the
-  release account, and document the two-command install (download `cuven-install.sh`, compare `sha256sum
-  cuven-install.sh` with the published value, then `sudo bash cuven-install.sh …`). Not "audited", not "signed
-  builds" for the app.
+  with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares; the
+  release workflow builds with the same flags (`-buildvcs=false`), and a release-style build matched the reproducible
+  one in a local check. The app and xcframework are not covered: their reproducibility is "not verified".

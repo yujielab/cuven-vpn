@@ -330,9 +330,10 @@ test_release_signature() {
     sign=$here/../../release/sign-release.sh
     mkdir -p "$release"
     cp "$relay" "$release/cuven-wg-relay-linux-$arch"
-    cp "$vps/cuvenctl" "$release/cuvenctl"
     "$sign" keygen "$key" >/dev/null
     pub=$("$sign" public "$key")
+    # The release's cuvenctl pins the same test key, as a real release pins the owner's.
+    sed "s#^RELEASE_KEYS=(.*#RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT $pub)#" "$vps/cuvenctl" >"$release/cuvenctl"
     sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' \
         -e "s#^RELEASE_KEYS=(.*#RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT $pub)#" "$vps/cuven-install.sh" >"$installer"
     grep -qF "$pub" "$installer" || fail "the test key was not pinned"
@@ -340,7 +341,7 @@ test_release_signature() {
     local settings=$root/etc/cuven/cuven.conf
 
     # Signed with the pinned key: installed, sequence recorded.
-    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    "$sign" sign --unattested "$release" v9.8.7 5 "$key" >/dev/null 2>&1
     expect_status 0 bash "$installer" --yes --host 203.0.113.10
     expect_grep 'Release v9.8.7 is signed \(sequence 5\)' "$env/err"
     expect_grep '^release_seq=5$' "$settings"
@@ -358,22 +359,22 @@ test_release_signature() {
     expect_grep 'does not verify under the pinned release keys' "$env/err"
     cp "$relay" "$release/cuven-wg-relay-linux-$arch"
     # A tampered signature.
-    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    "$sign" sign --unattested "$release" v9.8.7 5 "$key" >/dev/null 2>&1
     local sig
     sig=$(<"$release/SHA256SUMS.sig")
     printf '%s\n' "${sig:0:10}$([[ ${sig:10:1} == A ]] && echo B || echo A)${sig:11}" >"$release/SHA256SUMS.sig"
     expect_status 1 bash "$installer" --yes
     expect_grep 'does not verify under the pinned release keys' "$env/err"
     # A header for another version.
-    "$sign" sign "$release" v9.9.9 6 "$key" >/dev/null
+    "$sign" sign --unattested "$release" v9.9.9 6 "$key" >/dev/null 2>&1
     expect_status 1 bash "$installer" --yes
     expect_grep 'does not verify' "$env/err"
     expect_eq "$(sha256sum <"$root/usr/local/bin/cuven-wg-relay")" "$before" "relay after refused releases"
     # A lower sequence is a rollback; the same sequence reinstalls.
-    "$sign" sign "$release" v9.8.6 4 "$key" >/dev/null
+    "$sign" sign --unattested "$release" v9.8.6 4 "$key" >/dev/null 2>&1
     expect_status 1 bash "$installer" --yes --version v9.8.6
     expect_grep 'sequence 4, below 5 installed before: a rollback' "$env/err"
-    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
+    "$sign" sign --unattested "$release" v9.8.7 5 "$key" >/dev/null 2>&1
     expect_status 0 bash "$installer" --yes
     # An unsigned release after a signed one.
     rm "$release/SHA256SUMS.sig"
@@ -382,17 +383,46 @@ test_release_signature() {
     expect_grep 'is not signed, but this server installed a signed release before \(sequence 5\)' "$env/err"
 
     # cuvenctl verify-release with the same pinned key.
-    "$sign" sign "$release" v9.8.7 5 "$key" >/dev/null
-    local ctl_test=$env/cuvenctl
-    sed "s#^RELEASE_KEYS=(.*#RELEASE_KEYS=($pub)#" "$vps/cuvenctl" >"$ctl_test"
-    expect_status 0 bash "$ctl_test" verify-release "$release" v9.8.7
+    "$sign" sign --unattested "$release" v9.8.7 5 "$key" >/dev/null 2>&1
+    expect_status 0 bash "$release/cuvenctl" verify-release "$release" v9.8.7
     expect_grep 'signed release v9.8.7, sequence 5: 2 file\(s\) verified' "$env/out"
     expect_status 1 bash "$vps/cuvenctl" verify-release "$release" v9.8.7
     expect_grep 'does not verify under the pinned release keys' "$env/err"
+    cp "$release/cuvenctl" "$env/cuvenctl.good"
     printf 'x' >>"$release/cuvenctl"
-    expect_status 1 bash "$ctl_test" verify-release "$release" v9.8.7
+    expect_status 1 bash "$env/cuvenctl.good" verify-release "$release" v9.8.7
     expect_grep 'cuvenctl does not match the signed SHA256SUMS' "$env/err"
-    cp "$vps/cuvenctl" "$release/cuvenctl"
+    cp "$env/cuvenctl.good" "$release/cuvenctl"
+
+    # cuvenctl upgrade: the installed cuvenctl verifies the release's installer and sequence before running it.
+    cp "$installer" "$release/cuven-install.sh"
+    "$sign" sign --unattested "$release" v9.8.7 6 "$key" >/dev/null 2>&1
+    : >"$STUB_LOG"
+    expect_status 0 ctl upgrade "$release" v9.8.7
+    expect_grep 'Release v9.8.7 verified \(sequence 6\); running its installer' "$env/err"
+    expect_grep '^release_seq=6$' "$settings"
+    expect_grep '^curl .*/v9.8.7/SHA256SUMS.sig$' "$STUB_LOG"
+    # A forged installer (its own keys) is never run.
+    printf '\ntouch "%s/forged-ran"\n' "$env" >>"$release/cuven-install.sh"
+    expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'cuven-install.sh does not match the signed SHA256SUMS' "$env/err"
+    [[ ! -e $env/forged-ran ]] || fail "a forged installer ran"
+    cp "$installer" "$release/cuven-install.sh"
+    # A lower sequence, or no signature, is refused.
+    "$sign" sign --unattested "$release" v9.8.7 5 "$key" >/dev/null 2>&1
+    expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'sequence 5, below 6 installed: a rollback' "$env/err"
+    rm "$release/SHA256SUMS.sig"
+    expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'has no SHA256SUMS and SHA256SUMS.sig' "$env/err"
+    rm "$release/cuven-install.sh"
+    "$sign" sign --unattested "$release" v9.8.7 6 "$key" >/dev/null 2>&1
+
+    # The shipped installer and cuvenctl either keep placeholder keys or require signatures: pinning the real keys
+    # and setting RELEASE_SIGNED_REQUIRED=1 go in the same commit.
+    if grep -qE '^RELEASE_KEYS=\(.*[A-Za-z0-9+/]{43}=' "$vps/cuven-install.sh"; then
+        grep -qx 'RELEASE_SIGNED_REQUIRED=1' "$vps/cuven-install.sh" || fail "real release keys are pinned but signatures are not required"
+    fi
 
     # A fresh server: the placeholders refuse every signed release (fail closed); an unsigned release still
     # installs with a warning while signatures are not required, and not once they are.

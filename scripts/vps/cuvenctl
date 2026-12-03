@@ -353,6 +353,13 @@ wait_for_relay() {
 RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT PLACEHOLDER-OWNER-RELEASE-KEY-NEXT)
 RELEASE_HEADER_RE='^# cuven-release v1 seq=([1-9][0-9]{0,8}) version=([A-Za-z0-9._+-]{1,64})$'
 
+# openssl_ed25519 succeeds when this host's OpenSSL can verify Ed25519 over raw
+# data (OpenSSL 3: pkeyutl -rawin). OpenSSL 1.1 cannot, and then no signed
+# release can be verified here.
+openssl_ed25519() {
+    command -v openssl >/dev/null && openssl pkeyutl -help 2>&1 | grep -q -- '-rawin'
+}
+
 # verify_release prints the sequence of SUMS ($1) when its first line is the
 # release header for VERSION ($3) and SIG ($2) verifies under a pinned key, and
 # fails otherwise. It needs OpenSSL 3 (Ed25519 with -rawin).
@@ -416,6 +423,11 @@ Single-device clients:
 
   list              list the codes, the clients and the devices
   status            show the services, the server settings and the counts
+  upgrade DIR VERSION
+                    upgrade to a release you downloaded into DIR (its
+                    cuven-install.sh, SHA256SUMS and SHA256SUMS.sig): runs the
+                    installer only after verifying it and its sequence with
+                    the release keys pinned on this server
   verify-release DIR VERSION
                     check a downloaded release before using it: DIR holds
                     SHA256SUMS, SHA256SUMS.sig and the assets; the signature
@@ -1024,12 +1036,14 @@ cmd_status() {
     fi
 }
 
-cmd_verify_release() {
-    (($# == 2)) || usage_error "verify-release takes DIR and VERSION"
+# check_release_dir verifies DIR's signed SHA256SUMS for VERSION and every asset
+# present in DIR, and sets RELEASE_DIR_SEQ and RELEASE_DIR_CHECKED.
+check_release_dir() {
     local dir=$1 version=$2 seq checked=0 hash name
     [[ -f $dir/SHA256SUMS && -f $dir/SHA256SUMS.sig ]] || die "$dir has no SHA256SUMS and SHA256SUMS.sig"
+    openssl_ed25519 || die "verifying a release needs OpenSSL 3 (Ed25519 with -rawin); this host has $(openssl version 2>/dev/null || echo none)"
     seq=$(verify_release "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" "$version") ||
-        die "the signature of $version does not verify under the pinned release keys (or OpenSSL 3 is missing)"
+        die "the signature of $version does not verify under the pinned release keys"
     while read -r hash name; do
         name=${name#\*}
         name=${name#./}
@@ -1039,7 +1053,33 @@ cmd_verify_release() {
         checked=$((checked + 1))
     done < <(grep -v '^#' "$dir/SHA256SUMS")
     ((checked > 0)) || die "none of the signed files is in $dir"
-    printf 'signed release %s, sequence %s: %s file(s) verified\n' "$version" "$seq" "$checked"
+    RELEASE_DIR_SEQ=$seq RELEASE_DIR_CHECKED=$checked
+}
+
+cmd_verify_release() {
+    (($# == 2)) || usage_error "verify-release takes DIR and VERSION"
+    check_release_dir "$1" "$2"
+    printf 'signed release %s, sequence %s: %s file(s) verified\n' "$2" "$RELEASE_DIR_SEQ" "$RELEASE_DIR_CHECKED"
+}
+
+# cmd_upgrade runs a new release's installer only after this cuvenctl, with the
+# keys pinned when the server was installed, has verified it: DIR holds the
+# release's cuven-install.sh, SHA256SUMS and SHA256SUMS.sig. Piping a fresh
+# installer into bash would let a forged release bring its own keys.
+cmd_upgrade() {
+    (($# == 2)) || usage_error "upgrade takes DIR and VERSION"
+    require_root upgrade
+    require_installed
+    local dir=$1 version=$2
+    [[ -f $dir/cuven-install.sh ]] || die "$dir has no cuven-install.sh"
+    grep -qE "^[0-9a-f]{64} [ *](\./)?cuven-install\.sh\$" "$dir/SHA256SUMS" 2>/dev/null ||
+        die "the release's SHA256SUMS does not list cuven-install.sh"
+    check_release_dir "$dir" "$version"
+    ((RELEASE_DIR_SEQ >= S_RELEASE_SEQ)) ||
+        die "release $version has sequence $RELEASE_DIR_SEQ, below $S_RELEASE_SEQ installed: a rollback"
+    grep -qxF "CUVEN_VERSION='$version'" "$dir/cuven-install.sh" || die "cuven-install.sh in $dir is not the $version installer"
+    log "Release $version verified (sequence $RELEASE_DIR_SEQ); running its installer"
+    exec bash "$dir/cuven-install.sh" --yes
 }
 
 # perf_cgroup_usec prints the CPU microseconds of a systemd unit or slice from
@@ -1329,6 +1369,7 @@ main() {
     status) cmd_status "$@" ;;
     perf) cmd_perf "$@" ;;
     verify-release) cmd_verify_release "$@" ;;
+    upgrade) cmd_upgrade "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     firewall-up | firewall-down)
         (($# == 0)) || usage_error "$command takes no arguments"
