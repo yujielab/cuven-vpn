@@ -163,6 +163,7 @@ type Conn struct {
 
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
+	bypass    ccBypass // Cuven: patch 15
 
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.SentPacketHandler
@@ -365,6 +366,19 @@ var newConnection = func(
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveServer)
 	}
+	// Cuven: patch 10, the ClientHello tap; patch 16, the server TLS driver.
+	info := &ClientInfo{RemoteAddr: conn.RemoteAddr(), AddrVerified: clientAddressValidated}
+	var tap func([]byte) (handshake.ServerChoice, error)
+	if hook := conf.ServerHelloTap; hook != nil {
+		tap = func(hello []byte) (handshake.ServerChoice, error) {
+			d, err := hook(info, hello)
+			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
+		}
+	}
+	var newDriver func() (handshake.ServerTLSDriver, error)
+	if factory := conf.ServerTLSDriver; factory != nil && tap == nil {
+		newDriver = func() (handshake.ServerTLSDriver, error) { return factory(info) }
+	}
 	cs := handshake.NewCryptoSetupServer(
 		clientDestConnID,
 		conn.LocalAddr(),
@@ -376,6 +390,8 @@ var newConnection = func(
 		s.qlogger,
 		logger,
 		s.version,
+		tap,
+		newDriver,
 	)
 	s.cryptoStreamHandler = cs
 	packer := newPacketPacker(srcConnID, s.connIDManager.Get, s.cryptoStreamManager, s.sentPacketHandler, s.retransmissionQueue, cs, s.framer, &s.receivedPacketHandler, s.datagramQueue, s.perspective, s.qlogger)
@@ -472,6 +488,11 @@ var newClientConnection = func(
 		s.logger,
 		s.config.CongestionControlBBR,
 	)
+	if resume := s.config.CarefulResume; resume != nil { // Cuven: patch 12
+		if cwnd, rtt, ok := resume(); ok {
+			s.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
+	}
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	params := &wire.TransportParameters{
 		InitialMaxStreamDataBidiRemote: protocol.ByteCount(s.config.InitialStreamReceiveWindow),
@@ -519,7 +540,8 @@ var newClientConnection = func(
 	packer.sizePolicy = s.config.PacketSizePolicy         // Cuven: patch 11
 	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
 	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
-	if s.config.InitialLayout != nil {
+	packer.initialPlan = s.config.InitialPlan             // Cuven: patch 9
+	if s.config.InitialLayout != nil || s.config.DisableClientHelloScrambling || s.config.InitialPlan != nil {
 		// Cuven: patch 9, the layout replaces upstream's ClientHello scrambling.
 		s.cryptoStreamManager.initialStream.scramble = false
 	}
@@ -580,6 +602,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
+	c.bypass.enabled = c.config.DatagramCCBypass // Cuven: patch 15
 	c.connState.Version = c.version
 }
 
@@ -848,6 +871,12 @@ type ConnectionStats struct {
 	// sender's) does not include. The peer's deliberately skipped packet
 	// numbers count too, a handful per connection. Cuven.
 	PacketsMissing uint64
+	// Cuven: patch 15. BypassPackets counts the packets sent outside the
+	// congestion window, BypassLost those of them declared lost, and
+	// BreakerTrips how often the circuit breaker turned the bypass off.
+	BypassPackets uint64
+	BypassLost    uint64
+	BreakerTrips  uint64
 }
 
 // ConnectionStats returns statistics about the connection.
@@ -868,6 +897,9 @@ func (c *Conn) ConnectionStats() ConnectionStats {
 		BytesLost:       uint64(c.connStats.BytesLost.Load()),
 		PacketsLost:     uint64(c.connStats.PacketsLost.Load()),
 		PacketsMissing:  uint64(max(0, c.connStats.PacketsMissing.Load())), // Cuven
+		BypassPackets:   c.bypass.packets.Load(),                           // Cuven: patch 15
+		BypassLost:      c.bypass.lost.Load(),
+		BreakerTrips:    c.bypass.trips.Load(),
 	}
 }
 
@@ -921,6 +953,11 @@ func (c *Conn) maybeResetTimer() {
 		deadline = t
 	}
 	if c.blocked == blockModeCongestionLimited {
+		// Cuven: patch 15, bypass packets wait for their pacing budget, not
+		// for the congestion window.
+		if c.bypass.enabled && !c.pacingDeadline.IsZero() && c.pacingDeadline.Before(deadline) {
+			deadline = c.pacingDeadline
+		}
 		c.timer.Reset(monotime.Until(deadline))
 		return
 	}
@@ -951,6 +988,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
+	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
 	// Cuven: publish the new send conn under connStateMutex. ConnectionState, LocalAddr and RemoteAddr read c.conn
@@ -1355,6 +1393,7 @@ func (c *Conn) handleShortHeaderPacket(
 	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
+	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
 	if !c.config.DisablePathMTUDiscovery && c.conn.capabilities().DF {
@@ -2611,6 +2650,12 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 			deadline = deadlineSendImmediately
 		}
 		c.pacingDeadline = deadline
+		if err := c.sendBypassPackets(now, true); err != nil { // Cuven: patch 15
+			return err
+		}
+		if c.sendQueue.WouldBlock() { // the bypass filled the send queue
+			return nil
+		}
 		// Allow sending of an ACK if we're pacing limit.
 		// This makes sure that a peer that is mostly receiving data (and thus has an inaccurate cwnd estimate)
 		// sends enough ACKs to allow its peer to utilize the bandwidth.
@@ -2620,6 +2665,12 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 		// There will only be a new ACK after receiving new packets.
 		// SendAck is only returned when we're congestion limited, so we don't need to set the pacing timer.
 		c.blocked = blockModeCongestionLimited
+		if err := c.sendBypassPackets(now, false); err != nil { // Cuven: patch 15
+			return err
+		}
+		if c.sendQueue.WouldBlock() { // the bypass filled the send queue
+			return nil
+		}
 		return c.maybeSendAckOnlyPacket(now)
 	case ackhandler.SendPTOInitial, ackhandler.SendPTOHandshake, ackhandler.SendPTOAppData:
 		if err := c.sendProbePacket(sendMode, now); err != nil {
@@ -2910,6 +2961,9 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 	}
 	if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && (len(p.StreamFrames) > 0 || ackhandler.HasAckElicitingFrames(p.Frames)) {
 		c.firstAckElicitingPacketAfterIdleSentTime = now
+	}
+	if carriesWaitingFrames(p) { // Cuven: patch 15
+		c.bypass.normalSentAt = now
 	}
 
 	largestAcked := protocol.InvalidPacketNumber
@@ -3217,7 +3271,9 @@ func (c *Conn) recordStreamPriorityUpdated(id protocol.StreamID, urgency int8, i
 // The payload of the datagram needs to fit into a single QUIC packet.
 // In addition, a datagram may be dropped before being sent out if the available packet size suddenly decreases.
 // If the payload is too large to be sent at the current time, a [DatagramTooLargeError] is returned.
-func (c *Conn) SendDatagram(p []byte) error {
+func (c *Conn) SendDatagram(p []byte) error { return c.sendDatagram(p, false) }
+
+func (c *Conn) sendDatagram(p []byte, bypass bool) error {
 	params := c.peerParams.Load()
 	if params.MaxDatagramFrameSize <= 0 {
 		return errors.New("datagram support disabled")
@@ -3236,7 +3292,14 @@ func (c *Conn) SendDatagram(p []byte) error {
 	}
 	f.Data = make([]byte, len(p))
 	copy(f.Data, p)
+	f.Bypass = bypass // Cuven: patch 15
 	return c.datagramQueue.Add(f)
+}
+
+// Cuven: SendDatagramBypass is SendDatagram for a datagram that may leave in a packet that skips the congestion
+// window (patch 15, see Config.DatagramCCBypass). Without DatagramCCBypass it is SendDatagram.
+func (c *Conn) SendDatagramBypass(p []byte) error {
+	return c.sendDatagram(p, c.config.DatagramCCBypass)
 }
 
 // ReceiveDatagram gets a message received in a QUIC datagram, as specified in RFC 9221.
@@ -3357,4 +3420,59 @@ func (c *Conn) NextConnection(ctx context.Context) (*Conn, error) {
 // connection ID length), and the size of the encryption tag.
 func estimateMaxPayloadSize(mtu protocol.ByteCount) protocol.ByteCount {
 	return mtu - 1 /* type byte */ - 20 /* maximum connection ID length */ - 16 /* tag size */
+}
+
+// Cuven: sendBypassPackets sends packets of bypass datagrams while the congestion window or the pacer blocks
+// everything else (patch 15): Not-ECT, paced by the bypass budget, while the circuit breaker allows. When the
+// budget runs out it sets the pacing deadline to when it will cover the next packet.
+//
+// While only the pacer limits (pacingLimited), stream and control frames and retransmissions waiting go first: the
+// bypass waits for them (agile's 3a).
+func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
+	if !c.bypass.enabled || !c.handshakeConfirmed {
+		return nil
+	}
+	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.rttStats.MinRTT(), c.rttStats.PTO(true), c.connStats.BytesAcked.Load())
+	// Waiting stream and control frames go first: when the pacer is the limit, the next slot is theirs; after a PTO
+	// without a packet of their own, the bypass pauses until one leaves.
+	if c.datagramQueue.PeekBypass() != nil && !c.bypass.newPath && c.bypass.active(now) && c.sentPacketHandler.FeedbackStopped(now) {
+		c.bypass.noFeedbackIv = true
+	}
+	if pending := c.packer.HasPendingFrames(); pending && (pacingLimited || c.bypass.starving(now, pending)) {
+		return nil
+	}
+	for c.bypass.active(now) && c.sentPacketHandler.CanSendBypass(now) {
+		size := c.maxPacketSize()
+		if ok, at := c.bypass.canSend(now, size); !ok {
+			if c.datagramQueue.PeekBypass() != nil {
+				if c.pacingDeadline.IsZero() || at.Before(c.pacingDeadline) {
+					c.pacingDeadline = at
+				}
+			}
+			return nil
+		}
+		buf := udp.GetPacketBuffer()
+		p, err := c.packer.AppendBypassPacket(buf, size, bypassFrameHandler{&c.bypass}, now, c.version)
+		if err != nil {
+			buf.Release()
+			if err == errNothingToPack {
+				return nil
+			}
+			return err
+		}
+		// Not-ECT where the socket does ECN at all.
+		ecn := protocol.ECNNon
+		if c.sentPacketHandler.ECNMode(true) == protocol.ECNUnsupported {
+			ecn = protocol.ECNUnsupported
+		}
+		c.logShortHeaderPacket(p, ecn, buf.Len())
+		c.registerPackedShortHeaderPacket(p, ecn, now)
+		c.bypass.sent(now, protocol.ByteCount(buf.Len()))
+		c.sendQueue.Send(buf, 0, ecn)
+		if c.sendQueue.WouldBlock() {
+			c.pacingDeadline = deadlineSendImmediately
+			return nil
+		}
+	}
+	return nil
 }

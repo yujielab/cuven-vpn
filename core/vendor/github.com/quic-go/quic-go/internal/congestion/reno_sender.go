@@ -1,6 +1,8 @@
 package congestion
 
 import (
+	"time"
+
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/utils"
@@ -67,9 +69,134 @@ type renoSender struct {
 
 	lastState qlog.CongestionState
 	qlogger   qlogwriter.Recorder
+
+	// Cuven: patch 12, careful resume (draft-ietf-tsvwg-careful-resume).
+	cr carefulResume
 }
 
 var _ SendAlgorithm = &renoSender{}
+
+// Cuven: CarefulResumer is a sender that can start from the congestion
+// window and RTT a previous connection on the same path measured (patch 12).
+type CarefulResumer interface {
+	SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration)
+	// CarefulResumeAcked reports the size of each acknowledged packet that
+	// counts in the bytes in flight, before OnPacketAcked: what was
+	// delivered after the jump is the retreat's PipeSize.
+	CarefulResumeAcked(number protocol.PacketNumber, bytes protocol.ByteCount)
+}
+
+// Cuven: carefulResume is patch 12's state. Phases: off; reconnaissance
+// (waiting for the first RTT sample after the handshake is confirmed);
+// unvalidated (jumped: a loss in the unvalidated flight retreats, an ACK
+// beyond it validates).
+type carefulResume struct {
+	phase  uint8
+	cwnd   protocol.ByteCount // the previous connection's window
+	rtt    time.Duration      // the previous connection's smoothed RTT
+	jumpPN protocol.PacketNumber
+	// The unvalidated flight is the packets after jumpPN up to endPN, the
+	// one that completes a jumped window's worth of data (sent counts it).
+	endPN protocol.PacketNumber
+	sent  protocol.ByteCount
+	pipe  protocol.ByteCount // PipeSize: the flight at the jump plus bytes acknowledged of packets sent after it
+}
+
+const (
+	crOff uint8 = iota
+	crReconnaissance
+	crUnvalidated
+)
+
+var _ CarefulResumer = &renoSender{}
+
+// SetCarefulResume arms careful resume with a previous connection's window
+// and RTT. It must be called before the first packet is acknowledged; values
+// that would not raise the window are ignored.
+func (c *renoSender) SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration) {
+	cwnd = min(cwnd, c.maxCongestionWindow())
+	if rtt <= 0 || cwnd/2 <= c.congestionWindow {
+		return
+	}
+	c.cr = carefulResume{phase: crReconnaissance, cwnd: cwnd, rtt: rtt}
+}
+
+// carefulResumeAcked runs before the window grows on an ACK.
+func (c *renoSender) carefulResumeAcked(acked protocol.PacketNumber, priorInFlight protocol.ByteCount) {
+	switch c.cr.phase {
+	case crReconnaissance:
+		srtt := c.rttStats.SmoothedRTT()
+		if srtt <= 0 {
+			return
+		}
+		// The path is "the same" only when the RTT is within a factor of two.
+		if srtt*2 < c.cr.rtt || srtt > 2*c.cr.rtt {
+			c.cr.phase = crOff
+			return
+		}
+		if jump := c.cr.cwnd / 2; jump > c.congestionWindow {
+			c.congestionWindow = jump
+			c.cr.jumpPN = c.largestSentPacketNumber
+			c.cr.endPN = protocol.InvalidPacketNumber
+			// PipeSize starts at the flight size on entry to the
+			// unvalidated phase and grows by what is acknowledged of
+			// packets sent after the jump (draft §3.3).
+			c.cr.sent, c.cr.pipe = 0, priorInFlight
+			c.cr.phase = crUnvalidated
+			return
+		}
+		c.cr.phase = crOff
+	case crUnvalidated:
+		if c.cr.endPN != protocol.InvalidPacketNumber && acked > c.cr.endPN {
+			c.cr.phase = crOff // the whole unvalidated flight arrived: validated
+		}
+	}
+}
+
+// CarefulResumeAcked counts the bytes acknowledged of packets sent after the
+// jump: the PipeSize a safe retreat falls back from.
+func (c *renoSender) CarefulResumeAcked(number protocol.PacketNumber, bytes protocol.ByteCount) {
+	if c.cr.phase == crUnvalidated && number > c.cr.jumpPN {
+		c.cr.pipe += bytes
+	}
+}
+
+// carefulResumeSent ends the unvalidated flight once a jumped window's worth
+// of data has been sent after the jump.
+func (c *renoSender) carefulResumeSent(pn protocol.PacketNumber, bytes protocol.ByteCount) {
+	if c.cr.phase != crUnvalidated || c.cr.endPN != protocol.InvalidPacketNumber || pn <= c.cr.jumpPN {
+		return
+	}
+	c.cr.sent += bytes
+	if c.cr.sent >= c.cr.cwnd/2 {
+		c.cr.endPN = pn
+	}
+}
+
+// carefulResumeLost reports whether a loss (or ECN CE) was a safe retreat,
+// which replaces the normal reaction: the window falls to
+// max(min(PipeSize, jump)/2, the minimum window), PipeSize being the flight
+// at the jump plus what was acknowledged of packets sent after it.
+func (c *renoSender) carefulResumeLost(lost protocol.PacketNumber) bool {
+	switch c.cr.phase {
+	case crReconnaissance:
+		c.cr.phase = crOff // a loss before the first sample: never jump
+	case crUnvalidated:
+		// Any loss before the jump is validated retreats to PipeSize/2
+		// (the flight at the jump plus what was delivered since), never
+		// above half the jumped window, below NewReno's own 0.7 cut.
+		if c.cr.endPN == protocol.InvalidPacketNumber || lost <= c.cr.endPN {
+			c.cr.phase = crOff
+			c.congestionWindow = max(min(c.cr.pipe, c.cr.cwnd/2)/2, c.minCongestionWindow())
+			c.slowStartThreshold = c.congestionWindow
+			c.largestSentAtLastCutback = c.largestSentPacketNumber
+			c.numAckedPackets = 0
+			c.undoState.Reset()
+			return true
+		}
+	}
+	return false
+}
 
 // NewRenoSender makes a new Reno sender
 func NewRenoSender(
@@ -140,6 +267,9 @@ func (c *renoSender) OnPacketSent(
 	}
 	c.largestSentPacketNumber = packetNumber
 	c.hybridSlowStart.OnPacketSent(packetNumber)
+	if c.cr.phase == crUnvalidated { // Cuven: patch 12
+		c.carefulResumeSent(packetNumber, bytes)
+	}
 }
 
 func (c *renoSender) CanSend(bytesInFlight protocol.ByteCount) bool {
@@ -169,6 +299,9 @@ func (c *renoSender) MaybeExitSlowStart() {
 
 func (c *renoSender) OnPacketAcked(ackedPacketNumber protocol.PacketNumber, priorInFlight protocol.ByteCount) {
 	c.largestAckedPacketNumber = max(ackedPacketNumber, c.largestAckedPacketNumber)
+	if c.cr.phase != crOff { // Cuven: patch 12
+		c.carefulResumeAcked(ackedPacketNumber, priorInFlight)
+	}
 	if c.inRecovery() {
 		return
 	}
@@ -179,6 +312,9 @@ func (c *renoSender) OnPacketAcked(ackedPacketNumber protocol.PacketNumber, prio
 }
 
 func (c *renoSender) OnCongestionEvent(packetNumber protocol.PacketNumber) {
+	if c.cr.phase != crOff && c.carefulResumeLost(packetNumber) { // Cuven: patch 12
+		return
+	}
 	// TCP NewReno (RFC6582) says that once a loss occurs, any losses in packets
 	// already sent should be treated as a single loss event, since it's expected.
 	if packetNumber <= c.largestSentAtLastCutback {

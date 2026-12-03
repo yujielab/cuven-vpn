@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -372,6 +373,8 @@ func itestStart(t *testing.T, relay cuventransport.RelayConfig, opts cuventransp
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	// CUVEN_H2LITE_RELAY=1 runs the relay's TCP port on h2lite's server (X3's interop oracle).
+	opts.H2liteRelay = opts.H2liteRelay || os.Getenv("CUVEN_H2LITE_RELAY") == "1"
 	go func() {
 		done <- cuventransport.ServeHTTPSRelay(ctx, relayUDP, listener, serverTLS, serverTLS, relay, opts)
 	}()

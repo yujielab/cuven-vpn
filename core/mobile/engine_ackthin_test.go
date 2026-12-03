@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"context"
 	"encoding/binary"
+	"io"
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
@@ -43,5 +45,22 @@ func TestACKThinningOffByDefault(t *testing.T) {
 	engine, _ := startSlotEngine(t, packetPolicy{}, &slotLog{})
 	if engine.current().ackthin != nil {
 		t.Fatal("a session thins ACKs by default")
+	}
+}
+
+// TestACKThinningSwitch: with the switch on, a session on a WireGuard carrier thins ACKs and an HY2 session does not.
+func TestACKThinningSwitch(t *testing.T) {
+	ackThinning.Store(true)
+	t.Cleanup(func() { ackThinning.Store(false) })
+	for carrier, want := range map[string]bool{carrierUDP: true, carrierHTTPS3: true, carrierHY2: false} {
+		engine, tun := NewEngine(), &loggingTunnel{queueTunnel: newQueueTunnel(), log: &slotLog{}}
+		open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
+		if err := engine.startCarrier(carrier, 1280, packetPolicy{}, open); err != nil {
+			t.Fatal(err)
+		}
+		if got := engine.current().ackthin != nil; got != want {
+			t.Errorf("%s: thinning %v, want %v", carrier, got, want)
+		}
+		engine.Stop()
 	}
 }

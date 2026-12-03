@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"os"
 	"testing"
 
 	utls "github.com/refraction-networking/utls"
@@ -73,5 +74,24 @@ func TestStoredLeafCaseResumes(t *testing.T) {
 	defer c.Close()
 	if !c.ConnectionState().DidResume {
 		t.Fatal("did not resume")
+	}
+}
+
+// TestFingerprintChromiumPersonaPassesItsCases runs the required loopback
+// cases with the capture-derived persona (uTLS engine).
+func TestFingerprintChromiumPersonaPassesItsCases(t *testing.T) {
+	data, err := os.ReadFile("../chrometls/persona/testdata/chromium-158-loopback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := loadFingerprint(map[string][]byte{fingerprintFile: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := fingerprintDefinition()
+	for _, c := range def.cases {
+		if r := def.run(payload, c); !r.Pass {
+			t.Fatalf("%s: %s", c.Name, r.Output)
+		}
 	}
 }

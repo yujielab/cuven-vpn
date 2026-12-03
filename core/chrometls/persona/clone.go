@@ -12,6 +12,10 @@ func (s *Spec) Clone() *Spec {
 	c.H2.Settings = slices.Clone(s.H2.Settings)
 	c.H2.PseudoHeaderOrder = slices.Clone(s.H2.PseudoHeaderOrder)
 	c.PacketSizes = slices.Clone(s.PacketSizes)
+	if s.Initial.Chaos != nil {
+		chaos := *s.Initial.Chaos
+		c.Initial.Chaos = &chaos
+	}
 	return &c
 }
 

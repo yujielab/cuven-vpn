@@ -133,6 +133,8 @@ type relayOptions struct {
 	acmeDirectorySet bool
 
 	generateCert bool
+	persona      personaOptions
+	mirage       mirageOptions
 	printPin     bool
 	force        bool
 	certIPs      stringList
@@ -243,6 +245,9 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
+	opts.persona.register(flags)
+	opts.mirage.register(flags)
+	opts.mirage.registerTwin(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
 		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
@@ -421,6 +426,12 @@ func run(ctx context.Context, opts relayOptions) error {
 	if err := checkACMEOptions(opts); err != nil {
 		return err
 	}
+	if err := opts.mirage.check(opts.tcpDecoy); err != nil {
+		return err
+	}
+	if err := opts.persona.check(opts.acmeDomain); err != nil {
+		return err
+	}
 
 	var quicTLS, tcpTLS *tls.Config
 	var certificates *acmeCertificates
@@ -487,7 +498,12 @@ func run(ctx context.Context, opts relayOptions) error {
 		BBRCongestionControl: opts.bbr,
 		// The app's speed test of the segment to this relay, for each key
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
-		SpeedTest: true,
+		SpeedTest:          true,
+		NoServerPersona:    opts.persona.off,
+		Mirage:             opts.mirage.mode,
+		FirstFlightPadding: opts.persona.firstFlightPadding,
+		H2liteRelay:        opts.persona.h2lite,
+		MirageReport:       opts.mirage.report,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
 	if opts.enrollKeyFile != "" {
@@ -547,6 +563,16 @@ func run(ctx context.Context, opts relayOptions) error {
 	// systemd may deliver reloads from now on.
 	reloader.started(set)
 	go reloader.serveHangups(ctx, hangups)
+	if https3.Twin, err = opts.mirage.twin(opts.acmeDomain, tcpTLS); err != nil {
+		return err
+	}
+	if https3.Twin != nil {
+		// Before the relay reports ready: an origin that is down or not the domain's ends the start here.
+		if err := https3.Twin.Check(); err != nil {
+			https3.Twin.Listener.Close()
+			return err
+		}
+	}
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }

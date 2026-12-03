@@ -42,9 +42,12 @@ func TestHandshakeSizePolicy(t *testing.T) {
 		if want := policy.sizes(); !slices.Equal(got, want) {
 			t.Fatalf("Handshake datagrams %v, want %v", got, want)
 		}
+		if len(got) > 0 && !slices.Contains(got, target) {
+			found = 0 // nothing was padded up to the target this time: try again
+		}
 	}
 	if found == 0 {
-		t.Fatal("no Handshake datagram")
+		t.Fatal("no Handshake datagram padded up to the target")
 	}
 	// Without the policy the client's Handshake-only datagrams stay small.
 	for attempt := 0; attempt < 5; attempt++ {
