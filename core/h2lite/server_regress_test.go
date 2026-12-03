@@ -3,8 +3,10 @@ package h2lite
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -274,21 +276,84 @@ func TestServerRegressOpenStreamClearsIdle(t *testing.T) {
 	}
 }
 
-// TestServerRegressHeaderListTooLarge: a header list past MaxHeaderListSize gets x/net's 431 and the connection
-// goes on, its HPACK table consistent (the next request reuses a field the oversized block added to the table).
+// headerLimitOutcome serves one connection with serve and reports, per request stream, its :status or the
+// connection's GOAWAY code, for the header-limit cases of TestServerRegressHeaderListTooLarge.
+func headerLimitOutcome(t *testing.T, serve func(net.Conn), blocks [][]byte) []string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			serve(c)
+		}
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte(ClientPreface))
+	fr := http2.NewFramer(c, c)
+	fr.WriteSettings()
+	for i, block := range blocks {
+		fr.WriteHeaders(http2.HeadersFrameParam{StreamID: uint32(2*i + 1), BlockFragment: block, EndHeaders: true, EndStream: true})
+	}
+	reader := NewFrameReader(c, 1<<20)
+	decoder := NewDecoder(4096, 1<<20)
+	outcome := make([]string, len(blocks))
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for answered := 0; answered < len(blocks); {
+		f, err := reader.ReadFrame()
+		if err != nil {
+			t.Fatalf("no answer: %v (so far %q)", err, outcome)
+		}
+		switch f.Type {
+		case FrameGoAway:
+			for i := range outcome {
+				if outcome[i] == "" {
+					outcome[i] = fmt.Sprintf("GOAWAY %d", uint32(f.ErrCode()))
+				}
+			}
+			return outcome
+		case FrameHeaders:
+			decoder.Decode(f.Payload, func(h HeaderField) error {
+				if h.Name == ":status" && f.StreamID%2 == 1 && int(f.StreamID/2) < len(outcome) && outcome[f.StreamID/2] == "" {
+					outcome[f.StreamID/2] = h.Value
+					answered++
+				}
+				return nil
+			})
+		}
+	}
+	return outcome
+}
+
+// TestServerRegressHeaderListTooLarge is differential against x/net's server with the relay's limit (MaxHeaderBytes
+// 16384, which announces 16704, as h2liteRelayConfig): many fields past the limit together get 431 and the
+// connection goes on, its HPACK table consistent (the next request reuses a field the oversized block indexed); one
+// header string longer than the limit is a connection error (GOAWAY COMPRESSION_ERROR).
 func TestServerRegressHeaderListTooLarge(t *testing.T) {
-	cfg := relaySettings
-	cfg.MaxHeaderListSize = 16704
-	c, _ := rawServe(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Small") != "indexed" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusTeapot)
-	}))
-	c.Write([]byte(ClientPreface))
-	fr := http2.NewFramer(c, c)
-	fr.WriteSettings()
+	})
+	servers := map[string]func(net.Conn){
+		"h2lite": func(c net.Conn) {
+			cfg := relaySettings
+			cfg.MaxHeaderListSize = 16704
+			ServeConn(c, cfg, handler)
+		},
+		"x/net": func(c net.Conn) {
+			(&http2.Server{}).ServeConn(c, &http2.ServeConnOpts{Handler: handler, BaseConfig: &http.Server{MaxHeaderBytes: 16384}})
+		},
+	}
 	var buf bytes.Buffer
 	enc := hpack.NewEncoder(&buf)
 	block := func(fields ...hpack.HeaderField) []byte {
@@ -299,32 +364,32 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 		}
 		return bytes.Clone(buf.Bytes())
 	}
-	// X-Small after the limit is crossed: decoded (and indexed) but not emitted.
-	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, EndHeaders: true, EndStream: true,
-		BlockFragment: block(hpack.HeaderField{Name: "x-big", Value: strings.Repeat("a", 17000)},
-			hpack.HeaderField{Name: "x-small", Value: "indexed"})})
-	// Indexed from the table the first block filled.
-	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 3, EndHeaders: true, EndStream: true,
-		BlockFragment: block(hpack.HeaderField{Name: "x-small", Value: "indexed"})})
-	reader := NewFrameReader(c, 1<<20)
-	decoder := NewDecoder(4096, 1<<20)
-	statuses := map[uint32]string{}
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	for len(statuses) < 2 {
-		f, err := reader.ReadFrame()
-		if err != nil {
-			t.Fatalf("connection ended: %v (statuses %v)", err, statuses)
+	many := func() [][]byte {
+		var fields []hpack.HeaderField
+		for i := range 20 {
+			fields = append(fields, hpack.HeaderField{Name: fmt.Sprintf("x-f%d", i), Value: strings.Repeat("a", 1000)})
 		}
-		if f.Type == FrameHeaders {
-			decoder.Decode(f.Payload, func(h HeaderField) error {
-				if h.Name == ":status" {
-					statuses[f.StreamID] = h.Value
-				}
-				return nil
-			})
-		}
+		// X-Small after the limit is crossed: decoded (and indexed) but not emitted; the second request indexes it.
+		fields = append(fields, hpack.HeaderField{Name: "x-small", Value: "indexed"})
+		return [][]byte{block(fields...), block(hpack.HeaderField{Name: "x-small", Value: "indexed"})}
 	}
-	if statuses[1] != "431" || statuses[3] != "418" {
-		t.Fatalf("statuses %v, want 431 then 418", statuses)
+	long := func() [][]byte {
+		return [][]byte{block(hpack.HeaderField{Name: "x-big", Value: strings.Repeat("a", 17000)})}
+	}
+	for name, c := range map[string]struct {
+		blocks func() [][]byte
+		want   []string
+	}{
+		"many fields":  {many, []string{"431", "418"}},
+		"one long one": {long, []string{"GOAWAY 9"}},
+	} {
+		got := map[string][]string{}
+		for server, serve := range servers {
+			enc = hpack.NewEncoder(&buf) // a fresh table per connection
+			got[server] = headerLimitOutcome(t, serve, c.blocks())
+		}
+		if !slices.Equal(got["h2lite"], c.want) || !slices.Equal(got["x/net"], c.want) {
+			t.Errorf("%s: h2lite %q, x/net %q, want %q", name, got["h2lite"], got["x/net"], c.want)
+		}
 	}
 }

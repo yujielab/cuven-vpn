@@ -58,7 +58,7 @@ func TestHuffmanRejects(t *testing.T) {
 			t.Errorf("%s: the reference accepts it, so the test input is wrong", name)
 		}
 	}
-	if _, err := appendHuffmanDecode(nil, appendHuffman(nil, "abcdef"), 3); !errors.Is(err, errHeaderListTooLarge) {
+	if _, err := appendHuffmanDecode(nil, appendHuffman(nil, "abcdef"), 3); !errors.Is(err, errStringTooLong) {
 		t.Errorf("limit: %v", err)
 	}
 }
@@ -172,8 +172,16 @@ func unhex(c byte) byte {
 func TestHPACKDecoderLimits(t *testing.T) {
 	enc := NewEncoder(4096)
 	block := enc.AppendBlock(nil, []HeaderField{{Name: "x", Value: string(make([]byte, 5000))}})
-	if err := NewDecoder(4096, 4096).Decode(block, func(HeaderField) error { return nil }); !errors.Is(err, errHeaderListTooLarge) {
-		t.Errorf("oversized list: %v", err)
+	// One string past the limit: a connection error, as x/net's SetMaxStringLength.
+	if err := NewDecoder(4096, 4096).Decode(block, func(HeaderField) error { return nil }); !errors.Is(err, errStringTooLong) ||
+		!errors.Is(err, errHPACK) {
+		t.Errorf("oversized string: %v", err)
+	}
+	// Fields within the limit one by one but past it together: decoded to the end, errHeaderListTooLarge.
+	block = enc.AppendBlock(nil, []HeaderField{{Name: "a", Value: string(make([]byte, 3000))}, {Name: "b", Value: string(make([]byte, 3000))}})
+	emitted := 0
+	if err := NewDecoder(4096, 4096).Decode(block, func(HeaderField) error { emitted++; return nil }); !errors.Is(err, errHeaderListTooLarge) || emitted != 1 {
+		t.Errorf("oversized list: %v after %d fields", err, emitted)
 	}
 	for name, block := range map[string][]byte{
 		"index 0":                 {0x80},

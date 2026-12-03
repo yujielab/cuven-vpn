@@ -938,7 +938,9 @@ func (cc *ClientConn) handleHeaders(id uint32, block []byte, end bool) error {
 	if err != nil {
 		cc.mu.Unlock()
 		if errors.Is(err, errHeaderListTooLarge) {
-			// The table is no longer in step with the server's: a connection error.
+			// The block was decoded to its end, so the table is still in step with the server's; the response
+			// cannot be delivered, and a client of only Cuven relays ends the connection rather than keep a
+			// stream-level path for it (x/net's client fails only that request).
 			return ConnError{Code: ErrCodeCompression, Reason: "response header list too large"}
 		}
 		return ConnError{Code: ErrCodeCompression, Reason: err.Error()}

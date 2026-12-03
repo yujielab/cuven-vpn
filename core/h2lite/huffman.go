@@ -115,7 +115,7 @@ func appendHuffmanDecode(dst, src []byte, limit int) ([]byte, error) {
 					return dst, errHuffman
 				}
 				if len(dst) >= limit {
-					return dst, errHeaderListTooLarge
+					return dst, errStringTooLong
 				}
 				dst = append(dst, byte(symbol))
 				code, l, ones = 0, 0, true

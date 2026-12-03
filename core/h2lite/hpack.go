@@ -212,6 +212,9 @@ func (e *Encoder) appendField(dst []byte, f HeaderField) []byte {
 
 var (
 	errHPACK              = errors.New("h2lite: HPACK decoding error")
+	// errStringTooLong is a single header string longer than the list limit: a connection error, as x/net's
+	// SetMaxStringLength makes it (its server answers GOAWAY COMPRESSION_ERROR).
+	errStringTooLong = fmt.Errorf("%w: a header string longer than the header list limit", errHPACK)
 	errHeaderListTooLarge = errors.New("h2lite: header list too large")
 )
 
@@ -259,7 +262,7 @@ func readInt(p []byte, n uint) (uint64, []byte, error) {
 
 func (d *Decoder) readString(p []byte, limit int) (string, []byte, error) {
 	if limit < 0 {
-		return "", p, errHeaderListTooLarge
+		return "", p, errStringTooLong
 	}
 	if len(p) == 0 {
 		return "", p, errHPACK
@@ -276,7 +279,7 @@ func (d *Decoder) readString(p []byte, limit int) (string, []byte, error) {
 	p = p[n:]
 	if !huffman {
 		if len(raw) > limit {
-			return "", p, errHeaderListTooLarge
+			return "", p, errStringTooLong
 		}
 		return string(raw), p, nil
 	}
@@ -300,9 +303,10 @@ func (d *Decoder) field(index uint64) (HeaderField, error) {
 }
 
 // Decode decodes one complete header block and calls emit for each field. Errors are connection errors
-// (COMPRESSION_ERROR), except errHeaderListTooLarge: once the list passes MaxListSize, Decode emits no more fields
-// but decodes the rest of the block, so the dynamic table stays consistent and the connection can go on (a server
-// answers that request with 431, as x/net does). The caller bounds the block's size.
+// (COMPRESSION_ERROR), a single string longer than MaxListSize included, except errHeaderListTooLarge: once the
+// fields together pass MaxListSize, Decode emits no more of them but decodes the rest of the block, so the dynamic
+// table stays consistent and the connection can go on (a server answers that request with 431, as x/net does). The
+// caller bounds the block's size.
 func (d *Decoder) Decode(block []byte, emit func(HeaderField) error) error {
 	var listSize uint32
 	over := false
@@ -345,9 +349,10 @@ func (d *Decoder) Decode(block []byte, emit func(HeaderField) error) error {
 			if index, p, err = readInt(p, prefix); err != nil {
 				return err
 			}
-			// Strings are decoded whole even past the list limit (the table must stay consistent); none can be longer
-			// than 8/5 of the block (Huffman's shortest code is 5 bits), which the caller bounds.
-			room := 2*len(block) + 16
+			// A single string may be as long as the whole list limit, as in x/net (SetMaxStringLength); a longer one
+			// is a connection error. Past the cumulative limit strings are still decoded whole (the table must stay
+			// consistent), each within that bound.
+			room := int(d.MaxListSize)
 			if index == 0 {
 				if f.Name, p, err = d.readString(p, room); err != nil {
 					return err

@@ -155,13 +155,15 @@ type rotationState struct {
 	// carrier is the connection the deadline belongs to; a new current connection starts a new lifetime.
 	carrier *activeCarrier
 	timer   *time.Timer
-	// failures counts the failed connects since the last rotation.
+	// failures counts the failed connects since the last rotation; armed is the timer's last duration.
 	failures int
+	armed    time.Duration
 }
 
 func newRotationState() rotationState { return rotationState{on: carrierRotation.Load()} }
 
 func (r *rotationState) arm(d time.Duration) {
+	r.armed = d
 	if r.timer == nil {
 		r.timer = time.NewTimer(d)
 		return

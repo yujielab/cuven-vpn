@@ -68,13 +68,7 @@ func TestRotateKeepsTheTunnel(t *testing.T) {
 			if after == before || after.conn.kind() != carrier {
 				t.Fatalf("rotation installed %v (same: %v)", after.conn.kind(), after == before)
 			}
-			link := perfConnect(t, env)
-			// A TCP rotation can cost the inner flow a retransmission timeout (the oracle's finding), and under a
-			// loaded test run its first second may carry nothing: measure past it.
-			r := perfRunBulk(t, link, perfBulk{warm: 2 * time.Second, measure: 2 * time.Second})
-			if r["goodput_mbit"].(float64) <= 0 {
-				t.Fatal("no traffic after a rotation")
-			}
+			perfAlive(t, perfConnect(t, env))
 		})
 	}
 }
@@ -211,9 +205,10 @@ func TestRotationThroughTheArbiter(t *testing.T) {
 	cancel()
 	m.rotationDue(cancelled, s)
 	m.rotationDue(cancelled, s)
-	if m.current.Load() != before || rotations(s) != 0 || s.rot.failures != 2 {
-		t.Fatalf("failed rotations: %d failures recorded", s.rot.failures)
+	if m.current.Load() != before || rotations(s) != 0 || s.rot.failures != 2 || s.rot.armed != rotationBackoff(2) {
+		t.Fatalf("failed rotations: %d failures recorded, next try in %v", s.rot.failures, s.rot.armed)
 	}
+	failed := s // its admitted rotation, at the end, resets the failures
 
 	// No usable path (offline, every connection looks idle): waits, nothing dialled.
 	s = setup()
@@ -241,9 +236,30 @@ func TestRotationThroughTheArbiter(t *testing.T) {
 	if s.rot.carrier != after || !s.rot.deadline.After(time.Now().Add(rotationMin-time.Second)) {
 		t.Fatal("no new lifetime for the new connection")
 	}
-	link := perfConnect(t, env)
-	if r := perfRunBulk(t, link, perfBulk{warm: time.Second, measure: time.Second}); r["goodput_mbit"].(float64) <= 0 {
-		t.Fatal("no traffic after the rotation")
+	perfAlive(t, perfConnect(t, env))
+
+	// The supervisor whose connects failed rotates once a connect succeeds, and its failures reset.
+	failed.rot.carrier = m.current.Load()
+	m.changedAt.Store(time.Now().Add(-2 * m.health.switchDwell).UnixNano())
+	m.rotationDue(t.Context(), failed)
+	if failed.rot.failures != 0 || rotations(failed) != 1 {
+		t.Fatalf("after a rotation: %d failures, %d rotations", failed.rot.failures, rotations(failed))
+	}
+}
+
+// perfAlive waits up to 10 s for the tunnel to carry bulk data: a liveness check that does not depend on a fixed
+// window (a TCP rotation may cost the inner flow a retransmission timeout, and -race slows everything).
+func perfAlive(t *testing.T, link *perfLink) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r := perfRunBulk(t, link, perfBulk{measure: 500 * time.Millisecond})
+		if r["goodput_mbit"].(float64) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no traffic within 10 s")
+		}
 	}
 }
 
