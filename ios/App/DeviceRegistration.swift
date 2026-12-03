@@ -163,15 +163,6 @@ enum DeviceIdentityStore {
     }
 }
 
-enum DeviceRegistrationPhase: Equatable {
-    case registering(codeName: String?)
-    case registered(device: String, unchanged: Bool)
-    case failed(message: String)
-    case cancelled
-
-    var isRunning: Bool { if case .registering = self { true } else { false } }
-}
-
 enum DeviceRegistrationError: LocalizedError, Equatable {
     /// A wire or client code of SPEC5 §5.3.
     case server(code: String)

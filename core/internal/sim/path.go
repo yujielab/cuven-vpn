@@ -29,11 +29,14 @@
 //
 // # Calibration (F8), status
 //
-// Not met. Against the real-time harness's windows (core/pathclass/testdata), the Sim's policers lose about 60 % as
-// much as the real tunnel (udp-policed-2mbit 4.3 % against 7 %, policed-10mbit-64k 0.8 % against 1.2 %) even with the
-// real packet sizes, gVisor's inner Reno and delayed ACKs; the client also sends about twice as many packets
-// upstream. The remaining differences are the real stack (WireGuard, the CONNECT-UDP carrier, gVisor's ACKs), so the
-// path lab tunes on real-time windows and uses the Sim for coverage only.
+// Not met in full. Run Run (the raw quic-go cells) and the Sim's policers lose about 60 % as much as the real tunnel.
+// RunStack (the real client, relay and WireGuard server in the bubble, TestStackCalibration) closes most of that gap
+// against the real-time harness's windows (core/pathclass/testdata): mean downstream loss on policed-10mbit-64k
+// 1.36 % against 1.16–1.29 %, udp-policed-2mbit 6.2 % against 6.6–8.9 %, lossy-1pct 0.91 % against 0.92–1.06 %.
+// Still apart: the goodput behind the 2 Mbit/s policer (2.0 against 1.4 Mbit/s), the bloated line's RTT (90 against
+// 180–300 ms: the TCP model fills the queue more slowly than gVisor's TCP) and the client's upstream packet count
+// (0.8–0.9 against 0.35–0.5 per downstream packet: gVisor acknowledges less often). DESIGN12's gate (goodput within
+// 5 %, RTT and loss within 10 %, the same carrier decision in 90 % of runs, 24 cells) is not claimed.
 package sim
 
 import (

@@ -16,12 +16,37 @@ import (
 	"sort"
 
 	"github.com/yujielab/cuven-vpn/core/pathclass"
+	"github.com/yujielab/cuven-vpn/core/tinynn"
 )
 
 func main() {
 	maxFalse := flag.Float64("max-false", 0.005, "the largest false-suspect rate on clean windows TR1 may have")
-	source := flag.String("source", "", "use only records from this source (sim or realtime)")
+	source := flag.String("source", "", "use only records from this source (sim, sim-stack or realtime)")
+	eval := flag.String("eval", "", "held-out records: score R1, the shipped TR1 and the baseline trained on the inputs")
+	classifier := flag.String("classifier", "", "train the U3 classifier on the inputs, write its CVNN1 file here and score it on -eval")
 	flag.Parse()
+	if *classifier != "" {
+		_, data, err := trainClassifier(readAll(flag.Args(), *source), *maxFalse)
+		if err != nil {
+			fail(err)
+		}
+		c, err := pathclass.LoadClassifier(data)
+		if err != nil {
+			fail(fmt.Errorf("the exported classifier does not load: %w", err))
+		}
+		if err := os.WriteFile(*classifier, data, 0o644); err != nil {
+			fail(err)
+		}
+		fmt.Printf("classifier: %d bytes, digest %x\n", len(data), tinynn.Digest(data))
+		if *eval != "" {
+			evaluateClassifier(c, readAll([]string{*eval}, ""))
+		}
+		return
+	}
+	if *eval != "" {
+		evaluate(readAll(flag.Args(), *source), readAll([]string{*eval}, ""))
+		return
+	}
 	var windows []pathclass.Labelled
 	for _, name := range flag.Args() {
 		f, err := os.Open(name)
@@ -65,6 +90,45 @@ func main() {
 	for _, name := range names {
 		fmt.Printf("  %-20s R1 %-6v TR1 %v\n", name, pathclass.Detection(pathclass.R1, cells[name]), pathclass.Detection(tuned.Rule, cells[name]))
 	}
+}
+
+// readAll reads labelled windows from files, keeping only source's records when source is set.
+func readAll(names []string, source string) []pathclass.Labelled {
+	var windows []pathclass.Labelled
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			fail(err)
+		}
+		records, err := pathclass.ReadRecords(f)
+		_ = f.Close()
+		if err != nil {
+			fail(fmt.Errorf("%s: %w", name, err))
+		}
+		for _, r := range records {
+			if source == "" || r.Source == source {
+				windows = append(windows, r.Labelled())
+			}
+		}
+	}
+	if len(windows) == 0 {
+		fail(fmt.Errorf("no windows in %v", names))
+	}
+	return windows
+}
+
+// evaluate scores R1, the shipped TR1 and the baseline classifier trained on train, all on held-out windows.
+func evaluate(train, heldOut []pathclass.Labelled) {
+	model := pathclass.TrainLinear(train, 3, 3000)
+	guarded := pathclass.Guarded{Rule: pathclass.R1, Model: model, BandLow: 0.01}
+	line := func(name string, s pathclass.Score) {
+		fmt.Printf("%-12s miss %.3f (%d/%d policed), false suspect %.4f (%d/%d clean), queue moved %d/%d, lossy marked %d/%d\n",
+			name, s.MissRate(), s.Missed, s.Policed, s.FalseSuspectRate(), s.FalseSuspect, s.Benign, s.QueueLoss, s.Queue, s.LossyLoss, s.Lossy)
+	}
+	fmt.Printf("held out: %d windows; trained on %d\n", len(heldOut), len(train))
+	line("R1", pathclass.Evaluate(pathclass.R1, heldOut))
+	line("TR1", pathclass.Evaluate(pathclass.TR1, heldOut))
+	line("R1+baseline", pathclass.EvaluateGuarded(guarded, heldOut))
 }
 
 func fail(err error) {

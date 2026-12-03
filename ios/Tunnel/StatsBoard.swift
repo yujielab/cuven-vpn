@@ -1,4 +1,7 @@
 import CuvenCore
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 
 /// What `cuven.stats.v1` reads from a tunnel session, as plain values plus the running engine.
@@ -20,7 +23,8 @@ struct StatsSource {
     let alwaysOn: Bool
     let routing: TunnelRoutingPolicy
     let blockLAN: Bool
-    let dnsOverHTTPS: Bool
+    /// The DNS the session installed, or before the first install the one it will install.
+    let dnsPath: TunnelDNSPath
     let ipv4Tunneled: Bool
     let ipv6Tunneled: Bool
     /// The physical path is constrained (Low Data Mode).
@@ -43,7 +47,7 @@ struct StatsSource {
             systemServices: routing.includeSystemServices,
             blockLAN: blockLAN,
             strictInbound: strict && transport == .cuvenWG,
-            dnsOverHTTPS: dnsOverHTTPS,
+            dnsPath: dnsPath,
             requirePostQuantum: requirePostQuantum,
             ipv4Tunneled: ipv4Tunneled,
             ipv6Tunneled: ipv6Tunneled,
@@ -52,15 +56,55 @@ struct StatsSource {
         )
     }
 
-    /// The reply to `cuven.stats.v1` and the live carrier, from one read of the engine.
+    /// The reply to `cuven.stats.v1` and the live carrier, from one read of the engine and one of
+    /// the process's memory.
     func read() -> (reply: Data, carrier: String?) {
         let live = engine?.stats()
         let relayCover = engine?.relayCoverLevel()
-        let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live)
+        let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
+                                           memory: ExtensionMemory.sample())
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }
         return (data, live?.carrier)
+    }
+}
+
+/// The extension's memory for 诊断 › 扩展资源 (ROADMAP16 §1.7): one `task_info` call and one read of
+/// the Go runtime's figure, made only when a reply is (once a second while 监控 is open, by message or
+/// through the mailbox). No timer, no wake-up, nothing kept.
+enum ExtensionMemory {
+    static func sample() -> TunnelStatsSnapshot.Memory? {
+        TunnelStatsSnapshot.Memory.make(task: taskVMInfo(), goHeapLive: MobileReadMemory()?.goHeapLive)
+    }
+
+    /// `task_info(TASK_VM_INFO)` of this process; nil when the call fails.
+    static func taskVMInfo() -> TaskVMReading? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { words in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), words, &count)
+            }
+        }
+        guard status == KERN_SUCCESS else { return nil }
+        return TaskVMReading(
+            filledWords: UInt32(count),
+            footprint: .init(value: Int64(clamping: info.phys_footprint), end: footprintEnd),
+            peak: .init(value: Int64(clamping: info.ledger_phys_footprint_peak), end: peakEnd),
+            available: .init(value: Int64(clamping: info.limit_bytes_remaining), end: availableEnd)
+        )
+    }
+
+    // Where each field ends, in the 32-bit words `task_info` counts (the SDK's TASK_VM_INFO_REVn_COUNT
+    // macros, which Swift does not import).
+    private static let footprintEnd = end(of: \task_vm_info_data_t.phys_footprint)
+    private static let peakEnd = end(of: \task_vm_info_data_t.ledger_phys_footprint_peak)
+    private static let availableEnd = end(of: \task_vm_info_data_t.limit_bytes_remaining)
+
+    private static func end<Field>(of field: KeyPath<task_vm_info_data_t, Field>) -> UInt32 {
+        guard let offset = MemoryLayout<task_vm_info_data_t>.offset(of: field) else { return .max }
+        return UInt32((offset + MemoryLayout<Field>.size) / MemoryLayout<natural_t>.size)
     }
 }
 

@@ -15,6 +15,9 @@ import Observation
 ///   next connection.
 /// - Nothing here is persisted: the time of the last check and the decisions of 「暂不」 live in
 ///   memory. The history is the core's (ids, versions and times, in the module directory).
+/// - After every core call that may write the module directory (opening it, accepting an index,
+///   staging, activating, rolling back), the directory and its files are sealed again: complete data protection and no
+///   backup (DESIGN13 H9). The core replaces files atomically, and a replaced file is a new file.
 @MainActor
 @Observable
 final class ModuleUpdater {
@@ -91,6 +94,7 @@ final class ModuleUpdater {
     @ObservationIgnored private let transport: ModuleTransport
     @ObservationIgnored private let delivery: ModuleExtensionDelivery
     @ObservationIgnored private let directory: @Sendable () throws -> URL
+    @ObservationIgnored private let seal: @Sendable (URL) -> Void
     @ObservationIgnored private let now: () -> Date
     /// The index bytes the core accepted last, for the package paths.
     @ObservationIgnored private var verifiedIndex: Data?
@@ -102,12 +106,16 @@ final class ModuleUpdater {
     @ObservationIgnored private var lastDelivery: Task<ModuleDeliveryResult, Never>?
     @ObservationIgnored private var appliedSerial = 0
 
+    /// - Parameter seal: protects the module directory after a write (`StorageProtection.seal`).
     init(core: ModuleCore, transport: ModuleTransport, delivery: ModuleExtensionDelivery,
-         directory: @escaping @Sendable () throws -> URL, now: @escaping () -> Date = Date.init) {
+         directory: @escaping @Sendable () throws -> URL,
+         seal: @escaping @Sendable (URL) -> Void = { StorageProtection.seal($0) },
+         now: @escaping () -> Date = Date.init) {
         self.core = core
         self.transport = transport
         self.delivery = delivery
         self.directory = directory
+        self.seal = seal
         self.now = now
         source = ModuleSource(core.sourceDefault())
     }
@@ -141,9 +149,11 @@ final class ModuleUpdater {
     private func openRegistry() async {
         let core = core
         let directory = directory
+        let seal = seal
         let problem: String? = await Task.detached {
             do {
                 let url = try directory()
+                defer { seal(url) }
                 try core.initialize(directory: url.path)
                 return nil
             } catch {
@@ -195,6 +205,8 @@ final class ModuleUpdater {
             let result: Result<String, Error> = await Task.detached {
                 Result { try core.checkIndex(indexData, signature: signatureData) }
             }.value
+            // An accepted index and its signature are stored in the module directory.
+            await sealDirectory()
             lastChecked = now()
             switch result {
             case .success(let json):
@@ -260,6 +272,7 @@ final class ModuleUpdater {
                 return error
             }
         }.value
+        await sealDirectory()
         if let staged {
             activities[id] = nil
             failures[id] = staged.localizedDescription
@@ -310,6 +323,7 @@ final class ModuleUpdater {
                 return error
             }
         }.value
+        await sealDirectory()
         activities[id] = nil
         if let result {
             failures[id] = result.localizedDescription
@@ -359,6 +373,7 @@ final class ModuleUpdater {
                 return error
             }
         }.value
+        await sealDirectory()
         activities[id] = nil
         if let result {
             failures[id] = result.localizedDescription
@@ -406,6 +421,16 @@ final class ModuleUpdater {
     }
 
     // MARK: Helpers
+
+    /// Seals the module directory again after a write (DESIGN13 H9), also after a refused one: a
+    /// failed call may still have replaced the state or the history.
+    private func sealDirectory() async {
+        let directory = directory
+        let seal = seal
+        await Task.detached {
+            if let url = try? directory() { seal(url) }
+        }.value
+    }
 
     private func announce(_ value: Applied) {
         appliedSerial += 1

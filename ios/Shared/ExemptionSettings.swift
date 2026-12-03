@@ -204,6 +204,17 @@ enum ExemptionGate {
         allows(primary) && (alternate.map(allows) ?? true)
     }
 
+    /// Whether a tunnel started from `profile` installs the 例外网络 layer, and with it the extension's
+    /// plain resolver in place of DNS over HTTPS (D13-TRUTH). The same conditions as
+    /// `PacketTunnelProvider.makeBypass`: the switch is on, the profile allows exemptions, its tunnel
+    /// carries IPv4 and it has an IPv4 DNS server to forward to. An alternate profile can only narrow
+    /// this (it must carry IPv4 too), so a preview from the primary alone may show plain DNS where
+    /// the start installs DNS over HTTPS, never the reverse.
+    static func installsResolver(enabled: Bool, profile: VPNProfile) -> Bool {
+        guard enabled, allows(profile), let plan = try? TunnelNetworkPlan(profile: profile) else { return false }
+        return plan.ipv4 != nil && plan.dnsServers.contains { !$0.contains(":") }
+    }
+
     /// Saving `new` over `old` leaves high security mode: rules that were inactive would start to
     /// apply, so the app switches exemptions off instead (CRITIQUE6 F22).
     static func leavesHighSecurity(old: VPNProfile?, new: VPNProfile) -> Bool {

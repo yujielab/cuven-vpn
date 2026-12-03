@@ -45,7 +45,19 @@ func (p *publisher) keys() []TrustedKey { return []TrustedKey{p.key} }
 func (p *publisher) add(id string, number int64, files map[string][]byte, cases []Case) []byte {
 	p.t.Helper()
 	def := definitions[id]
-	pkg, err := NewPackage(Manifest{ID: id, Version: number, Title: def.title, Kind: def.kind, Notes: "测试版本", Bounds: def.maxBounds()}, files, cases)
+	// BoundsVersion 1 unless the package needs 2: a file outside the v1 set, or a case site.
+	bounds := 1
+	for name := range files {
+		if !def.hasFile(name) {
+			bounds = 2
+		}
+	}
+	for _, c := range cases {
+		if c.Site != "" {
+			bounds = 2
+		}
+	}
+	pkg, err := NewPackage(Manifest{ID: id, Version: number, Title: def.title, Kind: def.kind, Notes: "测试版本", Bounds: bounds}, files, cases)
 	if err != nil {
 		p.t.Fatalf("NewPackage %s v%d: %v", id, number, err)
 	}

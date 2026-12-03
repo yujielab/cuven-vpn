@@ -1,6 +1,7 @@
 // Package pathclass is the throttle path lab's runtime half (DESIGN12 U3, N3): the integer sketch of one closed
-// assessment window, the rules that read it (R1, today's thresholds, and TR1, the re-tuned rule) and the metrics the
-// lab scores them with. It is a leaf: standard library only, no clock, socket, timer or storage. The Cuven Sim
+// assessment window, the rules that read it (R1, today's thresholds, and TR1, the re-tuned rule), the U3 classifier
+// and the metrics the lab scores them with. It is a leaf: the standard library and core/tinynn (itself a
+// standard-library leaf) only; no clock, socket, timer or storage. The Cuven Sim
 // (core/internal/sim, tag sim) produces labelled windows; cmd/cuven-throttle-train tunes TR1 on them.
 package pathclass
 
@@ -45,6 +46,11 @@ var R1 = Rule{SuspectLoss: 0.02, MinPackets: 300, ShapedDelay: 100 * time.Millis
 // 0.9–1.1 %; TR1 marked none of those nine windows, but would mark such a line on a worse run. Like R1 it marks
 // the 3 %-loss line (Score.LossyLoss). TR1 acts only through a throttle module
 // that sets it; built in, it is the shadow candidate. The classifier (U3, W4) is what may act inside that band.
+//
+// Held out on the real stack in the Sim (287 windows, eleven cells, three seeds; cuven-throttle-train -eval): TR1
+// misses none of 69 policed windows (R1 27), but marks 3 of 129 clean windows (R1 1), all on a saturated 2 Mbit/s
+// line whose drop-tail queue loses 2–3 % with a rising RTT: above DESIGN12's 0.5 % gate, so TR1 does not act by
+// default until the classifier separates queue drops from policers.
 var TR1 = Rule{SuspectLoss: 0.011, MinPackets: 300, MinLost: 10, ShapedDelay: 100 * time.Millisecond}
 
 // Assess applies r to w exactly as the controller's window assessment does, plus TR1's MinLost.

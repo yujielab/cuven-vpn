@@ -53,6 +53,10 @@
 // index entry's minCore follows the package's bounds (MinCoreFor: 2 from bounds 2), so an older app is never offered
 // a package it would refuse. Bounds 2 adds, per module:
 //
+//   - per-bounds payload formats (definition.filesV2): a bounds-2 shaper package carries channel.cvch, the provable
+//     channel's tables (core/shaping/channel; structural check = the safety proof, re-run on the device as the proof
+//     "post-processing of the default draw"), instead of the v1 network's model.json; apps before minCore 2 keep
+//     the v1 package;
 //   - optional payload files (definition.optional): the throttle module's rule.json ({"minLost": 5–50}, TR1) and
 //     plan.json (the D12-U8 remedy table: {"v":1,"cells":[{"class","gain","order":["port","hop","tcp"],
 //     "returnSeconds"}]}; at most one cell per class and gain level, each remedy at most once, no remedy at all for

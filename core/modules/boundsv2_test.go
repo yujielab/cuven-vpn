@@ -502,3 +502,30 @@ func TestAppCasesRunOnceAtActivation(t *testing.T) {
 		t.Fatalf("a restart ran the app case again (%d)", calls)
 	}
 }
+
+func TestThrottleClassifier(t *testing.T) {
+	model := repoFile(t, "core/pathclass/testdata/u3-candidate.cvnn")
+	files := throttleFiles(t, nil)
+	files["classifier.cvnn"] = model
+	p, err := NewPackage(Manifest{ID: Throttle, Version: 2, Kind: KindParams, Bounds: 2}, files, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Manifest.Proofs) != 1 || p.Manifest.Proofs[0].Claim != classifierProof {
+		t.Fatalf("proofs %+v", p.Manifest.Proofs)
+	}
+	if err := ValidatePackage(p); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := loadThrottle(files)
+	if err != nil || payload.(wg.ThrottleParams).Classifier == nil {
+		t.Fatalf("classifier not carried: %v", err)
+	}
+	// A model for another site, or damaged, is refused.
+	bad := append([]byte(nil), model...)
+	bad[5] = 1 // the shaper selector's site
+	files["classifier.cvnn"] = bad
+	if _, err := NewPackage(Manifest{ID: Throttle, Version: 2, Kind: KindParams, Bounds: 2}, files, nil); err == nil {
+		t.Fatal("a model for another site was packed")
+	}
+}

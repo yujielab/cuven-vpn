@@ -6,23 +6,47 @@
 // Neural implements cuventransport.SizePolicy: for every envelope the codec
 // asks it for a total wire length between the unpadded length (minWire) and
 // the largest length allowed (maxWire), and the codec fills the difference
-// with random padding inside the ciphertext. Neural evaluates a tiny
-// multilayer perceptron (see Model) whose inputs are the size bin of minWire,
-// the direction, the envelope kind, the bins chosen for the previous four
-// envelopes of the same direction and the inter-arrival time class
-// (thresholds 0.1, 1, 5, 20, 100, 500 and 2000 ms; the first envelope of a
-// direction uses the last class). It masks the bins outside
-// [minWire, maxWire], samples a bin from the softmax of the remaining scores
-// with a ChaCha8 generator seeded from crypto/rand, and returns a uniform size
-// inside the feasible part of that bin.
+// with random padding inside the ciphertext. Since ROADMAP16 W1 the network
+// runs behind an interim floor, until DESIGN12 U1 replaces it:
+//
+//  1. Neural draws the size the default bucket policy would choose: the
+//     smallest bucket that holds the envelope or, with probability 1/4, the
+//     next one that fits. Where no bucket fits it takes maxWire instead of the
+//     default's 0 to 32 random bytes, which depend on the true length.
+//  2. It evaluates a tiny multilayer perceptron (see Model) as for a Data
+//     envelope of exactly that size sent after a long pause: the inputs are
+//     the size bin of the draw, the direction, kind Data, the bins chosen for
+//     the previous four envelopes of the same direction and the last
+//     inter-arrival class (the class of a direction's first envelope). It
+//     masks the bins outside [draw, maxWire], samples a bin from the softmax
+//     of the remaining scores with a ChaCha8 generator seeded from
+//     crypto/rand, and returns a uniform size inside the feasible part of
+//     that bin, clamped to [draw, maxWire].
+//
+// The true length enters only step 1, and neither the envelope's kind nor the
+// clock enters at all, so the sizes are a randomised function of the default
+// policy's draws and of the direction and the datagram limit, which an
+// observer sees anyway. They therefore reveal about the true lengths no more
+// than default bucket padding does, and at most the deterministic bucket
+// (BucketFloor); no envelope is ever smaller than its draw. TestFloorExactLeak
+// checks the bound from exact distributions, TestFloorIsolation exhaustively
+// over lengths and TestFloorProperty over 10^7 draws. Simulator.FlooredSize
+// replays the policy; Simulator.TargetSize runs the bare network, as the
+// trainer and the module cases evaluate a model.
+//
+// The floor costs padding. On the trainer's synthetic WireGuard workload (6
+// million packets, seeds 1 and 5) upstream envelopes carry 57 to 59 % of the
+// unpadded bytes as padding, against 27 to 28 % with bucket padding and 18.5 %
+// with the bare network, and the conditional entropy of the true length given
+// the wire size rises from 1.21-1.22 bits (bucket) to 1.35-1.36 bits.
 //
 // The result is always within [minWire, maxWire] and never above
 // cuventransport.MaxDatagramSize. If the network produces a non-finite score
 // (impossible for a validated model unless memory is corrupted) the call is
-// answered by cuventransport.DefaultSizePolicy and counted by Fallbacks. A
-// Neural is safe for concurrent use; TargetSize does not allocate and takes
-// about 2.3 µs on a 2.1 GHz Xeon (BenchmarkNeuralTargetSize, linux/amd64),
-// against 53 ns for the bucket policy.
+// answered by the draw itself and counted by Fallbacks. A Neural is safe for
+// concurrent use; TargetSize does not allocate and takes about 2.3 µs on a
+// 2.1 GHz Xeon (BenchmarkNeuralTargetSize, linux/amd64), against 53 ns for the
+// bucket policy.
 //
 // # What it does not do
 //
@@ -66,11 +90,22 @@
 //
 // "held-out" is the accuracy of the stronger discriminator (0.5 is chance),
 // "overhead" the mean padding per envelope and "relative" the padding as a
-// fraction of the unpadded bytes. On this synthetic target the neural policy
-// is harder to separate than bucket padding at about twice its overhead. The
-// synthetic target's acknowledgements were deliberately kept at sizes a
-// padded WireGuard acknowledgement can reach; with real QUIC captures, whose
-// acknowledgements are often 40 to 60 bytes, the gap would be smaller.
+// fraction of the unpadded bytes. These rows are the bare network shaping
+// both directions: on this synthetic target it is harder to separate than
+// bucket padding at about twice its overhead. The synthetic target's
+// acknowledgements were deliberately kept at sizes a padded WireGuard
+// acknowledgement can reach; with real QUIC captures, whose acknowledgements
+// are often 40 to 60 bytes, the gap would be smaller.
+//
+// The tunnel runs the floor, and only upstream: the relay pads downstream
+// envelopes with buckets. As deployed, the same two discriminators separate
+// the synthetic target from shaped traffic with accuracy 0.987 (0.929 with
+// the floor in both directions; seed 1, same windows), so the floor buys its
+// length bound with the mimicry the bare network showed on this synthetic
+// target. Over seeds 1 to 6 the stronger of the two reaches 0.987 to 1.000
+// as deployed, against 0.978 to 0.995 for the bare network upstream and
+// 0.989 to 1.000 for bucket padding (train.TestFloorDeployedAccuracy): all
+// three are about equally easy to tell from the target.
 //
 // # Model format
 //
