@@ -84,6 +84,10 @@ type https3Options struct {
 	// caches may be nil.
 	persona personaCaches
 	client  cuventransport.ClientFeatures
+	// cc is the tunnel congestion controller resolved for this connection
+	// (DESIGN17 E7): its upload half is applied after authorization, its
+	// download half is in client's NEG bits.
+	cc TunnelCC
 }
 
 // https3Pending is a QUIC connection after phase 1 (handshake and the
@@ -107,6 +111,8 @@ type https3Carrier struct {
 	// and tcc granted by the relay, data envelopes go out with quic-go
 	// patch 15's SendDatagramBypass. Off by default; see setDatagramBypass.
 	bypass atomic.Bool
+	// cc is the upload controller (https3_cc.go).
+	cc uplinkCC
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -322,6 +328,10 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 	}
+	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
+	// controller; BBRv3 is installed now, or as soon as the client has
+	// confirmed the handshake (applyAtConnect).
+	carrier.applyAtConnect(p.opts.cc)
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
 	go carrier.writeLoop()
@@ -449,9 +459,10 @@ func (s *https3Carrier) writeLoop() {
 }
 
 // setDatagramBypass turns D15-I14's datagram congestion-control bypass on or
-// off for this connection (WP-CC policy, agile's). It takes effect only where
-// the relay granted tcc (Cuven-Relay-X, WP-NEG); never on by default, and
-// nothing turns it on until agile's oracle passes.
+// off for this connection. It takes effect only where the relay granted tcc
+// (Cuven-Relay-X, WP-NEG). Never on by default: the user's 实验性 choice
+// 「断路器」 (Config.TunnelCC, or SetUplinkCC) turns it on, through
+// applyUplinkCC.
 func (s *https3Carrier) setDatagramBypass(on bool) { s.bypass.Store(on) }
 
 // granter is WP-NEG's RelayFeatures.Granted (wire's branch). Until it lands
@@ -474,6 +485,14 @@ func (s *https3Carrier) bypassing() bool {
 type bypassWriter struct{ *datagramLimiter }
 
 func (w bypassWriter) SendDatagram(data []byte) error { return w.send(data, true) }
+
+// maxDatagramPayload is the largest envelope one DATAGRAM can carry now: the
+// connection's limit (quic-go patch 20, D17-E2) less the quarter stream ID
+// and context ID, for A5's segment fitting and the capsule decision; 0 when
+// the relay does not accept datagrams.
+func (s *https3Carrier) maxDatagramPayload() int {
+	return max(0, s.conn.MaxDatagramPayload()-s.writer.prefix)
+}
 
 func (s *https3Carrier) maxEnvelope() int {
 	return s.writer.maxEnvelope(time.Now())

@@ -257,7 +257,7 @@ func TestDatagramCCBypassBBRBulk(t *testing.T) {
 	// the bound holds if any of three runs meets it.
 	for attempt := range 3 {
 		lost, sent := bbrBulkRun(t, server)
-		if lost*5 <= sent {
+		if sent >= 200 && lost*5 <= sent {
 			return
 		}
 		t.Logf("attempt %d: %d of %d bypass packets lost", attempt+1, lost, sent)

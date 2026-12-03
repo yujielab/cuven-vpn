@@ -720,20 +720,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func readFromShield(_ session: Session, shield: MobileShield) {
         worker.async {
-            // Only an error (the shield is closed) or another session ends the loop; a batch that
-            // does not decode is dropped and the loop goes on, so later resets and answers still
-            // reach the device.
-            let batch: Data?
-            do {
-                batch = try shield.readBatch()
-            } catch {
-                return
-            }
+            let read = Result<Data, any Error> { try shield.readBatch() }
             self.state.async {
-                guard self.session === session, session.shield === shield else { return }
-                if let batch, let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu,
-                                                               maxPackets: PacketBatch.maxShieldPackets) {
-                    _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                let current = self.session === session && session.shield === shield
+                switch ShieldReading.step(read, current: current, mtu: TunnelConfiguration.mtu) {
+                case .stop:
+                    return
+                case .skip:
+                    break
+                case .deliver(let packets, let protocols):
+                    _ = self.packetFlow.writePackets(packets, withProtocols: protocols)
                 }
                 self.readFromShield(session, shield: shield)
             }
