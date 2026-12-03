@@ -1,6 +1,7 @@
 package wg
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -52,7 +53,8 @@ func TestThrottleShadow(t *testing.T) {
 	step(30, false)
 	step(30, true)
 	ab(true)
-	if got = sh.snapshot(); got.CandidateEarlier != 2 {
+	// The episode counts once although the rule suspected on both sides of the migration.
+	if got = sh.snapshot(); got.CandidateEarlier != 2 || got.RuleSuspicions != 3 || got.CandidateSuspicions != 2 {
 		t.Fatalf("a migration lost the episode: %+v", got)
 	}
 	// A candidate suspicion that lapses ends its episode: a much later rule suspicion gets no early credit.
@@ -69,8 +71,76 @@ func TestThrottleShadow(t *testing.T) {
 	// A rule suspicion the candidate never shares, TCP not faster.
 	step(0, true)
 	ab(false)
-	if got = sh.snapshot(); got.Differ != 1 {
+	if got = sh.snapshot(); got.Differ != 1 || got.RuleSuspicions != 5 || got.CandidateSuspicions != 3 {
 		t.Fatalf("after a queue: %+v", got)
+	}
+}
+
+// Held marks never outlive their episode: a lead on one network, or in an episode that ended without an A/B, is not
+// credited to a later shared suspicion's A/B.
+func TestThrottleShadowDropsHeldMarks(t *testing.T) {
+	for name, end := range map[string]func(sh *throttleShadow){
+		// pathChanged: forget (resetWindows), then drop.
+		"network change": func(sh *throttleShadow) { sh.forget(); sh.drop() },
+		// A relapse or a verdict in force: switchToTCP forgets, no A/B follows.
+		"move to TCP without an A/B": func(sh *throttleShadow) { sh.forget(); sh.drop() },
+		// An A/B whose carrier was replaced or that measured too little: forget at its start, no outcome.
+		"A/B without an outcome": func(sh *throttleShadow) { sh.forget(); sh.drop() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sh throttleShadow
+			step := func(perMille uint64, rule bool) {
+				before, after := shadowWindow(perMille)
+				sh.observe(before, after, 10*time.Second, rule)
+			}
+			// Network A: a 1.5 % policer only the candidate sees.
+			step(15, false)
+			step(15, false)
+			step(15, false)
+			end(&sh)
+			// Network B: both suspect at the same window, and the A/B finds TCP faster.
+			step(50, false)
+			step(50, true)
+			step(50, true)
+			sh.forget()
+			sh.outcome(true)
+			if got := sh.snapshot(); got.Agree != 1 || got.CandidateEarlier != 0 || got.CandidateMissed != 0 {
+				t.Fatalf("shadow %+v", got)
+			}
+		})
+	}
+}
+
+// The controller drops the shadow's held marks where its evidence can no longer meet an A/B of its own.
+func TestThrottleShadowDropInTheController(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, throttleHealth())
+	var s supervisor
+	held := func() bool {
+		m.shadow.mu.Lock()
+		defer m.shadow.mu.Unlock()
+		return m.shadow.heldRule != 0 || m.shadow.heldCandidate != 0 || m.shadow.ruleAt != 0 || m.shadow.candidateAt != 0
+	}
+	hold := func() {
+		m.shadow.mu.Lock()
+		m.shadow.heldCandidate, m.shadow.candidateAt = 2, 3
+		m.shadow.mu.Unlock()
+	}
+	hold()
+	m.pathChanged(&s)
+	if held() {
+		t.Fatal("a network change kept the episode")
+	}
+	hold()
+	s.throttle.trial = &tcpTrial{}
+	m.pathChanged(&s)
+	if !held() {
+		t.Fatal("a network change during an A/B dropped the episode it measures")
+	}
+	s.throttle.trial = nil
+	m.endTrial(context.Background(), &s)
+	if held() {
+		t.Fatal("an A/B without an outcome kept the episode")
 	}
 }
 
