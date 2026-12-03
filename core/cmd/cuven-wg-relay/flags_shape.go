@@ -9,17 +9,40 @@ import (
 )
 
 // shapeOptions are the relay flags of DESIGN12-U6, the downstream size
-// channel: -shape (off by default) lets the relay grant NEG bit shp, and
+// channel: -shape (off by default, needs -https3) offers NEG bit shp, and
 // -shape-max-mbps caps the per-session wire rate above which a granted
-// session gets default padding. main registers them and calls install after
-// parsing (hook lines in main.go, X5).
+// session gets default padding. They are registered with the relay flag
+// registry (flags.go); apply installs the shaper and adds shp to the offer.
+func init() {
+	registerRelayExtension(relayExtension{
+		name: "shape",
+		bits: []cuventransport.NegBit{cuventransport.NegShp},
+		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
+			var o shapeOptions
+			o.register(fs)
+			return func(n *cuventransport.Negotiation, https bool) error {
+				if o.enabled && !https {
+					return errors.New("-shape requires -https3")
+				}
+				if err := o.install(); err != nil {
+					return err
+				}
+				if o.enabled {
+					n.Offer = n.Offer.With(cuventransport.NegShp)
+				}
+				return nil
+			}
+		},
+	})
+}
+
 type shapeOptions struct {
 	enabled bool
 	maxMbps int
 }
 
 func (o *shapeOptions) register(flags *flag.FlagSet) {
-	flags.BoolVar(&o.enabled, "shape", false, "experimental: offer downstream size shaping (provable channel) to clients that ask for it")
+	flags.BoolVar(&o.enabled, "shape", false, "with -https3, experimental: shape downstream envelope sizes with the provable channel for clients that negotiate shp")
 	flags.IntVar(&o.maxMbps, "shape-max-mbps", 200, "per-session downstream rate above which shaping pauses (0: no cap)")
 }
 
@@ -49,4 +72,10 @@ func (o *shapeOptions) install() error {
 // granted session gets its own budget (about 64 bytes) over them.
 type relayTables struct{ t *channel.Tables }
 
-func (r relayTables) NewSession() cuventransport.SizePolicy { return r.t.NewSession() }
+// The floor map is on downstream too: never below the bucket floor, never
+// unpadded with room, and the guarantee holds as upstream.
+func (r relayTables) NewSession() cuventransport.SizePolicy {
+	p := r.t.NewSession()
+	p.SetFloor(true)
+	return p
+}

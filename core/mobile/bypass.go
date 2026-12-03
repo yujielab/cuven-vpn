@@ -44,6 +44,8 @@ type bypassConfig struct {
 	IPv4 bool `json:"ipv4"`
 	IPv6 bool `json:"ipv6"`
 	MTU  int  `json:"mtu"`
+	// DialFirst is D17-A2b's dial-first for the direct relay (实验性, off by default), as Engine.SetDialFirst.
+	DialFirst bool `json:"dialFirst"`
 }
 
 // exemptionSettings is the JSON the app sends: {"v":1,"enabled":true,"revision":N,"rules":[{"domain":"…","exact":false}]}.
@@ -88,6 +90,7 @@ func NewBypass(configJSON string) (*Bypass, error) {
 		TunnelIPv4:  config.IPv4,
 		TunnelIPv6:  config.IPv6,
 		MTU:         mtu,
+		DialFirst:   config.DialFirst,
 	}, currentHint)
 	if err != nil {
 		return nil, errBypassConfig
