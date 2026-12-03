@@ -115,6 +115,8 @@ type carrierManager struct {
 	// its grant memory.
 	opening *openingScheduler
 	relayID string
+	// idle is the inner-activity state of local idle (DESIGN19 COST-5a, wg/idle.go).
+	idle idleState
 
 	// endpoints are the relay addresses; the supervisor re-resolves host
 	// names on reconnects. endpoint is the one in use.
@@ -201,6 +203,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 	if p := activeThrottle.Load(); p != nil {
 		m.shadow.classifier = p.Classifier
 	}
+	m.idle.init(time.Now())
 	return m
 }
 
@@ -368,6 +371,9 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	m.lastAct.Store(time.Now().UnixNano())
 	switch kind {
 	case cuventransport.Data:
+		if isWireGuardTransportData(payload) {
+			m.idle.noteInner(time.Now())
+		}
 		m.obf.receivedData(wire, payload)
 		m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
 		return len(payload), true
@@ -428,12 +434,15 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 	if err := write(envelope); err != nil {
 		return 0, err
 	}
-	m.lastAct.Store(time.Now().UnixNano())
+	now := time.Now()
+	m.lastAct.Store(now.UnixNano())
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
 		// A keepalive is never answered, so it cannot show a dead path.
 		m.watchdog.NoteSend()
 	}
-	if !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
+	// Local idle (COST-5a): while no inner packet crosses, no throttle window is armed.
+	active := m.idle.noteSend(now, kind == cuventransport.Data && isWireGuardTransportData(payload))
+	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
 	return len(envelope), nil
