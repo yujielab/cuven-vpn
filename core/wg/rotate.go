@@ -74,9 +74,15 @@ func (r *rotation) due(now, lastSend time.Time) bool {
 
 var errRotationSkipped = errors.New("rotation skipped")
 
-// rotationBlocked reports why the current carrier must not be rotated now, or nil.
-func rotationBlocked(ac *activeCarrier) error {
+// rotationBlocked reports why the current carrier must not be rotated now, or nil. Only the HTTPS/3 and TCP
+// carriers rotate: they are the long single UDP/443 and TCP/443 flows P6 is about, and tryCarrier dials only those
+// (a raw UDP carrier changes its source port by migration, remedySourcePort). A kind no longer allowed is never
+// dialled again.
+func (m *carrierManager) rotationBlocked(ac *activeCarrier) error {
 	if ac == nil {
+		return errRotationSkipped
+	}
+	if kind := ac.conn.kind(); (kind != CarrierHTTPS3 && kind != CarrierTCP) || !m.allowed[kind] {
 		return errRotationSkipped
 	}
 	// The HTTPS/3 carrier on its capsule fallback holds stream windows; no rotation then (§1.7).
@@ -91,7 +97,7 @@ func rotationBlocked(ac *activeCarrier) error {
 // leaves the current carrier as it is.
 func (m *carrierManager) rotate(ctx context.Context) error {
 	ac := m.current.Load()
-	if err := rotationBlocked(ac); err != nil {
+	if err := m.rotationBlocked(ac); err != nil {
 		return err
 	}
 	kind := ac.conn.kind()
@@ -99,8 +105,9 @@ func (m *carrierManager) rotate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if m.current.Load() != ac {
-		// Something else replaced the carrier meanwhile; keep that one.
+	if m.current.Load() != ac || ctx.Err() != nil {
+		// Something else replaced the carrier meanwhile, or a network change cancelled the rotation (the new
+		// connection was dialled on the old path); keep the current one.
 		_ = next.conn.Close()
 		return errRotationSkipped
 	}
@@ -151,7 +158,9 @@ func (m *carrierManager) scheduleRotation(s *supervisor, ac *activeCarrier) {
 
 // rotationDue handles the rotation timer: once the lifetime is over and rotation.due holds, it asks the arbiter
 // (remedyRotate, causeRotation: the relay's takeover budget, never in a hop's minute), then rotates and records it.
-// While a TCP A/B runs or a change or remedy is within switchDwell it waits, as the throttle remedies do.
+// It waits while no path is usable (offline every connection looks idle), while a TCP A/B or an upgrade's probation
+// runs, and while a change or remedy is within switchDwell, as the throttle remedies do. The rotation's connect is
+// cancelled by a network change (raceCancel, as a reconnect's is).
 func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
 	r := &s.rot
 	ac := m.current.Load()
@@ -164,8 +173,8 @@ func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
 		return
 	}
 	t := &s.throttle
-	if t.trial != nil || m.sinceChange(now) < m.health.switchDwell || now.Sub(t.remedyAt) < m.health.switchDwell ||
-		rotationBlocked(ac) != nil {
+	if !m.pathUsable() || t.trial != nil || s.healthyTimer != nil || m.sinceChange(now) < m.health.switchDwell ||
+		now.Sub(t.remedyAt) < m.health.switchDwell || m.rotationBlocked(ac) != nil {
 		r.arm(rotationRetry)
 		return
 	}
@@ -174,7 +183,12 @@ func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
 		r.arm(rotationRetry)
 		return
 	}
-	if err := m.rotate(ctx); err != nil {
+	rotateCtx, cancel := context.WithCancel(ctx)
+	m.raceCancel.Store(&cancel)
+	err := m.rotate(rotateCtx)
+	m.raceCancel.Store(nil)
+	cancel()
+	if err != nil {
 		r.arm(rotationRetry)
 		return
 	}

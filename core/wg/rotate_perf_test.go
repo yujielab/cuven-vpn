@@ -1,6 +1,7 @@
 package wg
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"sort"
@@ -180,6 +181,29 @@ func TestRotationThroughTheArbiter(t *testing.T) {
 		t.Fatal("a rotation within switchDwell of a carrier change")
 	}
 
+	// An upgrade's probation: waits.
+	s = setup()
+	s.healthyTimer = time.NewTimer(time.Hour)
+	m.rotationDue(t.Context(), s)
+	stopTimer(&s.healthyTimer)
+	if m.current.Load() != before || rotations(s) != 0 {
+		t.Fatal("a rotation during an upgrade's probation")
+	}
+
+	// No usable path (offline, every connection looks idle): waits, nothing dialled.
+	s = setup()
+	online := m.currentHint()
+	offline := online
+	offline.Available = false
+	known := m.hintKnown.Swap(true)
+	m.hint.Store(&offline)
+	m.rotationDue(t.Context(), s)
+	m.hint.Store(&online)
+	m.hintKnown.Store(known)
+	if m.current.Load() != before || rotations(s) != 0 {
+		t.Fatal("a rotation while offline")
+	}
+
 	// Admitted: rotated to the same kind and recorded.
 	s = setup()
 	m.rotationDue(t.Context(), s)
@@ -207,5 +231,16 @@ func TestRotationOffByDefault(t *testing.T) {
 	(&carrierManager{}).scheduleRotation(s, &activeCarrier{})
 	if s.rot.timer != nil {
 		t.Fatal("a rotation was scheduled with rotation off")
+	}
+}
+
+// TestRotationKeepsRawUDP: a raw UDP carrier is never rotated (tryCarrier dials only HTTPS/3 and TCP: a rotation
+// would change the kind), nor is a kind no longer allowed.
+func TestRotationKeepsRawUDP(t *testing.T) {
+	env := perfStart(t, perfPath{carrier: CarrierUDP, level: cover.Off})
+	m := env.client.mgr
+	before := m.current.Load()
+	if err := m.rotate(t.Context()); !errors.Is(err, errRotationSkipped) || m.current.Load() != before {
+		t.Fatalf("a raw UDP carrier was rotated: %v (kind now %v)", err, m.current.Load().conn.kind())
 	}
 }
