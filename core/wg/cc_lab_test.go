@@ -62,29 +62,41 @@ func TestCCLab(t *testing.T) {
 						goodput: toFloat(r["goodput_mbit"]), probeP99: toFloat(r["probe_p99_ms"])})
 				})
 			}
-			if short {
-				continue
-			}
-			if pending != "" {
+			if pending != "" && !short {
 				table.add(ccRow{controller: controller.name, dir: dir, cell: "fairness", pending: pending})
 				table.add(ccRow{controller: controller.name, dir: dir, cell: "foci", pending: pending})
 				continue
 			}
-			t.Run(controller.name+"/"+dir+"/fairness", func(t *testing.T) {
-				jain, tunnel, cubic := ccFairness(t, controller, up, measure)
-				table.add(ccRow{controller: controller.name, dir: dir, cell: "fairness", jain: jain, goodput: tunnel,
-					note: fmt.Sprintf("CUBIC %.1f Mbit/s", cubic)})
-			})
+			if pending != "" || (short && up) {
+				continue
+			}
+			if !short {
+				t.Run(controller.name+"/"+dir+"/fairness", func(t *testing.T) {
+					jain, tunnel, cubic := ccFairness(t, controller, up, measure)
+					table.add(ccRow{controller: controller.name, dir: dir, cell: "fairness", jain: jain, goodput: tunnel,
+						note: fmt.Sprintf("CUBIC %.1f Mbit/s", cubic)})
+				})
+			}
 			t.Run(controller.name+"/"+dir+"/foci", func(t *testing.T) {
 				responsive, ratio := ccFOCI(t, controller, up)
 				table.add(ccRow{controller: controller.name, dir: dir, cell: "foci", responsive: &responsive,
 					note: fmt.Sprintf("rate in loss episode %.2f of before", ratio)})
 				if controller.name == "newreno" && !responsive {
-					t.Errorf("NewReno labelled unresponsive (ratio %.2f): the detector is broken", ratio)
+					t.Errorf("NewReno labelled unresponsive (ratio %.2f): the outer controller or the check is broken", ratio)
 				}
 			})
 		}
 	}
+	// The negative control: without an outer controller the check must say unresponsive, or it cannot tell
+	// anything apart. It runs in the short cells too.
+	t.Run("bare/foci", func(t *testing.T) {
+		responsive, ratio := ccFOCI(t, ccController{name: "bare"}, false)
+		table.add(ccRow{controller: "bare WireGuard", dir: "down", cell: "foci", responsive: &responsive,
+			note: fmt.Sprintf("rate in loss episode %.2f of before (negative control)", ratio)})
+		if responsive {
+			t.Errorf("bare WireGuard under a fixed-rate flood labelled responsive (ratio %.2f): the check has no power", ratio)
+		}
+	})
 	if !short {
 		t.Run("bare/fairness", func(t *testing.T) {
 			jain, tunnel, cubic := ccFairness(t, ccController{name: "bare"}, false, measure)
@@ -101,7 +113,7 @@ func TestCCLab(t *testing.T) {
 	}
 	if short {
 		for _, row := range table.rows {
-			if row.pending == "" && row.goodput <= 0 {
+			if row.pending == "" && strings.HasPrefix(row.cell, "clean") && row.goodput <= 0 {
 				t.Errorf("%s %s %s: no goodput", row.controller, row.dir, row.cell)
 			}
 		}
@@ -324,13 +336,15 @@ func ccFairness(t *testing.T, c ccController, up bool, measure time.Duration) (j
 		perfConnect(t, perfStart(t, ccPath(contender, upLink, downLink, nil))),
 	}
 	var results [2]perfResult
-	var wg sync.WaitGroup
-	for i := range links {
-		wg.Go(func() {
-			results[i] = perfRunBulk(t, links[i], perfBulk{up: up, warm: 3 * time.Second, measure: measure})
-		})
-	}
-	wg.Wait()
+	// Parallel subtests of one group run together and may fail on their own T.
+	t.Run("pair", func(t *testing.T) {
+		for i := range links {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				results[i] = perfRunBulk(t, links[i], perfBulk{up: up, warm: 3 * time.Second, measure: measure})
+			})
+		}
+	})
 	tunnel, cubic = toFloat(results[0]["goodput_mbit"]), toFloat(results[1]["goodput_mbit"])
 	if tunnel+cubic == 0 {
 		return 0, 0, 0
@@ -340,13 +354,16 @@ func ccFairness(t *testing.T, c ccController, up bool, measure time.Duration) (j
 }
 
 // The FOCI 2025 loss-response check: a loss episode of ccFOCILoss on the sender's link from ccFOCIAt for
-// ccFOCIFor. A responsive sender (one that is congestion controlled) offers at most ccFOCIResponsive of its rate
-// before the episode during it; a fixed-rate sender (Brutal) keeps its rate and is detectable.
+// ccFOCIFor, under an unresponsive inner flood. A responsive outer sender (one that is congestion controlled)
+// offers at most ccFOCIResponsive of its rate before the episode during it; a fixed-rate sender (Brutal, or bare
+// WireGuard carrying a flood) keeps its rate and is detectable.
 const (
 	ccFOCIAt         = 12 * time.Second
 	ccFOCIFor        = 2 * time.Second
 	ccFOCILoss       = 0.10
 	ccFOCIResponsive = 0.7
+	// ccFOCIRate is the inner flood: three quarters of the 20 Mbit/s link, so the link itself never drops it.
+	ccFOCIRate = 15_000_000
 )
 
 func ccFOCI(t *testing.T, c ccController, up bool) (responsive bool, ratio float64) {
@@ -361,12 +378,14 @@ func ccFOCI(t *testing.T, c ccController, up bool) (responsive bool, ratio float
 	}
 	meter := &ccMeter{start: start, active: true}
 	env := perfStart(t, ccPath(c, emulate.NewLink(upCfg, 5), emulate.NewLink(downCfg, 6), meter))
-	link := perfConnect(t, env)
 	if setup := time.Since(start); setup > ccFOCIAt-6*time.Second {
 		t.Skipf("setup took %v; the loss episode would start too early", setup)
 	}
+	// The inner traffic is a fixed-rate flood, which never backs off by itself: whatever response the sender's
+	// link shows is the outer controller's. Bare WireGuard has none, so it is the check's negative control.
 	remaining := ccFOCIAt + ccFOCIFor + time.Second - time.Since(start)
-	perfRunBulk(t, link, perfBulk{up: up, warm: time.Second, measure: remaining - time.Second})
+	perfRunRaw(t, env, perfRaw{up: up, flood: true, size: 1280, rate: ccFOCIRate, warm: time.Second,
+		measure: remaining - time.Second})
 	before := meter.rate(up, ccFOCIAt-4*time.Second, ccFOCIAt)
 	during := meter.rate(up, ccFOCIAt+500*time.Millisecond, ccFOCIAt+ccFOCIFor)
 	if before <= 0 {
