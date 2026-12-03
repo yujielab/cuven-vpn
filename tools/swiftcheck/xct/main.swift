@@ -102,6 +102,7 @@ XCTMain([
         ("testRequestValidation", MailboxTests.testRequestValidation),
         ("testRenewal", MailboxTests.testRenewal),
         ("testRoundTripThroughTheMailbox", MailboxTests.testRoundTripThroughTheMailbox),
+        ("testExtensionReplyWithMemoryAndDNSPathCrossesTheMailbox", MailboxTests.testExtensionReplyWithMemoryAndDNSPathCrossesTheMailbox),
         ("testRenewedRequestAndSupersededSnapshot", MailboxTests.testRenewedRequestAndSupersededSnapshot),
         ("testExtensionKeepsTheRequestThroughReadErrors", MailboxTests.testExtensionKeepsTheRequestThroughReadErrors),
         ("testExtensionDropsExpiredTamperedAndReplayedRequests", MailboxTests.testExtensionDropsExpiredTamperedAndReplayedRequests),

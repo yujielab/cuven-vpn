@@ -72,6 +72,8 @@ enum StorageManifest {
                     detail: "最近一小时内的提醒时间，最多 4 个", holds: .setting),
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
                     detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
+        DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
+                    detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据", holds: .setting),
     ]
 
     /// Name prefixes of preferences iOS and its frameworks write into an app's own domain

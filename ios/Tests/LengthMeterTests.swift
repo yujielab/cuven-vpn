@@ -1,7 +1,7 @@
 import XCTest
 @testable import Cuven
 
-/// 报文大小整形's 诊断 lines.
+/// 报文大小整形's 诊断 lines and the extension's module seq floor.
 final class LengthMeterTests: XCTestCase {
     func testMeterLine() {
         var reading = LengthMeterReading(n: 9_999, wireLow: 1.74, wireHigh: 1.81, defaultLow: 1.4, defaultHigh: 1.4,
@@ -25,5 +25,17 @@ final class LengthMeterTests: XCTestCase {
         XCTAssertEqual(LengthMeterText.channel(channel), "整形表：内置 v2 · 2934ac88 · 预算用尽 3 次")
         XCTAssertEqual(LengthMeterText.channel(ShaperChannelStatus(version: "内置 v2", budgetEmpty: 0, model: "fallback")),
                        "整形表：内置 v2（已回落）")
+    }
+
+    func testSeqFloorNeverGoesDown() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "cuven.test.\(UUID().uuidString)"))
+        let floor = ModuleSeqFloor(defaults: defaults)
+        XCTAssertEqual(floor.value, 0)
+        floor.store(7)
+        floor.store(3)
+        XCTAssertEqual(floor.value, 7)
+        floor.clear()
+        XCTAssertEqual(floor.value, 0)
+        XCTAssertEqual(StorageManifest.defaultsKey(named: ModuleSeqFloor.key)?.site, .tunnel)
     }
 }

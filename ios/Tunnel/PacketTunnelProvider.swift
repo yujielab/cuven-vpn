@@ -54,10 +54,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let origin: StartOrigin =
             (options?[TunnelConfiguration.startOriginKey] as? String) == TunnelConfiguration.appStartOrigin
             ? .app : .system
+        // 对比测试's arm B, only on starts the app makes.
+        let experimentsOption: String? = origin == .app ? options?[TunnelConfiguration.experimentsKey] as? String : nil
         state.async {
             self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
-                try self.begin(origin: origin, completionHandler: completionHandler)
+                try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
                 self.startMailbox()
             } catch {
                 self.notices.startFailed(startFailureCategory(error), origin: origin) {
@@ -142,8 +144,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blob = KeychainCredential.accessGroup(reference: credential)
             .flatMap { ModuleKeychainItem(accessGroup: $0).read() }
         var error: NSError?
-        // The error lists refusals only; the modules that passed are in use either way.
-        _ = MobileModulesImport(blob ?? Data(), &error)
+        // The error lists refusals only; the modules that passed are in use either way. The floor
+        // refuses an index older than one this extension already used (N8a); the core returns
+        // the floor to keep, never lower, whether or not it refused something.
+        let floor = ModuleSeqFloor()
+        var kept: Int64 = 0
+        _ = MobileModulesImportWithFloor(blob ?? Data(), floor.value, &kept, &error)
+        floor.store(kept)
     }
 
     /// `CFBundleVersion` of this extension, for `cuven.ping` and the mailbox.
@@ -218,16 +225,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func begin(origin: StartOrigin, completionHandler: @escaping (Error?) -> Void) throws {
+    private func begin(origin: StartOrigin, experimentsOption: String?,
+                       completionHandler: @escaping (Error?) -> Void) throws {
         guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
               let values = configuration.providerConfiguration,
               let profileData = values[TunnelConfiguration.profileKey] as? Data,
               let credential = configuration.passwordReference ?? values[TunnelConfiguration.credentialKey] as? Data else {
+            // No configuration (删除配置和密钥): the module floor goes with it; the next import sets it again.
+            if session == nil && (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration == nil {
+                ModuleSeqFloor().clear()
+            }
             throw TunnelFailure.configuration
         }
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
         Self.importModules(credential: credential)
+        // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
+        // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
+        let experiments = ExperimentalStart.coreArguments(profile: profile, option: experimentsOption)
+        _ = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,

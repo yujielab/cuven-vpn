@@ -105,9 +105,9 @@ func registerExperiment(e experiment) {
 	sort.SliceStable(experiments, func(i, j int) bool { return experiments[i].order < experiments[j].order })
 }
 
-// experimentsReachExtension is set once the tunnel extension hands its start to ExperimentalSet (D13-EXT, app
-// track). Until then a wired switch would act only in the app process, so no switch feature is listed.
-var experimentsReachExtension = false
+// experimentsReachExtension says the tunnel extension hands every start to ExperimentalSet (D13-EXT,
+// PacketTunnelProvider.begin), so a wired switch acts in the extension too; without it no switch feature is listed.
+var experimentsReachExtension = true
 
 // listed reports whether the page shows e: a profile feature, or one whose switch is wired in the core and reached
 // by the extension.
