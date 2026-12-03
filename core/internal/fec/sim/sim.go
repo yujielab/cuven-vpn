@@ -44,7 +44,32 @@ type Params struct {
 	NackDelay, Deadline time.Duration
 	// FlushAfter: a burst is forced when sources have waited this long without one (0: only every Step sources).
 	FlushAfter time.Duration
+	// FlushRepairs is the forced burst's size (0: 1).
+	FlushRepairs int
+	// Adaptive sizes the repairs to the loss the egress measures and reports (Levels); FEC.Window must be set and
+	// FEC.Step/Repairs are ignored. Repairs start off.
+	Adaptive bool
+	Levels   []Level
 }
+
+// Level is one step of the adaptive schedule: while the measured loss is under MaxLoss, Repairs follow every Step
+// sources (Step 0: off).
+type Level struct {
+	MaxLoss       float64
+	Step, Repairs int
+}
+
+// DefaultLevels sizes the overhead to the loss: off below 0.3 %, then 6.25, 12.5, 25 and 37.5 %.
+var DefaultLevels = []Level{
+	{0.003, 0, 0},
+	{0.015, 32, 2},
+	{0.04, 16, 2},
+	{0.08, 8, 2},
+	{1, 8, 3},
+}
+
+// lossReportEvery is how often the egress reports its loss estimate (in the real tunnel: a TLV on the reverse path).
+const lossReportEvery = 50 * time.Millisecond
 
 // LossModel drops datagrams.
 type LossModel interface{ Drop(r *rand.Rand) bool }
@@ -97,6 +122,8 @@ type Result struct {
 	SourceBytes   int     // inner bytes sent (first tunnel sends)
 	InnerRTOs     int
 	InnerRecovers int
+	// LevelTime is the time spent at each adaptive level.
+	LevelTime []time.Duration
 }
 
 // ResidualRate is the share of inner packets the tunnel lost for good.
@@ -113,12 +140,14 @@ const InnerPacket = 1390
 type eventKind int
 
 const (
-	evIngress  eventKind = iota // the ingress queue finished sending one datagram
-	evArrive                    // a datagram reaches the egress
-	evAck                       // an inner ACK reaches the inner sender
-	evNack                      // a NACK reaches the ingress
-	evRTO                       // the inner sender's RTO timer
-	evNackScan                  // the egress checks its gaps
+	evIngress    eventKind = iota // the ingress queue finished sending one datagram
+	evArrive                      // a datagram reaches the egress
+	evAck                         // an inner ACK reaches the inner sender
+	evNack                        // a NACK reaches the ingress
+	evRTO                         // the inner sender's RTO timer
+	evNackScan                    // the egress checks its gaps
+	evReport                      // the egress's loss report reaches the ingress
+	evReportTick                  // the egress sends its loss report
 	evStop
 )
 
@@ -128,7 +157,8 @@ type event struct {
 	d    datagram
 	gen  int // timer generation (RTO)
 	ack  innerAck
-	seq  uint32 // NACK
+	seq  uint32  // NACK
+	loss float64 // a loss report
 }
 
 type events []event
@@ -175,12 +205,15 @@ type sim struct {
 	retxBuf      map[uint32]sentSource // by tunnel seq, for ARQ
 
 	// egress
-	gotTunnel map[uint32]bool          // tunnel seqs delivered (arrived or recovered)
-	gapSince  map[uint32]time.Duration // missing tunnel seq → when the gap was seen
-	nacked    map[uint32]time.Duration
-	highest   uint32
-	haveHigh  bool
-	seqInner  map[uint32]int // tunnel seq → inner packet (the egress learns it from the decoded packet)
+	gotTunnel  map[uint32]bool          // tunnel seqs delivered (arrived or recovered)
+	gapSince   map[uint32]time.Duration // missing tunnel seq → when the gap was seen
+	nacked     map[uint32]time.Duration
+	highest    uint32
+	haveHigh   bool
+	seqInner   map[uint32]int // tunnel seq → inner packet (the egress learns it from the decoded packet)
+	lossEst    float64        // the egress's EWMA of path loss per tunnel seq
+	level      int            // the ingress's current adaptive level
+	levelSince time.Duration
 
 	// inner receiver
 	rcvd     map[int]bool
@@ -224,9 +257,17 @@ func Run(p Params) Result {
 		s.fwd, s.rev = p.Loss, p.Loss
 	}
 	if p.FEC.Window > 0 {
-		s.enc, _ = fec.NewEncoder(p.FEC)
-		s.dec, _ = fec.NewDecoder(p.FEC)
+		cfg := p.FEC
+		if p.Adaptive {
+			cfg.Step, cfg.Repairs = cfg.Window, 2
+		}
+		s.enc, _ = fec.NewEncoder(cfg)
+		s.dec, _ = fec.NewDecoder(cfg)
 		s.repair = make([]byte, 0, fec.MaxRepair)
+		if p.Adaptive {
+			s.setLevel(0)
+			heap.Push(&s.q, event{at: lossReportEvery, kind: evReportTick})
+		}
 	}
 	s.cc = newCC(p.CC)
 	heap.Push(&s.q, event{at: p.Duration, kind: evStop})
@@ -239,6 +280,9 @@ func Run(p Params) Result {
 		switch e.kind {
 		case evStop:
 			s.res.GoodputBps = float64(s.delivered) * 8 / p.Duration.Seconds()
+			if s.res.LevelTime != nil {
+				s.res.LevelTime[s.level] += s.now - s.levelSince
+			}
 			for seq, since := range s.gapSince {
 				// Gaps younger than the deadline may still be repaired: not counted.
 				if !s.gotTunnel[seq] && s.now-since > s.p.Deadline {
@@ -260,12 +304,19 @@ func Run(p Params) Result {
 			if e.gen == s.rtoGen {
 				s.onRTO()
 			}
+		case evReportTick:
+			if !s.rev.Drop(s.r) {
+				s.schedule(s.p.RTT/2, event{kind: evReport, loss: s.lossEst})
+			}
+			s.schedule(lossReportEvery, event{kind: evReportTick})
+		case evReport:
+			s.adapt(e.loss)
 		case evNackScan:
 			if s.p.Deadline > 0 {
 				s.scanGaps()
 			}
 			if s.enc != nil && s.p.FlushAfter > 0 && s.enc.Pending() > 0 && s.now-s.pendingSince >= s.p.FlushAfter {
-				s.repairs(s.enc.ForceBurst())
+				s.repairs(s.enc.ForceBurst(s.p.FlushRepairs))
 			}
 			if s.rackDetect() && !s.inRecov {
 				s.inRecov, s.recoverTo = true, s.nextInner
@@ -377,12 +428,16 @@ func (s *sim) arrive(d datagram) {
 	if !s.haveHigh || int32(d.seq-s.highest) > 0 {
 		if s.haveHigh {
 			for g := s.highest + 1; g != d.seq; g++ {
+				s.lossEst += (1 - s.lossEst) / lossEWMA // a gap: the path lost it (whether or not it is repaired)
 				if !s.gotTunnel[g] {
 					if _, seen := s.gapSince[g]; !seen {
 						s.gapSince[g] = s.now
 					}
 				}
 			}
+		}
+		if !d.retx {
+			s.lossEst -= s.lossEst / lossEWMA
 		}
 		s.highest, s.haveHigh = d.seq, true
 	}
@@ -627,4 +682,39 @@ func (s *sim) onRTO() {
 	s.srtt *= 2
 	s.armRTO()
 	s.pump()
+}
+
+// lossEWMA is the egress's loss estimate's time constant, in tunnel seqs.
+const lossEWMA = 256
+
+// adapt picks the level for the reported loss, with hysteresis both ways so a level does not flap at its edge: up
+// only past 1.25 times the current level's ceiling, down only under 70 % of the lower level's.
+func (s *sim) adapt(loss float64) {
+	want := len(s.p.Levels) - 1
+	for i, l := range s.p.Levels {
+		if loss < l.MaxLoss {
+			want = i
+			break
+		}
+	}
+	if want > s.level && loss < 1.25*s.p.Levels[s.level].MaxLoss {
+		return
+	}
+	if want < s.level && loss > 0.7*s.p.Levels[want].MaxLoss {
+		return
+	}
+	if want != s.level {
+		s.setLevel(want)
+	}
+}
+
+func (s *sim) setLevel(i int) {
+	if s.res.LevelTime == nil {
+		s.res.LevelTime = make([]time.Duration, len(s.p.Levels))
+	} else {
+		s.res.LevelTime[s.level] += s.now - s.levelSince
+	}
+	s.level, s.levelSince = i, s.now
+	l := s.p.Levels[i]
+	s.enc.SetSchedule(l.Step, l.Repairs)
 }
