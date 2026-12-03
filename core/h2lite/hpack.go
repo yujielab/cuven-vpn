@@ -275,6 +275,10 @@ func (d *Decoder) readString(p []byte, limit int) (string, []byte, error) {
 	if n > uint64(len(p)) {
 		return "", p, errHPACK
 	}
+	// The encoded length counts too, Huffman or not, as in x/net (hpack.go: strLen > maxStrLen).
+	if n > uint64(limit) {
+		return "", p[n:], errStringTooLong
+	}
 	raw := p[:n]
 	p = p[n:]
 	if !huffman {
@@ -364,7 +368,7 @@ func (d *Decoder) Decode(block []byte, emit func(HeaderField) error) error {
 				}
 				f.Name = named.Name
 			}
-			if f.Value, p, err = d.readString(p, room-len(f.Name)); err != nil {
+			if f.Value, p, err = d.readString(p, room); err != nil { // each string on its own, as x/net
 				return err
 			}
 			f.Sensitive = sensitive

@@ -177,6 +177,20 @@ func TestHPACKDecoderLimits(t *testing.T) {
 		!errors.Is(err, errHPACK) {
 		t.Errorf("oversized string: %v", err)
 	}
+	// A Huffman string whose encoding is past the limit although its decoding is not: refused, as by x/net, which
+	// measures the encoded length (3000 bytes of 0x00, 13-bit codes, encode to about 4875).
+	value := string(make([]byte, 3000))
+	huff := appendHuffman(nil, value)
+	raw := append([]byte{0x00, 0x01, 'x'}, appendInt(nil, 0x80, 7, uint64(len(huff)))...)
+	raw = append(raw, huff...)
+	reference := hpack.NewDecoder(4096, nil)
+	reference.SetMaxStringLength(4096)
+	if _, err := reference.DecodeFull(raw); !errors.Is(err, hpack.ErrStringLength) {
+		t.Fatalf("the reference: %v (the test input is wrong)", err)
+	}
+	if err := NewDecoder(4096, 4096).Decode(raw, func(HeaderField) error { return nil }); !errors.Is(err, errStringTooLong) {
+		t.Errorf("an encoding past the limit: %v", err)
+	}
 	// Fields within the limit one by one but past it together: decoded to the end, errHeaderListTooLarge.
 	block = enc.AppendBlock(nil, []HeaderField{{Name: "a", Value: string(make([]byte, 3000))}, {Name: "b", Value: string(make([]byte, 3000))}})
 	emitted := 0
@@ -215,6 +229,13 @@ func FuzzHPACKDecode(f *testing.F) {
 		theirs := hpack.NewDecoder(4096, nil)
 		theirs.SetMaxStringLength(1 << 14)
 		fields, theirErr := theirs.DecodeFull(block)
+		// A string past the limit is the same error on both sides, whatever else the block holds after it.
+		if errors.Is(myErr, errStringTooLong) && theirErr == nil {
+			t.Fatalf("h2lite refused a string the reference accepts")
+		}
+		if errors.Is(theirErr, hpack.ErrStringLength) && myErr == nil {
+			t.Fatalf("the reference refused a string past the limit, h2lite accepted the block")
+		}
 		if theirErr == nil && myErr == nil {
 			if len(fields) != len(got) {
 				t.Fatalf("%d fields, reference %d", len(got), len(fields))

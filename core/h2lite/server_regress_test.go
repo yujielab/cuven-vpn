@@ -382,6 +382,13 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 	}{
 		"many fields":  {many, []string{"431", "418"}},
 		"one long one": {long, []string{"GOAWAY 9"}},
+		// Name and value each within the limit, together past it: 431 on both (x/net bounds each string alone).
+		"long name and value": {func() [][]byte {
+			return [][]byte{block(hpack.HeaderField{Name: "x-" + strings.Repeat("n", 8000), Value: strings.Repeat("v", 9000)})}
+		}, []string{"431"}},
+		"value of the limit less one": {func() [][]byte {
+			return [][]byte{block(hpack.HeaderField{Name: "x-b", Value: strings.Repeat("v", 16703)})}
+		}, []string{"431"}},
 	} {
 		got := map[string][]string{}
 		for server, serve := range servers {
