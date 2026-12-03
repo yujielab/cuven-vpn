@@ -49,7 +49,7 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 8 | `tcc` | D15-I14 tunnel congestion control | WP-CC | reserved |
 | 9 | `wsh` | D14-P5a relay pads downstream QUIC packets | X6 | reserved |
 | 10 | `rot` | D14-P6 rotation-aware takeover ledger | X7 | reserved |
-| 11 | `shp` | D12-U6 relay downstream size shaping | N10 | reserved |
+| 11 | `shp` | D12-U6 relay downstream size shaping (granted by relay_hub.go when -shape is available; asked by Config.DownstreamShaping) | N10 | landed |
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session (relay grants it only once `bbr3.GatePassed`) | WP-CC | reserved |
