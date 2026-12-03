@@ -61,11 +61,12 @@ copy of the app under another bundle id neither sees nor deletes it.
 
 | Commit(s) | Needs |
 |---|---|
-| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook |
+| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook. Wiring pq-forward must also pass whether the connection has it on to `KeyExchangeRows.rows(pqForward:)` (MonitorCards), or 监控's 信封 and WireGuard rows understate it |
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
 | (done: cd694c5 reverted with decide's spellings) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
+| `git revert e1bb87d` (restores the extension's read of `Stats.IdlePacketsSent` into 扩展资源 「空闲时发出的包」, COST-A) | agile's counter (COST-5a): outer packets sent while no inner packet crossed for ≥ N s; int64, -1 unknown |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
@@ -160,9 +161,8 @@ the connect-time push decision (`PrivacyShieldModel.refreshes`), the reply's rev
 (device only): the provider's queue hops around `ShieldReading.step`, `writeConfiguration`'s merge of
 `ConfigurationCarry.values`, and the `.connected` branch calling `refresh`.
 
-**Order for later (lead, 3f8a303 review):** when the in-core resolver is attached (dns/app), call
-`resolver.attach(engine)` before `engine.setShield(shield)` on every engine: `SetShield` snapshots the resolver's
-steerer once, so attaching afterwards leaves C8 steering off without an error (shield may make the order irrelevant).
+**Order:** C8 steering follows the resolver attached to each engine in either order (shield e1141a4); call
+`engine.setShield(shield)` on every engine before it starts.
 
 **Storage (approved by the lead, 2026-12-03):** the app keeps the remembered 放行 in UserDefaults `TrackerSettings` (app
 only, `StorageManifest` row 「追踪器放行」: catalogue service ids and names, no site, address or traffic). It is written
