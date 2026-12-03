@@ -1,0 +1,105 @@
+(* MUTANT of ../rel1b-early.pv: the relay does not check the early authorization tag. The attacker's own ticket then carries a request it made up: query 1 must become false. scripts/check-models.sh requires at least one query to be false. *)
+
+(* DESIGN19 REL-1b 快速恢复连接 (hs): ProVerif model of the replay defence of Cuven's 0-RTT resume on the HTTPS/3
+   carrier (docs/roadmap/handoff/hs.md §REL-1b, protocol v2; code: cuventransport/connect_udp.go,
+   cuventransport/early_relay.go, wg/https3_early.go).
+
+   Run: proverif rel1b-early.pv. Expected: every query "is true".
+
+   Parties: honest clients holding the relay key, and relay processes. Each relay process (one run, between two
+   restarts) draws its own ticket key, held in memory only, so a restart is a new process with a new ticket key.
+   The freshness cache is per process. The relay key survives restarts.
+
+   The attacker carries, drops, reorders and replays every message any number of times, to any relay process (so
+   from the same address or another: addresses are not modelled, and the relay relies on none). It can get
+   tickets of its own, because anyone may complete a TLS handshake with the relay (the decoy). It does not hold
+   the relay key.
+
+   TLS 1.3 resumption is abstracted: a ticket is the resumption secret encrypted under the process's ticket key.
+   The early traffic key is a KDF of that secret and the ClientHello random. Each honest client receives its
+   ticket over a secure channel (an earlier 1-RTT connection).
+
+   The freshness cache (insert-if-absent under a mutex, cuventransport/early_relay.go) is the restriction on
+   Fresh: within one relay process, a nonce passes at most once. ProVerif's tables cannot express an atomic
+   check-and-insert (its get ... else is over-approximated), so the cache's guarantee is stated as a restriction
+   over traces, with a fresh name per relay attempt. *)
+
+free c: channel.
+free tch: channel [private]. (* tickets to honest clients, from earlier 1-RTT connections *)
+
+fun senc(bitstring, bitstring): bitstring.
+reduc forall m: bitstring, k: bitstring; sdec(senc(m, k), k) = m.
+(* HKDF-SHA256(ikm, salt, info) and HMAC-SHA256 as random oracles. *)
+fun hkdf(bitstring, bitstring, bitstring): bitstring.
+fun hmac(bitstring, bitstring): bitstring.
+
+const empty: bitstring.
+const l_tls_early: bitstring. (* TLS 1.3 client_early_traffic_secret *)
+const l_auth_key: bitstring.  (* "cuven/https3-early-authorization" *)
+const l_auth: bitstring.      (* "cuven/connect-udp-early" *)
+const l_codec: bitstring.     (* "cuven/wireguard-envelope/https3-early" *)
+
+free relay_key: bitstring [private].
+free probe_secret: bitstring [private]. (* what the first envelope carries *)
+
+event Begin(bitstring, bitstring).              (* client: cid, nonce; the early flight is sent *)
+event Sent(bitstring, bitstring, bitstring).    (* client: cid, nonce, envelope payload *)
+event Fresh(bitstring, bitstring, bitstring).   (* relay process, nonce, attempt: the cache admitted the nonce *)
+event SessionCreated(bitstring, bitstring).     (* relay: cid, nonce *)
+event Forward(bitstring, bitstring, bitstring). (* relay: cid, nonce, payload forwarded to WireGuard *)
+
+(* The freshness cache: within one relay process, each nonce is admitted by at most one attempt. *)
+restriction e: bitstring, n: bitstring, s1: bitstring, s2: bitstring;
+  event(Fresh(e, n, s1)) && event(Fresh(e, n, s2)) ==> s1 = s2.
+
+(* 1 and 2. A replayed first flight, to the same relay process or another (a restart) and any number of times,
+   creates no session. Every session the relay creates is an honest client's early request, one session per
+   request: injective agreement on (cid, nonce). *)
+query cid: bitstring, n: bitstring; inj-event(SessionCreated(cid, n)) ==> inj-event(Begin(cid, n)).
+(* Nothing reaches WireGuard but what an honest client sent in that session (cid, nonce): no envelope is moved
+   between sessions. Non-injective: replay inside a session is the codec's window, not modelled here. *)
+query cid: bitstring, n: bitstring, p: bitstring; event(Forward(cid, n, p)) ==> event(Sent(cid, n, p)).
+(* Forwarding happens only inside a created session (which query 1 ties, one to one, to an honest request). *)
+query cid: bitstring, n: bitstring, p: bitstring; event(Forward(cid, n, p)) ==> event(SessionCreated(cid, n)).
+(* 3. The early codec key keeps what the client sends secret. *)
+query attacker(probe_secret).
+
+let Client(cid: bitstring) =
+  in(tch, (ticket: bitstring, psk: bitstring));
+  new cr: bitstring; (* ClientHello random *)
+  new n: bitstring;  (* the single-use nonce *)
+  let tag = hmac(hkdf(relay_key, empty, l_auth_key), (l_auth, n, cid)) in
+  let ck = hkdf(relay_key, n, l_codec) in
+  event Begin(cid, n);
+  event Sent(cid, n, probe_secret);
+  out(c, (ticket, cr, senc((cid, n, tag, senc(probe_secret, ck)), hkdf(psk, cr, l_tls_early))));
+  (* later envelopes of the session (1-RTT, same codec) *)
+  !(new p: bitstring; event Sent(cid, n, p); out(c, senc(p, ck))).
+
+let RelaySession(cid: bitstring, n: bitstring, ck: bitstring) =
+  !(in(c, env: bitstring);
+    let p = sdec(env, ck) in
+    event Forward(cid, n, p)).
+
+let RelayEarly(e: bitstring, tk: bitstring) =
+  in(c, (ticket: bitstring, cr: bitstring, early: bitstring));
+  let psk = sdec(ticket, tk) in
+  let (cid: bitstring, n: bitstring, tag: bitstring, env: bitstring) = sdec(early, hkdf(psk, cr, l_tls_early)) in
+  new attempt: bitstring;
+  event Fresh(e, n, attempt);
+  let ck = hkdf(relay_key, n, l_codec) in
+  event SessionCreated(cid, n);
+  let p = sdec(env, ck) in
+  event Forward(cid, n, p);
+  RelaySession(cid, n, ck).
+
+(* One relay process: its own ticket key and cache identity. *)
+let RelayProcess =
+  new e: bitstring;
+  new tk: bitstring;
+  (!(new psk: bitstring; out(tch, (senc(psk, tk), psk)))) |
+  (!(new psk: bitstring; out(c, (senc(psk, tk), psk)))) |
+  (!RelayEarly(e, tk)).
+
+process
+  (!(new cid: bitstring; out(c, cid); !Client(cid))) | (!RelayProcess)
