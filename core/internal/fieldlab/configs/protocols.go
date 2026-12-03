@@ -44,8 +44,8 @@ func renderWireGuard(lab Lab) (*Setup, error) {
 	}
 	return &Setup{
 		Protocol: WireGuard,
-		Server:   wgSide("wireguard", "wg", "wireguard", "wgs0", server, lab.TunnelServerIP),
-		Client:   wgSide("wireguard", "wg", "wireguard", "wgc0", client, lab.TunnelClientIP),
+		Server:   wgSide("wireguard", "wg", "wireguard", "wgs0", server, lab.TunnelServerIP, lab),
+		Client:   wgSide("wireguard", "wg", "wireguard", "wgc0", client, lab.TunnelClientIP, lab),
 		Access:   Access{Target: net.JoinHostPort(lab.TunnelServerIP, fmt.Sprint(lab.TargetPort))},
 		Docs: []Doc{{URL: "https://www.wireguard.com/quickstart/", Version: versionWireGuardGo,
 			Recommends: "wg setconf with a [Peer] per side; PersistentKeepalive = 25 for a peer behind NAT (quickstart, " +
@@ -62,15 +62,22 @@ func renderWireGuard(lab Lab) (*Setup, error) {
 // under /var/run/<sockDir>, then the tool loads conf, the tunnel address is assigned and the link brought up with
 // wg-quick's default MTU. The two sides use different interface names: namespaces share /var/run, so the sockets of
 // two same-named interfaces would collide.
-func wgSide(daemon, tool, sockDir, iface, conf, addr string) Side {
+func wgSide(daemon, tool, sockDir, iface, conf, addr string, lab Lab) Side {
+	var env []string
+	if lab.LogLevel == "debug" {
+		env = []string{"LOG_LEVEL=verbose"} // wireguard-go's default is error
+	}
+	sock := "/var/run/" + sockDir + "/" + iface + ".sock"
 	return Side{
-		Daemon: Command{Binary: daemon, Args: []string{"-f", iface}},
+		// A socket left by a killed daemon would satisfy Ready before the new one listens.
+		Pre:    []Command{{Binary: "rm", Args: []string{"-f", sock}}},
+		Daemon: Command{Binary: daemon, Args: []string{"-f", iface}, Env: env},
 		Setup: []Command{
 			{Binary: tool, Args: []string{"setconf", iface, conf}},
 			{Binary: "ip", Args: []string{"address", "add", addr + "/24", "dev", iface}},
 			{Binary: "ip", Args: []string{"link", "set", "mtu", "1420", "up", "dev", iface}},
 		},
-		Ready: "file:/var/run/" + sockDir + "/" + iface + ".sock",
+		Ready: "file:" + sock,
 	}
 }
 
@@ -115,8 +122,8 @@ func renderAmneziaWG(lab Lab) (*Setup, error) {
 	}
 	return &Setup{
 		Protocol: AmneziaWG,
-		Server:   wgSide("amneziawg-go", "awg", "amneziawg", "awgs0", server, lab.TunnelServerIP),
-		Client:   wgSide("amneziawg-go", "awg", "amneziawg", "awgc0", client, lab.TunnelClientIP),
+		Server:   wgSide("amneziawg-go", "awg", "amneziawg", "awgs0", server, lab.TunnelServerIP, lab),
+		Client:   wgSide("amneziawg-go", "awg", "amneziawg", "awgc0", client, lab.TunnelClientIP, lab),
 		Access:   Access{Target: net.JoinHostPort(lab.TunnelServerIP, fmt.Sprint(lab.TargetPort))},
 		Docs: []Doc{{URL: "https://github.com/amnezia-vpn/amneziawg-go/blob/v0.2.19/README.md#configuration", Version: versionAmneziaWG,
 			Recommends: "Jc 'recommended range is 4-12', junk 'on the client side only', Jmax below the MTU; S1–S4 and " +
@@ -167,10 +174,14 @@ tls:
 	if brutal {
 		p, cc = Hysteria2Brutal, "Brutal (the client states the path's real up and down rates)"
 	}
+	var env []string
+	if lab.LogLevel == "debug" {
+		env = []string{"HYSTERIA_LOG_LEVEL=debug"} // the default is info
+	}
 	return &Setup{
 		Protocol: p,
-		Server:   Side{Daemon: Command{Binary: "hysteria", Args: []string{"server", "-c", server}}, Ready: fmt.Sprintf("udp:%d", lab.ServerPort)},
-		Client:   Side{Daemon: Command{Binary: "hysteria", Args: []string{"client", "-c", client}}, Ready: fmt.Sprintf("tcp:%d", lab.SOCKSPort)},
+		Server:   Side{Daemon: Command{Binary: "hysteria", Args: []string{"server", "-c", server}, Env: env}, Ready: fmt.Sprintf("udp:%d", lab.ServerPort)},
+		Client:   Side{Daemon: Command{Binary: "hysteria", Args: []string{"client", "-c", client}, Env: env}, Ready: fmt.Sprintf("tcp:%d", lab.SOCKSPort)},
 		Access:   Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
 		Docs: []Doc{
 			{URL: "https://v2.hysteria.network/docs/getting-started/Server/", Version: versionHysteria,
@@ -187,10 +198,14 @@ tls:
 	}, nil
 }
 
-// singBoxConfig writes a sing-box configuration with one inbound and one outbound. The log section is left at the
-// defaults (the privacy rows set levels explicitly).
+// singBoxConfig writes a sing-box configuration with one inbound and one outbound. The log section is sing-box's
+// default (level info, to the console) unless lab.LogLevel asks for debug.
 func singBoxConfig(lab Lab, name string, inbound, outbound map[string]any) (string, error) {
-	data, err := json.MarshalIndent(map[string]any{"inbounds": []any{inbound}, "outbounds": []any{outbound}}, "", "  ")
+	conf := map[string]any{"inbounds": []any{inbound}, "outbounds": []any{outbound}}
+	if lab.LogLevel == "debug" {
+		conf["log"] = map[string]any{"level": "debug"}
+	}
+	data, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {
 		return "", err
 	}
@@ -328,6 +343,10 @@ func renderReality(lab Lab) (*Setup, error) {
 			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
 				"fingerprint": "chrome", "serverName": lab.ServerName, "publicKey": enc.EncodeToString(pub), "shortId": shortID, "spiderX": ""}},
 		}},
+	}
+	if lab.LogLevel == "debug" { // the examples' level; Xray's default is warning
+		server["log"] = map[string]any{"loglevel": "debug"}
+		client["log"] = map[string]any{"loglevel": "debug"}
 	}
 	write := func(name string, v any) (string, error) {
 		data, err := json.MarshalIndent(v, "", "  ")

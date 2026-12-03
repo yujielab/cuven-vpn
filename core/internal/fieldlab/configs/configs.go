@@ -61,6 +61,9 @@ type Lab struct {
 	UpMbps, DownMbps int
 	// ServerName is the TLS name every certificate and client uses (a .test name; DNS never resolves it).
 	ServerName string
+	// LogLevel is "" for each implementation's default logging, or "debug" for its most verbose level (the privacy
+	// rows run both).
+	LogLevel string
 }
 
 // DefaultLab returns the lab defaults in dir.
