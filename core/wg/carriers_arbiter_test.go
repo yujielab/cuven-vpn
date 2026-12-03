@@ -139,8 +139,16 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 	if !w.Suspect || !w.Loss || w.DownLost == 0 || w.DownLoss < 0.02 || w.UpLoss != 0 {
 		t.Fatalf("window %+v", w)
 	}
+	// The suspicion leads to a TCP A/B on this network, and TCP (three times faster) wins a verdict: the view
+	// shows the trial while it runs, then the verdict.
+	tun := &Tunnel{mgr: m}
+	waitFor(t, 15*time.Second, "the A/B in the view", func() bool { return tun.ThrottleView().Trial })
+	waitFor(t, 30*time.Second, "the TCP better verdict in the view", func() bool {
+		got := tun.ThrottleView()
+		return got.TCPBetter && !got.Trial
+	})
 	var none Tunnel
-	if got := none.ThrottleView(); len(got.Windows) != 0 || got.Suspicion {
+	if got := none.ThrottleView(); len(got.Windows) != 0 || got.Suspicion || got.Trial || got.TCPBetter {
 		t.Fatalf("empty tunnel view %+v", got)
 	}
 }

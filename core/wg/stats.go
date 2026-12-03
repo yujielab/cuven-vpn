@@ -82,15 +82,20 @@ func (t *Tunnel) DataReport() DataReport {
 
 // ThrottleView returns a copy of the throttle controller's latest windows on
 // the current QUIC carrier, newest first (DESIGN17 E5, the input of 自动):
-// empty without a QUIC carrier or before the first window closes. It never
-// blocks.
+// no windows without a QUIC carrier or before the first window closes. Trial
+// and TCPBetter are read for the current network at the call. It never blocks
+// on the supervisor.
 func (t *Tunnel) ThrottleView() ThrottleView {
 	if t == nil || t.mgr == nil {
 		return ThrottleView{}
 	}
-	v := t.mgr.throttleView.Load()
-	if v == nil {
-		return ThrottleView{}
+	m := t.mgr
+	network := m.currentHint().Key()
+	out := ThrottleView{TCPBetter: m.caches.memory.activeVerdict(network, time.Now()) == verdictTCPBetter}
+	if v := m.throttleView.Load(); v != nil {
+		out.Windows = append([]WindowView(nil), v.Windows...)
+		out.Suspicion = v.Suspicion
+		out.Trial = v.trialNetwork != "" && v.trialNetwork == network
 	}
-	return ThrottleView{Windows: append([]WindowView(nil), v.Windows...), Suspicion: v.Suspicion}
+	return out
 }

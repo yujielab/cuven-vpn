@@ -200,16 +200,25 @@ type WindowView struct {
 // ThrottleView is a read-only copy of the throttle controller's latest
 // windows on the current QUIC carrier (DESIGN17 E5: the input of 自动).
 // Windows are newest first; Suspicion is the controller's own suspicion
-// over them. Memory only, counters only.
+// over them. Trial and TCPBetter concern the current network: a TCP A/B is
+// running on it, a TCP better verdict is in force on it (decide reads either
+// as "policed"). Memory only, counters only.
 type ThrottleView struct {
 	Windows   []WindowView
 	Suspicion bool
+	Trial     bool
+	TCPBetter bool
+
+	trialNetwork string // The network of the A/B running when published.
 }
 
 // publishView makes the controller's current windows the ThrottleView. The
 // supervisor goroutine calls it; readers load it without a lock.
 func (m *carrierManager) publishView(t *throttleState) {
 	v := &ThrottleView{Suspicion: t.suspicion(), Windows: make([]WindowView, t.count)}
+	if t.trial != nil {
+		v.trialNetwork = t.trial.network
+	}
 	for i, w := range t.windows[:t.count] {
 		v.Windows[i] = WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
 			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss}
@@ -630,6 +639,7 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 		}
 		t.trial = &tcpTrial{carrier: tcpCarrier, network: network, base: tcpCarrier.conn.stats(), start: time.Now(), baseline: baseline}
 		t.trialTimer = time.NewTimer(m.health.trialWindow)
+		m.publishView(t)
 		return true
 	}
 	return false
@@ -668,6 +678,7 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	t.trialTimer = nil
 	trial := t.trial
 	t.trial = nil
+	m.publishView(t)
 	ac := m.current.Load()
 	if trial == nil || ac != trial.carrier {
 		return
