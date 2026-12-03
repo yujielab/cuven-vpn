@@ -56,13 +56,16 @@ Mutants, each refuted:
 - `mutants/rel1b-codec-without-nonce.pv`: the codec salt omits the nonce; query 2 is false.
 - `mutants/rel1b-no-tag-check.pv`: the tag is not checked; query 1 is false (the attacker's own ticket).
 - `mutants/rel1b-persisted-ticket-key.pv`: the ticket key outlives a restart, the cache does not; query 1 is false.
+- `mutants/rel1b-ticket-outlives-cache.pv`: a ticket is accepted one epoch after the cache forgot its epoch (R4's wall-clock bug, or a cache shorter than the ticket window); query 1 is false.
 
 Limits of the model. ProVerif cannot express an atomic check-and-insert in a table, so the freshness cache is a
-restriction: within one relay process a nonce passes at most once. The code makes that true with a mutex and
-insert-if-absent. ProVerif has no clock, so the 10-minute bounds are not modelled: the ticket-age limit for early
-data and the cache entries' lifetime. The model relies on the cache alone and never expires entries. The code
-keeps an entry for the whole early-data window (10 minutes), and refuses early data for older tickets, so an
-entry cannot expire while a flight that could replay it is still accepted. Nothing in the model depends on the
+restriction: within one relay process and one epoch a nonce passes at most once. The code makes that true with a
+mutex and insert-if-absent. ProVerif has no clock, so time is two epochs (phases): the cache forgets at the
+boundary and a ticket carries early data only in the epoch it was issued in. That stands for the code's bounds: a
+ticket carries early data within 10 minutes of issue, measured on the monotonic clock since the relay process
+started, and the caches keep each entry 20 minutes, so a ticket young enough to be accepted is always still
+remembered (TestEarlyTicketAdmission, TestOnceCache). The mutant where a ticket outlives the cache by an epoch
+fails, which is the bug a wall-clock age check had. Nothing in the model depends on the
 single-use ticket check either, which is defence in depth. A full cache is not modelled: it answers 425, and the
 client redoes the request in 1-RTT with today's exporter-bound authorization, outside this model. TLS 1.3 is
 abstracted to a ticket that encrypts the resumption secret under the process's ticket key, and an early key
