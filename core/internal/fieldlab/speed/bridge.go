@@ -202,18 +202,20 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 		// millisecond late, which at 100 Mbit/s releases several packets at once (measured: lag p99 > 1 ms).
 		runtime.LockOSThread()
 		_ = unix.Prctl(unix.PR_SET_TIMERSLACK, 1, 0, 0, 0)
-		// Real-time priority, so the tunnel processes sharing the CPUs cannot delay a delivery by a time slice.
-		if err := unix.SchedSetAttr(0, &unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_FIFO, Priority: 10}, 0); err != nil {
-			b.health.noRealtime.Store(true)
-		}
+		// Not SCHED_FIFO: measured, a real-time pacing thread raised the lag p99 at 20 Mbit/s from ≈ 125 µs to
+		// 0.35–6.5 ms (a real-time thread parked in the Go scheduler starves the goroutines that feed it).
 		for q := range queue {
+			// Sleep to spinMargin before the delivery, then spin: a sleeping thread can wake a few hundred µs late
+			// on a loaded host, which at 20 Mbit/s (a packet every ≈ 0.6 ms) is every packet.
 			for {
 				wait := time.Until(q.at)
 				if wait <= 0 || ctx.Err() != nil {
 					break
 				}
-				ts := unix.NsecToTimespec(int64(wait))
-				_ = unix.Nanosleep(&ts, nil)
+				if wait > spinMargin {
+					ts := unix.NsecToTimespec(int64(wait - spinMargin))
+					_ = unix.Nanosleep(&ts, nil)
+				}
 			}
 			if ctx.Err() != nil {
 				return
@@ -320,12 +322,20 @@ func tunFile(dev string) (*os.File, error) {
 // run above it measured the bridge, not the path, and is void.
 const MaxLagP99 = 500 * time.Microsecond
 
+// spinMargin is how long before a delivery the pacing thread stops sleeping and spins.
+const spinMargin = 150 * time.Microsecond
+
 // minLagPackets is the run size from which the p99 bound applies: in a run of a few packets (a connect) the p99 is
 // the worst single packet, typically the first after idle, when the pacing thread wakes from a channel receive.
 // MaxLag bounds every run.
+// A run is also void when any packet is more than MaxLag late, or more than MaxLateFraction of its packets more
+// than LateLag late. Single stalls of 5–10 ms (a host hiccup every several seconds) are otherwise allowed: against
+// paths of 20 ms RTT and more they are noise, and voiding a 100 000-packet run for one would void nearly all.
 const (
-	minLagPackets = 1000
-	MaxLag        = 5 * time.Millisecond
+	minLagPackets   = 1000
+	MaxLag          = 50 * time.Millisecond
+	LateLag         = 5 * time.Millisecond
+	MaxLateFraction = 0.001
 )
 
 // lagStep is the histogram's resolution; the last bucket holds everything from lagBuckets-1 steps up.
@@ -340,8 +350,6 @@ type health struct {
 	// oversize counts packets above the path MTU (dropped); filtered those a Filter dropped; maxUp and maxDown the
 	// largest packets seen.
 	oversize, filtered atomic.Uint64
-	// noRealtime is set when the pacing thread could not get SCHED_FIFO.
-	noRealtime atomic.Bool
 	maxUp, maxDown     atomic.Int64
 	buckets            [lagBuckets]atomic.Uint64 // bucket i: lag in [i, i+1) steps
 }
@@ -367,8 +375,6 @@ type Health struct {
 	Oversize, Filtered uint64
 	// MaxUp and MaxDown are the largest packets seen since the bridge started (not differenced by Since).
 	MaxUp, MaxDown int
-	// Realtime is false when a pacing thread ran without SCHED_FIFO.
-	Realtime bool
 	// Buckets is the delivery-lag histogram, lagStep wide each.
 	Buckets [lagBuckets]uint64
 }
@@ -378,7 +384,6 @@ func (b *Bridge) Health() Health {
 	var h Health
 	h.Overflow = b.health.overflow.Load()
 	h.Oversize, h.Filtered = b.health.oversize.Load(), b.health.filtered.Load()
-	h.Realtime = !b.health.noRealtime.Load()
 	h.MaxUp, h.MaxDown = int(b.health.maxUp.Load()), int(b.health.maxDown.Load())
 	for i := range h.Buckets {
 		h.Buckets[i] = b.health.buckets[i].Load()
@@ -389,7 +394,7 @@ func (b *Bridge) Health() Health {
 // Since is the counters accumulated after before.
 func (h Health) Since(before Health) Health {
 	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
-		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown, Realtime: h.Realtime}
+		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown}
 	for i := range d.Buckets {
 		d.Buckets[i] = h.Buckets[i] - before.Buckets[i]
 	}
@@ -434,6 +439,9 @@ func (h Health) Void() string {
 	}
 	if m := h.MaxLag(); m > MaxLag {
 		return fmt.Sprintf("bridge delivery lag max ≤ %v exceeds %v", m, MaxLag)
+	}
+	if f := h.LagOver(LateLag); f > MaxLateFraction {
+		return fmt.Sprintf("%.2f %% of packets delivered more than %v late (bound %.1f %%)", 100*f, LateLag, 100*MaxLateFraction)
 	}
 	return ""
 }
@@ -562,4 +570,17 @@ func checksum(b []byte, initial uint32) uint16 {
 		s = s&0xffff + s>>16
 	}
 	return uint16(s)
+}
+
+// LagOver is the fraction of delivered packets whose lag may exceed d (counted by histogram bucket).
+func (h Health) LagOver(d time.Duration) float64 {
+	total := h.Packets()
+	if total == 0 {
+		return 0
+	}
+	var over uint64
+	for i := min(int(d/lagStep), lagBuckets-1); i < lagBuckets; i++ {
+		over += h.Buckets[i]
+	}
+	return float64(over) / float64(total)
 }
