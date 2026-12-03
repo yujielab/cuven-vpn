@@ -54,6 +54,8 @@ type Resolver struct {
 	// discovered is the DoH client RFC 9462 discovery verified; discovering is set once discovery started.
 	discovered  atomic.Pointer[doh.Client]
 	discovering atomic.Bool
+	// discoverDone is closed when discovery has finished, upgraded or not (tests wait on it).
+	discoverDone chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -159,7 +161,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		bootstrap = append(bootstrap, a)
 	}
 	mtu := uint32(max(cfg.MTU, 0))
-	r := &Resolver{cfg: cfg, stage: cfg.Stage, budget: doh.NewBudget(dohBudget)}
+	r := &Resolver{cfg: cfg, stage: cfg.Stage, budget: doh.NewBudget(dohBudget), discoverDone: make(chan struct{})}
 	var err error
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.stack, err = tunnel.NewClient(tunnel.ClientOptions{Local4: local4, Local6: local6, MTU: mtu, Output: r.output})
@@ -596,6 +598,7 @@ func (r *Resolver) dohClient() *doh.Client {
 // only after one exchange over it succeeded with a certificate covering the plain server's address. The first that
 // passes becomes the upstream (core-doh); the plain server stays the fallback. Nothing changes when none passes.
 func (r *Resolver) discover() {
+	defer close(r.discoverDone)
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
 	defer cancel()
 	designations, err := doh.Discover(ctx, r.plain)

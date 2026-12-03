@@ -907,10 +907,7 @@ func TestDiscoveryKeepsFallback(t *testing.T) {
 		}
 	}()
 	res.Attach(engine)
-	deadline := time.Now().Add(5 * time.Second)
-	for !containsPath(res.StatsJSON(), "core-doh") && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	<-res.discoverDone // discovery's own bound (15 s) ends it; no wall clock here
 	if !containsPath(res.StatsJSON(), "core-doh") {
 		t.Fatal("no upgrade")
 	}
