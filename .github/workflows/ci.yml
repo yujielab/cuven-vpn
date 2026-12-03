@@ -62,6 +62,8 @@ jobs:
       - run: go vet ./...
       - name: Vet the build-tagged code (sim seams, the Sim)
         run: go vet -tags sim ./...
+      - name: Controller lab, short cells (D17-E6; NewReno both ways, clean 80 ms and 1 % loss at 200 ms)
+        run: CUVEN_PERF=1 CUVEN_CCLAB_SHORT=1 go test -tags advlab -count=1 -run '^TestCCLab$' ./wg
       - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
       - name: Rebuild every shipped model and the built-in shaping tables, and compare them byte for byte
         env:
