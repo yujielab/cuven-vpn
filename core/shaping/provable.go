@@ -64,6 +64,7 @@ func NewProvable() (*Provable, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.SetFloor(true) // W1's bound: never below BucketFloor, never unpadded with room
 	return &Provable{policy: p, module: module}, nil
 }
 

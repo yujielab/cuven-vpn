@@ -70,3 +70,31 @@ func TestProvableFailsClosed(t *testing.T) {
 		t.Fatal("corrupt built-in tables did not fail NewProvable")
 	}
 }
+
+// TestProvableKeepsTheFloor: for every limit in [1200, 1452] no size is below
+// BucketFloor, and none with room is sent unpadded (W1's promise), over
+// every unpadded length.
+func TestProvableKeepsTheFloor(t *testing.T) {
+	p, err := NewProvable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var padded, unpadded int64
+	for limit := 1200; limit <= 1452; limit++ {
+		for minWire := 48; minWire <= limit; minWire += 3 {
+			for range 2 {
+				w := p.TargetSize(cuventransport.ClientToServer, cuventransport.Data, minWire, limit)
+				floor := BucketFloor(minWire, limit)
+				if w < floor || w > limit {
+					t.Fatalf("limit %d minWire %d: %d outside [%d, %d]", limit, minWire, w, floor, limit)
+				}
+				if w == minWire && minWire < limit && floor != minWire {
+					t.Fatalf("limit %d minWire %d: sent unpadded", limit, minWire)
+				}
+				padded += int64(w - minWire)
+				unpadded += int64(minWire)
+			}
+		}
+	}
+	t.Logf("padding over uniform lengths, limits 1200-1452: %.1f %% of unpadded bytes", 100*float64(padded)/float64(unpadded))
+}
