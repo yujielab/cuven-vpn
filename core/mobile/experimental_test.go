@@ -554,7 +554,7 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
-		"自动：在丢包多、延迟高的网络上改用 BBRv3 或断路器，二者目前都按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
+		"自动：在丢包多、延迟高的网络上改用断路器；它目前按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
 		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)

@@ -71,8 +71,9 @@ struct ComparisonView: View {
         let candidates = ExperimentalCatalog.comparable(
             features, saved: saved, savedOn: Set(vpn.configuredProfile?.experiments ?? [])
         )
+        let dropped = recorder.droppedRun ? "上次的对比测试所测的功能现在不能对比（例如选择后暂时按 NewReno 运行），它的结果已删除。" : ""
         return PanelSection("选择功能",
-                            footnote: "只列出已保存的配置能使用、且尚未在设置中开启的功能；会阻断流量的功能不参与对比。") {
+                            footnote: dropped + "只列出已保存的配置能使用、且尚未在设置中开启的功能；会阻断流量的功能、以及选择后暂时与现状相同的选项不参与对比。") {
             PanelCard {
                 if candidates.isEmpty {
                     PanelRow(PanelRowText(title: "暂无可对比的功能",

@@ -330,9 +330,9 @@ final class TunnelCCTests: XCTestCase {
         autoBreaker.tunnelCCRequested = "breaker"
         XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 3, live: autoBreaker)),
                                           carrier: "https3"), "上传 NewReno（服务器未启用断路器） · 下载 服务器未启用")
-        var autoNewReno = refused
-        autoNewReno.tunnelCCRequested = "newreno"
-        XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 1, live: autoNewReno)),
+        var breakerRequestedNewReno = refused
+        breakerRequestedNewReno.tunnelCCRequested = "newreno"
+        XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 1, live: breakerRequestedNewReno)),
                                           carrier: "https3"), "上传 NewReno · 下载 服务器未启用",
                        "the requested controller decides when known")
         var granted = CoreStatsValues()
