@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
+# A run in progress finishes; a newer push waits behind it (and replaces any run still waiting), so a busy
+# integration branch still gets complete results instead of a chain of cancelled runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
