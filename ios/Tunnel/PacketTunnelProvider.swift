@@ -451,9 +451,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                    // 隧道拥塞控制 (实验性): the engine applies it only over HTTPS/3. Not a reason to fail
-                    // the connection: an engine that refuses keeps NewReno.
-                    try? engine.setTunnelCC(tunnelCC)
+                    // 隧道拥塞控制 (实验性): `engine.setTunnelCC(tunnelCC)` lands with decide's
+                    // Engine.SetTunnelCC (handoff/app.md H-APP-3); the picker is not listed until then.
+                    _ = tunnelCC
                 }
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }

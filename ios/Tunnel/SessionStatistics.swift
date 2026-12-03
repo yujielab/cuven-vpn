@@ -57,11 +57,9 @@ extension CoreStatsValues {
             coverBytesReceived: stats.coverBytesReceived,
             carrierReconnects: stats.carrierReconnects,
             pathMigrations: stats.pathMigrations,
-            carrierFallbacks: stats.carrierFallbacks,
-            tunnelCCUpload: stats.tunnelCCUpload,
-            tunnelCCDownload: stats.tunnelCCDownload,
-            tunnelCCSwitches: stats.tunnelCCSwitches,
-            ccFallbacks: stats.ccFallbacks
+            carrierFallbacks: stats.carrierFallbacks
+            // 隧道拥塞控制's fields (tunnelCCUpload, tunnelCCDownload, tunnelCCSwitches, ccFallbacks)
+            // land with decide's Stats fields (handoff/app.md H-APP-3).
         )
     }
 }
