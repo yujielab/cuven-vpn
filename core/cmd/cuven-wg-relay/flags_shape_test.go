@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 )
 
 func TestShapeFlags(t *testing.T) {
@@ -26,5 +27,24 @@ func TestShapeFlags(t *testing.T) {
 	o.maxMbps = -1
 	if o.install() == nil {
 		t.Fatal("negative cap accepted")
+	}
+}
+
+// TestRelaySessionsKeepTheFloor: a relay session never sends a downstream
+// envelope below its bucket floor.
+func TestRelaySessionsKeepTheFloor(t *testing.T) {
+	f, _, err := channel.BuiltinDown()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb, err := channel.Compile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := relayTables{tb}.NewSession()
+	for minWire := 1361; minWire < 1402; minWire++ {
+		if w := p.TargetSize(cuventransport.ServerToClient, cuventransport.Data, minWire, 1402); w != 1402 {
+			t.Fatalf("minWire %d under limit 1402 sent %d, not the floor's 1402", minWire, w)
+		}
 	}
 }

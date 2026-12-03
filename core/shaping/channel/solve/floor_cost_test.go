@@ -1,54 +1,58 @@
 package solve
 
 import (
-	"math/rand/v2"
-	"slices"
 	"testing"
 
-	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 )
 
-// TestFloorCost reports the padding of the built-in channel with and
-// without the W1 floor map on the lab prior, at limits from 1200 to 1452
-// (the figure the floor's cost is reported from; nothing asserted but that
-// the floor never pads less).
+// TestFloorCost computes exactly, at every limit from 1200 to 1452, the
+// padding the built-in channel adds on the lab prior with and without the W1
+// floor map (budget set aside), and logs the worst increase; the floor never
+// pads less.
 func TestFloorCost(t *testing.T) {
-	prior := labUp()
-	cdf := make([]float64, len(prior))
-	var acc float64
-	for i, a := range prior {
-		acc += a.P
-		cdf[i] = acc
+	prior, err := labUp().Normalize(1452)
+	if err != nil {
+		t.Fatal(err)
 	}
 	f, _, err := channel.Builtin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.BetaBP = channel.MaxBetaBP // budget out of the way: the channel's own padding
-	for _, limit := range []int{1200, 1232, 1280, 1300, 1350, 1400, 1452} {
-		var cost [2]float64
-		var unpadded float64
-		for i, floor := range []bool{false, true} {
-			p, err := channel.New(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			p.SetFloor(floor)
-			r := rand.New(rand.NewPCG(1, 1))
-			for range 200_000 {
-				k, _ := slices.BinarySearch(cdf, r.Float64()*acc)
-				tl := min(prior[min(k, len(prior)-1)].Size, limit)
-				_, w := p.DrawAndChoose(cuventransport.ClientToServer, tl, limit)
-				cost[i] += float64(w - tl)
-				if i == 0 {
-					unpadded += float64(tl)
-				}
+	worst, worstLimit := 0.0, 0
+	for limit := 1200; limit <= 1452; limit++ {
+		var c Channel
+		for _, tb := range f.Tables {
+			if tb.Limit <= limit {
+				c = FromTable(tb)
 			}
 		}
-		t.Logf("limit %d: padding %.1f %% without the floor, %.1f %% with it", limit, 100*cost[0]/unpadded, 100*cost[1]/unpadded)
-		if cost[1] < cost[0]*0.98 {
+		mean := func(d int) float64 { // expected output of the table for draw d
+			if c.Rows == nil || d > c.Limit {
+				return float64(d)
+			}
+			var m float64
+			for _, a := range c.row(d) {
+				m += a.P * float64(a.Size)
+			}
+			return m
+		}
+		var padNo, padFloor, unpadded float64
+		for _, a := range prior {
+			tl := min(a.Size, limit)
+			unpadded += a.P * float64(tl)
+			for _, d := range Draw(tl, limit) {
+				padNo += a.P * d.P * (mean(d.Size) - float64(tl))
+				padFloor += a.P * d.P * (mean(channel.FloorDraw(d.Size, limit)) - float64(tl))
+			}
+		}
+		added := (padFloor - padNo) / unpadded
+		if added < -1e-12 {
 			t.Fatalf("limit %d: the floor pads less", limit)
 		}
+		if added > worst {
+			worst, worstLimit = added, limit
+		}
 	}
+	t.Logf("the floor adds at most %.3f point of padding on the lab prior, at limit %d", 100*worst, worstLimit)
 }

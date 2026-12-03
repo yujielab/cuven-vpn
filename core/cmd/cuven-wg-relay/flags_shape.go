@@ -49,4 +49,10 @@ func (o *shapeOptions) install() error {
 // granted session gets its own budget (about 64 bytes) over them.
 type relayTables struct{ t *channel.Tables }
 
-func (r relayTables) NewSession() cuventransport.SizePolicy { return r.t.NewSession() }
+// The floor map is on downstream too: never below the bucket floor, never
+// unpadded with room, and the guarantee holds as upstream.
+func (r relayTables) NewSession() cuventransport.SizePolicy {
+	p := r.t.NewSession()
+	p.SetFloor(true)
+	return p
+}

@@ -3,7 +3,9 @@
 //
 // # Provable (「报文大小整形」 mode 1, DESIGN12 U1)
 //
-// Provable is what mode 1 runs. For every envelope it:
+// Provable is mode 1's policy once core/mobile's selectSizePolicy maps mode 1
+// to NewProvable (decide's engine.go change); until then mode 1 runs Neural
+// (below). For every envelope Provable:
 //
 //  1. draws the size the default bucket policy would choose
 //     (cuventransport.BucketSize);
@@ -26,8 +28,10 @@
 // NOT met (0.463), so it stays experimental. Low Data Mode sends the plain
 // default draw. The U10 meter (core/shaping/meter) counts this tunnel's own
 // envelopes for 诊断. The floor map costs padding only while a limit falls
-// between buckets: over uniform lengths at limits 1200 to 1452 the padding is
-// 19.6 % of unpadded bytes; on the lab prior it adds at most 0.1 point.
+// between buckets: computed exactly on the lab prior at every limit from 1200
+// to 1452 it adds at most 0.15 point (worst at 1231, just below the 1232
+// bucket); over uniform lengths at those limits total padding is 19.5 % with
+// the floor against 19.2 % without (TestFloorCost, TestFloorCostUniform).
 //
 // # Neural (the W1 interim floor)
 //

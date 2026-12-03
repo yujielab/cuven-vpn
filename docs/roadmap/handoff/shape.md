@@ -56,7 +56,8 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
 
 ## Ledger figures for REGISTRY §1.7 (lead copies)
 
-- CPU, D12: U1 TargetSize 54 ns per envelope (draw + channel), U10 meter 19 ns per envelope (linux/amd64 Xeon); U7
+- CPU, D12: U1 Provable.TargetSize 64 ns per envelope with the floor map and the U10 meter (channel alone 48 ns, a
+  floored non-bucket draw 26 ns; 0 allocations), U10 meter 19 ns per envelope (linux/amd64 Xeon); U7
   release 0.5 µs per packet (EXP, 强 only).
 - Relay, U6: 54 ns per envelope single session; 115 ns/op wall with 4 sessions contending on the shared Tables
   mutex on 4 saturated cores, so about 4 × 115 = 460 ns of CPU per envelope ≈ 0.4 % of a core per 100 Mbit/s
@@ -68,3 +69,10 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
 
 - DESIGN17 A5 will want a `prs` DataReport TLV carrying the relay's downstream maximum datagram payload. Reserve a TLV
   type for it next to the path report (type 1); N10 builds it when A5 asks.
+
+## For decide (core/modules/kind_shaper.go, v2 cases)
+
+- Mode 1's policy applies the W1 floor map before the table. So that module cases measure what mode 1 sends:
+  - in `runChannel`, use `d = channel.FloorDraw(d, e.maxWire)` after `cuventransport.BucketSize(...)` and before
+    `channelRow`;
+  - in `simulateChannel`, call `p.SetFloor(true)` after `channel.New`.
