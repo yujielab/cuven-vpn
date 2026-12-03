@@ -9,6 +9,7 @@ struct DeviceRegistrationOverlay: View {
     let onBack: () -> Void
 
     @ScaledMetric(relativeTo: .title) private var glyphSize: CGFloat = 40
+    @SceneRedaction private var redaction
 
     var body: some View {
         CuvenCard {
@@ -17,7 +18,7 @@ struct DeviceRegistrationOverlay: View {
                 StatusGlyph(glyph, size: min(glyphSize, 56), tint: CuvenColor.textSecondary,
                             doneTint: CuvenColor.success)
                     .accessibilityHidden(true)
-                Text(Self.title(of: phase))
+                Text(phase.title(redaction))
                     .cuvenFont(.rowTitle)
                     .foregroundStyle(CuvenColor.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -29,18 +30,6 @@ struct DeviceRegistrationOverlay: View {
             .frame(maxWidth: .infinity)
         }
         .accessibilityElement(children: .contain)
-    }
-
-    /// The card's title, which VoiceOver also announces when the phase changes.
-    static func title(of phase: DeviceRegistrationPhase) -> String {
-        switch phase {
-        case .registering(nil): "正在登记设备…"
-        case .registering(let name?): "正在登记到 \(name)…"
-        case .registered(let device, false): "已登记为 \(device)"
-        case .registered(let device, true): "此设备已登记为 \(device)"
-        case .failed: "登记失败"
-        case .cancelled: "已取消登记"
-        }
     }
 
     private var glyph: GlyphState {

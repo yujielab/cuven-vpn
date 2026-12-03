@@ -109,14 +109,19 @@ final class URLSessionModuleTransport: NSObject, ModuleTransport, URLSessionData
 }
 
 enum ModuleDirectory {
-    /// Application Support/Modules, created on first use and excluded from backup: the packages
-    /// can be downloaded again, and the history holds only ids, versions and times.
+    /// Application Support/Modules, created on first use with complete data protection and
+    /// excluded from backup (DESIGN13 H9): the packages can be downloaded again, and the history
+    /// holds only ids, versions and times. Files made in the folder inherit its class;
+    /// `ModuleUpdater` seals every file again after each write (`StorageProtection`).
     @Sendable
     static func url() throws -> URL {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                   appropriateFor: nil, create: true)
         var directory = support.appendingPathComponent("Modules", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)

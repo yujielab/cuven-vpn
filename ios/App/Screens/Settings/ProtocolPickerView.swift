@@ -76,3 +76,10 @@ struct ProtocolPickerView: View {
         return Set(vpn.savedServers.map(\.transport)).count < 2
     }
 }
+
+/// Why the VPN draft cannot change now: the controller's reason, or the missing server.
+@MainActor
+func settingsDraftBlockReason(_ vpn: VPNController) -> String? {
+    if let reason = vpn.editBlockReason { return reason }
+    return vpn.server == nil ? "扫描二维码后可修改连接设置。" : nil
+}
