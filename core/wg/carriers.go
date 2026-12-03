@@ -405,10 +405,12 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 		return 0, err
 	}
 	// Only inner WireGuard data may use the HTTP/3 carrier's datagram
-	// congestion-control bypass (D15-I14): never probes, keepalives (the
-	// keepers' included) or capsules.
+	// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
+	// envelope whose WireGuard message is transport data with content (type
+	// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
+	// probes, cover, capsules and stream frames stay under the window.
 	write := ac.conn.writePacket
-	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && !isWireGuardKeepalive(payload) {
+	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
 		write = w.writeBypassEligible
 	}
 	if err := write(envelope); err != nil {
@@ -423,6 +425,12 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 		post(m.throttle)
 	}
 	return len(envelope), nil
+}
+
+// isWireGuardTransportData reports a WireGuard transport message with content
+// (type 4, longer than a keepalive).
+func isWireGuardTransportData(message []byte) bool {
+	return len(message) > device.MessageKeepaliveSize && binary.LittleEndian.Uint32(message) == device.MessageTransportType
 }
 
 // isWireGuardKeepalive reports a WireGuard transport message without payload:
