@@ -192,6 +192,19 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	return want, true
 }
 
+// police records a policer signal on network without a window (an A/B runs on TCP, a verdict keeps QUIC away): back
+// to NewReno at once, as a policed window does.
+func (a *ccAuto) police(network string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.network(network, now)
+	n.clean = 0
+	if n.choice != tunnelCCNewReno {
+		n.choice, n.switched = tunnelCCNewReno, now
+		a.switches++
+	}
+}
+
 // choice returns 自动's current choice on network: NewReno for a network it has not seen.
 func (a *ccAuto) choice(network string) int64 {
 	a.mu.Lock()
@@ -255,14 +268,20 @@ type throttleViewer interface{ ThrottleView() wg.ThrottleView }
 // caller rate-limits: 自动 changes at most once per 10 minutes per network, except back to NewReno under a policer.
 type uplinkSetter interface{ SetUplinkCC(wg.TunnelCC) error }
 
-// feedAuto feeds 自动 each window the throttle controller closes, oldest first, until the session ends, and moves the
-// upload controller when the choice changes. The download controller follows at the next carrier connection the
-// arbiter makes for its own reasons (the chooser), never by a reconnect of 自动's. A window counts as policed while
-// an A/B runs or a TCP-better verdict is in force on the network.
+// feedAuto feeds 自动 each window the throttle controller closes, oldest first, until the session ends:
+//   - windows come from ThrottleView.Recent, which no remedy clears, so the lossy window that led to one is fed too;
+//   - a policer signal (an A/B running on the network, which always runs on TCP, or a TCP-better verdict in force)
+//     is read at every poll, windows or not, and brings 自动 back to NewReno at once (ccAuto.police);
+//   - the upload controller follows 自动's choice for the current network whenever it differs from the one this
+//     session last set, so a network change moves it too (SetUplinkCC, hs's patch 19, when the tunnel has it).
+//
+// The download controller follows at the next carrier connection the arbiter makes for its own reasons (the
+// chooser), never by a reconnect of 自动's.
 func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 	ticker := time.NewTicker(ccPollInterval)
 	defer ticker.Stop()
 	var seen uint64 // the tunnel is new: every window it closes is this session's
+	applied := e.auto.choice(ccNetworkKey())
 	for {
 		select {
 		case <-live.ctx.Done():
@@ -270,16 +289,21 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		case <-ticker.C:
 		}
 		v := viewer.ThrottleView()
-		if v.Closed <= seen {
-			continue
+		key, now := ccNetworkKey(), time.Now()
+		policed := v.Trial || v.TCPBetter
+		if v.Closed > seen {
+			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
+			seen = v.Closed
+			for i := fresh - 1; i >= 0; i-- {
+				e.auto.observe(key, ccWindow{WindowView: v.Recent[i], Policed: policed}, now)
+			}
 		}
-		fresh := int(min(v.Closed-seen, uint64(len(v.Windows))))
-		seen = v.Closed
-		policed, key := v.Trial || v.TCPBetter, ccNetworkKey()
-		for i := fresh - 1; i >= 0; i-- {
-			choice, changed := e.auto.observe(key, ccWindow{WindowView: v.Windows[i], Policed: policed}, time.Now())
-			if setter, ok := live.tunnel.(uplinkSetter); ok && changed {
-				_ = setter.SetUplinkCC(wg.TunnelCC(choice))
+		if policed {
+			e.auto.police(key, now)
+		}
+		if want := e.auto.choice(key); want != applied {
+			if setter, ok := live.tunnel.(uplinkSetter); ok && setter.SetUplinkCC(wg.TunnelCC(want)) == nil {
+				applied = want
 			}
 		}
 	}

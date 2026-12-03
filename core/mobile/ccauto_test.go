@@ -323,16 +323,30 @@ func (v *viewTunnel) SetUplinkCC(cc wg.TunnelCC) error {
 	return nil
 }
 
-// close closes one window, newest first as wg keeps them (three at most).
-func (v *viewTunnel) close(w wg.WindowView, policed bool) {
+// close closes one window as wg does: newest first in Recent (three at most), and the controller's own Windows
+// cleared when it acts at once (a migration or a move to TCP), as reset says.
+func (v *viewTunnel) close(w wg.WindowView, reset bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.view.Windows = append([]wg.WindowView{w}, v.view.Windows...)
-	if len(v.view.Windows) > 3 {
-		v.view.Windows = v.view.Windows[:3]
+	v.view.Recent = append([]wg.WindowView{w}, v.view.Recent...)
+	if len(v.view.Recent) > 3 {
+		v.view.Recent = v.view.Recent[:3]
+	}
+	v.view.Windows = append([]wg.WindowView(nil), v.view.Recent...)
+	if reset {
+		v.view.Windows = nil
 	}
 	v.view.Closed++
-	v.view.Trial = policed
+}
+
+// trial sets the A/B signal, which wg shows without windows: the A/B runs on TCP.
+func (v *viewTunnel) trial(on bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.view.Trial = on
+	if on {
+		v.view.Windows = nil
+	}
 }
 
 func (v *viewTunnel) uplinks() []wg.TunnelCC {
@@ -342,9 +356,12 @@ func (v *viewTunnel) uplinks() []wg.TunnelCC {
 }
 
 // 自动 runs on the throttle controller's windows: two lossy, long windows move the upload controller to L and the
-// chooser with it; a policer signal moves both back to NewReno at once. 高安全 runs no feed.
+// chooser with it, even when the controller cleared its own windows as it acted; an A/B (shown without windows)
+// moves both back to NewReno at once; a network change moves the upload controller to that network's choice.
+// 高安全 runs no feed.
 func TestAutoFeed(t *testing.T) {
 	resetHint(t)
+	resetNetworkIdentity(t)
 	restore := ccPollInterval
 	ccPollInterval = time.Millisecond
 	t.Cleanup(func() { ccPollInterval = restore })
@@ -356,6 +373,7 @@ func TestAutoFeed(t *testing.T) {
 			cfg = c
 			return stack, nil
 		})
+		NewEngine().NetworkChanged(true, "en0", 1, 1, 4)
 		engine := NewEngine()
 		if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
 			t.Fatal(err)
@@ -364,7 +382,7 @@ func TestAutoFeed(t *testing.T) {
 			t.Fatal(err)
 		}
 		stack.close(lossy, false)
-		stack.close(lossy, false)
+		stack.close(lossy, true) // the controller acts on it and clears its windows before 自动 looks
 		if high {
 			time.Sleep(50 * time.Millisecond)
 			if got := stack.uplinks(); len(got) != 0 || engine.auto.switchCount() != 0 {
@@ -377,13 +395,24 @@ func TestAutoFeed(t *testing.T) {
 		if got := stack.uplinks(); got[0] != wg.TunnelCC(ccLossyLong) || cfg.CCChooser() != wg.TunnelCC(ccLossyLong) {
 			t.Fatalf("after two lossy, long windows: uplink %v, chooser %d", got, cfg.CCChooser())
 		}
-		stack.close(lossy, true)
+		stack.trial(true)
 		waitUntil(t, func() bool { return len(stack.uplinks()) == 2 })
 		if got := stack.uplinks(); got[1] != wg.TunnelCCNewReno || cfg.CCChooser() != wg.TunnelCCNewReno {
-			t.Fatalf("under a policer: uplink %v, chooser %d", got, cfg.CCChooser())
+			t.Fatalf("under an A/B: uplink %v, chooser %d", got, cfg.CCChooser())
 		}
-		if got := engine.Stats().TunnelCCAutoSwitches; got != 2 {
-			t.Fatalf("自动 switches %d", got)
+		stack.trial(false)
+		// Back to L on this network after 10 minutes, then a network change: the new network is NewReno.
+		engine.auto.mu.Lock()
+		engine.auto.networks[ccNetworkKey()].switched = time.Now().Add(-ccSwitchInterval)
+		engine.auto.mu.Unlock()
+		stack.close(lossy, false)
+		stack.close(lossy, false)
+		waitUntil(t, func() bool { return len(stack.uplinks()) == 3 })
+		SetNetworkIdentity("other network")
+		NewEngine().NetworkChanged(true, "pdp_ip0", 2, 2, 4)
+		waitUntil(t, func() bool { return len(stack.uplinks()) == 4 })
+		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong) || got[3] != wg.TunnelCCNewReno {
+			t.Fatalf("across a network change: uplink %v", got)
 		}
 		engine.Stop()
 	}

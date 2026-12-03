@@ -157,7 +157,9 @@ index entry keeps its signed title until the v2 publication.
 
 **Status.** The API, the Stats fields and the 自动 rule are in, and `StartWireGuard` puts the choice in
 `wg.Config.TunnelCC`/`CCChooser` (wire's interface): the NEG bits now ask the relay for the downlink controller. 自动's window feed reads agile's
-`ThrottleView` (polled each second; `Closed` says how many windows are new) and moves the upload controller through
+`ThrottleView` (polled each second; `Closed` and `Recent` give the new windows, which no remedy clears; an A/B
+or TCP-better verdict brings 自动 to NewReno at once) and keeps the upload controller on 自动's choice for the current
+network through
 `SetUplinkCC` when the tunnel has it. Still missing: hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's
 `TunnelCC()` report; until then 自动 changes only what the next carrier connection asks the relay for.
 
