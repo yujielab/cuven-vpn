@@ -188,6 +188,8 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 	}
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
+	// The throttle shadow's episodes belong to the network they began on.
+	m.shadow.network = func() string { return m.currentHint().Key() }
 	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
 	if p := activeThrottle.Load(); p != nil {
 		m.shadow.classifier = p.Classifier
