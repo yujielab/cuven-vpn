@@ -329,9 +329,9 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 	}
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
-	// controller; BBRv3 is installed now that the handshake is confirmed (the
-	// relay answered), and a refusal leaves NewReno, as a failure does.
-	_ = carrier.applyUplinkCC(p.opts.cc)
+	// controller; BBRv3 is installed now, or as soon as the client has
+	// confirmed the handshake (applyAtConnect).
+	carrier.applyAtConnect(p.opts.cc)
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
 	go carrier.writeLoop()

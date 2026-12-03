@@ -66,5 +66,10 @@ No new persistent storage: the persona session caches are per profile and in mem
     - NewReno changes nothing;
     - 「断路器」 turns on patch 15 for eligible data, in effect only where the relay granted tcc;
     - BBRv3 installs agile's controller.
-  - `(*Tunnel).SetUplinkCC(cc)` switches the upload controller of the current HTTPS/3 carrier. It returns `ErrUplinkCCUnsupported` on TCP/UDP and the fork's 10 s error. The next carrier follows the config again.
-  - `(*Tunnel).UplinkCC()` returns the requested controller and the one in effect, `BBR3Unavailable` and `CCFallbacks`, for the stats row.
+  - `(*Tunnel).SetUplinkCC(cc)` switches the upload controller of the current HTTPS/3 carrier. It returns:
+    - `ErrUplinkCCUnsupported` on TCP/UDP;
+    - the fork's 10 s error;
+    - `ErrBreakerNotGranted` for 「断路器」 on a carrier whose relay did not grant tcc (asked for only when the carrier connects with 「断路器」; 自动 should choose it at the connection, not mid-connection).
+    - A refused change leaves the controller and the bypass as they were. The next carrier follows the config again.
+  - `(*Tunnel).UplinkCC()` returns the requested controller, the one in effect, `BBR3Unavailable`, `CCFallbacks` and `Err` (why the last change did not take effect), for the stats row. In effect is what actually sends: NewReno after a fallback, and 「断路器」 only while the bypass is on.
+  - A client that reads the relay's answer before confirming the handshake retries the BBRv3 install until it is confirmed.

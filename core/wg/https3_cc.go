@@ -3,8 +3,11 @@ package wg
 import (
 	"errors"
 	"sync"
+	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 // The upload half of the tunnel congestion controller (DESIGN17 E4/E7): what this client's QUIC connection sends
@@ -14,6 +17,10 @@ import (
 // lands: TunnelCCBBR3 then uploads with NewReno and UplinkCCStatus.BBR3Unavailable says so.
 var newBBR3 func() congestion.Controller
 
+// setCongestionControl is quic-go patch 19's Conn.SetCongestionControl; tests refuse it as a client that has not
+// yet confirmed its handshake does.
+var setCongestionControl = func(c *quic.Conn, ctrl congestion.Controller) error { return c.SetCongestionControl(ctrl) }
+
 // ErrUplinkCCUnsupported: the current carrier has no controller of its own to change (TCP rides the kernel's, raw
 // UDP has none), or there is no carrier.
 var ErrUplinkCCUnsupported = errors.New("wg: the current carrier has no tunnel congestion controller (HTTPS/3 only)")
@@ -21,41 +28,56 @@ var ErrUplinkCCUnsupported = errors.New("wg: the current carrier has no tunnel c
 // UplinkCCStatus is the upload controller of the current carrier, for 诊断 and 自动.
 type UplinkCCStatus struct {
 	// Requested is the controller asked for (Auto resolved); InEffect the one sending: 断路器 only where the relay
-	// granted tcc, NewReno where BBRv3 is unavailable.
+	// granted tcc, NewReno where BBRv3 is unavailable, was refused, or was replaced by NewReno (CCFallbacks).
 	Requested, InEffect TunnelCC
 	BBR3Unavailable     bool
 	// CCFallbacks counts controllers replaced by NewReno after violating an invariant (quic-go patch 19).
 	CCFallbacks uint64
+	// Err is why the last change did not take effect (nil: it did).
+	Err error
 }
 
-// uplinkCC is a carrier's upload controller state.
+// ErrBreakerNotGranted: 断路器 needs the relay's tcc grant, which is asked for when the carrier connects.
+var ErrBreakerNotGranted = errors.New("wg: 断路器 needs the relay's tcc grant on this carrier connection")
+
+// uplinkCC is a carrier's upload controller state. InEffect is computed from what is actually installed.
 type uplinkCC struct {
 	mu          sync.Mutex
 	requested   TunnelCC
 	bbr3        bool // a BBRv3 controller is installed
 	unavailable bool
+	err         error
 }
 
 // applyUplinkCC makes the carrier send with cc: NewReno (quic-go's own, or patch 19's NewReno after BBRv3),
-// 断路器 (NewReno plus patch 15's bypass for eligible data), or BBRv3. Patch 19 allows a controller change at most
-// once per 10 s; a refused change leaves everything as it was.
+// 断路器 (NewReno plus patch 15's bypass for eligible data, where the relay granted tcc), or BBRv3. Patch 19 allows
+// a controller change at most once per 10 s; a refused change leaves the controller and the bypass as they were and
+// is reported in UplinkCCStatus.Err.
 func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
 	if cc > TunnelCCBBR3 {
 		return errors.New("wg: applyUplinkCC needs a resolved controller")
 	}
 	s.cc.mu.Lock()
 	defer s.cc.mu.Unlock()
-	// What was asked for is reported even when the change is refused.
 	s.cc.requested = cc
 	s.cc.unavailable = cc == TunnelCCBBR3 && newBBR3 == nil
+	err := s.applyLocked(cc)
+	s.cc.err = err
+	return err
+}
+
+func (s *https3Carrier) applyLocked(cc TunnelCC) error {
+	if cc == TunnelCCBreaker && !s.features.Granted(cuventransport.NegTCC) {
+		return ErrBreakerNotGranted
+	}
 	wantBBR3 := cc == TunnelCCBBR3 && newBBR3 != nil
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
-		if err := s.conn.SetCongestionControl(newBBR3()); err != nil {
+		if err := setCongestionControl(s.conn, newBBR3()); err != nil {
 			return err
 		}
 	case !wantBBR3 && s.cc.bbr3:
-		if err := s.conn.SetCongestionControl(congestion.NewReno()); err != nil {
+		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
 		}
 	}
@@ -64,24 +86,55 @@ func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
 	return nil
 }
 
+// applyAtConnect applies the connection's controller right after authorization. The client confirms the
+// handshake on HANDSHAKE_DONE or an ACK of its 1-RTT data, which a lost packet can delay past the relay's
+// answer: BBRv3 is then retried until the handshake is confirmed or the carrier closes.
+func (s *https3Carrier) applyAtConnect(cc TunnelCC) {
+	if err := s.applyUplinkCC(cc); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+		return
+	}
+	go func() {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-tick.C:
+			}
+			s.cc.mu.Lock()
+			stale := s.cc.requested != cc // a SetUplinkCC call took over
+			s.cc.mu.Unlock()
+			if stale {
+				return
+			}
+			if err := s.applyUplinkCC(cc); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+				return
+			}
+		}
+	}()
+}
+
 func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
+	fallbacks := s.conn.ConnectionStats().CCFallbacks
 	s.cc.mu.Lock()
-	st := UplinkCCStatus{Requested: s.cc.requested, BBR3Unavailable: s.cc.unavailable}
+	defer s.cc.mu.Unlock()
+	st := UplinkCCStatus{Requested: s.cc.requested, BBR3Unavailable: s.cc.unavailable, CCFallbacks: fallbacks, Err: s.cc.err}
 	switch {
-	case s.cc.bbr3:
+	case s.cc.bbr3 && fallbacks == 0: // a fallback replaced it with NewReno for good
 		st.InEffect = TunnelCCBBR3
-	case s.cc.requested == TunnelCCBreaker && s.bypassing():
+	case s.bypass.Load() && s.bypassing():
 		st.InEffect = TunnelCCBreaker
 	default:
 		st.InEffect = TunnelCCNewReno
 	}
-	s.cc.mu.Unlock()
-	st.CCFallbacks = s.conn.ConnectionStats().CCFallbacks
 	return st
 }
 
 // SetUplinkCC switches the upload controller of the current HTTPS/3 carrier (自动's mid-connection switch, E5). The
-// fork refuses a change within 10 s of the last one; callers rate-limit too. The next carrier connection follows
+// fork refuses a change within 10 s of the last one; callers rate-limit too. 断路器 takes effect only on a carrier
+// whose relay granted tcc, which is asked for at connection (Config.TunnelCC 断路器): elsewhere it returns
+// ErrBreakerNotGranted and changes nothing. The next carrier connection follows
 // Config.TunnelCC and Config.CCChooser again.
 func (t *Tunnel) SetUplinkCC(cc TunnelCC) error {
 	if cc > TunnelCCBBR3 {
