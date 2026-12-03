@@ -49,7 +49,9 @@ const bridgeMTU = 1500
 // Bridge is a running path between two namespaces.
 type Bridge struct {
 	ClientNS, ServerNS string
-	Up, Down           *emulate.Link
+	// Path is the path the bridge emulates (rows such as Hysteria 2 Brutal read its rate: Path.UpMbps, DownMbps).
+	Path     Path
+	Up, Down *emulate.Link
 
 	// health counts what the bridge itself did wrong: packets it dropped because its own queue was full, and how
 	// late it delivered packets against the link's schedule.
@@ -67,7 +69,7 @@ type Bridge struct {
 // StartBridge creates the namespaces and the TUN pair for path and starts moving packets. name must be short and
 // unique among running bridges; seed makes the links' random draws repeatable.
 func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
-	b = &Bridge{ClientNS: "fl-" + name + "-c", ServerNS: "fl-" + name + "-s"}
+	b = &Bridge{ClientNS: "fl-" + name + "-c", ServerNS: "fl-" + name + "-s", Path: path}
 	defer func() {
 		if err != nil {
 			b.Close()
