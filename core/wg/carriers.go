@@ -111,6 +111,10 @@ type carrierManager struct {
 	caches    *SessionCaches
 	health    healthConfig
 	obf       *clientObfuscation
+	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
+	// its grant memory.
+	opening *openingScheduler
+	relayID string
 
 	// endpoints are the relay addresses; the supervisor re-resolves host
 	// names on reconnects. endpoint is the one in use.
