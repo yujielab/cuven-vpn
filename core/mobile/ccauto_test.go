@@ -303,10 +303,15 @@ func TestTunnelCCConfig(t *testing.T) {
 // can change mid-connection.
 type viewTunnel struct {
 	recordingTunnel
+	// done, when set, is the tunnel's Done channel.
+	done   chan struct{}
 	mu     sync.Mutex
 	view   wg.ThrottleView
 	uplink []wg.TunnelCC
 }
+
+func (v *viewTunnel) PacketsReceived() uint64 { return 0 }
+func (v *viewTunnel) Done() <-chan struct{}   { return v.done }
 
 func (v *viewTunnel) ThrottleView() wg.ThrottleView {
 	v.mu.Lock()
@@ -417,16 +422,30 @@ func TestAutoFeed(t *testing.T) {
 		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong) || got[3] != wg.TunnelCCNewReno {
 			t.Fatalf("across a network change: uplink %v", got)
 		}
-		// Windows measured on the old network, read after the change, count for the old network.
+		// Windows measured on the old network, read after the change, count for the old network; a policer signal on
+		// the current network does not reach them.
+		stack.trial(true)
 		old := engine.auto.choice("")
 		before := engine.auto.switchCount()
 		for range 2 {
 			stack.close(wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond, Network: "previous"}, false)
 		}
 		waitUntil(t, func() bool { return engine.auto.choice("previous") == ccLossyLong })
+		stack.close(wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond, Network: "previous"}, false)
+		stack.close(wg.WindowView{Network: "marker"}, false)
+		waitUntil(t, func() bool {
+			engine.auto.mu.Lock()
+			defer engine.auto.mu.Unlock()
+			_, ok := engine.auto.networks["marker"]
+			return ok
+		})
+		if engine.auto.choice("previous") != ccLossyLong {
+			t.Fatal("the current network's A/B was applied to the old network's window")
+		}
 		if engine.auto.choice(ccNetworkKey()) != tunnelCCNewReno || engine.auto.choice("") != old || engine.auto.switchCount() != before+1 {
 			t.Fatal("windows of the old network moved the new one")
 		}
+		stack.trial(false)
 		engine.Stop()
 	}
 }
@@ -440,4 +459,26 @@ func waitUntil(t *testing.T, done func() bool) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// The feed ends when the tunnel reports it closed, before the app calls Stop.
+func TestAutoFeedEndsWithTunnel(t *testing.T) {
+	resetHint(t)
+	restore := ccPollInterval
+	ccPollInterval = time.Millisecond
+	t.Cleanup(func() { ccPollInterval = restore })
+	stack := &viewTunnel{done: make(chan struct{})}
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
+	before := autoFeeds.Load()
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return autoFeeds.Load() == before+1 })
+	close(stack.done)
+	waitUntil(t, func() bool { return autoFeeds.Load() == before })
 }

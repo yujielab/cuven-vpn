@@ -3,6 +3,7 @@ package mobile
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -261,6 +262,9 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 // well within its own window. Tests shorten it.
 var ccPollInterval = time.Second
 
+// autoFeeds counts running feedAuto goroutines, for the tests.
+var autoFeeds atomic.Int64
+
 // throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
 type throttleViewer interface{ ThrottleView() wg.ThrottleView }
 
@@ -278,6 +282,8 @@ type uplinkSetter interface{ SetUplinkCC(wg.TunnelCC) error }
 // The download controller follows at the next carrier connection the arbiter makes for its own reasons (the
 // chooser), never by a reconnect of 自动's.
 func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
+	autoFeeds.Add(1)
+	defer autoFeeds.Add(-1)
 	ticker := time.NewTicker(ccPollInterval)
 	defer ticker.Stop()
 	var seen uint64 // the tunnel is new: every window it closes is this session's
