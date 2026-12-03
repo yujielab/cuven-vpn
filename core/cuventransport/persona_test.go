@@ -1,15 +1,21 @@
 package cuventransport
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"io"
+	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -106,7 +112,7 @@ func testServerPersona(t *testing.T, h2lite bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := tcpStartRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)},
+	f := tcpStartRelayProduction(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)},
 		HTTPS3Options{DecoyDir: "testdata/persona/site", H2liteRelay: h2lite})
 	probed, err := json.Marshal(probeAll(f.tcp, f.udp.String()))
 	if err != nil {
@@ -149,48 +155,142 @@ func testServerPersona(t *testing.T, h2lite bool) {
 	}
 }
 
-// TestServerPersonaOff keeps the earlier stack values when the persona is off.
+// TestServerPersonaOff: with the persona off, everything a prober sees equals the relay before the persona
+// (testdata/persona/off*.json, captured at aa6d65a with the same production TLS configuration), with and without a
+// decoy directory; in particular TLS 1.2 is refused.
 func TestServerPersonaOff(t *testing.T) {
-	f := tcpStartRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)},
-		HTTPS3Options{DecoyDir: "testdata/persona/site", NoServerPersona: true})
-	probeAuthority, probeUDP = f.tcp, f.udp.String()
-	if r := probeH2(f.tcp, "/cuven-probe-missing", "GET"); !slices.Contains(r["headers"].([]string), `alt-svc: h3=":PORT"; ma=86400`) {
-		t.Errorf("headers with the persona off: %v", r["headers"])
-	}
-	if r := probeQUICTransport(f.udp.String()); r["tp"].(map[string]any)["max_idle_timeout"] != "1m0s" {
-		t.Errorf("QUIC parameters with the persona off: %v", r["tp"])
+	for dir, snapshot := range map[string]string{
+		"testdata/persona/site": "testdata/persona/off.json", "": "testdata/persona/off-nodir.json",
+	} {
+		want, err := os.ReadFile(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := tcpStartRelayProduction(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)},
+			HTTPS3Options{DecoyDir: dir, NoServerPersona: true})
+		got, err := json.MarshalIndent(probeAll(f.tcp, f.udp.String()), "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			a, b := loadPersona(t, want), loadPersona(t, got)
+			for _, key := range slices.Sorted(maps.Keys(a)) {
+				if a[key] != b[key] {
+					t.Errorf("%s: before the persona %s, now %s", key, a[key], b[key])
+				}
+			}
+			for key := range b {
+				if _, ok := a[key]; !ok {
+					t.Errorf("%s: new field %s", key, b[key])
+				}
+			}
+			t.Errorf("decoy dir %q: probe output differs from %s", dir, snapshot)
+		}
+		config := f.cert.client("h2")
+		config.MinVersion, config.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+		if conn, err := tls.Dial("tcp4", f.tcp, config); err == nil {
+			conn.Close()
+			t.Errorf("decoy dir %q: the persona-off relay accepted TLS 1.2", dir)
+		}
 	}
 }
 
-// TestTLS12OnlyReachesTheDecoy: with the persona the TCP port speaks TLS 1.2, but a carrier request over TLS 1.2 gets
-// the decoy. (Its authorization cannot even be computed: every exporter-bound authorization requires TLS 1.3, so
-// serveTCP's own TLS 1.3 gate is a second fence.)
+// TestTLS12OnlyReachesTheDecoy: with the persona the TCP port speaks TLS 1.2, but nothing past the decoy answers it.
+// The bearer sent is the real exporter-derived one of the TLS 1.2 session (what a relay that skipped its version
+// checks would accept), over HTTP/2 and HTTP/1.1; the carrier, the speed test and the routes all answer with the
+// decoy, and the routes are never offered the request. On the same relay a TLS 1.3 connection gets all three.
 func TestTLS12OnlyReachesTheDecoy(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
-	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{SpeedTest: true})
-	config := f.cert.client("h2")
-	config.MinVersion, config.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
-	conn, err := tls.Dial("tcp4", f.tcp, config)
+	routes := &testRoutes{}
+	f := tcpStartRelayProduction(t, RelayConfig{Key: key}, HTTPS3Options{SpeedTest: true, Routes: routes})
+	type request struct {
+		name, method, path string
+		header             http.Header
+	}
+	requests := func(bearer string) []request {
+		return []request{
+			{"carrier", http.MethodPost, StreamPathForKey(key),
+				http.Header{"Authorization": {bearer}, "Capsule-Protocol": {ConnectUDPCapsuleValue}}},
+			{"speed ping", http.MethodGet, SpeedPathForKey(key) + SpeedPingRoute, http.Header{"Authorization": {bearer}}},
+			{"route", http.MethodGet, "/route", http.Header{"Authorization": {bearer}}},
+		}
+	}
+	for _, alpn := range []string{"h2", "http/1.1"} {
+		config := f.cert.client(alpn)
+		config.MinVersion, config.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+		for _, r := range requests("") {
+			conn, err := tls.Dial("tcp4", f.tcp, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := conn.ConnectionState()
+			if state.Version != tls.VersionTLS12 || state.NegotiatedProtocol != alpn {
+				t.Fatalf("negotiated %x %q", state.Version, state.NegotiatedProtocol)
+			}
+			// The bearer a TLS 1.3 h2 session with this exporter would have.
+			bearer, err := HTTPS2Authorization(key, TLSSession{Version: tls.VersionTLS13, NegotiatedProtocol: h2Protocol,
+				HandshakeComplete: true, ExportKeyingMaterial: state.ExportKeyingMaterial})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.header.Set("Authorization", bearer)
+			offered := routes.offered.Load()
+			status := tls12Request(t, conn, alpn, r.method, r.path, r.header)
+			conn.Close()
+			if status != http.StatusNotFound || routes.offered.Load() != offered {
+				t.Errorf("%s over TLS 1.2 %s: HTTP %d (routes offered %d times), want the decoy's 404", r.name, alpn,
+					status, routes.offered.Load()-offered)
+			}
+		}
+	}
+	// Positive control: TLS 1.3 on the same relay.
+	client := f.dialTCP(t)
+	client.open(t, key, "").exchangeProbe(t)
+	speed := tcpSpeedClient(t, f)
+	if response, _ := speed.speed(t, key, http.MethodGet, SpeedPingRoute, nil); response.StatusCode != http.StatusNoContent {
+		t.Errorf("speed ping over TLS 1.3: HTTP %d", response.StatusCode)
+	}
+	routeRequest := &http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "https", Host: "relay.test", Path: "/route"},
+		Host: "relay.test", Header: http.Header{}, Body: http.NoBody}
+	response, err := client.http.RoundTrip(routeRequest.WithContext(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
-	if conn.ConnectionState().Version != tls.VersionTLS12 {
-		t.Fatal("not TLS 1.2")
+	response.Body.Close()
+	if response.StatusCode != http.StatusTeapot {
+		t.Errorf("route over TLS 1.3: HTTP %d", response.StatusCode)
 	}
-	h2, err := (&http2.Transport{}).NewClientConn(conn)
+}
+
+// tls12Request sends one request on conn with HTTP/2 or HTTP/1.1 and returns the status.
+func tls12Request(t *testing.T, conn *tls.Conn, alpn, method, path string, header http.Header) int {
+	t.Helper()
+	request := &http.Request{
+		Method: method, URL: &url.URL{Scheme: "https", Host: "relay.test", Path: path},
+		Host: "relay.test", Header: header, Body: http.NoBody, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+	}
+	if header == nil {
+		request.Header = http.Header{}
+	}
+	var response *http.Response
+	var err error
+	if alpn == "h2" {
+		var h2 *http2.ClientConn
+		if h2, err = (&http2.Transport{}).NewClientConn(conn); err != nil {
+			t.Fatal(err)
+		}
+		response, err = h2.RoundTrip(request.WithContext(t.Context()))
+	} else {
+		if err = request.Write(conn); err == nil {
+			response, err = http.ReadResponse(bufio.NewReader(conn), request)
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &tcpClient{conn: conn, http: h2}
-	if _, err := HTTPS2Authorization(key, TLSSessionFromState(conn.ConnectionState())); err == nil {
-		t.Fatal("an HTTP/2 carrier authorization was computed over TLS 1.2")
-	}
-	header := http.Header{"Authorization": {"x"}, "Capsule-Protocol": {ConnectUDPCapsuleValue}}
-	response, _ := client.post(t, StreamPathForKey(key), header)
-	if response.StatusCode != http.StatusNotFound {
-		t.Fatalf("a carrier-shaped request over TLS 1.2 got HTTP %d, want the decoy's 404", response.StatusCode)
-	}
+	io.Copy(io.Discard, response.Body)
+	response.Body.Close()
+	return response.StatusCode
 }
 
 // TestPersonaStatic checks the static decoy's rules that the loopback reference capture cannot reach.
@@ -256,6 +356,59 @@ func TestRelayPaddingHeader(t *testing.T) {
 		}
 		if on && len(lengths) < 2 {
 			t.Fatalf("padding lengths %v do not vary", lengths)
+		}
+	}
+}
+
+// countingFS counts the files open at once.
+type countingFS struct {
+	fs.FS
+	open *atomic.Int64
+}
+
+type countedFile struct {
+	fs.File
+	open   *atomic.Int64
+	closed bool
+}
+
+func (c countingFS) Open(name string) (fs.File, error) {
+	file, err := c.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	c.open.Add(1)
+	return &countedFile{File: file, open: c.open}, nil
+}
+
+func (f *countedFile) Close() error {
+	if !f.closed {
+		f.closed = true
+		f.open.Add(-1)
+	}
+	return f.File.Close()
+}
+
+func (f *countedFile) Seek(offset int64, whence int) (int64, error) {
+	return f.File.(io.Seeker).Seek(offset, whence)
+}
+
+// TestPersonaStaticClosesFiles: every answer, including a directory whose index.html is itself a directory, closes
+// every file it opened (a prober could otherwise exhaust the relay's descriptors).
+func TestPersonaStaticClosesFiles(t *testing.T) {
+	var open atomic.Int64
+	files := fstest.MapFS{
+		"index.html":              {Data: []byte("home")},
+		"x/index.html/index.html": {Data: []byte("deep")},
+		"y/a.txt":                 {Data: []byte("a")},
+	}
+	handler := personaStatic(decoyFS{countingFS{FS: files, open: &open}})
+	for _, target := range []string{"/", "/x/", "/x", "/x/index.html/", "/y/", "/index.html", "/index.html/", "/missing"} {
+		for _, method := range []string{"GET", "POST"} {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, target, nil))
+			if n := open.Load(); n != 0 {
+				t.Fatalf("%s %s left %d files open", method, target, n)
+			}
 		}
 	}
 }

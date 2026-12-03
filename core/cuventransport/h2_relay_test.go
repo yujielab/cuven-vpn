@@ -36,6 +36,16 @@ func tcpStartRelay(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayF
 	return tcpStartRelayWithCert(t, newTestCertificate(t), cfg, opts)
 }
 
+// tcpStartRelayProduction is tcpStartRelay with the production TLS configuration of a relay without -acme-domain
+// (cmd/cuven-wg-relay serverTLSConfigs): TLS 1.3 only, before the persona's own changes.
+func tcpStartRelayProduction(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
+	t.Helper()
+	cert := newTestCertificate(t)
+	cert.server = cert.server.Clone()
+	cert.server.MinVersion = tls.VersionTLS13
+	return tcpStartRelayWithCert(t, cert, cfg, opts)
+}
+
 // tcpStartRelayWithCert is tcpStartRelay with a given certificate (shape T's tests share it with the origin).
 func tcpStartRelayWithCert(t *testing.T, cert testCertificate, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
 	t.Helper()

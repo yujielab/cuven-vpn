@@ -34,7 +34,9 @@ import (
 //   - HTTP/2's announced windows (8 MiB against 1 MiB): authorized carriers need 8 MiB and the standard library's
 //     server cannot announce one window and raise it after authorization (h2lite's server will, P5b);
 //   - SETTINGS_NO_RFC7540_PRIORITIES, which the standard library's server does not send;
-//   - no Server header (`Server: Caddy` would be parroting without full parity).
+//   - no Server header (`Server: Caddy` would be parroting without full parity);
+//   - the TCP idle timeout (60 s against 5 min) and the header read timeout (10 s against 1 min), kept for the
+//     unauthenticated bound: an idle or slow prober is closed as soon as today.
 //
 // Every carrier and route still requires TLS 1.3: a TLS 1.2 connection only ever reaches the decoy.
 
@@ -42,7 +44,8 @@ const (
 	// personaAltSvcMaxAge is the reference's Alt-Svc max age (30 days).
 	personaAltSvcMaxAge = 30 * 24 * 60 * 60
 	// personaQUICIdleTimeout is the reference's QUIC max_idle_timeout. Cuven clients announce 30 s themselves
-	// (wg/tunnel.go quicIdle), so the negotiated value does not change for them.
+	// (wg/tunnel.go quicIdle), so the negotiated value is unchanged with the default -idle-timeout (60 s); with an
+	// -idle-timeout below 30 s the negotiated value rises to 30 s.
 	personaQUICIdleTimeout = 30 * time.Second
 )
 
@@ -91,17 +94,21 @@ func personaStatic(fsys fs.FS) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		defer file.Close()
 		directory := info.IsDir()
 		if directory {
 			file.Close()
-			if file, info, err = openStatic(fsys, strings.TrimPrefix(path.Join(name, "index.html"), "/")); err != nil ||
-				info.IsDir() {
+			file, info, err = openStatic(fsys, strings.TrimPrefix(path.Join(name, "index.html"), "/"))
+			if err != nil {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			defer file.Close()
+			if info.IsDir() {
+				file.Close()
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 		}
+		defer file.Close()
 		slash := strings.HasSuffix(r.URL.Path, "/")
 		switch {
 		case directory && !slash:
