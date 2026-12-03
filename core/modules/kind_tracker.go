@@ -22,6 +22,9 @@ const (
 	expectBlocked = "blocked"
 	expectPassed  = "passed"
 	expectCloaked = "cloaked"
+	// expectCounted: a catalogue name, verified or documented (a must-block probe whose evidence the Lab has not
+	// verified yet is counted, not blocked; an update that verifies it keeps the case passing).
+	expectCounted = "counted"
 )
 
 // trackerPayload is a loaded catalogue and its compiled set.
@@ -78,6 +81,25 @@ func loadTracker(files map[string][]byte) (any, error) {
 			return nil, ErrBounds.withf("更新删除了永不拦截的条目 %s", name)
 		}
 	}
+	// Verified only grows (the I4 floor): every name a built-in verified service blocks stays a verified suffix.
+	blocking := map[string]bool{}
+	for _, s := range c.Services {
+		if s.Verified() {
+			for _, suffix := range s.Suffixes {
+				blocking[suffix] = true
+			}
+		}
+	}
+	for _, s := range builtin.Services {
+		if !s.Verified() {
+			continue
+		}
+		for _, suffix := range s.Suffixes {
+			if !blocking[suffix] {
+				return nil, ErrBounds.withf("更新取消了已核实的拦截条目 %s", suffix)
+			}
+		}
+	}
 	// An update replaces the catalogue, never empties it: it keeps ≥ 90 % of the built-in's suffixes.
 	if !trackerdata.Churn(builtin, c) {
 		return nil, ErrBounds.with("更新删除了太多内置条目")
@@ -95,7 +117,7 @@ func checkTrackerCase(c Case) error {
 		return errors.New("只需要 input")
 	}
 	switch c.Expect {
-	case expectBlocked, expectPassed, expectCloaked:
+	case expectBlocked, expectCounted, expectPassed, expectCloaked:
 	default:
 		return fmt.Errorf("未知的 expect %q", c.Expect)
 	}
@@ -108,25 +130,32 @@ func checkTrackerCase(c Case) error {
 func runTracker(payload any, c Case) CaseResult {
 	p := payload.(*trackerPayload)
 	name, _, _ := names.Normalize(c.Input)
-	listed, cloaked, service := p.set.Classify([]byte(name))
+	listed, verified, cloaked, cloakVerified, service := p.set.Classify([]byte(name))
 	var pass bool
 	switch c.Expect {
 	case expectBlocked:
+		pass = listed && verified
+	case expectCounted:
 		pass = listed
 	case expectPassed:
 		pass = !listed && !cloaked
 	case expectCloaked:
 		pass = cloaked
 	}
+	serviceName := ""
+	if s := p.catalog.Service(service); s != nil {
+		serviceName = "：" + s.Name
+	}
 	output := "放行"
 	switch {
+	case listed && verified:
+		output = "拦截" + serviceName
 	case listed:
-		output = "拦截"
-		if s := p.catalog.Service(service); s != nil {
-			output += "：" + s.Name
-		}
+		output = "疑似追踪（未核实），只计数" + serviceName
+	case cloaked && cloakVerified:
+		output = "伪装识别：别名指向追踪服务时拦截" + serviceName
 	case cloaked:
-		output = "伪装识别：别名指向追踪服务时拦截"
+		output = "伪装识别：别名指向追踪服务时只计数（证据未核实）" + serviceName
 	}
 	return result(pass, output)
 }
@@ -141,8 +170,23 @@ func trackerDefinition() *definition {
 		return Case{Name: name, Input: input, Required: true, Expect: expectPassed}
 	}
 	cases := []Case{}
+	// The must-block probes: the ones whose built-in service is Lab-verified must block; the others must at least be
+	// listed (counted). Verified only grows, so an update never turns a blocking probe into a counted one.
+	builtin := trackerdata.Builtin()
+	verifiedName := map[string]bool{}
+	for _, s := range builtin.Services {
+		if s.Verified() {
+			for _, suffix := range s.Suffixes {
+				verifiedName[suffix] = true
+			}
+		}
+	}
 	for _, name := range trackerdata.MustBlock {
-		cases = append(cases, blocked("必拦："+name, "probe."+name))
+		if verifiedName[name] {
+			cases = append(cases, blocked("必拦："+name, "probe."+name))
+		} else {
+			cases = append(cases, Case{Name: "名单内（未核实，只计数）：" + name, Input: "probe." + name, Required: true, Expect: expectCounted})
+		}
 	}
 	cases = append(cases,
 		passed("Apple 账户可用", "appleid.apple.com"),
@@ -173,8 +217,9 @@ func trackerDefinition() *definition {
 	)
 	return &definition{
 		id: TrackerCore, title: "追踪器名单", kind: KindRuleset, builtinVersion: trackerdata.BuiltinVersion,
-		notes: "按服务器名称拦截第三方广告、统计分析、归因和指纹服务器。每条附服务商自己的公开文档；" +
-			"不拦截登录、支付、验证码、推送、崩溃上报、深度链接和 Apple 的域名。更新至少保留九成内置条目。",
+		notes: "按服务器名称拦截第三方广告、统计分析、归因和指纹服务器。只有经追踪器实验室核实证据的条目会拦截，" +
+			"其余只计数（疑似追踪，未核实）。不拦截登录、支付、验证码、推送、崩溃上报、深度链接和 Apple 的域名。" +
+			"更新只能增加已核实和永不拦截的条目，并至少保留九成内置条目。",
 		files:     []string{trackerdata.AllowFile, trackerdata.CatalogFile, trackerdata.CloakFile},
 		extension: true,
 		builtin:   builtinTracker,

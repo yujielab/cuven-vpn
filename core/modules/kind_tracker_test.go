@@ -3,6 +3,7 @@
 package modules
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"strings"
@@ -61,5 +62,60 @@ func TestTrackerCaseCheck(t *testing.T) {
 		if trackerDefinition().checkCase(c) == nil {
 			t.Errorf("%+v accepted", c)
 		}
+	}
+}
+
+// The I4 floor: an update that demotes a built-in verified service to documented is refused (verified only grows).
+func TestTrackerVerifiedOnlyGrows(t *testing.T) {
+	files := maps.Clone(trackerdata.BuiltinFiles())
+	var doc struct {
+		V        int              `json:"v"`
+		Services []map[string]any `json:"services"`
+	}
+	if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
+		t.Fatal(err)
+	}
+	demotedOne := false
+	for _, s := range doc.Services {
+		if s["tier"] == "verified" && s["documented"] == nil {
+			s["tier"] = "documented"
+			delete(s, "sources")
+			demotedOne = true
+			break
+		}
+	}
+	if !demotedOne {
+		t.Fatal("no verified service without documented names in the built-in")
+	}
+	out, _ := json.Marshal(doc)
+	demoted := maps.Clone(files)
+	demoted[trackerdata.CatalogFile] = out
+	if _, err := loadTracker(demoted); !errors.Is(err, ErrBounds) {
+		t.Fatalf("a demoted verified service: %v", err)
+	}
+}
+
+// The module card tells blocking from counting: a documented must-block probe prints 只计数, never 拦截.
+func TestTrackerCaseOutputsFollowTiers(t *testing.T) {
+	def := trackerDefinition()
+	payload, _ := def.builtin()
+	counted, blocking := 0, 0
+	for _, c := range def.cases {
+		r := def.run(payload, c)
+		switch c.Expect {
+		case expectCounted:
+			counted++
+			if !strings.Contains(r.Output, "只计数") {
+				t.Errorf("%s: %s", c.Input, r.Output)
+			}
+		case expectBlocked:
+			blocking++
+			if !strings.HasPrefix(r.Output, "拦截") {
+				t.Errorf("%s: %s", c.Input, r.Output)
+			}
+		}
+	}
+	if counted == 0 || blocking == 0 {
+		t.Fatalf("%d counted, %d blocking must-block cases", counted, blocking)
 	}
 }

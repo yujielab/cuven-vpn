@@ -178,19 +178,6 @@ func (r *flowRing) recent(now uint32) bool {
 	return last != 0 && now-last < blockedMillis
 }
 
-// touch reports whether flow is remembered and, when it is, restarts its 10 s: the window slides while the client
-// retries (QUIC resends its Initials).
-func (r *flowRing) touch(flow uint64, now uint32) bool {
-	for i := range r.entries[:r.n.Load()] {
-		if e := &r.entries[i]; e.flow == flow && now-e.at < blockedMillis {
-			e.at = now
-			r.last.Store(max(now, 1))
-			return true
-		}
-	}
-	return false
-}
-
 func (r *flowRing) has(flow uint64, now uint32) bool {
 	for i := range r.entries[:r.n.Load()] {
 		if e := &r.entries[i]; e.flow == flow && now-e.at < blockedMillis {
@@ -230,13 +217,8 @@ func (s *Shield) outTCP(p *pkt) Verdict {
 		}
 	}
 	if p.flags&(tcpSYN|tcpACK) == tcpSYN {
-		if st := s.steerer(); st != nil {
-			st.FlowStarted()
-			if st.RefusePort(p.dport) {
-				s.report.ownDNS.Add(1)
-				s.toDevice(resetToDevice(p))
-				return Drop
-			}
+		if s.steer.Load() != nil && s.steerSYN(p) {
+			return Drop
 		}
 		s.noteSYN(p)
 	}
@@ -536,9 +518,10 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 	case Blocked:
 		s.report.blocked(gate, service, category, s.now())
 	default:
-		// C8: an app's own DoH or HTTPDNS endpoint, refused while the steering is armed (dns track decides).
-		st := s.steerer()
-		if st == nil || never || !st.RefuseListed(name) {
+		// C8: an app's own DoH or HTTPDNS endpoint, refused while the steering is armed (dns track decides). Never
+		// this session's own hosts; nothing during a pause or this connection's 放行 of the experimental features.
+		st := s.steerParked()
+		if st == nil || s.set.Load().lookup(name).session || !st.RefuseListed(name) {
 			return Forward
 		}
 		s.report.ownDNS.Add(1)
@@ -548,13 +531,13 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 
 // reset ends the flow of p, which must not reach the server: a TCP segment is rewritten into a reset toward the
 // server and the device gets a reset; a UDP datagram is dropped and the device gets a port unreachable. The flow is
-// remembered for 10 s. Called with s.mu held.
+// remembered for 10 s (TCP in the blocked ring, QUIC by its caller per connection). Called with s.mu held.
 func (s *Shield) reset(p *pkt) Verdict {
-	s.blocked.add(s.flowHash(p), s.now())
-	if p.proto == protoUDP {
+	if p.proto == protoUDP { // a QUIC connection's block is kept in the QUIC gate's decided table, per connection
 		s.toDevice(unreachableToDevice(p))
 		return Drop
 	}
+	s.blocked.add(s.flowHash(p), s.now())
 	s.toDevice(resetToDevice(p))
 	rewriteAsReset(p)
 	return Forward
@@ -755,6 +738,44 @@ func (s *Shield) SetSteerer(st Steerer) {
 		return
 	}
 	s.steer.Store(&steerSlot{st})
+}
+
+// steerParked returns the Steerer unless a non-strict pause or this connection's 放行 of the experimental features
+// is in force (C8's refusals are an experimental block).
+func (s *Shield) steerParked() Steerer {
+	st := s.steerer()
+	if st == nil || !s.config.Strict && s.now() < s.pauseUntil.Load() || s.lookalikeAllowed.Load() {
+		return nil
+	}
+	return st
+}
+
+// steerSYN feeds C8's valve with a new TCP flow and refuses one to a refused port (853): the device gets a reset.
+func (s *Shield) steerSYN(p *pkt) (refused bool) {
+	defer s.guard()
+	st := s.steerer()
+	if st == nil {
+		return false
+	}
+	st.FlowStarted()
+	if parked := s.steerParked(); parked == nil || !parked.RefusePort(p.dport) {
+		return false
+	}
+	s.report.ownDNS.Add(1)
+	s.toDevice(resetToDevice(p))
+	return true
+}
+
+// steerDatagram refuses a UDP flow to a refused port (853, DNS over QUIC): the device gets a port unreachable.
+func (s *Shield) steerDatagram(p *pkt) (refused bool) {
+	defer s.guard()
+	st := s.steerParked()
+	if st == nil || !st.RefusePort(p.dport) {
+		return false
+	}
+	s.report.ownDNS.Add(1)
+	s.toDevice(unreachableToDevice(p))
+	return true
 }
 
 func (s *Shield) steerer() Steerer {

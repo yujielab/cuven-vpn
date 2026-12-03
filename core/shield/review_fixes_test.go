@@ -272,3 +272,41 @@ func TestApplySwapsAllowedWhole(t *testing.T) {
 		}
 	}
 }
+
+// Lead CHANGES on dc3318f: right after a block, a passing connection on the same socket pair is judged on its own,
+// and the blocked connection's retransmissions stay dropped at +6, +12 and +18 s (the window slides), even after
+// many other connections were decided in between.
+func TestQUICBlockedConnectionSlidingWindow(t *testing.T) {
+	s, now := testShield(t, Config{})
+	listed := quicFirstFlight(t, "googleads.g.doubleclick.net", quic.Version1, false)
+	passed := quicFirstFlight(t, "www.example.org", quic.Version1, false)
+	send := func(d []byte) Verdict { return s.Outbound(udpPacket(device6, server6, 61000, 443, d)) }
+	var last Verdict
+	for _, d := range listed {
+		if last = send(d); last == Drop {
+			break
+		}
+	}
+	if last != Drop {
+		t.Fatal("listed connection passed")
+	}
+	for _, d := range passed {
+		if send(d) != Forward {
+			t.Fatal("a passing connection on the same socket pair was dropped")
+		}
+	}
+	s.mu.Lock()
+	for i := range quicDecided + 44 { // pressure: more passed decisions than the table holds
+		s.quic.decide(uint64(i)+1<<40, *now, false)
+	}
+	s.mu.Unlock()
+	for _, step := range []uint32{6000, 6000, 6000} {
+		*now += step
+		if send(listed[0]) != Drop {
+			t.Fatalf("retransmission at +%d ms passed", step)
+		}
+	}
+	if g := s.Stats().Gates["quic"]; g.Blocked != 1 || g.Checked != 2 {
+		t.Fatalf("%+v", g)
+	}
+}

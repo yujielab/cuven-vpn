@@ -158,6 +158,7 @@ func (s *Shield) Verdict(name []byte) (block bool, service uint16) {
 	if !s.active() || len(name) > MaxName {
 		return false, 0
 	}
+	defer s.guard()
 	slot, i := s.slots.get()
 	if slot == nil {
 		return false, 0

@@ -10,17 +10,22 @@ import (
 
 // Entry kinds of the set.
 const (
-	kindListed uint8 = 1 << iota // a catalogue suffix
-	kindNever                    // the never-block floor, allow.txt or this session's own hosts
-	kindCloak                    // a CNAME-cloaking target zone (C5)
+	kindListed  uint8 = 1 << iota // a catalogue suffix (or a verified service's documented name)
+	kindNever                     // the never-block floor, allow.txt or this session's own hosts
+	kindCloak                     // a CNAME-cloaking target zone (C5)
+	kindSession                   // this session's own hosts (also kindNever)
 )
 
+// setEntry keeps a name's listed and cloak attributes apart: one name can be a documented suffix of one service and
+// a verified service's cloak target, and neither may borrow the other's tier.
 type setEntry struct {
-	hash     uint64
-	service  uint16
-	kind     uint8
-	verified bool // the service's evidence tier is verified: it blocks (else it is counted only)
-	category trackerdata.Category
+	hash          uint64
+	service       uint16
+	kind          uint8
+	verified      bool // the listed service's evidence tier is verified: it blocks (else it is counted only)
+	category      trackerdata.Category
+	cloakService  uint16
+	cloakVerified bool
 }
 
 // Set is the shield's compiled catalogue: keyed hashes of every suffix, sorted, with their service and kind. It holds
@@ -37,44 +42,50 @@ type Set struct {
 // never be blocked: DESIGN13 I6).
 func NewSet(c *trackerdata.Catalog, version int, session []string) *Set {
 	s := &Set{seed: maphash.MakeSeed(), Version: version, services: len(c.Services)}
-	add := func(name string, kind uint8, service uint16, category trackerdata.Category, verified bool) {
+	add := func(name string, e setEntry) {
 		buf := []byte(name)
 		n := normalize(buf)
 		if n == 0 {
 			return
 		}
-		s.entries = append(s.entries, setEntry{hash: hashName(s.seed, buf[:n]), service: service, kind: kind, category: category, verified: verified})
+		e.hash = hashName(s.seed, buf[:n])
+		s.entries = append(s.entries, e)
 	}
 	for _, svc := range c.Services {
 		for _, suffix := range svc.Suffixes {
-			add(suffix, kindListed, svc.ID, svc.Category, svc.Verified())
+			add(suffix, setEntry{kind: kindListed, service: svc.ID, category: svc.Category, verified: svc.Verified()})
 		}
 		for _, name := range svc.Documented {
-			add(name, kindListed, svc.ID, svc.Category, false) // counted only inside a blocking service
+			add(name, setEntry{kind: kindListed, service: svc.ID, category: svc.Category}) // counted only
 		}
 	}
 	for _, t := range c.Cloak {
 		svc := c.Service(t.Service)
-		add(t.Suffix, kindCloak, t.Service, trackerdata.Cloaked, svc != nil && svc.Verified())
+		add(t.Suffix, setEntry{kind: kindCloak, cloakService: t.Service, cloakVerified: svc != nil && svc.Verified()})
 	}
 	for _, name := range trackerdata.NeverBlock {
-		add(name, kindNever, 0, 0, false)
+		add(name, setEntry{kind: kindNever})
 	}
 	for _, name := range c.Allow {
-		add(name, kindNever, 0, 0, false)
+		add(name, setEntry{kind: kindNever})
 	}
 	for _, name := range session {
-		add(name, kindNever, 0, 0, false)
+		add(name, setEntry{kind: kindNever | kindSession})
 	}
-	slices.SortFunc(s.entries, func(a, b setEntry) int { return cmp.Compare(a.hash, b.hash) })
-	// Merge entries for the same suffix (a name both cloak target and listed keeps both kinds).
+	// A stable order and a merge that takes each attribute from the entry that carries it: the result never depends
+	// on the order of equal hashes.
+	slices.SortStableFunc(s.entries, func(a, b setEntry) int { return cmp.Compare(a.hash, b.hash) })
 	out := s.entries[:0]
 	for _, e := range s.entries {
 		if n := len(out); n > 0 && out[n-1].hash == e.hash {
-			out[n-1].kind |= e.kind
-			if out[n-1].service == 0 {
-				out[n-1].service, out[n-1].category, out[n-1].verified = e.service, e.category, e.verified
+			m := &out[n-1]
+			if e.kind&kindListed != 0 && m.kind&kindListed == 0 {
+				m.service, m.category, m.verified = e.service, e.category, e.verified
 			}
+			if e.kind&kindCloak != 0 && m.kind&kindCloak == 0 {
+				m.cloakService, m.cloakVerified = e.cloakService, e.cloakVerified
+			}
+			m.kind |= e.kind
 			continue
 		}
 		out = append(out, e)
@@ -105,11 +116,15 @@ func (s *Set) find(hash uint64) *setEntry {
 // match is what the set says about a name.
 type match struct {
 	never    bool
+	session  bool // a never-block suffix is this session's own host
 	listed   bool
-	cloak    bool
-	verified bool // the matched service's evidence tier is verified
+	verified bool // the listed service's evidence tier is verified
 	service  uint16
 	category trackerdata.Category
+	cloak    bool
+	// cloakService and cloakVerified are the cloak target's service and its tier.
+	cloakService  uint16
+	cloakVerified bool
 }
 
 // lookup walks the normalized name and its parents (≥ 2 labels). The longest listed suffix names the service; a
@@ -124,26 +139,31 @@ func (s *Set) lookup(name []byte) match {
 		if e.kind&kindNever != 0 {
 			m.never = true
 		}
+		if e.kind&kindSession != 0 {
+			m.session = true
+		}
 		if e.kind&kindListed != 0 && !m.listed {
 			m.listed, m.service, m.category, m.verified = true, e.service, e.category, e.verified
 		}
 		if e.kind&kindCloak != 0 && !m.cloak {
-			m.cloak = true
-			if !m.listed {
-				m.service, m.verified = e.service, e.verified
-			}
+			m.cloak, m.cloakService, m.cloakVerified = true, e.cloakService, e.cloakVerified
 		}
 	}
 	return m
 }
 
 // Classify reports what the set says about a normalized name, without a session's pause or 放行: listed (a catalogue
-// suffix covers it and no never-block one does), cloaked (it lies in a CNAME-cloaking target zone) and the service.
-// The module cases use it.
-func (s *Set) Classify(name []byte) (listed, cloaked bool, service uint16) {
+// name covers it and no never-block one does), verified (the listed service blocks; else it is counted only),
+// cloaked and cloakVerified (it lies in a CNAME-cloaking target zone, whose service blocks), and the service. The
+// module cases use it.
+func (s *Set) Classify(name []byte) (listed, verified, cloaked, cloakVerified bool, service uint16) {
 	m := s.lookup(name)
 	if m.never {
-		return false, false, 0
+		return false, false, false, false, 0
 	}
-	return m.listed, m.cloak, m.service
+	service = m.service
+	if !m.listed {
+		service = m.cloakService
+	}
+	return m.listed, m.verified, m.cloak, m.cloakVerified, service
 }

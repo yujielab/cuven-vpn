@@ -520,3 +520,43 @@ func TestDocumentedNameInVerifiedService(t *testing.T) {
 		t.Fatal("documented name may be exempt")
 	}
 }
+
+// Cloak targets block only for a verified service: with the built-in catalogue an alias into a documented service's
+// cloaking zone is observed, one into Adobe's (verified) is blocked; a hand-built catalogue where one name is a
+// documented suffix of one service and a verified service's cloak target decides the same way in every session.
+func TestCloakTiers(t *testing.T) {
+	answer := func(question, target string) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, Response: true})
+		b.EnableCompression()
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(question), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+		b.StartAnswers()
+		b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(question), Class: dnsmessage.ClassINET},
+			dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)})
+		msg, _ := b.Finish()
+		return msg
+	}
+	s := New(Config{CNAME: true})
+	if block, _ := s.AnswerVerdict(answer("m.shop.example.", "x.at-o.net.")); block || s.Stats().Gates["cname"].Observed != 1 {
+		t.Fatal("an alias into a documented service's cloaking zone was blocked")
+	}
+	if block, _ := s.AnswerVerdict(answer("m.shop.example.", "x.sc.omtrdc.net.")); !block {
+		t.Fatal("an alias into a verified service's cloaking zone passed")
+	}
+	c := &trackerdata.Catalog{
+		Services: []trackerdata.Service{
+			{ID: 1, Name: "documented", Category: trackerdata.Analytics, Tier: trackerdata.TierDocumented, Suffixes: []string{"shared.cloak-test.example"}},
+			{ID: 2, Name: "verified", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified, Suffixes: []string{"collect.cloak-test.example"}},
+		},
+		Cloak: []trackerdata.CloakTarget{{Suffix: "shared.cloak-test.example", Service: 2}},
+	}
+	for range 20 { // the set's merge must not depend on the order of equal hashes
+		hand := New(Config{Catalog: c, Version: 1})
+		if block, _ := hand.AnswerVerdict(answer("m.shop.example.", "a.shared.cloak-test.example.")); !block {
+			t.Fatal("an alias into a verified service's cloak target passed")
+		}
+		if d, _, _ := hand.Decide([]byte("a.shared.cloak-test.example")); d != Observed {
+			t.Fatalf("a direct connection to the documented suffix: %v", d)
+		}
+	}
+}

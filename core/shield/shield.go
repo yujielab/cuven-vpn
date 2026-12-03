@@ -117,24 +117,25 @@ func (s *Shield) Decide(name []byte) (Decision, uint16, trackerdata.Category) {
 }
 
 func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata.Category) {
-	hit := m.listed || cloak && m.cloak
+	// The listed attributes decide, unless the alias walk (cloak) reaches a cloaking zone whose service blocks.
+	service, category, verified := m.service, m.category, m.verified
+	viaCloak := cloak && m.cloak && (!m.listed || !m.verified && m.cloakVerified)
+	if viaCloak {
+		service, category, verified = m.cloakService, trackerdata.Cloaked, m.cloakVerified
+	}
 	switch {
-	case !hit:
+	case !m.listed && !viaCloak:
 		return Passed, 0, 0
 	case m.never:
-		return Allowed, m.service, m.category
+		return Allowed, service, category
 	case !s.config.Strict && s.now() < s.pauseUntil.Load():
-		return Allowed, m.service, m.category
-	case s.isAllowed(m.service):
-		return Allowed, m.service, m.category
-	case !m.verified:
-		return Observed, m.service, m.category // documented evidence only: counted, never blocked
+		return Allowed, service, category
+	case s.isAllowed(service):
+		return Allowed, service, category
+	case !verified:
+		return Observed, service, category // documented evidence only: counted, never blocked
 	}
-	category := m.category
-	if !m.listed {
-		category = trackerdata.Cloaked
-	}
-	return Blocked, m.service, category
+	return Blocked, service, category
 }
 
 // decideName is Decide plus the look-alike check (C9 (1), when on): an unlisted name that looks like a brand on a
@@ -418,10 +419,11 @@ func (s *Shield) DecideName(name string) (Decision, uint16, trackerdata.Category
 // DecideQuery decides a query name the exemption layer's resolver answers (DESIGN13 C4 mechanism B) and counts it in
 // the report's dns gate, as the in-place layer and the resolver do. It reports whether the query gets the blocked
 // answer; a faulted or closed shield blocks nothing (「出现故障，已全部放行」).
-func (s *Shield) DecideQuery(name string) bool {
+func (s *Shield) DecideQuery(name string) (blocked bool) {
 	if !s.active() {
 		return false
 	}
+	defer s.guard()
 	decision, service, category := s.DecideName(name)
 	s.report.checked(GateDNS)
 	switch decision {

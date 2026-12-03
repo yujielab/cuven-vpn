@@ -54,3 +54,36 @@ func TestSteerer(t *testing.T) {
 		t.Fatal("no steerer, yet port 853 refused")
 	}
 }
+
+// C8 refusals stop during a pause and this connection's 放行 of the experimental features; they never touch this
+// session's own hosts, but do reach names on the never-block floor (public DoH presets are what apps bring along).
+func TestSteererParkedAndSessionHosts(t *testing.T) {
+	f := &refuseAll{}
+	s, _ := testShield(t, Config{SessionHosts: []string{"doh.session.example"}})
+	s.SetSteerer(f)
+	for _, tc := range []struct {
+		name   string
+		refuse bool
+	}{{"doh.session.example", false}, {"dns.google", true}} {
+		hello := tcpPacket(device4, server4, 59000, 443, 1, 1, tcpACK, realHello(t, tc.name, false))
+		s.Outbound(hello)
+		if (hello[20+13]&tcpRST != 0) != tc.refuse {
+			t.Errorf("%s: refused %v", tc.name, !tc.refuse)
+		}
+	}
+	s.Apply(Control{Rev: 1, Pause: 60})
+	if s.Outbound(tcpPacket(device4, server4, 59001, 853, 1, 0, tcpSYN, nil)) != Forward {
+		t.Fatal("port 853 refused during a pause")
+	}
+	s.Apply(Control{Rev: 2, AllowExperimental: true})
+	hello := tcpPacket(device4, server4, 59002, 443, 1, 1, tcpACK, realHello(t, "dns.google", false))
+	if s.Outbound(hello); hello[20+13]&tcpRST != 0 {
+		t.Fatal("a DoH host refused after 放行")
+	}
+}
+
+type refuseAll struct{}
+
+func (refuseAll) FlowStarted()                {}
+func (refuseAll) RefusePort(port uint16) bool { return port == 853 }
+func (refuseAll) RefuseListed([]byte) bool    { return true }

@@ -155,9 +155,15 @@ func residualNames(t *testing.T) int {
 				size = 300 // multi-record hellos for half of them
 			}
 			record := buildHello(host, size)
-			if i%5 == 0 {
+			switch {
+			case i%5 == 0 && size == 300 && i%3 == 0:
+				// A first segment that ends 1 to 4 bytes into a record header and is never completed: the gate
+				// gathers the records before it and must zero them.
+				send(tcpPacket(device4, server4, port, 443, 1, 1, tcpACK, record[:2*305+1+i%4]), false)
+				send(tcpPacket(device4, server4, port, 443, 1+uint32(2*305+1+i%4), 1, tcpRST, nil), false) // the app gives up
+			case i%5 == 0:
 				send(tcpPacket(device4, server4, port, 443, 1, 1, tcpACK, record), false)
-			} else {
+			default:
 				cut := []int{0, 600, 1200, len(record)}
 				for _, k := range []int{0, 2, 1} {
 					send(tcpPacket(device4, server4, port, 443, 1+uint32(cut[k]), 1, tcpACK, record[cut[k]:cut[k+1]]), false)

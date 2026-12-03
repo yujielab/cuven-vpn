@@ -153,3 +153,34 @@ func TestParseIntoScratchAndEarlyChecks(t *testing.T) {
 		t.Fatal("Parse disagrees")
 	}
 }
+
+// Lead CHANGES on dc3318f: a cut 1 to 4 bytes into any record header (the gather loop's More exit) and a non-handshake
+// record after a complete one (its Invalid exit) leave nothing of the hello in the scratch.
+func TestParseIntoScratchZeroAtEveryHeaderCut(t *testing.T) {
+	var slot [MaxName]byte
+	scratch := make([]byte, MaxHello+4)
+	hello := clientHello(t, "header-cut-canary.example")[5:]
+	const size = 200
+	split := records(hello, size)
+	for k := 0; k*(size+5) < len(split); k++ {
+		for d := 1; d <= 4; d++ {
+			cut := k*(size+5) + d
+			if cut >= len(split) {
+				break
+			}
+			ParseInto(split[:cut], &slot, scratch)
+			if bytes.Contains(scratch, []byte("canary")) {
+				t.Fatalf("cut at %d left the name in the scratch", cut)
+			}
+		}
+	}
+	// A complete first record holding the SNI, then a record that is not a handshake.
+	first := records(hello[:size], size)
+	bad := append(append([]byte(nil), first...), 0x17, 3, 3, 0, 5, 1, 2, 3, 4, 5)
+	if r, _ := ParseInto(bad, &slot, scratch); r == Done {
+		t.Fatal("done")
+	}
+	if bytes.Contains(scratch, []byte("canary")) {
+		t.Fatal("an Invalid exit left the name in the scratch")
+	}
+}

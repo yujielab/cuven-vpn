@@ -27,15 +27,17 @@ type quicSlot struct {
 	a    quicinitial.Assembly
 }
 
+type quicDecision struct {
+	flow    uint64
+	at      uint32
+	blocked bool // a blocked connection: its datagrams are dropped, the window sliding while it retries
+}
+
 type quicGate struct {
 	active  atomic.Int32
 	opener  *quicinitial.Opener
 	slots   [quicAssemblies]quicSlot
-	decided [quicDecided]struct {
-		flow uint64
-		at   uint32
-	}
-	next int
+	decided [quicDecided]quicDecision
 }
 
 func (g *quicGate) init() { g.opener = quicinitial.NewOpener() }
@@ -46,24 +48,50 @@ func (g *quicGate) clear() {
 		g.slots[i].used = false
 	}
 	g.active.Store(0)
-	g.decided = [quicDecided]struct {
-		flow uint64
-		at   uint32
-	}{}
+	g.decided = [quicDecided]quicDecision{}
 }
 
-func (g *quicGate) isDecided(flow uint64, now uint32) bool {
+// lookup reports whether the connection was decided in the last 10 s and whether it was blocked; a blocked one's
+// window restarts.
+func (g *quicGate) lookup(flow uint64, now uint32) (decided, blocked bool) {
 	for i := range g.decided {
-		if d := &g.decided[i]; d.flow == flow && d.at != 0 && now-d.at < quicDecidedMilli {
-			return true
+		d := &g.decided[i]
+		if d.flow != flow || d.at == 0 || now-d.at >= quicDecidedMilli {
+			continue
+		}
+		if d.blocked {
+			d.at = max(now, 1)
+		}
+		return true, d.blocked
+	}
+	return false, false
+}
+
+// decide records a decision. It takes an empty or aged entry, else the oldest passed one; a live blocked entry is
+// overwritten only when every entry is one (never while a passed entry can go), so load cannot let a blocked
+// connection's retransmission through.
+func (g *quicGate) decide(flow uint64, now uint32, blocked bool) {
+	slot, oldestPassed, oldest := -1, -1, 0
+	for i := range g.decided {
+		d := &g.decided[i]
+		if d.at == 0 || now-d.at >= quicDecidedMilli {
+			slot = i
+			break
+		}
+		if !d.blocked && (oldestPassed < 0 || d.at < g.decided[oldestPassed].at) {
+			oldestPassed = i
+		}
+		if d.at < g.decided[oldest].at {
+			oldest = i
 		}
 	}
-	return false
-}
-
-func (g *quicGate) decide(flow uint64, now uint32) {
-	g.decided[g.next].flow, g.decided[g.next].at = flow, max(now, 1)
-	g.next = (g.next + 1) % quicDecided
+	if slot < 0 {
+		slot = oldestPassed
+	}
+	if slot < 0 {
+		slot = oldest
+	}
+	g.decided[slot] = quicDecision{flow: flow, at: max(now, 1), blocked: blocked}
 }
 
 func (g *quicGate) release(slot *quicSlot) {
@@ -77,12 +105,8 @@ func (s *Shield) outUDP(p *pkt) Verdict {
 	if p.dport == 53 && s.config.DNSInPlace {
 		return s.outDNS(p)
 	}
-	if p.dport == 853 { // DNS over QUIC: C8 refuses the port while armed
-		if st := s.steerer(); st != nil && st.RefusePort(853) {
-			s.report.ownDNS.Add(1)
-			s.toDevice(unreachableToDevice(p))
-			return Drop
-		}
+	if p.dport == 853 && s.steer.Load() != nil && s.steerDatagram(p) { // DNS over QUIC: C8 refuses the port while armed
+		return Drop
 	}
 	payload := p.payload()
 	if len(payload) < minInitialDatagram || payload[0]&0x80 == 0 {
@@ -109,10 +133,10 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 	now := s.now()
 	// A blocked connection's retransmissions are dropped, its window sliding while it retries; another connection on
 	// the same socket pair is judged on its own.
-	if s.blocked.recent(now) && s.blocked.touch(flow, now) {
-		return Drop
-	}
-	if s.quic.isDecided(flow, now) {
+	if decided, blocked := s.quic.lookup(flow, now); decided {
+		if blocked {
+			return Drop
+		}
 		return Forward
 	}
 	var slot *quicSlot
@@ -158,7 +182,7 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 		return Forward
 	case quicinitial.Invalid:
 		s.quic.release(slot)
-		s.quic.decide(flow, now)
+		s.quic.decide(flow, now, false)
 		s.report.unchecked(GateQUIC)
 		return Forward
 	}
@@ -171,14 +195,12 @@ func (s *Shield) outQUIC(p *pkt) (v Verdict) {
 	defer s.slots.put(i, MaxName)
 	r, info := tlshello.ParseHandshakeInto(slot.a.Hello(), name)
 	s.quic.release(slot)
-	s.quic.decide(flow, now)
 	if r != tlshello.Done {
+		s.quic.decide(flow, now, false)
 		s.report.unchecked(GateQUIC)
 		return Forward
 	}
 	v = s.verdict(GateQUIC, p, name, info.NameLen, info.ECH, info.Size)
-	if v == Drop {
-		s.blocked.add(flow, now)
-	}
+	s.quic.decide(flow, now, v == Drop)
 	return v
 }
