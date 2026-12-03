@@ -377,6 +377,10 @@ Single-device clients:
 
   list              list the codes, the clients and the devices
   status            show the services, the server settings and the counts
+  perf [SECONDS]    sample for SECONDS (5 to 300, default 30) the CPU of the
+                    relay, the enrollment helper and softirq, and the traffic
+                    of the default interface; run it during a 测速 relay test.
+                    It prints numbers only and stores nothing (D17-A6a).
   uninstall [--yes] remove Cuven Solomon, its keys and its configuration
   help              show this help
 
@@ -976,6 +980,61 @@ cmd_status() {
     fi
 }
 
+# perf_cgroup_usec prints the CPU microseconds of a systemd unit or slice from
+# its cgroup (v2), or nothing when it has none now.
+perf_cgroup_usec() {
+    local cg file
+    cg=$(systemctl show -p ControlGroup --value "$1" 2>/dev/null || true)
+    [[ -n $cg ]] || return 0
+    file=$ROOT/sys/fs/cgroup$cg/cpu.stat
+    [[ -r $file ]] || return 0
+    awk '$1 == "usage_usec" { print $2; exit }' "$file"
+}
+
+# perf_sample prints one sample: the relay's and the helpers' CPU
+# microseconds (empty when unknown), the softirq ticks of all CPUs, and the
+# default interface's received and sent bytes.
+perf_sample() {
+    local iface=$1 relay helper softirq rx tx
+    relay=$(perf_cgroup_usec "$RELAY_UNIT")
+    helper=$(perf_cgroup_usec 'system-cuven\x2denroll.slice')
+    softirq=$(awk '$1 == "cpu" { print $8; exit }' "$ROOT/proc/stat")
+    read -r rx tx < <(awk -v i="$iface:" '$1 == i { print $2, $10; exit }' "$ROOT/proc/net/dev")
+    printf '%s %s %s %s %s\n' "${relay:--}" "${helper:--}" "${softirq:-0}" "${rx:-0}" "${tx:-0}"
+}
+
+cmd_perf() {
+    (($# <= 1)) || usage_error "perf takes at most one argument"
+    local seconds=${1:-30}
+    if [[ ! $seconds =~ ^[0-9]+$ ]] || ((seconds < 5 || seconds > 300)); then
+        usage_error "perf takes 5 to 300 seconds"
+    fi
+    require_installed
+    local iface hz r0 h0 s0 x0 t0 r1 h1 s1 x1 t1
+    iface=$(ip -o route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+    [[ -n $iface ]] || die "no default route"
+    hz=$(getconf CLK_TCK 2>/dev/null || printf '100')
+    read -r r0 h0 s0 x0 t0 <<<"$(perf_sample "$iface")"
+    log "Sampling for $seconds s; run the 测速 relay test now. Nothing is stored."
+    sleep "$seconds"
+    read -r r1 h1 s1 x1 t1 <<<"$(perf_sample "$iface")"
+    # Percentages are of one core; Mbit/s count the interface's IP traffic.
+    awk -v s="$seconds" -v hz="$hz" -v iface="$iface" -v r0="$r0" -v r1="$r1" -v h0="$h0" -v h1="$h1" \
+        -v s0="$s0" -v s1="$s1" -v x0="$x0" -v x1="$x1" -v t0="$t0" -v t1="$t1" 'BEGIN {
+        rx = (x1 - x0) * 8 / s / 1e6; tx = (t1 - t0) * 8 / s / 1e6
+        printf "seconds %d\n", s
+        printf "%s_rx_mbit %.1f\n%s_tx_mbit %.1f\n", iface, rx, iface, tx
+        if (r0 != "-" && r1 != "-") {
+            relay = (r1 - r0) / 1e4 / s
+            printf "relay_cpu_pct %.1f\n", relay
+            if (rx + tx > 0) printf "relay_cpu_pct_per_100mbit %.2f\n", relay * 100 / (rx > tx ? rx : tx)
+        } else print "relay_cpu_pct unknown"
+        if (h0 != "-" && h1 != "-") printf "helper_cpu_pct %.1f\n", (h1 - h0) / 1e4 / s
+        else print "helper_cpu_pct 0.0"
+        printf "softirq_cpu_pct %.1f\n", (s1 - s0) * 100 / hz / s
+    }'
+}
+
 firewall_remove_chain() {
     local command=$1 table=$2 parent=$3 chain=$4
     while "$command" -w -t "$table" -D "$parent" -j "$chain" 2>/dev/null; do :; done
@@ -1199,6 +1258,7 @@ main() {
     remove) cmd_remove "$@" ;;
     list) cmd_list "$@" ;;
     status) cmd_status "$@" ;;
+    perf) cmd_perf "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     firewall-up | firewall-down)
         (($# == 0)) || usage_error "$command takes no arguments"
