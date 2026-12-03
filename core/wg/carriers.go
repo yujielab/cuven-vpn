@@ -696,7 +696,9 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	if known && old.SameInterface(h) {
 		if old.Network != h.Network {
 			// Another network on the same interface (such as a Wi-Fi switch that keeps en0): the carrier stays,
-			// but what was measured belongs to the old network (networkSwitched).
+			// but what was measured belongs to the old network (networkSwitched). As on an interface change, the
+			// new network starts unimpaired.
+			m.caches.memory.setImpaired(h.Key(), false)
 			post(m.switchCh)
 		}
 		// Otherwise only cost or family flags changed.

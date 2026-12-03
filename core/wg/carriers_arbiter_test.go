@@ -204,6 +204,7 @@ func TestNetworkSwitchOnSameInterface(t *testing.T) {
 	migrations := len(quicCarriers(d)[len(quicCarriers(d))-1].migrations())
 	b := a
 	b.Network = "b"
+	m.caches.memory.setImpaired(b.Key(), true)
 	if !m.networkChanged(b) {
 		t.Fatal("NetworkChanged refused b")
 	}
@@ -214,5 +215,8 @@ func TestNetworkSwitchOnSameInterface(t *testing.T) {
 	if m.current.Load() != carrier || d.count(CarrierHTTPS3) != dials ||
 		len(quicCarriers(d)[len(quicCarriers(d))-1].migrations()) != migrations {
 		t.Fatal("a network switch on the same interface moved the carrier")
+	}
+	if m.caches.memory.impaired(b.Key()) {
+		t.Fatal("the new network kept its impaired mark")
 	}
 }

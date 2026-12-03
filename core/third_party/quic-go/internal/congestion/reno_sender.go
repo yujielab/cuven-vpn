@@ -449,3 +449,7 @@ func (c *renoSender) SetMaxDatagramSize(s protocol.ByteCount) {
 	}
 	c.pacer.SetMaxDatagramSize(s)
 }
+
+// Cuven: PacingRateBytes is the rate the sender paces at, in bytes per
+// second (patch 19's Controller.PacingRate).
+func (c *renoSender) PacingRateBytes() float64 { return float64(c.pacingRate() / bytesPerSecond) }

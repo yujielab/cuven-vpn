@@ -3,6 +3,7 @@ package ackhandler
 import (
 	"errors"
 	"fmt"
+	qcc "github.com/quic-go/quic-go/congestion"
 	"time"
 
 	"github.com/quic-go/quic-go/internal/congestion"
@@ -131,6 +132,9 @@ type sentPacketHandler struct {
 	// Cuven: patch 15. lastNewAck is when an ACK last acknowledged a 1-RTT
 	// packet for the first time.
 	lastNewAck monotime.Time
+	// Cuven: patch 19. maxDatagramSize is the current maximum packet size,
+	// for a controller installed later.
+	maxDatagramSize protocol.ByteCount
 
 	congestion congestion.SendAlgorithm
 	rttStats   *utils.RTTStats
@@ -182,6 +186,7 @@ func NewSentPacketHandler(
 	congestion := newCongestionSender(useBBR, rttStats, initialMaxDatagramSize, qlogger)
 
 	h := &sentPacketHandler{
+		maxDatagramSize:                initialMaxDatagramSize,
 		peerCompletedAddressValidation: pers == protocol.PerspectiveServer,
 		peerAddressValidated:           pers == protocol.PerspectiveClient || clientAddressValidated,
 		pns:                            newPacketNumberGenerator(initialPN, skipPacketInitialPeriod, skipPacketMaxPeriod),
@@ -539,8 +544,12 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 		if encLevel == protocol.Encryption1RTT && h.ecnTracker != nil && largestAcked > pnSpace.largestAcked {
 			congested := h.ecnTracker.HandleNewlyAcked(ackedPackets, int64(ack.ECT0), int64(ack.ECT1), int64(ack.ECNCE))
 			if congested {
-				h.noteCongestionBeforeResume() // Cuven: patch 12
-				h.congestion.OnCongestionEvent(largestAcked)
+				h.noteCongestionBeforeResume()                      // Cuven: patch 12
+				if cs, ok := h.congestion.(*controllerSender); ok { // Cuven: patch 19, an ECN CE event
+					cs.onECNCongestion(largestAcked)
+				} else {
+					h.congestion.OnCongestionEvent(largestAcked)
+				}
 			}
 		}
 
@@ -1119,6 +1128,9 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		return nil
 	}
 	h.ptoCount++
+	if cs, ok := h.congestion.(*controllerSender); ok { // Cuven: patch 19
+		cs.onPTO(now)
+	}
 	// Cuven: patch 12. quic-go answers a lost handshake packet with a PTO
 	// probe, which declares the original lost without a congestion event:
 	// for careful resume a PTO before the handshake is confirmed counts as
@@ -1209,7 +1221,7 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 	}
 	// Only send ACKs if we're congestion limited.
 	inFlight := h.bytesInFlight
-	if !h.useBBR { // Cuven: patch 15, see bypassInFlight
+	if h.windowExcludesBypass() { // Cuven: patch 15, see bypassInFlight
 		inFlight -= h.bypassInFlight
 	}
 	if !h.congestion.CanSend(inFlight) {
@@ -1255,6 +1267,7 @@ func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 }
 
 func (h *sentPacketHandler) SetMaxDatagramSize(s protocol.ByteCount) {
+	h.maxDatagramSize = s // Cuven: patch 19
 	h.congestion.SetMaxDatagramSize(s)
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
 }
@@ -1369,7 +1382,13 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	for pn := range h.hist.PathProbes() {
 		h.hist.RemovePathProbe(pn)
 	}
-	h.congestion = newCongestionSender(h.useBBR, h.rttStats, initialMaxDatagramSize, h.qlogger)
+	h.maxDatagramSize = initialMaxDatagramSize          // Cuven: patch 19
+	if cs, ok := h.congestion.(*controllerSender); ok { // Cuven: patch 19, the chosen controller starts afresh
+		cs.maxDatagramSize = initialMaxDatagramSize
+		cs.start(now, h.bytesInFlight)
+	} else {
+		h.congestion = newCongestionSender(h.useBBR, h.rttStats, initialMaxDatagramSize, h.qlogger)
+	}
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
 	if h.ecnTracker != nil {
 		h.ecnTracker.MigratedPath(oldPathDrainTime)
@@ -1437,4 +1456,27 @@ func (h *sentPacketHandler) reportCongestionEvent(priorInFlight protocol.ByteCou
 	cex.OnCongestionEventEx(priorInFlight, eventTime, h.ackedInfo, h.lostInfo)
 	h.ackedInfo = h.ackedInfo[:0]
 	h.lostInfo = h.lostInfo[:0]
+}
+
+// Cuven: patch 19, see SentPacketHandler.SetCongestionControl.
+func (h *sentPacketHandler) SetCongestionControl(c qcc.Controller, now monotime.Time) error {
+	cs := newControllerSender(c, h.rttStats, h.connStats, h.maxDatagramSize)
+	cs.qlogger = h.qlogger
+	if !cs.startFresh(now, h.bytesInFlight) {
+		// All or nothing: a controller that fails its start is not installed;
+		// the connection keeps the sender it had.
+		return ErrControllerStart
+	}
+	h.congestion = cs
+	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
+	return nil
+}
+
+// Cuven: patches 15 and 19. windowExcludesBypass reports whether the sender in effect leaves the bypass out of its
+// window: NewReno yes, BBR no, an installed controller as it says (congestion.BypassExcluding).
+func (h *sentPacketHandler) windowExcludesBypass() bool {
+	if cs, ok := h.congestion.(*controllerSender); ok {
+		return cs.windowExcludesBypass()
+	}
+	return !h.useBBR
 }

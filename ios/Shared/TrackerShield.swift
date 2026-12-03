@@ -128,6 +128,20 @@ struct TrackerSettingsStore {
     }
 }
 
+/// The settings a save of the VPN configuration carries next to the profiles: they are not part of
+/// a profile, so they never make a save necessary, and only those the user has set are written.
+/// `VPNController.writeConfiguration` merges these values; a save must never drop one.
+enum ConfigurationCarry {
+    static func values(notifications: NotificationPreferences, exemptions: ExemptionSettings,
+                       trackers: TrackerSettings) -> [String: Data] {
+        var values: [String: Data] = [:]
+        if notifications.revision > 0 { values[TunnelConfiguration.notificationsKey] = notifications.encoded() }
+        if exemptions.revision > 0 { values[TunnelConfiguration.exemptionsKey] = exemptions.encoded() }
+        if trackers.revision > 0, let encoded = trackers.encoded { values[TunnelConfiguration.trackersKey] = encoded }
+        return values
+    }
+}
+
 /// What the app asks of the running extension (`Shield.control`).
 struct PrivacyControl: Codable, Equatable, Sendable {
     /// The longest pause the extension accepts, on its own clock.

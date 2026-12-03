@@ -74,10 +74,12 @@ type Stats struct {
 	LengthShown                         bool
 	// 隧道拥塞控制 (DESIGN17 E7, HTTPS/3 only). TunnelCCUpload is the controller sending to the server now:
 	// "newreno", "breaker" (断路器) or "bbr3". TunnelCCDownload is the one the server granted for its direction, or
-	// "none" when it granted nothing that was asked for (show 「服务器未启用」). Both are "" when unknown: another
-	// carrier, a build without the selectable controller, or before the relay answered. TunnelCCAutoSwitches counts
-	// 自动's changes (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts connections that fell back to NewReno because
-	// a controller broke an invariant (-1 when unknown, 0 before Start).
+	// "none" when it granted neither (show 「服务器未启用」 where one was chosen). Both are "" while HTTPS/3 does not
+	// carry (TCP, raw UDP, HY2) or before it connected. TunnelCCAutoSwitches counts
+	// 自动's decisions (choice changes, whether or not the carrier could apply one at once: 断路器 without the relay's
+	// grant waits for the next connection) (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts the controllers replaced by NewReno because
+	// they broke an invariant, over this session's carrier connections (-1 when the tunnel does not report them, 0
+	// before Start). The cc fields are read about once a second, never on the Stats call itself.
 	TunnelCCUpload, TunnelCCDownload string
 	TunnelCCAutoSwitches             int64
 	TunnelCCFallbacks                int64
@@ -270,15 +272,8 @@ func (s *session) wireSnapshot() wireTotals {
 	}
 	totals.shaper = shaperOff
 	totals.ccFallbacks = -1
-	if reporter, ok := s.tunnel.(ccReporter); ok && s.carrier == carrierHTTPS3 {
-		upload, download, fallbacks := reporter.TunnelCC()
-		totals.ccUpload, totals.ccFallbacks = ccName(upload), clamp(fallbacks)
-		switch {
-		case download == tunnelCCNewReno:
-			totals.ccDownload = "none"
-		case download > 0:
-			totals.ccDownload = ccName(download)
-		}
+	if snap := s.cc.Load(); snap != nil {
+		totals.ccUpload, totals.ccDownload, totals.ccFallbacks = snap.upload, snap.download, snap.fallbacks
 	}
 	if s.shaper != nil {
 		totals.shaper = shaperReading{read: true, on: true, stats: s.shaper.Stats()}
