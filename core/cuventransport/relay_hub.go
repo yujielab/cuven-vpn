@@ -286,7 +286,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	if granted.bits.Has(NegShp) {
 		// Only a session whose client asked for shp, on a relay with a shaper: its downstream envelopes follow
 		// the provable size channel (relay_shape.go); every other session keeps the default padding.
-		if policy := relaySessionPolicy(nil); policy != nil {
+		if policy := relaySessionPolicy(uint64(granted.bits)); policy != nil {
 			codec = codec.WithSizePolicy(policy)
 		}
 	}
