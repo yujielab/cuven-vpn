@@ -642,6 +642,52 @@ Rough total if everything in Phase C were built: about 60–70 ew. That will not
 | REL-1b | Warm connect against TUIC (0-RTT on and off); replay cell: 0 sessions created and 0 packets forwarded, from the same and another address, before and after relay restart; fingerprint cell with early data | Owner reversal first; app A/B in 标准 only |
 | REL-5, REL-A, REL-B | Lab: address-race cell with one dead address. Device: 20 cold starts per network type; the "during start" leak row; wake-to-first-byte | Device gate; Solomon-only figures |
 
+**Lead note, PROBE-1 timing (2026-12-03).** Edge's lab result (claude/r16-edge c057cd2b, 6307fbab):
+- On loopback, relay + origin adds about 230 µs at the median over origin alone, and KS separates them at p ≈ 1e-55 (n = 300 each).
+- No splice can meet "KS p > 0.05" on loopback: a bare pre-dialled TCP proxy adds about 90 µs, and the early dial is still in flight when the hello arrives.
+- With Gaussian path jitter added per sample, KS separates them in about 70 % of trials at σ = 1 ms, about 25 % at 2 ms, and about 6 % (the false-positive floor) at 5 ms.
+
+The line is applied as follows:
+1. The KS line stays as written. It is the bar for **promotion only**, and it is measured from a prober on a real path to a real relay + origin, n = 300 each way. It is not measured on loopback. Until it is met, PROBE-1 stays 实验性 and off. The operator's flag text says that a nearby prober with sub-millisecond jitter can tell the splice by timing.
+2. A parity row is added: relay + origin against REALITY (Xray built from source by tlab) + its target, both in the same lab path, measuring the median added first-byte delay. We win the row only if our added median is lower and the intervals do not overlap. REALITY also forwards unauthenticated connections to a real server, so this is the fair rival comparison.
+3. The loopback test stays as a regression guard: it fails above a 2 ms median shift and logs the KS numbers. The handoff and the operator text recommend an origin on the same host, because the relay-to-origin round trip is added to every probe.
+
+**Lead notes, 2026-12-03 (afternoon).**
+- **REL-B has one owner, the core.** R5's review of agile's 813d861 found two independent wake redials:
+  - the core's, which was unconditional;
+  - app's 唤醒后立即重连, through connectionFailed(.wake).
+
+  With the switch on, one wake would reconnect twice, and each reconnect is a relay takeover.
+
+  Decision:
+  - `Engine.SetWakeRedial(bool)` is off by default. The extension sets it from the switch and calls `engine.sleep()` and `engine.wake()`.
+  - With the switch on, the core retires only the carrier: about 0.3 s, against about 1.8 s for an engine reconnect. It does this only when the sleep lasted over 30 s with no inner traffic and the path is usable. It skips the redial if a carrier was installed after the sleep began.
+  - Without the switch, `Wake` only ends `Sleep` (COST-5a).
+  - The app drops its own wake redial for Solomon.
+- **Today's HTTPS/3 opening is quic-go-shaped, not browser-shaped.** decide's real-capture cell (preliminary, being re-run with method fixes) separates Solomon HTTPS/3 from Chromium HTTP/3 at AUC ≈ 1.0, with or without 握手合并 (REL-1a). A stock quic-go client separates just as well.
+  - The QUIC persona is off on dev, and `experimental_quicpersona` is not wired.
+  - So the passive-classifier loss on the opening sits with FP-1/FP-2, not with REL-1a.
+  - REL-1a's coalescing saves one round trip on HTTPS/3 and two on TCP, with no extra classifier cost against the browser baseline in this cell. Coalesced and uncoalesced openings are separable from each other, which argues for one default for everyone.
+  - Figures go in the table only after decide's re-run.
+- **The first fieldlab table (shape a637903) is withdrawn.** R3 found that a failed WireGuard run (0.27 Mbit/s) was averaged in, which turned a clear WireGuard lead into a "tie". The method changes before re-issue:
+  - an outlier policy in code;
+  - paired, interleaved runs;
+  - every row on dns's packet bridge;
+  - the app's default 平衡 cover;
+  - pinned versions.
+
+  The clean-path gap stands: bare WireGuard about 18.2 Mbit/s against Solomon HTTPS/3 about 12.2 Mbit/s, at 20 Mbit/s and 80 ms. Goodput falls roughly with 1/RTT² at a fixed link rate. The lead is diagnosing it; the fix goes to the owning track with a failing test.
+- **LOSSY-1 starts now (LOSSY-0's gate is met in the lab).** tlab's first cells (claude/r16-tlab@f3d114a, raw and still under review) ran on dns's packet-level bridge, n = 10, 30 s windows, with the inner sender on CUBIC.
+  - At 3 % loss, 80 ms and 20 Mbit/s, every datagram tunnel carrying the user's own TCP collapses: direct 0.69, WireGuard 0.68 and Solomon HTTPS/3 0.59 Mbit/s.
+  - The QUIC proxies terminate TCP at the client and keep about 19: Hysteria 2 Brutal 19.13, Hysteria 2 BBR 18.45, TUIC 18.47.
+  - Solomon's TCP carrier sits between, at 9.49.
+
+  So the inner flow is loss-limited, and the TCP-carrier row does not answer the cell, which are the two conditions in §4 Phase C item 3. The work is split so it does not wait on wire's queue:
+  - **shield** builds the codec as a self-contained package (`core/internal/fec`): a systematic sliding-window code over GF(256), window ≤ 32 and r ≥ 2, with bounded memory. It also builds the lab harness for the loss cells (1/3/10 % and Gilbert-Elliott, at 80 and 200 ms, both directions).
+  - **wire** then integrates it: the sequence number in the envelope plaintext, hybrid ARQ under the inner RTO, the NEG bit, the envelope kind, the TLV and the data-ledger row.
+  - The pass lines stay as §5 states them, measured against Hysteria 2 and TUIC.
+- **Clean-path gap on the bridge.** The same cells measure Solomon HTTPS/3 at 16.36 Mbit/s and the TCP carrier at 15.93, against WireGuard at 18.49 and the proxies at 18.7–19.2. That is 12–15 % behind, smaller than on the loopback proxy (MTU 1500 lets PMTU discovery fit more envelopes), but still behind. The capsule-reordering fix is the first answer; its rows are re-measured after it lands.
+
 ---
 
 ## 6. Open questions only the owner can decide

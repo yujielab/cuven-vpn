@@ -17,6 +17,10 @@ Owner decisions (2026-12-03):
 
 
 **Started early (owner, 2026-12-03 18:55 SGT): W7 begins now with the idle sessions, in parallel with the integration.**
+
+**Owner, 2026-12-03 19:00 SGT: release downloads allowed.** Session containers may download pinned GitHub release assets, such as NaiveProxy's prebuilt client, which can't be built through the Go module proxy. GitHub scopes access per session, so a container that gets the asset runs the cells that need it, and dns's container can.
+  - Every binary is still pinned by version and SHA-256 and never committed.
+  - The Go implementations may also be built from tagged source through the Go module proxy, pinned by sum.golang.org.
 - shape builds `core/internal/fieldlab` (the runner, the pinned versions and the scorecard).
 - dns builds the speed and connect cells.
 - tlab writes the competitor configurations and the privacy and fail-closed rows.
