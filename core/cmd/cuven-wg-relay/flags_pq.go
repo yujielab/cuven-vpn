@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io/fs"
 	"log"
+	"os"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -60,8 +62,13 @@ var (
 	revertAllBackoff  = 10 * time.Second
 )
 
-// revertAllAtStartup asks the helper to restore every peer's configured key, retrying, and logs a final failure.
+// revertAllAtStartup asks the helper to restore every peer's configured key, retrying. A relay without a helper
+// socket (deployed without the installer) has nothing to restore and skips it quietly; only a helper that was
+// reached and refused every time is logged.
 func revertAllAtStartup(h pqpsk.UnixHelper) {
+	if _, err := os.Stat(h.Path); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	var err error
 	for attempt := range revertAllAttempts {
 		if attempt > 0 {
@@ -71,5 +78,8 @@ func revertAllAtStartup(h pqpsk.UnixHelper) {
 			return
 		}
 	}
-	log.Printf("could not restore the configured WireGuard pre-shared keys: %v; restart wg-quick to restore them", err)
+	var refused pqpsk.Refusal
+	if errors.As(err, &refused) {
+		log.Printf("could not restore the configured WireGuard pre-shared keys: %v; restart wg-quick to restore them", err)
+	}
 }

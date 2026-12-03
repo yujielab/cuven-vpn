@@ -171,3 +171,19 @@ func TestPQRevertAllRetries(t *testing.T) {
 		t.Fatalf("the helper was asked %d times, want 2", n)
 	}
 }
+
+// TestPQRevertAllWithoutHelper: a relay with no helper socket (no installer) skips the startup revert at once.
+func TestPQRevertAllWithoutHelper(t *testing.T) {
+	defer func(a int, b time.Duration) { revertAllAttempts, revertAllBackoff = a, b }(revertAllAttempts, revertAllBackoff)
+	revertAllAttempts, revertAllBackoff = 3, time.Hour
+	done := make(chan struct{})
+	go func() {
+		revertAllAtStartup(pqpsk.UnixHelper{Path: filepath.Join(t.TempDir(), "missing.sock"), Timeout: time.Second})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the startup revert retried without a helper socket")
+	}
+}
