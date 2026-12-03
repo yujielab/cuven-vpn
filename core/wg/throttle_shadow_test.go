@@ -19,7 +19,7 @@ func TestThrottleShadow(t *testing.T) {
 	var sh throttleShadow
 	step := func(perMille uint64, rule bool) {
 		before, after := shadowWindow(perMille)
-		sh.observe(before, after, 10*time.Second, rule)
+		sh.observe(before, after, 10*time.Second, rule, perMille >= 20)
 	}
 	// As in production, every A/B begins with the remedy holding the episode, then the controller dropping its windows
 	// (switchToTCP → resetWindows → forget) before the outcome comes.
@@ -85,7 +85,7 @@ func TestThrottleShadowForgetWithoutRemedy(t *testing.T) {
 	var sh throttleShadow
 	step := func(perMille uint64, rule bool) {
 		before, after := shadowWindow(perMille)
-		sh.observe(before, after, 10*time.Second, rule)
+		sh.observe(before, after, 10*time.Second, rule, perMille >= 20)
 	}
 	// A 1.5 % policer only the candidate sees, then a carrier the controller did not choose.
 	step(15, false)
@@ -261,11 +261,11 @@ func TestThrottleShadowClassifier(t *testing.T) {
 	}
 	run := func(m *carrierManager) ThrottleShadow {
 		for range 3 {
-			m.shadow.observe(carrierStats{}, band, 10*time.Second, false)
+			m.shadow.observe(carrierStats{}, band, 10*time.Second, false, false)
 		}
 		heavy := band
 		heavy.packetsMissing = 300
-		m.shadow.observe(carrierStats{}, heavy, 10*time.Second, true)
+		m.shadow.observe(carrierStats{}, heavy, 10*time.Second, true, true)
 		m.shadow.hold() // the A/B starts
 		m.shadow.forget()
 		m.shadow.outcome(true)
@@ -286,4 +286,73 @@ func TestThrottleShadowClassifier(t *testing.T) {
 	if got := run(m); got.CandidateEarlier != 1 {
 		t.Fatalf("the classifier did not lead the rule: %+v", got)
 	}
+}
+
+// Review cases of the kept episode: a per-flow policer that lets one clean window through after a new source port is
+// still the same episode; a mark a first remedy lacked is taken at the next; kept marks expire after a long idle.
+func TestThrottleShadowKeptEpisode(t *testing.T) {
+	t.Run("one clean window is not a lapse", func(t *testing.T) {
+		var sh throttleShadow
+		step := func(perMille uint64, rule bool) {
+			before, after := shadowWindow(perMille)
+			sh.observe(before, after, 10*time.Second, rule, perMille >= 20)
+		}
+		step(15, false)
+		step(15, false) // candidate at 2
+		step(30, false)
+		step(30, true) // rule at 4
+		sh.hold()      // a new source port
+		sh.forget()
+		step(0, false) // the new flow's burst allowance
+		step(30, false)
+		step(30, true)
+		sh.hold() // the TCP A/B
+		sh.forget()
+		sh.outcome(true)
+		if got := sh.snapshot(); got.CandidateEarlier != 1 || got.RuleSuspicions != 1 {
+			t.Fatalf("shadow %+v", got)
+		}
+	})
+	t.Run("a mark the first remedy lacked", func(t *testing.T) {
+		var sh throttleShadow
+		quiet, _ := shadowWindow(0)
+		_, clean := shadowWindow(0)
+		sh.observe(quiet, clean, 10*time.Second, false, true) // shaped: only the rule finds it suspect
+		sh.observe(quiet, clean, 10*time.Second, true, true)  // rule at 2
+		sh.hold()
+		sh.forget()
+		before, heavy := shadowWindow(50)
+		sh.observe(before, heavy, 10*time.Second, false, true)
+		sh.observe(before, heavy, 10*time.Second, true, true) // candidate at 4, after the rule
+		sh.hold()
+		sh.forget()
+		sh.outcome(true)
+		if got := sh.snapshot(); got.CandidateMissed != 0 || got.CandidateEarlier != 0 || got.Agree != 1 {
+			t.Fatalf("shadow %+v", got)
+		}
+	})
+	t.Run("kept marks expire", func(t *testing.T) {
+		var sh throttleShadow
+		step := func(perMille uint64, rule bool) {
+			before, after := shadowWindow(perMille)
+			sh.observe(before, after, 10*time.Second, rule, perMille >= 20)
+		}
+		step(15, false)
+		step(15, false)
+		step(30, true)
+		sh.hold()
+		sh.forget()
+		step(0, false) // then the tunnel idles
+		sh.mu.Lock()
+		sh.heldAt = sh.heldAt.Add(-heldMax - time.Minute)
+		sh.mu.Unlock()
+		step(50, false)
+		step(50, true)
+		sh.hold()
+		sh.forget()
+		sh.outcome(true)
+		if got := sh.snapshot(); got.CandidateEarlier != 0 || got.RuleSuspicions != 2 {
+			t.Fatalf("shadow %+v", got)
+		}
+	})
 }
