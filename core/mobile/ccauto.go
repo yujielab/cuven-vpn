@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/pathclass"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -79,8 +78,8 @@ func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.Tunne
 }
 
 // ccNetworkKey is 自动's per-network key: the salted gateway digest of the path the carriers bind to (the latest
-// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed is not wired yet
-// (agile's accessor); when it is, it must use the same key, ccNetworkKey (currentHint().Network), not currentNetwork().
+// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed (feedAuto) uses
+// the same key.
 // Networks without an identity share "".
 func ccNetworkKey() string {
 	return currentHint().Network
@@ -121,10 +120,11 @@ const (
 	ccMaxNetworks = 32
 )
 
-// ccWindow is one closed QUIC window as agile's accessor reports it: the throttle controller's counters and whether a
-// policer signal (trial running or verdict in force on the network) holds after the window.
+// ccWindow is one closed QUIC window as the throttle controller reports it (wg.ThrottleView): loss ratios and counts
+// per direction and the SRTT, and whether a policer signal (an A/B running or a TCP-better verdict in force on the
+// network) holds after the window.
 type ccWindow struct {
-	pathclass.Window
+	wg.WindowView
 	Policed bool
 }
 
@@ -135,10 +135,7 @@ func (w ccWindow) lossyLong() bool {
 
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
 func (w ccWindow) lossy() bool {
-	high := func(lost, total uint64) bool {
-		return lost >= ccMinLost && total > 0 && float64(lost) >= ccLossRatio*float64(total)
-	}
-	return high(w.Lost, w.Sent) || high(w.Missing, w.Received+w.Missing)
+	return (w.UpLost >= ccMinLost && w.UpLoss >= ccLossRatio) || (w.DownLost >= ccMinLost && w.DownLoss >= ccLossRatio)
 }
 
 // ccNetwork is 自动's state for one network.
@@ -195,6 +192,19 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	return want, true
 }
 
+// police records a policer signal on network without a window (an A/B runs on TCP, a verdict keeps QUIC away): back
+// to NewReno at once, as a policed window does.
+func (a *ccAuto) police(network string, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.network(network, now)
+	n.clean = 0
+	if n.choice != tunnelCCNewReno {
+		n.choice, n.switched = tunnelCCNewReno, now
+		a.switches++
+	}
+}
+
 // choice returns 自动's current choice on network: NewReno for a network it has not seen.
 func (a *ccAuto) choice(network string) int64 {
 	a.mu.Lock()
@@ -245,4 +255,56 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 	}
 	n.seen = now
 	return n
+}
+
+// ccPollInterval is how often 自动 reads the throttle controller's view; windows close every 10 s, so each is read
+// well within its own window. Tests shorten it.
+var ccPollInterval = time.Second
+
+// throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
+type throttleViewer interface{ ThrottleView() wg.ThrottleView }
+
+// uplinkSetter is implemented by a tunnel that can change its upload controller mid-connection (hs, patch 19). The
+// caller rate-limits: 自动 changes at most once per 10 minutes per network, except back to NewReno under a policer.
+type uplinkSetter interface{ SetUplinkCC(wg.TunnelCC) error }
+
+// feedAuto feeds 自动 each window the throttle controller closes, oldest first, until the session ends:
+//   - windows come from ThrottleView.Recent, which no remedy clears, so the lossy window that led to one is fed too;
+//   - a policer signal (an A/B running on the network, which always runs on TCP, or a TCP-better verdict in force)
+//     is read at every poll, windows or not, and brings 自动 back to NewReno at once (ccAuto.police);
+//   - the upload controller follows 自动's choice for the current network whenever it differs from the one this
+//     session last set, so a network change moves it too (SetUplinkCC, hs's patch 19, when the tunnel has it).
+//
+// The download controller follows at the next carrier connection the arbiter makes for its own reasons (the
+// chooser), never by a reconnect of 自动's.
+func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
+	ticker := time.NewTicker(ccPollInterval)
+	defer ticker.Stop()
+	var seen uint64 // the tunnel is new: every window it closes is this session's
+	applied := e.auto.choice(ccNetworkKey())
+	for {
+		select {
+		case <-live.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		v := viewer.ThrottleView()
+		key, now := ccNetworkKey(), time.Now()
+		policed := v.Trial || v.TCPBetter
+		if v.Closed > seen {
+			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
+			seen = v.Closed
+			for i := fresh - 1; i >= 0; i-- {
+				e.auto.observe(key, ccWindow{WindowView: v.Recent[i], Policed: policed}, now)
+			}
+		}
+		if policed {
+			e.auto.police(key, now)
+		}
+		if want := e.auto.choice(key); want != applied {
+			if setter, ok := live.tunnel.(uplinkSetter); ok && setter.SetUplinkCC(wg.TunnelCC(want)) == nil {
+				applied = want
+			}
+		}
+	}
 }

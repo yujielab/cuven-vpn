@@ -132,7 +132,7 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 		}
 		return v.Suspicion
 	})
-	if len(v.Windows) < suspectWindows {
+	if len(v.Windows) < suspectWindows || v.Closed < uint64(len(v.Windows)) {
 		t.Fatalf("view %+v", v)
 	}
 	w := v.Windows[0]
@@ -149,6 +149,10 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 			t.Fatal("ThrottleView aliases the published windows")
 		}
 	}
+	// Closed only grows, so a poller knows how many windows are new.
+	if got := tun.ThrottleView().Closed; got < v.Closed {
+		t.Fatalf("Closed went from %d to %d", v.Closed, got)
+	}
 	waitFor(t, 15*time.Second, "the A/B in the view", func() bool { return tun.ThrottleView().Trial })
 	// TCP carries the A/B. QUIC windows left in the view (as after a fallback from a QUIC carrier that died idle,
 	// which resets nothing) are not shown for it.
@@ -162,6 +166,10 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 	}
 	if got := tun.ThrottleView(); len(got.Windows) != 0 || got.Suspicion {
 		t.Fatalf("view on TCP %+v", got)
+	}
+	// Recent keeps the windows the move to TCP cleared, so a poller still reads the one that led to it.
+	if got := tun.ThrottleView(); len(got.Recent) == 0 || !got.Recent[0].Suspect {
+		t.Fatalf("recent windows on TCP %+v", got.Recent)
 	}
 	waitFor(t, 30*time.Second, "the TCP better verdict in the view", func() bool {
 		got := tun.ThrottleView()
