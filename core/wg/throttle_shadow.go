@@ -32,10 +32,11 @@ type ThrottleShadow struct {
 
 // throttleShadow is the carrier manager's shadow state. An episode runs from the first window in which the rule or
 // the candidate holds a suspicion until neither does over at least suspectWindows kept windows (a lapse), or an A/B
-// outcome; a forget (a carrier change, the controller's own remedies, the start of an A/B) keeps its marks aside for
-// that outcome. Kept marks belong to the network the episode began on: an A/B on another network never reads them,
-// and a later episode on another network replaces them. A move to TCP that starts no A/B and an A/B that ends without
-// an outcome drop them (drop). Leads are only credited within one episode.
+// outcome. A forget (any time the controller drops its windows) ends the open episode. Only the controller's own
+// remedies keep it: a new source port or a TCP A/B holds its marks (hold) before the forget it causes, so that A/B is
+// judged by the episode that led to it. Every other change drops the kept marks (drop): a network change, a carrier
+// the controller did not choose, a move to TCP that starts no A/B, an A/B that ends without an outcome. Leads are only
+// credited within one episode.
 type throttleShadow struct {
 	mu    sync.Mutex
 	tally ThrottleShadow
@@ -51,13 +52,8 @@ type throttleShadow struct {
 	// this episode (0: none); counted marks the candidate-only episode as counted.
 	windows, ruleAt, candidateAt int
 	counted                      bool
-	// network returns the current network's key (netpath.Hint.Key; nil reads as ""). episodeNet is the network the
-	// open episode began on, heldNet the one the kept marks began on.
-	network             func() string
-	episodeNet, heldNet string
-	// heldRule and heldCandidate keep an open episode's marks across a forget: every TCP A/B starts with one
-	// (remedy, switchToTCP, resetWindows), and a new source port does too, so the episode that led to the A/B is
-	// judged by its own marks. They are cleared when an episode lapses, at every outcome and by drop.
+	// heldRule and heldCandidate are the marks a remedy kept (hold) across the forget it causes. They are cleared
+	// when an episode lapses, at every outcome and by drop.
 	heldRule, heldCandidate int
 }
 
@@ -94,14 +90,11 @@ func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Durat
 		}
 		return
 	}
-	if sh.ruleAt == 0 && sh.candidateAt == 0 {
-		sh.episodeNet = sh.currentNetwork()
-	}
-	// An episode kept across a forget on this network was counted before it.
-	held := (sh.heldRule != 0 || sh.heldCandidate != 0) && sh.heldNet == sh.episodeNet
+	// An episode a remedy kept was counted before it.
+	held := sh.heldRule != 0 || sh.heldCandidate != 0
 	if ruleNow && sh.ruleAt == 0 {
 		sh.ruleAt = sh.windows
-		if !held || sh.heldRule == 0 {
+		if sh.heldRule == 0 {
 			sh.tally.RuleSuspicions++
 		}
 	}
@@ -127,17 +120,14 @@ func suspicion(windows []pathclass.Verdict) bool {
 	return n >= suspectWindows
 }
 
-// outcome records the verdict of an A/B the rule started on network and ends the episode.
-func (sh *throttleShadow) outcome(tcpBetter bool, network string) {
+// outcome records the verdict of an A/B the rule started and ends the episode.
+func (sh *throttleShadow) outcome(tcpBetter bool) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	// The episode that led to the A/B: the one a forget kept on this network, else the live one if it began here.
-	var ruleAt, candidateAt int
-	switch {
-	case (sh.heldRule != 0 || sh.heldCandidate != 0) && sh.heldNet == network:
+	// The episode that led to the A/B: the one the remedy kept, else the live one.
+	ruleAt, candidateAt := sh.ruleAt, sh.candidateAt
+	if sh.heldRule != 0 || sh.heldCandidate != 0 {
 		ruleAt, candidateAt = sh.heldRule, sh.heldCandidate
-	case sh.episodeNet == network:
-		ruleAt, candidateAt = sh.ruleAt, sh.candidateAt
 	}
 	if tcpBetter {
 		sh.tally.Agree++
@@ -161,36 +151,33 @@ func (sh *throttleShadow) endEpisode() {
 	sh.ruleAt, sh.candidateAt, sh.counted = 0, 0, false
 }
 
-// forget drops the kept windows whenever the controller drops its windows (a carrier change, a network change, a
-// remedy): what follows is new evidence. An open episode's marks are kept aside (the first forget's), so the A/B the
-// episode leads to is judged by them.
+// forget drops the kept windows whenever the controller drops its windows: what follows is new evidence, and the
+// open episode ends. Marks a remedy kept stay.
 func (sh *throttleShadow) forget() {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.count = 0
 	sh.kept = sh.kept[:0]
-	open := sh.ruleAt != 0 || sh.candidateAt != 0
-	empty := sh.heldRule == 0 && sh.heldCandidate == 0
-	if open && (empty || sh.heldNet != sh.episodeNet) {
-		sh.heldRule, sh.heldCandidate, sh.heldNet = sh.ruleAt, sh.candidateAt, sh.episodeNet
-	}
 	sh.endEpisode()
 }
 
-// currentNetwork returns the current network's key; mu is held.
-func (sh *throttleShadow) currentNetwork() string {
-	if sh.network == nil {
-		return ""
+// hold keeps the open episode's marks for the A/B it may lead to; the controller calls it as it starts a remedy (a
+// new source port, a TCP A/B), before the forget that remedy causes. Marks already kept, from an earlier remedy in
+// the same episode, stay.
+func (sh *throttleShadow) hold() {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if (sh.ruleAt != 0 || sh.candidateAt != 0) && sh.heldRule == 0 && sh.heldCandidate == 0 {
+		sh.heldRule, sh.heldCandidate = sh.ruleAt, sh.candidateAt
 	}
-	return sh.network()
 }
 
-// drop ends the episode a forget kept: its evidence can no longer meet an A/B of its own (a move to TCP that starts
-// no A/B, an A/B that ends without an outcome). The open episode, which began after that forget, stays.
+// drop clears the kept marks: their evidence can no longer meet an A/B of its own (a network change, a carrier the
+// controller did not choose, a move to TCP that starts no A/B, an A/B that ends without an outcome).
 func (sh *throttleShadow) drop() {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	sh.heldRule, sh.heldCandidate, sh.heldNet = 0, 0, ""
+	sh.heldRule, sh.heldCandidate = 0, 0
 }
 
 func (sh *throttleShadow) snapshot() ThrottleShadow {

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/pathclass"
 )
 
@@ -20,11 +21,12 @@ func TestThrottleShadow(t *testing.T) {
 		before, after := shadowWindow(perMille)
 		sh.observe(before, after, 10*time.Second, rule)
 	}
-	// As in production, every A/B begins with the controller dropping its windows (remedy → switchToTCP →
-	// resetWindows → forget) before the outcome comes.
+	// As in production, every A/B begins with the remedy holding the episode, then the controller dropping its windows
+	// (switchToTCP → resetWindows → forget) before the outcome comes.
 	ab := func(tcpBetter bool) {
+		sh.hold()
 		sh.forget()
-		sh.outcome(tcpBetter, "")
+		sh.outcome(tcpBetter)
 	}
 	// A policer whose loss rises from 1.5 % to 3 %: TR1 (1.1 %) suspects from the second window, R1 (2 %) only at
 	// the fourth.
@@ -48,7 +50,8 @@ func TestThrottleShadow(t *testing.T) {
 	step(15, false)
 	step(15, false)
 	step(30, true)
-	sh.forget() // the migration
+	sh.hold() // the migration
+	sh.forget()
 	step(30, false)
 	step(30, true)
 	ab(true)
@@ -75,57 +78,85 @@ func TestThrottleShadow(t *testing.T) {
 	}
 }
 
-// Held marks never outlive their episode's network: a lead on network A is not credited to an A/B on network B, even
-// when the carrier was replaced (recover) rather than migrated, and B's own episode is counted.
-func TestThrottleShadowNetworkChange(t *testing.T) {
-	network := "A"
-	sh := throttleShadow{network: func() string { return network }}
+// Kept marks never outlive their episode: a forget the controller's own remedy did not cause (recover installing a
+// carrier) ends the episode without keeping it, so a lead before it is not credited to a later A/B, and the next
+// episode is counted.
+func TestThrottleShadowForgetWithoutRemedy(t *testing.T) {
+	var sh throttleShadow
 	step := func(perMille uint64, rule bool) {
 		before, after := shadowWindow(perMille)
 		sh.observe(before, after, 10*time.Second, rule)
 	}
-	// Network A: a 1.5 % policer only the candidate sees.
+	// A 1.5 % policer only the candidate sees, then a carrier the controller did not choose.
 	step(15, false)
 	step(15, false)
 	step(15, false)
-	network = "B"
-	sh.forget() // recover installs a new carrier: armWindow forgets, nothing drops
-	// Network B: both suspect at the same window, and the A/B finds TCP faster.
+	sh.forget()
+	// Both suspect at the same window, and the A/B finds TCP faster.
 	step(50, false)
 	step(50, true)
 	step(50, true)
-	sh.forget() // the A/B starts
-	sh.outcome(true, "B")
+	sh.hold()
+	sh.forget()
+	sh.outcome(true)
 	if got := sh.snapshot(); got.Agree != 1 || got.CandidateEarlier != 0 || got.CandidateMissed != 0 ||
 		got.RuleSuspicions != 1 || got.CandidateSuspicions != 1 {
 		t.Fatalf("shadow %+v", got)
 	}
-	// A migration on one network keeps the lead.
-	network = "C"
+	// A candidate-only episode a migration kept counts once; a drop (a network change) ends it, and the next one
+	// counts.
 	step(15, false)
 	step(15, false)
+	sh.hold()
 	sh.forget()
+	step(15, false)
+	step(15, false)
+	if got := sh.snapshot(); got.CandidateSuspicions != 2 {
+		t.Fatalf("a migration counted the candidate episode twice: %+v", got)
+	}
+	sh.drop()
+	sh.forget()
+	step(15, false)
+	step(15, false)
 	step(30, true)
 	step(30, true)
-	sh.forget()
-	sh.outcome(true, "C")
-	if got := sh.snapshot(); got.CandidateEarlier != 1 || got.RuleSuspicions != 2 || got.CandidateSuspicions != 2 {
-		t.Fatalf("after a migration on C: %+v", got)
+	if got := sh.snapshot(); got.CandidateSuspicions != 3 || got.RuleSuspicions != 2 {
+		t.Fatalf("the episode after a drop was not counted: %+v", got)
 	}
-	// A candidate-only episode across a migration counts once.
-	network = "D"
-	step(15, false)
-	step(15, false)
-	sh.forget()
-	step(15, false)
-	step(15, false)
-	if got := sh.snapshot(); got.CandidateSuspicions != 3 {
-		t.Fatalf("a migration counted D's candidate episode twice: %+v", got)
+}
+
+// The controller keeps the shadow's episode only across its own remedies: a new source port and a TCP A/B hold it, a
+// network change and a carrier it did not choose drop it.
+func TestThrottleShadowRemediesHold(t *testing.T) {
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	open := func() {
+		m.shadow.mu.Lock()
+		m.shadow.candidateAt, m.shadow.ruleAt = 2, 3
+		m.shadow.mu.Unlock()
 	}
-	// D's kept lead is never read by an A/B on another network, which judges by its own episode (none here).
-	sh.outcome(true, "E")
-	if got := sh.snapshot(); got.CandidateEarlier != 1 || got.CandidateMissed != 1 {
-		t.Fatalf("an A/B on E read D's lead: %+v", got)
+	var s supervisor
+	open()
+	m.applyRemedy(t.Context(), &s, m.current.Load(), m.currentHint(), remedySourcePort, time.Now())
+	if !heldMarks(m) {
+		t.Fatal("a new source port did not keep the episode")
+	}
+	m.pathChanged(&s)
+	if heldMarks(m) {
+		t.Fatal("a network change kept the episode")
+	}
+	open()
+	m.shadow.hold()
+	quic := newFailoverCarrier(t, CarrierHTTPS3, cuventransport.RelayFeatures{})
+	m.install(&activeCarrier{conn: quic, codec: quic.codec}, swapReconnect)
+	if heldMarks(m) {
+		t.Fatal("a carrier the controller did not choose kept the episode")
+	}
+	open()
+	if m.applyRemedy(t.Context(), &s, m.current.Load(), m.currentHint(), remedyTrialTCP, time.Now()) && !heldMarks(m) {
+		t.Fatal("a TCP A/B did not keep the episode")
 	}
 }
 
@@ -139,7 +170,7 @@ func heldMarks(m *carrierManager) bool {
 // holdMarks gives the shadow a kept candidate lead on the current network.
 func holdMarks(m *carrierManager) {
 	m.shadow.mu.Lock()
-	m.shadow.heldCandidate, m.shadow.heldNet = 2, m.currentHint().Key()
+	m.shadow.heldCandidate = 2
 	m.shadow.mu.Unlock()
 }
 
@@ -162,7 +193,8 @@ func TestThrottleShadowDropOnTCPWithoutAB(t *testing.T) {
 	}
 }
 
-// An A/B that ends without an outcome (too few packets, or its TCP carrier replaced) drops the kept episode.
+// An A/B that ends without an outcome (too few packets, or its TCP carrier replaced) drops the kept episode, even when
+// TCP stays because QUIC cannot be reached.
 func TestThrottleShadowDropWithoutOutcome(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		d := newFailoverDialers(t)
@@ -179,6 +211,8 @@ func TestThrottleShadowDropWithoutOutcome(t *testing.T) {
 			trial.carrier = &activeCarrier{}
 		}
 		s.throttle.trial = trial
+		// QUIC cannot come back, so TCP stays: no carrier change drops the episode for the shadow.
+		d.set(CarrierHTTPS3, failoverBehavior{fail: true})
 		m.endTrial(t.Context(), &s)
 		if heldMarks(m) {
 			t.Errorf("replaced %v: an A/B without an outcome kept the episode", replaced)
@@ -232,8 +266,9 @@ func TestThrottleShadowClassifier(t *testing.T) {
 		heavy := band
 		heavy.packetsMissing = 300
 		m.shadow.observe(carrierStats{}, heavy, 10*time.Second, true)
-		m.shadow.forget() // the A/B starts
-		m.shadow.outcome(true, m.currentHint().Key())
+		m.shadow.hold() // the A/B starts
+		m.shadow.forget()
+		m.shadow.outcome(true)
 		return m.shadow.snapshot()
 	}
 	without := failoverManager(t, newFailoverDialers(t), throttleHealth())
