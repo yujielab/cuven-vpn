@@ -129,6 +129,9 @@ type Engine struct {
 	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
 	// started on, its caches and its start.
 	prior startPrior
+	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
+	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
+	resolverAddrs resolverAddresses
 }
 
 func (e *Engine) rewriteInbound(packet []byte) {
@@ -537,6 +540,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 	ctx, cancel := context.WithCancel(context.Background())
 	e.state = engineStarting
 	e.cancel = cancel
+	policy.resolver = e.resolverAddrs
 	e.mu.Unlock()
 
 	// Set once, so a limit the host app chose later is not overwritten.

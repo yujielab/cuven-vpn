@@ -28,6 +28,16 @@ func TestQuietAtEveryEntry(t *testing.T) {
 	t.Cleanup(shared.Close)
 	engine := NewEngine()
 	t.Cleanup(engine.Stop)
+	const resolverConfig = `{"stage":"serve","mode":"smart","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`
+	newResolver := func() *Resolver {
+		r, err := NewResolver(resolverConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	sharedResolver := newResolver()
+	t.Cleanup(sharedResolver.Close)
 
 	quiettest.Run(t, ".", map[string]func(){
 		"NewEngine":                  func() { NewEngine().Stop() },
@@ -71,6 +81,9 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Bypass.StatsJSON": func() { shared.StatsJSON() },
 		"Bypass.Close":     func() { newBypass().Close() },
 
+		"ExperimentalList": func() { ExperimentalList() },
+		"ExperimentalSet":  func() { ExperimentalSet("", "", "") },
+
 		"ModulesInit":               func() { _ = ModulesInit("") },
 		"ModulesList":               func() { ModulesList() },
 		"ModulesCheckIndex":         func() { _, _ = ModulesCheckIndex(nil, nil) },
@@ -83,5 +96,19 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesImport":             func() { _ = ModulesImport(nil) },
 		"ModulesImportWithFloor":    func() { _, _ = ModulesImportWithFloor(nil, 0) },
 		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
+
+		"Engine.SetResolverAddresses": func() { _ = NewEngine().SetResolverAddresses("198.19.255.53", "") },
+		"NewResolver":                 func() { _, _ = NewResolver("not json") },
+		"Resolver.Attach":             func() { sharedResolver.Attach(nil) },
+		"Resolver.Detach":             func() { sharedResolver.Detach() },
+		"Resolver.AttachExemptions":   func() { sharedResolver.AttachExemptions(nil) },
+		"Resolver.NetworkChanged":     func() { sharedResolver.NetworkChanged() },
+		"Resolver.StatsJSON":          func() { sharedResolver.StatsJSON() },
+		"Resolver.ReadBatch": func() {
+			r := newResolver()
+			r.Close()
+			_, _ = r.ReadBatch()
+		},
+		"Resolver.Close": func() { newResolver().Close() },
 	})
 }

@@ -333,6 +333,7 @@ final class TunnelStatsModel {
         accumulator.ingest(s)
         clearFailures()
         assign(\.snapshot, s)
+        ComparisonRecorder.shared.observe(s)
         receivedAt = now
         assign(\.rates, accumulator.rates)
         assign(\.history, accumulator.history)
