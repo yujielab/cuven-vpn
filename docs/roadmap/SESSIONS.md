@@ -138,6 +138,8 @@ A file not listed belongs to the first track that needs it. Say so in your READY
   half, its screen and the owner's device runs stay with app): `core/leakcheck/**` (new), `core/mobile/leakcheck.go`
   (new), `cuventransport/leak_witness.go` (new; the route is registered in wire's `routes.go` by a `Hook (routes.go):`
   commit) and `core/internal/fieldlab/leak/**` (the Linux-client leak rows).
+- shield: DESIGN19 LOSSY-1's codec, `core/internal/fec/**` (new), and the loss cells `core/internal/fieldlab/loss/**`; wire integrates it
+  into the envelope (sequence number, ARQ, NEG bit, envelope kind, TLV, ledger row).
 - DESIGN18 W7 (fieldlab): shape `core/internal/fieldlab/**` (runner, versions, scorecard) except `fieldlab/speed/**` (dns), `fieldlab/privacy/**` + `fieldlab/configs/**` (tlab), `fieldlab/classify/**` (decide) and `fieldlab/fet/**` (shield).
 - Lead-owned `tools/swiftcheck` stub lines that a track's feature needs may arrive inside the feature commit when they are
   signature stubs only (accepted for app 3f8a303); anything more is a `Hook (<file>):` commit.
