@@ -315,3 +315,31 @@ func FuzzDecoderOps(f *testing.F) {
 		}
 	})
 }
+
+// SetSchedule: off owes nothing (a clean path costs no repair bytes) yet keeps the window, so the first burst after
+// turning repairs back on covers the sources added while off.
+func TestSetSchedule(t *testing.T) {
+	enc, _ := NewEncoder(defaultCfg)
+	if !enc.SetSchedule(0, 0) || !enc.Off() {
+		t.Fatal("off")
+	}
+	for seq := uint32(0); seq < 40; seq++ {
+		if due := enc.Add(seq, []byte{byte(seq)}); due != 0 {
+			t.Fatalf("%d repairs owed while off", due)
+		}
+	}
+	if enc.ForceBurst(2) != 0 {
+		t.Fatal("ForceBurst while off")
+	}
+	if enc.SetSchedule(33, 2) || enc.SetSchedule(32, 1) || !enc.SetSchedule(16, 2) {
+		t.Fatal("schedule bounds")
+	}
+	due := 0
+	for seq := uint32(40); seq < 56; seq++ {
+		due = enc.Add(seq, []byte{byte(seq)})
+	}
+	h, _, _ := parseHeader(enc.NextRepair(nil))
+	if due != 2 || h.first != 24 || h.mask != 0xffffffff {
+		t.Fatalf("due %d, %+v", due, h)
+	}
+}

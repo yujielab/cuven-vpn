@@ -49,6 +49,27 @@ func (e *Encoder) SetMaxRepair(n int) bool {
 	return true
 }
 
+// SetSchedule changes how many repairs follow how many sources, for what follows (the window stays): the tunnel
+// sizes the overhead to the loss it measures. step 0 turns repairs off: sources are still kept, so a later burst
+// covers them, but none is owed (a clean path costs no extra bytes). It reports false, changing nothing, for a
+// schedule the config's window cannot carry (1 ≤ step ≤ Window, 1 ≤ repairs ≤ 16, repairs·Window ≥ 2·step).
+func (e *Encoder) SetSchedule(step, repairs int) bool {
+	if step == 0 {
+		e.cfg.Step, e.cfg.Repairs, e.since = 0, 0, 0
+		return true
+	}
+	c := e.cfg
+	c.Step, c.Repairs = step, repairs
+	if c.valid() != nil {
+		return false
+	}
+	e.cfg = c
+	return true
+}
+
+// Off reports whether repairs are off (SetSchedule(0, 0)).
+func (e *Encoder) Off() bool { return e.cfg.Step == 0 }
+
 // advance makes seq the newest, or reports false for a seq that does not advance.
 func (e *Encoder) advance(seq uint32) bool {
 	if e.have && int32(seq-e.newest) <= 0 {
@@ -76,6 +97,9 @@ func (e *Encoder) Add(seq uint32, pkt []byte) int {
 	binary.BigEndian.PutUint16(s.sym[:], uint16(len(pkt)))
 	copy(s.sym[2:], pkt)
 	e.Added++
+	if e.cfg.Step == 0 {
+		return e.due
+	}
 	if e.since++; e.since >= e.cfg.Step {
 		e.since = 0
 		e.due += e.cfg.Repairs
@@ -144,13 +168,14 @@ func (e *Encoder) NextRepair(dst []byte) []byte {
 // Pending returns the protected sources added since the last burst became due.
 func (e *Encoder) Pending() int { return e.since }
 
-// ForceBurst makes a burst due now for the sources pending, and returns the repairs owed: the caller's time bound,
-// so a loss at a low packet rate is repaired within the inner sender's reordering window (Linux RACK: min RTT / 4)
-// rather than after Step more sources. It does nothing when no source is pending.
-func (e *Encoder) ForceBurst() int {
-	if e.since > 0 {
+// ForceBurst makes n repairs (1 ≤ n ≤ Repairs) due now for the sources pending, and returns the repairs owed: the
+// caller's time bound, so a loss at a low packet rate is repaired within the inner sender's reordering window (Linux
+// RACK: min RTT / 4) rather than after Step more sources. One repair usually suffices for the few sources pending; a
+// full burst follows Step sources as usual. It does nothing when no source is pending or repairs are off.
+func (e *Encoder) ForceBurst(n int) int {
+	if e.since > 0 && e.cfg.Step > 0 {
 		e.since = 0
-		e.due += e.cfg.Repairs
+		e.due += min(max(n, 1), e.cfg.Repairs)
 	}
 	return e.due
 }
