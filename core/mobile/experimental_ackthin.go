@@ -6,9 +6,9 @@ package mobile
 
 const experimentACKThinning = "ack-thinning"
 
-// setACKThinning is the switch. It stays nil, and the row unlisted, until edge's ackthin slot lands in this
-// package; then: func init() { setACKThinning = func(on bool) { ackThinning.Store(on) } }.
-var setACKThinning func(on bool)
+// setACKThinning is the switch: edge's ackThinning (engine.go), read by sessions started afterwards. The row is
+// listed once the extension hands its start to ExperimentalSet (experimentsReachExtension).
+var setACKThinning func(on bool) = ackThinning.Store
 
 func init() {
 	registerExperiment(experiment{
