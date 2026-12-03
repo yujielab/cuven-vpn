@@ -46,7 +46,9 @@ type Lab struct {
 	// Dir receives every file a configuration needs (configs, keys, certificates). It must exist.
 	Dir string
 	// ServerIP is the server's address on the lab link; ServerPort the port the competitor listens on (UDP or TCP).
+	// ClientIP is the client's address on the lab link (Net uses it; the configurations do not depend on it).
 	ServerIP   string
+	ClientIP   string
 	ServerPort int
 	// SitePort is the local HTTPS site on the server (TLS 1.3, h2): REALITY's borrowed site, Trojan's fallback,
 	// Hysteria's masquerade and Naive's probe-resistance page. TargetPort is the plain HTTP target the cells fetch
@@ -57,7 +59,9 @@ type Lab struct {
 	SOCKSPort int
 	// TunnelServerIP and TunnelClientIP are the tunnel addresses of the WireGuard-family protocols (/24).
 	TunnelServerIP, TunnelClientIP string
-	// UpMbps and DownMbps are the client's stated bandwidth for Hysteria 2 with Brutal (the path's real rates).
+	// UpMbps and DownMbps are the client's stated bandwidth for Hysteria 2 with Brutal. They have no default: the
+	// runner sets them from the cell's emulated path rate (Brutal sends at the stated rate whatever the loss, so a
+	// rate above the path's would measure the configuration, not Hysteria), and Render refuses Brutal without them.
 	UpMbps, DownMbps int
 	// ServerName is the TLS name every certificate and client uses (a .test name; DNS never resolves it).
 	ServerName string
@@ -68,8 +72,8 @@ type Lab struct {
 
 // DefaultLab returns the lab defaults in dir.
 func DefaultLab(dir string) Lab {
-	return Lab{Dir: dir, ServerIP: "10.200.0.1", ServerPort: 443, SitePort: 8443, TargetPort: 8080, SOCKSPort: 1080,
-		TunnelServerIP: "10.66.0.1", TunnelClientIP: "10.66.0.2", UpMbps: 100, DownMbps: 100, ServerName: "www.fieldlab.test"}
+	return Lab{Dir: dir, ServerIP: "10.200.0.1", ClientIP: "10.200.0.2", ServerPort: 443, SitePort: 8443, TargetPort: 8080,
+		SOCKSPort: 1080, TunnelServerIP: "10.66.0.1", TunnelClientIP: "10.66.0.2", ServerName: "www.fieldlab.test"}
 }
 
 // Command is one process: a binary named as in fieldlab's versions.txt (or a system tool such as ip), its arguments
@@ -108,10 +112,12 @@ type Doc struct {
 // Setup is a rendered configuration.
 type Setup struct {
 	Protocol Protocol
-	Server   Side
-	Client   Side
-	Access   Access
-	Docs     []Doc
+	// Label is the row's name in a table, with every departure from the implementation's defaults in it.
+	Label  string
+	Server Side
+	Client Side
+	Access Access
+	Docs   []Doc
 	// Notes are deviations from the documentation forced by the lab (for example a test CA in place of a public
 	// certificate), so a reviewer can judge whether the comparison is fair.
 	Notes []string

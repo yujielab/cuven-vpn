@@ -67,6 +67,7 @@ type Options struct {
 func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	lab := configs.DefaultLab(o.Dir)
 	lab.LogLevel = o.LogLevel
+	lab.UpMbps, lab.DownMbps = 1000, 1000 // the veth is unshaped; Brutal states a rate above anything it reaches
 	setup, err := configs.Render(p, lab)
 	if err != nil {
 		return nil, err
@@ -132,7 +133,7 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	capture.Process.Signal(os.Interrupt)
 	capture.Wait()
 
-	clientIP := "10.200.0.2"
+	clientIP := lab.ClientIP
 	target := strings.Split(setup.Access.Target, ":")[0]
 	for _, f := range []struct {
 		dst   *LogFindings
@@ -186,7 +187,7 @@ func randomHex(k int) string {
 // directory, kernel and device trees, and caches the lab itself writes (Go, apt, the session's own directories).
 func filesNewer(stamp, renderDir, runDir string) ([]string, error) {
 	prune := []string{"/proc", "/sys", "/dev", "/root/.cache", "/root/go", "/home/user", "/var/lib/apt", "/var/cache",
-		"/var/lib/dpkg", "/tmp/claude-0", "/tmp/claude-code*", "/root/.claude", renderDir}
+		"/var/lib/dpkg", "/tmp/claude-0", "/tmp/claude-code*", "/root/.claude", "/root/.config/go", renderDir}
 	args := []string{"/", "-xdev", "("}
 	for i, p := range prune {
 		if i > 0 {

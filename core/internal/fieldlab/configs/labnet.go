@@ -28,7 +28,7 @@ type Net struct {
 
 var netSeq atomic.Uint32
 
-// NewNet creates the two namespaces and the link: the server at lab.ServerIP/24, the client at 10.200.0.2/24.
+// NewNet creates the two namespaces and the link: the server at lab.ServerIP/24, the client at lab.ClientIP/24.
 func NewNet(lab Lab, bin string) (*Net, error) {
 	id := fmt.Sprintf("%d%d", os.Getpid()%10000, netSeq.Add(1))
 	n := &Net{Lab: lab, Bin: bin, procs: map[string]*exec.Cmd{},
@@ -39,7 +39,7 @@ func NewNet(lab Lab, bin string) (*Net, error) {
 		{"netns", "add", n.names["client"]},
 		{"link", "add", n.devs["server"], "netns", n.names["server"], "type", "veth", "peer", "name", n.devs["client"], "netns", n.names["client"]},
 	}
-	for side, addr := range map[string]string{"server": lab.ServerIP, "client": "10.200.0.2"} {
+	for side, addr := range map[string]string{"server": lab.ServerIP, "client": lab.ClientIP} {
 		steps = append(steps,
 			[]string{"-n", n.names[side], "address", "add", addr + "/24", "dev", n.devs[side]},
 			[]string{"-n", n.names[side], "link", "set", n.devs[side], "up"},

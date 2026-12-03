@@ -5,6 +5,7 @@ package configs
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	mrand "math/rand/v2"
 	"net"
@@ -44,6 +45,7 @@ func renderWireGuard(lab Lab) (*Setup, error) {
 	}
 	return &Setup{
 		Protocol: WireGuard,
+		Label:    "WireGuard (wireguard-go, userspace; kernel module unavailable in the lab)",
 		Server:   wgSide("wireguard", "wg", "wireguard", "wgs0", server, lab.TunnelServerIP, lab),
 		Client:   wgSide("wireguard", "wg", "wireguard", "wgc0", client, lab.TunnelClientIP, lab),
 		Access:   Access{Target: net.JoinHostPort(lab.TunnelServerIP, fmt.Sprint(lab.TargetPort))},
@@ -122,17 +124,22 @@ func renderAmneziaWG(lab Lab) (*Setup, error) {
 	}
 	return &Setup{
 		Protocol: AmneziaWG,
+		Label:    "AmneziaWG (amneziawg-go; Jc 4–12, Jmin 40, Jmax 70 on the client; S1, S2, H1–H4 random)",
 		Server:   wgSide("amneziawg-go", "awg", "amneziawg", "awgs0", server, lab.TunnelServerIP, lab),
 		Client:   wgSide("amneziawg-go", "awg", "amneziawg", "awgc0", client, lab.TunnelClientIP, lab),
 		Access:   Access{Target: net.JoinHostPort(lab.TunnelServerIP, fmt.Sprint(lab.TargetPort))},
 		Docs: []Doc{{URL: "https://github.com/amnezia-vpn/amneziawg-go/blob/v0.2.19/README.md#configuration", Version: versionAmneziaWG,
 			Recommends: "Jc 'recommended range is 4-12', junk 'on the client side only', Jmax below the MTU; S1–S4 and " +
 				"H1–H4 set on both sides. I1–I5 (custom signature packets) are optional and left unset."}},
-		Notes: []string{"S3/S4 (cookie and transport padding) are left at 0, as the AmneziaVPN app generates them for AWG 1.0 peers."},
+		Notes: []string{"S3/S4 (cookie and transport padding) and I1–I5 are unset: the README's 'If there is no value " +
+			"specified (for any param), AWG treats it as 0'."},
 	}, nil
 }
 
 func renderHysteria(lab Lab, brutal bool) (*Setup, error) {
+	if brutal && (lab.UpMbps <= 0 || lab.DownMbps <= 0) {
+		return nil, errors.New("configs: Hysteria 2 with Brutal needs Lab.UpMbps and Lab.DownMbps (the cell's path rate)")
+	}
 	ca, cert, key, err := certs(lab)
 	if err != nil {
 		return nil, err
@@ -178,8 +185,14 @@ tls:
 	if lab.LogLevel == "debug" {
 		env = []string{"HYSTERIA_LOG_LEVEL=debug"} // the default is info
 	}
+	label := "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs"
+	if brutal {
+		label = fmt.Sprintf("Hysteria 2, Brutal at %d/%d Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs",
+			lab.UpMbps, lab.DownMbps)
+	}
 	return &Setup{
 		Protocol: p,
+		Label:    label,
 		Server:   Side{Daemon: Command{Binary: "hysteria", Args: []string{"server", "-c", server}, Env: env}, Ready: fmt.Sprintf("udp:%d", lab.ServerPort)},
 		Client:   Side{Daemon: Command{Binary: "hysteria", Args: []string{"client", "-c", client}, Env: env}, Ready: fmt.Sprintf("tcp:%d", lab.SOCKSPort)},
 		Access:   Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
@@ -246,7 +259,8 @@ func renderTUIC(lab Lab) (*Setup, error) {
 	}
 	s, c := singBoxSides(lab, server, client, "udp")
 	return &Setup{
-		Protocol: TUIC, Server: s, Client: c, Access: Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
+		Protocol: TUIC, Label: "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off",
+		Server: s, Client: c, Access: Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
 		Docs: []Doc{{URL: "https://sing-box.sagernet.org/configuration/inbound/tuic/", Version: versionSingBox,
 			Recommends: "TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is " +
 				"vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr."}},
@@ -278,7 +292,7 @@ func renderTrojan(lab Lab) (*Setup, error) {
 	}
 	s, c := singBoxSides(lab, server, client, "tcp")
 	return &Setup{
-		Protocol: Trojan, Server: s, Client: c, Access: Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
+		Protocol: Trojan, Label: "Trojan (sing-box), fallback to the site, no uTLS", Server: s, Client: c, Access: Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
 		Docs: []Doc{
 			{URL: "https://trojan-gfw.github.io/trojan/protocol", Version: "Trojan protocol document (trojan-gfw)",
 				Recommends: "a request that is not a valid Trojan request is handed to a fallback HTTP server, so the port " +
@@ -309,7 +323,7 @@ func renderShadowsocks(lab Lab) (*Setup, error) {
 	}
 	s, c := singBoxSides(lab, server, client, "tcp")
 	return &Setup{
-		Protocol: Shadowsocks2022, Server: s, Client: c, Access: Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
+		Protocol: Shadowsocks2022, Label: "Shadowsocks 2022 (sing-box), 2022-blake3-aes-128-gcm", Server: s, Client: c, Access: Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
 		Docs: []Doc{{URL: "https://sing-box.sagernet.org/configuration/inbound/shadowsocks/", Version: versionSingBox,
 			Recommends: "method 2022-blake3-aes-128-gcm with a 16-byte key from 'sing-box generate rand --base64 16' " +
 				"(SIP022, https://shadowsocks.org/doc/sip022.html)."}},
@@ -365,6 +379,7 @@ func renderReality(lab Lab) (*Setup, error) {
 	}
 	return &Setup{
 		Protocol: VLESSReality,
+		Label:    "VLESS + REALITY, Vision (Xray-core), fingerprint chrome, dest = the lab site",
 		Server:   Side{Daemon: Command{Binary: "xray", Args: []string{"run", "-c", sp}}, Ready: fmt.Sprintf("tcp:%d", lab.ServerPort)},
 		Client:   Side{Daemon: Command{Binary: "xray", Args: []string{"run", "-c", cp}}, Ready: fmt.Sprintf("tcp:%d", lab.SOCKSPort)},
 		Access:   Access{SOCKS: lab.socks(), Target: lab.proxyTarget()},
@@ -434,6 +449,7 @@ func renderNaive(lab Lab) (*Setup, error) {
 	homeEnv := []string{"HOME=" + home}
 	return &Setup{
 		Protocol: Naive,
+		Label:    "NaiveProxy (naive + Caddy forward_proxy, probe_resistance)",
 		Server: Side{Daemon: Command{Binary: "caddy-naive", Args: []string{"run", "--config", caddyfile, "--adapter", "caddyfile"}},
 			Ready: fmt.Sprintf("tcp:%d", lab.ServerPort)},
 		Client: Side{

@@ -30,6 +30,7 @@ func TestEndToEnd(t *testing.T) {
 				t.Skip("no naive binary (its release asset cannot be fetched in this container)")
 			}
 			lab := DefaultLab(t.TempDir())
+			lab.UpMbps, lab.DownMbps = 1000, 1000 // an unshaped veth
 			if keep := os.Getenv("FIELDLAB_KEEP"); keep != "" {
 				lab.Dir = filepath.Join(keep, string(p))
 				os.RemoveAll(lab.Dir)
