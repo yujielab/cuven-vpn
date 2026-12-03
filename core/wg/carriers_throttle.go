@@ -219,7 +219,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
-	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion())
+	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion(), t.windows[0].suspect)
 	s.arbiter.judged(t.windows[0].suspect)
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
