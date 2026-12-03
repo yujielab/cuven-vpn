@@ -56,6 +56,9 @@ const (
 	e2eObfuscationEnvironment = "CUVEN_E2E_OBFUSCATION"
 	// e2eShapingEnvironment is empty or "neural" for the neural size policy.
 	e2eShapingEnvironment = "CUVEN_E2E_SHAPING"
+	// e2ePQPSKEnvironment, when "1", turns on the post-quantum pre-shared
+	// key rotation (I12b): the tunnel opens only after a rotation.
+	e2ePQPSKEnvironment = "CUVEN_E2E_PQ_PSK"
 	e2eCoverWithin        = 15 * time.Second
 	e2eMTU                = 1280
 	// e2eRetryFor bounds the retries while the relay restarts after
@@ -152,6 +155,7 @@ type e2eOptions struct {
 	wantCarrier string
 	obfuscation cover.Level
 	neural      *shaping.Neural
+	pqPSK       bool
 }
 
 func e2eOptionsFromEnvironment() (e2eOptions, error) {
@@ -181,6 +185,13 @@ func e2eOptionsFromEnvironment() (e2eOptions, error) {
 	default:
 		return options, fmt.Errorf("%s must be 0, 1 or 2, not %q", e2eObfuscationEnvironment, level)
 	}
+	switch pq := os.Getenv(e2ePQPSKEnvironment); pq {
+	case "", "0":
+	case "1":
+		options.pqPSK = true
+	default:
+		return options, fmt.Errorf("%s must be 0 or 1, not %q", e2ePQPSKEnvironment, pq)
+	}
 	switch policy := os.Getenv(e2eShapingEnvironment); policy {
 	case "":
 	case "neural":
@@ -198,6 +209,7 @@ func e2eOptionsFromEnvironment() (e2eOptions, error) {
 func (options e2eOptions) apply(config *wg.Config) {
 	config.Carriers = options.carriers
 	config.Obfuscation = options.obfuscation
+	config.PQPresharedKeyRotation = options.pqPSK
 	if options.neural != nil {
 		config.SizePolicy = options.neural
 	}
