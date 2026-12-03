@@ -342,7 +342,7 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 func isAlnum(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'z' }
 
 // LabelSchema identifies the OfLabel feature set.
-const LabelSchema = 1
+const LabelSchema = 2 // distinct from Schema: a CVNN1 file says which featurizer it was trained on
 
 // Label namespaces, disjoint from the name namespaces.
 const (

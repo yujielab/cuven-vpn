@@ -66,3 +66,19 @@ func TestRateGateSize(t *testing.T) {
 		t.Fatalf("rateGated is %d bytes", s)
 	}
 }
+
+// TestRateGateClockStepBack: a clock that goes backwards starts a new
+// window instead of freezing the gate.
+func TestRateGateClockStepBack(t *testing.T) {
+	defer SetRelayShaper(nil, 0)
+	clock := time.Unix(100, 0)
+	setRelayShaper(padShaper{}, 1, func() time.Time { return clock })
+	p := relaySessionPolicy(shpBit)
+	for range 200 {
+		p.TargetSize(ServerToClient, Data, 1000, 1452) // over the cap
+	}
+	clock = clock.Add(-time.Hour)
+	if p.TargetSize(ServerToClient, Data, 1000, 1452) != 1452 {
+		t.Fatal("a backward clock step froze the gate")
+	}
+}

@@ -176,6 +176,9 @@ func FuzzOf(f *testing.F) {
 }
 
 func TestOfLabel(t *testing.T) {
+	if LabelSchema == Schema {
+		t.Fatal("OfLabel and Of share a schema id: models of the two cannot be told apart")
+	}
 	var f, g Features
 	OfLabel(&f, []byte("Example"))
 	OfLabel(&g, []byte("example"))

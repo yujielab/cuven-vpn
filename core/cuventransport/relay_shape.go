@@ -19,6 +19,7 @@ type relayShape struct {
 	shaper      RelayShaper
 	bytesPerSec int64            // 0: no wire-rate cap
 	now         func() time.Time // the clock (time.Now; tests replace it)
+	epoch       time.Time        // windows are measured from it with now().Sub, monotonic in production
 }
 
 var activeRelayShape atomic.Pointer[relayShape]
@@ -33,7 +34,7 @@ func setRelayShaper(s RelayShaper, maxMbps int, now func() time.Time) {
 		activeRelayShape.Store(nil)
 		return
 	}
-	activeRelayShape.Store(&relayShape{shaper: s, bytesPerSec: int64(max(maxMbps, 0)) * 1_000_000 / 8, now: now})
+	activeRelayShape.Store(&relayShape{shaper: s, bytesPerSec: int64(max(maxMbps, 0)) * 1_000_000 / 8, now: now, epoch: now()})
 }
 
 // RelayShapeAvailable reports whether this relay can grant shp.
@@ -72,16 +73,16 @@ type rateGated struct {
 	shape *relayShape
 
 	mu     sync.Mutex
-	window int64 // start of the current window, Unix nanoseconds
+	window int64 // start of the current window, nanoseconds since shape.epoch
 	bytes  int64
 	prev   int64 // bytes of the previous full window
 }
 
 func (g *rateGated) TargetSize(direction Direction, kind Kind, minWire, maxWire int) int {
-	now := g.shape.now().UnixNano()
+	now := int64(g.shape.now().Sub(g.shape.epoch))
 	g.mu.Lock()
 	switch elapsed := now - g.window; {
-	case elapsed >= int64(2*time.Second):
+	case elapsed < 0 || elapsed >= int64(2*time.Second):
 		g.window, g.bytes, g.prev = now, 0, 0
 	case elapsed >= int64(time.Second):
 		g.window, g.prev, g.bytes = g.window+int64(time.Second), g.bytes, 0

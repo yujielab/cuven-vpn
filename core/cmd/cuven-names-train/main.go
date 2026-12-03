@@ -184,9 +184,12 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 	fmt.Fprintf(w, "benign labels %d (train %d, val %d, test %d); synthetic train %d, held-out %d\n",
 		len(labels), len(trainSet), len(valSet), len(testSet), len(synTrain), len(synVal))
 
-	// The last selectionN synthetic train labels are held back for choosing
-	// thresholds; synthetic-val and the benign test split are touched once,
-	// for the final comparison.
+	// The last selectionN synthetic train labels are held back from the
+	// candidate for choosing thresholds. They are NOT unseen by today's rule:
+	// cuven-exempt-train fitted it on the same synthetic train set, so the
+	// selection slightly favours the rule's side of the union. No synthetic
+	// split unseen by both exists apart from synthetic-val, which with the
+	// benign test split is touched once, for the final comparison.
 	if len(synTrain) <= selectionN {
 		return errors.New("too few synthetic training labels")
 	}
@@ -370,7 +373,8 @@ func run(majestic, synthDir, out string, hidden, epochs int, w io.Writer) error 
 	return nil
 }
 
-// selectionN synthetic labels choose thresholds and are never trained on.
+// selectionN synthetic labels choose thresholds; the candidate never trains
+// on them (today's rule did).
 const selectionN = 10000
 
 // train16 is the number of held-out labels used as the model's self-tests.
