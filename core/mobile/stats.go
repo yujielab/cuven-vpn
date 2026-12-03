@@ -85,6 +85,9 @@ type Stats struct {
 	TunnelCCFallbacks                int64
 	// TunnelCCBBR3Unavailable: BBRv3 was chosen and NewReno uploads instead, since BBRv3 has not passed its gate.
 	TunnelCCBBR3Unavailable bool
+	// TunnelCCRequested is the upload controller asked for, 自动 resolved ("newreno", "breaker", "bbr3"; "" as
+	// TunnelCCUpload).
+	TunnelCCRequested string
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -120,6 +123,7 @@ func (e *Engine) Stats() *Stats {
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
+	stats.TunnelCCRequested = wire.ccRequested
 	stats.TunnelCCAutoSwitches = -1
 	if e.autoOn.Load() {
 		stats.TunnelCCAutoSwitches = e.auto.switchCount()
@@ -223,6 +227,7 @@ type wireTotals struct {
 	ccUpload, ccDownload string
 	ccFallbacks          int64
 	ccBBR3Unavailable    bool
+	ccRequested          string
 }
 
 // shaperStatsSource is implemented by *shaping.Provable.
@@ -284,6 +289,7 @@ func (s *session) wireSnapshot() wireTotals {
 	if snap := s.cc.Load(); snap != nil {
 		totals.ccUpload, totals.ccDownload, totals.ccFallbacks = snap.upload, snap.download, snap.fallbacks
 		totals.ccBBR3Unavailable = snap.bbr3Unavailable
+		totals.ccRequested = snap.requested
 	}
 	if s.shaper != nil {
 		totals.shaper = shaperReading{read: true, on: true, stats: s.shaper.Stats()}
