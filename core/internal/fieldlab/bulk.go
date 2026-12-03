@@ -4,6 +4,7 @@ package fieldlab
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,7 +42,7 @@ func serveBulk(c net.Conn) {
 		return
 	}
 	if op[0] == bulkUpload {
-		_, _ = io.Copy(io.Discard, c)
+		serveUpload(c)
 		return
 	}
 	buf := incompressible(64 << 10)
@@ -77,36 +78,26 @@ type Transfer struct {
 	Mbps float64 `json:"mbps"`
 	// Intervals are the bytes moved in each Interval of the span.
 	Intervals []int64 `json:"intervals"`
+	// LongestGap is the longest time inside the span between reads that
+	// returned data (counting the span's start and end as reads).
+	LongestGap time.Duration `json:"longestGapNs"`
 }
 
-// LongestStall is the longest run of empty intervals.
-func (t Transfer) LongestStall() time.Duration {
-	var run, longest int
-	for _, n := range t.Intervals {
-		if n == 0 {
-			run++
-			longest = max(longest, run)
-		} else {
-			run = 0
-		}
-	}
-	return time.Duration(longest) * Interval
-}
-
-// MaxStall is the longest stall a valid run may have.
+// MaxStall is the gap at which a run is flagged as stalled (inclusive).
 const MaxStall = time.Second
 
-// MinShareClean is the least goodput, as a share of the path rate, a valid
-// run may have on a clean path.
+// MinShareClean is the goodput, as a share of the path rate, below which a
+// run on a clean path is flagged.
 const MinShareClean = 0.10
 
-// Validity says why t is not a valid run ("" when it is), by the outlier
-// policy fixed before data comes in (R3): no bytes for more than MaxStall
+// Flag names the protocol behaviour in t that the outlier policy marks (""
+// when none), fixed before data comes in (R3): a gap of MaxStall or more
 // inside the span, or on a clean path goodput below MinShareClean of the path
-// rate (pathMbps).
-func Validity(t Transfer, pathMbps float64, clean bool) string {
-	if st := t.LongestStall(); st > MaxStall {
-		return fmt.Sprintf("stall: no bytes for %v inside the span", st)
+// rate (pathMbps). A flagged run is a result: it is kept at its measured
+// value, and each comparison is reported with and without flagged runs.
+func Flag(t Transfer, pathMbps float64, clean bool) string {
+	if t.LongestGap >= MaxStall {
+		return fmt.Sprintf("stall: no data for %v inside the span", t.LongestGap.Round(time.Millisecond))
 	}
 	if clean && pathMbps > 0 && t.Mbps < MinShareClean*pathMbps {
 		return fmt.Sprintf("goodput %.2f Mbit/s < %.0f %% of the path rate on a clean path", t.Mbps, 100*MinShareClean)
@@ -114,31 +105,62 @@ func Validity(t Transfer, pathMbps float64, clean bool) string {
 	return ""
 }
 
-// Download measures the bulk stream on c: after warmup, the clock starts at
-// the first read and counts the bytes read, by when they were read, for
-// span. The warm-up absorbs the handshake and slow start.
-func Download(c net.Conn, warmup, span time.Duration) (Transfer, error) {
-	if _, err := c.Write([]byte{bulkDownload}); err != nil {
-		return Transfer{}, err
+// meter counts the bytes of a span by when they moved.
+type meter struct {
+	t          Transfer
+	began, end time.Time
+	last       time.Time
+	span       time.Duration
+}
+
+func newMeter(span time.Duration) *meter {
+	return &meter{span: span, t: Transfer{Intervals: make([]int64, (span+Interval-1)/Interval)}}
+}
+
+func (m *meter) start(now time.Time) { m.began, m.end, m.last = now, now.Add(m.span), now }
+
+func (m *meter) add(n int, now time.Time) {
+	if n <= 0 || now.After(m.end) {
+		return
 	}
+	m.t.Bytes += int64(n)
+	m.t.Intervals[min(int(now.Sub(m.began)/Interval), len(m.t.Intervals)-1)] += int64(n)
+	m.t.LongestGap = max(m.t.LongestGap, now.Sub(m.last))
+	m.last = now
+}
+
+func (m *meter) finish() Transfer {
+	m.t.LongestGap = max(m.t.LongestGap, m.end.Sub(m.last))
+	m.t.Seconds = m.span.Seconds()
+	m.t.Mbps = float64(m.t.Bytes) * 8 / m.t.Seconds / 1e6
+	return m.t
+}
+
+// ErrNoData is returned when no data arrives after the warm-up: a harness
+// failure (the tunnel never carried the stream), not a protocol flag.
+var ErrNoData = errors.New("fieldlab: no data after the warm-up")
+
+// measureReads reads r until the span ends: after warmup the clock starts at
+// the first read and counts the bytes read, by when they were read, for span.
+func measureReads(c net.Conn, warmup, span time.Duration) (Transfer, error) {
 	buf := make([]byte, 64<<10)
 	measureFrom := time.Now().Add(warmup)
 	// The deadline bounds the wait for the first byte after the warm-up.
 	_ = c.SetReadDeadline(measureFrom.Add(span))
-	var began, end time.Time
-	t := Transfer{Intervals: make([]int64, (span+Interval-1)/Interval)}
+	m := newMeter(span)
+	started := false
 	for {
 		n, err := c.Read(buf)
 		now := time.Now()
 		switch {
-		case began.IsZero() && now.After(measureFrom):
+		case !started && now.After(measureFrom):
 			// The first read after the warm-up starts the clock; its bytes
 			// arrived before it.
-			began, end = now, now.Add(span)
-			_ = c.SetReadDeadline(end)
-		case !began.IsZero() && !now.After(end):
-			t.Bytes += int64(n)
-			t.Intervals[min(int(now.Sub(began)/Interval), len(t.Intervals)-1)] += int64(n)
+			started = true
+			m.start(now)
+			_ = c.SetReadDeadline(m.end)
+		case started:
+			m.add(n, now)
 		}
 		if err != nil {
 			var ne net.Error
@@ -147,51 +169,79 @@ func Download(c net.Conn, warmup, span time.Duration) (Transfer, error) {
 			}
 			return Transfer{}, err
 		}
-		if !began.IsZero() && now.After(end) {
+		if started && now.After(m.end) {
 			break
 		}
 	}
-	if began.IsZero() {
-		return Transfer{}, errors.New("fieldlab: no data after the warm-up")
+	if !started {
+		return Transfer{}, ErrNoData
 	}
-	t.Seconds = span.Seconds()
-	t.Mbps = float64(t.Bytes) * 8 / t.Seconds / 1e6
+	return m.finish(), nil
+}
+
+// Download measures the bulk stream from the server on c.
+func Download(c net.Conn, warmup, span time.Duration) (Transfer, error) {
+	if _, err := c.Write([]byte{bulkDownload}); err != nil {
+		return Transfer{}, err
+	}
+	return measureReads(c, warmup, span)
+}
+
+// Upload sends incompressible bytes on c until the server, which measures
+// what it receives exactly as Download does, returns its Transfer.
+func Upload(c net.Conn, warmup, span time.Duration) (Transfer, error) {
+	var hdr [17]byte
+	hdr[0] = bulkUpload
+	binary.BigEndian.PutUint64(hdr[1:], uint64(warmup))
+	binary.BigEndian.PutUint64(hdr[9:], uint64(span))
+	if _, err := c.Write(hdr[:]); err != nil {
+		return Transfer{}, err
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		buf := incompressible(16 << 10)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := c.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	_ = c.SetReadDeadline(time.Now().Add(warmup + 2*span + 30*time.Second))
+	var t Transfer
+	if err := json.NewDecoder(c).Decode(&t); err != nil {
+		return Transfer{}, fmt.Errorf("fieldlab: upload result: %w", err)
+	}
+	if t.Bytes == 0 && t.Seconds == 0 {
+		return Transfer{}, ErrNoData
+	}
 	return t, nil
 }
 
-// Upload sends incompressible bytes on c for warmup plus span and returns
-// the goodput over span, by the bytes the inner TCP accepted for sending: the
-// bottleneck holds back the writer once the send buffer is full, which the
-// warm-up ensures, so at both ends of the span the buffer holds about the
-// same and the count tracks delivery. The server discards the bytes.
-func Upload(c net.Conn, warmup, span time.Duration) (Transfer, error) {
-	if _, err := c.Write([]byte{bulkUpload}); err != nil {
-		return Transfer{}, err
+// serveUpload measures an upload and returns the Transfer on c, then
+// discards the rest until the client closes.
+func serveUpload(c net.Conn) {
+	var hdr [16]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return
 	}
-	buf := incompressible(16 << 10)
-	began := time.Now().Add(warmup)
-	end := began.Add(span)
-	_ = c.SetWriteDeadline(end)
-	t := Transfer{Intervals: make([]int64, (span+Interval-1)/Interval)}
-	for {
-		n, err := c.Write(buf)
-		now := time.Now()
-		if now.After(began) && !now.After(end) {
-			t.Bytes += int64(n)
-			t.Intervals[min(int(now.Sub(began)/Interval), len(t.Intervals)-1)] += int64(n)
-		}
-		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				break
-			}
-			return Transfer{}, err
-		}
-		if now.After(end) {
-			break
-		}
+	warmup := time.Duration(binary.BigEndian.Uint64(hdr[:8]))
+	span := time.Duration(binary.BigEndian.Uint64(hdr[8:]))
+	if warmup < 0 || span <= 0 || warmup > time.Hour || span > time.Hour {
+		return
 	}
-	t.Seconds = span.Seconds()
-	t.Mbps = float64(t.Bytes) * 8 / t.Seconds / 1e6
-	return t, nil
+	t, err := measureReads(c, warmup, span)
+	if err != nil {
+		t = Transfer{} // the client reports no data
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	if err := json.NewEncoder(c).Encode(t); err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, c)
 }

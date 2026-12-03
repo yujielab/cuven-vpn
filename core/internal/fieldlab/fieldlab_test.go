@@ -3,6 +3,7 @@
 package fieldlab
 
 import (
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
@@ -25,13 +26,17 @@ func TestSummarize(t *testing.T) {
 }
 
 // row builds a row from paired values: values[i] is run i on seed i+1; NaN
-// marks a failed run.
+// marks a run the harness failed, a negative value a flagged run kept at its
+// magnitude.
 func row(ref bool, values ...float64) Row {
-	r := Row{Reference: ref, Target: MinRuns}
+	r := Row{Key: fmt.Sprint(ref), Reference: ref}
 	for i, v := range values {
 		run := Run{Index: i, Seed: uint64(i + 1), Value: v}
-		if math.IsNaN(v) {
-			run.Value, run.Invalid = 0, "failed: test"
+		switch {
+		case math.IsNaN(v):
+			run.Value, run.Harness = 0, "test harness failure"
+		case v < 0:
+			run.Value, run.Flag = -v, "test flag"
 		}
 		r.Runs = append(r.Runs, run)
 	}
@@ -77,54 +82,155 @@ func TestComparePaired(t *testing.T) {
 	if ra.Summary.Lo > rb.Summary.Hi {
 		t.Fatal("test premise: the unpaired intervals should overlap")
 	}
-	if k := Compare(up, ra, rb); k.Verdict != "lead" || k.Pairs != 12 || math.Abs(k.Diff.Mean-1.5) > 1e-9 {
+	if k := Compare(up, ra, rb); k.Verdict != "lead" || k.All.Pairs != 12 || math.Abs(k.All.Diff.Mean-1.5) > 1e-9 {
 		t.Fatalf("%+v", k)
 	}
 }
 
-// TestOutlierRow: one failed run in the other row is excluded from its
-// summary and from the pairs, so it cannot erase a lead (R3's blocker).
-func TestOutlierRow(t *testing.T) {
-	sol := row(true, 12.2, 12.1, 12.3, 12.2, 12.2, 12.1, 12.3, 12.2, 12.2, 12.1, 12.2)
-	wgv := row(false, 18.2, 18.5, 17.9, math.NaN(), 18.1, 18.4, 18.0, 18.3, 18.2, 18.6, 18.0)
-	if wgv.Summary.N != 10 || wgv.Failed() != 1 || wgv.Unstable() {
-		t.Fatalf("%+v failed %d", wgv.Summary, wgv.Failed())
+// TestFlaggedKept: a flagged run counts in the all-pairs analysis at its
+// value; a lead needs the clean and the all analyses to agree.
+func TestFlaggedKept(t *testing.T) {
+	ref := row(true, 12, 12.1, 11.9, 12, 12.2, 11.8, 12, 12.1, 11.9, 12, 12, 12)
+	other := row(false, 18, 18.1, 17.9, -1, 18.2, 17.8, 18, 18.1, 17.9, 18, 18, 18)
+	k := Compare(up, ref, other)
+	if other.Flagged() != 1 || other.Summary.N != 12 || other.CleanSummary.N != 11 {
+		t.Fatalf("counts %d %d %d", other.Flagged(), other.Summary.N, other.CleanSummary.N)
 	}
-	if k := Compare(up, sol, wgv); k.Verdict != "loss" || k.Pairs != 10 {
+	if k.CleanOnly.Pairs != 11 || k.All.Pairs != 12 || k.Verdict != "loss" || math.Abs(k.FlaggedOther-1.0/12) > 1e-9 {
+		t.Fatalf("%+v", k)
+	}
+	// A row stalling in a third of its runs: the clean pairs show a loss, all
+	// pairs do not; the comparison is a tie, not a loss.
+	stalls := row(false, 18, -0.5, 18, 18, -0.5, 18, 18, -0.5, 18, 18, -0.5, 18, 18, -0.5, 18)
+	ref15 := row(true, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12)
+	if k := Compare(up, ref15, stalls); k.CleanOnly.Verdict != "loss" || k.All.Verdict == "loss" || k.Verdict != "tie" {
 		t.Fatalf("%+v", k)
 	}
 }
 
-// TestUnstableRow: a row short of its target is unstable, and so n/a.
-func TestUnstableRow(t *testing.T) {
-	sol := row(true, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12)
-	bad := row(false, 1, math.NaN(), 1, math.NaN(), 1, math.NaN(), 1, math.NaN(), 1, math.NaN())
-	if !bad.Unstable() || Compare(up, sol, bad).Verdict != "n/a (unstable)" {
-		t.Fatal("unstable")
+// fakeCell runs RunCell with per-row value functions.
+func fakeCell(t *testing.T, n, maxRuns int, values ...func(i int) float64) Cell {
+	t.Helper()
+	c := Cell{HigherIsBetter: true}
+	for k := range values {
+		c.Rows = append(c.Rows, Row{Key: fmt.Sprint("row", k), Reference: k == 0})
 	}
-	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{sol, bad}, HigherIsBetter: true}}}).Markdown()
-	if !strings.Contains(md, "unstable (5/10 failed)") || !strings.Contains(md, "run 1 (seed 2): failed: test") {
+	RunCell(&c, n, maxRuns, func(i int) uint64 { return uint64(i + 1) }, func(k, i int, seed uint64) Run {
+		v := values[k](i)
+		if math.IsNaN(v) {
+			return Run{Harness: "helper exited"}
+		}
+		return Run{Value: v}
+	})
+	return c
+}
+
+// TestRunCellOneFailure is R3's probe end to end: Solomon 12.2 against
+// WireGuard 18.2 with one WireGuard run failed in the harness must still give
+// 10 pairs and a loss, not n/a.
+func TestRunCellOneFailure(t *testing.T) {
+	sol := func(i int) float64 { return 12.2 + 0.05*float64(i%3) }
+	wgv := func(i int) float64 {
+		if i == 3 {
+			return math.NaN()
+		}
+		return 18.2 + 0.1*float64(i%4)
+	}
+	c := fakeCell(t, 10, 20, sol, wgv)
+	if len(c.Comparisons) != 1 {
+		t.Fatalf("comparisons %+v", c.Comparisons)
+	}
+	k := c.Comparisons[0]
+	if k.All.Pairs != 10 || k.Verdict != "loss" || c.Rows[1].Failed() != 1 || c.Rows[0].Capped || c.Rows[1].Capped {
+		t.Fatalf("%+v rows %+v", k, c.Rows)
+	}
+	if len(c.Rows[0].Runs) != 11 || len(c.Rows[1].Runs) != 11 {
+		t.Fatalf("runs: ref %d, other %d (both should run index 10)", len(c.Rows[0].Runs), len(c.Rows[1].Runs))
+	}
+}
+
+// TestRunCellCapped: a row that fails most runs stops at the cap and its
+// comparison is unstable.
+func TestRunCellCapped(t *testing.T) {
+	sol := func(int) float64 { return 12 }
+	bad := func(i int) float64 {
+		if i%3 != 0 {
+			return math.NaN()
+		}
+		return 18
+	}
+	c := fakeCell(t, 10, 20, sol, bad)
+	k := c.Comparisons[0]
+	if !c.Rows[1].Capped || !strings.HasPrefix(k.Verdict, "unstable") || k.All.Pairs != 7 {
+		t.Fatalf("%+v", k)
+	}
+	md := (&Scorecard{Label: Label, Cells: []Cell{c}}).Markdown()
+	if !strings.Contains(md, "capped") || !strings.Contains(md, "run 1 (seed 2): failed, not compared: helper exited") {
 		t.Fatalf("markdown:\n%s", md)
 	}
 }
 
-func TestValidity(t *testing.T) {
-	ok := Transfer{Mbps: 15, Intervals: []int64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}}
-	if v := Validity(ok, 20, true); v != "" {
+// TestRunCellNoReference: without a reference row each row reaches n kept runs.
+func TestRunCellNoReference(t *testing.T) {
+	c := Cell{Rows: []Row{{Key: "a"}, {Key: "b"}}}
+	RunCell(&c, 5, 10, func(i int) uint64 { return uint64(i) }, func(k, i int, _ uint64) Run {
+		if k == 1 && i == 0 {
+			return Run{Harness: "x"}
+		}
+		return Run{Value: 1}
+	})
+	if c.Rows[0].Summary.N != 5 || c.Rows[1].Summary.N != 5 || len(c.Rows[1].Runs) != 6 {
+		t.Fatalf("%+v", c.Rows)
+	}
+}
+
+func TestFlag(t *testing.T) {
+	ok := Transfer{Mbps: 15, LongestGap: 200 * time.Millisecond}
+	if v := Flag(ok, 20, true); v != "" {
 		t.Fatal(v)
 	}
-	if Validity(Transfer{Mbps: 1.5, Intervals: ok.Intervals}, 20, true) == "" {
+	if Flag(Transfer{Mbps: 1.5}, 20, true) == "" {
 		t.Fatal("goodput below 10 % on a clean path")
 	}
-	if Validity(Transfer{Mbps: 1.5, Intervals: ok.Intervals}, 20, false) != "" {
+	if Flag(Transfer{Mbps: 1.5}, 20, false) != "" {
 		t.Fatal("the share rule is for clean paths only")
 	}
-	stall := Transfer{Mbps: 15, Intervals: []int64{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}
-	if Validity(stall, 20, false) == "" {
-		t.Fatal("1.1 s stall")
+	if Flag(Transfer{Mbps: 15, LongestGap: MaxStall}, 20, false) == "" {
+		t.Fatal("a gap of exactly MaxStall is a stall")
+	}
+	m := newMeter(3 * time.Second)
+	t0 := time.Unix(1000, 0)
+	m.start(t0)
+	m.add(10, t0.Add(100*time.Millisecond))
+	m.add(10, t0.Add(1300*time.Millisecond))
+	m.add(10, t0.Add(1400*time.Millisecond))
+	got := m.finish()
+	if got.LongestGap != 1600*time.Millisecond || got.Bytes != 30 || got.Intervals[13] != 10 {
+		t.Fatalf("%+v", got)
 	}
 	if got := Summarize([]float64{1, 2, 3, 4}); got.Median != 2.5 || got.Q1 != 1.75 || got.Q3 != 3.25 {
 		t.Fatalf("quantiles %+v", got)
+	}
+}
+
+// TestUpload: the server measures an upload and returns its Transfer.
+func TestUpload(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go ServeBulk(l)
+	for _, f := range []func(net.Conn, time.Duration, time.Duration) (Transfer, error){Upload, Download} {
+		c, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := f(c, 100*time.Millisecond, 500*time.Millisecond)
+		c.Close()
+		if err != nil || tr.Bytes == 0 || tr.Mbps <= 0 || len(tr.Intervals) != 5 || tr.LongestGap >= MaxStall {
+			t.Fatalf("%+v %v", tr, err)
+		}
 	}
 }
 
@@ -133,9 +239,10 @@ func TestMarkdownLabels(t *testing.T) {
 	m.EndLoad()
 	cell := Cell{Name: "c", Metric: "m", Unit: "u", HigherIsBetter: true, Path: "p", PathKind: "kind-x",
 		Rows: []Row{row(true, 1, 2), {Protocol: "X", NotRun: "why"}}}
+	cell.Finish()
 	sc := Scorecard{Label: Label, Commit: "abc", Machine: m, Cells: []Cell{cell, cell}}
 	md := sc.Markdown()
-	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "valid / failed", "Median (IQR)"} {
+	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR)"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, md)
 		}
@@ -143,6 +250,13 @@ func TestMarkdownLabels(t *testing.T) {
 	// The label and the provenance follow every table.
 	if strings.Count(md, "「"+Label+"」 · commit `abc`") != 2 {
 		t.Fatalf("label under every table:\n%s", md)
+	}
+	if strings.Contains(md, "not for publication") {
+		t.Fatal("no diagnostics set")
+	}
+	sc.Diagnostics = []string{"CUVEN_FIELDLAB_CWND=1s"}
+	if !strings.Contains(sc.Markdown(), "Diagnostic run, not for publication") {
+		t.Fatal("diagnostic banner")
 	}
 }
 

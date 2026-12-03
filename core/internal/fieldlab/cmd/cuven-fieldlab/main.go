@@ -320,6 +320,7 @@ func run(args []string) error {
 	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
 	loss := fs.Float64("loss", 0, "custom path: random loss each way")
 	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
+	diag := fs.Bool("diag", false, "allow CUVEN_FIELDLAB_* diagnostic variables (the scorecard is marked not for publication)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -352,6 +353,15 @@ func run(args []string) error {
 	if b.dirty && !*allowDirty {
 		return fmt.Errorf("binary built from a modified tree (%s); commit first or pass -allow-dirty", b.commit)
 	}
+	var diagnostics []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "CUVEN_FIELDLAB_") && !strings.HasPrefix(kv, "CUVEN_FIELDLAB_CACHE=") {
+			diagnostics = append(diagnostics, kv)
+		}
+	}
+	if len(diagnostics) > 0 && !*diag {
+		return fmt.Errorf("diagnostic variables set (%s); they perturb runs: unset them or pass -diag", strings.Join(diagnostics, ", "))
+	}
 	var specs []rowSpec
 	for _, r := range rows(b) {
 		if *only == "" || slices.Contains(strings.Split(*only, ","), r.key) {
@@ -362,17 +372,21 @@ func run(args []string) error {
 		return fmt.Errorf("no row matches -rows %q", *only)
 	}
 	sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: b.commit, When: time.Now(), Machine: fieldlab.ThisMachine(),
-		Method: fmt.Sprintf("Bulk transfer through the tunnel: a warm-up of max(3 s, 20 × RTT), then goodput over %v counted from "+
-			"the first read. Rows run interleaved: at each run index every row runs once, in an order rotated by the index, "+
-			"on the same path seed. A run is invalid if no bytes arrive for more than %v inside the span, or on a clean path "+
-			"its goodput is below %.0f %% of the path rate; invalid runs are published with their cause, never averaged. "+
-			"Each row runs until %d valid runs or %d runs (then it is unstable). Mean with a Student-t 95 %% interval, median "+
-			"and IQR. The reference row (Solomon, app default) is compared with each other row by the paired difference over "+
-			"seeds valid in both: a lead or a loss needs ≥ %d pairs, a 95 %% interval excluding zero, and ≥ %.0f %% relative "+
-			"difference. Server and client are separate processes on loopback; fieldlab's userspace proxy (advlab/emulate "+
-			"links) shapes the tunnel's UDP; loopback has no 1500-byte path MTU. Inner TCP is gVisor CUBIC with SACK at both "+
-			"ends for every row here (a different inner TCP stack from the kernel TCP that proxy rows would use).",
+		Method: fmt.Sprintf("Bulk transfer through the tunnel: a warm-up of max(3 s, 20 × RTT), then goodput over %v counted "+
+			"from the first read after it, by when the bytes are read (upload: by the server, as it receives them). Rows run "+
+			"interleaved: at each run index every row that still needs runs goes once, in an order rotated by the index, on "+
+			"the same path seed. A run the harness fails (a helper does not start or exits, no data after the warm-up) is "+
+			"rerun and never compared. A run with a gap of %v or more between reads inside the span, or on a clean path a "+
+			"goodput below %.0f %% of the path rate, is flagged and kept at its measured value. Rows run until the reference "+
+			"row (Solomon, app default) has %d kept pairs with every other row, or %d run indices (then the comparison is "+
+			"unstable). Each comparison is the paired difference over seeds, analysed over clean pairs and over all kept "+
+			"pairs; a lead or a loss needs both to show ≥ %d pairs, a 95 %% interval excluding zero, and ≥ %.0f %% relative "+
+			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
+			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
+			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
+			"from the kernel TCP that proxy rows would use).",
 			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
+	sc.Diagnostics = diagnostics
 	for pi, path := range cellPaths {
 		clean := path.Up.Loss == 0 && path.Down.Loss == 0 && path.Up.GE == nil && path.Down.GE == nil
 		warmup := max(3*time.Second, 20*(path.Up.Delay+path.Down.Delay))
@@ -387,33 +401,27 @@ func run(args []string) error {
 				c.Note = "inner-TCP-limited"
 			}
 			for _, r := range specs {
-				c.Rows = append(c.Rows, fieldlab.Row{Protocol: r.protocol, Mode: r.mode, Version: r.version, Config: r.config,
-					Note: r.note, Reference: r.reference, NotRun: r.notRun, Target: *n, Binary: b.sha256})
-			}
-			for i := range *maxRuns {
-				seed := uint64(pi*1000 + i + 1)
-				for j := range specs {
-					k := (j + i) % len(specs) // rotate the order by the run index
-					r, row := specs[k], &c.Rows[k]
-					row.Finish()
-					if r.notRun != "" || row.Summary.N >= *n {
-						continue
-					}
-					run := fieldlab.Run{Index: i, Seed: seed}
-					t, err := runOnce(self, r, path, seed, dir, warmup, *span)
-					if err != nil {
-						run.Invalid = "failed: " + err.Error()
-					} else {
-						run.Value = t.Mbps
-						run.Invalid = fieldlab.Validity(t, pathMbps, clean)
-					}
-					row.Runs = append(row.Runs, run)
-					fmt.Fprintf(os.Stderr, "%s [%s] / %s / %s / run %d: %.2f Mbit/s %s\n", r.protocol, r.key, path.Name, dir, i, run.Value, run.Invalid)
+				row := fieldlab.Row{Key: r.key, Protocol: r.protocol, Mode: r.mode, Version: r.version, Config: r.config,
+					Note: r.note, Reference: r.reference, NotRun: r.notRun, Harness: b.sha256}
+				if r.notRun == "" {
+					row.Binary = b.sha256 // the runner's helpers carry these rows' traffic
 				}
+				c.Rows = append(c.Rows, row)
 			}
-			for k := range c.Rows {
-				c.Rows[k].Finish()
-			}
+			fieldlab.RunCell(&c, *n, *maxRuns, func(i int) uint64 { return uint64(pi*1000 + i + 1) }, func(k, i int, seed uint64) fieldlab.Run {
+				r := specs[k]
+				var run fieldlab.Run
+				t, err := runOnce(self, r, path, seed, dir, warmup, *span)
+				if err != nil {
+					run.Harness = err.Error()
+				} else {
+					run.Value, run.LongestGap, run.Intervals = t.Mbps, t.LongestGap, t.Intervals
+					run.Flag = fieldlab.Flag(t, pathMbps, clean)
+				}
+				fmt.Fprintf(os.Stderr, "%s [%s] / %s / %s / run %d: %.2f Mbit/s %s%s\n", r.protocol, r.key, path.Name, dir, i,
+					run.Value, run.Harness, run.Flag)
+				return run
+			})
 			sc.Cells = append(sc.Cells, c)
 		}
 	}
