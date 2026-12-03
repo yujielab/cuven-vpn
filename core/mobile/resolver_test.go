@@ -937,8 +937,23 @@ func TestSteerAdapter(t *testing.T) {
 	}
 	res.steering.ProbePassed(time.Now())
 	a.FlowStarted()
-	if !a.RefusePort(853) || !a.RefuseListed([]byte("dns.google")) || a.RefuseListed([]byte("dns.test")) {
-		t.Fatal("armed adapter: wrong refusals (the session's own DoH host must pass)")
+	if !a.RefusePort(853) {
+		t.Fatal("armed adapter does not refuse port 853")
+	}
+	// The lead's review (shield blocker on 429abdc): with no DoH/HTTPDNS list yet, RefuseListed refuses nothing,
+	// whatever name it is given.
+	for _, name := range []string{"www.example.org", "accounts.google.com", "dns.google", "dns.test"} {
+		if a.RefuseListed([]byte(name)) {
+			t.Fatalf("armed adapter refused %s without a list", name)
+		}
+	}
+	if st := res.steering.Stats(); st.RefusedName != 0 {
+		t.Fatalf("%d names counted as refused", st.RefusedName)
+	}
+	// With a list it refuses listed names only, and never the session's own DoH host.
+	listed := steerAdapter{s: res.steering, listed: func(n []byte) bool { return string(n) == "dns.google" || string(n) == "dns.test" }}
+	if !listed.RefuseListed([]byte("dns.google")) || listed.RefuseListed([]byte("dns.test")) || listed.RefuseListed([]byte("www.example.org")) {
+		t.Fatal("listed adapter: wrong refusals (the session's own DoH host must pass)")
 	}
 	off, _ := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`)
 	defer off.Close()

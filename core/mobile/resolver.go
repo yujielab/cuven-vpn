@@ -563,7 +563,12 @@ func (r *Resolver) adopt(packet []byte) bool {
 // steerAdapter is C8's decision in the shape of shield.Steerer (FlowStarted, RefusePort, RefuseListed): the shield's
 // gate calls it through composerOf(e) once its seam lands; until then nothing calls it, and a nil one means today's
 // behaviour.
-type steerAdapter struct{ s *resolver.Steering }
+type steerAdapter struct {
+	s *resolver.Steering
+	// listed reports whether a name is on tracker-core's DoH/HTTPDNS lists. Nil until resolvers.txt/httpdns.txt land
+	// (then it is the shield's predicate): RefuseListed then refuses nothing.
+	listed func(name []byte) bool
+}
 
 // FlowStarted feeds the valve with a new device flow.
 func (a steerAdapter) FlowStarted() { a.s.FlowStarted(time.Now()) }
@@ -571,9 +576,13 @@ func (a steerAdapter) FlowStarted() { a.s.FlowStarted(time.Now()) }
 // RefusePort refuses a new flow to port 853 while armed.
 func (a steerAdapter) RefusePort(port uint16) bool { return a.s.RefusePort(port) }
 
-// RefuseListed refuses a new flow whose name the shield found on its DoH or HTTPDNS lists, while armed.
+// RefuseListed refuses a new flow whose name is on the DoH or HTTPDNS lists, while armed. With no list yet it refuses
+// nothing: the contract (shield/api.go) passes only listed names, but a caller passing any name must not reset it.
 func (a steerAdapter) RefuseListed(name []byte) bool {
-	return a.s.RefuseName(name, func([]byte) bool { return true })
+	if a.listed == nil {
+		return false
+	}
+	return a.s.RefuseName(name, a.listed)
 }
 
 // steerer returns the adapter, or nil when steering is off.
@@ -581,7 +590,7 @@ func (r *Resolver) steerer() steerer {
 	if r.steering == nil {
 		return nil // an untyped nil: stored in shield.Steerer it compares equal to nil (no typed-nil panic)
 	}
-	return steerAdapter{r.steering}
+	return steerAdapter{s: r.steering}
 }
 
 // steerer is shield.Steerer's method set, until shield/api.go lands it; then this is that type.
