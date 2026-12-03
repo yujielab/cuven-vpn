@@ -87,6 +87,14 @@ struct ExtensionResources: Equatable, Sendable {
             mark: Self.mark(memory.goHeap, ceiling: Memory.goHeapCeiling),
             footnote: "上次垃圾回收后仍在使用的 Go 内存，预算 \(Self.mib(Memory.goHeapCeiling))"
         ))
+        rows.append(DiagnosticsDocument.Row(
+            key: "Go 垃圾回收", value: memory.gcCycles.map { "\($0) 次" } ?? "—",
+            footnote: "扩展进程启动以来的次数"
+        ))
+        rows.append(DiagnosticsDocument.Row(
+            key: "CPU 时间", value: Self.seconds(memory.cpuMillis),
+            footnote: "扩展进程启动以来占用 CPU 的时间（用户态加内核态）；只在读取时计算，不保存"
+        ))
         return rows
     }
 
@@ -108,6 +116,13 @@ struct ExtensionResources: Equatable, Sendable {
         guard let bytes, bytes >= 0, bytes <= (Int64.max - (1 << 19)) / 10 else { return "—" }
         let tenths = (bytes * 10 + (1 << 19)) >> 20
         return "\(tenths / 10).\(tenths % 10) MiB"
+    }
+
+    /// Milliseconds as seconds with one decimal; 「—」 when not reported.
+    static func seconds(_ millis: Int64?) -> String {
+        guard let millis, millis >= 0 else { return "—" }
+        let tenths = (millis + 50) / 100
+        return "\(tenths / 10).\(tenths % 10) s"
     }
 
     /// ✓ at or below the ceiling, ⚠ above it; no mark when not reported.

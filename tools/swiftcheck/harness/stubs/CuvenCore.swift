@@ -78,6 +78,7 @@ public func MobileModulesSourceDefault() -> String { "" }
 open class MobileMemory {
     public init() {}
     open var goHeapLive: Int64 = 0
+    open var gcCycles: Int64 = 0
 }
 public func MobileReadMemory() -> MobileMemory? { MobileMemory() }
 

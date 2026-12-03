@@ -462,6 +462,7 @@ XCTMain([
         ("testRowsShowEveryFigureWithTheBudgetMarks", ExtensionResourcesTests.testRowsShowEveryFigureWithTheBudgetMarks),
         ("testWhereTheFiguresComeFrom", ExtensionResourcesTests.testWhereTheFiguresComeFrom),
         ("testCopiedTextHoldsTheRowsAndNothingElse", ExtensionResourcesTests.testCopiedTextHoldsTheRowsAndNothingElse),
+        ("testCostFigures", ExtensionResourcesTests.testCostFigures),
     ]),
     testCase([
         ("testDecodesPickersExclusionsAndOlderRows", TunnelCCTests.testDecodesPickersExclusionsAndOlderRows),

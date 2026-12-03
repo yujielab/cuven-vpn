@@ -53,15 +53,17 @@ final class ExtensionResourcesTests: XCTestCase {
         XCTAssertEqual(resources.reading, .figures(memory))
         XCTAssertEqual(resources.source, .message)
         XCTAssertEqual(resources.headline, "内存在预算内")
-        XCTAssertEqual(resources.rows.map(\.key), ["内存占用", "峰值（本次扩展进程）", "距系统上限", "系统上限（推算）", "Go 堆（存活）"])
-        XCTAssertEqual(resources.rows.map(\.shownValue), ["✓ 21.0 MiB", "26.0 MiB", "29.0 MiB", "50.0 MiB", "✓ 9.0 MiB"])
+        XCTAssertEqual(resources.rows.map(\.key), ["内存占用", "峰值（本次扩展进程）", "距系统上限", "系统上限（推算）", "Go 堆（存活）",
+                                                  "Go 垃圾回收", "CPU 时间"])
+        XCTAssertEqual(resources.rows.map(\.shownValue), ["✓ 21.0 MiB", "26.0 MiB", "29.0 MiB", "50.0 MiB", "✓ 9.0 MiB",
+                                                         "—", "—"])
 
         let over = Memory(footprint: 41 * Self.mib, peak: nil, available: nil, goHeap: nil)
         let heavy = ExtensionResources.make(connected: true, reply: .snapshot(try snapshot(memory: over)),
                                             monitor: nil, refused: false, now: Date())
         XCTAssertEqual(heavy.headline, "内存超出预算")
         // Not reported: 「—」 and no mark, and no derived limit.
-        XCTAssertEqual(heavy.rows.map(\.shownValue), ["⚠ 41.0 MiB", "—", "—", "—"])
+        XCTAssertEqual(heavy.rows.map(\.shownValue), ["⚠ 41.0 MiB", "—", "—", "—", "—", "—"])
         XCTAssertEqual(heavy.rows.first { $0.key == "距系统上限" }?.footnote, "系统没有给出上限")
     }
 
@@ -123,5 +125,26 @@ final class ExtensionResourcesTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("Go 堆（存活）：✓ 9.0 MiB（") })
         // Never the session id, carrier or anything from the snapshot besides the figures.
         XCTAssertFalse(lines.contains { $0.contains("https3") || $0.contains("\"S\"") })
+    }
+
+    /// DESIGN19 COST-A: the GC count and the process's CPU time, read on each reply and kept nowhere.
+    func testCostFigures() throws {
+        let memory = try XCTUnwrap(Memory.make(task: nil, goHeapLive: 9 * Self.mib, gcCycles: 412, cpuMillis: 83_456))
+        XCTAssertEqual(memory.gcCycles, 412)
+        let resources = ExtensionResources.make(connected: true, reply: .snapshot(try snapshot(memory: memory)),
+                                                monitor: nil, refused: false, now: Date())
+        XCTAssertEqual(resources.rows.first { $0.key == "Go 垃圾回收" }?.shownValue, "412 次")
+        XCTAssertEqual(resources.rows.first { $0.key == "CPU 时间" }?.shownValue, "83.5 s")
+        XCTAssertTrue(resources.text(appVersion: "1").contains("CPU 时间：83.5 s"), "拷贝 carries them for B0")
+        XCTAssertEqual(ExtensionResources.seconds(0), "0.0 s")
+        XCTAssertEqual(ExtensionResources.seconds(49), "0.0 s")
+        XCTAssertEqual(ExtensionResources.seconds(50), "0.1 s")
+        XCTAssertEqual(ExtensionResources.seconds(-1), "—")
+        XCTAssertNotNil(Memory.make(task: nil, goHeapLive: nil, gcCycles: 0, cpuMillis: nil), "one figure is enough")
+        XCTAssertNil(Memory.make(task: nil, goHeapLive: -1, gcCycles: -1, cpuMillis: -5))
+        // An extension that predates the figures: the memory still decodes.
+        let older = try JSONDecoder().decode(Memory.self, from: Data(#"{"footprint":1048576}"#.utf8))
+        XCTAssertNil(older.gcCycles)
+        XCTAssertNil(older.cpuMillis)
     }
 }
