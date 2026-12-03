@@ -40,7 +40,7 @@ decide merge plan:
   - the ccauto window feed isn't wired yet; it must key by currentHint().Network (fix the comment and handoff);
   - autoOn is never cleared (optional).
 - Then tell app to revert cd694c5 and tell shape to update doc.go, since mode 1 now runs Provable.
-| R5 | app a5e10af: 放行 pairs to the extension, the dial-first row | light, plus full on the row |
+| R5 | app a5e10af: **REPORTED OK at the pause.** Merge it. Minors to relay: (1) A7d: readCarrier runs `then` without a fresh snapshot, so a carrier-only run can keep a result across an unseen TCP fallback; readCarrier must report freshness, and such a result is dropped; add an XCTest. (2) 放行 size: the app allows 256×64 B ≈ 22.9 KB, while shield's limit on dev is 16 KiB; shield 0d80255 raises it to 128 KiB, so check after that merge and add a 256-max-name test | done |
 | lead, in this container (stopped) | tlab 30cbf0a: the 6 MiB bound against accepted cases, valueSpan | light. Re-run with wf-queue.js or send to a free reviewer |
 
 ## Waiting on tracks (CHANGES sent)
