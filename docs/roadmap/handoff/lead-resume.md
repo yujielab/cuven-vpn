@@ -27,6 +27,14 @@ lead sends each session a resume message and re-sends any review request that wa
   - This is app's test of the A7d day numbering, and it is probably time-zone dependent on the runner.
   - The log is in the scratchpad: ios-fail.log.
   - On resume: route it to app first thing. Fix the test or the code without loosening it, then confirm on the next dev run.
+- **FAILED during the pause: Core tests on 645c2e6, the advlab step: internal/advlab/probe TestRelayProbeParity.**
+  - This is a semantic clash between hs's X0 probe parity test and edge's decoy, which merged after it.
+  - The unlisted differences of the relay decoy against net/http.FileServer:
+    - get-missing: an empty 404 against stock's 19-byte text/plain 404 with nosniff;
+    - get-root and head-root: extra `Vary: Accept-Encoding` and `Etag`.
+  - The log is in the scratchpad: core-fail.log.
+  - These are probe-visible decoy fingerprints, so treat them as a real anti-DPI finding, not just a stale list.
+  - On resume: send it to edge (the decoy) and hs (the probe). Either the decoy matches the reference, or the difference is justified and added to the known list with a reason. Don't just widen the list.
 - bb3de95 was fully green (5/5), including pq-chaos's first live run.
 - Runs for 96f47f4, 0569564 and 576d7b3 were queued or running at the pause; `cancel-in-progress` is now false. Check them first.
 
