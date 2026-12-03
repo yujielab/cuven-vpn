@@ -198,9 +198,9 @@ func TestHPACKDecoderLimits(t *testing.T) {
 		t.Errorf("oversized list: %v after %d fields", err, emitted)
 	}
 	for name, block := range map[string][]byte{
-		"index 0":                 {0x80},
-		"index past the table":    {0xff, 0x00},       // 127
-		"size update over limit":  {0x3f, 0xe2, 0x1f}, // 4097
+		"index 0":                {0x80},
+		"index past the table":   {0xff, 0x00},       // 127
+		"size update over limit": {0x3f, 0xe2, 0x1f}, // 4097
 		// After a field, with an entry in the dynamic table (x/net's rule: an empty table allows it).
 		"size update after field": {0x40, 0x01, 'a', 0x01, 'b', 0x20},
 		"truncated integer":       {0xff, 0x80},
