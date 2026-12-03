@@ -282,6 +282,10 @@ jobs:
         run: |
           (cd core && go test -c -o "$RUNNER_TEMP/wg.test" ./wg/)
           scripts/vps/test/pq-chaos.sh "$RUNNER_TEMP/wg.test"
+      - name: Relay residue at T+5 min (DESIGN19 PRIV-2, --peer-scrub)
+        run: |
+          (cd core && go test -c -o "$RUNNER_TEMP/wg-residue.test" ./wg/)
+          scripts/vps/test/residue.sh "$RUNNER_TEMP/wg-residue.test"
       - name: Revoke the client and check that its payload no longer connects
         working-directory: core
         run: |
