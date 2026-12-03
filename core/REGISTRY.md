@@ -18,7 +18,7 @@ Statuses: **landed** (in use today), **reserved** (assigned, not used yet), **fr
 Header items (landed with WP-NEG, W2). `Cuven-Relay` is frozen as of stage 11: `v`, `tcp`, `takeover`, `cover`,
 `speed`. `Cuven-Client` keeps one length per client version (< 256 B; 95 B since WP-NEG, `TestClientHeaderFixedLength`):
 `v`, `sid`, `cover`, then, always sent, `x=<16 hex>` (the bits below, lowercase, big-endian, bit 0 never set),
-`cm=<16 hex>` (cover-machine digest, zeros = built-in) and `pqe=<8 hex>` (PSK epoch, zero = static PSK); they count
+`cm=<16 hex>` (cover-machine digest, zeros = built-in) and `pqe=<8 hex>` (reserved, always zero; see `pqr` below); they count
 only all three together and valid, else the relay treats the client as one from before WP-NEG (session id and level
 still count). Relays from `caa0d38` on read the new header exactly as the old one
 (`TestOldRelaysReadNewClientHeader` runs their parser). Relay items go only in `Cuven-Relay-X` (≤ 512 B; every key at
@@ -53,6 +53,20 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14–63 | — | — | — | free |
+
+`pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
+them:
+
+- *Transport.* Each rotation is its own TCP connection to the relay (`wg/pq_psk.go`), on the TCP carrier's path
+  (`netpath.DialTCP` with the carrier's hint), ClientHello and TLS session cache, not a request on the carrier's own
+  HTTP/2 connection, and not placed inside a cover episode. The request (1249 or 65 B) and answer (1088 B) are not
+  padded to size classes. It waits on WP-OPEN's opening scheduler; until then a size-and-timing observer can tell a
+  rotation from a page load. The feature stays 实验性 and off.
+- *Revert.* `pqe=` is reserved and always zero; no relay reads it. A client restores its static key with an
+  explicit `OpRevert` request under the same proof, and the helper's stale sweep restores any rotated peer with no
+  handshake within 5 min of its last rotation.
+- *Rate.* The helper allows 3 rotations (and 3 reverts) per peer per minute, not 1, so a client whose answer was
+  lost recovers at once; the relay also allows 12 per relay key per minute and 30 in a burst across all keys.
 
 ## 2. Envelope kinds (constants: `cuventransport/codec.go`, Cover in `cover_codec.go`)
 
