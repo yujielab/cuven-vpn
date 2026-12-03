@@ -4,6 +4,7 @@ package speed
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
@@ -250,23 +251,38 @@ func (b *lockedBuffer) String() string {
 
 // BareWireGuard is wireguard-go on both ends (the vendored golang.zx2c4.com/wireguard), on kernel TUN devices, with
 // wg-quick's default MTU of 1420. No kernel WireGuard exists in the lab containers.
-type BareWireGuard struct{}
+type BareWireGuard struct {
+	// MTU is the tunnel MTU; 0 is wg-quick's default 1420. 1280 is a control row at Solomon's MTU, so a goodput gap
+	// can be told apart from the per-packet cost of the smaller MTU.
+	MTU int
+}
 
-func (BareWireGuard) Name() string { return "WireGuard (wireguard-go)" }
-func (BareWireGuard) Config() string {
+func (w BareWireGuard) mtu() int { return cmp.Or(w.MTU, 1420) }
+
+func (w BareWireGuard) Name() string {
+	if w.mtu() == 1420 {
+		return "WireGuard (wireguard-go)"
+	}
+	return fmt.Sprintf("WireGuard (wireguard-go), MTU %d control", w.mtu())
+}
+
+func (w BareWireGuard) Config() string {
+	if w.mtu() != 1420 {
+		return fmt.Sprintf("as the WireGuard row, at MTU %d (Solomon's app MTU), as a control", w.mtu())
+	}
 	return "wireguard-go " + wireguardVersion() + ", MTU 1420 (wg-quick default), PSK, no keepalive; kernel TCP inside"
 }
 
-func (BareWireGuard) Start(b *Bridge) (Session, error) {
+func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 	client, server := newKeyPair(), newKeyPair()
 	psk := hex.EncodeToString(random32())
-	serverSpec, _ := json.Marshal(wgConfig{TUN: "wgs", MTU: 1420, Addr: InnerServer, Peer: InnerClient,
+	serverSpec, _ := json.Marshal(wgConfig{TUN: "wgs", MTU: w.mtu(), Addr: InnerServer, Peer: InnerClient,
 		Private: hex.EncodeToString(server.private), PeerKey: hex.EncodeToString(client.public), PSK: psk, Listen: 51820})
 	stopServer, err := startRole(b, b.ServerNS, "wg", string(serverSpec), 10*time.Second)
 	if err != nil {
 		return Session{}, err
 	}
-	clientSpec, _ := json.Marshal(wgConfig{TUN: "wgc", MTU: 1420, Addr: InnerClient, Peer: InnerServer,
+	clientSpec, _ := json.Marshal(wgConfig{TUN: "wgc", MTU: w.mtu(), Addr: InnerClient, Peer: InnerServer,
 		Private: hex.EncodeToString(client.private), PeerKey: hex.EncodeToString(server.public), PSK: psk,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 51820).String()})
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) })

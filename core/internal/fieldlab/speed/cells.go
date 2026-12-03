@@ -44,21 +44,69 @@ func ConnectPaths() []Path {
 	}
 }
 
-// Cell is one protocol on one path.
+// Cell is one protocol on one path with one sender.
 type Cell struct {
 	Protocol, Path string
 	Summary        Summary
-	Err            string
+	// Errs are the distinct errors of failed runs, always shown.
+	Errs []string
+	// Void counts runs discarded because the bridge, not the path, limited them; LagP99 is the worst run's bridge
+	// delivery lag p99 among the kept runs.
+	Void   int
+	LagP99 time.Duration
+	// Note is extra context for the cell (the bulk goodput beside an RPM).
+	Note string
 }
 
+func (c *Cell) fail(err error) {
+	msg := err.Error()
+	if len(msg) > 160 {
+		msg = msg[:160] + "…"
+	}
+	if !slices.Contains(c.Errs, msg) {
+		c.Errs = append(c.Errs, msg)
+	}
+}
+
+// measure runs one job and checks the bridge's health over it: a run the bridge limited is void, not a result.
+func (c *Cell) measure(b *Bridge, s Session, job Job) (Result, bool) {
+	before := b.Health()
+	r, err := Run(b, s, job)
+	h := b.Health().Since(before)
+	if why := h.Void(); why != "" {
+		c.Void++
+		c.fail(fmt.Errorf("void: %s", why))
+		return r, false
+	}
+	if err != nil {
+		c.fail(err)
+		return r, false
+	}
+	c.LagP99 = max(c.LagP99, h.LagQuantile(0.99))
+	return r, true
+}
+
+// Settings are what every cell of a run shares.
+type Settings struct {
+	// Runs is n: each run is a fresh bridge, origin and session, so the interval covers session-to-session spread.
+	Runs int
+	// Sender is the TCP congestion control of the origin and the driver (the inner TCP's, for tunnels).
+	Sender string
+	// Measure is the bulk window after warm-up.
+	Measure time.Duration
+}
+
+var bridgeSeq int
+
 // withSession runs f with p up on a fresh bridge for path, the origin started.
-func withSession(name string, path Path, p Protocol, seed uint64, f func(b *Bridge, s Session) error) error {
-	b, err := StartBridge(name, path, seed)
+func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bridge, s Session) error) error {
+	bridgeSeq++
+	b, err := StartBridge(fmt.Sprintf("r%d", bridgeSeq%10000), path, seed)
 	if err != nil {
 		return err
 	}
 	defer b.Close()
-	stop, err := StartOrigin(b)
+	stop, err := StartOrigin(b, set.Sender)
 	if err != nil {
 		return err
 	}
@@ -71,78 +119,95 @@ func withSession(name string, path Path, p Protocol, seed uint64, f func(b *Brid
 	return f(b, s)
 }
 
-// PageCell loads the same 50-host page runs times after one warm-up load, through one session.
-func PageCell(name string, path Path, p Protocol, runs int) Cell {
+// PageCell loads the same 50-host page once per run, each run on a fresh session after one warm-up load.
+func PageCell(path Path, p Protocol, set Settings) Cell {
 	cell := Cell{Protocol: p.Name(), Path: path.Name}
 	var times []float64
 	failed := 0
-	err := withSession(name, path, p, 7, func(b *Bridge, s Session) error {
-		job := Job{Kind: "page", Seed: 1, Hosts: 50, Deadline: 120 * time.Second}
-		if _, err := Run(b, s, job); err != nil {
-			return fmt.Errorf("warm-up page: %w", err)
-		}
-		for range runs {
-			r, err := Run(b, s, job)
-			if err != nil {
-				failed++
-				continue
+	for run := range set.Runs {
+		ok := false
+		err := withSession(path, p, set, uint64(1000+run), func(b *Bridge, s Session) error {
+			job := Job{Kind: "page", Seed: 1, Hosts: 50, Deadline: 120 * time.Second, Sender: set.Sender}
+			if _, err := Run(b, s, job); err != nil {
+				return fmt.Errorf("warm-up page: %w", err)
 			}
-			times = append(times, r.Seconds)
+			if r, good := cell.measure(b, s, job); good {
+				times, ok = append(times, r.Seconds), true
+			}
+			return nil
+		})
+		if err != nil {
+			cell.fail(err)
 		}
-		return nil
-	})
-	if err != nil {
-		cell.Err = err.Error()
+		if !ok {
+			failed++
+		}
 	}
-	cell.Summary = Summarize(times, failed, "s")
+	cell.Summary = Summarize(times, failed, "s", false)
 	return cell
 }
 
-// ConnectCells measures cold connect (client launch to the first inner response byte, a fresh client process with
-// no session state) and warm connect (a new inner connection on the running tunnel), runs times each.
-func ConnectCells(name string, path Path, p Protocol, runs int) (cold, warm Cell) {
-	cold = Cell{Protocol: p.Name(), Path: path.Name}
-	warm = cold
-	var coldT, warmT []float64
+// ConnectResult is the connect cells of one protocol on one path.
+type ConnectResult struct {
+	// Cold is client launch to the first inner response byte, a fresh client process with no session state.
+	Cold Cell
+	// Launch is the cold connect's launch-to-ready part (process start, and the handshake for rows that finish it
+	// before ready); Wire the part from the client's first packet on the wire to the first response byte.
+	Launch, Wire Cell
+	// Warm is a new inner connection on the running tunnel, to its first response byte.
+	Warm Cell
+}
+
+// ConnectCells runs one cold and one warm connect per run, each run on a fresh session.
+func ConnectCells(path Path, p Protocol, set Settings) ConnectResult {
+	c := Cell{Protocol: p.Name(), Path: path.Name}
+	res := ConnectResult{Cold: c, Launch: c, Wire: c, Warm: c}
+	var cold, launch, wire, warm []float64
 	coldFailed, warmFailed := 0, 0
-	err := withSession(name, path, p, 11, func(b *Bridge, s Session) error {
-		job := Job{Kind: "connect", Deadline: 30 * time.Second}
-		for range runs {
-			var launch time.Duration
+	for run := range set.Runs {
+		coldOK, warmOK := false, false
+		err := withSession(path, p, set, uint64(2000+run), func(b *Bridge, s Session) error {
+			job := Job{Kind: "connect", Deadline: 30 * time.Second, Sender: set.Sender}
+			var d time.Duration
+			b.ArmFirstUp()
 			if s.RestartClient != nil {
-				d, err := s.RestartClient()
-				if err != nil {
-					coldFailed++
-					continue
+				var err error
+				if d, err = s.RestartClient(); err != nil {
+					return fmt.Errorf("restart client: %w", err)
 				}
-				launch = d
 			}
-			r, err := Run(b, s, job)
-			if err != nil {
-				coldFailed++
-				continue
+			if r, ok := res.Cold.measure(b, s, job); ok {
+				cold = append(cold, d.Seconds()+r.Seconds)
+				launch = append(launch, d.Seconds())
+				if first := b.FirstUp(); !first.IsZero() {
+					wire = append(wire, time.Unix(0, r.End).Sub(first).Seconds())
+				}
+				coldOK = true
 			}
-			coldT = append(coldT, launch.Seconds()+r.Seconds)
-		}
-		if _, err := Run(b, s, job); err != nil {
-			return fmt.Errorf("warm-up connect: %w", err)
-		}
-		for range runs {
-			r, err := Run(b, s, job)
-			if err != nil {
-				warmFailed++
-				continue
+			if _, err := Run(b, s, job); err != nil {
+				return fmt.Errorf("warm-up connect: %w", err)
 			}
-			warmT = append(warmT, r.Seconds)
+			if r, ok := res.Warm.measure(b, s, job); ok {
+				warm, warmOK = append(warm, r.Seconds), true
+			}
+			return nil
+		})
+		if err != nil {
+			res.Cold.fail(err)
+			res.Warm.fail(err)
 		}
-		return nil
-	})
-	if err != nil {
-		cold.Err, warm.Err = err.Error(), err.Error()
+		if !coldOK {
+			coldFailed++
+		}
+		if !warmOK {
+			warmFailed++
+		}
 	}
-	cold.Summary = Summarize(coldT, coldFailed, "s")
-	warm.Summary = Summarize(warmT, warmFailed, "s")
-	return cold, warm
+	res.Cold.Summary = Summarize(cold, coldFailed, "s", false)
+	res.Launch.Summary = Summarize(launch, coldFailed, "s", false)
+	res.Wire.Summary = Summarize(wire, coldFailed+len(cold)-len(wire), "s", false)
+	res.Warm.Summary = Summarize(warm, warmFailed, "s", false)
+	return res
 }
 
 // Table renders cells as a Markdown table, protocols down and paths across, in scale units.
@@ -161,14 +226,21 @@ func Table(title string, protocols []Protocol, paths []Path, cells map[[2]string
 		fmt.Fprintf(&b, "| %s |", pr.Name())
 		for _, p := range paths {
 			c, ok := cells[[2]string{pr.Name(), p.Name}]
-			switch {
-			case !ok:
+			if !ok {
 				b.WriteString(" — |")
-			case c.Err != "" && c.Summary.N == 0:
-				fmt.Fprintf(&b, " error: %s |", strings.ReplaceAll(c.Err, "|", "/"))
-			default:
-				fmt.Fprintf(&b, " %s |", c.Summary.Fmt(scale, digits))
+				continue
 			}
+			text := c.Summary.Fmt(scale, digits)
+			if c.Void > 0 {
+				text += fmt.Sprintf(" (%d void)", c.Void)
+			}
+			if c.Note != "" {
+				text += "; " + c.Note
+			}
+			if len(c.Errs) > 0 {
+				text += "; errors: " + strings.Join(c.Errs, "; ")
+			}
+			fmt.Fprintf(&b, " %s |", strings.ReplaceAll(text, "|", "/"))
 		}
 		b.WriteString("\n")
 	}
@@ -212,55 +284,76 @@ func RPMPaths() []Path {
 // warmFor is the bulk warm-up: at least 20 round trips and 5 s.
 func warmFor(p Path) time.Duration { return max(5*time.Second, 20*2*p.Up.Delay) }
 
-// BulkCell runs runs bulk transfers in one direction (each a fresh connection on one session), measure long after
-// the warm-up, and summarizes the goodput in Mbit/s.
-func BulkCell(name string, path Path, p Protocol, up bool, runs int, measure time.Duration) Cell {
+// BulkCell runs one bulk transfer in one direction per run, each on a fresh session, Measure long after the
+// warm-up, and summarizes the goodput in Mbit/s.
+func BulkCell(path Path, p Protocol, up bool, set Settings) Cell {
 	cell := Cell{Protocol: p.Name(), Path: path.Name}
 	var rates []float64
 	failed := 0
 	kind := map[bool]string{false: "down", true: "up"}[up]
-	err := withSession(name, path, p, 13, func(b *Bridge, s Session) error {
-		job := Job{Kind: kind, Warm: warmFor(path), Measure: measure, Deadline: warmFor(path) + measure + time.Minute}
-		for range runs {
-			r, err := Run(b, s, job)
-			if err != nil {
-				failed++
-				continue
+	for run := range set.Runs {
+		ok := false
+		err := withSession(path, p, set, uint64(3000+run), func(b *Bridge, s Session) error {
+			job := Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			if r, good := cell.measure(b, s, job); good {
+				rates, ok = append(rates, r.Mbit), true
 			}
-			rates = append(rates, r.Mbit)
+			return nil
+		})
+		if err != nil {
+			cell.fail(err)
 		}
-		return nil
-	})
-	if err != nil {
-		cell.Err = err.Error()
+		if !ok {
+			failed++
+		}
 	}
-	cell.Summary = Summarize(rates, failed, "Mbit/s")
+	cell.Summary = Summarize(rates, failed, "Mbit/s", true)
 	return cell
 }
 
-// RPMCell runs runs bulk downloads, each with RTT probes on a separate idle connection during the window, and
-// summarizes RPM = 60 000 / the run's median probe round trip in ms (RFC-draft responsiveness, application level).
-func RPMCell(name string, path Path, p Protocol, runs int, measure time.Duration) Cell {
+// RPMCell runs one bulk download per run, each on a fresh session, with 1-byte round trips on a separate idle
+// connection every 100 ms during the window. A run counts only while the download kept at least a tenth of the
+// line rate through the window (so the probes saw a loaded line). The figure is 60 000 / the run's median probe
+// round trip in ms: application-level round trips per minute under load, not the IETF draft's trimmed mean of
+// handshake and in-flow probes.
+func RPMCell(path Path, p Protocol, set Settings) Cell {
 	cell := Cell{Protocol: p.Name(), Path: path.Name}
-	var rpms []float64
+	var rpms, goodputs []float64
 	failed := 0
-	err := withSession(name, path, p, 17, func(b *Bridge, s Session) error {
-		job := Job{Kind: "rpm", Warm: warmFor(path), Measure: measure, Deadline: warmFor(path) + measure + time.Minute}
-		for range runs {
-			r, err := Run(b, s, job)
-			if err != nil || len(r.RTTs) == 0 {
-				failed++
-				continue
+	floor := float64(path.Down.RateBps) / 1e6 / 10
+	for run := range set.Runs {
+		ok := false
+		err := withSession(path, p, set, uint64(4000+run), func(b *Bridge, s Session) error {
+			job := Job{Kind: "rpm", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			r, good := cell.measure(b, s, job)
+			switch {
+			case !good:
+			case len(r.RTTs) == 0:
+				cell.fail(fmt.Errorf("no probe answered"))
+			case floor > 0 && r.Mbit < floor:
+				cell.fail(fmt.Errorf("download at %.1f Mbit/s did not load the line", r.Mbit))
+			default:
+				rtts := slices.Clone(r.RTTs)
+				slices.Sort(rtts)
+				rpms, goodputs, ok = append(rpms, 60_000/quantile(rtts, 0.5)), append(goodputs, r.Mbit), true
 			}
-			rtts := append([]float64(nil), r.RTTs...)
-			slices.Sort(rtts)
-			rpms = append(rpms, 60_000/quantile(rtts, 0.5))
+			return nil
+		})
+		if err != nil {
+			cell.fail(err)
 		}
-		return nil
-	})
-	if err != nil {
-		cell.Err = err.Error()
+		if !ok {
+			failed++
+		}
 	}
-	cell.Summary = Summarize(rpms, failed, "RPM")
+	cell.Summary = Summarize(rpms, failed, "RPM", true)
+	if g := Summarize(goodputs, 0, "Mbit/s", true); g.N > 0 {
+		cell.Note = fmt.Sprintf("download %.1f Mbit/s", g.Mean)
+	}
 	return cell
 }
+
+// UpMbps and DownMbps are the path's bottleneck rates in Mbit/s (0: unlimited), for rows such as Hysteria 2 Brutal
+// that are configured with the line's rate.
+func (p Path) UpMbps() int   { return int(p.Up.RateBps / mbit) }
+func (p Path) DownMbps() int { return int(p.Down.RateBps / mbit) }

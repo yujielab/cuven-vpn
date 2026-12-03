@@ -18,7 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The origin speaks a one-line protocol over TCP, the same for every protocol under test:
@@ -47,7 +50,7 @@ func RunRole() {
 	var err error
 	switch role {
 	case "origin":
-		err = serveOrigin()
+		err = serveOrigin(os.Getenv("FIELDLAB_SPEED_SENDER"))
 	case "driver":
 		err = drive(os.Getenv("FIELDLAB_SPEED_JOB"))
 	case "wg":
@@ -65,7 +68,8 @@ func RunRole() {
 }
 
 // serveOrigin listens on every host port and the bulk port, on all addresses of its namespace, until killed.
-func serveOrigin() error {
+func serveOrigin(sender string) error {
+	originSender = sender
 	var listeners []net.Listener
 	for _, port := range append(hostPorts(), OriginBulk) {
 		l, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
@@ -82,6 +86,11 @@ func serveOrigin() error {
 				c, err := l.Accept()
 				if err != nil {
 					return
+				}
+				if err := setSender(c, originSender); err != nil {
+					fmt.Fprintln(os.Stderr, "fieldlab speed: sender:", err)
+					c.Close()
+					continue
 				}
 				go originConn(c)
 			}
@@ -100,6 +109,31 @@ func hostPorts() []int {
 }
 
 var filler = make([]byte, 64<<10)
+
+// originSender is the TCP congestion control the origin sends with (empty: the namespace default).
+var originSender string
+
+// setSender sets c's TCP congestion control to sender (reno, cubic or bbr); empty leaves the default.
+func setSender(c net.Conn, sender string) error {
+	if sender == "" {
+		return nil
+	}
+	tc, ok := c.(*net.TCPConn)
+	if !ok {
+		return nil
+	}
+	raw, err := tc.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	if err := raw.Control(func(fd uintptr) {
+		serr = unix.SetsockoptString(int(fd), unix.IPPROTO_TCP, unix.TCP_CONGESTION, sender)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
 
 func originConn(c net.Conn) {
 	defer c.Close()
@@ -129,7 +163,32 @@ func originConn(c net.Conn) {
 			}
 		}
 	case "UP":
-		_, _ = io.Copy(io.Discard, r)
+		// The receiver's count is the goodput: every 100 ms the origin sends back the bytes it has read so far.
+		var got atomic.Int64
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			buf := make([]byte, 64<<10)
+			for {
+				n, err := r.Read(buf)
+				got.Add(int64(n))
+				if err != nil {
+					return
+				}
+			}
+		}()
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				if _, err := c.Write(binary.BigEndian.AppendUint64(nil, uint64(got.Load()))); err != nil {
+					return
+				}
+			}
+		}
 	case "PING":
 		for {
 			if _, err := r.ReadByte(); err != nil {
@@ -157,11 +216,16 @@ type Job struct {
 	Warm, Measure time.Duration
 	// Deadline bounds one measurement.
 	Deadline time.Duration
+	// Sender is the TCP congestion control of the driver's own sockets (the upload sender when they carry the
+	// path's TCP); empty leaves the namespace default.
+	Sender string
 }
 
 // Result is one measurement. Seconds is the page time, the connect time or the bulk window; Mbit the goodput;
 // RTTs the RPM probes' round trips.
 type Result struct {
+	// End is when the measurement ended, in Unix nanoseconds (the same clock as the orchestrator's).
+	End     int64     `json:"end"`
 	Seconds float64   `json:"seconds"`
 	Bytes   int64     `json:"bytes"`
 	Mbit    float64   `json:"mbit,omitempty"`
@@ -192,6 +256,9 @@ func drive(spec string) error {
 	}
 	if err != nil {
 		r.Err = err.Error()
+	}
+	if r.End == 0 {
+		r.End = time.Now().UnixNano()
 	}
 	return json.NewEncoder(os.Stdout).Encode(r)
 }
@@ -268,11 +335,13 @@ func connectOnce(ctx context.Context, job Job) (Result, error) {
 	if _, err := io.ReadFull(c, b[:]); err != nil {
 		return Result{}, err
 	}
-	return Result{Seconds: time.Since(start).Seconds(), Bytes: 1}, nil
+	end := time.Now()
+	return Result{End: end.UnixNano(), Seconds: end.Sub(start).Seconds(), Bytes: 1}, nil
 }
 
-// bulk runs one bulk transfer for Warm+Measure and returns the goodput over Measure. With probes it also runs RPM
-// probes (one byte each way on a separate connection, one at a time) during Measure.
+// bulk runs one bulk transfer for Warm+Measure and returns the goodput over Measure: bytes read in the window for
+// a download, the origin's received count for an upload (bytes in the socket buffer are not goodput). With probes it
+// also runs RPM probes during Measure, and fails if the bulk flow ended before the probes did.
 func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 	c, err := dial(ctx, job, OriginBulk)
 	if err != nil {
@@ -281,30 +350,29 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
-	var counted, total int64
-	var mu sync.Mutex
-	measuring := false
-	add := func(n int) {
-		mu.Lock()
-		total += int64(n)
-		if measuring {
-			counted += int64(n)
-		}
-		mu.Unlock()
-	}
-	done := make(chan error, 1)
+	// count is the receiver's byte count: reads here for a download, the origin's reports for an upload.
+	var count atomic.Int64
+	done := make(chan error, 2)
 	if up {
 		if _, err := io.WriteString(c, "UP\n"); err != nil {
 			return Result{}, err
 		}
 		go func() {
 			for {
-				n, err := c.Write(filler)
-				add(n)
-				if err != nil {
+				if _, err := c.Write(filler); err != nil {
 					done <- err
 					return
 				}
+			}
+		}()
+		go func() {
+			var b [8]byte
+			for {
+				if _, err := io.ReadFull(c, b[:]); err != nil {
+					done <- err
+					return
+				}
+				count.Store(int64(binary.BigEndian.Uint64(b[:])))
 			}
 		}()
 	} else {
@@ -315,7 +383,7 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 			buf := make([]byte, 64<<10)
 			for {
 				n, err := c.Read(buf)
-				add(n)
+				count.Add(int64(n))
 				if err != nil {
 					done <- err
 					return
@@ -328,16 +396,16 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 	case err := <-done:
 		return Result{}, fmt.Errorf("bulk ended in warm-up: %w", err)
 	}
-	mu.Lock()
-	measuring = true
-	mu.Unlock()
-	begin := time.Now()
+	begin, from := time.Now(), count.Load()
 	var rtts []float64
 	if probes {
-		var err error
-		rtts, err = probe(ctx, job, job.Measure)
-		if err != nil {
+		if rtts, err = probe(ctx, job, job.Measure); err != nil {
 			return Result{}, err
+		}
+		select {
+		case err := <-done:
+			return Result{}, fmt.Errorf("bulk ended during the probes: %w", err)
+		default:
 		}
 	} else {
 		select {
@@ -346,11 +414,9 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 			return Result{}, fmt.Errorf("bulk ended: %w", err)
 		}
 	}
-	mu.Lock()
-	n := counted
-	mu.Unlock()
-	window := time.Since(begin).Seconds()
-	return Result{Seconds: window, Bytes: n, Mbit: float64(n) * 8 / window / 1e6, RTTs: rtts}, nil
+	end, to := time.Now(), count.Load()
+	window := end.Sub(begin).Seconds()
+	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6, RTTs: rtts}, nil
 }
 
 // probe measures application round trips on an idle connection beside the bulk flow for d: the RPM probe.
@@ -360,6 +426,8 @@ func probe(ctx context.Context, job Job, d time.Duration) ([]float64, error) {
 		return nil, err
 	}
 	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
 	if _, err := io.WriteString(c, "PING\n"); err != nil {
 		return nil, err
 	}
@@ -385,7 +453,14 @@ func dial(ctx context.Context, job Job, port int) (net.Conn, error) {
 	target := netip.AddrPortFrom(job.Target, uint16(port))
 	var d net.Dialer
 	if job.Proxy == "" {
-		return d.DialContext(ctx, "tcp", target.String())
+		c, err := d.DialContext(ctx, "tcp", target.String())
+		if err == nil {
+			if err = setSender(c, job.Sender); err != nil {
+				c.Close()
+				return nil, err
+			}
+		}
+		return c, err
 	}
 	c, err := d.DialContext(ctx, "tcp", job.Proxy)
 	if err != nil {
