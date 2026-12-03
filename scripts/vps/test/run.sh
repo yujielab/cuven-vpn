@@ -1074,6 +1074,9 @@ test_pq_psk() {
     expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
+    # D17-A1h: neither the relay nor the root helper may leave a core dump.
+    expect_grep '^LimitCORE=0$' "$root/etc/systemd/system/cuven-enroll@.service"
+    expect_grep '^LimitCORE=0$' "$unit"
     # An earlier version left pq_psk=1: the next run turns it off and restores the keys.
     sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
     local peers_before
