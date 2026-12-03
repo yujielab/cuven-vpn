@@ -134,7 +134,7 @@ struct StorageAuditReport: Equatable, Sendable {
             case .notComplete: "位置：\(place)。应为完全保护，锁屏后不可读。"
             case .backedUp: "位置：\(place)。应排除在设备备份之外。"
             case .synchronizable: "位置：\(place)。应只保存在本机。"
-            case .accessibility: "位置：\(place)。应为首次解锁后可读、仅限本机。"
+            case .accessibility: "位置：\(place)。保护级别应与声明一致，且仅限本机。"
             }
         }
     }
