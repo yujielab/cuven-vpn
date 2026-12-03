@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"log"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -29,11 +30,7 @@ func init() {
 					if https && revertAtStartup {
 						// Keys rotated under an earlier configuration would lock their devices out: restore
 						// the configured ones, best effort, without delaying startup.
-						go func(path string) {
-							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-							defer cancel()
-							_ = pqpsk.UnixHelper{Path: path, Timeout: 30 * time.Second}.RevertAll(ctx)
-						}(*socket)
+						go revertAllAtStartup(pqpsk.UnixHelper{Path: *socket, Timeout: 30 * time.Second})
 					}
 					return nil
 				}
@@ -54,4 +51,25 @@ func init() {
 			}
 		},
 	})
+}
+
+// The startup revert's retries: the helper refuses while an enrollment holds its lock, and with rotation off
+// nothing else would restore a rotated key.
+var (
+	revertAllAttempts = 5
+	revertAllBackoff  = 10 * time.Second
+)
+
+// revertAllAtStartup asks the helper to restore every peer's configured key, retrying, and logs a final failure.
+func revertAllAtStartup(h pqpsk.UnixHelper) {
+	var err error
+	for attempt := range revertAllAttempts {
+		if attempt > 0 {
+			time.Sleep(revertAllBackoff)
+		}
+		if err = h.RevertAll(context.Background()); err == nil {
+			return
+		}
+	}
+	log.Printf("could not restore the configured WireGuard pre-shared keys: %v; restart wg-quick to restore them", err)
 }

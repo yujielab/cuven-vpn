@@ -133,7 +133,8 @@ func Dial(ctx context.Context, t Target) (*Conn, error) {
 		parser: http3.NewCapsuleParser(bufio.NewReaderSize(r.resp.Body, 64<<10)),
 	}
 	// The session's context ends the carrier, so a stalled next relay never wedges A's session goroutine.
-	c.stop = context.AfterFunc(ctx, func() { _ = c.Close() })
+	// The callback may run before AfterFunc returns, so it must not read c.stop.
+	c.stop = context.AfterFunc(ctx, c.shut)
 	return c, nil
 }
 
@@ -175,14 +176,19 @@ func (c *Conn) Read(b []byte) (int, error) {
 
 // Close ends the carrier.
 func (c *Conn) Close() error {
+	if c.stop != nil {
+		c.stop()
+	}
+	c.shut()
+	return nil
+}
+
+// shut closes the carrier once.
+func (c *Conn) shut() {
 	c.close.Do(func() {
-		if c.stop != nil {
-			c.stop()
-		}
 		c.body.Close()
 		c.resp.Body.Close()
 		_ = c.client.Close()
 		_ = c.tls.Close()
 	})
-	return nil
 }

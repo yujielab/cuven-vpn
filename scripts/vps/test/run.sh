@@ -1084,6 +1084,15 @@ test_pq_psk() {
     expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
     expect_grep '^wg-quick strip wg-cuven$' "$STUB_LOG"
     [[ $(<"$STUB_STATE/peers") == "$peers_before" ]] || fail "restoring the keys changed the peers"
+    # A failed strip never reaches syncconf (an empty configuration would drop every peer): wg-quick restarts.
+    sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
+    touch "$STUB_STATE/strip-fails"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven
+    rm -f "$STUB_STATE/strip-fails"
+    expect_no_grep '^wg syncconf' "$STUB_LOG"
+    expect_grep '^systemctl restart wg-quick@wg-cuven.service$' "$STUB_LOG"
+    [[ $(<"$STUB_STATE/peers") == "$peers_before" ]] || fail "the restart changed the peers"
     # Without a rotation to undo, nothing is synced.
     : >"$STUB_LOG"
     expect_status 0 install_cuven --no-pq-psk

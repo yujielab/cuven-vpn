@@ -33,10 +33,11 @@ func init() {
 			keyFile := fs.String("chain-key-file", "", "with -chain-to, a file with this relay's own relay key at the next relay")
 			fromKeys := fs.String("chain-from-key", "", "on the next relay (B), experimental: a file with the relay keys of "+
 				"the relays that chain to this one, one standard base64 key per line; also list them in -key-file. Their "+
-				"sessions are exempt from -max-sessions-per-key")
+				"sessions are exempt from -max-sessions-per-key, so a leaked chain key can use up to -max-peers")
 			var fromAddrs stringList
 			fs.Var(&fromAddrs, "chain-from", "with -chain-from-key, the IP address of a relay that chains to this one "+
-				"(repeatable): exempt from the TCP port's per-address limits")
+				"(repeatable): exempt from the TCP port's per-address limits before authentication. The exemption covers "+
+				"the address's whole bucket (an IPv6 /64), so give the upstream relay a /64 of its own")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if err := applyChainFrom(n, https, *fromKeys, fromAddrs); err != nil {
 					return err

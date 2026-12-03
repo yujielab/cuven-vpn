@@ -353,6 +353,7 @@ sysctl)
 wg-quick)
     # strip prints the configuration wg syncconf takes (the stub's wg reads PublicKey and AllowedIPs only).
     if [[ ${1:-} == strip ]]; then
+        [[ ! -e $state/strip-fails ]] || exit 1
         cat "$CUVEN_TEST_ROOT/etc/wireguard/${2:?}.conf"
     fi
     ;;

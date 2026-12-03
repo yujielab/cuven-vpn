@@ -70,8 +70,9 @@ trap cleanup EXIT
 
 # enable_rotation adds -pq-psk-rotation to the relay's command line through a drop-in.
 enable_rotation() {
-    /usr/local/bin/cuven-wg-relay -h 2>&1 | grep -q -- '-pq-psk-rotation' ||
-        fail "this relay build has no -pq-psk-rotation"
+    local help
+    help=$(/usr/local/bin/cuven-wg-relay -h 2>&1 || true)
+    [[ $help == *-pq-psk-rotation* ]] || fail "this relay build has no -pq-psk-rotation"
     local exec
     exec=$(sudo grep -m1 '^ExecStart=' "$RELAY_FILE") || fail "no ExecStart in $RELAY_FILE"
     sudo mkdir -p "$DROPIN_DIR"
@@ -149,8 +150,9 @@ finish_held() {
 kill_at_first_helper() {
     local action=$1 unit
     for _ in $(seq 1 1200); do
+        # awk reads all of its input, so systemctl never meets a closed pipe.
         unit=$(systemctl list-units --plain --no-legend --all 'cuven-enroll@*.service' 2>/dev/null |
-            awk '$3 == "active" || $4 == "running" { print $1; exit }')
+            awk '!found && ($3 == "active" || $4 == "running") { print $1; found = 1 }' || true)
         if [[ -n $unit ]]; then
             case $action in
             helper) sudo systemctl kill --signal=KILL "$unit" || true ;;

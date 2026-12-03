@@ -1218,10 +1218,15 @@ restore_psks() {
     ((S_PQ_PSK == 1 && PQ_PSK == 0)) || return 0
     systemctl is-active --quiet "$WG_UNIT" || return 0
     log "Restoring the configured WireGuard pre-shared keys (post-quantum rotation is off)"
-    if ! wg syncconf "$WG_IF" /proc/self/fd/3 3< <(wg-quick strip "$WG_IF"); then
-        warn "could not restore the pre-shared keys with wg syncconf; restarting $WG_UNIT"
-        systemctl restart "$WG_UNIT" || warn "could not restart $WG_UNIT"
+    # An empty configuration would make syncconf remove every peer, so a failed
+    # strip goes straight to the restart.
+    local stripped
+    if stripped=$(wg-quick strip "$WG_IF") && [[ $stripped == *"[Peer]"* ]] &&
+        wg syncconf "$WG_IF" /proc/self/fd/3 3<<<"$stripped"; then
+        return 0
     fi
+    warn "could not restore the pre-shared keys with wg syncconf; restarting $WG_UNIT"
+    systemctl restart "$WG_UNIT" || warn "could not restart $WG_UNIT"
 }
 
 # apply_hop applies the hop prefix and port range now; wg-quick applies them

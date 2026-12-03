@@ -136,3 +136,38 @@ func TestPQRevertAllAtStartup(t *testing.T) {
 		t.Fatalf("answer %q: %v", answer, err)
 	}
 }
+
+// TestPQRevertAllRetries: a helper that refuses (its lock is held) is asked again.
+func TestPQRevertAllRetries(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "helper.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	defer func(a int, b time.Duration) { revertAllAttempts, revertAllBackoff = a, b }(revertAllAttempts, revertAllBackoff)
+	revertAllAttempts, revertAllBackoff = 3, time.Millisecond
+	served := make(chan int, 1)
+	go func() {
+		n := 0
+		defer func() { served <- n }()
+		for range 2 {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			refusal := ""
+			if n == 0 {
+				refusal = "unavailable"
+			}
+			_, _ = conn.Write(pqpsk.EncodeHelperResponse(nil, refusal))
+			conn.Close()
+			n++
+		}
+	}()
+	revertAllAtStartup(pqpsk.UnixHelper{Path: socket, Timeout: 5 * time.Second})
+	if n := <-served; n != 2 {
+		t.Fatalf("the helper was asked %d times, want 2", n)
+	}
+}

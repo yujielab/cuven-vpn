@@ -23,8 +23,11 @@ shows the queries above can fail at all:
 Limits of the model, stated so nobody reads more into it: the exporter is chosen by the attacker (a compromised
 relay), so it shows nothing about binding a request to its TLS connection, and the correspondences are
 non-injective (a captured request can be replayed to the helper, which only rotates the key again: a denial of
-service, never a disclosure). The stale sweep is not modelled: it takes no request and only restores the static
-key. That a lost answer leaves the helper on a key the device never received is an availability matter (the
+service, never a disclosure). Two reverts are not modelled because they take no device proof and only restore
+the static key: the stale sweep, and the relay's "revert all" (`pqpsk.RevertAllLine`), which the relay sends at
+startup with rotation off and which any local user the helper admits (the relay user included) can send. Query 4
+covers `OpRevert` only; the unmodelled paths can end a device's PQ session (it rotates again), never leave the
+helper on a key the device lacks. That a lost answer leaves the helper on a key the device never received is an availability matter (the
 attacker can always drop messages), handled by the rotation burst and the stale sweep and tested by
 TestStorePQChaos and `scripts/vps/test/pq-chaos.sh`, not by this model. Key confirmation is an explicit MAC
 standing in for the WireGuard handshake.

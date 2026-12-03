@@ -16,7 +16,8 @@
 
    Reverts (OpRevert): the device asks the helper to restore the peer's static pre-shared key with a proof over
    (op_revert, device public key). The helper's stale sweep needs no request and restores only the static key, so
-   it adds nothing an attacker could steer; it is not modelled. *)
+   it adds nothing an attacker could steer; it is not modelled, nor is the relay's proof-less "revert all"
+   (same effect). *)
 
 free c: channel.
 
