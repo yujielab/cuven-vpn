@@ -31,6 +31,10 @@ struct StatsSource {
     let constrainedPath: Bool
     /// 隧道拥塞控制's engine mode for the session (0 NewReno).
     var tunnelCC: Int64 = 0
+    /// The session's shield (追踪器拦截); its `statsJSON` never blocks.
+    var shield: MobileShield? = nil
+    /// 追踪器拦截 is on for the session: without a shield the report says it is not working.
+    var shieldWanted = false
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -64,8 +68,10 @@ struct StatsSource {
     func read() -> (reply: Data, carrier: String?) {
         let live = engine?.stats()
         let relayCover = engine?.relayCoverLevel()
+        let privacy = shield.map { PrivacyReport.decode(Data($0.statsJSON().utf8)) ?? .unavailable }
+            ?? (shieldWanted ? .unavailable : nil)
         let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
-                                           memory: ExtensionMemory.sample())
+                                           memory: ExtensionMemory.sample(), privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }

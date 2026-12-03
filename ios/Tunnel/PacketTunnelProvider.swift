@@ -88,11 +88,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.finishStart(TunnelFailure.cancelled)
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
+            let shield = session.takeShield()
             ExemptionBoard.shared.end(session: session.id)
             finished.enter()
             self.worker.async {
+                engine?.setShield(nil)
+                bypass?.setShield(nil)
                 engine?.stop()
                 bypass?.close()
+                // Wipes its counters and session sets; its reader ends.
+                shield?.close()
                 finished.leave()
             }
             finished.notify(queue: self.state) { completionHandler() }
@@ -195,6 +200,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         case .stats:
             replyStats(completionHandler)
+        case .privacy(let control):
+            state.async {
+                completionHandler?(self.applyPrivacyControl(control))
+            }
         case .activeTransport:
             replies.async {
                 guard let source = StatsBoard.shared.current, source.ready else {
@@ -284,6 +293,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             exemptionCache.save(exemptions)
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
+        // 追踪器拦截: one shield for the session, attached to every engine and to the 例外网络 layer.
+        session.shieldWanted = profile.trackerBlocking
+        if profile.trackerBlocking {
+            session.shield = Self.makeShield(for: session, profile: profile,
+                                             trackers: values[TunnelConfiguration.trackersKey] as? Data)
+        }
+        session.exemptions?.bypass.setShield(session.shield)
         ExemptionBoard.shared.begin(session: session.id, bypass: session.exemptions?.bypass)
         self.session = session
         // The first connection waits for the physical path, so its first sockets bind to it and
@@ -444,6 +460,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
         let dialFirst = session.dialFirst
+        let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
         // are installed (startPathMonitor).
@@ -455,10 +472,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                    // 隧道拥塞控制 (实验性): `engine.setTunnelCC(tunnelCC)` lands with decide's
-                    // Engine.SetTunnelCC (handoff/app.md H-APP-3); the picker is not listed until then.
-                    _ = tunnelCC
+                    // 隧道拥塞控制 (实验性): the engine applies it only over HTTPS/3. Not a reason to fail
+                    // the connection: an engine that refuses keeps NewReno.
+                    try? engine.setTunnelCC(tunnelCC)
                 }
+                // The shield outlives engines: attach it to each one before it starts.
+                engine.setShield(shield)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
@@ -672,8 +691,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// Delivers the 例外网络 layer's packets (DNS answers, direct flows) for the life of the session.
+    /// Delivers the 例外网络 layer's packets (DNS answers, direct flows) for the life of the session,
+    /// and the shield's (resets, refused queries).
     private func startBypassReader(_ session: Session) {
+        startShieldReader(session)
         guard let bypass = session.exemptions?.bypass, !session.bypassReading else { return }
         session.bypassReading = true
         readFromBypass(session, bypass: bypass)
@@ -689,6 +710,59 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.readFromBypass(session, bypass: bypass)
             }
         }
+    }
+
+    private func startShieldReader(_ session: Session) {
+        guard let shield = session.shield, !session.shieldReading else { return }
+        session.shieldReading = true
+        readFromShield(session, shield: shield)
+    }
+
+    private func readFromShield(_ session: Session, shield: MobileShield) {
+        worker.async {
+            let read = Result<Data, any Error> { try shield.readBatch() }
+            self.state.async {
+                let current = self.session === session && session.shield === shield
+                switch ShieldReading.step(read, current: current, mtu: TunnelConfiguration.mtu) {
+                case .stop:
+                    return
+                case .skip:
+                    break
+                case .deliver(let packets, let protocols):
+                    _ = self.packetFlow.writePackets(packets, withProtocols: protocols)
+                }
+                self.readFromShield(session, shield: shield)
+            }
+        }
+    }
+
+    /// The session's shield (追踪器拦截, handoff/shield.md §1), with the remembered 放行 of the saved
+    /// configuration applied. nil when it cannot start: the tunnel then runs without blocking, and
+    /// the app's report shows no shield.
+    private static func makeShield(for session: Session, profile: VPNProfile, trackers: Data?) -> MobileShield? {
+        let profiles = [session.current.profile] + (session.alternate.map { [$0.profile] } ?? [])
+        var hosts: [String?] = profiles.flatMap { [$0.host, $0.serverName] }
+        hosts.append(session.current.plan.dnsOverHTTPSURL?.host)
+        hosts.append(URL(string: MobileModulesSourceDefault())?.host)
+        hosts.append(ShieldStart.speedTestHost)
+        let config = ShieldStart.configJSON(highSecurity: profile.highSecurity, smartMode: profile.smartMode,
+                                            sessionHosts: ShieldStart.sessionHosts(hosts))
+        var error: NSError?
+        guard let shield = MobileNewShield(config, &error), error == nil else { return nil }
+        if let settings = trackers.flatMap(TrackerSettings.decode), let control = PrivacyControl(settings: settings).json {
+            var applied = ObjCBool(false)
+            try? shield.control(control, ret0_: &applied)
+        }
+        return shield
+    }
+
+    /// `cuven.privacy.v1`: applies the app's control to the session's shield; nil without one.
+    private func applyPrivacyControl(_ control: String) -> Data? {
+        guard let shield = session?.shield else { return nil }
+        var applied = ObjCBool(false)
+        let accepted = (try? shield.control(control, ret0_: &applied)) != nil
+        return PrivacyReply.compose(applied: accepted && applied.boolValue, recentJSON: shield.recentJSON(),
+                                    servicesJSON: shield.servicesJSON(), statsJSON: shield.statsJSON())
     }
 
     private func readFromCore(_ session: Session, engine: MobileEngine) {
@@ -952,10 +1026,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.cancelMonitoring()
         let engine = session.takeEngine()
         let bypass = session.takeBypass()
+        let shield = session.takeShield()
         ExemptionBoard.shared.end(session: session.id)
         worker.async {
+            engine?.setShield(nil)
+            bypass?.setShield(nil)
             engine?.stop()
             bypass?.close()
+            shield?.close()
         }
         notices.send(.startFailed(startFailureCategory(failure))) {
             session.finishStart(failure)
@@ -1257,6 +1335,21 @@ private final class Session {
     private(set) var exemptions: Exemptions?
     /// The layer's packet reader runs (started once the routes are installed).
     var bypassReading = false
+    /// 追踪器拦截's shield for the whole session; nil while the switch is off or it could not start.
+    var shield: MobileShield? {
+        didSet { publishStats() }
+    }
+    /// The shield's packet reader runs.
+    var shieldReading = false
+    /// 追踪器拦截 is on for this session (the report shows a fault when no shield could start).
+    var shieldWanted = false
+
+    /// Ends the shield's part of the session; the caller detaches and closes it.
+    func takeShield() -> MobileShield? {
+        let current = shield
+        shield = nil
+        return current
+    }
 
     func attachBypass(_ exemptions: Exemptions?) {
         self.exemptions = exemptions
@@ -1311,7 +1404,9 @@ private final class Session {
             ipv4Tunneled: current.plan.ipv4 != nil,
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
-            tunnelCC: tunnelCC
+            tunnelCC: tunnelCC,
+            shield: shield,
+            shieldWanted: shieldWanted
         )
     }
 

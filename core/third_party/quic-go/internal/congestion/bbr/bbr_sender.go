@@ -753,7 +753,7 @@ func (b *bbrSender) enterProbeBandwidthMode(now monotime.Time) {
 	// Pick a random offset for the gain cycle out of {0, 2..7} range. 1 is
 	// excluded because in that case increased gain and decreased gain would not
 	// follow each other.
-	b.cycleCurrentOffset = int(rand.Int31n(protocol.PacketsPerConnectionID)) % (gainCycleLength - 1)
+	b.cycleCurrentOffset = int(RandInt31n(protocol.PacketsPerConnectionID)) % (gainCycleLength - 1)
 	if b.cycleCurrentOffset >= 1 {
 		b.cycleCurrentOffset += 1
 	}
@@ -1088,3 +1088,9 @@ func formatSpeed(bw Bandwidth) string {
 	}
 	return fmt.Sprintf("%.2f %s", bwf, units[unitIndex])
 }
+
+// Cuven: PacingRateBytes is PacingRate in bytes per second (patch 19).
+func (b *bbrSender) PacingRateBytes() float64 { return float64(b.PacingRate() / BytesPerSecond) }
+
+// RandInt31n draws the gain cycle's random offset; Cuven's patch 19 conformance test fixes it.
+var RandInt31n = rand.Int31n

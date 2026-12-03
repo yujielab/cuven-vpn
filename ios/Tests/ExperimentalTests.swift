@@ -271,7 +271,7 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(try day("2026-12-31T23:30:00Z", "Asia/Shanghai") - day("2026-12-31T12:00:00Z", "Asia/Shanghai"), 1)
         // Leap day and year boundary.
         XCTAssertEqual(try day("2028-03-01T12:00:00Z", "UTC") - day("2028-02-28T12:00:00Z", "UTC"), 2)
-        // The numbers of Foundation's Gregorian ordinal in the era, so tokens already kept stay valid.
+        // Pinned numbers (Foundation's Gregorian ordinal in the era on Linux gives the same).
         XCTAssertEqual(try day("2001-01-01T12:00:00Z", "UTC"), 730_486)
         XCTAssertEqual(try day("1970-01-01T12:00:00Z", "UTC"), 719_163)
         XCTAssertEqual(try day("2026-03-29T12:00:00Z", "UTC"), 739_704)

@@ -159,7 +159,7 @@ valid_decoy_url() {
 }
 
 # valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
-# such as 2001:db8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+# such as 2a01:4f8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
 valid_hop_prefix() {
     local group='[0-9a-f]{1,4}'
     [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
@@ -419,7 +419,7 @@ Options:
                     https origin, for example a web server on this host
   --no-decoy        go back to the relay's built-in empty answer
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
-                    server (such as 2001:db8:1:2::/64) that the relay accepts
+                    server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
   --hop-ports A-B   experimental endpoint hopping: redirect this UDP port
                     range (1024-65535, at most 4096 ports) to the relay port;

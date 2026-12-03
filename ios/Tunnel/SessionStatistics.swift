@@ -27,13 +27,14 @@ struct SessionStatistics {
     }
 
     func snapshot(facts: TunnelStatsFacts, live: MobileStats?,
-                  memory: TunnelStatsSnapshot.Memory?) -> TunnelStatsSnapshot {
+                  memory: TunnelStatsSnapshot.Memory?, privacy: PrivacyReport? = nil) -> TunnelStatsSnapshot {
         TunnelStatsSnapshot.make(
             facts: facts,
             retired: retired,
             live: live.map { CoreStatsValues($0) },
             uptimeMillis: Int64(clamping: DispatchTime.now().uptimeNanoseconds / 1_000_000),
-            memory: memory
+            memory: memory,
+            privacy: privacy
         )
     }
 }
@@ -57,9 +58,11 @@ extension CoreStatsValues {
             coverBytesReceived: stats.coverBytesReceived,
             carrierReconnects: stats.carrierReconnects,
             pathMigrations: stats.pathMigrations,
-            carrierFallbacks: stats.carrierFallbacks
-            // 隧道拥塞控制's fields (tunnelCCUpload, tunnelCCDownload, tunnelCCAutoSwitches, tunnelCCFallbacks)
-            // land with decide's Stats fields (handoff/app.md H-APP-3).
+            carrierFallbacks: stats.carrierFallbacks,
+            tunnelCCUpload: stats.tunnelCCUpload,
+            tunnelCCDownload: stats.tunnelCCDownload,
+            tunnelCCAutoSwitches: stats.tunnelCCAutoSwitches,
+            tunnelCCFallbacks: stats.tunnelCCFallbacks
         )
     }
 }

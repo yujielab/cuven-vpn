@@ -46,13 +46,13 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 5 | `boot` | D14-R1 (D15-I4) QUIC handshake hiding bootstrap | X11 | reserved |
 | 6 | `ch` | D15-I13 chain mode (relay `-chain-to`; `hops=2`) | WP-CHAIN | landed |
 | 7 | `hop` | D15-I8 endpoint hopping | WP-HOP | reserved |
-| 8 | `tcc` | D15-I14 tunnel congestion control | WP-CC | reserved |
+| 8 | `tcc` | D15-I14 tunnel congestion control (断路器): asked by `wg/tunnel_cc.go`; the relay grants it only after its `DownlinkSwitch` installed the controller (`cuventransport/downlink_cc.go`, `-tunnel-cc-allow`) | WP-CC | landed |
 | 9 | `wsh` | D14-P5a relay pads downstream QUIC packets | X6 | reserved |
 | 10 | `rot` | D14-P6 rotation-aware takeover ledger | X7 | reserved |
 | 11 | `shp` | D12-U6 relay downstream size shaping (granted by relay_hub.go when -shape is available; asked by Config.DownstreamShaping) | N10 | landed |
 | 12 | `prs` | D12-U3c relay-reported path statistics (DataReport envelopes) | N10 | reserved |
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
-| 14 | `bb3` | D17-E4 downlink BBRv3 for this session (relay grants it only once `bbr3.GatePassed`) | WP-CC | reserved |
+| 14 | `bb3` | D17-E4 downlink BBRv3 for this session: asked by `wg/tunnel_cc.go`; the relay grants it only once `bbr3.GatePassed` and its `DownlinkSwitch` installed the controller | WP-CC | landed |
 | 15–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
@@ -133,8 +133,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 16 | server TLS driver for cuventls | X1 | landed |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
 | 18 | stream-window hook (`AllowStreamWindowIncrease`; stage 11, numbered 7 before W0) | — | landed |
-| 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | reserved |
-| 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | reserved |
+| 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | landed |
+| 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters

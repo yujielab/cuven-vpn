@@ -393,6 +393,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 	m.dial = carrierDialers{
 		quic: func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
+			// The tunnel congestion controller, resolved once per carrier
+			// connection (自动 asks its chooser here): the NEG bits and the
+			// upload controller follow the same answer.
+			resolved := cfg
+			resolved.TunnelCC = resolveTunnelCC(cfg)
 			pending, err := dialHTTPS3(ctx, https3Options{
 				endpoint:     endpoint,
 				authority:    cfg.Endpoint,
@@ -407,7 +412,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				sessionCache: caches.quicTLS,
 				tokenStore:   caches.tokens,
 				persona:      caches.persona,
-				client:       quicFeatures(cfg, features),
+				client:       quicFeatures(resolved, features),
+				cc:           resolved.TunnelCC,
 			})
 			if err != nil {
 				return nil, err
