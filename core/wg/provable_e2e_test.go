@@ -144,8 +144,10 @@ func TestProvableCarriers(t *testing.T) {
 
 // TestProvableReachesTheFloor runs HTTPS/3 with a 1312-byte tunnel MTU and
 // pings of 1290 to 1312 bytes, so envelopes of 1369 to 1391 bytes fall
-// between the 1360 bucket and the 1402-byte datagram limit, where only the
-// floor map pads them. It fails if NewProvable stops turning the floor on.
+// between the 1360 bucket and the datagram limit the carrier learns from
+// DatagramTooLarge (below 1452 on loopback, e.g. 1391 or 1402), where only
+// the floor map pads them. It fails if NewProvable stops turning the floor
+// on, or if no envelope lands there.
 func TestProvableReachesTheFloor(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
 	policy := newRecordingProvable(t)
@@ -163,8 +165,8 @@ func TestProvableReachesTheFloor(t *testing.T) {
 	// The test server's TUN takes at most 1280 bytes and drops the larger
 	// pings after decryption; the client still seals and sends them, which is
 	// what is checked here.
-	// While the datagram limit is still the 1402-byte start value (before
-	// path MTU discovery raises it), these envelopes have no bucket under it.
+	// Envelopes sized under the learned limit (below 1452) have no bucket
+	// between 1360 and that limit; check() counts them.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		for size := 1290; size <= 1312; size++ {
@@ -182,13 +184,3 @@ func TestProvableReachesTheFloor(t *testing.T) {
 	}
 }
 
-// drawFloor is the least default draw: the smallest bucket in
-// [minWire, limit], or minWire when none lies there.
-func drawFloor(minWire, limit int) int {
-	for _, b := range cuventransport.WireBuckets() {
-		if b >= minWire && b <= limit {
-			return b
-		}
-	}
-	return minWire
-}
