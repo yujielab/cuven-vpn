@@ -2,7 +2,6 @@ package cuventransport
 
 import (
 	"net"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -146,10 +145,6 @@ func (m *mirageRouter) toDecoy(hello []byte, helloErr error) bool {
 	return m.mode == MirageStrict && !valid
 }
 
-// acmeOnly is the ALPN list of a CA's TLS-ALPN-01 validation (RFC 8737): on shape T's twin address it goes to the
-// relay, whose ACME client answers it, since the CA may pick that address.
-var acmeOnly = []string{acmeTLSProtocol}
-
 // mirageSplit reads each admitted connection's ClientHello and hands the connection, with what was read replayed, to
 // the relay's listener or to the decoy-only listener.
 type mirageSplit struct {
@@ -157,16 +152,16 @@ type mirageSplit struct {
 	router *mirageRouter
 	relay  *chanListener
 	decoy  *chanListener
-	// splice, when set (shape T, twin.go), takes every connection that is not routed to the relay instead of the
+	// twin, when set (shape T, twin.go), takes every connection that is not routed to the relay instead of the
 	// decoy listener.
-	splice  func(net.Conn)
+	twin    *twinRoute
 	closing sync.Once
 }
 
-// newMirageSplit starts splitting inner; splice may be nil. Every field is set before the accept loop starts.
-func newMirageSplit(inner net.Listener, router *mirageRouter, splice func(net.Conn)) *mirageSplit {
+// newMirageSplit starts splitting inner; twin may be nil. Every field is set before the accept loop starts.
+func newMirageSplit(inner net.Listener, router *mirageRouter, twin *twinRoute) *mirageSplit {
 	s := &mirageSplit{inner: inner, router: router, relay: newChanListener(inner.Addr()), decoy: newChanListener(inner.Addr()),
-		splice: splice}
+		twin: twin}
 	go s.run()
 	return s
 }
@@ -212,10 +207,10 @@ func (s *mirageSplit) route(conn net.Conn) {
 	// Whatever was read goes to the chosen server, which answers a malformed or non-TLS start exactly as it would
 	// have without Mirage.
 	target := s.relay
-	if s.router.toDecoy(hello, err) && !(s.splice != nil && err == nil && slices.Equal(mirage.ALPN(hello), acmeOnly)) {
-		if s.splice != nil {
+	if s.router.toDecoy(hello, err) && !(s.twin != nil && err == nil && s.twin.relayHello(hello)) {
+		if s.twin != nil {
 			lc.deadlineCap = time.Time{}
-			s.splice(conn)
+			s.twin.splice(conn)
 			return
 		}
 		target = s.decoy

@@ -191,3 +191,20 @@ func TestTCPCarrierFirstFlightPadding(t *testing.T) {
 		t.Fatalf("a padded request was refused: %v", err)
 	}
 }
+
+// TestTCPCarrierH2liteNegotiation: with h2lite the carrier reads the relay's grants as x/net's path does (both call
+// storeRelayFeatures).
+func TestTCPCarrierH2liteNegotiation(t *testing.T) {
+	tcpCarrierH2lite.Store(true)
+	t.Cleanup(func() { tcpCarrierH2lite.Store(false) })
+	relay := tcpStartRelay(t, cuventransport.HTTPS3Options{MaxCoverLevel: 1})
+	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, CoverLevel: 2})
+	carrier, codec := tcpOpen(t, o)
+	if _, ok := carrier.client.(*h2lite.ClientConn); !ok {
+		t.Fatalf("the carrier runs on %T, not h2lite", carrier.client)
+	}
+	if want := (cuventransport.RelayFeatures{Present: true, TCP: true, Takeover: true, CoverLevel: 1}); carrier.relayFeatures() != want {
+		t.Fatalf("relay features over h2lite %+v, want %+v", carrier.relayFeatures(), want)
+	}
+	tcpProbe(t, carrier, codec)
+}

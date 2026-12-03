@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,6 +234,17 @@ type Request struct {
 type Response struct {
 	Status int
 	Header []HeaderField
+}
+
+// HTTPHeader returns the response's header fields as an http.Header (pseudo-headers left out).
+func (r *Response) HTTPHeader() http.Header {
+	header := make(http.Header, len(r.Header))
+	for _, f := range r.Header {
+		if !strings.HasPrefix(f.Name, ":") {
+			header.Add(f.Name, f.Value)
+		}
+	}
+	return header
 }
 
 // Get returns the first value of name (lower case), or "".

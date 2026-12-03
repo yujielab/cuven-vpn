@@ -15,6 +15,7 @@ const (
 	randomOffset    = 6 // handshake type (1), length (3), legacy_version (2)
 	extPreSharedKey = 41
 	extALPN         = 16
+	extServerName   = 0
 )
 
 // Digest locates client_random in a ClientHello handshake message (type, length and body, exactly) and returns it
@@ -162,35 +163,59 @@ func ReadClientHello(r io.Reader) (raw, handshake []byte, err error) {
 	}
 }
 
-// ALPN returns the protocols a ClientHello handshake message offers (nil when it offers none or is malformed).
-func ALPN(hs []byte) []string {
+// extension returns the body of a ClientHello's extension kind, or nil.
+func extension(hs []byte, kind int) []byte {
 	p, err := extensionsAt(hs)
 	if err != nil {
 		return nil
 	}
 	for p+4 <= len(hs) {
-		kind, size := int(hs[p])<<8|int(hs[p+1]), int(hs[p+2])<<8|int(hs[p+3])
+		k, size := int(hs[p])<<8|int(hs[p+1]), int(hs[p+2])<<8|int(hs[p+3])
 		p += 4
 		if p+size > len(hs) {
 			return nil
 		}
-		if kind == extALPN {
-			body := hs[p : p+size]
-			if len(body) < 2 || int(body[0])<<8|int(body[1]) != len(body)-2 {
-				return nil
-			}
-			var protocols []string
-			for body = body[2:]; len(body) > 0; {
-				n := int(body[0])
-				if n == 0 || 1+n > len(body) {
-					return nil
-				}
-				protocols = append(protocols, string(body[1:1+n]))
-				body = body[1+n:]
-			}
-			return protocols
+		if k == kind {
+			return hs[p : p+size]
 		}
 		p += size
 	}
 	return nil
+}
+
+// ALPN returns the protocols a ClientHello handshake message offers (nil when it offers none or is malformed).
+func ALPN(hs []byte) []string {
+	body := extension(hs, extALPN)
+	if len(body) < 2 || int(body[0])<<8|int(body[1]) != len(body)-2 {
+		return nil
+	}
+	var protocols []string
+	for body = body[2:]; len(body) > 0; {
+		n := int(body[0])
+		if n == 0 || 1+n > len(body) {
+			return nil
+		}
+		protocols = append(protocols, string(body[1:1+n]))
+		body = body[1+n:]
+	}
+	return protocols
+}
+
+// ServerName returns a ClientHello's host_name SNI, or "".
+func ServerName(hs []byte) string {
+	body := extension(hs, extServerName)
+	if len(body) < 2 || int(body[0])<<8|int(body[1]) != len(body)-2 {
+		return ""
+	}
+	for body = body[2:]; len(body) >= 3; {
+		kind, n := body[0], int(body[1])<<8|int(body[2])
+		if 3+n > len(body) {
+			return ""
+		}
+		if kind == 0 {
+			return string(body[3 : 3+n])
+		}
+		body = body[3+n:]
+	}
+	return ""
 }

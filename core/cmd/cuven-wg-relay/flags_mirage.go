@@ -16,6 +16,7 @@ type mirageOptions struct {
 	mode cuventransport.MirageMode
 	// twinListen and twinOrigin configure shape T (Origin Twin, 实验性).
 	twinListen, twinOrigin string
+	twinPrivate, twinProxy bool
 }
 
 func (m *mirageOptions) register(flags *flag.FlagSet) {
@@ -40,7 +41,13 @@ func (m *mirageOptions) register(flags *flag.FlagSet) {
 func (m *mirageOptions) registerTwin(flags *flag.FlagSet) {
 	flags.StringVar(&m.twinOrigin, "twin-origin", "", "with -https3 and -acme-domain, Origin Twin (experimental): "+
 		"connections to -twin-listen without a device token are spliced to this host:port, your own web server, "+
-		"whose certificate must cover the -acme-domain")
+		"whose certificate must cover the -acme-domain. The origin must be a public address: a loopback or private "+
+		"origin would see every visitor arrive from this relay's address (bypassing localhost-only pages and "+
+		"per-address limits) unless -twin-origin-private is given")
+	flags.BoolVar(&m.twinPrivate, "twin-origin-private", false, "with -twin-origin, accept a loopback, private or "+
+		"link-local origin (only for an origin that treats the relay's address as untrusted, or with -twin-proxy-protocol)")
+	flags.BoolVar(&m.twinProxy, "twin-proxy-protocol", false, "with -twin-origin, send each visitor's address to the "+
+		"origin in a PROXY protocol v2 header (the origin must expect it)")
 	flags.StringVar(&m.twinListen, "twin-listen", "", "with -twin-origin, the TCP address of the twin endpoint "+
 		"(a second address the domain's DNS points to)")
 }
@@ -61,7 +68,8 @@ func (m *mirageOptions) twin(acmeDomain string, tcpTLS *tls.Config) (*cuventrans
 		return nil, fmt.Errorf("-twin-listen: %w", err)
 	}
 	log.Printf("Origin Twin (experimental) listening on TCP %s", listener.Addr())
-	return &cuventransport.TwinOptions{Listener: listener, Origin: m.twinOrigin, Domain: acmeDomain, TLS: tcpTLS}, nil
+	return &cuventransport.TwinOptions{Listener: listener, Origin: m.twinOrigin, Domain: acmeDomain, TLS: tcpTLS,
+		AllowPrivateOrigin: m.twinPrivate, ProxyProtocol: m.twinProxy}, nil
 }
 
 // check validates the mode against the other options: Mirage works on the TCP port only.

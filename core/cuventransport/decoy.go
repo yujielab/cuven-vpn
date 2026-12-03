@@ -410,7 +410,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 // the speed test and the routes, so TLS 1.2 only ever gets the decoy.
 func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
 	decoy http.Handler, h3Port int, admission *tcpAdmission, persona bool, router *mirageRouter, h2lite bool,
-	splice func(net.Conn)) error {
+	twin *twinRoute) error {
 	altSvc := personaAltSvc(h3Port, persona)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -460,7 +460,7 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 	if router != nil && router.mode != MirageOff {
 		// Mirage (P3): the decoy-only server has no carrier or speed test and the stack values of a server without the
 		// carrier (no 8 MiB windows); it keeps the code-authenticated enrollment routes.
-		split := newMirageSplit(listener, router, splice)
+		split := newMirageSplit(listener, router, twin)
 		defer split.Close()
 		listener = split.relay
 		decoyServer := newServer(nil, routes)

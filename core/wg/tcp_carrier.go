@@ -261,8 +261,7 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 		response.Body.Close()
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
-	features := cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader))
-	c.features.Store(&features)
+	c.storeRelayFeatures(response.Header)
 	go c.readLoop(response.Body)
 	go c.writeLoop(bodyWriter)
 	return codec.WithSizePolicy(c.opts.policy), nil
@@ -328,11 +327,17 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 		stream.Close()
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
-	features := cuventransport.ParseRelayFeatures(response.Get(strings.ToLower(cuventransport.RelayHeader)))
-	c.features.Store(&features)
+	c.storeRelayFeatures(response.HTTPHeader())
 	go c.readLoop(stream)
 	go c.writeLoop(stream)
 	return codec.WithSizePolicy(c.opts.policy), nil
+}
+
+// storeRelayFeatures parses the relay's answer header: the one place both HTTP/2 layers (x/net and h2lite) read
+// the relay's grants from, so a change to the negotiation (WP-NEG's ParseRelayHeaders) reaches both.
+func (c *tcpCarrier) storeRelayFeatures(header http.Header) {
+	features := cuventransport.ParseRelayFeatures(header.Get(cuventransport.RelayHeader))
+	c.features.Store(&features)
 }
 
 // firstFlightPad is the padding of the request's HEADERS: 0, or 1..MaxPad with tcpFirstFlightPadding.

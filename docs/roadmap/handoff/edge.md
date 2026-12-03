@@ -57,8 +57,14 @@ Part of the one switch 「报文与时序整形」 (ROADMAP16 decision 30): when
 
 ## X3 — h2lite on the TCP carrier
 
-No UI. `tcpCarrierH2lite` (package `wg`) selects Cuven's own HTTP/2 for the TCP carrier; the edge track turns it on
-by default once its review findings are closed (it is not an experimental feature: the wire bytes equal x/net's).
+No UI. `tcpCarrierH2lite` (package `wg`) selects Cuven's own HTTP/2 for the TCP carrier (the wire bytes equal
+x/net's, so it is not an experimental feature).
+
+**Rule:** `tcpCarrierH2lite` and the relay's `-h2lite-relay` stay off until h2lite's TCP-carrier throughput is at
+least x/net's in every BENCH7 TCP cell (`wg/perf_*_test.go` with `CUVEN_TCP_H2LITE=1` / `CUVEN_H2LITE_RELAY=1`
+against the same run without), median of 3. Last run (edge, build VM): bulk download −6 % … +4 % against x/net across
+the clean, 60 ms/50 Mbit, asymmetric and 1 % loss cells, within run-to-run noise but not yet ≥ in every cell; the
+200 ms/20 Mbit cell is bimodal on both stacks (pre-existing), so it decides nothing until that is fixed.
 
 ## Relay operator flags (for WP-OPS, the installer)
 
@@ -72,5 +78,9 @@ by default once its review findings are closed (it is not an experimental featur
   persona reference).
 - `-twin-listen ADDR -twin-origin HOST:PORT` (实验性, Origin Twin, needs `-acme-domain`): a second address the
   domain's DNS points to; devices with a Mirage token reach the relay there and everyone else reaches the operator's
-  own website unchanged. The relay refuses to start unless the origin's certificate covers the domain. Installer
-  copy: 「孪生模式：访客看到的是你自己的网站，设备照常连接。需要你已有一个使用同一域名证书的网站。」
+  own website unchanged. The relay refuses to start unless the origin's certificate covers the domain, and unless
+  the origin is a public address: every visitor reaches the origin from the relay's address, so a loopback or
+  private origin would treat them as local (admin pages, localhost-only locations, per-address limits).
+  `-twin-origin-private` accepts one anyway; `-twin-proxy-protocol` sends each visitor's address in a PROXY v2
+  header (the origin must expect it). Installer copy: 「孪生模式：访客看到的是你自己的网站，设备照常连接。需要你已有一个
+  使用同一域名证书、可从公网访问的网站；网站会看到所有访客都来自本服务器的地址，请勿把本服务器的地址加入网站的白名单或管理入口。」

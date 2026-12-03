@@ -228,6 +228,7 @@ func FuzzVerify(f *testing.F) {
 		v.Verify(data, time.Unix(1_800_000_000, 0))
 		ReadClientHello(bytes.NewReader(data))
 		ALPN(data)
+		ServerName(data)
 		if _, digest, err := Digest(data); err == nil && digest == ([sha256.Size]byte{}) {
 			t.Fatal("zero digest")
 		}
@@ -263,6 +264,9 @@ func TestALPN(t *testing.T) {
 	})
 	if got := ALPN(acme); !slices.Equal(got, []string{"acme-tls/1"}) {
 		t.Errorf("ACME hello: %q", got)
+	}
+	if ServerName(goHello(t)) != "relay.test" || ServerName(chromeHello(t)) != "relay.test" || ServerName(acme) != "relay.test" {
+		t.Error("ServerName")
 	}
 	if ALPN(pskHello(1)) != nil || ALPN([]byte{1, 0, 0, 0}) != nil {
 		t.Error("ALPN of a hello without one")
