@@ -81,6 +81,10 @@ type Transfer struct {
 	// LongestGap is the longest time inside the span between reads that
 	// returned data (counting the span's start and end as reads).
 	LongestGap time.Duration `json:"longestGapNs"`
+	// Failure is the tunnel failure that ended the run, as the client saw it
+	// (the tunnel did not come up, carry a connection or any data): a flag,
+	// with the transfer at zero.
+	Failure string `json:"failure,omitempty"`
 }
 
 // MaxStall is the gap at which a run is flagged as stalled (inclusive).
@@ -96,6 +100,9 @@ const MinShareClean = 0.10
 // rate (pathMbps). A flagged run is a result: it is kept at its measured
 // value, and each comparison is reported with and without flagged runs.
 func Flag(t Transfer, pathMbps float64, clean bool) string {
+	if t.Failure != "" {
+		return t.Failure
+	}
 	if t.LongestGap >= MaxStall {
 		return fmt.Sprintf("stall: no data for %v inside the span", t.LongestGap.Round(time.Millisecond))
 	}
@@ -136,8 +143,8 @@ func (m *meter) finish() Transfer {
 	return m.t
 }
 
-// ErrNoData is returned when no data arrives after the warm-up: a harness
-// failure (the tunnel never carried the stream), not a protocol flag.
+// ErrNoData is returned when no data arrives after the warm-up: the tunnel
+// carried no stream, which the runner flags (value 0), never reruns.
 var ErrNoData = errors.New("fieldlab: no data after the warm-up")
 
 // measureReads reads r until the span ends: after warmup the clock starts at

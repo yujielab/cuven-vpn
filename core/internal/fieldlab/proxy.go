@@ -59,6 +59,9 @@ func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, erro
 // Addr is where clients send.
 func (p *UDPProxy) Addr() netip.AddrPort { return p.front.LocalAddr().(*net.UDPAddr).AddrPort() }
 
+// MaxLateness is the most any packet was delivered after its scheduled time.
+func (p *UDPProxy) MaxLateness() time.Duration { return max(p.upQ.lateness(), p.downQ.lateness()) }
+
 // Stats returns the two links' counters.
 func (p *UDPProxy) Stats() (up, down emulate.Stats) { return p.up.Stats(), p.down.Stats() }
 
@@ -145,6 +148,13 @@ type delayQueue struct {
 	wake   chan struct{}
 	done   chan struct{}
 	closed bool
+	late   time.Duration // the largest lateness so far
+}
+
+func (q *delayQueue) lateness() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.late
 }
 
 type delayed struct {
@@ -206,6 +216,7 @@ func (q *delayQueue) run() {
 			continue
 		}
 		q.items = q.items[1:]
+		q.late = max(q.late, -time.Until(next.at))
 		q.mu.Unlock()
 		next.act()
 	}

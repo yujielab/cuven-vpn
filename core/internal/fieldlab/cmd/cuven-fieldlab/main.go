@@ -128,10 +128,15 @@ func client(args []string) error {
 		}
 		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level})
 	default:
-		err = fmt.Errorf("unknown protocol %q", *proto)
+		return fmt.Errorf("unknown protocol %q", *proto)
+	}
+	// From here on a failure is the tunnel's, not the harness's: the run is
+	// reported (exit 0) as a flagged transfer of zero bytes.
+	flagged := func(cause string, err error) error {
+		return json.NewEncoder(os.Stdout).Encode(fieldlab.Transfer{Failure: cause + ": " + err.Error()})
 	}
 	if err != nil {
-		return err
+		return flagged("tunnel did not come up", err)
 	}
 	defer closeFn()
 	var conn net.Conn
@@ -144,7 +149,7 @@ func client(args []string) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("dial through the tunnel: %w", err)
+		return flagged("tunnel did not carry a connection", err)
 	}
 	defer conn.Close()
 	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
@@ -168,8 +173,11 @@ func client(args []string) error {
 		measure = fieldlab.Upload
 	}
 	t, err := measure(conn, *warmup, *span)
+	if errors.Is(err, fieldlab.ErrNoData) {
+		return flagged("no data", err)
+	}
 	if err != nil {
-		return err
+		return flagged("connection failed", err)
 	}
 	return json.NewEncoder(os.Stdout).Encode(t)
 }
@@ -411,7 +419,8 @@ func run(args []string) error {
 			fieldlab.RunCell(&c, *n, *maxRuns, func(i int) uint64 { return uint64(pi*1000 + i + 1) }, func(k, i int, seed uint64) fieldlab.Run {
 				r := specs[k]
 				var run fieldlab.Run
-				t, err := runOnce(self, r, path, seed, dir, warmup, *span)
+				t, stats, err := runOnce(self, r, path, seed, dir, warmup, *span)
+				run.Stats = &stats
 				if err != nil {
 					run.Harness = err.Error()
 				} else {
@@ -435,25 +444,25 @@ func run(args []string) error {
 }
 
 // runOnce runs one row once on one path in one direction.
-func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string, warmup, span time.Duration) (fieldlab.Transfer, error) {
+func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string, warmup, span time.Duration) (_ fieldlab.Transfer, stats fieldlab.RunStats, _ error) {
 	var none fieldlab.Transfer
 	dir, err := os.MkdirTemp("", "fieldlab-run-")
 	if err != nil {
-		return none, err
+		return none, stats, err
 	}
 	defer os.RemoveAll(dir)
 	s, err := fieldlab.NewWGSetup()
 	if err != nil {
-		return none, err
+		return none, stats, err
 	}
 	if s.WGPort, err = freePort("udp"); err != nil {
-		return none, err
+		return none, stats, err
 	}
 	if s.RelayPort, err = freePort("udp"); err != nil {
-		return none, err
+		return none, stats, err
 	}
 	if s.RelayTCPPort, err = freePort("tcp"); err != nil {
-		return none, err
+		return none, stats, err
 	}
 	target := s.WGPort
 	if r.relay {
@@ -461,14 +470,18 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 	}
 	proxy, err := fieldlab.NewUDPProxy(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), target), path, seed)
 	if err != nil {
-		return none, err
+		return none, stats, err
 	}
 	defer proxy.Close()
+	defer func() {
+		stats.Up, stats.Down = proxy.Stats()
+		stats.MaxLateness = proxy.MaxLateness()
+	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
 	setup := filepath.Join(dir, "setup.json")
 	if err := s.Save(setup); err != nil {
-		return none, err
+		return none, stats, err
 	}
 	serverArgs := []string{"serve", "-setup", setup}
 	if r.relay {
@@ -477,11 +490,11 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 	server := exec.Command(self, serverArgs...)
 	stdout, err := server.StdoutPipe()
 	if err != nil {
-		return none, err
+		return none, stats, err
 	}
 	server.Stderr = os.Stderr
 	if err := server.Start(); err != nil {
-		return none, err
+		return none, stats, err
 	}
 	defer func() {
 		_ = server.Process.Signal(syscall.SIGTERM)
@@ -493,6 +506,9 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 			_ = server.Process.Kill()
 			<-done
 		}
+		if ps := server.ProcessState; ps != nil {
+			stats.ServerCPU = ps.UserTime() + ps.SystemTime()
+		}
 	}()
 	ready := make(chan bool, 1)
 	go func() {
@@ -502,10 +518,10 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 	select {
 	case ok := <-ready:
 		if !ok {
-			return none, errors.New("server helper did not become ready")
+			return none, stats, errors.New("server helper did not become ready")
 		}
 	case <-time.After(20 * time.Second):
-		return none, errors.New("server helper timed out")
+		return none, stats, errors.New("server helper timed out")
 	}
 	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String(), "-warmup", warmup.String(),
 		"-direction", dir}, r.clientArgs...)
@@ -514,19 +530,22 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 		cmd.Stderr = os.Stderr
 	}
 	out, err := cmd.Output()
+	if ps := cmd.ProcessState; ps != nil {
+		stats.ClientCPU = ps.UserTime() + ps.SystemTime()
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return none, fmt.Errorf("client: %s", strings.TrimSpace(string(ee.Stderr)))
+			return none, stats, fmt.Errorf("client: %s", strings.TrimSpace(string(ee.Stderr)))
 		}
-		return none, err
+		return none, stats, err
 	}
 	if up, down := proxy.Stats(); os.Getenv("CUVEN_FIELDLAB_PATHSTATS") != "" {
 		fmt.Fprintf(os.Stderr, "path stats %s: up %+v down %+v\n", r.protocol, up, down)
 	}
 	var t fieldlab.Transfer
 	if err := json.Unmarshal(out, &t); err != nil {
-		return none, fmt.Errorf("client output %q: %w", out, err)
+		return none, stats, fmt.Errorf("client output %q: %w", out, err)
 	}
-	return t, nil
+	return t, stats, nil
 }

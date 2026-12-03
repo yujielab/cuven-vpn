@@ -117,8 +117,11 @@ func fakeCell(t *testing.T, n, maxRuns int, values ...func(i int) float64) Cell 
 	}
 	RunCell(&c, n, maxRuns, func(i int) uint64 { return uint64(i + 1) }, func(k, i int, seed uint64) Run {
 		v := values[k](i)
-		if math.IsNaN(v) {
+		switch {
+		case math.IsNaN(v):
 			return Run{Harness: "helper exited"}
+		case v < 0:
+			return Run{Value: -v, Flag: "stall"}
 		}
 		return Run{Value: v}
 	})
@@ -146,6 +149,57 @@ func TestRunCellOneFailure(t *testing.T) {
 	}
 	if len(c.Rows[0].Runs) != 11 || len(c.Rows[1].Runs) != 11 {
 		t.Fatalf("runs: ref %d, other %d (both should run index 10)", len(c.Rows[0].Runs), len(c.Rows[1].Runs))
+	}
+}
+
+// TestRunCellFlaggedStall is R3's second probe: WireGuard run 3 a flagged
+// 0.27 stall must not turn a clear loss into a tie; the loop runs on until
+// 10 clean pairs.
+func TestRunCellFlaggedStall(t *testing.T) {
+	sol := func(i int) float64 { return 12.2 + 0.05*float64(i%3) }
+	wgv := func(i int) float64 {
+		if i == 3 {
+			return -0.27
+		}
+		return 18.2 + 0.1*float64(i%4)
+	}
+	c := fakeCell(t, 10, 20, sol, wgv)
+	k := c.Comparisons[0]
+	if k.Verdict != "loss" || k.CleanOnly.Pairs != 10 || k.All.Pairs != 11 || c.Rows[1].Flagged() != 1 {
+		t.Fatalf("%+v", k)
+	}
+}
+
+// TestRunCellCleanCapped: a row flagged in most runs reaches 10 kept pairs
+// but not 10 clean ones by the cap: unstable, never a tie.
+func TestRunCellCleanCapped(t *testing.T) {
+	sol := func(int) float64 { return 12 }
+	stall := func(i int) float64 {
+		if i%2 == 1 {
+			return -0.3
+		}
+		return 18
+	}
+	c := fakeCell(t, 10, 12, sol, stall)
+	if k := c.Comparisons[0]; !strings.HasPrefix(k.Verdict, "unstable (6 clean pairs") {
+		t.Fatalf("%+v", k)
+	}
+}
+
+// TestNoDataKept: a tunnel that carried nothing is a flagged run at 0, kept
+// and compared, not a harness failure.
+func TestNoDataKept(t *testing.T) {
+	tr := Transfer{Failure: "no data: " + ErrNoData.Error()}
+	f := Flag(tr, 20, true)
+	if !strings.HasPrefix(f, "no data") {
+		t.Fatal(f)
+	}
+	run := Run{Value: tr.Mbps, Flag: f}
+	if !run.Kept() || run.Clean() {
+		t.Fatal("a no-data run is kept and flagged")
+	}
+	if Flag(Transfer{Failure: "tunnel did not carry a connection: x"}, 20, false) == "" {
+		t.Fatal("a failed dial is flagged")
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 )
 
 // Label goes on every figure fieldlab produces (DESIGN18 §0).
@@ -112,6 +114,21 @@ type Run struct {
 	LongestGap time.Duration `json:"longestGapNs"`
 	// Intervals are the bytes per Interval of the span.
 	Intervals []int64 `json:"intervals,omitempty"`
+	// Stats are the run's counters, read without perturbing it.
+	Stats *RunStats `json:"stats,omitempty"`
+}
+
+// RunStats are a run's harness and path counters: what the path did (drops
+// by reason, queue), how late the path delivered against its schedule, and
+// the CPU time each helper used.
+type RunStats struct {
+	Up   emulate.Stats `json:"up"`
+	Down emulate.Stats `json:"down"`
+	// MaxLateness is the most a packet was delivered after its scheduled
+	// time (the proxy's own lag).
+	MaxLateness time.Duration `json:"maxLatenessNs"`
+	ServerCPU   time.Duration `json:"serverCPUNs"`
+	ClientCPU   time.Duration `json:"clientCPUNs"`
 }
 
 // Kept reports whether the run is compared (it did not fail in the harness).
@@ -346,16 +363,16 @@ func Compare(c Cell, ref, other Row) Comparison {
 	k.FlaggedRef, k.FlaggedOther = share(ref), share(other)
 	k.CleanOnly = analyse(c, ref, other, Run.Clean)
 	k.All = analyse(c, ref, other, Run.Kept)
+	capped := ref.Capped || other.Capped
 	switch {
-	case k.All.Pairs < MinRuns && (ref.Capped || other.Capped):
+	case k.All.Pairs < MinRuns && capped:
 		k.Verdict = fmt.Sprintf("unstable (%d pairs < %d at the run cap)", k.All.Pairs, MinRuns)
-	case k.All.Pairs < MinRuns:
-		k.Verdict = fmt.Sprintf("n/a (%d pairs < %d)", k.All.Pairs, MinRuns)
+	case k.CleanOnly.Pairs < MinRuns && capped:
+		k.Verdict = fmt.Sprintf("unstable (%d clean pairs < %d at the run cap)", k.CleanOnly.Pairs, MinRuns)
+	case k.All.Pairs < MinRuns || k.CleanOnly.Pairs < MinRuns:
+		k.Verdict = fmt.Sprintf("n/a (%d pairs, %d clean, < %d)", k.All.Pairs, k.CleanOnly.Pairs, MinRuns)
 	case k.CleanOnly.Verdict == k.All.Verdict:
 		k.Verdict = k.All.Verdict
-		if strings.HasPrefix(k.Verdict, "n/a") {
-			k.Verdict = "tie" // all pairs suffice; too few clean pairs to call it either way
-		}
 	default:
 		k.Verdict = "tie"
 	}
@@ -404,29 +421,35 @@ func analyse(c Cell, ref, other Row, use func(Run) bool) Analysis {
 	return a
 }
 
-// PairsWith is the number of seeds at which both ref and other have a kept
-// run: the count the run loop stops on.
-func PairsWith(ref, other Row) int {
+// PairsWith is the number of seeds at which both ref and other have a run
+// that use accepts (Run.Kept or Run.Clean): the counts the run loop stops on.
+func PairsWith(ref, other Row, use func(Run) bool) int {
 	seeds := map[uint64]bool{}
 	for _, r := range other.Runs {
-		if r.Kept() {
+		if use(r) {
 			seeds[r.Seed] = true
 		}
 	}
 	n := 0
 	for _, r := range ref.Runs {
-		if r.Kept() && seeds[r.Seed] {
+		if use(r) && seeds[r.Seed] {
 			n++
 		}
 	}
 	return n
 }
 
+// fewPairs reports whether ref and other have fewer than n kept or fewer than
+// n clean pairs.
+func fewPairs(ref, other Row, n int) bool {
+	return PairsWith(ref, other, Run.Kept) < n || PairsWith(ref, other, Run.Clean) < n
+}
+
 // Measure runs row k of a cell once at run index i on the shared seed.
 type Measure func(k, i int, seed uint64) Run
 
 // RunCell runs the rows of c interleaved until every comparison has n kept
-// pairs, or maxRuns indices. At each index i (seed seed(i)) every row that
+// pairs and n clean pairs, or maxRuns indices. At each index i (seed seed(i)) every row that
 // still needs pairs runs once, in an order rotated by i; the reference row
 // runs while any row still needs pairs with it. Without a reference row,
 // each row runs until n kept runs. Rows still short at the cap are Capped.
@@ -453,7 +476,7 @@ func RunCell(c *Cell, n, maxRuns int, seed func(i int) uint64, measure Measure) 
 			for j := range c.Rows {
 				if j != ref && c.Rows[j].NotRun == "" {
 					others++
-					if PairsWith(c.Rows[ref], c.Rows[j]) < n {
+					if fewPairs(c.Rows[ref], c.Rows[j], n) {
 						return true
 					}
 				}
@@ -465,7 +488,7 @@ func RunCell(c *Cell, n, maxRuns int, seed func(i int) uint64, measure Measure) 
 			r.Finish()
 			return r.Summary.N < n
 		}
-		return PairsWith(c.Rows[ref], *r) < n
+		return fewPairs(c.Rows[ref], *r, n)
 	}
 	for i := range maxRuns {
 		var todo []int
