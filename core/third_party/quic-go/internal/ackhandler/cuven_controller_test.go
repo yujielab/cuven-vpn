@@ -520,3 +520,59 @@ func TestControllerRefusedInstallNeverCounts(t *testing.T) {
 		t.Fatalf("a reader saw %d fallbacks during refused installs", n)
 	}
 }
+
+// hystartTrace: rounds of 40 packets sent at once, each acknowledged on its
+// own with no loss, the RTT rising 15 ms a round from 50 ms: hybrid slow
+// start ends slow start (cwnd ≥ 16 packets, ≥ 8 samples a round, the round's
+// minimum RTT past minRTT plus its threshold).
+func hystartTrace() []ccOp {
+	var ops []ccOp
+	pn := protocol.PacketNumber(1)
+	for round := range 6 {
+		ops = append(ops, ccOp{kind: 0, n: 40, ackElc: true})
+		rtt := 50*time.Millisecond + time.Duration(round)*15*time.Millisecond
+		for i := range 40 {
+			wait := 100 * time.Microsecond
+			if i == 0 {
+				wait = rtt
+			}
+			ops = append(ops, ccOp{kind: 1, lo: pn, hi: pn, wait: wait})
+			pn++
+		}
+	}
+	return ops
+}
+
+// R3: the built-in NewReno maps OnRTTUpdated to MaybeExitSlowStart. On a
+// trace that leaves slow start through hybrid slow start (no loss), the
+// direct sender does leave it, and the one behind the Controller interface
+// matches it step by step.
+func TestControllerHybridSlowStart(t *testing.T) {
+	ops := hystartTrace()
+	t0 := monotime.Now()
+	direct, viaController := newCCRun(false), newCCRun(false)
+	for _, r := range []ccRun{direct, viaController} {
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	}
+	if err := viaController.h.SetCongestionControl(qcc.NewReno(), t0); err != nil {
+		t.Fatal(err)
+	}
+	slow := func(h *sentPacketHandler) bool { return h.congestion.(interface{ InSlowStart() bool }).InSlowStart() }
+	var want []protocol.ByteCount
+	left := false
+	replay(t, direct, t0, ops, func(_ int, _ monotime.Time) {
+		want = append(want, direct.h.congestion.GetCongestionWindow())
+		if !slow(direct.h) {
+			left = true
+		}
+	})
+	if !left || direct.h.connStats.PacketsLost.Load() != 0 {
+		t.Fatalf("the trace did not leave slow start by the RTT (left %v, %d lost)", left, direct.h.connStats.PacketsLost.Load())
+	}
+	replay(t, viaController, t0, ops, func(step int, _ monotime.Time) {
+		if got := viaController.h.congestion.GetCongestionWindow(); got != want[step] {
+			t.Fatalf("step %d: window %d through the Controller, %d direct", step, got, want[step])
+		}
+	})
+}
