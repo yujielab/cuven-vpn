@@ -9,12 +9,25 @@ shipped). Run `proverif i12b.pv`; every query must print `is true`:
    chooses the exporter here) cannot forge or retarget one.
 3. `DeviceUses ==> HelperSet`: the device uses a key only when the helper set the same one (the WireGuard
    handshake is modelled as the helper's key confirmation MAC).
+4. `HelperReverted ==> DeviceRequestedRevert`: the helper reverts only for an `OpRevert` request the device made,
+   and the key it restores is the device's own static pre-shared key, so a revert never leaves the helper with a
+   key the device does not hold.
+
+`mutants/` holds deliberately broken copies; `scripts/check-models.sh` requires each to have a false query, which
+shows the queries above can fail at all:
+
+- `no-kem.pv`: PSK' without the ML-KEM secret `ss`; query 1 (forward secrecy) is false.
+- `no-proof-check.pv`: the helper rotates without checking the proof; query 2 is false.
+- `no-revert-proof.pv`: the helper reverts without checking the proof; query 4 is false.
 
 Limits of the model, stated so nobody reads more into it: the exporter is chosen by the attacker (a compromised
 relay), so it shows nothing about binding a request to its TLS connection, and the correspondences are
 non-injective (a captured request can be replayed to the helper, which only rotates the key again: a denial of
-service, never a disclosure). Reverts (`OpRevert`, the stale sweep) are not modelled. Key confirmation is an
-explicit MAC standing in for the WireGuard handshake.
+service, never a disclosure). The stale sweep is not modelled: it takes no request and only restores the static
+key. That a lost answer leaves the helper on a key the device never received is an availability matter (the
+attacker can always drop messages), handled by the rotation burst and the stale sweep and tested by
+TestStorePQChaos and `scripts/vps/test/pq-chaos.sh`, not by this model. Key confirmation is an explicit MAC
+standing in for the WireGuard handshake.
 
-The CI job that runs it is the lead's (`.github/workflows/ci.yml`). It was not run in the wire session: building
-ProVerif from source was not allowed there.
+The CI job that runs it is the lead's (`.github/workflows/ci.yml`, `Formal models (ProVerif)`). The revert query
+and the mutants were not run in the wire session: building ProVerif from source was not allowed there.
