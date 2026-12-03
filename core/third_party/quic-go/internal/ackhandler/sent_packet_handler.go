@@ -1220,10 +1220,7 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 		return h.ptoMode
 	}
 	// Only send ACKs if we're congestion limited.
-	inFlight := h.bytesInFlight
-	if h.windowExcludesBypass() { // Cuven: patch 15, see bypassInFlight
-		inFlight -= h.bypassInFlight
-	}
+	inFlight := h.windowInFlight()
 	if !h.congestion.CanSend(inFlight) {
 		if h.logger.Debug() {
 			h.logger.Debugf("Congestion limited: bytes in flight %d, window %d", h.bytesInFlight, h.congestion.GetCongestionWindow())
@@ -1479,4 +1476,22 @@ func (h *sentPacketHandler) windowExcludesBypass() bool {
 		return cs.windowExcludesBypass()
 	}
 	return !h.useBBR
+}
+
+// windowInFlight is the bytes in flight the congestion window admits against (patch 15: without the bypass's,
+// where the controller in effect excludes them).
+func (h *sentPacketHandler) windowInFlight() protocol.ByteCount {
+	inFlight := h.bytesInFlight
+	if h.windowExcludesBypass() { // Cuven: patch 15, see bypassInFlight
+		inFlight -= h.bypassInFlight
+	}
+	return inFlight
+}
+
+// OnAppLimited tells an installed controller that wants it (congestion.AppLimitedAware) that the connection had
+// nothing to send while it could. Cuven: patch 19.
+func (h *sentPacketHandler) OnAppLimited() {
+	if cs, ok := h.congestion.(*controllerSender); ok {
+		cs.onAppLimited(h.windowInFlight())
+	}
 }
