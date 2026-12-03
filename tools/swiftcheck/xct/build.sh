@@ -51,7 +51,7 @@ $R/App/Modules/ModuleModels.swift $R/App/Modules/ModuleSource.swift $R/App/Modul
 $R/App/Modules/ModuleUpdater.swift $R/App/Modules/ModulePresentation.swift $R/App/Shell/Destination.swift
 $R/App/DesignSystem/Panels/PanelLogic.swift $R/App/Screens/Settings/SettingsChanges.swift
 $R/App/Screens/Security/SecurityMatrix.swift $R/App/SpeedTest/RelaySegment.swift
-$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Screens/Monitor/LengthMeter.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift
+$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Experimental/ComparisonFileStore.swift $R/App/Screens/Monitor/LengthMeter.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift
 $R/App/Screens/Monitor/ProtectionStatus.swift $R/Shared/TunnelNetworkPlan.swift
 $R/App/State/LocalHardening.swift $R/App/State/StorageAudit.swift $R/Shared/StorageManifest.swift
 $R/Shared/AdaptiveTransportSelector.swift $R/App/Diagnostics/ExtensionResources.swift

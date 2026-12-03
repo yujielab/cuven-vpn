@@ -31,17 +31,20 @@ copy of the app under another bundle id neither sees nor deletes it.
 
 ## Extension wiring still to come (D13-EXT, after W1's provider work merges)
 
-- `PacketTunnelProvider`: before the engine starts, `MobileExperimentalSet(args.saved, args.arm, args.conditions)`
-  with `args = ExperimentalStart.coreArguments(profile:, option: options["cuven.experiments"])`; then set
-  `experimentsReachExtension = true` in `core/mobile/experimental.go` (until then no switch feature is listed).
+- DONE: `PacketTunnelProvider.begin` calls `MobileExperimentalSet` with `ExperimentalStart.coreArguments` (the arm
+  option only on app starts); `experimentsReachExtension = true`.
 - 诊断: the extension reports the ids `ExperimentalSet` returned in `TunnelStats` (new optional field), so 密钥交换
   shows 「未知」 while QUIC 握手伪装 is on (hs §1); the U10 meter and U1 channel lines (`LengthMeterText`) read the
   stats fields N8 adds.
+- decide's throttle shadow (Stats `ThrottleRuleAgree`, `ThrottleRuleDiffer`): 诊断 lines for agree and differ; the
+  「候选…提前识别 n 次」 line (`ThrottleCandidateEarlier`) is held until decide fixes it always reading 0 (lead, 12-03).
 - `ErrPostQuantumUnavailable` → 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
-- N8a: `MobileModulesImportWithFloor(blob, ModuleSeqFloor().value)` (ModuleSeqFloor.swift from 5c6eab4, parked
-  until StorageManifest lists its key), store the result; clear the floor when the
-  extension starts without a configuration; StorageManifest row 「模块索引序号（扩展）」 (removed at the next start
-  after 删除配置和密钥, not at once).
+- DONE: N8a floor via `MobileModulesImportWithFloor` and `ModuleSeqFloor`; StorageManifest row 「模块索引序号（扩展）」.
+  It is kept until the app is uninstalled: the app cannot reach the extension's container and iOS never starts an
+  extension whose configuration was removed (decide.md's "cleared by 删除配置和密钥" should read so too).
+- 对比测试 accuracy (open): with automatic fallback to Hysteria 2 an arm-B connection runs without a WireGuard-only
+  feature yet counts as B. Fix with the TunnelStats field that reports the ids ExperimentalSet returned and the
+  carrier used; count B only when the id was active.
 - KTX: switch the app's writer and the extension's reader to `ModuleTransfer` together, on tlab's Go API once merged.
 
 ## Commits to merge only with their Go side

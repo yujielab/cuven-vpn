@@ -366,6 +366,7 @@ XCTMain([
     testCase([
         ("testMeterLine", LengthMeterTests.testMeterLine),
         ("testDecodesTheMeterAndChannel", LengthMeterTests.testDecodesTheMeterAndChannel),
+        ("testSeqFloorNeverGoesDown", LengthMeterTests.testSeqFloorNeverGoesDown),
     ]),
     testCase([
         ("testSettingsCodec", PrivacyReportTests.testSettingsCodec),
@@ -375,6 +376,7 @@ XCTMain([
         ("testStrictModeNeverPausesOrRemembers", PrivacyReportTests.testStrictModeNeverPausesOrRemembers),
         ("testStates", PrivacyReportTests.testStates),
         ("testRecentRing", PrivacyReportTests.testRecentRing),
+        ("testHugeCountsNeverTrap", PrivacyReportTests.testHugeCountsNeverTrap),
         ("testDelivery", PrivacyReportTests.testDelivery),
     ]),
     testCase([
