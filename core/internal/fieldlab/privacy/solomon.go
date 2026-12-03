@@ -83,7 +83,8 @@ func SolomonSetup(carrier, relay string, lab configs.Lab) (*configs.Setup, func(
 			Ready:  "log:ready",
 		},
 		Access: configs.Access{Target: fmt.Sprintf("%s:%d", lab.TunnelServerIP, lab.TargetPort)},
-		Notes: []string{"the relay is addressed by IP with a pinned self-signed certificate, as dns's speed rows do",
+		Notes: []string{"relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+			"the relay is addressed by IP with a pinned self-signed certificate, as dns's speed rows do",
 			"cuven-wg-relay has no debug log level: default only"},
 	}, before, nil
 }

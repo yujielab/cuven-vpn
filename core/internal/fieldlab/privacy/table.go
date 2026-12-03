@@ -39,7 +39,12 @@ func Table(rows []*Measured) string {
 			logCell(d.ServerLogs), serverDebug, logCell(d.ClientLogs), clientDebug,
 			filesCell(d, g), sniCell(d), pqCell(d), stableCell(d), idleCell(d))
 	}
-	b.WriteString("\n日志一栏：「地址」= 记录了客户端地址，「去向」= 记录了目标地址，「路径」= 记录了请求路径，「—」= 三者都没有；括号内为输出字节数。" +
+	for _, p := range order {
+		if d := byProto[p]["default"]; d != nil && len(d.Notes) > 0 {
+			fmt.Fprintf(&b, "\n- %s：%s", p, strings.Join(d.Notes, "；"))
+		}
+	}
+	b.WriteString("\n\n日志一栏：「地址」= 记录了客户端地址，「去向」= 记录了目标地址，「路径」= 记录了请求路径，「—」= 三者都没有；括号内为输出字节数。" +
 		"首包字节：两次会话的第一个客户端报文中取值相同的字节数 / 相同前缀长度 / 报文长度。\n")
 	return b.String()
 }
