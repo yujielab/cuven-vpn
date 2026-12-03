@@ -77,8 +77,9 @@ func (s relaySide) options(endpoint string, relayKey []byte, level cover.Level, 
 // WireGuard handshake initiation reached the server (-1 if it never did).
 //
 // With warm set, a first connection to the same relay (its key and address) opens and closes before the captured
-// one, as a returning user's does: the client then knows whether the relay grants 握手合并 (cw), which it only uses
-// with relays it has seen grant it. Both arms of a comparison should be captured the same way.
+// one, so the client has seen whether the relay grants 握手合并 (cw); it matters only where the client coalesces
+// with granting relays alone (wg's coalesceFirstContact false). Each wg.Open has fresh session caches, so a warm
+// capture is no TLS resumption either. Both arms of a comparison should be captured the same way.
 func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, delay time.Duration, warm bool) (*trace.Trace, time.Duration, error) {
 	side, err := listenSide(carrier, "127.0.0.1:0")
 	if err != nil {

@@ -58,6 +58,8 @@ func (p *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p.pages.Add(1)
 	w.Header().Set("Content-Type", "text/html")
+	// An empty icon link: Chromium then asks for no favicon, whose 404 would race the browser's close.
+	_, _ = w.Write([]byte(`<link rel="icon" href="data:,">` + "\n"))
 	_, _ = w.Write([]byte(strings.Repeat("<p>Solomon field lab baseline page.</p>\n", pageBytes/40)))
 }
 
@@ -146,27 +148,42 @@ func browserTrace(name string, tcp bool, cert tls.Certificate, delay time.Durati
 		Notes: "Playwright Chromium " + fields[2] + ", one 40 KB page over " + proto + ", closed; field lab relay"}), fields[2], nil
 }
 
-// quicGoTrace loads the same page with a stock quic-go HTTP/3 client through the relay, then closes it: the
-// positive control (a non-browser QUIC stack should read separable from Chromium).
-func quicGoTrace(name string, cert tls.Certificate, delay time.Duration) (*trace.Trace, error) {
-	b, err := startBaseline(false, cert, delay)
+// stockTrace loads the same page with a stock Go client through the relay, then closes it: quic-go's HTTP/3 client,
+// or net/http's HTTP/2 client over TLS/TCP when tcp. It is the positive control: a non-browser stack should read
+// separable from Chromium.
+func stockTrace(name string, tcp bool, cert tls.Certificate, delay time.Duration) (*trace.Trace, error) {
+	b, err := startBaseline(tcp, cert, delay)
 	if err != nil {
 		return nil, err
 	}
 	defer b.close()
-	transport := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: relayName}}
+	tlsConf := &tls.Config{InsecureSkipVerify: true, ServerName: relayName}
+	var transport http.RoundTripper
+	var closeTransport func()
+	label, notes := "quicgo-h3", "stock quic-go HTTP/3 client"
+	if tcp {
+		t := &http.Transport{TLSClientConfig: tlsConf, ForceAttemptHTTP2: true}
+		transport, closeTransport = t, t.CloseIdleConnections
+		label, notes = "gohttp-h2", "stock net/http HTTP/2 client"
+	} else {
+		t := &http3.Transport{TLSClientConfig: tlsConf}
+		transport, closeTransport = t, func() { _ = t.Close() }
+	}
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
 	resp, err := client.Get("https://" + b.relay.Addr() + "/")
 	if err != nil {
-		_ = transport.Close()
+		closeTransport()
 		return nil, err
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	_ = transport.Close()
+	closeTransport()
+	if tcp && resp.ProtoMajor != 2 {
+		return nil, fmt.Errorf("stock client spoke %s", resp.Proto)
+	}
 	time.Sleep(3 * delay) // the close passes the relay
-	return b.relay.Trace(trace.Meta{Name: name, Label: "quicgo-h3", Source: trace.SourceInProcess,
-		Notes: "stock quic-go HTTP/3 client, the same page and path, closed (positive control)"}), nil
+	return b.relay.Trace(trace.Meta{Name: name, Label: label, Source: trace.SourceInProcess,
+		Notes: notes + ", the same page and path, closed (positive control)"}), nil
 }
 
 // noProxyEnv is the environment without proxy variables: the page is on loopback, and Chromium would otherwise send

@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"runtime"
@@ -25,12 +27,14 @@ const cellDelay = 30 * time.Millisecond
 
 // TestCoalescingCell is the 握手合并 pair from REAL captures (wg.EnableCoalescing is agile's REL-1a; the fieldlabcw
 // tag builds this until it is on dev). Per carrier (HTTPS/3 against Chromium over HTTP/3, TCP against Chromium over
-// HTTP/2), with each round capturing every arm once in turn so drift cannot follow the label:
-//   - the baseline, Chromium; on HTTP/3 also a stock quic-go client (positive control);
-//   - Solomon with coalescing off and on, at cover off and strong, each after a warm-up connection to the same relay
-//     (the client coalesces only with relays it saw grant cw; the warm-up is a full handshake, cw memory only).
+// HTTP/2), with each round capturing every arm once in an order shuffled per round, so neither drift nor position
+// can follow the label:
+//   - the baseline, Chromium, and a stock Go client (quic-go HTTP/3 or net/http HTTP/2: positive control);
+//   - Solomon with coalescing off and on, at cover off and strong, on first contact with a fresh relay and cold
+//     caches (agile's client coalesces on first contact: coalesceFirstContact).
 //
-// Controls: Chromium's halves and one Solomon arm's halves must read non-separable; quic-go must read separable.
+// Controls: Chromium's halves and one Solomon arm's halves must read non-separable (they are the measured null:
+// what this method reads with no difference, optimism included); the stock client must read separable.
 // 高安全 equals 标准 on the carrier (its differences are DNS and filtering), so these are the 高安全 openings.
 // CUVEN_FIELDLAB=1 runs it; CUVEN_FIELDLAB_N rounds (default 200); CUVEN_FIELDLAB_CARRIER=h3 or tcp for one carrier;
 // CUVEN_FIELDLAB_OUT receives the rows as JSON.
@@ -95,29 +99,42 @@ func coalescingRows(t *testing.T, carrier wg.Carrier, tlsCert tls.Certificate, n
 		{label: prefix + "strong-cw", level: cover.Strong, coalesce: true},
 	}
 	var browser, stock []*trace.Trace
-	version := ""
+	versions := map[string]bool{}
+	stockLabel := "quicgo-h3"
+	if tcp {
+		stockLabel = "gohttp-h2"
+	}
+	rng := rand.New(rand.NewPCG(CellSeed, uint64(carrier)))
 	for i := range n {
-		tr, v, err := browserTrace(fmt.Sprintf("%s/%04d", baseLabel, i), tcp, tlsCert, cellDelay)
-		if err != nil {
-			return nil, fmt.Errorf("%v: %s", err, v)
-		}
-		browser, version = append(browser, tr), v
-		if !tcp {
-			tr, err := quicGoTrace(fmt.Sprintf("quicgo-h3/%04d", i), tlsCert, cellDelay)
-			if err != nil {
-				return nil, err
+		// One capture per class, in a fresh order each round (-1 the browser, -2 the stock client, else an arm).
+		order := []int{-1, -2, 0, 1, 2, 3}
+		rng.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] })
+		for _, k := range order {
+			switch k {
+			case -1:
+				tr, v, err := browserTrace(fmt.Sprintf("%s/%04d", baseLabel, i), tcp, tlsCert, cellDelay)
+				if err != nil {
+					return nil, fmt.Errorf("%v: %s", err, v)
+				}
+				browser, versions[v] = append(browser, tr), true
+			case -2:
+				tr, err := stockTrace(fmt.Sprintf("%s/%04d", stockLabel, i), tcp, tlsCert, cellDelay)
+				if err != nil {
+					return nil, err
+				}
+				stock = append(stock, tr)
+			default:
+				a := arms[k]
+				wg.EnableCoalescing(a.coalesce)
+				tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", a.label, i), a.label, carrier, a.level, cellDelay, false)
+				if err != nil {
+					return nil, err
+				}
+				a.traces, a.at = append(a.traces, tr), append(a.at, at)
 			}
-			stock = append(stock, tr)
-		}
-		for _, a := range arms {
-			wg.EnableCoalescing(a.coalesce)
-			tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", a.label, i), a.label, carrier, a.level, cellDelay, true)
-			if err != nil {
-				return nil, err
-			}
-			a.traces, a.at = append(a.traces, tr), append(a.at, at)
 		}
 	}
+	version := strings.Join(slices.Sorted(maps.Keys(versions)), ", ")
 	median := func(d []time.Duration) time.Duration { d = slices.Clone(d); slices.Sort(d); return d[len(d)/2] }
 	for _, pair := range [][2]*arm{{arms[0], arms[1]}, {arms[2], arms[3]}} {
 		plainAt, cwAt := median(pair[0].at), median(pair[1].at)
@@ -140,10 +157,8 @@ func coalescingRows(t *testing.T, carrier wg.Carrier, tlsCert tls.Certificate, n
 	if err := add(arms[0].traces[:half], relabel(arms[0].traces[half:], arms[0].label+"-b"), "negative control: one Solomon arm's halves"); err != nil {
 		return nil, err
 	}
-	if !tcp {
-		if err := add(stock, browser, "positive control: a stock quic-go HTTP/3 client"); err != nil {
-			return nil, err
-		}
+	if err := add(stock, browser, "positive control: a stock Go client, the same page"); err != nil {
+		return nil, err
 	}
 	for _, a := range arms {
 		if err := add(a.traces, browser, fmt.Sprintf("median initiation at the server %v", median(a.at).Round(time.Millisecond))); err != nil {
@@ -165,11 +180,15 @@ func methodNote(carrier, chromium string) string {
 	if dirty, _ := exec.Command("git", "status", "--porcelain", "--untracked-files=no").Output(); len(dirty) > 0 {
 		commit = append(commit, " + uncommitted changes"...)
 	}
-	return fmt.Sprintf("Solomon %s with agile's REL-1a (wg.EnableCoalescing); 40 KB inner TCP (the Sim's Reno, MSS 1200) after a 300 B request, "+
-		"and a 40 KB page for the browser; QUIC persona off (as shipped); every client closed in its trace; loopback relay "+
-		"in the test process, %v each way, ordered queues, recorded on arrival (mid-path vantage); baseline servers quic-go/net-http "+
-		"with a certificate shaped like the Sim relay's; captures interleaved by round; %d×%d-fold CV, best of 2 models per repeat "+
-		"(optimistic); Chromium %s; commit %s; %s/%s, %d CPUs",
+	return fmt.Sprintf("Solomon %s with agile's REL-1a (wg.EnableCoalescing, first contact, cold caches); 40 KB inner TCP "+
+		"(the Sim's Reno, IW10, MSS 1200, no inner handshake) after a 300 B request, against a 40 KB page in the browser "+
+		"(favicon suppressed; browser and Playwright teardown in its tail); QUIC persona off (as shipped); every Go client "+
+		"closed in its trace (Chromium's close unchecked); loopback relay in the test process (Chromium in its own), "+
+		"%v each way, ordered queues, recorded on arrival (mid-path vantage); the TCP relay terminates each side's "+
+		"connection (records TLS records, no outer path dynamics); baseline servers quic-go/net-http with a certificate "+
+		"shaped like the Sim relay's; one capture per class per round in shuffled order; %d×%d-fold CV, best of 2 models "+
+		"per repeat; the interval is descriptive (bootstrap of out-of-fold scores, enveloped over repeats, shared "+
+		"negatives: not a coverage-checked CI; read rows against the halves controls); Chromium %s; commit %s; %s/%s, %d CPUs",
 		carrier, cellDelay, Repeats, Folds, chromium, strings.TrimSpace(string(commit)), runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 }
 

@@ -51,7 +51,8 @@ func TestCellSeparatesAndControls(t *testing.T) {
 	}
 	for _, r := range []Row{same, apart} {
 		if r.Label != Label || r.NPositive != 30 || r.NNegative != 30 || len(r.Models) != Repeats ||
-			r.Lo > r.MinAUC || r.Hi < r.MaxAUC || r.MinAUC > r.AUC || r.MaxAUC < r.AUC {
+			r.Lo > r.MinAUC || r.Hi < r.MaxAUC || r.MinAUC > r.AUC || r.MaxAUC < r.AUC ||
+			r.SepLo > r.Separability || r.SepHi < r.Separability || r.Separability < 0.5 {
 			t.Errorf("row %+v", r)
 		}
 	}

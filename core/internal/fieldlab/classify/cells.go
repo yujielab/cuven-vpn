@@ -7,8 +7,10 @@
 // Each cell repeats stratified k-fold cross-validation with Repeats fold splits. Its AUC is the mean of the repeats'
 // out-of-fold AUCs; its interval runs from the lowest repeat's bootstrap 2.5 % bound to the highest repeat's 97.5 %
 // bound, so fold-assignment variance widens it (a single split's bootstrap alone is too narrow for DESIGN18 §0's
-// rule that a lead needs non-overlapping intervals). Each repeat takes the better of the two models on its own
-// out-of-fold scores, the adversary's view, which is optimistic by about 0.01–0.02 under the null.
+// rule that a lead needs non-overlapping intervals). It is still descriptive, not a coverage-checked confidence
+// interval: the bootstrap resamples fixed out-of-fold scores (no retraining, no re-capture), and rows that share a
+// baseline are correlated. Each repeat takes the better of the two models on its own out-of-fold scores, the
+// adversary's view, which reads above one half under the null; a cell's halves controls measure by how much.
 package classify
 
 import (
@@ -54,6 +56,8 @@ type Row struct {
 	AUC, Lo, Hi    float64
 	MinAUC, MaxAUC float64
 	Separability   float64
+	// SepLo and SepHi are the interval on the separability scale (Lo and Hi flipped when AUC is below one half).
+	SepLo, SepHi float64
 	// NPositive and NNegative count the traces of each class.
 	NPositive, NNegative int
 	// Method is how the traces were made (workload, path, vantage, versions); Notes what is particular to the row.
@@ -92,7 +96,10 @@ func Cell(positive, negative []*trace.Trace, features, method, notes string) (Ro
 		row.MinAUC, row.MaxAUC = min(row.MinAUC, r.AUC), max(row.MaxAUC, r.AUC)
 	}
 	row.AUC = sum / Repeats
-	row.Separability = max(row.AUC, 1-row.AUC)
+	row.Separability, row.SepLo, row.SepHi = row.AUC, row.Lo, row.Hi
+	if row.AUC < 0.5 {
+		row.Separability, row.SepLo, row.SepHi = 1-row.AUC, 1-row.Hi, 1-row.Lo
+	}
 	return row, nil
 }
 
