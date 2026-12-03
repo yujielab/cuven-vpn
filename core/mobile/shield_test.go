@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -371,13 +372,41 @@ func TestShieldServicesJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	type service struct {
+		ID       uint16 `json:"id"`
+		Name     string `json:"name"`
+		Category string `json:"category"`
+		Verified bool   `json:"verified"`
+	}
+	// A module catalogue in force: the shield started under it lists it for its whole life; TrackerServicesJSON
+	// follows the catalogue in force.
+	module := &trackerdata.Catalog{Services: []trackerdata.Service{
+		{ID: 1, Name: "renamed in the module", Category: trackerdata.Ads, Tier: trackerdata.TierVerified, Suffixes: []string{"ads.module-test.example"}},
+		{ID: 900, Name: "added by the module", Category: trackerdata.Analytics, Tier: trackerdata.TierDocumented, Suffixes: []string{"m.module-test.example"}},
+	}}
+	shield.UseCatalog(module, 7)
+	t.Cleanup(func() { shield.UseCatalog(nil, 0) })
+	moduleShield, err := NewShield(`{"mode":"standard"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer moduleShield.Close()
+	want := `[{"id":1,"name":"renamed in the module","category":"ads","verified":true},{"id":900,"name":"added by the module","category":"analytics","verified":false}]`
+	if got := moduleShield.ServicesJSON(); got != want {
+		t.Fatalf("the module shield lists %s", got)
+	}
+	if got := TrackerServicesJSON(); got != want {
+		t.Fatalf("the catalogue in force lists %s", got)
+	}
+	shield.UseCatalog(nil, 0)
+	if got := moduleShield.ServicesJSON(); got != want {
+		t.Fatalf("after the module was dropped the shield lists %s", got)
+	}
+	if TrackerServicesJSON() == want {
+		t.Fatal("TrackerServicesJSON did not return to the built-in")
+	}
 	for _, list := range []string{s.ServicesJSON(), TrackerServicesJSON()} {
-		var services []struct {
-			ID       uint16 `json:"id"`
-			Name     string `json:"name"`
-			Category string `json:"category"`
-			Verified bool   `json:"verified"`
-		}
+		var services []service
 		if err := json.Unmarshal([]byte(list), &services); err != nil {
 			t.Fatal(err)
 		}
@@ -391,5 +420,30 @@ func TestShieldServicesJSON(t *testing.T) {
 				t.Fatalf("service %+v", sv)
 			}
 		}
+	}
+}
+
+// A control message with the largest 放行 list the shield keeps (shield.MaxAllowed pairs) is applied, not refused
+// whole by the byte cap.
+func TestShieldControlLargeAllowed(t *testing.T) {
+	s, err := NewShield(`{"mode":"standard"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var b strings.Builder
+	b.WriteString(`{"rev":1,"pause":60,"allowed":[`)
+	for i := range shield.MaxAllowed {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"id":%d,"name":"%s"}`, i+1, strings.Repeat("服", 20)) // 60-byte names
+	}
+	b.WriteString(`]}`)
+	if ok, err := s.Control(b.String()); !ok || err != nil {
+		t.Fatalf("a %d-byte control with %d pairs: %v %v", b.Len(), shield.MaxAllowed, ok, err)
+	}
+	if !strings.Contains(s.StatsJSON(), `"state":"paused"`) {
+		t.Fatal("the pause in a large control was lost")
 	}
 }
