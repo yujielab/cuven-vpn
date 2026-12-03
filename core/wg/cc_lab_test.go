@@ -317,10 +317,8 @@ func ccFairness(t *testing.T, c ccController, up bool, measure time.Duration) (j
 	t.Setenv("CUVEN_PERF_INNER_CC", "cubic")
 	cfg := ccSymmetric(40*time.Millisecond, 20_000_000, 0)
 	upLink, downLink := emulate.NewLink(cfg, 3), emulate.NewLink(cfg, 4)
+	// The contender is always bare WireGuard carrying CUBIC; for c "bare" that is the reference pair.
 	contender := ccController{name: "bare"}
-	if c.name == "bare" {
-		contender = ccController{name: "newreno"}
-	}
 	links := [2]*perfLink{
 		perfConnect(t, perfStart(t, ccPath(c, upLink, downLink, nil))),
 		perfConnect(t, perfStart(t, ccPath(contender, upLink, downLink, nil))),
@@ -410,9 +408,14 @@ func (t *ccTable) markdown() string {
 		}
 		return fmt.Sprintf("%.1f", v)
 	}
+	listed := map[string]bool{}
 	for _, r := range t.rows {
 		if r.pending != "" {
-			fmt.Fprintf(&b, "| %s | %s | %s | pending | | | | %s |\n", r.controller, r.dir, r.cell, r.pending)
+			// One row per controller and direction: every cell waits on the same code.
+			if key := r.controller + "/" + r.dir; !listed[key] {
+				listed[key] = true
+				fmt.Fprintf(&b, "| %s | %s | every cell | pending | | | | %s |\n", r.controller, r.dir, r.pending)
+			}
 			continue
 		}
 		jain, foci := "", ""
