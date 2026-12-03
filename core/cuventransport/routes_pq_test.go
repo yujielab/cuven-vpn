@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
@@ -81,5 +82,39 @@ func TestPQRoutes(t *testing.T) {
 		if code := send(path, true, revert); code != want {
 			t.Fatalf("%v: HTTP %d, want %d", err, code, want)
 		}
+	}
+}
+
+// TestPQRoutesLimit: each relay key has its own allowance, refilled over time, within a global one.
+func TestPQRoutesLimit(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	p := &PQRoutes{now: func() time.Time { return now }, keys: map[uint64]*tokenBucket{}}
+	a, b := &keyEntry{id: 1}, &keyEntry{id: 2}
+	for i := range int(pqKeyLimit.burst) {
+		if !p.allow(a) {
+			t.Fatalf("request %d within the burst refused", i)
+		}
+	}
+	if p.allow(a) {
+		t.Fatal("request past the key's burst allowed")
+	}
+	if !p.allow(b) {
+		t.Fatal("another key shares the first key's allowance")
+	}
+	now = now.Add(10 * time.Second)
+	if !p.allow(a) {
+		t.Fatal("no token after refill")
+	}
+	// The global bucket bounds all keys together.
+	for id := uint64(3); ; id++ {
+		if !p.allow(&keyEntry{id: id}) {
+			break
+		}
+		if id > 1000 {
+			t.Fatal("no global bound")
+		}
+	}
+	if len(p.keys) > pqLimiterKeys {
+		t.Fatalf("%d buckets kept", len(p.keys))
 	}
 }

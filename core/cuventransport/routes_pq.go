@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
@@ -32,12 +33,28 @@ func PQPathForKey(key []byte) string {
 // pqHelperTimeout bounds one helper exchange; the hold of the connection lasts as long.
 const pqHelperTimeout = 10 * time.Second
 
+// The relay's own bound on rotation requests, before any reaches the root helper (which bounds each device in
+// its event log): per relay key, and all keys together. A key that is shared by several devices shares its
+// allowance; the helper's per-device bound is the tighter one for a single device.
+var (
+	pqKeyLimit    = sourceLimit{rate: 12.0 / 60, burst: 12}
+	pqGlobalLimit = sourceLimit{rate: 2, burst: 30}
+)
+
+// pqLimiterKeys bounds the per-key table: past it, buckets that have refilled are dropped.
+const pqLimiterKeys = 2 * MaxHTTPS3RelayKeys
+
 // PQRoutes serves the rotation route of every key of ring through helper, and offers every other request to
 // next (nil: none, the decoy answers).
 type PQRoutes struct {
 	ring   *KeyRing
 	helper pqpsk.Helper
 	next   RouteHandler
+	now    func() time.Time
+
+	mu     sync.Mutex
+	keys   map[uint64]*tokenBucket // By keyEntry.id.
+	global tokenBucket
 }
 
 // NewPQRoutes returns the routes, or next itself when helper is nil.
@@ -45,7 +62,32 @@ func NewPQRoutes(ring *KeyRing, helper pqpsk.Helper, next RouteHandler) RouteHan
 	if ring == nil || helper == nil {
 		return next
 	}
-	return &PQRoutes{ring: ring, helper: helper, next: next}
+	return &PQRoutes{ring: ring, helper: helper, next: next, now: time.Now, keys: map[uint64]*tokenBucket{}}
+}
+
+// allow takes a token for one request with the key of entry, if both its key's and the global bucket hold one.
+func (p *PQRoutes) allow(entry *keyEntry) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	b := p.keys[entry.id]
+	if b == nil {
+		if len(p.keys) >= pqLimiterKeys {
+			for id, old := range p.keys {
+				if old.fill(now, pqKeyLimit) >= pqKeyLimit.burst {
+					delete(p.keys, id)
+				}
+			}
+		}
+		b = &tokenBucket{}
+		p.keys[entry.id] = b
+	}
+	if b.fill(now, pqKeyLimit) < 1 || p.global.fill(now, pqGlobalLimit) < 1 {
+		return false
+	}
+	b.tokens--
+	p.global.tokens--
+	return true
 }
 
 // ServeRoute implements RouteHandler.
@@ -54,6 +96,10 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 	if entry == nil || r.Method != http.MethodPost || r.TLS == nil || r.URL.RawQuery != "" ||
 		!speedAuthorized(entry, r) {
 		return p.next != nil && p.next.ServeRoute(w, r)
+	}
+	if !p.allow(entry) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return true
 	}
 	release, ok := HoldConnection(r, pqHelperTimeout)
 	if !ok {
