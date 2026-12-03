@@ -29,6 +29,11 @@ type controllerSender struct {
 
 	fallback icc.SendAlgorithm // NewReno, once c failed
 	qlogger  qlogwriter.Recorder
+	// installing: a failure now refuses the install (startFresh) and is no fallback.
+	installing bool
+	// noBudgetAt: the last pacing check of a self-pacing controller found no budget at this time; any event since
+	// clears it.
+	noBudgetAt monotime.Time
 }
 
 // windowExcludesBypass reports whether the window in effect leaves patch 15's bypass out: the controller's choice,
@@ -40,13 +45,15 @@ var _ icc.SendAlgorithmEx = &controllerSender{}
 // minRateInterval: a controller must pace at least one maximum-size packet per this interval.
 const minRateInterval = 64 * time.Second
 
+// minPacingWait is the least a self-pacing controller without budget makes the connection wait (quic-go's
+// minPacingDelay).
+const minPacingWait = time.Millisecond
+
 func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, connStats *utils.ConnectionStats,
 	maxDatagramSize protocol.ByteCount) *controllerSender {
+	// Type assertions only: every method of c runs inside call (ExcludesBypass in startFresh).
 	s := &controllerSender{c: c, rttStats: rttStats, connStats: connStats, maxDatagramSize: maxDatagramSize}
 	s.selfPaced, _ = c.(congestion.SelfPacing)
-	if b, ok := c.(congestion.BypassExcluding); ok {
-		s.excludesBypass = b.ExcludesBypass()
-	}
 	if s.selfPaced == nil {
 		s.pacer = icc.NewRatePacer(maxDatagramSize)
 	}
@@ -55,6 +62,7 @@ func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, conn
 
 // start (re)starts the controller: on installation and after a path migration.
 func (s *controllerSender) start(now monotime.Time, bytesInFlight protocol.ByteCount) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, s.qlogger)
 		return
@@ -63,6 +71,11 @@ func (s *controllerSender) start(now monotime.Time, bytesInFlight protocol.ByteC
 		s.pacer = icc.NewRatePacer(s.maxDatagramSize)
 	}
 	s.call(func() {
+		if s.installing { // read once, guarded like every call of c
+			if b, ok := s.c.(congestion.BypassExcluding); ok {
+				s.excludesBypass = b.ExcludesBypass()
+			}
+		}
 		s.c.Start(congestion.State{
 			Now: now.ToTime(), RTT: s.rttStats, BytesInFlight: int(bytesInFlight), MaxDatagramSize: int(s.maxDatagramSize),
 		})
@@ -91,7 +104,9 @@ func (s *controllerSender) call(f func()) {
 	}()
 	if !ok {
 		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, s.qlogger)
-		s.connStats.CCFallbacks.Add(1)
+		if !s.installing {
+			s.connStats.CCFallbacks.Add(1)
+		}
 	}
 }
 
@@ -102,13 +117,10 @@ var ErrControllerStart = errors.New("congestion controller failed to start")
 // startFresh starts a controller that is not installed yet and reports whether it started cleanly, without
 // falling back or counting a fallback.
 func (s *controllerSender) startFresh(now monotime.Time, bytesInFlight protocol.ByteCount) bool {
-	fallbacks := s.connStats.CCFallbacks.Load()
+	s.installing = true
+	defer func() { s.installing = false }()
 	s.start(now, bytesInFlight)
-	if s.fallback != nil {
-		s.connStats.CCFallbacks.Store(fallbacks) // a refused install is no fallback
-		return false
-	}
-	return true
+	return s.fallback == nil
 }
 
 // failed reports whether the controller was replaced by NewReno.
@@ -122,6 +134,12 @@ func (s *controllerSender) TimeUntilSend() monotime.Time {
 	s.call(func() {
 		if s.selfPaced != nil {
 			t = monotime.FromTime(s.selfPaced.TimeUntilSend())
+			// A self-pacing controller that just found no budget yet names a deadline that has passed (or none)
+			// would make the run loop spin (SendPacingLimited, then sending at once): minPacingWait later
+			// instead, as quic-go's pacer waits.
+			if !s.noBudgetAt.IsZero() && !t.After(s.noBudgetAt) {
+				t = s.noBudgetAt.Add(minPacingWait)
+			}
 		} else {
 			t = s.pacer.TimeUntilSend(s.c.PacingRate())
 		}
@@ -140,6 +158,10 @@ func (s *controllerSender) HasPacingBudget(now monotime.Time) bool {
 	s.call(func() {
 		if s.selfPaced != nil {
 			ok = s.selfPaced.HasPacingBudget(now.ToTime())
+			s.noBudgetAt = 0
+			if !ok {
+				s.noBudgetAt = now
+			}
 		} else {
 			ok = s.pacer.Budget(now, s.c.PacingRate()) >= s.maxDatagramSize
 		}
@@ -155,6 +177,7 @@ func (s *controllerSender) OnPacketSent(t monotime.Time, pn protocol.PacketNumbe
 }
 
 func (s *controllerSender) OnPacketSentInFlight(t monotime.Time, prior protocol.ByteCount, pn protocol.PacketNumber, size protocol.ByteCount, ackEliciting bool) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		s.fallback.OnPacketSent(t, pn, size, ackEliciting)
 		return
@@ -194,6 +217,7 @@ func (s *controllerSender) GetCongestionWindow() protocol.ByteCount {
 }
 
 func (s *controllerSender) MaybeExitSlowStart() {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		s.fallback.MaybeExitSlowStart()
 		return
@@ -202,6 +226,7 @@ func (s *controllerSender) MaybeExitSlowStart() {
 }
 
 func (s *controllerSender) OnPacketAcked(pn protocol.PacketNumber, priorInFlight protocol.ByteCount) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		s.fallback.OnPacketAcked(pn, priorInFlight)
 		return
@@ -215,6 +240,7 @@ func (s *controllerSender) OnCongestionEvent(pn protocol.PacketNumber) { s.conge
 func (s *controllerSender) onECNCongestion(pn protocol.PacketNumber) { s.congestionEvent(pn, true) }
 
 func (s *controllerSender) congestionEvent(pn protocol.PacketNumber, ecn bool) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		s.fallback.OnCongestionEvent(pn)
 		return
@@ -223,6 +249,7 @@ func (s *controllerSender) congestionEvent(pn protocol.PacketNumber, ecn bool) {
 }
 
 func (s *controllerSender) OnCongestionEventEx(prior protocol.ByteCount, t monotime.Time, acked []icc.AckedPacketInfo, lost []icc.LostPacketInfo) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		return
 	}
@@ -243,6 +270,7 @@ func (s *controllerSender) OnCongestionEventEx(prior protocol.ByteCount, t monot
 }
 
 func (s *controllerSender) OnSpuriousLoss(pn protocol.PacketNumber) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	if s.fallback != nil {
 		s.fallback.OnSpuriousLoss(pn)
 		return
@@ -251,10 +279,12 @@ func (s *controllerSender) OnSpuriousLoss(pn protocol.PacketNumber) {
 }
 
 func (s *controllerSender) onPTO(now monotime.Time) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	s.call(func() { s.c.OnPTO(now.ToTime()) })
 }
 
 func (s *controllerSender) SetMaxDatagramSize(size protocol.ByteCount) {
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
 	s.maxDatagramSize = size
 	if s.fallback != nil {
 		s.fallback.SetMaxDatagramSize(size)

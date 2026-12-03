@@ -238,3 +238,55 @@ func TestSetCongestionControlAllOrNothing(t *testing.T) {
 		t.Fatal("the next controller does not send")
 	}
 }
+
+type bypassPanics struct{ countingController }
+
+func (*bypassPanics) ExcludesBypass() bool { panic("excludes") }
+
+// R5's probe 1: a controller whose optional ExcludesBypass panics never
+// crashes the process: the install is refused and the connection carries on.
+func TestSetCongestionControlOptionalPanic(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn := dialPatch19(t, server)
+	if err := conn.SetCongestionControl(&bypassPanics{}); !errors.Is(err, quic.ErrCongestionControlStart) {
+		t.Fatal(err)
+	}
+	exchange(t, conn, 64<<10, 0, 0)
+}
+
+// stuckPacer is a self-pacing controller that never has budget and always
+// names "now" as its deadline.
+type stuckPacer struct {
+	countingController
+	checks atomic.Int64
+}
+
+func (*stuckPacer) TimeUntilSend() time.Time { return time.Time{} }
+func (p *stuckPacer) HasPacingBudget(time.Time) bool {
+	p.checks.Add(1)
+	return false
+}
+
+// R5's probe 2: such a controller makes the connection wait at least 1 ms
+// between tries instead of spinning (894,210 checks a second before).
+func TestSetCongestionControlSelfPacingNoSpin(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn := dialPatch19(t, server)
+	p := &stuckPacer{}
+	if err := conn.SetCongestionControl(p); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := conn.OpenStreamSync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go stream.Write(make([]byte, 64<<10)) // data waits on the pacer
+	time.Sleep(100 * time.Millisecond)
+	before := p.checks.Load()
+	time.Sleep(time.Second)
+	checks := p.checks.Load() - before
+	t.Logf("%d pacing checks in a second", checks)
+	if checks > 20000 {
+		t.Fatalf("%d pacing checks in a second: the run loop spins", checks)
+	}
+}

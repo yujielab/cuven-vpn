@@ -60,6 +60,11 @@ func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
 	}
 	s.cc.mu.Lock()
 	defer s.cc.mu.Unlock()
+	return s.requestLocked(cc)
+}
+
+// requestLocked records cc as asked for (reported even when refused) and applies it.
+func (s *https3Carrier) requestLocked(cc TunnelCC) error {
 	s.cc.requested = cc
 	s.cc.unavailable = cc == TunnelCCBBR3 && newBBR3 == nil
 	err := s.applyLocked(cc)
@@ -105,13 +110,15 @@ func (s *https3Carrier) applyAtConnect(cc TunnelCC) {
 				return
 			case <-tick.C:
 			}
+			// Under one lock: a SetUplinkCC call that took over in between is never undone.
 			s.cc.mu.Lock()
-			stale := s.cc.requested != cc // a SetUplinkCC call took over
-			s.cc.mu.Unlock()
-			if stale {
+			if s.cc.requested != cc {
+				s.cc.mu.Unlock()
 				return
 			}
-			if err := s.applyUplinkCC(cc); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+			err := s.requestLocked(cc)
+			s.cc.mu.Unlock()
+			if !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
 				return
 			}
 		}

@@ -16,7 +16,7 @@ func NewRatePacer(maxDatagramSize protocol.ByteCount) *RatePacer {
 }
 
 // rateOf converts a rate in bytes per second, clamped to [1, the largest the bandwidth type holds] (the ack
-// handler's guard already refuses rates below one packet per second).
+// handler's guard already refuses rates below one packet per 64 s).
 func rateOf(bytesPerSec float64) bandwidth {
 	const maxBytes = float64(math.MaxUint64 / uint64(bytesPerSecond) / 2)
 	return bandwidth(min(max(bytesPerSec, 1), maxBytes)) * bytesPerSecond

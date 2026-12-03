@@ -46,7 +46,8 @@ type RTT interface {
 }
 
 // State is what a Controller takes over when it starts: on installation, and again after a path migration (when
-// it must forget the old path).
+// it must forget the old path). RTT is the connection's live statistics: read it only from the Controller's own
+// methods, which run on the connection's run loop, never from another goroutine.
 type State struct {
 	Now             time.Time
 	RTT             RTT

@@ -466,3 +466,53 @@ func TestControllerRateClamp(t *testing.T) {
 		}
 	}
 }
+
+type bypassPanics struct{ qcc.Controller }
+
+func (bypassPanics) ExcludesBypass() bool { panic("excludes") }
+
+// R5's probe: a panic in an optional method (ExcludesBypass) is guarded like
+// every other call: the install is refused, nothing crashes.
+func TestControllerOptionalMethodPanics(t *testing.T) {
+	r := newCCRun(false)
+	t0 := monotime.Now()
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	before := r.h.congestion
+	if err := r.h.SetCongestionControl(bypassPanics{qcc.NewReno()}, t0); !errors.Is(err, ErrControllerStart) {
+		t.Fatal(err)
+	}
+	if r.h.congestion != before || r.h.connStats.CCFallbacks.Load() != 0 {
+		t.Fatal("a refused install changed the sender or counted a fallback")
+	}
+}
+
+// R3: a refused install never counts a fallback, not even for an instant (a
+// concurrent ConnectionStats reader, such as wg's UplinkCC, saw a phantom).
+func TestControllerRefusedInstallNeverCounts(t *testing.T) {
+	r := newCCRun(false)
+	t0 := monotime.Now()
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	done := make(chan struct{})
+	seen := make(chan uint64, 1)
+	go func() {
+		var maxSeen uint64
+		for {
+			select {
+			case <-done:
+				seen <- maxSeen
+				return
+			default:
+				maxSeen = max(maxSeen, r.h.connStats.CCFallbacks.Load())
+			}
+		}
+	}()
+	for range 2000 {
+		_ = r.h.SetCongestionControl(panicStart{qcc.NewReno()}, t0)
+	}
+	close(done)
+	if n := <-seen; n != 0 {
+		t.Fatalf("a reader saw %d fallbacks during refused installs", n)
+	}
+}
