@@ -48,3 +48,30 @@ func TestRelaySessionsKeepTheFloor(t *testing.T) {
 		}
 	}
 }
+
+// TestShapeExtension: through the relay flag registry, -shape with -https3
+// offers shp and installs the shaper; without -https3 it is refused; off,
+// nothing is offered or installed.
+func TestShapeExtension(t *testing.T) {
+	defer cuventransport.SetRelayShaper(nil, 0)
+	parse := func(args ...string) relayExtensionSet {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		set := registerExtensionFlags(fs)
+		if err := fs.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	n, err := parse().apply(true)
+	if err != nil || n.Offer.Has(cuventransport.NegShp) || cuventransport.RelayShapeAvailable() {
+		t.Fatalf("off: offer %v, shaper %v, %v", n.Offer, cuventransport.RelayShapeAvailable(), err)
+	}
+	n, err = parse("-shape").apply(true)
+	if err != nil || !n.Offer.Has(cuventransport.NegShp) || !cuventransport.RelayShapeAvailable() {
+		t.Fatalf("on: offer %v, shaper %v, %v", n.Offer, cuventransport.RelayShapeAvailable(), err)
+	}
+	if _, err := parse("-shape").apply(false); err == nil {
+		t.Fatal("-shape without -https3 accepted")
+	}
+}
