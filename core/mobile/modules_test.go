@@ -58,7 +58,7 @@ func newTestIndex(t *testing.T) *testIndex {
 
 func (x *testIndex) add(t *testing.T, id, title, kind string, version int64, files map[string][]byte) []byte {
 	t.Helper()
-	p, err := modules.NewPackage(modules.Manifest{ID: id, Version: version, Title: title, Kind: kind, Notes: "测试", Bounds: modules.BoundsVersion}, files, nil)
+	p, err := modules.NewPackage(modules.Manifest{ID: id, Version: version, Title: title, Kind: kind, Notes: "测试", Bounds: 1}, files, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +251,19 @@ func TestModulesFlow(t *testing.T) {
 	}
 	if inUse, _ := shaping.ModelInUse(); !reflect.DeepEqual(inUse, builtin) {
 		t.Fatal("the imported shaper is not in use")
+	}
+	// The extension's seq floor: the blob's head has seq 1, so floor 1 keeps it and floor 2 refuses it whole.
+	if floor, err := ModulesImportWithFloor(blob, -5); err != nil || floor != 1 {
+		t.Fatalf("import with floor: %d, %v", floor, err)
+	}
+	if floor, err := ModulesImportWithFloor(blob, 2); err == nil || floor != 2 || wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
+		t.Fatalf("an older blob than the floor: %d, %v", floor, err)
+	}
+	if list := decode[[]map[string]any](t, ModulesList()); list[3]["status"] != "fallback" || list[3]["reason"] != "rollback" {
+		t.Fatalf("after a refused blob %v", list[3])
+	}
+	if err := ModulesImport(blob); err != nil {
+		t.Fatal(err)
 	}
 	// A damaged blob drops back to built-in (core/modules tests a single changed package).
 	if err := ModulesImport(blob[:len(blob)/2]); err == nil {
