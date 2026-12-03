@@ -19,6 +19,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/shield"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
@@ -458,6 +459,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
+	applyShaperCost(sizePolicy, currentHint())
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -505,6 +507,26 @@ func parseCertificatePin(pin string) ([]byte, error) {
 		return nil, errInvalidPin
 	}
 	return digest, nil
+}
+
+// shaperCost is implemented by *shaping.Provable: Low Data Mode makes it
+// exactly default padding, an expensive path halves its padding budget
+// (DESIGN12 U1, ROADMAP16 §1.7 #33).
+type shaperCost interface {
+	SetLowDataMode(on bool)
+	SetExpensivePath(on bool)
+}
+
+// applyShaperCost sets a shaper's cost switches from a path hint. A hint of
+// an unavailable or unknown path changes nothing (both start off): the next
+// path's report sets them.
+func applyShaperCost(policy any, hint netpath.Hint) {
+	cost, ok := policy.(shaperCost)
+	if !ok || !hint.Available {
+		return
+	}
+	cost.SetLowDataMode(hint.Constrained())
+	cost.SetExpensivePath(hint.Expensive())
 }
 
 // selectSizePolicy maps StartWireGuard's shaping mode to a size policy. A nil

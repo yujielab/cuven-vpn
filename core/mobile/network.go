@@ -128,6 +128,9 @@ func (e *Engine) NetworkChanged(available bool, interfaceName string, interfaceI
 	quiet()
 	hint := recordHint(available, interfaceName, interfaceIndex, interfaceType, flags)
 	live := e.current()
+	if live != nil && live.shaper != nil {
+		applyShaperCost(live.shaper, hint)
+	}
 	if live == nil || !live.running() {
 		return false
 	}

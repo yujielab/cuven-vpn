@@ -21,6 +21,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -771,5 +772,101 @@ func TestMemoryLimitIsSetOnce(t *testing.T) {
 	}
 	if limit := debug.SetMemoryLimit(-1); limit != 64<<20 {
 		t.Fatalf("memory limit is %d after a later start, want it unchanged", limit)
+	}
+}
+
+// costShaper records the cost switches the engine sets.
+type costShaper struct {
+	sync.Mutex
+	lowData, expensive []bool
+}
+
+func (c *costShaper) TargetSize(_ cuventransport.Direction, _ cuventransport.Kind, minWire, _ int) int {
+	return minWire
+}
+func (c *costShaper) SetLowDataMode(on bool) { c.Lock(); c.lowData = append(c.lowData, on); c.Unlock() }
+func (c *costShaper) SetExpensivePath(on bool) {
+	c.Lock()
+	c.expensive = append(c.expensive, on)
+	c.Unlock()
+}
+func (c *costShaper) Stats() shaping.ProvableStats { return shaping.ProvableStats{} }
+
+func (c *costShaper) last() (lowData, expensive bool) {
+	c.Lock()
+	defer c.Unlock()
+	return c.lowData[len(c.lowData)-1], c.expensive[len(c.expensive)-1]
+}
+
+// The shaper's cost switches follow the path: at start from the last report, then from each NetworkChanged.
+func TestShaperFollowsPathCost(t *testing.T) {
+	resetHint(t)
+	shaper := &costShaper{}
+	restore := newShaperPolicy
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) { return shaper, nil }
+	t.Cleanup(func() { newShaperPolicy = restore })
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return &recordingTunnel{}, nil })
+
+	NewEngine().NetworkChanged(true, "pdp_ip0", 3, int64(netpath.InterfaceCellular), netpath.FlagExpensive|netpath.FlagIPv4)
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if low, expensive := shaper.last(); low || !expensive {
+		t.Fatalf("at start: low data %v, expensive %v", low, expensive)
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
+	if low, expensive := shaper.last(); !low || expensive {
+		t.Fatalf("after Low Data Mode: low data %v, expensive %v", low, expensive)
+	}
+	// A lost path keeps the switches until the next one is reported.
+	engine.NetworkChanged(false, "", 0, 0, 0)
+	if low, expensive := shaper.last(); !low || expensive {
+		t.Fatalf("after losing the path: low data %v, expensive %v", low, expensive)
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
+	if low, expensive := shaper.last(); low || expensive {
+		t.Fatalf("on an unmetered path: low data %v, expensive %v", low, expensive)
+	}
+}
+
+// In Low Data Mode the real shaper sends exactly the default draw: nothing is lengthened, and the meter finds the
+// padding sent equal to the default padding.
+func TestShaperLowDataModeIsDefaultPadding(t *testing.T) {
+	resetHint(t)
+	var sink wg.Config
+	hookWireGuard(t, func(_ context.Context, cfg wg.Config, _ int) (packetTunnel, error) {
+		sink = cfg
+		return &recordingTunnel{}, nil
+	})
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	shaper := sink.SizePolicy.(*shaping.Provable)
+	send := func(n int) {
+		for i := range n {
+			shaper.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 60+i%1300, cuventransport.MaxDatagramSize)
+		}
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
+	send(20000)
+	stats := engine.Stats()
+	if stats.ChannelLengthened != 0 || stats.LengthEnvelopes != 20000 || stats.LengthPadding != stats.LengthDefaultPadding {
+		t.Fatalf("Low Data Mode: %+v", stats)
+	}
+	// Off again, the channel lengthens; on again, it stops growing.
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
+	send(20000)
+	lengthened := engine.Stats().ChannelLengthened
+	if lengthened == 0 {
+		t.Fatal("the channel lengthened nothing off Low Data Mode")
+	}
+	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
+	send(20000)
+	if got := engine.Stats().ChannelLengthened; got != lengthened {
+		t.Fatalf("lengthened %d after Low Data Mode returned, was %d", got, lengthened)
 	}
 }
