@@ -5,6 +5,7 @@ package speed
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -54,10 +55,11 @@ func self() string {
 	return p
 }
 
-// StartOrigin runs the origin in the server namespace and waits until it listens.
-func StartOrigin(b *Bridge) (stop func(), err error) {
+// StartOrigin runs the origin in the server namespace, sending with sender (reno, cubic, bbr; empty: the
+// namespace default), and waits until it listens.
+func StartOrigin(b *Bridge, sender string) (stop func(), err error) {
 	cmd := b.Command(b.ServerNS, self())
-	cmd.Env = append(os.Environ(), roleEnv+"=origin")
+	cmd.Env = append(os.Environ(), roleEnv+"=origin", "FIELDLAB_SPEED_SENDER="+sender)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -92,7 +94,9 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	cmd := b.Command(b.ClientNS, self())
+	ctx, cancel := context.WithTimeout(context.Background(), job.Deadline+30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ip", "netns", "exec", b.ClientNS, self())
 	cmd.Env = append(os.Environ(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -110,19 +114,23 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	return r, nil
 }
 
-// Summary is n measurements of one cell.
+// Summary is n measurements of one cell. Failed runs are censored, not dropped: in the quantiles they count as
+// never finishing (+Inf for times, 0 for rates), so a row that sometimes fails cannot look better for it. The mean
+// and its 95 % interval are over the completed runs only, and a cell with any failure supports no lead claim.
 type Summary struct {
-	N            int
+	N            int // completed runs
 	Failed       int
-	Mean, Lo, Hi float64 // mean and its 95 % interval (Student's t)
+	Mean, Lo, Hi float64 // mean of completed runs and its 95 % interval (Student's t); NaN interval when N < 2
 	P50, P95     float64
 	Min, Max     float64
 	Unit         string
+	// HigherIsBetter says which way a failure is censored.
+	HigherIsBetter bool
 }
 
-// Summarize is the summary of values; failed counts the runs that produced none.
-func Summarize(values []float64, failed int, unit string) Summary {
-	s := Summary{N: len(values), Failed: failed, Unit: unit}
+// Summarize is the summary of values; failed counts the runs that produced none. higherIsBetter is true for rates.
+func Summarize(values []float64, failed int, unit string, higherIsBetter bool) Summary {
+	s := Summary{N: len(values), Failed: failed, Unit: unit, HigherIsBetter: higherIsBetter}
 	if len(values) == 0 {
 		return s
 	}
@@ -134,7 +142,16 @@ func Summarize(values []float64, failed int, unit string) Summary {
 	}
 	s.Mean = sum / float64(len(v))
 	s.Min, s.Max = v[0], v[len(v)-1]
-	s.P50, s.P95 = quantile(v, 0.5), quantile(v, 0.95)
+	censored := slices.Clone(v)
+	for range failed {
+		if higherIsBetter {
+			censored = append(censored, 0)
+		} else {
+			censored = append(censored, math.Inf(1))
+		}
+	}
+	slices.Sort(censored)
+	s.P50, s.P95 = quantile(censored, 0.5), quantile(censored, 0.95)
 	if len(v) > 1 {
 		var ss float64
 		for _, x := range v {
@@ -143,7 +160,7 @@ func Summarize(values []float64, failed int, unit string) Summary {
 		half := tCrit95(len(v)-1) * math.Sqrt(ss/float64(len(v)-1)) / math.Sqrt(float64(len(v)))
 		s.Lo, s.Hi = s.Mean-half, s.Mean+half
 	} else {
-		s.Lo, s.Hi = s.Mean, s.Mean
+		s.Lo, s.Hi = math.NaN(), math.NaN()
 	}
 	return s
 }
@@ -154,6 +171,12 @@ func quantile(v []float64, q float64) float64 {
 	i := int(pos)
 	if i+1 >= len(v) {
 		return v[len(v)-1]
+	}
+	if math.IsInf(v[i+1], 1) {
+		if pos == float64(i) {
+			return v[i]
+		}
+		return math.Inf(1)
 	}
 	return v[i] + (pos-float64(i))*(v[i+1]-v[i])
 }
@@ -174,10 +197,18 @@ func (s Summary) Fmt(scale float64, digits int) string {
 	if s.N == 0 {
 		return fmt.Sprintf("failed (%d)", s.Failed)
 	}
-	f := func(x float64) string { return fmt.Sprintf("%.*f", digits, x*scale) }
+	f := func(x float64) string {
+		switch {
+		case math.IsInf(x, 1):
+			return "∞"
+		case math.IsNaN(x):
+			return "—"
+		}
+		return fmt.Sprintf("%.*f", digits, x*scale)
+	}
 	failed := ""
 	if s.Failed > 0 {
-		failed = fmt.Sprintf(", %d failed", s.Failed)
+		failed = fmt.Sprintf(", **%d failed: no lead claim**", s.Failed)
 	}
 	return fmt.Sprintf("%s / %s (%s [%s, %s], n=%d%s)", f(s.P50), f(s.P95), f(s.Mean), f(s.Lo), f(s.Hi), s.N, failed)
 }
