@@ -8,15 +8,21 @@ the streaming calls in `core/mobile/modules.go`).
 ### What changed in Go (already compatible with today's Swift)
 
 - `ModulesExportForExtension` (`MobilemodulesExportForExtension` in the app) now returns a **CVMX2 container**
-  (binary, DEFLATE, packages as raw bytes; as deltas once a module registers a delta base, see H-KTX-2). A module
-  above its extension cap is left out of the export (the extension uses its built-in), never the whole export. `ModulesImport` accepts both CVMX2 and the old v1 JSON. So
+  (binary, DEFLATE, packages as raw bytes; as deltas once a module registers a delta base, see H-KTX-2), carrying
+  the app's last accepted index signed (the head, N8a) like the v1 blob. A package above its module's cap never
+  parses (`Package.check`), so it is never activated or exported. `ModulesImport`/`ModulesImportWithFloor` accept
+  both CVMX2 and the old v1 JSON, and both go through decide's `AdmitWithFloor` (same checks, same floor). So
   today's single-item writer (`ModuleKeychainItem`, account `active`) keeps working unchanged until ModuleTransfer
   lands; it simply writes the smaller container.
 - New in the app binding (`mobilemodules`): `MobilemodulesTransferManifest(container, gen) -> String` (JSON).
 - New in the extension binding (`mobile`, CuvenCore):
   - `MobileModulesImportBegin(manifest: Data) throws`
   - `MobileModulesImportChunk(chunk: Data) throws`
-  - `MobileModulesImportCommit() throws` — imports, then `debug.FreeOSMemory()`.
+  - `MobileModulesImportCommit(floor: Int64) throws -> Int64` — imports as `MobileModulesImportWithFloor` does
+    (decide's handoff calls it `ModulesImportCommitWithFloor`; there is one call, this one), then
+    `debug.FreeOSMemory()`. `floor` is the value the last import returned (0 the first time), kept in the
+    extension's own storage, never in the keychain items; store the returned value. A transfer that did not
+    complete returns `floor` unchanged.
   - `MobileModulesImportUnavailable(reason: String)` — `"locked"` (status builtin, reason locked) or `"transfer"`
     (status fallback, reason transfer, notice 「模块数据未能完整传到隧道扩展，已改用内置 vN」).
 
@@ -47,10 +53,10 @@ A crash at any point leaves `head` naming a complete slot (the old one until ste
 ### Reader (extension start, before the engine; `importModules` in `PacketTunnelProvider.swift`)
 
 1. Attributes-only query first; `errSecInteractionNotAllowed` (before first unlock) → `MobileModulesImportUnavailable("locked")`.
-2. Read `head`; none → v1: read `active`, `MobileModulesImport(blob)` as today.
+2. Read `head`; none → v1: read `active`, `floor = MobileModulesImportWithFloor(blob, floor)` (decide's N8a).
 3. Read the slot's manifest → `MobileModulesImportBegin(manifest)` (checks size ≤ 2 MiB before any allocation).
 4. For each chunk, one `SecItemCopyMatching` per chunk → `MobileModulesImportChunk(chunk)`; drop the `Data` at once.
-5. `MobileModulesImportCommit()`.
+5. `floor = MobileModulesImportCommit(floor)`; save `floor` (also after an error: it never decreases).
 6. Any failure in 3–5: retry from step 2, at most 3 times (the writer may have flipped head meanwhile); then
    `MobileModulesImportUnavailable("transfer")`.
 
