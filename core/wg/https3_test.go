@@ -464,3 +464,55 @@ func TestHTTPS3EarlyProbeNoAnswerIsNotRejection(t *testing.T) {
 		}
 	}
 }
+
+// recordingDatagramStream records which send method each datagram used.
+type recordingDatagramStream struct {
+	normal, bypass int
+	limit          int // refuse datagrams larger than this (0: none)
+}
+
+func (r *recordingDatagramStream) SendDatagram(b []byte) error {
+	if r.limit > 0 && len(b) > r.limit {
+		return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(r.limit)}
+	}
+	r.normal++
+	return nil
+}
+
+func (r *recordingDatagramStream) SendDatagramBypass(b []byte) error {
+	if r.limit > 0 && len(b) > r.limit {
+		return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(r.limit)}
+	}
+	r.bypass++
+	return nil
+}
+
+func (r *recordingDatagramStream) TryWriteAll([]byte) error { return nil }
+
+// D15-I14 on the carrier: the bypass writer uses quic-go patch 15's
+// SendDatagramBypass with the same learned limit; the carrier uses it only
+// with the policy flag on and tcc granted by the relay, so today (WP-NEG not
+// landed: RelayFeatures has no Granted) it stays inert.
+func TestHTTPS3DatagramBypass(t *testing.T) {
+	stream := &recordingDatagramStream{}
+	limiter := newDatagramLimiter(stream, 0)
+	if err := (bypassWriter{limiter}).SendDatagram(make([]byte, 100)); err != nil || stream.bypass != 1 || stream.normal != 0 {
+		t.Fatalf("bypass writer: %v, %d bypass, %d normal", err, stream.bypass, stream.normal)
+	}
+	if err := limiter.SendDatagram(make([]byte, 100)); err != nil || stream.normal != 1 {
+		t.Fatalf("normal writer: %v", err)
+	}
+	stream.limit = 50
+	_ = (bypassWriter{limiter}).SendDatagram(make([]byte, 100))
+	if got := limiter.maxEnvelope(time.Now()); got >= cuventransport.MaxDatagramSize {
+		t.Fatalf("the bypass writer did not learn the limit (%d)", got)
+	}
+	c := &https3Carrier{}
+	if c.bypassing() {
+		t.Fatal("bypassing by default")
+	}
+	c.setDatagramBypass(true)
+	if _, granted := any(c.features).(granter); !granted && c.bypassing() {
+		t.Fatal("bypassing without tcc granted")
+	}
+}
