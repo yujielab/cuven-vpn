@@ -136,6 +136,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 		w: w, controller: controller, body: r.Body, conn: state.conn,
 		tcp: tcpConnOf(state.conn), queue: sendq.New(h2DataQueue, h2CoverQueue), done: make(chan struct{}),
 	}
+	h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	h.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }

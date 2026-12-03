@@ -43,6 +43,8 @@ type mirageRouter struct {
 	seen  map[*keyEntry]bool
 	// tokens makes each token one-shot (PROBE-A).
 	tokens *tokenCache
+	// counters, when set, receives the operator counters (PROBE-E).
+	counters *RelayCounters
 
 	valid, invalid, replays atomic.Uint64
 }
@@ -105,13 +107,16 @@ func (m *mirageRouter) check(hello []byte) bool {
 	entries := snap.entries
 	if !verdict.Valid {
 		m.invalid.Add(1)
+		m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageMisses })
 		return false
 	}
 	if random, _, err := mirage.Digest(hello); err != nil || !m.tokens.first(random, now) {
 		m.replays.Add(1)
+		m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageReplays })
 		return false
 	}
 	m.valid.Add(1)
+	m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageValid })
 	if verdict.Key < len(entries) {
 		m.mu.Lock()
 		first := !m.seen[entries[verdict.Key]]
@@ -149,6 +154,7 @@ func (m *mirageRouter) toDecoy(hello []byte, helloErr error) bool {
 	valid := helloErr == nil && m.check(hello)
 	if helloErr != nil {
 		m.invalid.Add(1)
+		m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageMisses })
 	}
 	return m.mode == MirageStrict && !valid
 }

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"io"
+	"net"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -72,4 +77,51 @@ func TestTwinFlags(t *testing.T) {
 		t.Fatalf("%+v %v", twin, err)
 	}
 	twin.Listener.Close()
+}
+
+// TestOperatorCounters: the endpoint is loopback only, serves the counters as sorted "name value" lines, and stops
+// with its context; without the flag there are no counters.
+func TestOperatorCounters(t *testing.T) {
+	if c, err := (&operatorOptions{}).start(t.Context()); c != nil || err != nil {
+		t.Fatal("counters without the flag")
+	}
+	for _, addr := range []string{"0.0.0.0:0", "192.0.2.1:9471", "localhost:9471", "9471"} {
+		if _, err := (&operatorOptions{counters: addr}).start(t.Context()); err == nil {
+			t.Errorf("%s accepted", addr)
+		}
+	}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	counters, err := (&operatorOptions{counters: addr}).start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counters.DecoyRequests.Add(3)
+	counters.MirageReplays.Add(1)
+	response, err := http.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if !strings.Contains(string(body), "decoy_requests 3\n") || !strings.Contains(string(body), "mirage_replays 1\n") ||
+		!strings.HasPrefix(string(body), "carrier_sessions 0\n") {
+		t.Fatalf("counters:\n%s", body)
+	}
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := http.Get("http://" + addr + "/"); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the endpoint outlived its context")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

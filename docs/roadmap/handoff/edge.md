@@ -109,3 +109,38 @@ netns cell) runs once those land; LEDGER with the switch on is a device gate (no
 - Locked in 高安全 and 智能: 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。」
 - The privacy page says the same while the switch is on. Default off; promotion to on in 标准 only after one field
   A/B (D-31).
+
+## DESIGN19 PROBE-E — operator counters and the operator A/B procedure
+
+Relay features cannot use the app's 对比测试 (it compares client arms on one device). Before any relay feature is
+promoted (persona options, Mirage strict, Origin Twin, `-h2lite-relay`, the PROBE-1 splice), the operator runs this
+A/B on their own relay. D-31: no promotion without it.
+
+**Counters.** `-operator-counters 127.0.0.1:9471` (with `-https3`; loopback only, off by default) serves totals since
+the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
+`carrier_sessions`, `decoy_requests`, `mirage_valid`, `mirage_misses`, `mirage_replays`, `twin_splices`,
+`twin_refused`. Read them with `curl -s 127.0.0.1:9471`. A restart resets them.
+
+**Procedure.**
+1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
+   arms (same host, version, keys, decoy, flags).
+2. Schedule: whole days, at least 14 (7 per arm). The arm of each day is chosen in advance, before the first day,
+   from a coin flip per pair of days (one A and one B in each pair, in random order), so weekday effects and
+   gradual trends fall on both arms. Switch arms with a relay restart at the same local time each day.
+3. Record: read the counters just before each daily restart (they reset with it) and write down the seven numbers
+   with the date and arm. Nothing else is recorded.
+4. Per day compute: `carrier_sessions` (successful connects; the outcome that matters), the miss share
+   `mirage_misses / (mirage_valid + mirage_misses)` (Mirage features), `mirage_replays`, `twin_refused`, and
+   `decoy_requests` (probe pressure; context, not an outcome).
+5. Decide: B may be promoted only if
+   - B's mean daily `carrier_sessions` is not lower than A's beyond the spread of A's own days (B's mean ≥ A's mean
+     − 2 × the standard error of A's daily values), and
+   - no device reported a connection failure attributable to B during its days, and
+   - for Mirage features, `mirage_valid` > 0 on every B day (devices still reach the relay) and the miss share of
+     B is not above A's beyond the same margin, and
+   - `twin_refused` is 0 on B days (Twin).
+   Otherwise B stays off. A result is a claim about that relay's users only; the write-up states the dates, the
+   arms and the numbers.
+
+The procedure measures availability for the operator's own devices; it does not measure resistance to blocking,
+which PROBE-6's lab cells do.

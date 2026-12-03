@@ -95,6 +95,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	if opts.Mirage != MirageOff {
 		router = newMirageRouter(opts.Mirage, cfg.KeyRing)
 		router.report = opts.MirageReport
+		router.counters = opts.Counters
 	}
 	r := &httpsRelay{
 		mirage: router,

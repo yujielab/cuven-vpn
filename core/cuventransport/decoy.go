@@ -77,6 +77,14 @@ var discardLog = log.New(io.Discard, "", 0)
 // an empty 404 was a Cuven-specific answer). The returned function releases
 // the static file root.
 func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
+	h, release, err := newDecoy(opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return countDecoy(h, opts.Counters), release, nil
+}
+
+func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 	var handler http.Handler
 	release := func() {}
 	switch {

@@ -135,6 +135,7 @@ type relayOptions struct {
 	generateCert bool
 	persona      personaOptions
 	mirage       mirageOptions
+	operator     operatorOptions
 	printPin     bool
 	force        bool
 	certIPs      stringList
@@ -248,6 +249,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	opts.persona.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
+	opts.operator.register(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
 		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
@@ -474,6 +476,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		return err
 	}
 	if !opts.https3 {
+		if opts.operator.counters != "" {
+			return errors.New("-operator-counters needs -https3 (the raw UDP relay has no decoy or Mirage to count)")
+		}
 		if version != int(cuventransport.Version3) {
 			log.Printf("warning: envelope version %d has no timestamp, a weaker replay defence and, for version 1, "+
 				"a cleartext marker; use it only until old clients are upgraded", version)
@@ -563,6 +568,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	// systemd may deliver reloads from now on.
 	reloader.started(set)
 	go reloader.serveHangups(ctx, hangups)
+	if https3.Counters, err = opts.operator.start(ctx); err != nil {
+		return err
+	}
 	if https3.Twin, err = opts.mirage.twin(opts.acmeDomain, tcpTLS); err != nil {
 		return err
 	}

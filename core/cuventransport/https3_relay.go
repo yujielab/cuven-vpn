@@ -757,6 +757,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		carrier.reject(http3.ErrCodeRequestCanceled)
 		return true
 	}
+	h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }

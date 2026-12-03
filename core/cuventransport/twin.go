@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"net/netip"
 	"slices"
+	"sync/atomic"
 
 	"context"
 	"crypto/tls"
@@ -256,6 +257,7 @@ func (t *TwinOptions) acmeChallenge(hello []byte) bool {
 func (r *httpsRelay) serveTwin(ctx context.Context) error {
 	twin := r.opts.Twin
 	router := newMirageRouter(MirageStrict, r.cfg.KeyRing)
+	router.counters = r.opts.Counters
 	var carrier *relayHub
 	if !r.opts.DisableTCPCarrier {
 		carrier = r.hub
@@ -284,8 +286,11 @@ func (r *httpsRelay) serveTwin(ctx context.Context) error {
 			lc.slot = nil
 		}
 		if !splices.start(conn, func() { spliceToOrigin(ctx, conn, twin.origin(), twin.ProxyProtocol) }) {
+			r.opts.Counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.TwinRefused })
 			conn.Close()
+			return
 		}
+		r.opts.Counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.TwinSplices })
 	}}
 	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
 	return serveTCP(ctx, twin.Listener, twin.TLS, carrier, r.opts.Routes, r.decoy, h3Port, admission,
