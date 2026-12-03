@@ -108,8 +108,8 @@ it falls to ≤ 0.7 of the 4 s before (a fixed-rate sender would keep it).
 Reading (with the limits above):
 - **L cannot be set yet.** E5's `L` is BBRv3 or 断路器, whichever wins the lossy-long cells, and neither has landed.
   The lab marks them pending rather than measuring a stand-in; their rows fill in when patch 15 and `bbr3` land.
-- What the comparator shows: on the lossy long cells BBRv1 (download) keeps 2-3.5× NewReno's goodput (0.7-1.0 vs
-  0.2-0.9 Mbit/s) and a probe p99 near the base RTT (≈103 ms against 640-1322 ms), the BENCH7 pattern. Under the
+- What the comparator shows: in the loss cells BBRv1 (download) keeps 1.1-3.5× NewReno's goodput (0.7-1.0 vs
+  0.2-0.9 Mbit/s) and a probe p99 near the base RTT (42-103 ms against NewReno's 210-1322 ms), the BENCH7 pattern. Under the
   policer it collapses to 3.2 Mbit/s against NewReno's 11.0, which supports E5's rule to pick NewReno while the
   throttle suspicion is active. In the bloat cell it keeps the queue shorter (p99 59 vs 81 ms) at lower goodput.
 - Fairness against CUBIC: NewReno 0.98 (down) / 0.97 (up), BBRv1 0.97, bare WireGuard 0.999. All three tunnels are
