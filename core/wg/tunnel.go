@@ -131,6 +131,14 @@ type Config struct {
 	// fails, Open returns ErrPostQuantumUnavailable and nothing is sent
 	// inside the tunnel. It requires HTTPS3.
 	PQPresharedKeyRotation bool
+	// PQInCarrierOnly, with PQPresharedKeyRotation, keeps the rotation on
+	// the carrier connection (DESIGN19 PRIV-1: the relay grants pqi and the
+	// carrier's TLS key exchange is X25519MLKEM768; request and answer are
+	// padded). Without it a rotation the carrier cannot carry uses the
+	// separate connection (pqr), which an observer can tell apart; with it
+	// such a rotation fails closed (ErrPostQuantumUnavailable). The app sets
+	// it in 智能 and 高安全.
+	PQInCarrierOnly bool
 }
 
 // carriers validates Carriers and applies its default.

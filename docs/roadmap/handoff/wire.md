@@ -14,10 +14,21 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Error text for `ErrPostQuantumUnavailable`: 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
 - Honest-claims limit: forward secrecy against a recorder who later learns the QR, keychain or server keys, under
   one assumption (ML-KEM-768). Not against an active attacker who already holds those keys. Never "quantum-proof".
-- Known gap (REGISTRY §1, `pqr`): each rotation is a separate, unpadded TCP connection on the carrier's path and
-  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default; installer
-  `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models; pq-chaos.sh in the VPS job, Actions
-  run 47044612785); it has not been tested in the field.
+- In the carrier (DESIGN19 PRIV-1, NEG `pqi`, REGISTRY §1): when the relay grants `pqi` and the carrier's TLS key
+  exchange is X25519MLKEM768, the rotation and the revert are one more request on the carrier's own connection
+  (HTTP/3 request or HTTP/2 stream), request and answer padded to 1280 B each; no second TCP connection. Otherwise,
+  or when the in-carrier request fails, the separate, unpadded connection (`pqr`) is used, unless `wg.Config.PQInCarrierOnly` is set, which fails closed
+  with `ErrPostQuantumUnavailable` instead. **App: set `PQInCarrierOnly` with the switch in 智能 and 高安全** (no
+  silent fallback there); the switch stays a user switch, never implied by a mode. The display row of the key
+  exchange per layer (PRIV-A) can use `Tunnel.KeyExchange()`.
+- Connect-time cell (`TestPQConnectTimeCell`, `CUVEN_PQ_CELL=20`, loopback relay, HTTPS/3, 25 ms each way on QUIC
+  and TCP, n=20 per arm): off median 207.5 ms (p95 208.4); on in the carrier 260.3 ms (262.8), one round trip more;
+  on over the separate connection 314.6 ms (316.3). Lab only; no device or field number yet.
+- Still open: the request is not inside a cover episode (WP-OPEN), refusals (400/403/429) are not padded, and the
+  §5 substitute gate's distinguishability AUC (hundreds of traces) is not run. On TCP 443 dropped: in the lab an
+  HTTPS/3 tunnel rotates without opening any TCP connection (`TestPQRotationInCarrier`); no field cell yet. The relay
+  side is off by default; installer `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models;
+  pq-chaos.sh in the VPS job, Actions run 47044612785); it has not been tested in the field.
 - 诊断 › PQ status per layer (TLS · 信封 · WireGuard): 信封 = 后量子（会话密钥） when the raw UDP carrier's codec is a PQ
   session (`Tunnel` will expose it with I12b; ask wire for the getter when the card is built).
 
@@ -213,7 +224,8 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   that DIR holds exactly what the tag builds: the relay binaries against a reproducible build of the tag, `cuvenctl` and
   `cuven-install.sh` against the tag's sources, and refuses anything else, so a release tampered with before the owner
   downloads it is never signed. `release.seq` next to the key (or `--seq-file FILE`) records the highest sequence
-  signed for the release line, whichever key signed it, and a sequence at or below it is refused; keep both keys in one
+  signed for the release line, whichever key signed it, and a sequence at or below it is refused (keygen creates it with 0; a missing
+  record is refused unless `--first-release`); keep both keys in one
   directory so a rotation does not restart the count. Upload `SHA256SUMS` and `SHA256SUMS.sig`, replacing the
   workflow's unsigned `SHA256SUMS`. The private keys never leave that computer.
 - **Test signatures.** `sign --unattested` (no source check) needs `CUVEN_SIGN_TEST_ONLY=1`, refuses any key pinned in

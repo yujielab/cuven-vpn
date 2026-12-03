@@ -39,16 +39,16 @@ const (
 	pqRotateBackoff  = time.Minute
 )
 
-// pqBits returns the positions the client asks for: Config.Negotiate, and pqr on HTTPS carriers. pqr is asked
-// for even with the switch off, so a client learns whether the relay serves rotations and can ask it to restore
-// a static key.
+// pqBits returns the positions the client asks for: Config.Negotiate, and pqr and pqi on HTTPS carriers. pqr is
+// asked for even with the switch off, so a client learns whether the relay serves rotations and can ask it to
+// restore a static key; pqi asks for them on the carrier connection (DESIGN19 PRIV-1, pq_carrier.go).
 func pqBits(cfg Config) cuventransport.NegSet {
 	bits := cfg.Negotiate
 	if cfg.DownstreamShaping {
 		bits = bits.With(cuventransport.NegShp)
 	}
 	if cfg.HTTPS3 {
-		bits = bits.With(cuventransport.NegPQR)
+		bits = bits.With(cuventransport.NegPQR).With(cuventransport.NegPQI)
 	}
 	return bits
 }
@@ -66,6 +66,7 @@ func newPQRotator(cfg Config, m *carrierManager, relayKey []byte, keys *peerKeys
 	r := &pqRotator{
 		endpoint: m.currentEndpoint, hint: m.currentHint, serverName: tlsServerName(cfg.Endpoint, cfg.ServerName),
 		roots: cfg.RootCAs, pin: cfg.CertificatePin, relayKey: relayKey, dh: dh,
+		inCarrier: m.pqInCarrier, inCarrierOnly: cfg.PQPresharedKeyRotation && cfg.PQInCarrierOnly,
 	}
 	if m.caches != nil {
 		r.sessionCache = m.caches.utls
@@ -130,11 +131,35 @@ type pqRotator struct {
 	device       [pqpsk.KeySize]byte
 	dh           []byte // DH(device private, server public)
 	static       []byte // The static pre-shared key, nil for none.
+	// inCarrier returns the carrier connection when it can carry the request (PRIV-1); nil in tests of the
+	// separate connection. inCarrierOnly refuses the separate connection.
+	inCarrier     func() (sideRequester, bool)
+	inCarrierOnly bool
 }
 
-// request POSTs body to the rotation path on a new connection and returns the answer's body. sign builds the
-// body from the connection's exporter.
-func (r *pqRotator) request(ctx context.Context, sign func(ekm []byte) ([]byte, error)) ([]byte, error) {
+// request POSTs the body of operation op to the rotation path and returns the answer's body: on the carrier
+// connection, padded, when it can carry it (PRIV-1), else (or when that fails) on a new connection unless
+// inCarrierOnly. sign builds the body from the connection's exporter.
+func (r *pqRotator) request(ctx context.Context, op byte, sign func(ekm []byte) ([]byte, error)) ([]byte, error) {
+	if r.inCarrier != nil {
+		if side, ok := r.inCarrier(); ok {
+			answer, err := r.requestInCarrier(ctx, side, op, sign)
+			if err == nil || r.inCarrierOnly || ctx.Err() != nil {
+				return answer, err
+			}
+			// Without PQInCarrierOnly a failure in the carrier (a swap mid-request, a busy relay) may use the
+			// separate connection; a request the helper already applied is simply applied again (a new rotation,
+			// or the same revert).
+		}
+	}
+	if r.inCarrierOnly {
+		return nil, errPQInCarrier
+	}
+	return r.requestSeparate(ctx, sign)
+}
+
+// requestSeparate is request on a new TLS connection (pqr, DESIGN15 I12b): unpadded.
+func (r *pqRotator) requestSeparate(ctx context.Context, sign func(ekm []byte) ([]byte, error)) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, pqRotateTimeout)
 	defer cancel()
 	var hint netpath.Hint
@@ -197,7 +222,7 @@ func (r *pqRotator) request(ctx context.Context, sign func(ekm []byte) ([]byte, 
 // rotate returns a new PSK'.
 func (r *pqRotator) rotate(ctx context.Context) ([]byte, error) {
 	var rotation *pqpsk.Rotation
-	ct, err := r.request(ctx, func(ekm []byte) ([]byte, error) {
+	ct, err := r.request(ctx, pqpsk.OpRotate, func(ekm []byte) ([]byte, error) {
 		var err error
 		rotation, err = pqpsk.NewRotation(r.device, r.dh, ekm)
 		if err != nil {
@@ -217,7 +242,9 @@ func (r *pqRotator) rotate(ctx context.Context) ([]byte, error) {
 // revert asks the relay to restore the static key, for a client that runs without the switch on a relay that
 // may still hold a rotated key for it.
 func (r *pqRotator) revert(ctx context.Context) error {
-	_, err := r.request(ctx, func(ekm []byte) ([]byte, error) { return pqpsk.RevertRequest(r.device, r.dh, ekm) })
+	_, err := r.request(ctx, pqpsk.OpRevert, func(ekm []byte) ([]byte, error) {
+		return pqpsk.RevertRequest(r.device, r.dh, ekm)
+	})
 	return err
 }
 

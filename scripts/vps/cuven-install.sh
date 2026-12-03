@@ -485,7 +485,10 @@ Options:
   --pq-psk          experimental: let clients with 后量子前向安全 rotate
                     their WireGuard pre-shared key with ML-KEM-768 (off by
                     default; it passed its formal model and fault-injection
-                    gates in CI, not yet in the field)
+                    gates in CI, not yet in the field). The rotation rides the
+                    client's own connection when the relay was built with
+                    Go 1.24 or later (release builds are), which negotiates
+                    the hybrid X25519MLKEM768 key exchange
   --peer-scrub      privacy: clear each WireGuard peer's handshake time and
                     transfer counters about five minutes after its session
                     ends (otherwise the kernel keeps them until a reboot)
@@ -499,6 +502,7 @@ Options:
   --server-persona  back to the persona (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
+                    (built with Go 1.24 or later for --pq-psk in the carrier)
   --cuvenctl PATH   install this cuvenctl script instead of downloading
   --yes             do not ask for confirmation
   -h, --help        show this help

@@ -14,7 +14,9 @@ import (
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
 
-// DESIGN15 I12b on the relay (WP-PQ, 实验性): the post-quantum pre-shared key rotation route. A client that holds
+// DESIGN15 I12b on the relay (WP-PQ, 实验性): the post-quantum pre-shared key rotation route. Since DESIGN19 PRIV-1
+// (NEG pqi) a client sends it on its carrier connection with request and answer padded to pqpsk.PaddedSize; the
+// separate connection of pqr still works unpadded. A client that holds
 // a relay key POSTs a pqpsk request to PQPathForKey(key) on an HTTPS carrier connection, with that carrier's
 // bearer authorization (as the speed test routes take it). The relay adds the connection's exporter
 // pqpsk.ExporterLabel and passes both to the root helper, which checks the device's proof and sets the peer's
@@ -107,7 +109,14 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	defer release()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pqpsk.RotateSize))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pqpsk.PaddedSize))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+	// A request on the carrier connection (NEG pqi, DESIGN19 PRIV-1) is padded to pqpsk.PaddedSize, and so is its
+	// answer; the separate connection's (pqr) is not.
+	body, padded, err := pqpsk.UnpadRequest(raw)
 	if err != nil || (len(body) != pqpsk.RotateSize && len(body) != pqpsk.RevertSize) {
 		w.WriteHeader(http.StatusBadRequest)
 		return true
@@ -126,7 +135,11 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 	case err == nil:
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(ct)
+		if padded {
+			_, _ = w.Write(pqpsk.PadAnswer(ct))
+		} else {
+			_, _ = w.Write(ct)
+		}
 	case errors.As(err, &refusal) && refusal == "rate":
 		w.WriteHeader(http.StatusTooManyRequests)
 	case errors.As(err, &refusal) && (refusal == "proof" || refusal == "unknown"):
