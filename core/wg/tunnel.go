@@ -642,7 +642,10 @@ func configurePeer(dev *device.Device, endpoint netip.AddrPort, keys *peerKeys, 
 }
 
 func waitForHandshake(ctx context.Context, dev *device.Device) (*handshakeWatch, error) {
-	tick := time.NewTicker(100 * time.Millisecond)
+	// 10 ms: the handshake often completes a few milliseconds after the carrier (with 握手合并 its response comes
+	// with the relay's answer), and a coarser poll would add up to a whole interval to every connect. It runs only
+	// until the first handshake.
+	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		handshake, err := lastHandshake(dev)
