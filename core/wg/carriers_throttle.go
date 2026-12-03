@@ -201,6 +201,10 @@ func (m *carrierManager) resetWindows(s *supervisor) {
 func (m *carrierManager) pathChanged(s *supervisor) {
 	m.noteChange()
 	m.resetWindows(s)
+	// The shadow's episode measured the old path; a running A/B keeps it for its outcome.
+	if s.throttle.trial == nil {
+		m.shadow.drop()
+	}
 }
 
 // closeWindow assesses the window that ended and acts on a suspicion.
@@ -554,9 +558,11 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 		if m.switchToTCP(ctx, s, hint, k) != nil {
 			memory.recordVerdict(network, verdictTCPBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
 		}
+		m.shadow.drop() // no A/B follows
 		return true
 	case remedyVerdictTCP:
 		m.switchToTCP(ctx, s, hint, k)
+		m.shadow.drop() // no A/B follows
 		return true
 	case remedySourcePort:
 		t.migrated, t.migratedAt = ac, now
@@ -620,6 +626,7 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	t.trial = nil
 	ac := m.current.Load()
 	if trial == nil || ac != trial.carrier {
+		m.shadow.drop() // no outcome
 		return
 	}
 	now := time.Now()
@@ -637,6 +644,8 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	}
 	if measured {
 		m.shadow.outcome(false)
+	} else {
+		m.shadow.drop() // no outcome
 	}
 	hint := m.currentHint()
 	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), hint)
