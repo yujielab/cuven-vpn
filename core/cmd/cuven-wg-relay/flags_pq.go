@@ -63,9 +63,9 @@ var (
 )
 
 // revertAllAtStartup asks the helper to restore every peer's configured key, retrying. A relay without a helper
-// socket (deployed without the installer) has nothing to restore and skips it quietly, as does one whose helper
-// predates WP-PQ (it never rotated a key). A helper that refused, or never answered (a timeout or a crash), is
-// logged once, with what the operator should do.
+// socket (deployed without the installer) has nothing to restore and skips it quietly. Any other failure is logged
+// once, with what the operator should do: the helper is this same binary (-enroll-helper, socket-activated per
+// request), so a helper from before WP-PQ cannot answer, and an answer it cannot read is a fault, not old age.
 func revertAllAtStartup(h pqpsk.UnixHelper) {
 	if _, err := os.Stat(h.Path); errors.Is(err, fs.ErrNotExist) {
 		return
@@ -75,7 +75,7 @@ func revertAllAtStartup(h pqpsk.UnixHelper) {
 		if attempt > 0 {
 			time.Sleep(revertAllBackoff)
 		}
-		if err = h.RevertAll(context.Background()); err == nil || errors.Is(err, pqpsk.ErrOldHelper) {
+		if err = h.RevertAll(context.Background()); err == nil {
 			return
 		}
 	}
