@@ -244,4 +244,66 @@ final class TrackerShieldTests: XCTestCase {
         await model.setAllowed(17, false, strict: false, vpn: host)
         XCTAssertEqual(host.pauseSeconds, 0, "an ended pause is not renewed")
     }
+
+    // MARK: Pure parts of the extension and controller wiring
+
+    func testReplyCarriesTheShieldsRevisionAndPause() throws {
+        let paused = try XCTUnwrap(PrivacyReply.decode(PrivacyReply.compose(
+            applied: false, recentJSON: "[]", servicesJSON: "[]",
+            statsJSON: #"{"v":1,"state":"paused","pauseSeconds":30,"revision":5}"#)))
+        XCTAssertEqual(paused.revision, 5)
+        XCTAssertEqual(paused.pauseSeconds, 30)
+        let on = try XCTUnwrap(PrivacyReply.decode(PrivacyReply.compose(
+            applied: true, recentJSON: "[]", servicesJSON: "[]",
+            statsJSON: #"{"v":1,"state":"on","pauseSeconds":30,"revision":7}"#)))
+        XCTAssertEqual(on.revision, 7)
+        XCTAssertEqual(on.pauseSeconds, 0, "no pause unless the shield is paused")
+        let older = try XCTUnwrap(PrivacyReply.decode(Data(#"{"applied":true,"recent":[],"services":[]}"#.utf8)))
+        XCTAssertEqual(older.revision, 0, "an older extension's reply still reads")
+    }
+
+    private func batch(_ count: Int) -> Data {
+        var packet = Data(repeating: 0, count: 40)
+        packet[0] = 0x45
+        return PacketBatch.encode(Array(repeating: packet, count: count)[...], mtu: 1280)
+    }
+
+    /// The reader delivers the shield's whole queue, skips what does not decode, and stops only on a
+    /// closed shield or another session.
+    func testShieldReaderKeepsGoing() throws {
+        guard case .deliver(let packets, let protocols) = ShieldReading.step(.success(batch(256)), current: true,
+                                                                            mtu: 1280) else {
+            return XCTFail("a full queue of 256 packets is delivered")
+        }
+        XCTAssertEqual(packets.count, 256)
+        XCTAssertEqual(protocols.count, 256)
+        XCTAssertEqual(ShieldReading.step(.success(Data([0xff, 0xff, 0x01])), current: true, mtu: 1280), .skip,
+                       "garbage is dropped and the loop goes on")
+        XCTAssertEqual(ShieldReading.step(.success(batch(257)), current: true, mtu: 1280), .skip)
+        XCTAssertEqual(ShieldReading.step(.success(Data()), current: true, mtu: 1280), .skip)
+        struct Closed: Error {}
+        XCTAssertEqual(ShieldReading.step(.failure(Closed()), current: true, mtu: 1280), .stop)
+        XCTAssertEqual(ShieldReading.step(.success(batch(1)), current: false, mtu: 1280), .stop)
+    }
+
+    /// A configuration save keeps the remembered 放行 (and the other settings carried next to the
+    /// profiles), and writes none the user has not set.
+    func testASaveCarriesTheRememberedAllows() throws {
+        let trackers = TrackerSettings(revision: 4, allowed: [.init(id: 17, name: "AppsFlyer")])
+        let carried = ConfigurationCarry.values(notifications: NotificationPreferences(), exemptions: ExemptionSettings(),
+                                                trackers: trackers)
+        let data = try XCTUnwrap(carried[TunnelConfiguration.trackersKey])
+        XCTAssertEqual(TrackerSettings.decode(data), trackers)
+        XCTAssertNil(carried[TunnelConfiguration.notificationsKey], "nothing the user has not set")
+        XCTAssertNil(carried[TunnelConfiguration.exemptionsKey])
+        XCTAssertTrue(ConfigurationCarry.values(notifications: NotificationPreferences(), exemptions: ExemptionSettings(),
+                                                trackers: TrackerSettings()).isEmpty)
+    }
+
+    func testConnectingPushesTheAppsAllows() {
+        XCTAssertTrue(PrivacyShieldModel.refreshes(becameConnected: true, trackerBlocking: true))
+        XCTAssertFalse(PrivacyShieldModel.refreshes(becameConnected: false, trackerBlocking: true),
+                       "a repeated status read sends nothing")
+        XCTAssertFalse(PrivacyShieldModel.refreshes(becameConnected: true, trackerBlocking: false))
+    }
 }

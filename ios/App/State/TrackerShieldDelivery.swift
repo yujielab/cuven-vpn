@@ -42,6 +42,13 @@ final class PrivacyShieldModel {
     @ObservationIgnored var now: () -> Date = Date.init
 
     static let undelivered = "未送达，下次连接生效"
+
+    /// Whether a status change pushes the app's 放行 to the shield (`refresh`): when the tunnel has
+    /// just become connected with 追踪器拦截 on, since the saved configuration it started from may be
+    /// older than the app's copy (written only while the tunnel is down).
+    nonisolated static func refreshes(becameConnected: Bool, trackerBlocking: Bool) -> Bool {
+        becameConnected && trackerBlocking
+    }
     static let notSaved = "未能读取追踪器列表，放行未保存，请稍后再试"
 
     func name(_ id: Int) -> String? { services[id]?.name }
