@@ -1,0 +1,217 @@
+package mobile
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/pathclass"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+// ccTestWindow is a 10 s window: 3000 packets each way, the given loss in per mille downstream, and the SRTT.
+func ccTestWindow(perMille uint64, srtt time.Duration, policed bool) ccWindow {
+	return ccWindow{Window: pathclass.Window{
+		Elapsed: 10 * time.Second, Sent: 3000, Received: 3000, Missing: perMille * 3,
+		SRTT: srtt, MinRTT: srtt,
+	}, Policed: policed}
+}
+
+func TestCCAutoRule(t *testing.T) {
+	var a ccAuto
+	at := time.Unix(1_800_000_000, 0)
+	step := func(network string, w ccWindow) (int64, bool) {
+		at = at.Add(10 * time.Second)
+		return a.observe(network, w, at)
+	}
+	long := 150 * time.Millisecond
+	// One lossy, long window is not enough; the second of three is.
+	if choice, changed := step("A", ccTestWindow(30, long, false)); changed || choice != tunnelCCNewReno {
+		t.Fatalf("after one lossy window: %d %v", choice, changed)
+	}
+	if choice, changed := step("A", ccTestWindow(30, long, false)); !changed || choice != ccLossyLong {
+		t.Fatalf("after two lossy windows: %d %v", choice, changed)
+	}
+	// Six clean windows would return to NewReno, but not within 10 minutes of the last change.
+	for range ccCleanWindows {
+		if choice, changed := step("A", ccTestWindow(0, long, false)); changed || choice != ccLossyLong {
+			t.Fatalf("a change within 10 minutes: %d %v", choice, changed)
+		}
+	}
+	at = at.Add(ccSwitchInterval)
+	if choice, changed := step("A", ccTestWindow(0, long, false)); !changed || choice != tunnelCCNewReno {
+		t.Fatalf("clean after 10 minutes: %d %v", choice, changed)
+	}
+	// Short paths and light loss never pick L.
+	for range 10 {
+		step("B", ccTestWindow(30, 40*time.Millisecond, false))
+		step("C", ccTestWindow(15, long, false))
+	}
+	if a.choice("B") != tunnelCCNewReno || a.choice("C") != tunnelCCNewReno {
+		t.Fatalf("short or light: %d %d", a.choice("B"), a.choice("C"))
+	}
+	// Ten lost packets at least: 2 % of a small window is not lossy.
+	small := ccTestWindow(0, long, false)
+	small.Received, small.Missing = 300, 9
+	for range 3 {
+		step("D", small)
+	}
+	if a.choice("D") != tunnelCCNewReno {
+		t.Fatal("nine lost packets counted as lossy")
+	}
+	// A policer: back to NewReno at once, even within 10 minutes of a change; L never runs while it is active.
+	step("E", ccTestWindow(30, long, false))
+	step("E", ccTestWindow(30, long, false))
+	if a.choice("E") != ccLossyLong {
+		t.Fatal("E is not lossy and long")
+	}
+	if choice, changed := step("E", ccTestWindow(30, long, true)); !changed || choice != tunnelCCNewReno {
+		t.Fatalf("under a policer: %d %v", choice, changed)
+	}
+	for range 5 {
+		if choice, _ := step("E", ccTestWindow(30, long, true)); choice != tunnelCCNewReno {
+			t.Fatal("L while policed")
+		}
+	}
+	// Networks are separate: E's policer left A alone.
+	if a.choice("A") != tunnelCCNewReno || a.choice("unseen") != tunnelCCNewReno {
+		t.Fatal("state leaked between networks")
+	}
+	if got := a.switchCount(); got != 4 {
+		t.Fatalf("switches %d, want 4", got)
+	}
+}
+
+// The state is bounded: past ccMaxNetworks the network seen longest ago is forgotten.
+func TestCCAutoForgetsOldNetworks(t *testing.T) {
+	var a ccAuto
+	at := time.Unix(1_800_000_000, 0)
+	for i := range ccMaxNetworks + 5 {
+		at = at.Add(time.Second)
+		a.observe(string(rune('a'+i)), ccTestWindow(0, 0, false), at)
+	}
+	if len(a.networks) != ccMaxNetworks {
+		t.Fatalf("%d networks kept", len(a.networks))
+	}
+	if _, ok := a.networks["a"]; ok {
+		t.Fatal("the oldest network was kept")
+	}
+}
+
+// The rule over the Sim's recorded windows (internal/sim, 2026-12-02), with the cell's label standing in for the
+// controller's policer signal: no change on clean, jitter, bloat, app-limited and policed cells; lossy, long cells
+// pick L; short or light-loss cells do not. Decisions are a function of the windows alone, so seeds and replays agree.
+func TestCCAutoOnRecordedCells(t *testing.T) {
+	cells := map[string][]ccWindow{}
+	var order []string
+	for _, name := range []string{"sim-stack-train-2026-12-02.jsonl", "sim-stack-held-2026-12-02.jsonl"} {
+		f, err := os.Open(filepath.Join("..", "pathclass", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			var r struct {
+				Cell, Class                   string
+				ElapsedMS                     int64 `json:"elapsed_ms"`
+				Sent, Lost, Received, Missing uint64
+				SRTTMicros                    int64 `json:"srtt_us"`
+				MinRTTMicros                  int64 `json:"min_rtt_us"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := cells[r.Cell]; !ok {
+				order = append(order, r.Cell)
+			}
+			cells[r.Cell] = append(cells[r.Cell], ccWindow{Window: pathclass.Window{
+				Elapsed: time.Duration(r.ElapsedMS) * time.Millisecond, Sent: r.Sent, Lost: r.Lost,
+				Received: r.Received, Missing: r.Missing,
+				SRTT: time.Duration(r.SRTTMicros) * time.Microsecond, MinRTT: time.Duration(r.MinRTTMicros) * time.Microsecond,
+			}, Policed: r.Class == "policed"})
+		}
+		_ = f.Close()
+	}
+	want := map[string]bool{"lossy-3.0pct-150ms": true, "lossy-2.0pct-80ms": true, "lossy-5.0pct-20ms": false,
+		"lossy-1.0pct-20ms": false, "lossy-0.5pct-150ms": false, "lossy-0.2pct-80ms": false, "lossy-1.5pct-40ms": false}
+	run := func(cell string) []int64 {
+		var a ccAuto
+		at := time.Unix(1_800_000_000, 0)
+		var choices []int64
+		for _, w := range cells[cell] {
+			at = at.Add(w.Elapsed)
+			choice, _ := a.observe(cell, w, at)
+			choices = append(choices, choice)
+		}
+		return choices
+	}
+	for _, cell := range order {
+		choices := run(cell)
+		picked := false
+		for _, c := range choices {
+			picked = picked || c != tunnelCCNewReno
+		}
+		lossy, isLossy := want[cell]
+		switch {
+		case isLossy && picked != lossy:
+			t.Errorf("%s: picked L %v, want %v (%v)", cell, picked, lossy, choices)
+		case !isLossy && picked:
+			t.Errorf("%s: 自动 acted on a cell that is not lossy and long: %v", cell, choices)
+		}
+		again := run(cell)
+		for i := range choices {
+			if choices[i] != again[i] {
+				t.Fatalf("%s: a replay decided differently", cell)
+			}
+		}
+	}
+	if len(order) < 40 {
+		t.Fatalf("only %d cells read", len(order))
+	}
+}
+
+// ccTunnel is a WireGuard tunnel whose HTTPS/3 carrier reports its controllers.
+type ccTunnel struct {
+	recordingTunnel
+	upload, download int64
+	fallbacks        uint64
+}
+
+func (c *ccTunnel) TunnelCC() (int64, int64, uint64) { return c.upload, c.download, c.fallbacks }
+
+func TestSetTunnelCC(t *testing.T) {
+	engine := NewEngine()
+	for _, mode := range []int64{-1, 4} {
+		if err := engine.SetTunnelCC(mode); err != errInvalidTunnelCC {
+			t.Fatalf("mode %d: %v", mode, err)
+		}
+	}
+	if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
+		t.Fatal(err)
+	}
+	stack := &ccTunnel{upload: tunnelCCBBR3, download: tunnelCCNewReno, fallbacks: 2}
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.SetTunnelCC(tunnelCCNewReno); err != errEngineUsed {
+		t.Fatalf("SetTunnelCC after start: %v", err)
+	}
+	stats := engine.Stats()
+	if stats.TunnelCCUpload != "bbr3" || stats.TunnelCCDownload != "none" || stats.TunnelCCFallbacks != 2 || stats.TunnelCCAutoSwitches != 0 {
+		t.Fatalf("stats %+v", stats)
+	}
+	stack.download = tunnelCCBreaker
+	if got := engine.Stats().TunnelCCDownload; got != "breaker" {
+		t.Fatalf("granted download %q", got)
+	}
+	stack.download = -1
+	if got := engine.Stats().TunnelCCDownload; got != "" {
+		t.Fatalf("before the relay answered: %q", got)
+	}
+}

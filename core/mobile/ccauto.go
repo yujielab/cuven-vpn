@@ -1,0 +1,221 @@
+package mobile
+
+import (
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/pathclass"
+)
+
+// 自动 (DESIGN17 E5): the tunnel's congestion controller chosen per connection from measured path conditions. It is a
+// fixed rule, not a model and not a U8 action. It reads the throttle controller's closed QUIC windows (agile's
+// read-only accessor) and keeps per network, in memory only, keyed by the salted gateway digest:
+//
+//   - Policed: while the throttle controller holds a suspicion it picks NewReno at once. 断路器 is never used against
+//     a policer, and the throttle classifier's inputs stay honest.
+//   - Lossy and long: two of the last three windows have loss ≥ 2 % with ≥ 10 lost packets in either direction and
+//     SRTT ≥ 80 ms. It picks ccLossyLong (L, from wire's E6 lab table).
+//   - Clean: after six consecutive clean windows (neither lossy nor policed) it picks NewReno.
+//
+// Every other change is limited to one per 10 minutes per network; returning to NewReno under a policer is not, so
+// the limit can never keep 断路器 against one. The upload controller changes through patch 19 at a window boundary;
+// the download controller is only asked for in the NEG bits when the arbiter connects a carrier for its own reasons:
+// 自动 never starts a reconnect, a migration or a carrier change. Without the accessor no window arrives and it stays
+// NewReno.
+
+// Tunnel congestion-control modes: SetTunnelCC's values and 自动's choices.
+const (
+	tunnelCCNewReno int64 = 0 // the default
+	tunnelCCBreaker int64 = 1 // 断路器: NewReno with patch 15's datagram bypass and breaker
+	tunnelCCBBR3    int64 = 2 // BBRv3 (core/internal/cc/bbr3)
+	tunnelCCAuto    int64 = 3 // 自动: this file's rule
+)
+
+var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 or 3")
+
+// SetTunnelCC chooses 隧道拥塞控制 (实验性功能 slot 15, DESIGN17 E7) for the next start: 0 NewReno (the default), 1
+// 断路器, 2 BBRv3, 3 自动. It applies to the HTTPS/3 carrier only: upload through the connection's own controller,
+// download by asking the relay in the NEG bits, which it may not grant. It returns an error for other values and once
+// the engine has started.
+func (e *Engine) SetTunnelCC(mode int64) error {
+	quiet()
+	if mode < tunnelCCNewReno || mode > tunnelCCAuto {
+		return errInvalidTunnelCC
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.tunnelCC = mode
+	return nil
+}
+
+// tunnelCCMode returns the choice for the next start.
+func (e *Engine) tunnelCCMode() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.tunnelCC
+}
+
+// ccNames are the Stats names of the controllers.
+var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3"}
+
+// ccName returns a controller's Stats name, "" for anything else.
+func ccName(mode int64) string {
+	if mode < 0 || mode >= int64(len(ccNames)) {
+		return ""
+	}
+	return ccNames[mode]
+}
+
+// ccReporter is implemented by a tunnel whose HTTPS/3 carrier runs a selectable controller (hs's wg option over
+// patch 19): the upload controller in effect, the download controller the relay granted (tunnelCCNewReno when it
+// granted nothing it was asked for, -1 before the relay answered) and the invariant fallbacks to NewReno.
+type ccReporter interface {
+	TunnelCC() (upload, download int64, fallbacks uint64)
+}
+
+// ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
+// cells. Until wire's table (docs/roadmap/handoff/wire.md) sets it, it is 断路器, which needs no relay gate.
+var ccLossyLong = tunnelCCBreaker
+
+// The rule's thresholds (DESIGN17 E5).
+const (
+	ccLossRatio      = 0.02
+	ccMinLost        = 10
+	ccLongRTT        = 80 * time.Millisecond
+	ccLossyOf        = 3 // windows considered
+	ccLossyNeeded    = 2 // of them lossy and long
+	ccCleanWindows   = 6
+	ccSwitchInterval = 10 * time.Minute
+	// ccMaxNetworks bounds the per-network state; the oldest network is forgotten first.
+	ccMaxNetworks = 32
+)
+
+// ccWindow is one closed QUIC window as the accessor reports it: the throttle controller's counters and whether its
+// suspicion is active after the window.
+type ccWindow struct {
+	pathclass.Window
+	Policed bool
+}
+
+// lossyLong reports whether the window has loss ≥ 2 % with ≥ 10 lost packets in either direction and SRTT ≥ 80 ms.
+func (w ccWindow) lossyLong() bool {
+	return w.SRTT >= ccLongRTT && w.lossy()
+}
+
+// lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
+func (w ccWindow) lossy() bool {
+	high := func(lost, total uint64) bool {
+		return lost >= ccMinLost && total > 0 && float64(lost) >= ccLossRatio*float64(total)
+	}
+	return high(w.Lost, w.Sent) || high(w.Missing, w.Received+w.Missing)
+}
+
+// ccNetwork is 自动's state for one network.
+type ccNetwork struct {
+	// recent holds whether each of the latest windows was lossy and long, newest first; count are valid.
+	recent [ccLossyOf]bool
+	count  int
+	clean  int
+	choice int64
+	// switched is when choice last changed; zero before the first change.
+	switched time.Time
+	seen     time.Time
+}
+
+// ccAuto is 自动 for one engine. Safe for concurrent use.
+type ccAuto struct {
+	mu       sync.Mutex
+	networks map[string]*ccNetwork
+	switches int64
+}
+
+// observe feeds one closed window on network (the salted gateway digest, "" when unknown) and returns the
+// controller 自动 wants now and whether that is a change.
+func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int64, changed bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := a.network(network, now)
+	copy(n.recent[1:], n.recent[:ccLossyOf-1])
+	n.recent[0] = w.lossyLong()
+	n.count = min(n.count+1, ccLossyOf)
+	if w.Policed || w.lossy() {
+		n.clean = 0
+	} else {
+		n.clean++
+	}
+	want := n.choice
+	switch {
+	case w.Policed:
+		want = tunnelCCNewReno
+	case n.lossyLong():
+		want = ccLossyLong
+	case n.clean >= ccCleanWindows:
+		want = tunnelCCNewReno
+	}
+	if want == n.choice {
+		return n.choice, false
+	}
+	toPolicer := w.Policed && want == tunnelCCNewReno
+	if !toPolicer && !n.switched.IsZero() && now.Sub(n.switched) < ccSwitchInterval {
+		return n.choice, false
+	}
+	n.choice, n.switched = want, now
+	a.switches++
+	return want, true
+}
+
+// choice returns 自动's current choice on network: NewReno for a network it has not seen.
+func (a *ccAuto) choice(network string) int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if n, ok := a.networks[network]; ok {
+		return n.choice
+	}
+	return tunnelCCNewReno
+}
+
+// switchCount returns how many times 自动 changed its choice.
+func (a *ccAuto) switchCount() int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.switches
+}
+
+// lossyLong reports two lossy, long windows among the latest three.
+func (n *ccNetwork) lossyLong() bool {
+	k := 0
+	for _, v := range n.recent[:n.count] {
+		if v {
+			k++
+		}
+	}
+	return k >= ccLossyNeeded
+}
+
+// network returns the state of a network, creating it; mu is held.
+func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
+	if a.networks == nil {
+		a.networks = make(map[string]*ccNetwork)
+	}
+	n, ok := a.networks[key]
+	if !ok {
+		if len(a.networks) >= ccMaxNetworks {
+			var oldest string
+			var at time.Time
+			for k, v := range a.networks {
+				if at.IsZero() || v.seen.Before(at) {
+					oldest, at = k, v.seen
+				}
+			}
+			delete(a.networks, oldest)
+		}
+		n = &ccNetwork{choice: tunnelCCNewReno}
+		a.networks[key] = n
+	}
+	n.seen = now
+	return n
+}

@@ -136,3 +136,30 @@ index entry keeps its signed title until the v2 publication.
 **Copy for `experimental.go` (app's file).** Proposed `Detail` 「按预先算好的随机表加长部分报文；整形表无法加载时连接失败」;
 `Info`: shape's switch text, ending with 「在合成负载上，按大小猜中真实长度的最佳命中率为 0.463，未达到 0.43 的目标，所以仍是实验性功能。
 整形表无法加载时连接失败。」; `Memory` 「不保留任何数据：只读取内置或已启用的整形表；本次连接的长度统计只在内存中，断开即清除。」
+
+## DESIGN17 E7: 隧道拥塞控制 Engine API (E5 自动 in `core/mobile/ccauto.go`)
+
+**Go API.** `func (e *Engine) SetTunnelCC(mode int64) error`, before `StartWireGuard` (like `SetTransportPreference`):
+0 NewReno (default), 1 断路器, 2 BBRv3, 3 自动. Other values and calls after start return an error. HTTPS/3 only.
+
+**Stats fields:**
+
+| Field | Meaning |
+| --- | --- |
+| `TunnelCCUpload` | the controller sending to the server now: `"newreno"`, `"breaker"`, `"bbr3"`; `""` when unknown (another carrier, no selectable controller yet, before start) |
+| `TunnelCCDownload` | the controller the server granted for its direction; `"none"` → show 「服务器未启用」; `""` unknown |
+| `TunnelCCAutoSwitches` | 自动's changes this connection; -1 unless 自动 is chosen |
+| `TunnelCCFallbacks` | connections that fell back to NewReno after a controller broke an invariant; -1 unknown, 0 before start |
+
+**Status.** The API, the Stats fields and the 自动 rule are in. Nothing moves a controller yet. Three pieces are missing:
+hs's wg option (`wg.Config` gets the mode, `wg/https3.go` sets the NEG bits and calls patch 19), the tunnel's `TunnelCC()`
+report, and agile's window accessor for 自动. Until they land, the fields read `""`/-1 and 自动 stays NewReno.
+
+**自动 rule.** Fixed, per network (salted gateway digest), memory only:
+- Policer signal → NewReno at once.
+- Two of the last three windows lossy (≥ 2 %, ≥ 10 lost, either direction) and SRTT ≥ 80 ms → L (断路器 until wire's E6
+  table sets it).
+- Six clean windows in a row → NewReno.
+- At most one change per 10 minutes per network, except the move to NewReno under a policer.
+
+Open question to the lead: what the policer signal is, since a bare throttle suspicion covers every lossy-long window.

@@ -19,7 +19,7 @@ func TestStatsBeforeStart(t *testing.T) {
 	if stats == nil {
 		t.Fatal("Stats() returned nil before Start")
 	}
-	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1}
+	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1, TunnelCCAutoSwitches: -1}
 	if *stats != want {
 		t.Fatalf("Stats() before Start = %+v, want %+v", *stats, want)
 	}
@@ -142,6 +142,8 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
 		// Shaping 0 runs no provable shaper.
 		shaperOff.fill(&test.want)
+		// Nor a selectable congestion controller; 自动 is not chosen.
+		test.want.TunnelCCFallbacks, test.want.TunnelCCAutoSwitches = -1, -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()

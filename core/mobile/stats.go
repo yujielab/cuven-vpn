@@ -72,6 +72,15 @@ type Stats struct {
 	LengthDefaultLow, LengthDefaultHigh float64
 	LengthPadding, LengthDefaultPadding float64
 	LengthShown                         bool
+	// 隧道拥塞控制 (DESIGN17 E7, HTTPS/3 only). TunnelCCUpload is the controller sending to the server now:
+	// "newreno", "breaker" (断路器) or "bbr3". TunnelCCDownload is the one the server granted for its direction, or
+	// "none" when it granted nothing that was asked for (show 「服务器未启用」). Both are "" when unknown: another
+	// carrier, a build without the selectable controller, or before the relay answered. TunnelCCAutoSwitches counts
+	// 自动's changes (-1 unless 自动 is chosen); TunnelCCFallbacks counts connections that fell back to NewReno because
+	// a controller broke an invariant (-1 when unknown, 0 before Start).
+	TunnelCCUpload, TunnelCCDownload string
+	TunnelCCAutoSwitches             int64
+	TunnelCCFallbacks                int64
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -105,6 +114,11 @@ func (e *Engine) Stats() *Stats {
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	wire.shaper.fill(stats)
+	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
+	stats.TunnelCCAutoSwitches = -1
+	if e.tunnelCCMode() == tunnelCCAuto {
+		stats.TunnelCCAutoSwitches = e.auto.switchCount()
+	}
 	return stats
 }
 
@@ -195,6 +209,9 @@ type wireTotals struct {
 	shadowSuspicions int64
 	// shaper is the size shaper's reading; on is false when the shaper is off.
 	shaper shaperReading
+	// The tunnel's controllers ("" unknown) and fallbacks (-1 unknown), from ccReporter.
+	ccUpload, ccDownload string
+	ccFallbacks          int64
 }
 
 // shaperStatsSource is implemented by *shaping.Provable.
@@ -252,6 +269,17 @@ func (s *session) wireSnapshot() wireTotals {
 		shadowAgree: -1, shadowDiffer: -1, shadowEarlier: -1,
 	}
 	totals.shaper = shaperOff
+	totals.ccFallbacks = -1
+	if reporter, ok := s.tunnel.(ccReporter); ok && s.carrier == carrierHTTPS3 {
+		upload, download, fallbacks := reporter.TunnelCC()
+		totals.ccUpload, totals.ccFallbacks = ccName(upload), clamp(fallbacks)
+		switch {
+		case download == tunnelCCNewReno:
+			totals.ccDownload = "none"
+		case download > 0:
+			totals.ccDownload = ccName(download)
+		}
+	}
 	if s.shaper != nil {
 		totals.shaper = shaperReading{read: true, on: true, stats: s.shaper.Stats()}
 	}
