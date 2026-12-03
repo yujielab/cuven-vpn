@@ -110,8 +110,10 @@ type spreadPreset struct {
 	Bootstrap []string `json:"bootstrap"`
 }
 
-// dohBudget is the answer bytes in flight across all of a resolver's DoH clients; with the device queue's and the
-// TCP terminator's 256 KiB each it keeps the resolver's peak near DESIGN13's 1 MiB line.
+// dohBudget is the answer bytes in flight across all of a resolver's DoH clients (each session at most half of it).
+// The resolver's bounded peak with it, the device queue's and the TCP terminator's 256 KiB each, is about 1.36 MiB
+// without 分散解析 and about 1.6 MiB with three presets: above DESIGN13's 1 MiB row, within REGISTRY's 2.0 MiB
+// DESIGN13 line (handoff/dns.md §5).
 const dohBudget = 512 << 10
 
 var (
@@ -568,11 +570,18 @@ func (a steerAdapter) RefuseListed(name []byte) bool {
 }
 
 // steerer returns the adapter, or nil when steering is off.
-func (r *Resolver) steerer() *steerAdapter {
+func (r *Resolver) steerer() steerer {
 	if r.steering == nil {
-		return nil
+		return nil // an untyped nil: stored in shield.Steerer it compares equal to nil (no typed-nil panic)
 	}
-	return &steerAdapter{r.steering}
+	return steerAdapter{r.steering}
+}
+
+// steerer is shield.Steerer's method set, until shield/api.go lands it; then this is that type.
+type steerer interface {
+	FlowStarted()
+	RefusePort(port uint16) bool
+	RefuseListed(name []byte) bool
 }
 
 // dohClient returns the DoH client in use: the configured one, or the one discovery verified.

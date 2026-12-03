@@ -90,7 +90,24 @@ New counts in `StatsJSON`: `resolver.Probes`, `resolver.Rebind`, `resolver.Adopt
   「分散解析（实验性）」 (「每家服务商只看到约 1/k 的域名」), 「对少数明文统计地址回复“已收到”（实验性）」.
 - 隐私报告: 「局域网重绑定 N 次」 from `resolver.Rebind`.
 
-## 5. Not run here (device gates)
+## 5. Memory: the resolver's ledger line
+
+Bounded peak, measured in Go by parts (no device figure yet):
+
+| Part | Bound | Measured |
+|---|---|---|
+| Resolver (jobs, device queue ≤ 256 KiB, TCP terminator ≤ 256 KiB) | ≈ 0.6 MiB | 609 KiB with 64 KiB answers to 64 clients and nobody reading (`TestResolverMemoryLargeAnswers`) |
+| DoH answers in flight, shared by every DoH client of the resolver (one session ≤ half) | 512 KiB | `TestSharedBudget` |
+| DoH session state (per client) | ≈ 91 KiB | `TestSessionMemory`, 64 exchanges in flight |
+| Idle client stack | ≈ 119 KiB | `TestClientMemory` (+ ≤ 32 KiB per open TCP connection) |
+| **Bounded peak** | **≈ 1.36 MiB** without 分散解析, **≈ 1.6 MiB** with three presets | typical 64 small queries in flight ≈ 0.45 MiB |
+
+This is a **deviation from DESIGN13 §7.1's 1 MiB row** (resolver, stack and terminator at 64 queries in flight):
+the bound covers worst-case 64 KiB answers with a stalled reader, which the 1 MiB row did not. It stays within
+`core/REGISTRY.md`'s 2.0 MiB DESIGN13 line, which the shield's base (bound 0.6 MiB, typical < 64 KiB) shares. The
+device check is LEDGER / D13-G4.
+
+## 6. Not run here (device gates)
 
 G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, LEDGER (the resolver's line is measured in Go only:
 resolver 155 KiB + DoH session 94 KiB + idle client stack 119 KiB at 64 queries in flight).

@@ -138,7 +138,7 @@ func TestDiscoverSkipsPrivate(t *testing.T) {
 func TestDesignationLimits(t *testing.T) {
 	server := netip.MustParseAddr("192.0.2.1")
 	q, _ := ddrQuery()
-	hints := []byte{10, 0, 0, 1, 127, 0, 0, 1, 0, 0, 0, 0}
+	hints := []byte{10, 0, 0, 1, 127, 0, 0, 1, 0, 0, 0, 0, 198, 19, 255, 53, 100, 64, 0, 1, 240, 0, 0, 1}
 	for i := range 6 {
 		hints = append(hints, 198, 51, 100, byte(i+1))
 	}
@@ -166,7 +166,7 @@ func TestDesignationLimits(t *testing.T) {
 			t.Fatalf("bootstrap %v", d.Bootstrap)
 		}
 		for _, a := range d.Bootstrap[1:] {
-			if a.IsPrivate() || a.IsLoopback() || a.IsUnspecified() {
+			if a.IsPrivate() || a.IsLoopback() || a.IsUnspecified() || specialHint(a) {
 				t.Fatalf("a local hint was kept: %s", a)
 			}
 		}

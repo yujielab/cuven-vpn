@@ -819,7 +819,8 @@ func (s *Session) onData(flags byte, id uint32, p []byte) error {
 	if !st.headers {
 		return errProtocol
 	}
-	if len(st.out)+len(body) > MaxMessage || !s.budget.take(len(body)) {
+	// A session may hold at most half the shared budget, so one provider's slow streams cannot starve the others.
+	if len(st.out)+len(body) > MaxMessage || s.inBytes+len(body) > s.budget.limit/2 || !s.budget.take(len(body)) {
 		s.complete(st, errTooLarge)
 		return nil
 	}

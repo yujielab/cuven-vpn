@@ -4,6 +4,7 @@ package doh
 
 import (
 	"context"
+	"encoding/binary"
 	"golang.org/x/net/http2/hpack"
 	"io"
 	"net"
@@ -128,12 +129,12 @@ func TestHeaderTableSizeZero(t *testing.T) {
 	}
 }
 
-// TestSharedBudget (the lead's review): answers in flight on every session sharing a Budget stay within it; an
-// answer that would pass it fails, and every byte is given back.
+// TestSharedBudget (the lead's reviews): answers in flight on every session sharing a Budget stay within it; one
+// session holds at most half of it, so a slow provider cannot starve the others; every byte is given back.
 func TestSharedBudget(t *testing.T) {
-	b := NewBudget(100)
-	// Each server answers HEADERS and 60 body bytes, and never ends the stream: the bytes stay in flight.
-	open := func() *Session {
+	b := NewBudget(200)
+	// Each server answers HEADERS and size body bytes, and never ends the stream: the bytes stay in flight.
+	open := func(size int) *Session {
 		client, server := net.Pipe()
 		go func() {
 			preface := make([]byte, len(clientPreface))
@@ -150,8 +151,9 @@ func TestSharedBudget(t *testing.T) {
 					return
 				}
 				if head[3] == frameHeaders {
+					id := binary.BigEndian.Uint32(head[5:]) & maxWindow
 					block := headerBlock(":status", "200", "content-type", "application/dns-message")
-					go server.Write(append(frame(frameHeaders, flagEndHeaders, 1, block), frame(frameData, 0, 1, make([]byte, 60))...))
+					go server.Write(append(frame(frameHeaders, flagEndHeaders, id, block), frame(frameData, 0, id, make([]byte, size))...))
 				}
 			}
 		}()
@@ -161,28 +163,43 @@ func TestSharedBudget(t *testing.T) {
 		}
 		return s
 	}
-	s1, s2 := open(), open()
-	first, second := make(chan error, 1), make(chan error, 1)
-	_ = s1.Start(query(1, 40), nil, 2*time.Second, func(_ []byte, err error) { first <- err })
-	deadline := time.Now().Add(time.Second)
-	for b.Used() != 60 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	start := func(s *Session) chan error {
+		ch := make(chan error, 1)
+		_ = s.Start(query(1, 40), nil, 2*time.Second, func(_ []byte, err error) { ch <- err })
+		return ch
 	}
-	if b.Used() != 60 {
-		t.Fatalf("first session holds %d bytes", b.Used())
-	}
-	_ = s2.Start(query(2, 40), nil, 2*time.Second, func(_ []byte, err error) { second <- err })
-	select {
-	case err := <-second:
-		if err != errTooLarge {
-			t.Fatalf("second session: %v, want errTooLarge", err)
+	waitUsed := func(n int) {
+		deadline := time.Now().Add(time.Second)
+		for b.Used() != n && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("the second session was not refused while the first held the budget")
+		if b.Used() != n {
+			t.Fatalf("budget holds %d bytes, want %d", b.Used(), n)
+		}
 	}
-	s1.Close()
-	s2.Close()
+	refused := func(ch chan error, what string) {
+		select {
+		case err := <-ch:
+			if err != errTooLarge {
+				t.Fatalf("%s: %v, want errTooLarge", what, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s was not refused", what)
+		}
+	}
+	// One session cannot take more than half: 120 of 200 is refused although the budget is free.
+	greedy := open(120)
+	refused(start(greedy), "a session above half the budget")
+	// Two sessions of 90 fit; a third of 30 would pass the shared 200.
+	s1, s2, s3 := open(90), open(90), open(30)
+	first, second := start(s1), start(s2)
+	waitUsed(180)
+	refused(start(s3), "a session past the shared budget")
+	for _, s := range []*Session{greedy, s1, s2, s3} {
+		s.Close()
+	}
 	<-first
+	<-second
 	if b.Used() != 0 {
 		t.Fatalf("%d bytes never given back", b.Used())
 	}
