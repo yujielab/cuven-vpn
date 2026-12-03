@@ -13,7 +13,10 @@ import (
 // the relay is not running. Sessions that asked for nothing are not touched. Only HTTPS/3 sessions are granted a
 // downlink controller at all (negotiateCarrier).
 
-// DownlinkSwitch applies controller (NegTCC or NegBB3) to an authorized session's connection. cuven-wg-relay sets it
+// DownlinkSwitch applies controller (NegTCC or NegBB3) to an authorized session's connection. Contract: it is all or
+// nothing. When it returns an error or panics, the connection must still run the controller it had before the call
+// (patch 19's Conn.SetCongestionControl promises the same; third_party/quic-go/CUVEN.md row 19), because the relay
+// then withdraws the grant and the session goes on with that controller. cuven-wg-relay sets it
 // once patch 19 is in the fork (with agile's -tunnel-cc-allow deciding the offer); while it is nil every downlink
 // grant is withdrawn, since no controller can be switched. Set it before the relay starts.
 var DownlinkSwitch func(conn *quic.Conn, controller NegBit) error

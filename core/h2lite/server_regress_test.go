@@ -389,7 +389,7 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 			first := block(hpack.HeaderField{Name: "x-small", Value: "indexed"})
 			second := []byte{0x3f, 0xe1, 0x1f, 0x3f, 0xe1, 0x1f, 0x82, 0x87, 0x84, 0x01, 0x01, 'a'}
 			return [][]byte{first, second}
-		}, []string{"*", "GOAWAY 9"}}, // request 1's answer races the GOAWAY
+		}, []string{"418|GOAWAY 9", "GOAWAY 9"}}, // request 1's answer races the GOAWAY
 		"late size update, empty table": {func() [][]byte {
 			raw := []byte{0x82, 0x87, 0x84, 0x20, 0x01, 0x01, 'a'} // GET, https, /, size 0, :authority a
 			raw = append(raw, 0x00, 0x07)
@@ -412,7 +412,8 @@ func TestServerRegressHeaderListTooLarge(t *testing.T) {
 			got[server] = headerLimitOutcome(t, serve, c.blocks())
 		}
 		matches := func(got []string) bool {
-			return slices.EqualFunc(got, c.want, func(g, w string) bool { return w == "*" || g == w })
+			// A want may list alternatives, "a|b", where the order of answers is a race.
+			return slices.EqualFunc(got, c.want, func(g, w string) bool { return slices.Contains(strings.Split(w, "|"), g) })
 		}
 		if !matches(got["h2lite"]) || !matches(got["x/net"]) {
 			t.Errorf("%s: h2lite %q, x/net %q, want %q", name, got["h2lite"], got["x/net"], c.want)
