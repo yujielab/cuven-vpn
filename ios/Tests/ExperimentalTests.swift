@@ -285,6 +285,25 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: true, https3: false), ["smart"])
     }
 
+    func testAppProcessArgumentsFollowTheExtensionsPath() throws {
+        XCTAssertTrue(ExperimentalStart.appArguments(nil, arm: "x") == ("", "", ""), "nothing without a configuration")
+        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["hop"])
+        let args = ExperimentalStart.appArguments(profile, arm: "ack-thinning,bad id")
+        XCTAssertEqual(args.arm, "ack-thinning", "the arm is cleaned exactly as for the extension")
+        XCTAssertEqual(args.saved, "hop")
+    }
+
+    func testArmOptionOnlyOnAppStarts() {
+        let app = TunnelConfiguration.appStartOrigin
+        XCTAssertEqual(ExperimentalStart.armOption([TunnelConfiguration.startOriginKey: app,
+                                                    TunnelConfiguration.experimentsKey: "ack-thinning"]), "ack-thinning")
+        XCTAssertNil(ExperimentalStart.armOption(nil), "on demand or from iOS Settings: no options")
+        XCTAssertNil(ExperimentalStart.armOption(["is-on-demand": true, TunnelConfiguration.experimentsKey: "ack-thinning"]))
+        XCTAssertNil(ExperimentalStart.armOption([TunnelConfiguration.startOriginKey: "other",
+                                                  TunnelConfiguration.experimentsKey: "ack-thinning"]))
+        XCTAssertNil(ExperimentalStart.armOption([TunnelConfiguration.startOriginKey: app]))
+    }
+
     func testCarrierRequirements() {
         typealias C = ExperimentalCatalog.Configuration
         let persona = Self.feature("p", requires: ["cuven", "https3"])

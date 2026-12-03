@@ -132,8 +132,7 @@ enum StorageInventoryReader {
                 items.append(StorageInventory.KeychainItem(
                     itemClass: itemClass,
                     service: attributes[kSecAttrService as String] as? String,
-                    accessibility: accessible == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
-                        ? .afterFirstUnlockThisDeviceOnly : .other,
+                    accessibility: Self.accessibility(accessible),
                     synchronizable: synchronizable
                 ))
             }
@@ -151,5 +150,12 @@ enum StorageInventoryReader {
             keys.formUnion((configuration.providerConfiguration ?? [:]).keys)
         }
         return (keys, managers.count)
+    }
+
+    /// The manifest's name for an item's kSecAttrAccessible value.
+    static func accessibility(_ value: String?) -> StorageManifest.Accessibility {
+        if value == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String) { return .afterFirstUnlockThisDeviceOnly }
+        if value == (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String) { return .whenUnlockedThisDeviceOnly }
+        return .other
     }
 }

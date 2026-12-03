@@ -72,6 +72,8 @@ enum StorageManifest {
                     detail: "最近一小时内的提醒时间，最多 4 个", holds: .setting),
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
                     detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
+        DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
+                    detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据；只是一个数字，保留到卸载应用", holds: .setting),
     ]
 
     /// Name prefixes of preferences iOS and its frameworks write into an app's own domain
@@ -85,10 +87,11 @@ enum StorageManifest {
 
     // MARK: Keychain (generic passwords)
 
-    /// The protection every item of the app has: readable after the first unlock, this device
-    /// only, never synchronized.
+    /// The protection of an item: this device only and never synchronized, readable after the
+    /// first unlock, or (an item only the app in the foreground needs) only while unlocked.
     enum Accessibility: String, Sendable, Equatable {
         case afterFirstUnlockThisDeviceOnly
+        case whenUnlockedThisDeviceOnly
         /// Anything else, as read from an item.
         case other
     }
@@ -115,6 +118,10 @@ enum StorageManifest {
         KeychainService(service: "dev.cuven.vpn.mailbox", site: .both, title: "统计中转",
                         detail: "打开「监控」时的一次请求和回复，已加密，用完即删", holds: .setting,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
+        // ComparisonDayKeychain: in the app's own group, only while a 对比测试 runs.
+        KeychainService(service: "dev.cuven.vpn.comparison", site: .app, title: "对比测试密钥",
+                        detail: "让对比测试区分天数而不保存日期的随机密钥，结束对比时删除", holds: .secret,
+                        accessibility: .whenUnlockedThisDeviceOnly),
     ]
 
     // MARK: Files (the app's container)
@@ -152,6 +159,10 @@ enum StorageManifest {
                  names: ["state.json", "history.json", "package-*.json", "index-*.json", "index-*.sig", ".tmp-*"],
                  title: "模块文件", detail: "已下载的模块、更新索引和启用记录", place: "模块文件夹", holds: .modules,
                  protection: .complete, excludedFromBackup: true),
+        // ComparisonFileStore: only while a 对比测试 runs (the lead approved it, 2026-12-02).
+        FileArea(path: "Library/Application Support", names: ["Comparison.json", "Comparison.json.tmp"],
+                 title: "对比测试的统计", detail: "所测功能的编号和两组的次数、时长与测速结果，不含日期、地址或网站",
+                 place: "应用支持文件夹", holds: .setting, protection: .complete, excludedFromBackup: true),
     ]
 
     /// The app's preferences file, written by iOS for UserDefaults (the names above). It goes

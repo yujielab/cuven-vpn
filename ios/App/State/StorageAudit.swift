@@ -134,7 +134,7 @@ struct StorageAuditReport: Equatable, Sendable {
             case .notComplete: "位置：\(place)。应为完全保护，锁屏后不可读。"
             case .backedUp: "位置：\(place)。应排除在设备备份之外。"
             case .synchronizable: "位置：\(place)。应只保存在本机。"
-            case .accessibility: "位置：\(place)。应为首次解锁后可读、仅限本机。"
+            case .accessibility: "位置：\(place)。保护级别应与声明一致，且仅限本机。"
             }
         }
     }
@@ -242,10 +242,20 @@ enum StorageAudit {
                 return .undeclared(store.place)
             }
         }
-        for (index, area) in StorageManifest.files.enumerated() where isInside(path, area.path) {
+        // The innermost declared area that holds the file claims it: a listed name is declared,
+        // anything else undeclared there. The one exception: a com.apple. folder directly under
+        // Application Support, which a system framework writes; the app owns no folder of that name.
+        let holding = StorageManifest.files.enumerated()
+            .filter { isInside(path, $0.element.path) }
+            .max { $0.element.path.count < $1.element.path.count }
+        if let (index, area) = holding {
             let name = String(path.dropFirst(area.path.count + 1))
-            let named = !name.contains("/") && area.names.contains { StorageManifest.matches(name, pattern: $0) }
-            return named ? .declared(index) : .undeclared(area.place)
+            if !name.contains("/") && area.names.contains(where: { StorageManifest.matches(name, pattern: $0) }) {
+                return .declared(index)
+            }
+            let systemFolder = parts.count > 3 && parts[0] == "Library" && parts[1] == "Application Support"
+                && parts[2].hasPrefix("com.apple.") && area.path == "Library/Application Support"
+            return systemFolder ? .system : .undeclared(area.place)
         }
         if path == StorageManifest.preferencesFile(bundleIdentifier: bundleIdentifier) { return .preferences }
         if StorageManifest.systemFileAreas.contains(where: { isInside(path, $0) })

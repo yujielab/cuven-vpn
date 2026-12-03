@@ -317,6 +317,8 @@ XCTMain([
         ("testDayNumbersAreConsecutiveAcrossDaylightSaving", ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving),
         ("testStartOptionIDs", ExperimentalTests.testStartOptionIDs),
         ("testCoreArgumentsAndConditions", ExperimentalTests.testCoreArgumentsAndConditions),
+        ("testAppProcessArgumentsFollowTheExtensionsPath", ExperimentalTests.testAppProcessArgumentsFollowTheExtensionsPath),
+        ("testArmOptionOnlyOnAppStarts", ExperimentalTests.testArmOptionOnlyOnAppStarts),
         ("testCarrierRequirements", ExperimentalTests.testCarrierRequirements),
         ("testProfileKeepsAValidSortedList", ExperimentalTests.testProfileKeepsAValidSortedList),
         ("testOldProfilesLoadWithoutExperiments", ExperimentalTests.testOldProfilesLoadWithoutExperiments),
@@ -364,8 +366,13 @@ XCTMain([
         ("testClearAndDeletedConfigurationRemoveTheRecord", ComparisonRecordTests.testClearAndDeletedConfigurationRemoveTheRecord),
     ]),
     testCase([
+        ("testSaveLeavesOnlyTheRecordAndRemoveDeletesBoth", ComparisonFileStoreTests.testSaveLeavesOnlyTheRecordAndRemoveDeletesBoth),
+        ("testAFailedSaveLeavesNoTemporaryFile", ComparisonFileStoreTests.testAFailedSaveLeavesNoTemporaryFile),
+    ]),
+    testCase([
         ("testMeterLine", LengthMeterTests.testMeterLine),
         ("testDecodesTheMeterAndChannel", LengthMeterTests.testDecodesTheMeterAndChannel),
+        ("testSeqFloorNeverGoesDown", LengthMeterTests.testSeqFloorNeverGoesDown),
     ]),
     testCase([
         ("testSettingsCodec", PrivacyReportTests.testSettingsCodec),
@@ -375,6 +382,7 @@ XCTMain([
         ("testStrictModeNeverPausesOrRemembers", PrivacyReportTests.testStrictModeNeverPausesOrRemembers),
         ("testStates", PrivacyReportTests.testStates),
         ("testRecentRing", PrivacyReportTests.testRecentRing),
+        ("testHugeCountsNeverTrap", PrivacyReportTests.testHugeCountsNeverTrap),
         ("testDelivery", PrivacyReportTests.testDelivery),
     ]),
     testCase([

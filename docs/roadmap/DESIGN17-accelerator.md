@@ -94,11 +94,21 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
 
 **E5. 自动 (decide, W5).** Per-connection choice of the controller from measured path conditions. It replaces §3 A4's per-flow split.
 - **File.** A fixed rule in `core/mobile/ccauto.go`. It is not a U8 action, so the `plan.json` and `throttle` formats are unchanged.
-- **Inputs.** The throttle controller's window assessments, through a read-only accessor (an agile hook in `wg/carriers_throttle.go`).
+- **Inputs.** The throttle controller's window assessments, through a read-only accessor (an agile hook in `wg/carriers_throttle.go`). Per closed window it gives:
+  - loss and lost counts per direction;
+  - SRTT;
+  - suspicion;
+  - whether a trial is running;
+  - whether a verdict is in force.
 - **State.** Kept per network, in memory only, keyed by the salted gateway digest.
 - **Lossy and long.** Two of the last three windows have loss ≥ 2 % (≥ 10 lost) in either direction and SRTT ≥ 80 ms. The rule then picks `L`, a constant set from E6's lab table: BBRv3 or 断路器, whichever wins the lossy-long cells.
 - **Clean.** After six consecutive clean windows, it picks NewReno.
-- **Policed.** While the throttle controller's suspicion is active, it picks NewReno. 断路器 is never used against a policer, and the throttle classifier's inputs stay honest.
+- **Policed.** "Policed" means a policer signal from the controller, not a bare loss suspicion. Any one of these counts:
+  - an A/B trial is running on this network;
+  - a TCP-better verdict is in force on this network;
+  - once promoted, the U3 classifier's policed class.
+
+  Under that signal the rule picks NewReno at once, exempt from the 10-minute limit, so the limit can never hold 断路器 or BBRv3 against a policer. A lossy, long path whose A/B found TCP no better gets `L`. (Loss ≥ 2 % with ≥ 10 lost is exactly R1/TR1's loss suspicion, so a bare suspicion would block `L` on every lossy, long path.)
 - **Upload.** The switch goes through patch 19 at a window boundary, at most one change per 10 minutes per network.
 - **Download.** The choice is asked for in the NEG bits at the next carrier connection the arbiter makes for its own reasons. 自动 never starts a reconnect, a migration or a carrier change (decision 14).
 - **Without the accessor,** 自动 behaves as NewReno.
@@ -122,7 +132,14 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
 - **Row.** Slot 15 `tunnel-cc`, 隧道拥塞控制, one picker in 实验性功能: 「NewReno（默认）」 · 「断路器（实验性）」 · 「BBRv3（实验性）」 · 「自动（实验性）」.
 - **Engine API.** `SetTunnelCC(mode)`, where mode is 0 NewReno, 1 断路器, 2 BBRv3, 3 自动.
 - **Stats.** The upload controller in effect, the granted download controller (or 「服务器未启用」), the number of 自动 switches, and `ccFallbacks`.
-- **wg option.** hs threads `QUICOptions.CC` through `wg/https3.go` and sets the NEG bits.
+- **wg interface** (agreed by wire, hs and decide):
+  - **Type.** wire's `wg/tunnel_cc.go` defines `type TunnelCC uint8` (`TunnelCCNewReno` 0, `TunnelCCBreaker` 1, `TunnelCCBBR3` 2, `TunnelCCAuto` 3).
+  - **Config.** It adds `wg.Config.TunnelCC` and `wg.Config.CCChooser func() TunnelCC`. CCChooser is used only for Auto; nil means NewReno.
+  - **NEG bits.** wire maps the value to the NEG bits (`tcc`, `bb3`).
+  - **Carrier connect.** At each carrier connect, hs resolves Auto through CCChooser into `QUICOptions.CC` and applies the upload controller after authorization.
+  - **Mid-connection.** hs adds `(*Tunnel).SetUplinkCC(TunnelCC) error` for 自动's switches mid-connection.
+  - **decide's part.** decide's `ccauto` supplies CCChooser and calls SetUplinkCC; `Engine.SetTunnelCC` maps to `Config.TunnelCC`.
+  - **Before bbr3 lands.** BBR3 falls back to NewReno, and a stat says so.
 - **Field A/B (A7d).** The picker is compared per connection day, keyed by HMAC(day) like 对比测试.
 - **ⓘ copy.** It says it applies only to HTTP/3 and is untested in the field.
 
