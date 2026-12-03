@@ -55,7 +55,8 @@ final class ComparisonRecorder {
     @ObservationIgnored var now: () -> Date = Date.init
     /// Reads one statistics snapshot of the running tunnel (`VPNController` asks the extension), for
     /// a run that counts only on one carrier (`ComparisonRun.carrierOnly`): when its connection
-    /// comes up and before a speed test result is kept. nil: only 监控's readings are seen.
+    /// comes up and before a speed test result is kept. nil: only 监控's readings are seen, and
+    /// such a run keeps no speed test result.
     @ObservationIgnored var statsRequest: (@MainActor () async -> TunnelStatsSnapshot?)?
     @ObservationIgnored var calendar = Calendar.current
 
@@ -218,14 +219,17 @@ final class ComparisonRecorder {
     }
 
     /// Asks for one statistics snapshot, then runs `then`.
-    private func readCarrier(then: (() -> Void)? = nil) {
+    /// Asks for one statistics snapshot, then runs `then` with whether one came back (false
+    /// without a request, or when it timed out or failed).
+    private func readCarrier(then: ((_ fresh: Bool) -> Void)? = nil) {
         guard let statsRequest else {
-            then?()
+            then?(false)
             return
         }
         Task { @MainActor [weak self] in
-            if let snapshot = await statsRequest() { self?.observe(snapshot) }
-            then?()
+            let snapshot = await statsRequest()
+            if let snapshot { self?.observe(snapshot) }
+            then?(snapshot != nil)
         }
     }
 
@@ -268,7 +272,11 @@ final class ComparisonRecorder {
         }
         // The reply may come after the connection ended and another began: keep it for this one only.
         let startedAt = current.pendingStart
-        readCarrier { [weak self] in self?.record(relayMbps: relayMbps, startedAt: startedAt) }
+        // Without a fresh reading the carrier after the test is unknown: an unseen fallback to TCP
+        // could have carried it, so the result is dropped.
+        readCarrier { [weak self] fresh in
+            if fresh { self?.record(relayMbps: relayMbps, startedAt: startedAt) }
+        }
     }
 
     private func record(relayMbps: Double, startedAt: Date? = nil) {
