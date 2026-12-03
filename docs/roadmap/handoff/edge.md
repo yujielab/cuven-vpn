@@ -299,3 +299,27 @@ TestRelayProbeParity/stock already lists, each with its reason:
 3. **QUIC DATAGRAM offered on every connection, 1 field.** A residual. The transport parameter is sent in the
    handshake, before any authorization, so it cannot be enabled for authorized connections only. Listed in
    advlab's known differences as a finding.
+
+## TCP carrier window (R4's relay-surface audit, lead)
+
+**The client's download window is now 4 MiB.** `TCPCarrierWindow` was 8 MiB; it is the largest buffer a relay can
+fill in the iOS extension. The relay's own receive window is unchanged at 8 MiB (`relayCarrierWindow`). It is
+announced to every connection when the persona is off, which the off*.json captures pin, and it does not count
+against the extension's memory.
+
+**Measured:** wg perf harness, TCP carrier, downstream W2 on a warmed-up carrier, 50 ms bottleneck queue, three
+runs each, both ends at the same window. Goodput in Mbit/s, median, with the range in brackets:
+
+| Path | 8 MiB | 4 MiB | 2 MiB |
+|---|---|---|---|
+| 20 Mbit/s, 80 ms | 16.45 (16.1–16.5) | 16.42 (16.1–16.5) | 16.40 (16.4–16.5) |
+| 20 Mbit/s, 200 ms | 2.92 (2.8–14.4) | 3.03 (3.0–9.6) | 2.99 (2.9–7.5) |
+| 100 Mbit/s, 80 ms | 56.4 (54.8–63.5) | 75.6 (59.7–76.7) | 75.0 (73.4–76.0) |
+| 100 Mbit/s, 200 ms | 26.6 (24.9–29.9) | 29.6 (27.3–46.7) | 46.2 (25.2–50.7) |
+
+- No smaller window lowered goodput on any path. The 20 Mbit/s, 200 ms path is bimodal at every window, so
+  something other than the window limits it there (likely the harness or the inner TCP over the 50 ms queue).
+- 2 MiB is under the 100 Mbit/s × 200 ms bandwidth-delay product (2.5 MB), which would cap that path near
+  84 Mbit/s. The harness reached about 50 Mbit/s at most there, so the measurement cannot tell 2 MiB from 4 MiB.
+  I chose 4 MiB to keep that margin.
+- n = 3 per cell; this is a sizing check, not a scorecard row.
