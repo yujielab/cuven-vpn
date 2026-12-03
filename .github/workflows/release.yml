@@ -66,7 +66,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/dist"
           for arch in amd64 arm64; do
-            GOARCH=$arch go build -trimpath -mod=vendor -ldflags='-s -w' \
+            # -buildvcs=false: the same bytes as scripts/release/repro-relay.sh builds from a source archive.
+            GOARCH=$arch go build -trimpath -buildvcs=false -mod=vendor -ldflags='-s -w' \
               -o "$RUNNER_TEMP/dist/cuven-wg-relay-linux-$arch" ./cmd/cuven-wg-relay
           done
           # The installer runs the binary before installing it; do the same here.

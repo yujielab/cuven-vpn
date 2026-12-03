@@ -111,7 +111,7 @@ jobs:
             sudo apt-get install -y -q --no-install-recommends shellcheck
           fi
           shellcheck --version
-          shellcheck scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh
+          shellcheck scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh scripts/release/*.sh
           # The VPS job runs the installer directly, and the test runner links commands to stub.sh.
           for script in scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh; do
             if [ ! -x "$script" ]; then
@@ -158,6 +158,42 @@ jobs:
           work="$(mktemp -d)"
           python3 -I scripts/privacy-gate-fixtures/make-fixture.py "$PWD" scripts/privacy-gate-fixtures "$work"
           bash scripts/privacy-gate.sh --source "$PWD" "$work/good/Cuven.ipa"
+
+  repro:
+    # DESIGN19 PRIV-4: the relay must build to the same bytes on two runners (and twice on each).
+    name: Reproducible relay build (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Build twice and hash
+        run: scripts/release/repro-relay.sh amd64 arm64 | tee "$RUNNER_TEMP/repro-${{ matrix.os }}.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: repro-${{ matrix.os }}
+          path: ${{ runner.temp }}/repro-${{ matrix.os }}.txt
+
+  repro-compare:
+    name: Reproducible relay build (two runners agree)
+    needs: repro
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: repro-*
+          merge-multiple: true
+      - name: Compare
+        run: |
+          cat repro-*.txt
+          cmp repro-ubuntu-24.04.txt repro-ubuntu-22.04.txt
 
   vps-e2e:
     name: VPS install and end-to-end test
