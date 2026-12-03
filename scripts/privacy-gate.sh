@@ -13,17 +13,21 @@
 #   required-reason the required-reason API categories the executable uses, derived from its imported symbols and
 #                   Objective-C selectors, equal the categories its manifest declares (a missing or a stale entry
 #                   fails)
-#   log-symbols     no Swift print, debugPrint, dump or os.Logger and no syslog, ASL or printf family in either
-#                   executable; any other logging symbol must be on the allowlist (gomobile's and cgo's glue, the
-#                   os_log calls SwiftUI inlines)
+#   log-symbols     no Swift print, debugPrint, dump, os_signpost or os.Logger and no syslog, ASL or printf family
+#                   in either executable; any other logging symbol, the Swift os_log functions included, must be on
+#                   the allowlist (gomobile's and cgo's glue, the os_log calls SwiftUI inlines)
 # On the sources (ios/App, ios/Shared, ios/Tunnel; tests are not shipped):
-#   src-logging     no print, debugPrint, dump, NSLog, os_log, Logger, OSLog or stdout/stderr writes
+#   src-logging     no print, debugPrint, dump, NSLog, os_log, Logger, OSLog or stdout/stderr writes, also when
+#                   written with their module (Swift.print, Foundation.NSLog, os.os_log)
 #   src-urlsession  URLSession only in the speed test (ios/App/SpeedTest) and the module updater's services
 #   src-pasteboard  pasteboard writes only through setItems with .localOnly and .expirationDate; text selection
 #                   only on the allowlisted pages (D13-H4)
 #   src-defaults    every UserDefaults key the code uses is listed in ios/Shared/StorageManifest.swift; no shared
-#                   UserDefaults suite (D13-H12)
-#   src-protection  every file the code writes or creates uses complete data protection (D13-H12)
+#                   UserDefaults suite, no write without a key the gate can read, and UserDefaults is only ever
+#                   held as `defaults` (so every call is seen) (D13-H12)
+#   src-protection  every file the code writes or creates uses complete data protection in that call's own
+#                   arguments; writes whose protection the gate cannot see (FileHandle, OutputStream, copying,
+#                   moving or linking items) fail (D13-H12)
 #
 # A failure prints "privacy-gate: FAIL <check>: <detail>" and the script exits 1. The allowlists below are part of
 # the promise: widening one is a deliberate change to this file, reviewed like any other. Needs python3 only (no
@@ -152,13 +156,21 @@ CATEGORIES = {
 # Logging in the executables. FORBIDDEN never; any other LOGGING symbol must match LOGGING_ALLOWED.
 FORBIDDEN_SYMBOLS = re.compile(
     r'\$ss5print_|\$ss10debugPrint_|\$ss4dump_|2os6LoggerV|os_signpost'
+    r'|\$s2os0A9_signpost'  # the Swift os overlay's os_signpost (its mangled name does not spell os_signpost)
     r'|^_(NSLogv|syslog|vsyslog|openlog|printf|vprintf|puts|putchar|perror)$|^_asl_')
-LOGGING_SYMBOLS = re.compile(r'NSLog|os_log|OSLog|^___std(err|out)p$|^_(fprintf|vfprintf|fputs|fputc|fwrite|dprintf)$')
+# The Swift os overlay's os_log functions are mangled without the text "os_log" (_$s2os0A4_log_...), so they are
+# named here explicitly.
+LOGGING_SYMBOLS = re.compile(r'NSLog|os_log|OSLog|\$s2os0A4_log|^___std(err|out)p$'
+                             r'|^_(fprintf|vfprintf|fputs|fputc|fwrite|dprintf)$')
 LOGGING_ALLOWED = re.compile(
     r'^_NSLog$'  # gomobile's Objective-C glue (fatal errors only)
     r'|^__os_log_impl$|^_os_log_create$|^_os_log_type_enabled$|^__os_log_default$'  # gomobile's stdout/stderr bridge
     r'|^_fprintf$|^___stderrp$'  # the cgo runtime's fatal messages
-    r'|^__swift_FORCE_LOAD_\$_swiftOSLog$|^_\$s2os0A4_log_|^_\$sSo13os_log_type_ta0A0E|7SwiftUI3LogO'  # SwiftUI inlines
+    r'|^__swift_FORCE_LOAD_\$_swiftOSLog$|^_\$sSo13os_log_type_ta0A0E|7SwiftUI3LogO'  # SwiftUI inlines
+    # SwiftUI's inlined Log.runtimeIssues calls exactly this overload, os_log(_: OSLogType, dso:, log:, _:
+    # StaticString, _: CVarArg...); every app build imports it (CI IPAs 1f321c7, 682b10a, 71d2e77). An app's own
+    # os_log("...") call is the message-first overload, a different symbol, and fails.
+    r'|^_\$s2os0A4_log_3dso0B0__ySo0a1_B7_type_ta_SVSo03OS_a1_B0Cs12StaticStringVs7CVarArg_pdtF$'
 )
 
 SOURCE_ROOTS = ('ios/App', 'ios/Shared', 'ios/Tunnel')
@@ -510,9 +522,12 @@ def source_files(root):
     return sorted(files, key=lambda f: f.rel)
 
 
-LOG_CALL = re.compile(r'(?<![\w.])(print|debugPrint|dump|NSLog|NSLogv|os_log|os_signpost|fputs|fprintf|printf|puts|'
-                      r'putchar|perror)\s*\(')
-LOG_OTHER = re.compile(r'(?<![\w.])Logger\s*\(|\bOSLog\b|\bFileHandle\s*\.\s*standard(Error|Output)\b'
+# A call by its bare name or qualified with its module (Swift.print, Foundation.NSLog, os.os_log), never a method
+# of some other value (self.dump(...)).
+MODULE_QUALIFIER = r'(?<![\w.])(?:(?:Swift|Foundation|Darwin|Glibc|os|OSLog)\s*\.\s*)?'
+LOG_CALL = re.compile(MODULE_QUALIFIER + r'(print|debugPrint|dump|NSLog|NSLogv|os_log|os_signpost|fputs|fprintf|printf|'
+                      r'puts|putchar|perror)\s*\(')
+LOG_OTHER = re.compile(MODULE_QUALIFIER + r'Logger\s*\(|\bOSLog\b|\bFileHandle\s*\.\s*standard(Error|Output)\b'
                        r'|^\s*import\s+(OSLog|os\.log)\b', re.M)
 
 
@@ -564,8 +579,16 @@ def check_source_pasteboard(files):
         ok('src-pasteboard', 'pasteboard writes are local and expire')
 
 
-DEFAULTS_CALL = re.compile(r'(?:\bdefaults|\bUserDefaults\s*\.\s*standard)\s*\.\s*(set|bool|string|integer|double|float|'
-                           r'data|object|array|dictionary|stringArray|url|removeObject|value)\s*\(')
+DEFAULTS_RECEIVER = r'(?:\bdefaults|\bUserDefaults\s*\.\s*standard)\s*\.\s*'
+DEFAULTS_CALL = re.compile(DEFAULTS_RECEIVER + r'(set|setValue|bool|string|integer|double|float|data|object|array|'
+                           r'dictionary|stringArray|url|removeObject|value)\s*\(')
+# Writes that carry no single key the gate could check against the manifest.
+DEFAULTS_UNKEYED = re.compile(DEFAULTS_RECEIVER + r'(setValuesForKeys|setPersistentDomain)\s*\(')
+# UserDefaults is held only as `defaults` (a property, parameter or local), so DEFAULTS_CALL sees every use; any
+# other name, by type or by assignment, fails (as PASTEBOARD_ALIAS does for the pasteboard).
+DEFAULTS_TYPED = re.compile(r'(?<![\w.])(\w+)\s*:\s*UserDefaults\b')
+DEFAULTS_ASSIGNED = re.compile(r'\b(?:let|var)\s+(\w+)\s*(?::[^=\n]*)?=\s*'
+                               r'(?:UserDefaults\s*\.\s*standard|(?:self\s*\.\s*)?defaults)\s*(?=[;\n)}]|$)', re.M)
 APP_STORAGE = re.compile(r'@AppStorage\s*\(')
 TYPE_DECL = r'\b(?:enum|struct|class|actor|extension)\s+%s\b'
 CONSTANT = r'\b(?:static\s+)?let\s+%s\s*(?::\s*String\s*)?=\s*(?=["#])'
@@ -606,6 +629,13 @@ def check_source_defaults(root, files):
             continue
         for m in re.finditer(r'UserDefaults\s*\(\s*suiteName', f.code):
             problems.append('%s opens a shared UserDefaults suite' % f.where(m.start()))
+        for m in DEFAULTS_UNKEYED.finditer(f.code):
+            problems.append('%s calls %s, whose keys the gate cannot check; set each key with set(_:forKey:)'
+                            % (f.where(m.start()), m.group(1)))
+        for m in list(DEFAULTS_TYPED.finditer(f.code)) + list(DEFAULTS_ASSIGNED.finditer(f.code)):
+            if m.group(1) != 'defaults':
+                problems.append('%s keeps UserDefaults in `%s`; name it `defaults` so the gate sees its keys'
+                                % (f.where(m.start(1)), m.group(1)))
         sites = []
         for m in DEFAULTS_CALL.finditer(f.code):
             open_at = m.end() - 1
@@ -613,6 +643,9 @@ def check_source_defaults(root, files):
             k = re.search(r'forKey\s*:\s*', args)
             if k:
                 sites.append(open_at + 1 + k.end())
+            else:
+                problems.append('%s: %s without forKey:, so the gate cannot check its key'
+                                % (f.where(m.start()), m.group(1)))
         for m in APP_STORAGE.finditer(f.code):
             sites.append(m.end() + len(f.code[m.end():]) - len(f.code[m.end():].lstrip()))
         for at in sites:
@@ -639,16 +672,26 @@ COMPLETE = re.compile(r'protectionKey\s*:\s*(?:FileProtectionType)?\s*\.\s*compl
                       r'|\.completeFileProtection\b(?!Un)|fileProtection\s*=\s*(?:FileProtectionType)?\s*\.\s*complete\b(?!Un)')
 
 
+# Writes whose data protection the gate cannot see in the call: a new file from a handle or a stream, or an item
+# copied, moved or linked (it keeps its source's class). None is used today; one that is needed is reviewed and
+# then excluded here on purpose.
+UNCHECKED_WRITE = re.compile(r'\bFileHandle\s*\(\s*for(?:Writing|Updating)|\bOutputStream\s*\('
+                             r'|\.\s*(?:copyItem|moveItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink)\s*\(')
+
+
 def check_source_protection(files):
     found = []
     for f in files:
-        file_protects = bool(COMPLETE.search(f.code))
-        for m in re.finditer(r'\.write\s*\(\s*to\s*:', f.code):
+        for m in re.finditer(r'\.write\s*\(\s*to(?:File)?\s*:', f.code):
             if not re.search(r'\.completeFileProtection\b(?!Un)', balanced(f.code, f.code.index('(', m.start()))):
                 found.append('%s writes a file without .completeFileProtection' % f.where(m.start()))
+        # Each call carries its own protection: another call in the same file says nothing about this one.
         for m in re.finditer(r'\b(createFile|createDirectory)\s*\(', f.code):
-            if not COMPLETE.search(balanced(f.code, m.end() - 1)) and not file_protects:
+            if not COMPLETE.search(balanced(f.code, m.end() - 1)):
                 found.append('%s %s without complete protection' % (f.where(m.start()), m.group(1)))
+        for m in UNCHECKED_WRITE.finditer(f.code):
+            what = re.sub(r'\s+', '', m.group(0)).lstrip('.').rstrip('(')
+            found.append('%s %s writes a file whose protection the gate cannot check' % (f.where(m.start()), what))
     if found:
         fail('src-protection', '; '.join(found))
     else:
