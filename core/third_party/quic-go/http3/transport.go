@@ -100,6 +100,16 @@ type Transport struct {
 	// It is invalid to specify any settings defined by RFC 9114 (HTTP/3) and RFC 9297 (HTTP Datagrams).
 	AdditionalSettings map[uint64]uint64
 
+	// Cuven: RememberedSettings are the server's SETTINGS from an earlier connection, for a
+	// connection dialed with 0-RTT (RFC 9114, Section 7.2.4.2). While the connection's handshake
+	// is not complete, or once it completed with 0-RTT accepted, and the server's SETTINGS have not
+	// arrived yet, an Extended CONNECT request is sent when the remembered settings enabled it,
+	// instead of waiting for the SETTINGS. When the SETTINGS arrive on a connection that used
+	// 0-RTT, a server that no longer enables Extended CONNECT or HTTP datagrams that it enabled
+	// before closes the connection with H3_SETTINGS_ERROR. Without 0-RTT the remembered settings
+	// are never used. Nil is upstream.
+	RememberedSettings *Settings
+
 	// MaxResponseHeaderBytes specifies a limit on how many response bytes are
 	// allowed in the server's response header.
 	// Zero means to use a default limit.
@@ -460,6 +470,7 @@ func (t *Transport) NewClientConn(conn *quic.Conn) *ClientConn {
 		t.DisableCompression,
 		t.Logger,
 	)
+	c.rawConn.remember(t.RememberedSettings) // Cuven: patch 21
 	go func() {
 		for {
 			str, err := conn.AcceptUniStream(context.Background())
@@ -477,16 +488,16 @@ func (t *Transport) NewClientConn(conn *quic.Conn) *ClientConn {
 // of the stream accept loops by calling [RawClientConn.HandleUnidirectionalStream] for incoming
 // unidirectional streams and [ClientConn.HandleBidirectionalStream] for incoming bidirectional streams.
 func (t *Transport) NewRawClientConn(conn *quic.Conn) *RawClientConn {
-	return &RawClientConn{
-		ClientConn: newClientConn(
-			conn,
-			t.EnableDatagrams,
-			t.AdditionalSettings,
-			t.MaxResponseHeaderBytes,
-			t.DisableCompression,
-			t.Logger,
-		),
-	}
+	c := newClientConn(
+		conn,
+		t.EnableDatagrams,
+		t.AdditionalSettings,
+		t.MaxResponseHeaderBytes,
+		t.DisableCompression,
+		t.Logger,
+	)
+	c.rawConn.remember(t.RememberedSettings) // Cuven: patch 21
+	return &RawClientConn{ClientConn: c}
 }
 
 // Close closes the QUIC connections that this Transport has used.
