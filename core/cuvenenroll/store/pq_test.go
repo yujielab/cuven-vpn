@@ -308,6 +308,44 @@ func TestStorePQRevertLimited(t *testing.T) {
 	}
 }
 
+// TestStorePQRateRefusalChangesNothing: a request past the burst is refused by the lock-free precheck too, and
+// under the lock it writes no event and runs no stale sweep.
+func TestStorePQRateRefusalChangesNothing(t *testing.T) {
+	f := newPQFixture(t)
+	ekm := bytes.Repeat([]byte{9}, 32)
+	for range pqRotateBurst {
+		if _, refused := f.rotate("a", ekm); refused != "" {
+			t.Fatal(refused)
+		}
+	}
+	// b holds a key other than its static one, with no handshake and no recent rotation: the stale sweep of a
+	// served request would restore it.
+	rotatedB := bytes.Repeat([]byte{0x5a}, 32)
+	f.wg.psks[f.pub("b")] = rotatedB
+	f.wg.handshakes[f.pub("b")] = time.Time{}
+	var device [32]byte
+	copy(device[:], f.peers["a"].PublicKey().Bytes())
+	rotation, err := pqpsk.NewRotation(device, f.dh("a"), ekm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := pqpsk.ParseRequest(rotation.Body())
+	if refused := f.s.PQPrecheck(req, ekm); refused != PQRefusedRate {
+		t.Fatalf("precheck past the burst: %q", refused)
+	}
+	before, _ := os.ReadFile(filepath.Join(f.root, relPQRate))
+	if _, refused := f.s.PQ(t.Context(), req, ekm); refused != PQRefusedRate {
+		t.Fatalf("past the burst: %q", refused)
+	}
+	after, _ := os.ReadFile(filepath.Join(f.root, relPQRate))
+	if !bytes.Equal(before, after) {
+		t.Fatal("a refused request wrote the event log")
+	}
+	if !bytes.Equal(f.wg.psks[f.pub("b")], rotatedB) {
+		t.Fatal("a refused request ran the stale sweep")
+	}
+}
+
 // TestStorePQRevertAll restores every rotated peer, fresh or not, and leaves the others as they are.
 func TestStorePQRevertAll(t *testing.T) {
 	f := newPQFixture(t)

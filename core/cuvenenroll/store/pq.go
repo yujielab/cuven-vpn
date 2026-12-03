@@ -87,35 +87,46 @@ func (s *Store) PQ(ctx context.Context, req pqpsk.Request, ekm []byte) (ct []byt
 		return nil, PQRefusedUnavailable
 	}
 	defer clear(static)
+	kind := pqEventKind(req.Op)
+	if kind == "" {
+		return nil, PQRefusedFormat
+	}
+	// A rate-refused request changes nothing: it runs no wg and no stale sweep.
+	if !s.allowPQ(device, kind) {
+		return nil, PQRefusedRate
+	}
 	defer s.revertStale(ctx, setter, conf, device)
-	switch req.Op {
-	case pqpsk.OpRevert:
-		if !s.allowPQ(device, pqEventRevert) {
-			return nil, PQRefusedRate
-		}
+	if req.Op == pqpsk.OpRevert {
 		if setter.SetPresharedKey(ctx, device, static) != nil {
 			return nil, PQRefusedUnavailable
 		}
 		return nil, ""
-	case pqpsk.OpRotate:
-		if !s.allowPQ(device, pqEventRotate) {
-			return nil, PQRefusedRate
-		}
-		ct, psk, err := pqpsk.Encapsulate(req, static, dh)
-		if err != nil {
-			return nil, PQRefusedFormat
-		}
-		defer clear(psk)
-		if setter.SetPresharedKey(ctx, device, psk) != nil {
-			return nil, PQRefusedUnavailable
-		}
-		return ct, ""
 	}
-	return nil, PQRefusedFormat
+	ct, psk, err := pqpsk.Encapsulate(req, static, dh)
+	if err != nil {
+		return nil, PQRefusedFormat
+	}
+	defer clear(psk)
+	if setter.SetPresharedKey(ctx, device, psk) != nil {
+		return nil, PQRefusedUnavailable
+	}
+	return ct, ""
 }
 
-// PQPrecheck checks a request's proof without the lock, so requests that fail it never hold the helper's lock or
-// run wg. Store.PQ checks again under the lock. It returns a refusal code or "".
+// pqEventKind is the event log kind of an operation, or "" for an unknown one.
+func pqEventKind(op byte) string {
+	switch op {
+	case pqpsk.OpRevert:
+		return pqEventRevert
+	case pqpsk.OpRotate:
+		return pqEventRotate
+	}
+	return ""
+}
+
+// PQPrecheck checks a request's proof and its peer's rate without the lock and without writing anything, so
+// requests that fail either never hold the helper's lock or run wg. Store.PQ checks both again under the lock. It
+// returns a refusal code or "".
 func (s *Store) PQPrecheck(req pqpsk.Request, ekm []byte) string {
 	data, _, err := s.readFile(relConf, true)
 	if err != nil {
@@ -136,6 +147,13 @@ func (s *Store) PQPrecheck(req pqpsk.Request, ekm []byte) string {
 	defer clear(dh)
 	if !req.Verify(dh, ekm) {
 		return PQRefusedProof
+	}
+	kind := pqEventKind(req.Op)
+	if kind == "" {
+		return PQRefusedFormat
+	}
+	if s.pqRecent(s.pqEvents(), base64.StdEncoding.EncodeToString(req.Device[:]), kind, pqRotateInterval) >= pqRotateBurst {
+		return PQRefusedRate
 	}
 	return ""
 }
@@ -237,8 +255,9 @@ func pskEqual(a, b []byte) bool {
 }
 
 // The tmpfs event log: one "id kind unix-time" line per rotation (r) or revert (v), where id is a truncated hash
-// of the peer's public key, kept for pqStaleAfter. It bounds each peer's rotations and reverts, and tells
-// revertStale which keys are fresh. It lasts until reboot only and names no key.
+// of the peer's public key. Entries older than pqStaleAfter are ignored when read and dropped when the log is next
+// written. It bounds each peer's rotations and reverts, and tells revertStale which keys are fresh. It lasts until
+// reboot only and names no key.
 const (
 	pqEventRotate = "r"
 	pqEventRevert = "v"
