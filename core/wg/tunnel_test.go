@@ -135,6 +135,7 @@ func testTunnelThroughCuvenRelay(t *testing.T, https3 bool) {
 		})
 		// A pin replaces chain and host name verification.
 		t.Run("pin with untrusted chain", func(t *testing.T) {
+			spaceOpens() // past the WireGuard server's 50 ms flood protection (right certificate pin's handshake)
 			pinned := env.cfg
 			digest := sha256.Sum256(env.leaf)
 			pinned.CertificatePin = digest[:]
