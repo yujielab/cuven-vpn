@@ -281,6 +281,13 @@ func (c *Controller) Window() int { return int(c.cwnd) }
 // PacingRate returns the pacing rate in bytes per second.
 func (c *Controller) PacingRate() float64 { return c.pacingRate }
 
+// SetMSS changes the sender's maximum datagram size (C.SMSS), bounded as Config.MSS is.
+func (c *Controller) SetMSS(size int) {
+	c.mss = float64(min(max(size, 1200), maxDatagram))
+	c.cwnd = fmax(c.cwnd, c.minPipeCwnd())
+	c.setSendQuantum()
+}
+
 // Mode returns the current state.
 func (c *Controller) Mode() Mode { return c.mode }
 

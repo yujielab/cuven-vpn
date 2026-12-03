@@ -1,0 +1,142 @@
+package bbr3
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"math"
+	"math/rand/v2"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go/congestion"
+)
+
+// fakeRTT is the connection's RTT statistics as the replay sets them.
+type fakeRTT struct{ latest, smoothed, min time.Duration }
+
+func (r *fakeRTT) SmoothedRTT() time.Duration { return r.smoothed }
+func (r *fakeRTT) MinRTT() time.Duration      { return r.min }
+func (r *fakeRTT) LatestRTT() time.Duration   { return r.latest }
+
+// replayQUIC feeds a recorded trace to the patch 19 adapter as quic-go calls a congestion.Controller (OnRTTUpdated,
+// OnCongestionEvent per CE increase, OnAckEvent; OnPTO), and returns the digest of the same outputs replay pins.
+func replayQUIC(tr *trace) string {
+	q := NewQUIC().(*QUIC)
+	q.rng = rand.New(rand.NewPCG(7, 7)) // newTest's seed
+	rtt := &fakeRTT{}
+	q.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
+	sizes := map[uint64]int{}
+	h := sha256.New()
+	var b [8]byte
+	for _, ev := range tr.Events {
+		switch ev.Kind {
+		case evSend:
+			sizes[ev.PN] = ev.Size
+			q.OnPacketSent(congestion.SentPacket{Time: ev.At, PacketNumber: int64(ev.PN), Bytes: ev.Size,
+				PriorInFlight: ev.InFlight, AckEliciting: true})
+		case evPTO:
+			q.OnPTO(ev.At)
+		case evAck:
+			if ev.RTT > 0 {
+				rtt.latest = ev.RTT
+				q.OnRTTUpdated()
+			}
+			for range ev.ECNCE {
+				q.OnCongestionEvent(0, true)
+			}
+			a := congestion.AckEvent{Time: ev.At, PriorInFlight: ev.InFlight}
+			for _, pn := range ev.Acked {
+				a.Acked = append(a.Acked, congestion.AckedPacket{PacketNumber: int64(pn), Bytes: sizes[pn]})
+				a.PriorInFlight += sizes[pn]
+			}
+			for _, pn := range ev.Lost {
+				q.OnCongestionEvent(int64(pn), false)
+				a.Lost = append(a.Lost, congestion.LostPacket{PacketNumber: int64(pn), Bytes: sizes[pn]})
+				a.PriorInFlight += sizes[pn]
+			}
+			q.OnAckEvent(a)
+		}
+		c := q.c
+		h.Write([]byte{byte(c.mode)})
+		binary.BigEndian.PutUint64(b[:], math.Float64bits(c.cwnd))
+		h.Write(b[:])
+		binary.BigEndian.PutUint64(b[:], math.Float64bits(c.pacingRate))
+		h.Write(b[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// TestQUICAdapterConformance: through patch 19's interface, every recorded trace gives exactly the outputs pinned
+// for the controller driven directly (the adapter adds nothing and loses nothing).
+func TestQUICAdapterConformance(t *testing.T) {
+	for _, cell := range cells {
+		tr := loadTrace(t, cell.name)
+		if got := replayQUIC(tr); got != tr.Digest {
+			t.Errorf("%s: adapter digest %s, direct %s", cell.name, got, tr.Digest)
+		}
+	}
+}
+
+// TestQUICAdapterGuards: the adapter never trips patch 19's guard (window > 0, a finite pacing rate of at least one
+// packet per 64 s) before or after Start, and its ring follows the packets in flight and forgets nothing it needs.
+func TestQUICAdapterGuards(t *testing.T) {
+	var _ congestion.Controller = NewQUIC()
+	q := NewQUIC().(*QUIC)
+	q.Start(congestion.State{Now: epoch0, RTT: &fakeRTT{smoothed: 40 * time.Millisecond}, MaxDatagramSize: mss})
+	if q.Window() <= 0 || !(q.PacingRate() >= mss/64.0) || math.IsInf(q.PacingRate(), 0) {
+		t.Fatalf("after Start: window %d, pacing %v", q.Window(), q.PacingRate())
+	}
+	// 5000 packets in flight, then all acknowledged in one event: every one is found.
+	for pn := range 5000 {
+		q.OnPacketSent(congestion.SentPacket{Time: epoch0, PacketNumber: int64(pn), Bytes: mss, PriorInFlight: pn * mss, AckEliciting: true})
+	}
+	a := congestion.AckEvent{Time: epoch0.Add(40 * time.Millisecond), PriorInFlight: 5000 * mss}
+	for pn := range 5000 {
+		a.Acked = append(a.Acked, congestion.AckedPacket{PacketNumber: int64(pn), Bytes: mss})
+	}
+	before := q.c.delivered
+	q.OnAckEvent(a)
+	if q.c.delivered-before != 5000*mss || len(q.ring) > 16384 {
+		t.Fatalf("delivered %v of %d packets; ring %d", q.c.delivered-before, 5000, len(q.ring))
+	}
+	if q.Window() <= 0 || q.PacingRate() <= 0 {
+		t.Fatalf("window %d, pacing %v", q.Window(), q.PacingRate())
+	}
+	// Unknown packets (sent before Start, or never reported) are ignored; non-ack-eliciting packets are not tracked.
+	q.OnPacketSent(congestion.SentPacket{Time: epoch0, PacketNumber: 99999, Bytes: 40})
+	q.OnAckEvent(congestion.AckEvent{Time: epoch0.Add(time.Second), Acked: []congestion.AckedPacket{{PacketNumber: 99999, Bytes: 40}, {PacketNumber: 123456, Bytes: mss}}})
+	if q.c.delivered-before != 5000*mss {
+		t.Fatal("an untracked packet counted as delivered")
+	}
+	q.SetMaxDatagramSize(1452)
+	q.OnPTO(epoch0.Add(2 * time.Second))
+	q.OnSpuriousLoss(1)
+	if q.Window() <= 0 {
+		t.Fatal("window after PTO")
+	}
+	// Before Start every method is safe and the window is 0 (patch 19 refuses such an install cleanly).
+	var fresh QUIC
+	fresh.OnPacketSent(congestion.SentPacket{PacketNumber: 1, Bytes: mss, AckEliciting: true})
+	fresh.OnAckEvent(congestion.AckEvent{})
+	fresh.OnPTO(epoch0)
+	if fresh.Window() != 0 || fresh.CanSend(0) {
+		t.Fatal("unstarted adapter")
+	}
+}
+
+// BenchmarkQUICAdapterReplay is BenchmarkReplay through the adapter (the cost patch 19 adds).
+func BenchmarkQUICAdapterReplay(b *testing.B) {
+	tr := loadTrace(b, "clean-10mbit-40ms")
+	acks := 0
+	for _, ev := range tr.Events {
+		if ev.Kind == evAck {
+			acks++
+		}
+	}
+	b.ResetTimer()
+	for range b.N {
+		replayQUIC(tr)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(acks), "ns/ack")
+}
