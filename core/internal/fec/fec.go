@@ -8,7 +8,7 @@
 // replaced by the next one, which covers the same sources plus newer ones). The decoder does online Gaussian
 // elimination over the sources still missing in its window.
 //
-// The package only codes. Sequence numbers come from the caller (the envelope's, per direction), and so do the
+// The package only codes. Callbacks (deliver) must not call back into the decoder. Sequence numbers come from the caller (the envelope's, per direction), and so do the
 // schedule's clock, the bounded retransmission and the decision what to protect (wire's integration). Memory is
 // fixed at construction and steady state allocates nothing. Inputs are hostile-safe: a malformed or inconsistent
 // repair is refused or yields nothing, never a panic or an out-of-window write.
@@ -22,17 +22,20 @@ import (
 const (
 	// MaxWindow is the largest number of sources one repair covers.
 	MaxWindow = 32
-	// MaxRepair is a repair packet's largest size, header included, so it fits the carrier's 1452-byte datagram.
-	MaxRepair = 1452
+	// MaxRepair is the largest repair packet, header included: the carrier's 1452-byte datagram less the
+	// envelope's 47 bytes (24 nonce, 7 metadata, 16 tag). A session may use less (Config.MaxRepair).
+	MaxRepair = 1405
 	// RepairHeaderSize is the repair header: first seq (u32), coverage mask (u32: bit i = first+i), repair id
-	// (u8), reserved (u8, 0), symbol length (u16).
-	RepairHeaderSize = 12
+	// (u8), symbol length (u16).
+	RepairHeaderSize = 11
 	// MaxSymbol is the largest coded symbol: a 2-byte length then the source packet, zero-padded.
 	MaxSymbol = MaxRepair - RepairHeaderSize
-	// MaxProtected is the largest source packet a repair can carry. Larger sources are not protected. The
-	// goodput cost of the cap: a 1452-byte datagram budget leaves 1438 bytes of source per protected packet (14
-	// bytes, 1 %, below what an unprotected source could carry), on top of the repair overhead Repairs/Step.
+	// MaxProtected is the largest source packet any repair can carry (1392 bytes). Larger sources are not
+	// protected. The goodput cost of the cap: sources the tunnel wants protected are at most 1392 bytes, 13 below
+	// what an envelope could otherwise carry (1405), under 1 %, on top of the repair overhead Repairs/Step.
 	MaxProtected = MaxSymbol - 2
+	// minRepair is the smallest MaxRepair a config may set.
+	minRepair = RepairHeaderSize + 2 + 64
 )
 
 // Config is a code's shape; encoder and decoder of one direction use the same.
@@ -44,13 +47,26 @@ type Config struct {
 	// Repairs is the burst's size (≥ 1). Every source is covered by about Repairs·Window/Step repairs; LOSSY-1
 	// asks for at least 2.
 	Repairs int
+	// MaxRepair is the largest repair this session sends, header included (0: MaxRepair). Sources over
+	// MaxRepair − RepairHeaderSize − 2 bytes are not protected.
+	MaxRepair int
 }
 
-var errConfig = errors.New("fec: invalid config (1 ≤ Step ≤ Window ≤ 32, Repairs ≥ 1, Repairs·Window/Step ≥ 2)")
+func (c Config) maxRepair() int {
+	if c.MaxRepair == 0 {
+		return MaxRepair
+	}
+	return c.MaxRepair
+}
+
+// MaxProtected returns the largest source this config protects.
+func (c Config) MaxProtected() int { return c.maxRepair() - RepairHeaderSize - 2 }
+
+var errConfig = errors.New("fec: invalid config (1 ≤ Step ≤ Window ≤ 32, 1 ≤ Repairs ≤ 16, Repairs·Window/Step ≥ 2, MaxRepair 0 or 77–1405)")
 
 func (c Config) valid() error {
 	if c.Window < 1 || c.Window > MaxWindow || c.Step < 1 || c.Step > c.Window || c.Repairs < 1 || c.Repairs > 16 ||
-		c.Repairs*c.Window < 2*c.Step {
+		c.Repairs*c.Window < 2*c.Step || c.MaxRepair != 0 && (c.MaxRepair < minRepair || c.MaxRepair > MaxRepair) {
 		return errConfig
 	}
 	return nil
@@ -70,8 +86,8 @@ type repairHeader struct {
 func putHeader(b []byte, h repairHeader) {
 	binary.BigEndian.PutUint32(b[0:], h.first)
 	binary.BigEndian.PutUint32(b[4:], h.mask)
-	b[8], b[9] = h.id, 0
-	binary.BigEndian.PutUint16(b[10:], uint16(h.symLen))
+	b[8] = h.id
+	binary.BigEndian.PutUint16(b[9:], uint16(h.symLen))
 }
 
 var errRepair = errors.New("fec: malformed repair")
@@ -84,10 +100,10 @@ func parseHeader(b []byte) (repairHeader, []byte, error) {
 		first:  binary.BigEndian.Uint32(b[0:]),
 		mask:   binary.BigEndian.Uint32(b[4:]),
 		id:     b[8],
-		symLen: int(binary.BigEndian.Uint16(b[10:])),
+		symLen: int(binary.BigEndian.Uint16(b[9:])),
 	}
 	// The mask's first bit is the first seq (a canonical header); the symbol is exactly symLen bytes.
-	if h.mask&1 == 0 || b[9] != 0 || h.symLen < 2 || h.symLen > MaxSymbol || len(b) != RepairHeaderSize+h.symLen {
+	if h.mask&1 == 0 || h.symLen < 2 || h.symLen > MaxSymbol || len(b) != RepairHeaderSize+h.symLen {
 		return repairHeader{}, nil, errRepair
 	}
 	return h, b[RepairHeaderSize:], nil

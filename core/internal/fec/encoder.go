@@ -7,17 +7,20 @@ import (
 
 // Encoder makes the repairs of one direction. Not safe for concurrent use.
 type Encoder struct {
-	cfg Config
+	cfg    Config
+	maxSym int // the current symbol limit (SetMaxRepair)
 	// slots hold the last Window sources by seq % MaxWindow, each as its symbol (2-byte length, then the packet).
 	slots [MaxWindow]encSlot
-	// newest is the last source's seq; have is false until the first.
+	// newest is the last seq added or skipped; have is false until the first.
 	newest uint32
 	have   bool
-	// since counts sources since the last burst; due counts repairs owed.
+	// since counts protected sources since the last burst; due counts repairs owed.
 	since, due int
 	id         byte
-	// Skipped counts sources too large to protect; Stale counts sources whose seq did not advance.
-	Skipped, Stale uint64
+
+	// Added counts protected sources, Skipped sources sent unprotected (Skip, or over the size limit), Repairs the
+	// repairs made, Stale seqs that did not advance (ignored).
+	Added, Skipped, Repairs, Stale uint64
 }
 
 type encSlot struct {
@@ -32,27 +35,47 @@ func NewEncoder(cfg Config) (*Encoder, error) {
 	if err := cfg.valid(); err != nil {
 		return nil, err
 	}
-	return &Encoder{cfg: cfg}, nil
+	return &Encoder{cfg: cfg, maxSym: cfg.maxRepair() - RepairHeaderSize}, nil
 }
 
-// Add takes a source packet the caller sent as seq (seqs increase, wrapping, and may skip: a seq never sent, such
-// as one the caller's queue dropped, is simply never added) and returns the repairs now owed: call NextRepair that
-// many times. A packet over MaxProtected is not protected (counted in Skipped).
-func (e *Encoder) Add(seq uint32, pkt []byte) int {
+// SetMaxRepair changes the largest repair (header included, 77–MaxRepair) for what follows: sources over the new
+// limit are not protected, and repairs cover only the window's sources that fit it (their mask says which). It
+// reports false, changing nothing, for a size out of range.
+func (e *Encoder) SetMaxRepair(n int) bool {
+	if n < minRepair || n > MaxRepair {
+		return false
+	}
+	e.maxSym = n - RepairHeaderSize
+	return true
+}
+
+// advance makes seq the newest, or reports false for a seq that does not advance.
+func (e *Encoder) advance(seq uint32) bool {
 	if e.have && int32(seq-e.newest) <= 0 {
 		e.Stale++
-		return e.due
+		return false
 	}
 	e.have, e.newest = true, seq
-	s := &e.slots[seq%MaxWindow]
-	if len(pkt) > MaxProtected {
-		s.used = false
-		e.Skipped++
-	} else {
-		s.used, s.seq, s.n = true, seq, 2+len(pkt)
-		binary.BigEndian.PutUint16(s.sym[:], uint16(len(pkt)))
-		copy(s.sym[2:], pkt)
+	e.slots[seq%MaxWindow].used = false
+	return true
+}
+
+// Add takes a source packet the caller sent as seq (seqs increase, wrapping, by serial-number arithmetic) and
+// returns the repairs now owed: call NextRepair that many times. A packet over the size limit is sent unprotected,
+// as Skip.
+func (e *Encoder) Add(seq uint32, pkt []byte) int {
+	if !e.advance(seq) {
+		return e.due
 	}
+	if 2+len(pkt) > e.maxSym {
+		e.Skipped++
+		return e.due
+	}
+	s := &e.slots[seq%MaxWindow]
+	s.used, s.seq, s.n = true, seq, 2+len(pkt)
+	binary.BigEndian.PutUint16(s.sym[:], uint16(len(pkt)))
+	copy(s.sym[2:], pkt)
+	e.Added++
 	if e.since++; e.since >= e.cfg.Step {
 		e.since = 0
 		e.due += e.cfg.Repairs
@@ -60,13 +83,21 @@ func (e *Encoder) Add(seq uint32, pkt []byte) int {
 	return e.due
 }
 
-// covered reports whether slot s holds one of the newest Window sources.
+// Skip records that seq was sent (or dropped by the caller's own queue) without protection: repairs never cover
+// it, and the decoder, seeing it absent from a repair's mask, does not report it missing.
+func (e *Encoder) Skip(seq uint32) {
+	if e.advance(seq) {
+		e.Skipped++
+	}
+}
+
+// covered reports whether slot s is one of the newest Window seqs and fits the current limit.
 func (e *Encoder) covered(s *encSlot) bool {
-	return s.used && uint32(e.newest-s.seq) < uint32(e.cfg.Window)
+	return s.used && uint32(e.newest-s.seq) < uint32(e.cfg.Window) && s.n <= e.maxSym
 }
 
 // NextRepair appends one repair over the newest Window sources to dst and returns it (dst unchanged when no source
-// is covered). It settles one owed repair, if any.
+// is covered). It settles one owed repair, if any. dst with MaxRepair spare capacity never allocates.
 func (e *Encoder) NextRepair(dst []byte) []byte {
 	if e.due > 0 {
 		e.due--
@@ -94,8 +125,9 @@ func (e *Encoder) NextRepair(dst []byte) []byte {
 	}
 	h.id = e.id
 	e.id++
+	e.Repairs++
 	start := len(dst)
-	dst = slices.Grow(dst, RepairHeaderSize+h.symLen) // no allocation when dst has the capacity
+	dst = slices.Grow(dst, RepairHeaderSize+h.symLen)
 	dst = dst[:start+RepairHeaderSize+h.symLen]
 	out := dst[start:]
 	clear(out)
@@ -109,12 +141,12 @@ func (e *Encoder) NextRepair(dst []byte) []byte {
 	return dst
 }
 
-// Pending returns the sources added since the last burst became due.
+// Pending returns the protected sources added since the last burst became due.
 func (e *Encoder) Pending() int { return e.since }
 
 // ForceBurst makes a burst due now for the sources pending, and returns the repairs owed: the caller's time bound,
-// so a loss at a low packet rate is repaired within the inner sender's reordering window rather than after Step
-// more sources. It does nothing when no source is pending.
+// so a loss at a low packet rate is repaired within the inner sender's reordering window (Linux RACK: min RTT / 4)
+// rather than after Step more sources. It does nothing when no source is pending.
 func (e *Encoder) ForceBurst() int {
 	if e.since > 0 {
 		e.since = 0

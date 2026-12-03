@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -136,9 +137,8 @@ func runChannel(t testing.TB, cfg Config, model lossModel, n int, seed uint64) c
 		}
 		seq++
 	}
-	for s, ok := range got {
-		_ = s
-		_ = ok
+	if dec.Inconsistent != 0 {
+		t.Fatalf("%d inconsistencies on an honest channel", dec.Inconsistent)
 	}
 	for s := range sent {
 		if !got[s] {
@@ -196,7 +196,11 @@ func TestSkippedSeqs(t *testing.T) {
 	var got []uint32
 	deliver := func(seq uint32, pkt []byte) { got = append(got, seq) }
 	var repairs [][]byte
-	for seq := uint32(0); seq < 40; seq += 2 { // only even seqs exist
+	for seq := uint32(0); seq < 40; seq++ { // odd seqs are sent unprotected
+		if seq%2 == 1 {
+			enc.Skip(seq)
+			continue
+		}
 		due := enc.Add(seq, []byte{byte(seq), 1, 2, 3})
 		if seq != 10 {
 			dec.Source(seq, []byte{byte(seq), 1, 2, 3}, deliver)
@@ -205,55 +209,149 @@ func TestSkippedSeqs(t *testing.T) {
 			repairs = append(repairs, enc.NextRepair(nil))
 		}
 	}
+	var missing []uint32
+	dec.Missing(func(s uint32) { missing = append(missing, s) }) // before any repair: nothing reported
+	for _, m := range missing {
+		if m%2 == 1 {
+			t.Fatalf("Missing reports skipped seq %d (%v)", m, missing)
+		}
+	}
+	if len(missing) != 0 {
+		t.Fatalf("missing %v before any repair", missing)
+	}
 	for _, r := range repairs {
 		dec.Repair(r, deliver)
 	}
-	if len(got) != 1 || got[0] != 10 {
-		t.Fatalf("recovered %v", got)
-	}
-}
-
-// The decode deadline: once the caller expires a seq, a later repair cannot bring it back, and Missing no longer
-// lists it.
-func TestExpireDeadline(t *testing.T) {
-	enc, _ := NewEncoder(defaultCfg)
-	dec, _ := NewDecoder(defaultCfg)
-	var got []uint32
-	deliver := func(seq uint32, pkt []byte) { got = append(got, seq) }
-	var repair []byte
-	for seq := uint32(100); seq < 108; seq++ {
-		due := enc.Add(seq, []byte{byte(seq)})
-		if seq != 103 {
-			dec.Source(seq, []byte{byte(seq)}, deliver)
-		}
-		for range due {
-			repair = enc.NextRepair(nil)
-		}
-	}
-	var missing []uint32
-	dec.Missing(func(s uint32) { missing = append(missing, s) })
-	if len(missing) != 1 || missing[0] != 103 {
-		t.Fatalf("missing %v", missing)
-	}
-	dec.Expire(104)
-	if err := dec.Repair(repair, deliver); err != nil || len(got) != 0 {
-		t.Fatalf("recovered %v after expiry: %v", got, err)
+	if len(got) != 1 || got[0] != 10 || enc.Skipped != 20 || enc.Added != 20 {
+		t.Fatalf("recovered %v, skipped %d, added %d", got, enc.Skipped, enc.Added)
 	}
 	missing = nil
 	dec.Missing(func(s uint32) { missing = append(missing, s) })
 	if len(missing) != 0 {
-		t.Fatalf("missing %v after expiry", missing)
+		t.Fatalf("missing %v after recovery", missing)
 	}
-	// Without the expiry the same repair recovers it.
-	dec2, _ := NewDecoder(defaultCfg)
-	for seq := uint32(100); seq < 108; seq++ {
-		if seq != 103 {
-			dec2.Source(seq, []byte{byte(seq)}, deliver)
+}
+
+// stream feeds sources first..last (except lost) to the decoder and returns the repairs the encoder made, in order.
+func stream(t *testing.T, enc *Encoder, dec *Decoder, first, last uint32, lost map[uint32]bool, deliver func(uint32, []byte)) [][]byte {
+	t.Helper()
+	var repairs [][]byte
+	for seq := first; int32(seq-last) <= 0; seq++ {
+		due := enc.Add(seq, []byte{byte(seq), byte(seq >> 8), 7})
+		if !lost[seq] {
+			dec.Source(seq, []byte{byte(seq), byte(seq >> 8), 7}, deliver)
+		}
+		for range due {
+			repairs = append(repairs, enc.NextRepair(nil))
 		}
 	}
-	dec2.Repair(repair, deliver)
-	if len(got) != 1 || got[0] != 103 {
+	return repairs
+}
+
+// The decode deadline: Missing reports a seq once a repair covers it, Expire stops reporting it, and the data the
+// window still holds keeps later repairs useful (the reviewer's case: an Expire must not refuse the repairs that
+// would recover a newer loss).
+func TestExpireDeadline(t *testing.T) {
+	cfg := Config{Window: 32, Step: 8, Repairs: 1}
+	enc, _ := NewEncoder(cfg)
+	dec, _ := NewDecoder(cfg)
+	var got []uint32
+	deliver := func(seq uint32, pkt []byte) { got = append(got, seq) }
+	repairs := stream(t, enc, dec, 100, 107, map[uint32]bool{103: true, 105: true}, deliver)
+	if len(repairs) != 1 {
+		t.Fatalf("%d repairs", len(repairs))
+	}
+	dec.Repair(repairs[0], deliver) // one equation, two unknowns
+	var missing []uint32
+	dec.Missing(func(s uint32) { missing = append(missing, s) })
+	if len(got) != 0 || len(missing) != 2 || missing[0] != 103 || missing[1] != 105 {
+		t.Fatalf("got %v, missing %v", got, missing)
+	}
+	dec.Expire(104)
+	missing = nil
+	dec.Missing(func(s uint32) { missing = append(missing, s) })
+	if len(missing) != 1 || missing[0] != 105 || dec.Expired != 1 {
+		t.Fatalf("missing %v after expiry (expired %d)", missing, dec.Expired)
+	}
+	// The next burst still solves both: the expiry dropped no data.
+	more := stream(t, enc, dec, 108, 115, nil, deliver)
+	for _, r := range more {
+		dec.Repair(r, deliver)
+	}
+	if len(got) != 2 || dec.Inconsistent != 0 {
 		t.Fatalf("recovered %v", got)
+	}
+
+	// The review's case: 5 and 20 lost, Expire(6) at seq 10; the later repairs still recover 20.
+	cfg = Config{Window: 32, Step: 8, Repairs: 2}
+	enc, _ = NewEncoder(cfg)
+	dec, _ = NewDecoder(cfg)
+	got = nil
+	lost := map[uint32]bool{5: true, 20: true}
+	var held [][]byte
+	for seq := uint32(0); seq < 32; seq++ {
+		if seq == 10 {
+			dec.Expire(6)
+		}
+		due := enc.Add(seq, []byte{byte(seq)})
+		if !lost[seq] {
+			dec.Source(seq, []byte{byte(seq)}, deliver)
+		}
+		for range due {
+			r := enc.NextRepair(nil)
+			if seq < 8 {
+				held = append(held, r) // the first burst is lost
+				continue
+			}
+			dec.Repair(r, deliver)
+		}
+	}
+	if !slices.Contains(got, 20) {
+		t.Fatalf("20 not recovered after Expire(6): %v (refused %d)", got, dec.Refused)
+	}
+}
+
+// A missing seq leaving the 64-seq span is eliminated, not allowed to take the other equations with it (the
+// review's case: 63, 64, 65 lost, two repairs over all three, 63 evicted, then one more repair over 64..95).
+func TestEvictionKeepsEquations(t *testing.T) {
+	cfg := Config{Window: 32, Step: 32, Repairs: 2}
+	enc, _ := NewEncoder(cfg)
+	dec, _ := NewDecoder(cfg)
+	var got []uint32
+	deliver := func(seq uint32, pkt []byte) { got = append(got, seq) }
+	lost := map[uint32]bool{63: true, 64: true, 65: true}
+	for seq := uint32(0); seq <= 95; seq++ {
+		enc.Add(seq, []byte{byte(seq), 1})
+		if !lost[seq] {
+			dec.Source(seq, []byte{byte(seq), 1}, deliver)
+		}
+		switch seq {
+		case 65:
+			// Two repairs over 34..65 (two equations, three unknowns).
+			r1, r2 := enc.NextRepair(nil), enc.NextRepair(nil)
+			dec.Repair(r1, deliver)
+			dec.Repair(r2, deliver)
+		}
+	}
+	// Sources up to 127 push 63 out of the span.
+	for seq := uint32(96); seq <= 127; seq++ {
+		enc.Add(seq, []byte{byte(seq), 1})
+		dec.Source(seq, []byte{byte(seq), 1}, deliver)
+	}
+	if len(got) != 0 {
+		t.Fatalf("recovered %v too early", got)
+	}
+	// One more repair over 64..95 (from an encoder holding just those): 64 and 65 are now determined.
+	late, _ := NewEncoder(cfg)
+	for seq := uint32(64); seq <= 95; seq++ {
+		late.Add(seq, []byte{byte(seq), 1})
+	}
+	if err := dec.Repair(late.NextRepair(nil), deliver); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []uint32{64, 65}) || dec.Inconsistent != 0 {
+		t.Fatalf("recovered %v, inconsistent %d", got, dec.Inconsistent)
 	}
 }
 
