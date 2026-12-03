@@ -41,6 +41,7 @@ open class MobileStats {
     open var tunnelCCDownload: String = ""
     open var tunnelCCAutoSwitches: Int64 = -1
     open var tunnelCCFallbacks: Int64 = -1
+    open var idlePacketsSent: Int64 = -1
 }
 extension MobileEngine {
     public func stats() -> MobileStats? { MobileStats() }
