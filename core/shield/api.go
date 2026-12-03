@@ -183,7 +183,8 @@ type NameFilter interface {
 // listed and the reset. core/mobile hands it over through the hooks composer. Called on the gate's goroutines; must
 // not block or allocate. A nil Steerer is today's behaviour, byte for byte.
 type Steerer interface {
-	FlowStarted()                  // every new device flow the gate sees (feeds the self-disarming valve)
-	RefusePort(port uint16) bool   // new TCP/UDP flow to port (true only for 853 while armed)
+	FlowStarted()                // every new device flow the gate sees (feeds the self-disarming valve)
+	RefusePort(port uint16) bool // new TCP/UDP flow to port (true only for 853 while armed)
+	// RefuseListed is not called until tracker-core carries the DoH/HTTPDNS lists; then only for names on them.
 	RefuseListed(name []byte) bool // name (SNI, QUIC, HTTP Host; lowercase, no trailing dot) is on tracker-core's DoH/HTTPDNS lists; false for Private Relay, the session's DoH host, or when disarmed
 }

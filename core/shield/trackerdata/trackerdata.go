@@ -318,6 +318,21 @@ func Load(files map[string][]byte, bounds int) (*Catalog, error) {
 	if len(listed) > maxSuffixes {
 		return nil, boundsf("%d suffixes", len(listed))
 	}
+	// A counted-only name under a verified suffix would decide for that subtree (the longest listed suffix wins) and
+	// stop blocking names inside a verified zone: refused.
+	verified := map[string]bool{}
+	for i := range c.Services {
+		if c.Services[i].Verified() {
+			for _, suffix := range c.Services[i].Suffixes {
+				verified[suffix] = true
+			}
+		}
+	}
+	for i := range c.Services {
+		if name, parent := c.Services[i].UnderVerified(verified); name != "" {
+			return nil, boundsf("service %d: counted-only %s is inside verified %s", c.Services[i].ID, name, parent)
+		}
+	}
 	for _, name := range MustBlock {
 		if _, ok := listed[name]; !ok {
 			return nil, boundsf("must-block %s missing", name)
@@ -505,6 +520,23 @@ func Churn(prev, next *Catalog) bool {
 		}
 	}
 	return total == 0 || kept*1000 >= total*MinChurnPermille
+}
+
+// UnderVerified returns the first of the service's counted-only names (a documented service's suffixes, a verified
+// service's Documented names) that is inside a zone of verified, and that zone; "" when none is.
+func (s *Service) UnderVerified(verified map[string]bool) (name, zone string) {
+	counted := s.Documented
+	if !s.Verified() {
+		counted = s.Suffixes
+	}
+	for _, n := range counted {
+		for parent := range Suffixes(n) {
+			if verified[parent] {
+				return n, parent
+			}
+		}
+	}
+	return "", ""
 }
 
 // Names returns every name the service lists: its suffixes, then its documented names.

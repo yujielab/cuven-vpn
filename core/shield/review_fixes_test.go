@@ -280,33 +280,45 @@ func TestQUICBlockedConnectionSlidingWindow(t *testing.T) {
 	s, now := testShield(t, Config{})
 	listed := quicFirstFlight(t, "googleads.g.doubleclick.net", quic.Version1, false)
 	passed := quicFirstFlight(t, "www.example.org", quic.Version1, false)
-	send := func(d []byte) Verdict { return s.Outbound(udpPacket(device6, server6, 61000, 443, d)) }
-	var last Verdict
-	for _, d := range listed {
-		if last = send(d); last == Drop {
-			break
+	// A two-datagram flight: its first datagram alone is not a whole hello, so only the remembered block drops it
+	// when it is retransmitted (re-opened, it would be forwarded with part of the hello).
+	split := quicFirstFlight(t, "pq.googleads.g.doubleclick.net", quic.Version1, true)
+	if len(split) < 2 {
+		t.Fatalf("the post-quantum flight has %d datagrams", len(split))
+	}
+	send := func(port uint16, d []byte) Verdict { return s.Outbound(udpPacket(device6, server6, port, 443, d)) }
+	block := func(port uint16, flight [][]byte) {
+		t.Helper()
+		var last Verdict
+		for _, d := range flight {
+			if last = send(port, d); last == Drop {
+				return
+			}
 		}
+		t.Fatalf("listed connection on port %d passed", port)
 	}
-	if last != Drop {
-		t.Fatal("listed connection passed")
-	}
+	block(61000, listed)
 	for _, d := range passed {
-		if send(d) != Forward {
+		if send(61000, d) != Forward {
 			t.Fatal("a passing connection on the same socket pair was dropped")
 		}
 	}
+	block(61001, split)
 	s.mu.Lock()
 	for i := range quicDecided + 44 { // pressure: more passed decisions than the table holds
 		s.quic.decide(uint64(i)+1<<40, *now, false)
 	}
 	s.mu.Unlock()
-	for _, step := range []uint32{6000, 6000, 6000} {
-		*now += step
-		if send(listed[0]) != Drop {
-			t.Fatalf("retransmission at +%d ms passed", step)
+	for at := uint32(6000); at <= 18000; at += 6000 {
+		*now += 6000
+		if send(61000, listed[0]) != Drop {
+			t.Fatalf("retransmission at +%d ms passed", at)
+		}
+		if send(61001, split[0]) != Drop {
+			t.Fatalf("the two-datagram flight's first datagram at +%d ms passed", at)
 		}
 	}
-	if g := s.Stats().Gates["quic"]; g.Blocked != 1 || g.Checked != 2 {
+	if g := s.Stats().Gates["quic"]; g.Blocked != 2 || g.Checked != 3 {
 		t.Fatalf("%+v", g)
 	}
 }

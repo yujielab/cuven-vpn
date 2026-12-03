@@ -66,6 +66,12 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 - Built-in tracker-core v1 after tlab batches 1–5: **46 verified services (84 names) block; 75 documented services and
   the documented names of verified services (299 names) are counted only**; 121 never-block names in `allow.txt` plus a compiled floor of 21; 10 cloak targets: the 3 of Adobe (verified) block
   CNAME cloaking into them, the other 7 belong to documented services and only count. `trackerdata.Catalog.TierCounts()` gives the numbers for any version.
+- tracker-core's must-block module cases on the built-in: **3 block** (google-analytics.com, api.mixpanel.com,
+  api2.amplitude.com probes) and **10 are counted** (「疑似追踪（未核实），只计数」); pinned in
+  `TestTrackerCaseOutputsFollowTiers`.
+- A counted-only name (a documented service's suffix, a verified service's documented name) inside a verified zone
+  is refused, in `trackerdata.Load` and by an update against the built-in's verified zones: it would make that subtree
+  count-only.
 - No consent, GDPR, purchase-verification or SDK-config host is listed.
 - Evidence rule: a source naming `*.zone` (the vendor's own documentation of its SDK's collection domain) verifies the
   zone and every name inside it.
@@ -79,7 +85,9 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 | 拦截高置信度未列名追踪 | lands when the tracker.cvnn scorer (tlab/shape) lands; never in 高安全模式 | 「模型打分并有流量特征佐证时，从同一名称的下一次连接起拦截；每个名称会有一次上报通过。」 |
 | 仿冒域名防护 | lands with N4's brand list | 「用 Unicode 标准的易混淆字符表比对国际化域名与银行、支付、政府及常用服务的名称。」 |
 
-`ownDNS` (应用自带加密 DNS) stays 0 until C8's steering (dns track's Steerer) is armed.
+`ownDNS` (应用自带加密 DNS) stays 0 until C8's steering (dns track's Steerer) is armed; then it counts refused port-853
+flows only. The shield never refuses by name (`Steerer.RefuseListed` is not called) until tracker-core carries the
+DoH/HTTPDNS lists of DESIGN13 §3.8 (resolvers.txt, httpdns.txt).
 
 Report: `categories.lookalike` (仿冒域名 N 次, never the brand), `categories.suspect`, and `suspect` (疑似未列名追踪, a count).
 

@@ -285,6 +285,52 @@ func TestDocumentedNamesInVerifiedService(t *testing.T) {
 	}
 }
 
+// A counted-only name inside a verified zone would take that subtree over (the longest listed suffix decides):
+// refused, whether a documented service's suffix or a verified service's documented name. A verified name inside a
+// documented zone is fine (it blocks its own subtree).
+func TestCountedInsideVerifiedRefused(t *testing.T) {
+	verify := func(s map[string]any) {
+		s["tier"] = "verified"
+		s["sources"] = []any{map[string]any{"url": "https://example.com/doc", "names": s["suffixes"]}}
+	}
+	inside := func(s []map[string]any, label string) string {
+		return label + "." + s[0]["suffixes"].([]any)[0].(string)
+	}
+	for name, edit := range map[string]func(s []map[string]any) []map[string]any{
+		"documented service's suffix": func(s []map[string]any) []map[string]any {
+			verify(s[0])
+			s[1]["tier"] = "documented"
+			s[1]["suffixes"] = append(s[1]["suffixes"].([]any), inside(s, "ssl"), inside(s, "x.www"))
+			return s
+		},
+		"verified service's documented name": func(s []map[string]any) []map[string]any {
+			verify(s[0])
+			s[0]["documented"] = []any{inside(s, "www")}
+			return s
+		},
+		"another verified service's documented name": func(s []map[string]any) []map[string]any {
+			verify(s[0])
+			verify(s[1])
+			s[1]["documented"] = []any{inside(s, "www")}
+			return s
+		},
+	} {
+		if _, err := trackerdata.Load(editCatalog(t, edit), 1); !errors.Is(err, trackerdata.ErrBounds) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	ok := editCatalog(t, func(s []map[string]any) []map[string]any {
+		s[0]["tier"] = "documented"
+		delete(s[0], "sources")
+		s[1]["suffixes"] = append(s[1]["suffixes"].([]any), inside(s, "api"))
+		verify(s[1])
+		return s
+	})
+	if _, err := trackerdata.Load(ok, 1); err != nil {
+		t.Fatalf("a verified name inside a documented zone: %v", err)
+	}
+}
+
 // A source name "*.zone" verifies the suffix zone and the names inside it, not a sibling or a parent zone.
 func TestTiersZoneWildcard(t *testing.T) {
 	load := func(names []any, suffixes []any) error {

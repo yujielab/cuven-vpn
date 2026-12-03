@@ -305,3 +305,60 @@ func TestRegistrableStartAllocations(t *testing.T) {
 		t.Error("IP literal or public suffix given a registrable domain")
 	}
 }
+
+// TestShieldWithArmedSteering: the dns track's real steering adapter, armed, on the shield through the composer.
+// Port 853 is refused; names the shield passes, sign-in hosts among them, reach the tunnel unchanged (C8 refuses by
+// name only names on tracker-core's DoH/HTTPDNS lists, which the catalogue does not carry yet).
+func TestShieldWithArmedSteering(t *testing.T) {
+	usePromotedCatalog(t)
+	res, err := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","steer":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	s, err := NewShield(`{"mode":"standard"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	engine, sink := NewEngine(), newQueueTunnel()
+	defer engine.Stop()
+	open := func(context.Context) (packetTunnel, io.Closer, error) { return sink, nil, nil }
+	if err := engine.start(1280, packetPolicy{}, open); err != nil {
+		t.Fatal(err)
+	}
+	res.Attach(engine)
+	engine.SetShield(s)
+	res.steering.ProbePassed(time.Now())
+	if s.s.Stats().OwnDNS != 0 {
+		t.Fatal("ownDNS before any flow")
+	}
+	names := []string{"www.example.org", "accounts.google.com", "dns.google"}
+	var batch [][]byte
+	for i, name := range names {
+		batch = append(batch, tlsSegment(uint16(51000+i), clientHelloRecords(t, name)))
+	}
+	if err := engine.WriteBatch(encodeTestBatch(batch...)); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	outbound := append([][]byte(nil), sink.outbound...)
+	sink.mu.Unlock()
+	if len(outbound) != len(names) {
+		t.Fatalf("%d packets reached the tunnel", len(outbound))
+	}
+	for i, p := range outbound {
+		if p[33] != 0x18 || !strings.Contains(string(p), names[i]) {
+			t.Errorf("%s: flags %#x, rewritten", names[i], p[33])
+		}
+	}
+	tcp := make([]byte, 20)
+	binary.BigEndian.PutUint16(tcp[0:2], 51010)
+	binary.BigEndian.PutUint16(tcp[2:4], 853)
+	binary.BigEndian.PutUint32(tcp[4:8], 1000)
+	tcp[12], tcp[13] = 5<<4, 0x02 // SYN
+	_ = engine.WriteBatch(encodeTestBatch(testIPv4("172.16.0.2", "93.184.216.34", protocolTCP, tcp)))
+	if st := s.s.Stats(); st.OwnDNS != 1 || st.Gates["tls"].Checked != 3 || st.Gates["tls"].Blocked != 0 {
+		t.Fatalf("ownDNS %d, tls %+v: the armed steering did not refuse port 853 alone", st.OwnDNS, st.Gates["tls"])
+	}
+}

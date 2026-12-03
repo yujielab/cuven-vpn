@@ -518,13 +518,10 @@ func (s *Shield) verdict(gate Gate, p *pkt, slot *[MaxName]byte, n int, ech bool
 	case Blocked:
 		s.report.blocked(gate, service, category, s.now())
 	default:
-		// C8: an app's own DoH or HTTPDNS endpoint, refused while the steering is armed (dns track decides). Never
-		// this session's own hosts; nothing during a pause or this connection's 放行 of the experimental features.
-		st := s.steerParked()
-		if st == nil || s.set.Load().lookup(name).session || !st.RefuseListed(name) {
-			return Forward
-		}
-		s.report.ownDNS.Add(1)
+		// C8 refuses by name only names on tracker-core's DoH/HTTPDNS lists (DESIGN13 §3.8: resolvers.txt,
+		// httpdns.txt). The catalogue has no such list yet, so a passed name is never refused: Steerer.RefuseListed
+		// is not called, and only port 853 is refused (steerSYN, steerDatagram).
+		return Forward
 	}
 	return s.reset(p)
 }

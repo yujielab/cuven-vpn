@@ -100,6 +100,20 @@ func loadTracker(files map[string][]byte) (any, error) {
 			}
 		}
 	}
+	// Nor does a counted-only entry nested inside a built-in verified zone take that subtree over.
+	builtinVerified := map[string]bool{}
+	for _, s := range builtin.Services {
+		if s.Verified() {
+			for _, suffix := range s.Suffixes {
+				builtinVerified[suffix] = true
+			}
+		}
+	}
+	for i := range c.Services {
+		if name, _ := c.Services[i].UnderVerified(builtinVerified); name != "" {
+			return nil, ErrBounds.withf("更新把已核实的拦截范围内的 %s 改为只计数", name)
+		}
+	}
 	// An update replaces the catalogue, never empties it: it keeps ≥ 90 % of the built-in's suffixes.
 	if !trackerdata.Churn(builtin, c) {
 		return nil, ErrBounds.with("更新删除了太多内置条目")

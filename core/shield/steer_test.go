@@ -5,19 +5,25 @@ import (
 	"testing"
 )
 
+// fakeSteerer models the Steerer contract: RefuseListed is true only for a name on the DoH/HTTPDNS lists
+// ("doh.resolver.example" here) while armed. It records every RefuseListed call: until tracker-core carries those
+// lists the shield must not ask at all.
 type fakeSteerer struct {
-	flows int
-	armed bool
+	flows  int
+	armed  bool
+	listed int // RefuseListed calls
 }
 
 func (f *fakeSteerer) FlowStarted()                { f.flows++ }
 func (f *fakeSteerer) RefusePort(port uint16) bool { return f.armed && port == 853 }
 func (f *fakeSteerer) RefuseListed(name []byte) bool {
+	f.listed++
 	return f.armed && bytes.Equal(name, []byte("doh.resolver.example"))
 }
 
-// C8 through the Steerer: port 853 and listed DoH hosts are refused with a reset (TCP) or a port unreachable (UDP)
-// while the steerer is armed; disarmed, and with no steerer at all, everything passes as before.
+// C8 through the Steerer: port 853 is refused with a reset (TCP) or a port unreachable (UDP) while the steerer is
+// armed; no name is refused (the catalogue has no DoH/HTTPDNS list yet); disarmed, and with no steerer at all,
+// everything passes as before.
 func TestSteerer(t *testing.T) {
 	f := &fakeSteerer{armed: true}
 	s, _ := testShield(t, Config{})
@@ -33,16 +39,16 @@ func TestSteerer(t *testing.T) {
 		t.Fatal("DNS over QUIC passed")
 	}
 	hello := tcpPacket(device4, server4, 58002, 443, 1, 1, tcpACK, realHello(t, "doh.resolver.example", false))
-	if s.Outbound(hello); hello[20+13]&tcpRST == 0 {
-		t.Fatal("listed DoH host passed")
+	if s.Outbound(hello); hello[20+13]&tcpRST != 0 {
+		t.Fatal("a name was refused by C8 without a DoH/HTTPDNS list")
 	}
 	other := tcpPacket(device4, server4, 58003, 443, 1, 1, tcpACK, realHello(t, "www.example.org", false))
 	if s.Outbound(other); other[20+13]&tcpRST != 0 {
 		t.Fatal("an unlisted host was refused")
 	}
 	st := s.Stats()
-	if st.OwnDNS != 3 || st.Gates["tls"].Blocked != 0 {
-		t.Fatalf("ownDNS %d, %+v", st.OwnDNS, st.Gates["tls"])
+	if st.OwnDNS != 2 || st.Gates["tls"].Blocked != 0 || f.listed != 0 {
+		t.Fatalf("ownDNS %d, %+v, %d RefuseListed calls", st.OwnDNS, st.Gates["tls"], f.listed)
 	}
 	f.armed = false
 	again := tcpPacket(device4, server4, 58004, 443, 1, 1, tcpACK, realHello(t, "doh.resolver.example", false))
@@ -55,35 +61,32 @@ func TestSteerer(t *testing.T) {
 	}
 }
 
-// C8 refusals stop during a pause and this connection's 放行 of the experimental features; they never touch this
-// session's own hosts, but do reach names on the never-block floor (public DoH presets are what apps bring along).
+// C8 refusals stop during a pause and this connection's 放行 of the experimental features. Passed names, the
+// never-block floor and this session's own hosts are never refused by name, even by an armed steerer whose lists
+// would name them.
 func TestSteererParkedAndSessionHosts(t *testing.T) {
-	f := &refuseAll{}
-	s, _ := testShield(t, Config{SessionHosts: []string{"doh.session.example"}})
+	f := &fakeSteerer{armed: true}
+	s, _ := testShield(t, Config{SessionHosts: []string{"doh.resolver.example"}})
 	s.SetSteerer(f)
-	for _, tc := range []struct {
-		name   string
-		refuse bool
-	}{{"doh.session.example", false}, {"dns.google", true}} {
-		hello := tcpPacket(device4, server4, 59000, 443, 1, 1, tcpACK, realHello(t, tc.name, false))
-		s.Outbound(hello)
-		if (hello[20+13]&tcpRST != 0) != tc.refuse {
-			t.Errorf("%s: refused %v", tc.name, !tc.refuse)
+	for i, name := range []string{"doh.resolver.example", "dns.google", "www.example.org", "accounts.google.com"} {
+		hello := tcpPacket(device4, server4, uint16(59000+i), 443, 1, 1, tcpACK, realHello(t, name, false))
+		if s.Outbound(hello); hello[20+13]&tcpRST != 0 {
+			t.Errorf("%s refused", name)
 		}
 	}
+	if f.listed != 0 || s.Stats().OwnDNS != 0 {
+		t.Fatalf("%d RefuseListed calls, ownDNS %d", f.listed, s.Stats().OwnDNS)
+	}
+	if s.Outbound(tcpPacket(device4, server4, 59010, 853, 1, 0, tcpSYN, nil)) != Drop {
+		t.Fatal("port 853 passed while armed")
+	}
+	devicePackets(s)
 	s.Apply(Control{Rev: 1, Pause: 60})
-	if s.Outbound(tcpPacket(device4, server4, 59001, 853, 1, 0, tcpSYN, nil)) != Forward {
+	if s.Outbound(tcpPacket(device4, server4, 59011, 853, 1, 0, tcpSYN, nil)) != Forward {
 		t.Fatal("port 853 refused during a pause")
 	}
-	s.Apply(Control{Rev: 2, AllowExperimental: true})
-	hello := tcpPacket(device4, server4, 59002, 443, 1, 1, tcpACK, realHello(t, "dns.google", false))
-	if s.Outbound(hello); hello[20+13]&tcpRST != 0 {
-		t.Fatal("a DoH host refused after 放行")
+	s.Apply(Control{Rev: 2, AllowExperimental: true}) // ends the pause too
+	if s.Outbound(udpPacket(device4, server4, 59012, 853, make([]byte, 1200))) != Forward {
+		t.Fatal("DNS over QUIC refused after 放行")
 	}
 }
-
-type refuseAll struct{}
-
-func (refuseAll) FlowStarted()                {}
-func (refuseAll) RefusePort(port uint16) bool { return port == 853 }
-func (refuseAll) RefuseListed([]byte) bool    { return true }

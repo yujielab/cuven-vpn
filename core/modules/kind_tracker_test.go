@@ -93,6 +93,22 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 	if _, err := loadTracker(demoted); !errors.Is(err, ErrBounds) {
 		t.Fatalf("a demoted verified service: %v", err)
 	}
+
+	// A documented service nested inside a built-in verified zone would make its names count-only.
+	if err := json.Unmarshal(files[trackerdata.CatalogFile], &doc); err != nil {
+		t.Fatal(err)
+	}
+	if ga := trackerdata.Builtin().Service(3); ga == nil || !ga.Verified() || ga.Suffixes[0] != "google-analytics.com" {
+		t.Fatal("google-analytics.com is not verified in the built-in")
+	}
+	doc.Services = append(doc.Services, map[string]any{"id": 9000, "name": "nested", "cat": "analytics", "evidence": "https://example.com/doc", "breaks": "", "ack": false,
+		"tier": "documented", "suffixes": []string{"ssl.google-analytics.com", "www.google-analytics.com"}})
+	out, _ = json.Marshal(doc)
+	nested := maps.Clone(files)
+	nested[trackerdata.CatalogFile] = out
+	if _, err := loadTracker(nested); !errors.Is(err, ErrBounds) {
+		t.Fatalf("a documented service inside a verified zone: %v", err)
+	}
 }
 
 // The module card tells blocking from counting: a documented must-block probe prints 只计数, never 拦截.
@@ -115,7 +131,8 @@ func TestTrackerCaseOutputsFollowTiers(t *testing.T) {
 			}
 		}
 	}
-	if counted == 0 || blocking == 0 {
-		t.Fatalf("%d counted, %d blocking must-block cases", counted, blocking)
+	// The built-in's split (docs/roadmap/handoff/shield.md §3a): a data change that moves it updates the claim too.
+	if counted != 10 || blocking != 3 {
+		t.Fatalf("%d counted, %d blocking must-block cases; the handoff says 10 and 3", counted, blocking)
 	}
 }
