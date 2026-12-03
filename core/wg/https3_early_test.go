@@ -219,3 +219,21 @@ func TestHTTPS3FastResumeDeadPath(t *testing.T) {
 		t.Fatalf("a dead path failed after %v", took)
 	}
 }
+
+// The opening scheduler never coalesces the WireGuard initiation into a 0-RTT request flight (R3, R4), and leaves it
+// held for a 1-RTT opening.
+func TestOpeningNeverCoalescesInto0RTT(t *testing.T) {
+	o := newOpeningScheduler(true, nil)
+	o.grant("relay", true)
+	initiation := make([]byte, wgInitiationSize)
+	initiation[0] = 1
+	if !o.hold(initiation) {
+		t.Fatal("initiation not held")
+	}
+	if p := o.planFor(CarrierHTTPS3, "relay", true); p.Initiation != nil {
+		t.Fatal("an initiation in a 0-RTT request flight")
+	}
+	if p := o.planFor(CarrierHTTPS3, "relay", false); p.Initiation == nil {
+		t.Fatal("the held initiation was consumed by the 0-RTT opening")
+	}
+}
