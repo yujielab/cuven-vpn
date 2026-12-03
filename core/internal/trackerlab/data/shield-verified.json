@@ -300,6 +300,32 @@
       ]
     },
     {
+      "id": 66,
+      "name": "Crazy Egg",
+      "sources": [
+        {
+          "url": "https://support.crazyegg.com/knowledge-base/troubleshooting-content-security-policy-csp/",
+          "covers": [
+            "*.crazyegg.com"
+          ]
+        }
+      ],
+      "note": "Crazy Egg's CSP guide names its script's domain as the zone *.crazyegg.com (zone-wildcard rule)."
+    },
+    {
+      "id": 67,
+      "name": "Smartlook",
+      "sources": [
+        {
+          "url": "https://help.smartlook.com/docs/content-security-policy-csp-smartlook",
+          "covers": [
+            "*.smartlook.com"
+          ]
+        }
+      ],
+      "note": "Smartlook's CSP guide names its script and collection domains as the zone *.smartlook.com (zone-wildcard rule); it also names *.smartlook.cloud, which shield does not list."
+    },
+    {
       "id": 68,
       "name": "Cloudflare Web Analytics",
       "sources": [
