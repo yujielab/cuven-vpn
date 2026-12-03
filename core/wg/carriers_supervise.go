@@ -202,7 +202,13 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 // released instead).
 func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
 	ac.migrateCalls++
-	return ac.conn.migrate(ctx, hint)
+	err := ac.conn.migrate(ctx, hint)
+	if err == nil && ac.conn.kind() == CarrierHTTPS3 {
+		// The relay validated the new path (QUIC path validation), so it still holds the session. A UDP socket
+		// swap proves nothing: it is not marked fresh.
+		m.freshAt.Store(time.Now().UnixNano())
+	}
+	return err
 }
 
 // recover races for a new carrier, keeping the current one while it lives,
@@ -417,8 +423,8 @@ func (m *carrierManager) healthy(s *supervisor) {
 
 // redialAfterSleep replaces the carrier at once after a sleep longer than the idle timeout (DESIGN19 REL-B): the
 // relay has likely dropped the session by then, so the stall watchdog, its probe and the wait for it would only
-// delay the redial. It checks again here: a carrier installed, or a path change, since the sleep began (a path
-// update, the watchdog or a reconnect that came with the wake) is kept, so one wake never reconnects twice. The new
+// delay the redial. It checks again here: a carrier installed since the sleep began (the watchdog or a reconnect
+// that came with the wake), or migrated with the relay's validation, is kept, so one wake never reconnects twice. The new
 // carrier gets switchDwell before the throttle controller acts, as after any path change.
 func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() || !m.staleAfterSleep() {

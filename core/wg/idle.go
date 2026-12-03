@@ -86,8 +86,10 @@ func (t *Tunnel) Sleep() {
 // With redial (the 唤醒后立即重连 switch, DESIGN19 REL-B; off by default), a sleep longer than the current carrier's
 // idle timeout replaces the carrier at once, without the stall watchdog's probe and wait: the relay has likely
 // dropped the session by then. The timeout is the QUIC idle timeout on HTTPS/3, and the relay's default
-// -idle-timeout (60 s) on TCP and UDP, which a relay may set longer. A carrier installed, or a path change, after
-// the sleep began is kept: it is not the stale one. It reports whether it asked for that redial.
+// -idle-timeout (60 s) on TCP and UDP, which a relay may set longer. A carrier installed after the sleep began, or
+// an HTTPS/3 carrier the relay validated on a new path since (a QUIC migration), is kept: the relay holds its
+// session. A network switch or a UDP socket swap does not count: neither shows the relay still has the session. It
+// reports whether it asked for that redial.
 func (t *Tunnel) Wake(redial bool) bool {
 	if t == nil || t.mgr == nil {
 		return false
@@ -115,8 +117,8 @@ func (m *carrierManager) staleAfterSleep() bool {
 		return false // Recovery is already under way.
 	}
 	sleptAt := m.idle.sleptAt.Load()
-	if m.changedAt.Load() > sleptAt {
-		return false
+	if m.freshAt.Load() > sleptAt {
+		return false // Installed, or migrated with the relay's validation, since the sleep began.
 	}
 	timeout := relaySessionIdle
 	if ac.conn.kind() == CarrierHTTPS3 {
