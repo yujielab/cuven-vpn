@@ -12,7 +12,7 @@ final class TunnelCCTests: XCTestCase {
     private static let catalogue = ExperimentalCatalog.decode("""
     [{"id":"tunnel-cc","title":"隧道拥塞控制","detail":"HTTP/3 通道外层的拥塞控制算法","info":"只用于 HTTP/3 通道。",\
     "memory":"内存。","section":"连接","requires":["cuven","https3"],"relayBit":-1,"failsClosed":false,\
-    "comparable":true,"profile":false,"excludes":["high"],"locked":"高安全模式下不可用：始终使用默认的 NewReno。",\
+    "comparable":true,"profile":false,"excludes":["high"],"locked":"高安全模式下不可用：始终使用默认算法。",\
     "choices":[{"id":"","title":"NewReno（默认）"},{"id":"tunnel-cc-breaker","title":"断路器（实验性）"},\
     {"id":"tunnel-cc-bbr3","title":"BBRv3（实验性）"},{"id":"tunnel-cc-auto","title":"自动（实验性）"}]},\
     {"id":"segment-fit","title":"TCP 分段适配","detail":"一行","info":"说明。","memory":"内存。","section":"连接",\
@@ -44,7 +44,7 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertNil(ExperimentalCatalog.unavailableReason(picker, in: standard))
         XCTAssertNil(ExperimentalCatalog.unavailableReason(segmentFit, in: standard))
         let high = C(transport: .cuvenWG, smartMode: false, https3: true, highSecurity: true)
-        XCTAssertEqual(ExperimentalCatalog.unavailableReason(picker, in: high), "高安全模式下不可用：始终使用默认的 NewReno。")
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(picker, in: high), "高安全模式下不可用：始终使用默认算法。")
         let smart = C(transport: .cuvenWG, smartMode: true)
         XCTAssertNil(ExperimentalCatalog.unavailableReason(picker, in: smart), "智能模式 runs HTTP/3")
         XCTAssertEqual(ExperimentalCatalog.unavailableReason(segmentFit, in: smart),
@@ -112,6 +112,14 @@ final class TunnelCCTests: XCTestCase {
         var run = ComparisonRun(feature: bbr3)
         XCTAssertEqual(run.carrierOnly, "https3")
         XCTAssertNil(ComparisonRun(feature: Self.catalogue[2]).carrierOnly)
+        XCTAssertEqual(ComparisonRun(feature: segmentFit).carrierOnly, "https3")
+        // QUIC 握手伪装 needs HTTPS/3 too, but its failures show as TCP connections: those must count.
+        let persona = ExperimentalCatalog.decode("""
+        [{"id":"quic-persona","title":"QUIC 握手伪装","detail":"一行","info":"说明。","memory":"内存。",\
+        "section":"连接","requires":["cuven","https3"],"relayBit":-1,"failsClosed":false,"comparable":true,\
+        "profile":false}]
+        """)[0]
+        XCTAssertNil(ComparisonRun(feature: persona).carrierOnly)
 
         // Up on the TCP carrier: nothing counts, and the connection leaves the table.
         XCTAssertEqual(run.start(at: t0), .a)
@@ -129,6 +137,7 @@ final class TunnelCCTests: XCTestCase {
         _ = run.start(at: t0 + 10)
         run.connected(at: t0 + 12, day: "d1")
         XCTAssertEqual(run.tally(.a).periods, 0, "not before a reading shows the carrier")
+        XCTAssertEqual(run.tally(.a).connections, 0, "nor the connection")
         run.observe(carrier: "https3")
         XCTAssertEqual(run.tally(.a).periods, 1)
         XCTAssertEqual(run.tally(.a).dayCount, 1)
@@ -136,6 +145,8 @@ final class TunnelCCTests: XCTestCase {
         run.observe(carrier: "https3")
         XCTAssertEqual(run.tally(.a).periods, 1, "once")
         run.observe(relayMbps: 50)
+        run.observe(relayMbps: 70, startedAt: t0)
+        XCTAssertEqual(run.tally(.a).relayMbps, [50], "a reply about an earlier connection is dropped")
         // A speed test after the carrier fell back to TCP is not kept.
         run.observe(carrier: "tcp")
         run.observe(relayMbps: 5)
@@ -148,6 +159,17 @@ final class TunnelCCTests: XCTestCase {
         _ = run.start(at: t0 + 30)
         run.end(at: t0 + 31, requestedByApp: false)
         XCTAssertEqual(run.tally(.a).failures, 1)
+        XCTAssertEqual(run.tally(.a).connections, 2, "a failure is a connection of its arm")
+        _ = run.start(at: t0 + 40)
+        run.end(at: t0 + 41, requestedByApp: true)
+        XCTAssertEqual(run.tally(.a).connections, 2, "a start the app cancelled is not")
+
+        // Killed while up and not yet seen on HTTP/3: the stored record holds no trace of it.
+        _ = run.start(at: t0 + 50)
+        run.connected(at: t0 + 51, day: "d1")
+        let restored = try! XCTUnwrap(ComparisonRun(record: run.record, feature: bbr3, now: t0 + 60))
+        XCTAssertEqual(restored.tally(.a), run.tally(.a))
+        XCTAssertEqual(restored.tally(.a).connections, 2)
         XCTAssertTrue(run.report(appVersion: "1").contains("只计入在 HTTP/3 通道上的连接"))
     }
 
@@ -240,7 +262,12 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertNil(unknown.upload)
         XCTAssertNil(unknown.download)
         XCTAssertNil(unknown.switches)
-        XCTAssertEqual(TunnelCCLine.value(unknown, carrier: "https3"), "上传 — · 下载 服务器默认")
+        XCTAssertEqual(TunnelCCLine.value(unknown, carrier: "https3"), "—", "nothing known, nothing claimed")
+        XCTAssertEqual(TunnelCCLine.value(cc, carrier: nil), "—", "reconnecting")
+        var asked = CoreStatsValues()
+        asked.tunnelCCUpload = "bbr3"
+        XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: asked)),
+                                          carrier: "https3"), "上传 BBRv3 · 下载 服务器默认")
         XCTAssertEqual(TunnelCCLine.footnote(unknown), "已选BBRv3")
         var granted = CoreStatsValues()
         granted.tunnelCCUpload = "breaker"

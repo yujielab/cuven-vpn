@@ -22,15 +22,17 @@ func init() {
 		Title:  "隧道拥塞控制",
 		Detail: "HTTP/3 通道外层的拥塞控制算法",
 		Info: "只用于 HTTP/3 通道：TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制。\n" +
-			"断路器：VPN 内的数据不再受外层拥塞窗口限制，仍按测得的送达速率匀速发送；丢包持续超过 10% 时停用这种发送。\n" +
-			"BBRv3：iPhone 经 HTTP/3 通道发往服务器的数据改用自研 BBRv3。丢包时可能更稳定，在干净的线路上可能更慢，丢包很多时可能不如旧版 BBR。\n" +
-			"自动：按这个网络最近测得的丢包和延迟为每个连接选择；受到限速时使用 NewReno，每个网络最多 10 分钟改变一次。\n" +
-			"上传方向在本机生效；下载方向只在服务器启用后才改变，否则保持 NewReno。都尚未经过实地测试。下次连接时生效。",
-		Memory:     "选择「自动」时，只在内存中按网络保留最近几个统计窗口的丢包和延迟判断，断开即清除；其他选项不保留任何数据。",
+			"断路器：VPN 内的数据不再受外层拥塞窗口限制，但仍匀速发送；丢包持续过多时暂停这种发送，反复发生则在本次连接中停用。" +
+			"两个方向都需要服务器启用，否则保持 NewReno。\n" +
+			"BBRv3：iPhone 经 HTTP/3 通道发往服务器的数据改用自研 BBRv3。丢包时可能更稳定，在干净的线路上可能更慢，丢包很多时可能不如旧版 BBR。" +
+			"下载方向只在服务器启用后才改变，否则使用服务器的默认算法。\n" +
+			"自动：按这个网络最近测得的丢包和延迟为每个连接选择；受到限速时立即改用 NewReno，其他情况下每个网络最多 10 分钟改变一次。\n" +
+			"都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。",
+		Memory:     "选择「自动」时，只在内存中按网络保留最近几个统计窗口的丢包和延迟判断，不写入存储；其他选项不保留任何数据。",
 		Section:    experimentSectionConnection,
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
 		Excludes:   []string{experimentHighSecurity},
-		Locked:     "高安全模式下不可用：始终使用默认的 NewReno。",
+		Locked:     "高安全模式下不可用：始终使用默认算法。",
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
 		Choices: []experimentChoice{

@@ -255,12 +255,14 @@ final class ComparisonRecorder {
             record(relayMbps: relayMbps)
             return
         }
-        readCarrier { [weak self] in self?.record(relayMbps: relayMbps) }
+        // The reply may come after the connection ended and another began: keep it for this one only.
+        let startedAt = current.pendingStart
+        readCarrier { [weak self] in self?.record(relayMbps: relayMbps, startedAt: startedAt) }
     }
 
-    private func record(relayMbps: Double) {
+    private func record(relayMbps: Double, startedAt: Date? = nil) {
         guard tracking, var current = run else { return }
-        current.observe(relayMbps: relayMbps)
+        current.observe(relayMbps: relayMbps, startedAt: startedAt)
         run = current
         persist()
     }

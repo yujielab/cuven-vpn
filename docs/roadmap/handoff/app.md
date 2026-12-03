@@ -71,18 +71,21 @@ copy of the app under another bundle id neither sees nor deletes it.
 
 **隧道拥塞控制 (E7, slot 15 `tunnel-cc`).** One picker row in 实验性功能 › 连接
 (`core/mobile/experimental_tunnelcc.go`): 「NewReno（默认）」 · 「断路器（实验性）」 · 「BBRv3（实验性）」 ·
-「自动（实验性）」. Requires Cuven Solomon on HTTPS/3; excluded in 高安全模式 (locked: 「高安全模式下不可用：始终使用默认的
-NewReno。」). The configuration saves the choice like a switch id: none for NewReno, otherwise `tunnel-cc-breaker`,
+「自动（实验性）」. Requires Cuven Solomon on HTTPS/3; excluded in 高安全模式 (locked: 「高安全模式下不可用：始终使用默认算法。」). The configuration saves the choice like a switch id: none for NewReno, otherwise `tunnel-cc-breaker`,
 `tunnel-cc-bbr3`, `tunnel-cc-auto`; the core turns on at most one (two saved → NewReno) and holds 对比测试's arm to the
 usual rule. The extension maps `ExperimentalSet`'s result to the engine mode (`ExperimentalStart.tunnelCCMode`) and
 calls `engine.setTunnelCC(mode)` before every Cuven Solomon start; an error there keeps NewReno and never fails the
 connection.
 
 What decide provides (built against it with stubs in `tools/swiftcheck/harness/stubs/CuvenCore.swift`):
-- `func (e *Engine) SetTunnelCC(mode int) error`: 0 NewReno, 1 断路器, 2 BBRv3, 3 自动; for the next start; ignored
+- `func (e *Engine) SetTunnelCC(mode int64) error` (int64 like `SetTransportPreference`; gomobile maps `int` to Swift
+  `Int`, which the provider's `Int64` would not match): 0 NewReno, 1 断路器, 2 BBRv3, 3 自动; for the next start; ignored
   off HTTPS/3 (decide may also refuse 1–3 in 高安全; the core already never asks there).
 - In the same commit: `tunnelCCInEngine = true` in `core/mobile/experimental_tunnelcc.go` (one line, a hook; until
   then the picker is not listed, so the page never offers a choice that changes nothing).
+- The 监控 line shows what the engine reports, so 「BBRv3」 before `bbr3.GatePassed` / bbr3 lands must report the
+  controller actually in effect (`newreno`), never the choice. 自动's per-network memory must live in the engine or
+  session (memory only, never written); the ⓘ says 「不写入存储」.
 - `Stats` fields, of the running connection (gomobile spellings as the app reads them):
   - `TunnelCCUpload string`: the upload controller in effect, `"newreno" | "breaker" | "bbr3"`; `""` off HTTPS/3;
   - `TunnelCCDownload string`: the granted download controller `"breaker" | "bbr3"`; `"none"` asked (NEG `tcc`/`bb3`)

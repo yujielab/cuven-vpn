@@ -402,7 +402,7 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 			}
 		}
 		if !strings.Contains(e.Info, "HTTP/3") || !strings.Contains(e.Info, "尚未经过实地测试") ||
-			!strings.Contains(e.Info, "服务器启用后") {
+			!strings.Contains(e.Info, "服务器启用") {
 			t.Error("the ⓘ says it is HTTP/3 only, untested in the field, and download needs the server")
 		}
 		if len(e.Excludes) != 1 || e.Excludes[0] != experimentHighSecurity {

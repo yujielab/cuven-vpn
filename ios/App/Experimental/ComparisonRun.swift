@@ -120,8 +120,12 @@ struct ComparisonRun: Equatable, Sendable {
         var carrier: String?
     }
 
+    /// HTTP/3 for the features whose arms differ only on that carrier: a choice of 隧道拥塞控制 and
+    /// TCP 分段适配 (DESIGN17 A7d). Never for a feature whose effect includes leaving HTTP/3 (QUIC
+    /// 握手伪装 falls back to TCP when it cannot apply), whose TCP connections are the result.
     static func carrierOnly(_ feature: ExperimentalFeature) -> String? {
-        feature.requires.contains("https3") ? "https3" : nil
+        guard feature.requires.contains("https3") else { return nil }
+        return !feature.alternatives.isEmpty || feature.id == "segment-fit" ? "https3" : nil
     }
 
     init(feature: ExperimentalFeature) {
@@ -170,7 +174,9 @@ struct ComparisonRun: Equatable, Sendable {
         } else {
             armSince = now
         }
-        tallies[arm, default: ComparisonTally()].connections += 1
+        // A `carrierOnly` run counts a connection only once it counts or fails, so one the app
+        // never saw end (a relaunch) leaves nothing behind.
+        if carrierOnly == nil { tallies[arm, default: ComparisonTally()].connections += 1 }
         pending = Pending(arm: arm, startedAt: now)
         return arm
     }
@@ -205,6 +211,7 @@ struct ComparisonRun: Equatable, Sendable {
     private mutating func countPending() {
         guard var current = pending, let connectedAt = current.connectedAt, !current.counted else { return }
         current.counted = true
+        if carrierOnly != nil { tallies[current.arm, default: ComparisonTally()].connections += 1 }
         if current.arm == arm && !armCounted {
             armCounted = true
             tallies[arm, default: ComparisonTally()].periods += 1
@@ -239,9 +246,13 @@ struct ComparisonRun: Equatable, Sendable {
         if let carrierOnly, carrier == carrierOnly { countPending() }
     }
 
-    /// A relay-segment speed test finished during the tracked connection.
-    mutating func observe(relayMbps: Double) {
-        guard let current = pending, pendingCounts else { return }
+    /// When the tracked connection started: tells it apart from a later one.
+    var pendingStart: Date? { pending?.startedAt }
+
+    /// A relay-segment speed test finished during the tracked connection (`startedAt`, when given:
+    /// only if it is still that connection).
+    mutating func observe(relayMbps: Double, startedAt: Date? = nil) {
+        guard let current = pending, pendingCounts, startedAt == nil || startedAt == current.startedAt else { return }
         tallies[current.arm, default: ComparisonTally()].append(relayMbps: relayMbps)
     }
 
@@ -253,17 +264,15 @@ struct ComparisonRun: Equatable, Sendable {
         if current.connectedAt == nil {
             // A start the app itself cancelled is neither a failure nor a connection.
             if requestedByApp {
-                tallies[current.arm, default: ComparisonTally()].connections -= 1
+                if carrierOnly == nil { tallies[current.arm, default: ComparisonTally()].connections -= 1 }
             } else {
+                if carrierOnly != nil { tallies[current.arm, default: ComparisonTally()].connections += 1 }
                 tallies[current.arm, default: ComparisonTally()].failures += 1
             }
             return
         }
-        if !current.counted {
-            // Up, but never seen on the carrier the run compares on: not part of the comparison.
-            tallies[current.arm, default: ComparisonTally()].connections -= 1
-            return
-        }
+        // Up, but never seen on the carrier the run compares on: not part of the comparison.
+        guard current.counted else { return }
         tallies[current.arm, default: ComparisonTally()].tcpSwitches += current.switches
         if !requestedByApp { tallies[current.arm, default: ComparisonTally()].drops += 1 }
     }

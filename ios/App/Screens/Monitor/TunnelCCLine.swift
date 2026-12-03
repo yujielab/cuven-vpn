@@ -3,7 +3,7 @@ import Foundation
 /// 监控's 拥塞控制 line (DESIGN17 E7): the upload controller in effect, the download controller the
 /// server granted (or 「服务器未启用」), 自动's switches and the fallbacks to NewReno. Shown only
 /// while 隧道拥塞控制 (实验性) runs another choice than NewReno. Foundation only, so the Linux
-/// XCTests run it (Tests/TunnelCCLineTests.swift).
+/// XCTests run it (Tests/TunnelCCTests.swift).
 enum TunnelCCLine {
     typealias Stats = TunnelStatsSnapshot.TunnelCC
 
@@ -30,7 +30,8 @@ enum TunnelCCLine {
     /// 「上传 BBRv3 · 下载 服务器未启用」; off HTTPS/3 the picker does not apply.
     static func value(_ stats: Stats, carrier: String?) -> String {
         if let carrier, carrier != "https3" { return "仅用于 HTTP/3 通道" }
-        let upload = stats.upload.flatMap(name) ?? "—"
+        // Reconnecting, or a core that does not say: nothing is known about either direction.
+        guard carrier != nil, let upload = stats.upload.flatMap(name) else { return "—" }
         let download: String
         switch stats.download {
         case "none": download = "服务器未启用"
