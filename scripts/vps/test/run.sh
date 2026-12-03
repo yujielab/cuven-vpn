@@ -967,6 +967,9 @@ test_quic_cc() {
     expect_grep '^quic_cc=bbr3$' "$settings"
     expect_grep '^quic_bbr=0$' "$settings"
     expect_grep 'no -quic-cc; --quic-cc bbr3 takes effect after an update' "$env/err"
+    # The summary reports what runs: NewReno, and no allow list on a relay without the flag.
+    expect_no_grep 'QUIC congestion control' "$env/err"
+    expect_no_grep 'downlink controllers clients may ask for' "$env/err"
     expect_grep '^tunnel_cc_allow=breaker,bbr3$' "$settings"
     # Settings from before quic_cc keep their quic_bbr choice.
     sed -i -e '/^quic_cc=/d' -e 's/^quic_bbr=0$/quic_bbr=1/' "$settings"
@@ -981,6 +984,8 @@ test_quic_cc() {
     expect_status 2 install_cuven --quic-cc cubic
     expect_status 2 install_cuven --quic-cc bbr1 --quic-bbr
     expect_status 2 install_cuven --tunnel-cc-allow all
+    expect_status 0 install_cuven --tunnel-cc-allow default
+    expect_grep '^tunnel_cc_allow=$' "$settings"
     printf 'quic_cc=cubic\n' >>"$settings"
     expect_status 1 ctl list
 }
@@ -1003,7 +1008,15 @@ test_perf() {
     before=$(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l)
     expect_status 0 ctl perf 10
     expect_lines "$env/out" 'seconds 10' 'eth0_rx_mbit 100.0' 'eth0_tx_mbit 50.0' 'relay_cpu_pct 10.0' \
-        'relay_cpu_pct_per_100mbit 10.00' 'helper_cpu_pct 0.0' 'softirq_cpu_pct 50.0'
+        'relay_cpu_pct_per_100mbit 10.00' 'helper_cpu_pct unknown' 'softirq_cpu_pct 50.0'
+    # Older kernels print large counters right after the colon.
+    printf 'Inter-|\n face |\n  eth0:125000000 0 0 0 0 0 0 0 62500000 0 0 0 0 0 0 0\n' >"$after/proc/net/dev"
+    printf 'Inter-|\n face |\n  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' >"$root/proc/net/dev"
+    expect_status 0 ctl perf 10
+    expect_lines "$env/out" 'eth0_rx_mbit 100.0' 'eth0_tx_mbit 50.0'
+    printf 'Inter-|\n face |\n  ens3: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' >"$root/proc/net/dev"
+    expect_status 1 ctl perf 10
+    expect_grep 'cannot read the counters of eth0' "$env/err"
     [[ $(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l) == "$before" ]] ||
         fail "cuvenctl perf wrote a file"
     expect_status 2 ctl perf 4

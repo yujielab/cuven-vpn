@@ -389,8 +389,8 @@ Options:
                     whose BBRv3 passed its gate)
   --tunnel-cc-allow LIST
                     experimental: the downlink controllers clients may ask
-                    for per session: none, breaker, bbr3 or breaker,bbr3
-                    (default: the relay's own, breaker,bbr3)
+                    for per session: none, breaker, bbr3 or breaker,bbr3;
+                    default returns to the relay's own (breaker,bbr3)
   --decoy-dir PATH  serve this static website to anyone who is not a Cuven
                     client (copied to /etc/cuven/decoy); a real-looking site
                     makes probes of the relay see an ordinary web server
@@ -517,8 +517,8 @@ parse_args() {
     fi
     if [[ -n $OPT_TUNNEL_CC_ALLOW ]]; then
         [[ $OPT_TUNNEL_CC_ALLOW != bbr3,breaker ]] || OPT_TUNNEL_CC_ALLOW=breaker,bbr3
-        [[ $OPT_TUNNEL_CC_ALLOW =~ ^(none|breaker|bbr3|breaker,bbr3)$ ]] ||
-            usage_error "--tunnel-cc-allow must be none, breaker, bbr3 or breaker,bbr3"
+        [[ $OPT_TUNNEL_CC_ALLOW =~ ^(none|breaker|bbr3|breaker,bbr3|default)$ ]] ||
+            usage_error "--tunnel-cc-allow must be none, breaker, bbr3, breaker,bbr3 or default"
     fi
     [[ -z $OPT_HOST ]] || valid_ip "$OPT_HOST" ||
         usage_error "--host must be a numeric IPv4 or IPv6 address without brackets"
@@ -635,6 +635,9 @@ resolve_options() {
     QUIC_BBR=0
     [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
     TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
+    [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
+    # What the relay unit actually runs with, for the summary (set where the unit is written).
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT=''
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1293,8 +1296,10 @@ write_unit() {
     if [[ $QUIC_CC != newreno ]]; then
         if relay_has_flag quic-cc; then
             arguments+=" -quic-cc $QUIC_CC"
+            CC_IN_EFFECT=$QUIC_CC
         elif [[ $QUIC_CC == bbr1 ]]; then
             arguments+=" -bbr"
+            CC_IN_EFFECT=bbr1
         else
             warn "this relay build has no -quic-cc; --quic-cc $QUIC_CC takes effect after an update (NewReno until then)"
         fi
@@ -1303,6 +1308,7 @@ write_unit() {
     if [[ -n $TUNNEL_CC_ALLOW ]]; then
         if relay_has_flag tunnel-cc-allow; then
             arguments+=" -tunnel-cc-allow $TUNNEL_CC_ALLOW"
+            ALLOW_IN_EFFECT=$TUNNEL_CC_ALLOW
         else
             warn "this relay build has no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update"
         fi
@@ -1607,10 +1613,10 @@ main() {
     log ""
     log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
     log "Network tuning ($SYSCTL_FILE): $TUNING."
-    if [[ $QUIC_CC != newreno ]]; then
-        log "QUIC congestion control: $QUIC_CC (experimental; --quic-cc newreno returns to NewReno)."
+    if [[ $CC_IN_EFFECT != newreno ]]; then
+        log "QUIC congestion control: $CC_IN_EFFECT (experimental; --quic-cc newreno returns to NewReno)."
     fi
-    [[ -z $TUNNEL_CC_ALLOW ]] || log "Per-session downlink controllers clients may ask for: $TUNNEL_CC_ALLOW (experimental)."
+    [[ -z $ALLOW_IN_EFFECT ]] || log "Per-session downlink controllers clients may ask for: $ALLOW_IN_EFFECT (experimental; --tunnel-cc-allow default returns to the relay's own)."
     if ((DECOY_DIR)); then
         log "Decoy: the static site in /etc/cuven/decoy."
     elif [[ -n $DECOY_URL ]]; then
