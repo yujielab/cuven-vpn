@@ -153,8 +153,10 @@ func ccControllers() []ccController {
 		{name: "breaker", pendingDown: "patch 15 (I14) not landed", pendingUp: "patch 15 (I14) not landed"},
 		// agile's BBRv3 (E3): the client uploads with it, and the relay runs it for the session once granted bb3
 		// (ccDownlinkSwitch). A lab relay offers bb3 directly; the shipped relay offers it only once
-		// bbr3.GatePassed, which these cells decide.
+		// bbr3.GatePassed, which these cells decide. The shipped client, gated the same way, does not install it,
+		// so the lab does.
 		{name: "bbr3", configure: func(cfg *Config, relay *cuventransport.RelayConfig) {
+			newBBR3 = bbr3.NewQUIC
 			cfg.TunnelCC = TunnelCCBBR3
 			relay.Negotiation.Offer = relay.Negotiation.Offer.With(cuventransport.NegBB3)
 		}},
