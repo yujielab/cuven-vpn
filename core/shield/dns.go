@@ -102,8 +102,7 @@ func (s *Shield) walkAnswer(msg []byte, m *dnsMessage) (Decision, uint16, tracke
 		return Passed, 0, 0, false // the question itself is the gate's and the in-place layer's
 	}
 	off, links := m.questionEnd, 0
-	var hit match
-	found := false
+	best, bestService, bestCategory, found := Passed, uint16(0), trackerdata.Category(0), false
 	for range m.an {
 		next, _, ok := readName(msg, off, slot)
 		if !ok || next+10 > len(msg) {
@@ -142,23 +141,34 @@ func (s *Shield) walkAnswer(msg []byte, m *dnsMessage) (Decision, uint16, tracke
 		if t.never {
 			return Passed, 0, 0, false
 		}
-		// The strongest link decides: one that blocks (a verified listing, a verified cloak zone) over a counted one,
-		// else the first. A counted-only listing earlier in the chain never hides a verified zone behind it.
-		if (t.listed || t.cloak) && (!found || blocks(t) && !blocks(hit)) {
-			hit, found = t, true
+		// Every link is decided and the strongest decision wins (Blocked over Allowed over Observed; the first of
+		// equals): a counted link, or one a 放行 or pause lets through, never hides a blocking link behind or before it.
+		if !t.listed && !t.cloak {
+			continue
+		}
+		if d, service, category := s.decideMatch(t, true); !found || strength(d) > strength(best) {
+			best, bestService, bestCategory, found = d, service, category, true
 		}
 	}
 	// A counted-only question is the gate's and the in-place layer's unless a link blocks.
-	if !found || q.listed && !blocks(hit) {
+	if !found || q.listed && best != Blocked {
 		return Passed, 0, 0, false
 	}
-	decision, service, category := s.decideMatch(hit, true)
-	return decision, service, category, true
+	return best, bestService, bestCategory, true
 }
 
-// blocks reports whether an alias link's match blocks when no 放行 or pause applies: a verified listing, or a cloak
-// zone of a verified service (decideMatch's cloak rule).
-func blocks(m match) bool { return m.listed && m.verified || m.cloak && m.cloakVerified }
+// strength orders an alias walk's link decisions: the chain is as strong as its strongest link.
+func strength(d Decision) int {
+	switch d {
+	case Blocked:
+		return 3
+	case Allowed:
+		return 2
+	case Observed:
+		return 1
+	}
+	return 0
+}
 
 // Verdict implements NameFilter for the resolver: the one decision on a query name (normalized or not; it is
 // normalized in a slot). The resolver answers a blocked name itself and counts it through the shield's report.

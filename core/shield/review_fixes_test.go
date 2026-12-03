@@ -453,3 +453,36 @@ func TestAllowedPairs(t *testing.T) {
 		t.Fatal("a string accepted as a 放行")
 	}
 }
+
+// A 放行 of one verified service in an alias chain never lets another verified service's zone through, whatever the
+// order of the links.
+func TestAliasChainAllowedLinkHidesNothing(t *testing.T) {
+	answer := func(chain ...string) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, Response: true})
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName("m.shop.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+		b.StartAnswers()
+		owner := "m.shop.example."
+		for _, target := range chain {
+			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Class: dnsmessage.ClassINET},
+				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)})
+			owner = target
+		}
+		msg, _ := b.Finish()
+		return msg
+	}
+	c := &trackerdata.Catalog{Services: []trackerdata.Service{
+		{ID: 1, Name: "A", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified, Suffixes: []string{"a-zone.example"}},
+		{ID: 2, Name: "B", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified, Suffixes: []string{"b-zone.example"}},
+	}}
+	s := New(Config{Catalog: c, Version: 1, CNAME: true})
+	s.Apply(Control{Rev: 1, Allowed: pairs(s, 1)})
+	for _, chain := range [][]string{{"x.a-zone.example.", "y.b-zone.example."}, {"y.b-zone.example.", "x.a-zone.example."}} {
+		if block, service := s.AnswerVerdict(answer(chain...)); !block || service != 2 {
+			t.Errorf("%v: block %v, service %d", chain, block, service)
+		}
+	}
+	if block, _ := s.AnswerVerdict(answer("x.a-zone.example.")); block {
+		t.Error("the 放行ed service alone was blocked")
+	}
+}
