@@ -128,3 +128,42 @@ func TestInnerPacketProtected(t *testing.T) {
 		t.Fatalf("InnerPacket %d is over fec.MaxProtected %d", InnerPacket, fec.MaxProtected)
 	}
 }
+
+// TestSweepFlush prints the table that picks the repair time bound (SIM_SWEEP=flush): the bound trades repair
+// overhead at full rate against recovery inside RACK's reordering window at low rates.
+func TestSweepFlush(t *testing.T) {
+	if os.Getenv("SIM_SWEEP") != "flush" {
+		t.Skip("SIM_SWEEP=flush")
+	}
+	shapes := []fec.Config{{Window: 32, Step: 16, Repairs: 2}, {Window: 32, Step: 32, Repairs: 2}, {Window: 32, Step: 16, Repairs: 1}}
+	losses := []struct {
+		name string
+		f    func() LossModel
+	}{{"0 %", uniform(0)}, {"1 %", uniform(0.01)}, {"3 %", uniform(0.03)}, {"10 %", uniform(0.10)}, {"GE 3 %", GE(0.03)}}
+	fmt.Println("| loss | RTT | cc | shape | flush | goodput Mbit/s (95 % CI) | residual % | overhead % |")
+	fmt.Println("|---|---|---|---|---|---|---|---|")
+	for _, l := range losses {
+		for _, rtt := range []time.Duration{80 * time.Millisecond, 200 * time.Millisecond} {
+			for _, cc := range []string{"reno", "cubic"} {
+				for _, sh := range shapes {
+					for _, flush := range []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond} {
+						var good, res, ov []float64
+						for seed := range uint64(10) {
+							p := base(l.f, rtt, cc, seed+1)
+							p.FEC, p.NackDelay, p.Deadline, p.FlushAfter = sh, 10*time.Millisecond, 150*time.Millisecond, flush
+							r := Run(p)
+							good = append(good, r.GoodputBps/1e6)
+							res = append(res, r.ResidualRate())
+							ov = append(ov, r.Overhead())
+						}
+						mg, hg := stats(good)
+						mr, _ := stats(res)
+						mo, _ := stats(ov)
+						fmt.Printf("| %s | %v | %s | W%d S%d R%d | %v | %.2f ± %.2f | %.4f | %.1f |\n", l.name, rtt, cc,
+							sh.Window, sh.Step, sh.Repairs, flush, mg, hg, 100*mr, 100*mo)
+					}
+				}
+			}
+		}
+	}
+}
