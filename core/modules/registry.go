@@ -300,32 +300,67 @@ func (r *Registry) liveVersion(id string) (*version, error) {
 // manifest, the module's bounds and, with cases, its required cases. want is the expected id and version, or
 // empty and 0 for any.
 func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber int64, cases caseScope) (string, *liveModule, error) {
-	// The package is parsed first, before anything vouches for it, only so that a failure can name its module.
-	p, err := ParsePackage(sp.container)
-	if err != nil {
-		return wantID, nil, err
+	// The signature and the container's size and hash are checked against a signed entry before the package is
+	// parsed: until then its bytes are not authenticated. A package that fails is parsed (decodeStrict's limits
+	// bound that) only to name its module and to tell a format error from a hash or listing one.
+	failed := func(err error) (string, *liveModule, error) {
+		p, perr := ParsePackage(sp.container)
+		if perr != nil {
+			return wantID, nil, perr
+		}
+		m := p.Manifest
+		if (wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
+			return m.ID, nil, ErrFormat.with("模块包与请求的版本不符")
+		}
+		return m.ID, nil, err
 	}
-	m := p.Manifest
-	if (wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
-		return m.ID, nil, ErrFormat.with("模块包与请求的版本不符")
+	if len(sp.container) > MaxPackageSize {
+		return wantID, nil, ErrTooLarge.with("模块包")
 	}
 	if err := VerifySignature(r.keys, sp.index, sp.sig); err != nil {
-		return m.ID, nil, err
+		return failed(err)
 	}
 	index, err := ParseIndex(sp.index)
 	if err != nil {
-		return m.ID, nil, err
+		return failed(err)
 	}
 	sp.seq = index.Seq
-	entry, ok := index.entry(m.ID, m.Version)
-	if !ok {
+	sum := sha256Hex(sp.container)
+	var entry IndexEntry
+	found := false
+	for _, e := range index.Modules {
+		if e.Size == int64(len(sp.container)) && e.SHA256 == sum &&
+			(wantID == "" || e.ID == wantID) && (wantNumber == 0 || e.Version == wantNumber) {
+			entry, found = e, true
+			break
+		}
+	}
+	if !found {
+		// Not the bytes of a signed entry: a listed module and version means altered bytes, else not listed.
+		p, perr := ParsePackage(sp.container)
+		if perr != nil {
+			return wantID, nil, perr
+		}
+		m := p.Manifest
+		if (wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
+			return m.ID, nil, ErrFormat.with("模块包与请求的版本不符")
+		}
+		if _, ok := index.entry(m.ID, m.Version); ok {
+			return m.ID, nil, ErrHash
+		}
 		return m.ID, nil, ErrNotInIndex
+	}
+	// Authenticated from here: the bytes are a signed entry's.
+	p, err := ParsePackage(sp.container)
+	if err != nil {
+		return entry.ID, nil, err
+	}
+	m := p.Manifest
+	if m.ID != entry.ID || m.Version != entry.Version {
+		return entry.ID, nil, ErrFormat.with("模块包与索引不符")
 	}
 	if entry.MinCore > CoreVersion {
 		return m.ID, nil, ErrIncompatible
-	}
-	if entry.Size != int64(len(sp.container)) || entry.SHA256 != sha256Hex(sp.container) {
-		return m.ID, nil, ErrHash
 	}
 	// ParsePackage refused unknown ids, so the module has a definition. A version at or below the built-in one is
 	// never used in its place.
@@ -333,7 +368,6 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if m.Version <= def.builtinVersion {
 		return m.ID, nil, ErrBuiltin
 	}
-	// Authenticated from here: the bytes match a signed index entry.
 	if err := rerunProofs(def, p); err != nil {
 		return m.ID, nil, err
 	}

@@ -10,28 +10,41 @@ import (
 )
 
 // decodeStrict decodes data into v and refuses unknown fields and trailing data, as a json.Decoder with
-// DisallowUnknownFields followed by an io.EOF check does. It allocates no more than json.Unmarshal: a Decoder
-// buffers the whole input by doubling, about four times a large package's size in garbage (five times in all for a
-// 1 MiB payload), which the extension's import bound cannot afford. The fields are checked first, by walking the
-// input against v's type without allocating, then json.Unmarshal decodes it (and refuses trailing data itself).
+// DisallowUnknownFields followed by an io.EOF check does, and refuses inputs with more elements than any module file
+// has (strictMaxArray, strictMaxElements, strictMaxKeys). Much of what it reads is not yet authenticated (the
+// extension's import blob, a package before its signature is checked), so its cost must be bounded by those limits,
+// not by the input's bytes: a few MB of "{}," would otherwise decode into millions of structs.
+//
+// It allocates no more than json.Unmarshal: a Decoder buffers the whole input by doubling, about four times a large
+// package's size in garbage. json.Valid checks the syntax without allocating, a walk over the input checks the fields
+// and counts against v's type without allocating, and only then json.Unmarshal decodes it.
 func decodeStrict(data []byte, v any) error {
 	t := reflect.TypeOf(v)
 	if t == nil || t.Kind() != reflect.Pointer {
 		return errors.New("decodeStrict needs a pointer")
 	}
-	if err := json.Unmarshal(data, v); err != nil {
-		return err
+	if !json.Valid(data) {
+		return errors.New("invalid JSON")
 	}
 	w := strictWalker{data: data}
 	w.skipSpace()
 	if err := w.value(t.Elem()); err != nil {
 		return err
 	}
-	return nil
+	return json.Unmarshal(data, v)
 }
+
+// The element limits of decodeStrict, well above every module file (at most 256 index entries or cases, 200 history
+// events) and far below what costs memory.
+const (
+	strictMaxArray    = 1024  // elements of one array
+	strictMaxElements = 8192  // array elements in the whole input
+	strictMaxKeys     = 16384 // object keys in the whole input
+)
 
 var (
 	errUnknownField = errors.New("unknown field")
+	errTooMany      = errors.New("too many elements")
 	unmarshalerType = reflect.TypeFor[json.Unmarshaler]()
 	textType        = reflect.TypeFor[interface{ UnmarshalText([]byte) error }]()
 	fieldCache      sync.Map // reflect.Type → []strictField
@@ -46,8 +59,9 @@ type strictField struct {
 // strictWalker walks valid JSON (json.Unmarshal has checked it) and refuses an object key that names no field of the
 // struct type at that place, matched as encoding/json matches it (exactly, else without regard to case).
 type strictWalker struct {
-	data []byte
-	pos  int
+	data           []byte
+	pos            int
+	elements, keys int
 }
 
 func (w *strictWalker) skipSpace() {
@@ -83,7 +97,10 @@ func (w *strictWalker) value(t reflect.Type) error {
 			w.pos++
 			return nil
 		}
-		for {
+		for n := 1; ; n++ {
+			if w.elements++; n > strictMaxArray || w.elements > strictMaxElements {
+				return errTooMany
+			}
 			if err := w.value(elem); err != nil {
 				return err
 			}
@@ -126,6 +143,9 @@ func (w *strictWalker) object(t reflect.Type) error {
 		return nil
 	}
 	for {
+		if w.keys++; w.keys > strictMaxKeys {
+			return errTooMany
+		}
 		start := w.pos
 		w.str()
 		key := w.data[start+1 : w.pos-1]
