@@ -614,6 +614,12 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	}
 	e.live = live
 	e.state = engineRunning
+	// A path reported during the handshake reached no session: apply the
+	// latest one now. NetworkChanged also applies under e.mu, so whichever
+	// runs last applies the latest report.
+	if live.shaper != nil {
+		applyShaperCost(live.shaper, currentHint())
+	}
 	e.mu.Unlock()
 	if live.received != nil {
 		go live.sampleReceived(receiveSampleInterval)

@@ -870,3 +870,34 @@ func TestShaperLowDataModeIsDefaultPadding(t *testing.T) {
 		t.Fatalf("lengthened %d after Low Data Mode returned, was %d", got, lengthened)
 	}
 }
+
+// A path reported while the tunnel is still opening reaches the shaper once the session is live.
+func TestShaperTakesPathReportedDuringStart(t *testing.T) {
+	resetHint(t)
+	shaper := &costShaper{}
+	restore := newShaperPolicy
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) { return shaper, nil }
+	t.Cleanup(func() { newShaperPolicy = restore })
+	opening, release := make(chan struct{}), make(chan struct{})
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) {
+		close(opening)
+		<-release
+		return &recordingTunnel{}, nil
+	})
+	NewEngine().NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
+	engine := NewEngine()
+	defer engine.Stop()
+	started := make(chan error, 1)
+	go func() {
+		started <- engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1)
+	}()
+	<-opening
+	engine.NetworkChanged(true, "pdp_ip0", 3, int64(netpath.InterfaceCellular), netpath.FlagConstrained|netpath.FlagExpensive|netpath.FlagIPv4)
+	close(release)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if low, expensive := shaper.last(); !low || !expensive {
+		t.Fatalf("after a report during the handshake: low data %v, expensive %v", low, expensive)
+	}
+}
