@@ -357,10 +357,26 @@ struct ComparisonRun: Equatable, Sendable {
         return lines.joined(separator: "\n")
     }
 
-    /// The day number of `date` in `calendar` (its ordinal in the era), so arms count days
-    /// without keeping dates.
+    /// The day number of `date` in `calendar`'s time zone, so arms count days without keeping
+    /// dates: 1 for 0001-01-01 of the proleptic Gregorian calendar (the same numbers as the
+    /// Gregorian `ordinality(of: .day, in: .era)`, which can take minutes on iOS 18 and stalled CI).
+    /// Pure arithmetic on the local calendar date, whatever calendar the user chose.
     static func day(of date: Date, calendar: Calendar = .current) -> Int {
-        calendar.ordinality(of: .day, in: .era, for: date) ?? 0
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let parts = gregorian.dateComponents([.year, .month, .day], from: date)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return 0 }
+        return daysFromCivil(year: year, month: month, day: day) - daysFromCivil(year: 1, month: 1, day: 1) + 1
+    }
+
+    /// Days from 1970-01-01 to a proleptic Gregorian date (H. Hinnant's days_from_civil).
+    static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yearOfEra = y - era * 400
+        let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
     }
 }
 

@@ -533,12 +533,19 @@ private final class FakeDatagramChannel: SpeedTestDatagramChannel, @unchecked Se
         answer[2] |= 0x80
         answer[3] |= 0x80
         let reply = Data(answer)
-        Task { [weak self] in
-            guard let self else { return }
-            try? await self.network.sleep(0.002)
-            if let receiver = self.openReceiver() {
-                self.network.counted(datagram: Int64(reply.count))
-                receiver(reply)
+        let deliver: @Sendable () -> Void = { [weak self] in
+            guard let self, let receiver = self.openReceiver() else { return }
+            self.network.counted(datagram: Int64(reply.count))
+            receiver(reply)
+        }
+        if let clock = network.clock {
+            // On the virtual clock the answer is due 2 ms after this send, however late a task
+            // would have been scheduled.
+            clock.after(0.002, deliver)
+        } else {
+            Task {
+                try? await self.network.sleep(0.002)
+                deliver()
             }
         }
     }
@@ -559,8 +566,10 @@ private final class FakeDatagramChannel: SpeedTestDatagramChannel, @unchecked Se
 }
 
 /// Time that moves only when every sleeper is waiting: a driver resumes the sleepers whose wake time
-/// is the earliest pending one, after letting running tasks reach their next sleep. Durations then
-/// come out of the event order alone, however slowly the machine runs.
+/// is the earliest pending one, and moves on only once each sleeper it resumed has slept again (or,
+/// for one that finished instead, after a quiet quarter second of real time). Timers (`after`) are
+/// registered at the moment they are set and fire at their exact virtual time. Durations then come
+/// out of the event order alone, however slowly the machine runs.
 final class VirtualClock: @unchecked Sendable {
     private struct Sleeper {
         let id: Int
@@ -568,20 +577,34 @@ final class VirtualClock: @unchecked Sendable {
         let continuation: CheckedContinuation<Void, Never>
     }
 
+    private struct Timer {
+        let id: Int
+        let wake: TimeInterval
+        let action: @Sendable () -> Void
+    }
+
+    /// A resumed sleeper that neither sleeps again nor shows activity for this long has finished.
+    private static let quietGrace: TimeInterval = 0.25
+
     private let lock = NSLock()
     private var time: TimeInterval = 1000
     private var sleepers: [Sleeper] = []
+    private var timers: [Timer] = []
     private var nextID = 0
     private var cancelled: Set<Int> = []
+    /// Sleepers the last advance resumed that have not registered a sleep since.
+    private var awaited = 0
+    /// Real time of the latest registration (a sleep or a timer).
+    private var lastActivity = ProcessInfo.processInfo.systemUptime
     private var driver: Task<Void, Never>?
 
     init() {
         driver = Task.detached { [weak self] in
             while !Task.isCancelled {
-                // Running tasks reach their next sleep first.
                 for _ in 0..<50 { await Task.yield() }
                 guard let self else { return }
-                if !self.advance() { try? await Task.sleep(nanoseconds: 500_000) }
+                if self.settled(), self.advance() { continue }
+                try? await Task.sleep(nanoseconds: 500_000)
             }
         }
     }
@@ -592,6 +615,15 @@ final class VirtualClock: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return time
+    }
+
+    /// Runs `action` at `seconds` of virtual time from now.
+    func after(_ seconds: TimeInterval, _ action: @escaping @Sendable () -> Void) {
+        lock.lock()
+        nextID += 1
+        timers.append(Timer(id: nextID, wake: time + max(0, seconds), action: action))
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
     }
 
     func sleep(_ seconds: TimeInterval) async throws {
@@ -611,6 +643,8 @@ final class VirtualClock: @unchecked Sendable {
                     return
                 }
                 sleepers.append(Sleeper(id: id, wake: time + max(0, seconds), continuation: continuation))
+                awaited = max(0, awaited - 1)
+                lastActivity = ProcessInfo.processInfo.systemUptime
                 lock.unlock()
             }
         } onCancel: {
@@ -627,17 +661,35 @@ final class VirtualClock: @unchecked Sendable {
         try Task.checkCancellation()
     }
 
-    /// Moves to the earliest wake time and resumes its sleepers; false when none waits.
+    /// Every sleeper the last advance resumed has slept again, or nothing happened for a while.
+    private func settled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if awaited == 0 { return true }
+        if ProcessInfo.processInfo.systemUptime - lastActivity >= Self.quietGrace {
+            awaited = 0
+            return true
+        }
+        return false
+    }
+
+    /// Moves to the earliest wake time, fires its timers and resumes its sleepers; false when
+    /// nothing waits.
     private func advance() -> Bool {
         lock.lock()
-        guard let wake = sleepers.map(\.wake).min() else {
+        guard let wake = (sleepers.map(\.wake) + timers.map(\.wake)).min() else {
             lock.unlock()
             return false
         }
         time = max(time, wake)
+        let dueTimers = timers.filter { $0.wake <= time }.sorted { ($0.wake, $0.id) < ($1.wake, $1.id) }
+        timers.removeAll { $0.wake <= time }
         let due = sleepers.filter { $0.wake <= time }
         sleepers.removeAll { $0.wake <= time }
+        awaited = due.count
+        lastActivity = ProcessInfo.processInfo.systemUptime
         lock.unlock()
+        for timer in dueTimers { timer.action() }
         for sleeper in due { sleeper.continuation.resume() }
         return true
     }
