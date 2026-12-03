@@ -867,7 +867,7 @@ func (r *Registry) List() []ListEntry {
 					entry.Reason = ErrNotInIndex.Code
 				default:
 					// The stored index cannot be read or verified now: that says nothing about withdrawal.
-					entry.Notice = "无法读取已接受的更新索引，下次检查更新后恢复"
+					entry.Notice = "无法读取已接受的更新索引，更新索引恢复前无法确认这个版本"
 					entry.Reason = reasonOf(err)
 				}
 			}

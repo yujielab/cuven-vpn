@@ -2,7 +2,7 @@
 // from the path lab: the Cuven Sim (go test -tags sim -run TestPathSim ./internal/sim with CUVEN_SIM_OUT) and the
 // real-time calibration probe (CUVEN_PERF=1 go test -run TestPerfThrottleWindows ./wg with CUVEN_PERF_WINDOWS).
 //
-//	cuven-throttle-train [-max-false 0.005] [-source sim|realtime] windows.jsonl...
+//	cuven-throttle-train [-max-false 0.005] [-source sim|sim-stack|realtime] [-eval held.jsonl] [-classifier out.cvnn] windows.jsonl...
 //
 // It prints R1's and the tuned rule's scores and the detection time per cell. TR1 ships only if it beats R1 (DESIGN12
 // rule R); otherwise the command says so and prints R1. -eval scores R1, the shipped TR1 and a baseline on held-out
