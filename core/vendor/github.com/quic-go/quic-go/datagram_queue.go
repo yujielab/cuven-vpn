@@ -26,7 +26,11 @@ const (
 type datagramQueue struct {
 	sendMx    sync.Mutex
 	sendQueue ringbuffer.RingBuffer[*wire.DatagramFrame]
-	sent      chan struct{} // used to notify Add that a datagram was dequeued
+	// Cuven: patch 15. Bypass datagrams wait in their own FIFO, so a
+	// non-bypass datagram blocked by the congestion window never holds
+	// back user data, and the reverse.
+	bypassQueue ringbuffer.RingBuffer[*wire.DatagramFrame]
+	sent        chan struct{} // used to notify Add that a datagram was dequeued
 
 	rcvMx    sync.Mutex
 	rcvQueue [][]byte
@@ -67,8 +71,12 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 		default:
 		}
 
-		if h.sendQueue.Len() < maxDatagramSendQueueLen {
-			h.sendQueue.PushBack(f)
+		queue := &h.sendQueue
+		if f.Bypass { // Cuven: patch 15
+			queue = &h.bypassQueue
+		}
+		if queue.Len() < maxDatagramSendQueueLen {
+			queue.PushBack(f)
 			h.sendMx.Unlock()
 			h.hasData()
 			return nil
@@ -88,7 +96,7 @@ func (h *datagramQueue) Add(f *wire.DatagramFrame) error {
 	}
 }
 
-// Peek gets the next DATAGRAM frame for sending.
+// Peek gets the next non-bypass DATAGRAM frame for sending.
 // If actually sent out, Pop needs to be called before the next call to Peek.
 func (h *datagramQueue) Peek() *wire.DatagramFrame {
 	h.sendMx.Lock()
@@ -97,6 +105,45 @@ func (h *datagramQueue) Peek() *wire.DatagramFrame {
 		return nil
 	}
 	return h.sendQueue.PeekFront()
+}
+
+// Cuven: patch 15. PeekAny returns the head of the non-bypass queue, or
+// else of the bypass queue, and which it is; PopFrom pops that queue.
+func (h *datagramQueue) PeekAny() (f *wire.DatagramFrame, bypass bool) {
+	h.sendMx.Lock()
+	defer h.sendMx.Unlock()
+	if !h.sendQueue.Empty() {
+		return h.sendQueue.PeekFront(), false
+	}
+	if !h.bypassQueue.Empty() {
+		return h.bypassQueue.PeekFront(), true
+	}
+	return nil, false
+}
+
+// PeekBypass returns the head of the bypass queue.
+func (h *datagramQueue) PeekBypass() *wire.DatagramFrame {
+	h.sendMx.Lock()
+	defer h.sendMx.Unlock()
+	if h.bypassQueue.Empty() {
+		return nil
+	}
+	return h.bypassQueue.PeekFront()
+}
+
+// PopFrom pops the head of the bypass queue or of the other one.
+func (h *datagramQueue) PopFrom(bypass bool) {
+	if !bypass {
+		h.Pop()
+		return
+	}
+	h.sendMx.Lock()
+	defer h.sendMx.Unlock()
+	_ = h.bypassQueue.PopFront()
+	select {
+	case h.sent <- struct{}{}:
+	default:
+	}
 }
 
 func (h *datagramQueue) Pop() {

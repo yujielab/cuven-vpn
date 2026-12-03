@@ -31,6 +31,7 @@ type packer interface {
 	PackMTUProbePacket(ping ackhandler.Frame, size protocol.ByteCount, v protocol.Version) (shortHeaderPacket, *udp.PacketBuffer, error)
 	// Cuven: patch 15.
 	AppendBypassPacket(_ *udp.PacketBuffer, maxPacketSize protocol.ByteCount, handler ackhandler.FrameHandler, now monotime.Time, v protocol.Version) (shortHeaderPacket, error)
+	HasPendingFrames() bool
 
 	SetToken([]byte)
 	SetMaxDatagramFrameSize(protocol.ByteCount)
@@ -573,13 +574,20 @@ func (p *packetPacker) appendPacket(
 	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
 }
 
+// Cuven: HasPendingFrames reports stream or control frames, or 1-RTT
+// retransmissions, waiting to be sent: patch 15 sends them before more bypass
+// packets whenever the congestion window allows (agile's 3a).
+func (p *packetPacker) HasPendingFrames() bool {
+	return p.framer.HasData() || p.retransmissionQueue.HasData(protocol.Encryption1RTT)
+}
+
 // minBypassAckRoom is the room an ACK needs beside a bypass datagram: a
 // one-range ACK with multi-byte varints.
 const minBypassAckRoom = 16
 
 // Cuven: AppendBypassPacket packs a 1-RTT packet of bypass datagrams only (patch 15): those at the head of the
 // datagram queue that fit, and an ACK if one is queued. Only the first datagram carries handler, so the breaker
-// counts lost packets. errNothingToPack when the queue does not start with a bypass datagram.
+// counts lost packets. errNothingToPack when the bypass queue is empty.
 func (p *packetPacker) AppendBypassPacket(
 	buf *udp.PacketBuffer,
 	maxPacketSize protocol.ByteCount,
@@ -590,7 +598,7 @@ func (p *packetPacker) AppendBypassPacket(
 	if p.datagramQueue == nil {
 		return shortHeaderPacket{}, errNothingToPack
 	}
-	if f := p.datagramQueue.Peek(); f == nil || !f.Bypass {
+	if p.datagramQueue.PeekBypass() == nil {
 		return shortHeaderPacket{}, errNothingToPack
 	}
 	sealer, err := p.cryptoSetup.Get1RTTSealer()
@@ -605,7 +613,7 @@ func (p *packetPacker) AppendBypassPacket(
 	// tracker cannot be put back. It rides along, cut to the room the head
 	// leaves, only when that room holds a minimal ACK; otherwise it stays
 	// queued for an ACK-only packet.
-	head := p.datagramQueue.Peek()
+	head := p.datagramQueue.PeekBypass()
 	head.DataLenPresent = true
 	headSize := head.Length(v)
 	if headSize > p.maxDatagramFrameSize {
@@ -619,7 +627,7 @@ func (p *packetPacker) AppendBypassPacket(
 			head.DataLenPresent = true
 			return shortHeaderPacket{}, errNothingToPack
 		}
-		p.datagramQueue.Pop()
+		p.datagramQueue.PopFrom(true)
 		pl.frames = append(pl.frames, ackhandler.Frame{Frame: head, Handler: handler})
 		pl.numDatagramFrames++
 		pl.length += head.Length(v)
@@ -631,8 +639,8 @@ func (p *packetPacker) AppendBypassPacket(
 		}
 	}
 	for pl.numDatagramFrames == 0 || pl.frames[len(pl.frames)-1].Frame.(*wire.DatagramFrame).DataLenPresent {
-		f := p.datagramQueue.Peek()
-		if f == nil || !f.Bypass {
+		f := p.datagramQueue.PeekBypass()
+		if f == nil {
 			break
 		}
 		f.DataLenPresent = true
@@ -640,7 +648,7 @@ func (p *packetPacker) AppendBypassPacket(
 		if size > p.maxDatagramFrameSize || size > maxPayloadSize-pl.length {
 			break // the normal path sends or discards it
 		}
-		p.datagramQueue.Pop()
+		p.datagramQueue.PopFrom(true)
 		var h ackhandler.FrameHandler
 		if pl.numDatagramFrames == 0 {
 			h = handler
@@ -1083,8 +1091,14 @@ func (p *packetPacker) composeNextPacket(
 	var lastDatagram *wire.DatagramFrame
 	if p.datagramQueue != nil {
 		for {
-			f := p.datagramQueue.Peek()
+			f, fromBypass := p.datagramQueue.PeekAny()
 			if f == nil {
+				break
+			}
+			// Cuven: patch 15 (agile's 3a). Stream and control frames go
+			// before bypass datagrams in a packet the window allows; the
+			// bypass datagrams leave in bypass packets meanwhile.
+			if fromBypass && p.framer.HasData() {
 				break
 			}
 			size := f.Length(v)
@@ -1099,7 +1113,7 @@ func (p *packetPacker) composeNextPacket(
 			// Frames queued during 0-RTT can exceed it if the server rejected 0-RTT and reduced the limit.
 			tooLarge := size > p.maxDatagramFrameSize
 			if !tooLarge && size <= maxPayloadSize-pl.length { // DATAGRAM frame fits
-				p.datagramQueue.Pop()
+				p.datagramQueue.PopFrom(fromBypass)
 				pl.frames = append(pl.frames, ackhandler.Frame{Frame: f})
 				pl.numDatagramFrames++
 				pl.length += size
@@ -1113,7 +1127,7 @@ func (p *packetPacker) composeNextPacket(
 				// or it doesn't fit and the packet doesn't contain an ACK or any other frames.
 				// Discard this frame. There's no point in retrying this in the next packet,
 				// as it's unlikely that the available packet size will increase.
-				p.datagramQueue.Pop()
+				p.datagramQueue.PopFrom(fromBypass)
 				if p.qlogger != nil {
 					p.qlogger.RecordEvent(qlog.DatagramDropped{
 						Direction: qlog.DirectionSending,

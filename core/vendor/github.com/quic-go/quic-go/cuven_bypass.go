@@ -9,12 +9,13 @@ import (
 	"github.com/quic-go/quic-go/internal/wire"
 )
 
-// Cuven: patch 15 (DESIGN15 I14, tunnel congestion control). Datagrams queued with Conn.SendDatagramBypass may
-// leave in packets that skip the congestion window: a packet qualifies only when every frame in it is such a
-// datagram (an ACK may ride along). Those packets are sent Not-ECT, still count in bytes in flight for loss
-// detection and RTT, and are paced by their own budget at max(1.25 × delivery rate, 2 Mbit/s), the delivery rate
-// being the bytes acknowledged per smoothed RTT (EWMA, gain 1/8). A circuit breaker (RFC 8085 §3.1.10) turns the
-// bypass off on sustained loss. It deviates from RFC 9298 §6 / RFC 9221 §5.4 (inner traffic cannot be shown to be
+// Cuven: patch 15 (DESIGN15 I14, tunnel congestion control). Datagrams queued with Conn.SendDatagramBypass wait in
+// their own queue and may leave in packets that skip the congestion window: a packet qualifies only when every frame
+// in it is such a datagram (an ACK may ride along). Those packets are sent Not-ECT, still count in bytes in flight
+// for loss detection and RTT, and are paced by their own budget at max(r × delivery rate, 2 Mbit/s), the delivery
+// rate being the bytes acknowledged per smoothed RTT (EWMA, gain 1/8) and r 1.0 while the path shows queueing
+// (srtt ≥ minRTT + max(minRTT/4, 20 ms)), 1.25 otherwise. Stream and control frames go first whenever the window
+// allows a packet. A circuit breaker (RFC 8085 §3.1.10) turns the bypass off on sustained loss or queueing delay. It deviates from RFC 9298 §6 / RFC 9221 §5.4 (inner traffic cannot be shown to be
 // congestion controlled): it behaves like plain WireGuard over UDP plus the breaker. Off unless
 // Config.DatagramCCBypass.
 
@@ -24,6 +25,9 @@ var (
 	BypassBreakerInterval = time.Second
 	// BypassBreakerLoss is the loss ratio at or above which an interval counts against the bypass.
 	BypassBreakerLoss = 0.10
+	// BypassBreakerQueueing is the queueing delay (srtt − minRTT) at or above which an interval counts against the
+	// bypass, separately from loss.
+	BypassBreakerQueueing = 250 * time.Millisecond
 	// BypassBreakerIntervals consecutive such intervals trip the breaker.
 	BypassBreakerIntervals = 3
 	// BypassBreakerOff is how long a trip turns the bypass off.
@@ -43,22 +47,26 @@ type ccBypass struct {
 	enabled bool
 
 	// Delivery rate (bytes per second), sampled once per smoothed RTT.
-	rate       float64
-	sampleAt   monotime.Time
-	sampleAcks uint64
+	rate float64
+	// The path's RTTs at the last sample: queueing is srtt − minRTT.
+	srtt, minRTT time.Duration
+	sampleAt     monotime.Time
+	sampleAcks   uint64
 
 	// Pacing budget, in bytes.
 	budget   float64
 	refillAt monotime.Time
 
 	// Circuit breaker.
-	intervalAt   monotime.Time
-	sentIv       uint64
-	lostIv       uint64
-	badIntervals int
-	offUntil     monotime.Time
-	lastTrip     monotime.Time
-	dead         bool
+	intervalAt     monotime.Time
+	sentIv         uint64
+	lostIv         uint64
+	queuedIv       bool // queueing delay ≥ BypassBreakerQueueing was seen in the interval
+	badIntervals   int
+	queueIntervals int
+	offUntil       monotime.Time
+	lastTrip       monotime.Time
+	dead           bool
 
 	packets, lost, trips atomic.Uint64
 }
@@ -72,11 +80,26 @@ func (b *ccBypass) active(now monotime.Time) bool {
 	return b.offUntil.IsZero() || !now.Before(b.offUntil)
 }
 
-// pacingRate is max(1.25 × delivery rate, 2 Mbit/s), in bytes per second.
-func (b *ccBypass) pacingRate() float64 { return max(1.25*b.rate, bypassMinRate) }
+// queueing reports whether the path shows a standing queue: srtt ≥ minRTT + max(minRTT/4, 20 ms).
+func (b *ccBypass) queueing() bool {
+	return b.minRTT > 0 && b.srtt >= b.minRTT+max(b.minRTT/4, 20*time.Millisecond)
+}
+
+// pacingRate is max(r × delivery rate, 2 Mbit/s) in bytes per second, r 1.0 while the path is queueing, else 1.25.
+func (b *ccBypass) pacingRate() float64 {
+	gain := 1.25
+	if b.queueing() {
+		gain = 1.0
+	}
+	return max(gain*b.rate, bypassMinRate)
+}
 
 // sampleDelivery updates the delivery rate from the connection's acknowledged bytes once per smoothed RTT.
-func (b *ccBypass) sampleDelivery(now monotime.Time, srtt time.Duration, acked uint64) {
+func (b *ccBypass) sampleDelivery(now monotime.Time, srtt, minRTT time.Duration, acked uint64) {
+	b.srtt, b.minRTT = srtt, minRTT
+	if minRTT > 0 && srtt-minRTT >= BypassBreakerQueueing {
+		b.queuedIv = true
+	}
 	if b.sampleAt.IsZero() {
 		b.sampleAt, b.sampleAcks = now, acked
 		return
@@ -130,14 +153,21 @@ func (b *ccBypass) rollInterval(now monotime.Time) {
 		return
 	}
 	for !now.Before(b.intervalAt.Add(BypassBreakerInterval)) {
+		// An interval without bypass packets is clean, whatever was seen in
+		// it, so a quiet connection never trips on a stale interval.
 		if b.sentIv > 0 && float64(b.lostIv) >= BypassBreakerLoss*float64(b.sentIv) {
 			b.badIntervals++
 		} else {
 			b.badIntervals = 0
 		}
-		b.sentIv, b.lostIv = 0, 0
+		if b.sentIv > 0 && b.queuedIv {
+			b.queueIntervals++
+		} else {
+			b.queueIntervals = 0
+		}
+		b.sentIv, b.lostIv, b.queuedIv = 0, 0, false
 		b.intervalAt = b.intervalAt.Add(BypassBreakerInterval)
-		if b.badIntervals >= BypassBreakerIntervals {
+		if b.badIntervals >= BypassBreakerIntervals || b.queueIntervals >= BypassBreakerIntervals {
 			b.trip(now)
 		}
 		if now.Sub(b.intervalAt) > BypassBreakerWindow { // a long idle gap: skip ahead
@@ -148,7 +178,7 @@ func (b *ccBypass) rollInterval(now monotime.Time) {
 
 func (b *ccBypass) trip(now monotime.Time) {
 	b.trips.Add(1)
-	b.badIntervals = 0
+	b.badIntervals, b.queueIntervals = 0, 0
 	if !b.lastTrip.IsZero() && now.Sub(b.lastTrip) < BypassBreakerWindow {
 		b.dead = true // a second trip within the window: off for the connection
 	}
@@ -160,6 +190,9 @@ func (b *ccBypass) trip(now monotime.Time) {
 type bypassFrameHandler struct{ b *ccBypass }
 
 func (h bypassFrameHandler) OnAcked(wire.Frame) {}
+
+// CuvenBypass marks a bypass packet for the ack handler (ackhandler.BypassFrameHandler).
+func (bypassFrameHandler) CuvenBypass() {}
 
 func (h bypassFrameHandler) OnLost(wire.Frame) {
 	h.b.lostIv++

@@ -22,13 +22,13 @@ func TestBypassPacing(t *testing.T) {
 		t.Fatalf("rate without samples %v, want the floor %v", r, bypassMinRate)
 	}
 	// 10 MB/s delivered over one RTT.
-	b.sampleDelivery(now, 50*time.Millisecond, 0)
-	b.sampleDelivery(now.Add(50*time.Millisecond), 50*time.Millisecond, 500_000)
+	b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 0)
+	b.sampleDelivery(now.Add(50*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 500_000)
 	if r := b.pacingRate(); r != 1.25*10_000_000 {
 		t.Fatalf("rate %v, want 1.25 × 10 MB/s", r)
 	}
 	// The EWMA moves by 1/8 towards a new sample.
-	b.sampleDelivery(now.Add(100*time.Millisecond), 50*time.Millisecond, 500_000)
+	b.sampleDelivery(now.Add(100*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 500_000)
 	if r := b.rate; r != 10_000_000*7/8 {
 		t.Fatalf("rate after an idle RTT %v", r)
 	}
@@ -181,5 +181,96 @@ func TestAppendBypassPacketKeepsTheACK(t *testing.T) {
 		if dq.Peek() != nil {
 			t.Fatalf("%s: the datagram was not sent", tc.name)
 		}
+	}
+}
+
+// Cuven: patch 15 (agile's 3b). The bypass paces at 1.0 × the delivery rate
+// while the path shows queueing (srtt ≥ minRTT + max(minRTT/4, 20 ms)) and
+// at 1.25 × otherwise.
+func TestBypassPacingUnderQueueing(t *testing.T) {
+	b := ccBypass{enabled: true, rate: 10_000_000}
+	for _, c := range []struct {
+		srtt, minRTT time.Duration
+		gain         float64
+	}{
+		{50 * time.Millisecond, 50 * time.Millisecond, 1.25},
+		{69 * time.Millisecond, 50 * time.Millisecond, 1.25}, // below minRTT + 20 ms
+		{70 * time.Millisecond, 50 * time.Millisecond, 1.0},
+		{240 * time.Millisecond, 200 * time.Millisecond, 1.25}, // below minRTT + minRTT/4
+		{250 * time.Millisecond, 200 * time.Millisecond, 1.0},
+	} {
+		b.srtt, b.minRTT = c.srtt, c.minRTT
+		if r := b.pacingRate(); r != c.gain*b.rate {
+			t.Fatalf("srtt %v, minRTT %v: rate %v, want %v × the delivery rate", c.srtt, c.minRTT, r, c.gain)
+		}
+	}
+}
+
+// Queueing delay (srtt − minRTT) ≥ BypassBreakerQueueing in 3 consecutive
+// intervals with bypass packets trips the breaker; an interval without
+// bypass packets is clean (agile's 4).
+func TestBypassBreakerQueueing(t *testing.T) {
+	b := ccBypass{enabled: true}
+	now := monotime.Now()
+	b.active(now)
+	interval := func(sent int, queueing time.Duration) {
+		b.active(now)
+		b.sampleDelivery(now, 50*time.Millisecond+queueing, 50*time.Millisecond, 0)
+		for range sent {
+			b.sent(0)
+		}
+		now = now.Add(BypassBreakerInterval)
+	}
+	interval(100, 300*time.Millisecond)
+	interval(100, 300*time.Millisecond)
+	interval(0, 300*time.Millisecond) // quiet: clean
+	interval(100, 300*time.Millisecond)
+	interval(100, 300*time.Millisecond)
+	if !b.active(now) || b.trips.Load() != 0 {
+		t.Fatal("tripped across a quiet interval")
+	}
+	interval(100, 300*time.Millisecond)
+	if b.active(now) || b.trips.Load() != 1 {
+		t.Fatalf("not tripped after three queueing intervals (trips %d)", b.trips.Load())
+	}
+}
+
+// Cuven: patch 15 (agile's 2). Bypass datagrams wait in their own queue: a
+// full non-bypass queue neither blocks nor hides them, and order inside each
+// queue is kept.
+func TestDatagramQueueBypassSeparate(t *testing.T) {
+	q := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
+	for i := range maxDatagramSendQueueLen {
+		if err := q.Add(&wire.DatagramFrame{Data: []byte{byte(i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		for i := range 3 {
+			if err := q.Add(&wire.DatagramFrame{Data: []byte{100 + byte(i)}, Bypass: true}); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a full non-bypass queue blocked SendDatagramBypass")
+	}
+	for i := range 3 {
+		f := q.PeekBypass()
+		if f == nil || f.Data[0] != 100+byte(i) {
+			t.Fatalf("bypass head %v, want %d", f, 100+i)
+		}
+		q.PopFrom(true)
+	}
+	if f, bypass := q.PeekAny(); f == nil || bypass || f.Data[0] != 0 {
+		t.Fatalf("non-bypass head %v (bypass %v)", f, bypass)
 	}
 }

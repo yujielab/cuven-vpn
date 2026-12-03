@@ -2648,7 +2648,7 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 			deadline = deadlineSendImmediately
 		}
 		c.pacingDeadline = deadline
-		if err := c.sendBypassPackets(now); err != nil { // Cuven: patch 15
+		if err := c.sendBypassPackets(now, true); err != nil { // Cuven: patch 15
 			return err
 		}
 		if c.sendQueue.WouldBlock() { // the bypass filled the send queue
@@ -2663,7 +2663,7 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 		// There will only be a new ACK after receiving new packets.
 		// SendAck is only returned when we're congestion limited, so we don't need to set the pacing timer.
 		c.blocked = blockModeCongestionLimited
-		if err := c.sendBypassPackets(now); err != nil { // Cuven: patch 15
+		if err := c.sendBypassPackets(now, false); err != nil { // Cuven: patch 15
 			return err
 		}
 		if c.sendQueue.WouldBlock() { // the bypass filled the send queue
@@ -3420,15 +3420,21 @@ func estimateMaxPayloadSize(mtu protocol.ByteCount) protocol.ByteCount {
 // Cuven: sendBypassPackets sends packets of bypass datagrams while the congestion window or the pacer blocks
 // everything else (patch 15): Not-ECT, paced by the bypass budget, while the circuit breaker allows. When the
 // budget runs out it sets the pacing deadline to when it will cover the next packet.
-func (c *Conn) sendBypassPackets(now monotime.Time) error {
+//
+// While only the pacer limits (pacingLimited), stream and control frames and retransmissions waiting go first: the
+// bypass waits for them (agile's 3a).
+func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 	if !c.bypass.enabled || !c.handshakeConfirmed {
 		return nil
 	}
-	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.connStats.BytesAcked.Load())
+	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.rttStats.MinRTT(), c.connStats.BytesAcked.Load())
+	if pacingLimited && c.packer.HasPendingFrames() {
+		return nil
+	}
 	for c.bypass.active(now) && c.sentPacketHandler.CanSendBypass() {
 		size := c.maxPacketSize()
 		if ok, at := c.bypass.canSend(now, size); !ok {
-			if f := c.datagramQueue.Peek(); f != nil && f.Bypass {
+			if c.datagramQueue.PeekBypass() != nil {
 				if c.pacingDeadline.IsZero() || at.Before(c.pacingDeadline) {
 					c.pacingDeadline = at
 				}

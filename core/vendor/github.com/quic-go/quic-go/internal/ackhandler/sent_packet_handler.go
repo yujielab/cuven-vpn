@@ -120,6 +120,10 @@ type sentPacketHandler struct {
 	ackedPackets []packetWithPacketNumber // to avoid allocations in detectAndRemoveAckedPackets
 
 	bytesInFlight protocol.ByteCount
+	// Cuven: patch 15. bypassInFlight is the part of bytesInFlight sent in
+	// bypass packets: the congestion window admits other packets on the
+	// rest, so stream and control frames are never shut out by the bypass.
+	bypassInFlight protocol.ByteCount
 
 	congestion congestion.SendAlgorithm
 	rttStats   *utils.RTTStats
@@ -226,6 +230,9 @@ func (h *sentPacketHandler) removeFromBytesInFlight(p *packet) {
 			panic("negative bytes_in_flight")
 		}
 		h.bytesInFlight -= p.Length
+		if p.isBypass { // Cuven: patch 15
+			h.bypassInFlight -= p.Length
+		}
 		if p.Outstanding() {
 			h.getPacketNumberSpace(p.EncryptionLevel.PacketNumberSpace()).numOutstanding--
 		}
@@ -352,6 +359,13 @@ func (h *sentPacketHandler) SentPacket(
 		pnSpace.lastAckElicitingPacketTime = t
 		h.bytesInFlight += size
 		p.includedInBytesInFlight = true
+		for _, f := range frames { // Cuven: patch 15
+			if _, ok := f.Handler.(BypassFrameHandler); ok {
+				p.isBypass = true
+				h.bypassInFlight += size
+				break
+			}
+		}
 		if h.numProbesToSend > 0 {
 			h.numProbesToSend--
 		}
@@ -1184,7 +1198,7 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 		return h.ptoMode
 	}
 	// Only send ACKs if we're congestion limited.
-	if !h.congestion.CanSend(h.bytesInFlight) {
+	if !h.congestion.CanSend(h.bytesInFlight - h.bypassInFlight) { // Cuven: patch 15, see bypassInFlight
 		if h.logger.Debug() {
 			h.logger.Debugf("Congestion limited: bytes in flight %d, window %d", h.bytesInFlight, h.congestion.GetCongestionWindow())
 		}
@@ -1259,6 +1273,7 @@ func (h *sentPacketHandler) queueFramesForRetransmission(p *packet) {
 }
 
 func (h *sentPacketHandler) ResetForRetry(now monotime.Time) {
+	h.bypassInFlight = 0 // Cuven: patch 15
 	h.bytesInFlight = 0
 	var firstPacketSendTime monotime.Time
 	// Only Initial and 0-RTT packets can have been sent before a Retry.
