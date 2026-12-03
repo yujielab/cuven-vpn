@@ -116,3 +116,17 @@ func TestShaperV2Activation(t *testing.T) {
 		t.Fatalf("extension: %+v", entry)
 	}
 }
+
+// The tables' cases are exact: the same case gives the same figure every time, and the overhead is the expected one.
+func TestShaperV2CasesDeterministic(t *testing.T) {
+	payload, err := loadShaper(channelFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range shaperDefinition().cases {
+		a, b := runShaper(payload, c), runShaper(payload, c)
+		if a != b || !a.Pass {
+			t.Fatalf("%s: %+v then %+v", c.Name, a, b)
+		}
+	}
+}

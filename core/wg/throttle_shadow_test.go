@@ -77,8 +77,8 @@ func TestThrottleShadowInTheController(t *testing.T) {
 	}
 }
 
-// A throttle module's classifier becomes the shadow's candidate: inside the loss band beside R1, it suspects a
-// window R1 does not.
+// A throttle module's classifier becomes the shadow's candidate: inside the loss band beside R1, it suspects windows
+// that neither R1 nor TR1 (the candidate without a module) suspects, so only it leads the rule.
 func TestThrottleShadowClassifier(t *testing.T) {
 	data, err := os.ReadFile("../pathclass/testdata/u3-candidate.cvnn")
 	if err != nil {
@@ -88,6 +88,26 @@ func TestThrottleShadowClassifier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 1.03 % downstream loss at a flat 4.8 Mbit/s: below TR1's 1.1 %, inside the classifier's band.
+	band := carrierStats{packetsSent: 3000, packetsReceived: 5000, packetsMissing: 52, bytesReceived: 6_000_000,
+		srtt: 40 * time.Millisecond, minRTT: 40 * time.Millisecond}
+	if pathclass.TR1.Assess(pathclass.Window{Elapsed: 10 * time.Second, Sent: 3000, Received: 5000, Missing: 52}).Suspect {
+		t.Fatal("the band window is suspect to TR1: it cannot tell the candidates apart")
+	}
+	run := func(m *carrierManager) ThrottleShadow {
+		for range 3 {
+			m.shadow.observe(carrierStats{}, band, 10*time.Second, false)
+		}
+		heavy := band
+		heavy.packetsMissing = 300
+		m.shadow.observe(carrierStats{}, heavy, 10*time.Second, true)
+		m.shadow.outcome(true)
+		return m.shadow.snapshot()
+	}
+	without := failoverManager(t, newFailoverDialers(t), throttleHealth())
+	if got := run(without); got.CandidateEarlier != 0 || got.CandidateMissed != 1 {
+		t.Fatalf("TR1 as the candidate led the rule: %+v", got)
+	}
 	p := DefaultThrottleParams()
 	p.Classifier = c
 	UseThrottle(&p)
@@ -96,16 +116,7 @@ func TestThrottleShadowClassifier(t *testing.T) {
 	if m.shadow.classifier != c {
 		t.Fatal("the module's classifier is not the shadow's candidate")
 	}
-	// R1-clean windows inside the band with a policer's flat rate: the classifier's suspicion leads the rule's.
-	for range 3 {
-		before, after := shadowWindow(15)
-		after.bytesSent, after.bytesReceived = 1_000_000, 12_000_000
-		m.shadow.observe(before, after, 10*time.Second, false)
-	}
-	m.shadow.observe(carrierStats{}, carrierStats{packetsSent: 3000, packetsReceived: 10000, packetsMissing: 300,
-		bytesSent: 1_000_000, bytesReceived: 12_000_000, srtt: 40 * time.Millisecond, minRTT: 40 * time.Millisecond}, 10*time.Second, true)
-	m.shadow.outcome(true)
-	if got := m.shadow.snapshot(); got.CandidateEarlier != 1 {
-		t.Fatalf("shadow %+v", got)
+	if got := run(m); got.CandidateEarlier != 1 {
+		t.Fatalf("the classifier did not lead the rule: %+v", got)
 	}
 }

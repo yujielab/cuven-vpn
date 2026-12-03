@@ -56,7 +56,8 @@ func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Durat
 		Elapsed: elapsed,
 		Sent:    delta(after.packetsSent, before.packetsSent), Lost: delta(after.packetsLost, before.packetsLost),
 		Received: delta(after.packetsReceived, before.packetsReceived), Missing: delta(after.packetsMissing, before.packetsMissing),
-		SRTT: after.srtt, MinRTT: after.minRTT,
+		Bytes: delta(after.bytesSent, before.bytesSent) + delta(after.bytesReceived, before.bytesReceived),
+		SRTT:  after.srtt, MinRTT: after.minRTT,
 	}
 	sh.mu.Lock()
 	defer sh.mu.Unlock()

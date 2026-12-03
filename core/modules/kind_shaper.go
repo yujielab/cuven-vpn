@@ -296,20 +296,44 @@ func runShaper(payload any, c Case) CaseResult {
 	}
 }
 
-// runChannel runs a case on channel tables. "deterministic" checks what is deterministic about a random channel:
-// its encoding is canonical, so its digest is the same on every architecture; the other expectations run as for
-// the v1 network, on a fresh policy.
+// runChannel runs a case on channel tables, exactly and deterministically: each envelope of the trace gets today's
+// bucket draw d from a generator seeded by the case (the same draws for the live and the candidate version), and the
+// tables' row for d is read whole rather than sampled.
+//   - "bounds": every size the row can give lies within [minWire, maxWire] (exhaustive over the row's support);
+//   - "overhead": the expected padding, E[w] − minWire summed over the trace, against the unpadded bytes. The padding
+//     budget is ignored, so this is an upper bound on what the tables can add;
+//   - "padding": the share of envelopes with room whose expected size is above minWire;
+//   - "deterministic" and "finite" hold for every table that passes channel.Parse (a canonical encoding; a size for
+//     every draw), which loading already required: they report the digest and the coverage, and cannot fail.
 func runChannel(ch *shaperChannel, c Case, trace []envelope) CaseResult {
 	t := c.Trace
-	if c.Expect == expectDeterministic {
-		again, err := ch.file.Encode()
-		same := err == nil && bytes.Equal(again, ch.data)
+	switch c.Expect {
+	case expectDeterministic:
 		digest := channel.Digest(ch.data)
-		return result(same, fmt.Sprintf("表格摘要 %x", digest[:8]))
+		return result(true, fmt.Sprintf("表格编码规范，摘要 %x（解析时已校验）", digest[:8]))
+	case expectFinite:
+		return result(true, "表格对每个默认大小都给出分布（解析时已校验）")
 	}
-	run, err := simulateChannel(ch, trace)
-	if err != nil {
-		return result(false, "表格无法加载")
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], t.Seed)
+	copy(key[8:], "cuven-modules-shaper-draws")
+	draws := mathrand.New(mathrand.NewChaCha8(key))
+	var violations, room, padded int
+	var base, pad float64
+	for _, e := range trace {
+		d := cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire)
+		lo, hi, mean := channelRow(ch.file, d, e.maxWire)
+		if lo < e.minWire || hi > e.maxWire {
+			violations++
+		}
+		base += float64(e.minWire)
+		pad += mean - float64(e.minWire)
+		if e.maxWire > e.minWire {
+			room++
+			if mean > float64(e.minWire) {
+				padded++
+			}
+		}
 	}
 	share := func(part, whole int) float64 {
 		if whole == 0 {
@@ -319,22 +343,46 @@ func runChannel(ch *shaperChannel, c Case, trace []envelope) CaseResult {
 	}
 	switch c.Expect {
 	case expectBounds:
-		r := result(run.violations == 0, fmt.Sprintf("%d 个报文中 %d 个越界", len(trace), run.violations))
-		r.Score = roundScore(1 - share(run.violations, len(trace)))
+		r := result(violations == 0, fmt.Sprintf("%d 个报文中 %d 个可能越界", len(trace), violations))
+		r.Score = roundScore(1 - share(violations, len(trace)))
 		return r
-	case expectFinite:
-		return result(true, "表格总能给出大小（默认填充之上）")
 	case expectOverhead:
-		overhead := share(run.pad, run.base)
-		r := result(overhead <= t.Limit, fmt.Sprintf("额外流量 %.1f%%（含默认填充），上限 %.0f%%", overhead*100, t.Limit*100))
+		overhead := pad / base
+		r := result(overhead <= t.Limit, fmt.Sprintf("额外流量至多 %.1f%%（含默认填充，期望值），上限 %.0f%%", overhead*100, t.Limit*100))
 		r.Score = roundScore(max(0, 1-overhead/(2*t.Limit)))
 		return r
 	default: // expectPadding
-		padded := share(run.padded, run.room)
-		r := result(padded >= t.Limit, fmt.Sprintf("%.0f%% 的报文经过填充，下限 %.0f%%", padded*100, t.Limit*100))
-		r.Score = roundScore(padded)
+		p := share(padded, room)
+		r := result(p >= t.Limit, fmt.Sprintf("%.0f%% 的报文经过填充，下限 %.0f%%", p*100, t.Limit*100))
+		r.Score = roundScore(p)
 		return r
 	}
+}
+
+// channelRow returns the support and the mean of the envelope sizes the tables give a default draw d under maxWire:
+// the row for d in the envelope table of the largest limit at or below maxWire, or d itself (identity) when there is
+// no such table, d lies above its limit, or d has no row.
+func channelRow(f *channel.File, d, maxWire int) (lo, hi int, mean float64) {
+	var table *channel.Table
+	for i := range f.Tables {
+		if t := &f.Tables[i]; t.Unit == channel.UnitEnvelope && t.Limit <= maxWire && (table == nil || t.Limit > table.Limit) {
+			table = t
+		}
+	}
+	if table == nil || d > table.Limit {
+		return d, d, float64(d)
+	}
+	for _, r := range table.Rows {
+		if r.Draw != d {
+			continue
+		}
+		var sum float64
+		for i, w := range r.Sizes {
+			sum += float64(w) * float64(r.Weights[i])
+		}
+		return r.Sizes[0], r.Sizes[len(r.Sizes)-1], sum / channel.WeightTotal
+	}
+	return d, d, float64(d)
 }
 
 // channelProof is the shaper's proof claim on channel.cvch: every row is a post-processing of the default draw

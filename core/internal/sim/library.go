@@ -10,8 +10,9 @@ import (
 )
 
 // Library returns the throttle lab's training and evaluation cells: variants of the built-in cells across rates,
-// bursts, delays and loss levels. held selects the held-out half: parameter values the training half never uses
-// (odd steps of each sweep), so a classifier is judged on paths it has not seen.
+// bursts, delays and loss levels. held selects the held-out half: every other cell of the sweeps, so the held-out
+// cells are combinations of rate, bucket depth, queue and delay that the training half never runs (each rate and
+// depth alone also occurs in training); only the random-loss levels are values the training never sees.
 func Library(held bool) []Cell {
 	const d = 90 * time.Second
 	pick := func(i int) bool { return (i%2 == 1) == held }

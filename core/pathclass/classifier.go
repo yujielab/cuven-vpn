@@ -13,13 +13,15 @@ import (
 // acts only through Guarded: one-sided, inside the loss band, never clearing the rule's verdict.
 //
 // Measured (testdata/u3-candidate.cvnn, rebuilt byte for byte by cmd/cuven-throttle-train's TestClassifierReproduces
-// from testdata/sim-stack-train-2026-12-02.jsonl, windows of the real stack in the Sim): on held-out windows with
-// parameter values the training never saw, R1 with the classifier misses 34.8 % of policed windows against R1's
-// 49.6 % and TR1's 35.2 %, with no clean window suspect and no more queue windows moved than R1 (TR1 moves one
-// more); on the standard cells it misses none (R1 39 %) with R1's false-suspect rate (1/129, TR1 3/129); on the
-// real-time harness's windows it misses none with none suspect. It does not beat TR1 on misses by DESIGN12's three
-// points, so by rule R it is not the acting rule: it is EXP, the throttle shadow's candidate when a module carries
-// it. Most remaining misses are policers whose windows lose under 1 %, below the band it may act in.
+// from testdata/sim-stack-train-2026-12-02.jsonl, windows of the real stack in the Sim). On held-out windows
+// (internal/sim Library: combinations of rate, bucket depth, queue and delay the training never ran, and unseen
+// random-loss levels), R1 with the classifier misses 34.8 % of policed windows against R1's 49.6 % and TR1's 35.2 %,
+// with no clean window suspect, two queue windows moved (R1 2, TR1 3), and 36 of 54 random-loss windows marked for
+// loss (R1 17, TR1 36). On the standard cells it misses none (R1 39 %) at R1's false-suspect rate (1/129; TR1 3/129)
+// but marks 41 of 54 random-loss windows (R1 27, TR1 32): it tells policers from queue drops better than from random
+// loss. On the real-time harness's windows it misses none and suspects none. It does not beat TR1 on misses by
+// DESIGN12's three points, so by rule R it is not the acting rule: it is EXP, the throttle shadow's candidate when a
+// module carries it. Most remaining misses are policers whose windows lose under 1 %, below the band it may act in.
 
 // SketchSchema identifies Sketch's feature layout in a CVNN1 file (tinynn.Model.Schema).
 const SketchSchema uint16 = 0x5533
