@@ -41,8 +41,15 @@ import (
 	"time"
 )
 
-// GatePassed is set in the commit whose lab run meets DESIGN17 A3b's gate on wire's E6 cells. Until then the relay
-// never grants BBRv3 (bb3), and a client's choice affects its upload only.
+// GatePassed is set in the commit whose lab run meets DESIGN17 A3b's gate on wire's E6 cells. Until then neither
+// side runs BBRv3 outside the lab: the relay never grants bb3, and the client uploads with NewReno
+// (wg/cc_bbr3.go).
+//
+// Last E6 run (df99ab7, with the adapter's app-limited heuristic), Mbit/s down/up, NewReno in brackets: clean 80 ms
+// 31.5/31.2 (33.6/32.5) ✗; the lossy cells beat NewReno ✓; policer 6.2/5.4 ✗; jitter down 1.7 ✗; Jain up 0.919
+// below bare 0.931 ✗; FOCI unresponsive (0.78/0.87) ✗. The heuristic is the suspected cause, not yet shown.
+// Waiting for patch 19's app-limited signal (hs, OnAppLimited) to replace the heuristic, then a rerun; GatePassed
+// flips only in a reviewed commit with the full table.
 const GatePassed = false
 
 // Draft revision this package implements, pinned for the differential test.

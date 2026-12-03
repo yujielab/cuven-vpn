@@ -22,6 +22,10 @@ type QUIC struct {
 	inflight   int    // Bytes in flight, as the connection last reported them plus sends since.
 	rttSampled bool   // OnRTTUpdated since the last ACK event.
 	ce         int    // ECN CE increases since the last ACK event.
+	// largestAcked is the largest packet number acknowledged since Start (-1: none), and tracked the bytes of the
+	// packets in the ring, for stale.
+	largestAcked int64
+	tracked      int
 	// exactAppLimited turns markAppLimited off, so the adapter only maps events (TestQUICAdapterConformance).
 	exactAppLimited bool
 }
@@ -53,21 +57,48 @@ func (q *QUIC) Start(s congestion.State) {
 	for i := range q.ring {
 		q.ring[i].pn = -1
 	}
-	q.inflight, q.rttSampled, q.ce = max(s.BytesInFlight, 0), false, 0
+	q.inflight, q.rttSampled, q.ce, q.largestAcked, q.tracked = max(s.BytesInFlight, 0), false, 0, -1, 0
 }
 
-func (q *QUIC) store(pn int64, state PacketState) {
+// store tracks a packet sent with priorInFlight bytes (the transport's count) already in flight.
+func (q *QUIC) store(pn int64, state PacketState, priorInFlight int) {
 	if pn < 0 {
 		return
 	}
 	for {
 		i := pn & int64(len(q.ring)-1)
-		if q.ring[i].pn < 0 || q.ring[i].pn == pn || len(q.ring) >= maxRing {
+		if o := q.ring[i]; o.pn < 0 || o.pn == pn || len(q.ring) >= maxRing || q.stale(o, state.sendTime, priorInFlight) {
+			if o.pn >= 0 {
+				q.tracked -= o.state.size
+			}
 			q.ring[i] = slot{pn: pn, state: state}
+			q.tracked += state.size
 			return
 		}
 		q.grow()
 	}
+}
+
+// stale reports whether an occupant can no longer be reported, so its slot is free. Some packets leave bytes in
+// flight with no callback (quic-go's QueueProbePacket takes the first outstanding packet out when a PTO has nothing
+// new to send), and growing past such a packet would double the ring up to maxRing (R4: one such packet and 200k
+// send/ack pairs held 4.5 MiB). Either of two signs marks it:
+//   - The ring holds at least the transport's bytes in flight without it: the surplus is packets the transport no
+//     longer counts, and the occupant, older than every other packet in its slot's line, is the likeliest of them.
+//     This keeps the ring within twice the packets in flight.
+//   - It is below the largest acknowledged and older than twice quic-go's loss delay ceiling (2 × max(smoothed,
+//     latest RTT); its packet threshold is sooner) plus 10 ms for the loss timer: quic-go has declared it lost.
+//
+// A wrong call costs one sample, as at maxRing.
+func (q *QUIC) stale(o slot, now int64, priorInFlight int) bool {
+	if q.tracked-o.state.size >= priorInFlight {
+		return true
+	}
+	if o.pn > q.largestAcked || q.rtt == nil {
+		return false
+	}
+	rtt := max(q.rtt.SmoothedRTT(), q.rtt.LatestRTT())
+	return now-o.state.sendTime > int64(4*rtt+10*time.Millisecond)
 }
 
 // grow doubles the ring, keeping every tracked packet. At maxRing it stops: a colliding packet is then overwritten
@@ -99,6 +130,7 @@ func (q *QUIC) take(pn int64) (PacketState, bool) {
 	}
 	s := q.ring[i].state
 	q.ring[i].pn = -1
+	q.tracked -= s.size
 	return s, true
 }
 
@@ -106,7 +138,7 @@ func (q *QUIC) OnPacketSent(p congestion.SentPacket) {
 	if !p.AckEliciting || q.c == nil {
 		return
 	}
-	q.store(p.PacketNumber, q.c.OnPacketSent(p.Time, p.Bytes, p.PriorInFlight))
+	q.store(p.PacketNumber, q.c.OnPacketSent(p.Time, p.Bytes, p.PriorInFlight), p.PriorInFlight)
 	q.inflight = p.PriorInFlight + p.Bytes
 }
 
@@ -129,6 +161,7 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	inflight := e.PriorInFlight
 	for _, a := range e.Acked {
 		inflight -= a.Bytes
+		q.largestAcked = max(q.largestAcked, a.PacketNumber)
 		if s, ok := q.take(a.PacketNumber); ok {
 			ev.Acked = append(ev.Acked, s)
 		}

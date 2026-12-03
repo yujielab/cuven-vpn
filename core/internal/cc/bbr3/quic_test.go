@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/quic-go/quic-go/congestion"
 )
@@ -213,5 +214,61 @@ func TestQUICAdapterMarksAppLimited(t *testing.T) {
 	q.OnAckEvent(congestion.AckEvent{Time: epoch0.Add(40 * time.Millisecond), PriorInFlight: window})
 	if q.c.appLimited != 0 {
 		t.Fatal("a full window marked app-limited")
+	}
+}
+
+// TestQUICAdapterRingStale is R4's probe: one packet that leaves bytes in flight unreported (quic-go's
+// QueueProbePacket), then 200k send/ack pairs, must not grow the ring past twice the packets in flight.
+func TestQUICAdapterRingStale(t *testing.T) {
+	q := NewQUIC().(*QUIC)
+	rtt := &fakeRTT{smoothed: 20 * time.Millisecond, latest: 20 * time.Millisecond, min: 20 * time.Millisecond}
+	q.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
+	now := epoch0
+	q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: 0, Bytes: mss, AckEliciting: true}) // never reported
+	const maxInFlight = 1
+	for pn := int64(1); pn <= 200_000; pn++ {
+		now = now.Add(time.Millisecond)
+		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, AckEliciting: true})
+		q.OnAckEvent(congestion.AckEvent{Time: now.Add(20 * time.Millisecond), PriorInFlight: mss,
+			Acked: []congestion.AckedPacket{{PacketNumber: pn, Bytes: mss}}})
+	}
+	if len(q.ring) > max(initialRing, 2*maxInFlight) {
+		t.Fatalf("ring grew to %d slots (%d KiB)", len(q.ring), len(q.ring)*int(unsafe.Sizeof(slot{}))/1024)
+	}
+
+	// Where the byte count cannot tell (50 packets from before Start stay in the transport's bytes in flight), the
+	// age bound still frees the slot: 1 ms sends over 20 ms RTT grow the ring to cover about 90 ms, no further.
+	q = NewQUIC().(*QUIC)
+	q.Start(congestion.State{Now: epoch0, RTT: rtt, BytesInFlight: 50 * mss, MaxDatagramSize: mss})
+	now = epoch0
+	q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: 0, Bytes: mss, PriorInFlight: 50 * mss, AckEliciting: true})
+	for pn := int64(1); pn <= 200_000; pn++ {
+		now = now.Add(time.Millisecond)
+		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, PriorInFlight: 50 * mss, AckEliciting: true})
+		q.OnAckEvent(congestion.AckEvent{Time: now.Add(20 * time.Millisecond), PriorInFlight: 51 * mss,
+			Acked: []congestion.AckedPacket{{PacketNumber: pn, Bytes: mss}}})
+	}
+	if len(q.ring) > 128 {
+		t.Fatalf("age bound: ring grew to %d slots", len(q.ring))
+	}
+
+	// A packet still in flight (younger than the bound, or above the largest acknowledged) is never evicted: 100
+	// packets in flight over 20 ms keep all their samples.
+	q = NewQUIC().(*QUIC)
+	q.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
+	now = epoch0
+	for pn := range int64(100) {
+		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, PriorInFlight: int(pn) * mss, AckEliciting: true})
+	}
+	// Acknowledge the newest first, as reordering would, then send more: the older 99 stay tracked.
+	q.OnAckEvent(congestion.AckEvent{Time: now.Add(20 * time.Millisecond), PriorInFlight: 100 * mss,
+		Acked: []congestion.AckedPacket{{PacketNumber: 99, Bytes: mss}}})
+	for pn := int64(100); pn < 200; pn++ {
+		q.OnPacketSent(congestion.SentPacket{Time: now.Add(21 * time.Millisecond), PacketNumber: pn, Bytes: mss, PriorInFlight: int(pn) * mss, AckEliciting: true})
+	}
+	for pn := range int64(99) {
+		if _, ok := q.take(pn); !ok {
+			t.Fatalf("packet %d, still in flight, was evicted", pn)
+		}
 	}
 }
