@@ -478,6 +478,7 @@ XCTMain([
         ("testShieldConfigFollowsTheMode", TrackerShieldTests.testShieldConfigFollowsTheMode),
         ("testSessionHostsAreNormalizedAndBounded", TrackerShieldTests.testSessionHostsAreNormalizedAndBounded),
         ("testPrivacyMessageRoutesAndReplies", TrackerShieldTests.testPrivacyMessageRoutesAndReplies),
+        ("testAFullAllowListFitsTheShieldsControlCap", TrackerShieldTests.testAFullAllowListFitsTheShieldsControlCap),
         ("testReportTravelsInTheStatsSnapshot", TrackerShieldTests.testReportTravelsInTheStatsSnapshot),
         ("testSwitchDefaultsFollowD11", TrackerShieldTests.testSwitchDefaultsFollowD11),
         ("testRememberedAllowIsPinnedToTheShieldsName", asyncTest(TrackerShieldTests.testRememberedAllowIsPinnedToTheShieldsName)),

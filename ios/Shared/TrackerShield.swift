@@ -34,7 +34,9 @@ struct TrackerSettings: Codable, Equatable, Sendable {
     static let maxAllowed = 256
     /// The longest name kept, in UTF-8 bytes (catalogue names are short).
     static let maxNameBytes = 64
-    static let maxEncodedBytes = 32 << 10
+    /// Room for `maxAllowed` pairs even when every name needs JSON escapes (about 40 KB), below
+    /// shield's 128 KiB control cap.
+    static let maxEncodedBytes = 64 << 10
 
     /// One remembered service: its catalogue id and the name it had when the user let it through.
     struct Allowed: Codable, Equatable, Hashable, Sendable {

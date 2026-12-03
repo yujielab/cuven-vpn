@@ -60,6 +60,25 @@ final class TrackerShieldTests: XCTestCase {
         XCTAssertEqual(broken, PrivacyReply(applied: false, recent: [], services: []), "malformed parts read as empty")
     }
 
+    /// The app's bounds fit the shield's: at most `maxAllowed` pairs with names of at most 64 bytes,
+    /// even names that JSON must escape throughout, stay within shield's 128 KiB control cap
+    /// (core/mobile/shield.go maxControlJSON) and the saved settings' own bound.
+    func testAFullAllowListFitsTheShieldsControlCap() throws {
+        let worst = String(repeating: "\"", count: TrackerSettings.maxNameBytes)
+        let settings = TrackerSettings(revision: Int64.max - 1, allowed: (1...TrackerSettings.maxAllowed).map {
+            .init(id: 60_000 + $0, name: worst)
+        })
+        XCTAssertEqual(settings.allowed.count, TrackerSettings.maxAllowed)
+        XCTAssertEqual(settings.allowed[0].name.utf8.count, TrackerSettings.maxNameBytes)
+        XCTAssertNotNil(settings.encoded, "the saved form fits its bound")
+        let control = PrivacyControl(settings: settings, rev: Int64.max, pause: 600,
+                                     session: Array(60_000...(60_000 + TrackerSettings.maxAllowed)))
+        let json = try XCTUnwrap(control.json)
+        XCTAssertLessThanOrEqual(json.utf8.count, 128 << 10)
+        let message = try XCTUnwrap(control.message)
+        XCTAssertNotNil(PrivacyReply.controlJSON(message), "the extension routes it")
+    }
+
     func testReportTravelsInTheStatsSnapshot() throws {
         let json = #"{"v":1,"state":"paused","strict":false,"version":3,"services":46,"gates":{"tls":{"checked":9,"blocked":2,"allowed":1,"unchecked":3,"observed":4}},"categories":{"ads":2},"byService":[[17,2]],"uncheckedECH":1,"ownDNS":0,"pauseSeconds":30,"revision":5}"#
         let report = try XCTUnwrap(PrivacyReport.decode(Data(json.utf8)))

@@ -358,9 +358,12 @@ struct ComparisonRun: Equatable, Sendable {
     }
 
     /// The day number of `date` in `calendar`'s time zone, so arms count days without keeping
-    /// dates: 1 for 0001-01-01 of the proleptic Gregorian calendar (the same numbers as the
-    /// Gregorian `ordinality(of: .day, in: .era)`, which can take minutes on iOS 18 and stalled CI).
-    /// Pure arithmetic on the local calendar date, whatever calendar the user chose.
+    /// dates: 1 for 0001-01-01 of the proleptic Gregorian calendar, by arithmetic on the local date
+    /// whatever calendar the user chose. It replaces `ordinality(of: .day, in: .era)` in the user's
+    /// calendar, which could take minutes on iOS 18 and stalled CI. The numbers are not the old
+    /// ones in every case: with a Japanese, Buddhist, ROC, Hebrew, Islamic or Persian calendar the
+    /// old ordinal in the era differs, and for Gregorian the equality was checked only against
+    /// Linux Foundation. A run that spans the update may therefore count one extra day per arm.
     static func day(of date: Date, calendar: Calendar = .current) -> Int {
         var gregorian = Calendar(identifier: .gregorian)
         gregorian.timeZone = calendar.timeZone
