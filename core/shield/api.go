@@ -78,6 +78,9 @@ const (
 	Allowed
 	// Unchecked: no name could be read; the flow passed (I2).
 	Unchecked
+	// Observed: the name is listed with documented evidence only (not verified by the Tracker Lab): counted as
+	// 「疑似追踪（未核实）」, never blocked.
+	Observed
 )
 
 // End says how a flow ended.
@@ -151,4 +154,37 @@ type FlowObserver interface {
 // removes it.
 type FlowSource interface {
 	SetFlowObserver(o FlowObserver)
+}
+
+// Resolver is the in-core resolver's part of Hooks (DESIGN13 C4, D13-RESOLVE): Intercept takes the device's packets
+// for the resolver's addresses, Divert the replies of the resolver's own client stack. core/mobile's hooks composer
+// joins it with the shield's Outbound and Inbound; the resolver decides names through NameFilter and reaches its
+// upstream only through an interface core/mobile wires (I1).
+type Resolver interface {
+	Intercept(packet []byte) bool
+	Divert(packet []byte) bool
+}
+
+// NameFilter is the shield as the in-core resolver (core/resolver, dns track) asks it: the resolver imports the shield,
+// never the reverse. A nil filter means encrypted-only: nothing is blocked. *Shield implements it; it counts what it
+// decides in the shield's report (gates dns and cname).
+type NameFilter interface {
+	// Verdict decides a query name (DESIGN13 I6): block is true for a catalogue name not passed by the never-block
+	// floor, this session's hosts, a pause or 放行; service is its catalogue id.
+	Verdict(name []byte) (block bool, service uint16)
+	// AnswerVerdict walks a full DNS response's CNAME chain and HTTPS/SVCB AliasMode targets (C5): block is true when
+	// they reach a listed or cloaking zone and nothing passes it. Truncated, oversized, looping or unreadable
+	// responses, and never-block questions or links, are never blocked.
+	AnswerVerdict(msg []byte) (block bool, service uint16)
+}
+
+// Steerer is C8's decision (DESIGN13 §3.8): steering apps' own encrypted DNS back to the system resolver. The dns
+// track implements it in core/resolver/steer.go (arming, the self-disarming valve, counts); the shield owns what is
+// listed and the reset. core/mobile hands it over through the hooks composer. Called on the gate's goroutines; must
+// not block or allocate. A nil Steerer is today's behaviour, byte for byte.
+type Steerer interface {
+	FlowStarted()                // every new device flow the gate sees (feeds the self-disarming valve)
+	RefusePort(port uint16) bool // new TCP/UDP flow to port (true only for 853 while armed)
+	// RefuseListed is not called until tracker-core carries the DoH/HTTPDNS lists; then only for names on them.
+	RefuseListed(name []byte) bool // name (SNI, QUIC, HTTP Host; lowercase, no trailing dot) is on tracker-core's DoH/HTTPDNS lists; false for Private Relay, the session's DoH host, or when disarmed
 }

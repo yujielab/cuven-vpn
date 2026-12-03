@@ -1,0 +1,324 @@
+package shield
+
+import (
+	"testing"
+
+	"github.com/quic-go/quic-go"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+// segments returns the TCP segments of payload cut at cuts, with the stream starting at isn+1.
+func segments(port uint16, isn uint32, payload []byte, cuts ...int) [][]byte {
+	cuts = append(append([]int{0}, cuts...), len(payload))
+	var out [][]byte
+	for i := 0; i+1 < len(cuts); i++ {
+		out = append(out, tcpPacket(device4, server4, port, 443, isn+1+uint32(cuts[i]), 1, tcpACK, payload[cuts[i]:cuts[i+1]]))
+	}
+	return out
+}
+
+// Review finding 1: the first segment of a hello arriving after a later one. With the SYN seen, the later segment is
+// held by its offset and the first one, which completes the hello, is the one rewritten.
+func TestTLSFirstSegmentLast(t *testing.T) {
+	hello := realHello(t, "inapps.appsflyer.com", true)
+	for _, order := range [][]int{{1, 0}, {1, 0, 2}, {2, 1, 0}} {
+		s, _ := testShield(t, Config{})
+		const isn = 7000
+		s.Outbound(tcpPacket(device4, server4, 54000, 443, isn, 0, tcpSYN, nil))
+		cuts := []int{600}
+		if len(order) == 3 {
+			cuts = []int{500, 1000}
+		}
+		segs := segments(54000, isn, hello, cuts...)
+		for k, i := range order {
+			s.Outbound(segs[i])
+			rst := segs[i][20+13]&tcpRST != 0
+			if last := k == len(order)-1; rst != last {
+				t.Fatalf("order %v: segment %d reset=%v", order, i, rst)
+			}
+		}
+		if g := s.Stats().Gates["tls"]; g.Blocked != 1 || s.tcp.active.Load() != 0 || s.tcp.freshN.Load() != 0 {
+			t.Fatalf("order %v: %+v, stashes %d, fresh %d", order, g, s.tcp.active.Load(), s.tcp.freshN.Load())
+		}
+	}
+}
+
+// A stream that is not TLS or HTTP, started out of order, is released without a count.
+func TestFreshNonTLSReleased(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	s.Outbound(tcpPacket(device4, server4, 54001, 443, 100, 0, tcpSYN, nil))
+	data := make([]byte, 900)
+	segs := segments(54001, 100, data, 400)
+	s.Outbound(segs[1])
+	s.Outbound(segs[0])
+	if s.tcp.active.Load() != 0 || s.Stats().Gates["tls"].Unchecked != 0 {
+		t.Fatal("a non-TLS stream was kept or counted")
+	}
+}
+
+// Review finding 4: retransmissions do not use up the four-segment bound.
+func TestTLSRetransmissionsDoNotCount(t *testing.T) {
+	hello := realHello(t, "inapps.appsflyer.com", true)
+	s, _ := testShield(t, Config{})
+	segs := segments(54002, 9000, hello, 400, 800, 1200)
+	for _, i := range []int{0, 1, 1, 1, 2} {
+		s.Outbound(segs[i])
+	}
+	last := segs[3]
+	s.Outbound(last)
+	if last[20+13]&tcpRST == 0 {
+		t.Fatalf("hello with retransmissions not judged: %+v", s.Stats().Gates["tls"])
+	}
+}
+
+// Review finding 5: bare-LF heads and a Host in a later segment.
+func TestHTTPBareLFAndLaterHost(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	bare := tcpPacket(device4, server4, 54003, 80, 1, 1, tcpACK, []byte("GET / HTTP/1.1\nHost: hm.baidu.com\n\n"))
+	s.Outbound(bare)
+	if bare[20+13]&tcpRST == 0 {
+		t.Fatal("bare-LF head passed")
+	}
+	first := tcpPacket(device4, server4, 54004, 80, 1, 1, tcpACK, []byte("GET /collect HTTP/1.1\r\nUser-Agent: x\r\n"))
+	second := tcpPacket(device4, server4, 54004, 80, 1+38, 1, tcpACK, []byte("Host: hm.baidu.com\r\n\r\n"))
+	s.Outbound(first)
+	s.Outbound(second)
+	if first[20+13]&tcpRST != 0 || second[20+13]&tcpRST == 0 {
+		t.Fatal("Host in the second segment not judged on it")
+	}
+	if g := s.Stats().Gates["http"]; g.Blocked != 2 || g.Unchecked != 0 || s.tcp.active.Load() != 0 {
+		t.Fatalf("%+v", g)
+	}
+}
+
+// Review finding 2: a panicking featurizer disables the sketch, never the shield.
+func TestFeaturizerPanicIsolated(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	s.SetFlowObserver(&recordingObserver{})
+	s.SetFeaturizer(func([]byte, *[MaxNameFeatures]uint16) uint8 { panic("featurizer") })
+	seg := tcpPacket(device4, server4, 54005, 443, 1, 1, tcpACK, realHello(t, "api.mixpanel.com", false))
+	s.Outbound(seg)
+	if s.fault.Load() || seg[20+13]&tcpRST == 0 || s.sketch.on.Load() {
+		t.Fatal("featurizer panic faulted the shield or left the sketch on")
+	}
+}
+
+// Review finding 3: a second QUIC connection on the same socket pair within 10 s is judged on its own.
+func TestQUICSecondConnectionSameSocket(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	for _, d := range quicFirstFlight(t, "www.example.org", quic.Version1, false) {
+		s.Outbound(udpPacket(device6, server6, 61000, 443, d))
+	}
+	var last Verdict
+	for _, d := range quicFirstFlight(t, "googleads.g.doubleclick.net", quic.Version1, false) {
+		if last = s.Outbound(udpPacket(device6, server6, 61000, 443, d)); last == Drop {
+			break
+		}
+	}
+	if last != Drop || s.Stats().Gates["quic"].Checked != 2 {
+		t.Fatalf("second connection not judged: %+v", s.Stats().Gates["quic"])
+	}
+}
+
+// Review finding 6: once every blocked flow has aged, the fast path no longer checks the ring.
+func TestBlockedRingStopsWhenAged(t *testing.T) {
+	s, now := testShield(t, Config{})
+	s.Outbound(tcpPacket(device4, server4, 54006, 443, 1, 1, tcpACK, realHello(t, "api.mixpanel.com", false)))
+	if !s.blocked.recent(*now) {
+		t.Fatal("no recent block")
+	}
+	*now += blockedMillis
+	if s.blocked.recent(*now) {
+		t.Fatal("ring still checked after every entry aged")
+	}
+}
+
+// A truncated answer passes (DESIGN13 C5).
+func TestCNAMETruncatedPasses(t *testing.T) {
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, Response: true, Truncated: true})
+	b.StartQuestions()
+	b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName("m.shop.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	b.StartAnswers()
+	b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("m.shop.example."), Class: dnsmessage.ClassINET},
+		dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("x.omtrdc.net.")})
+	msg, _ := b.Finish()
+	s, _ := testShield(t, Config{CNAME: true})
+	if s.Inbound(udpPacket([]byte{8, 8, 8, 8}, device4, 53, 1000, msg)) != Forward {
+		t.Fatal("truncated answer dropped")
+	}
+}
+
+// The per-packet cost while new flows wait for their first payload (fresh entries exist): DESIGN13 §7.1's budget is
+// 100 ns per packet on the fast path.
+func BenchmarkOutboundWithFreshFlows(b *testing.B) {
+	s, _ := testShield(b, Config{})
+	for i := range 32 {
+		s.Outbound(tcpPacket(device4, server4, uint16(40000+i), 443, 1, 0, tcpSYN, nil))
+	}
+	data := tcpPacket(device4, server4, 50040, 443, 1, 1, tcpACK, make([]byte, 1200))
+	b.ReportAllocs()
+	for b.Loop() {
+		s.Outbound(data)
+	}
+}
+
+// Lead CHANGES on cb3fe0a: two connections interleaved on one 5-tuple are each identified, the listed one blocked.
+func TestQUICInterleavedConnectionsSameSocket(t *testing.T) {
+	passed := quicFirstFlight(t, "www.example.org", quic.Version1, true)
+	listed := quicFirstFlight(t, "googleads.g.doubleclick.net", quic.Version1, true)
+	if len(passed) < 2 || len(listed) < 2 {
+		t.Skip("one-datagram hellos")
+	}
+	s, _ := testShield(t, Config{})
+	send := func(d []byte) Verdict { return s.Outbound(udpPacket(device6, server6, 61000, 443, d)) }
+	if send(listed[0]) != Forward || send(passed[0]) != Forward || send(passed[1]) != Forward {
+		t.Fatal("an incomplete or unlisted hello was dropped")
+	}
+	if send(listed[1]) != Drop {
+		t.Fatal("the listed connection's completing datagram passed")
+	}
+	if g := s.Stats().Gates["quic"]; g.Checked != 2 || g.Blocked != 1 || g.Unchecked != 0 {
+		t.Fatalf("%+v", g)
+	}
+}
+
+// C7/C9 review: a pause and this connection's 放行 undo the experimental blocks; strict honours only the 放行.
+func TestExperimentalBlocksUndo(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	s.SetNameScorer(scoreNames, 1<<16, 8<<16, true)
+	beaconFlow(t, s, 56000, "beacon.collector.example", 200)
+	s.Apply(Control{Rev: 1, Pause: 600})
+	if hello := beaconFlow(t, s, 56001, "beacon.collector.example", 200); hello[20+13]&tcpRST != 0 {
+		t.Fatal("suspect block applied during a pause")
+	}
+	s.Apply(Control{Rev: 2, AllowExperimental: true})
+	if hello := beaconFlow(t, s, 56002, "beacon.collector.example", 200); hello[20+13]&tcpRST != 0 {
+		t.Fatal("suspect block applied after 放行")
+	}
+	brands, _ := ParseBrands([]byte("zvorkel zvorkel.example\n"))
+	strict, _ := testShield(t, Config{Strict: true, Brands: brands})
+	spoof := []byte(ace(t, "zvоrkel.invalid"))
+	if d, _, _ := strict.Decide(spoof); d != Blocked {
+		t.Fatal("look-alike passed in 高安全模式")
+	}
+	strict.Apply(Control{Rev: 1, AllowExperimental: true})
+	if d, _, _ := strict.Decide(spoof); d != Allowed {
+		t.Fatal("高安全模式 offers no undo for a look-alike block")
+	}
+}
+
+// Owners are compared normalized, and brands that look alike share their owners.
+func TestBrandOwnersNormalizedAndMerged(t *testing.T) {
+	brands, err := ParseBrands([]byte("zvorkel Zvorkel.example\nzvorke1 zvorkel.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := testShield(t, Config{Brands: brands})
+	for _, name := range []string{"zvоrkel.zvorkel.example", "zvоrkel.zvorkel.test"} {
+		if d, _, _ := s.Decide([]byte(ace(t, name))); d != Passed {
+			t.Errorf("%s: the brand's own domain blocked: %v", name, d)
+		}
+	}
+}
+
+// The personal shield checks look-alikes in subdomain labels too, and its memory ages out without traffic.
+func TestPersonalSubdomainAndSweep(t *testing.T) {
+	s, now := testShield(t, Config{Personal: lastTwo})
+	s.Decide([]byte("zvorkelschool.example"))
+	if d, _, _ := s.Decide([]byte(ace(t, "zvоrkelschool.attacker.test"))); d != Blocked {
+		t.Fatal("look-alike in a subdomain label passed")
+	}
+	*now += personalMillis + 1
+	s.Stats()
+	for _, e := range s.mine.entries {
+		if e.at != 0 {
+			t.Fatal("an entry outlived 24 h")
+		}
+	}
+}
+
+// SYNs that never carry data stop costing the slow path once they are 10 s old.
+func TestFreshFlowsPruned(t *testing.T) {
+	s, now := testShield(t, Config{})
+	for i := range 20 {
+		s.Outbound(tcpPacket(device4, server4, uint16(41000+i), 443, 1, 0, tcpSYN, nil))
+	}
+	*now += freshMillis + 1
+	s.Outbound(tcpPacket(device4, server4, 50040, 443, 1, 1, tcpACK, make([]byte, 100)))
+	if s.tcp.freshN.Load() != 0 {
+		t.Fatalf("%d fresh entries kept", s.tcp.freshN.Load())
+	}
+}
+
+// Concurrent 放行 readers never see an empty set while Apply rebuilds it.
+func TestApplySwapsAllowedWhole(t *testing.T) {
+	s, _ := testShield(t, Config{})
+	s.Apply(Control{Rev: 1, Allowed: []uint16{7}})
+	done := make(chan bool)
+	go func() {
+		for i := range 2000 {
+			s.Apply(Control{Rev: int64(2 + i), Allowed: []uint16{7}})
+		}
+		close(done)
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			if !s.isAllowed(7) {
+				t.Fatal("放行 briefly missing")
+			}
+		}
+	}
+}
+
+// Lead CHANGES on dc3318f: right after a block, a passing connection on the same socket pair is judged on its own,
+// and the blocked connection's retransmissions stay dropped at +6, +12 and +18 s (the window slides), even after
+// many other connections were decided in between.
+func TestQUICBlockedConnectionSlidingWindow(t *testing.T) {
+	s, now := testShield(t, Config{})
+	listed := quicFirstFlight(t, "googleads.g.doubleclick.net", quic.Version1, false)
+	passed := quicFirstFlight(t, "www.example.org", quic.Version1, false)
+	// A two-datagram flight: its first datagram alone is not a whole hello, so only the remembered block drops it
+	// when it is retransmitted (re-opened, it would be forwarded with part of the hello).
+	split := quicFirstFlight(t, "pq.googleads.g.doubleclick.net", quic.Version1, true)
+	if len(split) < 2 {
+		t.Fatalf("the post-quantum flight has %d datagrams", len(split))
+	}
+	send := func(port uint16, d []byte) Verdict { return s.Outbound(udpPacket(device6, server6, port, 443, d)) }
+	block := func(port uint16, flight [][]byte) {
+		t.Helper()
+		var last Verdict
+		for _, d := range flight {
+			if last = send(port, d); last == Drop {
+				return
+			}
+		}
+		t.Fatalf("listed connection on port %d passed", port)
+	}
+	block(61000, listed)
+	for _, d := range passed {
+		if send(61000, d) != Forward {
+			t.Fatal("a passing connection on the same socket pair was dropped")
+		}
+	}
+	block(61001, split)
+	s.mu.Lock()
+	for i := range quicDecided + 44 { // pressure: more passed decisions than the table holds
+		s.quic.decide(uint64(i)+1<<40, *now, false)
+	}
+	s.mu.Unlock()
+	for at := uint32(6000); at <= 18000; at += 6000 {
+		*now += 6000
+		if send(61000, listed[0]) != Drop {
+			t.Fatalf("retransmission at +%d ms passed", at)
+		}
+		if send(61001, split[0]) != Drop {
+			t.Fatalf("the two-datagram flight's first datagram at +%d ms passed", at)
+		}
+	}
+	if g := s.Stats().Gates["quic"]; g.Blocked != 2 || g.Checked != 3 {
+		t.Fatalf("%+v", g)
+	}
+}
