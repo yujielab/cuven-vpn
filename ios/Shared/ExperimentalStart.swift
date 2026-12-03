@@ -79,6 +79,8 @@ enum ExperimentalStart {
     static let dialFirst = "dial-first"
     /// 提前安装隧道设置 (core/mobile/experimental_earlysettings.go).
     static let earlySettings = "early-settings"
+    /// 唤醒后立即重连 (core/mobile/experimental_wakeredial.go).
+    static let wakeRedial = "wake-redial"
 
     /// Whether `on`, the ids `ExperimentalSet` returned, names `id`.
     static func isOn(_ id: String, in on: String) -> Bool {

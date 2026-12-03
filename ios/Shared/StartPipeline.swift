@@ -64,3 +64,30 @@ enum StartPipeline {
         }
     }
 }
+
+/// What the extension does with a connection on wake (DESIGN19 REL-B). Today's rule: a connection with no
+/// idle reading, or one whose engine cannot probe (Hysteria 2) and that received nothing from the server
+/// for longer than `idleLimit`, is redialled; a Cuven Solomon connection sends a probe and the core
+/// recovers if it goes unanswered. 唤醒后立即重连 (core/mobile/experimental_wakeredial.go) reads the
+/// idle time first, and a connection idle for longer than `idleLimit` is redialled at once, without the
+/// probe and without the backoff delay. The routes stay installed and traffic stays blocked meanwhile.
+enum WakeCheck {
+    /// The relay and QUIC idle timeouts have likely closed a connection that received nothing for longer.
+    static let idleLimit: Int64 = 30
+
+    /// With the switch on, whether the idle time alone decides a redial, so no probe is sent.
+    static func redialsWithoutProbe(enabled: Bool, idle: Int64) -> Bool {
+        enabled && (idle < 0 || idle > idleLimit)
+    }
+
+    /// Today's rule, after the probe (`verifies`: the engine probes and recovers by itself).
+    static func redials(idle: Int64, verifies: Bool) -> Bool {
+        idle < 0 || (!verifies && idle > idleLimit)
+    }
+
+    /// Seconds before the next reconnect attempt: none for a redial on wake without a probe, otherwise
+    /// the backoff of `attempts` earlier attempts (1, 2, 4 … 30 s).
+    static func retryDelay(attempts: Int, immediate: Bool) -> Int {
+        immediate ? 0 : min(1 << attempts, 30)
+    }
+}

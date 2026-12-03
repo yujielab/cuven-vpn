@@ -61,4 +61,26 @@ final class StartPipelineTests: XCTestCase {
         XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil).conditions, "hy2",
                        "no new condition without fallback")
     }
+
+    /// REL-B: with the switch off nothing changes: no redial without a probe, today's rule and backoff.
+    func testWakeSwitchOffKeepsTodaysRule() {
+        for idle: Int64 in [-1, 0, 30, 31, 3600] {
+            XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: false, idle: idle))
+        }
+        XCTAssertTrue(WakeCheck.redials(idle: -1, verifies: true))
+        XCTAssertFalse(WakeCheck.redials(idle: 3600, verifies: true))
+        XCTAssertTrue(WakeCheck.redials(idle: 31, verifies: false))
+        XCTAssertFalse(WakeCheck.redials(idle: 30, verifies: false))
+        XCTAssertEqual((0...6).map { WakeCheck.retryDelay(attempts: $0, immediate: false) }, [1, 2, 4, 8, 16, 30, 30])
+    }
+
+    /// REL-B: with the switch on a connection idle past the limit (or with no reading) redials at once,
+    /// one idle for at most the limit keeps the probe.
+    func testWakeSwitchOnRedialsLongIdleAtOnce() {
+        XCTAssertTrue(WakeCheck.redialsWithoutProbe(enabled: true, idle: 31))
+        XCTAssertTrue(WakeCheck.redialsWithoutProbe(enabled: true, idle: -1))
+        XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: true, idle: 30))
+        XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: true, idle: 0))
+        XCTAssertEqual(WakeCheck.retryDelay(attempts: 4, immediate: true), 0)
+    }
 }

@@ -19,9 +19,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case wake
     }
 
-    /// On wake, a connection that received nothing from the server for longer than this is
-    /// treated as dead: the relay and QUIC idle timeouts have likely closed it during sleep.
-    private static let wakeIdleLimit: Int64 = 30
     /// The first connection waits at most this long for the monitor's first path update.
     private static let firstPathWait: DispatchTimeInterval = .milliseconds(500)
 
@@ -119,16 +116,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.pathChanged(path, session: session)
             }
             guard session.ready, let engine = session.engine else { return }
+            let immediate = session.wakeRedialEnabled
             self.worker.async {
                 // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only
                 // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.
-                let verifies = engine.checkConnection()
-                let idle = engine.idleSeconds()
+                // 唤醒后立即重连 reads the idle time first and skips the probe for a long-idle
+                // connection (WakeCheck).
+                let early = immediate ? engine.idleSeconds() : 0
+                let skip = WakeCheck.redialsWithoutProbe(enabled: immediate, idle: early)
+                let verifies = skip ? false : engine.checkConnection()
+                let idle = skip ? early : engine.idleSeconds()
                 let carrier = engine.stats()?.carrier
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
-                    if idle < 0 || (!verifies && idle > Self.wakeIdleLimit) {
-                        self.connectionFailed(session, reason: .wake)
+                    if skip || WakeCheck.redials(idle: idle, verifies: verifies) {
+                        self.connectionFailed(session, reason: .wake, immediate: skip)
                         return
                     }
                     self.sendCarrier(carrier, session: session)
@@ -290,6 +292,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
+        session.wakeRedialEnabled = ExperimentalStart.isOn(ExperimentalStart.wakeRedial, in: experimentsOn)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -863,7 +866,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func connectionFailed(_ session: Session, reason: FailureReason) {
+    /// `immediate`: a redial on wake without a probe (唤醒后立即重连), retried without the backoff delay.
+    private func connectionFailed(_ session: Session, reason: FailureReason, immediate: Bool = false) {
         let wasReady = session.ready
         let transport = session.current.profile.transport
         let engine = session.takeEngine()
@@ -899,7 +903,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.failedReconnects += 1
         }
         session.connectedAt = nil
-        scheduleReconnect(session)
+        scheduleReconnect(session, immediate: immediate)
     }
 
     /// Every address of the current profile failed, and none of them has connected. They may be
@@ -1054,9 +1058,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         notices.send(.carrier(event))
     }
 
-    private func scheduleReconnect(_ session: Session) {
+    private func scheduleReconnect(_ session: Session, immediate: Bool = false) {
         guard session.path?.available != false, session.pendingRetry == nil else { return }
-        let delay = min(1 << session.reconnectAttempts, 30)
+        let delay = WakeCheck.retryDelay(attempts: session.reconnectAttempts, immediate: immediate)
         let retry = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, self.session === session else { return }
             session.pendingRetry = nil
@@ -1283,6 +1287,8 @@ private final class Session {
     var dialFirst = false
     /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
     var earlySettingsEnabled = false
+    /// 唤醒后立即重连 is on for this connection (ExperimentalSet's result).
+    var wakeRedialEnabled = false
     var earlySettings = StartPipeline.EarlySettings.off
     /// A connection that came up while the early install was pending; it finishes on the answer.
     var awaitingSettings: MobileEngine?

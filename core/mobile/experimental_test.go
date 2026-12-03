@@ -458,3 +458,20 @@ func TestEarlySettingsExcludesFallback(t *testing.T) {
 		t.Fatalf("arm with fallback on = %q", got)
 	}
 }
+
+// 唤醒后立即重连 is for Cuven Solomon only (Hysteria 2 already redials on that rule) and may be an arm outside 高安全模式.
+func TestWakeRedialNeedsSolomon(t *testing.T) {
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	if got := ExperimentalSet(experimentWakeRedial, "", "cuven,rawudp"); got != experimentWakeRedial {
+		t.Fatalf("on = %q", got)
+	}
+	if got := ExperimentalSet(experimentWakeRedial, "", "hy2"); got != "" {
+		t.Fatalf("hy2 on = %q", got)
+	}
+	if got := ExperimentalSet("", experimentWakeRedial, "cuven,https3"); got != experimentWakeRedial {
+		t.Fatalf("arm on = %q", got)
+	}
+	if got := ExperimentalSet("", experimentWakeRedial, "cuven,https3,high"); got != "" {
+		t.Fatalf("arm in 高安全模式 on = %q", got)
+	}
+}
