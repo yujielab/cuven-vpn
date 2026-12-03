@@ -724,16 +724,13 @@ func TestResolverDiscovery(t *testing.T) {
 		}()
 		res.Attach(engine)
 		var stats resolverStats
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			_ = json.Unmarshal([]byte(res.StatsJSON()), &stats)
-			if stats.DNSPath == "core-doh" {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		waitDiscovery(t, res)
+		_ = json.Unmarshal([]byte(res.StatsJSON()), &stats)
 		if got := stats.DNSPath == "core-doh"; got != c.upgraded {
 			t.Errorf("plain %s: path %s", c.plain, stats.DNSPath)
+		}
+		if d := res.discovered.Load(); c.upgraded && (d == nil || d.SharedBudget() != res.budget) {
+			t.Errorf("plain %s: the discovered client does not share the resolver's budget", c.plain)
 		}
 		res.Close()
 		engine.Stop()
@@ -907,10 +904,7 @@ func TestDiscoveryKeepsFallback(t *testing.T) {
 		}
 	}()
 	res.Attach(engine)
-	deadline := time.Now().Add(5 * time.Second)
-	for !containsPath(res.StatsJSON(), "core-doh") && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitDiscovery(t, res)
 	if !containsPath(res.StatsJSON(), "core-doh") {
 		t.Fatal("no upgrade")
 	}
@@ -948,8 +942,14 @@ func TestSteerAdapter(t *testing.T) {
 	}
 	off, _ := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`)
 	defer off.Close()
-	if off.steerer() != nil {
-		t.Fatal("an adapter without the switch")
+	// Stored as the shield will store it: an interface holding the off result must be nil itself.
+	var held interface {
+		FlowStarted()
+		RefusePort(uint16) bool
+		RefuseListed([]byte) bool
+	} = off.steerer()
+	if held != nil {
+		t.Fatal("steering off gives a non-nil Steerer (typed nil)")
 	}
 }
 
@@ -993,5 +993,40 @@ func TestRetiredResolverDiverts(t *testing.T) {
 	time.Sleep(tunnel.ClientLinger + 500*time.Millisecond)
 	if c.Divert(late) {
 		t.Fatal("still diverting after the linger")
+	}
+}
+
+// TestDoHClientsShareBudget (the lead's review): every DoH client of a resolver draws on the resolver's one budget;
+// the spread presets through one child of half of it, so the profile's provider keeps the other half. The discovered
+// client is checked in TestResolverDiscovery.
+func TestDoHClientsShareBudget(t *testing.T) {
+	res, err := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2",` +
+		`"spread":[{"doh":"https://e.test/q","bootstrap":["192.0.2.2"]},{"doh":"https://f.test/q","bootstrap":["192.0.2.3"]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	if res.budget == nil || res.doh.SharedBudget() != res.budget {
+		t.Fatal("the profile's DoH client has its own budget")
+	}
+	presets := res.spread[0].SharedBudget()
+	if presets == nil || presets == res.budget || presets.Parent() != res.budget || presets.Limit() != dohBudget/2 {
+		t.Fatal("the spread presets do not share a child of half the resolver's budget")
+	}
+	for i, c := range res.spread {
+		if c.SharedBudget() != presets {
+			t.Fatalf("spread client %d has its own budget", i)
+		}
+	}
+}
+
+// waitDiscovery waits for discovery to finish; its own 15 s bound ends it, so the 60 s here only catches a discovery
+// that never started.
+func waitDiscovery(t *testing.T, res *Resolver) {
+	t.Helper()
+	select {
+	case <-res.discoverDone:
+	case <-time.After(60 * time.Second):
+		t.Fatal("discovery never finished")
 	}
 }

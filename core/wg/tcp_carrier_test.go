@@ -159,7 +159,7 @@ func TestTCPCarrierThroughRelay(t *testing.T) {
 	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, CoverLevel: 2})
 	o.sessionCache = cache
 	carrier, codec := tcpOpen(t, o)
-	if want := (cuventransport.RelayFeatures{Present: true, TCP: true, Takeover: true, CoverLevel: 1}); carrier.relayFeatures() != want {
+	if want := (cuventransport.RelayFeatures{Present: true, TCP: true, Takeover: true, CoverLevel: 1, X: cuventransport.RelayExtras{Present: true}}); carrier.relayFeatures() != want {
 		t.Fatalf("relay features %+v", carrier.relayFeatures())
 	}
 	if carrier.kind() != CarrierTCP || carrier.maxEnvelope() != cuventransport.MaxDatagramSize {

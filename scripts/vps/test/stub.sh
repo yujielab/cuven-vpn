@@ -215,6 +215,12 @@ ip)
             echo "2: eth0    inet6 2001:db8:1::10/64 scope global dynamic mngtmpaddr \\       valid_lft 86000sec preferred_lft 14000sec"
         fi
         ;;
+    "-o -6 addr show scope global")
+        for address in ${STUB_IPV6_GLOBAL:-}; do
+            echo "2: eth0    inet6 $address/64 scope global dynamic \\       valid_lft 86000sec preferred_lft 14000sec"
+        done
+        ;;
+    "-6 route replace local "* | "-6 route del local "*) ;;
     link*) ;;
     *) exit 1 ;;
     esac
@@ -344,7 +350,14 @@ sysctl)
     done <"$3"
     exit "$status"
     ;;
-timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
+wg-quick)
+    # strip prints the configuration wg syncconf takes (the stub's wg reads PublicKey and AllowedIPs only).
+    if [[ ${1:-} == strip ]]; then
+        [[ ! -e $state/strip-fails ]] || exit 1
+        cat "$CUVEN_TEST_ROOT/etc/wireguard/${2:?}.conf"
+    fi
+    ;;
+timedatectl | apt-get | dnf | groupdel) ;;
 *)
     echo "stub: unknown command $name" >&2
     exit 1

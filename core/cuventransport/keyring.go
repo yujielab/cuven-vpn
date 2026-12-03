@@ -28,6 +28,7 @@ type keyTable struct {
 	h3      map[string]*keyEntry // ConnectUDPPathForKey to entry.
 	h2      map[string]*keyEntry // StreamPathForKey to entry.
 	speed   map[string]*keyEntry // SpeedPathForKey to entry.
+	pq      map[string]*keyEntry // PQPathForKey to entry.
 }
 
 // keyEntry is one accepted key. Replace keeps the entry of a key that stays,
@@ -113,6 +114,9 @@ func (k *KeyRing) lookupH2(path string) *keyEntry { return k.current().h2[path] 
 // nil.
 func (k *KeyRing) lookupSpeed(prefix string) *keyEntry { return k.current().speed[prefix] }
 
+// lookupPQ returns the entry of a post-quantum rotation path (routes_pq.go).
+func (k *KeyRing) lookupPQ(path string) *keyEntry { return k.current().pq[path] }
+
 // buildKeyTable builds the table of keys, reusing the entries of old whose key
 // is unchanged. It returns the number of new entries. On error it creates
 // nothing that outlives the call.
@@ -125,6 +129,7 @@ func buildKeyTable(old *keyTable, keys [][]byte) (*keyTable, int, error) {
 		h3:      make(map[string]*keyEntry, len(keys)),
 		h2:      make(map[string]*keyEntry, len(keys)),
 		speed:   make(map[string]*keyEntry, len(keys)),
+		pq:      make(map[string]*keyEntry, len(keys)),
 	}
 	var created []*keyEntry
 	fail := func(err error) (*keyTable, int, error) {
@@ -159,6 +164,7 @@ func buildKeyTable(old *keyTable, keys [][]byte) (*keyTable, int, error) {
 		}
 		table.entries = append(table.entries, entry)
 		table.h3[h3], table.h2[h2], table.speed[speed] = entry, entry, entry
+		table.pq[PQPathForKey(key)] = entry
 	}
 	return table, len(created), nil
 }
