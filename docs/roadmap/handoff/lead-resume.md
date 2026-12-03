@@ -66,7 +66,7 @@ decide merge plan:
 - **wire:**
   - Minors: a TCP-carrier tcc/bb3 test, the installer help wording, dropping the duplicate NegShp offer.
   - Flip PQ_PSK_GATE after a green vps-e2e on a run with the deterministic pq-chaos.
-  - **READY arrived at the pause: bc37da6.** It contains:
+  - **READY arrived at the pause: f12bdcf** (the track first wrote bc37da6 by mistake). It contains:
     - R3's minors;
     - the revert-all logging fix (ErrOldHelper dropped);
     - FOCI with power: a fixed-rate inner flood, with bare WireGuard as the negative control;
