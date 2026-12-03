@@ -8,15 +8,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"time"
 
+	utls "github.com/refraction-networking/utls"
 	"golang.zx2c4.com/wireguard/device"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
 
@@ -63,8 +64,11 @@ func newPQRotator(cfg Config, m *carrierManager, relayKey []byte, keys *peerKeys
 		return nil, errPQRotation
 	}
 	r := &pqRotator{
-		endpoint: m.currentEndpoint, serverName: tlsServerName(cfg.Endpoint, cfg.ServerName), roots: cfg.RootCAs,
-		pin: cfg.CertificatePin, relayKey: relayKey, dh: dh,
+		endpoint: m.currentEndpoint, hint: m.currentHint, serverName: tlsServerName(cfg.Endpoint, cfg.ServerName),
+		roots: cfg.RootCAs, pin: cfg.CertificatePin, relayKey: relayKey, dh: dh,
+	}
+	if m.caches != nil {
+		r.sessionCache = m.caches.utls
 	}
 	copy(r.device[:], priv.PublicKey().Bytes())
 	if keys.hasPSK {
@@ -113,14 +117,19 @@ var errPQRotation = errors.Join(ErrPostQuantumUnavailable, errors.New("the relay
 
 // pqRotator runs rotations and reverts against one relay.
 type pqRotator struct {
-	endpoint   func() netip.AddrPort
-	serverName string
-	roots      *x509.CertPool
-	pin        []byte
-	relayKey   []byte
-	device     [pqpsk.KeySize]byte
-	dh         []byte // DH(device private, server public)
-	static     []byte // The static pre-shared key, nil for none.
+	endpoint func() netip.AddrPort
+	// hint and sessionCache are the TCP carrier's: the rotation connection leaves on the carrier's path, outside
+	// the tunnel, with the carrier's ClientHello and resumption, so it looks like the browser's second connection
+	// to the same site.
+	hint         func() netpath.Hint
+	sessionCache utls.ClientSessionCache
+	serverName   string
+	roots        *x509.CertPool
+	pin          []byte
+	relayKey     []byte
+	device       [pqpsk.KeySize]byte
+	dh           []byte // DH(device private, server public)
+	static       []byte // The static pre-shared key, nil for none.
 }
 
 // request POSTs body to the rotation path on a new connection and returns the answer's body. sign builds the
@@ -128,12 +137,17 @@ type pqRotator struct {
 func (r *pqRotator) request(ctx context.Context, sign func(ekm []byte) ([]byte, error)) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, pqRotateTimeout)
 	defer cancel()
-	var dialer net.Dialer
-	raw, err := dialer.DialContext(ctx, "tcp", r.endpoint().String())
+	var hint netpath.Hint
+	if r.hint != nil {
+		hint = r.hint()
+	}
+	raw, err := netpath.DialTCP(ctx, r.endpoint(), hint)
 	if err != nil {
 		return nil, err
 	}
-	uconn, err := chrometls.Client(ctx, raw, chrometls.Options{ServerName: r.serverName, RootCAs: r.roots, Pin: r.pin})
+	uconn, err := chrometls.Client(ctx, raw, chrometls.Options{
+		ServerName: r.serverName, RootCAs: r.roots, Pin: r.pin, SessionCache: r.sessionCache,
+	})
 	if err != nil {
 		return nil, err
 	}

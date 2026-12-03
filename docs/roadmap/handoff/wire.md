@@ -14,6 +14,9 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Error text for `ErrPostQuantumUnavailable`: 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
 - Honest-claims limit: forward secrecy against a recorder who later learns the QR, keychain or server keys, under
   one assumption (ML-KEM-768). Not against an active attacker who already holds those keys. Never "quantum-proof".
+- Known gap (REGISTRY §1, `pqr`): each rotation is a separate, unpadded TCP connection on the carrier's path and
+  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default and the installer
+  refuses `--pq-psk` until the formal model and fault-injection gates are green in CI.
 - 诊断 › PQ status per layer (TLS · 信封 · WireGuard): 信封 = 后量子（会话密钥） when the raw UDP carrier's codec is a PQ
   session (`Tunnel` will expose it with I12b; ask wire for the getter when the card is built).
 
