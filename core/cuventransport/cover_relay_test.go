@@ -77,7 +77,7 @@ func coverTestRelay(t *testing.T, level cover.Level, out *coverFakeOutput, limit
 	}
 	clock := &coverClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 	c.now = clock.Now
-	c.rng = cover.SeededRand(uint64(level))
+	c.setRand(cover.SeededRand(uint64(level)))
 	c.running.Store(true)
 	return c, clock
 }
