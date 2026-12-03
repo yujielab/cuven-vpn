@@ -475,3 +475,33 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 		t.Fatalf("arm in 高安全模式 on = %q", got)
 	}
 }
+
+// 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
+func TestFastResumeConditions(t *testing.T) {
+	var got []bool
+	saved := setFastResume
+	setFastResume = func(on bool) { got = append(got, on) }
+	t.Cleanup(func() { setFastResume = saved; ExperimentalSet("", "", "") })
+	if !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("not listed with its seam set")
+	}
+	for _, c := range []struct {
+		conditions string
+		on         bool
+	}{
+		{"cuven,https3", true},
+		{"cuven,rawudp", false},
+		{"hy2", false},
+		{"cuven,https3,high", false},
+		{"cuven,https3,smart", false},
+	} {
+		on := ExperimentalSet(experimentFastResume, "", c.conditions) == experimentFastResume
+		if on != c.on || got[len(got)-1] != c.on {
+			t.Errorf("%s: on = %v, switch = %v", c.conditions, on, got[len(got)-1])
+		}
+	}
+	setFastResume = nil
+	if strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("listed without its seam")
+	}
+}
