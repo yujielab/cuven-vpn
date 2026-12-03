@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -401,7 +402,7 @@ func (c *relayConn) Ping(ctx context.Context) (float64, error) {
 }
 
 func (c *relayConn) Download(ctx context.Context, n int64, count func(int64)) error {
-	if n < 0 {
+	if n < 0 || n == math.MaxInt64 { // left+1 below must not overflow
 		return &Error{Code: ErrProtocol}
 	}
 	request := c.request(ctx, http.MethodGet, cuventransport.SpeedDownRoute, "bytes="+strconv.FormatInt(n, 10), nil, 0)
