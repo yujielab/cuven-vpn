@@ -431,8 +431,9 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 // highSecurity rejects plaintext DNS and drops inbound packets that belong to
 // no flow the device opened. shaping selects the envelope padding: 0 for the
 // default bucket padding, 1 for the experimental provable size channel
-// (报文大小整形, DESIGN12 U1), which fails the start if even the built-in
-// tables fail their checks.
+// (报文大小整形, DESIGN12 U1), which fails the start when its tables (the
+// shaper module's, else the built-in ones) cannot be loaded; it never falls
+// back to bucket padding.
 func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKey, transportKey string, mtu int64, blockLAN, highSecurity, https3 bool, serverName, certificatePin string, shaping int64) error {
 	quiet()
 	pin, err := parseCertificatePin(certificatePin)

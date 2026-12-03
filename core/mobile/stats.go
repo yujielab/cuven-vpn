@@ -57,9 +57,10 @@ type Stats struct {
 	ThrottleCandidateEarlier              int64
 	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
 	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
-	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 2934ac88」 or
+	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
 	// 「模块 v2 · …」 (the first 8 hex digits of the tables' SHA-256), "" when off. The counters are upstream envelope
-	// choices that reached a table, were lengthened, or found the padding budget empty; -1 when off.
+	// choices that reached a table, were lengthened, or found the padding budget empty; -1 when off. Before Start, and after a start that
+	// failed, every field here is 0 ("", false): key the display on ShaperModel != "".
 	ShaperModel, ChannelVersion                         string
 	ChannelDraws, ChannelLengthened, ChannelBudgetEmpty int64
 	// The length-privacy meter (DESIGN12 U10, upstream envelopes): LengthEnvelopes counted (-1 when the shaper is
@@ -199,14 +200,20 @@ type wireTotals struct {
 // shaperStatsSource is implemented by *shaping.Provable.
 type shaperStatsSource interface{ Stats() shaping.ProvableStats }
 
-// shaperReading is a size shaper's counters at one moment.
+// shaperReading is a size shaper's counters at one moment. The zero value (before Start) leaves the fields at 0.
 type shaperReading struct {
-	on    bool
-	stats shaping.ProvableStats
+	read, on bool
+	stats    shaping.ProvableStats
 }
+
+// shaperOff is the reading of a session without a provable shaper.
+var shaperOff = shaperReading{read: true}
 
 // fill writes the reading into the Stats fields of 报文大小整形.
 func (r shaperReading) fill(stats *Stats) {
+	if !r.read {
+		return
+	}
 	if !r.on {
 		stats.ChannelDraws, stats.ChannelLengthened, stats.ChannelBudgetEmpty, stats.LengthEnvelopes = -1, -1, -1, -1
 		stats.LengthWireLow, stats.LengthWireHigh, stats.LengthDefaultLow, stats.LengthDefaultHigh = -1, -1, -1, -1
@@ -244,8 +251,9 @@ func (s *session) wireSnapshot() wireTotals {
 		carrier: s.carrier, keyExchange: s.keyExchange, counters: uncounted,
 		shadowAgree: -1, shadowDiffer: -1, shadowEarlier: -1,
 	}
+	totals.shaper = shaperOff
 	if s.shaper != nil {
-		totals.shaper = shaperReading{on: true, stats: s.shaper.Stats()}
+		totals.shaper = shaperReading{read: true, on: true, stats: s.shaper.Stats()}
 	}
 	if source, ok := s.tunnel.(shadowSource); ok && s.carrier == carrierHTTPS3 {
 		tally := source.ThrottleShadow()

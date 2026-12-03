@@ -140,6 +140,8 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
 		// Nor does it have a throttle controller.
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
+		// Shaping 0 runs no provable shaper.
+		shaperOff.fill(&test.want)
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()
@@ -339,8 +341,7 @@ func BenchmarkReadMemory(b *testing.B) {
 }
 
 func TestShaperReadingModule(t *testing.T) {
-	var reading shaperReading
-	reading.on = true
+	reading := shaperReading{read: true, on: true}
 	reading.stats.Module = true
 	reading.stats.Digest[0], reading.stats.Digest[3] = 0x29, 0x88
 	reading.stats.Draws, reading.stats.Lengthened, reading.stats.BudgetEmpty = 10, 4, 1

@@ -99,23 +99,28 @@ QUIC，是的话下次先用 TCP 两分钟。不记录网络名称、地址或�
 ## 报文大小整形 mode 1: the provable channel (DESIGN12 U1 stage 1)
 
 `StartWireGuard(…, shaping: 1)` now runs `shaping.Provable` (the default bucket draw post-processed by the provable
-channel; the active shaper module's v2 tables, else the built-in ones). It stays 实验性 and fails closed: if even the
-built-in tables fail their checks, `StartWireGuard` returns an error and nothing opens. Mode 0 is unchanged.
+channel; the active shaper module's v2 tables, else the built-in ones). It stays 实验性 and fails closed: if its tables
+cannot be loaded, `StartWireGuard` returns an error and nothing opens; it never falls back to bucket padding. Mode 0 is unchanged.
 
 **Stats fields** (all for this connection, memory only; the "off" values when shaping is 0 and for HY2):
 
 | Field | Meaning | Off |
 | --- | --- | --- |
 | `ShaperModel` | `"builtin"` or `"module"`; there is no fallback (fail closed) | `""` |
-| `ChannelVersion` | 「内置 v2 · 2934ac88」 or 「模块 v2 · …」 (first 8 hex digits of the tables' SHA-256) | `""` |
+| `ChannelVersion` | 「内置 v2 · 1721a449」 (the current built-in tables) or 「模块 v2 · …」 (first 8 hex digits of the tables' SHA-256) | `""` |
 | `ChannelDraws`, `ChannelLengthened`, `ChannelBudgetEmpty` | upstream choices that reached a table, were lengthened, found the budget empty | -1 |
 | `LengthEnvelopes` | envelopes the U10 meter counted (upstream) | -1 |
 | `LengthWireLow/High`, `LengthDefaultLow/High` | bits of remaining length uncertainty, with the channel and for default padding | -1 |
 | `LengthPadding`, `LengthDefaultPadding` | padding bytes over unpadded bytes, sent and default | -1 |
 | `LengthShown` | false below 10,000 envelopes: show 「统计中（已计 N 个封装）」 instead of bits | false |
 
+Before Start, and after a start that failed, every one of these is 0, "" or false: show the rows only while
+`ShaperModel != ""`.
+
 `ShaperFallbacks` (asked for in shape's handoff) is not added: a fallback cannot happen. `LengthMeterReading` and
-`ShaperChannelStatus` in `LengthMeter.swift` map one to one (`model` is never `"fallback"`; `levels` is 12).
+`ShaperChannelStatus` in `LengthMeter.swift` map one to one (`model` is never `"fallback"`). DESIGN12's 「12 级长度」 is the meter's 12 true-length classes, a constant, not
+a Stats field; `LengthMeterReading.levels` documents "distinct wire lengths", which is not what the line means, so
+show 「· 12 级长度」 or drop it. The example digest in `LengthMeter.swift` should read 1721a449.
 
 **Module.** The shaper module is renamed 「报文大小整形表」. Its notes state the unmet gate. Only a v2 package's
 `channel.cvch` changes what the connection does; while a v1 package is active the built-in tables run. The published v1

@@ -344,7 +344,7 @@ func must(t *testing.T) func(string, error) string {
 
 // TestModulesListUnchanged compares ModulesList of the built-in registry with its output at 9827cba (stage 11), byte
 // for byte: per-definition built-in versions, self-registration and the reason field change nothing a client reads
-// while every module is on its built-in version.
+// while every module is on its built-in version. The shaper's title and notes changed on purpose when mode 1 moved to the provable channel.
 func TestModulesListUnchanged(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
 	want, err := os.ReadFile(filepath.Join("testdata", "moduleslist-builtin.json"))

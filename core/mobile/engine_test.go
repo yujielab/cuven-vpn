@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"runtime/debug"
@@ -21,6 +22,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/shaping"
+	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -339,7 +341,11 @@ func TestStartWireGuardConfiguration(t *testing.T) {
 				// The counters are the session's own shaper's.
 				shaper.TargetSize(cuventransport.ClientToServer, cuventransport.Data, 100, 1452)
 				stats = engine.Stats()
-				if stats.ShaperModel != "builtin" || !strings.HasPrefix(stats.ChannelVersion, "内置 v2 · ") || len(stats.ChannelVersion) != len("内置 v2 · ")+8 ||
+				_, tables, err := channel.Builtin()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stats.ShaperModel != "builtin" || stats.ChannelVersion != fmt.Sprintf("内置 v2 · %x", tables[len(tables)-32:][:4]) ||
 					stats.ChannelDraws != int64(shaper.Stats().Draws) || stats.ChannelBudgetEmpty < 0 || stats.LengthEnvelopes != 1 || stats.LengthShown {
 					t.Fatalf("shaper stats %+v", stats)
 				}
