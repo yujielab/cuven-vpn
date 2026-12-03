@@ -118,6 +118,7 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 
 **Confirmed claims (lead):**
 - wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`, `wg/tunnel_cc.go` (D17-E4), `wg/relay_cost_test.go` (A6a), `wg/cc_lab_test.go` (E6).
+- wire: `core/cuvenenroll/store/**` and `core/pqpsk/**` (WP-PQ's root helper; DESIGN19 PRIV-2), `scripts/release/**` (PRIV-4), `core/internal/gctune/**` and `core/mobile/gcarm.go` (COST-B), `wg/address_race.go` (REL-A).
 - edge: `wg/ackthin_perf_test.go`.
 - hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`,
   `cuventransport/wirepolicy{,_test}.go`, `wg/wireshape.go`.
@@ -133,6 +134,11 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 - decide: `core/mobile/ccauto{,_test}.go` (DESIGN17 E5).
 - hs: `wg/https3_cc{,_test}.go` (DESIGN17 E7, the HTTPS/3 carrier's upload controller).
 - app: `core/mobile/experimental_tunnelcc.go` (the 隧道拥塞控制 row, beside `experimental.go`).
+- shield: DESIGN19 PRIV-3 泄漏自检, core and lab half (pulled forward from Phase C so the track does not idle; the app
+  half, its screen and the owner's device runs stay with app): `core/leakcheck/**` (new), `core/mobile/leakcheck.go`
+  (new), `cuventransport/leak_witness.go` (new; the route is registered in wire's `routes.go` by a `Hook (routes.go):`
+  commit) and `core/internal/fieldlab/leak/**` (the Linux-client leak rows).
+- DESIGN18 W7 (fieldlab): shape `core/internal/fieldlab/**` (runner, versions, scorecard) except `fieldlab/speed/**` (dns), `fieldlab/privacy/**` + `fieldlab/configs/**` (tlab), `fieldlab/classify/**` (decide) and `fieldlab/fet/**` (shield).
 - Lead-owned `tools/swiftcheck` stub lines that a track's feature needs may arrive inside the feature commit when they are
   signature stubs only (accepted for app 3f8a303); anything more is a `Hook (<file>):` commit.
 - tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings

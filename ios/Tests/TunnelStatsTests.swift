@@ -156,6 +156,17 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertEqual(s.protection.postQuantum, "unknown")
     }
 
+    /// REL-B: the Solomon wake counts travel in the reply; an older extension sends none.
+    func testWakesTravelInTheReplyAndAreOptional() throws {
+        var f = facts()
+        f.wakes = .init(solomon: 3, redials: 1)
+        let s = TunnelStatsSnapshot.make(facts: f, retired: CoreTotals(), live: nil, uptimeMillis: 1)
+        let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: try JSONEncoder().encode(s))
+        XCTAssertEqual(decoded.wakes, .init(solomon: 3, redials: 1))
+        let old = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: Data(Self.sampleJSON.utf8))
+        XCTAssertNil(old.wakes)
+    }
+
     func testMakeWithLiveEngine() {
         var retired = CoreTotals()
         retired.add(CoreStatsValues(payloadBytesSent: 100, payloadBytesReceived: 200))

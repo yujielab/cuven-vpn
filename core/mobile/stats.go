@@ -132,6 +132,8 @@ type Memory struct {
 	// /gc/heap/live:bytes): objects reachable at its mark phase, without the garbage allocated since. 0
 	// before the first collection.
 	GoHeapLive int64
+	// GCCycles counts the garbage collections since the process started (/gc/cycles/total:gc-cycles).
+	GCCycles int64
 }
 
 // liveHeapMetric is the runtime/metrics name behind Memory.GoHeapLive.
@@ -142,11 +144,14 @@ const liveHeapMetric = "/gc/heap/live:bytes"
 // from any thread, with or without an engine.
 func ReadMemory() *Memory {
 	quiet()
-	sample := []metrics.Sample{{Name: liveHeapMetric}}
+	sample := []metrics.Sample{{Name: liveHeapMetric}, {Name: "/gc/cycles/total:gc-cycles"}}
 	metrics.Read(sample)
 	memory := &Memory{}
 	if sample[0].Value.Kind() == metrics.KindUint64 {
 		memory.GoHeapLive = clamp(sample[0].Value.Uint64())
+	}
+	if sample[1].Value.Kind() == metrics.KindUint64 {
+		memory.GCCycles = clamp(sample[1].Value.Uint64())
 	}
 	return memory
 }

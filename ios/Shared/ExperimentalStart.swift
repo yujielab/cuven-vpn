@@ -31,9 +31,11 @@ enum ExperimentalStart {
     /// The core's `ExperimentalSet` arguments for a connection with `profile`: the saved ids, the
     /// option's arm ids (kept apart so the core can hold them to its stricter rule) and the
     /// conditions the profile meets.
-    static func coreArguments(profile: VPNProfile, option: Any?) -> (saved: String, arm: String, conditions: String) {
+    /// `fallback`: the configuration has a second profile (automatic fallback, or a smart pair).
+    static func coreArguments(profile: VPNProfile, option: Any?, fallback: Bool = false)
+        -> (saved: String, arm: String, conditions: String) {
         (profile.experiments.joined(separator: ","), ids(fromOption: option).joined(separator: ","),
-         conditions(profile).joined(separator: ","))
+         conditions(profile, fallback: fallback).joined(separator: ","))
     }
 
     /// The arguments of the app process's `ExperimentalSet`: none without a configuration,
@@ -68,13 +70,17 @@ enum ExperimentalStart {
         return keys
     }
 
-    static func conditions(_ profile: VPNProfile) -> [String] {
+    static func conditions(_ profile: VPNProfile, fallback: Bool = false) -> [String] {
         conditions(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage,
-                   highSecurity: profile.highSecurity)
+                   highSecurity: profile.highSecurity) + (fallback ? ["fallback"] : [])
     }
 
     /// 连接前先确认目标 (core/mobile/experimental_dialfirst.go).
     static let dialFirst = "dial-first"
+    /// 提前安装隧道设置 (core/mobile/experimental_earlysettings.go).
+    static let earlySettings = "early-settings"
+    /// 唤醒后立即重连 (core/mobile/experimental_wakeredial.go).
+    static let wakeRedial = "wake-redial"
 
     /// Whether `on`, the ids `ExperimentalSet` returned, names `id`.
     static func isOn(_ id: String, in on: String) -> Bool {
