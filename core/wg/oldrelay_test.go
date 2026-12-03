@@ -20,7 +20,9 @@ import (
 
 // The compatibility matrix of ROADMAP16 decision 10 for 握手合并 (DESIGN15 I2b, DESIGN19 REL-1a): the new client,
 // coalescing on first contact, against relays built from the commits before negotiation existed. caa0d38 is the
-// matrix's base; c18e88d is where relays began reading capsules sent in the request flight (the early probe). Each
+// matrix's base; c18e88d is where relays began reading capsules sent in the request flight (the early probe); the
+// released v0.2.0 (c98f880) and v0.1.1 (e6f2f1d) come before both, so they are the relays deployed before
+// request-flight capsules existed (v0.1.1 has no TCP carrier: HTTP/3 only). Each
 // relay is built from its own vendored sources in a temporary worktree and run as a process, with a userspace
 // WireGuard server upstream and a delay proxy in front. On each carrier the test asserts the session and the
 // handshake work exactly as with the switch off, and that coalescing adds no round trip (it should save one).
@@ -32,12 +34,22 @@ func TestOldRelayMatrix(t *testing.T) {
 	saved := coalesceFirstContact
 	coalesceFirstContact = true
 	t.Cleanup(func() { coalesceFirstContact = saved; EnableCoalescing(false) })
-	for _, commit := range []string{"caa0d38", "c18e88d"} {
-		bin := buildOldRelay(t, commit)
-		for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
+	both, h3 := []Carrier{CarrierHTTPS3, CarrierTCP}, []Carrier{CarrierHTTPS3}
+	for _, relay := range []struct {
+		name, commit string // commit in full, so a shallow clone can fetch it
+		carriers     []Carrier
+	}{
+		{"caa0d38", "caa0d38", both},
+		{"c18e88d", "c18e88d", both},
+		{"v0.2.0", "c98f880419b872ca3c770e6e4e9ac8bde7fec311", both},
+		{"v0.1.1", "e6f2f1dfdba47e5bf88b9cfd213e4181e34c5db0", h3},
+	} {
+		commit := relay.name
+		bin := buildOldRelay(t, relay.commit)
+		for _, carrier := range relay.carriers {
 			t.Run(commit+"/"+carrier.String(), func(t *testing.T) {
 				const oneWay = 50 * time.Millisecond
-				env, endpoint := startOldRelay(t, bin)
+				env, endpoint := startOldRelay(t, bin, len(relay.carriers) > 1)
 				proxy := startDelayProxy(t, endpoint, oneWay)
 				cfg := env.cfg
 				cfg.Endpoint, cfg.Carriers = proxy.addr, []Carrier{carrier}
@@ -88,6 +100,12 @@ func buildOldRelay(t *testing.T, commit string) string {
 		t.Skip("needs the git repository:", err)
 	}
 	root := strings.TrimSpace(string(top))
+	if exec.Command("git", "-C", root, "cat-file", "-e", commit+"^{commit}").Run() != nil {
+		// A shallow clone: fetch the commit itself (by full sha).
+		if out, err := exec.Command("git", "-C", root, "fetch", "--no-tags", "--depth=1", "origin", commit).CombinedOutput(); err != nil {
+			t.Fatalf("fetch %s: %v\n%s", commit, err, out)
+		}
+	}
 	dir := filepath.Join(t.TempDir(), "relay-"+commit)
 	if out, err := exec.Command("git", "-C", root, "worktree", "add", "--detach", dir, commit).CombinedOutput(); err != nil {
 		t.Fatalf("worktree for %s: %v\n%s", commit, err, out)
@@ -103,10 +121,10 @@ func buildOldRelay(t *testing.T, commit string) string {
 	return bin
 }
 
-// startOldRelay runs bin as an HTTPS relay (HTTP/3 and the TCP carrier) on a free loopback port, upstream to a
+// startOldRelay runs bin as an HTTPS relay (HTTP/3, and the TCP carrier when tcp) on a free loopback port, upstream to a
 // fresh userspace WireGuard server, and returns the env (the client's configuration and the server) and the relay's
 // address.
-func startOldRelay(t *testing.T, bin string) (*itestEnv, string) {
+func startOldRelay(t *testing.T, bin string, tcp bool) (*itestEnv, string) {
 	t.Helper()
 	clientKey, serverKey := newWireGuardKey(t), newWireGuardKey(t)
 	psk := randomSharedKey(t)
@@ -133,8 +151,12 @@ func startOldRelay(t *testing.T, bin string) (*itestEnv, string) {
 	udp.Close()
 	listener.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, bin, "-listen", addr, "-upstream", env.server.addr.String(), "-https3",
-		"-tls-cert", cert, "-tls-key", key, "-key-file", keys, "-tcp-carrier", "-max-peers-per-ip", "64")
+	args := []string{"-listen", addr, "-upstream", env.server.addr.String(), "-https3",
+		"-tls-cert", cert, "-tls-key", key, "-key-file", keys, "-max-peers-per-ip", "64"}
+	if tcp {
+		args = append(args, "-tcp-carrier")
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var logs strings.Builder
 	cmd.Stdout, cmd.Stderr = &logs, &logs
 	if err := cmd.Start(); err != nil {
