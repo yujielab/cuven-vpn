@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -69,8 +70,8 @@ func site(t *testing.T) string {
 	return dir
 }
 
-// startRelay runs Cuven's HTTPS relay with a static decoy.
-func startRelay(t *testing.T, cert tls.Certificate, dir string) Target {
+// startRelay runs Cuven's HTTPS relay with a static decoy, with or without its server persona (DESIGN14 P4b).
+func startRelay(t *testing.T, cert tls.Certificate, dir string, persona bool) Target {
 	udp, tcp := listenPair(t)
 	upstream, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -85,7 +86,7 @@ func startRelay(t *testing.T, cert tls.Certificate, dir string) Target {
 	go func() {
 		done <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, cfg, cfg, cuventransport.RelayConfig{
 			Key: key, Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort(), MaxPeersPerIP: 4,
-		}, cuventransport.HTTPS3Options{DecoyDir: dir})
+		}, cuventransport.HTTPS3Options{DecoyDir: dir, NoServerPersona: !persona})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -120,9 +121,28 @@ func startReference(t *testing.T, cert tls.Certificate, dir string) Target {
 // TestRelayProbeParity (DESIGN14 P0/P4): a prober without the relay key sees Cuven's relay answer every probe as a
 // plain Go file server with the same certificate and files does, except for the differences listed in
 // knownDifferences, each with its reason. A new difference fails the test.
+//
+// It runs twice. With the server persona off (-server-persona=false) the relay's stack is Go's own, and only
+// knownDifferences may differ. With the persona on (the default), the relay answers as the persona's reference web
+// server (a Caddy build captured in cuventransport/testdata/persona/reference.json, checked field by field by
+// cuventransport's TestServerPersona), so personaDifferences may differ too, and only where the reference itself
+// differs from net/http.FileServer.
 func TestRelayProbeParity(t *testing.T) {
+	for _, persona := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stock", true: "persona"}[persona], func(t *testing.T) {
+			known := knownDifferences
+			if persona {
+				known = maps.Clone(knownDifferences)
+				maps.Copy(known, personaDifferences)
+			}
+			relayProbeParity(t, persona, known)
+		})
+	}
+}
+
+func relayProbeParity(t *testing.T, persona bool, knownDifferences map[string]string) {
 	cert, dir := testCertificate(t), site(t)
-	relay, reference := startRelay(t, cert, dir), startReference(t, cert, dir)
+	relay, reference := startRelay(t, cert, dir, persona), startReference(t, cert, dir)
 	suite := Suite()
 	a := Run(t.Context(), relay, suite)
 	b := Run(t.Context(), reference, suite)
@@ -186,3 +206,31 @@ func TestSuiteIsDeterministicAndDiscriminates(t *testing.T) {
 		t.Fatalf("another certificate not told apart: %v", d)
 	}
 }
+
+// personaDifferences are the differences of the relay with its server persona (DESIGN14 P4b, the default) from
+// net/http.FileServer that the persona's reference itself shows (cuventransport/testdata/persona/reference.json, a
+// Caddy build on the relay's Go stack). Each is the relay matching the reference, not a Cuven-specific trait; with
+// the persona off they do not apply (TestRelayProbeParity/stock).
+var personaDifferences = func() map[string]string {
+	d := map[string]string{
+		// The reference refuses TLS 1.2 CBC suites (AEAD only): handshake failure (reference.json tls/tls12-cbc).
+		"tls.tls12-cbc": "persona: TLS 1.2 with the reference's AEAD-only suites; the reference refuses CBC too",
+	}
+	for _, proto := range []string{"http1", "h2", "h3"} {
+		// The reference answers a missing path with an empty 404 (content-length 0, no content type, no nosniff);
+		// net/http's 404 is 19 bytes of text/plain (reference.json h1, h2 and quic/h3 GET /missing).
+		for _, probe := range []string{"get-missing", "masque-path"} {
+			for _, field := range []string{"body", "length", "headers", "header.Content-Length", "header.Content-Type",
+				"header.X-Content-Type-Options"} {
+				d[proto+"."+probe+" "+field] = "persona: the reference's empty 404"
+			}
+		}
+		// The reference's file answers carry ETag and Vary: Accept-Encoding (reference.json GET /).
+		for _, probe := range []string{"get-root", "head-root"} {
+			for _, field := range []string{"headers", "header.Vary"} {
+				d[proto+"."+probe+" "+field] = "persona: the reference's ETag and Vary on files"
+			}
+		}
+	}
+	return d
+}()
