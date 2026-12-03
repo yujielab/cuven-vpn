@@ -673,10 +673,21 @@ COMPLETE = re.compile(r'protectionKey\s*:\s*(?:FileProtectionType)?\s*\.\s*compl
 
 
 # Writes whose data protection the gate cannot see in the call: a new file from a handle or a stream, or an item
-# copied, moved or linked (it keeps its source's class). None is used today; one that is needed is reviewed and
-# then excluded here on purpose.
+# copied, moved or linked (it keeps its source's class), through FileManager or the POSIX calls (rename, link,
+# symlink and their *at/_np forms, called by their bare or module-qualified name with an unlabelled first argument,
+# so a Swift method such as link(encrypted:) is not one). One that is needed is reviewed and then excluded in
+# REVIEWED_WRITES on purpose.
 UNCHECKED_WRITE = re.compile(r'\bFileHandle\s*\(\s*for(?:Writing|Updating)|\bOutputStream\s*\('
-                             r'|\.\s*(?:copyItem|moveItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink)\s*\(')
+                             r'|\.\s*(?:copyItem|moveItem|replaceItem|replaceItemAt|linkItem|createSymbolicLink)\s*\('
+                             r'|(?<![\w.])(?<!func )(?:(?:Darwin|Glibc|Foundation)\s*\.\s*)?'
+                             r'(?:rename|renameat|renamex_np|renameatx_np|link|linkat|symlink|symlinkat)\s*\((?!\s*\w+\s*:)')
+
+# Reviewed exceptions to UNCHECKED_WRITE: (file, call) -> why the moved or linked file is protected anyway.
+REVIEWED_WRITES = {
+    ('ios/App/Experimental/ComparisonFileStore.swift', 'rename'):
+        'Comparison.json is written to a declared .tmp with .completeFileProtection and backup exclusion first; '
+        'rename(2) keeps both attributes with the file (reviewed 2026-12-03, app 0133fd9)',
+}
 
 
 def check_source_protection(files):
@@ -690,7 +701,9 @@ def check_source_protection(files):
             if not COMPLETE.search(balanced(f.code, m.end() - 1)):
                 found.append('%s %s without complete protection' % (f.where(m.start()), m.group(1)))
         for m in UNCHECKED_WRITE.finditer(f.code):
-            what = re.sub(r'\s+', '', m.group(0)).lstrip('.').rstrip('(')
+            what = re.sub(r'\s+', '', m.group(0)).lstrip('.').rstrip('(').split('.')[-1]
+            if (f.rel, what) in REVIEWED_WRITES:
+                continue
             found.append('%s %s writes a file whose protection the gate cannot check' % (f.where(m.start()), what))
     if found:
         fail('src-protection', '; '.join(found))
