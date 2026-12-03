@@ -167,8 +167,12 @@ func TestStageBClientRandom(t *testing.T) {
 	cfg.ClientSessionCache = cuventls.NewLRUClientSessionCache(4)
 	var seen [][]byte
 	cfg.ClientRandom = func(transcript []byte) ([]byte, error) {
-		seen = append(seen, transcript)
-		return tokenOf(transcript), nil
+		prime, err := helloPrime(transcript)
+		if err != nil {
+			return nil, err
+		}
+		seen = append(seen, prime)
+		return tokenOf(prime), nil
 	}
 	for i, wantResume := range []bool{false, true} {
 		conn, err := net.Dial("tcp4", inner.Addr().String())

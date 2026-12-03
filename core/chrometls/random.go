@@ -10,10 +10,11 @@ import (
 )
 
 // ClientRandomFunc returns the 32-byte client_random of a ClientHello
-// (DESIGN14 P3's Mirage token, built by X4). It is given the ClientHello
-// handshake message with its random zeroed and truncated before the PSK
-// binders (the whole message without a PSK), so a token can bind every other
-// byte of the hello, key shares included. After a HelloRetryRequest the
+// (DESIGN14 P3's Mirage token, built by X4). It is given the whole ClientHello
+// handshake message as built, with its random zeroed; the PSK binders in it
+// (if any) are recomputed afterwards, so the token must bind everything but
+// the random and the binders (hello′: mirage.Digest takes this message as it
+// is). The key shares are bound too. After a HelloRetryRequest the
 // second ClientHello keeps the random but not the rest, so a token verifies
 // against the first ClientHello only.
 type ClientRandomFunc func(transcript []byte) ([]byte, error)
@@ -35,7 +36,9 @@ func applyClientRandom(c *utls.UConn, hook ClientRandomFunc) error {
 	}
 	transcript := bytes.Clone(prefix)
 	clear(transcript[6:38])
-	random, err := hook(bytes.Clone(transcript))
+	whole := bytes.Clone(raw)
+	clear(whole[6:38])
+	random, err := hook(whole)
 	if err != nil || len(random) != 32 {
 		return errClientRandom
 	}

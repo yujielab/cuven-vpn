@@ -41,7 +41,8 @@ type QUICOptions struct {
 	// StageBCache is its session cache (nil: no resumption).
 	StageB      bool
 	StageBCache cuventls.ClientSessionCache
-	// ClientRandom chooses client_random (the Mirage token); stage B only:
+	// ClientRandom chooses client_random (the Mirage token, see
+	// ClientRandomFunc); stage B only:
 	// with uTLS a set ClientRandom refuses the handshake.
 	ClientRandom func(transcript []byte) ([]byte, error)
 	// PinError is the error a pin mismatch fails the handshake with (wrapped

@@ -7,13 +7,10 @@ import "errors"
 // hello.
 func applyClientRandom(hello *clientHelloMsg, session *SessionState, binderKey []byte, hook func([]byte) ([]byte, error)) error {
 	hello.random = make([]byte, 32)
-	var transcript []byte
-	var err error
-	if len(hello.pskIdentities) > 0 {
-		transcript, err = hello.marshalWithoutBinders()
-	} else {
-		transcript, err = hello.marshal()
-	}
+	// The whole message as built, random zeroed; its PSK binders (if any) are
+	// stale and recomputed below, so the hook must ignore everything from the
+	// binders on (mirage.Digest does).
+	transcript, err := hello.marshal()
 	if err != nil {
 		return err
 	}

@@ -95,8 +95,12 @@ func TestClientRandomHook(t *testing.T) {
 	cache := utls.NewLRUClientSessionCache(4)
 	var seen [][]byte
 	hook := func(transcript []byte) ([]byte, error) {
-		seen = append(seen, transcript)
-		return tokenOf(transcript), nil
+		prime, err := helloPrime(transcript)
+		if err != nil {
+			return nil, err
+		}
+		seen = append(seen, prime)
+		return tokenOf(prime), nil
 	}
 	for i, wantResume := range []bool{false, true} {
 		conn, err := net.Dial("tcp4", inner.Addr().String())
@@ -159,4 +163,17 @@ func FuzzTruncateBeforeBinders(f *testing.F) {
 			t.Fatal("not a prefix")
 		}
 	})
+}
+
+// helloPrime is what mirage.Digest hashes (X4): the hook's input must be a
+// whole ClientHello handshake message with a zero random; hello′ is it cut
+// before the PSK binders.
+func helloPrime(m []byte) ([]byte, error) {
+	if len(m) < 38 || int(m[1])<<16|int(m[2])<<8|int(m[3]) != len(m)-4 {
+		return nil, errors.New("the hook was not given a whole ClientHello")
+	}
+	if !bytes.Equal(m[6:38], make([]byte, 32)) {
+		return nil, errors.New("the hook's ClientHello has a random")
+	}
+	return truncateBeforeBinders(m)
 }
