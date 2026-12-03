@@ -93,3 +93,37 @@ func FuzzVerifyHTTPS3EarlyAuthorization(f *testing.F) {
 		}
 	})
 }
+
+func TestHTTPS3EarlyCodec(t *testing.T) {
+	key := earlyTestKey()
+	a, err := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := a.Seal(ClientToServer, Probe, make([]byte, TokenSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, _ := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	if kind, _, err := same.Open(ClientToServer, sealed); err != nil || kind != Probe {
+		t.Fatalf("the same nonce and stream: %v", err)
+	}
+	for name, other := range map[string]func() (*Codec, error){
+		"nonce":  func() (*Codec, error) { return NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{2}, 0) },
+		"stream": func() (*Codec, error) { return NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 4) },
+		"key": func() (*Codec, error) {
+			return NewHTTPS3EarlyCodec(bytes.Repeat([]byte{8}, KeySize), [EarlyNonceSize]byte{1}, 0)
+		},
+	} {
+		c, err := other()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.Open(ClientToServer, sealed); err == nil {
+			t.Fatalf("another %s opened the envelope", name)
+		}
+	}
+	if _, err := NewHTTPS3EarlyCodec(make([]byte, KeySize), [EarlyNonceSize]byte{1}, 0); err == nil {
+		t.Fatal("a zero key")
+	}
+}

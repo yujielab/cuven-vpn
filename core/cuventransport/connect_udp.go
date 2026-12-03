@@ -114,6 +114,24 @@ func VerifyHTTPS3EarlyAuthorization(key []byte, value, clientHeader string) ([Ea
 	return nonce, nil
 }
 
+// NewHTTPS3EarlyCodec is NewHTTPS3CodecSession for a CONNECT-UDP request sent as 0-RTT data with
+// HTTPS3EarlyAuthorization: its key comes from the relay key, the request's single-use nonce and the stream, not
+// from a TLS exporter (none exists before the handshake), so envelopes, the probe first, can travel in the same
+// flight. The relay derives it only after accepting the nonce once, so a replayed flight gets nothing new.
+func NewHTTPS3EarlyCodec(key []byte, nonce [EarlyNonceSize]byte, streamID quic.StreamID) (*Codec, error) {
+	if err := validateKey(key); err != nil {
+		return nil, err
+	}
+	salt := make([]byte, 0, EarlyNonceSize+8)
+	salt = binary.BigEndian.AppendUint64(append(salt, nonce[:]...), uint64(streamID))
+	derived, err := hkdf.Key(sha256.New, key, salt, "cuven/wireguard-envelope/https3-early", KeySize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(derived)
+	return NewCodecVersion(derived, Version3)
+}
+
 func earlyTag(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) ([]byte, error) {
 	if err := validateKey(key); err != nil {
 		return nil, err
