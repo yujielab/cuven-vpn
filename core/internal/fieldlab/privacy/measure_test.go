@@ -17,7 +17,8 @@ import (
 
 // TestMeasure runs every configuration at its default and its most verbose log level and writes the measured rows
 // to FIELDLAB_OUT/privacy-linux.json. Linux, root, FIELDLAB_BIN, tcpdump. FIELDLAB_ONLY limits the protocols and
-// FIELDLAB_IDLE sets the idle window in seconds (default 40).
+// FIELDLAB_IDLE sets the idle window in seconds (default 60: WireGuard's 25 s persistent keepalive restarts on every
+// packet, the server's passive keepalive 10 s after data included).
 func TestMeasure(t *testing.T) {
 	bin, out := os.Getenv("FIELDLAB_BIN"), os.Getenv("FIELDLAB_OUT")
 	if bin == "" || out == "" || os.Geteuid() != 0 {
@@ -28,7 +29,7 @@ func TestMeasure(t *testing.T) {
 			t.Skip(tool + " is not installed")
 		}
 	}
-	idle := 40 * time.Second
+	idle := 60 * time.Second
 	if s := os.Getenv("FIELDLAB_IDLE"); s != "" {
 		v, _ := strconv.Atoi(s)
 		idle = time.Duration(v) * time.Second

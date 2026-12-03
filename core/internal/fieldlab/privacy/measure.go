@@ -34,8 +34,8 @@ type Measured struct {
 	StableSame   int   `json:"stableSame"`
 	StablePrefix int   `json:"stablePrefix"`
 	FirstSize    []int `json:"firstSize,omitempty"`
-	// IdleSeconds is how long the tunnel stayed idle; IdlePackets the client-to-server packets sent meanwhile and
-	// KeepaliveMedianMs their median spacing (0: none).
+	// IdleSeconds is how long the tunnel stayed idle; IdlePackets the packets either way meanwhile and
+	// KeepaliveMedianMs their median spacing (0: fewer than two).
 	IdleSeconds       int      `json:"idleSeconds"`
 	IdlePackets       int      `json:"idlePackets"`
 	KeepaliveMedianMs int64    `json:"keepaliveMedianMs"`
@@ -107,15 +107,24 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 		if body, err := n.Fetch(setup.Access, fmt.Sprintf("%s-%d", marker, i)); err != nil {
 			return nil, fmt.Errorf("fetch %d: %v: %s", i, err, body)
 		}
+		// The fetch must have crossed the tunnel (see configs.Net.Via).
+		want := lab.ServerIP
+		if setup.Access.SOCKS == "" {
+			want = lab.TunnelClientIP
+		}
+		if via, err := n.Via(setup.Access); err != nil || via != want {
+			return nil, fmt.Errorf("the request came from %q, not through the tunnel (%s): %v", via, want, err)
+		}
 		if label == "client" {
 			n.Stop(label)
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
-	idleFrom := time.Now()
+	idleFrom := time.Now().Add(time.Second) // after the last fetch's tail
 	if o.Idle > 0 {
 		time.Sleep(o.Idle)
 	}
+	idleTo := time.Now()
 	m.IdleSeconds = int(o.Idle / time.Second)
 	n.Stop("client2")
 	n.Stop("server")
@@ -157,20 +166,10 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	if len(flows) >= 2 && len(flows[0]) > 0 && len(flows[len(flows)-1]) > 0 {
 		m.StableSame, m.StablePrefix = StableBytes(flows[0][0], flows[len(flows)-1][0])
 	}
-	// The idle window, relative to the capture's start: the capture began about 300 ms before the stamp, so take the
-	// last idle-window's worth of packets.
-	if o.Idle > 0 && len(packets) > 0 {
-		end := packets[len(packets)-1].At
-		_ = idleFrom
-		from := end - o.Idle + 2*time.Second
-		var idle int
-		for _, pk := range packets {
-			if pk.Dst == server && pk.At >= from {
-				idle++
-			}
-		}
-		m.IdlePackets = idle
-		m.KeepaliveMedianMs = Median(Intervals(packets, server, from)).Milliseconds()
+	if o.Idle > 0 {
+		count, gaps := Idle(packets, server, idleFrom, idleTo)
+		m.IdlePackets = count
+		m.KeepaliveMedianMs = Median(gaps).Milliseconds()
 	}
 	return m, nil
 }
@@ -187,7 +186,7 @@ func randomHex(k int) string {
 // directory, kernel and device trees, and caches the lab itself writes (Go, apt, the session's own directories).
 func filesNewer(stamp, renderDir, runDir string) ([]string, error) {
 	prune := []string{"/proc", "/sys", "/dev", "/root/.cache", "/root/go", "/home/user", "/var/lib/apt", "/var/cache",
-		"/var/lib/dpkg", "/tmp/claude-0", "/tmp/claude-code*", renderDir}
+		"/var/lib/dpkg", "/tmp/claude-0", "/tmp/claude-code*", "/root/.claude", renderDir}
 	args := []string{"/", "-xdev", "("}
 	for i, p := range prune {
 		if i > 0 {

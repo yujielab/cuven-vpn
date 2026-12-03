@@ -18,7 +18,8 @@ import (
 // Packet is one captured IPv4 TCP or UDP packet with its transport payload. Captures stay on the lab machine; only
 // the derived figures are written out.
 type Packet struct {
-	At       time.Duration
+	At       time.Duration // since the capture's first packet
+	Time     time.Time     // absolute
 	Src, Dst netip.AddrPort
 	UDP      bool
 	SYN      bool
@@ -81,7 +82,7 @@ func ReadPcap(path string) ([]Packet, error) {
 			continue
 		}
 		if pk, ok := parseIPv4(ip); ok {
-			pk.At = at.Sub(first)
+			pk.At, pk.Time = at.Sub(first), at
 			out = append(out, pk)
 		}
 	}
@@ -287,21 +288,23 @@ func StableBytes(a, b []byte) (same, prefix int) {
 	return same, prefix
 }
 
-// Intervals returns the gaps between client-to-server packets after from (idle keepalives), sorted.
-func Intervals(packets []Packet, server netip.AddrPort, from time.Duration) []time.Duration {
-	var last time.Duration = -1
-	var out []time.Duration
+// Idle returns the packets between client and server, either way, in [from, to) (an idle tunnel's keepalives) and
+// the gaps between them, sorted.
+func Idle(packets []Packet, server netip.AddrPort, from, to time.Time) (count int, gaps []time.Duration) {
+	var last time.Time
 	for _, p := range packets {
-		if p.Dst != server || p.At < from {
+		if (p.Dst != server && p.Src != server) || p.Time.Before(from) || !p.Time.Before(to) {
 			continue
 		}
-		if last >= 0 {
-			out = append(out, p.At-last)
+		count++
+		if !last.IsZero() {
+			gaps = append(gaps, p.Time.Sub(last))
 		}
-		last = p.At
+		last = p.Time
 	}
+	out := gaps
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
+	return count, out
 }
 
 // Median returns the median of sorted durations, or 0.
