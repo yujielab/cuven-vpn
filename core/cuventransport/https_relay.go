@@ -54,6 +54,7 @@ type httpsRelay struct {
 	decoy        http.Handler
 	releaseDecoy func()
 	mirage       *mirageRouter // nil with Mirage off
+	tokens       *tokenCache   // the relay's one Mirage token cache (PROBE-A); nil with Mirage and Twin off
 }
 
 func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) (*httpsRelay, error) {
@@ -92,13 +93,19 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		return nil, err
 	}
 	var router *mirageRouter
+	var tokens *tokenCache
+	if opts.Mirage != MirageOff || opts.Twin != nil {
+		// One token cache for the relay: a hello captured on one address and replayed on the other is a replay.
+		tokens = newTokenCache()
+	}
 	if opts.Mirage != MirageOff {
-		router = newMirageRouter(opts.Mirage, cfg.KeyRing)
+		router = newMirageRouter(opts.Mirage, cfg.KeyRing, tokens)
 		router.report = opts.MirageReport
 		router.counters = opts.Counters
 	}
 	r := &httpsRelay{
 		mirage: router,
+		tokens: tokens,
 		udp:    udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
 		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
 		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),

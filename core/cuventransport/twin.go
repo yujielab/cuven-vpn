@@ -256,7 +256,7 @@ func (t *TwinOptions) acmeChallenge(hello []byte) bool {
 // serveTwin serves the twin address until ctx ends.
 func (r *httpsRelay) serveTwin(ctx context.Context) error {
 	twin := r.opts.Twin
-	router := newMirageRouter(MirageStrict, r.cfg.KeyRing)
+	router := newMirageRouter(MirageStrict, r.cfg.KeyRing, r.tokens)
 	router.counters = r.opts.Counters
 	var carrier *relayHub
 	if !r.opts.DisableTCPCarrier {

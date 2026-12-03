@@ -591,7 +591,8 @@ func run(ctx context.Context, opts relayOptions) error {
 // (DESIGN14 P4a). It is only a log line: nothing on the wire changes, and the
 // Cuven-Relay header stays frozen (TestRelayHeaderFrozen in cuventransport).
 const noDecoyWarning = "warning: no decoy site is configured (-decoy-url or -decoy-dir): every request that is not an " +
-	"authorized Cuven carrier gets an empty 404 from a server that announces HTTP/3, which an active prober can tell " +
+	"authorized Cuven carrier gets the stock Go server's 404 (http.NotFound) from a server that announces HTTP/3 and " +
+	"has no site, which an active prober can tell " +
 	"apart from an ordinary website; proxy a site you control with -decoy-url or serve one with -decoy-dir"
 
 // decoyWarning returns noDecoyWarning for an HTTPS relay with neither

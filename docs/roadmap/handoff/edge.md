@@ -144,3 +144,11 @@ the relay started, one `name value` line each, in memory only, with no addresses
 
 The procedure measures availability for the operator's own devices; it does not measure resistance to blocking,
 which PROBE-6's lab cells do.
+
+## DESIGN19 PROBE-A — one-shot Mirage tokens (relay only)
+
+No UI and no flag: with Mirage (`-mirage compat|strict`) or Origin Twin on, a ClientHello whose client_random already
+passed verification, on either address of the relay, is routed as one without a token (the decoy-only server, or
+the origin on the twin address). Resources: one cache per relay, a 1.96 MiB ring allocated when Mirage or Twin is
+on and about 10 MiB of heap when full (65536 verified hellos in 6 minutes, about 180 a second); nothing written.
+The operator counter `mirage_replays` (PROBE-E) counts them.

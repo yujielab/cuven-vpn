@@ -49,8 +49,11 @@ type mirageRouter struct {
 	valid, invalid, replays atomic.Uint64
 }
 
-func newMirageRouter(mode MirageMode, ring *KeyRing) *mirageRouter {
-	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool), tokens: newTokenCache()}
+// newMirageRouter returns a router of mode over ring. tokens is the relay's one token cache (PROBE-A), shared by
+// every router of the relay (the TCP port and the twin address), so a token seen on one address is a replay on the
+// other.
+func newMirageRouter(mode MirageMode, ring *KeyRing, tokens *tokenCache) *mirageRouter {
+	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool), tokens: tokens}
 }
 
 // mirageSnapshot is a verifier with the key entries in the same order, so a verdict's index names the right entry

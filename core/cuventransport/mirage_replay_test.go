@@ -88,3 +88,55 @@ func TestMirageReplayGoesToTheOrigin(t *testing.T) {
 		t.Fatal("a replayed token reached the relay, not the origin")
 	}
 }
+
+// replayHello sends hello, a ClientHello handshake message, as one TLS record on a new connection to addr.
+func replayHello(t *testing.T, addr string, hello []byte) {
+	t.Helper()
+	conn, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.Write(append([]byte{22, 3, 1, byte(len(hello) >> 8), byte(len(hello))}, hello...))
+}
+
+// TestMirageReplayAcrossAddresses: one relay has one token cache, so a hello captured on one of its addresses is a
+// replay on the other (DESIGN19 PROBE-A's second-address replay), in both directions.
+func TestMirageReplayAcrossAddresses(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	var spliced atomic.Int32
+	origin := scriptedOrigin(t, cert, func(c net.Conn) { spliced.Add(1); io.Copy(io.Discard, c); c.Close() })
+	twin := twinOptions(t, cert, origin, cert.roots)
+	counters := &RelayCounters{}
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Twin: twin, Mirage: MirageStrict, Counters: counters})
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !done() {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s (counters %v, spliced %d)", what, counters.Snapshot(), spliced.Load())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Captured on the twin address, replayed on the main TCP port: a replay there (to the decoy-only server).
+	device := mirageDial(t, twin.Listener.Addr().String(), f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("device on the twin address: HTTP %d", status)
+	}
+	replayHello(t, f.tcp, device.HandshakeState.Hello.Raw)
+	wait("a twin hello replayed on the main port was not a replay", func() bool { return counters.MirageReplays.Load() == 1 })
+
+	// Captured on the main TCP port, replayed on the twin address: spliced to the origin.
+	device = mirageDial(t, f.tcp, f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("device on the main port: HTTP %d", status)
+	}
+	before := spliced.Load()
+	replayHello(t, twin.Listener.Addr().String(), device.HandshakeState.Hello.Raw)
+	wait("a main-port hello replayed on the twin address did not reach the origin", func() bool {
+		return spliced.Load() == before+1 && counters.MirageReplays.Load() == 2
+	})
+}
