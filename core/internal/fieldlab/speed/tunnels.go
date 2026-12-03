@@ -184,7 +184,7 @@ func random32() []byte {
 // startRole runs the test binary as role in ns with spec, and waits for its "ready" line.
 func startRole(b *Bridge, ns, role, spec string, wait time.Duration) (stop func(), err error) {
 	cmd := b.Command(ns, self())
-	cmd.Env = append(os.Environ(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
+	cmd.Env = append(CleanEnv(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
 	return startReady(cmd, wait)
 }
 
@@ -290,7 +290,7 @@ func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 		stopServer()
 		return Session{}, err
 	}
-	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopServer() }, RestartClient: client0.restart}, nil
+	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopServer() }, RestartClient: client0.restart, Via: InnerClient}, nil
 }
 
 // Solomon is the app's engine against cuven-wg-relay, which forwards to a WireGuard server (wireguard-go on a kernel
@@ -360,7 +360,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		return Session{}, err
 	}
 	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
-		RestartClient: client0.restart}, nil
+		RestartClient: client0.restart, Via: InnerClient}, nil
 }
 
 // startAfter starts cmd and returns once it has run for settle without exiting (for tools that print no "ready").

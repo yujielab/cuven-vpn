@@ -35,7 +35,22 @@ import (
 type Path struct {
 	Name     string
 	Up, Down emulate.Config
+	// MTU is the largest IP packet the path carries; 0 is 1500. The bridge drops a larger packet and counts it
+	// (no ICMP "packet too big" is sent: a path-MTU black hole, as on many real paths).
+	MTU int
 }
+
+func (p Path) mtu() int {
+	if p.MTU > 0 {
+		return p.MTU
+	}
+	return bridgeMTU
+}
+
+// Filter sees every packet before the emulated link, in either direction (up is client to server), and may drop
+// it, or drop it and answer the sender with a TCP reset (reset applies to TCP packets only; others are just
+// dropped). It runs on the bridge's reader goroutines and must not block. A nil Filter passes everything.
+type Filter func(pkt []byte, up bool, now time.Time) (drop, reset bool)
 
 // Addresses on the emulated wire. The client namespace holds ClientAddr, the server namespace ServerAddr.
 var (
@@ -56,6 +71,8 @@ type Bridge struct {
 	// health counts what the bridge itself did wrong: packets it dropped because its own queue was full, and how
 	// late it delivered packets against the link's schedule.
 	health health
+	// filter is the optional Filter (SetFilter).
+	filter atomic.Pointer[Filter]
 	// firstUp is the time of the first client-to-server packet after ArmFirstUp (0: not seen or not armed).
 	firstUp atomic.Int64
 	armedUp atomic.Bool
@@ -150,6 +167,22 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 				continue
 			}
 			now := time.Now()
+			b.health.size(up, n)
+			if n > b.Path.mtu() {
+				b.health.oversize.Add(1)
+				continue
+			}
+			if f := b.filter.Load(); f != nil {
+				if drop, reset := (*f)(buf[:n], up, now); drop {
+					b.health.filtered.Add(1)
+					if reset {
+						if rst := tcpReset(buf[:n]); rst != nil {
+							_, _ = in.Write(rst)
+						}
+					}
+					continue
+				}
+			}
 			if up {
 				b.noteFirstUp(now)
 			}
@@ -231,7 +264,9 @@ func packetOf(b []byte, up bool) (emulate.Packet, bool) {
 
 // Command returns cmd run inside ns.
 func (b *Bridge) Command(ns string, name string, args ...string) *exec.Cmd {
-	return exec.Command("ip", append([]string{"netns", "exec", ns, name}, args...)...)
+	cmd := exec.Command("ip", append([]string{"netns", "exec", ns, name}, args...)...)
+	cmd.Env = CleanEnv()
+	return cmd
 }
 
 // Close stops the bridge and removes its namespaces.
@@ -290,7 +325,20 @@ const (
 // health is the bridge's own error: overflow drops and a histogram of delivery lag.
 type health struct {
 	overflow atomic.Uint64
-	buckets  [lagBuckets]atomic.Uint64 // bucket i: lag in [i, i+1) steps
+	// oversize counts packets above the path MTU (dropped); filtered those a Filter dropped; maxUp and maxDown the
+	// largest packets seen.
+	oversize, filtered atomic.Uint64
+	maxUp, maxDown     atomic.Int64
+	buckets            [lagBuckets]atomic.Uint64 // bucket i: lag in [i, i+1) steps
+}
+
+func (h *health) size(up bool, n int) {
+	m := &h.maxDown
+	if up {
+		m = &h.maxUp
+	}
+	for v := m.Load(); int64(n) > v && !m.CompareAndSwap(v, int64(n)); v = m.Load() {
+	}
 }
 
 func (h *health) lag(d time.Duration) {
@@ -299,14 +347,22 @@ func (h *health) lag(d time.Duration) {
 
 // Health is a snapshot of the bridge's own error since the bridge started.
 type Health struct {
+	// Overflow counts packets the bridge dropped because its own queue was full (any voids a run).
 	Overflow uint64
-	Buckets  [lagBuckets]uint64
+	// Oversize counts packets above the path MTU, dropped; Filtered those the Filter dropped.
+	Oversize, Filtered uint64
+	// MaxUp and MaxDown are the largest packets seen since the bridge started (not differenced by Since).
+	MaxUp, MaxDown int
+	// Buckets is the delivery-lag histogram, lagStep wide each.
+	Buckets [lagBuckets]uint64
 }
 
 // Health returns the bridge's counters now.
 func (b *Bridge) Health() Health {
 	var h Health
 	h.Overflow = b.health.overflow.Load()
+	h.Oversize, h.Filtered = b.health.oversize.Load(), b.health.filtered.Load()
+	h.MaxUp, h.MaxDown = int(b.health.maxUp.Load()), int(b.health.maxDown.Load())
 	for i := range h.Buckets {
 		h.Buckets[i] = b.health.buckets[i].Load()
 	}
@@ -315,7 +371,8 @@ func (b *Bridge) Health() Health {
 
 // Since is the counters accumulated after before.
 func (h Health) Since(before Health) Health {
-	d := Health{Overflow: h.Overflow - before.Overflow}
+	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
+		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown}
 	for i := range d.Buckets {
 		d.Buckets[i] = h.Buckets[i] - before.Buckets[i]
 	}
@@ -378,4 +435,109 @@ func (b *Bridge) noteFirstUp(now time.Time) {
 	if b.armedUp.Load() && b.armedUp.CompareAndSwap(true, false) {
 		b.firstUp.Store(now.UnixNano())
 	}
+}
+
+// MaxLag is an upper bound on the largest delivery lag (the top of the highest occupied histogram bucket).
+func (h Health) MaxLag() time.Duration {
+	for i := len(h.Buckets) - 1; i >= 0; i-- {
+		if h.Buckets[i] > 0 {
+			return time.Duration(i+1) * lagStep
+		}
+	}
+	return 0
+}
+
+// SetFilter installs f (nil removes it). Set it before traffic flows for a clean first flight.
+func (b *Bridge) SetFilter(f Filter) {
+	if f == nil {
+		b.filter.Store(nil)
+		return
+	}
+	b.filter.Store(&f)
+}
+
+// tcpReset is the RST that answers pkt (RFC 9293 §3.10.7.1): to pkt's sender, from its destination; if pkt has
+// ACK, SEQ = its ACK and no ACK flag; otherwise SEQ 0 and ACK = its SEQ + its length (+1 for SYN and FIN). It
+// returns nil for anything but a TCP packet or for a RST.
+func tcpReset(pkt []byte) []byte {
+	var ipHdr, tcp []byte
+	v4 := len(pkt) >= 20 && pkt[0]>>4 == 4
+	switch {
+	case v4:
+		ihl := int(pkt[0]&0x0f) * 4
+		if pkt[9] != unix.IPPROTO_TCP || len(pkt) < ihl+20 {
+			return nil
+		}
+		ipHdr, tcp = pkt[:ihl], pkt[ihl:]
+	case len(pkt) >= 60 && pkt[0]>>4 == 6 && pkt[6] == unix.IPPROTO_TCP:
+		ipHdr, tcp = pkt[:40], pkt[40:]
+	default:
+		return nil
+	}
+	flags := tcp[13]
+	if flags&0x04 != 0 { // never answer a RST
+		return nil
+	}
+	dataOff := int(tcp[12]>>4) * 4
+	payload := max(0, len(tcp)-dataOff)
+	seq, ack := binary.BigEndian.Uint32(tcp[4:]), binary.BigEndian.Uint32(tcp[8:])
+	out := make([]byte, 0, len(ipHdr)+20)
+	r := make([]byte, 20)
+	copy(r[0:2], tcp[2:4]) // source port: pkt's destination
+	copy(r[2:4], tcp[0:2])
+	r[12] = 5 << 4
+	if flags&0x10 != 0 { // ACK
+		binary.BigEndian.PutUint32(r[4:], ack)
+		r[13] = 0x04
+	} else {
+		n := uint32(payload)
+		if flags&0x02 != 0 {
+			n++
+		}
+		if flags&0x01 != 0 {
+			n++
+		}
+		binary.BigEndian.PutUint32(r[8:], seq+n)
+		r[13] = 0x14 // RST, ACK
+	}
+	var pseudo []byte
+	if v4 {
+		h := make([]byte, 20)
+		h[0], h[8], h[9] = 0x45, 64, unix.IPPROTO_TCP
+		binary.BigEndian.PutUint16(h[2:], 40)
+		copy(h[12:16], ipHdr[16:20])
+		copy(h[16:20], ipHdr[12:16])
+		binary.BigEndian.PutUint16(h[10:], ^checksum(h, 0))
+		pseudo = append(append(append([]byte{}, h[12:20]...), 0, unix.IPPROTO_TCP), 0, 20)
+		out = append(out, h...)
+	} else {
+		h := make([]byte, 40)
+		h[0], h[6], h[7] = 0x60, unix.IPPROTO_TCP, 64
+		binary.BigEndian.PutUint16(h[4:], 20)
+		copy(h[8:24], ipHdr[24:40])
+		copy(h[24:40], ipHdr[8:24])
+		pseudo = append(append([]byte{}, h[8:40]...), 0, 0, 0, 20, 0, 0, 0, unix.IPPROTO_TCP)
+		out = append(out, h...)
+	}
+	binary.BigEndian.PutUint16(r[16:], ^checksum(r, sum(pseudo)))
+	return append(out, r...)
+}
+
+func sum(b []byte) uint32 {
+	var s uint32
+	for i := 0; i+1 < len(b); i += 2 {
+		s += uint32(binary.BigEndian.Uint16(b[i:]))
+	}
+	if len(b)%2 == 1 {
+		s += uint32(b[len(b)-1]) << 8
+	}
+	return s
+}
+
+func checksum(b []byte, initial uint32) uint16 {
+	s := initial + sum(b)
+	for s>>16 != 0 {
+		s = s&0xffff + s>>16
+	}
+	return uint16(s)
 }

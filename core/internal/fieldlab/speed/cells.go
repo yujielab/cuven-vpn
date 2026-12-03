@@ -116,6 +116,9 @@ func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bri
 		return fmt.Errorf("start %s: %w", p.Name(), err)
 	}
 	defer s.Stop()
+	if err := CheckVia(b, s); err != nil {
+		return err
+	}
 	return f(b, s)
 }
 

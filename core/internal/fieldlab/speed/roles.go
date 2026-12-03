@@ -189,6 +189,10 @@ func originConn(c net.Conn) {
 				}
 			}
 		}
+	case "WHO":
+		// The requester's address as the origin sees it: proves which way a row's traffic arrived.
+		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+		_, _ = io.WriteString(c, host+"\n")
 	case "PING":
 		for {
 			if _, err := r.ReadByte(); err != nil {
@@ -230,7 +234,9 @@ type Result struct {
 	Bytes   int64     `json:"bytes"`
 	Mbit    float64   `json:"mbit,omitempty"`
 	RTTs    []float64 `json:"rtts_ms,omitempty"`
-	Err     string    `json:"err,omitempty"`
+	// Who is the requester's address as the origin saw it (job "who").
+	Who string `json:"who,omitempty"`
+	Err string `json:"err,omitempty"`
 }
 
 func drive(spec string) error {
@@ -251,6 +257,8 @@ func drive(spec string) error {
 		r, err = bulk(ctx, job, job.Kind == "up", false)
 	case "rpm":
 		r, err = bulk(ctx, job, false, true)
+	case "who":
+		r, err = who(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}
@@ -316,6 +324,23 @@ func fetch(ctx context.Context, job Job, host, size int) error {
 		err = fmt.Errorf("host %d: %d of %d bytes", host, n, size)
 	}
 	return err
+}
+
+// who asks the origin which address the request came from.
+func who(ctx context.Context, job Job) (Result, error) {
+	c, err := dial(ctx, job, OriginBase)
+	if err != nil {
+		return Result{}, err
+	}
+	defer c.Close()
+	if _, err := io.WriteString(c, "WHO\n"); err != nil {
+		return Result{}, err
+	}
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Who: strings.TrimSpace(line)}, nil
 }
 
 // connectOnce is the time from asking for a connection to the first byte of the origin's answer.
