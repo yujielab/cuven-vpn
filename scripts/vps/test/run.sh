@@ -931,7 +931,9 @@ test_tuning_without_bbr() {
     expect_no_grep 'congestion|qdisc' "$file"
     [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "the module file stayed without BBR"
     expect_grep "this kernel has no BBR, so the relay's TCP port uses cubic\.$" "$env/err"
-    expect_no_grep '^warning' "$env/err"
+    # No tuning warning; the bare-IP fingerprint advice (FP-3) is the only one.
+    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名') == 0 ]] ||
+        fail "unexpected warning" "$(grep '^warning' "$env/err")"
 
     new_env tuning-container
     stock_kernel
@@ -1020,6 +1022,29 @@ test_quic_cc() {
     expect_status 2 install_cuven --tunnel-cc-allow all
     printf 'quic_cc=cubic\n' >>"$settings"
     expect_status 1 ctl list
+}
+
+# FP-3 (DESIGN19): the installer recommends a domain and a decoy and warns
+# plainly on a bare IP and on a domain without a decoy; the bare-IP install still
+# works as before.
+test_fingerprint_advice() {
+    new_env fp-advice
+    expect_status 0 install_cuven --help
+    expect_grep '^Recommended: a domain and a decoy' "$env/out"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '没有域名' "$env/err"
+    expect_grep 'no domain: clients send no server name \(SNI\)' "$env/err"
+    expect_grep 'Easier to identify: bare IP without a server name' "$env/err"
+    expect_grep 'Cuven Solomon is installed' "$env/err"
+    # A decoy alone does not hide the missing name.
+    expect_status 0 install_cuven --decoy-url https://127.0.0.1:8443
+    expect_grep 'no domain: clients send no server name' "$env/err"
+    new_env fp-advice-domain
+    expect_status 0 install_cuven --host 203.0.113.10 --domain relay.example.com --single-device
+    expect_no_grep 'no domain' "$env/err"
+    expect_grep 'no decoy: probes get the relay' "$env/err"
+    expect_status 0 install_cuven --decoy-url https://127.0.0.1:8443
+    expect_no_grep 'Easier to identify\|no decoy\|no domain' "$env/err"
 }
 
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
@@ -1720,7 +1745,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_quic_cc test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

@@ -380,6 +380,12 @@ Installs a Cuven Solomon server: kernel WireGuard (interface wg-cuven, UDP
 443, adds a first multi-device code and prints its QR code: every device that
 scans it with Cuven Solomon registers its own keys. Run it as root.
 
+Recommended: a domain and a decoy, --domain NAME with --decoy-dir PATH or
+--decoy-url URL. The relay then shows a name and a real certificate, and
+probes see an ordinary website. A bare IP (the default) still works fully, but
+it is easier to identify: clients send no server name and probes get the
+relay's built-in empty answer.
+
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
                     already resolve to this server; the QR code carries the
@@ -1631,6 +1637,7 @@ main() {
     detect_firewall
     check_port_free
 
+    fingerprint_advice
     install_relay_binary
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
     create_user
@@ -1673,7 +1680,30 @@ main() {
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
+    [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
+}
+
+# fingerprint_advice warns, in plain words, when the relay is easier to identify
+# than it needs to be (DESIGN19 FP-3): a bare IP (no server name, a pinned
+# self-signed certificate, the built-in probe answer) or a domain without a
+# decoy. It changes nothing: a bare IP stays fully supported. The summary
+# repeats a one-line FINGERPRINT_NOTE.
+fingerprint_advice() {
+    FINGERPRINT_NOTE=''
+    local decoy=0
+    if ((DECOY_DIR)) || [[ -n $DECOY_URL ]]; then
+        decoy=1
+    fi
+    if [[ -z $DOMAIN ]]; then
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。推荐使用 --domain 加 --decoy-dir 或 --decoy-url。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. Recommended: --domain with --decoy-dir or --decoy-url. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name. Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+    elif ((!decoy)); then
+        warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
+        warn "no decoy: probes get the relay's built-in empty answer. Recommended: --decoy-dir PATH or --decoy-url URL."
+        FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
+    fi
 }
 
 # Everything runs from main, so a partially downloaded script does nothing
