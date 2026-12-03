@@ -180,10 +180,12 @@ func (r *Recognizer) Sweep(nowMillis uint32) {
 	r.sweep()
 }
 
-// advance moves the recognizer's clock forward to t; an earlier t (a close reported after newer verdicts, as
-// FlowClosed reports a flow's last-packet time) leaves it. Differences are modulo 2^32 (the wrap at ~49 days).
+// advance moves the recognizer's clock forward to t. A t at most cadenceAge earlier (a close reported after newer
+// verdicts: FlowClosed reports a flow's last-packet time) leaves it; a t further from it either way is a jump (a
+// long sleep, or more than 2^31 ms, which modulo 2^32 reads as "earlier") and becomes the clock, so the clock can
+// never stall. Differences are modulo 2^32 (the wrap at ~49 days).
 func (r *Recognizer) advance(t uint32) {
-	if !r.clockSet || int32(t-r.clock) > 0 {
+	if d := int32(t - r.clock); !r.clockSet || d > 0 || d < -cadenceAge {
 		r.clock, r.clockSet = t, true
 	}
 }
@@ -194,20 +196,27 @@ func (r *Recognizer) advance(t uint32) {
 // out-of-order close) is never erased.
 func (r *Recognizer) sweep() {
 	now := r.clock
-	if r.swept && int32(now-r.lastSweep) < 1000 {
+	if d := int32(now - r.lastSweep); r.swept && d >= 0 && d < 1000 {
 		return
 	}
 	r.swept, r.lastSweep = true, now
 	for i := range r.cadence {
-		if e := &r.cadence[i]; e.count != 0 && int32(now-e.last) > cadenceAge {
+		if e := &r.cadence[i]; e.count != 0 && aged(now, e.last) {
 			*e = cadence{}
 		}
 	}
 	for i := range r.open {
-		if o := &r.open[i]; o.used && int32(now-o.at) > cadenceAge {
+		if o := &r.open[i]; o.used && aged(now, o.at) {
 			*o = openFlow{}
 		}
 	}
+}
+
+// aged reports whether an entry last touched at t is to be forgotten at now: more than cadenceAge before it, or more
+// than cadenceAge after it (only a jump of the clock leaves an entry so far "ahead").
+func aged(now, t uint32) bool {
+	d := int32(now - t)
+	return d > cadenceAge || d < -cadenceAge
 }
 
 // observeName records a flow to name closing at time at in the cadence table and returns how many flows to it the

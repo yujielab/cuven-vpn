@@ -283,3 +283,20 @@ func TestIdleSweep(t *testing.T) {
 		t.Fatal("an idle sweep kept aged entries")
 	}
 }
+
+// A jump of the clock by more than 2^31 ms (read as "earlier" modulo 2^32) does not stall it: the next event
+// becomes the clock and the sweep forgets what the jump left behind.
+func TestClockJump(t *testing.T) {
+	r := New(always{CatAds})
+	beacon(r, 1, 5, 1000)
+	jump := uint32(1000 + 1<<31 + 5000)
+	r.Sweep(jump)
+	if r.clock != jump || r.cadence[5%cadenceSlots] != (cadence{}) {
+		t.Fatalf("after a jump: clock %d, entry %+v", r.clock, r.cadence[5%cadenceSlots])
+	}
+	beacon(r, 2, 6, jump+1000)
+	r.Sweep(jump + 1000 + cadenceAge + 2000)
+	if r.cadence[6%cadenceSlots] != (cadence{}) {
+		t.Fatal("the sweep stalled after a jump")
+	}
+}
