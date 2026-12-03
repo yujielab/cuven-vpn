@@ -108,3 +108,76 @@ func (m *carrierManager) rotate(ctx context.Context) error {
 	m.install(next, swapUpgrade)
 	return nil
 }
+
+const (
+	// rotationPoll is how often a connection past its lifetime looks for an idle gap.
+	rotationPoll = time.Second
+	// rotationRetry is the wait after the arbiter refused a rotation or a connect failed.
+	rotationRetry = 30 * time.Second
+)
+
+// rotationState is the supervisor's rotation: on for a tunnel started while carrierRotation was set. Only the
+// supervisor goroutine uses it.
+type rotationState struct {
+	on bool
+	rotation
+	// carrier is the connection the deadline belongs to; a new current connection starts a new lifetime.
+	carrier *activeCarrier
+	timer   *time.Timer
+}
+
+func newRotationState() rotationState { return rotationState{on: carrierRotation.Load()} }
+
+func (r *rotationState) arm(d time.Duration) {
+	if r.timer == nil {
+		r.timer = time.NewTimer(d)
+		return
+	}
+	r.timer.Reset(d)
+}
+
+// scheduleRotation starts a lifetime for each new current connection (an install for any reason: a rotation, a
+// reconnect, an upgrade, a TCP A/B).
+func (m *carrierManager) scheduleRotation(s *supervisor, ac *activeCarrier) {
+	r := &s.rot
+	if !r.on || ac == nil || ac == r.carrier {
+		return
+	}
+	r.carrier = ac
+	now := time.Now()
+	r.schedule(now)
+	r.arm(r.deadline.Sub(now))
+}
+
+// rotationDue handles the rotation timer: once the lifetime is over and rotation.due holds, it asks the arbiter
+// (remedyRotate, causeRotation: the relay's takeover budget, never in a hop's minute), then rotates and records it.
+// While a TCP A/B runs or a change or remedy is within switchDwell it waits, as the throttle remedies do.
+func (m *carrierManager) rotationDue(ctx context.Context, s *supervisor) {
+	r := &s.rot
+	ac := m.current.Load()
+	if ac == nil || ac != r.carrier {
+		return // the loop schedules the new connection
+	}
+	now := time.Now()
+	if !r.due(now, m.lastActivity()) {
+		r.arm(max(rotationPoll, r.deadline.Sub(now)))
+		return
+	}
+	t := &s.throttle
+	if t.trial != nil || m.sinceChange(now) < m.health.switchDwell || now.Sub(t.remedyAt) < m.health.switchDwell ||
+		rotationBlocked(ac) != nil {
+		r.arm(rotationRetry)
+		return
+	}
+	network := m.currentHint().Key()
+	if !s.arbiter.admit(now, remedyRotate, causeRotation, network) {
+		r.arm(rotationRetry)
+		return
+	}
+	if err := m.rotate(ctx); err != nil {
+		r.arm(rotationRetry)
+		return
+	}
+	r.last = time.Now()
+	s.arbiter.record(r.last, remedyRotate, causeRotation, network)
+}
