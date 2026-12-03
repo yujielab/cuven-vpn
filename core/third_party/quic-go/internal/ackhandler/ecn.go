@@ -69,6 +69,10 @@ type ecnTracker struct {
 	// numAckedECNCE when testing started
 	testingStartECNCE int64
 
+	// Cuven: patch 15. notECT holds the packet numbers sent Not-ECT (bypass
+	// packets) once testing started: ecnMarking must not count them as ECT(0).
+	notECT map[protocol.PacketNumber]struct{}
+
 	numSentECT0, numSentECT1                  int64
 	numAckedECT0, numAckedECT1, numAckedECNCE int64
 
@@ -96,6 +100,12 @@ func (e *ecnTracker) SentPacket(now monotime.Time, pn protocol.PacketNumber, ecn
 	case protocol.ECNNon:
 		if !e.oldPathDrainTime.IsZero() && e.firstPNAfterDrain == protocol.InvalidPacketNumber && !now.Before(e.oldPathDrainTime) {
 			e.firstPNAfterDrain = pn
+		}
+		if e.firstTestingPacket != protocol.InvalidPacketNumber && e.state != ecnStateFailed { // Cuven: patch 15
+			if e.notECT == nil {
+				e.notECT = map[protocol.PacketNumber]struct{}{}
+			}
+			e.notECT[pn] = struct{}{}
 		}
 		return
 	case protocol.ECT0:
@@ -157,6 +167,10 @@ func (e *ecnTracker) Mode() protocol.ECN {
 }
 
 func (e *ecnTracker) LostPacket(pn protocol.PacketNumber) {
+	if _, ok := e.notECT[pn]; ok { // Cuven: patch 15, a bypass packet is no testing packet
+		delete(e.notECT, pn)
+		return
+	}
 	if e.state != ecnStateTesting && e.state != ecnStateUnknown {
 		return
 	}
@@ -216,6 +230,7 @@ func (e *ecnTracker) HandleNewlyAcked(packets []packetWithPacketNumber, ect0, ec
 		case protocol.ECT1:
 			ackedECT1++
 		}
+		delete(e.notECT, p.PacketNumber) // Cuven: patch 15
 	}
 
 	// If an ACK frame newly acknowledges a packet that the endpoint sent with either the ECT(0) or ECT(1)
@@ -353,11 +368,15 @@ func (e *ecnTracker) MigratedPath(oldPathDrainTime monotime.Time) {
 	e.firstTestingPacket = protocol.InvalidPacketNumber
 	e.lastTestingPacket = protocol.InvalidPacketNumber
 	e.firstCapablePacket = protocol.InvalidPacketNumber
+	e.notECT = nil // Cuven: patch 15
 	e.oldPathDrainTime = oldPathDrainTime
 	e.firstPNAfterDrain = protocol.InvalidPacketNumber
 }
 
 func (e *ecnTracker) ecnMarking(pn protocol.PacketNumber) protocol.ECN {
+	if _, ok := e.notECT[pn]; ok { // Cuven: patch 15, a bypass packet
+		return protocol.ECNNon
+	}
 	if pn < e.firstTestingPacket || e.firstTestingPacket == protocol.InvalidPacketNumber {
 		return protocol.ECNNon
 	}
@@ -374,6 +393,9 @@ func (e *ecnTracker) ecnMarking(pn protocol.PacketNumber) protocol.ECN {
 
 func (e *ecnTracker) isTestingPacket(pn protocol.PacketNumber) bool {
 	if e.firstTestingPacket == protocol.InvalidPacketNumber {
+		return false
+	}
+	if _, ok := e.notECT[pn]; ok { // Cuven: patch 15
 		return false
 	}
 	return pn >= e.firstTestingPacket && (pn <= e.lastTestingPacket || e.lastTestingPacket == protocol.InvalidPacketNumber)

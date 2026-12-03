@@ -573,6 +573,10 @@ func (p *packetPacker) appendPacket(
 	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
 }
 
+// minBypassAckRoom is the room an ACK needs beside a bypass datagram: a
+// one-range ACK with multi-byte varints.
+const minBypassAckRoom = 16
+
 // Cuven: AppendBypassPacket packs a 1-RTT packet of bypass datagrams only (patch 15): those at the head of the
 // datagram queue that fit, and an ACK if one is queued. Only the first datagram carries handler, so the breaker
 // counts lost packets. errNothingToPack when the queue does not start with a bypass datagram.
@@ -597,12 +601,36 @@ func (p *packetPacker) AppendBypassPacket(
 	connID := p.getDestConnID()
 	maxPayloadSize := maxPacketSize - wire.ShortHeaderLen(connID, pnLen) - protocol.ByteCount(sealer.Overhead())
 	var pl payload
-	if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true); ack != nil {
-		ack.Truncate(maxPayloadSize, v)
-		pl.ack = ack
-		pl.length += ack.Length(v)
+	// Size the head datagram before taking an ACK: an ACK taken from the
+	// tracker cannot be put back. It rides along, cut to the room the head
+	// leaves, only when that room holds a minimal ACK; otherwise it stays
+	// queued for an ACK-only packet.
+	head := p.datagramQueue.Peek()
+	head.DataLenPresent = true
+	headSize := head.Length(v)
+	if headSize > p.maxDatagramFrameSize {
+		return shortHeaderPacket{}, errNothingToPack // the normal path discards it
 	}
-	for {
+	if headSize > maxPayloadSize {
+		// Like the normal path: it may still fit without the length field,
+		// alone in the packet.
+		head.DataLenPresent = false
+		if head.Length(v) > maxPayloadSize {
+			head.DataLenPresent = true
+			return shortHeaderPacket{}, errNothingToPack
+		}
+		p.datagramQueue.Pop()
+		pl.frames = append(pl.frames, ackhandler.Frame{Frame: head, Handler: handler})
+		pl.numDatagramFrames++
+		pl.length += head.Length(v)
+	} else if maxPayloadSize-headSize >= minBypassAckRoom {
+		if ack := p.acks.GetAckFrame(protocol.Encryption1RTT, now, true); ack != nil {
+			ack.Truncate(maxPayloadSize-headSize, v)
+			pl.ack = ack
+			pl.length += ack.Length(v)
+		}
+	}
+	for pl.numDatagramFrames == 0 || pl.frames[len(pl.frames)-1].Frame.(*wire.DatagramFrame).DataLenPresent {
 		f := p.datagramQueue.Peek()
 		if f == nil || !f.Bypass {
 			break

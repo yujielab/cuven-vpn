@@ -1,10 +1,16 @@
 package quic
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/internal/handshake"
 	"github.com/quic-go/quic-go/internal/monotime"
+	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/udp"
+	"github.com/quic-go/quic-go/internal/utils"
+	"github.com/quic-go/quic-go/internal/wire"
 )
 
 // Cuven: patch 15's pacing is max(1.25 × delivery rate, 2 Mbit/s) and
@@ -85,5 +91,95 @@ func TestBypassBreaker(t *testing.T) {
 	}
 	if (&ccBypass{}).active(now) {
 		t.Fatal("a bypass that was never enabled is active")
+	}
+}
+
+type bypassSealer struct{}
+
+func (bypassSealer) Seal(dst, src []byte, _ protocol.PacketNumber, _ []byte) []byte {
+	return append(append(dst, src...), make([]byte, 16)...)
+}
+func (bypassSealer) EncryptHeader([]byte, *byte, []byte) {}
+func (bypassSealer) Overhead() int                       { return 16 }
+func (bypassSealer) KeyPhase() protocol.KeyPhaseBit      { return protocol.KeyPhaseZero }
+
+type bypassSealing struct{}
+
+func (bypassSealing) GetInitialSealer() (handshake.LongHeaderSealer, error) {
+	return nil, errors.New("no")
+}
+func (bypassSealing) GetHandshakeSealer() (handshake.LongHeaderSealer, error) {
+	return nil, errors.New("no")
+}
+func (bypassSealing) Get0RTTSealer() (handshake.LongHeaderSealer, error) {
+	return nil, errors.New("no")
+}
+func (bypassSealing) Get1RTTSealer() (handshake.ShortHeaderSealer, error) { return bypassSealer{}, nil }
+
+type bypassPNs struct{ next protocol.PacketNumber }
+
+func (p *bypassPNs) PeekPacketNumber(protocol.PacketNumberSpace) (protocol.PacketNumber, protocol.PacketNumberLen) {
+	return p.next, protocol.PacketNumberLen2
+}
+func (p *bypassPNs) PopPacketNumber(protocol.PacketNumberSpace) protocol.PacketNumber {
+	p.next++
+	return p.next - 1
+}
+
+// bypassAcks hands out one ACK with many ranges, once, like the real tracker
+// (taking it clears it).
+type bypassAcks struct{ ack *wire.AckFrame }
+
+func (a *bypassAcks) GetAckFrame(protocol.EncryptionLevel, monotime.Time, bool) *wire.AckFrame {
+	ack := a.ack
+	a.ack = nil
+	return ack
+}
+
+func bigAck() *wire.AckFrame {
+	ack := &wire.AckFrame{}
+	for i := 20; i > 0; i-- {
+		pn := protocol.PacketNumber(i * 1000)
+		ack.AckRanges = append(ack.AckRanges, wire.AckRange{Smallest: pn, Largest: pn + 10})
+	}
+	return ack
+}
+
+// Cuven: AppendBypassPacket never takes an ACK it then drops: when the head
+// datagram leaves no room for one, the ACK stays queued for an ACK-only
+// packet, and a datagram that fits only without its length field still goes.
+func TestAppendBypassPacketKeepsTheACK(t *testing.T) {
+	const maxSize = 1280
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	for _, tc := range []struct {
+		name    string
+		payload int
+		withAck bool
+	}{
+		{"small datagram: the ACK rides along", 200, true},
+		{"datagram near the maximum: the ACK stays queued", int(estimateMaxPayloadSize(maxSize)) - 3, false},
+	} {
+		dq := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
+		acks := &bypassAcks{ack: bigAck()}
+		p := newPacketPacker(protocol.ConnectionID{}, func() protocol.ConnectionID { return connID }, nil, &bypassPNs{},
+			nil, bypassSealing{}, nil, acks, dq, protocol.PerspectiveClient, nil)
+		p.SetMaxDatagramFrameSize(protocol.MaxByteCount)
+		if err := dq.Add(&wire.DatagramFrame{DataLenPresent: true, Data: make([]byte, tc.payload), Bypass: true}); err != nil {
+			t.Fatal(err)
+		}
+		buf := udp.GetPacketBuffer()
+		packet, err := p.AppendBypassPacket(buf, maxSize, nil, monotime.Now(), protocol.Version1)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if (packet.Ack != nil) != tc.withAck {
+			t.Fatalf("%s: ACK in the packet %v", tc.name, packet.Ack != nil)
+		}
+		if !tc.withAck && acks.ack == nil {
+			t.Fatalf("%s: the ACK was taken and dropped", tc.name)
+		}
+		if dq.Peek() != nil {
+			t.Fatalf("%s: the datagram was not sent", tc.name)
+		}
 	}
 }

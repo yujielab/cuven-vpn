@@ -2651,6 +2651,9 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 		if err := c.sendBypassPackets(now); err != nil { // Cuven: patch 15
 			return err
 		}
+		if c.sendQueue.WouldBlock() { // the bypass filled the send queue
+			return nil
+		}
 		// Allow sending of an ACK if we're pacing limit.
 		// This makes sure that a peer that is mostly receiving data (and thus has an inaccurate cwnd estimate)
 		// sends enough ACKs to allow its peer to utilize the bandwidth.
@@ -2662,6 +2665,9 @@ func (c *Conn) triggerSending(now monotime.Time) error {
 		c.blocked = blockModeCongestionLimited
 		if err := c.sendBypassPackets(now); err != nil { // Cuven: patch 15
 			return err
+		}
+		if c.sendQueue.WouldBlock() { // the bypass filled the send queue
+			return nil
 		}
 		return c.maybeSendAckOnlyPacket(now)
 	case ackhandler.SendPTOInitial, ackhandler.SendPTOHandshake, ackhandler.SendPTOAppData:
@@ -3419,7 +3425,7 @@ func (c *Conn) sendBypassPackets(now monotime.Time) error {
 		return nil
 	}
 	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.connStats.BytesAcked.Load())
-	for c.bypass.active(now) {
+	for c.bypass.active(now) && c.sentPacketHandler.CanSendBypass() {
 		size := c.maxPacketSize()
 		if ok, at := c.bypass.canSend(now, size); !ok {
 			if f := c.datagramQueue.Peek(); f != nil && f.Bypass {

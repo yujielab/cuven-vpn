@@ -1202,6 +1202,11 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 	return SendAny
 }
 
+// Cuven: patch 15, see SentPacketHandler.CanSendBypass.
+func (h *sentPacketHandler) CanSendBypass() bool {
+	return h.hist.Len() < protocol.MaxOutstandingSentPackets
+}
+
 func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 	return h.congestion.TimeUntilSend()
 }
