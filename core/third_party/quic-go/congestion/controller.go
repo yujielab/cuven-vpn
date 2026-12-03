@@ -97,6 +97,17 @@ type BypassExcluding interface {
 	ExcludesBypass() bool
 }
 
+// AppLimitedAware is a Controller told when the connection is application-limited: the send loop had nothing to
+// send while the controller allowed sending (its window and pacing budget, and the ack handler's limits), so the
+// packets in flight say nothing about the path's capacity (BBR draft, §4.1.2.4). bytesInFlight is the ack handler's,
+// as passed to CanSend. It is called on the connection's run loop each time the 1-RTT send loop runs dry, so it can
+// be called often while the application is idle; it is never called while the controller blocks sending, before the
+// handshake is confirmed, or for NewReno after a fallback. NewReno() and BBRv1() do not implement it (BBRv1 detects
+// app-limited phases itself). A wrapper must forward it.
+type AppLimitedAware interface {
+	OnAppLimited(bytesInFlight int)
+}
+
 // SelfPacing is a Controller that paces itself. Otherwise the connection paces at PacingRate with quic-go's token
 // bucket.
 type SelfPacing interface {

@@ -2781,6 +2781,7 @@ func (c *Conn) sendPacketsWithoutGSO(now monotime.Time) error {
 		if _, err := c.appendOneShortHeaderPacket(buf, c.maxPacketSize(), ecn, now); err != nil {
 			if err == errNothingToPack {
 				buf.Release()
+				c.sentPacketHandler.OnAppLimited() // Cuven: patch 19, the send mode was SendAny
 				return nil
 			}
 			return err
@@ -2821,6 +2822,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 			if err != errNothingToPack {
 				return err
 			}
+			c.sentPacketHandler.OnAppLimited() // Cuven: patch 19, the send mode was SendAny
 			if buf.Len() == 0 {
 				buf.Release()
 				return nil

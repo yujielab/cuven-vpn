@@ -54,6 +54,9 @@ type SentPacketHandler interface {
 	// migration. A controller that fails its start is not installed
 	// (ErrControllerStart): the connection keeps its sender.
 	SetCongestionControl(c qcc.Controller, now monotime.Time) error
+	// Cuven: patch 19. OnAppLimited is called when the 1-RTT send loop had nothing to send while the send mode
+	// allowed it (congestion.AppLimitedAware).
+	OnAppLimited()
 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
 	FeedbackStopped(now monotime.Time) bool
 }
