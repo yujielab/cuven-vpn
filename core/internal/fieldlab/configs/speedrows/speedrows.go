@@ -88,11 +88,13 @@ func env(home string, extra []string) []string {
 	return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, extra...)
 }
 
+// resolve is configs.Resolve: a pinned binary missing from Bin fails the run (no fallback to PATH).
 func (r Rival) resolve(name string) string {
-	if p := filepath.Join(r.Bin, name); fileExists(p) {
-		return p
+	p, err := configs.Resolve(r.Bin, name)
+	if err != nil {
+		return filepath.Join(r.Bin, name) // does not exist: the command fails
 	}
-	return name
+	return p
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }

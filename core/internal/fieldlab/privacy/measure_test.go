@@ -3,7 +3,6 @@
 package privacy
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,8 +70,9 @@ func TestMeasure(t *testing.T) {
 			results = append(results, m)
 		}
 	}
-	data, _ := json.MarshalIndent(results, "", "  ")
-	if err := os.WriteFile(filepath.Join(out, "privacy-linux.json"), append(data, '\n'), 0o644); err != nil {
+	r := &Results{Commit: HeadCommit(), Binaries: configs.Hashes(bin), Rows: results}
+	r.Binaries["fieldlab-site"] = FileHash(site)
+	if err := r.Write(filepath.Join(out, "privacy-linux.json")); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -3,8 +3,14 @@
 package speedrows
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
+	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,6 +42,7 @@ func rows(t *testing.T, bin string) []speed.Protocol {
 	if err != nil {
 		t.Fatal(err)
 	}
+	relayPath = relay
 	out := []speed.Protocol{speed.Direct{}, speed.BareWireGuard{}, speed.Solomon{Carrier: "https3", Relay: relay}, speed.Solomon{Carrier: "tcp", Relay: relay}}
 	if os.Getenv("FIELDLAB_REFERENCE") == "0" {
 		out = nil
@@ -58,6 +65,9 @@ func rows(t *testing.T, bin string) []speed.Protocol {
 	}
 	return out
 }
+
+// relayPath is the cuven-wg-relay rows built, for the header's hashes.
+var relayPath string
 
 // settings, keep and header mirror speed_test.go's (unexported there).
 func settings() []speed.Settings {
@@ -97,7 +107,7 @@ func keep(paths []speed.Path) []speed.Path {
 	return out
 }
 
-func header(protocols []speed.Protocol, set speed.Settings) string {
+func header(bin string, protocols []speed.Protocol, set speed.Settings) string {
 	var b strings.Builder
 	host, _ := os.Hostname()
 	fmt.Fprintf(&b, "Machine: %s, %d CPUs (tlab's container). Inner TCP sender: **%s**. n = %d, each run a fresh bridge, origin and session; "+
@@ -105,7 +115,42 @@ func header(protocols []speed.Protocol, set speed.Settings) string {
 	for _, p := range protocols {
 		fmt.Fprintf(&b, "- **%s**: %s\n", p.Name(), p.Config())
 	}
+	b.WriteString("\nCommit " + commit() + ". Executed binaries (SHA-256):\n\n")
+	for _, l := range configs.HashLines(hashes(bin)) {
+		b.WriteString("- " + l + "\n")
+	}
 	return b.String() + "\n"
+}
+
+// hashes are every executed binary's SHA-256: the pinned rivals, this test binary (its roles) and the relay.
+func hashes(bin string) map[string]string {
+	h := configs.Hashes(bin)
+	self, _ := os.Executable()
+	h["speedrows.test (origin, driver, wg and solomon roles)"] = fileHash(self)
+	if relayPath != "" {
+		h["cuven-wg-relay"] = fileHash(relayPath)
+	}
+	return h
+}
+
+func fileHash(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "unreadable"
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func commit() string {
+	out, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "unknown"
+	}
+	c := strings.TrimSpace(string(out))
+	if st, _ := exec.Command("git", "status", "--porcelain", "--untracked-files=no").Output(); len(bytes.TrimSpace(st)) > 0 {
+		c += "+dirty"
+	}
+	return c
 }
 
 func numCPU() int {
@@ -113,9 +158,71 @@ func numCPU() int {
 	return strings.Count(string(data), "processor\t:")
 }
 
+// record is one table of a run, as written beside the Markdown (CUVEN_FIELDLAB_TABLE + ".json").
+type record struct {
+	Table    string            `json:"table"`
+	Commit   string            `json:"commit"`
+	Settings speed.Settings    `json:"settings"`
+	Seeds    string            `json:"seeds"` // the bridge seeds of runs 0..n-1 (dns's cells: base + run)
+	Binaries map[string]string `json:"binaries"`
+	Cells    []cellJSON        `json:"cells"`
+}
+
+// cellJSON is a speed.Cell with its summary's NaN and ±Inf (no interval for n < 2; a censored quantile) as null.
+type cellJSON struct {
+	Protocol, Path string
+	N, Failed      int
+	Unit           string
+	Mean, Lo, Hi   *float64
+	P50, P95       *float64
+	Min, Max       *float64
+	Errs           []string
+	Void           int
+	LagP99Micros   int64
+	Note           string `json:",omitempty"`
+}
+
+func finite(x float64) *float64 {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return nil
+	}
+	return &x
+}
+
+func toJSON(c speed.Cell) cellJSON {
+	s := c.Summary
+	return cellJSON{Protocol: c.Protocol, Path: c.Path, N: s.N, Failed: s.Failed, Unit: s.Unit,
+		Mean: finite(s.Mean), Lo: finite(s.Lo), Hi: finite(s.Hi), P50: finite(s.P50), P95: finite(s.P95),
+		Min: finite(s.Min), Max: finite(s.Max), Errs: c.Errs, Void: c.Void, LagP99Micros: c.LagP99.Microseconds(), Note: c.Note}
+}
+
+var records []record
+
+// add records one table's cells.
+func add(bin, table string, set speed.Settings, seedBase int, cells map[[2]string]speed.Cell) {
+	r := record{Table: table, Commit: commit(), Settings: set, Binaries: hashes(bin),
+		Seeds: fmt.Sprintf("%d..%d", seedBase, seedBase+set.Runs-1)}
+	keys := make([][2]string, 0, len(cells))
+	for k := range cells {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b [2]string) int { return strings.Compare(a[1]+"\x00"+a[0], b[1]+"\x00"+b[0]) })
+	for _, k := range keys {
+		r.Cells = append(r.Cells, toJSON(cells[k]))
+	}
+	records = append(records, r)
+}
+
 func write(t *testing.T, text string) {
 	if file := os.Getenv("CUVEN_FIELDLAB_TABLE"); file != "" {
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.MarshalIndent(records, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file+".json", append(data, '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +241,7 @@ func TestRivalTables(t *testing.T) {
 	protocols := rows(t, bin)
 	var out strings.Builder
 	for _, set := range settings() {
-		out.WriteString(header(protocols, set))
+		out.WriteString(header(bin, protocols, set))
 		if want("bulk") {
 			for _, up := range []bool{false, true} {
 				dir := map[bool]string{false: "download", true: "upload (counted at the receiver)"}[up]
@@ -146,6 +253,7 @@ func TestRivalTables(t *testing.T) {
 						t.Logf("bulk %s %s / %s: %s; lag p99 ≤ %v, %d void %v", dir, c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.LagP99, c.Void, c.Errs)
 					}
 				}
+				add(bin, fmt.Sprintf("Bulk goodput, %s", dir), set, 3000, cells)
 				out.WriteString(speed.Table(fmt.Sprintf("Bulk goodput, %s, %v after a warm-up of max(5 s, 20 RTT)", dir, set.Measure), protocols, keep(speed.BulkPaths()), cells, 1, "Mbit/s", 2))
 				out.WriteString("\n")
 				write(t, out.String())
@@ -160,6 +268,7 @@ func TestRivalTables(t *testing.T) {
 					t.Logf("page %s / %s: %s; lag p99 ≤ %v, %d void %v", c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.LagP99, c.Void, c.Errs)
 				}
 			}
+			add(bin, "Page load", set, 1000, cells)
 			out.WriteString(speed.Table("Page load, 50 hosts, 1–200 KB each, 20 Mbit/s, time to all bytes", protocols, keep(speed.PagePaths()), cells, 1, "s", 2))
 			out.WriteString("\n")
 			write(t, out.String())
@@ -175,6 +284,9 @@ func TestRivalTables(t *testing.T) {
 				}
 			}
 			paths := keep(speed.ConnectPaths())
+			add(bin, "Connect, cold", set, 2000, cold)
+			add(bin, "Connect, cold, on the wire", set, 2000, wire)
+			add(bin, "Connect, warm", set, 2000, warm)
 			out.WriteString(speed.Table("Connect, cold: client launch to the first inner response byte", protocols, paths, cold, 1000, "ms", 0))
 			out.WriteString("\n")
 			out.WriteString(speed.Table("Connect, cold, on the wire: the client's first packet to the first inner response byte", protocols, paths, wire, 1000, "ms", 0))
@@ -192,6 +304,7 @@ func TestRivalTables(t *testing.T) {
 					t.Logf("rpm %s / %s: %s; %s; lag p99 ≤ %v, %d void %v", c.Protocol, c.Path, c.Summary.Fmt(1, 0), c.Note, c.LagP99, c.Void, c.Errs)
 				}
 			}
+			add(bin, "RPM under a bulk download", set, 4000, cells)
 			out.WriteString(speed.Table("Round trips per minute under a bulk download (higher is better)", protocols, keep(speed.RPMPaths()), cells, 1, "RPM", 0))
 			out.WriteString("\n")
 			write(t, out.String())

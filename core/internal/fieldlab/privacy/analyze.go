@@ -288,23 +288,30 @@ func StableBytes(a, b []byte) (same, prefix int) {
 	return same, prefix
 }
 
-// Idle returns the packets between client and server, either way, in [from, to) (an idle tunnel's keepalives) and
-// the gaps between them, sorted.
-func Idle(packets []Packet, server netip.AddrPort, from, to time.Time) (count int, gaps []time.Duration) {
-	var last time.Time
+// ExchangeGap is the silence that separates two idle exchanges: packets closer than this (a QUIC PING and the
+// peer's ACK, a keepalive and its reply) are one exchange.
+const ExchangeGap = 500 * time.Millisecond
+
+// Idle returns the packets between client and server, either way, in [from, to) (an idle tunnel's keepalives), how
+// many exchanges they form (see ExchangeGap), and the gaps between the starts of consecutive exchanges, sorted.
+func Idle(packets []Packet, server netip.AddrPort, from, to time.Time) (count, exchanges int, gaps []time.Duration) {
+	var last, start time.Time
 	for _, p := range packets {
 		if (p.Dst != server && p.Src != server) || p.Time.Before(from) || !p.Time.Before(to) {
 			continue
 		}
 		count++
-		if !last.IsZero() {
-			gaps = append(gaps, p.Time.Sub(last))
+		if last.IsZero() || p.Time.Sub(last) >= ExchangeGap {
+			if !start.IsZero() {
+				gaps = append(gaps, p.Time.Sub(start))
+			}
+			start = p.Time
+			exchanges++
 		}
 		last = p.Time
 	}
-	out := gaps
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return count, out
+	sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
+	return count, exchanges, gaps
 }
 
 // Median returns the median of sorted durations, or 0.

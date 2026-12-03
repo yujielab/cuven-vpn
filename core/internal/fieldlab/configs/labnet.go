@@ -69,14 +69,14 @@ func (n *Net) Close() {
 	exec.Command("ip", "netns", "del", n.names["client"]).Run()
 }
 
+// resolve is Resolve for n.Bin; a missing pinned binary resolves to a path that does not exist, so the command
+// fails instead of running whatever is on PATH.
 func (n *Net) resolve(name string) string {
-	if filepath.IsAbs(name) {
-		return name
+	p, err := Resolve(n.Bin, name)
+	if err != nil {
+		return filepath.Join(n.Bin, name)
 	}
-	if p := filepath.Join(n.Bin, name); fileExists(p) {
-		return p
-	}
-	return name
+	return p
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -157,7 +157,11 @@ func (n *Net) RunSide(side, label string, s Side, dir string, env ...string) err
 	if err := n.Start(side, label, s.Daemon, dir, env...); err != nil {
 		return err
 	}
-	if !n.Ready(side, s.Ready) {
+	ready := s.Ready
+	if text, ok := strings.CutPrefix(ready, "log:"); ok {
+		ready = "log:" + label + ":" + text // this process's own output
+	}
+	if !n.Ready(side, ready) {
 		log, _ := os.ReadFile(filepath.Join(n.Lab.Dir, label+".log"))
 		return fmt.Errorf("%s not ready (%s): %s", label, s.Ready, log)
 	}
@@ -172,7 +176,7 @@ func (n *Net) RunSide(side, label string, s Side, dir string, env ...string) err
 // Ready waits up to 10 s for a Side's Ready condition.
 func (n *Net) Ready(side, ready string) bool {
 	kind, arg, _ := strings.Cut(ready, ":")
-	for range 100 {
+	for range 300 {
 		switch kind {
 		case "file":
 			if fileExists(arg) {
@@ -181,6 +185,12 @@ func (n *Net) Ready(side, ready string) bool {
 		case "udp", "tcp":
 			flag := map[string]string{"udp": "-Hlnu", "tcp": "-Hlnt"}[kind]
 			if out, _ := n.Exec(side, "ss", flag, "sport = :"+arg); len(bytes.TrimSpace(out)) > 0 {
+				return true
+			}
+		case "log":
+			// "log:LABEL:TEXT": the process started as LABEL printed TEXT.
+			label, text, _ := strings.Cut(arg, ":")
+			if data, _ := os.ReadFile(filepath.Join(n.Lab.Dir, label+".log")); bytes.Contains(data, []byte(text)) {
 				return true
 			}
 		default:

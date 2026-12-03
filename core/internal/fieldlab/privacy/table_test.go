@@ -3,7 +3,6 @@
 package privacy
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,15 +11,23 @@ import (
 // TestRenderTable renders FIELDLAB_OUT/privacy-linux.json (TestMeasure's output) as FIELDLAB_OUT/privacy-linux.md.
 func TestRenderTable(t *testing.T) {
 	out := os.Getenv("FIELDLAB_OUT")
-	data, err := os.ReadFile(filepath.Join(out, "privacy-linux.json"))
-	if out == "" || err != nil {
+	var all []*Results
+	for _, name := range []string{"privacy-linux.json", "privacy-solomon-linux.json"} {
+		r, err := LoadResults(filepath.Join(out, name))
+		if err != nil {
+			continue
+		}
+		all = append(all, r)
+	}
+	if out == "" || len(all) == 0 {
 		t.Skip("no FIELDLAB_OUT/privacy-linux.json")
 	}
 	var rows []*Measured
-	if err := json.Unmarshal(data, &rows); err != nil {
-		t.Fatal(err)
+	for _, r := range all {
+		rows = append(rows, r.Rows...)
 	}
-	if err := os.WriteFile(filepath.Join(out, "privacy-linux.md"), []byte(Table(rows)), 0o644); err != nil {
+	text := Binaries(all) + "\n" + Table(rows)
+	if err := os.WriteFile(filepath.Join(out, "privacy-linux.md"), []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

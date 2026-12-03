@@ -100,8 +100,8 @@ type Side struct {
 	Pre    []Command
 	Daemon Command
 	Setup  []Command
-	// Ready says how to tell the daemon is up: "udp:PORT", "tcp:PORT" (listening in the namespace) or "file:PATH"
-	// (exists; a userspace WireGuard's control socket).
+	// Ready says how to tell the daemon is up: "udp:PORT", "tcp:PORT" (listening in the namespace), "file:PATH"
+	// (exists; a userspace WireGuard's control socket) or "log:TEXT" (the daemon printed TEXT; configs.Net only).
 	Ready string
 }
 

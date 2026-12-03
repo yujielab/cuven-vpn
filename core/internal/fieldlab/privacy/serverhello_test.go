@@ -3,7 +3,6 @@
 package privacy
 
 import (
-	"encoding/json"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -29,31 +28,5 @@ func TestServerGroupsFromRuns(t *testing.T) {
 			names = append(names, groupName(g))
 		}
 		t.Logf("%s: %v", filepath.Base(filepath.Dir(f)), names)
-	}
-}
-
-// TestBackfillServerGroups adds the ServerHello groups of the kept captures to FIELDLAB_OUT/privacy-linux.json (a
-// result measured before ServerGroups existed) and re-renders the table.
-func TestBackfillServerGroups(t *testing.T) {
-	out := os.Getenv("FIELDLAB_OUT")
-	data, err := os.ReadFile(filepath.Join(out, "privacy-linux.json"))
-	if out == "" || err != nil || os.Getenv("FIELDLAB_BACKFILL") != "1" {
-		t.Skip("set FIELDLAB_OUT and FIELDLAB_BACKFILL=1")
-	}
-	var rows []*Measured
-	if err := json.Unmarshal(data, &rows); err != nil {
-		t.Fatal(err)
-	}
-	server := netip.MustParseAddrPort("10.200.0.1:443")
-	for _, m := range rows {
-		packets, err := ReadPcap(filepath.Join(out, "runs", string(m.Protocol)+"-"+m.LogLevel, "client.pcap"))
-		if err != nil {
-			continue
-		}
-		m.ServerGroups = ServerGroups(packets, server)
-	}
-	data, _ = json.MarshalIndent(rows, "", "  ")
-	if err := os.WriteFile(filepath.Join(out, "privacy-linux.json"), append(data, '\n'), 0o644); err != nil {
-		t.Fatal(err)
 	}
 }

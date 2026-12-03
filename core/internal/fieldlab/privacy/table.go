@@ -31,20 +31,17 @@ func Table(rows []*Measured) string {
 		if d == nil {
 			continue
 		}
+		serverDebug, clientDebug := "无 debug 级别", "无 debug 级别"
+		if g != nil {
+			serverDebug, clientDebug = logCell(g.ServerLogs), logCell(g.ClientLogs)
+		}
 		fmt.Fprintf(&b, "| %s | %s / %s | %s / %s | %s | %s | %s | %s | %s |\n", p,
-			logCell(d.ServerLogs), logCell(levelOr(g, d).ServerLogs), logCell(d.ClientLogs), logCell(levelOr(g, d).ClientLogs),
+			logCell(d.ServerLogs), serverDebug, logCell(d.ClientLogs), clientDebug,
 			filesCell(d, g), sniCell(d), pqCell(d), stableCell(d), idleCell(d))
 	}
 	b.WriteString("\n日志一栏：「地址」= 记录了客户端地址，「去向」= 记录了目标地址，「路径」= 记录了请求路径，「—」= 三者都没有；括号内为输出字节数。" +
 		"首包字节：两次会话的第一个客户端报文中取值相同的字节数 / 相同前缀长度 / 报文长度。\n")
 	return b.String()
-}
-
-func levelOr(m, fallback *Measured) *Measured {
-	if m != nil {
-		return m
-	}
-	return fallback
 }
 
 func logCell(l LogFindings) string {
@@ -176,8 +173,34 @@ func idleCell(d *Measured) string {
 	if d.IdlePackets == 0 {
 		return "0"
 	}
-	if d.KeepaliveMedianMs == 0 {
-		return fmt.Sprintf("%d 个", d.IdlePackets)
+	cell := fmt.Sprintf("%d 个，%d 次交换", d.IdlePackets, d.IdleExchanges)
+	if d.KeepaliveMedianMs > 0 {
+		cell += fmt.Sprintf("，间隔中位数 %.1f 秒", float64(d.KeepaliveMedianMs)/1000)
 	}
-	return fmt.Sprintf("%d 个，间隔中位数 %.1f 秒", d.IdlePackets, float64(d.KeepaliveMedianMs)/1000)
+	return cell
+}
+
+// Binaries renders the runs' commits and executed binaries for a table header.
+func Binaries(runs []*Results) string {
+	var b strings.Builder
+	for _, r := range runs {
+		commit := r.Commit
+		if commit == "" {
+			commit = "unrecorded"
+		}
+		fmt.Fprintf(&b, "Run at commit %s; executed binaries (SHA-256):\n\n", commit)
+		names := make([]string, 0, len(r.Binaries))
+		for n := range r.Binaries {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		if len(names) == 0 {
+			b.WriteString("- unrecorded (this run predates hash recording)\n")
+		}
+		for _, n := range names {
+			fmt.Fprintf(&b, "- %s `%s`\n", n, r.Binaries[n])
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }

@@ -36,10 +36,12 @@ type Measured struct {
 	StableSame   int   `json:"stableSame"`
 	StablePrefix int   `json:"stablePrefix"`
 	FirstSize    []int `json:"firstSize,omitempty"`
-	// IdleSeconds is how long the tunnel stayed idle; IdlePackets the packets either way meanwhile and
-	// KeepaliveMedianMs their median spacing (0: fewer than two).
+	// IdleSeconds is how long the tunnel stayed idle; IdlePackets the packets either way meanwhile, IdleExchanges
+	// the exchanges they form (packets less than ExchangeGap apart are one) and KeepaliveMedianMs the median spacing
+	// of the exchanges' starts (0: fewer than two).
 	IdleSeconds       int      `json:"idleSeconds"`
 	IdlePackets       int      `json:"idlePackets"`
+	IdleExchanges     int      `json:"idleExchanges"`
 	KeepaliveMedianMs int64    `json:"keepaliveMedianMs"`
 	Notes             []string `json:"notes,omitempty"`
 }
@@ -62,6 +64,11 @@ type Options struct {
 	RunDir    string        // where the processes' working directories and HOME go (included in FilesWritten)
 	Idle      time.Duration // the idle window for keepalives (default-level runs)
 	LogLevel  string        // "" or "debug"
+	// Setup, when set, is measured instead of configs.Render(p) (Cuven Solomon's rows, built from this checkout);
+	// Before then runs once the namespaces exist, before the server side starts (the WireGuard server behind the
+	// relay).
+	Setup  *configs.Setup
+	Before func(n *configs.Net) error
 }
 
 // Measure runs protocol p twice through the lab (two client sessions, each fetching a marked URL), then idles, and
@@ -70,9 +77,15 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	lab := configs.DefaultLab(o.Dir)
 	lab.LogLevel = o.LogLevel
 	lab.UpMbps, lab.DownMbps = 1000, 1000 // the veth is unshaped; Brutal states a rate above anything it reaches
-	setup, err := configs.Render(p, lab)
-	if err != nil {
-		return nil, err
+	var setup configs.Setup
+	if o.Setup != nil {
+		setup = *o.Setup
+	} else {
+		s, err := configs.Render(p, lab)
+		if err != nil {
+			return nil, err
+		}
+		setup = *s
 	}
 	n, err := configs.NewNet(lab, o.Bin)
 	if err != nil {
@@ -99,6 +112,11 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	time.Sleep(10 * time.Millisecond)
 	runDir := func(label string) string { return filepath.Join(o.RunDir, string(p)+"-"+level+"-"+label) }
 	home := func(label string) string { return "HOME=" + runDir(label) }
+	if o.Before != nil {
+		if err := o.Before(n); err != nil {
+			return nil, err
+		}
+	}
 	if err := n.RunSide("server", "server", setup.Server, runDir("server"), home("server")); err != nil {
 		return nil, err
 	}
@@ -171,8 +189,8 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 		m.StableSame, m.StablePrefix = StableBytes(flows[0][0], flows[len(flows)-1][0])
 	}
 	if o.Idle > 0 {
-		count, gaps := Idle(packets, server, idleFrom, idleTo)
-		m.IdlePackets = count
+		count, exchanges, gaps := Idle(packets, server, idleFrom, idleTo)
+		m.IdlePackets, m.IdleExchanges = count, exchanges
 		m.KeepaliveMedianMs = Median(gaps).Milliseconds()
 	}
 	return m, nil
