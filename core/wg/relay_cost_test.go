@@ -18,8 +18,10 @@ import (
 // wireguard-go server and the emulated path do not count. The loopback system calls the relay makes are its own
 // and do count; softirq and kernel WireGuard do not exist here (the VPS reading, cuvenctl perf, covers them).
 //
-// A6b's harness trigger is relay CPU saturating before the link: relay_cpu_cores ≥ 0.9 in a cell. Skipped unless
-// CUVEN_PERF=1; CUVEN_PERF_CARRIERS selects carriers. It cannot run under go test -cpuprofile.
+// This harness does not decide A6b. Its floods have no emulated link, so a relay near one core here says only that
+// the in-process relay is what limits a flood on loopback; A6b's triggers are the owner's VPS reading (relay plus
+// softirq ≥ 50 % of one core at line rate) and an A7b cell whose relay saturates before its emulated link. Skipped
+// unless CUVEN_PERF=1; CUVEN_PERF_CARRIERS selects carriers. It cannot run under go test -cpuprofile.
 //
 //	cd core && CUVEN_PERF=1 go test ./wg -run '^TestPerfRelayCost$' -count=1 -v
 func TestPerfRelayCost(t *testing.T) {

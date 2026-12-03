@@ -967,6 +967,9 @@ test_quic_cc() {
     expect_grep '^quic_cc=bbr3$' "$settings"
     expect_grep '^quic_bbr=0$' "$settings"
     expect_grep 'no -quic-cc; --quic-cc bbr3 takes effect after an update' "$env/err"
+    # The summary reports what runs: NewReno, and no allow list on a relay without the flag.
+    expect_no_grep 'QUIC congestion control' "$env/err"
+    expect_no_grep 'downlink controllers clients may ask for' "$env/err"
     expect_grep '^tunnel_cc_allow=breaker,bbr3$' "$settings"
     # Settings from before quic_cc keep their quic_bbr choice.
     sed -i -e '/^quic_cc=/d' -e 's/^quic_bbr=0$/quic_bbr=1/' "$settings"
@@ -981,6 +984,8 @@ test_quic_cc() {
     expect_status 2 install_cuven --quic-cc cubic
     expect_status 2 install_cuven --quic-cc bbr1 --quic-bbr
     expect_status 2 install_cuven --tunnel-cc-allow all
+    expect_status 0 install_cuven --tunnel-cc-allow default
+    expect_grep '^tunnel_cc_allow=$' "$settings"
     printf 'quic_cc=cubic\n' >>"$settings"
     expect_status 1 ctl list
 }
@@ -1003,7 +1008,15 @@ test_perf() {
     before=$(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l)
     expect_status 0 ctl perf 10
     expect_lines "$env/out" 'seconds 10' 'eth0_rx_mbit 100.0' 'eth0_tx_mbit 50.0' 'relay_cpu_pct 10.0' \
-        'relay_cpu_pct_per_100mbit 10.00' 'helper_cpu_pct 0.0' 'softirq_cpu_pct 50.0'
+        'relay_cpu_pct_per_100mbit 10.00' 'helper_cpu_pct unknown' 'softirq_cpu_pct 50.0'
+    # Older kernels print large counters right after the colon.
+    printf 'Inter-|\n face |\n  eth0:125000000 0 0 0 0 0 0 0 62500000 0 0 0 0 0 0 0\n' >"$after/proc/net/dev"
+    printf 'Inter-|\n face |\n  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' >"$root/proc/net/dev"
+    expect_status 0 ctl perf 10
+    expect_lines "$env/out" 'eth0_rx_mbit 100.0' 'eth0_tx_mbit 50.0'
+    printf 'Inter-|\n face |\n  ens3: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' >"$root/proc/net/dev"
+    expect_status 1 ctl perf 10
+    expect_grep 'cannot read the counters of eth0' "$env/err"
     [[ $(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l) == "$before" ]] ||
         fail "cuvenctl perf wrote a file"
     expect_status 2 ctl perf 4
@@ -1125,25 +1138,45 @@ test_r2() {
     expect_status 2 install_cuven --r2-host 'bad host'
 }
 
-# --pq-psk is refused until D-25's gates pass. An installation that had it on
-# turns it off and restores the configured pre-shared keys, so no device stays
+# --pq-psk turns the rotation on (off by default; refused while PQ_PSK_GATE is
+# 0). Turning it off restores the configured pre-shared keys, so no device stays
 # locked out on a rotated key. The helper unit keeps its tmpfs directory.
 test_pq_psk() {
     new_env pq-psk
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
-    expect_status 1 install_cuven --host 203.0.113.10 --single-device --pq-psk
+    # With the gate at 0 (a copy of the installer), --pq-psk is refused and an
+    # earlier pq_psk=1 is turned off.
+    local gated=$env/cuven-install-gated.sh
+    sed 's/^PQ_PSK_GATE=1$/PQ_PSK_GATE=0/' "$vps/cuven-install.sh" >"$gated"
+    grep -q '^PQ_PSK_GATE=0$' "$gated" || fail "the installer has no PQ_PSK_GATE=1 line"
+    expect_status 1 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 \
+        --single-device --pq-psk
     expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
+    # The default stays off.
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^pq_psk=0$' "$settings"
+    expect_no_grep 'pq-psk-rotation' "$unit"
+    # --pq-psk turns it on and is kept by later runs.
+    expect_status 0 install_cuven --pq-psk
+    expect_grep '^pq_psk=1$' "$settings"
+    expect_grep ' -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock' "$unit"
+    expect_status 0 install_cuven
+    expect_grep ' -pq-psk-rotation ' "$unit"
+    : >"$STUB_LOG"
+    expect_status 0 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes
+    expect_grep 'turned off until it passes its gates' "$env/err"
+    expect_grep '^pq_psk=0$' "$settings"
+    expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
     expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
     # D17-A1h: neither the relay nor the root helper may leave a core dump.
     expect_grep '^LimitCORE=0$' "$root/etc/systemd/system/cuven-enroll@.service"
     expect_grep '^LimitCORE=0$' "$unit"
-    # An earlier version left pq_psk=1: the next run turns it off and restores the keys.
+    # --no-pq-psk turns it off and restores the keys.
     sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
     local peers_before
     peers_before=$(<"$STUB_STATE/peers")
     : >"$STUB_LOG"
-    expect_status 0 install_cuven
+    expect_status 0 install_cuven --no-pq-psk
     expect_grep '^pq_psk=0$' "$settings"
     expect_no_grep 'pq-psk-rotation' "$unit"
     expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
@@ -1153,7 +1186,7 @@ test_pq_psk() {
     sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
     touch "$STUB_STATE/strip-fails"
     : >"$STUB_LOG"
-    expect_status 0 install_cuven
+    expect_status 0 install_cuven --no-pq-psk
     rm -f "$STUB_STATE/strip-fails"
     expect_no_grep '^wg syncconf' "$STUB_LOG"
     expect_grep '^systemctl restart wg-quick@wg-cuven.service$' "$STUB_LOG"
