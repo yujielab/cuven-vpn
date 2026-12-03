@@ -122,6 +122,9 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 - hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`.
 - shield: `mobile/shield_test.go`, `modules/kind_tracker_test.go`.
 - dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`.
+- decide: `wg/throttle_calib_test.go`, `wg/throttle_shadow{,_test}.go`, `wg/caches_prior_test.go`, `mobile/prior{,_test}.go`,
+  `cmd/cuven-throttle-train/**`, and the sim seams `netpath/quic_sim.go`, `cuventransport/https_relay_sim.go`, `wg/tunnel_sim.go`.
+- agile: `core/netpath/socket.go`, `core/cover/search/**`, `cmd/cuven-machine-train/**`.
 - tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings
   that the content rules below forbid). Keep merging the development branch into yours as usual; never rewrite history.
 
