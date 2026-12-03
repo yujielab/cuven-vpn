@@ -33,8 +33,9 @@ type ThrottleShadow struct {
 // throttleShadow is the carrier manager's shadow state. An episode runs from the first window in which the rule or
 // the candidate holds a suspicion until neither does over at least suspectWindows kept windows (a lapse), or an A/B
 // outcome; a forget (a carrier change, the controller's own remedies, the start of an A/B) keeps its marks aside for
-// that outcome. A network change, a move to TCP that starts no A/B and an A/B that ends without an outcome drop them
-// (drop). Leads are only credited within one episode.
+// that outcome. Kept marks belong to the network the episode began on: an A/B on another network never reads them,
+// and a later episode on another network replaces them. A move to TCP that starts no A/B and an A/B that ends without
+// an outcome drop them (drop). Leads are only credited within one episode.
 type throttleShadow struct {
 	mu    sync.Mutex
 	tally ThrottleShadow
@@ -50,6 +51,10 @@ type throttleShadow struct {
 	// this episode (0: none); counted marks the candidate-only episode as counted.
 	windows, ruleAt, candidateAt int
 	counted                      bool
+	// network returns the current network's key (netpath.Hint.Key; nil reads as ""). episodeNet is the network the
+	// open episode began on, heldNet the one the kept marks began on.
+	network             func() string
+	episodeNet, heldNet string
 	// heldRule and heldCandidate keep an open episode's marks across a forget: every TCP A/B starts with one
 	// (remedy, switchToTCP, resetWindows), and a new source port does too, so the episode that led to the A/B is
 	// judged by its own marks. They are cleared when an episode lapses, at every outcome and by drop.
@@ -89,11 +94,14 @@ func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Durat
 		}
 		return
 	}
-	// An episode kept across a forget was counted before it.
-	held := sh.heldRule != 0 || sh.heldCandidate != 0
+	if sh.ruleAt == 0 && sh.candidateAt == 0 {
+		sh.episodeNet = sh.currentNetwork()
+	}
+	// An episode kept across a forget on this network was counted before it.
+	held := (sh.heldRule != 0 || sh.heldCandidate != 0) && sh.heldNet == sh.episodeNet
 	if ruleNow && sh.ruleAt == 0 {
 		sh.ruleAt = sh.windows
-		if sh.heldRule == 0 {
+		if !held || sh.heldRule == 0 {
 			sh.tally.RuleSuspicions++
 		}
 	}
@@ -119,14 +127,17 @@ func suspicion(windows []pathclass.Verdict) bool {
 	return n >= suspectWindows
 }
 
-// outcome records the verdict of an A/B the rule started and ends the episode.
-func (sh *throttleShadow) outcome(tcpBetter bool) {
+// outcome records the verdict of an A/B the rule started on network and ends the episode.
+func (sh *throttleShadow) outcome(tcpBetter bool, network string) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	// The episode that led to the A/B: the one a forget kept, else the live one.
-	ruleAt, candidateAt := sh.ruleAt, sh.candidateAt
-	if sh.heldRule != 0 || sh.heldCandidate != 0 {
+	// The episode that led to the A/B: the one a forget kept on this network, else the live one if it began here.
+	var ruleAt, candidateAt int
+	switch {
+	case (sh.heldRule != 0 || sh.heldCandidate != 0) && sh.heldNet == network:
 		ruleAt, candidateAt = sh.heldRule, sh.heldCandidate
+	case sh.episodeNet == network:
+		ruleAt, candidateAt = sh.ruleAt, sh.candidateAt
 	}
 	if tcpBetter {
 		sh.tally.Agree++
@@ -158,20 +169,28 @@ func (sh *throttleShadow) forget() {
 	defer sh.mu.Unlock()
 	sh.count = 0
 	sh.kept = sh.kept[:0]
-	if (sh.ruleAt != 0 || sh.candidateAt != 0) && sh.heldRule == 0 && sh.heldCandidate == 0 {
-		sh.heldRule, sh.heldCandidate = sh.ruleAt, sh.candidateAt
+	open := sh.ruleAt != 0 || sh.candidateAt != 0
+	empty := sh.heldRule == 0 && sh.heldCandidate == 0
+	if open && (empty || sh.heldNet != sh.episodeNet) {
+		sh.heldRule, sh.heldCandidate, sh.heldNet = sh.ruleAt, sh.candidateAt, sh.episodeNet
 	}
 	sh.endEpisode()
 }
 
-// drop ends the open episode and the one a forget kept: the evidence that led to them can no longer meet an A/B of
-// its own (a network change, a move to TCP that starts no A/B, an A/B that ends without an outcome). The kept windows
-// stay, as the controller's do.
+// currentNetwork returns the current network's key; mu is held.
+func (sh *throttleShadow) currentNetwork() string {
+	if sh.network == nil {
+		return ""
+	}
+	return sh.network()
+}
+
+// drop ends the episode a forget kept: its evidence can no longer meet an A/B of its own (a move to TCP that starts
+// no A/B, an A/B that ends without an outcome). The open episode, which began after that forget, stays.
 func (sh *throttleShadow) drop() {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	sh.heldRule, sh.heldCandidate = 0, 0
-	sh.endEpisode()
+	sh.heldRule, sh.heldCandidate, sh.heldNet = 0, 0, ""
 }
 
 func (sh *throttleShadow) snapshot() ThrottleShadow {
