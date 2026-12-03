@@ -24,34 +24,125 @@ func TestSummarize(t *testing.T) {
 	}
 }
 
-func TestVerdict(t *testing.T) {
-	row := func(v ...float64) Row { return Row{Summary: Summarize(v)} }
-	hi := row(20, 20.1, 19.9, 20, 20.2, 19.8, 20, 20.1, 19.9, 20)
-	lo := row(10, 10.1, 9.9, 10, 10.2, 9.8, 10, 10.1, 9.9, 10)
-	wide := row(5, 25, 5, 25, 5, 25, 5, 25, 5, 25)
-	if Verdict(hi, lo, true) != "lead" || Verdict(lo, hi, true) != "loss" || Verdict(hi, wide, true) != "tie" {
+// row builds a row from paired values: values[i] is run i on seed i+1; NaN
+// marks a failed run.
+func row(ref bool, values ...float64) Row {
+	r := Row{Reference: ref, Target: MinRuns}
+	for i, v := range values {
+		run := Run{Index: i, Seed: uint64(i + 1), Value: v}
+		if math.IsNaN(v) {
+			run.Value, run.Invalid = 0, "failed: test"
+		}
+		r.Runs = append(r.Runs, run)
+	}
+	r.Finish()
+	return r
+}
+
+var up = Cell{HigherIsBetter: true}
+
+func TestCompare(t *testing.T) {
+	hi := row(true, 20, 20.1, 19.9, 20, 20.2, 19.8, 20, 20.1, 19.9, 20)
+	lo := row(false, 10, 10.1, 9.9, 10, 10.2, 9.8, 10, 10.1, 9.9, 10)
+	wide := row(false, 5, 25, 5, 25, 5, 25, 5, 25, 5, 25)
+	if Compare(up, hi, lo).Verdict != "lead" || Compare(up, lo, hi).Verdict != "loss" || Compare(up, hi, wide).Verdict != "tie" {
 		t.Fatal("verdicts")
 	}
-	if Verdict(lo, hi, false) != "lead" {
+	if Compare(Cell{}, lo, hi).Verdict != "lead" {
 		t.Fatal("lower is better")
 	}
-	few := row(30, 30, 30)
-	if Verdict(few, lo, true) != "n/a" || Lead(few, lo, true) {
-		t.Fatal("a lead with fewer than MinRuns runs")
+	if v := Compare(up, row(true, 30, 30, 30), lo).Verdict; !strings.HasPrefix(v, "n/a") {
+		t.Fatalf("a lead with fewer than MinRuns pairs: %q", v)
 	}
-	if Verdict(hi, Row{NotRun: "x"}, true) != "n/a" {
-		t.Fatal("not-run row")
+	if v := Compare(up, hi, Row{NotRun: "x"}).Verdict; !strings.HasPrefix(v, "n/a") {
+		t.Fatalf("not-run row: %q", v)
+	}
+	// A difference inside the minimum effect is a tie even when its interval
+	// excludes zero.
+	if v := Compare(up, row(true, 10.2, 10.3, 10.1, 10.2, 10.4, 10.0, 10.2, 10.3, 10.1, 10.2), lo).Verdict; v != "tie" {
+		t.Fatalf("2 %% effect: %q", v)
+	}
+}
+
+// TestComparePaired: a lead that interval overlap would call a tie. Both rows
+// swing with a shared per-seed load; the reference is 1.5 above on every seed.
+func TestComparePaired(t *testing.T) {
+	var a, b []float64
+	for i := range 12 {
+		load := float64(i%4) * 4 // 0..12, shared by both rows at this seed
+		a = append(a, 20+load+1.5)
+		b = append(b, 20+load)
+	}
+	ra, rb := row(true, a...), row(false, b...)
+	if ra.Summary.Lo > rb.Summary.Hi {
+		t.Fatal("test premise: the unpaired intervals should overlap")
+	}
+	if k := Compare(up, ra, rb); k.Verdict != "lead" || k.Pairs != 12 || math.Abs(k.Diff.Mean-1.5) > 1e-9 {
+		t.Fatalf("%+v", k)
+	}
+}
+
+// TestOutlierRow: one failed run in the other row is excluded from its
+// summary and from the pairs, so it cannot erase a lead (R3's blocker).
+func TestOutlierRow(t *testing.T) {
+	sol := row(true, 12.2, 12.1, 12.3, 12.2, 12.2, 12.1, 12.3, 12.2, 12.2, 12.1, 12.2)
+	wgv := row(false, 18.2, 18.5, 17.9, math.NaN(), 18.1, 18.4, 18.0, 18.3, 18.2, 18.6, 18.0)
+	if wgv.Summary.N != 10 || wgv.Failed() != 1 || wgv.Unstable() {
+		t.Fatalf("%+v failed %d", wgv.Summary, wgv.Failed())
+	}
+	if k := Compare(up, sol, wgv); k.Verdict != "loss" || k.Pairs != 10 {
+		t.Fatalf("%+v", k)
+	}
+}
+
+// TestUnstableRow: a row short of its target is unstable, and so n/a.
+func TestUnstableRow(t *testing.T) {
+	sol := row(true, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12)
+	bad := row(false, 1, math.NaN(), 1, math.NaN(), 1, math.NaN(), 1, math.NaN(), 1, math.NaN())
+	if !bad.Unstable() || Compare(up, sol, bad).Verdict != "n/a (unstable)" {
+		t.Fatal("unstable")
+	}
+	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{sol, bad}, HigherIsBetter: true}}}).Markdown()
+	if !strings.Contains(md, "unstable (5/10 failed)") || !strings.Contains(md, "run 1 (seed 2): failed: test") {
+		t.Fatalf("markdown:\n%s", md)
+	}
+}
+
+func TestValidity(t *testing.T) {
+	ok := Transfer{Mbps: 15, Intervals: []int64{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}}
+	if v := Validity(ok, 20, true); v != "" {
+		t.Fatal(v)
+	}
+	if Validity(Transfer{Mbps: 1.5, Intervals: ok.Intervals}, 20, true) == "" {
+		t.Fatal("goodput below 10 % on a clean path")
+	}
+	if Validity(Transfer{Mbps: 1.5, Intervals: ok.Intervals}, 20, false) != "" {
+		t.Fatal("the share rule is for clean paths only")
+	}
+	stall := Transfer{Mbps: 15, Intervals: []int64{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}
+	if Validity(stall, 20, false) == "" {
+		t.Fatal("1.1 s stall")
+	}
+	if got := Summarize([]float64{1, 2, 3, 4}); got.Median != 2.5 || got.Q1 != 1.75 || got.Q3 != 3.25 {
+		t.Fatalf("quantiles %+v", got)
 	}
 }
 
 func TestMarkdownLabels(t *testing.T) {
-	sc := Scorecard{Label: Label, Commit: "abc", Machine: ThisMachine(), Cells: []Cell{{Name: "c", Metric: "m", Unit: "u",
-		HigherIsBetter: true, Path: "p", Rows: []Row{{Protocol: "Solomon", Summary: Summarize([]float64{1, 2})}, {Protocol: "X", NotRun: "why"}}}}}
+	m := ThisMachine()
+	m.EndLoad()
+	cell := Cell{Name: "c", Metric: "m", Unit: "u", HigherIsBetter: true, Path: "p", PathKind: "kind-x",
+		Rows: []Row{row(true, 1, 2), {Protocol: "X", NotRun: "why"}}}
+	sc := Scorecard{Label: Label, Commit: "abc", Machine: m, Cells: []Cell{cell, cell}}
 	md := sc.Markdown()
-	for _, want := range []string{Label, "`abc`", "CPUs", "not run: why"} {
+	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "valid / failed", "Median (IQR)"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, md)
 		}
+	}
+	// The label and the provenance follow every table.
+	if strings.Count(md, "「"+Label+"」 · commit `abc`") != 2 {
+		t.Fatalf("label under every table:\n%s", md)
 	}
 }
 

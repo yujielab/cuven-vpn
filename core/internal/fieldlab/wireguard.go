@@ -48,8 +48,12 @@ var (
 // BulkPort is the bulk service's port.
 const BulkPort = 9000
 
-// innerMTU is the tunnel MTU of every WireGuard-based row.
-const innerMTU = 1280
+// SolomonMTU is the app's tunnel MTU (ios/Shared/VPNProfile.swift mtu), the
+// inner MTU of every Solomon row.
+const SolomonMTU = 1280
+
+// WireGuardMTU is wg-quick's default MTU, the headline WireGuard row's.
+const WireGuardMTU = 1420
 
 // WGSetup is what the orchestrator hands a server and a client helper: keys
 // and the addresses each must use. It is written to a file in the run's
@@ -66,6 +70,15 @@ type WGSetup struct {
 	WGPort, RelayPort, RelayTCPPort uint16
 	// Endpoint is where the client sends: the impairment proxy.
 	Endpoint string
+	// InnerMTU is the tunnel MTU at both ends (SolomonMTU when zero).
+	InnerMTU int
+}
+
+func (s *WGSetup) mtu() int {
+	if s.InnerMTU > 0 {
+		return s.InnerMTU
+	}
+	return SolomonMTU
 }
 
 // NewWGSetup makes fresh keys and a certificate.
@@ -137,7 +150,7 @@ func hexKey(b64 string) string {
 // relay on RelayPort (QUIC) and RelayTCPPort, forwarding to the device. ready
 // is called once everything listens.
 func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) error {
-	t, err := newStackTUN(ServerInner, innerMTU)
+	t, err := newStackTUN(ServerInner, s.mtu())
 	if err != nil {
 		return err
 	}
@@ -199,7 +212,7 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 // BareWireGuardClient opens a bare wireguard-go client towards s.Endpoint and
 // returns its inner stack.
 func BareWireGuardClient(s *WGSetup) (*Stack, func(), error) {
-	t, err := newStackTUN(ClientInner, innerMTU)
+	t, err := newStackTUN(ClientInner, s.mtu())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -241,11 +254,11 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		Carriers:      o.Carriers,
 	}
 	cfg.Obfuscation = coverLevel(o.Obfuscation)
-	tunnel, err := wg.Open(ctx, cfg, innerMTU)
+	tunnel, err := wg.Open(ctx, cfg, s.mtu())
 	if err != nil {
 		return nil, nil, err
 	}
-	st, err := NewStack(ClientInner, innerMTU, tunnel.WritePacket)
+	st, err := NewStack(ClientInner, s.mtu(), tunnel.WritePacket)
 	if err != nil {
 		tunnel.Close()
 		return nil, nil, err
