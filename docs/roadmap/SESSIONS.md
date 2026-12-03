@@ -97,7 +97,7 @@ The **lead** session integrates everything into the development branch and ships
 
 | Track | Branch | Packages | Owns |
 |---|---|---|---|
-| **hs**: anti-DPI handshake | `claude/r16-hs` | D14 X0 (fingerprint/probe suites, Chromium captures labelled Chromium, `testdata/personas`), X1 (personas, `cuventls` fork), X2 (quic-go patches 7–9, 11, 12, 13, 14, 16; also patch 15 for D15-I14 on request from **agile**), X10 (`fingerprint` kind), X11 (bootstrap R1, research-gated), the D14-P9 spike (paper only: no Xcode here) | `core/chrometls/**`, `core/third_party/cuventls/**`, `core/third_party/quic-go/**` + `CUVEN.md`, `wg/https3.go`, `cuventransport/connect_udp.go`, `cuvenenroll/enrollclient/dial.go`, the dial lines of `speedtest/relay.go`, `modules/kind_fingerprint.go`, `modules/packages/fingerprint-*`, `core/internal/advlab/{fingerprint,probe}/**`, `cmd/{cuven-fpc,cuven-probe}/**`, `core/testdata/personas/**`, `wg/bootstrap_h3.go`, `cuventransport/bootstrap_relay.go` |
+| **hs**: anti-DPI handshake | `claude/r16-hs` | D14 X0 (fingerprint/probe suites, Chromium captures labelled Chromium, `testdata/personas`), X1 (personas, `cuventls` fork), X2 (quic-go patches 7–9, 11, 12, 13, 14, 16; also patch 15 for D15-I14 on request from **agile**), X6 (P5a wire policy, assigned by the lead after patches 11 and 12; X7 P6 rotation stays with **edge**, which built its core, and uses hs's patch 12), X10 (`fingerprint` kind), X11 (bootstrap R1, research-gated), the D14-P9 spike (paper only: no Xcode here) | `core/chrometls/**`, `core/third_party/cuventls/**`, `core/third_party/quic-go/**` + `CUVEN.md`, `wg/https3.go`, `cuventransport/connect_udp.go`, `cuvenenroll/enrollclient/dial.go`, the dial lines of `speedtest/relay.go`, `modules/kind_fingerprint.go`, `modules/packages/fingerprint-*`, `core/internal/advlab/{fingerprint,probe}/**`, `cmd/{cuven-fpc,cuven-probe}/**`, `core/testdata/personas/**`, `wg/bootstrap_h3.go`, `cuventransport/bootstrap_relay.go` |
 | **edge**: anti-DPI relay and TCP | `claude/r16-edge` | D14 X3 (the `core/h2lite` codec, then its wiring), X4 Mirage (P3 compat and strict, shape T only behind a flag: R-08 is not provided), X5 (P4a–c relay normalization, padding certificates), X8 ackthin (P7), P5c, P6 rotation (with hooks into **agile**'s arbiter) | `wg/tcp_carrier.go`, `cuventransport/{h2_carrier,h2_relay}.go`, `cuvenenroll/enrollclient/client.go`, `cuventransport/{decoy,https3_relay,https_relay,replay}.go`, `cmd/cuven-wg-relay/{main,cert}.go`, `core/internal/ackthin/**`, `core/h2lite/**` |
 | **shield**: privacy connection layer | `claude/r16-shield` | D13-GATE (steward of `shield/api.go`), D13-NAMES (tlshello incl. `extensions.go`), D13-QUICINIT, D13-CORE-INT, D13-MODULE (`tracker-core`), C7, C9, the report core (counts, the D-12 ring), the per-flow sketch (decision 24) | `core/shield/**`, `core/internal/tlshello/**`, `core/internal/quicinitial/**`, `core/exempt/director.go`, `core/mobile/shield.go` (new), `modules/kind_tracker.go`, `modules/packages/tracker-core-*` |
 | **dns**: privacy resolver | `claude/r16-dns` | D13 resolver RS1–RS5 (Go), `core/doh`, C8 steering, C10 accept-and-drop (EXP), the rebinding guard, the C6 DNS path probe, RFC 9462 discovery, the DNS-over-TCP terminator | `core/doh/**`, `core/resolver/**` (new), plus the resolver files named by DESIGN13 outside `shield` |
@@ -115,6 +115,15 @@ The **lead** session integrates everything into the development branch and ships
 - `core/REGISTRY.md` ledgers (§1.7; tracks flip their own registry rows).
 
 A file not listed belongs to the first track that needs it. Say so in your READY message, and the lead confirms.
+
+**Confirmed claims (lead):**
+- wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`.
+- edge: `wg/ackthin_perf_test.go`.
+- hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`.
+- shield: `mobile/shield_test.go`, `modules/kind_tracker_test.go`.
+- dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`.
+- tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings
+  that the content rules below forbid). Keep merging the development branch into yours as usual; never rewrite history.
 
 ## Session ids (for send_message)
 
