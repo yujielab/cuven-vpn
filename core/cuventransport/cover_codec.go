@@ -13,6 +13,9 @@ const MaxCoverBody = 64
 // dataLen bytes; the rest is random padding inside the ciphertext. The
 // envelope is never longer than maxWire and never shorter than len(body)+47.
 func (c *Codec) SealCover(direction Direction, body []byte, dataLen, maxWire int) ([]byte, error) {
+	if n := c.upgraded(); n != nil { // REL-1b
+		return n.SealCover(direction, body, dataLen, maxWire)
+	}
 	if direction > ServerToClient {
 		return nil, errDirection
 	}

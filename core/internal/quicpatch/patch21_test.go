@@ -294,8 +294,8 @@ func TestEarlyExtendedConnectRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.ConnectionState().Used0RTT {
-		t.Fatal("Used0RTT after a rejection")
+	if st := next.ConnectionState(); st.Used0RTT || st.Offered0RTT {
+		t.Fatalf("after a rejection: Used0RTT %v, Offered0RTT %v (a rejection clears Offered0RTT)", st.Used0RTT, st.Offered0RTT)
 	}
 	h3next := (&http3.Transport{EnableDatagrams: true, RememberedSettings: settings}).NewClientConn(next)
 	str, took, complete, err := sendEarly(t, next, h3next)
@@ -354,5 +354,33 @@ func TestEarlySettingsReducedExtendedConnect(t *testing.T) {
 	if err := context.Cause(conn.Context()); !errors.As(err, &appErr) || appErr.Remote ||
 		appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeSettingsError) {
 		t.Fatalf("closed with %v", err)
+	}
+}
+
+// TestRememberedSettingsWithout0RTT: on a connection without 0-RTT the remembered SETTINGS are never used, so a
+// server that now disables HTTP datagrams is legitimate (RFC 9114, Section 7.2.4.2 binds only 0-RTT): the connection
+// stays open and Settings reports the server's values.
+func TestRememberedSettingsWithout0RTT(t *testing.T) {
+	server, _ := h3EarlyServer(t, h3ServerTLS(t), true, &http3.Server{EnableDatagrams: false})
+	remembered := &http3.Settings{EnableDatagrams: true, EnableExtendedConnect: true}
+	conn, h3 := h3Dial(t, server, newCache(), 0, remembered)
+	if conn.ConnectionState().Offered0RTT {
+		t.Fatal("0-RTT keys without a ticket")
+	}
+	select {
+	case <-h3.ReceivedSettings():
+	case <-conn.Context().Done():
+		t.Fatalf("closed: %v", context.Cause(conn.Context()))
+	case <-time.After(5 * time.Second):
+		t.Fatal("no SETTINGS")
+	}
+	if s := h3.Settings(); s.EnableDatagrams || !s.EnableExtendedConnect {
+		t.Fatalf("settings %+v", s)
+	}
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-conn.Context().Done():
+		t.Fatalf("closed: %v", context.Cause(conn.Context()))
+	default:
 	}
 }
