@@ -143,6 +143,22 @@ func client(args []string) error {
 		return fmt.Errorf("dial through the tunnel: %w", err)
 	}
 	defer conn.Close()
+	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
+		// Diagnostic: the inner round trip under load, as the time to open
+		// a second TCP connection through the tunnel during the download.
+		go func() {
+			time.Sleep(*warmup + 2*time.Second)
+			for range 5 {
+				start := time.Now()
+				c2, err := st.Dial(ctx, netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort))
+				if err == nil {
+					fmt.Fprintf(os.Stderr, "inner rtt under load: %v\n", time.Since(start).Round(time.Millisecond))
+					c2.Close()
+				}
+				time.Sleep(time.Second)
+			}
+		}()
+	}
 	t, err := fieldlab.Download(conn, *warmup, *span)
 	if err != nil {
 		return err
@@ -367,13 +383,20 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, span time.
 		return 0, errors.New("server helper timed out")
 	}
 	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String()}, r.clientArgs...)
-	out, err := exec.Command(self, clientArgs...).Output()
+	cmd := exec.Command(self, clientArgs...)
+	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
+		cmd.Stderr = os.Stderr
+	}
+	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return 0, fmt.Errorf("client: %s", strings.TrimSpace(string(ee.Stderr)))
 		}
 		return 0, err
+	}
+	if up, down := proxy.Stats(); os.Getenv("CUVEN_FIELDLAB_PATHSTATS") != "" {
+		fmt.Fprintf(os.Stderr, "path stats %s: up %+v down %+v\n", r.protocol, up, down)
 	}
 	var t fieldlab.Transfer
 	if err := json.Unmarshal(out, &t); err != nil {

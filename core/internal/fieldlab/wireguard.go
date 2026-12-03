@@ -155,6 +155,12 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 		return err
 	}
 	go ServeBulk(l)
+	if d, err := time.ParseDuration(os.Getenv("CUVEN_FIELDLAB_CWND")); err == nil && d > 0 {
+		go t.stack.TraceTCP(ctx, d, os.Stderr)
+	}
+	if os.Getenv("CUVEN_FIELDLAB_TCPSTATS") != "" {
+		defer func() { fmt.Fprintf(os.Stderr, "server inner TCP: %+v\n", t.stack.TCPStats()) }()
+	}
 	if !relay {
 		ready()
 		<-ctx.Done()

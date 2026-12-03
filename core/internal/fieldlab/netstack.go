@@ -4,10 +4,13 @@ package fieldlab
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"sync"
+	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -178,4 +181,45 @@ func (t *stackTUN) Close() error {
 		close(t.events)
 	})
 	return nil
+}
+
+// TCPStats are the stack's TCP counters (diagnostics).
+type TCPStats struct {
+	SegmentsSent, Retransmits, FastRetransmit, Timeouts, SACKRecovery uint64
+}
+
+// TCPStats returns the stack's TCP counters.
+func (st *Stack) TCPStats() TCPStats {
+	t := st.s.Stats().TCP
+	return TCPStats{
+		SegmentsSent: t.SegmentsSent.Value(), Retransmits: t.Retransmits.Value(),
+		FastRetransmit: t.FastRetransmit.Value(), Timeouts: t.Timeouts.Value(), SACKRecovery: t.SACKRecovery.Value(),
+	}
+}
+
+// TraceTCP prints, every interval until ctx ends, each established TCP
+// endpoint's cwnd, ssthresh and smoothed RTT (diagnostics).
+func (st *Stack) TraceTCP(ctx context.Context, interval time.Duration, w io.Writer) {
+	start := time.Now()
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for _, ep := range st.s.RegisteredEndpoints() {
+			e, ok := ep.(tcpip.Endpoint)
+			if !ok {
+				continue
+			}
+			var info tcpip.TCPInfoOption
+			if err := e.GetSockOpt(&info); err != nil || info.SndCwnd == 0 {
+				continue
+			}
+			fmt.Fprintf(w, "t=%.1fs cwnd=%d ssthresh=%d srtt=%v state=%v cc=%v reorder=%v\n", time.Since(start).Seconds(),
+				info.SndCwnd, info.SndSsthresh, info.RTT.Round(time.Millisecond), info.State, info.CcState, info.ReorderSeen)
+		}
+	}
 }
