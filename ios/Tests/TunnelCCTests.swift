@@ -302,6 +302,14 @@ final class TunnelCCTests: XCTestCase {
         let ungated = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: gated))
         XCTAssertEqual(TunnelCCLine.value(ungated, carrier: "https3"), "上传 NewReno（BBRv3 未启用） · 下载 服务器未启用")
         XCTAssertNil(cc.bbr3Unavailable, "absent unless the core says so")
+        // 断路器 without the server's grant: NewReno both ways, and 监控 says why.
+        var refused = CoreStatsValues()
+        refused.tunnelCCUpload = "newreno"
+        refused.tunnelCCDownload = "none"
+        let breakerOff = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 1, live: refused))
+        XCTAssertEqual(TunnelCCLine.value(breakerOff, carrier: "https3"), "上传 NewReno（服务器未启用断路器） · 下载 服务器未启用")
+        XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 3, live: refused)),
+                                          carrier: "https3"), "上传 NewReno · 下载 服务器未启用", "自动 chose NewReno: no reason")
         var granted = CoreStatsValues()
         granted.tunnelCCUpload = "breaker"
         granted.tunnelCCDownload = "breaker"

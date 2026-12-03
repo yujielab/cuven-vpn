@@ -27,7 +27,8 @@ enum TunnelCCLine {
         }
     }
 
-    /// 「上传 BBRv3 · 下载 服务器未启用」, 「上传 NewReno（BBRv3 未启用） · 下载 服务器未启用」; off HTTPS/3
+    /// 「上传 BBRv3 · 下载 服务器未启用」, 「上传 NewReno（BBRv3 未启用） · 下载 服务器未启用」,
+    /// 「上传 NewReno（服务器未启用断路器） · 下载 服务器未启用」; off HTTPS/3
     /// the picker does not apply.
     static func value(_ stats: Stats, carrier: String?) -> String {
         if let carrier, carrier != "https3" { return "仅用于 HTTP/3 通道" }
@@ -39,8 +40,16 @@ enum TunnelCCLine {
         case let granted?: download = name(granted) ?? "—"
         case nil: download = "—"
         }
-        // BBRv3 chosen but not past its gate: NewReno uploads, and the line says why.
-        let reason = stats.bbr3Unavailable == true ? "（BBRv3 未启用）" : ""
+        // Why the choice is not in effect: BBRv3 not past its gate, or 断路器 without the server's
+        // grant (both directions need it, wg/https3_cc.go), so NewReno uploads.
+        let reason: String
+        if stats.bbr3Unavailable == true {
+            reason = "（BBRv3 未启用）"
+        } else if stats.mode == 1, stats.upload == "newreno", stats.download == "none" {
+            reason = "（服务器未启用断路器）"
+        } else {
+            reason = ""
+        }
         return "上传 \(upload)\(reason) · 下载 \(download)"
     }
 
