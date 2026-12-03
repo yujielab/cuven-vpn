@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"regexp"
 	"strings"
@@ -95,5 +96,74 @@ func TestConnectUDPPathForKey(t *testing.T) {
 	}
 	if ConnectUDPPathForKey(bytes.Repeat([]byte{8}, KeySize)) == path {
 		t.Fatal("different keys share a path")
+	}
+}
+
+// fakeSession is a complete HTTP/3 TLS 1.3 session whose exporter returns
+// label-dependent bytes.
+func fakeSession() TLSSession {
+	return TLSSession{
+		Version: tls.VersionTLS13, NegotiatedProtocol: "h3", HandshakeComplete: true,
+		ExportKeyingMaterial: func(label string, context []byte, length int) ([]byte, error) {
+			out := make([]byte, length)
+			copy(out, label)
+			copy(out[length/2:], context)
+			return out, nil
+		},
+	}
+}
+
+func TestHTTPS3SessionFailsClosed(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	if _, err := HTTPS3AuthorizationSession(key, fakeSession()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHTTPS3CodecSession(key, fakeSession(), 4); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*TLSSession){
+		"nil exporter": func(s *TLSSession) { s.ExportKeyingMaterial = nil },
+		"TLS 1.2":      func(s *TLSSession) { s.Version = tls.VersionTLS12 },
+		"h2":           func(s *TLSSession) { s.NegotiatedProtocol = "h2" },
+		"incomplete":   func(s *TLSSession) { s.HandshakeComplete = false },
+		"exporter error": func(s *TLSSession) {
+			s.ExportKeyingMaterial = func(string, []byte, int) ([]byte, error) { return nil, errFrame }
+		},
+		"short export": func(s *TLSSession) {
+			s.ExportKeyingMaterial = func(string, []byte, int) ([]byte, error) { return make([]byte, 8), nil }
+		},
+	} {
+		s := fakeSession()
+		mutate(&s)
+		if _, err := HTTPS3AuthorizationSession(key, s); err == nil {
+			t.Errorf("%s: authorization succeeded", name)
+		}
+		if _, err := NewHTTPS3CodecSession(key, s, 4); err == nil {
+			t.Errorf("%s: codec succeeded", name)
+		}
+	}
+}
+
+// TestHTTPS3SessionBindsStream checks that the session codec is deterministic
+// per stream and differs between streams.
+func TestHTTPS3SessionBindsStream(t *testing.T) {
+	key := bytes.Repeat([]byte{9}, KeySize)
+	s := fakeSession()
+	a, err := HTTPS3AuthorizationSession(key, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := HTTPS3AuthorizationSession(key, s)
+	if err != nil || a != b {
+		t.Fatal("authorization not deterministic")
+	}
+	c1, _ := NewHTTPS3CodecSession(key, s, 0)
+	c2, _ := NewHTTPS3CodecSession(key, s, 4)
+	sealed, err := c1.Seal(ClientToServer, Data, []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c2.Open(ClientToServer, sealed); err == nil {
+		t.Fatal("codecs of two streams share a key")
 	}
 }

@@ -109,6 +109,8 @@ type initialCryptoStream struct {
 	scramble bool
 	end      protocol.ByteCount
 	cuts     [2]clientHelloCut
+	// Cuven: cutsReady says the ClientHello was parsed and the cuts set (patch 9).
+	cutsReady bool
 }
 
 func newInitialCryptoStream(isClient bool) *initialCryptoStream {
@@ -131,7 +133,7 @@ func newInitialCryptoStream(isClient bool) *initialCryptoStream {
 func (s *initialCryptoStream) HasData() bool {
 	// The ClientHello might be written in multiple parts.
 	// In order to correctly split the ClientHello, we need the entire ClientHello has been queued.
-	if s.scramble && s.writeOffset == 0 && s.cuts[0].start == protocol.InvalidByteCount {
+	if s.scramble && s.writeOffset == 0 && !s.cutsReady { // Cuven: patch 9 (was cuts[0].start == InvalidByteCount)
 		return false
 	}
 	return s.baseCryptoStream.HasData()
@@ -142,7 +144,7 @@ func (s *initialCryptoStream) Write(p []byte) (int, error) {
 	if !s.scramble {
 		return len(p), nil
 	}
-	if s.cuts[0].start == protocol.InvalidByteCount {
+	if !s.cutsReady { // Cuven: patch 9 (was cuts[0].start == InvalidByteCount)
 		sniPos, sniLen, echPos, err := findSNIAndECH(s.writeBuf)
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			return len(p), nil
@@ -157,8 +159,15 @@ func (s *initialCryptoStream) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 		s.end = protocol.ByteCount(len(s.writeBuf))
-		s.cuts[0].start = protocol.ByteCount(sniPos + sniLen/2) // right in the middle
-		s.cuts[0].end = protocol.ByteCount(sniPos + sniLen)
+		// Cuven: patch 9 fixes an upstream bug. Without an SNI (sniPos -1)
+		// the cut started at -1, InvalidByteCount, so HasData stayed false
+		// and a ClientHello with ECH but no SNI (a GREASE-ECH hello to a bare
+		// IP) was never sent.
+		if sniPos >= 0 {
+			s.cuts[0].start = protocol.ByteCount(sniPos + sniLen/2) // right in the middle
+			s.cuts[0].end = protocol.ByteCount(sniPos + sniLen)
+		}
+		s.cutsReady = true
 		if echPos > 0 {
 			// ECH extension found, cut the ECH extension type value (a uint16) in half
 			start := protocol.ByteCount(echPos + 1)

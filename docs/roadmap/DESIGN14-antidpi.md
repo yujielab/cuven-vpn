@@ -573,7 +573,8 @@ at the same code.
 
 **E2. W0 seams this design hooks into.**
 - **X8 / P7.** The ACK-thinning slot sits in `writeFrom` after `recordOutbound` and `flows.outbound`, before
-  `tunnel.WritePacket` (ROADMAP16 decision 7), as `session.ackthin *ackThinner`, an empty placeholder type. Replace it
+  `tunnel.WritePacket` (ROADMAP16 decision 7), as `session.ackthin *ackThinner`, an empty placeholder type (now replaced: `*ackthin.Thinner`, landed off by default,
+  实验性). Replace it
   with a **concrete** type from `core/internal/ackthin`: calling an interface with the batch moves `WriteBatch`'s
   packet array to the heap (one allocation per batch); `TestWriteBatchDoesNotAllocate` guards it.
 - **X0.** `core/internal/tlshello/extensions.go` goes next to `Parse` and the new `ParseHandshake` (the handshake layer

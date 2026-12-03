@@ -195,6 +195,13 @@ func TestClientRequiresTLS13AndHTTP2(t *testing.T) {
 // number of times each type occurs.
 func captureHello(t *testing.T, handshake func(net.Conn)) (map[uint16][]byte, map[uint16]int) {
 	t.Helper()
+	return captureHelloWith(t, handshake, nil)
+}
+
+// captureHelloWith is captureHello that also hands the raw ClientHello body
+// (from the version on) to raw.
+func captureHelloWith(t *testing.T, handshake func(net.Conn), raw func([]byte)) (map[uint16][]byte, map[uint16]int) {
+	t.Helper()
 	client, server := net.Pipe()
 	defer server.Close()
 	go func() {
@@ -214,6 +221,9 @@ func captureHello(t *testing.T, handshake func(net.Conn)) (map[uint16][]byte, ma
 		t.Fatal("first handshake message is not a ClientHello")
 	}
 	hello := record[4:]
+	if raw != nil {
+		raw(hello)
+	}
 	skip := func(n int) {
 		if len(hello) < n {
 			t.Fatal("truncated ClientHello")

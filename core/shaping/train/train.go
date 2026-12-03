@@ -32,8 +32,8 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
 	"github.com/yujielab/cuven-vpn/core/shaping/internal/feature"
 )
 

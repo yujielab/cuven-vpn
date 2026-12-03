@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
 	"github.com/yujielab/cuven-vpn/core/shield"
 )
 
@@ -120,7 +121,7 @@ func TestOutboundSlotOrder(t *testing.T) {
 	engine, _ := startSlotEngine(t, packetPolicy{blockPlainDNS: true, filterInbound: true}, log)
 	engine.setShield(&fakeShield{log: log, intercept: map[string]bool{"1001": true}, drop: map[string]bool{"1003": true}})
 	live := engine.current()
-	live.ackthin = &ackThinner{}
+	live.ackthin = &ackthin.Thinner{}
 
 	blocked := testIPv4(slotLocal, "127.0.0.1", protocolUDP, testUDP(1002, 443, []byte("query")))
 	if err := engine.WriteBatch(encodeTestBatch(slotOut(1001), blocked, slotOut(1003), slotOut(1004), slotOut(1005))); err != nil {
