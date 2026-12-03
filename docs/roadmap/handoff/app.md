@@ -66,6 +66,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
 | (done: cd694c5 reverted with decide's spellings) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
+| `git revert e1bb87d` (restores the extension's read of `Stats.IdlePacketsSent` into 扩展资源 「空闲时发出的包」, COST-A) | agile's counter (COST-5a): outer packets sent while no inner packet crossed for ≥ N s; int64, -1 unknown |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
