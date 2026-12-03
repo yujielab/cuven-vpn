@@ -130,6 +130,9 @@ G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver
 - **What changed.** `forwardTCP` opens the Hysteria 2 stream before it answers the device's SYN.
   - If the open fails or times out (`tcpOpenTimeout`, 10 s), the device gets an RST before any handshake.
   - If it succeeds, the endpoint is created and the flow is pumped as before.
+  - The 例外网络 layer (`core/exempt/director.go`) uses the same pipeline (`OpenRelay` → `forwardTCP`), so its direct
+    dials are dial-first too. Its refusals (TCP 53/853, unmapped, no route) are now an RST before the handshake,
+    instead of a handshake followed by a reset.
   - It applies in every mode, 高安全模式 included: connect() only becomes stricter. It is client-only and needs no
     negotiation.
 - **Forwarder cap.** The cap on pending connects is raised from 32 to `tcpFlowLimit` (96), in `tunnel.go`, claimed by
@@ -147,5 +150,13 @@ G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver
     after.
   - `TestPageLoadUnderForwarderCap` fails with the cap at 32.
 - **README sentence** (Hysteria 2 section; the README is the lead's): 「Hysteria 2 模式下，只有目标接受连接后，设备上的连接才算建立。目标拒绝、不可达或无应答时，连接都会以重置失败，因为 Hysteria 2 只告诉客户端成功或失败。」
+- **Pending connect memory** (`TestPendingConnectMemory`): about 6.6 KiB each in the tunnel (handler goroutine,
+  forwarder request with its SYN segment, flow), so ≤ 0.65 MiB at 96. A Hysteria 2 stream opening is held as before:
+  opens were never capped by the forwarder.
+- **Known edge cases** (from review, left as they are):
+  - An open that succeeds after the app gave up still sends a SYN-ACK. If the device drops it silently instead of
+    answering with an RST, gVisor retries the SYN-ACK for about a minute, holding the stream and the flow slot. That
+    is bounded by the flow limit.
+  - A SYN retransmitted just as the RST goes out starts a second open, which costs at worst one extra open.
 - **Not run here.** The reachability grid against plain NAT on a device or in the A7b lab: open, closed, filtered and
   ICMP-unreachable ports, IPv4 and IPv6, origin delay.
