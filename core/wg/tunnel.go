@@ -205,6 +205,9 @@ type healthConfig struct {
 	// outage is how long the tunnel may go without a carrier while a path
 	// is usable before it fails and the app reconnects.
 	outage time.Duration
+	// stormHealthy is how long a carrier must live, or the tunnel go without a recovery, for the reconnect storm
+	// guard to start afresh (carriers_supervise.go stormState).
+	stormHealthy time.Duration
 	// upgradeAfter is the first delay before a TCP carrier tries QUIC again;
 	// it doubles up to 10 minutes and resets after healthyAfter of healthy
 	// QUIC.
@@ -248,6 +251,7 @@ var defaultHealth = healthConfig{
 	quicKeepAlive:  10 * time.Second,
 	udpKeepAlive:   10 * time.Second,
 	outage:         20 * time.Second,
+	stormHealthy:   10 * time.Second,
 	upgradeAfter:   30 * time.Second,
 	healthyAfter:   5 * time.Minute,
 	throttleWindow: 10 * time.Second,
