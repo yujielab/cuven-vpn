@@ -559,6 +559,13 @@ func run(ctx context.Context, opts relayOptions) error {
 	if https3.Twin, err = opts.mirage.twin(opts.acmeDomain, tcpTLS); err != nil {
 		return err
 	}
+	if https3.Twin != nil {
+		// Before the relay reports ready: an origin that is down or not the domain's ends the start here.
+		if err := https3.Twin.Check(); err != nil {
+			https3.Twin.Listener.Close()
+			return err
+		}
+	}
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }

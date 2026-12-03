@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -226,6 +227,7 @@ func FuzzVerify(f *testing.F) {
 		v.SetKeys([]*Key{k})
 		v.Verify(data, time.Unix(1_800_000_000, 0))
 		ReadClientHello(bytes.NewReader(data))
+		ALPN(data)
 		if _, digest, err := Digest(data); err == nil && digest == ([sha256.Size]byte{}) {
 			t.Fatal("zero digest")
 		}
@@ -248,3 +250,21 @@ func BenchmarkVerify256(b *testing.B) {
 }
 
 var _ = io.EOF
+
+func TestALPN(t *testing.T) {
+	if got := ALPN(goHello(t)); !slices.Equal(got, []string{"h2"}) {
+		t.Errorf("Go hello: %q", got)
+	}
+	if got := ALPN(chromeHello(t)); !slices.Equal(got, []string{"h2", "http/1.1"}) {
+		t.Errorf("Chrome hello: %q", got)
+	}
+	_, acme := captureHello(t, func(c net.Conn) {
+		tls.Client(c, &tls.Config{ServerName: "relay.test", NextProtos: []string{"acme-tls/1"}}).Handshake()
+	})
+	if got := ALPN(acme); !slices.Equal(got, []string{"acme-tls/1"}) {
+		t.Errorf("ACME hello: %q", got)
+	}
+	if ALPN(pskHello(1)) != nil || ALPN([]byte{1, 0, 0, 0}) != nil {
+		t.Error("ALPN of a hello without one")
+	}
+}

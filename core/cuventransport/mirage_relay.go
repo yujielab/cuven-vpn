@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,6 +146,10 @@ func (m *mirageRouter) toDecoy(hello []byte, helloErr error) bool {
 	return m.mode == MirageStrict && !valid
 }
 
+// acmeOnly is the ALPN list of a CA's TLS-ALPN-01 validation (RFC 8737): on shape T's twin address it goes to the
+// relay, whose ACME client answers it, since the CA may pick that address.
+var acmeOnly = []string{acmeTLSProtocol}
+
 // mirageSplit reads each admitted connection's ClientHello and hands the connection, with what was read replayed, to
 // the relay's listener or to the decoy-only listener.
 type mirageSplit struct {
@@ -207,7 +212,7 @@ func (s *mirageSplit) route(conn net.Conn) {
 	// Whatever was read goes to the chosen server, which answers a malformed or non-TLS start exactly as it would
 	// have without Mirage.
 	target := s.relay
-	if s.router.toDecoy(hello, err) {
+	if s.router.toDecoy(hello, err) && !(s.splice != nil && err == nil && slices.Equal(mirage.ALPN(hello), acmeOnly)) {
 		if s.splice != nil {
 			lc.deadlineCap = time.Time{}
 			s.splice(conn)

@@ -82,7 +82,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		return nil, err
 	}
 	if opts.Twin != nil {
-		if err := opts.Twin.check(); err != nil {
+		if err := opts.Twin.Check(); err != nil {
 			return nil, err
 		}
 	}

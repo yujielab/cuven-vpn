@@ -8,8 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // startOrigin runs the owner's origin web server over TLS with cert (a certificate for relay.test).
@@ -76,4 +79,126 @@ func TestTwinRefusesAnOriginWithoutTheDomain(t *testing.T) {
 	}
 }
 
-var _ = tls.VersionTLS13
+// scriptedOrigin answers its first connection (the start check) with TLS, and every later one with handle.
+func scriptedOrigin(t *testing.T, cert testCertificate, handle func(net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			if n.Add(1) == 1 {
+				go func() {
+					tc := tls.Server(c, cert.server.Clone())
+					tc.Handshake()
+					tc.Close()
+				}()
+				continue
+			}
+			go handle(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func countSplices() int {
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	return strings.Count(string(buf), "cuventransport.spliceToOrigin(")
+}
+
+// TestTwinEndsWithTheOrigin: when the origin closes, the splice ends even if the client stays silent.
+func TestTwinEndsWithTheOrigin(t *testing.T) {
+	cert := newTestCertificate(t)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) {
+		buf := make([]byte, 64)
+		c.Read(buf)
+		c.Close() // the origin's own idle/handshake timeout firing
+	})
+	twin := twinOptions(t, cert, origin, cert.roots)
+	tcpStartRelayWithCert(t, cert, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{Twin: twin})
+	c, err := net.Dial("tcp4", twin.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("PING\r\n"))
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadAll(c); err != nil {
+		t.Fatalf("expected EOF from origin close, got %v", err)
+	}
+	time.Sleep(2 * time.Second)
+	if n := countSplices(); n != 0 {
+		t.Errorf("%d splice(s) still alive 2s after the origin closed; client silent", n)
+	}
+}
+
+// TestTwinSplicesLeaveTheAdmission: the relay's per-address limit and eviction do not apply to spliced connections
+// (the real origin never evicts).
+func TestTwinSplicesLeaveTheAdmission(t *testing.T) {
+	cert := newTestCertificate(t)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) { io.Copy(io.Discard, c); c.Close() })
+	twin := twinOptions(t, cert, origin, cert.roots)
+	tcpStartRelayWithCert(t, cert, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{Twin: twin})
+	addr := twin.Listener.Addr().String()
+	var conns []net.Conn
+	for range decoyMaxConnectionsIP {
+		c, err := net.Dial("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Write([]byte("GET / HTTP/1.1\r\n"))
+		conns = append(conns, c)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	extra, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extra.Close()
+	extra.Write([]byte("GET / HTTP/1.1\r\n"))
+	closed := 0
+	for _, c := range conns {
+		c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		if _, err := c.Read(make([]byte, 1)); err == io.EOF {
+			closed++
+		}
+		c.Close()
+	}
+	if closed > 0 {
+		t.Errorf("connection #%d from one IP closed %d earlier spliced connection(s)", decoyMaxConnectionsIP+1, closed)
+	}
+}
+
+// TestTwinRoutesACMEToTheRelay: a CA's TLS-ALPN-01 hello (only acme-tls/1, no token) is not spliced to the origin.
+func TestTwinRoutesACMEToTheRelay(t *testing.T) {
+	cert := newTestCertificate(t)
+	var spliced atomic.Int32
+	origin := scriptedOrigin(t, cert, func(c net.Conn) { spliced.Add(1); io.Copy(io.Discard, c); c.Close() })
+	twin := twinOptions(t, cert, origin, cert.roots)
+	tcpStartRelayWithCert(t, cert, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{Twin: twin})
+	addr := twin.Listener.Addr().String()
+	for _, protocols := range [][]string{{"acme-tls/1"}, {"h2", "http/1.1"}} {
+		before := spliced.Load()
+		conn, err := net.Dial("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := tls.Client(conn, &tls.Config{ServerName: "relay.test", RootCAs: cert.roots, NextProtos: protocols})
+		client.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = client.Handshake()
+		client.Close()
+		time.Sleep(200 * time.Millisecond)
+		reached := spliced.Load() > before
+		if want := protocols[0] != "acme-tls/1"; reached != want {
+			t.Errorf("ALPN %q: spliced to the origin %v, want %v", protocols, reached, want)
+		}
+	}
+}

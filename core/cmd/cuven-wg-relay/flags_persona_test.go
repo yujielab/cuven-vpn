@@ -61,6 +61,9 @@ func TestTwinFlags(t *testing.T) {
 	if _, err := m.twin("", nil); err == nil {
 		t.Error("-twin-origin without -acme-domain accepted")
 	}
+	if _, err := (&mirageOptions{twinOrigin: "origin.example", twinListen: "127.0.0.1:0"}).twin("relay.example", nil); err == nil {
+		t.Error("an origin without a port accepted")
+	}
 	if twin, err := (&mirageOptions{}).twin("relay.example", nil); twin != nil || err != nil {
 		t.Error("no twin flags must mean no twin")
 	}

@@ -14,6 +14,7 @@ const MaxHello = 16 << 10
 const (
 	randomOffset    = 6 // handshake type (1), length (3), legacy_version (2)
 	extPreSharedKey = 41
+	extALPN         = 16
 )
 
 // Digest locates client_random in a ClientHello handshake message (type, length and body, exactly) and returns it
@@ -32,9 +33,8 @@ func Digest(handshake []byte) (random []byte, digest [sha256.Size]byte, err erro
 	return handshake[randomOffset : randomOffset+RandomSize], digest, nil
 }
 
-// truncation validates the message's structure and returns where hello′ ends: before the PSK binders list, or the
-// message's end without a pre_shared_key extension.
-func truncation(hs []byte) (int, error) {
+// extensionsAt checks a ClientHello's fixed fields and returns the offset of its first extension.
+func extensionsAt(hs []byte) (int, error) {
 	if len(hs) < 4 || hs[0] != 1 {
 		return 0, errHello
 	}
@@ -80,6 +80,24 @@ func truncation(hs []byte) (int, error) {
 	extensions := u16()
 	if extensions < 0 || p+extensions != len(hs) {
 		return 0, errHello
+	}
+	return p, nil
+}
+
+// truncation validates the message's structure and returns where hello′ ends: before the PSK binders list, or the
+// message's end without a pre_shared_key extension.
+func truncation(hs []byte) (int, error) {
+	p, err := extensionsAt(hs)
+	if err != nil {
+		return 0, err
+	}
+	need := func(n int) bool { return n >= 0 && p+n <= len(hs) }
+	u16 := func() int {
+		if !need(2) {
+			return -1
+		}
+		p += 2
+		return int(hs[p-2])<<8 | int(hs[p-1])
 	}
 	for p < len(hs) {
 		kind, size := u16(), u16()
@@ -142,4 +160,37 @@ func ReadClientHello(r io.Reader) (raw, handshake []byte, err error) {
 			}
 		}
 	}
+}
+
+// ALPN returns the protocols a ClientHello handshake message offers (nil when it offers none or is malformed).
+func ALPN(hs []byte) []string {
+	p, err := extensionsAt(hs)
+	if err != nil {
+		return nil
+	}
+	for p+4 <= len(hs) {
+		kind, size := int(hs[p])<<8|int(hs[p+1]), int(hs[p+2])<<8|int(hs[p+3])
+		p += 4
+		if p+size > len(hs) {
+			return nil
+		}
+		if kind == extALPN {
+			body := hs[p : p+size]
+			if len(body) < 2 || int(body[0])<<8|int(body[1]) != len(body)-2 {
+				return nil
+			}
+			var protocols []string
+			for body = body[2:]; len(body) > 0; {
+				n := int(body[0])
+				if n == 0 || 1+n > len(body) {
+					return nil
+				}
+				protocols = append(protocols, string(body[1:1+n]))
+				body = body[1+n:]
+			}
+			return protocols
+		}
+		p += size
+	}
+	return nil
 }
