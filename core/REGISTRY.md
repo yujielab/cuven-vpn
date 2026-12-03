@@ -40,7 +40,7 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 |---|---|---|---|---|
 | 0 | — | never assigned: DESIGN15's `pad` was dropped, padding is `shp` or `wsh` | — | reserved |
 | 1 | `morph` | D15-I2a morphed first flight | WP-OPEN | reserved |
-| 2 | `cw` | D15-I2b WireGuard initiation coalesced with the carrier request | WP-OPEN | reserved |
+| 2 | `cw` | D15-I2b / D19 REL-1a WireGuard initiation coalesced with the carrier request (握手合并): asked by `wg/opening.go` (`openingScheduler.bits`, while the 实验性 switch is on and not with `pqr`; 高安全模式 refuses the switch); offered by the relay by default (`cmd/cuven-wg-relay/flags_open.go`, `-coalesced-handshake`, on). A first contact coalesces too: relays from before NEG handle it as today (`wg/oldrelay_test.go`) | WP-OPEN | landed |
 | 3 | `cmr` | D15 cover-machine runtime (`cm=` stays the digest) | WP-CMR | reserved |
 | 4 | `pqr` | D15-I12b post-quantum PSK rotation (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 5 | `boot` | D14-R1 (D15-I4) QUIC handshake hiding bootstrap | X11 | reserved |
