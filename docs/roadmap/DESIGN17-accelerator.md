@@ -252,7 +252,7 @@ These are registry entries (ROADMAP16 §1.4) and §1 amendments.
     - New `vps-e2e` steps for `--accelerate` (A7c).
     - One new job on ubuntu-24.04 that runs A7b with kernel WireGuard. Today `ackthinlab` is not in CI.
 12. **DESIGN12 line 455.** The lead confirms the reading that A5 is not a "learned MTU": A5 chooses between two fixed constants, using a measurement quic-go already makes for the current connection, and keeps nothing.
-13. **ROADMAP16 §4 field A/B table** gains the row 「TCP 加速」 (A7d).
+13. **ROADMAP16 §4 field A/B table** gains the row 「TCP 加速」 (A7d). *Done differently (lead, 2026-12-03): A1 is dropped, so the row added is 「隧道拥塞控制」 (the E7 picker, NewReno vs one choice), with TCP 分段适配 and 连接前先确认目标 on their own row.*
 
 ### 0.6 Decisions for the owner
 

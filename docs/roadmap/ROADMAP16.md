@@ -499,5 +499,7 @@ two or more days on the named network, tap 拷贝 and send the table; nothing is
 | U1 at 强 vs default padding | any, a week | W5 | D-04 |
 | 报文与时序整形 (U5/P5a/P5c), 连接轮换 (P6), P8 | your throttled network | W5 | D-31 |
 | 端点跳跃 (I8), 隧道拥塞控制 (I14), new machines, 首包整形 (I2a) | throttled network; 1 % loss line | W5 | D-31 |
+| 隧道拥塞控制 picker (DESIGN17 E7): arm A NewReno vs one choice (断路器, BBRv3 or 自动); HTTP/3 connections only, offered only while the saved configuration runs NewReno. Replaces DESIGN17's 「TCP 加速」 row (A1 dropped by the owner) | throttled network; 1 % loss line; clean line | W5 | D-31: promotion of any choice |
+| TCP 分段适配 (D17-A5), 连接前先确认目标 (D17-A2b, Hysteria 2) | your normal line; a page-heavy browse | W5 | D-31 |
 | Mirage strict (operator side: compare decoy hits and failures) | a network known to probe | W5 | D-20, D-31 |
 | Chain mode speed (I13) | your normal line | W6 | D-26 |
