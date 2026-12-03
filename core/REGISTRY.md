@@ -67,7 +67,7 @@ them (the first now closed by `pqi` where it is granted):
   A relay older than `pqi`, a carrier without the hybrid group, or an in-carrier request that fails, still gets
   the separate connection, unless `wg.Config.PQInCarrierOnly` is set (the app's 智能 and 高安全), which fails
   closed instead. Not yet done: placing
-  the request inside a cover episode (WP-OPEN), and padding the refusals (400, 403, 429 carry no body). The feature
+  the request inside a cover episode (WP-OPEN). Refusals of a padded request are padded too. The feature
   stays 实验性 and off.
 - *Revert.* `pqe=` is reserved and always zero; no relay reads it. A client restores its static key with an
   explicit `OpRevert` request under the same proof, and the helper's stale sweep restores any rotated peer with no
