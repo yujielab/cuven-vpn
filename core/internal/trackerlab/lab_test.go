@@ -428,6 +428,19 @@ func TestPromote(t *testing.T) {
 	if lines[2] != strings.Split(string(catalog), "\n")[2] || len(done) != 1 || !slices.Equal(done[0].Documented, []string{"vendor.example"}) {
 		t.Fatalf("other lines or report changed: %v", done)
 	}
+	// A source naming "*.zone" verifies the shield names inside the zone, as written.
+	zoned := &ShieldMap{V: 1, Services: []MappedService{{ID: 1, Sources: []Evidence{{URL: "https://src.example/csp", Covers: []string{"*.vendor.example"}}}}}}
+	out, done, err = Promote(catalog, zoned)
+	if err != nil || !strings.Contains(strings.Split(string(out), "\n")[1], `"suffixes":["vendor.example"]`) ||
+		!strings.Contains(string(out), `"names":["*.vendor.example"]`) || len(done[0].Documented) != 0 {
+		t.Fatalf("zone source: %v %s", err, out)
+	}
+	if _, ok := FindName("allow https://*.vendor.example in connect-src", "*.vendor.example"); !ok {
+		t.Fatal("a wildcard zone on the page was not found")
+	}
+	if _, ok := FindName("allow https://collect.vendor.example", "*.vendor.example"); ok {
+		t.Fatal("a host was taken for a wildcard zone")
+	}
 	// A must-block name is never dropped; an id missing from the catalogue is an error.
 	mb := []byte("{\"v\":1,\"services\":[\n" + `{"id":3,"name":"G","cat":"ads","suffixes":["doubleclick.net"],"evidence":"https://g.example/","breaks":"","ack":false}` + "\n]}\n")
 	if _, _, err := Promote(mb, &ShieldMap{V: 1, Services: []MappedService{{ID: 3, Sources: []Evidence{{URL: "https://s.example", Covers: []string{"g.doubleclick.net"}}}}}}); err == nil {

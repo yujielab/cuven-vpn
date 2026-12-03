@@ -33,12 +33,48 @@ func (m *MappedService) Verified() []string {
 	seen := map[string]bool{}
 	for _, s := range m.Sources {
 		for _, n := range s.Covers {
-			seen[n] = true
+			if !strings.HasPrefix(n, "*.") {
+				seen[n] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(seen))
 	for n := range seen {
 		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Zones returns the zones the sources name as "*.zone": the vendor's own documentation naming its SDK's collection
+// domain as a zone verifies every shield name inside it (lead decision; shield's Load applies the same rule).
+func (m *MappedService) Zones() []string {
+	seen := map[string]bool{}
+	for _, s := range m.Sources {
+		for _, n := range s.Covers {
+			if zone, ok := strings.CutPrefix(n, "*."); ok {
+				seen[zone] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for z := range seen {
+		out = append(out, z)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// verifiedNames returns the shield names a mapped service verifies: its named names, and every shield name (suffix
+// or documented) inside one of its zones.
+func (m *MappedService) verifiedNames(shieldNames []string) []string {
+	out := m.Verified()
+	for _, n := range shieldNames {
+		for _, z := range m.Zones() {
+			if covers(z, n) && !containsString(out, n) {
+				out = append(out, n)
+			}
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -66,7 +102,22 @@ func LintMap(m *ShieldMap, sc *ShieldCatalog, never []string) []string {
 		}
 		seen[ms.ID] = true
 		names := ms.Verified()
-		if len(names) == 0 {
+		shieldNames := append(append([]string(nil), s.Suffixes...), s.Documented...)
+		for _, z := range ms.Zones() {
+			if err := validName(z); err != nil {
+				add("map service %d: zone %v", ms.ID, err)
+			}
+			inside := false
+			for _, n := range shieldNames {
+				if covers(z, n) {
+					inside = true
+				}
+			}
+			if !inside {
+				add("map service %d: zone %q covers none of its shield names", ms.ID, z)
+			}
+		}
+		if len(names) == 0 && len(ms.Zones()) == 0 {
 			add("map service %d: no verified name", ms.ID)
 		}
 		for _, src := range ms.Sources {
@@ -152,7 +203,7 @@ func Promote(catalog []byte, m *ShieldMap) ([]byte, []Promotion, error) {
 		if !ok {
 			continue
 		}
-		verified := ms.Verified()
+		verified := ms.verifiedNames(append(append([]string(nil), s.Suffixes...), s.Documented...))
 		p := Promotion{ID: s.ID, Name: s.Name, Names: verified}
 		for _, n := range append(append([]string(nil), s.Suffixes...), s.Documented...) {
 			if !containsString(verified, n) && !containsString(p.Documented, n) {

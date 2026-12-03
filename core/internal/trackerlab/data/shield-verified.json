@@ -364,8 +364,15 @@
             "demdex.net",
             "omtrdc.net"
           ]
+        },
+        {
+          "url": "https://experienceleague.adobe.com/en/docs/experience-platform/web-sdk/use-cases/configuring-a-csp",
+          "covers": [
+            "*.adobedc.net"
+          ]
         }
-      ]
+      ],
+      "note": "The Web SDK CSP page names the SDK's edge collection domain as the zone *.adobedc.net (zone-wildcard rule)."
     },
     {
       "id": 82,

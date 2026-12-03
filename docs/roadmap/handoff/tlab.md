@@ -205,3 +205,10 @@ named by a source, and must-block names stay blocking), 2 (lead decision: unchan
 make edge.adobedc.net count-only, and shield's TestCNAMECloaking expects a chain into edge.adobedc.net to be
 blocked; Adobe's Web SDK CSP page names only the zone `*.adobedc.net`, which by the Lab's rule does not verify a
 host inside it).
+
+### H-LAB-2 batch 3 patch
+
+`docs/roadmap/handoff/patches/tlab-shield-verified-batch3.patch` (`git am` on `claude/r16-shield` @ dc3318f): Tenjin
+(18; track.tenjin.io documented) and Adobe (80) under the zone-wildcard rule (Web SDK CSP page: `*.adobedc.net`;
+adobedtm.com documented). The Lab now carries `*.zone` source names the same way shield's Load does: a zone source
+verifies every shield name inside it, and lint requires the zone to cover at least one of the service's names.
