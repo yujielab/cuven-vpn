@@ -68,18 +68,19 @@ func (e *Engine) tunnelCCMode() int64 {
 // chooser, whatever was chosen, because wg sends what the config says.
 func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
 	mode := e.tunnelCCMode()
+	e.autoOn.Store(!highSecurity && mode == tunnelCCAuto)
 	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
 		return wg.TunnelCCNewReno, nil
 	}
 	if mode != tunnelCCAuto {
 		return wg.TunnelCC(mode), nil
 	}
-	e.autoOn.Store(true)
 	return wg.TunnelCCAuto, func() wg.TunnelCC { return wg.TunnelCC(e.auto.choice(ccNetworkKey())) }
 }
 
 // ccNetworkKey is 自动's per-network key: the salted gateway digest of the path the carriers bind to (the latest
-// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed uses the same key.
+// NetworkChanged's, not a SetNetworkIdentity that no path report has taken up yet). The window feed is not wired yet
+// (agile's accessor); when it is, it must use the same key, ccNetworkKey (currentHint().Network), not currentNetwork().
 // Networks without an identity share "".
 func ccNetworkKey() string {
 	return currentHint().Network
