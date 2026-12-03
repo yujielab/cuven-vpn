@@ -105,6 +105,8 @@ struct ConnectionCard: View {
     @EnvironmentObject private var router: AppRouter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
+    @SceneRedaction private var redaction
     @ScaledMetric(relativeTo: .title3) private var avatarSize: CGFloat = PageMetrics.avatar
     @ScaledMetric(relativeTo: .title3) private var symbolSize: CGFloat = 20
     @State private var showsErrorDetail = false
@@ -115,7 +117,7 @@ struct ConnectionCard: View {
             loaded: vpn.loaded, busy: vpn.busy, applying: vpn.applyingSettings, hasServer: vpn.server != nil,
             status: vpn.status, paused: vpn.alwaysOnPaused, failed: vpn.error != nil, waiting: vpn.savedAlwaysOn
         )
-        let look = ConnectionAppearance.make(hero: hero, kind: kind, serverName: vpn.displayedServer?.displayName)
+        let look = ConnectionAppearance.make(hero: hero, kind: kind, serverName: shownServerName)
         let model = HeroConnectModel.make(vpn, heroGlyph: hero.glyph)
         let strips = stripKey(kind: kind, hero: hero, model: model)
         VStack(alignment: .leading, spacing: 0) {
@@ -249,11 +251,15 @@ struct ConnectionCard: View {
         }
     }
 
+    private var shownServerName: String? {
+        vpn.displayedServer.map { redaction.serverName($0.displayName) }
+    }
+
     /// 「已连接，服务器 X，连接时长 0:12:34」: one element; the pills are separate.
     private func spokenSummary(_ look: ConnectionAppearance, kind: ConnectionAppearance.Kind) -> String {
         var parts = [look.title]
         if kind == .connected {
-            if let name = vpn.displayedServer?.displayName { parts.append("服务器 \(name)") }
+            if let name = shownServerName { parts.append("服务器 \(name)") }
             if let seconds = HeroUptime.seconds(vpn: vpn, now: now) {
                 parts.append("连接时长 \(HeroUptime.text(seconds: seconds))")
             }

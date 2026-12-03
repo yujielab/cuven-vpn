@@ -11,6 +11,7 @@ struct CaptureReviewSheet: View {
     @ObservedObject private var capture = ExemptionCapture.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @SceneRedaction private var redaction
 
     @State private var selection: Set<String>
     @State private var riskyPending: CaptureCandidate?
@@ -33,9 +34,12 @@ struct CaptureReviewSheet: View {
     var body: some View {
         List {
             Section {
-                PanelPageHeader("确认例外网络", description: summary)
-                    .listRowInsets(EdgeInsets(top: Space.l, leading: 0, bottom: 0, trailing: 0))
-                    .listRowBackground(Color.clear)
+                VStack(alignment: .leading, spacing: PanelMetrics.bannerGap) {
+                    PanelPageHeader("确认例外网络", description: summary)
+                    RedactionNotice(hiding: "域名")
+                }
+                .listRowInsets(EdgeInsets(top: Space.l, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(Color.clear)
             }
             Section {
                 VStack(alignment: .leading, spacing: Space.xxs) {
@@ -85,7 +89,7 @@ struct CaptureReviewSheet: View {
             .background(CuvenColor.panelCanvas.ignoresSafeArea())
         }
         .alert(
-            "仍要添加 \(riskyPending?.domain ?? "")？",
+            redaction.hides ? "仍要添加这个域名？" : "仍要添加 \(riskyPending?.domain ?? "")？",
             isPresented: Binding(get: { riskyPending != nil }, set: { if !$0 { riskyPending = nil } })
         ) {
             Button("仍要添加", role: .destructive) {
@@ -97,7 +101,6 @@ struct CaptureReviewSheet: View {
             Text(riskMessage)
         }
         .interactiveDismissDisabled(adding)
-        .cuvenPrivacyCover()
     }
 
     /// One chip per section that has candidates, with its count.
@@ -149,6 +152,8 @@ private struct CandidateRow: View {
     let selected: Bool
     let toggle: () -> Void
 
+    @SceneRedaction private var redaction
+
     var body: some View {
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: PanelMetrics.iconGap) {
@@ -165,7 +170,7 @@ private struct CandidateRow: View {
                 .cuvenCenterOnFirstLine(of: .body)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: PanelMetrics.rowTextSpacing) {
-                    Text(candidate.domain)
+                    Text(redaction.domain(candidate.domain))
                         .font(.body)
                         .foregroundStyle(candidate.blocked ? CuvenColor.panelTextTertiary : CuvenColor.panelText)
                         .lineLimit(2)
@@ -193,6 +198,7 @@ private struct CandidateRow: View {
 
     private var detail: String {
         let scope = candidate.exact ? "仅此域名" : "包含所有子域名"
+        if redaction.hides { return "\(scope) · \(candidate.members.count) 个名称" }
         let names = candidate.members.prefix(3).map(\.name).joined(separator: "、")
         let more = candidate.members.count > 3 ? " 等 \(candidate.members.count) 个" : ""
         return "\(scope) · \(names)\(more)"

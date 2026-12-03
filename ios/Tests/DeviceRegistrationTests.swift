@@ -207,8 +207,10 @@ final class DeviceRegistrationTests: XCTestCase {
         XCTAssertFalse(DeviceRegistrationPhase.registered(device: "home.1", unchanged: false).isRunning)
         XCTAssertFalse(DeviceRegistrationPhase.failed(message: "x").isRunning)
         XCTAssertFalse(DeviceRegistrationPhase.cancelled.isRunning)
-        XCTAssertEqual(DeviceRegistrationOverlay.title(of: .registering(codeName: "home")), "正在登记到 home…")
-        XCTAssertEqual(DeviceRegistrationOverlay.title(of: .registered(device: "home.1", unchanged: true)), "此设备已登记为 home.1")
+        let shown = RedactionPolicy(captured: false)
+        XCTAssertEqual(DeviceRegistrationPhase.registering(codeName: "home").title(shown), "正在登记到 home…")
+        XCTAssertEqual(DeviceRegistrationPhase.registered(device: "home.1", unchanged: true).title(shown),
+                       "此设备已登记为 home.1")
     }
 
     func testIdentityStoreKeepsOneKeyPerCode() throws {

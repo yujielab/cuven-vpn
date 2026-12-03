@@ -122,12 +122,13 @@ final class TunnelStatsTests: XCTestCase {
 
     // MARK: TunnelStatsSnapshot.make (extension side)
 
-    private func facts(transport: VPNTransport = .cuvenWG, requirePostQuantum: Bool = false) -> TunnelStatsFacts {
+    private func facts(transport: VPNTransport = .cuvenWG, requirePostQuantum: Bool = false,
+                       dnsPath: TunnelDNSPath = .osDoH) -> TunnelStatsFacts {
         TunnelStatsFacts(
             session: UUID(uuidString: "5E0F2C9A-6A0B-4C1E-9D1B-2C3D4E5F6A7B")!,
             phase: .connected, phaseSeconds: 12, connectedSeconds: 12, transport: transport,
             reconnects: 2, transportSwitches: 1, alwaysOn: true, includeAllNetworks: true,
-            systemServices: false, blockLAN: true, strictInbound: false, dnsOverHTTPS: true,
+            systemServices: false, blockLAN: true, strictInbound: false, dnsPath: dnsPath,
             requirePostQuantum: requirePostQuantum, ipv4Tunneled: true, ipv6Tunneled: false
         )
     }
@@ -185,12 +186,155 @@ final class TunnelStatsTests: XCTestCase {
     func testMakeProtectionMapping() {
         let s = TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: nil, uptimeMillis: 0)
         XCTAssertEqual(s.protection.dns, "https")
+        XCTAssertEqual(s.protection.dnsPath, "os-doh")
+        XCTAssertNil(s.memory)
         XCTAssertEqual(s.protection.ipv4, "tunneled")
         XCTAssertEqual(s.protection.ipv6, "blocked")
         XCTAssertTrue(s.protection.alwaysOn)
         XCTAssertTrue(s.protection.blockLAN)
         XCTAssertNil(s.protection.obfuscation)
         XCTAssertNil(s.protection.relayCover)
+    }
+
+    // MARK: DNS as installed (D13-TRUTH, extension side)
+
+    func testDNSChoiceInstallsTheExemptionResolverBeforeAnything() throws {
+        let url = try XCTUnwrap(URL(string: TunnelNetworkPlan.cloudflareDNSOverHTTPS))
+        let servers = ["1.1.1.1", "1.0.0.1"]
+        // 例外网络 must see every query, so its resolver wins even over DNS over HTTPS.
+        let resolver = TunnelDNSChoice(resolver: "198.19.255.9", dohURL: url, servers: servers)
+        XCTAssertEqual(resolver, .exemptionResolver("198.19.255.9"))
+        XCTAssertEqual(resolver.path, .corePlain)
+        XCTAssertEqual(TunnelDNSChoice(resolver: "198.19.255.9", dohURL: nil, servers: servers).path, .corePlain)
+        let https = TunnelDNSChoice(resolver: nil, dohURL: url, servers: servers)
+        XCTAssertEqual(https, .https(url: url, servers: servers))
+        XCTAssertEqual(https.path, .osDoH)
+        let plain = TunnelDNSChoice(resolver: nil, dohURL: nil, servers: servers)
+        XCTAssertEqual(plain, .plain(servers: servers))
+        XCTAssertEqual(plain.path, .plain)
+    }
+
+    /// The 监控 row said 加密 DNS · HTTPS whenever the plan had a DoH URL, also in 智能模式 with 例外网络,
+    /// whose resolver forwards plain DNS inside the tunnel. The report now follows the installed DNS.
+    func testSmartModeWithExemptionsReportsPlainDNS() throws {
+        let smart = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", smartMode: true))
+        XCTAssertNotNil(smart.dnsOverHTTPSURL)
+        let withExemptions = TunnelDNSChoice(plan: smart, resolver: "198.19.255.9")
+        XCTAssertEqual(withExemptions.path, .corePlain)
+        let exempted = TunnelStatsSnapshot.make(facts: facts(dnsPath: withExemptions.path), retired: CoreTotals(),
+                                                live: nil, uptimeMillis: 0)
+        XCTAssertEqual(exempted.protection.dns, "tunnel")
+        XCTAssertEqual(exempted.protection.dnsPath, "core-plain")
+        let row = try XCTUnwrap(ProtectionStatus.live(exempted).rows.first { $0.kind == .dns })
+        XCTAssertNotEqual(row.pill, "HTTPS")
+        XCTAssertNotEqual(row.level, .on)
+
+        // Without 例外网络 the same plan installs DNS over HTTPS, and says so.
+        let encrypted = TunnelDNSChoice(plan: smart, resolver: nil)
+        XCTAssertEqual(encrypted, .https(url: try XCTUnwrap(smart.dnsOverHTTPSURL), servers: smart.dnsServers))
+        let s = TunnelStatsSnapshot.make(facts: facts(dnsPath: encrypted.path), retired: CoreTotals(), live: nil,
+                                         uptimeMillis: 0)
+        XCTAssertEqual(s.protection.dns, "https")
+        XCTAssertEqual(ProtectionStatus.live(s).rows.first { $0.kind == .dns }?.pill, "HTTPS")
+
+        // 标准 profiles have no DoH URL: plain DNS to the chosen servers.
+        let standard = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2"))
+        XCTAssertEqual(TunnelDNSChoice(plan: standard, resolver: nil).path, .plain)
+        XCTAssertEqual(TunnelDNSChoice(plan: standard, resolver: "198.19.255.9").path, .corePlain)
+    }
+
+    func testEveryPathMapsToTheLegacyDNSField() {
+        for path in TunnelDNSPath.allCases {
+            let s = TunnelStatsSnapshot.make(facts: facts(dnsPath: path), retired: CoreTotals(), live: nil,
+                                             uptimeMillis: 0)
+            XCTAssertEqual(s.protection.dns, path == .osDoH ? "https" : "tunnel", path.rawValue)
+            XCTAssertEqual(s.protection.dnsPath, path.rawValue)
+            XCTAssertEqual(s.protection.dnsPathValue, path)
+        }
+        XCTAssertEqual(TunnelDNSPath.allCases.map(\.rawValue), ["os-doh", "core-plain", "plain"])
+    }
+
+    func testDNSPathFromNewerOrOlderExtensions() throws {
+        // An extension before D13-TRUTH sends no dnsPath.
+        XCTAssertNil(try sample().protection.dnsPath)
+        XCTAssertNil(try sample().protection.dnsPathValue)
+        // A newer one may send a path this version does not know (DESIGN13: core-doh): the snapshot
+        // still decodes, and only the typed value is nil.
+        let newer = Self.sampleJSON.replacingOccurrences(of: #""dns":"https","#,
+                                                         with: #""dns":"https","dnsPath":"core-doh","#)
+        let s = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: Data(newer.utf8))
+        XCTAssertEqual(s.protection.dnsPath, "core-doh")
+        XCTAssertNil(s.protection.dnsPathValue)
+    }
+
+    // MARK: Memory (extension side)
+
+    /// A `task_info` reply with the iOS SDK's revision ends: phys_footprint ends at word 38
+    /// (TASK_VM_INFO_REV1_COUNT), the ledger peak at 44 (within REV3, 84 words), and
+    /// limit_bytes_remaining at 86 (REV4).
+    private func reading(filled: UInt32, footprint: Int64 = 21 << 20, peak: Int64 = 30 << 20,
+                         available: Int64 = 20 << 20) -> TaskVMReading {
+        TaskVMReading(filledWords: filled, footprint: .init(value: footprint, end: 38),
+                      peak: .init(value: peak, end: 44), available: .init(value: available, end: 86))
+    }
+
+    func testMemoryTakesOnlyWhatTheKernelFilled() {
+        XCTAssertEqual(TunnelStatsSnapshot.Memory.make(task: reading(filled: 87), goHeapLive: 9 << 20),
+                       .init(footprint: 21 << 20, peak: 30 << 20, available: 20 << 20, goHeap: 9 << 20))
+        // Revision 3: no limit field yet.
+        XCTAssertEqual(TunnelStatsSnapshot.Memory.make(task: reading(filled: 84), goHeapLive: nil),
+                       .init(footprint: 21 << 20, peak: 30 << 20, available: nil, goHeap: nil))
+        // Revisions 1 and 2: the footprint only.
+        XCTAssertEqual(TunnelStatsSnapshot.Memory.make(task: reading(filled: 42), goHeapLive: nil),
+                       .init(footprint: 21 << 20, peak: nil, available: nil, goHeap: nil))
+        // Revision 0 has no footprint: only the core's figure is left.
+        XCTAssertEqual(TunnelStatsSnapshot.Memory.make(task: reading(filled: 36), goHeapLive: 0),
+                       .init(footprint: nil, peak: nil, available: nil, goHeap: 0))
+        XCTAssertNil(TunnelStatsSnapshot.Memory.make(task: reading(filled: 36), goHeapLive: nil))
+        // task_info failed.
+        XCTAssertEqual(TunnelStatsSnapshot.Memory.make(task: nil, goHeapLive: 5)?.goHeap, 5)
+        XCTAssertNil(TunnelStatsSnapshot.Memory.make(task: nil, goHeapLive: nil))
+    }
+
+    func testMemoryDropsValuesThatMeanNothing() {
+        // No limit (0), and nonsense from the kernel or the core.
+        let unlimited = TunnelStatsSnapshot.Memory.make(task: reading(filled: 87, available: 0), goHeapLive: -1)
+        XCTAssertEqual(unlimited, .init(footprint: 21 << 20, peak: 30 << 20, available: nil, goHeap: nil))
+        let zero = TunnelStatsSnapshot.Memory.make(task: reading(filled: 87, footprint: 0, peak: -4), goHeapLive: nil)
+        XCTAssertEqual(zero, .init(footprint: nil, peak: nil, available: 20 << 20, goHeap: nil))
+        // A peak read before a footprint that has since grown is never shown below it.
+        let late = TunnelStatsSnapshot.Memory.make(task: reading(filled: 87, footprint: 31 << 20, peak: 30 << 20),
+                                                   goHeapLive: nil)
+        XCTAssertEqual(late?.peak, 31 << 20)
+        XCTAssertEqual(late?.footprint, 31 << 20)
+    }
+
+    func testMemoryTravelsInTheReplyAndIsOptional() throws {
+        let memory = TunnelStatsSnapshot.Memory(footprint: 22_020_096, peak: 31_457_280, available: 30_408_704,
+                                                goHeap: 9_437_184)
+        let s = TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: nil, uptimeMillis: 0,
+                                         memory: memory)
+        XCTAssertEqual(s.memory, memory)
+        let data = try JSONEncoder().encode(s)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let encoded = try XCTUnwrap(object["memory"] as? [String: Any])
+        XCTAssertEqual(Set(encoded.keys), ["footprint", "peak", "available", "goHeap"])
+        // Numbers only.
+        XCTAssertTrue(encoded.values.allSatisfy { $0 is NSNumber })
+        XCTAssertEqual(try JSONDecoder().decode(TunnelStatsSnapshot.self, from: data), s)
+
+        // Absent figures are left out, and a snapshot without them (an older extension) decodes.
+        var partial = s
+        partial.memory = TunnelStatsSnapshot.Memory(footprint: 22_020_096)
+        let partialObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(partial)) as? [String: Any]
+        )
+        XCTAssertEqual((partialObject["memory"] as? [String: Any]).map { Set($0.keys) }, ["footprint"])
+        XCTAssertNil(try sample().memory)
+        var none = s
+        none.memory = nil
+        let noneObject = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(none)) as? [String: Any])
+        XCTAssertNil(noneObject["memory"])
     }
 
     // MARK: SessionClock (extension side)
@@ -537,7 +681,7 @@ final class TunnelStatsTests: XCTestCase {
 
     func testConfiguredProtection() throws {
         let profile = try VPNProfile(host: "203.0.113.2", requirePostQuantum: true, preventBypass: false)
-        let summary = ProtectionStatus.configured(profile, obfuscationTitle: nil)
+        let summary = ProtectionStatus.configured(profile, exemptionsEnabled: false, obfuscationTitle: nil)
         XCTAssertTrue(summary.configured)
         XCTAssertEqual(summary.header, "未连接 · 下次连接时生效")
         XCTAssertFalse(summary.rows.contains { $0.kind == .obfuscation })
@@ -546,7 +690,8 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertEqual(summary.rows.first { $0.kind == .ipv6 }?.pill, "可绕过")
 
         let alwaysOn = try VPNProfile(host: "203.0.113.2", alwaysOn: true)
-        let ipv6 = ProtectionStatus.configured(alwaysOn, obfuscationTitle: nil).rows.first { $0.kind == .ipv6 }
+        let ipv6 = ProtectionStatus.configured(alwaysOn, exemptionsEnabled: false, obfuscationTitle: nil)
+            .rows.first { $0.kind == .ipv6 }
         XCTAssertEqual(ipv6?.pill, "连接后生效")
         XCTAssertEqual(ipv6?.level, .unavailable)
     }
