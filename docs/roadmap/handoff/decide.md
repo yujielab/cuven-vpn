@@ -127,7 +127,8 @@ padding, an expensive path halves the rate at which the padding budget earns (β
 (flags 1 expensive, 2 constrained). For a change the app sees while the tunnel connects or reconnects, or with no other
 change of path, call the new `Engine.PathCostChanged(flags int64)` with `NWPath.isExpensive` → 1 and
 `NWPath.isConstrained` → 2 (other bits ignored). It applies at once to the running connection and to the next start;
-it never blocks. The last cost survives a "no path" report.
+it never blocks. The last cost survives a "no path" report. Only the size shaper follows `PathCostChanged`: cover
+traffic and the carrier read the cost from `NetworkChanged`, so keep calling it for every path change as today.
 
 **Module.** The shaper module is renamed 「报文大小整形表」. Its notes state the unmet gate. Only a v2 package's
 `channel.cvch` changes what the connection does; while a v1 package is active the built-in tables run. The published v1

@@ -9,7 +9,8 @@ import (
 )
 
 func TestCarrierPrior(t *testing.T) {
-	t.Cleanup(func() { lastHint.Store(nil); pendingPrior.Store(false) })
+	cost := pathCost.Load()
+	t.Cleanup(func() { lastHint.Store(nil); pendingPrior.Store(false); pathCost.Store(cost) })
 	cellular := recordHint(true, "pdp_ip0", 9, 2, 0)
 	presuming := startprior.State{startprior.ClassCellular: startprior.Counts{}.Observe(startprior.OutcomeTCPBetter).Observe(startprior.OutcomeTCPBetter)}
 

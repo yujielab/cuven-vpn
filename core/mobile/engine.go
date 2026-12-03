@@ -555,8 +555,9 @@ func applyShaperCost(policy any) {
 // NetworkChanged flags argument (FlagExpensive 1, FlagConstrained 2; other
 // bits are ignored): for a Low Data Mode or expensive-path change the app
 // sees while the tunnel connects or reconnects, or with no other change of
-// path. It applies to the running connection at once and to the next start.
-// It never blocks.
+// path. It applies to the size shaper only, on the running connection at once
+// and at the next start; cover traffic and the carrier follow NetworkChanged
+// alone. It never blocks.
 func (e *Engine) PathCostChanged(flags int64) {
 	quiet()
 	pathCost.Store(flags & costFlags)
