@@ -173,9 +173,10 @@ enum StorageManifest {
 
     /// Places iOS itself writes in every app's container: launch and app switcher snapshots,
     /// restored interface state (`@SceneStorage`, e.g. 诊断与安全's last section), caches of
-    /// system frameworks and temporary files (a photo picked to read a QR code). Any path part
-    /// starting with `com.apple.` is the system's too. Counted, never judged, except the network
-    /// stores in `networkStores`.
+    /// system frameworks and temporary files (a photo picked to read a QR code). Outside the areas
+    /// the manifest declares, any path part starting with `com.apple.` is the system's too; inside
+    /// them, only a `com.apple.` folder directly under `Library/Application Support` is
+    /// (`StorageAudit.place`). Counted, never judged, except the network stores in `networkStores`.
     static let systemFileAreas = [
         "Library/SplashBoard", "Library/Saved Application State", "Library/Caches", "tmp",
     ]

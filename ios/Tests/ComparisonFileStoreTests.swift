@@ -20,11 +20,18 @@ final class ComparisonFileStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
     }
 
-    func testAFailedSaveLeavesNoTemporaryFile() {
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-missing-\(UUID().uuidString)")
-        let store = ComparisonFileStore(directory: missing)
+    func testAFailedSaveLeavesNoTemporaryFile() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cuven-blocked-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // A directory where the record goes: the temporary file is written, then the rename fails
+        // (EISDIR), so the save must remove it.
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent(ComparisonFileStore.fileName).appendingPathComponent("x"),
+            withIntermediateDirectories: true)
+        let store = ComparisonFileStore(directory: directory)
         store.save(Data("x".utf8))
         XCTAssertNil(store.load())
-        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.appendingPathComponent(ComparisonFileStore.temporaryName).path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent(ComparisonFileStore.temporaryName).path))
     }
 }

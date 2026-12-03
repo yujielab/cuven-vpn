@@ -137,9 +137,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// re-verifies every signature, hash, bound and required case in memory; a module that fails, or
     /// that the blob does not carry, uses its built-in version, and no item means built-ins
     /// everywhere. The extension keeps one number, the floor in `ModuleSeqFloor`, and refuses a blob
-    /// whose signed index is older than one it already used. A tampered item can still make it use
-    /// an older signed version that the current index lists, or built-ins, but never an index below
-    /// the floor and never unsigned data; a neural shaping profile still never runs unshaped.
+    /// whose signed index is older than one it already used. That is all the floor gives: a replayed
+    /// or tampered item can still bring back any owner-signed version that some signed index at or
+    /// above the floor lists, including one a newer index withdrew or one whose index has expired,
+    /// or make it fall back to built-ins; with floor 0 (nothing imported yet) a blob without a head
+    /// is admitted as before. It never admits an index below the floor or unsigned data, and a
+    /// neural shaping profile still never runs unshaped.
     private static func importModules(credential: Data) {
         let blob = KeychainCredential.accessGroup(reference: credential)
             .flatMap { ModuleKeychainItem(accessGroup: $0).read() }
