@@ -1,14 +1,19 @@
 // Package gctune is DESIGN19 COST-B, the GC arm of the network extension (实验性, off by default): GOGC above the
-// default while the live heap is small, so the collector runs less often, with the 32 MiB soft memory limit the
-// engine sets as the backstop. The live heap is the gate: above Ceiling (24 MiB) the arm returns GOGC to 100 until
-// the heap is back under Resume (18 MiB), so a large heap never meets a high GOGC near the jetsam limit.
+// default, so the collector runs less often, with a soft memory limit as the guard. Go's heap goal is the smaller of
+// the GOGC goal and the memory limit's, so near the limit (the engine sets 32 MiB) the limit, not GOGC, decides when
+// the collector runs: a high GOGC only saves collections while the live heap is well below the limit (about 10 to
+// 13 MiB live at 32 MiB), and costs nothing above that. The arm therefore has no heap gate of its own; it raises
+// GOGC only while a soft memory limit is set, and holds GOGC at 100 otherwise. The 24 MiB live heap of DESIGN19 §5 is
+// the listing criterion for the device reading, not a threshold here. The arm owns GOGC while it runs: Stop restores
+// 100, Go's default (nothing else in the process sets GOGC).
 //
-// The arm looks at the heap only after a garbage collection (a finalizer on a sentinel object re-armed every cycle),
-// never on a timer: an idle tunnel that allocates nothing wakes nothing. It keeps counters in memory for the
-// device read-out (COST-A) and stores nothing.
+// The arm looks only after a garbage collection (a finalizer on a sentinel object re-armed every cycle), never on a
+// timer: an idle tunnel that allocates nothing wakes nothing. It keeps counters in memory for the device read-out
+// (COST-A) and stores nothing.
 package gctune
 
 import (
+	"math"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -19,31 +24,30 @@ const (
 	// MinPercent and MaxPercent bound the arm's GOGC (DESIGN19 §2.2).
 	MinPercent = 200
 	MaxPercent = 400
-	// Ceiling is the live heap above which the arm backs off to the default GOGC; Resume is where it raises GOGC
-	// again.
-	Ceiling = 24 << 20
-	Resume  = 18 << 20
-	// defaultPercent is Go's GOGC default, what the arm restores.
-	defaultPercent = 100
+	// DefaultPercent is Go's GOGC default, what the arm restores and holds without a memory limit.
+	DefaultPercent = 100
 )
 
 // Stats are the arm's counters since Start.
 type Stats struct {
 	Percent  int    // the arm's GOGC; 0 when off
-	Applied  int    // the GOGC in effect now
-	Checks   uint64 // collections the arm looked at
-	Backoffs uint64 // times the live heap passed Ceiling
-	LiveHeap uint64 // the live heap at the last check, in bytes
+	Applied  int    // the GOGC in effect now (DefaultPercent when off)
+	Checks   uint64 // collections the arm looked at (Start's own look is not one)
+	Held     uint64 // of those, the ones at which no soft memory limit was set, so GOGC stayed at DefaultPercent
+	LiveHeap uint64 // the live heap after the last collection looked at, in bytes; 0 before the first
 }
 
 // hooks are the runtime calls, replaced in tests.
 type hooks struct {
-	setPercent func(int) int
-	liveHeap   func() uint64
+	setPercent  func(int) int
+	liveHeap    func() uint64
+	memoryLimit func() int64
 }
 
-var runtimeHooks = hooks{setPercent: debug.SetGCPercent, liveHeap: readLiveHeap}
+var runtimeHooks = hooks{setPercent: debug.SetGCPercent, liveHeap: readLiveHeap,
+	memoryLimit: func() int64 { return debug.SetMemoryLimit(-1) }}
 
+// readLiveHeap reads the live heap after the last collection; it is only reported.
 func readLiveHeap() uint64 {
 	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 	metrics.Read(sample)
@@ -80,9 +84,9 @@ func Start(percent int) {
 	if percent <= 0 {
 		return
 	}
-	a := &arm{hooks: runtimeHooks, percent: min(max(percent, MinPercent), MaxPercent)}
+	a := &arm{hooks: runtimeHooks, percent: min(max(percent, MinPercent), MaxPercent), applied: DefaultPercent}
 	a.stats.Percent = a.percent
-	a.check()
+	a.apply(false)
 	a.watch()
 	current = a
 }
@@ -103,25 +107,25 @@ func Current() Stats {
 	return a.stats
 }
 
-// check applies the gate to the live heap now.
-func (a *arm) check() {
+// apply sets the arm's GOGC when a soft memory limit is set, else DefaultPercent. collected says it runs after a
+// collection (counted in Checks).
+func (a *arm) apply(collected bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
 		return
 	}
-	live := a.hooks.liveHeap()
-	a.stats.Checks++
-	a.stats.LiveHeap = live
-	want := a.applied
-	switch {
-	case live > Ceiling:
-		if a.applied != defaultPercent {
-			a.stats.Backoffs++
+	want := a.percent
+	limited := a.hooks.memoryLimit() != math.MaxInt64
+	if !limited {
+		want = DefaultPercent
+	}
+	if collected {
+		a.stats.Checks++
+		a.stats.LiveHeap = a.hooks.liveHeap()
+		if !limited {
+			a.stats.Held++
 		}
-		want = defaultPercent
-	case live < Resume || a.applied == 0:
-		want = a.percent
 	}
 	if want != a.applied {
 		a.hooks.setPercent(want)
@@ -140,7 +144,7 @@ func (a *arm) watch() {
 		if stopped {
 			return
 		}
-		a.check()
+		a.apply(true)
 		a.watch()
 	})
 }
@@ -150,8 +154,8 @@ func (a *arm) stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.stopped = true
-	if a.applied != defaultPercent {
-		a.hooks.setPercent(defaultPercent)
+	if a.applied != DefaultPercent {
+		a.hooks.setPercent(DefaultPercent)
 	}
-	a.applied = defaultPercent
+	a.applied = DefaultPercent
 }
