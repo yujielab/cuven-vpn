@@ -273,6 +273,12 @@ func (w BareWireGuard) Config() string {
 	return "wireguard-go " + wireguardVersion() + ", MTU 1420 (wg-quick default), PSK, no keepalive; kernel TCP inside"
 }
 
+func (BareWireGuard) Version() string { return "wireguard-go " + wireguardVersion() }
+
+func (BareWireGuard) Crossing(sender, _ string) string {
+	return "the inner TCP's " + sender + " (WireGuard adds no controller)"
+}
+
 func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 	client, server := newKeyPair(), newKeyPair()
 	psk := hex.EncodeToString(random32())
@@ -309,6 +315,26 @@ func (s Solomon) Config() string {
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
 	return "app defaults (标准, 流量混淆 平衡, MTU 1280), 传输方式 " + pref +
 		"; relay: cuven-wg-relay -https3 (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go"
+}
+
+// Version is the checkout the engine and the relay are built from.
+func (Solomon) Version() string {
+	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	if err != nil {
+		return "this checkout"
+	}
+	return "this checkout (" + strings.TrimSpace(string(out)) + ")"
+}
+
+// Reference marks Solomon HTTPS/3 as the cell's reference row.
+func (s Solomon) Reference() bool { return s.Carrier == "https3" }
+
+func (s Solomon) Crossing(sender, nsDefault string) string {
+	if s.Carrier == "tcp" {
+		return "the outer TCP (upload: the client's namespace default " + nsDefault +
+			"; download: BBR, which the relay sets on its TCP sockets) over the inner TCP's " + sender
+	}
+	return "the outer QUIC NewReno (client and relay, the defaults) over the inner TCP's " + sender
 }
 
 func (s Solomon) Start(b *Bridge) (Session, error) {

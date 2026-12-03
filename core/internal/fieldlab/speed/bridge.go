@@ -29,18 +29,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 )
 
-// Path is one emulated path: Up is client to server, Down the reverse.
-type Path struct {
-	Name     string
-	Up, Down emulate.Config
-	// MTU is the largest IP packet the path carries; 0 is 1500. The bridge drops a larger packet and counts it
-	// (no ICMP "packet too big" is sent: a path-MTU black hole, as on many real paths).
-	MTU int
-}
+// Path is fieldlab's one path type: Up is client to server, Down the reverse; MTU (0: 1500) is the largest packet.
+type Path = fieldlab.Path
 
-func (p Path) mtu() int {
+func pathMTU(p Path) int {
 	if p.MTU > 0 {
 		return p.MTU
 	}
@@ -168,7 +163,7 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 			}
 			now := time.Now()
 			b.health.size(up, n)
-			if n > b.Path.mtu() {
+			if n > pathMTU(b.Path) {
 				b.health.oversize.Add(1)
 				continue
 			}
@@ -583,4 +578,29 @@ func (h Health) LagOver(d time.Duration) float64 {
 		over += h.Buckets[i]
 	}
 	return float64(over) / float64(total)
+}
+
+// allowedSenders are the congestion controls a namespace default may be set to here: the container's
+// net.ipv4.tcp_allowed_congestion_control is "reno bbr" and read-only, so cubic is available per socket only.
+var allowedSenders = map[string]bool{"reno": true, "bbr": true}
+
+// NamespaceSender is the namespace default used for sender: sender itself where allowed, otherwise reno (the
+// allowed loss-based controller closest to cubic).
+func NamespaceSender(sender string) string {
+	if allowedSenders[sender] {
+		return sender
+	}
+	return "reno"
+}
+
+// SetDefaultSender sets both namespaces' default TCP congestion control (every row's own TCP sockets use it) to
+// NamespaceSender(sender) and returns it.
+func (b *Bridge) SetDefaultSender(sender string) (string, error) {
+	ns := NamespaceSender(sender)
+	for _, n := range []string{b.ClientNS, b.ServerNS} {
+		if err := run("ip", "netns", "exec", n, "sysctl", "-qw", "net.ipv4.tcp_congestion_control="+ns); err != nil {
+			return "", err
+		}
+	}
+	return ns, nil
 }

@@ -5,12 +5,15 @@ package speed
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 )
 
 func TestMain(m *testing.M) {
@@ -83,17 +86,17 @@ func fieldRows(t *testing.T) []Protocol {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []Protocol{Direct{}, BareWireGuard{}, BareWireGuard{MTU: 1280},
-		Solomon{Carrier: "https3", Relay: relay}, Solomon{Carrier: "tcp", Relay: relay}}
+	return []Protocol{Solomon{Carrier: "https3", Relay: relay}, Solomon{Carrier: "tcp", Relay: relay},
+		BareWireGuard{}, BareWireGuard{MTU: 1280}, Direct{}}
 }
 
-// settings reads n, the senders and the bulk window from the environment: CUVEN_FIELDLAB_RUNS (default 10),
-// CUVEN_FIELDLAB_SENDERS (comma-separated of reno, cubic, bbr; default cubic, the iOS sender) and
-// CUVEN_FIELDLAB_SECONDS (default 30).
+// settings reads the run's settings from the environment: CUVEN_FIELDLAB_RUNS (n, default fieldlab.MinRuns),
+// CUVEN_FIELDLAB_SENDERS (comma-separated of reno, cubic, bbr; default cubic,bbr) and CUVEN_FIELDLAB_SECONDS (the
+// bulk window, default 30). MaxRuns is 3n: void and harness-failed runs are rerun up to it.
 func settings() []Settings {
-	runs := 10
+	n := fieldlab.MinRuns
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_RUNS")); err == nil && v > 0 {
-		runs = v
+		n = v
 	}
 	measure := 30 * time.Second
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_SECONDS")); err == nil && v > 0 {
@@ -101,11 +104,11 @@ func settings() []Settings {
 	}
 	senders := strings.Split(os.Getenv("CUVEN_FIELDLAB_SENDERS"), ",")
 	if senders[0] == "" {
-		senders = []string{"cubic"}
+		senders = []string{"cubic", "bbr"}
 	}
 	var out []Settings
 	for _, s := range senders {
-		out = append(out, Settings{Runs: runs, Sender: strings.TrimSpace(s), Measure: measure})
+		out = append(out, Settings{N: n, MaxRuns: 3 * n, Sender: strings.TrimSpace(s), Measure: measure})
 	}
 	return out
 }
@@ -128,119 +131,119 @@ func keep(paths []Path) []Path {
 	return out
 }
 
-func header(protocols []Protocol, set Settings) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Inner TCP sender: **%s** (set per socket on the origin and the driver). n = %d, each run a fresh bridge, origin and session. "+
-		"Bridge: userspace netem over two netns and TUNs (advlab/emulate); a run where the bridge overflowed or its delivery lag p99 exceeded %v is void. "+
-		"Failed runs count as never finishing in p50/p95; the mean and CI are over completed runs, and a cell with failures supports no lead claim. "+
-		"At n = 10, p95 lies between the two largest runs.\n\nRows:\n\n",
-		set.Sender, set.Runs, MaxLagP99)
-	for _, p := range protocols {
-		fmt.Fprintf(&b, "- **%s**: %s\n", p.Name(), p.Config())
-	}
-	b.WriteString("\n")
-	return b.String()
-}
-
-func writeTable(t *testing.T, text string) {
-	t.Log("\n" + text)
-	if file := os.Getenv("CUVEN_FIELDLAB_TABLE"); file != "" {
-		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
+// diagnostics lists the settings that make a scorecard not for publication.
+func diagnostics(set Settings) []string {
+	var d []string
+	for _, v := range []string{"CUVEN_FIELDLAB_PATHS", "CUVEN_FIELDLAB_SECONDS"} {
+		if os.Getenv(v) != "" {
+			d = append(d, v+"="+os.Getenv(v))
 		}
 	}
+	if set.N < fieldlab.MinRuns {
+		d = append(d, fmt.Sprintf("n=%d < %d", set.N, fieldlab.MinRuns))
+	}
+	return d
 }
 
-// TestSpeedTables runs the page-load and connect cells. CUVEN_FIELDLAB_CELLS picks "page", "connect" or both.
+const method = "Speed cells (dns, core/internal/fieldlab/speed). Every run is a fresh bridge, origin and session; rows " +
+	"pair by run index and seed (common random numbers). The bridge is two network namespaces joined by TUNs with " +
+	"advlab/emulate applied to every packet in each direction, so TCP and UDP cross the same loss, delay, rate and " +
+	"queue. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
+	"> 0.1 % of packets > 5 ms late) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
+	"the origin from the row's own address. A protocol failure (a timeout, a refused connection) is kept at the " +
+	"deadline (times) or 0 (rates) and flagged. Each row's note says which congestion controller crosses the path."
+
+func scorecard(t *testing.T, set Settings) *fieldlab.Scorecard {
+	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: strings.TrimSpace(string(commit)), When: time.Now(),
+		Machine: fieldlab.ThisMachine(), Method: method, Diagnostics: diagnostics(set)}
+	return sc
+}
+
+// writeScorecard writes sc's Markdown and JSON to CUVEN_FIELDLAB_OUT (a directory) as name.md and name.json.
+func writeScorecard(t *testing.T, sc *fieldlab.Scorecard, name string) {
+	sc.Machine.EndLoad()
+	md := sc.Markdown()
+	t.Log("\n" + md)
+	dir := os.Getenv("CUVEN_FIELDLAB_OUT")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sc.WriteJSON(filepath.Join(dir, name+".json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func logCell(t *testing.T, c fieldlab.Cell) {
+	for _, r := range c.Rows {
+		t.Logf("%s | %s: mean %.3f [%.3f, %.3f] median %.3f n=%d, %d harness reruns, %d flagged%s", c.Name, r.Protocol,
+			r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.N, r.Failed(), r.Flagged(),
+			map[bool]string{true: " (capped)"}[r.Capped])
+	}
+}
+
+// TestSpeedTables runs the page-load and connect cells for each sender. CUVEN_FIELDLAB_CELLS picks "page",
+// "connect" or both.
 //
-//	cd core && CUVEN_FIELDLAB=1 go test -tags fieldlab,advlab ./internal/fieldlab/speed -run TestSpeedTables -timeout 0 -v
+//	cd core && CUVEN_FIELDLAB=1 CUVEN_FIELDLAB_OUT=/tmp/speed go test -tags fieldlab,advlab ./internal/fieldlab/speed -run TestSpeedTables -timeout 0 -v
 func TestSpeedTables(t *testing.T) {
 	requireLab(t)
 	which := os.Getenv("CUVEN_FIELDLAB_CELLS")
 	protocols := fieldRows(t)
-	var out strings.Builder
-	var pageBytes int
-	for _, s := range PageSizes(1, 50) {
-		pageBytes += s
-	}
+	t.Logf("rows: %s", joinNames(protocols))
 	for _, set := range settings() {
-		out.WriteString(header(protocols, set))
+		sc := scorecard(t, set)
 		if which == "" || which == "page" {
-			cells := map[[2]string]Cell{}
 			for _, path := range keep(PagePaths()) {
-				for _, p := range protocols {
-					c := PageCell(path, p, set)
-					cells[[2]string{c.Protocol, c.Path}] = c
-					t.Logf("page %s / %s: %s; bridge lag p99 ≤ %v, %d void %v", c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.LagP99, c.Void, c.Errs)
-				}
+				c := PageCell(path, protocols, set)
+				logCell(t, c)
+				sc.Cells = append(sc.Cells, c)
 			}
-			out.WriteString(Table(fmt.Sprintf("Page load, 50 hosts, 1–200 KB each (%.2f MB), 20 Mbit/s, time to all bytes", float64(pageBytes)/1e6),
-				protocols, keep(PagePaths()), cells, 1, "s", 2))
-			out.WriteString("\n")
 		}
 		if which == "" || which == "connect" {
-			cold, launch, wire, warm := map[[2]string]Cell{}, map[[2]string]Cell{}, map[[2]string]Cell{}, map[[2]string]Cell{}
 			for _, path := range keep(ConnectPaths()) {
-				for _, p := range protocols {
-					r := ConnectCells(path, p, set)
-					k := [2]string{p.Name(), path.Name}
-					cold[k], launch[k], wire[k], warm[k] = r.Cold, r.Launch, r.Wire, r.Warm
-					t.Logf("connect %s / %s: cold %s (launch %s, wire %s) warm %s; cold errors %v; warm errors %v", p.Name(), path.Name, r.Cold.Summary.Fmt(1000, 0),
-						r.Launch.Summary.Fmt(1000, 0), r.Wire.Summary.Fmt(1000, 0), r.Warm.Summary.Fmt(1000, 0), r.Cold.Errs, r.Warm.Errs)
+				for _, c := range ConnectCells(path, protocols, set) {
+					logCell(t, c)
+					sc.Cells = append(sc.Cells, c)
 				}
 			}
-			paths := keep(ConnectPaths())
-			out.WriteString(Table("Connect, cold: client launch to the first inner response byte (a fresh client process, no session state)", protocols, paths, cold, 1000, "ms", 0))
-			out.WriteString("\n")
-			out.WriteString(Table("Connect, cold, on the wire: the client's first packet to the first inner response byte", protocols, paths, wire, 1000, "ms", 0))
-			out.WriteString("\n")
-			out.WriteString(Table("Connect, cold, launch to ready (process start; for Solomon also its handshake and the engine's 100 ms handshake poll)", protocols, paths, launch, 1000, "ms", 0))
-			out.WriteString("\n")
-			out.WriteString(Table("Connect, warm: a new inner connection on the running tunnel, to its first response byte", protocols, paths, warm, 1000, "ms", 0))
-			out.WriteString("\n")
 		}
+		writeScorecard(t, sc, "speed-page-connect-"+set.Sender)
 	}
-	writeTable(t, out.String())
 }
 
-// TestBulkTables runs the bulk goodput cells (both directions) and the RPM cells. CUVEN_FIELDLAB_CELLS picks "bulk"
-// or "rpm"; CUVEN_FIELDLAB_PATHS keeps only matching paths.
+// TestBulkTables runs the bulk goodput cells (both directions) and the RPM cells for each sender.
+// CUVEN_FIELDLAB_CELLS picks "bulk" or "rpm"; CUVEN_FIELDLAB_PATHS keeps only matching paths.
 func TestBulkTables(t *testing.T) {
 	requireLab(t)
 	which := os.Getenv("CUVEN_FIELDLAB_CELLS")
 	protocols := fieldRows(t)
-	var out strings.Builder
 	for _, set := range settings() {
-		out.WriteString(header(protocols, set))
+		sc := scorecard(t, set)
 		if which == "" || which == "bulk" {
 			for _, up := range []bool{false, true} {
-				dir := map[bool]string{false: "download", true: "upload (counted at the receiver)"}[up]
-				cells := map[[2]string]Cell{}
 				for _, path := range keep(BulkPaths()) {
-					for _, p := range protocols {
-						c := BulkCell(path, p, up, set)
-						cells[[2]string{c.Protocol, c.Path}] = c
-						t.Logf("bulk %s %s / %s: %s; bridge lag p99 ≤ %v, %d void %v", dir, c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.LagP99, c.Void, c.Errs)
-					}
+					c := BulkCell(path, protocols, up, set)
+					logCell(t, c)
+					sc.Cells = append(sc.Cells, c)
 				}
-				out.WriteString(Table(fmt.Sprintf("Bulk goodput, %s, %v after a warm-up of max(5 s, 20 RTT)", dir, set.Measure), protocols, keep(BulkPaths()), cells, 1, "Mbit/s", 2))
-				out.WriteString("\n")
 			}
 		}
 		if which == "" || which == "rpm" {
-			cells := map[[2]string]Cell{}
 			for _, path := range keep(RPMPaths()) {
-				for _, p := range protocols {
-					c := RPMCell(path, p, set)
-					cells[[2]string{c.Protocol, c.Path}] = c
-					t.Logf("rpm %s / %s: %s; %s; bridge lag p99 ≤ %v, %d void %v", c.Protocol, c.Path, c.Summary.Fmt(1, 0), c.Note, c.LagP99, c.Void, c.Errs)
-				}
+				c := RPMCell(path, protocols, set)
+				logCell(t, c)
+				sc.Cells = append(sc.Cells, c)
 			}
-			out.WriteString(Table("Round trips per minute under a bulk download (application RTT on an idle connection; higher is better)", protocols, keep(RPMPaths()), cells, 1, "RPM", 0))
-			out.WriteString("\n")
 		}
+		writeScorecard(t, sc, "speed-bulk-rpm-"+set.Sender)
 	}
-	writeTable(t, out.String())
 }
 
 // TestBridgeHooks checks the Filter hook (a reset answers the client's SYN, so connect fails at once), Path.MTU
