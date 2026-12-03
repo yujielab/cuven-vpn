@@ -268,8 +268,19 @@ Lab only (tags fieldlab and advlab). It contains:
   - Mirage origin.
 
   All 8 verdicts: "answers like a web server to a fresh hello". The replayed hellos are built by the test, not a real
-  Solomon client's flight. So this says nothing about replay resistance. The bridge cell replays a real core/wg
-  client's captured first flights, the QUIC 0-RTT flight with its WireGuard initiation included.
+  Solomon client's flight. So this says nothing about replay resistance.
+- **Real client flights, replayed (TestSolomonRealFlights).** The real client core (fieldlab.SolomonClient,
+  core/wg.Open) connects over the TCP carrier and over HTTPS/3 to three shapes: no decoy, decoy with persona, and
+  Mirage compat. Its genuine first flights are captured and replayed through the same prober and FlightReplay.
+  - Result: 6 of 6 answer as a TLS or HTTP/3 server.
+  - The TCP flight is a 3.8–4.2 KB ClientHello naming the relay.
+  - The QUIC ClientHello spans three 1280-byte Initials, because of the post-quantum key share. A censor that reads
+    only the first datagram (as Zohaib et al. found the GFW to be) decrypts the Initial but reads no SNI.
+  - A stock QUIC server stays silent on a repeat of an Initial whose connection ID it holds, so the replayed
+    Initial is recorded but not judged.
+  - Not yet covered: 0-RTT flights. The first connection holds no ticket, and REL-1b's early data is not on dev.
+  - Mirage strict is absent because today's client core sends no Mirage token (no caller sets chrometls'
+    ClientRandom): strict refuses its TCP carrier with a 404.
 - **Upper bound (ReferenceProber, advlab's suite against a plain Go HTTPS + HTTP/3 file server).** It tells every
   shape apart: persona 72 TCP and 26 QUIC differences, no persona 34 and 9, Mirage strict 73 and 26. The persona
   answers as its Caddy reference by design, so its fair upper bound needs Caddy as the reference.
