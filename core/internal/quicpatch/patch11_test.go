@@ -86,17 +86,16 @@ func TestPacketSizePolicyIsClamped(t *testing.T) {
 // TestNoPolicyIsUpstream checks that without a policy ACK-only packets stay
 // small, as upstream sends them.
 func TestNoPolicyIsUpstream(t *testing.T) {
+	// Deterministic: without a policy the client's 1-RTT CONNECTION_CLOSE
+	// goes out at its natural, small size (with one it is padded, see
+	// TestPacketSizePolicyPadsClose).
 	server := echoServer(t, &quic.Config{EnableDatagrams: true})
 	conn, rec := dial(t, server, &quic.Config{EnableDatagrams: true})
-	exchange(t, conn, 200<<10, 0, 0)
-	small := 0
-	for _, d := range rec.datagrams() {
-		if shortHeader(d) && d.size < 100 {
-			small++
-		}
-	}
-	if small == 0 {
-		t.Fatal("no small 1-RTT packet without a policy")
+	exchange(t, conn, 1<<10, 0, 0)
+	_ = conn.CloseWithError(0, "")
+	all := rec.datagrams()
+	if last := all[len(all)-1]; !shortHeader(last) || last.size >= 100 {
+		t.Fatalf("close datagram: %+v, want a small 1-RTT packet", last)
 	}
 }
 
