@@ -58,8 +58,10 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},
-		"Engine.Stats":       func() { engine.Stats() },
-		"SetNetworkIdentity": func() { SetNetworkIdentity("") },
+		"Engine.Stats":              func() { engine.Stats() },
+		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
+		"SetNetworkIdentity":        func() { SetNetworkIdentity("") },
+		"CarrierPriorApply":         func() { CarrierPriorApply("") },
 
 		"NewBypass":             func() { _, _ = NewBypass("not json") },
 		"Bypass.Capture":        func() { shared.Capture(`{"v":1,"op":"status"}`) },
@@ -79,6 +81,9 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Bypass.StatsJSON": func() { shared.StatsJSON() },
 		"Bypass.Close":     func() { newBypass().Close() },
 
+		"ExperimentalList": func() { ExperimentalList() },
+		"ExperimentalSet":  func() { ExperimentalSet("", "", "") },
+
 		"ModulesInit":               func() { _ = ModulesInit("") },
 		"ModulesList":               func() { ModulesList() },
 		"ModulesCheckIndex":         func() { _, _ = ModulesCheckIndex(nil, nil) },
@@ -89,6 +94,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesHistory":            func() { ModulesHistory() },
 		"ModulesExportForExtension": func() { _, _ = ModulesExportForExtension() },
 		"ModulesImport":             func() { _ = ModulesImport(nil) },
+		"ModulesImportWithFloor":    func() { _, _ = ModulesImportWithFloor(nil, 0) },
 		"ModulesSourceDefault":      func() { ModulesSourceDefault() },
 
 		"Engine.SetResolverAddresses": func() { _ = NewEngine().SetResolverAddresses("198.19.255.53", "") },

@@ -162,6 +162,8 @@ type carrierManager struct {
 	// lastKind is the kind of the carrier before the current one; the
 	// supervisor owns it.
 	lastKind Carrier
+	// shadow is the throttle shadow (DESIGN12 U3(d)): display-only tallies of the rule against A/B outcomes.
+	shadow throttleShadow
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -183,6 +185,10 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 	}
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
+	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
+	if p := activeThrottle.Load(); p != nil {
+		m.shadow.classifier = p.Classifier
+	}
 	return m
 }
 

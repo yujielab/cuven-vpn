@@ -10,6 +10,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/shaping"
+	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 )
 
 // Shaper case expectations. Each runs the model on a synthetic trace (Case.Trace):
@@ -109,6 +110,10 @@ type shaperRun struct {
 	base, pad  int // unpadded bytes and padding bytes
 }
 
+// sizer chooses one envelope's size: ok is false when the policy could not decide it (the v1 network's unusable
+// output).
+type sizer func(e envelope) (size int, ok bool)
+
 func simulate(m *shaping.Model, trace []envelope, seed uint64) (shaperRun, error) {
 	var key [32]byte
 	binary.LittleEndian.PutUint64(key[:], seed)
@@ -117,9 +122,35 @@ func simulate(m *shaping.Model, trace []envelope, seed uint64) (shaperRun, error
 	if err != nil {
 		return shaperRun{}, err
 	}
+	return simulateWith(trace, func(e envelope) (int, bool) {
+		return sim.TargetSize(e.direction, e.kind, e.minWire, e.maxWire, e.at)
+	}), nil
+}
+
+// shaperChannel is a BoundsVersion 2 shaper payload: the provable channel's tables (DESIGN12 U1, core/shaping/channel)
+// and their encoding.
+type shaperChannel struct {
+	file *channel.File
+	data []byte
+}
+
+// simulateChannel runs a fresh channel policy over the trace: today's bucket draw, then the tables. The policy is
+// seeded from crypto/rand, so sizes differ between runs; bounds and padding hold for every draw.
+func simulateChannel(c *shaperChannel, trace []envelope) (shaperRun, error) {
+	p, err := channel.New(c.file)
+	if err != nil {
+		return shaperRun{}, err
+	}
+	return simulateWith(trace, func(e envelope) (int, bool) {
+		_, w := p.DrawAndChoose(e.direction, e.minWire, e.maxWire)
+		return w, true
+	}), nil
+}
+
+func simulateWith(trace []envelope, size sizer) shaperRun {
 	run := shaperRun{sizes: make([]int, len(trace))}
 	for i, e := range trace {
-		size, ok := sim.TargetSize(e.direction, e.kind, e.minWire, e.maxWire, e.at)
+		size, ok := size(e)
 		run.sizes[i] = size
 		run.base += e.minWire
 		if size < e.minWire || size > e.maxWire {
@@ -136,10 +167,28 @@ func simulate(m *shaping.Model, trace []envelope, seed uint64) (shaperRun, error
 			}
 		}
 	}
-	return run, nil
+	return run
 }
 
 func loadShaper(files map[string][]byte) (any, error) {
+	if data, ok := files["channel.cvch"]; ok {
+		// BoundsVersion 2: the channel's tables. Parse checks every row is a distribution over [draw, limit] in the
+		// output alphabet and the budget rate within 0–12 %: by the data-processing argument this structural check is
+		// the safety proof (never weaker than default padding, for any traffic).
+		f, err := channel.Parse(data)
+		if err != nil {
+			return nil, ErrBounds.with("channel.cvch：" + err.Error())
+		}
+		c := &shaperChannel{file: f, data: data}
+		run, err := simulateChannel(c, syntheticTrace(validationSeed, validationEnvelopes))
+		if err != nil {
+			return nil, ErrFormat.with(err.Error())
+		}
+		if run.violations > 0 {
+			return nil, ErrBounds.with("报文大小超出信封范围")
+		}
+		return c, nil
+	}
 	m, err := shaping.LoadModel(bytes.NewReader(files["model.json"]))
 	if err != nil {
 		return nil, ErrFormat.with("model.json：" + err.Error())
@@ -198,9 +247,12 @@ func checkShaperCase(c Case) error {
 }
 
 func runShaper(payload any, c Case) CaseResult {
-	m := payload.(*shaping.Model)
 	t := c.Trace
 	trace := syntheticTrace(t.Seed, t.Envelopes)
+	if ch, ok := payload.(*shaperChannel); ok {
+		return runChannel(ch, c, trace)
+	}
+	m := payload.(*shaping.Model)
 	run, err := simulate(m, trace, t.Seed)
 	if err != nil {
 		return result(false, "模型无法加载")
@@ -244,6 +296,109 @@ func runShaper(payload any, c Case) CaseResult {
 	}
 }
 
+// runChannel runs a case on channel tables, exactly and deterministically: each envelope of the trace gets today's
+// bucket draw d from a generator seeded by the case (the same draws for the live and the candidate version), and the
+// tables' row for d is read whole rather than sampled.
+//   - "bounds": every size the row can give lies within [minWire, maxWire] (exhaustive over the row's support);
+//   - "overhead": the expected padding, E[w] − minWire summed over the trace, against the unpadded bytes. The padding
+//     budget is ignored, so this is an upper bound on what the tables can add;
+//   - "padding": the share of envelopes with room whose expected size is above minWire;
+//   - "deterministic" and "finite" hold for every table that passes channel.Parse (a canonical encoding; a size for
+//     every draw), which loading already required: they report the digest and the coverage, and cannot fail.
+func runChannel(ch *shaperChannel, c Case, trace []envelope) CaseResult {
+	t := c.Trace
+	switch c.Expect {
+	case expectDeterministic:
+		digest := channel.Digest(ch.data)
+		return result(true, fmt.Sprintf("表格编码规范，摘要 %x（解析时已校验）", digest[:8]))
+	case expectFinite:
+		return result(true, "表格对每个默认大小都给出分布（解析时已校验）")
+	}
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], t.Seed)
+	copy(key[8:], "cuven-modules-shaper-draws")
+	draws := mathrand.New(mathrand.NewChaCha8(key))
+	var violations, room, padded int
+	var base, pad float64
+	for _, e := range trace {
+		d := cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire)
+		lo, hi, mean := channelRow(ch.file, d, e.maxWire)
+		if lo < e.minWire || hi > e.maxWire {
+			violations++
+		}
+		base += float64(e.minWire)
+		pad += mean - float64(e.minWire)
+		if e.maxWire > e.minWire {
+			room++
+			if mean > float64(e.minWire) {
+				padded++
+			}
+		}
+	}
+	share := func(part, whole int) float64 {
+		if whole == 0 {
+			return 0
+		}
+		return float64(part) / float64(whole)
+	}
+	switch c.Expect {
+	case expectBounds:
+		r := result(violations == 0, fmt.Sprintf("%d 个报文中 %d 个可能越界", len(trace), violations))
+		r.Score = roundScore(1 - share(violations, len(trace)))
+		return r
+	case expectOverhead:
+		overhead := pad / base
+		r := result(overhead <= t.Limit, fmt.Sprintf("额外流量至多 %.1f%%（含默认填充，期望值），上限 %.0f%%", overhead*100, t.Limit*100))
+		r.Score = roundScore(max(0, 1-overhead/(2*t.Limit)))
+		return r
+	default: // expectPadding
+		p := share(padded, room)
+		r := result(p >= t.Limit, fmt.Sprintf("%.0f%% 的报文经过填充，下限 %.0f%%", p*100, t.Limit*100))
+		r.Score = roundScore(p)
+		return r
+	}
+}
+
+// channelRow returns the support and the mean of the envelope sizes the tables give a default draw d under maxWire:
+// the row for d in the envelope table of the largest limit at or below maxWire, or d itself (identity) when there is
+// no such table, d lies above its limit, or d has no row.
+func channelRow(f *channel.File, d, maxWire int) (lo, hi int, mean float64) {
+	var table *channel.Table
+	for i := range f.Tables {
+		if t := &f.Tables[i]; t.Unit == channel.UnitEnvelope && t.Limit <= maxWire && (table == nil || t.Limit > table.Limit) {
+			table = t
+		}
+	}
+	if table == nil || d > table.Limit {
+		return d, d, float64(d)
+	}
+	for _, r := range table.Rows {
+		if r.Draw != d {
+			continue
+		}
+		var sum float64
+		for i, w := range r.Sizes {
+			sum += float64(w) * float64(r.Weights[i])
+		}
+		return r.Sizes[0], r.Sizes[len(r.Sizes)-1], sum / channel.WeightTotal
+	}
+	return d, d, float64(d)
+}
+
+// channelProof is the shaper's proof claim on channel.cvch: every row is a post-processing of the default draw
+// (support within [draw, limit], in the output alphabet), the budget rate within bounds. The device re-runs it
+// (Parse) after authentication.
+const channelProof = "post-processing of the default draw"
+
+func checkChannelProof(data []byte) (string, error) {
+	f, err := channel.Parse(data)
+	if err != nil {
+		return "", err
+	}
+	digest := channel.Digest(data)
+	return fmt.Sprintf("%d tables, beta %d bp, digest %x", len(f.Tables), f.BetaBP, digest[:8]), nil
+}
+
 func init() { register(shaperDefinition()) }
 
 func shaperDefinition() *definition {
@@ -253,8 +408,13 @@ func shaperDefinition() *definition {
 	}
 	return &definition{
 		id: Shaper, title: "神经网络流量整形模型", kind: KindModel, builtinVersion: 1,
-		notes:     "实验性：由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。",
-		files:     []string{"model.json"},
+		notes: "实验性：由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。",
+		files: []string{"model.json"},
+		// BoundsVersion 2 (DESIGN12 U1, N8): the provable channel's tables replace the v1 network; apps before
+		// minCore 2 keep the v1 package. A selector network (selector.cvnn) joins as an optional file when it ships.
+		bounds:    2,
+		filesV2:   []string{"channel.cvch"},
+		proofs:    []proofRule{{file: "channel.cvch", claim: channelProof, check: checkChannelProof}},
 		extension: true,
 		builtin: func() (any, error) {
 			m, err := shaping.DefaultModel()
@@ -274,6 +434,15 @@ func shaperDefinition() *definition {
 		checkCase: checkShaperCase,
 		run:       runShaper,
 		apply: func(payload any) {
+			if ch, ok := payload.(*shaperChannel); ok {
+				_ = shaping.UseModel(nil)
+				if shaping.UseChannel(ch.data) != nil {
+					// Unreachable: the payload passed channel.Parse. The built-in tables are the safe choice.
+					_ = shaping.UseChannel(nil)
+				}
+				return
+			}
+			_ = shaping.UseChannel(nil)
 			if payload == nil {
 				_ = shaping.UseModel(nil)
 				return
