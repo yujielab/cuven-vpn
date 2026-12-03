@@ -19,7 +19,6 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
-	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 	"golang.org/x/crypto/cryptobyte"
 )
 
@@ -37,10 +36,11 @@ type QUICOptions struct {
 	// stock path. ActiveQUICConfig scopes it to the relay's pin.
 	SessionCache utls.ClientSessionCache
 	Persona      *persona.Spec // nil: the active one (UsePersona)
-	// StageB runs the handshake on cuventls instead of uTLS (experimental);
+	// StageB runs the handshake on cuventls instead of uTLS (experimental;
+	// only in builds with the cuvenstageb tag, refused elsewhere);
 	// StageBCache is its session cache (nil: no resumption).
 	StageB      bool
-	StageBCache cuventls.ClientSessionCache
+	StageBCache StageBCache
 	// ClientRandom chooses client_random (the Mirage token, see
 	// ClientRandomFunc); stage B only:
 	// with uTLS a set ClientRandom refuses the handshake.

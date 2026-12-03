@@ -833,10 +833,11 @@ type Config struct {
 	HelloTemplate func() (*HelloTemplate, error)
 
 	// Cuven: ClientRandom, if set on a client, chooses client_random. It is
-	// given the ClientHello with its random zeroed and truncated before the
-	// PSK binders (the whole message without a PSK), and returns 32 bytes;
-	// the binders are then computed over the final hello. An error fails the
-	// handshake. Not with Encrypted Client Hello.
+	// given the whole ClientHello handshake message as built, its random
+	// zeroed; PSK binders, if any, are stale there (they are recomputed over
+	// the final hello afterwards), so the hook must bind only the bytes up to
+	// the binders, as mirage.Digest does. It returns 32 bytes. An error fails
+	// the handshake. Not with Encrypted Client Hello.
 	ClientRandom func(transcript []byte) ([]byte, error)
 
 	// EncryptedClientHelloConfigList is a serialized ECHConfigList. If

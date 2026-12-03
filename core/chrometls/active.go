@@ -5,7 +5,6 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
-	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
 // The process's persona (DESIGN14 P1/P2). The fingerprint module (X10) sets
@@ -21,7 +20,10 @@ var (
 )
 
 // SetQUICStageB makes the QUIC persona run on Cuven's own TLS stack
-// (cuventls, DESIGN14 P1 stage B) instead of uTLS. Experimental; off by
+// (cuventls, DESIGN14 P1 stage B) instead of uTLS. Builds without the
+// cuvenstageb tag (every shipping build until the W6 gate) do not contain
+// stage B: there it refuses the QUIC persona handshake (errQUICPersona),
+// never falling back to uTLS or stock. Experimental; off by
 // default; it only matters while the QUIC persona is on.
 func SetQUICStageB(on bool) { stageB.Store(on) }
 
@@ -72,7 +74,7 @@ func ActiveQUICConfig(base *quic.Config, pin []byte, o QUICOptions) (c *quic.Con
 	if stageB.Load() {
 		o.StageB = true
 		if o.StageBCache != nil {
-			o.StageBCache = scopedStageBCache{inner: o.StageBCache, scope: pinScope(pin)}
+			o.StageBCache = scopeStageBCache(o.StageBCache, pinScope(pin))
 		}
 	} else {
 		o.StageBCache = nil
@@ -82,17 +84,4 @@ func ActiveQUICConfig(base *quic.Config, pin []byte, o QUICOptions) (c *quic.Con
 		return nil, 0, err
 	}
 	return c, p.Initial.SCIDLength, nil
-}
-
-// scopedStageBCache is scopedCache for cuventls sessions.
-type scopedStageBCache struct {
-	inner cuventls.ClientSessionCache
-	scope string
-}
-
-func (c scopedStageBCache) Get(key string) (*cuventls.ClientSessionState, bool) {
-	return c.inner.Get(c.scope + key)
-}
-func (c scopedStageBCache) Put(key string, s *cuventls.ClientSessionState) {
-	c.inner.Put(c.scope+key, s)
 }

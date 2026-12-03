@@ -27,7 +27,6 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
-	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
 // datagramLimitLifetime is how long a learned QUIC datagram limit is kept
@@ -53,13 +52,13 @@ const (
 // other's carrier.
 type personaCaches struct {
 	utls   utls.ClientSessionCache
-	stageB cuventls.ClientSessionCache
+	stageB chrometls.StageBCache // nil in builds without stage B
 }
 
 func newPersonaCaches() personaCaches {
 	return personaCaches{
 		utls:   utls.NewLRUClientSessionCache(sessionCacheSize),
-		stageB: cuventls.NewLRUClientSessionCache(sessionCacheSize),
+		stageB: chrometls.NewStageBCache(sessionCacheSize),
 	}
 }
 

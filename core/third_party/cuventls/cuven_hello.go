@@ -77,11 +77,16 @@ func applyHelloTemplate(hello *clientHelloMsg, t *HelloTemplate) error {
 	if !slices.ContainsFunc(suites, isTLS13CipherSuite) {
 		return errTemplate
 	}
+	// What crypto/tls itself would offer from this configuration: a server
+	// may only choose one of these (pickCipherSuite), whatever the template
+	// lists, so a template never weakens what is negotiated.
+	allowed := slices.Clone(hello.cipherSuites)
 	for _, id := range suites {
-		if cipherSuiteByID(id) == nil && cipherSuiteTLS13ByID(id) == nil && !legacyAdvertisedSuite(id) {
+		if !isTLS13CipherSuite(id) && !slices.Contains(allowed, id) && !legacyAdvertisedSuite(id) {
 			return errTemplate
 		}
 	}
+	hello.cuvenAllowedSuites = allowed
 	hello.cipherSuites = suites
 	if e := t.extension(extensionSupportedCurves); e != nil {
 		hello.supportedCurves = nonGREASE(e.Groups)
@@ -136,11 +141,18 @@ func applyHelloTemplate(hello *clientHelloMsg, t *HelloTemplate) error {
 	return nil
 }
 
-// legacyAdvertisedSuite reports TLS 1.2 suites a browser lists that this
-// package does not implement; a template may list them, and a server that
-// picks one fails the handshake.
+// legacyAdvertisedSuite reports the TLS 1.2 suites a browser lists that
+// crypto/tls does not offer by default (RSA key exchange, refused since Go
+// 1.22): a template may list them, advertise-only, and a server that picks
+// one fails the handshake (pickCipherSuite), as for the advertise-only
+// signature algorithms.
 func legacyAdvertisedSuite(id uint16) bool {
-	return id == TLS_RSA_WITH_AES_128_CBC_SHA || id == TLS_RSA_WITH_AES_256_CBC_SHA
+	switch id {
+	case TLS_RSA_WITH_AES_128_GCM_SHA256, TLS_RSA_WITH_AES_256_GCM_SHA384,
+		TLS_RSA_WITH_AES_128_CBC_SHA, TLS_RSA_WITH_AES_256_CBC_SHA:
+		return true
+	}
+	return false
 }
 
 func isTLS13CipherSuite(id uint16) bool { return cipherSuiteTLS13ByID(id) != nil }

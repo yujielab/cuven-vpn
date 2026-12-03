@@ -102,6 +102,10 @@ type clientHelloMsg struct {
 	extensions []uint16
 	// Cuven: cuvenTemplate is the ClientHello template (cuven_hello.go).
 	cuvenTemplate *HelloTemplate
+	// cuvenAllowedSuites are the TLS 1.2 suites the configuration allows
+	// (what crypto/tls would offer); with a template, the server must pick
+	// one of them.
+	cuvenAllowedSuites []uint16
 	// cuvenRetry marks the ClientHello sent after a HelloRetryRequest,
 	// cuvenRetryShare one whose key share the server chose.
 	cuvenRetry, cuvenRetryShare bool

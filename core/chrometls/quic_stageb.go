@@ -1,3 +1,5 @@
+//go:build cuvenstageb
+
 package chrometls
 
 import (
@@ -41,8 +43,8 @@ func stageBDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error)
 				}
 			}
 		}
-		if o.StageBCache != nil {
-			config.ClientSessionCache = o.StageBCache
+		if cache, ok := o.StageBCache.(cuventls.ClientSessionCache); ok && cache != nil {
+			config.ClientSessionCache = cache
 		}
 		if len(o.Pin) != 0 {
 			pin := bytes.Clone(o.Pin)

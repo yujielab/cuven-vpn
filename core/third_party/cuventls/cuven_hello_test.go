@@ -82,3 +82,38 @@ func tmpl(t *testing.T, config *Config, extra []SignatureScheme) *HelloTemplate 
 	c.HelloTemplate = nil
 	return templateFromDefault(t, c, extra...)
 }
+
+// TestAdvertisedOnlySuiteRefused: a template may list TLS 1.2 suites that
+// crypto/tls does not offer (RSA key exchange, as Chromium does); a TLS 1.2
+// server that picks one must fail the handshake, while one that picks an
+// allowed suite succeeds.
+func TestAdvertisedOnlySuiteRefused(t *testing.T) {
+	for _, c := range []struct {
+		suite uint16
+		ok    bool
+	}{
+		{TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, true},
+		{TLS_RSA_WITH_AES_128_GCM_SHA256, false}, // 0x009c
+		{TLS_RSA_WITH_AES_128_CBC_SHA, false},    // 0x002f
+	} {
+		clientConfig := testConfig.Clone()
+		clientConfig.MinVersion, clientConfig.MaxVersion = VersionTLS12, VersionTLS13
+		clientConfig.CipherSuites = nil
+		clientConfig.HelloTemplate = func() (*HelloTemplate, error) {
+			tm := tmpl(t, clientConfig, nil)
+			tm.CipherSuites = append(tm.CipherSuites, TLS_RSA_WITH_AES_128_GCM_SHA256, TLS_RSA_WITH_AES_256_GCM_SHA384,
+				TLS_RSA_WITH_AES_128_CBC_SHA, TLS_RSA_WITH_AES_256_CBC_SHA)
+			return tm, nil
+		}
+		serverConfig := testConfig.Clone()
+		serverConfig.MinVersion, serverConfig.MaxVersion = VersionTLS12, VersionTLS12
+		serverConfig.CipherSuites = []uint16{c.suite}
+		_, _, err := testHandshake(t, clientConfig, serverConfig)
+		if c.ok && err != nil {
+			t.Fatalf("%#04x: %v", c.suite, err)
+		}
+		if !c.ok && (err == nil || !strings.Contains(err.Error(), "advertise-only cipher suite")) {
+			t.Fatalf("%#04x: a server choice outside crypto/tls's suites: %v", c.suite, err)
+		}
+	}
+}

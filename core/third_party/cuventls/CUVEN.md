@@ -4,6 +4,11 @@ DESIGN14 P1 stage B (D15-I3 stage 2), steward X1. This directory is Go 1.26.11's
 LICENSE), package `cuventls`, inside the core module. It exists so that Cuven has one auditable TLS state machine for the
 client and the relay, with the hooks a persona and Mirage need, and so that the third-party presets of uTLS can go. It is
 **not used by any carrier yet**: it ships experimental per carrier, and becomes the default only after the gates below.
+Until then it is not even linked into a shipping build: chrometls's stage B (`stageb.go`, `quic_stageb.go`) builds only
+with the `cuvenstageb` tag, and without it a request for stage B refuses the handshake (never uTLS or stock in its place);
+`chrometls.TestShippingBuildLinksNoStageBNorAdvlab` checks that `core/mobile` (host and iOS) links neither cuventls nor
+advlab. A template may list TLS 1.2 suites crypto/tls does not offer (RSA key exchange) advertise-only: a server that
+picks one, or any suite outside what crypto/tls would offer from the configuration, fails the handshake.
 
 ## How it was made
 
@@ -36,7 +41,7 @@ touches crypto/tls fails CI until the fork is redone.
 | Change | Files | What |
 |---|---|---|
 | ClientHello template | `cuven_hello.go` (new), `handshake_messages.go`, `handshake_client.go`, `common.go` | `Config.HelloTemplate` lays out each ClientHello: suite and extension order with GREASE, the lists of supported_groups, signature_algorithms, supported_versions and key_share from the template, bodies for the extensions crypto/tls does not produce (GREASE, ALPS, compress_certificate, GREASE-ECH; BoringSSL-style padding computed). crypto/tls's own extensions keep its encoding; a template that drops one, overrides one, offers a version the Config does not allow or a key share that was not generated fails the handshake. core/chrometls `TemplateFor` compiles a persona into it; with the built-in persona the hello matches uTLS's HelloChrome_133 extension for extension (`TestStageBHelloMatchesHelloChrome133`), and it handshakes and resumes against crypto/tls |
-| client_random | `cuven_random.go` (new), `handshake_client.go`, `common.go` | `Config.ClientRandom` chooses client_random from the hello with its random zeroed and truncated before the PSK binders; the binders are computed over the final hello. Not with ECH. Tested on TCP (fresh, resumed) and on QUIC, where quic-go patch 10's server tap reads the token (the Mirage-on-QUIC path) |
+| client_random | `cuven_random.go` (new), `handshake_client.go`, `common.go` | `Config.ClientRandom` chooses client_random from the whole ClientHello handshake message as built, its random zeroed; PSK binders, if any, are stale there and recomputed over the final hello afterwards, so the hook binds only up to the binders (as `mirage.Digest` does). Not with ECH. Tested on TCP (fresh, resumed) and on QUIC, where quic-go patch 10's server tap reads the token (the Mirage-on-QUIC path) |
 | TLS 1.2-only extensions | `cuven_hello.go` | a TLS 1.3-only template may leave out ec_point_formats, renegotiation_info, extended_master_secret and session_ticket |
 | HelloRetryRequest | `cuven_hello.go`, `handshake_client_tls13.go`, `handshake_messages.go` | after an HRR for a group the second hello carries only the requested share (no GREASE share, as BoringSSL and as servers require); an HRR cookie, which a template taken from first hellos has no place for, goes last before pre_shared_key |
 | Advertised-only signature schemes | `key_agreement.go` | a template may advertise schemes this stack does not verify (ML-DSA, SHA-1, as Chromium does). TLS 1.3 already verifies CertificateVerify only against crypto/tls's own list; a TLS 1.2 ServerKeyExchange is now checked against it too, so a server picking such a scheme fails the handshake. Tested with a server forced to sign or label with one (`testingOnlyRelabelSignature`, test-only) |

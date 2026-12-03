@@ -1,3 +1,5 @@
+//go:build cuvenstageb
+
 package chrometls
 
 import (
@@ -217,26 +219,40 @@ func ClientStageB(ctx context.Context, conn net.Conn, o Options, cache cuventls.
 			}
 		}
 	}
+	// TLS 1.3 is offered with 1.2 as the persona does, but required: the
+	// version is checked with the pin, during the handshake, so a TLS 1.2
+	// server never gets the client's key exchange or Finished, and no TLS
+	// 1.2 session reaches the cache (a later template would refuse it).
+	var pin []byte
 	if len(o.Pin) != 0 {
-		pin := bytes.Clone(o.Pin)
+		pin = bytes.Clone(o.Pin)
 		config.RootCAs = nil
 		config.InsecureSkipVerify = true
-		config.VerifyConnection = func(state cuventls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errCertificatePin
-			}
-			digest := sha256.Sum256(state.PeerCertificates[0].Raw)
-			if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
-				return errCertificatePin
-			}
+	}
+	config.VerifyConnection = func(state cuventls.ConnectionState) error {
+		if state.Version != cuventls.VersionTLS13 {
+			return errNotTLS13
+		}
+		if pin == nil {
 			return nil
 		}
+		if len(state.PeerCertificates) == 0 {
+			return errCertificatePin
+		}
+		digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+		if subtle.ConstantTimeCompare(digest[:], pin) != 1 {
+			return errCertificatePin
+		}
+		return nil
 	}
 	client := cuventls.Client(conn, config)
 	if err := client.HandshakeContext(ctx); err != nil {
 		client.Close()
 		if errors.Is(err, errCertificatePin) {
 			return nil, errCertificatePin
+		}
+		if errors.Is(err, errNotTLS13) {
+			return nil, errNotTLS13
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr

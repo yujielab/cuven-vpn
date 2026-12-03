@@ -18,6 +18,9 @@ import (
 func TestHTTPS3QUICPersona(t *testing.T) {
 	for _, stageB := range []bool{false, true} {
 		t.Run(map[bool]string{false: "uTLS", true: "cuventls"}[stageB], func(t *testing.T) {
+			if stageB && !chrometls.StageBBuilt {
+				t.Skip("built without the cuvenstageb tag (chrometls refuses stage B, TestStageBNotBuiltRefuses)")
+			}
 			chrometls.SetQUICStageB(stageB)
 			t.Cleanup(func() { chrometls.SetQUICStageB(false) })
 			testHTTPS3QUICPersona(t)

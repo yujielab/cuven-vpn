@@ -1,3 +1,5 @@
+//go:build cuvenstageb
+
 package chrometls
 
 import (
@@ -10,7 +12,6 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"github.com/yujielab/cuven-vpn/core/third_party/cuventls"
 )
 
 func dialStageB(t *testing.T, addr net.Addr, o QUICOptions) (*quic.Conn, error) {
@@ -30,7 +31,7 @@ func dialStageB(t *testing.T, addr net.Addr, o QUICOptions) (*quic.Conn, error) 
 func TestStageBQUIC(t *testing.T) {
 	config, _, pin := newServerTLS(t)
 	addr := quicServer(t, config)
-	cache := cuventls.NewLRUClientSessionCache(4)
+	cache := NewStageBCache(4)
 	conn, err := dialStageB(t, addr, QUICOptions{Pin: pin, StageBCache: cache})
 	if err != nil {
 		t.Fatal(err)

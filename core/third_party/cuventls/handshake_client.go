@@ -652,6 +652,12 @@ func (hs *clientHandshakeState) pickCipherSuite() error {
 		hs.c.sendAlert(alertHandshakeFailure)
 		return errors.New("tls: server chose an unconfigured cipher suite")
 	}
+	// Cuven: a template may advertise suites crypto/tls does not offer; the
+	// server may only choose one the configuration allows.
+	if hs.hello.cuvenTemplate != nil && !slices.Contains(hs.hello.cuvenAllowedSuites, hs.suite.id) {
+		hs.c.sendAlert(alertHandshakeFailure)
+		return errors.New("tls: server chose an advertise-only cipher suite")
+	}
 
 	if hs.c.config.CipherSuites == nil && !fips140tls.Required() && rsaKexCiphers[hs.suite.id] {
 		tlsrsakex.Value() // ensure godebug is initialized

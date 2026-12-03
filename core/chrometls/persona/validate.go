@@ -204,8 +204,12 @@ var (
 	// TLS 1.3's AEAD suites, the only ones a Cuven connection negotiates.
 	suites13 = []uint16{0x1301, 0x1302, 0x1303}
 	// TLS 1.2 suites a browser advertises. A hello may list them for
-	// parity: supported_versions offers TLS 1.3 first, and Cuven refuses any
-	// connection that does not negotiate TLS 1.3, so none is ever used.
+	// parity: supported_versions offers TLS 1.3 first, and Cuven refuses a
+	// server that chooses TLS 1.2, during the handshake (stage B's
+	// VerifyConnection, before the client's key exchange), so none is ever
+	// used. Those crypto/tls does not offer (RSA key exchange: 0x009c,
+	// 0x009d, 0x002f, 0x0035) are advertise-only in cuventls besides: a
+	// server that picks one fails the handshake.
 	suites12 = []uint16{0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035}
 	groups   = []uint16{Grease, x25519MLKEM768, 0x001d, 0x0017, 0x0018}
 	// Signature schemes a hello may offer. ML-DSA (0x0904–0x0906) and

@@ -1,8 +1,11 @@
+//go:build cuvenstageb
+
 package chrometls
 
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"slices"
@@ -290,4 +293,61 @@ func TestStageBHelloRetryRequest(t *testing.T) {
 		}
 		c.Close()
 	}
+}
+
+// TestClientStageBRefusesTLS12DuringHandshake (review of 6785864): a server
+// that picks TLS 1.2 is refused during the handshake, with or without a pin,
+// so no TLS 1.2 session reaches the cache and every attempt fails the same
+// way (the second attempt used to fail on the stored 1.2 ticket instead).
+func TestClientStageBRefusesTLS12DuringHandshake(t *testing.T) {
+	config, roots, pin := newServerTLS(t)
+	config.MaxVersion = tls.VersionTLS12
+	ln, err := tls.Listen("tcp4", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+	for _, p := range [][]byte{pin, nil} {
+		cache := &countingCache{ClientSessionCache: cuventls.NewLRUClientSessionCache(4)}
+		for i := range 3 {
+			conn, err := net.Dial("tcp4", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := Options{Pin: p}
+			if p == nil {
+				o.ServerName, o.RootCAs = "relay.test", roots
+			}
+			if c, err := ClientStageB(t.Context(), conn, o, cache); !errors.Is(err, errNotTLS13) {
+				if c != nil {
+					c.Close()
+				}
+				t.Fatalf("pin %v, attempt %d: %v", p != nil, i, err)
+			}
+		}
+		if cache.puts != 0 {
+			t.Fatalf("pin %v: %d TLS 1.2 sessions stored", p != nil, cache.puts)
+		}
+	}
+}
+
+type countingCache struct {
+	cuventls.ClientSessionCache
+	puts int
+}
+
+func (c *countingCache) Put(key string, s *cuventls.ClientSessionState) {
+	if s != nil {
+		c.puts++
+	}
+	c.ClientSessionCache.Put(key, s)
 }
