@@ -332,9 +332,9 @@ test_release_signature() {
     cp "$relay" "$release/cuven-wg-relay-linux-$arch"
     "$sign" keygen "$key" >/dev/null
     pub=$("$sign" public "$key")
-    # tsign signs a test release: --unattested, and from a clean sequence record so the test can go back.
+    # tsign signs a test release: --unattested, and from a sequence record reset to 0 so the test can go back.
     tsign() {
-        rm -f "${key%/*}/release.seq"
+        printf '0\n' >"${key%/*}/release.seq"
         CUVEN_SIGN_TEST_ONLY=1 "$sign" sign --unattested "$@" "$key" >/dev/null 2>&1
     }
     # The release's cuvenctl pins the same test key, as a real release pins the owner's, and accepts the
@@ -363,14 +363,20 @@ test_release_signature() {
     expect_grep 'refuses a key pinned in RELEASE_KEYS' "$env/err"
     expect_status 1 "$sign" keygen "$env/other.pem"
     expect_grep 'NAME-release-key.pem' "$env/err"
+    expect_eq "$(<"$env/release.seq")" 0 "sequence record created by keygen"
     "$sign" keygen "$env/next-release-key.pem" >/dev/null
     tsign "$release" v9.8.7 7
     expect_eq "$(<"${key%/*}/release.seq")" 7 "sequence record after a test signature"
     CUVEN_SIGN_TEST_ONLY=1 expect_status 1 "$sign" sign --unattested "$release" v9.8.7 7 "$env/next-release-key.pem"
     expect_grep 'sequence 7 is not above 7, the highest signed for this release line' "$env/err"
-    CUVEN_SIGN_TEST_ONLY=1 expect_status 0 "$sign" sign --unattested --seq-file "$env/line.seq" "$release" v9.8.7 8 "$env/next-release-key.pem"
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 0 "$sign" sign --unattested --seq-file "$env/line.seq" --first-release "$release" v9.8.7 8 "$env/next-release-key.pem"
     expect_eq "$(<"$env/line.seq")" 8 "--seq-file record"
     expect_grep '^# cuven-release v1 seq=8 version=v9.8.7 unattested$' "$release/SHA256SUMS"
+    # A missing record (a typo, or keys moved without it) is refused unless --first-release.
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 1 "$sign" sign --unattested --seq-file "$env/typo.seq" "$release" v9.8.7 9 "$key"
+    expect_grep 'no sequence record at' "$env/err"
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 0 "$sign" sign --unattested --seq-file "$env/typo.seq" --first-release "$release" v9.8.7 1 "$key"
+    expect_grep 'sequence record .*typo.seq: 0; signing sequence 1' "$env/err"
     # The shipped header pattern refuses a test signature even under a pinned key.
     tsign "$release" v9.8.7 5
     expect_status 1 bash "$env/cuvenctl.strict" verify-release "$release" v9.8.7
@@ -460,6 +466,22 @@ test_release_signature() {
     grep -qF forged-ran "$release/cuven-install.sh" || fail "the swap stub did not run"
     [[ ! -e $env/forged-ran ]] || fail "a file swapped after verification ran"
     [[ -z $(find "$root/run" -maxdepth 1 -name 'cuvenctl.*' 2>/dev/null) ]] || fail "upgrade left its private copy"
+    # The reverse: DIR holds a forged installer when it is copied and the genuine one afterwards (a cp that
+    # restores it). The check must judge the copy, which is what runs: refused, and the forged script never runs.
+    printf '\ntouch "%s/forged-ran"\n' "$env" >>"$release/cuven-install.sh"
+    {
+        printf '#!/bin/bash\n%q "$@"\nstatus=$?\n' "$(command -v cp)"
+        # shellcheck disable=SC2016 # $1, $3 and $status belong to the stub.
+        printf '[[ $1 != --dereference || $3 != %q ]] || %q %q %q\nexit $status\n' "$release/cuven-install.sh" \
+            "$(command -v cp)" "$installer" "$release/cuven-install.sh"
+    } >"$env/swap-bin/cp"
+    chmod +x "$env/swap-bin/cp"
+    rm "$env/swap-bin/sha256sum"
+    PATH="$env/swap-bin:$PATH" expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'cuven-install.sh does not match the signed SHA256SUMS' "$env/err"
+    cmp -s "$installer" "$release/cuven-install.sh" || fail "the restoring cp stub did not run"
+    [[ ! -e $env/forged-ran ]] || fail "a file forged at copy time ran"
+    rm "$env/swap-bin/cp"
     cp "$installer" "$release/cuven-install.sh"
     # A forged installer (its own keys) is never run.
     printf '\ntouch "%s/forged-ran"\n' "$env" >>"$release/cuven-install.sh"

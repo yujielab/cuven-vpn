@@ -3,7 +3,7 @@
 #
 #   sign-release.sh keygen NAME-release-key.pem      # once: a new Ed25519 key (mode 0600) and its pinned form
 #   sign-release.sh public KEY.pem                   # the pinned form of KEY.pem's public key, for RELEASE_KEYS
-#   sign-release.sh sign [--seq-file FILE] DIR VERSION SEQ KEY.pem
+#   sign-release.sh sign [--seq-file FILE] [--first-release] DIR VERSION SEQ KEY.pem
 #                                                    # write DIR/SHA256SUMS (with the release header) and its .sig
 #
 # Before it signs, sign checks that DIR holds what tag VERSION builds, so a release that was tampered with before the
@@ -16,7 +16,9 @@
 # The sequence file (default: release.seq next to KEY.pem; --seq-file names another) keeps the highest sequence
 # signed for the release line, whichever key signed it, and a sequence at or below it is refused. Keep the current
 # and the next key in the same directory, or pass the same --seq-file for both, so a key rotation does not restart
-# the count at a sequence that servers would refuse as a rollback.
+# the count at a sequence that servers would refuse as a rollback. keygen creates release.seq with 0 next to a new
+# key when there is none; sign refuses a missing sequence file (a typo, or keys moved without it) unless
+# --first-release says this is the first release of the line, and prints the file and its value before signing.
 #
 # "sign --unattested" skips the source check, for tests only: it needs CUVEN_SIGN_TEST_ONLY=1, refuses a key pinned
 # in this checkout's RELEASE_KEYS, and writes the header "... unattested", which the installer and cuvenctl refuse.
@@ -90,6 +92,9 @@ keygen)
     [[ $2 == *release-key.pem ]] || die "name the key file NAME-release-key.pem (for example release-1-release-key.pem)"
     [[ ! -e $2 ]] || die "$2 exists; refusing to overwrite a key"
     (umask 077 && openssl genpkey -algorithm ed25519 -out "$2")
+    seq_file=$(dirname -- "$2")/release.seq
+    [[ -e $seq_file ]] || printf '0\n' >"$seq_file"
+    printf 'sequence record: %s (%s)\n' "$seq_file" "$(<"$seq_file")"
     printf 'pinned form (RELEASE_KEYS): %s\n' "$(public "$2")"
     ;;
 public)
@@ -98,10 +103,11 @@ public)
     ;;
 sign)
     shift
-    attest=1 seq_file=''
+    attest=1 seq_file='' first=0
     while (($# > 0)); do
         case $1 in
         --unattested) attest=0 ;;
+        --first-release) first=1 ;;
         --seq-file)
             (($# > 1)) || die "--seq-file needs a FILE"
             seq_file=$2
@@ -111,7 +117,7 @@ sign)
         esac
         shift
     done
-    (($# == 4)) || die "usage: sign [--seq-file FILE] DIR VERSION SEQ KEY.pem"
+    (($# == 4)) || die "usage: sign [--seq-file FILE] [--first-release] DIR VERSION SEQ KEY.pem"
     dir=$1 version=$2 seq=$3 key=$4
     [[ -n $seq_file ]] || seq_file=$(dirname -- "$key")/release.seq
     if ((!attest)); then
@@ -130,8 +136,13 @@ sign)
     done < <(cd "$dir" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -print0 | sort -z)
     ((${#files[@]} > 0)) || die "$dir holds no release files"
     high=0
-    [[ ! -f $seq_file ]] || high=$(<"$seq_file")
+    if [[ -f $seq_file ]]; then
+        high=$(<"$seq_file")
+    elif ((!first)); then
+        die "no sequence record at $seq_file; pass --seq-file with the release line's record, or --first-release for the first release of this line"
+    fi
     [[ $high =~ ^[0-9]+$ ]] || die "$seq_file is not a number"
+    printf 'sign-release: sequence record %s: %s; signing sequence %s\n' "$seq_file" "$high" "$seq" >&2
     ((seq > high)) || die "sequence $seq is not above $high, the highest signed for this release line ($seq_file)"
     ((!attest)) || attest_release "$dir" "$version" "${files[@]}"
     marker=''
@@ -154,5 +165,5 @@ sign)
     printf '%s\n' "$seq" >"$seq_file"
     printf 'signed %s files of %s with sequence %s by key %s\n' "${#files[@]}" "$version" "$seq" "$(public "$key")"
     ;;
-*) die "usage: sign-release.sh keygen NAME-release-key.pem | public KEY.pem | sign [--seq-file FILE] DIR VERSION SEQ KEY.pem" ;;
+*) die "usage: sign-release.sh keygen NAME-release-key.pem | public KEY.pem | sign [--seq-file FILE] [--first-release] DIR VERSION SEQ KEY.pem" ;;
 esac
