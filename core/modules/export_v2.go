@@ -31,7 +31,6 @@ import (
 	"hash"
 	"io"
 	"slices"
-	"strings"
 )
 
 // Limits of the KTX container and its transfer.
@@ -207,8 +206,11 @@ func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 		live[k] = v
 	}
 	live[id] = lm
-	// The head is left out: it is the same for every candidate and well within the body's overhead.
-	_, skipped, err := exportV2(live, nil)
+	head, err := r.exportHead()
+	if err != nil {
+		return err
+	}
+	_, skipped, err := exportV2(live, head)
 	if err != nil {
 		return err
 	}
@@ -218,11 +220,13 @@ func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 	return nil
 }
 
-// importV2 is ImportWithFloor for a CVMX2 container: it decodes the container and hands its head and the packages
-// it could rebuild to AdmitWithFloor, which decides what is used and returns the floor. A package that could not be
-// rebuilt (over its cap or the total, a delta against another base, a broken raw form) then falls back on its own,
-// as a v1 package that fails verification does. A container that cannot be read at all puts every extension module
-// on its built-in version with reason transfer and leaves the floor unchanged. r.mu is not held.
+// importV2 is ImportWithFloor for a CVMX2 container: it decodes the container and hands its head and every package
+// to AdmitWithFloor, which decides what is used and returns the floor. A package that could not be rebuilt (over the
+// total, a delta against another base, a broken raw form) goes in with its error, so it falls back in its place in
+// the order, as a v1 package that fails verification does, and its index still counts for the head checks. A
+// container that cannot be read at all puts every extension module on its built-in version with reason transfer
+// (the chunks were checked, so this is a transfer fault, not a refusal) and leaves the floor unchanged. r.mu is not
+// held.
 func (r *Registry) importV2(data []byte, floor uint64) (uint64, error) {
 	c, err := decodeContainerV2(data)
 	if err != nil {
@@ -238,39 +242,11 @@ func (r *Registry) importV2(data []byte, floor uint64) (uint64, error) {
 		return floor, err
 	}
 	packages := make([]ImportPackage, 0, len(c.packages))
-	var failed []containerPackage
 	for _, p := range c.packages {
-		if p.err != nil {
-			failed = append(failed, p)
-			continue
-		}
-		packages = append(packages, ImportPackage{Index: SignedIndex{Index: p.sp.index, Sig: p.sp.sig}, Data: p.sp.container})
+		packages = append(packages, ImportPackage{Index: SignedIndex{Index: p.sp.index, Sig: p.sp.sig},
+			Data: p.sp.container, id: p.id, failed: p.err})
 	}
-	kept, err := r.AdmitWithFloor(c.head, packages, floor)
-	if len(failed) == 0 {
-		return kept, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var problems []string
-	for _, p := range failed {
-		def, known := definitions[p.id]
-		switch {
-		case !known:
-			problems = append(problems, p.err.Error())
-		case r.live[p.id].status != StatusBuiltin:
-			problems = append(problems, fmt.Sprintf("%s：重复的模块", def.title))
-		default:
-			r.live[p.id] = importFallback(p.id, p.err)
-			r.apply(p.id)
-			problems = append(problems, fmt.Sprintf("%s：%s", def.title, p.err.Error()))
-		}
-	}
-	joined := strings.Join(problems, "；")
-	if err != nil {
-		return kept, fmt.Errorf("%w；%s", err, joined)
-	}
-	return kept, errors.New(joined)
+	return r.AdmitWithFloor(c.head, packages, floor)
 }
 
 // containerV2 is a decoded container: its packages and its head (nil when it carries none).
@@ -463,7 +439,8 @@ type TransferManifest struct {
 	V int `json:"v"`
 	// Gen is the writer's generation; head names the slot with the newest.
 	Gen uint64 `json:"gen"`
-	// Seq is the largest index seq among the container's packages (for N8a's anti-rollback in the extension).
+	// Seq is the container's header seq (its head's, or its newest package index's), unsigned: for display and
+	// logs only. It is never a floor: the extension's floor comes from ModulesImportCommit, from the signed head.
 	Seq uint64 `json:"seq"`
 	// Size is the container's length; Chunk the chunk size; the last chunk may be shorter.
 	Size  int64 `json:"size"`

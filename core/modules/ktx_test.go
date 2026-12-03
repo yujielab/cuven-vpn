@@ -837,3 +837,154 @@ func TestExactFormCapBeforeDecode(t *testing.T) {
 		t.Fatalf("%d bytes allocated for a %d-byte body", alloc, body.Len())
 	}
 }
+
+// containerPart is one package of a hand-built container: its form, its bytes and the position of its index.
+type containerPart struct {
+	form  byte
+	index int
+	data  []byte
+}
+
+// buildContainer writes a CVMX2 container from parts (header seq 0: it is never read as a floor).
+func buildContainer(indexes []exportIndex, head *exportIndex, parts ...containerPart) []byte {
+	var body bytes.Buffer
+	writeUvarint(&body, uint64(len(indexes)))
+	for _, ix := range indexes {
+		writeUvarint(&body, uint64(len(ix.Index)))
+		body.Write(ix.Index)
+		writeUvarint(&body, uint64(len(ix.Sig)))
+		body.Write(ix.Sig)
+	}
+	writeUvarint(&body, uint64(len(parts)))
+	for _, p := range parts {
+		body.WriteByte(p.form)
+		writeUvarint(&body, uint64(p.index))
+		writeUvarint(&body, uint64(len(p.data)))
+		body.Write(p.data)
+	}
+	if head == nil {
+		body.WriteByte(0)
+	} else {
+		body.WriteByte(1)
+		writeUvarint(&body, uint64(len(head.Index)))
+		body.Write(head.Index)
+		writeUvarint(&body, uint64(len(head.Sig)))
+		body.Write(head.Sig)
+	}
+	var c bytes.Buffer
+	c.WriteString(ContainerV2Magic)
+	c.WriteByte(0)
+	var fixed [12]byte
+	binary.BigEndian.PutUint32(fixed[8:], uint32(body.Len()))
+	c.Write(fixed[:])
+	w, _ := flate.NewWriter(&c, flate.BestSpeed)
+	w.Write(body.Bytes())
+	w.Close()
+	return c.Bytes()
+}
+
+// A package the container cannot rebuild is admitted by the same rules as one that fails verification: in its
+// place in the order, and under the head and floor checks even when it is the only package.
+func TestContainerFailedPackages(t *testing.T) {
+	resetConsumers(t)
+	withGuardBase(t)
+	pub, app := fourModules(t, false)
+	container, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := decodeContainerV2(container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := exportIndex{Index: c.head.Index, Sig: c.head.Sig}
+	parsed, _ := ParseIndex(head.Index)
+	seq := parsed.Seq
+	guard := pub.packages[packageName(ExemptionGuard, 2)]
+	delta, err := MakePackageDelta(guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexes := []exportIndex{head}
+	// The guard's delta against another base cannot be rebuilt.
+	otherBase := func() {
+		registerDeltaBase(ExemptionGuard, func() map[string][]byte {
+			return guardFiles(t, func(l *names.Lists) { l.STUN = append(l.STUN, "stun.example.org") })
+		})
+	}
+	open := func() *Registry {
+		r, err := Open(Options{Keys: pub.keys(), Publish: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	guardEntry := func(r *Registry) ListEntry {
+		for _, e := range r.List() {
+			if e.ID == ExemptionGuard {
+				return e
+			}
+		}
+		t.Fatal("no guard entry")
+		return ListEntry{}
+	}
+
+	otherBase()
+	onlyFailed := buildContainer(indexes, &head, containerPart{formDelta, 0, delta})
+	// Below the floor: refused whole with reason rollback, the head is not kept, the floor stays.
+	r := open()
+	if floor, err := r.ImportWithFloor(onlyFailed, seq+1); !errors.Is(err, ErrRollback) || floor != seq+1 {
+		t.Fatalf("a failed package below the floor: %d, %v", floor, err)
+	}
+	if e := guardEntry(r); e.Status != StatusFallback || e.Reason != ErrRollback.Code {
+		t.Fatalf("after a failed package below the floor: %+v", e)
+	}
+	if again, err := r.ExportV2(); err != nil {
+		t.Fatal(err)
+	} else if d, err := decodeContainerV2(again); err != nil || d.head != nil {
+		t.Fatalf("a refused container's head was kept: %v", err)
+	}
+	// At the floor: the guard falls back on its own error, the verified head raises the floor.
+	if floor, err := r.ImportWithFloor(onlyFailed, 0); err == nil || floor != seq {
+		t.Fatalf("a failed package at the floor: %d, %v", floor, err)
+	}
+	if e := guardEntry(r); e.Status != StatusFallback || e.Reason == ErrRollback.Code {
+		t.Fatalf("after a failed package: %+v", e)
+	}
+	// Headless with a floor: refused whole.
+	if floor, err := r.ImportWithFloor(buildContainer(indexes, nil, containerPart{formDelta, 0, delta}), 1); !errors.Is(err, ErrRollback) || floor != 1 {
+		t.Fatalf("a headless failed package above floor 0: %d, %v", floor, err)
+	}
+	// A head signed by someone else: refused whole.
+	stranger := newPublisher(t)
+	stranger.add(Throttle, 2, throttleFiles(t, nil), nil)
+	sIndex, sSig := stranger.publish()
+	if _, err := r.ImportWithFloor(buildContainer(indexes, &exportIndex{Index: sIndex, Sig: sSig}, containerPart{formDelta, 0, delta}), 0); !errors.Is(err, ErrSignature) {
+		t.Fatalf("a stranger's head: %v", err)
+	}
+	// The first of two packages of a module decides, as in v1: a failed one before a good one is a fallback.
+	r = open()
+	r.ImportWithFloor(buildContainer(indexes, &head, containerPart{formDelta, 0, delta}, containerPart{formExact, 0, guard}), 0)
+	if e := guardEntry(r); e.Status != StatusFallback {
+		t.Fatalf("a failed package before a good one: %+v", e)
+	}
+	withGuardBase(t)
+	// A package whose index is newer than the head: refused whole.
+	newer, newerSig := pub.publish()
+	if _, err := r.ImportWithFloor(buildContainer([]exportIndex{{Index: newer, Sig: newerSig}}, &head, containerPart{formExact, 0, guard}), 0); !errors.Is(err, ErrRollback) {
+		t.Fatalf("a package index newer than the head: %v", err)
+	}
+	// A truncated head, or bytes after it: a broken container.
+	good := buildContainer(indexes, &head, containerPart{formExact, 0, guard})
+	for name, bad := range map[string][]byte{
+		"truncated": rewriteBody(t, good, func(b []byte) []byte { return b[:len(b)-1] }),
+		"trailing":  rewriteBody(t, good, func(b []byte) []byte { return append(b, 1) }),
+	} {
+		if floor, err := r.ImportWithFloor(bad, 4); err == nil || floor != 4 || guardEntry(r).Reason != ReasonTransfer {
+			t.Fatalf("%s head: %d, %v", name, floor, err)
+		}
+	}
+	if floor, err := r.ImportWithFloor(good, 0); err != nil || floor != seq || guardEntry(r).Status != StatusActive {
+		t.Fatalf("the hand-built container: %d, %v", floor, err)
+	}
+}
