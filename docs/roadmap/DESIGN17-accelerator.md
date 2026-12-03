@@ -59,6 +59,80 @@ Cuven code is cited at `a8eb49b` on `claude/gifted-franklin-llf8cc`; paths are u
    - D17-A6 (measure relay cost, then batch);
    - D17-A7 (A7a/b measure controllers instead of the split, A7d is the field A/B of the picker, A7e honest claims).
 
+## The control engine (lead plan, 2026-12-03; implements owner decision 3, binding for the tracks)
+
+Where this section and §3 differ, this section wins. Everything here is 实验性 and off by default.
+
+**E1. Patch 19, the controller interface (hs, W4).**
+- A public interface in the fork, `congestion.Controller`. It receives send, acknowledgement, loss, ECN CE and PTO events, carrying delivered bytes, the RTT sample and bytes in flight. It answers with the window, the pacing rate and whether it can send.
+- Today's NewReno (with patch 12's careful resume) and patch 4's BBRv1 become implementations of it.
+- Conformance is bit-identical against the pre-patch senders on recorded traces.
+- `Conn.SetCongestionControl(Controller) error`:
+  - allowed once the handshake is confirmed;
+  - carries the smoothed and minimum RTT and the bytes in flight over;
+  - may be called again, at most once per 10 s per connection (the client's 自动, E4).
+- Patch 15's datagram bypass and breaker stay a separate mode on top. 「断路器」 means NewReno plus patch 15.
+- **Invariant guard.** If an implementation reports negative bytes in flight, a zero window, a NaN rate, or panics, the connection falls back to NewReno and `ccFallbacks` increments.
+
+**E2. Patch 20 (hs, W4).** `Conn.MaxDatagramPayload() int`: the largest DATAGRAM payload the connection can send now. A5 and the capsule decision read it.
+
+**E3. BBRv3 (agile, W4–W5).**
+- Package `core/internal/cc/bbr3`, written clean-room from the draft's text, as in §3 A3b. It implements E1's interface.
+- Gates: A3b's gate list, plus every lab cell in E6.
+- The relay grants BBRv3 to a session only after `bbr3.GatePassed` is flipped. That is a constant agile sets in the commit whose lab run meets the gate, like `PQ_PSK_GATE`. Until then the client's BBRv3 choice affects upload only.
+
+**E4. Downlink choice, negotiated per session (wire for NEG, agile for the relay flag, edge for the hook).**
+- The download direction is the relay's sender. Download is what users feel most, so the client may ask for its downlink controller. It does this with two NEG bits; there is no new header item.
+  - `tcc` (bit 8, existing) asks for 断路器.
+  - New bit 14, `bb3`, asks for BBRv3.
+- A request with both bits set gets neither.
+- The relay grants per `-tunnel-cc-allow none|breaker|bbr3|breaker,bbr3`. The default is `breaker,bbr3`; `bb3` is subject to E3's gate.
+- edge's hook in `https3_relay.go` calls patch 19 for the granted controller right after authorization.
+- Sessions that ask for nothing keep the relay-wide `-quic-cc newreno|bbr1|bbr3`. The default is NewReno, and `-bbr` stays an alias for `bbr1`.
+- Old clients and 高安全 users never change.
+- **Only HTTPS/3.** The TCP carrier rides the kernel's controller, and raw UDP has no outer controller.
+
+**E5. 自动 (decide, W5).** Per-connection choice of the controller from measured path conditions. It replaces §3 A4's per-flow split.
+- **File.** A fixed rule in `core/mobile/ccauto.go`. It is not a U8 action, so the `plan.json` and `throttle` formats are unchanged.
+- **Inputs.** The throttle controller's window assessments, through a read-only accessor (an agile hook in `wg/carriers_throttle.go`).
+- **State.** Kept per network, in memory only, keyed by the salted gateway digest.
+- **Lossy and long.** Two of the last three windows have loss ≥ 2 % (≥ 10 lost) in either direction and SRTT ≥ 80 ms. The rule then picks `L`, a constant set from E6's lab table: BBRv3 or 断路器, whichever wins the lossy-long cells.
+- **Clean.** After six consecutive clean windows, it picks NewReno.
+- **Policed.** While the throttle controller's suspicion is active, it picks NewReno. 断路器 is never used against a policer, and the throttle classifier's inputs stay honest.
+- **Upload.** The switch goes through patch 19 at a window boundary, at most one change per 10 minutes per network.
+- **Download.** The choice is asked for in the NEG bits at the next carrier connection the arbiter makes for its own reasons. 自动 never starts a reconnect, a migration or a carrier change (decision 14).
+- **Without the accessor,** 自动 behaves as NewReno.
+- **Gate.**
+  - ≥ 90 % of the best fixed choice's goodput on lossy-long cells;
+  - ≤ 1 % loss against NewReno on clean, policed and jitter cells;
+  - decisions identical across seeds;
+  - no action on app-limited cells.
+
+**E6. The controller lab (wire, A7a/A7b; W5).**
+- **Cells.** advlab/emulate cells for every controller (NewReno, BBRv1, 断路器, BBRv3, 自动) in both directions, over:
+  - clean paths at 20, 80 and 200 ms;
+  - random loss of 1 % and 3 %;
+  - a 1.5 % policer and a token bucket;
+  - bloat, jitter and app-limited traffic.
+- **Measured.** Goodput, probe p99, Jain fairness against a CUBIC flow, and the FOCI loss-response detector.
+- **Output.** A table in `docs/roadmap/handoff/wire.md`, from which E5's `L` is set.
+- **CI.** One step runs the short cells.
+
+**E7. The picker (app; decide for the Engine API; hs for the wg option, W5).**
+- **Row.** Slot 15 `tunnel-cc`, 隧道拥塞控制, one picker in 实验性功能: 「NewReno（默认）」 · 「断路器（实验性）」 · 「BBRv3（实验性）」 · 「自动（实验性）」.
+- **Engine API.** `SetTunnelCC(mode)`, where mode is 0 NewReno, 1 断路器, 2 BBRv3, 3 自动.
+- **Stats.** The upload controller in effect, the granted download controller (or 「服务器未启用」), the number of 自动 switches, and `ccFallbacks`.
+- **wg option.** hs threads `QUICOptions.CC` through `wg/https3.go` and sets the NEG bits.
+- **Field A/B (A7d).** The picker is compared per connection day, keyed by HMAC(day) like 对比测试.
+- **ⓘ copy.** It says it applies only to HTTP/3 and is untested in the field.
+
+**E8. Unchanged from §3:**
+- A2b (dns, W4);
+- A5 (edge `core/internal/synedit`, W4). Its engine slot sits after shield `Outbound` on the way out and after shield `Divert` on the way in; decide adds it, the lead registers it;
+- A1h (wire, W4);
+- A6a (wire), then A6b if its gate fires;
+- A7e (lead): honest claims.
+
 ## 0. Summary and decisions
 
 ### 0.1 What Accelerator is
