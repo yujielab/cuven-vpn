@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/binary"
 	"net"
 	"net/http"
 	"net/url"
@@ -350,32 +351,115 @@ func TestOnceCache(t *testing.T) {
 
 func TestEarlyTicketAdmission(t *testing.T) {
 	e := newEarlyData()
-	now := time.Unix(1_000_000, 0)
-	e.now = func() time.Time { return now }
+	clock := e.start.Add(time.Hour) // monotonic, as time.Now is
+	e.now = func() time.Time { return clock }
 	stamp := func(at time.Time, id byte) *tls.SessionState {
 		x := append([]byte(nil), earlyStampPrefix...)
-		x = append(x, make([]byte, earlyStampSize)...)
-		b := x[len(earlyStampPrefix):]
-		u := uint64(at.UnixNano())
-		for i := range 8 {
-			b[i] = byte(u >> (56 - 8*i))
-		}
-		b[8] = id
+		x = binary.BigEndian.AppendUint64(x, uint64(at.Sub(e.start)))
+		x = append(x, make([]byte, 16)...)
+		x[len(x)-16] = id
 		return &tls.SessionState{Extra: [][]byte{[]byte("quic-go"), x}, EarlyData: true}
 	}
-	if !e.admitTicket(stamp(now.Add(-time.Minute), 1)) {
+	if !e.admitTicket(stamp(clock.Add(-time.Minute), 1)) {
 		t.Fatal("a fresh ticket refused")
 	}
-	if e.admitTicket(stamp(now.Add(-time.Minute), 1)) {
+	if e.admitTicket(stamp(clock.Add(-time.Minute), 1)) {
 		t.Fatal("a ticket admitted twice")
 	}
-	if e.admitTicket(stamp(now.Add(-earlyWindow-time.Second), 2)) {
+	if e.admitTicket(stamp(clock.Add(-earlyWindow-time.Second), 2)) {
 		t.Fatal("an old ticket admitted")
 	}
-	if e.admitTicket(stamp(now.Add(time.Minute), 3)) {
+	if e.admitTicket(stamp(clock.Add(time.Minute), 3)) {
 		t.Fatal("a ticket from the future admitted")
 	}
 	if e.admitTicket(&tls.SessionState{EarlyData: true}) {
 		t.Fatal("a ticket without the relay's stamp admitted")
+	}
+	// A wall-clock step back changes nothing: the stamp and the age are monotonic durations since start. A ticket
+	// issued 15 minutes ago (monotonic) is old however the wall clock moved.
+	if e.admitTicket(stamp(clock.Add(-15*time.Minute), 4)) {
+		t.Fatal("a 15-minute-old ticket admitted")
+	}
+	// The issued stamp is written from the same monotonic clock.
+	cfg := &tls.Config{}
+	if err := e.configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ss := &tls.SessionState{}
+	if _, err := cfg.WrapSession(tls.ConnectionState{}, ss); err == nil {
+		var got []byte
+		for _, x := range ss.Extra {
+			if rest, ok := bytes.CutPrefix(x, earlyStampPrefix); ok {
+				got = rest
+			}
+		}
+		if got == nil || binary.BigEndian.Uint64(got) != uint64(clock.Sub(e.start)) {
+			t.Fatal("the ticket stamp is not the monotonic time since start")
+		}
+	}
+}
+
+// An early session moves to the exporter-bound codec once the handshake completes: the relay forwards an envelope
+// sealed with NewHTTPS3CodecSession, and after it refuses the early key (REL-1b; the lead's requirement 3).
+func TestEarlySessionUpgrades(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	serveEarlyRelay(t, listener, cert, key, upstream)
+	cache := tls.NewLRUClientSessionCache(4)
+	{
+		f := &https3Fixture{cert: cert, addr: relayAddr}
+		socket := localSocket(t)
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(ctx, f.addr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+	}
+	conn, h3 := dialEarly(t, localSocket(t), relayAddr, earlyClientTLS(cert, cache))
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	stream, status, early := earlyRequest(t, h3, key, nonce)
+	if status != http.StatusOK || !conn.ConnectionState().Used0RTT {
+		t.Fatalf("early request: HTTP %d", status)
+	}
+	if kind, _ := receiveEnvelope(t, stream, early); kind != ProbeAck {
+		t.Fatalf("probe answered with kind %v", kind)
+	}
+	session, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream.StreamID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(c *Codec, data []byte) {
+		t.Helper()
+		envelope, err := c.Seal(ClientToServer, Data, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := SendConnectUDP(stream, envelope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // the relay's handshake completes with the client's Finished
+	send(session, wireGuardData(0x51))
+	got, peer := read(t, upstream)
+	if !bytes.Equal(got, wireGuardData(0x51)) {
+		t.Fatal("the relay did not forward an envelope under the exporter-bound key")
+	}
+	send(early, wireGuardData(0x52))
+	expectSilence(t, upstream, "the relay forwarded an early-key envelope after the client moved to the session key")
+	// The relay seals with the session key too: the early key alone cannot open its envelopes.
+	write(t, upstream, peer, wireGuardData(0x53))
+	if kind, payload := receiveEnvelope(t, stream, session); kind != Data || !bytes.Equal(payload, wireGuardData(0x53)) {
+		t.Fatal("the relay's envelope did not open under the session key")
 	}
 }

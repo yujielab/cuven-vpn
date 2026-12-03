@@ -799,6 +799,9 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	if early {
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
 		carrier.early = &earlyBudget{conn: conn}
+		if err == nil {
+			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec)
+		}
 	} else {
 		codec, err = NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
 	}

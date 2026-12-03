@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 // 快速恢复连接 on the relay (DESIGN19 REL-1b, 实验性, off unless HTTPS3Options.EarlyData, the -early-data flag;
@@ -47,11 +49,14 @@ const (
 // earlyStampPrefix marks the relay's own entry in a session ticket's Extra (quic-go keeps its own entry there).
 var earlyStampPrefix = []byte("cuven-early-1\x00")
 
-const earlyStampSize = 8 + 16 // issue time (Unix nanoseconds), ticket ID
+const earlyStampSize = 8 + 16 // issue time (nanoseconds since the process's earlyData was made, monotonic), ticket ID
 
 // earlyData is one relay process's 0-RTT state.
 type earlyData struct {
 	now func() time.Time
+	// start anchors ticket stamps: a stamp is the monotonic time since start, so a wall-clock step (NTP, a VM
+	// resume) can never make an old ticket look young; tickets die with the process anyway.
+	start time.Time
 
 	mu      sync.Mutex
 	nonces  *onceCache[[EarlyNonceSize]byte]
@@ -63,6 +68,7 @@ type earlyData struct {
 func newEarlyData() *earlyData {
 	return &earlyData{
 		now:     time.Now,
+		start:   time.Now(),
 		nonces:  newOnceCache[[EarlyNonceSize]byte](earlyCacheSize),
 		tickets: newOnceCache[[16]byte](earlyCacheSize),
 	}
@@ -80,7 +86,7 @@ func (e *earlyData) configure(cfg *tls.Config) error {
 			return nil, err
 		}
 		stamp := make([]byte, 0, len(earlyStampPrefix)+earlyStampSize)
-		stamp = binary.BigEndian.AppendUint64(append(stamp, earlyStampPrefix...), uint64(e.now().UnixNano()))
+		stamp = binary.BigEndian.AppendUint64(append(stamp, earlyStampPrefix...), uint64(e.now().Sub(e.start)))
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			return nil, err
@@ -147,9 +153,12 @@ func (e *earlyData) admitTicket(ss *tls.SessionState) bool {
 	if stamp == nil {
 		return false
 	}
-	issued := time.Unix(0, int64(binary.BigEndian.Uint64(stamp)))
+	issuedAt := binary.BigEndian.Uint64(stamp)
 	now := e.now()
-	if age := now.Sub(issued); age < 0 || age > earlyWindow {
+	if issuedAt > uint64(1<<62) { // not a duration this process made
+		return false
+	}
+	if age := now.Sub(e.start) - time.Duration(issuedAt); age < 0 || age > earlyWindow {
 		return false
 	}
 	var id [16]byte
@@ -243,4 +252,24 @@ func (h *relayHub) withdrawDownlinkCC(granted grant, headers relayHeaders) (gran
 	granted.bits &^= downlinkCC
 	headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	return granted, headers
+}
+
+// upgradeWhenConfirmed moves an early session's codec to the exporter-bound one (Codec.Upgrade) as soon as the
+// QUIC handshake completes; a handshake that never completes leaves the session to the handshake timeout.
+func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stream quic.StreamID, codec *Codec) {
+	key = bytes.Clone(key)
+	go func() {
+		defer clear(key)
+		select {
+		case <-conn.HandshakeComplete():
+		case <-ctx.Done():
+			return
+		}
+		session, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream)
+		if err != nil {
+			_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
+			return
+		}
+		_ = codec.Upgrade(session)
+	}()
 }
