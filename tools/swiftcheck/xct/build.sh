@@ -51,7 +51,7 @@ $R/App/Modules/ModuleModels.swift $R/App/Modules/ModuleSource.swift $R/App/Modul
 $R/App/Modules/ModuleUpdater.swift $R/App/Modules/ModulePresentation.swift $R/App/Shell/Destination.swift
 $R/App/DesignSystem/Panels/PanelLogic.swift $R/App/Screens/Settings/SettingsChanges.swift
 $R/App/Screens/Security/SecurityMatrix.swift $R/App/SpeedTest/RelaySegment.swift
-$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Screens/Monitor/LengthMeter.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift"
+$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Screens/Monitor/LengthMeter.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift"
 STUBS=$(ls $D/stubs/*.swift 2>/dev/null || true)
 # The mailbox's cipher imports CryptoKit: a functional test double (real SHA256 and HMAC, an
 # authenticated stand-in for ChaChaPoly), built once into ck/ from ck/CryptoKit.swift.

@@ -350,6 +350,7 @@ XCTMain([
         ("testChangedConfigurationStopsTheRun", ComparisonRecorderTests.testChangedConfigurationStopsTheRun),
         ("testAFailedStartIsUndone", ComparisonRecorderTests.testAFailedStartIsUndone),
         ("testAMissedEndIsDetected", ComparisonRecorderTests.testAMissedEndIsDetected),
+        ("testBeginRefusesFeaturesBothArmsCannotDifferIn", ComparisonRecorderTests.testBeginRefusesFeaturesBothArmsCannotDifferIn),
         ("testDigestFollowsEverySavedField", ComparisonRecorderTests.testDigestFollowsEverySavedField),
     ]),
     testCase([
@@ -364,7 +365,6 @@ XCTMain([
     testCase([
         ("testMeterLine", LengthMeterTests.testMeterLine),
         ("testDecodesTheMeterAndChannel", LengthMeterTests.testDecodesTheMeterAndChannel),
-        ("testSeqFloorNeverGoesDown", LengthMeterTests.testSeqFloorNeverGoesDown),
     ]),
     testCase([
         ("testSettingsCodec", PrivacyReportTests.testSettingsCodec),
