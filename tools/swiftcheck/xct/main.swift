@@ -374,6 +374,7 @@ XCTMain([
         ("testStrictModeNeverPausesOrRemembers", PrivacyReportTests.testStrictModeNeverPausesOrRemembers),
         ("testStates", PrivacyReportTests.testStates),
         ("testRecentRing", PrivacyReportTests.testRecentRing),
+        ("testHugeCountsNeverTrap", PrivacyReportTests.testHugeCountsNeverTrap),
         ("testDelivery", PrivacyReportTests.testDelivery),
     ]),
     testCase([

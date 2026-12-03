@@ -17,10 +17,10 @@ enum ExperimentalCore {
             _ = MobilemodulesExperimentalSet("", "", "")
             return
         }
-        // The arm stays apart, so the core holds it to its arm rule (comparable, never fail-closed,
-        // never in 高安全模式) in this process as in the extension.
-        _ = MobilemodulesExperimentalSet(profile.experiments.joined(separator: ","), arm,
-                                         ExperimentalStart.conditions(profile).joined(separator: ","))
+        // The same arguments as the extension's (ExperimentalStart): the arm stays apart, so the core
+        // holds it to its arm rule (comparable, never fail-closed, never in 高安全模式) here too.
+        let args = ExperimentalStart.coreArguments(profile: profile, option: arm)
+        _ = MobilemodulesExperimentalSet(args.saved, args.arm, args.conditions)
     }
 }
 
