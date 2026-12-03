@@ -340,11 +340,16 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	c.mu.Lock()
 	c.closeBody = func() { _ = stream.Close() }
 	c.mu.Unlock()
+	// The early capsule is written beside the wait for the response, as on x/net: a write that waits for flow
+	// control never holds authorization past ctx, and a relay that answers first is classified by its answer.
+	earlyDone := make(chan struct{})
 	if early != nil {
-		if _, err := stream.Write(early); err != nil {
-			stream.Close()
-			return nil, &tcpStageError{stage: "coalesced handshake", err: err}
-		}
+		go func() {
+			defer close(earlyDone)
+			_, _ = stream.Write(early)
+		}()
+	} else {
+		close(earlyDone)
 	}
 	response, err := stream.Response(ctx)
 	if err != nil {
@@ -370,7 +375,14 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	}
 	c.storeRelayFeatures(response.HTTPHeader())
 	go c.readLoop(stream)
-	go c.writeLoop(stream)
+	go func() {
+		select {
+		case <-earlyDone:
+		case <-c.ctx.Done():
+			return
+		}
+		c.writeLoop(stream)
+	}()
 	return codec.WithSizePolicy(c.opts.policy), nil
 }
 

@@ -372,7 +372,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
-	m.relayID = cfg.Endpoint
+	m.relayID = relayFingerprint(relayKey)
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
 		m.resolveOnReconnect = true
@@ -481,12 +481,23 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
 			return nil, errors.New("could not configure WireGuard peer")
 		}
+		if obf.ownsKeepalives() {
+			// Without a persistent keepalive, adding the peer starts no handshake: start it, so the
+			// initiation exists for the request flight.
+			if peer := dev.LookupPeer(keys.public); peer != nil {
+				peer.SendKeepalive()
+			}
+		}
 	}
 	first, err := m.connectAny(starting, cfg.Hint, false)
 	if err != nil {
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	// An initiation held after the carrier's flight and before its install goes now.
+	if held := m.opening.take(); held != nil {
+		m.sendWireGuard([][]byte{held})
+	}
 	var rotator *pqRotator
 	if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
 		if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
