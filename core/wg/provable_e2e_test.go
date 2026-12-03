@@ -183,4 +183,3 @@ func TestProvableReachesTheFloor(t *testing.T) {
 		}
 	}
 }
-
