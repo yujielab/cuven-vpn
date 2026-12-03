@@ -333,18 +333,27 @@ extension TunnelConfiguration {
 /// number that refuses older module data, not data about the user; clearing it would weaken that.
 /// Until the next configuration starts (or the app is removed), the old values stay.
 enum ExtensionErasure {
-    /// The extension's record of the last generation it started with.
+    /// The extension's record of the last generations it started with, newest last, at most
+    /// `remembered`: two configurations that both start (a duplicate the app has not removed yet)
+    /// do not clear each other's copies at every switch. Only a generation never seen clears.
     static let generationStorageKey = "ConfigurationGeneration"
+    static let remembered = 4
 
     static let clearedKeys = [
         ExemptionSettingsStore.storageKey, NotificationPreferencesStore.storageKey, TerminalNoticeGate.storageKey,
         AlertBudgetStore.storageKey, AdaptiveTransportSelector.storageKey,
     ]
 
-    /// Whether a start with `generation` (the configuration's) clears, given the one last recorded.
-    static func clears(generation: String?, recorded: String?) -> Bool {
+    /// Whether a start with `generation` (the configuration's) clears, given the ones recorded.
+    static func clears(generation: String?, recorded: [String]) -> Bool {
         guard let generation, !generation.isEmpty else { return false }
-        return generation != recorded
+        return !recorded.contains(generation)
+    }
+
+    /// The recorded generations, oldest first.
+    static func recorded(in defaults: UserDefaults) -> [String] {
+        if let list = defaults.array(forKey: generationStorageKey) as? [String] { return list }
+        return defaults.string(forKey: generationStorageKey).map { [$0] } ?? []
     }
 
     /// Clears when `generation` is new and records it; returns whether it cleared. `readable`: the
@@ -352,11 +361,11 @@ enum ExtensionErasure {
     @discardableResult
     static func apply(generation: String?, defaults: UserDefaults = .standard,
                       readable: () -> Bool = preferencesReadable) -> Bool {
-        guard generation?.isEmpty == false, readable(),
-              clears(generation: generation, recorded: defaults.string(forKey: generationStorageKey)),
-              let generation else { return false }
+        guard generation?.isEmpty == false, readable() else { return false }
+        let known = recorded(in: defaults)
+        guard clears(generation: generation, recorded: known), let generation else { return false }
         for key in clearedKeys { defaults.removeObject(forKey: key) }
-        defaults.set(generation, forKey: generationStorageKey)
+        defaults.set(Array((known + [generation]).suffix(remembered)), forKey: generationStorageKey)
         return true
     }
 

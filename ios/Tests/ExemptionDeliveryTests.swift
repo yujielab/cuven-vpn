@@ -98,11 +98,12 @@ final class ExemptionDeliveryTests: XCTestCase {
     // MARK: 删除配置和密钥 clears the extension's own copies (ExtensionErasure)
 
     func testANewGenerationClearsOnce() {
-        XCTAssertTrue(ExtensionErasure.clears(generation: "B", recorded: "A"), "a new configuration")
-        XCTAssertTrue(ExtensionErasure.clears(generation: "A", recorded: nil), "the first start of this build")
-        XCTAssertFalse(ExtensionErasure.clears(generation: "A", recorded: "A"), "the same configuration")
-        XCTAssertFalse(ExtensionErasure.clears(generation: nil, recorded: "A"), "a configuration from an older app")
-        XCTAssertFalse(ExtensionErasure.clears(generation: "", recorded: "A"))
+        XCTAssertTrue(ExtensionErasure.clears(generation: "B", recorded: ["A"]), "a new configuration")
+        XCTAssertTrue(ExtensionErasure.clears(generation: "A", recorded: []), "the first start of this build")
+        XCTAssertFalse(ExtensionErasure.clears(generation: "A", recorded: ["A"]), "the same configuration")
+        XCTAssertFalse(ExtensionErasure.clears(generation: "A", recorded: ["A", "B"]), "a configuration seen before")
+        XCTAssertFalse(ExtensionErasure.clears(generation: nil, recorded: ["A"]), "a configuration from an older app")
+        XCTAssertFalse(ExtensionErasure.clears(generation: "", recorded: ["A"]))
         XCTAssertNotEqual(ExtensionErasure.makeGeneration(), ExtensionErasure.makeGeneration())
     }
 
@@ -128,19 +129,27 @@ final class ExemptionDeliveryTests: XCTestCase {
         // Before the first unlock nothing is decided, cleared or recorded.
         XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { false }))
         for key in ExtensionErasure.clearedKeys { XCTAssertNotNil(defaults.object(forKey: key), key) }
-        XCTAssertEqual(defaults.string(forKey: ExtensionErasure.generationStorageKey), "A")
+        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["A"], "a single string (an earlier build) reads as one")
         for key in ExtensionErasure.clearedKeys { XCTAssertNotNil(defaults.object(forKey: key), key) }
 
         XCTAssertTrue(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { true }))
         for key in ExtensionErasure.clearedKeys { XCTAssertNil(defaults.object(forKey: key), key) }
         XCTAssertEqual(defaults.integer(forKey: ModuleSeqFloor.key), 7, "the rollback floor is not user data")
-        XCTAssertEqual(defaults.string(forKey: ExtensionErasure.generationStorageKey), "B")
+        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["A", "B"])
 
-        // A start that then fails and is retried does not clear again (the notice limits hold).
+        // A start that then fails and is retried does not clear again (the notice limits hold), nor does
+        // switching back and forth between two configurations that both start.
         fill()
+        XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { true }))
+        XCTAssertFalse(ExtensionErasure.apply(generation: "A", defaults: defaults, readable: { true }))
         XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { true }))
         XCTAssertNotNil(defaults.object(forKey: TerminalNoticeGate.storageKey))
         XCTAssertNotNil(defaults.object(forKey: AlertBudgetStore.storageKey))
+        // At most 4 are remembered, the newest kept.
+        for generation in ["C", "D", "E"] {
+            XCTAssertTrue(ExtensionErasure.apply(generation: generation, defaults: defaults, readable: { true }))
+        }
+        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["B", "C", "D", "E"])
 
         // Every tunnel-side preference is cleared, the floor, or the generation record.
         let tunnelKeys = StorageManifest.defaults.filter { $0.site != .app }.map(\.name)
