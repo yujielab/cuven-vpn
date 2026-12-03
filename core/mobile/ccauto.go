@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -97,11 +98,11 @@ func ccName(mode int64) string {
 	return ccNames[mode]
 }
 
-// ccReporter is implemented by a tunnel whose HTTPS/3 carrier runs a selectable controller (hs's wg option over
-// patch 19): the upload controller in effect, the download controller the relay granted (tunnelCCNewReno when it
-// granted nothing it was asked for, -1 before the relay answered) and the invariant fallbacks to NewReno.
+// ccReporter is implemented by *wg.Tunnel: the current HTTPS/3 carrier's upload controller (ok false on another
+// carrier or none) and the features its relay granted, among them the download controller (tcc 断路器, bb3 BBRv3).
 type ccReporter interface {
-	TunnelCC() (upload, download int64, fallbacks uint64)
+	UplinkCC() (wg.UplinkCCStatus, bool)
+	RelayGranted() cuventransport.NegSet
 }
 
 // ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
@@ -268,16 +269,39 @@ var autoFeeds atomic.Int64
 // throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
 type throttleViewer interface{ ThrottleView() wg.ThrottleView }
 
-// uplinkSetter is implemented by a tunnel that can change its upload controller mid-connection (hs, patch 19). The
-// caller rate-limits: 自动 changes at most once per 10 minutes per network, except back to NewReno under a policer.
-type uplinkSetter interface{ SetUplinkCC(wg.TunnelCC) error }
+// uplinkController is implemented by *wg.Tunnel (hs, patch 19): the current HTTPS/3 carrier's upload controller
+// and its mid-connection switch. 自动 rate-limits itself (one change per 10 minutes per network, except back to
+// NewReno under a policer); the fork also refuses a change within 10 s of the last.
+type uplinkController interface {
+	UplinkCC() (wg.UplinkCCStatus, bool)
+	SetUplinkCC(wg.TunnelCC) error
+}
+
+// syncUplink asks the current carrier for want unless it already asked for it. A request the carrier refused for a
+// passing reason (the fork's 10 s limit, a handshake not yet confirmed) is asked again at the next poll; one it
+// cannot grant on this connection (断路器 without the relay's tcc) waits for the next carrier connection, which asks
+// the relay through the chooser.
+func syncUplink(tunnel any, want int64) {
+	c, ok := tunnel.(uplinkController)
+	if !ok {
+		return
+	}
+	st, ok := c.UplinkCC()
+	if !ok {
+		return // not on HTTPS/3 now: the chooser decides at the next QUIC connection
+	}
+	retry := st.Err != nil && !errors.Is(st.Err, wg.ErrBreakerNotGranted) && !errors.Is(st.Err, wg.ErrUplinkCCUnsupported)
+	if int64(st.Requested) != want || retry {
+		_ = c.SetUplinkCC(wg.TunnelCC(want))
+	}
+}
 
 // feedAuto feeds 自动 each window the throttle controller closes, oldest first, until the session ends:
 //   - windows come from ThrottleView.Recent, which no remedy clears, so the lossy window that led to one is fed too;
 //   - a policer signal (an A/B running on the network, which always runs on TCP, or a TCP-better verdict in force)
 //     is read at every poll, windows or not, and brings 自动 back to NewReno at once (ccAuto.police);
-//   - the upload controller follows 自动's choice for the current network whenever it differs from the one this
-//     session last set, so a network change moves it too (SetUplinkCC, hs's patch 19, when the tunnel has it).
+//   - the upload controller follows 自动's choice for the current network whenever the carrier's requested one differs
+//     (syncUplink), so a network change or a reconnect moves it too.
 //
 // The download controller follows at the next carrier connection the arbiter makes for its own reasons (the
 // chooser), never by a reconnect of 自动's.
@@ -287,7 +311,6 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 	ticker := time.NewTicker(ccPollInterval)
 	defer ticker.Stop()
 	var seen uint64 // the tunnel is new: every window it closes is this session's
-	applied := e.auto.choice(ccNetworkKey())
 	for {
 		select {
 		case <-live.ctx.Done():
@@ -312,10 +335,13 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		if policed {
 			e.auto.police(key, now)
 		}
-		if want := e.auto.choice(key); want != applied {
-			if setter, ok := live.tunnel.(uplinkSetter); ok && setter.SetUplinkCC(wg.TunnelCC(want)) == nil {
-				applied = want
-			}
-		}
+		syncUplink(live.tunnel, e.auto.choice(key))
 	}
 }
+
+// The tunnel must keep these methods: a changed signature would otherwise turn 自动 and its Stats off silently.
+var (
+	_ throttleViewer   = (*wg.Tunnel)(nil)
+	_ uplinkController = (*wg.Tunnel)(nil)
+	_ ccReporter       = (*wg.Tunnel)(nil)
+)

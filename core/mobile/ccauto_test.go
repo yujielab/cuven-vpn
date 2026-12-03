@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/pathclass"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
@@ -203,14 +205,16 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 	}
 }
 
-// ccTunnel is a WireGuard tunnel whose HTTPS/3 carrier reports its controllers.
+// ccTunnel is a WireGuard tunnel whose HTTPS/3 carrier reports its controllers, as *wg.Tunnel does.
 type ccTunnel struct {
 	recordingTunnel
-	upload, download int64
-	fallbacks        uint64
+	status  wg.UplinkCCStatus
+	https3  bool
+	granted cuventransport.NegSet
 }
 
-func (c *ccTunnel) TunnelCC() (int64, int64, uint64) { return c.upload, c.download, c.fallbacks }
+func (c *ccTunnel) UplinkCC() (wg.UplinkCCStatus, bool) { return c.status, c.https3 }
+func (c *ccTunnel) RelayGranted() cuventransport.NegSet { return c.granted }
 
 func TestSetTunnelCC(t *testing.T) {
 	engine := NewEngine()
@@ -222,7 +226,7 @@ func TestSetTunnelCC(t *testing.T) {
 	if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
 		t.Fatal(err)
 	}
-	stack := &ccTunnel{upload: tunnelCCBBR3, download: tunnelCCNewReno, fallbacks: 2}
+	stack := &ccTunnel{status: wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, InEffect: wg.TunnelCCBBR3, CCFallbacks: 2}, https3: true}
 	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
 	defer engine.Stop()
 	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 0); err != nil {
@@ -235,13 +239,18 @@ func TestSetTunnelCC(t *testing.T) {
 	if stats.TunnelCCUpload != "bbr3" || stats.TunnelCCDownload != "none" || stats.TunnelCCFallbacks != 2 || stats.TunnelCCAutoSwitches != 0 {
 		t.Fatalf("stats %+v", stats)
 	}
-	stack.download = tunnelCCBreaker
+	stack.granted = cuventransport.NegSetOf(cuventransport.NegTCC)
 	if got := engine.Stats().TunnelCCDownload; got != "breaker" {
 		t.Fatalf("granted download %q", got)
 	}
-	stack.download = -1
-	if got := engine.Stats().TunnelCCDownload; got != "" {
-		t.Fatalf("before the relay answered: %q", got)
+	stack.granted = cuventransport.NegSetOf(cuventransport.NegBB3)
+	if got := engine.Stats().TunnelCCDownload; got != "bbr3" {
+		t.Fatalf("granted download %q", got)
+	}
+	// On TCP the carrier has no controller of its own: unknown.
+	stack.https3 = false
+	if got := engine.Stats(); got.TunnelCCUpload != "" || got.TunnelCCDownload != "" || got.TunnelCCFallbacks != -1 {
+		t.Fatalf("on another carrier: %+v", got)
 	}
 }
 
@@ -304,10 +313,11 @@ func TestTunnelCCConfig(t *testing.T) {
 type viewTunnel struct {
 	recordingTunnel
 	// done, when set, is the tunnel's Done channel.
-	done   chan struct{}
-	mu     sync.Mutex
-	view   wg.ThrottleView
-	uplink []wg.TunnelCC
+	done      chan struct{}
+	mu        sync.Mutex
+	view      wg.ThrottleView
+	uplink    []wg.TunnelCC
+	requested wg.TunnelCC
 }
 
 func (v *viewTunnel) PacketsReceived() uint64 { return 0 }
@@ -325,7 +335,15 @@ func (v *viewTunnel) SetUplinkCC(cc wg.TunnelCC) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.uplink = append(v.uplink, cc)
+	v.requested = cc
 	return nil
+}
+
+// UplinkCC reports the last request; the carrier connected with NewReno (the chooser's answer before any window).
+func (v *viewTunnel) UplinkCC() (wg.UplinkCCStatus, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return wg.UplinkCCStatus{Requested: v.requested, InEffect: v.requested}, true
 }
 
 // close closes one window as wg does: newest first in Recent (three at most), and the controller's own Windows
@@ -481,4 +499,37 @@ func TestAutoFeedEndsWithTunnel(t *testing.T) {
 	waitUntil(t, func() bool { return autoFeeds.Load() == before+1 })
 	close(stack.done)
 	waitUntil(t, func() bool { return autoFeeds.Load() == before })
+}
+
+// uplinkFake records SetUplinkCC calls against a fixed status.
+type uplinkFake struct {
+	status wg.UplinkCCStatus
+	calls  []wg.TunnelCC
+}
+
+func (u *uplinkFake) UplinkCC() (wg.UplinkCCStatus, bool) { return u.status, true }
+func (u *uplinkFake) SetUplinkCC(cc wg.TunnelCC) error    { u.calls = append(u.calls, cc); return nil }
+
+// syncUplink asks only for a change, retries a passing refusal, and leaves 断路器 without the relay's grant to the
+// next connection.
+func TestSyncUplink(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status wg.UplinkCCStatus
+		want   int64
+		call   bool
+	}{
+		{"already asked", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3}, tunnelCCBBR3, false},
+		{"a change", wg.UplinkCCStatus{Requested: wg.TunnelCCNewReno}, tunnelCCBBR3, true},
+		{"refused within 10 s", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: errors.New("too soon")}, tunnelCCBBR3, true},
+		{"断路器 not granted", wg.UplinkCCStatus{Requested: wg.TunnelCCBreaker, Err: wg.ErrBreakerNotGranted}, tunnelCCBreaker, false},
+		{"back from 断路器", wg.UplinkCCStatus{Requested: wg.TunnelCCBreaker, Err: wg.ErrBreakerNotGranted}, tunnelCCNewReno, true},
+	} {
+		u := &uplinkFake{status: test.status}
+		syncUplink(u, test.want)
+		if (len(u.calls) == 1) != test.call || (test.call && u.calls[0] != wg.TunnelCC(test.want)) {
+			t.Errorf("%s: calls %v", test.name, u.calls)
+		}
+	}
+	syncUplink(&recordingTunnel{}, tunnelCCBBR3) // a tunnel without the switch: nothing happens
 }

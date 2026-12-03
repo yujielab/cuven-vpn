@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -74,8 +75,8 @@ type Stats struct {
 	LengthShown                         bool
 	// 隧道拥塞控制 (DESIGN17 E7, HTTPS/3 only). TunnelCCUpload is the controller sending to the server now:
 	// "newreno", "breaker" (断路器) or "bbr3". TunnelCCDownload is the one the server granted for its direction, or
-	// "none" when it granted nothing that was asked for (show 「服务器未启用」). Both are "" when unknown: another
-	// carrier, a build without the selectable controller, or before the relay answered. TunnelCCAutoSwitches counts
+	// "none" when it granted neither (show 「服务器未启用」 where one was chosen). Both are "" while HTTPS/3 does not
+	// carry (TCP, raw UDP, HY2) or before it connected. TunnelCCAutoSwitches counts
 	// 自动's changes (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts connections that fell back to NewReno because
 	// a controller broke an invariant (-1 when unknown, 0 before Start).
 	TunnelCCUpload, TunnelCCDownload string
@@ -271,13 +272,16 @@ func (s *session) wireSnapshot() wireTotals {
 	totals.shaper = shaperOff
 	totals.ccFallbacks = -1
 	if reporter, ok := s.tunnel.(ccReporter); ok && s.carrier == carrierHTTPS3 {
-		upload, download, fallbacks := reporter.TunnelCC()
-		totals.ccUpload, totals.ccFallbacks = ccName(upload), clamp(fallbacks)
-		switch {
-		case download == tunnelCCNewReno:
-			totals.ccDownload = "none"
-		case download > 0:
-			totals.ccDownload = ccName(download)
+		if st, ok := reporter.UplinkCC(); ok {
+			totals.ccUpload, totals.ccFallbacks = ccName(int64(st.InEffect)), clamp(st.CCFallbacks)
+			switch granted := reporter.RelayGranted(); {
+			case granted.Has(cuventransport.NegBB3):
+				totals.ccDownload = "bbr3"
+			case granted.Has(cuventransport.NegTCC):
+				totals.ccDownload = "breaker"
+			default:
+				totals.ccDownload = "none"
+			}
 		}
 	}
 	if s.shaper != nil {
