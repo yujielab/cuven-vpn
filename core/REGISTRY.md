@@ -175,7 +175,7 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
-| `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | X4 | reserved |
+| `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |
 | `cuven/flight` | HMAC label varying D15-I2a's flight per relay (key pin ‖ host) | `wg/opening_morph.go` | landed |
 | `cuven/hop` | HKDF info prefix of D15-I8's daily hop secret (+ UTC `YYYYMMDD`) | `netpath/hop.go` | landed |
 | `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | `bulletin/bulletin.go` | landed |
@@ -278,7 +278,13 @@ TestInboundSlotOrder).
 - **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → `synedit`
   (D17-A5, reserved) → flow detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
 - Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
-  the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
+  the shaper, if any), D17-A5 (`*synedit.Editor`, `core/internal/synedit`, built; decide wires the slot). WriteBatch
+  stays allocation-free (TestWriteBatchDoesNotAllocate).
+- D17-A5's pinned constants (`internal/synedit`): `MSSLow4` = 1112 and `MSSLow6` = 1092, the clamped MSS of a device
+  SYN or an inbound SYN-ACK (a full-size segment, padded to 16 by WireGuard, fits one DATAGRAM on a 1280-byte QUIC
+  path: envelope 1231 ≤ 1238; TestConstantsFit derives them); `FullEnvelope` = 1359 (1280 + 32 + 47), below which a
+  direction's limit engages it.
+  Changing a value is a new row, never an edit (a site may learn which constant a client uses).
 
 ## 11. Ledgers (lead-owned)
 

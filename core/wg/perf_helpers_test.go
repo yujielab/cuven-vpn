@@ -805,7 +805,7 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 			relayUDP, relayTCP = itestListenPair(t)
 			endpoint = relayTCP.Addr().(*net.TCPAddr).AddrPort()
 		}
-		opts := cuventransport.HTTPS3Options{MaxCoverLevel: 2}
+		opts := cuventransport.HTTPS3Options{MaxCoverLevel: 2, H2liteRelay: os.Getenv("CUVEN_H2LITE_RELAY") == "1"}
 		if p.relayOptions != nil {
 			p.relayOptions(&opts)
 		}

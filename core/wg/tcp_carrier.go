@@ -23,9 +23,9 @@ import (
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/h2lite"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
-	"golang.org/x/net/http2"
 )
 
 // tcpDialOptions configures one TCP carrier connection. The carrier manager
@@ -115,9 +115,10 @@ type tcpCarrier struct {
 	cancel context.CancelFunc
 	closed sync.Once
 
-	mu     sync.Mutex // Guards client and body.
-	client *http2.ClientConn
-	body   *io.PipeWriter
+	mu     sync.Mutex // Guards client and closeBody.
+	client io.Closer  // *h2lite.ClientConn or x/net's *http2.ClientConn
+	// closeBody ends the request body (the upstream half of the stream).
+	closeBody func()
 
 	features atomic.Pointer[cuventransport.RelayFeatures]
 	incoming chan []byte
@@ -187,13 +188,16 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 	if err != nil {
 		return nil, &tcpStageError{stage: "session key", err: err}
 	}
+	if tcpCarrierH2lite.Load() {
+		return c.requestH2lite(ctx, authorization, codec)
+	}
 	client, err := chrometls.NewHTTP2ClientConn(c.tls)
 	if err != nil {
 		return nil, &tcpStageError{stage: "HTTP/2", err: err}
 	}
 	body, bodyWriter := io.Pipe()
 	c.mu.Lock()
-	c.client, c.body = client, bodyWriter
+	c.client, c.closeBody = client, func() { _ = bodyWriter.CloseWithError(net.ErrClosed) }
 	c.mu.Unlock()
 	if c.ctx.Err() != nil {
 		return nil, net.ErrClosed
@@ -257,11 +261,91 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 		response.Body.Close()
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
-	features := cuventransport.ParseRelayHeaders(response.Header, c.opts.client)
-	c.features.Store(&features)
+	c.storeRelayFeatures(response.Header)
 	go c.readLoop(response.Body)
 	go c.writeLoop(bodyWriter)
 	return codec.WithSizePolicy(c.opts.policy), nil
+}
+
+// tcpCarrierH2lite selects h2lite (Cuven's own HTTP/2, DESIGN15 I1) for the carrier's HTTP/2 layer instead of
+// x/net. Its first flight is byte-for-byte the length of x/net's (TestTCPCarrierH2liteFirstFlight); x/net stays as
+// the fallback until the h2lite oracle has passed everywhere.
+var tcpCarrierH2lite atomic.Bool
+
+// tcpFirstFlightPadding pads the carrier request's HEADERS frame (RFC 9113 PADDED, which every server accepts) by a
+// random 1 to 256 bytes, so the first flight's length varies (D14-P5c, 实验性; h2lite only). The persona lengths it
+// should eventually follow come from X0's captures; until then the length is uniform.
+var tcpFirstFlightPadding atomic.Bool
+
+// requestH2lite is request's HTTP/2 layer on h2lite: the same request, settings and windows as x/net's.
+func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, codec *cuventransport.Codec) (*cuventransport.Codec, error) {
+	client := h2lite.NewClientConn(c.tls, h2lite.DefaultClientConfig(cuventransport.TCPCarrierWindow))
+	c.mu.Lock()
+	c.client = client
+	c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		client.Close()
+		return nil, net.ErrClosed
+	}
+	stream, err := client.NewStream(ctx, h2lite.Request{
+		Method: http.MethodPost, Scheme: "https", Authority: c.opts.authority,
+		Path: cuventransport.StreamPathForKey(c.opts.relayKey),
+		Pad:  firstFlightPad(),
+		// x/net's order: these four in its map order are equal in length; User-Agent "" is omitted as x/net does.
+		Header: []h2lite.HeaderField{
+			{Name: "authorization", Value: authorization},
+			{Name: "capsule-protocol", Value: cuventransport.ConnectUDPCapsuleValue},
+			{Name: "content-type", Value: "application/octet-stream"},
+			{Name: "cuven-client", Value: c.opts.client.Header()},
+		},
+	})
+	if err != nil {
+		return nil, &tcpStageError{stage: "request", err: err}
+	}
+	c.mu.Lock()
+	c.closeBody = func() { _ = stream.Close() }
+	c.mu.Unlock()
+	response, err := stream.Response(ctx)
+	if err != nil {
+		stream.Close()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errTCPCarrierNoResponse
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &tcpStageError{stage: "request", err: err}
+	}
+	switch {
+	case response.Status == http.StatusServiceUnavailable:
+		stream.Close()
+		return nil, errTCPCarrierBusy
+	case response.Status != http.StatusOK:
+		stream.Close()
+		return nil, fmt.Errorf("%w (HTTP %d)", errTCPCarrierRejected, response.Status)
+	case strings.TrimSpace(response.Get("capsule-protocol")) != cuventransport.ConnectUDPCapsuleValue:
+		stream.Close()
+		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
+	}
+	c.storeRelayFeatures(response.HTTPHeader())
+	go c.readLoop(stream)
+	go c.writeLoop(stream)
+	return codec.WithSizePolicy(c.opts.policy), nil
+}
+
+// storeRelayFeatures parses the relay's answer header: the one place both HTTP/2 layers (x/net and h2lite) read
+// the relay's grants from, so a change to the negotiation (WP-NEG's ParseRelayHeaders) reaches both.
+func (c *tcpCarrier) storeRelayFeatures(header http.Header) {
+	features := cuventransport.ParseRelayHeaders(header, c.opts.client)
+	c.features.Store(&features)
+}
+
+// firstFlightPad is the padding of the request's HEADERS: 0, or 1..MaxPad with tcpFirstFlightPadding.
+func firstFlightPad() int {
+	if !tcpFirstFlightPadding.Load() {
+		return 0
+	}
+	return 1 + rand.IntN(h2lite.MaxPad)
 }
 
 // readLoop queues the envelopes of the response body until the stream ends.
@@ -284,7 +368,7 @@ func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 
 // writeLoop writes the queued capsules to the request body: data first,
 // with the backlog coalesced into one write of at most tcpWriteBuffer bytes.
-func (c *tcpCarrier) writeLoop(body *io.PipeWriter) {
+func (c *tcpCarrier) writeLoop(body io.Writer) {
 	defer c.Close()
 	buf := make([]byte, 0, tcpWriteBuffer)
 	var rttUpdated time.Time
@@ -430,10 +514,10 @@ func (c *tcpCarrier) Close() error {
 	c.closed.Do(func() {
 		c.cancel()
 		c.mu.Lock()
-		body, client := c.body, c.client
+		closeBody, client := c.closeBody, c.client
 		c.mu.Unlock()
-		if body != nil {
-			_ = body.CloseWithError(net.ErrClosed)
+		if closeBody != nil {
+			closeBody()
 		}
 		if client != nil {
 			_ = client.Close()

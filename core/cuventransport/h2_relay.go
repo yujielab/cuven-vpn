@@ -113,6 +113,10 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	defer leave()
+	// Announce, then raise (h2lite's server): the carrier's windows grow only now that it is authorized.
+	if raiser, ok := w.(interface{ RaiseReceiveWindow(stream, conn uint32) }); ok {
+		raiser.RaiseReceiveWindow(TCPCarrierWindow, TCPCarrierWindow)
+	}
 	controller := http.NewResponseController(w)
 	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
 		return true
@@ -123,6 +127,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
+	setRelayPadding(w.Header(), h.firstFlightPadding)
 	w.WriteHeader(http.StatusOK)
 	if controller.Flush() != nil {
 		return true
