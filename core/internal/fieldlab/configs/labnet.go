@@ -117,6 +117,18 @@ func (n *Net) Start(side, label string, c Command, dir string, env ...string) er
 	return nil
 }
 
+// Kill ends process label with SIGKILL, as a crash would: no clean-up runs (ip netns exec replaced itself with
+// the daemon, so the process is the daemon).
+func (n *Net) Kill(label string) {
+	cmd := n.procs[label]
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	delete(n.procs, label)
+	cmd.Process.Kill()
+	cmd.Wait()
+}
+
 // Stop stops process label (SIGTERM, then SIGKILL after a second) and waits for it.
 func (n *Net) Stop(label string) {
 	cmd := n.procs[label]
@@ -205,7 +217,7 @@ func StartSite(n *Net, site string) error {
 		return err
 	}
 	return n.Start("server", "site", Command{Binary: site, Args: []string{
-		"-http", fmt.Sprintf("0.0.0.0:%d", n.Lab.TargetPort), "-https", fmt.Sprintf("%s:%d", n.Lab.ServerIP, n.Lab.SitePort),
+		"-http", fmt.Sprintf(":%d", n.Lab.TargetPort), "-https", fmt.Sprintf("%s:%d", n.Lab.ServerIP, n.Lab.SitePort),
 		"-cert", cert, "-key", key}}, filepath.Join(n.Lab.Dir, "run-site"))
 }
 

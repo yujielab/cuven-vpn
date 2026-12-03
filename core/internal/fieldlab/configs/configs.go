@@ -68,6 +68,12 @@ type Lab struct {
 	// AmneziaNoJunk drops AmneziaWG's junk packets (Jc, Jmin, Jmax) from the client, for the cells that compare
 	// AmneziaWG with and without them; everything else stays as recommended.
 	AmneziaNoJunk bool
+	// FullDevice renders the client in its documented full-device mode (all routes and DNS into the tunnel) for the
+	// leak and fail-closed rows; Render returns ErrNoFullDevice for a client that has none in the lab build.
+	FullDevice bool
+	// LeakResolver is the DNS server the client namespace's system resolver and the full-device clients use: a lab
+	// address on the link, so a query that leaves outside the tunnel is seen there.
+	LeakResolver string
 	// LogLevel is "" for each implementation's default logging, or "debug" for its most verbose level (the privacy
 	// rows run both).
 	LogLevel string
@@ -76,7 +82,8 @@ type Lab struct {
 // DefaultLab returns the lab defaults in dir.
 func DefaultLab(dir string) Lab {
 	return Lab{Dir: dir, ServerIP: "10.200.0.1", ClientIP: "10.200.0.2", ServerPort: 443, SitePort: 8443, TargetPort: 8080,
-		SOCKSPort: 1080, TunnelServerIP: "10.66.0.1", TunnelClientIP: "10.66.0.2", ServerName: "www.fieldlab.test"}
+		SOCKSPort: 1080, TunnelServerIP: "10.66.0.1", TunnelClientIP: "10.66.0.2", ServerName: "www.fieldlab.test",
+		LeakResolver: "10.200.0.53"}
 }
 
 // Command is one process: a binary named as in fieldlab's versions.txt (or a system tool such as ip), its arguments
@@ -129,6 +136,17 @@ type Setup struct {
 // Render writes the files of protocol p for lab and returns how to run it. Each call generates fresh keys, IDs and
 // certificates.
 func Render(p Protocol, lab Lab) (*Setup, error) {
+	s, err := render(p, lab)
+	if err != nil || !lab.FullDevice {
+		return s, err
+	}
+	if err := fullDevice(s, lab); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func render(p Protocol, lab Lab) (*Setup, error) {
 	if lab.Dir == "" || lab.ServerIP == "" {
 		return nil, errors.New("configs: lab needs a directory and a server address")
 	}

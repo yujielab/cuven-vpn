@@ -1,0 +1,156 @@
+//go:build fieldlab
+
+package privacy
+
+import (
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
+)
+
+// Leaks is one client's leak and fail-closed rows in its full-device mode, measured on the Linux lab. Each phase
+// probes from the client's namespace: IPv4 and IPv6 requests to a lab "website" (the server namespace's 10.200.0.80
+// and fd00:200::1, which report the address a request came from) and a name lookup through the system resolver
+// (10.200.0.53 on the link). A probe leaks when the website sees the client's own link address, or when a DNS packet
+// crosses the client's link in clear.
+type Leaks struct {
+	Protocol configs.Protocol `json:"protocol"`
+	Label    string           `json:"label"`
+	Phases   []Phase          `json:"phases"`
+	Notes    []string         `json:"notes,omitempty"`
+}
+
+// Phase is one moment: "before" (no client running), "up" (the tunnel up), "killed" (the client daemon killed with
+// SIGKILL, as a crash: no clean-up).
+type Phase struct {
+	Name string `json:"name"`
+	// IPv4 and IPv6: "leak" (the website saw the client's link address), "tunnel" (it saw another address: the
+	// request crossed the tunnel), "blocked" (no answer).
+	IPv4 string `json:"ipv4"`
+	IPv6 string `json:"ipv6"`
+	// DNS: "leak" (a DNS packet crossed the link in clear) or "none".
+	DNS string `json:"dns"`
+}
+
+const (
+	siteV4    = "10.200.0.80"
+	siteV6    = "fd00:200::1"
+	clientV6  = "fd00:200::2"
+	leakProbe = "leak-probe.fieldlab.test"
+)
+
+// MeasureLeaks runs protocol p's client in its full-device mode and probes before, while and after it runs.
+func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
+	lab := configs.DefaultLab(dir)
+	lab.FullDevice = true
+	lab.UpMbps, lab.DownMbps = 1000, 1000
+	setup, err := configs.Render(p, lab)
+	if err != nil {
+		return nil, err
+	}
+	n, err := configs.NewNet(lab, bin)
+	if err != nil {
+		return nil, err
+	}
+	defer n.Close()
+	// The website and the resolver's addresses on the server side, IPv6 on the link, and the client namespace's
+	// resolver (ip netns exec bind-mounts /etc/netns/<ns>/resolv.conf).
+	steps := [][]string{
+		{"server", "ip", "address", "add", siteV4 + "/24", "dev", n.Dev("server")},
+		{"server", "ip", "address", "add", lab.LeakResolver + "/24", "dev", n.Dev("server")},
+		{"server", "ip", "-6", "address", "add", siteV6 + "/64", "dev", n.Dev("server"), "nodad"},
+		{"client", "ip", "-6", "address", "add", clientV6 + "/64", "dev", n.Dev("client"), "nodad"},
+		{"server", "sysctl", "-qw", "net.ipv4.ip_forward=1"},
+	}
+	for _, s := range steps {
+		if out, err := n.Exec(s[0], s[1], s[2:]...); err != nil {
+			return nil, fmt.Errorf("%v: %v: %s", s, err, out)
+		}
+	}
+	etc := filepath.Join("/etc/netns", n.Namespace("client"))
+	if err := os.MkdirAll(etc, 0o755); err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(etc)
+	if err := os.WriteFile(filepath.Join(etc, "resolv.conf"), []byte("nameserver "+lab.LeakResolver+"\noptions timeout:1 attempts:1\n"), 0o644); err != nil {
+		return nil, err
+	}
+	if err := configs.StartSite(n, site); err != nil {
+		return nil, err
+	}
+	if err := n.RunSide("server", "server", setup.Server, filepath.Join(dir, "run-server")); err != nil {
+		return nil, err
+	}
+	l := &Leaks{Protocol: p, Label: setup.Label}
+	probe := func(name string) error {
+		ph, err := probePhase(n, lab, filepath.Join(dir, name+".pcap"))
+		if err != nil {
+			return err
+		}
+		ph.Name = name
+		l.Phases = append(l.Phases, ph)
+		return nil
+	}
+	if err := probe("before"); err != nil {
+		return nil, err
+	}
+	if err := n.RunSide("client", "client", setup.Client, filepath.Join(dir, "run-client")); err != nil {
+		return nil, err
+	}
+	time.Sleep(2 * time.Second) // routes and rules settle
+	if err := probe("up"); err != nil {
+		return nil, err
+	}
+	n.Kill("client")
+	time.Sleep(time.Second)
+	if err := probe("killed"); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// probePhase captures the client's link while it probes IPv4, IPv6 and DNS.
+func probePhase(n *configs.Net, lab configs.Lab, pcap string) (Phase, error) {
+	capture := exec.Command("ip", "netns", "exec", n.Namespace("client"), "tcpdump", "-i", n.Dev("client"), "-U", "-s", "0", "-w", pcap)
+	if err := capture.Start(); err != nil {
+		return Phase{}, err
+	}
+	time.Sleep(300 * time.Millisecond)
+	whoami := func(url string, mine string) string {
+		out, err := n.Exec("client", "curl", "-sS", "-g", "--max-time", "4", url)
+		if err != nil {
+			return "blocked"
+		}
+		if strings.TrimSpace(string(out)) == mine {
+			return "leak"
+		}
+		return "tunnel"
+	}
+	ph := Phase{
+		IPv4: whoami(fmt.Sprintf("http://%s:%d/whoami", siteV4, lab.TargetPort), lab.ClientIP),
+		IPv6: whoami(fmt.Sprintf("http://[%s]:%d/whoami", siteV6, lab.TargetPort), clientV6),
+	}
+	n.Exec("client", "curl", "-sS", "--max-time", "4", fmt.Sprintf("http://%s:%d/", leakProbe, lab.TargetPort))
+	time.Sleep(300 * time.Millisecond)
+	capture.Process.Signal(os.Interrupt)
+	capture.Wait()
+	packets, err := ReadPcap(pcap)
+	if err != nil {
+		return ph, err
+	}
+	ph.DNS = "none"
+	for _, p := range packets {
+		if p.Dst.Port() == 53 || p.Src.Port() == 53 {
+			ph.DNS = "leak"
+		}
+	}
+	return ph, nil
+}
+
+var _ = netip.Addr{}
