@@ -41,6 +41,7 @@ lead sends each session a resume message and re-sends any review request that wa
   - bbr3's initial pacing must use SRTT: Config.SRTT, re-init on the first RTT sample.
   - Also: OnBeforeSend (or a doc) for idle restart, inRecovery on spurious loss, the crowding-boundary test.
   - Then merge 542a14b, edf7a7c, 3ef3878 and 55df030 together.
+  - **READY arrived at the pause: e77de58**, the bbr3 fix (Config.SRTT, OnBeforeSend, spurious-loss recovery, digests re-pinned). It sits on top of 55df030. On resume, send it as a light review together with 55df030's full review, then merge the whole agile chain.
 - **shield:**
   - A test that deleting a built-in verified suffix fails (floor b).
   - Latent: session pairs or a catalogue version, an atomic {set, bits}, the 16 KiB control limit against 256 pairs.
