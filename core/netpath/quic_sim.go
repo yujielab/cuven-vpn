@@ -35,6 +35,6 @@ func SimRoute(route func(remote netip.AddrPort) (net.PacketConn, net.Addr, error
 			_ = transport.Close()
 			return nil, err
 		}
-		return &QUICConn{Conn: qc, remote: remote, transports: []*quic.Transport{transport}}, nil
+		return &QUICConn{Conn: qc, remote: remote, target: remote, transports: []*quic.Transport{transport}}, nil
 	}
 }

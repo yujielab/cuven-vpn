@@ -1,0 +1,51 @@
+import Foundation
+
+/// 监控's 拥塞控制 line (DESIGN17 E7): the upload controller in effect, the download controller the
+/// server granted (or 「服务器未启用」), 自动's switches and the fallbacks to NewReno. Shown only
+/// while 隧道拥塞控制 (实验性) runs another choice than NewReno. Foundation only, so the Linux
+/// XCTests run it (Tests/TunnelCCTests.swift).
+enum TunnelCCLine {
+    typealias Stats = TunnelStatsSnapshot.TunnelCC
+
+    static let title = "拥塞控制"
+
+    static func name(_ controller: String) -> String? {
+        switch controller {
+        case "newreno": "NewReno"
+        case "breaker": "断路器"
+        case "bbr3": "BBRv3"
+        default: nil
+        }
+    }
+
+    /// The choice the session runs: 断路器, BBRv3 or 自动.
+    static func choice(_ mode: Int64) -> String {
+        switch mode {
+        case 1: "断路器"
+        case 2: "BBRv3"
+        default: "自动"
+        }
+    }
+
+    /// 「上传 BBRv3 · 下载 服务器未启用」; off HTTPS/3 the picker does not apply.
+    static func value(_ stats: Stats, carrier: String?) -> String {
+        if let carrier, carrier != "https3" { return "仅用于 HTTP/3 通道" }
+        // Reconnecting, or a core that does not say: nothing is known about either direction.
+        guard carrier != nil, let upload = stats.upload.flatMap(name) else { return "—" }
+        let download: String
+        switch stats.download {
+        case "none": download = "服务器未启用"
+        case let granted?: download = name(granted) ?? "—"
+        case nil: download = "—"
+        }
+        return "上传 \(upload) · 下载 \(download)"
+    }
+
+    /// 「已选自动 · 切换 2 次 · 回退 0 次」: what the user chose, then the counters the core reports.
+    static func footnote(_ stats: Stats) -> String {
+        var parts = ["已选\(choice(stats.mode))"]
+        if stats.mode == 3, let switches = stats.switches { parts.append("切换 \(switches) 次") }
+        if let fallbacks = stats.fallbacks { parts.append("回退 \(fallbacks) 次") }
+        return parts.joined(separator: " · ")
+    }
+}

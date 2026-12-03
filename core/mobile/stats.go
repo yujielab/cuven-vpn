@@ -2,12 +2,14 @@ package mobile
 
 import (
 	"crypto/tls"
+	"fmt"
 	"math"
 	"runtime/metrics"
 	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
+	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -53,6 +55,32 @@ type Stats struct {
 	// without HTTPS/3), 0 before Start.
 	ThrottleRuleAgree, ThrottleRuleDiffer int64
 	ThrottleCandidateEarlier              int64
+	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
+	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
+	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
+	// 「模块 v2 · …」 (the first 8 hex digits of the tables' SHA-256), "" when off. The counters are upstream envelope
+	// choices that reached a table, were lengthened, or found the padding budget empty; -1 when off. Before Start, and after a start that
+	// failed, every field here is 0 ("", false): key the display on ShaperModel != "".
+	ShaperModel, ChannelVersion                         string
+	ChannelDraws, ChannelLengthened, ChannelBudgetEmpty int64
+	// The length-privacy meter (DESIGN12 U10, upstream envelopes): LengthEnvelopes counted (-1 when the shaper is
+	// off), the remaining uncertainty of the 12-class true length in bits as an interval, with the channel (Wire) and
+	// for default padding (Default), and padding bytes over unpadded bytes, sent and default. LengthShown is false
+	// below 10,000 envelopes; the bit values are then not for display. Floats are -1 when the shaper is off.
+	LengthEnvelopes                     int64
+	LengthWireLow, LengthWireHigh       float64
+	LengthDefaultLow, LengthDefaultHigh float64
+	LengthPadding, LengthDefaultPadding float64
+	LengthShown                         bool
+	// 隧道拥塞控制 (DESIGN17 E7, HTTPS/3 only). TunnelCCUpload is the controller sending to the server now:
+	// "newreno", "breaker" (断路器) or "bbr3". TunnelCCDownload is the one the server granted for its direction, or
+	// "none" when it granted nothing that was asked for (show 「服务器未启用」). Both are "" when unknown: another
+	// carrier, a build without the selectable controller, or before the relay answered. TunnelCCAutoSwitches counts
+	// 自动's changes (-1 unless 自动 runs: chosen, started, not 高安全); TunnelCCFallbacks counts connections that fell back to NewReno because
+	// a controller broke an invariant (-1 when unknown, 0 before Start).
+	TunnelCCUpload, TunnelCCDownload string
+	TunnelCCAutoSwitches             int64
+	TunnelCCFallbacks                int64
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -85,6 +113,12 @@ func (e *Engine) Stats() *Stats {
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
+	wire.shaper.fill(stats)
+	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
+	stats.TunnelCCAutoSwitches = -1
+	if e.autoOn.Load() {
+		stats.TunnelCCAutoSwitches = e.auto.switchCount()
+	}
 	return stats
 }
 
@@ -173,6 +207,46 @@ type wireTotals struct {
 	shadowAgree, shadowDiffer, shadowEarlier int64
 	// shadowSuspicions is the throttle rule's suspicion episodes, for the start prior (not in Stats).
 	shadowSuspicions int64
+	// shaper is the size shaper's reading; on is false when the shaper is off.
+	shaper shaperReading
+	// The tunnel's controllers ("" unknown) and fallbacks (-1 unknown), from ccReporter.
+	ccUpload, ccDownload string
+	ccFallbacks          int64
+}
+
+// shaperStatsSource is implemented by *shaping.Provable.
+type shaperStatsSource interface{ Stats() shaping.ProvableStats }
+
+// shaperReading is a size shaper's counters at one moment. The zero value (before Start) leaves the fields at 0.
+type shaperReading struct {
+	read, on bool
+	stats    shaping.ProvableStats
+}
+
+// shaperOff is the reading of a session without a provable shaper.
+var shaperOff = shaperReading{read: true}
+
+// fill writes the reading into the Stats fields of 报文大小整形.
+func (r shaperReading) fill(stats *Stats) {
+	if !r.read {
+		return
+	}
+	if !r.on {
+		stats.ChannelDraws, stats.ChannelLengthened, stats.ChannelBudgetEmpty, stats.LengthEnvelopes = -1, -1, -1, -1
+		stats.LengthWireLow, stats.LengthWireHigh, stats.LengthDefaultLow, stats.LengthDefaultHigh = -1, -1, -1, -1
+		stats.LengthPadding, stats.LengthDefaultPadding = -1, -1
+		return
+	}
+	s := r.stats
+	stats.ShaperModel, stats.ChannelVersion = "builtin", fmt.Sprintf("内置 v2 · %x", s.Digest[:4])
+	if s.Module {
+		stats.ShaperModel, stats.ChannelVersion = "module", fmt.Sprintf("模块 v2 · %x", s.Digest[:4])
+	}
+	stats.ChannelDraws, stats.ChannelLengthened, stats.ChannelBudgetEmpty = clamp(s.Draws), clamp(s.Lengthened), clamp(s.BudgetEmpty)
+	m := s.Meter
+	stats.LengthEnvelopes = clamp(m.N)
+	stats.LengthWireLow, stats.LengthWireHigh, stats.LengthDefaultLow, stats.LengthDefaultHigh = m.WireLow, m.WireHigh, m.DefaultLow, m.DefaultHigh
+	stats.LengthPadding, stats.LengthDefaultPadding, stats.LengthShown = m.Padding, m.DefaultPadding, m.Shown
 }
 
 // shadowSource is implemented by *wg.Tunnel: the throttle shadow's tally.
@@ -193,6 +267,21 @@ func (s *session) wireSnapshot() wireTotals {
 		sent: -1, received: -1, srttMillis: -1, minRTTMillis: -1,
 		carrier: s.carrier, keyExchange: s.keyExchange, counters: uncounted,
 		shadowAgree: -1, shadowDiffer: -1, shadowEarlier: -1,
+	}
+	totals.shaper = shaperOff
+	totals.ccFallbacks = -1
+	if reporter, ok := s.tunnel.(ccReporter); ok && s.carrier == carrierHTTPS3 {
+		upload, download, fallbacks := reporter.TunnelCC()
+		totals.ccUpload, totals.ccFallbacks = ccName(upload), clamp(fallbacks)
+		switch {
+		case download == tunnelCCNewReno:
+			totals.ccDownload = "none"
+		case download > 0:
+			totals.ccDownload = ccName(download)
+		}
+	}
+	if s.shaper != nil {
+		totals.shaper = shaperReading{read: true, on: true, stats: s.shaper.Stats()}
 	}
 	if source, ok := s.tunnel.(shadowSource); ok && s.carrier == carrierHTTPS3 {
 		tally := source.ThrottleShadow()

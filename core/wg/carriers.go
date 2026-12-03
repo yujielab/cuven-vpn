@@ -70,6 +70,9 @@ type activeCarrier struct {
 	// each may leave a socket open on a QUIC connection (netpath.MaxPaths).
 	// Only the supervisor goroutine touches it.
 	migrateCalls int
+	// installed is when install made the carrier current, written before
+	// the carrier is published (CarrierLimits' age).
+	installed time.Time
 }
 
 type carrierTotals struct{ packets, sent, received uint64 }
@@ -601,6 +604,11 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	// The next send arms a throttle window on the new carrier: a QUIC
 	// carrier that follows TCP must not inherit the flag TCP's sends left.
 	m.sendSeen.Store(false)
+	// Only a TCP A/B or move the throttle controller chose keeps the shadow's episode (swapTrial).
+	if reason != swapTrial {
+		m.shadow.drop()
+	}
+	ac.installed = time.Now()
 	old := m.current.Swap(ac)
 	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
 		// shutdown ran meanwhile and missed the new carrier.

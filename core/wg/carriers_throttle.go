@@ -201,6 +201,7 @@ func (m *carrierManager) resetWindows(s *supervisor) {
 func (m *carrierManager) pathChanged(s *supervisor) {
 	m.noteChange()
 	m.resetWindows(s)
+	m.shadow.drop() // the kept marks measured the old path
 }
 
 // closeWindow assesses the window that ended and acts on a suspicion.
@@ -218,7 +219,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
-	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion())
+	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion(), t.windows[0].suspect)
 	s.arbiter.judged(t.windows[0].suspect)
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
@@ -553,12 +554,16 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 		m.relapse(s)
 		if m.switchToTCP(ctx, s, hint, k) != nil {
 			memory.recordVerdict(network, verdictTCPBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+			m.shadow.drop() // no A/B follows
 		}
 		return true
 	case remedyVerdictTCP:
-		m.switchToTCP(ctx, s, hint, k)
+		if m.switchToTCP(ctx, s, hint, k) != nil {
+			m.shadow.drop() // no A/B follows
+		}
 		return true
 	case remedySourcePort:
+		m.shadow.hold()
 		t.migrated, t.migratedAt = ac, now
 		if err := m.migrate(ctx, ac, hint); err != nil {
 			return false
@@ -574,6 +579,7 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 			return false
 		}
 		baseline := t.suspectRate()
+		m.shadow.hold()
 		tcpCarrier := m.switchToTCP(ctx, s, hint, k)
 		if tcpCarrier == nil {
 			return false
@@ -620,6 +626,7 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	t.trial = nil
 	ac := m.current.Load()
 	if trial == nil || ac != trial.carrier {
+		m.shadow.drop() // no outcome
 		return
 	}
 	now := time.Now()
@@ -637,6 +644,8 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	}
 	if measured {
 		m.shadow.outcome(false)
+	} else {
+		m.shadow.drop() // no outcome
 	}
 	hint := m.currentHint()
 	quic, err := m.tryCarrier(ctx, CarrierHTTPS3, m.currentEndpoint(), hint)
