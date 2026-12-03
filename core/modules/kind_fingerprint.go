@@ -303,7 +303,7 @@ func loopbackQUIC(p *persona.Spec) error {
 		if err != nil {
 			return nil, nil, err
 		}
-		socket, err := net.ListenUDP("udp4", nil)
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
 			return nil, nil, err
 		}

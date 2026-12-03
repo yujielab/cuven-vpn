@@ -246,9 +246,9 @@ type Carrier struct {
 	BrokenBackoffSec int `json:"brokenBackoffSec"`
 }
 
-// Codepoints are the TLS extension types of the persona's named extension types (GREASE, application_settings and
+// codepoints are the TLS extension types of the persona's named extension types (GREASE, application_settings and
 // opaque extensions carry their own: see Extension.TLSType).
-var Codepoints = map[string]uint16{
+var codepoints = map[string]uint16{
 	ExtServerName: 0, ExtExtendedMaster: 23, ExtRenegotiation: 0xff01,
 	ExtSupportedGroups: 10, ExtPointFormats: 11, ExtSessionTicket: 35,
 	ExtALPN: 16, ExtStatusRequest: 5, ExtSignatureAlgs: 13, ExtSCT: 18,
@@ -264,6 +264,6 @@ func (e Extension) TLSType() (uint16, bool) {
 	case ExtAppSettings, ExtOpaque:
 		return e.Codepoint, true
 	}
-	c, ok := Codepoints[e.Type]
+	c, ok := codepoints[e.Type]
 	return c, ok
 }

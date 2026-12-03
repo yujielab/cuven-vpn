@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -448,5 +449,36 @@ func TestServerHelloGroup(t *testing.T) {
 	msg[0] = 1
 	if g, skip := serverHelloGroup(msg); g != 0 || skip != 0 {
 		t.Fatal("not a ServerHello: accepted")
+	}
+}
+
+// TestInitialPlanRarelyFallsBack: a drawing that does not fit makes quic-go
+// send the ClientHello in order, which stands out. With the committed
+// persona and with the grammar's widest chaos ranges, a 1750-byte hello in
+// 1150-byte rooms is planned in at least 99.5 % of first flights.
+func TestInitialPlanRarelyFallsBack(t *testing.T) {
+	data, err := os.ReadFile("persona/testdata/chromium-158-loopback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := persona.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widest := *p.Initial.Chaos
+	widest.Pings, widest.Paddings, widest.PaddingLength = persona.Range{0, 16}, persona.Range{0, 12}, persona.Range{1, 300}
+	for name, c := range map[string]persona.Chaos{"committed": *p.Initial.Chaos, "widest": widest} {
+		plan := InitialPlanFor(c, randomBytes)
+		failed := 0
+		const runs = 4000
+		for range runs {
+			if plan(1750, 1150) == nil {
+				failed++
+			}
+		}
+		t.Logf("%s chaos ranges: %d of %d drawings fell back", name, failed, runs)
+		if failed > runs/200 {
+			t.Fatalf("%s: %d of %d drawings fell back to an in-order ClientHello", name, failed, runs)
+		}
 	}
 }

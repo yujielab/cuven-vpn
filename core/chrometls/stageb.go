@@ -21,9 +21,12 @@ import (
 
 var errStageB = errors.New("chrometls: persona does not compile for cuventls")
 
-// codepoints of the persona's extension types; GREASE and the bodies of the
+// codepoint is the TLS type of a persona extension (persona.Extension.TLSType); GREASE and the bodies of the
 // extensions crypto/tls does not produce are filled per handshake.
-var codepoints = persona.Codepoints
+func codepoint(e persona.Extension) uint16 {
+	t, _ := e.TLSType()
+	return t
+}
 
 // greaseValues draws the GREASE values of one hello the way BoringSSL does:
 // one per slot, the two GREASE extensions always different.
@@ -65,7 +68,7 @@ func TemplateFor(h *persona.Hello, random func([]byte)) func() (*cuventls.HelloT
 				}
 				greaseSeen++
 			case persona.ExtSupportedGroups, persona.ExtKeyShare:
-				x.Type = codepoints[e.Type]
+				x.Type = codepoint(e)
 				for _, v := range e.Groups {
 					if v == persona.Grease {
 						v = g.group
@@ -73,7 +76,7 @@ func TemplateFor(h *persona.Hello, random func([]byte)) func() (*cuventls.HelloT
 					x.Groups = append(x.Groups, cuventls.CurveID(v))
 				}
 			case persona.ExtSignatureAlgs:
-				x.Type = codepoints[e.Type]
+				x.Type = codepoint(e)
 				for _, v := range e.Algorithms {
 					if v == persona.Grease {
 						v = g.sigalg
@@ -81,7 +84,7 @@ func TemplateFor(h *persona.Hello, random func([]byte)) func() (*cuventls.HelloT
 					x.SignatureSchemes = append(x.SignatureSchemes, cuventls.SignatureScheme(v))
 				}
 			case persona.ExtSupportedVers:
-				x.Type = codepoints[e.Type]
+				x.Type = codepoint(e)
 				for _, v := range e.Versions {
 					if v == persona.Grease {
 						v = g.version
@@ -118,7 +121,7 @@ func TemplateFor(h *persona.Hello, random func([]byte)) func() (*cuventls.HelloT
 				// psk_dhe_ke only (the grammar's bound), sent always.
 				x.Type, x.Data = 45, []byte{1, 1}
 			default:
-				cp, ok := codepoints[e.Type]
+				cp, ok := e.TLSType()
 				if !ok {
 					return nil, errStageB
 				}

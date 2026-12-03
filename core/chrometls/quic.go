@@ -654,15 +654,29 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPing})
 			s.free--
 		}
-		for range draw(c.Paddings[0], c.Paddings[1]) {
-			l := draw(c.PaddingLength[0], c.PaddingLength[1])
-			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPadding, Length: l})
-			s.free -= l
-		}
-		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialFill})
 	}
 	if total > n {
 		total = n
+	}
+	// The PADDING runs share what the ClientHello and its frame headers leave
+	// of the flight, equally per packet (less a margin for uneven pieces), so
+	// a drawing almost always fits instead of falling back to an in-order
+	// ClientHello, which would stand out. A run is cut to its packet's
+	// remaining share; one that would be empty ends the packet's runs.
+	slack := packets*room - n - total*header
+	for i := range slots {
+		s := &slots[i]
+		budget := slack/packets - (room - s.free) - room/8
+		for range draw(c.Paddings[0], c.Paddings[1]) {
+			l := min(draw(c.PaddingLength[0], c.PaddingLength[1]), budget)
+			if l < 1 {
+				break
+			}
+			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPadding, Length: l})
+			s.free -= l
+			budget -= l
+		}
+		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialFill})
 	}
 	// total-1 distinct cut points split the ClientHello into pieces.
 	cuts := map[int]bool{}
