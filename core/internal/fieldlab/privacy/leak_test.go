@@ -20,6 +20,8 @@ func TestLeaks(t *testing.T) {
 	if bin == "" || out == "" || os.Geteuid() != 0 {
 		t.Skip("set FIELDLAB_BIN and FIELDLAB_OUT and run as root")
 	}
+	commit, self := HeadCommit(), executable()
+	configs.ResetExecuted()
 	site := filepath.Join(t.TempDir(), "site")
 	if b, err := exec.Command("go", "build", "-tags", "fieldlab", "-o", site, "../configs/site").CombinedOutput(); err != nil {
 		t.Fatalf("build the site: %v\n%s", err, b)
@@ -51,13 +53,14 @@ func TestLeaks(t *testing.T) {
 		t.Logf("%s: %+v", p, l.Phases)
 		rows = append(rows, l)
 	}
-	hashes := configs.Hashes(bin)
+	hashes := configs.ExecutedHashes()
 	hashes["fieldlab-site"] = FileHash(site)
-	data, _ := json.MarshalIndent(map[string]any{"commit": HeadCommit(), "binaries": hashes, "rows": rows}, "", "  ")
+	hashes["privacy.test (the harness)"] = FileHash(self)
+	data, _ := json.MarshalIndent(map[string]any{"commit": commit, "binaries": hashes, "rows": rows}, "", "  ")
 	if err := os.WriteFile(filepath.Join(out, "leaks-linux.json"), append(data, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := &Results{Commit: HeadCommit(), Binaries: hashes}
+	r := &Results{Commit: commit, Binaries: hashes}
 	text := Binaries([]*Results{r}) + "\n" + LeakTable(rows)
 	if err := os.WriteFile(filepath.Join(out, "leaks-linux.md"), []byte(text), 0o644); err != nil {
 		t.Fatal(err)

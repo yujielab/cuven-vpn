@@ -44,6 +44,11 @@ type Measured struct {
 	IdleExchanges     int      `json:"idleExchanges"`
 	KeepaliveMedianMs int64    `json:"keepaliveMedianMs"`
 	Notes             []string `json:"notes,omitempty"`
+	// EngineOnly marks a row whose client is an engine in a test role, not the shipped app: its client log and
+	// files cells cover that process only.
+	EngineOnly bool `json:"engineOnly,omitempty"`
+	// SNIMode qualifies an empty SNI (Solomon's IP mode).
+	SNIMode string `json:"sniMode,omitempty"`
 }
 
 // LogFindings says which identifying values a process's output held.

@@ -36,6 +36,7 @@ func TestMeasureSolomon(t *testing.T) {
 		v, _ := strconv.Atoi(s)
 		idle = time.Duration(v) * time.Second
 	}
+	commit := HeadCommit() // go test built this binary from the checkout as it is now
 	tmp := t.TempDir()
 	site := filepath.Join(tmp, "site")
 	if b, err := exec.Command("go", "build", "-tags", "fieldlab", "-o", site, "../configs/site").CombinedOutput(); err != nil {
@@ -46,17 +47,21 @@ func TestMeasureSolomon(t *testing.T) {
 		t.Fatal(err)
 	}
 	self, _ := os.Executable()
-	r := &Results{Commit: HeadCommit(), Binaries: map[string]string{
+	r := &Results{Commit: commit, Binaries: map[string]string{
 		"cuven-wg-relay": FileHash(relay), "privacy.test (app engine roles)": FileHash(self), "fieldlab-site": FileHash(site)}}
-	for _, carrier := range []string{"https3", "tcp"} {
-		p := configs.Protocol("solomon-" + carrier)
+	for _, mode := range []struct {
+		carrier string
+		domain  bool
+	}{{"https3", false}, {"https3", true}, {"tcp", false}, {"tcp", true}} {
+		carrier := mode.carrier
+		p := SolomonProtocol(carrier, mode.domain)
 		dir := filepath.Join(out, "runs", string(p)+"-default")
 		os.RemoveAll(dir)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		lab := configs.DefaultLab(dir)
-		setup, before, err := SolomonSetup(carrier, relay, lab)
+		setup, before, err := SolomonSetup(carrier, mode.domain, relay, lab)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,6 +71,10 @@ func TestMeasureSolomon(t *testing.T) {
 			continue
 		}
 		m.Notes = append(m.Notes, setup.Notes...)
+		m.EngineOnly = true
+		if !mode.domain {
+			m.SNIMode = "IP 模式；推荐的 --domain 安装会像其他协议一样明文发送域名（见 --domain 行）"
+		}
 		t.Logf("%s: server %+v client %+v files %v hellos %d groups %v stable %d/%d idle %d pkts median %d ms",
 			p, m.ServerLogs, m.ClientLogs, m.FilesWritten, len(m.Hellos), m.ServerGroups, m.StableSame, m.StablePrefix, m.IdlePackets, m.KeepaliveMedianMs)
 		r.Rows = append(r.Rows, m)

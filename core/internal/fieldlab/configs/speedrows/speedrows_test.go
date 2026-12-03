@@ -115,16 +115,26 @@ func header(bin string, protocols []speed.Protocol, set speed.Settings) string {
 	for _, p := range protocols {
 		fmt.Fprintf(&b, "- **%s**: %s\n", p.Name(), p.Config())
 	}
-	b.WriteString("\nCommit " + commit() + ". Executed binaries (SHA-256):\n\n")
-	for _, l := range configs.HashLines(hashes(bin)) {
-		b.WriteString("- " + l + "\n")
-	}
+	b.WriteString("\nBuilt at commit " + buildCommit + "; the binaries executed are listed at the end.\n")
 	return b.String() + "\n"
 }
 
+// buildCommit is the checkout's commit when the test started (when go test built this binary).
+var buildCommit = commit()
+
+// footer lists every binary executed so far (SHA-256).
+func footer() string {
+	var b strings.Builder
+	b.WriteString("\nExecuted binaries (SHA-256):\n\n")
+	for _, l := range configs.HashLines(hashes()) {
+		b.WriteString("- " + l + "\n")
+	}
+	return b.String()
+}
+
 // hashes are every executed binary's SHA-256: the pinned rivals, this test binary (its roles) and the relay.
-func hashes(bin string) map[string]string {
-	h := configs.Hashes(bin)
+func hashes() map[string]string {
+	h := configs.ExecutedHashes()
 	self, _ := os.Executable()
 	h["speedrows.test (origin, driver, wg and solomon roles)"] = fileHash(self)
 	if relayPath != "" {
@@ -200,7 +210,7 @@ var records []record
 
 // add records one table's cells.
 func add(bin, table string, set speed.Settings, seedBase int, cells map[[2]string]speed.Cell) {
-	r := record{Table: table, Commit: commit(), Settings: set, Binaries: hashes(bin),
+	r := record{Table: table, Commit: buildCommit, Settings: set, Binaries: hashes(),
 		Seeds: fmt.Sprintf("%d..%d", seedBase, seedBase+set.Runs-1)}
 	keys := make([][2]string, 0, len(cells))
 	for k := range cells {
@@ -215,7 +225,7 @@ func add(bin, table string, set speed.Settings, seedBase int, cells map[[2]strin
 
 func write(t *testing.T, text string) {
 	if file := os.Getenv("CUVEN_FIELDLAB_TABLE"); file != "" {
-		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(text+footer()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		data, err := json.MarshalIndent(records, "", "  ")

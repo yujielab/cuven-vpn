@@ -28,6 +28,8 @@ func TestMeasure(t *testing.T) {
 			t.Skip(tool + " is not installed")
 		}
 	}
+	commit, self := HeadCommit(), executable() // go test built this binary from the checkout as it is now
+	configs.ResetExecuted()
 	idle := 60 * time.Second
 	if s := os.Getenv("FIELDLAB_IDLE"); s != "" {
 		v, _ := strconv.Atoi(s)
@@ -70,8 +72,9 @@ func TestMeasure(t *testing.T) {
 			results = append(results, m)
 		}
 	}
-	r := &Results{Commit: HeadCommit(), Binaries: configs.Hashes(bin), Rows: results}
+	r := &Results{Commit: commit, Binaries: configs.ExecutedHashes(), Rows: results}
 	r.Binaries["fieldlab-site"] = FileHash(site)
+	r.Binaries["privacy.test (the harness)"] = FileHash(self)
 	if err := r.Write(filepath.Join(out, "privacy-linux.json")); err != nil {
 		t.Fatal(err)
 	}

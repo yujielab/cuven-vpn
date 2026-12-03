@@ -284,3 +284,7 @@ func certs(lab Lab) (ca, cert, key string, err error) {
 // testCANote is the deviation every TLS-based configuration shares.
 const testCANote = "The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA " +
 	"explicitly, as it would trust a public CA, and never skips verification."
+
+// TestCerts returns the lab's per-run test CA and the leaf certificate and key for lab.ServerName (and lab.ServerIP),
+// creating them on first use; for rows built outside this package (Cuven Solomon's --domain mode).
+func TestCerts(lab Lab) (ca, cert, key string, err error) { return certs(lab) }

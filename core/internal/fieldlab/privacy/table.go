@@ -35,9 +35,14 @@ func Table(rows []*Measured) string {
 		if g != nil {
 			serverDebug, clientDebug = logCell(g.ServerLogs), logCell(g.ClientLogs)
 		}
-		fmt.Fprintf(&b, "| %s | %s / %s | %s / %s | %s | %s | %s | %s | %s |\n", p,
-			logCell(d.ServerLogs), serverDebug, logCell(d.ClientLogs), clientDebug,
-			filesCell(d, g), sniCell(d), pqCell(d), stableCell(d), idleCell(d))
+		clientLogs, files := logCell(d.ClientLogs)+" / "+clientDebug, filesCell(d, g)
+		if d.EngineOnly {
+			clientLogs += "（仅引擎，iOS 应用的日志和存储不在此测量）"
+			files += "（仅引擎，iOS 应用的日志和存储不在此测量）"
+		}
+		fmt.Fprintf(&b, "| %s | %s / %s | %s | %s | %s | %s | %s | %s |\n", p,
+			logCell(d.ServerLogs), serverDebug, clientLogs,
+			files, sniCell(d), pqCell(d), stableCell(d), idleCell(d))
 	}
 	for _, p := range order {
 		if d := byProto[p]["default"]; d != nil && len(d.Notes) > 0 {
@@ -100,7 +105,9 @@ func sniCell(d *Measured) string {
 	}
 	var names []string
 	for _, h := range d.Hellos {
-		if h.SNI == "" {
+		if h.SNI == "" && d.SNIMode != "" {
+			names = append(names, "无（"+d.SNIMode+"）")
+		} else if h.SNI == "" {
 			names = append(names, "（无）")
 		} else {
 			names = append(names, h.SNI)

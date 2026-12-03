@@ -68,3 +68,9 @@ func FileHash(path string) string {
 	io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// executable is the running test binary's path.
+func executable() string {
+	p, _ := os.Executable()
+	return p
+}
