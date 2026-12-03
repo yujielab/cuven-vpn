@@ -43,6 +43,10 @@ func UseChannel(data []byte) error {
 	return nil
 }
 
+// builtinChannel loads the built-in tables; tests replace it to check that a
+// failing built-in fails NewProvable (fail closed).
+var builtinChannel = channel.Builtin
+
 // NewProvable returns a policy over the module's tables if UseChannel set
 // any, else the built-in ones. It fails only if the built-in tables fail
 // their checks (memory corruption or a broken build); the caller then
@@ -51,7 +55,7 @@ func NewProvable() (*Provable, error) {
 	f, module := activeChannel.Load(), true
 	if f == nil {
 		var err error
-		if f, _, err = channel.Builtin(); err != nil {
+		if f, _, err = builtinChannel(); err != nil {
 			return nil, err
 		}
 		module = false
@@ -60,6 +64,7 @@ func NewProvable() (*Provable, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.SetFloor(true) // W1's bound: never below BucketFloor, never unpadded with room
 	return &Provable{policy: p, module: module}, nil
 }
 

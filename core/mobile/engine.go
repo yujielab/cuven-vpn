@@ -134,6 +134,8 @@ type Engine struct {
 	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
 	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
 	resolverAddrs resolverAddresses
+	// dialFirst is SetDialFirst (mobile/dialfirst.go, D17-A2b): it applies from the next Hysteria 2 session.
+	dialFirst atomic.Bool
 	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
 	// started on, its caches and its start.
 	prior startPrior
@@ -392,6 +394,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 	}
 	policy := packetPolicy{blockPlainDNS: highSecurity}
 	level := e.obfuscationLevel()
+	dialFirst := e.dialFirst.Load()
 	caches := cachesFor("cuven/hy2", []byte(address), []byte(serverName), pin, secretDigest(auth))
 	return e.startCarrier(carrierHY2, mtu, policy, nil, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		session, err := dialHY2Session(ctx, hy2.Config{
@@ -425,7 +428,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 				return udp, nil
 			},
 			Done: session.Done(),
-		}, tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN})
+		}, tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN, DialFirst: dialFirst})
 		if err != nil {
 			_ = session.Close()
 			return nil, nil, err
