@@ -95,3 +95,16 @@ the clean, 60 ms/50 Mbit, asymmetric and 1 % loss cells, within run-to-run noise
   `-twin-origin-private` accepts one anyway; `-twin-proxy-protocol` sends each visitor's address in a PROXY v2
   header (the origin must expect it). Installer copy: 「孪生模式：访客看到的是你自己的网站，设备照常连接。需要你已有一个
   使用同一域名证书、可从公网访问的网站；网站会看到所有访客都来自本服务器的地址，请勿把本服务器的地址加入网站的白名单或管理入口。」
+
+## D17-A5 — TCP segments fitted to the carrier (TCP 分段适配)
+
+**State:** the editor is built (`core/internal/synedit`, `*synedit.Editor`), **off**: nothing calls it until decide
+wires the engine's `synedit` slot (REGISTRY §10) and its `Limits` accessor in `wg/carriers.go` over hs's patch 20
+(`Conn.MaxDatagramPayload`). The perf gate (DatagramTooLarge injected at 1250/1300/1350 B, a download-only cell, a
+netns cell) runs once those land; LEDGER with the switch on is a device gate (not run).
+
+**UI row (实验性功能, 标准 only):**
+- Row: 「TCP 分段适配」 — 「当前网络放不下完整的 HTTP/3 数据报时，新 TCP 连接改用较小的固定分段。网站可能因此看出你的网络允许的包长较小。」
+- Locked in 高安全 and 智能: 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。」
+- The privacy page says the same while the switch is on. Default off; promotion to on in 标准 only after one field
+  A/B (D-31).
