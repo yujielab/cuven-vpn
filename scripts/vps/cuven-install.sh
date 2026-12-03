@@ -352,6 +352,20 @@ wait_for_relay() {
 }
 # END SHARED HELPERS
 
+# hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
+# relay's -hop-prefix accepts: global unicast (2000::/3), outside documentation
+# (2001:db8::/32), NAT64 (64:ff9b::/96), discard (100::/64) and 6to4
+# (2002::/16). It mirrors flags_hop.go's parseHopPrefix.
+hop_prefix_routable() {
+    local first second
+    IFS=: read -r first second _ <<<"${1,,}"
+    first=$((16#$first)) second=$((16#$second))
+    ((first >= 16#2000 && first <= 16#3fff)) || return 1
+    ((first != 16#2002)) || return 1
+    ((first != 16#2001 || second != 16#0db8)) || return 1
+    return 0
+}
+
 usage() {
     cat <<'EOF'
 Usage: cuven-install.sh [options]
@@ -385,8 +399,8 @@ Options:
   --no-quic-bbr     switch the relay back to NewReno (the default)
   --quic-cc CC      experimental: the relay's HTTP/3 congestion control for
                     sessions that ask for none: newreno (the default), bbr1
-                    (the same as --quic-bbr) or bbr3 (needs a relay build
-                    whose BBRv3 passed its gate)
+                    (the same as --quic-bbr) or bbr3 (refused until the
+                    relay's BBRv3 passes its gate)
   --tunnel-cc-allow LIST
                     experimental: the downlink controllers clients may ask
                     for per session: none, breaker, bbr3 or breaker,bbr3;
@@ -445,6 +459,11 @@ OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
 # run 47044612785. The rotation stays off unless --pq-psk asks for it.
 PQ_PSK_GATE=1
+# BBR3_GATE is 1 once the relay's BBRv3 passes its gate (agile flips
+# bbr3.GatePassed and patch 19 installs it); until then a relay refuses to start
+# with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
+# NewReno. --tunnel-cc-allow bbr3 is harmless: the relay offers only what it can.
+BBR3_GATE=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -518,6 +537,8 @@ parse_args() {
     if [[ -n $OPT_QUIC_CC ]]; then
         ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
         [[ $OPT_QUIC_CC =~ ^(newreno|bbr1|bbr3)$ ]] || usage_error "--quic-cc must be newreno, bbr1 or bbr3"
+        [[ $OPT_QUIC_CC != bbr3 ]] || ((BBR3_GATE)) ||
+            die "--quic-cc bbr3 is not available yet (its gate has not passed); use newreno or bbr1"
     fi
     if [[ -n $OPT_TUNNEL_CC_ALLOW ]]; then
         [[ $OPT_TUNNEL_CC_ALLOW != bbr3,breaker ]] || OPT_TUNNEL_CC_ALLOW=breaker,bbr3
@@ -550,7 +571,9 @@ parse_args() {
     ((OPT_NO_HOP == 0)) || [[ -z $OPT_HOP_PREFIX$OPT_HOP_PORTS ]] ||
         usage_error "--no-hop cannot be combined with --hop-prefix or --hop-ports"
     [[ -z $OPT_HOP_PREFIX ]] || valid_hop_prefix "$OPT_HOP_PREFIX" ||
-        usage_error "--hop-prefix must be an IPv6 /64 written as four groups, such as 2001:db8:1:2::/64"
+        usage_error "--hop-prefix must be an IPv6 /64 written as four groups, such as 2a01:4f8:1:2::/64"
+    [[ -z $OPT_HOP_PREFIX ]] || hop_prefix_routable "$OPT_HOP_PREFIX" ||
+        usage_error "--hop-prefix: $OPT_HOP_PREFIX is not a global unicast IPv6 /64 outside private and special ranges (documentation, NAT64, discard, 6to4); the relay refuses it"
     [[ -z $OPT_HOP_PORTS ]] || valid_port_range "$OPT_HOP_PORTS" ||
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
@@ -636,6 +659,10 @@ resolve_options() {
     ((OPT_QUIC_BBR == 0)) || QUIC_CC=bbr1
     ((OPT_NO_QUIC_BBR == 0)) || QUIC_CC=newreno
     [[ -z $OPT_QUIC_CC ]] || QUIC_CC=$OPT_QUIC_CC
+    if [[ $QUIC_CC == bbr3 ]] && ((!BBR3_GATE)); then
+        warn "BBRv3 has not passed its gate; the relay runs NewReno"
+        QUIC_CC=newreno
+    fi
     QUIC_BBR=0
     [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
     TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
