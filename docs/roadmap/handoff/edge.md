@@ -223,7 +223,13 @@ all, 5 min idle, never evicting).
     loopback) is still in flight when the hello arrives.
   - With independent Gaussian path jitter σ added to every sample, KS tells the two apart in 100 % of trials at
     σ = 0.5 ms, about 70 % at 1 ms, about 25 % at 2 ms and about 6 % at 5 ms (the 5 % false-positive floor).
-  - The test fails only above 2 ms at the median. The lead decides how the timing line applies.
+  - The test fails only above 2 ms at the median: a regression guard (lead note, DESIGN19 §5).
+- How the timing line applies (DESIGN19 §5, lead note): KS p > 0.05 is the **promotion** bar, measured from a
+  prober on a real path to a real relay + origin, n = 300 each way, never on loopback. Until it is met PROBE-1 stays
+  实验性 and off. A second row compares relay + origin with REALITY + its target on the same lab path (median added
+  first-byte delay; we win only with a lower median and non-overlapping intervals).
+- **Operator text:** run the origin on the same host. The relay-to-origin round trip is added to every answer, and
+  a prober near the relay with sub-millisecond jitter can tell the splice apart by timing.
 - QUIC is not covered: the UDP port is the relay's own, and the demultiplexer is later work.
 - Cost: every TCP connection, a device's included, opens one connection to the origin. Nothing new is persisted or
   logged; the logs name no addresses.

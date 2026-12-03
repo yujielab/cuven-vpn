@@ -52,7 +52,9 @@ func (m *mirageOptions) registerTwin(flags *flag.FlagSet) {
 		"own web server, instead of the decoy-only server. It must serve this relay's very certificate chain for its "+
 		"domain (give both the same certificate files: -tls-cert/-tls-key with a WebPKI certificate); while it does "+
 		"not, those connections get the decoy-only server. Every TCP connection opens a connection to it when "+
-		"accepted. -twin-origin-private and -twin-proxy-protocol apply to it too")
+		"accepted. The splice adds the relay-to-origin round trip to every answer: a prober near the relay, with "+
+		"sub-millisecond jitter, can tell it by timing, so run the origin on the same host. "+
+		"-twin-origin-private and -twin-proxy-protocol apply to it too")
 	flags.BoolVar(&m.twinPrivate, "twin-origin-private", false, "with -twin-origin or -mirage-origin, accept a loopback, private or "+
 		"link-local origin (only for an origin that treats the relay's address as untrusted, or with -twin-proxy-protocol)")
 	flags.BoolVar(&m.twinProxy, "twin-proxy-protocol", false, "with -twin-origin or -mirage-origin, send each visitor's address to the "+
