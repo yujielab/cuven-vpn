@@ -201,24 +201,40 @@ func (b *Bypass) WriteBatch(batch []byte) error {
 }
 
 // ReadBatch blocks for the layer's next packets for the system (DNS answers, direct flows) and returns up to 64 in
-// the batch format. It returns an error once the layer is closed.
+// the batch format. It returns an error once the layer is closed. A packet the extension would refuse (empty, or
+// longer than the MTU) is dropped here, so both sides agree on the framing (the extension also drops a packet of
+// an unknown IP version on its own, ShieldReading).
 func (b *Bypass) ReadBatch() ([]byte, error) {
 	quiet()
-	first, err := b.director.ReadPacket(context.Background())
-	if err != nil {
-		return nil, errBypassClosed
+	var batch []byte
+	for len(batch) == 0 {
+		first, err := b.director.ReadPacket(context.Background())
+		if err != nil {
+			return nil, errBypassClosed
+		}
+		batch = b.appendFramed(batch, first)
 	}
-	batch := binary.BigEndian.AppendUint16(nil, uint16(len(first)))
-	batch = append(batch, first...)
-	for count := 1; count < maxBatchPackets; count++ {
+	for count := 1; count < maxBatchPackets; {
 		packet := b.director.TryReadPacket()
 		if packet == nil {
 			break
 		}
-		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
-		batch = append(batch, packet...)
+		if framed := b.appendFramed(batch, packet); len(framed) > len(batch) {
+			batch = framed
+			count++
+		}
 	}
 	return batch, nil
+}
+
+// appendFramed appends packet with its length to batch, or returns batch unchanged for a packet that is empty or
+// longer than the MTU.
+func (b *Bypass) appendFramed(batch, packet []byte) []byte {
+	if len(packet) == 0 || len(packet) > b.mtu {
+		return batch
+	}
+	batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
+	return append(batch, packet...)
 }
 
 // StatsJSON returns the layer's counters as JSON; they never contain a name or an address.

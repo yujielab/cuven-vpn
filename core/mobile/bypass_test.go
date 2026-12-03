@@ -155,3 +155,20 @@ func TestNewBypassRejectsBadConfig(t *testing.T) {
 		}
 	}
 }
+
+// ReadBatch frames only packets the extension accepts: none empty, none longer than the MTU (the extension's
+// reader used to stop for the rest of the session on such a batch).
+func TestBypassFramesOnlyAcceptablePackets(t *testing.T) {
+	b := &Bypass{mtu: 1280}
+	batch := b.appendFramed(nil, nil)
+	batch = b.appendFramed(batch, make([]byte, 1281))
+	if len(batch) != 0 {
+		t.Fatalf("framed an empty or oversize packet: %d bytes", len(batch))
+	}
+	good := make([]byte, 1280)
+	good[0] = 0x45
+	batch = b.appendFramed(batch, good)
+	if len(batch) != 2+1280 || batch[0] != 0x05 || batch[1] != 0x00 {
+		t.Fatalf("batch = %d bytes, header %x", len(batch), batch[:2])
+	}
+}

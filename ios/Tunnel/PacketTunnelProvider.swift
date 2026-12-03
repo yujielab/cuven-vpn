@@ -54,6 +54,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 对比测试's arm B, only on starts the app makes.
         let experimentsOption = ExperimentalStart.armOption(options)
         state.async {
+            // A new configuration (after 「删除配置和密钥」): clear this container's copies first, before
+            // the notifier or the start reads them (ExtensionErasure).
+            ExtensionErasure.apply(generation: (self.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
             self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
                 try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
@@ -250,7 +254,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func begin(origin: StartOrigin, experimentsOption: String?,
                        completionHandler: @escaping (Error?) -> Void) throws {
-        eraseAfterDeletion()
         guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
               let values = configuration.providerConfiguration,
               let profileData = values[TunnelConfiguration.profileKey] as? Data,
@@ -370,32 +373,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return Session.Exemptions(bypass: bypass, resolver: resolver)
     }
 
-    /// The user deleted the configuration (`ExtensionErasure`): a start without a server profile,
-    /// or the saved configuration's exemptions are a newer empty revision than the cache.
-    private func eraseAfterDeletion() {
-        let values = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
-        let saved = (values?[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
-        if !(values?[TunnelConfiguration.profileKey] is Data)
-            || ExtensionErasure.marksDeletion(saved, cached: exemptionCache.load()) {
-            ExtensionErasure.erase()
-        }
-    }
-
     /// Stores and applies settings the app sent while the tunnel runs; replies with the revision in
     /// effect. Turning the switch on or off needs new DNS settings, so the app restarts the tunnel
     /// for that; here only the rules change.
     private func applyExemptions(_ settings: ExemptionSettings) -> Data {
         let stored = exemptionCache.load()
-        // The app sends a newer empty revision just before it deletes the configuration.
-        if ExtensionErasure.marksDeletion(settings, cached: stored) { ExtensionErasure.erase() }
         let newest = ExemptionSettings.newest(stored, settings)
         if newest == settings, newest != stored {
+            // Cached even when the layer refuses the rules, so the next start retries them.
             exemptionCache.save(settings)
             if let session, let bypass = session.exemptions?.bypass {
-                try? bypass.setRules(settings.encodedString)
+                let applied = (try? bypass.setRules(settings.encodedString)) != nil
                 if session.routesInstalled && !session.ready {
                     markBlocking(session)
                 }
+                // The revision actually in effect: the app resends while it is behind.
+                if !applied { return ExemptionMessage.reply(revision: UInt64(max(0, bypass.revision()))) }
             }
         }
         return ExemptionMessage.reply(revision: newest.revision)
@@ -804,13 +797,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         readFromBypass(session, bypass: bypass)
     }
 
+    /// Hands the 例外网络 layer's DNS answers and direct flows to the device. Like the shield's reader,
+    /// it stops only when the layer is closed or the session changed; a batch with a packet that does
+    /// not decode loses only that packet (ShieldReading).
     private func readFromBypass(_ session: Session, bypass: MobileBypass) {
         worker.async {
-            let batch: Data? = try? bypass.readBatch()
+            let read = Result<Data, any Error> { try bypass.readBatch() }
             self.state.async {
-                guard self.session === session, session.exemptions?.bypass === bypass, let batch,
-                      let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) else { return }
-                _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                let current = self.session === session && session.exemptions?.bypass === bypass
+                switch ShieldReading.step(read, current: current, mtu: TunnelConfiguration.mtu,
+                                          maxPackets: PacketBatch.maxPackets) {
+                case .stop:
+                    return
+                case .skip:
+                    break
+                case .deliver(let packets, let protocols):
+                    _ = self.packetFlow.writePackets(packets, withProtocols: protocols)
+                }
                 self.readFromBypass(session, bypass: bypass)
             }
         }

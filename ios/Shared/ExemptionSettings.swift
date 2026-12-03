@@ -311,30 +311,48 @@ struct CaptureStatus: Decodable, Equatable, Sendable {
     }
 }
 
-/// What the tunnel extension clears of its own preferences when the user deleted the configuration
-/// (「删除配置和密钥」). The app cannot reach the extension's container, so the extension does it
-/// itself, when it sees either sign of a deletion:
-/// - it starts without a server profile in the configuration;
-/// - it receives exemption settings with a newer revision that are empty (switch off, no rules) than
-///   its cache. The app sends such a revision on deletion: to the running tunnel just before it
-///   removes the configuration, and in the next configuration it saves. Emptying the rules by hand
-///   and turning the switch off gives the same revision; clearing then loses nothing the user keeps.
+extension TunnelConfiguration {
+    /// providerConfiguration key: a random id made when the app creates a configuration (the first
+    /// save, and the first save after 「删除配置和密钥」), kept across later saves. Not a secret.
+    static let generationKey = "Generation"
+}
+
+/// What the tunnel extension clears of its own preferences after the user deleted the
+/// configuration (「删除配置和密钥」). The app cannot reach the extension's container and deletion needs
+/// the tunnel down, so nothing can run then: the extension does it at the first start of the next
+/// configuration. It remembers the generation of the configuration it last started with
+/// (`generationKey`), and a different one means a new configuration: it clears first thing, before
+/// anything else of the start reads its preferences or can fail, then records the new generation, so
+/// it clears once. A configuration without a generation (saved by an older app) clears nothing.
 /// It clears the cached exemption rules (sites the user chose), the cached notification preferences,
 /// the notice rate log, the alert budget and the transport outcomes. It keeps `moduleSeqFloor`: one
 /// number that refuses older module data, not data about the user; clearing it would weaken that.
+/// Until the next configuration starts (or the app is removed), the old values stay.
 enum ExtensionErasure {
+    /// The extension's record of the last generation it started with.
+    static let generationStorageKey = "ConfigurationGeneration"
+
     static let clearedKeys = [
         ExemptionSettingsStore.storageKey, NotificationPreferencesStore.storageKey, TerminalNoticeGate.storageKey,
         AlertBudgetStore.storageKey, AdaptiveTransportSelector.storageKey,
     ]
 
-    /// Whether `incoming` (the configuration's or a message's copy) marks a deletion against `cached`.
-    static func marksDeletion(_ incoming: ExemptionSettings?, cached: ExemptionSettings?) -> Bool {
-        guard let incoming, incoming.revision > 0, !incoming.enabled, incoming.rules.isEmpty else { return false }
-        return incoming.revision > (cached?.revision ?? 0)
+    /// Whether a start with `generation` (the configuration's) clears, given the one last recorded.
+    static func clears(generation: String?, recorded: String?) -> Bool {
+        guard let generation, !generation.isEmpty else { return false }
+        return generation != recorded
     }
 
-    static func erase(_ defaults: UserDefaults = .standard) {
+    /// Clears when `generation` is new and records it; returns whether it cleared.
+    @discardableResult
+    static func apply(generation: String?, defaults: UserDefaults = .standard) -> Bool {
+        guard clears(generation: generation, recorded: defaults.string(forKey: generationStorageKey)),
+              let generation else { return false }
         for key in clearedKeys { defaults.removeObject(forKey: key) }
+        defaults.set(generation, forKey: generationStorageKey)
+        return true
     }
+
+    /// A new generation for a configuration the app creates.
+    static func makeGeneration() -> String { UUID().uuidString }
 }

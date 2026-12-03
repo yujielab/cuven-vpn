@@ -75,6 +75,8 @@ enum StorageManifest {
                     detail: "最近一小时内的提醒时间，最多 4 个", holds: .setting),
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
                     detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
+        DefaultsKey(name: "ConfigurationGeneration", site: .tunnel, title: "配置编号（扩展）",
+                    detail: "扩展上次启动时配置的随机编号；配置换新（删除后重新添加）时，先清除扩展保存的例外规则、通知记录和传输方式记录", holds: .setting),
         DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
                     detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据；只是一个数字，保留到卸载应用", holds: .setting),
     ]
@@ -230,6 +232,8 @@ enum StorageManifest {
                          detail: "你放行的追踪服务在追踪器列表中的编号和名称，供隧道扩展读取", holds: .setting),
         ConfigurationKey(name: "Notifications", group: "通知偏好",
                          detail: "供隧道扩展发送状态通知时读取", holds: .setting),
+        ConfigurationKey(name: "Generation", group: "配置编号",
+                         detail: "新建配置时生成的随机编号，让隧道扩展知道配置已换新", holds: .setting),
         ConfigurationKey(name: "MailboxKey", group: "统计中转密钥",
                          detail: "加密统计中转的随机密钥和生成时间", holds: .secret),
         ConfigurationKey(name: "MailboxKeyCreated", group: "统计中转密钥",

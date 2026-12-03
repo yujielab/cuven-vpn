@@ -995,13 +995,6 @@ final class VPNController: ObservableObject {
         error = nil
         defer { busy = false }
         var references: [Data] = []
-        // A running tunnel clears its own copies now (ExtensionErasure); one that is down does at
-        // its next start, from the next configuration saved. Best effort: removing the
-        // configuration stops the tunnel either way.
-        let cleared = ExemptionSettings(revision: ExemptionSettings.nextRevision(after: exemptions.revision))
-        if status == .connected || status == .reasserting {
-            _ = await providerRequest(ExemptionMessage.encode(cleared), timeout: .seconds(2))
-        }
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             for candidate in managers where Self.isCuven(candidate) {
@@ -1044,6 +1037,7 @@ final class VPNController: ObservableObject {
         enrollments = [:]
         // Exemption rules name sites the user visits: they go with the configuration. A newer
         // revision keeps the extension's cached copy from coming back.
+        let cleared = ExemptionSettings(revision: ExemptionSettings.nextRevision(after: exemptions.revision))
         exemptions = cleared
         ExemptionSettingsStore().save(cleared)
         providerExemptionsRevision = 0
@@ -1139,6 +1133,13 @@ final class VPNController: ObservableObject {
         let writtenTrackers: TrackerSettings? = carried[TunnelConfiguration.trackersKey] != nil ? trackerSettings : nil
         // The mailbox key K (SPEC8-mailbox) is kept across saves, with the time it was made; a
         // configuration without one gets a new one, made now.
+        // The configuration's generation (ExtensionErasure): kept across saves; a new configuration
+        // (the first, or the first after 「删除配置和密钥」) gets a new one, and its first start clears the
+        // extension's copies of the deleted one.
+        providerConfiguration[TunnelConfiguration.generationKey] =
+            ((manager.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
+            ?? ExtensionErasure.makeGeneration()
         let keptMailboxKey = Self.mailboxKey(in: manager)
         providerConfiguration[TunnelConfiguration.mailboxKey] = keptMailboxKey ?? Mailbox.makeKey()
         let mailboxKeyCreated = keptMailboxKey == nil ? Date() : Self.mailboxKeyCreated(in: manager)
