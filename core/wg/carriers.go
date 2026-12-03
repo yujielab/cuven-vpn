@@ -404,7 +404,14 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 	if err != nil {
 		return 0, err
 	}
-	if err := ac.conn.writePacket(envelope); err != nil {
+	// Only inner WireGuard data may use the HTTP/3 carrier's datagram
+	// congestion-control bypass (D15-I14): never probes, keepalives (the
+	// keepers' included) or capsules.
+	write := ac.conn.writePacket
+	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && !isWireGuardKeepalive(payload) {
+		write = w.writeBypassEligible
+	}
+	if err := write(envelope); err != nil {
 		return 0, err
 	}
 	m.lastAct.Store(time.Now().UnixNano())
