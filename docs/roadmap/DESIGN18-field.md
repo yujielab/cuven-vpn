@@ -1,7 +1,19 @@
 # DESIGN18: Solomon against the field (proposal, awaiting the owner)
 
-Status: **proposed by the lead on 2026-12-03, not approved.** Nothing in this document starts before the owner approves
-it. ROADMAP16 W0–W6 and DESIGN17 finish first.
+Status: **approved by the owner on 2026-12-03, with one change (§5).** Work starts after ROADMAP16 W0–W6 and DESIGN17
+finish and the final IPA ships.
+
+Owner decisions (2026-12-03):
+1. **The field:** all of §1, as proposed.
+2. **Where it runs:** only locally, in the session containers. There is no CI job. The `fieldlab` runner fetches the
+   pinned releases itself, the way a developer would. Each session that runs cells reports its figures, with the
+   commit, the versions and the machine, to the lead, who merges them into the table. `versions.txt` still pins every
+   binary by version and SHA-256. If a container's network refuses a release download, that is asked for as an
+   environment change, not routed around.
+3. **Publishing:** the full table goes in README 「与其他协议对比」 with leads, ties and losses, each with its reason
+   and its method.
+4. **Reading 碾压:** win every axis we can win, on measured figures, and take the best trade-off, stated honestly,
+   where two axes conflict.
 
 ## 0. The ask and how we answer it
 
@@ -41,7 +53,7 @@ So the plan has three stages:
 | Proton VPN Stealth | the open client's documented behaviour only (no server is public) | the commercial reference; documented rows only, labelled as such |
 
 Binaries are pinned by version and SHA-256 in `core/internal/fieldlab/versions.txt`. They are fetched only by the lab
-job and run as separate processes. They are never vendored, linked or shipped. Their licences (several are GPL) don't
+runner, in session containers (never in CI or the app build), and run as separate processes. They are never vendored, linked or shipped. Their licences (several are GPL) don't
 reach the app, because we only run them.
 
 ## 2. The matrix
@@ -134,18 +146,18 @@ A gap only gets work once a cell shows it. Candidates by likely gap:
 
 Each gap item ships 实验性 and off, gets a field A/B (ROADMAP16 §4) and turns on only on the owner's decision (D-31).
 
-## 5. Owner decisions needed before W7
+## 5. Owner decisions (asked 2026-12-03; answered at the top)
 
 1. **Approve the field list in §1,** or add to it or cut it.
 2. **Approve running third-party binaries in a lab-only CI job.** The job is manual or weekly, not on every push; it
-   fetches pinned releases from GitHub.
+   fetches pinned releases from GitHub. *Answered: no CI job; session containers only.*
 3. **Approve the claims policy:** publish the full table in README 「与其他协议对比」 with losses, or keep it internal.
 4. **Agree that "beat everything" is read as "the best measured point on every axis we can win, and an honest
    trade-off where two axes conflict"**, not as forcing wins we can't show.
 
 ## 6. Sessions
 
-- **wire:** the `fieldlab` package, the runner and the scorecard, extending E6.
+- **wire:** the `fieldlab` package, the runner (local, in session containers) and the scorecard, extending E6.
 - **hs:** fingerprints.
 - **edge:** probes and TLS-in-TLS.
 - **agile:** controllers.
