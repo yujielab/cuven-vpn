@@ -19,6 +19,7 @@ package modules
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -323,11 +324,11 @@ func baseForm(files map[string][]byte) []byte {
 	return b.Bytes()
 }
 
-// rawHeader is the JSON part of a package's raw form: everything but the files' bytes.
-type rawHeader struct {
+// rawHead is the first JSON part of a package's raw form: the manifest and the files' names and sizes. The cases
+// follow as a second JSON part, so a decoder can refuse the module from its id before reading them.
+type rawHead struct {
 	Manifest Manifest  `json:"manifest"`
 	Files    []rawFile `json:"files"`
-	Cases    []Case    `json:"cases"`
 }
 
 type rawFile struct {
@@ -335,26 +336,36 @@ type rawFile struct {
 	Size int    `json:"size"`
 }
 
-// rawForm returns a package's raw form: a uvarint-prefixed JSON header, then the files' bytes in order.
+// maxRawHead bounds a raw form's first part (a manifest and up to maxPackageFiles names).
+const maxRawHead = 16 << 10
+
+// rawForm returns a package's raw form: a uvarint-prefixed rawHead, the uvarint-prefixed cases (JSON), then the
+// files' bytes in order.
 func rawForm(p *Package) ([]byte, error) {
-	h := rawHeader{Manifest: p.Manifest, Files: make([]rawFile, len(p.Files)), Cases: p.Cases}
+	h := rawHead{Manifest: p.Manifest, Files: make([]rawFile, len(p.Files))}
 	for i, f := range p.Files {
 		h.Files[i] = rawFile{Name: f.Name, Size: len(f.Data)}
 	}
-	header, err := json.Marshal(h)
+	head, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+	cases, err := json.Marshal(p.Cases)
 	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
-	writeUvarint(&b, uint64(len(header)))
-	b.Write(header)
+	writeUvarint(&b, uint64(len(head)))
+	b.Write(head)
+	writeUvarint(&b, uint64(len(cases)))
+	b.Write(cases)
 	for _, f := range p.Files {
 		b.Write(f.Data)
 	}
 	return b.Bytes(), nil
 }
 
-// maxRawHeader bounds the JSON header of a raw form: the manifest and up to maxCases cases.
+// maxRawHeader bounds a raw form beyond its payload: its head and up to maxCases cases.
 const maxRawHeader = 1 << 20
 
 // payloadLimit is the most payload a package of module id may carry: its extension cap (definition.capBytes, the
@@ -366,31 +377,64 @@ func payloadLimit(id string) int {
 	return MaxPackageSize
 }
 
-// fromRawForm rebuilds a package container (EncodePackage's bytes) from its raw form. It refuses, before building
-// anything, a payload above the module's limit or above budget bytes.
-func fromRawForm(raw []byte, budget int) (string, []byte, error) {
+// rebuildLimits bound a rebuild from a raw form or a package delta, before anything is allocated: payload is the
+// most payload bytes (the module's payloadLimit applies too), header the most raw-header bytes, and admit, when not
+// nil, sees the module id first and may refuse it before any case is decoded or any payload copied.
+type rebuildLimits struct {
+	payload int
+	header  int
+	admit   func(id string) error
+}
+
+// rebuilt is a package rebuilt from a raw form: its module, its container (EncodePackage's bytes), its payload size
+// (the sum of its files) and the size of its raw form beyond the payload (the header and its length prefix).
+type rebuilt struct {
+	id        string
+	container []byte
+	payload   int
+	overhead  int
+}
+
+// fromRawForm rebuilds a package container from its raw form. It refuses, before building anything, a header above
+// lim.header, a module lim.admit refuses (seen from the head alone, before the cases are read), and a payload above
+// the module's limit or lim.payload; the package then passes Package.check (module caps included), so no caller
+// parses it again before verification. The container is written once, at its exact size (encodePackageSized).
+func fromRawForm(raw []byte, lim rebuildLimits) (rebuilt, error) {
 	r := deltaReader{data: raw}
-	header, ok := r.bytes(maxRawHeader)
+	header := min(lim.header, maxRawHeader)
+	headBytes, ok := r.bytes(min(header, maxRawHead))
 	if !ok {
-		return "", nil, ErrFormat.with("模块包")
+		return rebuilt{}, ErrFormat.with("模块包")
 	}
-	var h rawHeader
-	if err := decodeStrict(header, &h); err != nil || len(h.Files) > maxPackageFiles {
-		return "", nil, ErrFormat.with("模块包")
+	var h rawHead
+	if err := decodeStrict(headBytes, &h); err != nil || len(h.Files) > maxPackageFiles {
+		return rebuilt{}, ErrFormat.with("模块包")
 	}
-	total := 0
-	for _, f := range h.Files {
-		if f.Size < 0 || f.Size > len(r.data)-r.pos-total {
-			return "", nil, ErrFormat.with("模块包")
+	out := rebuilt{id: h.Manifest.ID, overhead: r.pos}
+	if lim.admit != nil {
+		if err := lim.admit(out.id); err != nil {
+			return out, err
 		}
-		total += f.Size
 	}
-	if total > payloadLimit(h.Manifest.ID) || total > budget {
-		return h.Manifest.ID, nil, ErrTooLarge.with("隧道扩展的模块上限")
+	casesBytes, ok := r.bytes(header - r.pos)
+	if !ok {
+		return out, ErrFormat.with("模块包")
 	}
-	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: h.Manifest, Cases: h.Cases}
-	if p.Cases == nil {
-		p.Cases = []Case{}
+	out.overhead = r.pos
+	for _, f := range h.Files {
+		if f.Size < 0 || f.Size > len(r.data)-r.pos-out.payload {
+			return out, ErrFormat.with("模块包")
+		}
+		out.payload += f.Size
+	}
+	if out.payload > payloadLimit(out.id) || out.payload > lim.payload {
+		return out, ErrTooLarge.with("隧道扩展的模块上限")
+	}
+	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: h.Manifest, Cases: []Case{}}
+	// json.Unmarshal (not decodeStrict) for the cases: it allocates no growing read buffer, and an unknown field it
+	// drops cannot pass, since the rebuilt bytes must still match the signed hash.
+	if err := json.Unmarshal(casesBytes, &p.Cases); err != nil || p.Cases == nil {
+		return out, ErrFormat.with("模块包")
 	}
 	for _, f := range h.Files {
 		data := r.data[r.pos : r.pos+f.Size : r.pos+f.Size]
@@ -398,13 +442,56 @@ func fromRawForm(raw []byte, budget int) (string, []byte, error) {
 		p.Files = append(p.Files, File{Name: f.Name, SHA256: sha256Hex(data), Data: data})
 	}
 	if r.more() {
-		return h.Manifest.ID, nil, ErrFormat.with("模块包")
+		return out, ErrFormat.with("模块包")
 	}
 	if err := p.check(); err != nil {
-		return h.Manifest.ID, nil, err
+		return out, err
 	}
-	container, err := EncodePackage(p)
-	return h.Manifest.ID, container, err
+	container, err := encodePackageSized(p)
+	out.container = container
+	return out, err
+}
+
+// dataNull is how encodeJSON writes a nil []byte field "data"; no other key of a package is "data", and a string
+// value cannot hold an unescaped quote, so each occurrence is one file's data, in order.
+var dataNull = []byte(`"data": null`)
+
+// encodePackageSized returns EncodePackage's bytes for p, written once into a buffer of exactly their size: the
+// package is encoded without the files' bytes, and each file's base64 is put in its place. A large payload is thus
+// never held in a growing buffer or indented twice (DESIGN13 §3.12, the import's peak).
+func encodePackageSized(p *Package) ([]byte, error) {
+	stub := *p
+	stub.Files = make([]File, len(p.Files))
+	size := 0
+	for i, f := range p.Files {
+		stub.Files[i] = File{Name: f.Name, SHA256: f.SHA256}
+		size += base64.StdEncoding.EncodedLen(len(f.Data)) + 2 - len("null")
+	}
+	skeleton, err := encodeJSON(&stub)
+	if err != nil {
+		return nil, err
+	}
+	size += len(skeleton)
+	if size > MaxPackageSize {
+		return nil, ErrTooLarge.with("模块包")
+	}
+	out := make([]byte, 0, size)
+	rest := skeleton
+	for _, f := range p.Files {
+		at := bytes.Index(rest, dataNull)
+		if at < 0 {
+			return nil, ErrFormat.with("模块包")
+		}
+		out = append(out, rest[:at+len(dataNull)-len("null")]...)
+		out = append(out, '"')
+		out = base64.StdEncoding.AppendEncode(out, f.Data)
+		out = append(out, '"')
+		rest = rest[at+len(dataNull):]
+	}
+	if bytes.Contains(rest, dataNull) {
+		return nil, ErrFormat.with("模块包")
+	}
+	return append(out, rest...), nil
 }
 
 // errNotCanonical: the package is not in EncodePackage's layout, so its raw form does not rebuild the same bytes.
@@ -420,8 +507,8 @@ func packageRaw(container []byte) (*Package, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	_, again, err := fromRawForm(raw, MaxPackageSize)
-	if err != nil || !bytes.Equal(again, container) {
+	again, err := fromRawForm(raw, rebuildLimits{payload: MaxPackageSize, header: maxRawHeader})
+	if err != nil || !bytes.Equal(again.container, container) {
 		return nil, nil, errNotCanonical
 	}
 	return p, raw, nil
@@ -453,39 +540,51 @@ func MakePackageDelta(container []byte) ([]byte, error) {
 // the result against the container digest the delta names. It returns the module id with the package. The caller
 // still verifies the package against a signed index. The result's payload is bounded by the module's extension cap.
 func ApplyPackageDelta(delta []byte) (string, []byte, error) {
-	return applyPackageDelta(delta, MaxPackageSize)
+	out, err := applyPackageDelta(delta, rebuildLimits{payload: MaxPackageSize, header: maxRawHeader})
+	return out.id, out.container, err
 }
 
-// applyPackageDelta is ApplyPackageDelta with a payload budget: the delta may not produce more than the module's
-// cap or budget bytes of payload, checked before the result is allocated.
-func applyPackageDelta(delta []byte, budget int) (string, []byte, error) {
+// applyPackageDelta is ApplyPackageDelta within lim: the module is admitted from the delta's own id before
+// anything is applied, and the delta may not produce more than the module's cap or lim.payload bytes of payload,
+// nor more than lim.header bytes of header, checked before the result is allocated. The rebuilt package must be of
+// the module the delta names.
+func applyPackageDelta(delta []byte, lim rebuildLimits) (rebuilt, error) {
 	r := deltaReader{data: delta}
 	if !r.magic(packageDeltaMagic) {
-		return "", nil, ErrDelta.with("格式")
+		return rebuilt{}, ErrDelta.with("格式")
 	}
-	id, ok := r.bytes(32)
+	idBytes, ok := r.bytes(32)
 	if !ok {
-		return "", nil, ErrDelta.with("格式")
+		return rebuilt{}, ErrDelta.with("格式")
 	}
+	id := string(idBytes)
 	want, ok := r.digest()
 	if !ok {
-		return "", nil, ErrDelta.with("格式")
+		return rebuilt{id: id}, ErrDelta.with("格式")
 	}
-	base, ok := deltaBase(string(id))
+	if lim.admit != nil {
+		if err := lim.admit(id); err != nil {
+			return rebuilt{id: id}, err
+		}
+	}
+	base, ok := deltaBase(id)
 	if !ok {
-		return string(id), nil, ErrDelta.with("这个模块不支持增量更新")
+		return rebuilt{id: id}, ErrDelta.with("这个模块不支持增量更新")
 	}
-	limit := min(payloadLimit(string(id)), budget)
-	raw, err := ApplyDelta(base, r.data[r.pos:], min(limit+maxRawHeader, MaxDeltaOutput))
+	limit := min(payloadLimit(id), lim.payload)
+	raw, err := ApplyDelta(base, r.data[r.pos:], min(limit+min(lim.header, maxRawHeader), MaxDeltaOutput))
 	if err != nil {
-		return string(id), nil, err
+		return rebuilt{id: id}, err
 	}
-	_, container, err := fromRawForm(raw, limit)
+	out, err := fromRawForm(raw, rebuildLimits{payload: limit, header: lim.header})
+	if err == nil && out.id != id {
+		err = ErrDelta.with("增量更新的模块不符")
+	}
 	if err != nil {
-		return string(id), nil, err
+		return rebuilt{id: id, overhead: out.overhead, payload: out.payload}, err
 	}
-	if sha256.Sum256(container) != want {
-		return string(id), nil, ErrHash.with("增量更新的结果")
+	if sha256.Sum256(out.container) != want {
+		return rebuilt{id: id, overhead: out.overhead, payload: out.payload}, ErrHash.with("增量更新的结果")
 	}
-	return string(id), container, nil
+	return out, nil
 }

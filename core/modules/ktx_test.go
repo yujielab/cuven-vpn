@@ -200,10 +200,10 @@ func TestExportV2Import(t *testing.T) {
 		t.Fatalf("container %d bytes, v1 blob %d", len(container), len(v1))
 	}
 	// The guard travels as a delta, the throttle parameters in raw form.
-	if form, _, _, _ := smallestForm(pub.packages[packageName(ExemptionGuard, 2)]); form != formDelta {
+	if form, _, _, _, _ := smallestForm(pub.packages[packageName(ExemptionGuard, 2)]); form != formDelta {
 		t.Fatalf("guard form %d", form)
 	}
-	if form, _, _, _ := smallestForm(pub.packages[packageName(Throttle, 2)]); form != formRaw {
+	if form, _, _, _, _ := smallestForm(pub.packages[packageName(Throttle, 2)]); form != formRaw {
 		t.Fatalf("throttle form %d", form)
 	}
 	extension, err := importAll(t, pub, container)
@@ -318,7 +318,7 @@ func TestInflationBomb(t *testing.T) {
 	c.WriteString(ContainerV2Magic)
 	c.WriteByte(0)
 	var fixed [12]byte
-	binary.BigEndian.PutUint32(fixed[8:], maxBody+1)
+	binary.BigEndian.PutUint32(fixed[8:], uint32(maxBody()+1))
 	c.Write(fixed[:])
 	if _, err := decodeContainerV2(c.Bytes()); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("oversized header: %v", err)
@@ -350,7 +350,7 @@ func TestInflationBomb(t *testing.T) {
 		}
 	}
 	// A header announcing the largest body over a tiny stream allocates about what the stream holds.
-	lying := container(maxBody, []byte{0, 0, 0})
+	lying := container(uint32(maxBody()), []byte{0, 0, 0})
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	for range 10 {
@@ -396,7 +396,7 @@ func TestExtensionCaps(t *testing.T) {
 	if _, err := ParsePackage(data); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("a package above the throttle cap parsed: %v", err)
 	}
-	if _, _, _, err := smallestForm(data); !errors.Is(err, ErrTooLarge) {
+	if _, _, _, _, err := smallestForm(data); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("the export took a package above its cap: %v", err)
 	}
 }
@@ -705,12 +705,19 @@ func BenchmarkImportV1(b *testing.B) {
 // The inflated total: every module at its cap, plus the body's overhead, fits the totals, so a container of valid
 // packages never meets them; the decoder and the export still hold them as a second line.
 func TestExtensionTotals(t *testing.T) {
-	sum := 0
-	for _, def := range definitions {
-		sum += def.capBytes()
+	// Every slot the extension will carry, defined yet or not: their caps fit the total, and the largest body is
+	// what the defined ones need plus the overhead.
+	slotSum, defSum := 0, 0
+	for _, s := range slots {
+		if s.site != SiteApp {
+			slotSum += s.capKiB << 10
+		}
 	}
-	if sum > ExtensionTotalInflated || sum+maxBodyOverhead > maxBody {
-		t.Fatalf("the module caps sum to %d bytes, the total is %d", sum, ExtensionTotalInflated)
+	for _, def := range definitions {
+		defSum += def.capBytes()
+	}
+	if slotSum > ExtensionTotalInflated || maxBody() != defSum+maxContainerOverhead {
+		t.Fatalf("the slot caps sum to %d bytes (total %d), maxBody %d", slotSum, ExtensionTotalInflated, maxBody())
 	}
 	resetConsumers(t)
 	_, app := fourModules(t, false)
@@ -795,9 +802,10 @@ func uvarintLen(n int) int {
 }
 
 // An exact-form package larger than any extension module may be is refused from its length, before it is copied
-// or decoded (DESIGN13 §3.12: caps before allocation, peak ≤ 6 MiB).
+// or decoded (DESIGN13 §3.12: caps before allocation, peak ≤ 6 MiB). Its body fits maxBody, so the length check,
+// not the header's, refuses it; it then exceeds the container's overhead, so the whole container is refused.
 func TestExactFormCapBeforeDecode(t *testing.T) {
-	big := map[string][]byte{"params.json": bytes.Repeat([]byte(" "), 3<<20)}
+	big := map[string][]byte{"params.json": bytes.Repeat([]byte(" "), (maxBody()-512)/4*3)}
 	pkg := &Package{Format: PackageFormat, V: PackageVersion, Manifest: Manifest{ID: Throttle, Version: 2, Kind: KindParams, Bounds: 1},
 		Files: []File{{Name: "params.json", SHA256: sha256Hex(big["params.json"]), Data: big["params.json"]}}, Cases: []Case{}}
 	blob, err := encodeJSON(pkg)
@@ -829,10 +837,13 @@ func TestExactFormCapBeforeDecode(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	decoded, err := decodeContainerV2(c.Bytes())
 	runtime.ReadMemStats(&after)
-	if err != nil || len(decoded.packages) != 1 || !errors.Is(decoded.packages[0].err, ErrTooLarge) {
+	if body.Len() > maxBody() || len(blob) <= (maxExtensionCap()+2)/3*4+maxContainerOverhead {
+		t.Fatalf("the body (%d) must fit maxBody (%d) and the blob (%d) exceed the length check", body.Len(), maxBody(), len(blob))
+	}
+	if !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("an oversized exact package: %v %+v", err, decoded)
 	}
-	// The inflated body itself (≈ 4 MiB, grown in a buffer) is the only large allocation.
+	// The inflated body itself is the only large allocation.
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(3*body.Len()) {
 		t.Fatalf("%d bytes allocated for a %d-byte body", alloc, body.Len())
 	}
@@ -986,5 +997,160 @@ func TestContainerFailedPackages(t *testing.T) {
 	}
 	if floor, err := r.ImportWithFloor(good, 0); err != nil || floor != seq || guardEntry(r).Status != StatusActive {
 		t.Fatalf("the hand-built container: %d, %v", floor, err)
+	}
+}
+
+// randomText returns n incompressible bytes of JSON-safe letters.
+func randomText(rng *rand.Rand, n int) []byte {
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = letters[rng.IntN(len(letters))]
+	}
+	return b
+}
+
+// atCap returns the raw form of a package of module id (bounds 1) whose files fill its cap with incompressible
+// bytes, or nil when the module's files cannot be filled that way.
+func atCap(t *testing.T, rng *rand.Rand, id string) []byte {
+	t.Helper()
+	def := definitions[id]
+	names := def.required(1)
+	files := map[string][]byte{}
+	for i, name := range names {
+		n := def.capBytes() / len(names)
+		if i == 0 {
+			n += def.capBytes() % len(names)
+		}
+		files[name] = randomText(rng, n)
+	}
+	p, err := NewPackage(Manifest{ID: id, Version: 9, Title: def.title, Kind: def.kind, Bounds: 1}, files, nil)
+	if err != nil {
+		t.Fatalf("%s at its cap: %v", id, err)
+	}
+	raw, err := rawForm(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// casesPadding returns a raw form of module id whose header carries n bytes of case text (never decoded when the
+// decoder refuses the module from its id).
+func casesPadding(rng *rand.Rand, id string, n int) []byte {
+	head := []byte(`{"manifest":{"id":"` + id + `","version":9,"title":"x","kind":"` + string(definitions[id].kind) + `","bounds":1},"files":[]}`)
+	cases := append(append([]byte(`[{"name":"`), randomText(rng, n)...), `"}]`...)
+	var b bytes.Buffer
+	writeUvarint(&b, uint64(len(head)))
+	b.Write(head)
+	writeUvarint(&b, uint64(len(cases)))
+	b.Write(cases)
+	return b.Bytes()
+}
+
+// An app-only module is refused from its id: nothing of it is rebuilt or parsed, whatever its size.
+func TestAppOnlyRawRefused(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	files := map[string][]byte{}
+	for _, name := range definitions[DomainRisk].required(1) {
+		files[name] = randomText(rng, (600<<10)/len(definitions[DomainRisk].required(1)))
+	}
+	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: Manifest{ID: DomainRisk, Version: 9, Kind: definitions[DomainRisk].kind, Bounds: 1}, Cases: []Case{}}
+	for _, name := range definitions[DomainRisk].required(1) {
+		p.Files = append(p.Files, File{Name: name, SHA256: sha256Hex(files[name]), Data: files[name]})
+	}
+	raw, err := rawForm(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := buildContainer([]exportIndex{{Index: []byte("{}")}}, nil, containerPart{formRaw, 0, raw})
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	c, err := decodeContainerV2(container)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(c.packages) != 1 || c.packages[0].err == nil || c.packages[0].sp.container != nil {
+		t.Fatalf("an app-only raw package: %v %+v", err, c)
+	}
+	// The body once, the flate readers, the header: no rebuild (it would cost the payload twice more).
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(len(raw))+256<<10 {
+		t.Fatalf("%d bytes allocated for a %d-byte app-only package", alloc, len(raw))
+	}
+}
+
+// The worst container within the caps: every module the extension uses at its cap, incompressible, then the rest of
+// the overhead as case text in copies the decoder refuses, an app-only package and an index and head. The whole
+// import, container included, stays within DESIGN13 §3.12's 6 MiB (TotalAlloc counts every allocation, freed or
+// not, so it bounds the peak).
+func TestImportPeakWorstCase(t *testing.T) {
+	resetConsumers(t)
+	rng := rand.New(rand.NewPCG(5, 6))
+	index := exportIndex{Index: randomText(rng, 8<<10), Sig: randomText(rng, 64)}
+	head := exportIndex{Index: randomText(rng, 8<<10), Sig: randomText(rng, 64)}
+	var parts []containerPart
+	used := 2 * (len(index.Index) + len(index.Sig))
+	for _, id := range moduleOrder {
+		if definitions[id].extension {
+			raw := atCap(t, rng, id)
+			used += len(raw) - definitions[id].capBytes()
+			parts = append(parts, containerPart{formRaw, 0, raw})
+		}
+	}
+	// The rest of the overhead: copies of modules already carried (refused as duplicates, charged in full).
+	left := maxContainerOverhead - used - 4<<10
+	for i := 0; left > 1<<10 && len(parts) < len(slots); i++ {
+		n := min(left-512, 256<<10)
+		parts = append(parts, containerPart{formRaw, 0, casesPadding(rng, Throttle, n)})
+		left -= n + 512
+	}
+	container := buildContainer([]exportIndex{index}, &head, parts...)
+	if c, err := decodeContainerV2(container); err != nil {
+		t.Fatalf("the worst container does not decode: %v", err)
+	} else if errs := 0; true {
+		for _, p := range c.packages {
+			if p.err != nil {
+				errs++
+			}
+		}
+		if errs != len(parts)-3 {
+			t.Fatalf("%d of %d packages refused", errs, len(parts))
+		}
+	}
+	extension, err := Open(Options{Keys: newPublisher(t).keys(), Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	extension.ImportWithFloor(container, 0)
+	runtime.ReadMemStats(&after)
+	total := after.TotalAlloc - before.TotalAlloc + uint64(len(container))
+	t.Logf("container %d bytes, import allocated %d, together %d", len(container), after.TotalAlloc-before.TotalAlloc, total)
+	if total > 6<<20 {
+		t.Fatalf("the worst import takes %d bytes with its container, above 6 MiB", total)
+	}
+}
+
+// The rebuild writes EncodePackage's bytes exactly: several files, an empty one, cases with every field, escapes.
+func TestEncodePackageSized(t *testing.T) {
+	p := &Package{Format: PackageFormat, V: PackageVersion,
+		Manifest: Manifest{ID: Throttle, Version: 3, Title: "节流 \"data\": null <&>", Kind: KindParams, Bounds: 2},
+		Files: []File{{Name: "a", Data: []byte{}}, {Name: "b", Data: []byte("\x00\xffdata\": null")}, {Name: "c", Data: bytes.Repeat([]byte{7}, 1000)}},
+		Cases: []Case{{Name: `"data": null`, Input: "x", Required: true, Expect: "y", Window: &WindowCase{Sent: 1}, Site: CaseSiteApp},
+			{Name: "t", Trace: &TraceCase{Seed: 2, Limit: 0.5}}}}
+	for i := range p.Files {
+		p.Files[i].SHA256 = sha256Hex(p.Files[i].Data)
+	}
+	for _, cases := range [][]Case{p.Cases, {}} {
+		p.Cases = cases
+		want, err := EncodePackage(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := encodePackageSized(p)
+		if err != nil || !bytes.Equal(got, want) || cap(got) != len(got) {
+			t.Fatalf("sized encoding differs (%v):\n%s\n%s", err, got, want)
+		}
 	}
 }

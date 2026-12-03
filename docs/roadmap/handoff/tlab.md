@@ -15,6 +15,10 @@ the streaming calls in `core/mobile/modules.go`).
   today's single-item writer (`ModuleKeychainItem`, account `active`) keeps working unchanged until ModuleTransfer
   lands; it simply writes the smaller container.
 - New in the app binding (`mobilemodules`): `MobilemodulesTransferManifest(container, gen) -> String` (JSON).
+  Replace `ModuleTransferManifest` in `ios/Shared/ModuleTransfer.swift` with this JSON as is (write it to `T.m`
+  unchanged, hand it unchanged to `MobileModulesImportBegin`). Its `seq` is unsigned and for display and logs only:
+  never a floor (the comment at `ModuleTransfer.swift:78` says otherwise; please correct it). The floor comes from
+  `MobileModulesImportCommit`, from the container's signed head.
 - New in the extension binding (`mobile`, CuvenCore):
   - `MobileModulesImportBegin(manifest: Data) throws`
   - `MobileModulesImportChunk(chunk: Data) throws`
