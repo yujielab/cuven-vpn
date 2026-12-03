@@ -214,3 +214,23 @@ func TestSetRTTClamps(t *testing.T) {
 		t.Fatalf("long rtt: interval %v target %v", q.interval, q.target)
 	}
 }
+
+// PushDataMarked's mark comes back with its item, through CoDel's dequeue;
+// PushData's items are unmarked.
+func TestPopMarked(t *testing.T) {
+	q := New(8, 8)
+	q.PushDataMarked([]byte{1}, true)
+	q.PushData([]byte{2})
+	q.PushDataMarked([]byte{3}, true)
+	q.PushCover([]byte{4})
+	done := make(chan struct{})
+	for _, want := range []struct {
+		b           byte
+		cover, mark bool
+	}{{1, false, true}, {2, false, false}, {3, false, true}, {4, true, false}} {
+		data, cover, mark, ok := q.PopMarked(done)
+		if !ok || data[0] != want.b || cover != want.cover || mark != want.mark {
+			t.Fatalf("got %v cover %v mark %v, want %+v", data, cover, mark, want)
+		}
+	}
+}

@@ -29,6 +29,7 @@ const (
 type item struct {
 	data []byte
 	at   time.Time
+	mark bool // the pusher's mark (PushDataMarked)
 }
 
 // Queue holds what waits for one writer: up to dataLimit data items and
@@ -90,14 +91,19 @@ func (q *Queue) SetRTT(rtt time.Duration) {
 
 // PushData queues a data item. It reports false, keeping nothing, when the
 // queue is full.
-func (q *Queue) PushData(data []byte) bool {
+func (q *Queue) PushData(data []byte) bool { return q.PushDataMarked(data, false) }
+
+// PushDataMarked is PushData with a mark that PopMarked returns with the item
+// (the HTTP/3 carrier marks the envelopes that may use the datagram
+// congestion-control bypass).
+func (q *Queue) PushDataMarked(data []byte, mark bool) bool {
 	q.mu.Lock()
 	if len(q.data) >= q.dataLimit {
 		q.mu.Unlock()
 		q.overflow.Add(1)
 		return false
 	}
-	q.data = append(q.data, item{data: data, at: q.now()})
+	q.data = append(q.data, item{data: data, at: q.now(), mark: mark})
 	q.dataBytes += len(data)
 	q.mu.Unlock()
 	q.signal()
@@ -146,7 +152,7 @@ func (q *Queue) Next(buf []byte, limit int, done <-chan struct{}) ([]byte, bool)
 			if !ok {
 				break
 			}
-			buf = append(buf, data...)
+			buf = append(buf, data.data...)
 		}
 		q.writingData = len(buf) > start
 		if len(q.data) == 0 {
@@ -170,39 +176,45 @@ func (q *Queue) Next(buf []byte, limit int, done <-chan struct{}) ([]byte, bool)
 // oldest cover item when no data waits; cover reports which. It reports false
 // once done is closed.
 func (q *Queue) Pop(done <-chan struct{}) (data []byte, cover, ok bool) {
+	data, cover, _, ok = q.PopMarked(done)
+	return data, cover, ok
+}
+
+// PopMarked is Pop that also returns a data item's mark (PushDataMarked).
+func (q *Queue) PopMarked(done <-chan struct{}) (data []byte, cover, mark, ok bool) {
 	for {
 		select {
 		case <-done:
-			return nil, false, false
+			return nil, false, false, false
 		default:
 		}
 		q.mu.Lock()
 		if d, got := q.dequeueLocked(q.now()); got {
 			q.writingData = true
 			q.mu.Unlock()
-			return d, false, true
+			return d.data, false, d.mark, true
 		}
 		if len(q.cover) > 0 {
 			c := popFront(&q.cover)
 			q.mu.Unlock()
-			return c, true, true
+			return c, true, false, true
 		}
 		q.mu.Unlock()
 		select {
 		case <-q.wake:
 		case <-done:
-			return nil, false, false
+			return nil, false, false, false
 		}
 	}
 }
 
 // dequeueLocked is RFC 8289's dequeue: it returns the next data item that is
 // not dropped, if any.
-func (q *Queue) dequeueLocked(now time.Time) ([]byte, bool) {
+func (q *Queue) dequeueLocked(now time.Time) (item, bool) {
 	data, okToDrop, got := q.doDequeueLocked(now)
 	if !got {
 		q.dropping = false
-		return nil, false
+		return item{}, false
 	}
 	if q.dropping {
 		if !okToDrop {
@@ -214,7 +226,7 @@ func (q *Queue) dequeueLocked(now time.Time) ([]byte, bool) {
 			data, okToDrop, got = q.doDequeueLocked(now)
 			if !got {
 				q.dropping = false
-				return nil, false
+				return item{}, false
 			}
 			if !okToDrop {
 				q.dropping = false
@@ -237,7 +249,7 @@ func (q *Queue) dequeueLocked(now time.Time) ([]byte, bool) {
 		q.dropNext = q.controlLaw(now, q.count)
 		q.lastCount = q.count
 		if !got {
-			return nil, false
+			return item{}, false
 		}
 	}
 	return data, true
@@ -245,10 +257,10 @@ func (q *Queue) dequeueLocked(now time.Time) ([]byte, bool) {
 
 // doDequeueLocked removes the head data item and reports whether its sojourn
 // time has stayed above Target for a whole Interval.
-func (q *Queue) doDequeueLocked(now time.Time) (data []byte, okToDrop, got bool) {
+func (q *Queue) doDequeueLocked(now time.Time) (data item, okToDrop, got bool) {
 	if len(q.data) == 0 {
 		q.firstAbove = time.Time{}
-		return nil, false, false
+		return item{}, false, false
 	}
 	head := q.data[0]
 	q.data[0] = item{}
@@ -262,13 +274,13 @@ func (q *Queue) doDequeueLocked(now time.Time) (data []byte, okToDrop, got bool)
 	// MTU in the queue).
 	if sojourn < q.target || len(q.data) == 0 {
 		q.firstAbove = time.Time{}
-		return head.data, false, true
+		return head, false, true
 	}
 	if q.firstAbove.IsZero() {
 		q.firstAbove = now.Add(q.interval)
-		return head.data, false, true
+		return head, false, true
 	}
-	return head.data, !now.Before(q.firstAbove), true
+	return head, !now.Before(q.firstAbove), true
 }
 
 func (q *Queue) controlLaw(t time.Time, count int) time.Time {
