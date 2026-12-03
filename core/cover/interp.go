@@ -50,12 +50,12 @@ type Runtime struct {
 	inst    []instance
 
 	// The buffer of the handler that runs: offsets and their classes, and a pending request.
-	offsets []time.Duration
-	classes []Class
-	request Request
+	offsets  []time.Duration
+	classes  []Class
+	request  Request
 	lastWake int64 // Tick of the last timer event that ran machines; 0 before the first.
-	emitted int    // Dummies scheduled for the event being dispatched, at most MaxEmit.
-	work    int // Draws made for the event being dispatched, at most MaxWork.
+	emitted  int   // Dummies scheduled for the event being dispatched, at most MaxEmit.
+	work     int   // Draws made for the event being dispatched, at most MaxWork.
 }
 
 type rateSlot struct {

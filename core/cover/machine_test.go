@@ -728,3 +728,52 @@ func TestHostileWakesAreBounded(t *testing.T) {
 		t.Fatal("gap filler that never goes idle accepted")
 	}
 }
+
+// TestBluntRateCapMatchesReference: a page load (dozens of new flows within a second, repeatedly) reaches blunt-v1's
+// per-second cap (OpRate on BluntPerSecond) at both levels; the machine admits exactly the flows the v0
+// FlowLimiter admits, with the same draws.
+func TestBluntRateCapMatchesReference(t *testing.T) {
+	for _, level := range []Level{Balanced, Strong} {
+		p := Client(level, false, false)
+		profile, _ := ClientProfile(level, false, false)
+		for seed := uint64(1); seed <= 50; seed++ {
+			r1, r2 := SeededRand(seed), SeededRand(seed)
+			rt := NewRuntime(BuiltinClient(), r1, machineEpoch, nil)
+			ref := &refClient{r: r2, state: NewState(), agf: NewAGF()}
+			script := rand.New(rand.NewPCG(seed, 33))
+			now := machineEpoch
+			admitted, capped := 0, false
+			for load := range 6 {
+				now = now.Add(time.Duration(1+script.IntN(3)) * time.Second)
+				perSecond := 0
+				for flow := range 40 {
+					now = now.Add(time.Duration(script.Int64N(int64(30 * time.Millisecond))))
+					in := Inputs{Room: 1000, SRTT: 80 * time.Millisecond, InnerRTT: time.Duration(script.Int64N(int64(200 * time.Millisecond)))}
+					var got []Event
+					rt.Dispatch(EvFlowStart, profile, now, in, func(e Event) { got = append(got, e) })
+					want := ref.dispatch(EvFlowStart, p, now, in)
+					if g, w := eventsString(got), eventsString(want); g != w {
+						t.Fatalf("level %d seed %d load %d flow %d: got %s want %s", level, seed, load, flow, g, w)
+					}
+					if len(want) > 0 {
+						admitted++
+						perSecond++
+					}
+					if perSecond >= p.BluntPerSecond {
+						capped = true
+					}
+					if r1.Uint64() != r2.Uint64() {
+						t.Fatalf("level %d seed %d: random sequences diverged", level, seed)
+					}
+				}
+			}
+			if !capped || admitted == 0 {
+				t.Fatalf("level %d seed %d: the cap was never reached (%d admitted)", level, seed, admitted)
+			}
+			// At 强 every flow is blunted unless the cap refuses it: refusals prove the cap was exercised.
+			if level == Strong && admitted >= 6*40 {
+				t.Fatalf("seed %d: the cap refused nothing", seed)
+			}
+		}
+	}
+}
