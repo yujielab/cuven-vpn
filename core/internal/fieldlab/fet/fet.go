@@ -6,7 +6,8 @@
 // the first client data packet of each protocol in the field lab.
 //
 // 依据公开论文实现的规则，不代表实际审查系统: this is the rule as the paper states it, not the censor. The paper says
-// itself that the order of the rules is unknown and that they may not be exhaustive (§4).
+// itself that the order of the rules is unknown and that they may not be exhaustive (§4). Ex1's bounds are inclusive
+// as in Algorithm 1; Figure 1(d) and §8.2 say strict, so only ratios of exactly 3.4 or 4.6 bits per byte differ.
 //
 // The package is lab tooling behind the build tag fieldlab, never linked into the app or the Network Extension. Its
 // inputs are first packets of lab-generated connections between lab processes, never captures of anyone's traffic.
