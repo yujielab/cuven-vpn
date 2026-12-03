@@ -112,10 +112,12 @@ type spreadPreset struct {
 	Bootstrap []string `json:"bootstrap"`
 }
 
-// dohBudget is the answer bytes in flight across all of a resolver's DoH clients (each session at most half of it).
-// The resolver's bounded peak with it, the device queue's and the TCP terminator's 256 KiB each, is about 1.36 MiB
-// without 分散解析 and about 1.6 MiB with three presets: above DESIGN13's 1 MiB row, within REGISTRY's 2.0 MiB
-// DESIGN13 line (handoff/dns.md §5).
+// dohBudget is the answer bytes in flight across all of a resolver's DoH clients: a session holds at most half, and
+// 分散解析's presets together at most half, so the profile's provider always keeps half. With it the resolver's
+// steady memory is about 0.39 MiB (0.75 MiB with three presets) and its bounded peak about 1.43 MiB (1.79 MiB), the
+// device queue and the TCP terminator at 0.25 MiB each included. The peak counts against REGISTRY's 8.0 MiB peak
+// line, not the 2.0 MiB DESIGN13 steady line: DESIGN13's parts summed at their bounds come to about 2.4-2.75 MiB,
+// above 2.0 (handoff/dns.md §5).
 const dohBudget = 512 << 10
 
 var (
@@ -229,6 +231,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 				return fail()
 			}
 			rc.Spread = []resolver.Upstream{r.doh}
+			// The presets together hold at most half the budget, so the profile's provider keeps the other half
+			// however many of them stall.
+			presets := r.budget.Child(dohBudget / 2)
 			for _, p := range cfg.Spread {
 				var boot []netip.Addr
 				for _, s := range p.Bootstrap {
@@ -238,7 +243,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 					}
 					boot = append(boot, a)
 				}
-				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: r.budget})
+				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: presets})
 				if err != nil {
 					return fail()
 				}

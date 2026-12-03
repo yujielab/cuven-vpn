@@ -3,6 +3,7 @@ package doh
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,13 +163,14 @@ func TestDesignationLimits(t *testing.T) {
 		if strings.Contains(d.URL, "203.0.113.9") {
 			t.Fatal("an IP-literal target was kept")
 		}
-		if len(d.Bootstrap) != 1+maxHints {
-			t.Fatalf("bootstrap %v", d.Bootstrap)
+		// The oracle is literal, not specialHint: 10/8, 127/8, 0/8, 198.18/15, 100.64/10 and 240/4 are all skipped,
+		// and the first four public hints kept.
+		want := []netip.Addr{server}
+		for i := range maxHints {
+			want = append(want, netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)}))
 		}
-		for _, a := range d.Bootstrap[1:] {
-			if a.IsPrivate() || a.IsLoopback() || a.IsUnspecified() || specialHint(a) {
-				t.Fatalf("a local hint was kept: %s", a)
-			}
+		if !slices.Equal(d.Bootstrap, want) {
+			t.Fatalf("bootstrap %v, want %v", d.Bootstrap, want)
 		}
 	}
 }

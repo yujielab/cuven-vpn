@@ -131,6 +131,7 @@ type Session struct {
 	active      int // streams holding a slot of the concurrency limit, sent or not
 	inBytes     int // answer bytes held by this session's streams not yet finished
 	budget      *Budget
+	shared      bool // budget is shared with other sessions (then one session holds at most half of it)
 	nextID      uint32
 	peerMax     uint32 // SETTINGS_MAX_CONCURRENT_STREAMS
 	peerWindow  int64  // SETTINGS_INITIAL_WINDOW_SIZE
@@ -160,15 +161,25 @@ type Session struct {
 type Budget struct {
 	mu          sync.Mutex
 	used, limit int
+	// parent, when set, is the budget this one draws from as well (Child).
+	parent *Budget
 }
 
 // NewBudget returns a budget of limit bytes.
 func NewBudget(limit int) *Budget { return &Budget{limit: limit} }
 
+// Child returns a budget of at most limit bytes that draws from b too: the sessions sharing the child together never
+// hold more than limit of b, so b's other sessions always keep the rest (分散解析's presets share a child of half, so
+// the profile's provider keeps the other half however many presets stall).
+func (b *Budget) Child(limit int) *Budget { return &Budget{limit: min(limit, b.limit), parent: b} }
+
 func (b *Budget) take(n int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.used+n > b.limit {
+		return false
+	}
+	if b.parent != nil && !b.parent.take(n) {
 		return false
 	}
 	b.used += n
@@ -179,7 +190,16 @@ func (b *Budget) release(n int) {
 	b.mu.Lock()
 	b.used -= n
 	b.mu.Unlock()
+	if b.parent != nil {
+		b.parent.release(n)
+	}
 }
+
+// Parent returns the budget a Child draws from, or nil.
+func (b *Budget) Parent() *Budget { return b.parent }
+
+// Limit returns the budget's limit in bytes.
+func (b *Budget) Limit() int { return b.limit }
 
 // Used returns the bytes taken now.
 func (b *Budget) Used() int {
@@ -196,14 +216,15 @@ func NewSession(conn io.ReadWriteCloser, authority, path string) (*Session, erro
 
 // newSession is NewSession with a shared budget (nil: the session's own, maxInFlightBytes).
 func newSession(conn io.ReadWriteCloser, authority, path string, budget *Budget) (*Session, error) {
-	if budget == nil {
+	shared := budget != nil
+	if !shared {
 		budget = NewBudget(maxInFlightBytes)
 	}
 	if authority == "" || path == "" || path[0] != '/' {
 		return nil, errors.New("doh: bad authority or path")
 	}
 	s := &Session{
-		conn: conn, authority: authority, path: path, budget: budget,
+		conn: conn, authority: authority, path: path, budget: budget, shared: shared,
 		streams: make(map[uint32]*stream), nextID: 1,
 		peerMax: 100, peerWindow: defaultWindow, peerFrame: defaultFrameSize, connSend: defaultWindow,
 		wbuf: make([]byte, 0, frameHeaderLen+defaultFrameSize), readerr: make(chan struct{}),
@@ -819,8 +840,9 @@ func (s *Session) onData(flags byte, id uint32, p []byte) error {
 	if !st.headers {
 		return errProtocol
 	}
-	// A session may hold at most half the shared budget, so one provider's slow streams cannot starve the others.
-	if len(st.out)+len(body) > MaxMessage || s.inBytes+len(body) > s.budget.limit/2 || !s.budget.take(len(body)) {
+	// A session may hold at most half a shared budget, so a stalled session (one draining after a path change, or
+	// another provider's) cannot take all of it. Its own budget it may fill.
+	if len(st.out)+len(body) > MaxMessage || (s.shared && s.inBytes+len(body) > s.budget.limit/2) || !s.budget.take(len(body)) {
 		s.complete(st, errTooLarge)
 		return nil
 	}
