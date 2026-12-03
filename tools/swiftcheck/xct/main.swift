@@ -317,6 +317,8 @@ XCTMain([
         ("testDayNumbersAreConsecutiveAcrossDaylightSaving", ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving),
         ("testStartOptionIDs", ExperimentalTests.testStartOptionIDs),
         ("testCoreArgumentsAndConditions", ExperimentalTests.testCoreArgumentsAndConditions),
+        ("testAppProcessArgumentsFollowTheExtensionsPath", ExperimentalTests.testAppProcessArgumentsFollowTheExtensionsPath),
+        ("testArmOptionOnlyOnAppStarts", ExperimentalTests.testArmOptionOnlyOnAppStarts),
         ("testCarrierRequirements", ExperimentalTests.testCarrierRequirements),
         ("testProfileKeepsAValidSortedList", ExperimentalTests.testProfileKeepsAValidSortedList),
         ("testOldProfilesLoadWithoutExperiments", ExperimentalTests.testOldProfilesLoadWithoutExperiments),
@@ -362,6 +364,10 @@ XCTMain([
         ("testRelaunchAdoptsOnlyTheLoadedConfiguration", ComparisonRecordTests.testRelaunchAdoptsOnlyTheLoadedConfiguration),
         ("testRelaunchAdoptsTheConfigurationThenPausesOnAChange", ComparisonRecordTests.testRelaunchAdoptsTheConfigurationThenPausesOnAChange),
         ("testClearAndDeletedConfigurationRemoveTheRecord", ComparisonRecordTests.testClearAndDeletedConfigurationRemoveTheRecord),
+    ]),
+    testCase([
+        ("testSaveLeavesOnlyTheRecordAndRemoveDeletesBoth", ComparisonFileStoreTests.testSaveLeavesOnlyTheRecordAndRemoveDeletesBoth),
+        ("testAFailedSaveLeavesNoTemporaryFile", ComparisonFileStoreTests.testAFailedSaveLeavesNoTemporaryFile),
     ]),
     testCase([
         ("testMeterLine", LengthMeterTests.testMeterLine),
