@@ -106,7 +106,7 @@ jobs:
   vps-e2e:
     name: VPS install and end-to-end test
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -186,6 +186,10 @@ jobs:
             CUVEN_E2E_OBFUSCATION=1 \
             go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-tcp.log"
           grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-tcp.log"
+      - name: Fault injection for the post-quantum key rotation (D-25 gate)
+        run: |
+          (cd core && go test -c -o "$RUNNER_TEMP/wg.test" ./wg/)
+          scripts/vps/test/pq-chaos.sh "$RUNNER_TEMP/wg.test"
       - name: Revoke the client and check that its payload no longer connects
         working-directory: core
         run: |
