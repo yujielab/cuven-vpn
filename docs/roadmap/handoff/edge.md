@@ -251,3 +251,40 @@ all, 5 min idle, never evicting).
 - QUIC is not covered: the UDP port is the relay's own, and the demultiplexer is later work.
 - Cost: every TCP connection, a device's included, opens one connection to the origin. Nothing new is persisted or
   logged; the logs name no addresses.
+
+## DESIGN19 PROBE-6 — the blocking lab (core/internal/fieldlab/probe)
+
+Lab only (tags fieldlab and advlab). It contains:
+- a censor engine that plugs into the field lab's bridge as a packet filter (`Censor.Filter`);
+- the probe-suite additions (additions.go);
+- profiles with their published basis and every departure stated (rules.go).
+
+**First results, without the bridge (shapes_test.go).** These two lines always go together.
+
+- **Lab conformance prober, synthetic flights.** It probes four shapes after a TLS flow and after a QUIC flow:
+  - bare IP + pin with no decoy;
+  - own domain with decoy and persona;
+  - Mirage strict;
+  - Mirage origin.
+
+  All 8 verdicts: "answers like a web server to a fresh hello". The replayed hellos are built by the test, not a real
+  Solomon client's flight. So this says nothing about replay resistance. The bridge cell replays a real core/wg
+  client's captured first flights, the QUIC 0-RTT flight with its WireGuard initiation included.
+- **Upper bound (ReferenceProber, advlab's suite against a plain Go HTTPS + HTTP/3 file server).** It tells every
+  shape apart: persona 72 TCP and 26 QUIC differences, no persona 34 and 9, Mirage strict 73 and 26. The persona
+  answers as its Caddy reference by design, so its fair upper bound needs Caddy as the reference.
+
+**Triage of the no-persona differences.** All 43 fall into the three classes advlab's
+TestRelayProbeParity/stock already lists, each with its reason:
+
+1. **Alt-Svc lifetime: `ma=86400` against quic-go's `ma=2592000`, 8 fields.** Kept as it is: the persona-off mode is
+   defined as "everything a prober sees equals the relay before the persona" (TestServerPersonaOff, captures in
+   testdata/persona/off*.json). It is a compatibility mode for operators who opt out, not a claim to be a stock Go
+   server. The default (persona on) sends 2592000, the reference's value. Changing it is one line
+   (persona.go:72) plus recapturing off*.json. That is the lead's call, because it breaks that contract.
+2. **The static decoy's POST (405 with Allow) and CONNECT (an empty 404), 31 fields.** net/http.FileServer serves
+   the file for any method; the decoy refuses, as common static file servers do. Acceptable: the reference is not
+   the target. The persona answers as its Caddy reference.
+3. **QUIC DATAGRAM offered on every connection, 1 field.** A residual. The transport parameter is sent in the
+   handshake, before any authorization, so it cannot be enabled for authorized connections only. Listed in
+   advlab's known differences as a finding.
