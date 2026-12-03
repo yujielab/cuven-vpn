@@ -53,3 +53,20 @@ func TestUseChannel(t *testing.T) {
 		t.Fatal("built-in not restored")
 	}
 }
+
+// TestProvableFailsClosed: built-in tables that fail their checks fail
+// NewProvable, so mode 1 fails the connection instead of padding with
+// anything else (SPEC11 opt-in).
+func TestProvableFailsClosed(t *testing.T) {
+	defer func() { builtinChannel = channel.Builtin }()
+	builtinChannel = func() (*channel.File, []byte, error) {
+		_, data, _ := channel.Builtin()
+		bad := append([]byte(nil), data...)
+		bad[len(bad)-1] ^= 1
+		f, err := channel.Parse(bad)
+		return f, bad, err
+	}
+	if p, err := NewProvable(); err == nil || p != nil {
+		t.Fatal("corrupt built-in tables did not fail NewProvable")
+	}
+}
