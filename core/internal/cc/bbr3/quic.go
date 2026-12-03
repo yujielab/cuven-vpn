@@ -22,6 +22,8 @@ type QUIC struct {
 	inflight   int    // Bytes in flight, as the connection last reported them plus sends since.
 	rttSampled bool   // OnRTTUpdated since the last ACK event.
 	ce         int    // ECN CE increases since the last ACK event.
+	// exactAppLimited turns markAppLimited off, so the adapter only maps events (TestQUICAdapterConformance).
+	exactAppLimited bool
 }
 
 type slot struct {
@@ -144,6 +146,24 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	q.inflight = ev.InFlight
 	q.rttSampled, q.ce = false, 0
 	q.c.OnAck(&ev)
+	q.markAppLimited()
+}
+
+// markAppLimited stands in for the transport's app-limited signal (§4.1.2.4), which patch 19 does not carry: the
+// connection is app-limited when it keeps less in flight than both its window and its pacing allow, by more than a
+// pacing quantum, so the inner flows, not the path, set the delivery rate. Without it, samples a slow inner flow
+// sets count as the path's, the two-cycle max_bw filter falls to them, and pacing at that estimate keeps the inner
+// flow from ever showing more: E6's clean 80 ms cell ran at 2.2 Mbit/s against NewReno's 33.6 (35.0 with it). A
+// transport signal from patch 19 would replace it.
+func (q *QUIC) markAppLimited() {
+	if q.exactAppLimited {
+		return
+	}
+	c := q.c
+	allowed := fmin(c.cwnd, c.bdpMultiple(fmax(c.pacingGain, 1)))
+	if float64(q.inflight)+c.sendQuantum+2*c.mss < allowed {
+		c.SetAppLimited(q.inflight)
+	}
 }
 
 func (q *QUIC) OnSpuriousLoss(int64) {
