@@ -59,11 +59,14 @@ type hopConfig struct {
 	secret [cuventransport.HopSecretSize]byte
 }
 
-// unroutablePrefixes are global-looking IPv6 ranges a relay's /64 can never be in: documentation, NAT64, discard,
-// 6to4.
+// unroutablePrefixes are global-looking IPv6 ranges a relay's /64 can never be in: documentation (RFC 3849,
+// RFC 9637), NAT64 (well-known and local-use), discard, Teredo and benchmarking (2001::/23, IANA special-purpose),
+// 6to4 and SRv6 SIDs.
 var unroutablePrefixes = []netip.Prefix{
-	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("5f00::/16"),
 }
 
 // parseHopPrefix accepts a masked, global unicast IPv6 /64 outside private (ULA) and special ranges, which the v6p

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +49,48 @@ func TestClassify(t *testing.T) {
 		if got := classify(test.files); got != test.want {
 			t.Errorf("%s: classify = %s, want %s", test.name, got, test.want)
 		}
+	}
+}
+
+// Every data file in the repository has one ledger row; nothing copyleft or non-commercial is committed or shipped.
+func TestDataSourceLedger(t *testing.T) {
+	var present []string
+	for _, dir := range dataDirs {
+		entries, err := os.ReadDir(filepath.Join("..", "..", "..", filepath.FromSlash(dir)))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && !strings.HasSuffix(e.Name(), ".go") {
+				present = append(present, dir+"/"+e.Name())
+			}
+		}
+	}
+	if len(present) < 10 {
+		t.Fatalf("found only %d data files", len(present))
+	}
+	for _, p := range ledgerProblems(present) {
+		t.Error(p)
+	}
+}
+
+func TestLedgerRefuses(t *testing.T) {
+	saved := dataSources
+	t.Cleanup(func() { dataSources = saved })
+	for name, row := range map[string]dataSource{
+		"gpl shipped":   {ID: "x", License: "GPL-3.0-only", Use: UseShipped, Notice: "n", Files: []string{"a"}},
+		"nc committed":  {ID: "x", License: "CC-BY-NC-4.0", Use: UseShipped, Notice: "n", Files: []string{"a"}},
+		"sa committed":  {ID: "x", License: "CC-BY-SA-4.0", Use: UseShipped, Notice: "n", Files: []string{"a"}},
+		"private files": {ID: "x", License: "GPL-3.0-only", Use: UsePrivate, Files: []string{"a"}},
+		"no notice":     {ID: "x", License: "MIT", Use: UseShipped, Files: []string{"a"}},
+	} {
+		dataSources = []dataSource{row}
+		if len(ledgerProblems([]string{"a"})) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	dataSources = nil
+	if len(ledgerProblems([]string{"core/exempt/clean/data/new.txt"})) == 0 {
+		t.Error("a file without a row passed")
 	}
 }

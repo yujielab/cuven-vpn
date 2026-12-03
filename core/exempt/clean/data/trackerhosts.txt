@@ -1,0 +1,18 @@
+# Tracker hosts under registrable domains that are not trackers themselves (DESIGN12 U2 stage A): a 例外网络 rule for
+# the registrable domain would also exempt these. Advisory notes only, never a block. Curated by the project from
+# each vendor's own SDK or tag documentation; from W3 the Tracker Lab's catalogue (core/shield/trackerdata) adds
+# its endpoints under non-tracker domains to this list, and TestCatalogCoveredByRisk keeps the two in step.
+an.facebook.com
+analytics.google.com
+analytics.tiktok.com
+analytics.yahoo.com
+bat.bing.com
+ct.pinterest.com
+data.mistat.xiaomi.com
+gdt.qq.com
+hm.baidu.com
+mobads.baidu.com
+px.ads.linkedin.com
+stats.wp.com
+tongji.baidu.com
+tr.snapchat.com

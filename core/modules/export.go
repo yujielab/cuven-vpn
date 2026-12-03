@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -100,11 +101,15 @@ func (r *Registry) Import(data []byte) error {
 }
 
 // ImportWithFloor replaces the versions in use with the blob's packages, in memory only. It decodes the blob and
-// hands its head and packages to AdmitWithFloor, which says what is checked and what floor is returned. A blob
-// larger than MaxImportSize is refused before it is decoded.
+// hands its head and packages to AdmitWithFloor, which says what is checked and what floor is returned. A CVMX2
+// container (KTX, export_v2.go) is decoded by importV2 and admitted the same way. A blob larger than MaxImportSize is
+// refused before it is decoded.
 func (r *Registry) ImportWithFloor(data []byte, floor uint64) (uint64, error) {
 	if len(data) == 0 {
 		return r.AdmitWithFloor(nil, nil, floor)
+	}
+	if IsContainerV2(data) {
+		return r.importV2(data, floor)
 	}
 	if len(data) > MaxImportSize {
 		r.AdmitWithFloor(nil, nil, floor) // built-ins everywhere
@@ -140,6 +145,11 @@ type SignedIndex struct {
 type ImportPackage struct {
 	Index SignedIndex
 	Data  []byte
+	// id names the module when a transfer format already knows it (KTX); failed, when set, is why that format
+	// could not rebuild the package (over the total, a delta against another base). A failed package falls back
+	// like one that fails verification, in its place in the order, and still counts for the head and floor checks.
+	id     string
+	failed error
 }
 
 // AdmitWithFloor is the extension's admission of module packages, shared by every transfer format (the v1 blob and
@@ -162,6 +172,8 @@ type ImportPackage struct {
 func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, floor uint64) (uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.indexes = map[[sha256.Size]byte]checkedIndex{}
+	defer func() { r.indexes = nil }()
 	live := map[string]*liveModule{}
 	for _, id := range moduleOrder {
 		live[id] = builtinLive(id)
@@ -175,7 +187,7 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 	if len(packages) == 0 {
 		// Built-ins everywhere; a valid head still raises the floor.
 		if head != nil {
-			if parsed, err := ParseIndex(head.Index); err == nil && VerifySignature(r.keys, head.Index, head.Sig) == nil {
+			if parsed, err := r.signedIndex(head.Index, head.Sig); err == nil {
 				kept = &exportIndex{Index: head.Index, Sig: head.Sig}
 				return max(floor, parsed.Seq), nil
 			}
@@ -189,15 +201,16 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 			return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据没有头部索引"))
 		}
 	} else {
-		parsed, err := ParseIndex(head.Index)
-		if err != nil || VerifySignature(r.keys, head.Index, head.Sig) != nil {
+		parsed, err := r.signedIndex(head.Index, head.Sig)
+		if err != nil {
 			return floor, r.refuseAll(live, packages, ErrSignature.with("模块数据的头部索引"))
 		}
 		for _, p := range packages {
-			if VerifySignature(r.keys, p.Index.Index, p.Index.Sig) != nil {
+			idx, err := r.signedIndex(p.Index.Index, p.Index.Sig)
+			if err != nil {
 				continue // the package fails on its own below
 			}
-			if idx, err := ParseIndex(p.Index.Index); err == nil && idx.Seq > parsed.Seq {
+			if idx.Seq > parsed.Seq {
 				return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据的索引晚于其头部"))
 			}
 		}
@@ -209,7 +222,14 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 	var problems []string
 	inflated := 0
 	for _, p := range packages {
-		id, lm, err := r.verifyPackage(&signedPackage{index: p.Index.Index, sig: p.Index.Sig, container: p.Data}, "", 0, extensionCases)
+		var id string
+		var lm *liveModule
+		var err error
+		if p.failed != nil {
+			id, err = p.id, p.failed
+		} else {
+			id, lm, err = r.verifyPackage(&signedPackage{index: p.Index.Index, sig: p.Index.Sig, container: p.Data}, "", 0, extensionCases)
+		}
 		if _, known := definitions[id]; !known {
 			if err == nil {
 				err = ErrUnknownModule
@@ -257,8 +277,15 @@ func importFallback(id string, err error) *liveModule {
 // versions, and returns err. The packages are parsed only to name their modules; nothing in them is used.
 func (r *Registry) refuseAll(live map[string]*liveModule, packages []ImportPackage, err error) error {
 	for _, p := range packages {
-		if pkg, perr := ParsePackage(p.Data); perr == nil {
-			live[pkg.Manifest.ID] = importFallback(pkg.Manifest.ID, err)
+		// A transfer format names the module (KTX); only a v1 package is parsed to find it.
+		id := p.id
+		if id == "" {
+			if pkg, perr := ParsePackage(p.Data); perr == nil {
+				id = pkg.Manifest.ID
+			}
+		}
+		if _, known := definitions[id]; known {
+			live[id] = importFallback(id, err)
 		}
 	}
 	return err

@@ -71,10 +71,23 @@ jobs:
           go vet -tags cuvenstageb ./chrometls/... ./wg/...
           go test -race -tags cuvenstageb ./chrometls/...
           go test -race -tags cuvenstageb -run 'HTTPS3|Https3|Persona|StageB' ./wg
+      # The fork is its own module, so `go test ./...` in core never reaches its tests (patch 19's conformance
+      # traces, the guard, the bypass and careful-resume tests). Run its Cuven-relevant packages here.
+      - name: The quic-go fork's own tests (patches 12, 15, 19, 20)
+        working-directory: core/third_party/quic-go
+        env:
+          GOFLAGS: -mod=mod
+        run: |
+          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/...
+          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
           go vet -tags trackercore ./modules
           go test -count=1 -tags trackercore -run Tracker ./modules
+      - name: Tracker Lab (build tag trackerlab, never linked into the app or the relay)
+        run: |
+          go vet -tags trackerlab ./internal/trackerlab/... ./cmd/cuven-tracker-lab
+          go test -count=1 -tags trackerlab ./internal/trackerlab/... ./cmd/cuven-tracker-lab
       - name: Adversary Lab (build tag advlab, never linked into the app or the relay)
         run: |
           go vet -tags advlab ./...
