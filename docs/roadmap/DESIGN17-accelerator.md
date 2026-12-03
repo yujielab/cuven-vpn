@@ -94,11 +94,21 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
 
 **E5. 自动 (decide, W5).** Per-connection choice of the controller from measured path conditions. It replaces §3 A4's per-flow split.
 - **File.** A fixed rule in `core/mobile/ccauto.go`. It is not a U8 action, so the `plan.json` and `throttle` formats are unchanged.
-- **Inputs.** The throttle controller's window assessments, through a read-only accessor (an agile hook in `wg/carriers_throttle.go`).
+- **Inputs.** The throttle controller's window assessments, through a read-only accessor (an agile hook in `wg/carriers_throttle.go`). Per closed window it gives:
+  - loss and lost counts per direction;
+  - SRTT;
+  - suspicion;
+  - whether a trial is running;
+  - whether a verdict is in force.
 - **State.** Kept per network, in memory only, keyed by the salted gateway digest.
 - **Lossy and long.** Two of the last three windows have loss ≥ 2 % (≥ 10 lost) in either direction and SRTT ≥ 80 ms. The rule then picks `L`, a constant set from E6's lab table: BBRv3 or 断路器, whichever wins the lossy-long cells.
 - **Clean.** After six consecutive clean windows, it picks NewReno.
-- **Policed.** While the throttle controller's suspicion is active, it picks NewReno. 断路器 is never used against a policer, and the throttle classifier's inputs stay honest.
+- **Policed.** "Policed" means a policer signal from the controller, not a bare loss suspicion. Any one of these counts:
+  - an A/B trial is running on this network;
+  - a TCP-better verdict is in force on this network;
+  - once promoted, the U3 classifier's policed class.
+
+  Under that signal the rule picks NewReno at once, exempt from the 10-minute limit, so the limit can never hold 断路器 or BBRv3 against a policer. A lossy, long path whose A/B found TCP no better gets `L`. (Loss ≥ 2 % with ≥ 10 lost is exactly R1/TR1's loss suspicion, so a bare suspicion would block `L` on every lossy, long path.)
 - **Upload.** The switch goes through patch 19 at a window boundary, at most one change per 10 minutes per network.
 - **Download.** The choice is asked for in the NEG bits at the next carrier connection the arbiter makes for its own reasons. 自动 never starts a reconnect, a migration or a carrier change (decision 14).
 - **Without the accessor,** 自动 behaves as NewReno.
@@ -122,7 +132,14 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
 - **Row.** Slot 15 `tunnel-cc`, 隧道拥塞控制, one picker in 实验性功能: 「NewReno（默认）」 · 「断路器（实验性）」 · 「BBRv3（实验性）」 · 「自动（实验性）」.
 - **Engine API.** `SetTunnelCC(mode)`, where mode is 0 NewReno, 1 断路器, 2 BBRv3, 3 自动.
 - **Stats.** The upload controller in effect, the granted download controller (or 「服务器未启用」), the number of 自动 switches, and `ccFallbacks`.
-- **wg option.** hs threads `QUICOptions.CC` through `wg/https3.go` and sets the NEG bits.
+- **wg interface** (agreed by wire, hs and decide):
+  - **Type.** wire's `wg/tunnel_cc.go` defines `type TunnelCC uint8` (`TunnelCCNewReno` 0, `TunnelCCBreaker` 1, `TunnelCCBBR3` 2, `TunnelCCAuto` 3).
+  - **Config.** It adds `wg.Config.TunnelCC` and `wg.Config.CCChooser func() TunnelCC`. CCChooser is used only for Auto; nil means NewReno.
+  - **NEG bits.** wire maps the value to the NEG bits (`tcc`, `bb3`).
+  - **Carrier connect.** At each carrier connect, hs resolves Auto through CCChooser into `QUICOptions.CC` and applies the upload controller after authorization.
+  - **Mid-connection.** hs adds `(*Tunnel).SetUplinkCC(TunnelCC) error` for 自动's switches mid-connection.
+  - **decide's part.** decide's `ccauto` supplies CCChooser and calls SetUplinkCC; `Engine.SetTunnelCC` maps to `Config.TunnelCC`.
+  - **Before bbr3 lands.** BBR3 falls back to NewReno, and a stat says so.
 - **Field A/B (A7d).** The picker is compared per connection day, keyed by HMAC(day) like 对比测试.
 - **ⓘ copy.** It says it applies only to HTTP/3 and is untested in the field.
 
@@ -159,7 +176,7 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
 | Id | Item | Learned from | Default | Tags | Track | Wave | ew |
 |---|---|---|---|---|---|---|---|
 | D17-A1 | 「TCP 加速」: split TCP at the relay exit (`cuven-accel`) | `split-tcp` | off; not offered in 高安全 or 智能 | NEG · relay MODE `--accelerate` · EXP | wire (+ decide, edge, app) | W5* | 5.5 |
-| D17-A2 | Connect-first: the split never answers before the origin does (A2a); Hysteria 2 mode fixed (A2b) | Proton's local SYN-ACK | A2a ships with A1; A2b ON after its oracle | — | wire (A2a), dns (A2b) | W5*, W4 | 2.5 |
+| D17-A2 | Connect-first: the split never answers before the origin does (A2a); Hysteria 2 mode fixed (A2b) | Proton's local SYN-ACK | A2a dropped with A1; A2b ships 实验性, off by default (owner decision 1) | — | wire (A2a), dns (A2b) | W5*, W4 | 2.5 |
 | D17-A3 | One controller per segment: per-connection controller selection (A3a); an in-house BBRv3 (A3b) | "BBR on each segment" | A3a ships with A1; BBRv3 EXP | EXP | hs, wire (A3a); agile (A3b) | W5, W6 | 4.5 |
 | D17-A4 | 自动: acceleration as a measured per-flow remedy | "detects conditions and reconfigures" (2025) | off | EXP | decide | W6 | 1 |
 | D17-A5 | TCP segments fitted to the carrier (MSS) | fixed-MTU handling (iOS 1280) | off; 标准 only | EXP | edge (+ hs, decide) | W4 | 1.25 |
@@ -666,14 +683,18 @@ Cuven's Hysteria 2 mode behaves this way today.
 - On failure, `request.Complete(true)` sends an RST before any handshake.
 - On success, create the endpoint and pump as today.
 - **What the device sees.** HY2's answer carries one status byte, success or failure (`hy2/wire.go`). So every failure becomes an RST, including origins that today time out or answer with ICMP unreachable. The README says so.
-- **The forwarder cap.** Pending requests hold a forwarder slot longer: a tunnel RTT plus the origin RTT. In-flight forwarder requests stay capped at 32 (`tunnel/tunnel.go:157`). A harness cell checks that page loads at 300 ms RTT do not reach the cap; if they do, the cap rises within the flow pools' memory, and dns claims `tunnel.go`.
+- **The forwarder cap.** Pending requests hold a forwarder slot longer: a tunnel RTT plus the origin RTT.
+  - The harness cell found that the old cap of 32 already lost SYNs on today's code: 50 hosts at once gave 1 s connects.
+  - The cap is therefore tcpFlowLimit (96) unconditionally, whether the switch is on or off.
+  - A pending connect holds ≤ 7 KiB; that is ≤ 0.65 MiB at the cap (dns b9217bb, reviewer R3).
+- **As shipped.** The A2b part is behind `tunnel.Options.DialFirst`, which is off by default: 实验性 row 「连接前先确认目标」 (`Engine.SetDialFirst`). With it off, forwardTCP keeps dev's order.
 
 **Negotiation and compatibility.** A2a has none of its own: it exists only inside A1. A2b is client-only, so Hysteria 2
 servers and old clients are unaffected.
 
 **Privacy.** The gate holds SYN headers in memory only and writes no per-flow line (no-log rule). A2b adds nothing.
 
-**高安全模式.** A2b applies in every mode: it makes connect() stricter, never weaker. A2a exists only with A1.
+**高安全模式.** When the user turns A2b on, it applies in every mode: it makes connect() stricter, never weaker. A2a is not built.
 
 **Budget.**
 
@@ -862,7 +883,11 @@ Cuven also fixes 1280. Comparing the two exposed a cost specific to Cuven:
   - `MSSLow4`, pinned in REGISTRY;
   - `MSSLow6`, pinned in REGISTRY.
 
-  Each is computed from quic-go's 1280-byte initial packet, the longest connection ID (20 B), the DATAGRAM and context prefix, the envelope (47 B), WireGuard (32 B) and the IP and TCP headers. That gives 1114 for IPv4 and 1094 for IPv6. There is no learned value, so the only thing a site could learn is one bit.
+  Each value comes from the budget of quic-go's 1280-byte packet: the longest connection ID (20 B), the DATAGRAM and context prefix, the envelope (47 B), WireGuard (32 B), WireGuard's padding of the inner packet to a multiple of 16 bytes, and the IP and TCP headers.
+  - The values are 1112 for IPv4 and 1092 for IPv6. The inner packet is then 1152 B, already a multiple of 16, and the envelope 1231 B fits the fork's 1239-byte DATAGRAM bound at 1280 (review R1). The first draft's 1114 and 1094 forgot the padding and would have overflowed.
+  - A test derives both values from the codec constants.
+  - The clamp covers paths of at least 1280 B. If quic-go falls back to 1200-byte packets, it cannot help.
+  - There is no learned value. Still, the clamped MSS is product-specific, so a site that sees the SYN can learn "a Cuven client with this switch on", which identifies the client and not only the path.
 - **Which direction uses which limit.**
   - A device SYN's MSS governs what the other end sends, so downloads: it uses the downstream limit.
   - An inbound SYN-ACK's MSS governs what the device sends, so uploads: it uses the upstream limit.

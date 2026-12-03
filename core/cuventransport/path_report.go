@@ -26,6 +26,9 @@ type PathReport struct {
 	CC          uint8 // congestion controller: 0 unknown, 1 Cubic, 2 Reno, 3 BBR
 }
 
+// maxCC is the largest controller code this version knows.
+const maxCC = 3
+
 // pathReportType is the TLV type of a PathReport; pathReportLen its value
 // length. The TLV is type (1 byte), length (1 byte), value.
 const (
@@ -42,8 +45,13 @@ const (
 	ReportWithin = 2 * time.Second
 )
 
-// AppendPathReport appends the report's TLV to b.
+// AppendPathReport appends the report's TLV to b. It clamps PacketsLost to
+// PacketsSent and an unknown controller to 0.
 func AppendPathReport(b []byte, r PathReport) []byte {
+	r.PacketsLost = min(r.PacketsLost, r.PacketsSent)
+	if r.CC > maxCC {
+		r.CC = 0
+	}
 	b = append(b, pathReportType, pathReportLen)
 	b = binary.BigEndian.AppendUint32(b, r.PacketsSent)
 	b = binary.BigEndian.AppendUint32(b, r.PacketsLost)
@@ -72,8 +80,11 @@ func ParsePathReport(b []byte) (PathReport, error) {
 		SRTT:        time.Duration(binary.BigEndian.Uint32(v[20:])) * time.Microsecond,
 		CC:          v[24],
 	}
-	if r.PacketsLost > r.PacketsSent || r.CC > 3 {
+	if r.PacketsLost > r.PacketsSent {
 		return PathReport{}, errPathReport
+	}
+	if r.CC > maxCC {
+		r.CC = 0 // a controller a newer relay knows: unknown here, not an error
 	}
 	return r, nil
 }
@@ -89,12 +100,17 @@ type PathReporter struct {
 }
 
 // Request records the client's request (carried by its own DataReport
-// envelope). A request while one is pending, or within ReportInterval of the
-// last report, is ignored.
+// envelope). A request while a fresh one is pending, or within
+// ReportInterval of the last report, is ignored; a pending request older than
+// ReportWithin has lapsed and is replaced.
 func (p *PathReporter) Request(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.requested.IsZero() || (!p.last.IsZero() && now.Sub(p.last) < ReportInterval) {
+	if !p.requested.IsZero() && now.Sub(p.requested) <= ReportWithin {
+		return // a fresh request is pending
+	}
+	if !p.last.IsZero() && now.Sub(p.last) < ReportInterval {
+		p.requested = time.Time{}
 		return
 	}
 	p.requested = now

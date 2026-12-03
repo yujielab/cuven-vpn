@@ -29,6 +29,16 @@ after it).
 Device-only check (not run): the day key is stored in `<team>.<bundle id>`, not in the shared group, and a second
 copy of the app under another bundle id neither sees nor deletes it.
 
+## H-APP-2 Module seq floor and 对比测试 storage (lead-owned text)
+
+- `README.md:110` (本机只保存…) and `PrivacyView.swift:48`, add: 「隧道扩展另在它自己的偏好设置里保存它用过的最新模块索引序号
+  （只是一个数字，用来拒绝旧的模块数据，保留到卸载应用）。」
+- `README.md:97` and `PrivacyView.swift:40`, replace the clause that the extension keeps nothing (「这一项被改动，扩展也只会使用
+  曾由所有者签名…的版本（可能是已撤销…的旧版本）」) with: 「扩展记住它用过的最新索引序号，比它旧的模块数据整体改用内置版本；
+  这一项被改动，扩展也只会使用曾由所有者签名、且不旧于该序号的版本，或者内置版本。」
+- H-APP-1's StorageManifest note: the 对比测试 area lists `Comparison.json` and its write file `Comparison.json.tmp`.
+- decide.md's N8a line "cleared by 删除配置和密钥" should read "kept until the app is uninstalled".
+
 ## Extension wiring still to come (D13-EXT, after W1's provider work merges)
 
 - DONE: `PacketTunnelProvider.begin` calls `MobileExperimentalSet` with `ExperimentalStart.coreArguments` (the arm

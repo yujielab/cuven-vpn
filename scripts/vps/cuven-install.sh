@@ -38,6 +38,7 @@ export PATH LC_ALL=C
     CTL_BIN=$ROOT/usr/local/sbin/cuvenctl
     CONF_DIR=$ROOT/etc/cuven
     SETTINGS=$CONF_DIR/cuven.conf
+    DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
@@ -151,10 +152,71 @@ valid_domain() {
     ((${#1} <= 253)) && [[ $1 =~ ^($label\.)+$label$ && ! ${1##*.} =~ ^[0-9]+$ ]]
 }
 
+# valid_decoy_url accepts an http or https origin URL without spaces, quotes
+# or shell characters, as cuven-wg-relay -decoy-url takes it.
+valid_decoy_url() {
+    ((${#1} <= 200)) && [[ $1 =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]
+}
+
+# valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
+# such as 2001:db8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+valid_hop_prefix() {
+    local group='[0-9a-f]{1,4}'
+    [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
+}
+
+# ipv6_expand prints an IPv6 address (no zone, no embedded IPv4) as 32 lowercase
+# hex digits, or fails.
+ipv6_expand() {
+    local address=${1,,} out=() head=() tail=() group i
+    valid_ipv6 "$address" && [[ $address != *.* ]] || return 1
+    if [[ $address == *::* ]]; then
+        [[ -z ${address%%::*} ]] || IFS=: read -r -a head <<<"${address%%::*}"
+        [[ -z ${address#*::} ]] || IFS=: read -r -a tail <<<"${address#*::}"
+        out=("${head[@]}")
+        for ((i = ${#head[@]} + ${#tail[@]}; i < 8; i++)); do out+=(0); done
+        out+=("${tail[@]}")
+    else
+        IFS=: read -r -a out <<<"$address"
+    fi
+    ((${#out[@]} == 8)) || return 1
+    for group in "${out[@]}"; do printf '%04x' "$((16#$group))"; done
+    printf '\n'
+}
+
+# ipv6_in_prefix64 reports whether an IPv6 address lies in a /64 prefix.
+ipv6_in_prefix64() {
+    local address prefix
+    address=$(ipv6_expand "$1") && prefix=$(ipv6_expand "${2%/64}") || return 1
+    [[ ${address:0:16} == "${prefix:0:16}" ]]
+}
+
+# host_ipv6_in_prefix prints the host's global IPv6 addresses inside a /64.
+host_ipv6_in_prefix() {
+    local line fields address
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        [[ ${#fields[@]} -ge 4 && ${fields[2]} == inet6 ]] || continue
+        address=${fields[3]%/*}
+        ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
+    done < <(ip -o -6 addr show scope global 2>/dev/null || true)
+}
+
+# valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
+# 4096 ports, without WireGuard's port.
+valid_port_range() {
+    [[ $1 =~ ^([1-9][0-9]{3,4})-([1-9][0-9]{3,4})$ ]] || return 1
+    local first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
+    ((first >= 1024 && first <= last && last <= 65535 && last - first < 4096)) &&
+        ((WG_PORT < first || WG_PORT > last))
+}
+
 # load_settings reads the settings that cuven-install.sh writes. It fails
 # when the file does not exist and exits on an invalid file.
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
+    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -165,9 +227,15 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
+        hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
+        hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
+        r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
+        quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
         case $key in
@@ -179,6 +247,15 @@ load_settings() {
         firewall) S_FIREWALL=$value ;;
         firewalld_masquerade) S_MASQUERADE=$value ;;
         quic_bbr) S_QUIC_BBR=$value ;;
+        decoy_dir) S_DECOY_DIR=$value ;;
+        decoy_url) S_DECOY_URL=$value ;;
+        hop_prefix) S_HOP_PREFIX=$value ;;
+        hop_ports) S_HOP_PORTS=$value ;;
+        r2_host) S_R2_HOST=$value ;;
+        pq_psk) S_PQ_PSK=$value ;;
+        no_server_persona) S_NO_PERSONA=$value ;;
+        quic_cc) S_QUIC_CC=$value ;;
+        tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -306,6 +383,42 @@ Options:
                     of NewReno (lower queueing delay under random loss, but
                     slower on clean paths and under rate limits)
   --no-quic-bbr     switch the relay back to NewReno (the default)
+  --quic-cc CC      experimental: the relay's HTTP/3 congestion control for
+                    sessions that ask for none: newreno (the default), bbr1
+                    (the same as --quic-bbr) or bbr3 (needs a relay build
+                    whose BBRv3 passed its gate)
+  --tunnel-cc-allow LIST
+                    experimental: the downlink controllers clients may ask
+                    for per session: none, breaker, bbr3 or breaker,bbr3
+                    (default: the relay's own, breaker,bbr3)
+  --decoy-dir PATH  serve this static website to anyone who is not a Cuven
+                    client (copied to /etc/cuven/decoy); a real-looking site
+                    makes probes of the relay see an ordinary web server
+  --decoy-url URL   instead reverse proxy those requests to this http or
+                    https origin, for example a web server on this host
+  --no-decoy        go back to the relay's built-in empty answer
+  --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
+                    server (such as 2001:db8:1:2::/64) that the relay accepts
+                    on as a whole; clients hop only if the relay offers it
+  --hop-ports A-B   experimental endpoint hopping: redirect this UDP port
+                    range (1024-65535, at most 4096 ports) to the relay port;
+                    open it in your provider's firewall by hand
+  --no-hop          remove the hop prefix and port range
+  --r2-host NAME    the hostname of your Cloudflare R2 bucket, for signed
+                    endpoint bulletins (实验性); the app keeps loading modules
+                    from GitHub until you switch it
+  --no-r2           forget the R2 hostname
+  --pq-psk          experimental, not available yet: let clients with
+                    后量子前向安全 rotate their WireGuard pre-shared key with
+                    ML-KEM-768; refused until it passes its formal model and
+                    fault-injection gates
+  --no-pq-psk       turn the rotation off and restore every peer's
+                    configured pre-shared key (the default)
+  --no-server-persona  escape hatch: the relay answers probes with Go's own
+                    server parameters instead of a mainstream server's
+                    (cuven-wg-relay -server-persona=false); only if a client
+                    misbehaves with the persona
+  --server-persona  back to the persona (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
   --cuvenctl PATH   install this cuvenctl script instead of downloading
@@ -323,7 +436,12 @@ EOF
 
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
-OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0
+OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+# PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
+# scripts/vps/test/pq-chaos.sh); until then --pq-psk is refused.
+PQ_PSK_GATE=0
+OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
     local option value
@@ -335,14 +453,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -356,13 +474,27 @@ parse_args() {
         --cuvenctl) OPT_CUVENCTL=$value ;;
         --devices) OPT_DEVICES=$value ;;
         --expires) OPT_EXPIRES=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --yes | -h | --help)
+        --decoy-dir) OPT_DECOY_DIR=$value ;;
+        --decoy-url) OPT_DECOY_URL=$value ;;
+        --hop-prefix) OPT_HOP_PREFIX=${value,,} ;;
+        --hop-ports) OPT_HOP_PORTS=$value ;;
+        --r2-host) OPT_R2_HOST=${value,,} ;;
+        --quic-cc) OPT_QUIC_CC=${value,,} ;;
+        --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --server-persona | --no-server-persona | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
             --single-device) OPT_SINGLE=1 ;;
             --quic-bbr) OPT_QUIC_BBR=1 ;;
             --no-quic-bbr) OPT_NO_QUIC_BBR=1 ;;
+            --no-decoy) OPT_NO_DECOY=1 ;;
+            --no-hop) OPT_NO_HOP=1 ;;
+            --no-r2) OPT_NO_R2=1 ;;
+            --pq-psk) OPT_PQ_PSK=1 ;;
+            --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
+            --server-persona) OPT_PERSONA=1 ;;
+            --no-server-persona) OPT_NO_PERSONA=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -379,6 +511,15 @@ parse_args() {
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
     fi
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
+    if [[ -n $OPT_QUIC_CC ]]; then
+        ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
+        [[ $OPT_QUIC_CC =~ ^(newreno|bbr1|bbr3)$ ]] || usage_error "--quic-cc must be newreno, bbr1 or bbr3"
+    fi
+    if [[ -n $OPT_TUNNEL_CC_ALLOW ]]; then
+        [[ $OPT_TUNNEL_CC_ALLOW != bbr3,breaker ]] || OPT_TUNNEL_CC_ALLOW=breaker,bbr3
+        [[ $OPT_TUNNEL_CC_ALLOW =~ ^(none|breaker|bbr3|breaker,bbr3)$ ]] ||
+            usage_error "--tunnel-cc-allow must be none, breaker, bbr3 or breaker,bbr3"
+    fi
     [[ -z $OPT_HOST ]] || valid_ip "$OPT_HOST" ||
         usage_error "--host must be a numeric IPv4 or IPv6 address without brackets"
     [[ -z $OPT_PORT ]] || valid_port "$OPT_PORT" || usage_error "--port must be a number from 1 to 65535"
@@ -396,6 +537,22 @@ parse_args() {
     [[ -z $OPT_VERSION ]] || valid_version "$OPT_VERSION" || usage_error "--version must look like v1.2.3"
     [[ -z $OPT_BINARY || -f $OPT_BINARY ]] || usage_error "--binary: $OPT_BINARY is not a file"
     [[ -z $OPT_CUVENCTL || -f $OPT_CUVENCTL ]] || usage_error "--cuvenctl: $OPT_CUVENCTL is not a file"
+    [[ -z $OPT_DECOY_DIR || -z $OPT_DECOY_URL ]] || usage_error "--decoy-dir and --decoy-url cannot be combined"
+    ((OPT_NO_DECOY == 0)) || [[ -z $OPT_DECOY_DIR$OPT_DECOY_URL ]] ||
+        usage_error "--no-decoy cannot be combined with --decoy-dir or --decoy-url"
+    [[ -z $OPT_DECOY_DIR || -d $OPT_DECOY_DIR ]] || usage_error "--decoy-dir: $OPT_DECOY_DIR is not a directory"
+    [[ -z $OPT_DECOY_URL ]] || valid_decoy_url "$OPT_DECOY_URL" ||
+        usage_error "--decoy-url must be an http or https URL such as http://127.0.0.1:8080"
+    ((OPT_NO_HOP == 0)) || [[ -z $OPT_HOP_PREFIX$OPT_HOP_PORTS ]] ||
+        usage_error "--no-hop cannot be combined with --hop-prefix or --hop-ports"
+    [[ -z $OPT_HOP_PREFIX ]] || valid_hop_prefix "$OPT_HOP_PREFIX" ||
+        usage_error "--hop-prefix must be an IPv6 /64 written as four groups, such as 2001:db8:1:2::/64"
+    [[ -z $OPT_HOP_PORTS ]] || valid_port_range "$OPT_HOP_PORTS" ||
+        usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
+    ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
+    ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
+    ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
+    [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
 
 usage_error() {
@@ -466,9 +623,54 @@ resolve_options() {
         NAME=${OPT_NAME:-home}
     fi
     VERSION=${OPT_VERSION:-$CUVEN_VERSION}
-    QUIC_BBR=$S_QUIC_BBR
-    ((OPT_QUIC_BBR == 0)) || QUIC_BBR=1
-    ((OPT_NO_QUIC_BBR == 0)) || QUIC_BBR=0
+    # quic_cc supersedes quic_bbr; settings written before it have only quic_bbr.
+    QUIC_CC=$S_QUIC_CC
+    if [[ -z $QUIC_CC ]]; then
+        QUIC_CC=newreno
+        ((S_QUIC_BBR == 0)) || QUIC_CC=bbr1
+    fi
+    ((OPT_QUIC_BBR == 0)) || QUIC_CC=bbr1
+    ((OPT_NO_QUIC_BBR == 0)) || QUIC_CC=newreno
+    [[ -z $OPT_QUIC_CC ]] || QUIC_CC=$OPT_QUIC_CC
+    QUIC_BBR=0
+    [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
+    TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
+    DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
+    if [[ -n $OPT_DECOY_DIR ]]; then
+        DECOY_DIR=1 DECOY_URL=''
+    elif [[ -n $OPT_DECOY_URL ]]; then
+        DECOY_DIR=0 DECOY_URL=$OPT_DECOY_URL
+    elif ((OPT_NO_DECOY)); then
+        DECOY_DIR=0 DECOY_URL=''
+    fi
+    HOP_PREFIX=${OPT_HOP_PREFIX:-$S_HOP_PREFIX} HOP_PORTS=${OPT_HOP_PORTS:-$S_HOP_PORTS}
+    ((OPT_NO_HOP == 0)) || HOP_PREFIX='' HOP_PORTS=''
+    if [[ -n $OPT_HOP_PREFIX ]]; then
+        # Hop addresses drop new TCP and other UDP, so the prefix must not hold
+        # an address this host uses for anything else.
+        local own
+        own=$(host_ipv6_in_prefix "$HOP_PREFIX" | grep -vxF -- "${OPT_HOST:-$S_HOST}" | head -n 1 || true)
+        [[ -z $own ]] || die "--hop-prefix $HOP_PREFIX holds this server's address $own; use a separate routed /64"
+    fi
+    if [[ -n $HOP_PORTS ]]; then
+        local first=${HOP_PORTS%-*} last=${HOP_PORTS#*-}
+        ((PORT < first || PORT > last)) || die "--hop-ports $HOP_PORTS contains the relay port $PORT"
+    fi
+    NO_PERSONA=$S_NO_PERSONA
+    ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
+    ((OPT_PERSONA == 0)) || NO_PERSONA=0
+    PQ_PSK=$S_PQ_PSK
+    if ((OPT_PQ_PSK)); then
+        ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
+        PQ_PSK=1
+    fi
+    ((OPT_NO_PQ_PSK == 0)) || PQ_PSK=0
+    if ((PQ_PSK && !PQ_PSK_GATE)); then
+        warn "post-quantum key rotation is turned off until it passes its gates; the configured pre-shared keys are restored"
+        PQ_PSK=0
+    fi
+    R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
+    ((OPT_NO_R2 == 0)) || R2_HOST=''
 
     if ((HAVE_PREVIOUS && CLIENTS_BEFORE + CODES_BEFORE > 0)); then
         if [[ $PORT != "$PREV_PORT" ]]; then
@@ -736,6 +938,9 @@ write_settings() {
         printf '# Cuven server settings, written by cuven-install.sh and read by cuvenctl.\n'
         printf 'host=%s\nport=%s\ndomain=%s\nipv6=%s\nversion=%s\nfirewall=%s\nfirewalld_masquerade=%s\nquic_bbr=%s\n' \
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
+        printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
+            "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1008,6 +1213,71 @@ setup_tls() {
     chmod 0644 "$TLS_CERT"
 }
 
+# relay_has_flag reports whether the installed relay binary knows -NAME. The
+# help text is captured first: grep -q closing the pipe early would make the
+# relay die of SIGPIPE, which pipefail reports as a failure.
+relay_has_flag() {
+    local help
+    help=$("$RELAY_BIN" -h 2>&1 || true)
+    grep -q -- "^  -$1\b" <<<"$help"
+}
+
+# setup_decoy copies --decoy-dir to $DECOY_DEST, readable by the relay, or
+# removes the copy when the relay no longer serves it.
+setup_decoy() {
+    if [[ -n $OPT_DECOY_DIR ]]; then
+        log "Copying the decoy site from $OPT_DECOY_DIR to /etc/cuven/decoy"
+        rm -rf -- "$DECOY_DEST.new"
+        cp -R -- "$OPT_DECOY_DIR" "$DECOY_DEST.new" || die "could not copy $OPT_DECOY_DIR"
+        find "$DECOY_DEST.new" -type l -delete
+        if ! find "$DECOY_DEST.new" -type d -exec chmod 0755 {} + ||
+            ! find "$DECOY_DEST.new" -type f -exec chmod 0644 {} +; then
+            die "could not set the decoy's permissions"
+        fi
+        chown -R root:root "$DECOY_DEST.new"
+        rm -rf -- "$DECOY_DEST"
+        mv -- "$DECOY_DEST.new" "$DECOY_DEST" || die "could not install the decoy site"
+        [[ -n $(find "$DECOY_DEST" -maxdepth 1 -name 'index.html' -print -quit) ]] ||
+            warn "the decoy site has no index.html; its front page will be a 404"
+    elif ((DECOY_DIR == 0)); then
+        rm -rf -- "$DECOY_DEST"
+    fi
+}
+
+# restore_psks puts every peer's configured pre-shared key back in the kernel
+# when post-quantum rotation goes off: rotated keys live only in the kernel,
+# and with the rotation route gone nothing else would ever replace them, so
+# devices that turned 后量子前向安全 off could not connect until a reboot.
+restore_psks() {
+    ((S_PQ_PSK == 1 && PQ_PSK == 0)) || return 0
+    systemctl is-active --quiet "$WG_UNIT" || return 0
+    log "Restoring the configured WireGuard pre-shared keys (post-quantum rotation is off)"
+    # An empty configuration would make syncconf remove every peer, so a failed
+    # strip goes straight to the restart.
+    local stripped
+    if stripped=$(wg-quick strip "$WG_IF") && [[ $stripped == *"[Peer]"* ]] &&
+        wg syncconf "$WG_IF" /proc/self/fd/3 3<<<"$stripped"; then
+        return 0
+    fi
+    warn "could not restore the pre-shared keys with wg syncconf; restarting $WG_UNIT"
+    systemctl restart "$WG_UNIT" || warn "could not restart $WG_UNIT"
+}
+
+# apply_hop applies the hop prefix and port range now; wg-quick applies them
+# after every start through cuvenctl firewall-up.
+apply_hop() {
+    [[ -n $HOP_PREFIX$HOP_PORTS$S_HOP_PREFIX$S_HOP_PORTS ]] || return 0
+    if systemctl is-active --quiet "$WG_UNIT"; then
+        "$CTL_BIN" firewall-up || warn "could not apply the hop prefix and port range; see cuvenctl firewall-up"
+    fi
+    if [[ -n $HOP_PREFIX ]]; then
+        warn "endpoint hopping on $HOP_PREFIX needs the whole /64 routed to this server; an on-link /64 without NDP proxying silently breaks it, and clients then disable those addresses"
+    fi
+    if [[ -n $HOP_PORTS ]]; then
+        warn "open UDP $HOP_PORTS in your provider's firewall or security group as well"
+    fi
+}
+
 write_unit() {
     local arguments="-https3 -listen :$PORT -upstream 127.0.0.1:$WG_PORT -tcp-decoy=true -key-file /etc/cuven/relay-keys"
     arguments+=" -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock"
@@ -1018,8 +1288,57 @@ write_unit() {
     else
         arguments+=" -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem"
     fi
-    # --quic-bbr (experimental): BBR instead of NewReno for the HTTP/3 sends.
-    ((QUIC_BBR == 0)) || arguments+=" -bbr"
+    # --quic-cc (experimental, D17-E4): the relay-wide HTTP/3 controller. A build
+    # without -quic-cc still has -bbr for bbr1.
+    if [[ $QUIC_CC != newreno ]]; then
+        if relay_has_flag quic-cc; then
+            arguments+=" -quic-cc $QUIC_CC"
+        elif [[ $QUIC_CC == bbr1 ]]; then
+            arguments+=" -bbr"
+        else
+            warn "this relay build has no -quic-cc; --quic-cc $QUIC_CC takes effect after an update (NewReno until then)"
+        fi
+    fi
+    # --tunnel-cc-allow (experimental, D17-E4): the downlink controllers sessions may ask for.
+    if [[ -n $TUNNEL_CC_ALLOW ]]; then
+        if relay_has_flag tunnel-cc-allow; then
+            arguments+=" -tunnel-cc-allow $TUNNEL_CC_ALLOW"
+        else
+            warn "this relay build has no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update"
+        fi
+    fi
+    # The decoy (R-06): a static site copied to $DECOY_DEST, or an origin.
+    if ((DECOY_DIR)); then
+        arguments+=" -decoy-dir /etc/cuven/decoy"
+    elif [[ -n $DECOY_URL ]]; then
+        arguments+=" -decoy-url $DECOY_URL"
+    fi
+    # The escape hatch from the relay's server persona (X5 P4b), when the build has it.
+    if ((NO_PERSONA)); then
+        if relay_has_flag server-persona; then
+            arguments+=" -server-persona=false"
+        else
+            warn "this relay build has no server persona; --no-server-persona changes nothing"
+        fi
+    fi
+    # Post-quantum pre-shared key rotation (D-25, experimental), through the enrollment helper.
+    if ((PQ_PSK)); then
+        if relay_has_flag pq-psk-rotation; then
+            arguments+=" -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock"
+        else
+            warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
+        fi
+    fi
+    # Endpoint hopping (R-07, experimental): the system part is cuvenctl
+    # firewall-up's; the relay offers it only when its build has the flags.
+    if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
+        if relay_has_flag hop-prefix && relay_has_flag hop-ports; then
+            [[ -z $HOP_PREFIX ]] || arguments+=" -hop-prefix $HOP_PREFIX"
+            [[ -z $HOP_PORTS ]] || arguments+=" -hop-ports $HOP_PORTS"
+        else
+            warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
+        fi
+    fi
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
 [Unit]
@@ -1041,6 +1360,7 @@ UMask=0077
 StateDirectory=cuven-relay
 StateDirectoryMode=0700
 LimitNOFILE=65536
+LimitCORE=0
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -1110,12 +1430,17 @@ User=root
 RuntimeMaxSec=20
 UMask=0077
 LimitNOFILE=64
+LimitCORE=0
 TasksMax=32
 MemoryMax=64M
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
 ProtectSystem=strict
 ReadWritePaths=-/etc/cuven -/etc/wireguard
+# The post-quantum key rotation's rate limit (tmpfs: kept between instances, gone at reboot).
+RuntimeDirectory=cuven-pq
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -1268,9 +1593,12 @@ main() {
     setup_time_sync
     setup_wireguard
     setup_tls
+    setup_decoy
     write_unit
     open_firewall
     write_settings
+    apply_hop
+    restore_psks
     start_relay
     add_first_code
 
@@ -1279,8 +1607,23 @@ main() {
     log ""
     log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
     log "Network tuning ($SYSCTL_FILE): $TUNING."
-    if ((QUIC_BBR)); then
-        log "QUIC congestion control: BBR (experimental; --no-quic-bbr returns to NewReno)."
+    if [[ $QUIC_CC != newreno ]]; then
+        log "QUIC congestion control: $QUIC_CC (experimental; --quic-cc newreno returns to NewReno)."
+    fi
+    [[ -z $TUNNEL_CC_ALLOW ]] || log "Per-session downlink controllers clients may ask for: $TUNNEL_CC_ALLOW (experimental)."
+    if ((DECOY_DIR)); then
+        log "Decoy: the static site in /etc/cuven/decoy."
+    elif [[ -n $DECOY_URL ]]; then
+        log "Decoy: requests that are not from Cuven clients go to $DECOY_URL."
+    fi
+    if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
+        log "Endpoint hopping (experimental): ${HOP_PREFIX:-no IPv6 prefix}, ${HOP_PORTS:-no port range}; --no-hop removes it."
+    fi
+    if ((PQ_PSK)); then
+        log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."
+    fi
+    if [[ -n $R2_HOST ]]; then
+        log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
 }

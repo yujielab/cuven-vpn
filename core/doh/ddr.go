@@ -167,7 +167,7 @@ func designation(r dnsmessage.SVCBResource, server netip.Addr) (Designation, boo
 			a, _ := netip.AddrFromSlice(v[:size])
 			a = a.Unmap()
 			// Only public unicast hints: a designation must not steer the client stack to a local address.
-			if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || slices.Contains(bootstrap, a) {
+			if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || specialHint(a) || slices.Contains(bootstrap, a) {
 				continue
 			}
 			bootstrap = append(bootstrap, a)
@@ -175,6 +175,23 @@ func designation(r dnsmessage.SVCBResource, server netip.Addr) (Designation, boo
 		}
 	}
 	return Designation{URL: url, Bootstrap: bootstrap, VerifyIP: server}, true
+}
+
+// notPublic are IPv4 ranges IsPrivate misses that no public resolver uses: shared address space (RFC 6598), the
+// benchmarking range that holds our own resolver and exemption pool (198.18.0.0/15) and the reserved 240.0.0.0/4.
+var notPublic = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+func specialHint(a netip.Addr) bool {
+	for _, p := range notPublic {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasALPN(v []byte, want string) bool {

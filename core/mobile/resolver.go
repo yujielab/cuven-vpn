@@ -54,6 +54,8 @@ type Resolver struct {
 	// discovered is the DoH client RFC 9462 discovery verified; discovering is set once discovery started.
 	discovered  atomic.Pointer[doh.Client]
 	discovering atomic.Bool
+	// discoverDone is closed when discovery has finished, upgraded or not (tests wait on it).
+	discoverDone chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -110,8 +112,12 @@ type spreadPreset struct {
 	Bootstrap []string `json:"bootstrap"`
 }
 
-// dohBudget is the answer bytes in flight across all of a resolver's DoH clients; with the device queue's and the
-// TCP terminator's 256 KiB each it keeps the resolver's peak near DESIGN13's 1 MiB line.
+// dohBudget is the answer bytes in flight across all of a resolver's DoH clients: a session holds at most half, and
+// 分散解析's presets together at most half, so the profile's provider always keeps half. With it the resolver's
+// steady memory is at most 0.53 MiB (1.00 MiB with three presets) and its bounded peak at most 1.62 MiB (2.10 MiB),
+// worst of several runs, the device queue and the TCP terminator at 0.25 MiB each included. The peak counts against
+// REGISTRY's 8.0 MiB peak line, not the 2.0 MiB DESIGN13 steady line: DESIGN13's parts summed at their bounds come to
+// about 2.6-3.1 MiB, above 2.0 (handoff/dns.md §5).
 const dohBudget = 512 << 10
 
 var (
@@ -157,7 +163,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		bootstrap = append(bootstrap, a)
 	}
 	mtu := uint32(max(cfg.MTU, 0))
-	r := &Resolver{cfg: cfg, stage: cfg.Stage, budget: doh.NewBudget(dohBudget)}
+	r := &Resolver{cfg: cfg, stage: cfg.Stage, budget: doh.NewBudget(dohBudget), discoverDone: make(chan struct{})}
 	var err error
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.stack, err = tunnel.NewClient(tunnel.ClientOptions{Local4: local4, Local6: local6, MTU: mtu, Output: r.output})
@@ -225,6 +231,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 				return fail()
 			}
 			rc.Spread = []resolver.Upstream{r.doh}
+			// The presets together hold at most half the budget, so the profile's provider keeps the other half
+			// however many of them stall.
+			presets := r.budget.Child(dohBudget / 2)
 			for _, p := range cfg.Spread {
 				var boot []netip.Addr
 				for _, s := range p.Bootstrap {
@@ -234,7 +243,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 					}
 					boot = append(boot, a)
 				}
-				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: r.budget})
+				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: presets})
 				if err != nil {
 					return fail()
 				}
@@ -554,7 +563,12 @@ func (r *Resolver) adopt(packet []byte) bool {
 // steerAdapter is C8's decision in the shape of shield.Steerer (FlowStarted, RefusePort, RefuseListed): the shield's
 // gate calls it through composerOf(e) once its seam lands; until then nothing calls it, and a nil one means today's
 // behaviour.
-type steerAdapter struct{ s *resolver.Steering }
+type steerAdapter struct {
+	s *resolver.Steering
+	// listed reports whether a name is on tracker-core's DoH/HTTPDNS lists. Nil until resolvers.txt/httpdns.txt land
+	// (then it is the shield's predicate): RefuseListed then refuses nothing.
+	listed func(name []byte) bool
+}
 
 // FlowStarted feeds the valve with a new device flow.
 func (a steerAdapter) FlowStarted() { a.s.FlowStarted(time.Now()) }
@@ -562,17 +576,28 @@ func (a steerAdapter) FlowStarted() { a.s.FlowStarted(time.Now()) }
 // RefusePort refuses a new flow to port 853 while armed.
 func (a steerAdapter) RefusePort(port uint16) bool { return a.s.RefusePort(port) }
 
-// RefuseListed refuses a new flow whose name the shield found on its DoH or HTTPDNS lists, while armed.
+// RefuseListed refuses a new flow whose name is on the DoH or HTTPDNS lists, while armed. With no list yet it refuses
+// nothing: the contract (shield/api.go) passes only listed names, but a caller passing any name must not reset it.
 func (a steerAdapter) RefuseListed(name []byte) bool {
-	return a.s.RefuseName(name, func([]byte) bool { return true })
+	if a.listed == nil {
+		return false
+	}
+	return a.s.RefuseName(name, a.listed)
 }
 
 // steerer returns the adapter, or nil when steering is off.
-func (r *Resolver) steerer() *steerAdapter {
+func (r *Resolver) steerer() steerer {
 	if r.steering == nil {
-		return nil
+		return nil // an untyped nil: stored in shield.Steerer it compares equal to nil (no typed-nil panic)
 	}
-	return &steerAdapter{r.steering}
+	return steerAdapter{s: r.steering}
+}
+
+// steerer is shield.Steerer's method set, until shield/api.go lands it; then this is that type.
+type steerer interface {
+	FlowStarted()
+	RefusePort(port uint16) bool
+	RefuseListed(name []byte) bool
 }
 
 // dohClient returns the DoH client in use: the configured one, or the one discovery verified.
@@ -587,6 +612,7 @@ func (r *Resolver) dohClient() *doh.Client {
 // only after one exchange over it succeeded with a certificate covering the plain server's address. The first that
 // passes becomes the upstream (core-doh); the plain server stays the fallback. Nothing changes when none passes.
 func (r *Resolver) discover() {
+	defer close(r.discoverDone)
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
 	defer cancel()
 	designations, err := doh.Discover(ctx, r.plain)

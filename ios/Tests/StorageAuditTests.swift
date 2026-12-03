@@ -108,6 +108,11 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertEqual(place("Library/Application Support/Comparison.json.tmp"), .declared(1))
         XCTAssertEqual(place("Library/Application Support/com.apple.foo/bar"), .system,
                        "a framework's folder under Application Support stays the system's")
+        XCTAssertEqual(place("Library/Application Support/Modules/com.apple.x.json"), .undeclared("模块文件夹"),
+                       "nothing hides in a folder the app owns")
+        XCTAssertEqual(place("Library/Application Support/Modules/com.apple.dir/package-1.json"), .undeclared("模块文件夹"))
+        XCTAssertEqual(place("Library/Application Support/com.apple.x.json"), .undeclared("应用支持文件夹"),
+                       "only a com.apple. folder, not a file")
         XCTAssertEqual(place("Library/Logs/run.log"), .undeclared("资料库"))
     }
 

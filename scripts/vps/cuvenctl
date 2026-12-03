@@ -28,6 +28,7 @@ export PATH LC_ALL=C
     CTL_BIN=$ROOT/usr/local/sbin/cuvenctl
     CONF_DIR=$ROOT/etc/cuven
     SETTINGS=$CONF_DIR/cuven.conf
+    DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
@@ -141,10 +142,71 @@ valid_domain() {
     ((${#1} <= 253)) && [[ $1 =~ ^($label\.)+$label$ && ! ${1##*.} =~ ^[0-9]+$ ]]
 }
 
+# valid_decoy_url accepts an http or https origin URL without spaces, quotes
+# or shell characters, as cuven-wg-relay -decoy-url takes it.
+valid_decoy_url() {
+    ((${#1} <= 200)) && [[ $1 =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]
+}
+
+# valid_hop_prefix accepts an IPv6 /64 written as its first four groups,
+# such as 2001:db8:1:2::/64 (DESIGN15 I8 AnyIP hopping).
+valid_hop_prefix() {
+    local group='[0-9a-f]{1,4}'
+    [[ $1 =~ ^$group:$group:$group:$group::/64$ ]]
+}
+
+# ipv6_expand prints an IPv6 address (no zone, no embedded IPv4) as 32 lowercase
+# hex digits, or fails.
+ipv6_expand() {
+    local address=${1,,} out=() head=() tail=() group i
+    valid_ipv6 "$address" && [[ $address != *.* ]] || return 1
+    if [[ $address == *::* ]]; then
+        [[ -z ${address%%::*} ]] || IFS=: read -r -a head <<<"${address%%::*}"
+        [[ -z ${address#*::} ]] || IFS=: read -r -a tail <<<"${address#*::}"
+        out=("${head[@]}")
+        for ((i = ${#head[@]} + ${#tail[@]}; i < 8; i++)); do out+=(0); done
+        out+=("${tail[@]}")
+    else
+        IFS=: read -r -a out <<<"$address"
+    fi
+    ((${#out[@]} == 8)) || return 1
+    for group in "${out[@]}"; do printf '%04x' "$((16#$group))"; done
+    printf '\n'
+}
+
+# ipv6_in_prefix64 reports whether an IPv6 address lies in a /64 prefix.
+ipv6_in_prefix64() {
+    local address prefix
+    address=$(ipv6_expand "$1") && prefix=$(ipv6_expand "${2%/64}") || return 1
+    [[ ${address:0:16} == "${prefix:0:16}" ]]
+}
+
+# host_ipv6_in_prefix prints the host's global IPv6 addresses inside a /64.
+host_ipv6_in_prefix() {
+    local line fields address
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        [[ ${#fields[@]} -ge 4 && ${fields[2]} == inet6 ]] || continue
+        address=${fields[3]%/*}
+        ! ipv6_in_prefix64 "$address" "$1" || printf '%s\n' "$address"
+    done < <(ip -o -6 addr show scope global 2>/dev/null || true)
+}
+
+# valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
+# 4096 ports, without WireGuard's port.
+valid_port_range() {
+    [[ $1 =~ ^([1-9][0-9]{3,4})-([1-9][0-9]{3,4})$ ]] || return 1
+    local first=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
+    ((first >= 1024 && first <= last && last <= 65535 && last - first < 4096)) &&
+        ((WG_PORT < first || WG_PORT > last))
+}
+
 # load_settings reads the settings that cuven-install.sh writes. It fails
 # when the file does not exist and exits on an invalid file.
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
+    S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -155,9 +217,15 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
+        hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
+        hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
+        r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
+        quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
         case $key in
@@ -169,6 +237,15 @@ load_settings() {
         firewall) S_FIREWALL=$value ;;
         firewalld_masquerade) S_MASQUERADE=$value ;;
         quic_bbr) S_QUIC_BBR=$value ;;
+        decoy_dir) S_DECOY_DIR=$value ;;
+        decoy_url) S_DECOY_URL=$value ;;
+        hop_prefix) S_HOP_PREFIX=$value ;;
+        hop_ports) S_HOP_PORTS=$value ;;
+        r2_host) S_R2_HOST=$value ;;
+        pq_psk) S_PQ_PSK=$value ;;
+        no_server_persona) S_NO_PERSONA=$value ;;
+        quic_cc) S_QUIC_CC=$value ;;
+        tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -300,6 +377,10 @@ Single-device clients:
 
   list              list the codes, the clients and the devices
   status            show the services, the server settings and the counts
+  perf [SECONDS]    sample for SECONDS (5 to 300, default 30) the CPU of the
+                    relay, the enrollment helper and softirq, and the traffic
+                    of the default interface; run it during a 测速 relay test.
+                    It prints numbers only and stores nothing (D17-A6a).
   uninstall [--yes] remove Cuven Solomon, its keys and its configuration
   help              show this help
 
@@ -899,6 +980,61 @@ cmd_status() {
     fi
 }
 
+# perf_cgroup_usec prints the CPU microseconds of a systemd unit or slice from
+# its cgroup (v2), or nothing when it has none now.
+perf_cgroup_usec() {
+    local cg file
+    cg=$(systemctl show -p ControlGroup --value "$1" 2>/dev/null || true)
+    [[ -n $cg ]] || return 0
+    file=$ROOT/sys/fs/cgroup$cg/cpu.stat
+    [[ -r $file ]] || return 0
+    awk '$1 == "usage_usec" { print $2; exit }' "$file"
+}
+
+# perf_sample prints one sample: the relay's and the helpers' CPU
+# microseconds (empty when unknown), the softirq ticks of all CPUs, and the
+# default interface's received and sent bytes.
+perf_sample() {
+    local iface=$1 relay helper softirq rx tx
+    relay=$(perf_cgroup_usec "$RELAY_UNIT")
+    helper=$(perf_cgroup_usec 'system-cuven\x2denroll.slice')
+    softirq=$(awk '$1 == "cpu" { print $8; exit }' "$ROOT/proc/stat")
+    read -r rx tx < <(awk -v i="$iface:" '$1 == i { print $2, $10; exit }' "$ROOT/proc/net/dev")
+    printf '%s %s %s %s %s\n' "${relay:--}" "${helper:--}" "${softirq:-0}" "${rx:-0}" "${tx:-0}"
+}
+
+cmd_perf() {
+    (($# <= 1)) || usage_error "perf takes at most one argument"
+    local seconds=${1:-30}
+    if [[ ! $seconds =~ ^[0-9]+$ ]] || ((seconds < 5 || seconds > 300)); then
+        usage_error "perf takes 5 to 300 seconds"
+    fi
+    require_installed
+    local iface hz r0 h0 s0 x0 t0 r1 h1 s1 x1 t1
+    iface=$(ip -o route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+    [[ -n $iface ]] || die "no default route"
+    hz=$(getconf CLK_TCK 2>/dev/null || printf '100')
+    read -r r0 h0 s0 x0 t0 <<<"$(perf_sample "$iface")"
+    log "Sampling for $seconds s; run the 测速 relay test now. Nothing is stored."
+    sleep "$seconds"
+    read -r r1 h1 s1 x1 t1 <<<"$(perf_sample "$iface")"
+    # Percentages are of one core; Mbit/s count the interface's IP traffic.
+    awk -v s="$seconds" -v hz="$hz" -v iface="$iface" -v r0="$r0" -v r1="$r1" -v h0="$h0" -v h1="$h1" \
+        -v s0="$s0" -v s1="$s1" -v x0="$x0" -v x1="$x1" -v t0="$t0" -v t1="$t1" 'BEGIN {
+        rx = (x1 - x0) * 8 / s / 1e6; tx = (t1 - t0) * 8 / s / 1e6
+        printf "seconds %d\n", s
+        printf "%s_rx_mbit %.1f\n%s_tx_mbit %.1f\n", iface, rx, iface, tx
+        if (r0 != "-" && r1 != "-") {
+            relay = (r1 - r0) / 1e4 / s
+            printf "relay_cpu_pct %.1f\n", relay
+            if (rx + tx > 0) printf "relay_cpu_pct_per_100mbit %.2f\n", relay * 100 / (rx > tx ? rx : tx)
+        } else print "relay_cpu_pct unknown"
+        if (h0 != "-" && h1 != "-") printf "helper_cpu_pct %.1f\n", (h1 - h0) / 1e4 / s
+        else print "helper_cpu_pct 0.0"
+        printf "softirq_cpu_pct %.1f\n", (s1 - s0) * 100 / hz / s
+    }'
+}
+
 firewall_remove_chain() {
     local command=$1 table=$2 parent=$3 chain=$4
     while "$command" -w -t "$table" -D "$parent" -j "$chain" 2>/dev/null; do :; done
@@ -939,6 +1075,84 @@ firewall_family() {
     "$command" -w -t nat -I POSTROUTING -j CUVEN-POSTROUTING
 }
 
+# firewall_hop sets up or removes DESIGN15 I8's endpoint hopping (installer
+# --hop-prefix, --hop-ports; experimental): the routed IPv6 /64 delivered to
+# this host as a whole (AnyIP), and the UDP port range redirected to the
+# relay port. Only new packets arriving from outside (not on wg-cuven) for a
+# local address are touched, so forwarded client traffic and replies of
+# established flows pass as before. Scanners see only the relay port on the
+# QR address: on hop addresses and ports, new QUIC long-header packets (new
+# connections), and on hop addresses new TCP, ICMPv6 echo and other UDP, are
+# dropped; hops are migrations of an existing connection and use short
+# headers only. Every step is best effort: a missing table or match module
+# warns and leaves the rest of the firewall as it is.
+firewall_hop() {
+    local action=$1 ports=$2 prefix=$3 command
+    for command in iptables ip6tables; do
+        [[ $command == iptables ]] || ip6tables -w -S INPUT >/dev/null 2>&1 || continue
+        firewall_remove_chain "$command" mangle PREROUTING CUVEN-HOP-NEW
+        firewall_remove_chain "$command" nat PREROUTING CUVEN-HOP
+        # Chains of earlier versions.
+        firewall_remove_chain "$command" raw PREROUTING CUVEN-HOP-RAW
+    done
+    # The prefix routed last time, which the settings may no longer name.
+    local applied=$RUN_DIR/cuven-hop-prefix previous=''
+    [[ ! -f $applied ]] || previous=$(<"$applied")
+    for previous in $previous $S_HOP_PREFIX; do
+        valid_hop_prefix "$previous" || continue
+        ip -6 route del local "$previous" dev lo >/dev/null 2>&1 || true
+    done
+    rm -f -- "$applied"
+    [[ $action == up ]] || return 0
+    local port=${S_PORT:-443} new=(-m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i "$WG_IF")
+    if [[ -n $ports ]]; then
+        local range=${ports/-/:}
+        {
+            iptables -w -t nat -N CUVEN-HOP &&
+                iptables -w -t nat -A CUVEN-HOP -p udp --dport "$range" -m addrtype --dst-type LOCAL ! -i "$WG_IF" \
+                    -j REDIRECT --to-ports "$port" &&
+                iptables -w -t nat -I PREROUTING -j CUVEN-HOP
+        } || warn "could not redirect the hop ports $ports to $port"
+        {
+            iptables -w -t mangle -N CUVEN-HOP-NEW &&
+                iptables -w -t mangle -I PREROUTING -j CUVEN-HOP-NEW &&
+                # The first byte of the UDP payload has its top bit set in a QUIC long header.
+                iptables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$range" "${new[@]}" \
+                    -m u32 --u32 "0>>22&0x3C@8>>24&0x80=0x80" -j DROP
+        } || warn "could not drop new QUIC connections on the hop ports (xt_u32 or the mangle table missing?)"
+    fi
+    if [[ -n $prefix ]]; then
+        if ip -6 route replace local "$prefix" dev lo; then
+            printf '%s\n' "$prefix" >"$applied" || true
+        else
+            warn "could not route $prefix to this host"
+        fi
+        {
+            ip6tables -w -t mangle -N CUVEN-HOP-NEW &&
+                ip6tables -w -t mangle -A CUVEN-HOP-NEW ! -d "$prefix" -j RETURN &&
+                ip6tables -w -t mangle -I PREROUTING -j CUVEN-HOP-NEW
+        } || {
+            warn "could not set up the scanner filter of the hop prefix"
+            return 0
+        }
+        # The QR address and the host's own addresses in the prefix keep answering as before.
+        local own
+        for own in $( [[ $S_HOST != *:* ]] || printf '%s\n' "$S_HOST"; host_ipv6_in_prefix "$prefix"); do
+            ip6tables -w -t mangle -A CUVEN-HOP-NEW -d "$own" -j RETURN || warn "could not exempt $own"
+        done
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" "${new[@]}" -m u32 --u32 "48>>24&0x80=0x80" -j DROP ||
+            warn "could not drop new QUIC connections on the hop prefix (xt_u32 missing?)"
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport "$port" -j RETURN || true
+        # Probes conntrack calls INVALID (FIN, NULL and XMAS scans) are dropped too, so no hop address answers
+        # them with a reset.
+        local states=NEW,INVALID
+        local probe=(-m conntrack --ctstate "$states" -m addrtype --dst-type LOCAL ! -i "$WG_IF")
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request "${probe[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp "${probe[@]}" -j DROP || true
+        ip6tables -w -t mangle -A CUVEN-HOP-NEW -p udp "${probe[@]}" -j DROP || true
+    fi
+}
+
 cmd_firewall() {
     local action=$1
     require_root "firewall-$action"
@@ -953,6 +1167,8 @@ cmd_firewall() {
     elif ((S_IPV6)) && [[ $action == up ]]; then
         die "ip6tables does not work, so the IPv6 tunnel cannot be set up"
     fi
+    # After the tunnel's own rules, and best effort: hopping never stops them.
+    firewall_hop "$action" "$S_HOP_PORTS" "$S_HOP_PREFIX"
 }
 
 cmd_uninstall() {
@@ -1016,7 +1232,7 @@ cmd_uninstall() {
             remove_secret_file "$file"
         done < <(find "$STATE_DIR" -type f -print0)
     fi
-    rm -rf -- "$CONF_DIR" "$STATE_DIR"
+    rm -rf -- "$DECOY_DEST" "$CONF_DIR" "$STATE_DIR"
     rm -f -- "$SYSCTL_FILE" "$MODULES_FILE"
     if getent passwd "$RELAY_USER" >/dev/null; then
         userdel "$RELAY_USER" >/dev/null 2>&1 || warn "could not delete the user $RELAY_USER"
@@ -1042,6 +1258,7 @@ main() {
     remove) cmd_remove "$@" ;;
     list) cmd_list "$@" ;;
     status) cmd_status "$@" ;;
+    perf) cmd_perf "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     firewall-up | firewall-down)
         (($# == 0)) || usage_error "$command takes no arguments"

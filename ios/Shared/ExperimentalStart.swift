@@ -36,6 +36,21 @@ enum ExperimentalStart {
          conditions(profile).joined(separator: ","))
     }
 
+    /// The arguments of the app process's `ExperimentalSet`: none without a configuration,
+    /// otherwise the same as the extension's for `arm`.
+    static func appArguments(_ profile: VPNProfile?, arm: String) -> (saved: String, arm: String, conditions: String) {
+        guard let profile else { return ("", "", "") }
+        return coreArguments(profile: profile, option: arm)
+    }
+
+    /// 对比测试's arm in the start options: only on a start the app made itself (its origin key),
+    /// never on an on-demand start or one from iOS Settings.
+    static func armOption(_ options: [String: Any]?) -> String? {
+        guard let options, options[TunnelConfiguration.startOriginKey] as? String == TunnelConfiguration.appStartOrigin
+        else { return nil }
+        return options[TunnelConfiguration.experimentsKey] as? String
+    }
+
     /// The condition keys of core/mobile/experimental.go that a configuration meets: "cuven"
     /// (Cuven Solomon), "smart" (智能模式), the carrier ("https3" or "rawudp"), and "high"
     /// (高安全模式, where the core accepts no 对比测试 arm). `https3` is the server code's HTTPS/3
