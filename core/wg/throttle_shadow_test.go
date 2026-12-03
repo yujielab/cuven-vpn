@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/pathclass"
 )
 
@@ -131,7 +132,7 @@ func TestThrottleShadowRemediesHold(t *testing.T) {
 	d := newFailoverDialers(t)
 	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
 	m := failoverManager(t, d, throttleHealth())
-	runSupervisor(t, m)
+	installFirst(t, m)
 	open := func() {
 		m.shadow.mu.Lock()
 		m.shadow.candidateAt, m.shadow.ruleAt = 2, 3
@@ -182,7 +183,7 @@ func TestThrottleShadowDropOnTCPWithoutAB(t *testing.T) {
 			d := newFailoverDialers(t)
 			d.set(CarrierTCP, failoverBehavior{fail: !reachable})
 			m := failoverManager(t, d, throttleHealth())
-			runSupervisor(t, m)
+			installFirst(t, m)
 			var s supervisor
 			holdMarks(m)
 			m.applyRemedy(t.Context(), &s, m.current.Load(), m.currentHint(), k, time.Now())
@@ -199,7 +200,7 @@ func TestThrottleShadowDropWithoutOutcome(t *testing.T) {
 	for _, replaced := range []bool{false, true} {
 		d := newFailoverDialers(t)
 		m := failoverManager(t, d, throttleHealth())
-		runSupervisor(t, m)
+		installFirst(t, m)
 		var s supervisor
 		tcp := m.switchToTCP(t.Context(), &s, m.currentHint(), remedyTrialTCP)
 		if tcp == nil {
@@ -374,4 +375,15 @@ func TestThrottleShadowSecondHoldKeepsFirst(t *testing.T) {
 	if got := sh.snapshot(); got.CandidateEarlier != 0 || got.CandidateMissed != 0 || got.Agree != 1 {
 		t.Fatalf("shadow %+v", got)
 	}
+}
+
+// installFirst connects and installs the first carrier without a supervisor: the test drives the controller itself,
+// so nothing else installs a carrier or drops the shadow's episode meanwhile.
+func installFirst(t *testing.T, m *carrierManager) {
+	t.Helper()
+	ac, err := m.connectAny(t.Context(), netpath.Hint{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.install(ac, swapFirst)
 }

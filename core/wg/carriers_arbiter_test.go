@@ -1,6 +1,7 @@
 package wg
 
 import (
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"slices"
 	"testing"
 	"time"
@@ -178,5 +179,44 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 	var none Tunnel
 	if got := none.ThrottleView(); len(got.Windows) != 0 || got.Suspicion || got.Trial || got.TCPBetter {
 		t.Fatalf("empty tunnel view %+v", got)
+	}
+}
+
+// TestNetworkSwitchOnSameInterface: another network on the same interface (Hint.Network changes, Name and Index do
+// not) keeps the carrier and its socket, but resets the throttle windows, which measured the old network.
+func TestNetworkSwitchOnSameInterface(t *testing.T) {
+	d := newFailoverDialers(t)
+	d.set(CarrierHTTPS3, failoverBehavior{migratable: true})
+	m := failoverManager(t, d, throttleHealth())
+	runSupervisor(t, m)
+	a := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi, Flags: netpath.FlagIPv4, Network: "a"}
+	if !m.networkChanged(a) {
+		t.Fatal("NetworkChanged refused a")
+	}
+	quic := clean(10_000)
+	quic.received, quic.missing = 99, 1
+	drivePath(t, m, byKind(quic, clean(10_000)))
+	waitFor(t, 15*time.Second, "windows on network a", func() bool {
+		v := m.throttleView.Load()
+		return v != nil && len(v.Windows) >= 2
+	})
+	carrier, dials := m.current.Load(), d.count(CarrierHTTPS3)
+	migrations := len(quicCarriers(d)[len(quicCarriers(d))-1].migrations())
+	b := a
+	b.Network = "b"
+	m.caches.memory.setImpaired(b.Key(), true)
+	if !m.networkChanged(b) {
+		t.Fatal("NetworkChanged refused b")
+	}
+	waitFor(t, 5*time.Second, "windows reset on network b", func() bool {
+		v := m.throttleView.Load()
+		return v != nil && len(v.Windows) < 2
+	})
+	if m.current.Load() != carrier || d.count(CarrierHTTPS3) != dials ||
+		len(quicCarriers(d)[len(quicCarriers(d))-1].migrations()) != migrations {
+		t.Fatal("a network switch on the same interface moved the carrier")
+	}
+	if m.caches.memory.impaired(b.Key()) {
+		t.Fatal("the new network kept its impaired mark")
 	}
 }

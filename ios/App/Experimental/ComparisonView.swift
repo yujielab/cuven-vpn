@@ -63,7 +63,7 @@ struct ComparisonView: View {
 
     private var saved: ExperimentalCatalog.Configuration? {
         vpn.configuredProfile.map {
-            ExperimentalCatalog.Configuration(profile: $0)
+            ExperimentalCatalog.Configuration(profile: $0, fallback: vpn.configuredAutomaticFallback)
         }
     }
 

@@ -154,10 +154,12 @@ type carrierManager struct {
 	raceCancel atomic.Pointer[context.CancelFunc]
 	stallCh    chan struct{}
 	netCh      chan struct{}
-	checkCh    chan struct{}
-	throttle   chan struct{}
-	sendSeen   atomic.Bool
-	watchdog   *netpath.Watchdog
+	// switchCh: another network on the same interface (Hint.Network changed without an interface change).
+	switchCh chan struct{}
+	checkCh  chan struct{}
+	throttle chan struct{}
+	sendSeen atomic.Bool
+	watchdog *netpath.Watchdog
 	// peerKeepalive is Peer.SendKeepalive once the peer is configured.
 	peerKeepalive atomic.Pointer[func()]
 	fail          func(error)
@@ -184,6 +186,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
 		netCh:        make(chan struct{}, 1),
+		switchCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
@@ -689,7 +692,14 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 		return false
 	}
 	if known && old.SameInterface(h) {
-		// Only cost or family flags changed.
+		if old.Network != h.Network {
+			// Another network on the same interface (such as a Wi-Fi switch that keeps en0): the carrier stays,
+			// but what was measured belongs to the old network (networkSwitched). As on an interface change, the
+			// new network starts unimpaired.
+			m.caches.memory.setImpaired(h.Key(), false)
+			post(m.switchCh)
+		}
+		// Otherwise only cost or family flags changed.
 		return true
 	}
 	if old.Key() != h.Key() {

@@ -89,6 +89,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleStall(ctx, s)
 		case <-m.netCh:
 			m.handleNetwork(ctx, s)
+		case <-m.switchCh:
+			m.networkSwitched(s)
 		case <-m.throttle:
 			m.armWindow(s)
 		case <-timerC(s.throttle.windowTimer):

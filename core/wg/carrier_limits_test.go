@@ -45,3 +45,25 @@ func TestCarrierLimits(t *testing.T) {
 		t.Fatalf("a tunnel without a manager: %+v", got)
 	}
 }
+
+// A closed window carries the network of the path it was armed on, even when the hint changed before it closed
+// (DESIGN17 E5: 自动 keys each window by it).
+func TestThrottleViewStampsArmNetwork(t *testing.T) {
+	d := newFailoverDialers(t)
+	m := failoverManager(t, d, throttleHealth())
+	installFirst(t, m)
+	var s supervisor
+	m.hint.Store(&netpath.Hint{Network: "n1"})
+	tun := &Tunnel{mgr: m}
+	for _, change := range []bool{false, true} {
+		m.hint.Store(&netpath.Hint{Network: "n1"})
+		m.armWindow(&s)
+		if change {
+			m.hint.Store(&netpath.Hint{Network: "n2"})
+		}
+		m.closeWindow(t.Context(), &s)
+		if got := tun.ThrottleView().Recent; len(got) == 0 || got[0].Network != "n1" {
+			t.Fatalf("hint changed mid-window %v: recent %+v", change, got)
+		}
+	}
+}

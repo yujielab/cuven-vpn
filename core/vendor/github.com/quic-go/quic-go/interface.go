@@ -415,6 +415,10 @@ type ConnectionState struct {
 	RequireStreamCreditRelease bool
 	// Used0RTT says if 0-RTT resumption was used.
 	Used0RTT bool
+	// Cuven: patch 21. Offered0RTT says this client has 0-RTT keys, so data sent before the
+	// handshake completes goes out as 0-RTT (accepted only if Used0RTT becomes true). It turns
+	// false when the server rejects 0-RTT. Always false on a server.
+	Offered0RTT bool
 	// Version is the QUIC version of the QUIC connection.
 	Version Version
 	// GSO says if generic segmentation offload is used.

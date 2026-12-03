@@ -64,6 +64,8 @@ enum StorageManifest {
                     detail: "钥匙串中的密钥没能删完时记下，下次打开应用再删", holds: .setting),
         DefaultsKey(name: "ExemptionSettings", site: .both, title: "例外网络",
                     detail: "开关和你添加的例外域名", holds: .sites),
+        DefaultsKey(name: "TrackerSettings", site: .app, title: "追踪器放行",
+                    detail: "你放行的追踪服务在追踪器列表中的编号和名称", holds: .setting),
         DefaultsKey(name: "NotificationPreferences", site: .both, title: "通知偏好",
                     detail: "哪些状态通知开启", holds: .setting),
         DefaultsKey(name: "StatusNoticeLog", site: .tunnel, title: "通知限频记录",

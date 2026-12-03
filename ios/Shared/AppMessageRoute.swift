@@ -17,6 +17,8 @@ enum AppMessageRoute: Equatable {
     case stats
     /// `cuven.active-transport`.
     case activeTransport
+    /// `cuven.privacy.v1 ` + the control JSON (`PrivacyReply`).
+    case privacy(String)
     /// Anything else, including a known prefix with an unreadable body.
     case unknown
 
@@ -29,6 +31,7 @@ enum AppMessageRoute: Equatable {
         if let message = NotificationMessage.decode(data) { return .notification(message) }
         if data == TunnelStatsSnapshot.messageData { return .stats }
         if data == Data(activeTransportName.utf8) { return .activeTransport }
+        if let control = PrivacyReply.controlJSON(data) { return .privacy(control) }
         return .unknown
     }
 }

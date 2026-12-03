@@ -102,6 +102,9 @@ struct MonitorSection: View {
             VStack(alignment: .leading, spacing: Layout.sectionGap(horizontalSizeClass)) {
                 MonitorCompositionSection()
                 MonitorLiveProtectionSection(fallback: configuredProtection)
+                if CoreFeatures.trackerShield {
+                    MonitorPrivacySection()
+                }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }

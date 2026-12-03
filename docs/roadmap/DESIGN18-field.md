@@ -15,6 +15,14 @@ Owner decisions (2026-12-03):
 4. **Reading 碾压:** win every axis we can win, on measured figures, and take the best trade-off, stated honestly,
    where two axes conflict.
 
+
+**Started early (owner, 2026-12-03 18:55 SGT): W7 begins now with the idle sessions, in parallel with the integration.**
+- shape builds `core/internal/fieldlab` (the runner, the pinned versions and the scorecard).
+- dns builds the speed and connect cells.
+- tlab writes the competitor configurations and the privacy and fail-closed rows.
+- wire reviews the conventions when it is free. hs, edge and decide add the fingerprint, probe and classifier cells later.
+- Results come back to the lead cell by cell. Nothing is claimed in the README before §0's rule is met.
+
 ## 0. The ask and how we answer it
 
 The owner, 2026-12-03: 「我要让Solomon协议全方位碾压市面上的所有竞品和协议。」 The owner wants Solomon to beat every competing
