@@ -1,0 +1,122 @@
+package wg
+
+import (
+	"context"
+	"sync/atomic"
+	"time"
+)
+
+// Local idle (DESIGN19 COST-5a): after innerIdleAfter without an inner packet — WireGuard transport data with
+// content, sent or received — or while the system sleeps (Tunnel.Sleep), the tunnel suspends the work that sends
+// nothing: the throttle controller stops arming windows, and samplers that wait on WaitInner stop ticking. Nothing
+// changes on the wire: keepalives and cover go on as configured, and IdlePacketsSent counts them. Memory only.
+
+// innerIdleAfter is how long without an inner packet the tunnel counts as idle.
+var innerIdleAfter = 30 * time.Second // A variable for tests.
+
+// idleState is the manager's view of inner activity.
+type idleState struct {
+	lastInner atomic.Int64 // Unix nanoseconds of the latest inner packet (the tunnel's start before one).
+	asleep    atomic.Bool  // Tunnel.Sleep until Wake or an inner packet.
+	sent      atomic.Int64 // Outer envelopes sent while idle (IdlePacketsSent).
+	wake      atomic.Pointer[chan struct{}]
+}
+
+func (s *idleState) init(now time.Time) {
+	s.lastInner.Store(now.UnixNano())
+	ch := make(chan struct{})
+	s.wake.Store(&ch)
+}
+
+// idle reports whether the tunnel counts as idle at now.
+func (s *idleState) idle(now time.Time) bool {
+	return s.asleep.Load() || now.UnixNano()-s.lastInner.Load() >= int64(innerIdleAfter)
+}
+
+// noteInner records an inner packet at now and wakes the waiters when it ends an idle period.
+func (s *idleState) noteInner(now time.Time) {
+	was := s.idle(now)
+	s.lastInner.Store(now.UnixNano())
+	s.asleep.Store(false)
+	if was {
+		s.signal()
+	}
+}
+
+// signal wakes every WaitInner: the current channel closes and a fresh one replaces it.
+func (s *idleState) signal() {
+	ch := make(chan struct{})
+	if old := s.wake.Swap(&ch); old != nil {
+		close(*old)
+	}
+}
+
+// noteSend records an outer envelope sent at now, carrying payload of kind Data or not, and reports whether the
+// tunnel was active (not idle) for it.
+func (s *idleState) noteSend(now time.Time, innerData bool) bool {
+	if innerData {
+		s.noteInner(now)
+		return true
+	}
+	if s.idle(now) {
+		s.sent.Add(1)
+		return false
+	}
+	return true
+}
+
+// Sleep marks the tunnel idle at once (the system is going to sleep: NEPacketTunnelProvider.sleep). The next inner
+// packet or Wake ends it. Nothing is sent or stopped on the wire.
+func (t *Tunnel) Sleep() {
+	if t != nil && t.mgr != nil {
+		t.mgr.idle.asleep.Store(true)
+	}
+}
+
+// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes the samplers; the idle timer itself runs on.
+func (t *Tunnel) Wake() {
+	if t != nil && t.mgr != nil && t.mgr.idle.asleep.CompareAndSwap(true, false) {
+		t.mgr.idle.signal()
+	}
+}
+
+// InnerIdle reports whether the tunnel is idle: asleep, or no inner packet for innerIdleAfter. since is the time
+// of the latest inner packet.
+func (t *Tunnel) InnerIdle() (idle bool, since time.Time) {
+	if t == nil || t.mgr == nil {
+		return false, time.Time{}
+	}
+	now := time.Now()
+	return t.mgr.idle.idle(now), time.Unix(0, t.mgr.idle.lastInner.Load())
+}
+
+// WaitInner blocks while the tunnel is idle, until an inner packet, Wake or ctx ends it, and returns the time of
+// the latest inner packet (zero when ctx ended). It returns at once when the tunnel is not idle.
+func (t *Tunnel) WaitInner(ctx context.Context) time.Time {
+	if t == nil || t.mgr == nil {
+		<-ctx.Done()
+		return time.Time{}
+	}
+	s := &t.mgr.idle
+	for {
+		ch := *s.wake.Load()
+		if !s.idle(time.Now()) {
+			return time.Unix(0, s.lastInner.Load())
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return time.Time{}
+		}
+	}
+}
+
+// IdlePacketsSent is the outer envelopes the carriers sent while the tunnel was idle: keepalives, cover and probes,
+// what idleness costs on the wire. One envelope is one datagram on HTTPS/3 and raw UDP; on the TCP carrier envelopes
+// share segments.
+func (t *Tunnel) IdlePacketsSent() int64 {
+	if t == nil || t.mgr == nil {
+		return -1
+	}
+	return t.mgr.idle.sent.Load()
+}
