@@ -15,8 +15,9 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Honest-claims limit: forward secrecy against a recorder who later learns the QR, keychain or server keys, under
   one assumption (ML-KEM-768). Not against an active attacker who already holds those keys. Never "quantum-proof".
 - Known gap (REGISTRY §1, `pqr`): each rotation is a separate, unpadded TCP connection on the carrier's path and
-  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default and the installer
-  refuses `--pq-psk` until the formal model and fault-injection gates are green in CI.
+  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default; installer
+  `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models; pq-chaos.sh in the VPS job, Actions
+  run 47044612785); it has not been tested in the field.
 - 诊断 › PQ status per layer (TLS · 信封 · WireGuard): 信封 = 后量子（会话密钥） when the raw UDP carrier's codec is a PQ
   session (`Tunnel` will expose it with I12b; ask wire for the getter when the card is built).
 

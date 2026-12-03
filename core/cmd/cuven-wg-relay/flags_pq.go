@@ -25,7 +25,7 @@ func init() {
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
 			on := fs.Bool("pq-psk-rotation", false, "with -https3, experimental and expert-only: rotate each device's "+
 				"WireGuard pre-shared key with ML-KEM-768 when its client asks (后量子前向安全); needs the enrollment "+
-				"helper. Its D-25 gate (formal model and fault-injection runs in CI) is not met yet; the installer refuses it")
+				"helper. It passed its D-25 gates in CI (formal model, fault injection), not yet in the field; installer --pq-psk")
 			socket := fs.String("pq-psk-socket", defaultEnrollSocket, "with -pq-psk-rotation, the socket of the root helper")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if !*on {

@@ -1138,25 +1138,45 @@ test_r2() {
     expect_status 2 install_cuven --r2-host 'bad host'
 }
 
-# --pq-psk is refused until D-25's gates pass. An installation that had it on
-# turns it off and restores the configured pre-shared keys, so no device stays
+# --pq-psk turns the rotation on (off by default; refused while PQ_PSK_GATE is
+# 0). Turning it off restores the configured pre-shared keys, so no device stays
 # locked out on a rotated key. The helper unit keeps its tmpfs directory.
 test_pq_psk() {
     new_env pq-psk
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
-    expect_status 1 install_cuven --host 203.0.113.10 --single-device --pq-psk
+    # With the gate at 0 (a copy of the installer), --pq-psk is refused and an
+    # earlier pq_psk=1 is turned off.
+    local gated=$env/cuven-install-gated.sh
+    sed 's/^PQ_PSK_GATE=1$/PQ_PSK_GATE=0/' "$vps/cuven-install.sh" >"$gated"
+    grep -q '^PQ_PSK_GATE=0$' "$gated" || fail "the installer has no PQ_PSK_GATE=1 line"
+    expect_status 1 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 \
+        --single-device --pq-psk
     expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
+    # The default stays off.
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^pq_psk=0$' "$settings"
+    expect_no_grep 'pq-psk-rotation' "$unit"
+    # --pq-psk turns it on and is kept by later runs.
+    expect_status 0 install_cuven --pq-psk
+    expect_grep '^pq_psk=1$' "$settings"
+    expect_grep ' -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock' "$unit"
+    expect_status 0 install_cuven
+    expect_grep ' -pq-psk-rotation ' "$unit"
+    : >"$STUB_LOG"
+    expect_status 0 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes
+    expect_grep 'turned off until it passes its gates' "$env/err"
+    expect_grep '^pq_psk=0$' "$settings"
+    expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
     expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
     # D17-A1h: neither the relay nor the root helper may leave a core dump.
     expect_grep '^LimitCORE=0$' "$root/etc/systemd/system/cuven-enroll@.service"
     expect_grep '^LimitCORE=0$' "$unit"
-    # An earlier version left pq_psk=1: the next run turns it off and restores the keys.
+    # --no-pq-psk turns it off and restores the keys.
     sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
     local peers_before
     peers_before=$(<"$STUB_STATE/peers")
     : >"$STUB_LOG"
-    expect_status 0 install_cuven
+    expect_status 0 install_cuven --no-pq-psk
     expect_grep '^pq_psk=0$' "$settings"
     expect_no_grep 'pq-psk-rotation' "$unit"
     expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
@@ -1166,7 +1186,7 @@ test_pq_psk() {
     sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
     touch "$STUB_STATE/strip-fails"
     : >"$STUB_LOG"
-    expect_status 0 install_cuven
+    expect_status 0 install_cuven --no-pq-psk
     rm -f "$STUB_STATE/strip-fails"
     expect_no_grep '^wg syncconf' "$STUB_LOG"
     expect_grep '^systemctl restart wg-quick@wg-cuven.service$' "$STUB_LOG"

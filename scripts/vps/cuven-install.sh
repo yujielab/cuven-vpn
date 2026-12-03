@@ -410,10 +410,10 @@ Options:
                     endpoint bulletins (实验性); the app keeps loading modules
                     from GitHub until you switch it
   --no-r2           forget the R2 hostname
-  --pq-psk          experimental, not available yet: let clients with
-                    后量子前向安全 rotate their WireGuard pre-shared key with
-                    ML-KEM-768; refused until it passes its formal model and
-                    fault-injection gates
+  --pq-psk          experimental: let clients with 后量子前向安全 rotate
+                    their WireGuard pre-shared key with ML-KEM-768 (off by
+                    default; it passed its formal model and fault-injection
+                    gates in CI, not yet in the field)
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -441,8 +441,10 @@ OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
-# scripts/vps/test/pq-chaos.sh); until then --pq-psk is refused.
-PQ_PSK_GATE=0
+# scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
+# 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
+# run 47044612785. The rotation stays off unless --pq-psk asks for it.
+PQ_PSK_GATE=1
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
