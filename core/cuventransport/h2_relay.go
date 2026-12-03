@@ -105,7 +105,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	client, valid, granted, relayHeader := h.negotiate(r.Header.Get(ClientHeader))
+	client, valid, granted, relayHeader := h.negotiateTCP(r.Header.Get(ClientHeader))
 	defer h.claim(entry, client, valid, cancel)()
 	leave, ok := h.join(entry, cancel)
 	if !ok {
