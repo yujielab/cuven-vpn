@@ -135,8 +135,8 @@ G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver
   - The Hysteria 2 path.
   - The 例外网络 layer's direct relay (`core/exempt/director.go`), which goes through the same `OpenRelay` → `forwardTCP`.
     When on there, its refusals (TCP 53/853, unmapped, no route) are an RST before the handshake.
-  - It applies in every mode, 高安全模式 included: it only makes connect() stricter. It is client-only and needs no
-    negotiation.
+  - It is 实验性 and off by default (DESIGN17 owner decision). When the user turns it on, it applies in every mode,
+    高安全模式 included, because it only makes connect() stricter. It is client-only and needs no negotiation.
 - **Go API (for app).**
   - `Engine.SetDialFirst(on bool)`: takes effect from the next `Start` (Hysteria 2). Call it before `Start`, from the
     row's state.
@@ -173,7 +173,7 @@ G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver
   - Cap: 「同时打开大量连接（例如一次加载几十个域名的网页）时，部分连接不再多等约 1 秒。」
 - **Known edge cases** (from review, left as they are):
   - An open that succeeds after the app gave up still sends a SYN-ACK. If the device drops it silently instead of
-    answering with an RST, gVisor retries the SYN-ACK for about a minute, holding the stream and the flow slot. That
+    answering with an RST, gVisor retries the SYN-ACK for about two minutes (7 SYN-ACKs, measured 127 s by reviewer R3), holding the stream and the flow slot. That
     is bounded by the flow limit.
   - A SYN retransmitted just as the RST goes out starts a second open, which costs at worst one extra open.
 - **Not run here.** The reachability grid against plain NAT on a device or in the A7b lab: open, closed, filtered and
