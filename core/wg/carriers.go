@@ -162,6 +162,8 @@ type carrierManager struct {
 	netCh      chan struct{}
 	// switchCh: another network on the same interface (Hint.Network changed without an interface change).
 	switchCh chan struct{}
+	// redialCh: Tunnel.Wake after a sleep longer than the idle timeout (DESIGN19 REL-B).
+	redialCh chan struct{}
 	checkCh  chan struct{}
 	throttle chan struct{}
 	sendSeen atomic.Bool
@@ -193,6 +195,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		stallCh:      make(chan struct{}, 1),
 		netCh:        make(chan struct{}, 1),
 		switchCh:     make(chan struct{}, 1),
+		redialCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
