@@ -54,8 +54,11 @@ is off or 实验性 until its hook lands; nothing below changes today's behaviou
 - Last E6 run (df99ab7), Mbit/s down/up, NewReno in brackets: clean 80 ms 31.5/31.2 (33.6/32.5) ✗; the lossy cells
   beat NewReno ✓; policer 6.2/5.4 ✗; jitter down 1.7 ✗; Jain up 0.919 below bare 0.931 ✗; **FOCI unresponsive
   (0.78/0.87) ✗**.
-- Next: hs's patch 19 app-limited signal (`OnAppLimited`) replaces the adapter's heuristic, then E6 reruns.
-  GatePassed flips only in a reviewed commit with the full table. Once E6's short cells run in CI, the bbr3 FOCI
+- With patch 19's app-limited signal (`OnAppLimited`, now used instead of the adapter's heuristic), one E6 run:
+  clean 80 ms down 26.3 (39.9) ✗, up 30.2 (30.5); lossy cells beat NewReno ✓; policer 4.7/5.1 (9.0/10.4) ✗; jitter
+  up 4.8 (6.4) ✗; Jain down 0.998 ✓, up 0.912 (NewReno 0.988) ✗; **FOCI down responsive (0.64) ✓, up unresponsive
+  (0.74) ✗**. Open: the upload's loss response, the policer, clean 80 ms down.
+- GatePassed flips only in a reviewed commit with the full table. Once E6's short cells run in CI, the bbr3 FOCI
   bound is pinned as an expected failure so a fix is noticed.
 
 ## quic-go patch 15 (D15-I14, tunnel congestion control): the interface agile needs from hs

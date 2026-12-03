@@ -26,14 +26,14 @@ type QUIC struct {
 	// packets in the ring, for stale.
 	largestAcked int64
 	tracked      int
-	// exactAppLimited turns markAppLimited off, so the adapter only maps events (TestQUICAdapterConformance).
-	exactAppLimited bool
 }
 
 type slot struct {
 	pn    int64 // -1: empty.
 	state PacketState
 }
+
+var _ congestion.AppLimitedAware = (*QUIC)(nil)
 
 // NewQUIC returns a BBRv3 controller for one QUIC connection, started by the connection (Start).
 func NewQUIC() congestion.Controller {
@@ -199,23 +199,14 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	q.inflight = ev.InFlight
 	q.rttSampled, q.ce = false, 0
 	q.c.OnAck(&ev)
-	q.markAppLimited()
 }
 
-// markAppLimited stands in for the transport's app-limited signal (§4.1.2.4), which patch 19 does not carry: the
-// connection is app-limited when it keeps less in flight than both its window and its pacing allow, by more than a
-// pacing quantum, so the inner flows, not the path, set the delivery rate. Without it, samples a slow inner flow
-// sets count as the path's, the two-cycle max_bw filter falls to them, and pacing at that estimate keeps the inner
-// flow from ever showing more: E6's clean 80 ms cell ran at 2.2 Mbit/s against NewReno's 33.6 (35.0 with it). A
-// transport signal from patch 19 would replace it.
-func (q *QUIC) markAppLimited() {
-	if q.exactAppLimited {
-		return
-	}
-	c := q.c
-	allowed := fmin(c.cwnd, c.bdpMultiple(fmax(c.pacingGain, 1)))
-	if float64(q.inflight)+c.sendQuantum+2*c.mss < allowed {
-		c.SetAppLimited(q.inflight)
+// OnAppLimited is patch 19's app-limited signal (§4.1.2.4): the send loop ran dry while the controller allowed
+// sending, so the inner flows, not the path, set the delivery rate. Marking until the packets in flight are
+// delivered is idempotent, so the calls on every dry pass while idle do no harm.
+func (q *QUIC) OnAppLimited(inflight int) {
+	if q.c != nil {
+		q.c.SetAppLimited(inflight)
 	}
 }
 

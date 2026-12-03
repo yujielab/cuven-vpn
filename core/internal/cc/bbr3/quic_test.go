@@ -25,7 +25,6 @@ func (r *fakeRTT) LatestRTT() time.Duration   { return r.latest }
 func replayQUIC(tr *trace) string {
 	q := NewQUIC().(*QUIC)
 	q.rng = rand.New(rand.NewPCG(7, 7)) // newTest's seed
-	q.exactAppLimited = true            // the sim's sender marks app-limited itself; compare the mapping alone
 	rtt := &fakeRTT{}
 	q.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
 	sizes := map[uint64]int{}
@@ -191,30 +190,26 @@ func benchDrive(b *testing.B, make func() congestion.Controller) {
 
 func BenchmarkPatch19BBR3(b *testing.B) { benchDrive(b, NewQUIC) }
 
-// TestQUICAdapterMarksAppLimited: with less in flight than the window and pacing allow, the adapter marks the
-// connection app-limited (the samples then cannot lower max_bw); with the window full it does not.
-func TestQUICAdapterMarksAppLimited(t *testing.T) {
-	start := func() *QUIC {
-		q := NewQUIC().(*QUIC)
-		q.Start(congestion.State{Now: epoch0, RTT: &fakeRTT{smoothed: 40 * time.Millisecond}, MaxDatagramSize: mss})
-		return q
-	}
-	q := start()
+// TestQUICAdapterOnAppLimited: patch 19's app-limited signal marks the controller app-limited until the packets
+// then in flight are delivered, and repeated calls (every dry pass while idle) keep the first mark.
+func TestQUICAdapterOnAppLimited(t *testing.T) {
+	q := NewQUIC().(*QUIC)
+	q.Start(congestion.State{Now: epoch0, RTT: &fakeRTT{smoothed: 40 * time.Millisecond}, MaxDatagramSize: mss})
 	q.OnPacketSent(congestion.SentPacket{Time: epoch0, PacketNumber: 1, Bytes: mss, AckEliciting: true})
-	q.OnAckEvent(congestion.AckEvent{Time: epoch0.Add(40 * time.Millisecond), PriorInFlight: mss,
-		Acked: []congestion.AckedPacket{{PacketNumber: 1, Bytes: mss}}})
-	if q.c.appLimited == 0 {
-		t.Fatal("one packet in flight under a 10-packet window: not app-limited")
-	}
-	q = start()
-	window := q.c.Window()
-	for pn := range window / mss {
-		q.OnPacketSent(congestion.SentPacket{Time: epoch0, PacketNumber: int64(pn), Bytes: mss, PriorInFlight: pn * mss, AckEliciting: true})
-	}
-	q.OnAckEvent(congestion.AckEvent{Time: epoch0.Add(40 * time.Millisecond), PriorInFlight: window})
 	if q.c.appLimited != 0 {
-		t.Fatal("a full window marked app-limited")
+		t.Fatal("app-limited before the signal")
 	}
+	q.OnAppLimited(mss)
+	mark := q.c.appLimited
+	if mark == 0 {
+		t.Fatal("OnAppLimited did not mark")
+	}
+	q.OnAppLimited(mss)
+	if q.c.appLimited != mark {
+		t.Fatalf("a repeated signal moved the mark %v → %v", mark, q.c.appLimited)
+	}
+	var fresh QUIC
+	fresh.OnAppLimited(mss) // before Start: safe
 }
 
 // TestQUICAdapterRingStale is R4's probe: one packet that leaves bytes in flight unreported (quic-go's

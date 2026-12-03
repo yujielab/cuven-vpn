@@ -45,11 +45,12 @@ import (
 // side runs BBRv3 outside the lab: the relay never grants bb3, and the client uploads with NewReno
 // (wg/cc_bbr3.go).
 //
-// Last E6 run (df99ab7, with the adapter's app-limited heuristic), Mbit/s down/up, NewReno in brackets: clean 80 ms
-// 31.5/31.2 (33.6/32.5) ✗; the lossy cells beat NewReno ✓; policer 6.2/5.4 ✗; jitter down 1.7 ✗; Jain up 0.919
-// below bare 0.931 ✗; FOCI unresponsive (0.78/0.87) ✗. The heuristic is the suspected cause, not yet shown.
-// Waiting for patch 19's app-limited signal (hs, OnAppLimited) to replace the heuristic, then a rerun; GatePassed
-// flips only in a reviewed commit with the full table.
+// Last E6 run (patch 19's OnAppLimited, as now; one run, 6 s windows), Mbit/s down/up, NewReno in brackets: clean
+// 80 ms 26.3/30.2 (39.9/30.5) ✗ down; the lossy cells beat NewReno ✓; policer 4.7/5.1 (9.0/10.4) ✗; jitter up 4.8
+// (6.4) ✗; Jain down 0.998 ✓, up 0.912 (NewReno 0.988) ✗; FOCI down responsive (0.64) ✓, up unresponsive (0.74) ✗.
+// The run before, with an app-limited heuristic in the adapter: FOCI unresponsive both ways (0.78/0.87). Open: the
+// upload's loss response, the policer (BBRv3 responds through inflight_hi only), clean 80 ms down. GatePassed flips
+// only in a reviewed commit with the full table.
 const GatePassed = false
 
 // Draft revision this package implements, pinned for the differential test.
