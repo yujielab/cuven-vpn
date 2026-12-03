@@ -28,18 +28,17 @@ type builtin struct {
 	bbr bool
 	s   builtinSender
 	ex  icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
-	// skipped are the NoCongestion losses not forwarded (most recent maxSkipped), so their spurious reports are
-	// not forwarded either: the sender run directly hears of neither.
+	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
+	// their spurious reports are not forwarded either: the sender run directly hears of neither.
 	skipped []int64
 }
-
-const maxSkipped = 64
 
 type fixedClock monotime.Time
 
 func (c fixedClock) Now() monotime.Time { return monotime.Time(c) }
 
 func (b *builtin) Start(st State) {
+	b.skipped = b.skipped[:0]       // the ack handler forgets its abandoned packets on a migration too
 	rtt := st.RTT.(*utils.RTTStats) // the connection's own
 	size := protocol.ByteCount(st.MaxDatagramSize)
 	if b.bbr {
@@ -71,11 +70,12 @@ func (b *builtin) OnPacketAcked(pn int64, priorInFlight int) {
 }
 
 func (b *builtin) OnAckEvent(e AckEvent) {
-	// NoCongestion losses are skipped, and remembered so their spurious reports are skipped too, whichever sender
-	// this is (NewReno takes no ACK events, but hears spurious losses).
+	// NoCongestion losses are skipped; the abandoned ones, which alone may be reported spurious, are remembered as
+	// the ack handler does, so their spurious reports are skipped too, whichever sender this is (NewReno takes no
+	// ACK events, but hears spurious losses).
 	for _, p := range e.Lost {
-		if p.NoCongestion {
-			if len(b.skipped) == maxSkipped {
+		if p.Abandoned {
+			if len(b.skipped) == MaxAbandoned {
 				b.skipped = b.skipped[1:]
 			}
 			b.skipped = append(b.skipped, p.PacketNumber)

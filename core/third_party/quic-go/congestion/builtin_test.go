@@ -52,7 +52,13 @@ func TestBuiltinSkipsSpuriousOfSkipped(t *testing.T) {
 		if withEx {
 			b.ex = &exRecorder{}
 		}
-		b.OnAckEvent(AckEvent{Time: time.Now(), Lost: []LostPacket{{PacketNumber: 7, Bytes: 1200, NoCongestion: true}}})
+		b.OnAckEvent(AckEvent{Time: time.Now(), Lost: []LostPacket{
+			{PacketNumber: 7, Bytes: 1200, NoCongestion: true, Abandoned: true},
+			{PacketNumber: 9, Bytes: 1400, NoCongestion: true}, // a lost MTU probe: never reported spurious, not kept
+		}})
+		if len(b.skipped) != 1 {
+			t.Fatalf("kept %v, want only the abandoned packet", b.skipped)
+		}
 		b.OnSpuriousLoss(7)
 		b.OnSpuriousLoss(8)
 		if len(rec.spurious) != 1 || rec.spurious[0] != 8 {

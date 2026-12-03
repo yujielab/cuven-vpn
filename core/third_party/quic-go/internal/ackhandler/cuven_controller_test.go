@@ -769,3 +769,86 @@ func TestOnAppLimitedBytesInFlight(t *testing.T) {
 		t.Fatalf("a controller replaced by NewReno still heard %v", spy.got)
 	}
 }
+
+// abandonRun installs c, sends n ack-eliciting packets from pn 1 and lets a PTO probe abandon the oldest k of them.
+func abandonRun(t *testing.T, c qcc.Controller, n, k int) (ccRun, monotime.Time) {
+	t.Helper()
+	t0 := monotime.Now()
+	r := newCCRun(false)
+	r.h.ecnTracker = nil // the ECN stub cannot follow a migration
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	if err := r.h.SetCongestionControl(c, t0); err != nil {
+		t.Fatal(err)
+	}
+	for pn := protocol.PacketNumber(1); pn <= protocol.PacketNumber(n); pn++ {
+		r.h.SentPacket(t0, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+	}
+	for range k {
+		r.h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
+	}
+	return r, t0
+}
+
+func ackLate(t *testing.T, r ccRun, t0 monotime.Time, lo, hi protocol.PacketNumber) {
+	t.Helper()
+	if _, err := r.h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: lo, Largest: hi}}}, protocol.Encryption1RTT, t0.Add(30*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hasSpurious(log []string) bool {
+	for _, l := range log {
+		if strings.HasPrefix(l, "spurious") {
+			return true
+		}
+	}
+	return false
+}
+
+// A path migration restarts the controller, which then hears no spurious report of a packet abandoned before it.
+func TestAbandonedForgottenOnMigration(t *testing.T) {
+	var log []string
+	r, t0 := abandonRun(t, spyController{Controller: qcc.NewReno(), log: &log}, 3, 1)
+	r.h.MigratedPath(t0, 1252)
+	log = nil
+	ackLate(t, r, t0, 1, 1)
+	if hasSpurious(log) {
+		t.Fatalf("the restarted controller heard %q", log)
+	}
+}
+
+// panicOnAckEvent panics on its first AckEvent: the abandon's report makes it fall back.
+type panicOnAckEvent struct{ qcc.Controller }
+
+func (panicOnAckEvent) OnAckEvent(qcc.AckEvent) { panic("ack event") }
+
+// After a fallback, NewReno hears no spurious report of a packet abandoned earlier (it could undo a real cutback).
+func TestAbandonedNotReportedAfterFallback(t *testing.T) {
+	r, t0 := abandonRun(t, panicOnAckEvent{qcc.NewReno()}, 3, 1)
+	cs := r.h.congestion.(*controllerSender)
+	if !cs.failed() {
+		t.Fatal("no fallback")
+	}
+	var log []string
+	cs.fallback = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(r.h.rttStats, 1252, nil)}, log: &log}
+	ackLate(t, r, t0, 1, 1)
+	if hasSpurious(log) {
+		t.Fatalf("the fallback sender heard %q", log)
+	}
+}
+
+// The late ACK of a packet abandoned more than MaxAbandoned abandons earlier is not reported (the loss stands).
+func TestAbandonedBound(t *testing.T) {
+	var log []string
+	r, t0 := abandonRun(t, spyController{Controller: qcc.NewReno(), log: &log}, qcc.MaxAbandoned+2, qcc.MaxAbandoned+1)
+	log = nil
+	ackLate(t, r, t0, 1, 1)
+	if hasSpurious(log) {
+		t.Fatalf("a packet abandoned %d abandons ago was reported: %q", qcc.MaxAbandoned+1, log)
+	}
+	ackLate(t, r, t0, 2, 2)
+	if !slices.Contains(log, "spurious 2") {
+		t.Fatalf("a packet within the bound was not reported: %q", log)
+	}
+}

@@ -34,7 +34,14 @@ type LostPacket struct {
 	// lost MTU probe never is (quic-go does not resurrect it). NewReno() and BBRv1() skip both, and the spurious
 	// report of a packet they skipped.
 	NoCongestion bool
+	// Abandoned: a PTO probe abandoned the packet (NoCongestion is set too). Only such a packet may later be
+	// reported by OnSpuriousLoss: once, if it is acknowledged before MaxAbandoned later abandons and before a path
+	// migration; otherwise never (conservative: the loss stands). A lost MTU probe is NoCongestion without it.
+	Abandoned bool
 }
+
+// MaxAbandoned bounds the probe-abandoned packets whose late ACK is reported as a spurious loss.
+const MaxAbandoned = 64
 
 // AckEvent is one ACK frame's outcome, or one loss timer's: what it newly acknowledged and newly declared lost (in
 // flight packets only), after the per-packet calls for them. A third kind carries no per-packet calls: a PTO probe

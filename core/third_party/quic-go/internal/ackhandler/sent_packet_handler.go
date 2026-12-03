@@ -1311,7 +1311,8 @@ func (h *sentPacketHandler) QueueProbePacket(space protocol.PacketNumberSpace) b
 		if space == protocol.PacketNumberSpaceAppData {
 			h.rememberAbandoned(pn)
 		}
-		cs.OnCongestionEventEx(prior, monotime.Now(), nil, []congestion.LostPacketInfo{{PacketNumber: pn, BytesLost: p.Length, NoCongestion: true}})
+		cs.OnCongestionEventEx(prior, monotime.Now(), nil, []congestion.LostPacketInfo{{PacketNumber: pn, BytesLost: p.Length,
+			NoCongestion: true, Abandoned: space == protocol.PacketNumberSpaceAppData}})
 	}
 	return true
 }
@@ -1387,6 +1388,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	h.timeThresholdEighths = defaultTimeThresholdEighths
 	h.minPNToRelaxReordering = protocol.InvalidPacketNumber
 	h.lostPackets.Reset()
+	h.cuvenAbandoned = h.cuvenAbandoned[:0] // Cuven: patch 19, the restarted controller heard of none of them
 	for pn, p := range h.hist.Packets() {
 		if p.EncryptionLevel.PacketNumberSpace() != protocol.PacketNumberSpaceAppData {
 			continue
@@ -1520,8 +1522,10 @@ func (h *sentPacketHandler) OnAppLimited() {
 	}
 }
 
-// Cuven: patch 19. maxAbandoned bounds the probe-abandoned packets remembered for a late ACK.
-const maxAbandoned = 64
+// Cuven: patch 19. maxAbandoned bounds the probe-abandoned packets remembered for a late ACK: the late ACK of a
+// packet abandoned more than maxAbandoned abandons earlier is not reported (conservative: the controller keeps the
+// loss). congestion's built-ins keep the same bound in the same order (congestion.MaxAbandoned).
+const maxAbandoned = qcc.MaxAbandoned
 
 // rememberAbandoned records a packet a PTO probe abandoned (QueueProbePacket), for an installed controller only.
 func (h *sentPacketHandler) rememberAbandoned(pn protocol.PacketNumber) {
