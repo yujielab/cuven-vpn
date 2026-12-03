@@ -647,7 +647,8 @@ func TestShapeGrant(t *testing.T) {
 	}
 	SetRelayShaper(fullShaper{}, 0)
 	defer SetRelayShaper(nil, 0)
-	f = tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	// -shape installs the shaper and offers shp through the flag registry.
+	f = tcpStartRelay(t, RelayConfig{Key: key, Negotiation: Negotiation{Offer: NegSetOf(NegShp)}}, HTTPS3Options{})
 	if size, x := downstreamSize(f, asking); size != MaxDatagramSize || !ParseRelayExtras(x).Granted.Has(NegShp) {
 		t.Fatalf("asking client: size %d, Relay-X %q", size, x)
 	}

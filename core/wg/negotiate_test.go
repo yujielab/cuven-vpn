@@ -83,7 +83,12 @@ func TestIntegrationDownstreamShaping(t *testing.T) {
 				cuventransport.SetRelayShaper(itestFullShaper{}, 0)
 				defer cuventransport.SetRelayShaper(nil, 0)
 			}
-			env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+			relay := cuventransport.RelayConfig{}
+			if test.shaper {
+				// -shape installs the shaper and offers shp through the flag registry.
+				relay.Negotiation.Offer = shp
+			}
+			env := itestStart(t, relay, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{CarrierHTTPS3}
 			cfg.DownstreamShaping = test.asks

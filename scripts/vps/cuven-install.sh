@@ -390,7 +390,9 @@ Options:
   --tunnel-cc-allow LIST
                     experimental: the downlink controllers clients may ask
                     for per session: none, breaker, bbr3 or breaker,bbr3;
-                    default returns to the relay's own (breaker,bbr3)
+                    default returns to the relay's own (once the relay
+                    supports it: breaker, plus bbr3 when that build's BBRv3
+                    passed its gate)
   --decoy-dir PATH  serve this static website to anyone who is not a Cuven
                     client (copied to /etc/cuven/decoy); a real-looking site
                     makes probes of the relay see an ordinary web server

@@ -61,3 +61,18 @@ func TestDownlinkCCMatrix(t *testing.T) {
 		}
 	}
 }
+
+// TestDownlinkCCNotOnTCPCarrier: a TCP carrier session that asks for one downlink controller, on a relay offering
+// both, gets neither in its Relay-X (the h2 relay negotiates with negotiateTCP).
+func TestDownlinkCCNotOnTCPCarrier(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := tcpStartRelay(t, RelayConfig{Key: key, Negotiation: Negotiation{Offer: downlinkCC}}, HTTPS3Options{})
+	for i, ask := range []NegBit{NegTCC, NegBB3} {
+		features := ClientFeatures{SessionID: [SessionIDSize]byte{byte(i + 1)}, Bits: NegSetOf(ask)}.Header()
+		stream := f.dialTCP(t).open(t, key, features)
+		x := stream.response.Header.Get(RelayXHeader)
+		if x == "" || ParseRelayExtras(x).Granted&downlinkCC != 0 {
+			t.Fatalf("asking %v over TCP: Relay-X %q", ask, x)
+		}
+	}
+}
