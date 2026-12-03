@@ -1459,12 +1459,17 @@ func (h *sentPacketHandler) reportCongestionEvent(priorInFlight protocol.ByteCou
 }
 
 // Cuven: patch 19, see SentPacketHandler.SetCongestionControl.
-func (h *sentPacketHandler) SetCongestionControl(c qcc.Controller, now monotime.Time) {
+func (h *sentPacketHandler) SetCongestionControl(c qcc.Controller, now monotime.Time) error {
 	cs := newControllerSender(c, h.rttStats, h.connStats, h.maxDatagramSize)
 	cs.qlogger = h.qlogger
-	cs.start(now, h.bytesInFlight)
+	if !cs.startFresh(now, h.bytesInFlight) {
+		// All or nothing: a controller that fails its start is not installed;
+		// the connection keeps the sender it had.
+		return ErrControllerStart
+	}
 	h.congestion = cs
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
+	return nil
 }
 
 // Cuven: patches 15 and 19. windowExcludesBypass reports whether the sender in effect leaves the bypass out of its

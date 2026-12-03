@@ -211,3 +211,30 @@ func TestSetCongestionControlBeforeConfirmation(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+type startPanics struct{ countingController }
+
+func (*startPanics) Start(congestion.State) { panic("start") }
+
+// TestSetCongestionControlAllOrNothing (edge's relay hook): a controller that
+// fails its Start is not installed: ErrCongestionControlStart, the
+// connection keeps its controller, no fallback is counted, and the 10 s
+// interval is not spent (the next call goes through at once).
+func TestSetCongestionControlAllOrNothing(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn := dialPatch19(t, server)
+	if err := conn.SetCongestionControl(&startPanics{}); !errors.Is(err, quic.ErrCongestionControlStart) {
+		t.Fatalf("a controller that panics in Start: %v", err)
+	}
+	if s := conn.ConnectionStats(); s.CCFallbacks != 0 {
+		t.Fatalf("%d fallbacks", s.CCFallbacks)
+	}
+	c := &countingController{}
+	if err := conn.SetCongestionControl(c); err != nil {
+		t.Fatalf("the next controller: %v", err)
+	}
+	exchange(t, conn, 64<<10, 0, 0)
+	if c.sent.Load() == 0 {
+		t.Fatal("the next controller does not send")
+	}
+}

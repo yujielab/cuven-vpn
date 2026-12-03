@@ -1,6 +1,7 @@
 package ackhandler
 
 import (
+	"errors"
 	"math"
 	"time"
 
@@ -92,6 +93,22 @@ func (s *controllerSender) call(f func()) {
 		s.fallback = icc.NewRenoSender(s.rttStats, s.maxDatagramSize, s.qlogger)
 		s.connStats.CCFallbacks.Add(1)
 	}
+}
+
+// ErrControllerStart: the controller panicked or reported an invalid window or pacing rate when it started; it is
+// not installed.
+var ErrControllerStart = errors.New("congestion controller failed to start")
+
+// startFresh starts a controller that is not installed yet and reports whether it started cleanly, without
+// falling back or counting a fallback.
+func (s *controllerSender) startFresh(now monotime.Time, bytesInFlight protocol.ByteCount) bool {
+	fallbacks := s.connStats.CCFallbacks.Load()
+	s.start(now, bytesInFlight)
+	if s.fallback != nil {
+		s.connStats.CCFallbacks.Store(fallbacks) // a refused install is no fallback
+		return false
+	}
+	return true
 }
 
 // failed reports whether the controller was replaced by NewReno.

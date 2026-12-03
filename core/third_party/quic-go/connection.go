@@ -3497,6 +3497,9 @@ func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 var (
 	// ErrCongestionControlTooSoon: a controller was installed less than CongestionControlInterval ago.
 	ErrCongestionControlTooSoon = errors.New("quic: congestion controller changed too recently")
+	// ErrCongestionControlStart: the controller panicked or reported an invalid window or pacing rate when it
+	// started. It is not installed: the connection keeps the controller it had.
+	ErrCongestionControlStart = errors.New("quic: congestion controller failed to start")
 	// ErrHandshakeNotConfirmed: SetCongestionControl before the handshake is confirmed.
 	ErrHandshakeNotConfirmed = errors.New("quic: handshake not confirmed")
 )
@@ -3512,7 +3515,10 @@ type ccRequest struct {
 // SetCongestionControl makes the connection send with c from now on (Cuven: patch 19). It is allowed once the
 // handshake is confirmed, and again at most once per CongestionControlInterval. c takes over the connection's RTT
 // statistics and bytes in flight (congestion.State), and starts again after a path migration. NewReno and BBRv1 are
-// in package congestion. A controller that panics or reports an invalid window or pacing rate is replaced by NewReno
+// in package congestion. The call is all or nothing: on any error (ErrHandshakeNotConfirmed,
+// ErrCongestionControlTooSoon, ErrCongestionControlStart when c fails its Start, a closed connection) the
+// connection keeps the controller it had, its RTT statistics and its pacing. A controller that panics or reports an
+// invalid window or pacing rate later, once installed, is replaced by NewReno for the rest of the connection
 // (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
 // (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
 // another callback): it waits for the run loop.
@@ -3542,7 +3548,9 @@ func (c *Conn) setCongestionControl(ctrl congestion.Controller, now monotime.Tim
 	if !c.ccSetAt.IsZero() && now.Sub(c.ccSetAt) < CongestionControlInterval {
 		return ErrCongestionControlTooSoon
 	}
-	c.sentPacketHandler.SetCongestionControl(ctrl, now)
+	if err := c.sentPacketHandler.SetCongestionControl(ctrl, now); err != nil {
+		return ErrCongestionControlStart
+	}
 	c.ccSetAt = now
 	return nil
 }

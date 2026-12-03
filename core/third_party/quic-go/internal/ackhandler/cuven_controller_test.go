@@ -1,6 +1,7 @@
 package ackhandler
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -408,17 +409,28 @@ type panicStart struct{ qcc.Controller }
 
 func (panicStart) Start(qcc.State) { panic("start") }
 
-// A controller whose Start panics falls back at once.
+// All or nothing (edge's relay hook): a controller whose Start panics, or
+// that reports an invalid window or rate when it starts, is not installed;
+// the connection keeps the sender it had, and no fallback is counted.
 func TestControllerGuardStart(t *testing.T) {
-	r := newCCRun(false)
-	t0 := monotime.Now()
-	r.h.DropPackets(protocol.EncryptionInitial, t0)
-	r.h.DropPackets(protocol.EncryptionHandshake, t0)
-	r.h.SetCongestionControl(panicStart{qcc.NewReno()}, t0)
-	if r.h.connStats.CCFallbacks.Load() != 1 || r.h.congestion.GetCongestionWindow() <= 0 {
-		t.Fatalf("%d fallbacks", r.h.connStats.CCFallbacks.Load())
+	for _, c := range []qcc.Controller{panicStart{qcc.NewReno()}, zeroStart{qcc.NewReno()}, rateController{qcc.NewReno(), 1e-9}} {
+		r := newCCRun(false)
+		t0 := monotime.Now()
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		before := r.h.congestion
+		if err := r.h.SetCongestionControl(c, t0); !errors.Is(err, ErrControllerStart) {
+			t.Fatalf("%T: %v", c, err)
+		}
+		if r.h.congestion != before || r.h.connStats.CCFallbacks.Load() != 0 {
+			t.Fatalf("%T: the sender changed (%T) or a fallback was counted (%d)", c, r.h.congestion, r.h.connStats.CCFallbacks.Load())
+		}
 	}
 }
+
+type zeroStart struct{ qcc.Controller }
+
+func (zeroStart) Window() int { return 0 }
 
 // rateController is a fixed-window Controller paced by the connection at a
 // given rate.
@@ -430,7 +442,7 @@ type rateController struct {
 func (c rateController) PacingRate() float64 { return c.rate }
 
 // Huge rates pace (clamped) without a spurious fallback; a rate below one
-// packet per 64 s (a unit error) falls back instead of wedging the
+// packet per 64 s (a unit error) is refused instead of wedging the
 // connection.
 func TestControllerRateClamp(t *testing.T) {
 	for _, c := range []struct {
@@ -441,12 +453,15 @@ func TestControllerRateClamp(t *testing.T) {
 		t0 := monotime.Now()
 		r.h.DropPackets(protocol.EncryptionInitial, t0)
 		r.h.DropPackets(protocol.EncryptionHandshake, t0)
-		r.h.SetCongestionControl(rateController{qcc.NewReno(), c.rate}, t0)
+		err := r.h.SetCongestionControl(rateController{qcc.NewReno(), c.rate}, t0)
+		if (err != nil) != c.fallback {
+			t.Fatalf("rate %g: %v", c.rate, err)
+		}
 		replay(t, r, t0, recordTrace(3, 50), func(_ int, now monotime.Time) {
 			r.h.SendMode(now)
 			r.h.congestion.TimeUntilSend()
 		})
-		if n := r.h.connStats.CCFallbacks.Load(); (n == 1) != c.fallback {
+		if n := r.h.connStats.CCFallbacks.Load(); n != 0 {
 			t.Fatalf("rate %g: %d fallbacks", c.rate, n)
 		}
 	}

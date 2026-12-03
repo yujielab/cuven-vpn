@@ -51,8 +51,9 @@ type SentPacketHandler interface {
 	CanSendBypass(now monotime.Time) bool
 	// Cuven: SetCongestionControl installs c (patch 19); it is started with the
 	// connection's RTT statistics and bytes in flight, and again after a path
-	// migration.
-	SetCongestionControl(c qcc.Controller, now monotime.Time)
+	// migration. A controller that fails its start is not installed
+	// (ErrControllerStart): the connection keeps its sender.
+	SetCongestionControl(c qcc.Controller, now monotime.Time) error
 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
 	FeedbackStopped(now monotime.Time) bool
 }

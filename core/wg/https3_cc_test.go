@@ -178,16 +178,43 @@ func TestTunnelUplinkCCBreaker(t *testing.T) {
 	assertPacketRoundTrip(t, ctx, tunnel, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
 }
 
-// zeroWindow is a controller the fork's guard replaces with NewReno.
-type zeroWindow struct{ congestion.Controller }
+// zeroWindow starts cleanly, then reports a zero window once it has sent a
+// packet: the fork's guard replaces it with NewReno.
+type zeroWindow struct {
+	congestion.Controller
+	sent atomic.Bool
+}
 
-func (zeroWindow) Window() int { return 0 }
+func (z *zeroWindow) OnPacketSent(p congestion.SentPacket) {
+	z.sent.Store(true)
+	z.Controller.OnPacketSent(p)
+}
+
+func (z *zeroWindow) Window() int {
+	if z.sent.Load() {
+		return 0
+	}
+	return z.Controller.Window()
+}
+
+// waitFallbacks waits until the connection counts n fallbacks.
+func waitFallbacks(t *testing.T, tunnel *Tunnel, n uint64) UplinkCCStatus {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, _ := tunnel.UplinkCC()
+		if st.CCFallbacks >= n || time.Now().After(deadline) {
+			return st
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
 
 // After the guard replaced BBRv3 with NewReno, NewReno is what UplinkCC
 // reports in effect.
 func TestTunnelUplinkCCAfterFallback(t *testing.T) {
-	tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, func() congestion.Controller { return zeroWindow{congestion.BBRv1()} })
-	st, _ := tunnel.UplinkCC()
+	tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, func() congestion.Controller { return &zeroWindow{Controller: congestion.BBRv1()} })
+	st := waitFallbacks(t, tunnel, 1)
 	if st.CCFallbacks != 1 || st.InEffect != TunnelCCNewReno || st.Requested != TunnelCCBBR3 {
 		t.Fatalf("%+v", st)
 	}
@@ -227,11 +254,11 @@ func TestTunnelUplinkCCAfterEarlierFallback(t *testing.T) {
 	bad.Store(true)
 	tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, func() congestion.Controller {
 		if bad.Load() {
-			return zeroWindow{congestion.BBRv1()}
+			return &zeroWindow{Controller: congestion.BBRv1()}
 		}
 		return congestion.BBRv1()
 	})
-	if st, _ := tunnel.UplinkCC(); st.CCFallbacks != 1 || st.InEffect != TunnelCCNewReno {
+	if st := waitFallbacks(t, tunnel, 1); st.CCFallbacks != 1 || st.InEffect != TunnelCCNewReno {
 		t.Fatalf("after the first, failing BBRv3: %+v", st)
 	}
 	interval := quic.CongestionControlInterval
@@ -246,5 +273,20 @@ func TestTunnelUplinkCCAfterEarlierFallback(t *testing.T) {
 	}
 	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCBBR3 || st.CCFallbacks != 1 {
 		t.Fatalf("a healthy BBRv3 after an earlier fallback: %+v", st)
+	}
+}
+
+// startFails is a BBRv3 stand-in that fails its Start.
+type startFails struct{ congestion.Controller }
+
+func (startFails) Start(congestion.State) { panic("start") }
+
+// A BBRv3 that fails its Start is not installed (patch 19 is all or
+// nothing): NewReno keeps sending, Err says why, no fallback is counted.
+func TestTunnelUplinkCCStartFails(t *testing.T) {
+	tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, func() congestion.Controller { return startFails{congestion.BBRv1()} })
+	st, _ := tunnel.UplinkCC()
+	if st.InEffect != TunnelCCNewReno || !errors.Is(st.Err, quic.ErrCongestionControlStart) || st.CCFallbacks != 0 {
+		t.Fatalf("%+v", st)
 	}
 }
