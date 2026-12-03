@@ -84,6 +84,7 @@ Where this section and §3 differ, this section wins. Everything here is 实验�
   uplink as unresponsive to loss in FOCI (0.78 down, 0.87 up). That is a loss-blind sender, which is a fingerprint (DESIGN19 §3, conflict 1) and unfair to the user's other traffic.
   - Until the gate passes, 「BBRv3（实验性）」 stays listed in the picker, as the owner asked. It runs NewReno with `BBR3Unavailable`, and both its ⓘ and 监控 say so.
   - The lab keeps running bbr3 through its own hook. patch 19's `OnAppLimited` signal (hs) is expected to restore the loss response.
+  - Follow-up (R2's review of the listed picker). The picker stays listed. Each choice's ⓘ says what runs today: 断路器 needs a relay that offers it, which none does yet, so it runs NewReno; 自动 picks only BBRv3 or 断路器, so it equals NewReno for now. A choice that cannot take effect is not armable in 对比测试: the core's `ExperimentalSet` refuses it, so a no-op arm can never be reported as a measured "no difference".
 
 **E4. Downlink choice, negotiated per session (wire for NEG, agile for the relay flag, edge for the hook).**
 - The download direction is the relay's sender. Download is what users feel most, so the client may ask for its downlink controller. It does this with two NEG bits; there is no new header item.
