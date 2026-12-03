@@ -416,10 +416,12 @@ func (m *carrierManager) healthy(s *supervisor) {
 }
 
 // redialAfterSleep replaces the carrier at once after a sleep longer than the idle timeout (DESIGN19 REL-B): the
-// relay has dropped the session by then, so the stall watchdog, its probe and the wait for it would only delay the
-// redial. The new carrier gets switchDwell before the throttle controller acts, as after any path change.
+// relay has likely dropped the session by then, so the stall watchdog, its probe and the wait for it would only
+// delay the redial. It checks again here: a carrier installed, or a path change, since the sleep began (a path
+// update, the watchdog or a reconnect that came with the wake) is kept, so one wake never reconnects twice. The new
+// carrier gets switchDwell before the throttle controller acts, as after any path change.
 func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
-	if !m.pathUsable() {
+	if !m.pathUsable() || !m.staleAfterSleep() {
 		return
 	}
 	if ac := m.current.Load(); ac != nil && m.current.CompareAndSwap(ac, nil) {

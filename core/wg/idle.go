@@ -81,10 +81,14 @@ func (t *Tunnel) Sleep() {
 	}
 }
 
-// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes WaitInner callers; the idle timer itself runs on. After a sleep
-// longer than the carrier's idle timeout (DESIGN19 REL-B) the relay has dropped the session, so the carrier is
-// replaced at once, without the stall watchdog's probe and wait. It reports whether it asked for that redial.
-func (t *Tunnel) Wake() bool {
+// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes WaitInner callers; the idle timer itself runs on.
+//
+// With redial (the 唤醒后立即重连 switch, DESIGN19 REL-B; off by default), a sleep longer than the current carrier's
+// idle timeout replaces the carrier at once, without the stall watchdog's probe and wait: the relay has likely
+// dropped the session by then. The timeout is the QUIC idle timeout on HTTPS/3, and the relay's default
+// -idle-timeout (60 s) on TCP and UDP, which a relay may set longer. A carrier installed, or a path change, after
+// the sleep began is kept: it is not the stale one. It reports whether it asked for that redial.
+func (t *Tunnel) Wake(redial bool) bool {
 	if t == nil || t.mgr == nil {
 		return false
 	}
@@ -93,11 +97,32 @@ func (t *Tunnel) Wake() bool {
 		return false
 	}
 	m.idle.signal()
-	if time.Now().UnixNano()-m.idle.sleptAt.Load() > int64(m.health.quicIdle) {
-		post(m.redialCh)
-		return true
+	if !redial || !m.staleAfterSleep() {
+		return false
 	}
-	return false
+	post(m.redialCh)
+	return true
+}
+
+// relaySessionIdle is the relay's default -idle-timeout for TCP and UDP sessions.
+const relaySessionIdle = 60 * time.Second
+
+// staleAfterSleep reports whether the current carrier predates the latest sleep and that sleep outlasted its idle
+// timeout.
+func (m *carrierManager) staleAfterSleep() bool {
+	ac := m.current.Load()
+	if ac == nil {
+		return false // Recovery is already under way.
+	}
+	sleptAt := m.idle.sleptAt.Load()
+	if m.changedAt.Load() > sleptAt {
+		return false
+	}
+	timeout := relaySessionIdle
+	if ac.conn.kind() == CarrierHTTPS3 {
+		timeout = m.health.quicIdle
+	}
+	return time.Now().UnixNano()-sleptAt > int64(timeout)
 }
 
 // InnerIdle reports whether the tunnel is idle: asleep, or no inner packet for innerIdleAfter. since is the time

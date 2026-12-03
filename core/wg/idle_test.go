@@ -97,7 +97,7 @@ func TestTunnelLocalIdle(t *testing.T) {
 	if idle, _ := client.InnerIdle(); !idle {
 		t.Fatal("not idle after Sleep")
 	}
-	client.Wake()
+	client.Wake(false)
 	if idle, _ := client.InnerIdle(); idle {
 		t.Fatal("still idle after Wake within the threshold")
 	}
@@ -209,8 +209,9 @@ func TestWakeRedialsAfterLongSleep(t *testing.T) {
 		start := time.Now()
 		if wake {
 			// The sleep lasted longer than the idle timeout.
-			client.mgr.idle.sleptAt.Add(-int64(client.mgr.health.quicIdle) - int64(time.Second))
-			if !client.Wake() {
+			client.mgr.idle.sleptAt.Add(-int64(relaySessionIdle) - int64(time.Second))
+			client.mgr.changedAt.Store(client.mgr.idle.sleptAt.Load() - 1)
+			if !client.Wake(true) {
 				t.Fatal("Wake after a long sleep did not redial")
 			}
 		}
@@ -295,4 +296,74 @@ func TestIdleCountsCover(t *testing.T) {
 	if client.mgr.sendSeen.Load() {
 		t.Fatal("idle cover armed a throttle window")
 	}
+}
+
+// TestWakeRedialOnlyWhenAskedAndStale (R5, REL-B): Wake redials only with the switch on (Wake(true)), and never
+// replaces a carrier installed, or a path changed, after the sleep began: one wake reconnects at most once.
+func TestWakeRedialOnlyWhenAskedAndStale(t *testing.T) {
+	env := newTestEnv(t, true, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client, err := Open(ctx, env.cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	m := client.mgr
+	longSleep := func() {
+		client.Sleep()
+		m.idle.sleptAt.Add(-int64(relaySessionIdle) - int64(time.Second))
+		m.changedAt.Store(m.idle.sleptAt.Load() - 1)
+	}
+	settled := func(before int64) int64 {
+		time.Sleep(500 * time.Millisecond) // time for the supervisor to act on a redial
+		return m.reconnects.Load() - before
+	}
+
+	// The switch off: Wake only ends Sleep.
+	before := m.reconnects.Load()
+	longSleep()
+	if client.Wake(false) || len(m.redialCh) != 0 {
+		t.Fatal("Wake(false) asked for a redial")
+	}
+	if n := settled(before); n != 0 {
+		t.Fatalf("%d reconnects with the switch off", n)
+	}
+	if idle, _ := client.InnerIdle(); idle && m.idle.asleep.Load() {
+		t.Fatal("Wake(false) did not end Sleep")
+	}
+
+	// A carrier installed (or a path change) after the sleep began came with the wake: it is kept.
+	before = m.reconnects.Load()
+	longSleep()
+	m.noteChange()
+	if client.Wake(true) {
+		t.Fatal("Wake redialled a carrier newer than the sleep")
+	}
+	if n := settled(before); n != 0 {
+		t.Fatalf("%d reconnects for a carrier newer than the sleep", n)
+	}
+
+	// The change lands between Wake and the supervisor: redialAfterSleep checks again.
+	longSleep()
+	if !m.staleAfterSleep() {
+		t.Fatal("a carrier older than a long sleep is not stale")
+	}
+	m.noteChange()
+	if m.staleAfterSleep() {
+		t.Fatal("the supervisor would replace a carrier installed after the sleep")
+	}
+	client.Wake(false)
+
+	// With the switch on and a stale carrier: exactly one reconnect.
+	before = m.reconnects.Load()
+	longSleep()
+	if !client.Wake(true) {
+		t.Fatal("Wake(true) after a long sleep did not redial")
+	}
+	if n := settled(before); n != 1 {
+		t.Fatalf("%d reconnects for one wake", n)
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
 }
