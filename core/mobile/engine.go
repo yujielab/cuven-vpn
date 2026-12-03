@@ -459,7 +459,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
-	applyShaperCost(sizePolicy, currentHint())
+	applyShaperCost(sizePolicy)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -510,23 +510,48 @@ func parseCertificatePin(pin string) ([]byte, error) {
 }
 
 // shaperCost is implemented by *shaping.Provable: Low Data Mode makes it
-// exactly default padding, an expensive path halves its padding budget
-// (DESIGN12 U1, ROADMAP16 §1.7 #33).
+// exactly default padding; an expensive path halves the rate at which its
+// padding budget earns (β/2), so credit earned before still spends (DESIGN12
+// U1, ROADMAP16 §1.7 #33).
 type shaperCost interface {
 	SetLowDataMode(on bool)
 	SetExpensivePath(on bool)
 }
 
-// applyShaperCost sets a shaper's cost switches from a path hint. A hint of
-// an unavailable or unknown path changes nothing (both start off): the next
-// path's report sets them.
-func applyShaperCost(policy any, hint netpath.Hint) {
+// pathCost is the latest cost of the device's path, for every engine of the
+// process: netpath.FlagExpensive and netpath.FlagConstrained bits from
+// NetworkChanged (available paths only) or PathCostChanged; -1 before any.
+var pathCost = func() *atomic.Int64 { var c atomic.Int64; c.Store(-1); return &c }()
+
+// costFlags are the bits of a path's flags that pathCost keeps.
+const costFlags = netpath.FlagExpensive | netpath.FlagConstrained
+
+// applyShaperCost sets a shaper's cost switches from the latest path cost.
+// Before any report it changes nothing (both start off).
+func applyShaperCost(policy any) {
 	cost, ok := policy.(shaperCost)
-	if !ok || !hint.Available {
+	flags := pathCost.Load()
+	if !ok || flags < 0 {
 		return
 	}
-	cost.SetLowDataMode(hint.Constrained())
-	cost.SetExpensivePath(hint.Expensive())
+	cost.SetLowDataMode(flags&netpath.FlagConstrained != 0)
+	cost.SetExpensivePath(flags&netpath.FlagExpensive != 0)
+}
+
+// PathCostChanged reports the cost of the device's path alone, the
+// NetworkChanged flags argument (FlagExpensive 1, FlagConstrained 2; other
+// bits are ignored): for a Low Data Mode or expensive-path change the app
+// sees while the tunnel connects or reconnects, or with no other change of
+// path. It applies to the running connection at once and to the next start.
+// It never blocks.
+func (e *Engine) PathCostChanged(flags int64) {
+	quiet()
+	pathCost.Store(flags & costFlags)
+	e.mu.Lock()
+	if e.live != nil && e.live.shaper != nil {
+		applyShaperCost(e.live.shaper)
+	}
+	e.mu.Unlock()
 }
 
 // selectSizePolicy maps StartWireGuard's shaping mode to a size policy. A nil
@@ -618,7 +643,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	// latest one now. NetworkChanged also applies under e.mu, so whichever
 	// runs last applies the latest report.
 	if live.shaper != nil {
-		applyShaperCost(live.shaper, currentHint())
+		applyShaperCost(live.shaper)
 	}
 	e.mu.Unlock()
 	if live.received != nil {

@@ -792,10 +792,14 @@ func (c *costShaper) SetExpensivePath(on bool) {
 }
 func (c *costShaper) Stats() shaping.ProvableStats { return shaping.ProvableStats{} }
 
-func (c *costShaper) last() (lowData, expensive bool) {
+// last returns the switches as last set; set is false when they were never set.
+func (c *costShaper) last() (lowData, expensive, set bool) {
 	c.Lock()
 	defer c.Unlock()
-	return c.lowData[len(c.lowData)-1], c.expensive[len(c.expensive)-1]
+	if len(c.lowData) == 0 || len(c.expensive) == 0 {
+		return false, false, false
+	}
+	return c.lowData[len(c.lowData)-1], c.expensive[len(c.expensive)-1], true
 }
 
 // The shaper's cost switches follow the path: at start from the last report, then from each NetworkChanged.
@@ -813,20 +817,20 @@ func TestShaperFollowsPathCost(t *testing.T) {
 	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
 		t.Fatal(err)
 	}
-	if low, expensive := shaper.last(); low || !expensive {
+	if low, expensive, _ := shaper.last(); low || !expensive {
 		t.Fatalf("at start: low data %v, expensive %v", low, expensive)
 	}
 	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagConstrained|netpath.FlagIPv4)
-	if low, expensive := shaper.last(); !low || expensive {
+	if low, expensive, _ := shaper.last(); !low || expensive {
 		t.Fatalf("after Low Data Mode: low data %v, expensive %v", low, expensive)
 	}
 	// A lost path keeps the switches until the next one is reported.
 	engine.NetworkChanged(false, "", 0, 0, 0)
-	if low, expensive := shaper.last(); !low || expensive {
+	if low, expensive, _ := shaper.last(); !low || expensive {
 		t.Fatalf("after losing the path: low data %v, expensive %v", low, expensive)
 	}
 	engine.NetworkChanged(true, "en0", 1, int64(netpath.InterfaceWiFi), netpath.FlagIPv4)
-	if low, expensive := shaper.last(); low || expensive {
+	if low, expensive, _ := shaper.last(); low || expensive {
 		t.Fatalf("on an unmetered path: low data %v, expensive %v", low, expensive)
 	}
 }
@@ -897,7 +901,42 @@ func TestShaperTakesPathReportedDuringStart(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatal(err)
 	}
-	if low, expensive := shaper.last(); !low || !expensive {
+	if low, expensive, _ := shaper.last(); !low || !expensive {
 		t.Fatalf("after a report during the handshake: low data %v, expensive %v", low, expensive)
+	}
+}
+
+// Before any path report the shaper's switches are left alone; PathCostChanged reaches a live connection and the next
+// start without a NetworkChanged.
+func TestShaperPathCostChanged(t *testing.T) {
+	resetHint(t)
+	pathCost.Store(-1)
+	shaper := &costShaper{}
+	restore := newShaperPolicy
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) { return shaper, nil }
+	t.Cleanup(func() { newShaperPolicy = restore })
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return &recordingTunnel{}, nil })
+
+	engine := NewEngine()
+	defer engine.Stop()
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, set := shaper.last(); set {
+		t.Fatal("the switches were set before any path report")
+	}
+	engine.PathCostChanged(netpath.FlagConstrained | netpath.FlagIPv4)
+	if low, expensive, set := shaper.last(); !set || !low || expensive {
+		t.Fatalf("after PathCostChanged: low data %v, expensive %v, set %v", low, expensive, set)
+	}
+	engine.Stop()
+	NewEngine().PathCostChanged(netpath.FlagExpensive)
+	next := NewEngine()
+	defer next.Stop()
+	if err := next.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if low, expensive, _ := shaper.last(); low || !expensive {
+		t.Fatalf("next start: low data %v, expensive %v", low, expensive)
 	}
 }

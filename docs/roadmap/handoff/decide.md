@@ -122,6 +122,13 @@ Before Start, and after a start that failed, every one of these is 0, "" or fals
 a Stats field; `LengthMeterReading.levels` documents "distinct wire lengths", which is not what the line means, so
 show 「· 12 级长度」 or drop it. The example digest in `LengthMeter.swift` should read 1721a449.
 
+**Low Data Mode and expensive paths.** The shaper follows the path's cost: Low Data Mode gives exactly default
+padding, an expensive path halves the rate at which the padding budget earns (β/2). NetworkChanged carries the cost
+(flags 1 expensive, 2 constrained). For a change the app sees while the tunnel connects or reconnects, or with no other
+change of path, call the new `Engine.PathCostChanged(flags int64)` with `NWPath.isExpensive` → 1 and
+`NWPath.isConstrained` → 2 (other bits ignored). It applies at once to the running connection and to the next start;
+it never blocks. The last cost survives a "no path" report.
+
 **Module.** The shaper module is renamed 「报文大小整形表」. Its notes state the unmet gate. Only a v2 package's
 `channel.cvch` changes what the connection does; while a v1 package is active the built-in tables run. The published v1
 index entry keeps its signed title until the v2 publication.

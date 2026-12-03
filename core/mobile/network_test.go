@@ -39,8 +39,8 @@ func (p *pathTunnel) RelayCoverLevel() cover.Level { return p.level }
 
 func resetHint(t *testing.T) {
 	t.Helper()
-	previous := lastHint.Load()
-	t.Cleanup(func() { lastHint.Store(previous) })
+	previous, cost := lastHint.Load(), pathCost.Load()
+	t.Cleanup(func() { lastHint.Store(previous); pathCost.Store(cost) })
 }
 
 // resetNetworkIdentity starts a test without a network identity and restores

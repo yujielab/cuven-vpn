@@ -97,6 +97,9 @@ func recordHint(available bool, name string, index, kind, flags int64) netpath.H
 	hint := parseHint(available, name, index, kind, flags)
 	hint.Network = currentNetwork()
 	lastHint.Store(&hint)
+	if available {
+		pathCost.Store(hint.Flags & costFlags)
+	}
 	return hint
 }
 
@@ -131,7 +134,7 @@ func (e *Engine) NetworkChanged(available bool, interfaceName string, interfaceI
 	// start finishing at the same time cannot leave an older one in place.
 	e.mu.Lock()
 	if e.live != nil && e.live.shaper != nil {
-		applyShaperCost(e.live.shaper, currentHint())
+		applyShaperCost(e.live.shaper)
 	}
 	e.mu.Unlock()
 	live := e.current()
