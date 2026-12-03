@@ -25,3 +25,29 @@ is off or 实验性 until its hook lands; nothing below changes today's behaviou
   `https3_relay.go`, `h2_relay.go`: after authorize, if the first Data envelope `IsCoalescedInitiation`, forward it,
   then `HoldFlight(ctx, ready)` before writing the 200.
 - **app** `core/mobile/experimental.go`: the three switches above.
+
+## quic-go patch 15 (D15-I14, tunnel congestion control): the interface agile needs from hs
+
+Off unless both ends negotiated `tcc` (NEG bit 8) and the 隧道拥塞控制（实验性） switch is on; NewReno stays the
+default, BBR the comparator.
+
+1. **Marking.** A DATAGRAM is *bypass-eligible* when the sender says so per datagram; quic-go cannot see the
+   envelope kind (it is encrypted). API: `(*quic.Conn).SendDatagramBypass(b []byte) error`, same limits and errors
+   as `SendDatagram`. agile's carrier writer calls it only for inner WireGuard **Data** envelopes (the `sendq` data
+   queue); cover, keepers, probes, capsules and every stream frame keep using the normal path.
+2. **Which packets skip cwnd.** A packet skips the congestion window only if every frame in it is a bypass DATAGRAM
+   (ACK frames may ride along). A packet with any other frame stays under cwnd. Bypass packets are sent Not-ECT and
+   are still counted in bytes in flight for loss detection and RTT, but do not block on cwnd.
+3. **Pacer.** Bypass packets stay paced, by quic-go's pacer, at `max(1.25 × delivery rate, 2 Mbit/s)`, where the
+   delivery rate is bytes acknowledged over the last smoothed RTT (EWMA, gain 1/8). Never a fixed or configured rate
+   (no Brutal).
+4. **Circuit breaker (RFC 8085 §3.1.10).** Every 1 s interval the patch computes the loss ratio of bypass packets.
+   When it is ≥ 10 % for 3 consecutive intervals, bypass is turned off for that connection for 30 s (everything goes
+   back under cwnd); after that it may resume, and a second trip within 10 minutes turns it off for the rest of the
+   connection. Parameters as exported constants so tests can shorten them.
+5. **Observability.** `ConnectionStats` gains `BypassPackets`, `BypassLost`, `BreakerTrips` (counters only).
+6. **Config.** `quic.Config.DatagramCCBypass bool` enables the API on a connection; both client and relay set it only
+   after negotiation; with it false `SendDatagramBypass` behaves exactly like `SendDatagram`.
+7. **Oracle (agile runs it):** BENCH7 goodput and probe delay; Jain fairness against one CUBIC flow ≥ bare WireGuard
+   over UDP; an unresponsive inner flood trips the breaker; the throttle controller makes no more false TCP
+   switches or migrations in the thr7-exp cells.
