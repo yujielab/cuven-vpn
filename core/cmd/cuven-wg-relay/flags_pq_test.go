@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"io"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
@@ -81,5 +85,54 @@ func TestEnrollHelperPQ(t *testing.T) {
 	answer, _, _ = helperExchange(t, env, []byte(pqpsk.HelperFramePrefix+"zz\",\"ekm\":\"00\"}\n"))
 	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("format") {
 		t.Fatalf("malformed: %q %v", answer, err)
+	}
+}
+
+// TestPQRevertAllAtStartup: a relay without -pq-psk-rotation asks the helper to restore the configured keys; the
+// helper answers that line.
+func TestPQRevertAllAtStartup(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "helper.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+		_, _ = conn.Write(pqpsk.EncodeHelperResponse(nil, ""))
+		got <- line
+	}()
+	revertAtStartup = true
+	defer func() { revertAtStartup = false }()
+	opts, err := parseFlags([]string{"-https3", "-pq-psk-socket", socket}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.extensions.apply(true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case line := <-got:
+		if line != pqpsk.RevertAllLine {
+			t.Fatalf("line %q", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no revert request")
+	}
+	// The helper answers it: a WireGuard without key access refuses, which the relay ignores.
+	v := loadEnrollVectors(t)
+	answer, _, err := helperExchange(t, helperTestEnv(enrollRoot(t, v), &testWG{up: true}), []byte(pqpsk.RevertAllLine))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pqpsk.ParseHelperResponse([]byte(answer)); err != pqpsk.Refusal("unavailable") {
+		t.Fatalf("answer %q: %v", answer, err)
 	}
 }

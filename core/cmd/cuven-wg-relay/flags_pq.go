@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"time"
@@ -9,6 +10,9 @@ import (
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
 
+// revertAtStartup is false in tests, which parse flags many times and run no helper.
+var revertAtStartup = true
+
 // WP-PQ's relay flags (DESIGN15 I12b, 实验性): -pq-psk-rotation serves the post-quantum pre-shared key rotation
 // route through the root enrollment helper and grants pqr. Off by default.
 func init() {
@@ -16,11 +20,21 @@ func init() {
 		name: "pq",
 		bits: []cuventransport.NegBit{cuventransport.NegPQR},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("pq-psk-rotation", false, "with -https3, experimental: rotate each device's WireGuard "+
-				"pre-shared key with ML-KEM-768 when its client asks (后量子前向安全); needs the enrollment helper")
+			on := fs.Bool("pq-psk-rotation", false, "with -https3, experimental and expert-only: rotate each device's "+
+				"WireGuard pre-shared key with ML-KEM-768 when its client asks (后量子前向安全); needs the enrollment "+
+				"helper. Its D-25 gate (formal model and fault-injection runs in CI) is not met yet; the installer refuses it")
 			socket := fs.String("pq-psk-socket", defaultEnrollSocket, "with -pq-psk-rotation, the socket of the root helper")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if !*on {
+					if https && revertAtStartup {
+						// Keys rotated under an earlier configuration would lock their devices out: restore
+						// the configured ones, best effort, without delaying startup.
+						go func(path string) {
+							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+							defer cancel()
+							_ = pqpsk.UnixHelper{Path: path, Timeout: 30 * time.Second}.RevertAll(ctx)
+						}(*socket)
+					}
 					return nil
 				}
 				if !https {

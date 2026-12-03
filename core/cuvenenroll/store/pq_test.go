@@ -307,3 +307,29 @@ func TestStorePQRevertLimited(t *testing.T) {
 		t.Fatalf("precheck with another exporter: %q", refused)
 	}
 }
+
+// TestStorePQRevertAll restores every rotated peer, fresh or not, and leaves the others as they are.
+func TestStorePQRevertAll(t *testing.T) {
+	f := newPQFixture(t)
+	ekm := bytes.Repeat([]byte{9}, 32)
+	for _, name := range []string{"a", "c"} {
+		if _, refused := f.rotate(name, ekm); refused != "" {
+			t.Fatal(refused)
+		}
+	}
+	restored, refused := f.s.PQRevertAll(t.Context())
+	if refused != "" || restored != 2 {
+		t.Fatalf("restored %d, %q", restored, refused)
+	}
+	for _, name := range []string{"a", "b"} {
+		if !bytes.Equal(f.wg.psks[f.pub(name)], f.static[name]) {
+			t.Fatalf("%s not on its configured key", name)
+		}
+	}
+	if f.wg.psks[f.pub("c")] != nil {
+		t.Fatal("c, configured without a key, kept a rotated one")
+	}
+	if restored, _ := f.s.PQRevertAll(t.Context()); restored != 0 {
+		t.Fatal("not idempotent")
+	}
+}

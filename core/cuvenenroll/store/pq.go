@@ -140,6 +140,42 @@ func (s *Store) PQPrecheck(req pqpsk.Request, ekm []byte) string {
 	return ""
 }
 
+// PQRevertAll restores the configured pre-shared key of every peer whose kernel key differs from it. The caller
+// holds the lock. It returns the number of peers restored, or a refusal code.
+func (s *Store) PQRevertAll(ctx context.Context) (int, string) {
+	setter, ok := s.wg.(PSKSetter)
+	if !ok {
+		return 0, PQRefusedUnavailable
+	}
+	if up, err := s.wg.Up(ctx); err != nil || !up {
+		return 0, "" // No interface: nothing is rotated.
+	}
+	data, _, err := s.readFile(relConf, true)
+	if err != nil {
+		return 0, PQRefusedUnavailable
+	}
+	defer clear(data)
+	conf, err := parseConf(data)
+	if err != nil {
+		return 0, PQRefusedUnavailable
+	}
+	current, err := setter.PresharedKeys(ctx)
+	if err != nil {
+		return 0, PQRefusedUnavailable
+	}
+	restored := 0
+	for _, peer := range conf.peers {
+		static, err := staticPSK(peer)
+		key, present := current[peer.publicKey]
+		if err == nil && present && !pskEqual(key, static) && setter.SetPresharedKey(ctx, peer.publicKey, static) == nil {
+			restored++
+		}
+		clear(static)
+		clear(key)
+	}
+	return restored, ""
+}
+
 // staticPSK decodes a peer's configured pre-shared key; nil when it has none.
 func staticPSK(peer *confPeer) ([]byte, error) {
 	if peer.presharedKey == "" {

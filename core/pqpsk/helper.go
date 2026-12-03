@@ -22,6 +22,11 @@ import (
 // HelperFramePrefix starts every PQ request line, so the helper tells it from an enrollment request.
 const HelperFramePrefix = `{"pq":"`
 
+// RevertAllLine asks the helper to restore every peer's configured pre-shared key: the relay sends it at startup
+// when it does not serve rotations, so keys rotated under an earlier configuration never lock a device out. It is
+// idempotent and only ever restores configured keys.
+const RevertAllLine = `{"pq-revert-all":true}` + "\n"
+
 // maxFrame bounds a line, "\n" included, as the enrollment helper does.
 const maxFrame = 4096
 
@@ -117,6 +122,30 @@ func (h UnixHelper) PQ(ctx context.Context, body, ekm []byte) ([]byte, error) {
 		return nil, ErrUnavailable
 	}
 	return ParseHelperResponse(answer)
+}
+
+// RevertAll sends RevertAllLine and waits for the answer.
+func (h UnixHelper) RevertAll(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, h.Timeout)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", h.Path)
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if _, err := conn.Write([]byte(RevertAllLine)); err != nil {
+		return ErrUnavailable
+	}
+	answer, err := bufio.NewReaderSize(conn, maxFrame).ReadSlice('\n')
+	if err != nil {
+		return ErrUnavailable
+	}
+	_, err = ParseHelperResponse(answer)
+	return err
 }
 
 // ParseHelperResponse reads an answer line. An answer it cannot read, such as an older helper's enrollment

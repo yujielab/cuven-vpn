@@ -1063,20 +1063,31 @@ test_r2() {
     expect_status 2 install_cuven --r2-host 'bad host'
 }
 
-# --pq-psk passes -pq-psk-rotation when the relay build has it; the helper unit
-# gets its tmpfs runtime directory either way.
+# --pq-psk is refused until D-25's gates pass. An installation that had it on
+# turns it off and restores the configured pre-shared keys, so no device stays
+# locked out on a rotated key. The helper unit keeps its tmpfs directory.
 test_pq_psk() {
     new_env pq-psk
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
-    expect_status 0 install_cuven --host 203.0.113.10 --single-device --pq-psk
-    expect_grep '^pq_psk=1$' "$settings"
-    expect_grep ' -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock' "$unit"
+    expect_status 1 install_cuven --host 203.0.113.10 --single-device --pq-psk
+    expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
+    # An earlier version left pq_psk=1: the next run turns it off and restores the keys.
+    sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
+    local peers_before
+    peers_before=$(<"$STUB_STATE/peers")
+    : >"$STUB_LOG"
     expect_status 0 install_cuven
-    expect_grep ' -pq-psk-rotation' "$unit"
-    expect_status 0 install_cuven --no-pq-psk
-    expect_no_grep 'pq-psk' "$unit"
     expect_grep '^pq_psk=0$' "$settings"
+    expect_no_grep 'pq-psk-rotation' "$unit"
+    expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
+    expect_grep '^wg-quick strip wg-cuven$' "$STUB_LOG"
+    [[ $(<"$STUB_STATE/peers") == "$peers_before" ]] || fail "restoring the keys changed the peers"
+    # Without a rotation to undo, nothing is synced.
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-pq-psk
+    expect_no_grep '^wg syncconf' "$STUB_LOG"
     expect_status 2 install_cuven --pq-psk --no-pq-psk
     # The persona escape hatch is recorded; a relay without the flag only warns.
     expect_status 0 install_cuven --no-server-persona

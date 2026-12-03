@@ -350,7 +350,13 @@ sysctl)
     done <"$3"
     exit "$status"
     ;;
-timedatectl | apt-get | dnf | groupdel | wg-quick) ;;
+wg-quick)
+    # strip prints the configuration wg syncconf takes (the stub's wg reads PublicKey and AllowedIPs only).
+    if [[ ${1:-} == strip ]]; then
+        cat "$CUVEN_TEST_ROOT/etc/wireguard/${2:?}.conf"
+    fi
+    ;;
+timedatectl | apt-get | dnf | groupdel) ;;
 *)
     echo "stub: unknown command $name" >&2
     exit 1

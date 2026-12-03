@@ -395,10 +395,12 @@ Options:
                     endpoint bulletins (实验性); the app keeps loading modules
                     from GitHub until you switch it
   --no-r2           forget the R2 hostname
-  --pq-psk          experimental: let clients with 后量子前向安全 rotate their
-                    WireGuard pre-shared key with ML-KEM-768 (the root
-                    enrollment helper sets it, in the kernel only)
-  --no-pq-psk       turn the rotation off again (the default)
+  --pq-psk          experimental, not available yet: let clients with
+                    后量子前向安全 rotate their WireGuard pre-shared key with
+                    ML-KEM-768; refused until it passes its formal model and
+                    fault-injection gates
+  --no-pq-psk       turn the rotation off and restore every peer's
+                    configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
                     server parameters instead of a mainstream server's
                     (cuven-wg-relay -server-persona=false); only if a client
@@ -423,6 +425,9 @@ OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+# PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
+# scripts/vps/test/pq-chaos.sh); until then --pq-psk is refused.
+PQ_PSK_GATE=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -622,8 +627,15 @@ resolve_options() {
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
     PQ_PSK=$S_PQ_PSK
-    ((OPT_PQ_PSK == 0)) || PQ_PSK=1
+    if ((OPT_PQ_PSK)); then
+        ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
+        PQ_PSK=1
+    fi
     ((OPT_NO_PQ_PSK == 0)) || PQ_PSK=0
+    if ((PQ_PSK && !PQ_PSK_GATE)); then
+        warn "post-quantum key rotation is turned off until it passes its gates; the configured pre-shared keys are restored"
+        PQ_PSK=0
+    fi
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -1198,6 +1210,20 @@ setup_decoy() {
     fi
 }
 
+# restore_psks puts every peer's configured pre-shared key back in the kernel
+# when post-quantum rotation goes off: rotated keys live only in the kernel,
+# and with the rotation route gone nothing else would ever replace them, so
+# devices that turned 后量子前向安全 off could not connect until a reboot.
+restore_psks() {
+    ((S_PQ_PSK == 1 && PQ_PSK == 0)) || return 0
+    systemctl is-active --quiet "$WG_UNIT" || return 0
+    log "Restoring the configured WireGuard pre-shared keys (post-quantum rotation is off)"
+    if ! wg syncconf "$WG_IF" /proc/self/fd/3 3< <(wg-quick strip "$WG_IF"); then
+        warn "could not restore the pre-shared keys with wg syncconf; restarting $WG_UNIT"
+        systemctl restart "$WG_UNIT" || warn "could not restart $WG_UNIT"
+    fi
+}
+
 # apply_hop applies the hop prefix and port range now; wg-quick applies them
 # after every start through cuvenctl firewall-up.
 apply_hop() {
@@ -1514,6 +1540,7 @@ main() {
     open_firewall
     write_settings
     apply_hop
+    restore_psks
     start_relay
     add_first_code
 

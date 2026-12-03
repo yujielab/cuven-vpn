@@ -87,6 +87,9 @@ func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
 	if readErr == nil && bytes.HasPrefix(frame, []byte(pqpsk.HelperFramePrefix)) {
 		return servePQ(ctx, conn, env, frame)
 	}
+	if readErr == nil && string(frame) == pqpsk.RevertAllLine {
+		return servePQRevertAll(ctx, conn, env)
+	}
 
 	resp := cuvenenroll.HelperResponse{Error: cuvenenroll.ErrBadRequest}
 	var info store.EnrollInfo
@@ -165,6 +168,31 @@ func servePQ(ctx context.Context, conn *net.UnixConn, env helperEnv, frame []byt
 		fmt.Fprintf(env.journal, "post-quantum pre-shared key %s done\n", op)
 	} else {
 		fmt.Fprintf(env.journal, "post-quantum pre-shared key %s refused: %s\n", op, refused)
+	}
+	return nil
+}
+
+// servePQRevertAll restores every rotated peer's configured key (the relay's startup request when it serves no
+// rotations).
+func servePQRevertAll(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
+	refused, restored := store.PQRefusedUnavailable, 0
+	s := store.Open(env.paths, env.wg, env.now)
+	if unlock, err := s.Lock(ctx, helperLockWait); err == nil {
+		restored, refused = s.PQRevertAll(ctx)
+		unlock()
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(helperReadTimeout)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(pqpsk.EncodeHelperResponse(nil, refused)); err != nil {
+		return errors.New("-enroll-helper: could not send the answer")
+	}
+	if refused == "" {
+		if restored > 0 {
+			fmt.Fprintf(env.journal, "post-quantum pre-shared keys restored to the configured ones for %d peer(s)\n", restored)
+		}
+	} else {
+		fmt.Fprintf(env.journal, "post-quantum pre-shared key restore refused: %s\n", refused)
 	}
 	return nil
 }
