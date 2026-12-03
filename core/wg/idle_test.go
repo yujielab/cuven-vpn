@@ -209,7 +209,7 @@ func TestWakeRedialsAfterLongSleep(t *testing.T) {
 		start := time.Now()
 		if wake {
 			// The sleep lasted longer than the idle timeout.
-			client.mgr.idle.sleptAt.Add(-int64(relaySessionIdle) - int64(time.Second))
+			client.mgr.idle.sleptAt.Add(-int64(client.mgr.health.relayIdle) - int64(time.Second))
 			client.mgr.freshAt.Store(client.mgr.idle.sleptAt.Load() - 1)
 			if !client.Wake(true) {
 				t.Fatal("Wake after a long sleep did not redial")
@@ -314,7 +314,7 @@ func TestWakeRedialOnlyWhenAskedAndStale(t *testing.T) {
 	m := client.mgr
 	longSleep := func() {
 		client.Sleep()
-		m.idle.sleptAt.Add(-int64(relaySessionIdle) - int64(time.Second))
+		m.idle.sleptAt.Add(-int64(m.health.relayIdle) - int64(time.Second))
 		m.freshAt.Store(m.idle.sleptAt.Load() - 1)
 	}
 	// reconnectsAfter waits for want reconnects since before (up to 10 s), then 300 ms more for any extra one.

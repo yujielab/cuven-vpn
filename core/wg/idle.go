@@ -106,9 +106,6 @@ func (t *Tunnel) Wake(redial bool) bool {
 	return true
 }
 
-// relaySessionIdle is the relay's default -idle-timeout for TCP and UDP sessions.
-const relaySessionIdle = 60 * time.Second
-
 // staleAfterSleep reports whether the current carrier predates the latest sleep and that sleep outlasted its idle
 // timeout.
 func (m *carrierManager) staleAfterSleep() bool {
@@ -120,7 +117,7 @@ func (m *carrierManager) staleAfterSleep() bool {
 	if m.freshAt.Load() > sleptAt {
 		return false // Installed, or migrated with the relay's validation, since the sleep began.
 	}
-	timeout := relaySessionIdle
+	timeout := m.health.relayIdle
 	if ac.conn.kind() == CarrierHTTPS3 {
 		timeout = m.health.quicIdle
 	}
