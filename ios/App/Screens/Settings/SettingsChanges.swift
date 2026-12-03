@@ -21,6 +21,7 @@ enum SettingsField: String, CaseIterable, Hashable, Sendable {
     case shaping
     /// 实验性功能 without a field of their own: one row per id on that page, one count here.
     case experiments
+    case trackerBlocking
 }
 
 /// What the 设置 rows show, from the draft or from the saved profile. Post-quantum and shaping
@@ -41,12 +42,13 @@ struct SettingsValues: Equatable, Sendable {
     var transportPreference: TransportPreference
     var shaping: Bool
     var experiments: Set<String>
+    var trackerBlocking: Bool
 
     /// The draft's values, made effective the way `VPNProfile` stores them.
     init(transport: VPNTransport, alwaysOn: Bool, autoConnect: AutoConnect, dns: DNSPreset?, smartMode: Bool,
          highSecurity: Bool, requirePostQuantum: Bool, blockLAN: Bool, preventBypass: Bool,
          obfuscation: ObfuscationLevel, transportPreference: TransportPreference, shaping: Bool,
-         experiments: Set<String> = []) {
+         experiments: Set<String> = [], trackerBlocking: Bool = true) {
         self.transport = transport
         self.alwaysOn = alwaysOn
         self.autoConnect = autoConnect
@@ -60,6 +62,7 @@ struct SettingsValues: Equatable, Sendable {
         self.transportPreference = transportPreference
         self.shaping = smartMode && transport == .cuvenWG && shaping
         self.experiments = Set(VPNProfile.experimentIDs(Array(experiments)))
+        self.trackerBlocking = trackerBlocking
     }
 
     /// The saved values.
@@ -70,7 +73,7 @@ struct SettingsValues: Equatable, Sendable {
             requirePostQuantum: profile.requirePostQuantum, blockLAN: profile.blockLAN,
             preventBypass: profile.preventBypass, obfuscation: profile.obfuscationLevel,
             transportPreference: profile.transportPreference, shaping: profile.experimentalShaping,
-            experiments: Set(profile.experiments)
+            experiments: Set(profile.experiments), trackerBlocking: profile.trackerBlocking
         )
     }
 }
@@ -100,6 +103,7 @@ enum SettingsChanges {
         if draft.obfuscation != saved.obfuscation { fields.insert(.obfuscation) }
         if draft.shaping != saved.shaping { fields.insert(.shaping) }
         if draft.experiments != saved.experiments { fields.insert(.experiments) }
+        if draft.trackerBlocking != saved.trackerBlocking { fields.insert(.trackerBlocking) }
         if fields.isEmpty { fields.insert(.protocolChoice) }
         return fields
     }

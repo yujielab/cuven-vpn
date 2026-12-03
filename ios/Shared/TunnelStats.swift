@@ -91,6 +91,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// 隧道拥塞控制 (实验性, DESIGN17 E7), only while the session runs another choice than NewReno;
     /// nil otherwise and from an extension that predates it.
     var tunnelCC: TunnelCC? = nil
+    /// 追踪器拦截's report (`Shield.statsJSON`: counts and catalogue ids only); nil while the switch
+    /// is off and from an extension that predates it.
+    var privacy: PrivacyReport? = nil
 
     /// The running connection's tunnel congestion control.
     struct TunnelCC: Codable, Equatable, Sendable {
@@ -435,7 +438,7 @@ struct TunnelStatsFacts: Equatable, Sendable {
 extension TunnelStatsSnapshot {
     static func make(
         facts: TunnelStatsFacts, retired: CoreTotals, live: CoreStatsValues?, uptimeMillis: Int64,
-        memory: Memory? = nil
+        memory: Memory? = nil, privacy: PrivacyReport? = nil
     ) -> TunnelStatsSnapshot {
         let totals = retired.adding(live)
         let carrier = live.flatMap { $0.carrier.isEmpty ? nil : $0.carrier }
@@ -498,7 +501,8 @@ extension TunnelStatsSnapshot {
             migrations: totals.pathMigrations,
             carrierFallbacks: totals.carrierFallbacks,
             memory: memory,
-            tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live)
+            tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
+            privacy: privacy
         )
     }
 }

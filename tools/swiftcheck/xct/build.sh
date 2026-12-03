@@ -5,7 +5,7 @@ set -e
 D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TC=${CUVEN_SWIFT_TC:-$HOME/.cache/cuven-swift/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin}
 R=${CUVEN_IOS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../ios" && pwd)}
-TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests SpeedTestLogicTests SpeedTestStateTests SpeedTestModelTests SpeedTestUIGeometryTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests RelaySegmentTests ExperimentalTests ModuleTransferTests ComparisonRecorderTests ComparisonRecordTests ComparisonFileStoreTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests"
+TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests SpeedTestLogicTests SpeedTestStateTests SpeedTestModelTests SpeedTestUIGeometryTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests RelaySegmentTests ExperimentalTests ModuleTransferTests ComparisonRecorderTests ComparisonRecordTests ComparisonFileStoreTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests"
 mkdir -p $D/tests $D/stubs
 rm -f $D/tests/*.swift
 for t in $TESTS; do grep -v '^@testable import Cuven' $R/Tests/$t.swift > $D/tests/$t.swift; done
@@ -51,7 +51,7 @@ $R/App/Modules/ModuleModels.swift $R/App/Modules/ModuleSource.swift $R/App/Modul
 $R/App/Modules/ModuleUpdater.swift $R/App/Modules/ModulePresentation.swift $R/App/Shell/Destination.swift
 $R/App/DesignSystem/Panels/PanelLogic.swift $R/App/Screens/Settings/SettingsChanges.swift
 $R/App/Screens/Security/SecurityMatrix.swift $R/App/SpeedTest/RelaySegment.swift
-$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Experimental/ComparisonFileStore.swift $R/App/Screens/Monitor/LengthMeter.swift $R/App/Screens/Monitor/TunnelCCLine.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift
+$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Experimental/ComparisonFileStore.swift $R/App/Screens/Monitor/LengthMeter.swift $R/App/Screens/Monitor/TunnelCCLine.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift $R/App/State/TrackerShieldDelivery.swift
 $R/App/Screens/Monitor/ProtectionStatus.swift $R/Shared/TunnelNetworkPlan.swift
 $R/App/State/LocalHardening.swift $R/App/State/StorageAudit.swift $R/Shared/StorageManifest.swift
 $R/Shared/AdaptiveTransportSelector.swift $R/App/Diagnostics/ExtensionResources.swift

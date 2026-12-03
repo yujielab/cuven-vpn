@@ -65,7 +65,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
-| `git revert cd694c5` (restores the provider's `engine.setTunnelCC(mode)` call and the tunnel-CC `Stats` reads; the tip builds without them) plus `tunnelCCInEngine = true` | decide `Engine.SetTunnelCC` + stats fields |
+| (done: cd694c5 reverted with decide's spellings) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
@@ -88,7 +88,7 @@ What decide provides (built against it with stubs in `tools/swiftcheck/harness/s
   session (memory only, never written); the ⓘ says 「不写入存储」.
 - `Stats` fields as decide documents them (handoff/decide.md): `TunnelCCUpload`, `TunnelCCDownload` (`"none"` →
   「服务器未启用」, `""` unknown → 「—」), `TunnelCCAutoSwitches`, `TunnelCCFallbacks`. The stub and `CoreStatsValues` use
-  these names; reverting cd694c5 needs `tunnelCCSwitches`/`ccFallbacks` renamed in `SessionStatistics.swift`.
+  these names (cd694c5 reverted).
 
 监控 › 连接 shows 「拥塞控制」 only while the session runs a choice other than NewReno: 「上传 BBRv3 · 下载 服务器未启用」
 (「—」 while unknown), footnote 「已选自动 · 切换 2 次 · 回退 0 次」; off HTTPS/3 「仅用于 HTTP/3 通道」.
@@ -113,16 +113,54 @@ storage approval is needed. The report says 「只计入在 HTTP/3 通道上的�
 - Lead: ROADMAP16 §4's table gains 「隧道拥塞控制」 (arms: NewReno vs one choice; HTTP/3 only; decides promotion),
   replacing DESIGN17's 「TCP 加速」 row, which the owner dropped with A1.
 
-## H-APP-4 Remembered 放行 pinned to the service name (shield review; lead decision on 717801b)
+## H-APP-4 追踪器拦截 wired (shield handoff §1–§3); remembered 放行 pinned to the service name
 
-`TrackerSettings.allowed` (providerConfiguration key `Trackers`, in `StorageManifest`) keeps `{"id","name"}` pairs, and
-`PrivacyControl.allowed` sends the pairs (same size bound). Enforcement is where the decision is made: shield's
-`Apply` lets a service through only while the catalogue it judges with names that id the same (shield track).
-`reconciled(names:)` keeps the app's own list for 隐私报告 in step; it enforces nothing. Entries without a name
-are dropped (no build wrote bare ids; the user taps 放行 again).
-- **Not wired yet.** Nothing writes `Trackers` or sends a control until the shield wiring (§1 of handoff/shield.md)
-  lands in the app; once it does, a remembered 放行 whose id names another service will drop in the extension, with a
-  test that a stale app reconcile cannot widen the shield's set.
+**Extension** (`PacketTunnelProvider`):
+- When the saved profile's `trackerBlocking` is on, `begin` makes one `MobileNewShield` per session.
+  - Mode: `strict` in 高安全, `smart` in 智能, else `standard`. `dnsInPlace` and `cname` only in 标准 (§1).
+  - `sessionHosts`: the servers' addresses and TLS names, the DoH host, the module source host and
+    `speed.cloudflare.com` (`ShieldStart`).
+  - It applies the saved configuration's `Trackers` pairs as its first control.
+- The shield is attached:
+  - to every engine before it starts (`setShield`);
+  - to the 例外网络 layer (`Bypass.setShield`).
+- Its `readBatch` loop starts with the bypass reader, once the routes are installed. It decodes up to the shield's
+  queue (256 packets), drops a batch that does not decode, and ends only when `readBatch` throws or the session ends.
+- `cuven.stats.v1` carries its report as `privacy` (`TunnelStatsSnapshot.privacy`, counts and catalogue ids only;
+  the mailbox seals the same reply, as D-09 allows).
+- `cuven.privacy.v1 <control>` applies a control and answers `{"applied","recent","services","revision",
+  "pauseSeconds"}`. That is the provider message only; names never go over the 统计中转.
+- On stop: detach from the engine and the layer, then `close`.
+- If `MobileNewShield` fails, the session runs without blocking, and the report reads `fault`
+  (「出现故障，已全部放行」).
+- A failed start detaches and closes the shield as stop does.
+
+**App**:
+- The `追踪器拦截` row in 设置 › 隐私与流量 is a staged draft field. It defaults per D-11, and carries a 实验 badge
+  without 防止应用绕过 VPN.
+- `CoreFeatures.trackerShield = true`.
+- 监控 has a 隐私报告 card with 「暂停 10 分钟」 and the report page as a sheet.
+  - 放行 there is remembered as `{id, name}`, using the name the running shield's catalogue gives the id (from the
+    reply's `services`). An id it does not name cannot be remembered.
+  - In 高安全模式, 放行 lasts this connection only (`session`) and is cleared when the tunnel goes down.
+- `TrackerSettings.allowed` are `{"id","name"}` pairs; nameless or bare-id entries are dropped.
+  - `PrivacyControl.allowed` sends the pairs; shield's `Apply` lets a service through only while its catalogue
+    names that id the same. That is the enforcement.
+  - `reconciled(names:)` only keeps the app's list in step.
+- Every control has a revision above every one the shield saw (pause and this connection's 放行 included). The
+  model learns the shield's revision from the first reply after a launch or connect. When the tunnel connects (and
+  when 监控 shows the card), `refresh` sends the app's state with a fresh revision, so the shield holds what the app
+  shows. A 放行 change keeps a running pause.
+- Remembered 放行 also survive every settings save: `writeConfiguration` writes `Trackers`.
+- The draft's switch follows D-11 (on where 防止应用绕过 VPN is in force) until the user sets the row.
+
+**Storage (needs the lead's approval):** the app keeps the remembered 放行 in UserDefaults `TrackerSettings` (app
+only, `StorageManifest` row 「追踪器放行」: catalogue service ids and names, no site, address or traffic). It is written
+into the saved configuration's `Trackers` only while the tunnel is down, as 例外网络's settings are. It is removed
+with 「删除配置和密钥」.
+- README/隐私说明 (lead): 「你放行的追踪服务（追踪器列表中的编号和名称）保存在本机，供下次连接使用；删除配置时一并删除。」
+
+**Not run:** device gates G1–G4/G9 (handoff/shield.md §5); the report UI on a device.
 
 ## H-APP-5 连接前先确认目标 (D17-A2b)
 

@@ -13,6 +13,7 @@ final class StorageAuditTests: XCTestCase {
         // Preferences, with the process that writes each.
         let defaults: [(String, StorageManifest.Site)] = [
             (ExemptionSettingsStore.storageKey, .both),
+            (TrackerSettingsStore.storageKey, .app),
             (NotificationPreferencesStore.storageKey, .both),
             (TerminalNoticeGate.storageKey, .tunnel),
             (AlertBudgetStore.storageKey, .tunnel),
