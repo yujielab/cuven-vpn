@@ -184,9 +184,12 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 	if len(packages) == 0 {
 		// Built-ins everywhere; a valid head still raises the floor.
 		if head != nil {
-			if parsed, err := ParseIndex(head.Index); err == nil && VerifySignature(r.keys, head.Index, head.Sig) == nil {
-				kept = &exportIndex{Index: head.Index, Sig: head.Sig}
-				return max(floor, parsed.Seq), nil
+			// The signature first: only owner-signed index JSON is ever decoded.
+			if VerifySignature(r.keys, head.Index, head.Sig) == nil {
+				if parsed, err := ParseIndex(head.Index); err == nil {
+					kept = &exportIndex{Index: head.Index, Sig: head.Sig}
+					return max(floor, parsed.Seq), nil
+				}
 			}
 		}
 		return floor, nil
@@ -198,8 +201,11 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 			return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据没有头部索引"))
 		}
 	} else {
+		if VerifySignature(r.keys, head.Index, head.Sig) != nil {
+			return floor, r.refuseAll(live, packages, ErrSignature.with("模块数据的头部索引"))
+		}
 		parsed, err := ParseIndex(head.Index)
-		if err != nil || VerifySignature(r.keys, head.Index, head.Sig) != nil {
+		if err != nil {
 			return floor, r.refuseAll(live, packages, ErrSignature.with("模块数据的头部索引"))
 		}
 		for _, p := range packages {
