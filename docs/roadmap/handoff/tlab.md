@@ -94,7 +94,8 @@ package must match the signed index entry, so a bad delta can only fall back to 
 
 - **shield, `core/mobile/shield.go`:** when the 实验性功能 switch 「疑似未列出的追踪连接」 is on, create
   `trackerflow.New(scorer)` per session and call `SetFlowObserver` on the shield; `Clear()` on 「清除」 and at session
-  end; expose `Counts()` (four categories + scored) in the privacy snapshot as counts only. Until a learned scorer
+  end; `Sweep(nowMillis)` at least once a minute on the shield's clock (the stats ticker will do), since an idle
+  session has no flow events to sweep on and the hashes must not outlive the ten-minute promise by more than that; expose `Counts()` (four categories + scored) in the privacy snapshot as counts only. Until a learned scorer
   ships, pass `nil` (counts nothing) or, for Lab comparison only, `trackerflow.BeaconRule{}` (DESIGN13 C7(b)).
 - **decide, `kind_trackerflow.go` (slot 110, 128 KiB):** the `flow.cvnn` module once N1's tinynn and a model that
   passes the display gate exist. Not before.

@@ -244,3 +244,42 @@ func TestSweep(t *testing.T) {
 		t.Fatalf("an early close reset the history: %d", repeats)
 	}
 }
+
+// A close reported after newer verdicts carries its flow's last-packet time, behind the clock: it neither moves the
+// clock back nor erases the newer entries (the sweep would read the negative age as huge).
+func TestAgedCloseKeepsNewerEntries(t *testing.T) {
+	r := New(always{CatAds})
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 50, Name: 9, Decision: shield.Passed, AtMillis: 541_000})
+	beacon(r, 1, 5, 600_000)
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 60, Name: 7, Decision: shield.Passed, AtMillis: 600_000})
+	// Flow 50 closes now, 59 s behind the newest verdict (its last packet was at 541 s).
+	r.FlowClosed(&shield.FlowClose{Flow: 50, Name: 9, Decision: shield.Passed, Exchanges: 1})
+	if r.cadence[5%cadenceSlots].name != 5 || !r.open[60%openSlots].used {
+		t.Fatal("an aged close erased newer entries")
+	}
+	if r.clock != 600_300 {
+		t.Fatalf("clock %d, want the newest event", r.clock)
+	}
+	// Across the uint32 wrap: a clock just past zero is ahead of one just below 2^32.
+	w := New(always{CatAds})
+	beacon(w, 1, 5, ^uint32(0)-100)
+	w.advance(200)
+	if w.clock != 200 {
+		t.Fatalf("clock %d after the wrap", w.clock)
+	}
+}
+
+// An idle session sweeps through Sweep: ten minutes after the last flow event, nothing keyed is left.
+func TestIdleSweep(t *testing.T) {
+	r := New(always{CatAds})
+	beacon(r, 1, 5, 1000)
+	r.FlowVerdict(&shield.FlowVerdict{Flow: 2, Name: 6, Decision: shield.Passed, AtMillis: 1000})
+	r.Sweep(1000 + 9*60_000)
+	if r.cadence[5%cadenceSlots].name != 5 || !r.open[2%openSlots].used {
+		t.Fatal("swept before ten minutes")
+	}
+	r.Sweep(1300 + cadenceAge + 1)
+	if r.cadence[5%cadenceSlots] != (cadence{}) || r.open[2%openSlots].used {
+		t.Fatal("an idle sweep kept aged entries")
+	}
+}
