@@ -90,6 +90,8 @@ type Director struct {
 	sink     atomic.Pointer[Sink]
 	tap      atomic.Pointer[tapBox]
 	filter   atomic.Pointer[filterBox]
+	// upstream, when set, takes the non-exempt queries instead of the plain forward (DESIGN13 RS3, SetUpstream).
+	upstream atomic.Pointer[func(packet []byte) bool]
 
 	out     chan []byte
 	pending chan struct{}
@@ -472,9 +474,23 @@ func (d *Director) answer(p ipv4Packet, query dnsQuery, rcode dnsmessage.RCode, 
 	d.emit(buildUDP(netip.AddrPortFrom(d.cfg.Resolver, 53), netip.AddrPortFrom(p.src, p.srcPort), message))
 }
 
+// SetUpstream hands every query the resolver would forward in plain (UDP and TCP) to take instead, which answers
+// it toward the device from the resolver's address (DESIGN13 RS3: core DoH inside the tunnel). take reports whether
+// it took the packet; nil restores the plain forward.
+func (d *Director) SetUpstream(take func(packet []byte) bool) {
+	if take == nil {
+		d.upstream.Store(nil)
+		return
+	}
+	d.upstream.Store(&take)
+}
+
 // forward returns a copy of p addressed to the upstream server, and records the translation so the reply can be
-// rewritten back. It returns nil when there is no IPv4 upstream server.
+// rewritten back. It returns nil when there is no IPv4 upstream server, or when SetUpstream's taker took p.
 func (d *Director) forward(p ipv4Packet) []byte {
+	if take := d.upstream.Load(); take != nil && (*take)(p.raw) {
+		return nil
+	}
 	if !d.upstream4.IsValid() {
 		return nil
 	}

@@ -4,8 +4,8 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/yujielab/cuven-vpn/core/internal/detmath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
-	"github.com/yujielab/cuven-vpn/core/shaping/internal/detmath"
 )
 
 // mlp is a fully connected network with tanh hidden layers and a linear

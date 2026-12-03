@@ -202,6 +202,44 @@ type Config struct {
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.
 	CongestionControlBBR bool
+	// Cuven: PacketSizePolicy, if set, chooses the wire size of every 1-RTT
+	// packet this side sends alone in a datagram (data, ACK-only, PTO
+	// probes and CONNECTION_CLOSE); a 1-RTT packet coalesced behind a
+	// long-header packet during the handshake, path MTU probes and path
+	// probes keep upstream's size. The packer pads with PADDING frames up to
+	// the size it returns. Nil, or a policy that returns the size it is
+	// given, leaves packets exactly as upstream.
+	PacketSizePolicy PacketSizePolicy
+	// Cuven: ClientTLSDriver, if set on a client, creates the TLS stack of
+	// each connection instead of crypto/tls (patch 7), with a copy of the
+	// tls.Config the connection was dialed with (ServerName filled in). The
+	// driver decides what of it to honour; Cuven's takes only ServerName and
+	// brings its own roots, pin, ALPN and session cache, so
+	// tls.Config.ClientSessionCache and 0-RTT are unused.
+	// A factory error fails the handshake. Ignored by servers.
+	ClientTLSDriver func(*tls.Config) (ClientTLSDriver, error)
+	// Cuven: TransportParameterProgram, if set on a client, receives the
+	// encoded transport parameters quic-go would send and returns the bytes
+	// to send instead (patch 8). quic-go writes every semantic value from
+	// this Config; a program only reorders, replaces the GREASE parameter
+	// and adds opaque ones, and must check that it did nothing else. An
+	// error fails the handshake. Ignored by servers.
+	TransportParameterProgram func(params []byte) ([]byte, error)
+	// Cuven: InitialDestinationConnectionIDLength fixes the length (8–20)
+	// of the random destination connection ID of a client's first Initial;
+	// 0 keeps upstream's random length (patch 9).
+	InitialDestinationConnectionIDLength int
+	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
+	// of each Initial packet: split into fragments, sent in another order,
+	// with PING frames between them (patch 9). It is asked with the data's
+	// length; a layout that does not describe that length is ignored.
+	InitialLayout func(length int) InitialLayout
+	// Cuven: HandshakeSizePolicy pads datagrams that carry a Handshake
+	// packet and no Initial, Handshake PTO probes included (patch 13): the
+	// PADDING goes into the last packet of the datagram, 1-RTT or
+	// Handshake. A Handshake CONNECTION_CLOSE keeps upstream's size, and
+	// datagrams with an Initial are already padded to the Initial size.
+	HandshakeSizePolicy PacketSizePolicy
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -221,10 +259,49 @@ type ClientInfo struct {
 	AddrVerified bool
 }
 
+// Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
+type ClientTLSDriver = handshake.TLSDriver
+
+// Cuven: InitialLayout lays out the CRYPTO data of one client Initial packet
+// (Config.InitialLayout, patch 9).
+type InitialLayout struct {
+	// Cuts are offsets into the packet's CRYPTO data, strictly increasing
+	// and inside (0, length), where it is split into CRYPTO frames.
+	Cuts []int
+	// Order is a permutation of the len(Cuts)+1 fragments, the order the
+	// frames are written in; nil keeps offset order.
+	Order []int
+	// PingsBefore are positions in the written order (0 to the number of
+	// fragments) before which one PING frame is written each.
+	PingsBefore []int
+}
+
+// Cuven: PacketSizePolicy chooses the size of 1-RTT packets (Config.PacketSizePolicy).
+type PacketSizePolicy interface {
+	// PacketSize returns the wire size, in bytes and including the AEAD tag,
+	// that a 1-RTT packet of unpadded wire size size should be sent with.
+	// ackOnly says the packet carries nothing but an ACK frame. The packer
+	// never shrinks a packet and never exceeds max, so a result outside
+	// [size, max] is clamped. It runs on the connection's run loop for every
+	// packet: it must be fast and must not block or call into the connection.
+	// One policy value is shared by every connection of a Config, so it must
+	// be safe for concurrent use. ACK-only packets are not congestion
+	// controlled (they are not ack-eliciting and are sent even when the
+	// congestion window is full), so bytes a policy adds to them bypass
+	// congestion control; a policy should pad them sparingly.
+	PacketSize(size, max int, ackOnly bool) int
+}
+
 // ConnectionState records basic details about a QUIC connection.
 type ConnectionState struct {
 	// TLS contains information about the TLS connection state, incl. the tls.ConnectionState.
+	// Cuven: with a client TLS driver (patch 7) its ExportKeyingMaterial
+	// method panics (crypto/tls has no exporter to call); always use
+	// ExportKeyingMaterial below, which works for both stacks.
 	TLS tls.ConnectionState
+	// Cuven: patch 7. ExportKeyingMaterial exports keying material (RFC
+	// 8446 §7.5) from the TLS stack that ran the handshake.
+	ExportKeyingMaterial func(label string, context []byte, length int) ([]byte, error)
 	// SupportsDatagrams indicates support for QUIC datagrams (RFC 9221).
 	SupportsDatagrams struct {
 		// Remote is true if the peer advertised datagram support.

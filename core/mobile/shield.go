@@ -86,16 +86,27 @@ func NewShield(configJSON string) (*Shield, error) {
 
 // SetShield attaches the shield's gates to the engine's packet path, or detaches them with nil. The shield outlives
 // the engine; attach it to each new engine before Start.
+//
+// The engine holds one composed set of hooks (composerOf, with the in-core resolver's Intercept and Divert): the
+// shield is its inner part. When the resolver attached to e steers apps' own encrypted DNS (C8), the shield's gates
+// get its Steerer; attach the resolver first, or call SetShield again after attaching it.
 func (e *Engine) SetShield(s *Shield) {
 	quiet()
+	c := composerOf(e)
 	if s == nil {
-		e.setShield(nil)
+		c.setInner(nil)
 		return
 	}
 	s.mu.Lock()
 	s.engine = e
 	s.mu.Unlock()
-	e.setShield(s.s)
+	s.s.SetSteerer(nil) // untyped nil: no steering
+	if r := c.resolver.Load(); r != nil {
+		if st := r.steerer(); st != nil {
+			s.s.SetSteerer(st)
+		}
+	}
+	c.setInner(s.s)
 }
 
 // SetShield makes the exemption layer ask the shield: a listed name is never exempt, and a query for a blocked name

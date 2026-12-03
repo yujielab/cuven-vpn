@@ -225,7 +225,7 @@ func (d *relayDialer) dial(ctx context.Context) (Client, error) {
 	if d.carrier == CarrierTCP {
 		conn.authorization, err = cuventransport.HTTPS2Authorization(key, conn.session())
 	} else {
-		conn.authorization, err = cuventransport.HTTPS3Authorization(key, conn.state())
+		conn.authorization, err = cuventransport.HTTPS3AuthorizationSession(key, conn.session())
 	}
 	if err != nil {
 		conn.Close()
@@ -270,12 +270,21 @@ func (d *relayDialer) dialQUIC(ctx context.Context, addr netip.AddrPort) (*relay
 	if err != nil {
 		return nil, &Error{Code: ErrUnreachable}
 	}
-	transport := &quic.Transport{Conn: socket}
-	qc, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(addr), config, &quic.Config{
+	// DESIGN14 P2 / ROADMAP16 decision 26: the QUIC persona, when on, all or
+	// nothing. Its Initial size is capped at quicPacketSize so the test still
+	// fits the tunnel's MTU (a stated residual of the direct path).
+	quicConfig, scid, err := chrometls.ActiveQUICConfig(&quic.Config{
 		HandshakeIdleTimeout: quicHandshakeIdle,
 		MaxIdleTimeout:       quicIdleTimeout,
 		InitialPacketSize:    quicPacketSize,
-	})
+	}, d.pin, chrometls.QUICOptions{RootCAs: testRoots, PinError: errPin})
+	if err != nil {
+		socket.Close()
+		return nil, &Error{Code: ErrTLS}
+	}
+	quicConfig.InitialPacketSize = quicPacketSize
+	transport := &quic.Transport{Conn: socket, ConnectionIDLength: scid}
+	qc, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(addr), config, quicConfig)
 	if err != nil {
 		transport.Close()
 		socket.Close()
@@ -284,7 +293,7 @@ func (d *relayDialer) dialQUIC(ctx context.Context, addr netip.AddrPort) (*relay
 	client := (&http3.Transport{DisableCompression: true, MaxResponseHeaderBytes: 16 << 10}).NewClientConn(qc)
 	return &relayConn{
 		rt: client, authority: d.authority, prefix: d.prefix,
-		state: func() tls.ConnectionState { return qc.ConnectionState().TLS },
+		session: func() cuventransport.TLSSession { return cuventransport.TLSSessionFromQUIC(qc.ConnectionState()) },
 		close: func() {
 			_ = qc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 			transport.Close()
@@ -346,8 +355,7 @@ type relayConn struct {
 	authority     string
 	prefix        string
 	authorization string
-	// state (HTTP/3) or session (HTTP/2) is the connection's TLS session.
-	state   func() tls.ConnectionState
+	// session is the connection's TLS session (HTTP/3 or HTTP/2).
 	session func() cuventransport.TLSSession
 	close   func()
 	closed  sync.Once
