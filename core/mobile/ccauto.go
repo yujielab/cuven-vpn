@@ -12,8 +12,11 @@ import (
 // fixed rule, not a model and not a U8 action. It reads the throttle controller's closed QUIC windows (agile's
 // read-only accessor) and keeps per network, in memory only, keyed by the salted gateway digest:
 //
-//   - Policed: while the throttle controller holds a suspicion it picks NewReno at once. 断路器 is never used against
-//     a policer, and the throttle classifier's inputs stay honest.
+//   - Policed: under a policer signal from the throttle controller it picks NewReno at once. The signal is an A/B
+//     trial running on this network, a TCP-better verdict in force on it, or (once promoted) the U3 classifier's
+//     policed class; a bare loss suspicion is not one, since it covers every lossy, long window. 断路器 and BBRv3 are
+//     never used against a policer, and the throttle classifier's inputs stay honest. A lossy, long path whose A/B
+//     found TCP no better gets L.
 //   - Lossy and long: two of the last three windows have loss ≥ 2 % with ≥ 10 lost packets in either direction and
 //     SRTT ≥ 80 ms. It picks ccLossyLong (L, from wire's E6 lab table).
 //   - Clean: after six consecutive clean windows (neither lossy nor policed) it picks NewReno.
@@ -94,8 +97,8 @@ const (
 	ccMaxNetworks = 32
 )
 
-// ccWindow is one closed QUIC window as the accessor reports it: the throttle controller's counters and whether its
-// suspicion is active after the window.
+// ccWindow is one closed QUIC window as agile's accessor reports it: the throttle controller's counters and whether a
+// policer signal (trial running or verdict in force on the network) holds after the window.
 type ccWindow struct {
 	pathclass.Window
 	Policed bool

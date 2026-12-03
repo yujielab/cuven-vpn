@@ -163,4 +163,6 @@ report, and agile's window accessor for 自动. Until they land, the fields read
 - Six clean windows in a row → NewReno.
 - At most one change per 10 minutes per network, except the move to NewReno under a policer.
 
-Open question to the lead: what the policer signal is, since a bare throttle suspicion covers every lossy-long window.
+The policer signal (lead, binding): an A/B trial running on the network, a TCP-better verdict in force on it, or the
+promoted U3 classifier's policed class. A bare loss suspicion is not one. Wiring follows the agreed interface: wire's
+`wg.TunnelCC` and `Config.TunnelCC`/`CCChooser`, hs's `(*Tunnel).SetUplinkCC`; ccauto supplies the chooser.
