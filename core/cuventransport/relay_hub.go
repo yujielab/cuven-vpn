@@ -109,19 +109,23 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 	}
 }
 
-// upstreamConn opens a session's upstream.
+// upstreamConn opens a session's upstream: chain mode's (Negotiation.Upstream) when set, else dialUpstream's.
 func (h *relayHub) upstreamConn(ctx context.Context) (io.ReadWriteCloser, error) {
 	if h.dialUpstream != nil {
 		return h.dialUpstream(ctx)
 	}
-	peer, err := net.DialUDP("udp", nil, h.upstream)
+	return dialUpstream(h.upstream)
+}
+
+// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go, decide's)
+// replace it with the Cuven Sim's in-memory upstream.
+var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
+	peer, err := net.DialUDP("udp", nil, upstream)
 	if err != nil {
 		return nil, err
 	}
-	// Room for a burst from WireGuard while this session's goroutine is not
-	// scheduled; the default dropped most of a downstream flood in the
-	// kernel (BENCH7). The kernel caps it at net.core.rmem_max, which the
-	// installer raises.
+	// Room for a burst from WireGuard while this session's goroutine is not scheduled; the default dropped most of
+	// a downstream flood in the kernel (BENCH7). The kernel caps it at net.core.rmem_max, which the installer raises.
 	_ = peer.SetReadBuffer(relayUpstreamReadBuffer)
 	return peer, nil
 }
