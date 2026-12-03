@@ -37,7 +37,8 @@ type experiment struct {
 	// nothing from the relay.
 	RelayBit int `json:"relayBit"`
 	// FailsClosed marks a feature that blocks traffic rather than fall back when it cannot work. Such a feature never
-	// takes part in 对比测试: an A/B arm must never be stricter or weaker than what the user chose.
+	// takes part in 对比测试: an A/B arm must never be weaker than what the user chose, nor block traffic beyond
+	// holding it while a connection is being made (提前安装隧道设置's arm B does that, and 对比测试 says so).
 	FailsClosed bool `json:"failsClosed"`
 	// Comparable marks a feature 对比测试 may alternate against today's behaviour.
 	Comparable bool `json:"comparable"`
@@ -181,7 +182,8 @@ func ExperimentalList() string {
 //     so an id can never turn on something this build does not have;
 //   - a feature whose requirements the configuration does not meet stays off;
 //   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, and never in
-//     高安全模式, so an A/B arm cannot make a connection stricter or weaker than the user chose.
+//     高安全模式, so an A/B arm never makes a connection weaker than the user chose; it may hold traffic while the
+//     connection is being made (提前安装隧道设置), never block it beyond that.
 //
 // A picker turns on at most one of its choices: the saved one when exactly one is saved, otherwise (today's
 // behaviour saved) the arm's under the arm rule; its exclusions (高安全模式 for 隧道拥塞控制) keep it on today's

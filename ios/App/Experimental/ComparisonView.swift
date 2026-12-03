@@ -98,6 +98,9 @@ struct ComparisonView: View {
                     PanelStatusPill(pillText(run), tone: run.isComplete ? .success : .neutral,
                                     systemImage: run.isComplete ? "checkmark" : nil)
                 }
+                if let note = run.armNote {
+                    PanelRow(PanelRowText(title: "说明", description: note))
+                }
                 if !recorder.paused {
                     PanelRow(PanelRowText(title: "下一次连接",
                                           description: "只统计从应用发起的连接；在主屏幕测速会记录到中继的速度。")) {

@@ -311,6 +311,7 @@ XCTMain([
         ("testAnArmChangesOnlyAfterOneOfItsConnectionsCameUp", ExperimentalTests.testAnArmChangesOnlyAfterOneOfItsConnectionsCameUp),
         ("testOutcomesOfAConnection", ExperimentalTests.testOutcomesOfAConnection),
         ("testWakeRedialRunCountsWakesPerArm", ExperimentalTests.testWakeRedialRunCountsWakesPerArm),
+        ("testEarlySettingsRunSaysArmBHoldsTraffic", ExperimentalTests.testEarlySettingsRunSaysArmBHoldsTraffic),
         ("testAnUnendedConnectionIsClosedByTheNextStart", ExperimentalTests.testAnUnendedConnectionIsClosedByTheNextStart),
         ("testSamplesAreCapped", ExperimentalTests.testSamplesAreCapped),
         ("testCompletionNeedsSixPeriodsPerArmOnTwoDays", ExperimentalTests.testCompletionNeedsSixPeriodsPerArmOnTwoDays),
