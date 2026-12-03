@@ -68,5 +68,5 @@ client redoes the request in 1-RTT with today's exporter-bound authorization, ou
 abstracted to a ticket that encrypts the resumption secret under the process's ticket key, and an early key
 derived from it and the ClientHello random. TLS's own properties (its handshake, the transcript, the 1-RTT keys)
 are assumed, not modelled. Replay within a session is the envelope codec's sliding window, so query 2 is
-non-injective. Another holder of the same relay key is trusted, as on the 1-RTT path. ProVerif 2.05 prints the
+non-injective. Another holder of the same relay key is trusted, as on the 1-RTT path. The model keeps the early codec for the whole session; the code moves both sides to the TLS-exporter-bound codec once the handshake completes (`Codec.Upgrade`) and then refuses the early key, which only narrows what query 2 allows. 0-RTT data has no forward secrecy (its keys come from the resumption secret), which the model does not claim. ProVerif 2.05 prints the
 results of a model with a restriction as ` - Query …`, which `scripts/check-models.sh` now accepts.
