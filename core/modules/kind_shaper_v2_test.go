@@ -136,8 +136,8 @@ func TestShaperV2CasesDeterministic(t *testing.T) {
 	}
 }
 
-// The overhead the case reports (11.4 % for the built-in tables) agrees with an independent estimate: the same seeded
-// draws, each envelope's row sampled directly from its weights.
+// The overhead the case reports (11.5 % for the built-in tables with the W1 floor map, as mode 1 sends) agrees with an
+// independent estimate: the same seeded draws, floored, each envelope's row sampled directly from its weights.
 func TestShaperV2OverheadIndependent(t *testing.T) {
 	payload, err := loadShaper(channelFiles(t))
 	if err != nil {
@@ -151,8 +151,8 @@ func TestShaperV2OverheadIndependent(t *testing.T) {
 		}
 	}
 	got := runShaper(payload, overheadCase)
-	if !strings.Contains(got.Output, "11.4%") {
-		t.Fatalf("overhead output %q, want 11.4%%", got.Output)
+	if !strings.Contains(got.Output, "11.5%") {
+		t.Fatalf("overhead output %q, want 11.5%%", got.Output)
 	}
 	var key [32]byte
 	binary.LittleEndian.PutUint64(key[:], overheadCase.Trace.Seed)
@@ -161,7 +161,7 @@ func TestShaperV2OverheadIndependent(t *testing.T) {
 	samples := mathrand.New(mathrand.NewPCG(1, 2))
 	var base, pad float64
 	for _, e := range syntheticTrace(overheadCase.Trace.Seed, overheadCase.Trace.Envelopes) {
-		d := cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire)
+		d := channel.FloorDraw(cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire), e.maxWire)
 		// The envelope table of the largest limit at or below maxWire, found again here.
 		var row *channel.Row
 		limit := 0
@@ -197,6 +197,6 @@ func TestShaperV2OverheadIndependent(t *testing.T) {
 		pad += sum/n - float64(e.minWire)
 	}
 	if estimate := pad / base; estimate < 0.110 || estimate > 0.118 {
-		t.Fatalf("independent estimate %.4f, the case says 11.4 %%", estimate)
+		t.Fatalf("independent estimate %.4f, the case says 11.5 %%", estimate)
 	}
 }
