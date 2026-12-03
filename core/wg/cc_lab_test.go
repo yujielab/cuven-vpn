@@ -34,9 +34,9 @@ import (
 //	cd core && CUVEN_PERF=1 go test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v
 func TestCCLab(t *testing.T) {
 	perfRequire(t)
-	saved := cuventransport.DownlinkSwitch
+	saved, savedBBR3 := cuventransport.DownlinkSwitch, newBBR3 // the bbr3 row installs BBRv3 for upload
 	cuventransport.DownlinkSwitch = ccDownlinkSwitch
-	t.Cleanup(func() { cuventransport.DownlinkSwitch = saved })
+	t.Cleanup(func() { cuventransport.DownlinkSwitch, newBBR3 = saved, savedBBR3 })
 	short := os.Getenv("CUVEN_CCLAB_SHORT") == "1"
 	measure := perfSeconds(6 * time.Second)
 	if short {
