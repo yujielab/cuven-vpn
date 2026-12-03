@@ -1,6 +1,7 @@
 package ackhandler
 
 import (
+	qcc "github.com/quic-go/quic-go/congestion"
 	"testing"
 	"time"
 
@@ -219,4 +220,35 @@ func TestNoBypassWhenFeedbackStops(t *testing.T) {
 			protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
 	}
 	t.Fatalf("bypass still sending two PTOs (%v) without feedback", 2*pto)
+}
+
+// Cuven: patches 15 and 19. Whether bypass bytes stay out of the window
+// follows the controller in effect, not the connection's configuration:
+// BBRv1 installed on a NewReno connection counts them, NewReno installed on a
+// BBR connection (「断路器」) leaves them out.
+func TestBypassInFlightFollowsInstalledController(t *testing.T) {
+	for _, c := range []struct {
+		useBBR    bool
+		installed qcc.Controller
+		excluded  bool
+	}{
+		{false, qcc.BBRv1(), false},
+		{true, qcc.NewReno(), true},
+	} {
+		var stats utils.ConnectionStats
+		h := NewSentPacketHandler(0, 1252, utils.NewRTTStats(), &stats, false, false,
+			func(protocol.PacketNumber) {}, protocol.PerspectiveClient, nil, utils.DefaultLogger, c.useBBR).(*sentPacketHandler)
+		now := monotime.Now()
+		h.DropPackets(protocol.EncryptionInitial, now)
+		h.DropPackets(protocol.EncryptionHandshake, now)
+		h.SetCongestionControl(c.installed, now)
+		cwnd := h.congestion.GetCongestionWindow()
+		for pn := protocol.PacketNumber(1); protocol.ByteCount(pn)*1200 < 3*cwnd; pn++ {
+			h.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.DatagramFrame{}, Handler: testBypassHandler{}}},
+				protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+		}
+		if excluded := h.SendMode(now) != SendAck; excluded != c.excluded {
+			t.Fatalf("config BBR %v, installed %T: bypass excluded %v", c.useBBR, c.installed, excluded)
+		}
+	}
 }

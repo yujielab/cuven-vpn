@@ -428,7 +428,8 @@ final class VPNController: ObservableObject {
             Task { await self.resendExemptionsIfNeeded() }
             // The remembered 放行 the app holds reach the new shield even if the saved
             // configuration is older (written only while the tunnel is down).
-            if savedProfile?.trackerBlocking == true, previous != next {
+            if PrivacyShieldModel.refreshes(becameConnected: previous != next,
+                                            trackerBlocking: savedProfile?.trackerBlocking == true) {
                 Task { await PrivacyShieldModel.shared.refresh(vpn: self) }
             }
         case .disconnected, .invalid:
@@ -1119,22 +1120,15 @@ final class VPNController: ObservableObject {
             providerConfiguration[TunnelConfiguration.alternateProfileKey] = try JSONEncoder().encode(alternate.profile)
             providerConfiguration[TunnelConfiguration.alternateCredentialKey] = alternate.reference
         }
-        // Notification preferences travel next to the profile but are not part of it, so they
-        // never make a save necessary. Only preferences the user has set are written.
-        let notifications: NotificationPreferences? = notificationPreferences.revision > 0 ? notificationPreferences : nil
-        if let notifications {
-            providerConfiguration[TunnelConfiguration.notificationsKey] = notifications.encoded()
-        }
-        // 例外网络 settings travel the same way.
-        let writtenExemptions: ExemptionSettings? = exemptions.revision > 0 ? exemptions : nil
-        if let writtenExemptions {
-            providerConfiguration[TunnelConfiguration.exemptionsKey] = writtenExemptions.encoded()
-        }
-        // So do the remembered 放行 of 追踪器拦截.
-        let writtenTrackers: TrackerSettings? = trackerSettings.revision > 0 ? trackerSettings : nil
-        if let writtenTrackers, let encoded = writtenTrackers.encoded {
-            providerConfiguration[TunnelConfiguration.trackersKey] = encoded
-        }
+        // Notification preferences, 例外网络 settings and the remembered 放行 travel next to the
+        // profile (ConfigurationCarry).
+        let carried = ConfigurationCarry.values(notifications: notificationPreferences, exemptions: exemptions,
+                                                trackers: trackerSettings)
+        providerConfiguration.merge(carried) { _, new in new }
+        let notifications: NotificationPreferences? = carried[TunnelConfiguration.notificationsKey] != nil
+            ? notificationPreferences : nil
+        let writtenExemptions: ExemptionSettings? = carried[TunnelConfiguration.exemptionsKey] != nil ? exemptions : nil
+        let writtenTrackers: TrackerSettings? = carried[TunnelConfiguration.trackersKey] != nil ? trackerSettings : nil
         // The mailbox key K (SPEC8-mailbox) is kept across saves, with the time it was made; a
         // configuration without one gets a new one, made now.
         let keptMailboxKey = Self.mailboxKey(in: manager)
