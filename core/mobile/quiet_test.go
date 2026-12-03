@@ -63,6 +63,8 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.ReadBatch":       func() { _, _ = engine.ReadBatch() },
 		"Engine.Stop":            func() { NewEngine().Stop() },
 		"Engine.IdleSeconds":     func() { engine.IdleSeconds() },
+		"Engine.Sleep":           func() { engine.Sleep() },
+		"Engine.Wake":            func() { engine.Wake() },
 		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
 		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
 		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
