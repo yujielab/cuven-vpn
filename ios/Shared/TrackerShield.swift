@@ -103,6 +103,29 @@ struct TrackerSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// The app's copy of the remembered 放行 (UserDefaults `TrackerSettings`, app only): the saved
+/// configuration's copy is written only while the tunnel is down, like 例外网络's settings.
+struct TrackerSettingsStore {
+    static let storageKey = "TrackerSettings"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> TrackerSettings? {
+        defaults.data(forKey: Self.storageKey).flatMap(TrackerSettings.decode)
+    }
+
+    func save(_ settings: TrackerSettings) {
+        defaults.set(settings.encoded, forKey: Self.storageKey)
+    }
+
+    func remove() {
+        defaults.removeObject(forKey: Self.storageKey)
+    }
+}
+
 /// What the app asks of the running extension (`Shield.control`).
 struct PrivacyControl: Codable, Equatable, Sendable {
     /// The longest pause the extension accepts, on its own clock.
@@ -122,14 +145,21 @@ struct PrivacyControl: Codable, Equatable, Sendable {
     /// Let the experimental blocks (仿冒域名, 未列名追踪) through for this connection, also in 高安全模式.
     var allowExperimental: Bool
 
-    init(settings: TrackerSettings, pause: Int = 0, session: [Int] = [], clear: Bool = false,
+    /// - Parameter rev: the control's revision when it is not the settings' own (a pause or a
+    ///   change of this connection's 放行 needs one above every revision the shield has seen).
+    init(settings: TrackerSettings, rev: Int64? = nil, pause: Int = 0, session: [Int] = [], clear: Bool = false,
          allowExperimental: Bool = false) {
-        rev = settings.revision
+        self.rev = rev ?? settings.revision
         self.pause = min(max(0, pause), Self.maxPauseSeconds)
         allowed = settings.allowed
         self.session = TrackerSettings.normalized(session)
         self.clear = clear
         self.allowExperimental = allowExperimental
+    }
+
+    /// The JSON `Shield.control` takes.
+    var json: String? {
+        (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /// `cuven.privacy.v1` followed by the JSON.
@@ -141,13 +171,13 @@ struct PrivacyControl: Codable, Equatable, Sendable {
 
 /// `Shield.statsJSON`: the report in the stats snapshot's `privacy` field. Counts are per
 /// connection, in the extension's memory only; services are catalogue ids, never names.
-struct PrivacyReport: Decodable, Equatable, Sendable {
-    enum State: String, Decodable, Sendable {
+struct PrivacyReport: Codable, Equatable, Sendable {
+    enum State: String, Codable, Sendable {
         case on, paused, fault
     }
 
     /// One gate's counts: tls, quic, http, dns, cname.
-    struct Gate: Decodable, Equatable, Sendable {
+    struct Gate: Codable, Equatable, Sendable {
         var checked: Int64 = 0
         var blocked: Int64 = 0
         var allowed: Int64 = 0
@@ -171,6 +201,15 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey { case checked, blocked, allowed, unchecked, observed }
+
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(checked, forKey: .checked)
+            try c.encode(blocked, forKey: .blocked)
+            try c.encode(allowed, forKey: .allowed)
+            try c.encode(unchecked, forKey: .unchecked)
+            try c.encode(observed, forKey: .observed)
+        }
     }
 
     /// One `byService` pair: catalogue id and blocks.
@@ -235,6 +274,23 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
         revision = try c.decodeIfPresent(Int64.self, forKey: .revision) ?? 0
     }
 
+    /// The shield's own JSON shape, so the report reaches the app in `cuven.stats.v1` exactly as
+    /// `Shield.statsJSON` wrote it (after the clamps).
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(v, forKey: .v)
+        try c.encode(state, forKey: .state)
+        try c.encode(strict, forKey: .strict)
+        try c.encode(version, forKey: .version)
+        try c.encode(gates, forKey: .gates)
+        try c.encode(categories, forKey: .categories)
+        try c.encode(byService.map { [Int64($0.id), $0.blocked] }, forKey: .byService)
+        try c.encode(uncheckedECH, forKey: .uncheckedECH)
+        try c.encode(ownDNS, forKey: .ownDNS)
+        try c.encode(pauseSeconds, forKey: .pauseSeconds)
+        try c.encode(revision, forKey: .revision)
+    }
+
     static func decode(_ data: Data) -> PrivacyReport? {
         guard data.count <= maxEncodedBytes, let report = try? JSONDecoder().decode(Self.self, from: data),
               report.v == 1 else { return nil }
@@ -242,9 +298,97 @@ struct PrivacyReport: Decodable, Equatable, Sendable {
     }
 }
 
+/// How the extension starts the session's shield (`MobileNewShield`, handoff/shield.md §1).
+enum ShieldStart {
+    static let maxSessionHosts = 64
+    /// The speed test's host (SpeedTestPlan.host), which the extension cannot read from the app.
+    static let speedTestHost = "speed.cloudflare.com"
+
+    /// "strict" in 高安全模式 (no pause, remembered 放行 ignored), "smart" in 智能模式, else "standard".
+    static func mode(highSecurity: Bool, smartMode: Bool) -> String {
+        highSecurity ? "strict" : smartMode ? "smart" : "standard"
+    }
+
+    /// This session's own hosts, never blocked even if a catalogue listed them: the servers (address
+    /// and TLS name), the DoH resolver, the module source and the speed test. Lowercased, without
+    /// repeats or IP literals' brackets, at most `maxSessionHosts`.
+    static func sessionHosts(_ hosts: [String?]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for host in hosts {
+            guard var name = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty else {
+                continue
+            }
+            if name.hasPrefix("["), name.hasSuffix("]") { name = String(name.dropFirst().dropLast()) }
+            if name.hasSuffix(".") { name.removeLast() }
+            guard !name.isEmpty, name.utf8.count <= 253, seen.insert(name).inserted else { continue }
+            result.append(name)
+            if result.count == maxSessionHosts { break }
+        }
+        return result
+    }
+
+    /// `NewShield`'s JSON: the in-place DNS answers only in 标准 (the layer that serves there), CNAME
+    /// checks except in 高安全模式.
+    static func configJSON(highSecurity: Bool, smartMode: Bool, sessionHosts: [String]) -> String {
+        let mode = mode(highSecurity: highSecurity, smartMode: smartMode)
+        let config: [String: Any] = [
+            "mode": mode,
+            "dnsInPlace": mode == "standard",
+            "cname": mode != "strict",
+            "sessionHosts": Array(sessionHosts.prefix(maxSessionHosts)),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// A service of the catalogue the shield judges with (`Shield.servicesJSON`): the names the
+/// report's ids stand for, and the name a remembered 放行 is pinned to.
+struct TrackerService: Codable, Equatable, Sendable {
+    var id: Int
+    var name: String
+    var category: String
+    /// Lab-verified: blocks. Otherwise only counted.
+    var verified: Bool
+}
+
+/// The `cuven.privacy.v1` exchange: the app sends `PrivacyControl.message`; the extension applies
+/// the control to the session's shield and answers whether it did, the recent-blocks ring and the
+/// catalogue's services. Provider message only, never the 统计中转.
+struct PrivacyReply: Codable, Equatable, Sendable {
+    static let maxRequestBytes = 128 << 10
+    static let maxEncodedBytes = 64 << 10
+
+    var applied: Bool
+    var recent: [PrivacyRecentBlock]
+    var services: [TrackerService]
+
+    /// The control JSON of a request, or nil when `data` is not one.
+    static func controlJSON(_ data: Data) -> String? {
+        let prefix = Data((TunnelConfiguration.privacyMessage + " ").utf8)
+        guard data.count <= prefix.count + maxRequestBytes, data.starts(with: prefix) else { return nil }
+        return String(data: data.dropFirst(prefix.count), encoding: .utf8)
+    }
+
+    /// The reply from the shield's own JSON (`recentJSON`, `servicesJSON`); malformed parts read
+    /// as empty.
+    static func compose(applied: Bool, recentJSON: String, servicesJSON: String) -> Data {
+        let recent = PrivacyRecentBlock.decode(Data(recentJSON.utf8)) ?? []
+        let services = (try? JSONDecoder().decode([TrackerService].self, from: Data(servicesJSON.utf8))) ?? []
+        let reply = PrivacyReply(applied: applied, recent: recent, services: services)
+        return (try? JSONEncoder().encode(reply)) ?? Data(#"{"applied":false,"recent":[],"services":[]}"#.utf8)
+    }
+
+    static func decode(_ data: Data?) -> PrivacyReply? {
+        guard let data, data.count <= maxEncodedBytes else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+}
+
 /// One entry of `Shield.recentJSON`, the recent-blocks ring (D-12): at most 32, the last 10
 /// minutes, newest first, provider message only.
-struct PrivacyRecentBlock: Decodable, Equatable, Sendable {
+struct PrivacyRecentBlock: Codable, Equatable, Sendable {
     static let maxEntries = 32
     static let maxEncodedBytes = 4 << 10
     /// The ring keeps 10 minutes.

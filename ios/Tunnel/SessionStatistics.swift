@@ -27,13 +27,14 @@ struct SessionStatistics {
     }
 
     func snapshot(facts: TunnelStatsFacts, live: MobileStats?,
-                  memory: TunnelStatsSnapshot.Memory?) -> TunnelStatsSnapshot {
+                  memory: TunnelStatsSnapshot.Memory?, privacy: PrivacyReport? = nil) -> TunnelStatsSnapshot {
         TunnelStatsSnapshot.make(
             facts: facts,
             retired: retired,
             live: live.map { CoreStatsValues($0) },
             uptimeMillis: Int64(clamping: DispatchTime.now().uptimeNanoseconds / 1_000_000),
-            memory: memory
+            memory: memory,
+            privacy: privacy
         )
     }
 }

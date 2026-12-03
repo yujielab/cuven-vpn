@@ -475,6 +475,15 @@ XCTMain([
         ("testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest", asyncTest(TunnelCCTests.testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest)),
     ]),
     testCase([
+        ("testShieldConfigFollowsTheMode", TrackerShieldTests.testShieldConfigFollowsTheMode),
+        ("testSessionHostsAreNormalizedAndBounded", TrackerShieldTests.testSessionHostsAreNormalizedAndBounded),
+        ("testPrivacyMessageRoutesAndReplies", TrackerShieldTests.testPrivacyMessageRoutesAndReplies),
+        ("testReportTravelsInTheStatsSnapshot", TrackerShieldTests.testReportTravelsInTheStatsSnapshot),
+        ("testSwitchDefaultsFollowD11", TrackerShieldTests.testSwitchDefaultsFollowD11),
+        ("testRememberedAllowIsPinnedToTheShieldsName", asyncTest(TrackerShieldTests.testRememberedAllowIsPinnedToTheShieldsName)),
+        ("testStrictAllowLastsThisConnectionAndPauseNeedsANewRevision", asyncTest(TrackerShieldTests.testStrictAllowLastsThisConnectionAndPauseNeedsANewRevision)),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),

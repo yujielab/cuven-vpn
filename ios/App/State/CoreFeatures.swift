@@ -5,6 +5,6 @@ import Foundation
 /// blocks or throttles UDP.
 enum CoreFeatures {
     static let tcpFallback = true
-    /// 追踪器拦截 and 隐私报告 (DESIGN13 §3.6): off until shield's core and the extension wiring land.
-    static let trackerShield = false
+    /// 追踪器拦截 and 隐私报告 (DESIGN13 §3.6): shield's core and the extension wiring are in.
+    static let trackerShield = true
 }

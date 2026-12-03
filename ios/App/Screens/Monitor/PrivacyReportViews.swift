@@ -151,3 +151,46 @@ struct TrackerShieldRow: View {
                        changed: changed)
     }
 }
+
+/// 监控's 隐私报告 card for the running tunnel, with the report page as a sheet. Reads the report
+/// from `cuven.stats.v1` (TunnelStatsModel) and the names from the shield's reply.
+struct MonitorPrivacySection: View {
+    @EnvironmentObject private var vpn: VPNController
+    @State private var showsReport = false
+
+    private var model: PrivacyShieldModel { PrivacyShieldModel.shared }
+
+    private var connected: Bool { vpn.status == .connected || vpn.status == .reasserting }
+
+    private var card: PrivacyReportCard {
+        let profile = vpn.configuredProfile
+        let snapshot = TunnelStatsModel.shared.snapshot
+        return .make(report: snapshot?.privacy, connected: connected, enabled: profile?.trackerBlocking ?? false,
+                     settings: vpn.trackerSettings, session: model.sessionAllowed,
+                     strict: profile?.highSecurity ?? false, alwaysOn: profile?.alwaysOn ?? false,
+                     dnsPath: snapshot?.protection.dnsPath, name: model.name)
+    }
+
+    var body: some View {
+        let card = card
+        PrivacyReportCardView(card: card, deliveryNote: model.deliveryNote,
+                              onPause: { Task { await model.pause(vpn: vpn) } },
+                              onOpen: { showsReport = true })
+            .task(id: connected) {
+                // The names of the shield's catalogue, once per connection.
+                if connected { await model.refresh(vpn: vpn) }
+            }
+            .sheet(isPresented: $showsReport) {
+                NavigationStack {
+                    PrivacyReportView(card: self.card) { id, allowed in
+                        Task { await model.setAllowed(id, allowed, strict: self.card.strict, vpn: vpn) }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showsReport = false }
+                        }
+                    }
+                }
+            }
+    }
+}

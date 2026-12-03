@@ -489,6 +489,10 @@ struct SettingsView: View {
         PanelSection("隐私与流量") {
             PanelCard {
                 obfuscationSlider
+                if CoreFeatures.trackerShield {
+                    TrackerShieldRow(isOn: $vpn.trackerBlocking, lock: lock, changed: changed(.trackerBlocking),
+                                     experimental: !(vpn.preventBypass || vpn.strict || vpn.alwaysOn))
+                }
                 exemptionsRow
                 notificationsRow
             }
@@ -633,7 +637,7 @@ extension VPNController {
             smartMode: smartMode, highSecurity: highSecurity, requirePostQuantum: requirePostQuantum,
             blockLAN: blockLAN, preventBypass: preventBypass, obfuscation: obfuscationLevel,
             transportPreference: transportPreference, shaping: experimentalShaping,
-            experiments: experiments
+            experiments: experiments, trackerBlocking: trackerBlocking
         )
     }
 

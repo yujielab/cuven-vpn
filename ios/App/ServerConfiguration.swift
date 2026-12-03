@@ -190,7 +190,7 @@ extension VPNProfile {
             experimentalShaping: sameProtocol ? settings.experimentalShaping : experimentalShaping,
             name: name, alwaysOn: settings.alwaysOn, obfuscationLevel: settings.obfuscationLevel,
             transportPreference: sameProtocol ? settings.transportPreference : transportPreference,
-            experiments: settings.experiments
+            experiments: settings.experiments, trackerBlocking: settings.trackerBlocking
         )
     }
 }
