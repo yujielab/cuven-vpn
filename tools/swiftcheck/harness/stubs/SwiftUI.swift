@@ -221,6 +221,8 @@ public struct EnvironmentValues {
     public var editMode: Binding<EditMode>? { get { nil } set {} }
     public var openURL: OpenURLAction { get { OpenURLAction() } set {} }
     @available(iOS 27.1, *) public var toolbarVerticalEdge: HorizontalEdge? { nil }
+    // iOS 17.0+: whether the scene is being recorded, mirrored or shown over AirPlay.
+    public var isSceneCaptured: Bool { get { false } set {} }
 }
 public enum LayoutDirection: Hashable, CaseIterable, Sendable { case leftToRight, rightToLeft }
 public protocol EnvironmentKey { associatedtype Value; static var defaultValue: Value { get } }
@@ -1378,4 +1380,9 @@ extension View {
 public struct ScrollDismissesKeyboardMode: Sendable { public static let automatic = ScrollDismissesKeyboardMode(), immediately = ScrollDismissesKeyboardMode(), interactively = ScrollDismissesKeyboardMode(), never = ScrollDismissesKeyboardMode() }
 extension View {
     public func scrollDismissesKeyboard(_ mode: ScrollDismissesKeyboardMode) -> some View { _V() }
+}
+
+// iOS 13.0+: `open class UIHostingController<Content> : UIViewController where Content : View`.
+@MainActor open class UIHostingController<Content: View>: UIViewController {
+    public init(rootView: Content) { super.init() }
 }
