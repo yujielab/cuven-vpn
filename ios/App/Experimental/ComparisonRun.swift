@@ -118,6 +118,9 @@ struct ComparisonRun: Equatable, Sendable {
         var counted = false
         /// The carrier the latest statistics reading showed.
         var carrier: String?
+        /// A speed test started while the latest reading showed the run's carrier: the switch
+        /// count of that reading (`relayStarted`).
+        var relaySwitches: Int64?
     }
 
     /// HTTP/3 for the features whose arms differ only on that carrier: a choice of 隧道拥塞控制 and
@@ -249,10 +252,25 @@ struct ComparisonRun: Equatable, Sendable {
     /// When the tracked connection started: tells it apart from a later one.
     var pendingStart: Date? { pending?.startedAt }
 
+    /// A relay-segment speed test starts during the tracked connection. For a `carrierOnly` run
+    /// its result will count only if the reading before it showed the run's carrier and the one
+    /// after it still does, with no carrier switch in between.
+    mutating func relayStarted() {
+        guard var current = pending else { return }
+        current.relaySwitches = carrierOnly != nil && pendingCounts ? current.switches : nil
+        pending = current
+    }
+
     /// A relay-segment speed test finished during the tracked connection (`startedAt`, when given:
     /// only if it is still that connection).
     mutating func observe(relayMbps: Double, startedAt: Date? = nil) {
-        guard let current = pending, pendingCounts, startedAt == nil || startedAt == current.startedAt else { return }
+        guard var current = pending, pendingCounts, startedAt == nil || startedAt == current.startedAt else { return }
+        if carrierOnly != nil {
+            let before = current.relaySwitches
+            current.relaySwitches = nil
+            pending = current
+            guard let before, before == current.switches else { return }
+        }
         tallies[current.arm, default: ComparisonTally()].append(relayMbps: relayMbps)
     }
 
@@ -331,7 +349,9 @@ struct ComparisonRun: Equatable, Sendable {
             "应用：\(appVersion)",
             "状态：" + (remainingText ?? "已完成"),
         ]
-        if carrierOnly == "https3" { lines.append("只计入在 HTTP/3 通道上的连接") }
+        if carrierOnly == "https3" {
+            lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
+        }
         lines.append("项目\tA 现状\tB 开启")
         lines += rows.map { "\($0.title)\t\($0.a)\t\($0.b)" }
         return lines.joined(separator: "\n")

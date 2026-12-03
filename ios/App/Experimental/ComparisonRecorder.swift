@@ -71,6 +71,9 @@ final class ComparisonRecorder {
         speedTest?.onRelayFinished = { [weak self] mbps in
             self?.observe(relayMbps: mbps)
         }
+        speedTest?.onRelayStarted = { [weak self] in
+            self?.relayStarted()
+        }
         restore(catalogue)
     }
 
@@ -245,6 +248,14 @@ final class ComparisonRecorder {
         current.observe(carrier: snapshot.carrier)
         run = current
         if current.pendingCounts != counted { persist() }
+    }
+
+    /// A relay-segment speed test starts: the carrier reading it will be judged against is the
+    /// latest one now (the connection's first, or 监控's).
+    func relayStarted() {
+        guard tracking, var current = run else { return }
+        current.relayStarted()
+        run = current
     }
 
     /// A relay-segment speed test that finished. A run that counts on one carrier first reads the

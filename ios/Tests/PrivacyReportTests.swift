@@ -52,23 +52,22 @@ final class PrivacyReportTests: XCTestCase {
         let renamed = settings.reconciled { [3: "Branch", 9: "Adjust"][$0] }
         XCTAssertEqual(renamed.allowed, [Allowed(id: 9, name: "Adjust")], "id 3 now names another service")
         XCTAssertEqual(renamed.revision, 8, "the extension takes the shorter list")
-        XCTAssertEqual(PrivacyControl(settings: renamed).allowed, [9])
+        XCTAssertEqual(PrivacyControl(settings: renamed).allowed, [Allowed(id: 9, name: "Adjust")])
 
         let withdrawn = settings.reconciled { [9: "Adjust"][$0] }
         XCTAssertEqual(withdrawn.allowedIDs, [9], "an id the catalogue no longer has")
     }
 
-    func testBareIDsMigrateByRecordingTheCurrentName() throws {
-        let stored = Data(#"{"revision":2,"allowed":[9,3,44]}"#.utf8)
-        let legacy = try XCTUnwrap(TrackerSettings.decode(stored))
-        XCTAssertEqual(legacy.allowed, [Allowed(id: 3, name: ""), Allowed(id: 9, name: ""), Allowed(id: 44, name: "")])
-        XCTAssertEqual(legacy.allowedIDs, [], "unmigrated entries let nothing through")
-        let migrated = legacy.reconciled { [3: "AppsFlyer", 9: "Adjust"][$0] }
-        XCTAssertEqual(migrated.allowed, [Allowed(id: 3, name: "AppsFlyer"), Allowed(id: 9, name: "Adjust")])
-        XCTAssertEqual(migrated.revision, 3)
-        XCTAssertEqual(TrackerSettings.decode(try XCTUnwrap(migrated.encoded)), migrated)
-        XCTAssertEqual(migrated.reconciled { [3: "Branch", 9: "Adjust"][$0] }.allowedIDs, [9],
-                       "after migration a rename drops the entry")
+    /// The pairs reach the shield, which checks the name against its own catalogue; nameless or
+    /// bare-id entries never let anything through.
+    func testControlSendsPairsAndDropsNamelessEntries() throws {
+        let settings = TrackerSettings(revision: 2, allowed: [Allowed(id: 3, name: ""), Allowed(id: 9, name: "Adjust")])
+        XCTAssertEqual(settings.allowed, [Allowed(id: 9, name: "Adjust")])
+        let json = try XCTUnwrap(String(data: try XCTUnwrap(PrivacyControl(settings: settings).message), encoding: .utf8))
+        XCTAssertTrue(json.contains(#""allowed":[{"id":9,"name":"Adjust"}]"#) ||
+                      json.contains(#""allowed":[{"name":"Adjust","id":9}]"#), json)
+        XCTAssertNil(TrackerSettings.decode(Data(#"{"revision":2,"allowed":[9,3]}"#.utf8)),
+                     "bare ids were never written; such settings are not read")
     }
 
     func testControlMatchesShield() throws {

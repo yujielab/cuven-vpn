@@ -378,7 +378,7 @@ XCTMain([
     testCase([
         ("testSettingsCodec", PrivacyReportTests.testSettingsCodec),
         ("testAllowedFollowsTheServiceNotTheID", PrivacyReportTests.testAllowedFollowsTheServiceNotTheID),
-        ("testBareIDsMigrateByRecordingTheCurrentName", PrivacyReportTests.testBareIDsMigrateByRecordingTheCurrentName),
+        ("testControlSendsPairsAndDropsNamelessEntries", PrivacyReportTests.testControlSendsPairsAndDropsNamelessEntries),
         ("testControlMatchesShield", PrivacyReportTests.testControlMatchesShield),
         ("testReportDecoding", PrivacyReportTests.testReportDecoding),
         ("testCardWhileBlocking", PrivacyReportTests.testCardWhileBlocking),

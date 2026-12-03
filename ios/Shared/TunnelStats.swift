@@ -99,8 +99,8 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// The upload controller in effect: "newreno" | "breaker" | "bbr3"; nil off HTTPS/3, while
         /// no engine runs, or when the core does not say.
         var upload: String?
-        /// The download controller the server granted: "breaker" | "bbr3"; "none" when it was
-        /// asked for and not granted; nil when nothing was asked (the server's default).
+        /// The download controller the server granted: "newreno" | "breaker" | "bbr3"; "none" when
+        /// the server did not enable one; nil when unknown.
         var download: String?
         /// 自动's controller changes on this connection.
         var switches: Int64?
@@ -112,9 +112,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
             guard (1...3).contains(mode) else { return nil }
             self.mode = mode
             upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3"]) }
-            download = live.flatMap { Self.known($0.tunnelCCDownload, ["breaker", "bbr3", "none"]) }
-            switches = live.flatMap { $0.tunnelCCSwitches >= 0 ? $0.tunnelCCSwitches : nil }
-            fallbacks = live.flatMap { $0.ccFallbacks >= 0 ? $0.ccFallbacks : nil }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "none"]) }
+            switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
+            fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
         }
 
         private static func known(_ value: String, _ names: Set<String>) -> String? {
@@ -288,12 +288,12 @@ struct CoreStatsValues: Equatable, Sendable {
     var paddingBytesSent: Int64 = -1, paddingBytesReceived: Int64 = -1
     var coverBytesSent: Int64 = -1, coverBytesReceived: Int64 = -1
     var carrierReconnects: Int64 = -1, pathMigrations: Int64 = -1, carrierFallbacks: Int64 = -1
-    /// 隧道拥塞控制 (decide's Engine stats, DESIGN17 E7), of the running connection: the upload
-    /// controller in effect ("newreno" | "breaker" | "bbr3"; "" off HTTPS/3 or unknown), the download
-    /// controller the server granted ("breaker" | "bbr3"; "none" asked and not granted; "" not asked),
-    /// 自动's switches and the invariant guard's fallbacks to NewReno (-1 unknown).
+    /// 隧道拥塞控制 (decide's Stats, handoff/decide.md DESIGN17 E7), of the running connection: the
+    /// upload controller in effect ("newreno" | "breaker" | "bbr3"; "" unknown), the download
+    /// controller the server granted (a controller name; "none" not enabled; "" unknown), 自动's
+    /// changes (-1 unless 自动) and the fallbacks to NewReno (-1 unknown).
     var tunnelCCUpload = "", tunnelCCDownload = ""
-    var tunnelCCSwitches: Int64 = -1, ccFallbacks: Int64 = -1
+    var tunnelCCAutoSwitches: Int64 = -1, tunnelCCFallbacks: Int64 = -1
 }
 
 /// Totals of the engines a tunnel session has retired.

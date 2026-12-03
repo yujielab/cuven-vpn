@@ -86,19 +86,15 @@ What decide provides (built against it with stubs in `tools/swiftcheck/harness/s
 - The 监控 line shows what the engine reports, so 「BBRv3」 before `bbr3.GatePassed` / bbr3 lands must report the
   controller actually in effect (`newreno`), never the choice. 自动's per-network memory must live in the engine or
   session (memory only, never written); the ⓘ says 「不写入存储」.
-- `Stats` fields, of the running connection (gomobile spellings as the app reads them):
-  - `TunnelCCUpload string`: the upload controller in effect, `"newreno" | "breaker" | "bbr3"`; `""` off HTTPS/3;
-  - `TunnelCCDownload string`: the granted download controller `"breaker" | "bbr3"`; `"none"` asked (NEG `tcc`/`bb3`)
-    and not granted; `""` nothing asked (the server's default);
-  - `TunnelCCSwitches int64`: 自动's controller changes on this connection, -1 unknown;
-  - `CCFallbacks int64`: E1's invariant-guard fallbacks to NewReno, -1 unknown.
-  If decide prefers other names, tell the app track; only `SessionStatistics.swift` and the stub change.
+- `Stats` fields as decide documents them (handoff/decide.md): `TunnelCCUpload`, `TunnelCCDownload` (`"none"` →
+  「服务器未启用」, `""` unknown → 「—」), `TunnelCCAutoSwitches`, `TunnelCCFallbacks`. The stub and `CoreStatsValues` use
+  these names; reverting cd694c5 needs `tunnelCCSwitches`/`ccFallbacks` renamed in `SessionStatistics.swift`.
 
 监控 › 连接 shows 「拥塞控制」 only while the session runs a choice other than NewReno: 「上传 BBRv3 · 下载 服务器未启用」
-(下载 「服务器默认」 when nothing was asked), footnote 「已选自动 · 切换 2 次 · 回退 0 次」; off HTTPS/3 「仅用于 HTTP/3 通道」.
+(「—」 while unknown), footnote 「已选自动 · 切换 2 次 · 回退 0 次」; off HTTPS/3 「仅用于 HTTP/3 通道」.
 
 **TCP 分段适配 (D17-A5).** A switch row (`core/mobile/experimental_segmentfit.go`), 标准 only: requires Cuven Solomon on
-HTTPS/3, excluded in 高安全 and 智能 with 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。」. The row's
+HTTPS/3, excluded in 高安全 and 智能 with 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征，并可能看出你在使用本功能。」. The row's
 detail is shortened to one line (「HTTP/3 放不下完整数据报时，新 TCP 连接用较小分段」); the ⓘ starts with the design's
 sentence word for word. Comparable (D-31 asks for one field A/B before promotion).
 - decide (or edge) fills the seam `setSegmentFit func(on bool)` when the `synedit` slot is wired; the row is listed
@@ -117,17 +113,16 @@ storage approval is needed. The report says 「只计入在 HTTP/3 通道上的�
 - Lead: ROADMAP16 §4's table gains 「隧道拥塞控制」 (arms: NewReno vs one choice; HTTP/3 only; decides promotion),
   replacing DESIGN17's 「TCP 加速」 row, which the owner dropped with A1.
 
-## H-APP-4 Remembered 放行 pinned to the service name (shield review)
+## H-APP-4 Remembered 放行 pinned to the service name (shield review; lead decision on 717801b)
 
-`TrackerSettings.allowed` (providerConfiguration key `Trackers`, now in `StorageManifest`) keeps `{"id","name"}`
-pairs; bare ids from older settings decode as nameless entries, which let nothing through until
-`reconciled(names:)` records the current name. On every tracker-catalogue change (and on first read) the app
-reconciles: an entry whose id is gone or now names another service is dropped and the revision goes up, so that
-service blocks again. `PrivacyControl.allowed` sends only named entries' ids.
-- Needed for wiring: the app's name lookup for the catalogue in use (shield's Go accessor, "lands with
-  D13-MODULE" in handoff/shield.md). The provider, which reads `Trackers` at start, should hand the shield only
-  `allowedIDs` after the same reconcile against the core's catalogue, or the shield should refuse an id whose name
-  differs; until shield is wired, nothing writes the key.
+`TrackerSettings.allowed` (providerConfiguration key `Trackers`, in `StorageManifest`) keeps `{"id","name"}` pairs, and
+`PrivacyControl.allowed` sends the pairs (same size bound). Enforcement is where the decision is made: shield's
+`Apply` lets a service through only while the catalogue it judges with names that id the same (shield track).
+`reconciled(names:)` keeps the app's own list for 隐私报告 in step; it enforces nothing. Entries without a name
+are dropped (no build wrote bare ids; the user taps 放行 again).
+- **Not wired yet.** Nothing writes `Trackers` or sends a control until the shield wiring (§1 of handoff/shield.md)
+  lands in the app; once it does, a remembered 放行 whose id names another service will drop in the extension, with a
+  test that a stale app reconcile cannot widen the shield's set.
 
 ## H-APP-5 连接前先确认目标 (D17-A2b)
 

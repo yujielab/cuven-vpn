@@ -36,7 +36,7 @@ enum TunnelCCLine {
         switch stats.download {
         case "none": download = "服务器未启用"
         case let granted?: download = name(granted) ?? "—"
-        case nil: download = "服务器默认"
+        case nil: download = "—"
         }
         return "上传 \(upload) · 下载 \(download)"
     }

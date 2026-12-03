@@ -17,7 +17,7 @@ final class TunnelCCTests: XCTestCase {
     {"id":"tunnel-cc-bbr3","title":"BBRv3（实验性）"},{"id":"tunnel-cc-auto","title":"自动（实验性）"}]},\
     {"id":"segment-fit","title":"TCP 分段适配","detail":"一行","info":"说明。","memory":"内存。","section":"连接",\
     "requires":["cuven","https3"],"relayBit":-1,"failsClosed":false,"comparable":true,"profile":false,\
-    "excludes":["high","smart"],"locked":"高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。",\
+    "excludes":["high","smart"],"locked":"高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征，并可能看出你在使用本功能。",\
     "choices":null},\
     {"id":"hop","title":"端点跳跃","detail":"一行","info":"说明。","memory":"内存。","section":"连接",\
     "requires":[],"relayBit":7,"failsClosed":false,"comparable":true,"profile":false}]
@@ -48,11 +48,11 @@ final class TunnelCCTests: XCTestCase {
         let smart = C(transport: .cuvenWG, smartMode: true)
         XCTAssertNil(ExperimentalCatalog.unavailableReason(picker, in: smart), "智能模式 runs HTTP/3")
         XCTAssertEqual(ExperimentalCatalog.unavailableReason(segmentFit, in: smart),
-                       "高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。")
+                       "高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征，并可能看出你在使用本功能。")
         // The mode is named first: no other change would make it available.
         let highUDP = C(transport: .cuvenWG, smartMode: false, https3: false, highSecurity: true)
         XCTAssertEqual(ExperimentalCatalog.unavailableReason(segmentFit, in: highUDP),
-                       "高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。")
+                       "高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征，并可能看出你在使用本功能。")
         XCTAssertEqual(ExperimentalCatalog.unavailableReason(picker, in: C(transport: .cuvenWG, smartMode: false)),
                        "需要 HTTPS/3 通道。")
     }
@@ -144,10 +144,21 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertEqual(run.tally(.a).handshakeMillis, [2000])
         run.observe(carrier: "https3")
         XCTAssertEqual(run.tally(.a).periods, 1, "once")
+        run.observe(relayMbps: 45)
+        XCTAssertEqual(run.tally(.a).relayMbps, [], "no reading from before the test")
+        run.relayStarted()
         run.observe(relayMbps: 50)
+        run.relayStarted()
         run.observe(relayMbps: 70, startedAt: t0)
         XCTAssertEqual(run.tally(.a).relayMbps, [50], "a reply about an earlier connection is dropped")
         // A speed test after the carrier fell back to TCP is not kept.
+        run.relayStarted()
+        run.observe(switches: 1)
+        run.observe(carrier: "tcp")
+        run.observe(carrier: "https3")
+        run.observe(relayMbps: 4)
+        XCTAssertEqual(run.tally(.a).relayMbps, [50], "the carrier switched during the test")
+        run.relayStarted()
         run.observe(carrier: "tcp")
         run.observe(relayMbps: 5)
         XCTAssertEqual(run.tally(.a).relayMbps, [50])
@@ -201,11 +212,14 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertEqual(reads, 1)
 
         carrier = "tcp"
+        recorder.relayStarted()
         recorder.observe(relayMbps: 30)
         try await waitUntil { reads == 2 }
         await Task.yield()
         XCTAssertEqual(recorder.run?.tally(.a).relayMbps, [], "taken on TCP")
         carrier = "https3"
+        recorder.observe(Self.snapshot(carrier: "https3"))
+        recorder.relayStarted()
         recorder.observe(relayMbps: 60)
         try await waitUntil { recorder.run?.tally(.a).relayMbps == [60] }
 
@@ -244,8 +258,8 @@ final class TunnelCCTests: XCTestCase {
         var live = CoreStatsValues()
         live.tunnelCCUpload = "bbr3"
         live.tunnelCCDownload = "none"
-        live.tunnelCCSwitches = 2
-        live.ccFallbacks = 0
+        live.tunnelCCAutoSwitches = 2
+        live.tunnelCCFallbacks = 0
         let cc = try XCTUnwrap(Self.snapshot(carrier: "https3", mode: 3, live: live).tunnelCC)
         XCTAssertEqual(cc, TunnelStatsSnapshot.TunnelCC(mode: 3, live: live))
         XCTAssertEqual(cc.upload, "bbr3")
@@ -267,12 +281,12 @@ final class TunnelCCTests: XCTestCase {
         var asked = CoreStatsValues()
         asked.tunnelCCUpload = "bbr3"
         XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: asked)),
-                                          carrier: "https3"), "上传 BBRv3 · 下载 服务器默认")
+                                          carrier: "https3"), "上传 BBRv3 · 下载 —")
         XCTAssertEqual(TunnelCCLine.footnote(unknown), "已选BBRv3")
         var granted = CoreStatsValues()
         granted.tunnelCCUpload = "breaker"
         granted.tunnelCCDownload = "breaker"
-        granted.ccFallbacks = 1
+        granted.tunnelCCFallbacks = 1
         let breaker = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 1, live: granted))
         XCTAssertEqual(TunnelCCLine.value(breaker, carrier: "https3"), "上传 断路器 · 下载 断路器")
         XCTAssertEqual(TunnelCCLine.footnote(breaker), "已选断路器 · 回退 1 次")
