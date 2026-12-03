@@ -278,6 +278,11 @@ func (sc *serverConn) serve() error {
 	return err
 }
 
+// requestHeaderBlock bounds a request's header block (HEADERS and CONTINUATION together, before HPACK decoding) at twice
+// the header list limit plus 4 KiB, which every real client's block for a list within the limit fits. It also bounds
+// the connection's block buffer, so a 1 MiB HEADERS frame cannot make it a second frame-sized buffer.
+func requestHeaderBlock(maxHeaderList uint32) int { return int(2*maxHeaderList) + 4096 }
+
 // idleDeadline sets the read deadline: the idle timeout while no stream is open, none otherwise.
 func (sc *serverConn) idleDeadline() {
 	sc.mu.Lock()
@@ -296,9 +301,6 @@ func (sc *serverConn) readFrames(fr *FrameReader) error {
 	var blockEnd bool
 	continuations := 0
 	for {
-		if !first {
-			sc.idleDeadline()
-		}
 		f, err := fr.ReadFrame()
 		if err != nil {
 			var se StreamError
@@ -310,6 +312,11 @@ func (sc *serverConn) readFrames(fr *FrameReader) error {
 		}
 		if first && (f.Type != FrameSettings || f.Has(FlagAck)) {
 			return protocolError("the client's first frame is not SETTINGS")
+		}
+		if first {
+			// The idle timeout runs from here and from the end of each last stream, not from every frame: PINGs
+			// and SETTINGS alone do not keep a connection without streams.
+			sc.idleDeadline()
 		}
 		first = false
 		if blockStream != 0 && f.Type != FrameContinuation {
@@ -355,6 +362,9 @@ func (sc *serverConn) readFrames(fr *FrameReader) error {
 			if f.StreamID%2 == 0 {
 				return protocolError("HEADERS on an even stream")
 			}
+			if len(f.Payload) > requestHeaderBlock(sc.cfg.MaxHeaderListSize) {
+				return ConnError{Code: ErrCodeEnhanceYourCalm, Reason: "header block too large"}
+			}
 			block = append(block[:0], f.Payload...)
 			blockStream, blockEnd, continuations = f.StreamID, f.Has(FlagEndStream), 0
 			if f.Has(FlagEndHeaders) {
@@ -368,7 +378,7 @@ func (sc *serverConn) readFrames(fr *FrameReader) error {
 				return protocolError("unexpected CONTINUATION")
 			}
 			continuations++
-			if continuations > maxContinuations || len(block)+len(f.Payload) > int(2*sc.cfg.MaxHeaderListSize)+4096 {
+			if continuations > maxContinuations || len(block)+len(f.Payload) > requestHeaderBlock(sc.cfg.MaxHeaderListSize) {
 				return ConnError{Code: ErrCodeEnhanceYourCalm, Reason: "header block too large"}
 			}
 			block = append(block, f.Payload...)
@@ -544,6 +554,10 @@ func (sc *serverConn) handleHeaders(id uint32, block []byte, end bool) error {
 		}
 	}
 	sc.streams[id] = s
+	if len(sc.streams) == 1 {
+		// No idle timeout while a stream is open (re-armed by forget when the last one ends).
+		_ = sc.conn.SetReadDeadline(time.Time{})
+	}
 	sc.mu.Unlock()
 	req = req.WithContext(ctx)
 	req.Body = &requestBody{s: s}

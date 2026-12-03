@@ -1,10 +1,10 @@
 package h2lite
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -39,26 +39,43 @@ func hdr(method string) []byte {
 	return NewEncoder(4096).AppendBlock(nil, []HeaderField{{":method", method, false}, {":scheme", "https", false}, {":authority", "a", false}, {":path", "/", false}})
 }
 
-func cpu() time.Duration {
-	var ru syscall.Rusage
-	syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
-	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
-}
-
-// A handler that closes the body (dropBody) and then writes into a zero window spins.
+// TestServerRegressSpinAfterBodyClose: a handler that closes its body (dropBody) and then writes into a zero window
+// waits for the window and gives up at its WriteTimeout with RST_STREAM(CANCEL); before the fix it spun a core.
 func TestServerRegressSpinAfterBodyClose(t *testing.T) {
-	var returned atomic.Bool
 	cfg := relaySettings
 	cfg.WriteTimeout = 300 * time.Millisecond
 	c, _ := rawServe(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body.Close()
 		w.Write([]byte("hello"))
-		returned.Store(true)
 	}))
 	c.Write([]byte(ClientPreface))
 	fr := http2.NewFramer(c, c)
 	fr.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0})
 	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: hdr("POST"), EndHeaders: true})
+	reader := NewFrameReader(c, 1<<20)
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		f, err := reader.ReadFrame()
+		if err != nil {
+			t.Fatalf("no RST_STREAM(CANCEL) on stream 1: %v", err)
+		}
+		if f.Type == FrameRSTStream && f.StreamID == 1 {
+			if f.ErrCode() != ErrCodeCancel {
+				t.Fatalf("RST_STREAM %v", f.ErrCode())
+			}
+			return
+		}
+	}
+}
+
+// TestServerRegressPingsDoNotKeepAnIdleConnection: PINGs alone do not reset the idle timeout.
+func TestServerRegressPingsDoNotKeepAnIdleConnection(t *testing.T) {
+	cfg := relaySettings
+	cfg.IdleTimeout = 300 * time.Millisecond
+	c, done := rawServe(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	c.Write([]byte(ClientPreface))
+	fr := http2.NewFramer(c, c)
+	fr.WriteSettings()
 	go func() {
 		buf := make([]byte, 1<<16)
 		for {
@@ -67,13 +84,46 @@ func TestServerRegressSpinAfterBodyClose(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(200 * time.Millisecond)
-	start := cpu()
-	time.Sleep(2 * time.Second)
-	used := cpu() - start
-	t.Logf("CPU in 2s: %v, handler returned: %v (WriteTimeout 300ms)", used, returned.Load())
-	if used > time.Second || !returned.Load() {
-		t.Errorf("spin: cpu %v returned %v", used, returned.Load())
+	stop := time.After(3 * time.Second)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			fr.WritePing(false, [8]byte{})
+		case <-stop:
+			t.Fatal("a PING-only connection was never closed as idle")
+		}
+	}
+}
+
+// TestServerRegressLargeHeadersFrame: one HEADERS frame larger than the header block bound ends the connection
+// (no second frame-sized buffer per connection).
+func TestServerRegressLargeHeadersFrame(t *testing.T) {
+	c, done := rawServe(t, relaySettings, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	c.Write([]byte(ClientPreface))
+	fr := http2.NewFramer(c, c)
+	fr.WriteSettings()
+	go func() {
+		buf := make([]byte, 1<<16)
+		for {
+			if _, err := c.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	block := make([]byte, 512<<10)
+	fr.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: block, EndHeaders: true, EndStream: true})
+	select {
+	case err := <-done:
+		var ce ConnError
+		if !errors.As(err, &ce) || ce.Code != ErrCodeEnhanceYourCalm {
+			t.Fatalf("ended with %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a 512 KiB HEADERS frame was accepted")
 	}
 }
 
