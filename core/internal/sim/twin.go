@@ -68,6 +68,9 @@ type StackOptions struct {
 	// field lab's runs do (DESIGN18), and path may be nil.
 	RelayConn net.PacketConn
 	Endpoint  string
+	// TCPListener, when set with RelayConn (a *net.UDPConn) or alone, makes the relay serve the TCP carrier too
+	// (cuventransport.ServeHTTPSRelay), as a deployed relay does.
+	TCPListener net.Listener
 	// Config, when set, changes the client's configuration before it opens.
 	Config func(*wg.Config)
 	// RelayKey, when set, is the relay's transport key (32 bytes) in place of a random one, so stacks opened one
@@ -109,7 +112,7 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	}
 	cuventransport.SimUpstream(up.dial)
 	relayConn, endpoint := o.RelayConn, o.Endpoint
-	if relayConn == nil {
+	if relayConn == nil && o.TCPListener == nil {
 		netpath.SimRoute(func(remote netip.AddrPort) (net.PacketConn, net.Addr, error) {
 			if remote != relayAddr {
 				return nil, nil, errors.New("sim: unknown relay")
@@ -120,9 +123,17 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: upstreamAddr, MaxPeersPerIP: 64}
 	go func() {
-		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS,
-			cuventransport.RelayConfig{Key: relayKey, Upstream: upstreamAddr, MaxPeersPerIP: 64}, cuventransport.HTTPS3Options{})
+		if o.TCPListener != nil {
+			udp, _ := relayConn.(*net.UDPConn)
+			tcpTLS := serverTLS.Clone()
+			tcpTLS.NextProtos = nil // the relay sets the TCP carrier's ALPN
+			s.relay <- cuventransport.ServeHTTPSRelay(ctx, udp, o.TCPListener, serverTLS, tcpTLS, relayCfg,
+				cuventransport.HTTPS3Options{})
+			return
+		}
+		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS, relayCfg, cuventransport.HTTPS3Options{})
 	}()
 	leaf := sha256.Sum256(serverTLS.Certificates[0].Certificate[0])
 	if carriers == nil {

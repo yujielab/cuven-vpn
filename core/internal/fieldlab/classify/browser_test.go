@@ -32,9 +32,9 @@ const pageBytes = 40 << 10
 const browserScript = `
 const { chromium } = require('playwright');
 (async () => {
-  const [url, origin, spki] = process.argv.slice(2);
+  const [url, origin, spki, quic] = process.argv.slice(2);
   const browser = await chromium.launch({ args: [
-    '--enable-quic', '--origin-to-force-quic-on=' + origin,
+    ...(quic === 'tcp' ? ['--disable-quic'] : ['--enable-quic', '--origin-to-force-quic-on=' + origin]),
     '--ignore-certificate-errors-spki-list=' + spki, '--disable-background-networking',
     '--no-proxy-server', '--host-resolver-rules=MAP localhost 127.0.0.1' ] });
   const page = await browser.newPage();
@@ -83,7 +83,7 @@ func browserTrace(name string, cert tls.Certificate, delay time.Duration) (*trac
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", script, "https://localhost:"+port+"/", "localhost:"+port,
-		base64.StdEncoding.EncodeToString(spki[:]))
+		base64.StdEncoding.EncodeToString(spki[:]), "quic")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "NODE_PATH="+nodePath())
 	out, err := cmd.CombinedOutput()
@@ -138,4 +138,56 @@ func quicGoTrace(name string, cert tls.Certificate, delay time.Duration) (*trace
 	time.Sleep(2 * delay)
 	return relay.Trace(trace.Meta{Name: name, Label: "quicgo-h3", Source: trace.SourceInProcess,
 		Notes: "stock quic-go HTTP/3 client, the same page and path (positive control)"}), nil
+}
+
+// browserTCPTrace loads the page once in Chromium over TLS on TCP (HTTP/2, QUIC off) through a TCPRelay with delay
+// each way: the baseline of the TCP carrier.
+func browserTCPTrace(name string, cert tls.Certificate, delay time.Duration) (*trace.Trace, string, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, "", err
+	}
+	page := strings.Repeat("<p>Solomon field lab baseline page.</p>\n", pageBytes/40)
+	server := &http.Server{
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "http/1.1"}},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(page))
+		}),
+	}
+	go func() { _ = server.ServeTLS(ln, "", "") }()
+	defer server.Close()
+	relay, err := NewTCPRelay(ln.Addr().String(), delay)
+	if err != nil {
+		return nil, "", err
+	}
+	defer relay.Close()
+	port := relay.Addr()[strings.LastIndex(relay.Addr(), ":")+1:]
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, "", err
+	}
+	spki := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	dir, err := os.MkdirTemp("", "fieldlab-browser")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(dir)
+	script := filepath.Join(dir, "load.js")
+	if err := os.WriteFile(script, []byte(browserScript), 0o600); err != nil {
+		return nil, "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", script, "https://localhost:"+port+"/", "localhost:"+port,
+		base64.StdEncoding.EncodeToString(spki[:]), "tcp")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "NODE_PATH="+nodePath())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, string(out), fmt.Errorf("chromium: %w", err)
+	}
+	time.Sleep(2 * delay)
+	return relay.Trace(trace.Meta{Name: name, Label: "chromium-h2", Source: trace.SourceInProcess,
+		Notes: "Playwright Chromium, one 40 KB page over HTTP/2 on TLS/TCP to a loopback server via the field lab relay"}), string(out), nil
 }

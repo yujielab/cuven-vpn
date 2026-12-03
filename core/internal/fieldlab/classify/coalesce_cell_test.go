@@ -34,53 +34,33 @@ func TestCoalescingCell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var browser []*trace.Trace
-	for i := range n {
-		tr, out, err := browserTrace(fmt.Sprintf("chromium-h3/%04d", i), cert, delay)
-		if err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-		browser = append(browser, tr)
+	carriers := []wg.Carrier{wg.CarrierHTTPS3, wg.CarrierTCP}
+	if os.Getenv("CUVEN_FIELDLAB_CARRIER") == "tcp" {
+		carriers = carriers[1:]
 	}
 	defer wg.EnableCoalescing(false)
 	var rows []Row
-	for _, level := range []struct {
-		name  string
-		level cover.Level
-	}{{"off", cover.Off}, {"strong", cover.Strong}} {
-		arms := map[bool][]*trace.Trace{}
-		initiations := map[bool][]time.Duration{}
-		for _, on := range []bool{false, true} {
-			wg.EnableCoalescing(on)
-			label := "solomon-h3-" + level.name
-			if on {
-				label += "-cw"
+	for _, carrier := range carriers {
+		var browser []*trace.Trace
+		for i := range n {
+			var tr *trace.Trace
+			var out string
+			var err error
+			if carrier == wg.CarrierTCP {
+				tr, out, err = browserTCPTrace(fmt.Sprintf("chromium-h2/%04d", i), cert, delay)
+			} else {
+				tr, out, err = browserTrace(fmt.Sprintf("chromium-h3/%04d", i), cert, delay)
 			}
-			for i := range n {
-				tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", label, i), label, level.level, delay, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				arms[on] = append(arms[on], tr)
-				initiations[on] = append(initiations[on], at)
-			}
-		}
-		// The coalesced arm must really coalesce: its initiation reaches the server about one round trip earlier.
-		median := func(d []time.Duration) time.Duration { d = slices.Clone(d); slices.Sort(d); return d[len(d)/2] }
-		plainAt, cwAt := median(initiations[false]), median(initiations[true])
-		t.Logf("cover %s: median initiation at the server %v uncoalesced, %v coalesced", level.name, plainAt, cwAt)
-		if plainAt-cwAt < delay {
-			t.Fatalf("cover %s: the coalesced arm did not coalesce (%v vs %v)", level.name, cwAt, plainAt)
-		}
-		notes := fmt.Sprintf("real captures (agile REL-1a); warm relay; 20 ms each way; cover %s; initiation %v vs %v",
-			level.name, plainAt.Round(time.Millisecond), cwAt.Round(time.Millisecond))
-		for _, pair := range [][2][]*trace.Trace{{arms[false], browser}, {arms[true], browser}, {arms[true], arms[false]}} {
-			got, err := Cells(pair[0], pair[1], notes)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("%v: %s", err, out)
 			}
-			rows = append(rows, got...)
+			browser = append(browser, tr)
 		}
+		carrierRows, err := coalescingRows(t, carrier, browser, n, delay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, carrierRows...)
 	}
 	for _, r := range rows {
 		t.Log(r)
@@ -94,4 +74,53 @@ func TestCoalescingCell(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// coalescingRows captures both arms on carrier at cover off and strong and compares them with the browser and each
+// other.
+func coalescingRows(t *testing.T, carrier wg.Carrier, browser []*trace.Trace, n int, delay time.Duration) ([]Row, error) {
+	prefix, carrierName := "solomon-h3-", "HTTPS/3"
+	if carrier == wg.CarrierTCP {
+		prefix, carrierName = "solomon-tcp-", "TCP"
+	}
+	var rows []Row
+	for _, level := range []struct {
+		name  string
+		level cover.Level
+	}{{"off", cover.Off}, {"strong", cover.Strong}} {
+		arms := map[bool][]*trace.Trace{}
+		initiations := map[bool][]time.Duration{}
+		for _, on := range []bool{false, true} {
+			wg.EnableCoalescing(on)
+			label := prefix + level.name
+			if on {
+				label += "-cw"
+			}
+			for i := range n {
+				tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", label, i), label, carrier, level.level, delay, true)
+				if err != nil {
+					return nil, err
+				}
+				arms[on] = append(arms[on], tr)
+				initiations[on] = append(initiations[on], at)
+			}
+		}
+		// The coalesced arm must really coalesce: its initiation reaches the server about one round trip earlier.
+		median := func(d []time.Duration) time.Duration { d = slices.Clone(d); slices.Sort(d); return d[len(d)/2] }
+		plainAt, cwAt := median(initiations[false]), median(initiations[true])
+		t.Logf("%s cover %s: median initiation at the server %v uncoalesced, %v coalesced", carrierName, level.name, plainAt, cwAt)
+		if plainAt-cwAt < delay {
+			return nil, fmt.Errorf("%s cover %s: the coalesced arm did not coalesce (%v vs %v)", carrierName, level.name, cwAt, plainAt)
+		}
+		notes := fmt.Sprintf("real captures (agile REL-1a); %s; warm relay; 20 ms each way; cover %s; initiation %v vs %v",
+			carrierName, level.name, plainAt.Round(time.Millisecond), cwAt.Round(time.Millisecond))
+		for _, pair := range [][2][]*trace.Trace{{arms[false], browser}, {arms[true], browser}, {arms[true], arms[false]}} {
+			got, err := Cells(pair[0], pair[1], notes)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, got...)
+		}
+	}
+	return rows, nil
 }

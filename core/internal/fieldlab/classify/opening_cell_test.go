@@ -11,6 +11,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // TestOpeningCoalescingCell is DESIGN18 §2.2's first cell, for agile's 握手合并 decision: Solomon's HTTPS/3 opening,
@@ -67,7 +68,7 @@ func TestOpeningCoalescingCell(t *testing.T) {
 		label := "solomon-h3-" + level.name
 		var plain, coalesced []*trace.Trace
 		for i := range n {
-			tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", label, i), label, level.level, delay, false)
+			tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", label, i), label, wg.CarrierHTTPS3, level.level, delay, false)
 			if err != nil {
 				t.Fatal(err)
 			}
