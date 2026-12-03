@@ -107,8 +107,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 16 | server TLS driver for cuventls | X1 | landed |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
 | 18 | stream-window hook (`AllowStreamWindowIncrease`; stage 11, numbered 7 before W0) | — | landed |
-| 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | reserved |
-| 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | reserved |
+| 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | landed |
+| 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
