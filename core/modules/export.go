@@ -158,6 +158,11 @@ type SignedIndex struct {
 type ImportPackage struct {
 	Index SignedIndex
 	Data  []byte
+	// failed, when set, is why a transfer format could not rebuild the package (KTX: over the total, a delta
+	// against another base); id names its module when known. The package then falls back like one that fails
+	// verification, in its place in the order, and still counts for the head and floor checks.
+	id     string
+	failed error
 }
 
 // AdmitWithFloor is the extension's admission of module packages, shared by every transfer format (the v1 blob and
@@ -227,7 +232,14 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 	var problems []string
 	inflated := 0
 	for _, p := range packages {
-		id, lm, err := r.verifyPackage(&signedPackage{index: p.Index.Index, sig: p.Index.Sig, container: p.Data}, "", 0, extensionCases)
+		var id string
+		var lm *liveModule
+		var err error
+		if p.failed != nil {
+			id, err = p.id, p.failed
+		} else {
+			id, lm, err = r.verifyPackage(&signedPackage{index: p.Index.Index, sig: p.Index.Sig, container: p.Data}, "", 0, extensionCases)
+		}
 		if _, known := definitions[id]; !known {
 			if err == nil {
 				err = ErrUnknownModule
@@ -275,8 +287,12 @@ func importFallback(id string, err error) *liveModule {
 // versions, and returns err. The packages are parsed only to name their modules; nothing in them is used.
 func (r *Registry) refuseAll(live map[string]*liveModule, packages []ImportPackage, err error) error {
 	for _, p := range packages {
+		id := p.id
 		if pkg, perr := ParsePackage(p.Data); perr == nil {
-			live[pkg.Manifest.ID] = importFallback(pkg.Manifest.ID, err)
+			id = pkg.Manifest.ID
+		}
+		if _, known := definitions[id]; known {
+			live[id] = importFallback(id, err)
 		}
 	}
 	return err
