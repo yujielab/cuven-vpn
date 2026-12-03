@@ -176,5 +176,21 @@ G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver
     answering with an RST, gVisor retries the SYN-ACK for about two minutes (7 SYN-ACKs, measured 127 s by reviewer R3), holding the stream and the flow slot. That
     is bounded by the flow limit.
   - A SYN retransmitted just as the RST goes out starts a second open, which costs at worst one extra open.
-- **Not run here.** The reachability grid against plain NAT on a device or in the A7b lab: open, closed, filtered and
-  ICMP-unreachable ports, IPv4 and IPv6, origin delay. TTFB in the device harness.
+- **Reachability grid (harness, `TestReachabilityGrid`).** The app's connect() outcome against plain NAT, over IPv4 and
+  IPv6, with origin delay 0 and 150 ms. The Hysteria 2 server is modelled: it dials real loopback ports, and fails as
+  its own dial fails for filtered and unreachable ports.
+
+  | Port | Plain NAT | Dial-first on | Dial-first off (default) |
+  |---|---|---|---|
+  | open | connected after the origin RTT | connected after the origin delay (152 ms at 150 ms) | connected at once (≤ 1 ms), before the origin answered |
+  | closed | refused (RST) after the origin RTT | refused (RST) after the origin delay | accepted, then reset |
+  | filtered | no answer (the device's SYN timer) | refused (RST) at the server's dial timeout | accepted, then reset at the server's timeout |
+  | ICMP unreachable | host unreachable | refused (RST) after the origin delay | accepted, then reset |
+
+  - With dial-first on, open and closed ports match NAT's outcome class and timing, to within the in-process tunnel's
+    ≈ 1–2 ms. Filtered and unreachable ports become a reset, because Hysteria 2 reports only success or failure. That
+    difference is the one the README sentence states.
+  - With dial-first off, every connect() is accepted at once, as on dev.
+  - The tunnel's own round trip is not modelled (the pipe is in-process), so times are the origin's share.
+- **Not run here.** The same grid on a device or in the A7b lab with a real Hysteria 2 server, and real ICMP and
+  filtering, against plain NAT within 1 ms at the median. TTFB in the device harness.
