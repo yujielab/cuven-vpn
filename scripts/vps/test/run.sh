@@ -1141,10 +1141,21 @@ test_hop() {
     expect_grep '^hop_ports=20000-20099$' "$settings"
     # Documentation and other special prefixes are refused as the relay's -hop-prefix refuses them.
     local special
-    for special in 2001:db8:1:2::/64 2002:c000:204:1::/64 fd00:1:2:3::/64 fe80:0:0:1::/64; do
+    for special in 2001:db8:1:2::/64 2002:c000:204:1::/64 fd00:1:2:3::/64 fe80:0:0:1::/64 3fff:0:1:2::/64 \
+        3fff:fff:1:2::/64 2001:0:1:2::/64 2001:1ff:1:2::/64; do
         expect_status 2 install_cuven --hop-prefix "$special"
         expect_grep 'is not a global unicast IPv6 /64 outside private and special ranges' "$env/err"
     done
+    # The boundaries the relay accepts.
+    expect_status 0 install_cuven --hop-prefix 3fff:1000:1:2::/64
+    expect_status 0 install_cuven --hop-prefix 2001:200:1:2::/64
+    # A stored prefix the relay now refuses turns hopping off instead of writing a unit that cannot start.
+    sed -i 's|^hop_prefix=.*|hop_prefix=3fff:0:1:2::/64|' "$settings"
+    expect_status 0 install_cuven
+    expect_grep 'the stored hop prefix 3fff:0:1:2::/64 is one the relay refuses' "$env/err"
+    expect_grep '^hop_prefix=$' "$settings"
+    expect_grep '^hop_ports=$' "$settings"
+    expect_no_grep 'hop-prefix\|hop-ports' "$unit"
     # A prefix that holds this server's own address is refused.
     STUB_IPV6_GLOBAL="2a01:4f8:5:6::10" expect_status 1 install_cuven --hop-prefix 2a01:4f8:5:6::/64
     expect_grep 'holds this server' "$env/err"

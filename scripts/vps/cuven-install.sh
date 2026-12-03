@@ -353,16 +353,21 @@ wait_for_relay() {
 # END SHARED HELPERS
 
 # hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
-# relay's -hop-prefix accepts: global unicast (2000::/3), outside documentation
-# (2001:db8::/32), NAT64 (64:ff9b::/96), discard (100::/64) and 6to4
-# (2002::/16). It mirrors flags_hop.go's parseHopPrefix.
+# relay's -hop-prefix accepts. It mirrors flags_hop.go's parseHopPrefix, a little
+# stricter: global unicast in 2000::/3 (which leaves out ULA, link-local, NAT64,
+# discard and 5f00::/16), outside documentation (2001:db8::/32, 3fff::/20),
+# Teredo and benchmarking (2001::/23) and 6to4 (2002::/16). A relay that refuses
+# the prefix does not start, so the two must agree: TestInstallerHopPrefix runs
+# this function against parseHopPrefix and fails when the relay refuses a prefix
+# the installer accepts.
 hop_prefix_routable() {
     local first second
     IFS=: read -r first second _ <<<"${1,,}"
     first=$((16#$first)) second=$((16#$second))
     ((first >= 16#2000 && first <= 16#3fff)) || return 1
     ((first != 16#2002)) || return 1
-    ((first != 16#2001 || second != 16#0db8)) || return 1
+    ((first != 16#2001 || (second != 16#0db8 && second >= 16#0200))) || return 1
+    ((first != 16#3fff || second >= 16#1000)) || return 1
     return 0
 }
 
@@ -573,7 +578,7 @@ parse_args() {
     [[ -z $OPT_HOP_PREFIX ]] || valid_hop_prefix "$OPT_HOP_PREFIX" ||
         usage_error "--hop-prefix must be an IPv6 /64 written as four groups, such as 2a01:4f8:1:2::/64"
     [[ -z $OPT_HOP_PREFIX ]] || hop_prefix_routable "$OPT_HOP_PREFIX" ||
-        usage_error "--hop-prefix: $OPT_HOP_PREFIX is not a global unicast IPv6 /64 outside private and special ranges (documentation, NAT64, discard, 6to4); the relay refuses it"
+        usage_error "--hop-prefix: $OPT_HOP_PREFIX is not a global unicast IPv6 /64 outside private and special ranges (documentation, Teredo, benchmarking, NAT64, discard, 6to4); the relay refuses it"
     [[ -z $OPT_HOP_PORTS ]] || valid_port_range "$OPT_HOP_PORTS" ||
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
@@ -679,6 +684,12 @@ resolve_options() {
     fi
     HOP_PREFIX=${OPT_HOP_PREFIX:-$S_HOP_PREFIX} HOP_PORTS=${OPT_HOP_PORTS:-$S_HOP_PORTS}
     ((OPT_NO_HOP == 0)) || HOP_PREFIX='' HOP_PORTS=''
+    # A stored prefix from an earlier run that the relay now refuses would keep it
+    # from starting: hopping is dropped and the settings are rewritten.
+    if [[ -n $HOP_PREFIX ]] && ! hop_prefix_routable "$HOP_PREFIX"; then
+        warn "the stored hop prefix $HOP_PREFIX is one the relay refuses (a special or private range); endpoint hopping is turned off"
+        HOP_PREFIX='' HOP_PORTS=''
+    fi
     if [[ -n $OPT_HOP_PREFIX ]]; then
         # Hop addresses drop new TCP and other UDP, so the prefix must not hold
         # an address this host uses for anything else.
