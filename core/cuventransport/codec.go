@@ -26,6 +26,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -104,6 +105,9 @@ type Codec struct {
 	pqReady bool
 	// pqSession marks the codec of a session key from that exchange.
 	pqSession bool
+	// upgrade is set on an early HTTPS/3 codec (REL-1b, NewHTTPS3EarlyCodec): once the TLS handshake completes it
+	// seals with the exporter-bound codec (connect_udp.go, Upgrade). Shared by the codec's copies.
+	upgrade *codecUpgrade
 }
 
 // NewCodec returns a version 3 codec.
@@ -178,6 +182,9 @@ func (c *Codec) Seal(direction Direction, kind Kind, payload []byte) ([]byte, er
 // maxWire it is returned without padding, so the caller can still send it by
 // other means. Version 1 envelopes have no padding and ignore maxWire.
 func (c *Codec) SealLimit(direction Direction, kind Kind, payload []byte, maxWire int) ([]byte, error) {
+	if n := c.upgraded(); n != nil { // REL-1b
+		return n.SealLimit(direction, kind, payload, maxWire)
+	}
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
@@ -214,6 +221,9 @@ func (c *Codec) Open(direction Direction, packet []byte) (Kind, []byte, error) {
 // Version 3 envelopes are also rejected when their timestamp is more than
 // MaxClockSkew away from the local clock. Every failure returns the same error.
 func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []byte, error) {
+	if c.upgrade != nil { // REL-1b
+		return c.upgrade.open(c, direction, dst, packet)
+	}
 	if direction > ServerToClient {
 		return 0, nil, errDirection
 	}
@@ -281,3 +291,38 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 
 // v3Only reports whether kind exists only in version 3 envelopes.
 func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck }
+
+// REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
+
+func (c *Codec) upgraded() *Codec {
+	if c.upgrade == nil {
+		return nil
+	}
+	return c.upgrade.next.Load()
+}
+
+// codecUpgrade is the shared upgrade state of an early codec and its copies.
+type codecUpgrade struct {
+	next atomic.Pointer[Codec]
+	// peer[d]: an envelope in direction d opened under next, so the early key is refused in d from now on.
+	peer [2]atomic.Bool
+}
+
+func (u *codecUpgrade) open(c *Codec, direction Direction, dst, packet []byte) (Kind, []byte, error) {
+	if direction > ServerToClient {
+		return 0, nil, errDirection
+	}
+	if n := u.next.Load(); n != nil {
+		kind, payload, err := n.OpenTo(direction, dst, packet)
+		if err == nil {
+			u.peer[direction].Store(true)
+			return kind, payload, nil
+		}
+		if u.peer[direction].Load() {
+			return 0, nil, err
+		}
+	}
+	early := *c
+	early.upgrade = nil
+	return early.OpenTo(direction, dst, packet)
+}
