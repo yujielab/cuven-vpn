@@ -28,54 +28,39 @@ func requireLab(t *testing.T) string {
 	return bin
 }
 
-// rows returns the table's rows: dns's reference rows from this checkout (Direct, WireGuard, Solomon's two
-// carriers) and the rivals FIELDLAB_RIVALS names (default Hysteria 2 Brutal and BBR, TUIC). rate makes the row
-// for one path (Brutal states the path's rate).
-func rows(t *testing.T, bin string) (names []speed.Protocol, at func(p speed.Protocol, path speed.Path) speed.Protocol) {
+// rows are dns's rows from this checkout (speed_test.go's fieldRows: Direct, WireGuard, Solomon's two carriers),
+// so every row runs on one machine, and the rivals FIELDLAB_RIVALS names (default Hysteria 2 Brutal at the line
+// rate and BBR, TUIC). "hysteria2-brutal*2" is Brutal stating twice the line rate.
+func rows(t *testing.T, bin string) []speed.Protocol {
 	relay, err := speed.BuildRelay(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	names = []speed.Protocol{speed.Direct{}, speed.BareWireGuard{}, speed.Solomon{Carrier: "https3", Relay: relay}, speed.Solomon{Carrier: "tcp", Relay: relay}}
+	out := []speed.Protocol{speed.Direct{}, speed.BareWireGuard{}, speed.Solomon{Carrier: "https3", Relay: relay}, speed.Solomon{Carrier: "tcp", Relay: relay}}
+	if os.Getenv("FIELDLAB_REFERENCE") == "0" {
+		out = nil
+	}
 	list := os.Getenv("FIELDLAB_RIVALS")
 	if list == "" {
 		list = "hysteria2-brutal,hysteria2-bbr,tuic-v5"
 	}
-	for _, p := range strings.Split(list, ",") {
+	for _, name := range strings.Split(list, ",") {
+		p, scale := name, 1
+		if base, s, ok := strings.Cut(name, "*"); ok {
+			p = base
+			scale, _ = strconv.Atoi(s)
+		}
 		if err := Available(configs.Protocol(p), bin); err != nil {
-			t.Logf("%s: %v (row skipped)", p, err)
+			t.Logf("%s: %v (row skipped)", name, err)
 			continue
 		}
-		names = append(names, Rival{Protocol: configs.Protocol(p), Bin: bin, LogDir: os.Getenv("FIELDLAB_KEEP")})
+		out = append(out, Rival{Protocol: configs.Protocol(p), Bin: bin, Scale: scale, LogDir: os.Getenv("FIELDLAB_KEEP")})
 	}
-	at = func(p speed.Protocol, path speed.Path) speed.Protocol {
-		if r, ok := p.(Rival); ok {
-			r.UpMbps, r.DownMbps = int(path.Up.RateBps/1_000_000), int(path.Down.RateBps/1_000_000)
-			if r.LogDir != "" {
-				r.LogDir = fmt.Sprintf("%s/%s-%s", r.LogDir, r.Protocol, strings.ReplaceAll(path.Name, " ", "_"))
-			}
-			return r
-		}
-		return p
-	}
-	return names, at
+	return out
 }
 
-func header(protocols []speed.Protocol) string {
-	var out strings.Builder
-	fmt.Fprintf(&out, "Rows and configuration:\n\n")
-	for _, p := range protocols {
-		fmt.Fprintf(&out, "- **%s**: %s\n", p.Name(), p.Config())
-	}
-	return out.String() + "\n"
-}
-
-// TestRivalTables runs dns's page-load, connect, bulk and RPM cells over the rivals and the reference rows on this
-// machine. CUVEN_FIELDLAB_RUNS sets n (default 10), CUVEN_FIELDLAB_SECONDS the bulk window (default 30),
-// CUVEN_FIELDLAB_CELLS picks page, connect, bulk and/or rpm (comma-separated; default page,connect), and
-// CUVEN_FIELDLAB_TABLE names the output file.
-func TestRivalTables(t *testing.T) {
-	bin := requireLab(t)
+// settings, keep and header mirror speed_test.go's (unexported there).
+func settings() []speed.Settings {
 	runs := 10
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_RUNS")); err == nil && v > 0 {
 		runs = v
@@ -84,76 +69,133 @@ func TestRivalTables(t *testing.T) {
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_SECONDS")); err == nil && v > 0 {
 		measure = time.Duration(v) * time.Second
 	}
+	senders := strings.Split(os.Getenv("CUVEN_FIELDLAB_SENDERS"), ",")
+	if senders[0] == "" {
+		senders = []string{"cubic"}
+	}
+	var out []speed.Settings
+	for _, s := range senders {
+		out = append(out, speed.Settings{Runs: runs, Sender: strings.TrimSpace(s), Measure: measure})
+	}
+	return out
+}
+
+func keep(paths []speed.Path) []speed.Path {
+	f := os.Getenv("CUVEN_FIELDLAB_PATHS")
+	if f == "" {
+		return paths
+	}
+	var out []speed.Path
+	for _, p := range paths {
+		for _, part := range strings.Split(f, ",") {
+			if strings.Contains(p.Name, part) {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func header(protocols []speed.Protocol, set speed.Settings) string {
+	var b strings.Builder
+	host, _ := os.Hostname()
+	fmt.Fprintf(&b, "Machine: %s, %d CPUs (tlab's container). Inner TCP sender: **%s**. n = %d, each run a fresh bridge, origin and session; "+
+		"a run whose bridge overflowed or lagged (p99 > %v) is void.\n\nRows:\n\n", host, numCPU(), set.Sender, set.Runs, speed.MaxLagP99)
+	for _, p := range protocols {
+		fmt.Fprintf(&b, "- **%s**: %s\n", p.Name(), p.Config())
+	}
+	return b.String() + "\n"
+}
+
+func numCPU() int {
+	data, _ := os.ReadFile("/proc/cpuinfo")
+	return strings.Count(string(data), "processor\t:")
+}
+
+func write(t *testing.T, text string) {
+	if file := os.Getenv("CUVEN_FIELDLAB_TABLE"); file != "" {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestRivalTables runs dns's cells over the reference rows and the rivals, on this machine. CUVEN_FIELDLAB_CELLS
+// picks page, connect, bulk and/or rpm (comma-separated; default page,connect); CUVEN_FIELDLAB_PATHS keeps matching
+// paths; CUVEN_FIELDLAB_TABLE names the output file (rewritten after every table).
+func TestRivalTables(t *testing.T) {
+	bin := requireLab(t)
 	which := os.Getenv("CUVEN_FIELDLAB_CELLS")
 	if which == "" {
 		which = "page,connect"
 	}
 	want := func(c string) bool { return strings.Contains(","+which+",", ","+c+",") }
-	protocols, at := rows(t, bin)
-	out := &strings.Builder{}
-	out.WriteString(header(protocols))
-	n := 0
-	name := func() string { n++; return fmt.Sprintf("r%d", n) }
-	flush := func() {
-		if file := os.Getenv("CUVEN_FIELDLAB_TABLE"); file != "" {
-			os.WriteFile(file, []byte(out.String()), 0o644)
-		}
-	}
-	if want("page") {
-		cells := map[[2]string]speed.Cell{}
-		for _, path := range speed.PagePaths() {
-			for _, p := range protocols {
-				c := speed.PageCell(name(), path, at(p, path), runs)
-				cells[[2]string{c.Protocol, c.Path}] = c
-				t.Logf("page %s / %s: %s %s", c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.Err)
+	protocols := rows(t, bin)
+	var out strings.Builder
+	for _, set := range settings() {
+		out.WriteString(header(protocols, set))
+		if want("bulk") {
+			for _, up := range []bool{false, true} {
+				dir := map[bool]string{false: "download", true: "upload (counted at the receiver)"}[up]
+				cells := map[[2]string]speed.Cell{}
+				for _, path := range keep(speed.BulkPaths()) {
+					for _, p := range protocols {
+						c := speed.BulkCell(path, p, up, set)
+						cells[[2]string{c.Protocol, c.Path}] = c
+						t.Logf("bulk %s %s / %s: %s; lag p99 ≤ %v, %d void %v", dir, c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.LagP99, c.Void, c.Errs)
+					}
+				}
+				out.WriteString(speed.Table(fmt.Sprintf("Bulk goodput, %s, %v after a warm-up of max(5 s, 20 RTT)", dir, set.Measure), protocols, keep(speed.BulkPaths()), cells, 1, "Mbit/s", 2))
+				out.WriteString("\n")
+				write(t, out.String())
 			}
 		}
-		out.WriteString(speed.Table("Page load, 50 hosts, 1–200 KB each (2.2 MB), 20 Mbit/s, time to all bytes", protocols, speed.PagePaths(), cells, 1, "s", 2))
-		out.WriteString("\n")
-		flush()
-	}
-	if want("connect") {
-		cold, warm := map[[2]string]speed.Cell{}, map[[2]string]speed.Cell{}
-		for _, path := range speed.ConnectPaths() {
-			for _, p := range protocols {
-				c, w := speed.ConnectCells(name(), path, at(p, path), runs)
-				cold[[2]string{c.Protocol, c.Path}], warm[[2]string{w.Protocol, w.Path}] = c, w
-				t.Logf("connect %s / %s: cold %s warm %s %s", c.Protocol, c.Path, c.Summary.Fmt(1000, 0), w.Summary.Fmt(1000, 0), c.Err)
-			}
-		}
-		out.WriteString(speed.Table("Connect, cold (client launch to the first inner response byte)", protocols, speed.ConnectPaths(), cold, 1000, "ms", 0))
-		out.WriteString("\n")
-		out.WriteString(speed.Table("Connect, warm (a new inner connection on the running tunnel, to its first response byte)", protocols, speed.ConnectPaths(), warm, 1000, "ms", 0))
-		out.WriteString("\n")
-		flush()
-	}
-	if want("bulk") {
-		for _, up := range []bool{false, true} {
-			dir := map[bool]string{false: "download", true: "upload"}[up]
+		if want("page") {
 			cells := map[[2]string]speed.Cell{}
-			for _, path := range speed.BulkPaths() {
+			for _, path := range keep(speed.PagePaths()) {
 				for _, p := range protocols {
-					c := speed.BulkCell(name(), path, at(p, path), up, runs, measure)
+					c := speed.PageCell(path, p, set)
 					cells[[2]string{c.Protocol, c.Path}] = c
-					t.Logf("bulk %s %s / %s: %s %s", dir, c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.Err)
+					t.Logf("page %s / %s: %s; lag p99 ≤ %v, %d void %v", c.Protocol, c.Path, c.Summary.Fmt(1, 2), c.LagP99, c.Void, c.Errs)
 				}
 			}
-			out.WriteString(speed.Table(fmt.Sprintf("Bulk goodput, %s, %v after warm-up", dir, measure), protocols, speed.BulkPaths(), cells, 1, "Mbit/s", 2))
+			out.WriteString(speed.Table("Page load, 50 hosts, 1–200 KB each, 20 Mbit/s, time to all bytes", protocols, keep(speed.PagePaths()), cells, 1, "s", 2))
 			out.WriteString("\n")
-			flush()
+			write(t, out.String())
 		}
-	}
-	if want("rpm") {
-		cells := map[[2]string]speed.Cell{}
-		for _, path := range speed.RPMPaths() {
-			for _, p := range protocols {
-				c := speed.RPMCell(name(), path, at(p, path), runs, measure)
-				cells[[2]string{c.Protocol, c.Path}] = c
-				t.Logf("rpm %s / %s: %s %s", c.Protocol, c.Path, c.Summary.Fmt(1, 0), c.Err)
+		if want("connect") {
+			cold, wire, warm := map[[2]string]speed.Cell{}, map[[2]string]speed.Cell{}, map[[2]string]speed.Cell{}
+			for _, path := range keep(speed.ConnectPaths()) {
+				for _, p := range protocols {
+					r := speed.ConnectCells(path, p, set)
+					k := [2]string{p.Name(), path.Name}
+					cold[k], wire[k], warm[k] = r.Cold, r.Wire, r.Warm
+					t.Logf("connect %s / %s: cold %s wire %s warm %s %v", p.Name(), path.Name, r.Cold.Summary.Fmt(1000, 0), r.Wire.Summary.Fmt(1000, 0), r.Warm.Summary.Fmt(1000, 0), r.Cold.Errs)
+				}
 			}
+			paths := keep(speed.ConnectPaths())
+			out.WriteString(speed.Table("Connect, cold: client launch to the first inner response byte", protocols, paths, cold, 1000, "ms", 0))
+			out.WriteString("\n")
+			out.WriteString(speed.Table("Connect, cold, on the wire: the client's first packet to the first inner response byte", protocols, paths, wire, 1000, "ms", 0))
+			out.WriteString("\n")
+			out.WriteString(speed.Table("Connect, warm: a new inner connection on the running tunnel", protocols, paths, warm, 1000, "ms", 0))
+			out.WriteString("\n")
+			write(t, out.String())
 		}
-		out.WriteString(speed.Table("Working latency under a bulk download, RPM (higher is better)", protocols, speed.RPMPaths(), cells, 1, "RPM", 0))
-		flush()
+		if want("rpm") {
+			cells := map[[2]string]speed.Cell{}
+			for _, path := range keep(speed.RPMPaths()) {
+				for _, p := range protocols {
+					c := speed.RPMCell(path, p, set)
+					cells[[2]string{c.Protocol, c.Path}] = c
+					t.Logf("rpm %s / %s: %s; %s; lag p99 ≤ %v, %d void %v", c.Protocol, c.Path, c.Summary.Fmt(1, 0), c.Note, c.LagP99, c.Void, c.Errs)
+				}
+			}
+			out.WriteString(speed.Table("Round trips per minute under a bulk download (higher is better)", protocols, keep(speed.RPMPaths()), cells, 1, "RPM", 0))
+			out.WriteString("\n")
+			write(t, out.String())
+		}
 	}
 	t.Log("\n" + out.String())
 }

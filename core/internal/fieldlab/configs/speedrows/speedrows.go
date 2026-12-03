@@ -26,18 +26,24 @@ type Rival struct {
 	Protocol configs.Protocol
 	// Bin is the directory of the competitor binaries (by their versions.txt names).
 	Bin string
-	// UpMbps and DownMbps: Hysteria 2 with Brutal states them; the cell loop sets them to the path's emulated rate.
-	UpMbps, DownMbps int
+	// Scale multiplies the line rate Hysteria 2 with Brutal states (1: the emulated path rate, best case for Brutal;
+	// 2: shape's over-estimated row). 0 means 1.
+	Scale int
 	// LogDir, when set, keeps each run's render and process output.
 	LogDir string
 }
 
-func (r Rival) Name() string { return string(r.Protocol) }
+func (r Rival) Name() string {
+	if r.Scale > 1 {
+		return fmt.Sprintf("%s ×%d rate", r.Protocol, r.Scale)
+	}
+	return string(r.Protocol)
+}
 
 // Config is the row's label and the documentation it follows.
 func (r Rival) Config() string {
 	lab := configs.DefaultLab(os.TempDir())
-	lab.UpMbps, lab.DownMbps = max(r.UpMbps, 1), max(r.DownMbps, 1)
+	lab.UpMbps, lab.DownMbps = 20*max(r.Scale, 1), 20*max(r.Scale, 1) // the label's example: a 20 Mbit/s path
 	dir, err := os.MkdirTemp("", "rival-config-")
 	if err != nil {
 		return string(r.Protocol)
@@ -167,7 +173,8 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	}
 	lab := configs.DefaultLab(dir)
 	lab.ServerIP, lab.ClientIP = speed.ServerAddr.String(), speed.ClientAddr.String()
-	lab.UpMbps, lab.DownMbps = r.UpMbps, r.DownMbps
+	scale := max(r.Scale, 1)
+	lab.UpMbps, lab.DownMbps = scale*b.Path.UpMbps(), scale*b.Path.DownMbps()
 	setup, err := configs.Render(r.Protocol, lab)
 	if err != nil {
 		return speed.Session{}, err
