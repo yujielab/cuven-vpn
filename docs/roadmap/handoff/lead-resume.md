@@ -23,6 +23,10 @@ lead sends each session a resume message and re-sends any review request that wa
 - tlab: KTX.
 
 **CI:**
+- **FAILED during the pause: iOS on 3908bf6, ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving.**
+  - This is app's test of the A7d day numbering, and it is probably time-zone dependent on the runner.
+  - The log is in the scratchpad: ios-fail.log.
+  - On resume: route it to app first thing. Fix the test or the code without loosening it, then confirm on the next dev run.
 - bb3de95 was fully green (5/5), including pq-chaos's first live run.
 - Runs for 96f47f4, 0569564 and 576d7b3 were queued or running at the pause; `cancel-in-progress` is now false. Check them first.
 
