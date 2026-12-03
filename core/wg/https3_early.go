@@ -1,0 +1,209 @@
+package wg
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
+
+// 快速恢复连接 (DESIGN19 REL-1b, 实验性, off; protocol in docs/roadmap/handoff/hs.md §REL-1b): on a reconnect to
+// a relay this profile already reached, the HTTPS/3 carrier resumes TLS with 0-RTT and sends the CONNECT-UDP request
+// and the probe in its first flight, so the relay's answer and the probe's acknowledgment come back with the
+// handshake: the carrier is up one round trip after the dial instead of two.
+//
+//   - Only the request and the probe capsule are early data. The authorization is the early form (a single-use
+//     nonce, cuventransport.HTTPS3EarlyAuthorization) and the codec is derived from the relay key, the nonce and the
+//     stream (cuventransport.NewHTTPS3EarlyCodec): no TLS exporter exists before the handshake. The relay accepts
+//     each nonce once and derives nothing for a nonce it has seen, so a replayed flight gets nothing.
+//   - Phase 1 returns at once, so the race (carriers_race.go) gets no liveness signal from it; instead the handshake
+//     must complete within the race's head start (max(300 ms, 3 × the relay's last smoothed RTT)), or the connection
+//     is closed and the TCP carrier is tried, as it would have been started by then.
+//   - The relay's HTTP/3 SETTINGS are remembered in memory per profile (quic-go patch 21); tickets live in the
+//     profile's in-memory session cache. Nothing is persisted: the first connect after the process starts is cold.
+//   - Never with the QUIC persona or stage B (a TLS driver never gives 0-RTT keys), so the switch has no effect
+//     there; the 实验性功能 row is listed for 标准 only (never 高安全 or 智能).
+//   - A relay that rejects 0-RTT (a restart lost its ticket keys) or answers 425 (it cannot vouch for the nonce)
+//     costs the round trip saved: the request is redone in 1-RTT on the same connection, with today's
+//     exporter-bound authorization and codec.
+
+var fastResume atomic.Bool
+
+// SetFastResume turns 快速恢复连接 on or off for HTTPS/3 carriers dialled afterwards (WP-APP's 实验性功能 switch;
+// off by default).
+func SetFastResume(on bool) { fastResume.Store(on) }
+
+// FastResume reports whether HTTPS/3 carriers dialled now try 0-RTT.
+func FastResume() bool { return fastResume.Load() }
+
+// maxRememberedRelays bounds the relays whose SETTINGS a profile remembers.
+const maxRememberedRelays = sessionCacheSize
+
+// earlyMemory remembers, per relay (authority and server name), that its HTTP/3 SETTINGS enabled Extended CONNECT
+// and HTTP datagrams, and the last smoothed RTT. In memory only; safe for concurrent use.
+type earlyMemory struct {
+	mu    sync.Mutex
+	relay map[string]earlyRelay
+}
+
+type earlyRelay struct{ srtt time.Duration }
+
+func newEarlyMemory() *earlyMemory { return &earlyMemory{relay: map[string]earlyRelay{}} }
+
+func earlyKey(opts https3Options, serverName string) string {
+	return opts.authority + "\x00" + serverName
+}
+
+// get returns the remembered SETTINGS and the 0-RTT liveness bound, or nil.
+func (m *earlyMemory) get(key string) (*http3.Settings, time.Duration) {
+	if m == nil {
+		return nil, 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.relay[key]
+	if !ok {
+		return nil, 0
+	}
+	return &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}, max(minHeadStart, 3*r.srtt)
+}
+
+// put remembers usable SETTINGS; anything else forgets the relay.
+func (m *earlyMemory) put(key string, s *http3.Settings, srtt time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s == nil || !s.EnableExtendedConnect || !s.EnableDatagrams {
+		delete(m.relay, key)
+		return
+	}
+	if _, ok := m.relay[key]; !ok && len(m.relay) >= maxRememberedRelays {
+		for k := range m.relay { // any one: a profile names few relays
+			delete(m.relay, k)
+			break
+		}
+	}
+	m.relay[key] = earlyRelay{srtt: srtt}
+}
+
+func (m *earlyMemory) forget(key string) { m.put(key, nil, 0) }
+
+// rememberSettings stores the relay's SETTINGS once they arrive, and forgets them when the connection is closed
+// because they were reduced after 0-RTT (patch 21's H3_SETTINGS_ERROR), so the next dial is 1-RTT.
+func (p *https3Pending) rememberSettings() {
+	memory, key := p.opts.persona.early, earlyKey(p.opts, p.serverName)
+	if memory == nil || !FastResume() {
+		return
+	}
+	client, conn := p.client, p.qc.Conn
+	go func() {
+		select {
+		case <-client.ReceivedSettings():
+			memory.put(key, client.Settings(), conn.ConnectionStats().SmoothedRTT)
+		case <-conn.Context().Done():
+			var appErr *quic.ApplicationError
+			if errors.As(context.Cause(conn.Context()), &appErr) && !appErr.Remote &&
+				appErr.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeSettingsError) {
+				memory.forget(key)
+			}
+		}
+	}()
+}
+
+// errEarlyRetry: the 0-RTT request was not accepted (0-RTT rejected, or 425); redo it in 1-RTT.
+var errEarlyRetry = errors.New("Cuven HTTPS/3: redo the early request in 1-RTT")
+
+// connectEarly sends the CONNECT-UDP request and the probe as 0-RTT data and starts the carrier on the relay's
+// answer. It returns errEarlyRetry, with the connection ready for a 1-RTT request, when the relay rejected 0-RTT or
+// answered 425; any other error closes the connection.
+func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+	connection := p.qc.Conn
+	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier.
+	liveness := time.AfterFunc(p.liveness(), func() {
+		select {
+		case <-connection.HandshakeComplete():
+		default:
+			_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+		}
+	})
+	defer liveness.Stop()
+	carrier, codec, err := p.sendEarly(ctx, probe, stopCancellation)
+	switch {
+	case err == nil:
+		p.rememberSettings()
+		return carrier, codec, nil
+	case errors.Is(err, errEarlyRetry):
+		return nil, nil, err
+	case errors.Is(err, quic.Err0RTTRejected):
+		// The 0-RTT streams are gone; continue in 1-RTT on the same connection with a new HTTP/3 client, as
+		// without 0-RTT (the relay's SETTINGS are awaited again).
+		if _, err := connection.NextConnection(ctx); err != nil {
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
+		}
+		p.transport.RememberedSettings = nil
+		p.client = p.transport.NewClientConn(connection)
+		if err := p.awaitSettings(ctx); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, errEarlyRetry
+	default:
+		return nil, nil, err
+	}
+}
+
+func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+	connection := p.qc.Conn
+	stream, err := p.client.OpenRequestStream(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
+	}
+	var nonce [cuventransport.EarlyNonceSize]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, nil, err
+	}
+	authorization, err := cuventransport.HTTPS3EarlyAuthorization(p.opts.relayKey, nonce, p.opts.client.Header())
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 early authorization: %w", err)
+	}
+	codec, err := cuventransport.NewHTTPS3EarlyCodec(p.opts.relayKey, nonce, stream.StreamID())
+	if err != nil {
+		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+	}
+	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, true, stopCancellation)
+	if err != nil {
+		return nil, nil, err
+	}
+	// An answer arrives only with the handshake's keys, and only if 0-RTT was accepted; check both anyway.
+	select {
+	case <-connection.HandshakeComplete():
+	default:
+		_ = carrier.Close()
+		return nil, nil, errors.New("Cuven HTTPS/3: an early answer before the handshake")
+	}
+	if state := connection.ConnectionState(); !state.Used0RTT || !state.SupportsDatagrams.Remote {
+		_ = carrier.Close()
+		return nil, nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
+	}
+	return carrier, codec, nil
+}
+
+func (p *https3Pending) liveness() time.Duration {
+	_, d := p.opts.persona.early.get(earlyKey(p.opts, p.serverName))
+	return max(d, minHeadStart)
+}
+
+// connectRequest is the CONNECT-UDP request with authorization.
+func (p *https3Pending) connectRequest(authorization string) *http.Request {
+	return newConnectUDPRequest(p.opts, p.serverName, p.port, authorization)
+}
