@@ -25,7 +25,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -182,13 +184,18 @@ func rows() []rowSpec {
 	}
 }
 
-func commit() string {
+// commit is read once per process, so a commit made during a run cannot
+// relabel its later rows.
+var commit = sync.OnceValue(func() string {
 	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return "unknown"
 	}
+	if dirty, _ := exec.Command("git", "status", "--porcelain", "--untracked-files=no").Output(); len(dirty) > 0 {
+		return strings.TrimSpace(string(out)) + "+dirty"
+	}
 	return strings.TrimSpace(string(out))
-}
+})
 
 func vendoredWireGuard() string {
 	b, err := os.ReadFile("go.mod")
@@ -228,8 +235,17 @@ func run(args []string) error {
 	n := fs.Int("n", fieldlab.MinRuns, "runs per row")
 	outDir := fs.String("out", "", "directory for the scorecard (JSON and Markdown)")
 	span := fs.Duration("span", 10*time.Second, "measured span per run")
+	only := fs.String("rows", "", "comma-separated protocols to run (default all)")
+	rate := fs.Float64("rate-mbps", 0, "custom path: rate each way in Mbit/s (replaces the cell's paths)")
+	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
+	loss := fs.Float64("loss", 0, "custom path: random loss each way")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	cellPaths := paths
+	if *rate > 0 || *loss > 0 {
+		c := emulate.Config{RateBps: int64(*rate * 1e6), Delay: *rtt / 2, Loss: *loss}
+		cellPaths = []fieldlab.Path{{Name: fmt.Sprintf("custom: %.0f Mbit/s each way, %v RTT, %.1f %% loss each way", *rate, *rtt, 100**loss), Up: c, Down: c}}
 	}
 	if *cell != "bulk" || *outDir == "" {
 		return errors.New("run needs -cell bulk and -out")
@@ -246,9 +262,12 @@ func run(args []string) error {
 			"a Student-t 95 %% interval; a lead needs non-overlapping intervals. Server and client are separate processes on "+
 			"loopback; fieldlab's userspace proxy (advlab/emulate links) imposes the path. WireGuard-based rows carry inner "+
 			"TCP on gVisor (CUBIC, SACK) at both ends; proxy rows carry it on the host kernel.", *span, *n)}
-	for pi, path := range paths {
+	for pi, path := range cellPaths {
 		c := fieldlab.Cell{Name: "bulk download", Metric: "goodput", Unit: "Mbit/s", HigherIsBetter: true, Path: path.Name}
 		for _, r := range rows() {
+			if *only != "" && !slices.Contains(strings.Split(*only, ","), r.protocol) {
+				continue
+			}
 			row := fieldlab.Row{Protocol: r.protocol, Mode: r.mode, Version: r.version, Config: r.config, NotRun: r.notRun}
 			if r.notRun == "" {
 				var values []float64
