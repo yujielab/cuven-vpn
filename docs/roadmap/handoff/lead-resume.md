@@ -66,6 +66,13 @@ decide merge plan:
 - **wire:**
   - Minors: a TCP-carrier tcc/bb3 test, the installer help wording, dropping the duplicate NegShp offer.
   - Flip PQ_PSK_GATE after a green vps-e2e on a run with the deterministic pq-chaos.
+  - **READY arrived at the pause: bc37da6.** It contains:
+    - R3's minors;
+    - the revert-all logging fix (ErrOldHelper dropped);
+    - FOCI with power: a fixed-rate inner flood, with bare WireGuard as the negative control;
+    - cuvenctl perf hardening, the installer summary, and honest handoff text.
+    - The E6 table: L can't be set yet. New finding: BBRv1 doesn't respond to loss (offered rate 1.00 during a 10 % episode).
+    On resume, give it a light review, with a closer look at the FOCI rework and the revert-all change.
 - **hs:**
   - Working on E1 patch 19 and E2 patch 20.
   - Minor: BBRBulk must require sent ≥ 200.
