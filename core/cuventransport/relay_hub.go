@@ -120,7 +120,7 @@ func (h *relayHub) upstreamConn(ctx context.Context) (io.ReadWriteCloser, error)
 	return dialUpstream(h.upstream)
 }
 
-// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go, decide's)
+// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (https_relay_sim.go, decide's)
 // replace it with the Cuven Sim's in-memory upstream.
 var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
 	peer, err := net.DialUDP("udp", nil, upstream)

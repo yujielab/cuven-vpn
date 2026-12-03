@@ -43,6 +43,13 @@ func TestCCAutoRule(t *testing.T) {
 		}
 	}
 	at = at.Add(ccSwitchInterval)
+	// A window that is not clean restarts the count: six clean windows straddling a lossy one do not yet return.
+	step("A", ccTestWindow(30, 40*time.Millisecond, false))
+	for range ccCleanWindows - 1 {
+		if choice, changed := step("A", ccTestWindow(0, long, false)); changed || choice != ccLossyLong {
+			t.Fatalf("clean windows straddling a lossy one returned to NewReno: %d %v", choice, changed)
+		}
+	}
 	if choice, changed := step("A", ccTestWindow(0, long, false)); !changed || choice != tunnelCCNewReno {
 		t.Fatalf("clean after 10 minutes: %d %v", choice, changed)
 	}
@@ -76,6 +83,14 @@ func TestCCAutoRule(t *testing.T) {
 		if choice, _ := step("E", ccTestWindow(30, long, true)); choice != tunnelCCNewReno {
 			t.Fatal("L while policed")
 		}
+	}
+	// A policed window restarts the clean count too.
+	for range 3 {
+		step("F", ccTestWindow(0, long, false))
+	}
+	step("F", ccTestWindow(0, long, true))
+	if n := a.networks["F"]; n.clean != 0 {
+		t.Fatalf("a policed window left the clean count at %d", n.clean)
 	}
 	// Networks are separate: E's policer left A alone.
 	if a.choice("A") != tunnelCCNewReno || a.choice("unseen") != tunnelCCNewReno {

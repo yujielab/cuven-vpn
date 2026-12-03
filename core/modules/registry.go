@@ -1,6 +1,8 @@
 package modules
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -84,7 +87,10 @@ type Options struct {
 // What it stores is module data and its own state: ids, versions, seq numbers, hashes and times. It never stores
 // anything about the user's traffic, sites or addresses.
 type Registry struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// indexes caches signedIndex's results while AdmitWithFloor runs (nil otherwise): one blob may name the same
+	// signed index for every package. mu is held.
+	indexes map[[sha256.Size]byte]checkedIndex
 	dir     string
 	keys    []TrustedKey
 	now     func() time.Time
@@ -295,37 +301,117 @@ func (r *Registry) liveVersion(id string) (*version, error) {
 	return &version{number: lm.number, payload: payload, cases: lm.cases}, nil
 }
 
+// indexChecks counts signedIndex's verifications, for the replay test.
+var indexChecks atomic.Uint64
+
+// checkedIndex is the result of signedIndex for one index and signature.
+type checkedIndex struct {
+	index *Index
+	err   error
+}
+
+// signedIndex checks the signature over index, then parses it: an index is never parsed before its signature is
+// checked. While AdmitWithFloor runs the result is cached, so a blob naming one signed index for many packages costs
+// one verification and one parse. mu is held.
+func (r *Registry) signedIndex(index, sig []byte) (*Index, error) {
+	var key [sha256.Size]byte
+	if r.indexes != nil {
+		h := sha256.New()
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(index)))
+		h.Write(n[:])
+		h.Write(index)
+		h.Write(sig)
+		h.Sum(key[:0])
+		if c, ok := r.indexes[key]; ok {
+			return c.index, c.err
+		}
+	}
+	indexChecks.Add(1)
+	var parsed *Index
+	err := VerifySignature(r.keys, index, sig)
+	if err == nil {
+		parsed, err = ParseIndex(index)
+	}
+	if r.indexes != nil {
+		r.indexes[key] = checkedIndex{parsed, err}
+	}
+	return parsed, err
+}
+
 // verifyPackage checks a package against a signed index: the signature by a trusted key (not the index's expiry,
 // which only limits accepting new indexes), the index entry's size, hash and minCore, the package's format and
 // manifest, the module's bounds and, with cases, its required cases. want is the expected id and version, or
 // empty and 0 for any.
 func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber int64, cases caseScope) (string, *liveModule, error) {
-	// The package is parsed first, before anything vouches for it, only so that a failure can name its module.
-	p, err := ParsePackage(sp.container)
-	if err != nil {
-		return wantID, nil, err
-	}
-	m := p.Manifest
-	if (wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
-		return m.ID, nil, ErrFormat.with("模块包与请求的版本不符")
-	}
-	if err := VerifySignature(r.keys, sp.index, sp.sig); err != nil {
+	// The signature and the container's size and hash are checked against a signed entry before the package is
+	// parsed: until then its bytes are not authenticated. A package that fails is parsed (decodeStrict's limits
+	// bound that) only to name its module and to tell a format error from a hash or listing one.
+	failed := func(err error) (string, *liveModule, error) {
+		p, perr := ParsePackage(sp.container)
+		if perr != nil {
+			return wantID, nil, perr
+		}
+		m := p.Manifest
+		if (wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
+			return m.ID, nil, ErrFormat.with("模块包与请求的版本不符")
+		}
 		return m.ID, nil, err
 	}
-	index, err := ParseIndex(sp.index)
+	if len(sp.container) > MaxPackageSize {
+		return wantID, nil, ErrTooLarge.with("模块包")
+	}
+	index, err := r.signedIndex(sp.index, sp.sig)
 	if err != nil {
-		return m.ID, nil, err
+		return failed(err)
 	}
 	sp.seq = index.Seq
-	entry, ok := index.entry(m.ID, m.Version)
-	if !ok {
+	sum := sha256Hex(sp.container)
+	var entry IndexEntry
+	found := false
+	for _, e := range index.Modules {
+		if e.Size == int64(len(sp.container)) && e.SHA256 == sum &&
+			(wantID == "" || e.ID == wantID) && (wantNumber == 0 || e.Version == wantNumber) {
+			entry, found = e, true
+			break
+		}
+	}
+	if !found {
+		// Not the bytes of a signed entry: a listed module and version means altered bytes (or, for a core too old
+		// for it, an incompatible version), else not listed.
+		p, perr := ParsePackage(sp.container)
+		if perr != nil {
+			return wantID, nil, perr
+		}
+		m := p.Manifest
+		if (wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
+			return m.ID, nil, ErrFormat.with("模块包与请求的版本不符")
+		}
+		if e, ok := index.entry(m.ID, m.Version); ok {
+			if e.MinCore > CoreVersion {
+				return m.ID, nil, ErrIncompatible
+			}
+			return m.ID, nil, ErrHash
+		}
 		return m.ID, nil, ErrNotInIndex
+	}
+	// Authenticated from here: the bytes are a signed entry's.
+	p, err := ParsePackage(sp.container)
+	if err != nil {
+		return entry.ID, nil, err
+	}
+	m := p.Manifest
+	if m.ID != entry.ID || m.Version != entry.Version {
+		// The same bytes may be listed under more than one module and version: the manifest's own entry decides.
+		e, ok := index.entry(m.ID, m.Version)
+		if !ok || e.Size != entry.Size || e.SHA256 != entry.SHA256 ||
+			(wantID != "" && m.ID != wantID) || (wantNumber != 0 && m.Version != wantNumber) {
+			return entry.ID, nil, ErrFormat.with("模块包与索引不符")
+		}
+		entry = e
 	}
 	if entry.MinCore > CoreVersion {
 		return m.ID, nil, ErrIncompatible
-	}
-	if entry.Size != int64(len(sp.container)) || entry.SHA256 != sha256Hex(sp.container) {
-		return m.ID, nil, ErrHash
 	}
 	// ParsePackage refused unknown ids, so the module has a definition. A version at or below the built-in one is
 	// never used in its place.
@@ -333,7 +419,6 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if m.Version <= def.builtinVersion {
 		return m.ID, nil, ErrBuiltin
 	}
-	// Authenticated from here: the bytes match a signed index entry.
 	if err := rerunProofs(def, p); err != nil {
 		return m.ID, nil, err
 	}

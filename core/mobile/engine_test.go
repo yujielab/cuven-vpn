@@ -925,6 +925,10 @@ func TestShaperPathCostChanged(t *testing.T) {
 	if _, _, set := shaper.last(); set {
 		t.Fatal("the switches were set before any path report")
 	}
+	engine.PathCostChanged(netpath.FlagIPv4 | netpath.FlagExpensive)
+	if got := pathCost.Load(); got != netpath.FlagExpensive {
+		t.Fatalf("PathCostChanged kept bits other than the cost: %d", got)
+	}
 	engine.PathCostChanged(netpath.FlagConstrained | netpath.FlagIPv4)
 	if low, expensive, set := shaper.last(); !set || !low || expensive {
 		t.Fatalf("after PathCostChanged: low data %v, expensive %v, set %v", low, expensive, set)
@@ -938,5 +942,30 @@ func TestShaperPathCostChanged(t *testing.T) {
 	}
 	if low, expensive, _ := shaper.last(); low || !expensive {
 		t.Fatalf("next start: low data %v, expensive %v", low, expensive)
+	}
+}
+
+// W1's bound stays with the provable channel: on a path whose learned HTTPS/3 datagram limit is below 1452 no envelope
+// of shaping 1 is smaller than its bucket floor, so none goes out unpadded.
+func TestShaperKeepsBucketFloor(t *testing.T) {
+	policy, err := selectSizePolicy(shapingNeural)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const limit = 1200
+	for _, direction := range []cuventransport.Direction{cuventransport.ClientToServer, cuventransport.ServerToClient} {
+		below := 0
+		for round := range 50 {
+			for minWire := 40; minWire <= limit; minWire++ {
+				if got := policy.TargetSize(direction, cuventransport.Data, minWire, limit); got < shaping.BucketFloor(minWire, limit) || got > limit {
+					if below++; below <= 5 {
+						t.Errorf("direction %d round %d: envelope of %d bytes sent at %d, floor %d", direction, round, minWire, got, shaping.BucketFloor(minWire, limit))
+					}
+				}
+			}
+		}
+		if below > 0 {
+			t.Fatalf("direction %d: %d envelopes below the floor at limit %d", direction, below, limit)
+		}
 	}
 }
