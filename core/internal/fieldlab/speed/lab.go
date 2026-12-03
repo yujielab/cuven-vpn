@@ -46,7 +46,7 @@ type Direct struct{}
 
 func (Direct) Name() string                     { return "direct" }
 func (Direct) Config() string                   { return "no tunnel: kernel TCP across the emulated path" }
-func (Direct) Version() string { return "kernel" }
+func (Direct) Version() string                  { return "kernel" }
 func (Direct) Crossing(sender, _ string) string { return "kernel TCP " + sender }
 func (Direct) Start(*Bridge) (Session, error) {
 	return Session{Target: ServerAddr, Stop: func() {}, Via: ClientAddr}, nil
