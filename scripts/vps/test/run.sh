@@ -1415,6 +1415,30 @@ test_hop() {
         expect_status 2 install_cuven $args
     done
     expect_status 1 install_cuven --port 20005 --hop-ports 20000-20010
+
+    # --domain and hopping: the relay refuses -acme-domain with -hop-*, so the installer refuses the combination
+    # before any change, whichever side is new; a stored combination (from before this check) drops hopping.
+    new_env hop-domain
+    unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 2 install_cuven --domain relay.example.com --single-device --hop-ports 20000-20099
+    expect_grep 'endpoint hopping needs a self-signed certificate' "$env/err"
+    [[ ! -e $settings ]] || fail "a refused --domain with hopping wrote settings"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --hop-ports 20000-20099
+    local before
+    before=$(sha256sum <"$settings")
+    expect_status 2 install_cuven --domain relay.example.com
+    expect_grep 'endpoint hopping needs a self-signed certificate' "$env/err"
+    expect_eq "$(sha256sum <"$settings")" "$before" "settings after a refused --domain"
+    expect_status 0 install_cuven --domain relay.example.com --no-hop
+    expect_grep '^hop_ports=$' "$settings"
+    expect_status 2 install_cuven --hop-prefix 2a01:4f8:1:2::/64
+    expect_grep 'endpoint hopping needs a self-signed certificate' "$env/err"
+    sed -i 's|^hop_ports=.*|hop_ports=20000-20099|' "$settings"
+    expect_status 0 install_cuven
+    expect_grep 'endpoint hopping does not work with --domain relay.example.com' "$env/err"
+    expect_grep '^hop_ports=$' "$settings"
+    expect_no_grep 'hop-ports\|hop-prefix' "$unit"
+    expect_grep 'acme-domain' "$unit"
 }
 
 # --r2-host records the R2 bucket's hostname for endpoint bulletins; the app

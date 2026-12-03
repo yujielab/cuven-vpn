@@ -757,6 +757,17 @@ resolve_options() {
         warn "the stored hop prefix $HOP_PREFIX is one the relay refuses (a special or private range); endpoint hopping is turned off"
         HOP_PREFIX='' HOP_PORTS=''
     fi
+    # The relay hops only with its own certificate (-tls-cert), never with
+    # -acme-domain: it refuses to start with both. Asked for now, the
+    # combination is refused before any change; stored from an earlier run
+    # (installers before this check accepted it), hopping is dropped.
+    if [[ -n $DOMAIN && -n $HOP_PREFIX$HOP_PORTS ]]; then
+        if [[ -n $OPT_DOMAIN$OPT_HOP_PREFIX$OPT_HOP_PORTS ]]; then
+            usage_error "endpoint hopping needs a self-signed certificate; use it without --domain or drop --hop-prefix/--hop-ports (--no-hop)"
+        fi
+        warn "endpoint hopping does not work with --domain $DOMAIN (the relay would refuse to start); endpoint hopping is turned off"
+        HOP_PREFIX='' HOP_PORTS=''
+    fi
     if [[ -n $OPT_HOP_PREFIX ]]; then
         # Hop addresses drop new TCP and other UDP, so the prefix must not hold
         # an address this host uses for anything else.
