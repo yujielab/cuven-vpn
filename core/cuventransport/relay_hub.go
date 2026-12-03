@@ -407,8 +407,8 @@ func (r *leaseRegistry) pruneDampersLocked(now time.Time) {
 	}
 }
 
-// dialUpstream connects a session to the WireGuard server. Builds with the tag sim (relay_hub_sim.go) replace it
-// with the Cuven Sim's in-memory upstream.
+// dialUpstream connects a session to the WireGuard server. Builds with the tag sim replace it with the Cuven Sim's
+// in-memory upstream (SimUpstream, https_relay_sim.go).
 var dialUpstream = func(upstream *net.UDPAddr) (net.Conn, error) {
 	peer, err := net.DialUDP("udp", nil, upstream)
 	if err != nil {

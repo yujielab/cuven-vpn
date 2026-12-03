@@ -13,8 +13,9 @@ import (
 //
 //  1. a new source port (QUIC migration to a fresh socket), only when a
 //     suspect window lost packets, tried at most once per carrier per
-//     health.verdictBase, and never into the last of the connection's
-//     netpath.MaxPaths sockets, which stays for a network change;
+//     health.verdictBase, and at most controllerMigrations times per carrier
+//     (netpath releases retired sockets; the bound keeps the controller's
+//     share of migrations what it was);
 //  2. in 自动 only, a TCP A/B: TCP carries the traffic for health.trialWindow
 //     and stays only if it moved at least trialGain times QUIC's rate; a
 //     trial below assessMinPackets packets records no verdict.
@@ -50,9 +51,8 @@ const (
 	// trialGain is how much faster TCP must be to stay after an A/B.
 	trialGain = 1.5
 	// controllerMigrations bounds the controller's migrate calls on one
-	// carrier, counted with the supervisor's other ones: each may leave a
-	// socket open, and the last of netpath.MaxPaths stays for a network
-	// change or a stall.
+	// carrier, counted with the supervisor's other ones (stage 11's bound,
+	// kept although netpath now releases retired sockets).
 	controllerMigrations = netpath.MaxPaths - 2
 )
 
@@ -219,6 +219,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
 	t.count = min(t.count+1, assessWindows)
 	m.shadow.observe(t.base, ac.conn.stats(), now.Sub(t.windowAt), t.suspicion())
+	s.arbiter.judged(t.windows[0].suspect)
 	if t.suspicion() {
 		m.remedy(ctx, s, ac, now)
 	}
@@ -237,70 +238,357 @@ func (m *carrierManager) mayMigrate(t *throttleState, ac *activeCarrier, now tim
 		ac.migrateCalls < controllerMigrations
 }
 
-// remedy acts on a suspicion on the QUIC carrier ac, unless a carrier change
-// or a remedy happened within switchDwell.
-func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCarrier, now time.Time) {
-	t := &s.throttle
-	if t.trial != nil || m.sinceChange(now) < m.health.switchDwell || now.Sub(t.remedyAt) < m.health.switchDwell {
+// The carrier-change arbiter (ROADMAP16 decision 14, WP-HOP). Every
+// discretionary change of the carrier (a new source port, a hop, a move to
+// TCP, a rotation) is chosen here and nowhere else: plan orders the remedies
+// that apply by the remedy table (DESIGN12-U8; the built-in table is the
+// order of stages 7–11), and admit holds every change to the hard budgets:
+//
+//   - the relay's takeover damper: at most arbiterTakeovers new carriers a
+//     minute (cuventransport/relay_hub.go suspends takeover beyond it), for
+//     every change a model, a rotation or a hop asks for. Changes the throttle
+//     windows ask for (causeMeasured) keep stage 11's own spacing (switchDwell,
+//     at least 30 s by the throttle module's range) and are recorded but not
+//     refused, so with hopping off every decision is today's;
+//   - a hop and a rotation never share a minute;
+//   - changes a model caused (DESIGN12-U3) at most arbiterModelPerHour per
+//     network per hour.
+//
+// Changes the arbiter does not choose (a reconnect after a carrier died, a
+// network change, the return to the preferred carrier) are recorded against
+// the same budgets but never refused: they keep the tunnel up. The history is
+// a small ring in memory only.
+
+// remedyKind is one carrier change.
+type remedyKind uint8
+
+const (
+	remedyNone remedyKind = iota
+	// remedyRelapseTCP: QUIC looks throttled again soon after the upgrade
+	// that followed a TCP better verdict; back to TCP without an A/B, and
+	// the verdict is renewed for twice as long.
+	remedyRelapseTCP
+	// remedyVerdictTCP: the network's TCP better verdict is in force while
+	// the tunnel is on QUIC; back to TCP, nothing recorded.
+	remedyVerdictTCP
+	// remedySourcePort: QUIC migrates to a fresh socket (a new 5-tuple).
+	remedySourcePort
+	// remedyHopPort and remedyHopAddress: QUIC migrates to another port, or
+	// another address, of the relay (D15-I8; offered only when the relay
+	// advertised hops and 端点跳跃 is on).
+	remedyHopPort
+	remedyHopAddress
+	// remedyTrialTCP: a TCP A/B.
+	remedyTrialTCP
+	// remedyRotate: a fresh carrier connection (D14-X7).
+	remedyRotate
+	// remedyReturn: a new carrier the arbiter did not choose: a reconnect,
+	// the return to the preferred carrier or the end of a TCP A/B. Always
+	// recorded with causeForced.
+	remedyReturn
+	remedyLimit
+)
+
+// takeover reports whether a change brings up a new carrier connection,
+// which the relay counts as a takeover.
+func (k remedyKind) takeover() bool {
+	switch k {
+	case remedyRelapseTCP, remedyVerdictTCP, remedyTrialTCP, remedyRotate, remedyReturn:
+		return true
+	}
+	return false
+}
+
+// hop reports a hop.
+func (k remedyKind) hop() bool { return k == remedyHopPort || k == remedyHopAddress }
+
+// final reports whether the plan ends after a remedy whatever its outcome.
+func (k remedyKind) final() bool { return k == remedyRelapseTCP || k == remedyVerdictTCP }
+
+// remedyCause is why a change was asked for.
+type remedyCause uint8
+
+const (
+	causeMeasured remedyCause = iota // The throttle windows.
+	causeModel                       // A model's suspicion (DESIGN12-U3).
+	causeRotation                    // A rotation request (D14-X7).
+	causeForced                      // A reconnect, network change or upgrade: recorded, never refused.
+)
+
+const (
+	// arbiterTakeovers is the relay's takeover damper limit
+	// (cuventransport/relay_hub.go takeoverLimit per takeoverWindow).
+	arbiterTakeovers = 3
+	// arbiterModelPerHour bounds the changes models cause on one network.
+	arbiterModelPerHour = 2
+	// arbiterHistory is how many changes the arbiter remembers. The model
+	// budget has its own ring (modelHistory), so no flood of other changes
+	// can evict a model-caused one within its hour.
+	arbiterHistory = 32
+	modelHistory   = 16
+)
+
+// remedyTable is the order in which applicable remedies are tried. The
+// built-in table is today's order; a throttle module may reorder or omit
+// remedies (DESIGN12-U8) but never adds one the arbiter does not know.
+type remedyTable []remedyKind
+
+// builtinRemedyTable is the order of stages 7–11: a relapse or a verdict in
+// force first, then a new source port, then a hop, then the TCP A/B.
+var builtinRemedyTable = remedyTable{remedyRelapseTCP, remedyVerdictTCP, remedySourcePort, remedyHopPort, remedyHopAddress, remedyTrialTCP}
+
+// arbiterInput is what the arbiter knows when a suspicion arrives.
+type arbiterInput struct {
+	// blocked: a TCP A/B runs, or a carrier change or a remedy happened
+	// within switchDwell.
+	blocked bool
+	// relapse: a probation on QUIC on the network whose last verdict was
+	// TCP better.
+	relapse bool
+	// tcp: the TCP remedy is allowed (自动, TCP allowed and offered).
+	tcp     bool
+	verdict verdictKind // The network's verdict in force.
+	// lossy: a kept window is suspect for its loss; mayMigrate: a new source
+	// port may be tried on this carrier; hop: a hop is available.
+	lossy, mayMigrate bool
+	// hopPort and hopAddress: a port or an address hop is available.
+	hopPort, hopAddress bool
+}
+
+// plan returns the remedies to try, in order, or nil. A final remedy is
+// alone in its plan.
+func (table remedyTable) plan(in arbiterInput) []remedyKind {
+	if in.blocked {
+		return nil
+	}
+	var steps []remedyKind
+	for _, k := range table {
+		switch k {
+		case remedyRelapseTCP:
+			if in.relapse && in.tcp {
+				return []remedyKind{k}
+			}
+		case remedyVerdictTCP:
+			if in.tcp && in.verdict == verdictTCPBetter {
+				return []remedyKind{k}
+			}
+		case remedySourcePort:
+			// A new source port only for loss: RTT inflation alone is a
+			// queue, which a new 5-tuple does not drain.
+			if in.lossy && in.mayMigrate {
+				steps = append(steps, k)
+			}
+		case remedyHopPort:
+			if in.lossy && in.hopPort {
+				steps = append(steps, k)
+			}
+		case remedyHopAddress:
+			if in.lossy && in.hopAddress {
+				steps = append(steps, k)
+			}
+		case remedyTrialTCP:
+			if in.tcp && in.verdict != verdictTCPNoBetter {
+				steps = append(steps, k)
+			}
+		}
+	}
+	return steps
+}
+
+// arbiterEvent is one change in the arbiter's history.
+type arbiterEvent struct {
+	at      time.Time
+	kind    remedyKind
+	cause   remedyCause
+	network string
+}
+
+// arbiter holds the budgets. Only the supervisor goroutine touches it.
+type arbiter struct {
+	table remedyTable
+	// hopping: 端点跳跃 (实验性) is on and the relay advertised hops; only
+	// then does the mechanism estimate reorder the table.
+	hopping  bool
+	estimate mechanismEstimate
+	// cure is the remedy whose effect the next windows judge (hopping only).
+	cure     remedyKind
+	cureNet  string
+	cureSeen int
+	history  [arbiterHistory]arbiterEvent
+	next     int
+	// models are the model-caused changes, a ring of their own.
+	models    [modelHistory]arbiterEvent
+	nextModel int
+}
+
+func newArbiter() arbiter { return arbiter{table: builtinRemedyTable} }
+
+// count returns the changes within window before now that match.
+func (a *arbiter) count(now time.Time, window time.Duration, match func(arbiterEvent) bool) int {
+	n := 0
+	for _, e := range a.history {
+		if !e.at.IsZero() && now.Sub(e.at) < window && match(e) {
+			n++
+		}
+	}
+	return n
+}
+
+// admit reports whether a change of kind for cause on network fits the
+// budgets at now. Forced changes always fit.
+func (a *arbiter) admit(now time.Time, kind remedyKind, cause remedyCause, network string) bool {
+	if cause == causeForced {
+		return true
+	}
+	if cause != causeMeasured && kind.takeover() && a.count(now, time.Minute, func(e arbiterEvent) bool { return e.kind.takeover() }) >= arbiterTakeovers {
+		return false
+	}
+	if kind.hop() || kind == remedyRotate {
+		if a.count(now, time.Minute, func(e arbiterEvent) bool {
+			return (kind == remedyRotate && e.kind.hop()) || (kind.hop() && e.kind == remedyRotate)
+		}) > 0 {
+			return false
+		}
+	}
+	if cause == causeModel {
+		n := 0
+		for _, e := range a.models {
+			if !e.at.IsZero() && now.Sub(e.at) < time.Hour && e.network == network {
+				n++
+			}
+		}
+		if n >= arbiterModelPerHour {
+			return false
+		}
+	}
+	return true
+}
+
+// cureWindows clean windows after a remedy count as a cure; one suspect
+// window counts as none.
+const cureWindows = 2
+
+// judge starts judging remedy k on network by the windows that follow.
+func (a *arbiter) judge(k remedyKind, network string) {
+	if !a.hopping {
 		return
 	}
+	a.cure, a.cureNet, a.cureSeen = k, network, 0
+}
+
+// judged feeds one closed window to the remedy being judged.
+func (a *arbiter) judged(suspect bool) {
+	if a.cure == remedyNone {
+		return
+	}
+	a.cureSeen++
+	if suspect || a.cureSeen >= cureWindows {
+		a.estimate.observe(a.cureNet, a.cure, !suspect)
+		a.cure = remedyNone
+	}
+}
+
+// record notes a change that happened at now.
+func (a *arbiter) record(now time.Time, kind remedyKind, cause remedyCause, network string) {
+	e := arbiterEvent{at: now, kind: kind, cause: cause, network: network}
+	a.history[a.next] = e
+	a.next = (a.next + 1) % arbiterHistory
+	if cause == causeModel {
+		a.models[a.nextModel] = e
+		a.nextModel = (a.nextModel + 1) % modelHistory
+	}
+}
+
+// remedy acts on a suspicion on the QUIC carrier ac through the arbiter.
+func (m *carrierManager) remedy(ctx context.Context, s *supervisor, ac *activeCarrier, now time.Time) {
+	t := &s.throttle
 	hint := m.currentHint()
 	network := hint.Key()
 	memory := &m.caches.memory
 	// A probation belongs to the network it began on (upgradedOn).
 	probation := !s.upgradedAt.IsZero() && s.upgradedTo == CarrierHTTPS3 && s.upgradedOn == network
-	tcp := m.tcpRemedy(now)
-	if kind, _ := memory.lastVerdict(s.upgradedOn); probation && tcp && kind == verdictTCPBetter {
-		// QUIC looks throttled again soon after the upgrade that followed a
-		// TCP better verdict: a relapse, back to TCP without a new A/B, and
-		// the next verdict lives twice as long.
-		m.relapse(s)
-		if m.switchToTCP(ctx, s, hint) != nil {
-			memory.recordVerdict(network, verdictTCPBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+	last, _ := memory.lastVerdict(s.upgradedOn)
+	in := arbiterInput{
+		blocked:    t.trial != nil || m.sinceChange(now) < m.health.switchDwell || now.Sub(t.remedyAt) < m.health.switchDwell,
+		relapse:    probation && last == verdictTCPBetter,
+		tcp:        m.tcpRemedy(now),
+		verdict:    memory.activeVerdict(network, now),
+		lossy:      t.lossy(),
+		mayMigrate: m.mayMigrate(t, ac, now),
+	}
+	if in.blocked {
+		return
+	}
+	table := s.arbiter.table
+	if s.arbiter.hopping {
+		table = s.arbiter.estimate.table(network, table)
+	}
+	steps := table.plan(in)
+	if len(steps) == 0 || !steps[0].final() {
+		// The healthy reset waits healthyAfter from this suspicion; a move
+		// to TCP below ends the probation instead (switchToTCP).
+		m.restartProbation(s)
+	}
+	for _, k := range steps {
+		if !s.arbiter.admit(time.Now(), k, causeMeasured, network) {
+			if k.final() {
+				return
+			}
+			continue
 		}
-		return
-	}
-	if tcp && memory.activeVerdict(network, now) == verdictTCPBetter {
-		// The network's TCP better verdict is in force, yet the tunnel is on
-		// QUIC (it reached the network by a migration, for example): back
-		// to TCP without a new source port or an A/B, and nothing new is
-		// recorded.
-		m.switchToTCP(ctx, s, hint)
-		return
-	}
-	// The healthy reset waits healthyAfter from this suspicion; a move to
-	// TCP below ends the probation instead (switchToTCP).
-	m.restartProbation(s)
-	// A new source port only for loss: RTT inflation alone is a queue, which
-	// a new 5-tuple does not drain.
-	if t.lossy() && m.mayMigrate(t, ac, now) {
-		t.migrated, t.migratedAt = ac, now
-		if err := m.migrate(ctx, ac, hint); err == nil {
-			m.migrations.Add(1)
-			t.remedyAt = time.Now()
-			m.resetWindows(s)
+		if m.applyRemedy(ctx, s, ac, hint, k, now) || k.final() {
 			return
 		}
 	}
-	// No new source port (no loss, tried within verdictBase, no socket to
-	// spare, or migration failed or unsupported): TCP at once.
-	if !tcp || memory.activeVerdict(network, now) == verdictTCPNoBetter ||
-		!memory.startTrial(network, now, m.health.verdictBase) {
-		return
+}
+
+// applyRemedy carries out one remedy and reports whether the carrier
+// changed (or, for a final remedy, whether it was attempted).
+func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *activeCarrier, hint netpath.Hint, k remedyKind, now time.Time) bool {
+	t := &s.throttle
+	network := hint.Key()
+	memory := &m.caches.memory
+	switch k {
+	case remedyRelapseTCP:
+		m.relapse(s)
+		if m.switchToTCP(ctx, s, hint, k) != nil {
+			memory.recordVerdict(network, verdictTCPBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
+		}
+		return true
+	case remedyVerdictTCP:
+		m.switchToTCP(ctx, s, hint, k)
+		return true
+	case remedySourcePort:
+		t.migrated, t.migratedAt = ac, now
+		if err := m.migrate(ctx, ac, hint); err != nil {
+			return false
+		}
+		m.migrations.Add(1)
+		t.remedyAt = time.Now()
+		s.arbiter.record(t.remedyAt, k, causeMeasured, network)
+		s.arbiter.judge(k, network)
+		m.resetWindows(s)
+		return true
+	case remedyTrialTCP:
+		if !memory.startTrial(network, now, m.health.verdictBase) {
+			return false
+		}
+		baseline := t.suspectRate()
+		tcpCarrier := m.switchToTCP(ctx, s, hint, k)
+		if tcpCarrier == nil {
+			return false
+		}
+		t.trial = &tcpTrial{carrier: tcpCarrier, network: network, base: tcpCarrier.conn.stats(), start: time.Now(), baseline: baseline}
+		t.trialTimer = time.NewTimer(m.health.trialWindow)
+		return true
 	}
-	baseline := t.suspectRate()
-	tcpCarrier := m.switchToTCP(ctx, s, hint)
-	if tcpCarrier == nil {
-		return
-	}
-	t.trial = &tcpTrial{carrier: tcpCarrier, network: network, base: tcpCarrier.conn.stats(), start: time.Now(), baseline: baseline}
-	t.trialTimer = time.NewTimer(m.health.trialWindow)
+	return false
 }
 
 // switchToTCP brings TCP up beside QUIC and installs it as a trial, which
 // ends a probation on QUIC as a relapse. It returns the TCP carrier, or nil
 // when TCP could not be reached.
-func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint netpath.Hint) *activeCarrier {
+func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint netpath.Hint, why remedyKind) *activeCarrier {
 	s.throttle.remedyAt = time.Now()
 	tcp, err := m.tryCarrier(ctx, CarrierTCP, m.currentEndpoint(), hint)
 	if err != nil {
@@ -310,6 +598,7 @@ func (m *carrierManager) switchToTCP(ctx context.Context, s *supervisor, hint ne
 		return nil
 	}
 	m.install(tcp, swapTrial)
+	s.arbiter.record(time.Now(), why, causeMeasured, hint.Key())
 	m.relapse(s)
 	m.resetWindows(s)
 	return tcp
@@ -338,6 +627,9 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 	rate := m.health.assess(CarrierTCP, trial.base, stats, now.Sub(trial.start)).rate
 	measured := delta(stats.packetsSent, trial.base.packetsSent)+delta(stats.packetsReceived, trial.base.packetsReceived) >= m.health.minPackets
 	memory := &m.caches.memory
+	if measured && s.arbiter.hopping {
+		s.arbiter.estimate.observe(trial.network, remedyTrialTCP, rate >= m.health.trialGain*trial.baseline)
+	}
 	if measured && rate >= m.health.trialGain*trial.baseline {
 		memory.recordVerdict(trial.network, verdictTCPBetter, now, m.health.verdictBase, m.health.verdictMax)
 		m.shadow.outcome(true)
@@ -352,9 +644,166 @@ func (m *carrierManager) endTrial(ctx context.Context, s *supervisor) {
 		return
 	}
 	m.install(quic, swapUpgrade)
+	s.arbiter.record(time.Now(), remedyReturn, causeForced, hint.Key())
 	if measured {
 		memory.recordVerdict(trial.network, verdictTCPNoBetter, time.Now(), m.health.verdictBase, m.health.verdictMax)
 	}
 	t.remedyAt = time.Now()
 	m.upgraded(s, CarrierHTTPS3, hint.Key())
+}
+
+// The throttle mechanism estimate (DESIGN15 I8e). Which remedy cured a
+// suspicion tells how the network throttles: a new source port cures a
+// per-flow policer, a port hop a per-port one, an address hop a
+// per-destination one, TCP a QUIC-only one; nothing curing means the whole
+// address or more. The estimate is kept per network in memory only, and,
+// while 端点跳跃 (实验性) is on, reorders the remedy table so the next
+// suspicion on that network starts with the remedy that cured it and skips
+// the cheaper ones that did not. With hopping off the table stays today's.
+
+// mechanism is the estimated throttle mechanism of a network.
+type mechanism uint8
+
+const (
+	mechUnknown mechanism = iota
+	mechFlow              // Per 5-tuple: a new source port cures it.
+	mechPort              // Per destination port: a port hop cures it.
+	mechAddress           // Per destination address: an address hop cures it.
+	mechQUIC              // QUIC (UDP) only: TCP cures it.
+	mechNone              // Nothing tried cured it.
+)
+
+// ladder is the remedies from the cheapest, each the cure of one mechanism.
+var ladder = [...]struct {
+	remedy remedyKind
+	mech   mechanism
+}{{remedySourcePort, mechFlow}, {remedyHopPort, mechPort}, {remedyHopAddress, mechAddress}, {remedyTrialTCP, mechQUIC}}
+
+// mechanismLabel is the estimate as 诊断 shows it (「限速方式推断（估计）」).
+func (m mechanism) label() string {
+	switch m {
+	case mechFlow:
+		return "按连接限速"
+	case mechPort:
+		return "按端口限速"
+	case mechAddress:
+		return "按地址限速"
+	case mechQUIC:
+		return "只限速 QUIC"
+	case mechNone:
+		return "换端口、换地址和 TCP 都无效"
+	}
+	return "未知"
+}
+
+// maxEstimatedNetworks bounds the networks the estimate remembers.
+const maxEstimatedNetworks = 32
+
+type remedyOutcome struct{ tried, cured uint8 }
+
+type networkEstimate struct {
+	outcomes [remedyLimit]remedyOutcome
+}
+
+// mechanismEstimate is the per-network estimate. Only the supervisor
+// goroutine touches it.
+type mechanismEstimate struct {
+	nets  map[string]*networkEstimate
+	order []string // Oldest first, for eviction.
+}
+
+// observe records whether remedy k cured a suspicion on network.
+func (e *mechanismEstimate) observe(network string, k remedyKind, cured bool) {
+	if e.nets == nil {
+		e.nets = map[string]*networkEstimate{}
+	}
+	n := e.nets[network]
+	if n == nil {
+		if len(e.order) >= maxEstimatedNetworks {
+			delete(e.nets, e.order[0])
+			e.order = e.order[1:]
+		}
+		n = &networkEstimate{}
+		e.nets[network] = n
+		e.order = append(e.order, network)
+	}
+	o := &n.outcomes[k]
+	if o.tried == 255 {
+		// Keep the ratio while making room.
+		o.tried, o.cured = 128, o.cured/2
+	}
+	o.tried++
+	if cured {
+		o.cured++
+	}
+}
+
+// infer returns the mechanism that best explains what cured on network: the
+// one under which the most observed outcomes come out as seen (a mechanism
+// is cured by its ladder remedy and every dearer one, by none for mechNone).
+// Ties go to the cheaper mechanism; with no observation it is mechUnknown.
+func (e *mechanismEstimate) infer(network string) mechanism {
+	n := e.nets[network]
+	if n == nil {
+		return mechUnknown
+	}
+	best, bestScore, total := mechUnknown, -1, 0
+	for _, step := range ladder {
+		total += int(n.outcomes[step.remedy].tried)
+	}
+	if total == 0 {
+		return mechUnknown
+	}
+	for cure := 0; cure <= len(ladder); cure++ { // cure == len(ladder): mechNone.
+		score := 0
+		for i, step := range ladder {
+			o := n.outcomes[step.remedy]
+			if i >= cure {
+				score += int(o.cured)
+			} else {
+				score += int(o.tried - o.cured)
+			}
+		}
+		if score > bestScore {
+			best, bestScore = mechNone, score
+			if cure < len(ladder) {
+				best = ladder[cure].mech
+			}
+		}
+	}
+	return best
+}
+
+// table returns base for network without the ladder remedies cheaper than
+// the estimated mechanism's cure that were tried there at least twice and
+// cured at most a third of the time. A remedy that failed only once is tried
+// again, so one misread outcome cannot lock a cheaper cure out; the TCP A/B
+// is never dropped (its verdicts decide). Unknown keeps base.
+func (e *mechanismEstimate) table(network string, base remedyTable) remedyTable {
+	n := e.nets[network]
+	m := e.infer(network)
+	if n == nil || m == mechUnknown {
+		return base
+	}
+	cure := len(ladder)
+	for i, step := range ladder {
+		if step.mech == m {
+			cure = i
+		}
+	}
+	out := make(remedyTable, 0, len(base))
+	for _, k := range base {
+		skip := false
+		for i, step := range ladder {
+			if step.remedy != k || i >= cure || k == remedyTrialTCP { // The A/B keeps its own verdicts.
+				continue
+			}
+			o := n.outcomes[k]
+			skip = o.tried >= 2 && 3*int(o.cured) <= int(o.tried)
+		}
+		if !skip {
+			out = append(out, k)
+		}
+	}
+	return out
 }

@@ -126,12 +126,12 @@ type Engine struct {
 	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
 	// it every shield slot passes.
 	shield atomic.Pointer[shieldSlot]
-	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
-	// started on, its caches and its start.
-	prior startPrior
 	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
 	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
 	resolverAddrs resolverAddresses
+	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
+	// started on, its caches and its start.
+	prior startPrior
 }
 
 func (e *Engine) rewriteInbound(packet []byte) {
