@@ -125,18 +125,66 @@ func TestQUICAdapterGuards(t *testing.T) {
 	}
 }
 
-// BenchmarkQUICAdapterReplay is BenchmarkReplay through the adapter (the cost patch 19 adds).
-func BenchmarkQUICAdapterReplay(b *testing.B) {
-	tr := loadTrace(b, "clean-10mbit-40ms")
-	acks := 0
+// driveQUIC feeds a recorded trace to any patch 19 controller as quic-go would, without inspecting it.
+func driveQUIC(ctrl congestion.Controller, tr *trace, sizes map[uint64]int) {
+	rtt := &fakeRTT{}
+	ctrl.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
 	for _, ev := range tr.Events {
-		if ev.Kind == evAck {
-			acks++
+		switch ev.Kind {
+		case evSend:
+			ctrl.OnPacketSent(congestion.SentPacket{Time: ev.At, PacketNumber: int64(ev.PN), Bytes: ev.Size,
+				PriorInFlight: ev.InFlight, AckEliciting: true})
+		case evPTO:
+			ctrl.OnPTO(ev.At)
+		case evAck:
+			if ev.RTT > 0 {
+				rtt.latest = ev.RTT
+				rtt.smoothed = ev.RTT
+				ctrl.OnRTTUpdated()
+			}
+			a := congestion.AckEvent{Time: ev.At, PriorInFlight: ev.InFlight}
+			for _, pn := range ev.Lost {
+				ctrl.OnCongestionEvent(int64(pn), false)
+				a.Lost = append(a.Lost, congestion.LostPacket{PacketNumber: int64(pn), Bytes: sizes[pn]})
+				a.PriorInFlight += sizes[pn]
+			}
+			for _, pn := range ev.Acked {
+				ctrl.OnPacketAcked(int64(pn), a.PriorInFlight)
+				a.Acked = append(a.Acked, congestion.AckedPacket{PacketNumber: int64(pn), Bytes: sizes[pn]})
+				a.PriorInFlight += sizes[pn]
+			}
+			ctrl.OnAckEvent(a)
+		}
+		_, _ = ctrl.Window(), ctrl.PacingRate()
+	}
+}
+
+// benchDrive measures one controller on the clean and lossy traces through patch 19's interface, per ACK event
+// (sends included). The fork's NewReno cannot run here: its Start needs the connection's internal RTT statistics,
+// so DESIGN17's CPU line against it is measured inside the fork or per transfer in the lab.
+func benchDrive(b *testing.B, make func() congestion.Controller) {
+	var trs []*trace
+	acks := 0
+	sizes := map[uint64]int{}
+	for _, name := range []string{"clean-10mbit-40ms", "lossy1-10mbit-40ms"} {
+		tr := loadTrace(b, name)
+		trs = append(trs, tr)
+		for _, ev := range tr.Events {
+			if ev.Kind == evAck {
+				acks++
+			}
+			if ev.Kind == evSend {
+				sizes[ev.PN] = ev.Size
+			}
 		}
 	}
 	b.ResetTimer()
 	for range b.N {
-		replayQUIC(tr)
+		for _, tr := range trs {
+			driveQUIC(make(), tr, sizes)
+		}
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(acks), "ns/ack")
 }
+
+func BenchmarkPatch19BBR3(b *testing.B) { benchDrive(b, NewQUIC) }
