@@ -17,7 +17,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,6 +199,22 @@ func export(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Never shrink what is already there (the shield's data dir): refuse when it holds services or never-block
+	// names the Lab lacks.
+	existingCatalog, err := readIfExists(filepath.Join(args[0], "catalog.json"))
+	if err != nil {
+		return err
+	}
+	existingAllow, err := readIfExists(filepath.Join(args[0], "allow.txt"))
+	if err != nil {
+		return err
+	}
+	if problems := trackerlab.ExportConflicts(existingCatalog, existingAllow, c, n); len(problems) > 0 {
+		for _, p := range problems {
+			fmt.Println(p)
+		}
+		return fmt.Errorf("export would drop %d entries of %s; add them to the Lab first", len(problems), args[0])
+	}
 	current, err := os.ReadFile(catalogPath)
 	if err != nil {
 		return err
@@ -245,29 +263,41 @@ func auditShield(args []string) error {
 const mapPath = "internal/trackerlab/data/shield-verified.json"
 const mapLockPath = "internal/trackerlab/data/shield-verified.lock.json"
 
+// readIfExists returns a file's bytes, or nil when it does not exist.
+func readIfExists(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// readShield reads the shield's catalog.json and never-block names from its data dir.
+func readShield(dir string) ([]byte, *trackerlab.ShieldCatalog, []string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "catalog.json"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	sc, err := trackerlab.ParseShieldCatalog(data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	allow, err := os.ReadFile(filepath.Join(dir, "allow.txt"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return data, sc, trackerlab.ParseAllow(allow), nil
+}
+
 func verifyMap(args []string) error {
 	if len(args) != 1 {
 		usage()
 	}
-	data, err := os.ReadFile(filepath.Join(args[0], "catalog.json"))
+	_, sc, never, err := readShield(args[0])
 	if err != nil {
 		return err
 	}
-	sc, err := trackerlab.ParseShieldCatalog(data)
-	if err != nil {
-		return err
-	}
-	allow, err := os.ReadFile(filepath.Join(args[0], "allow.txt"))
-	if err != nil {
-		return err
-	}
-	var never []string
-	for _, line := range strings.Split(string(allow), "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
-			never = append(never, line)
-		}
-	}
-	data, err = os.ReadFile(mapPath)
+	data, err := os.ReadFile(mapPath)
 	if err != nil {
 		return err
 	}
@@ -305,7 +335,7 @@ func promote(args []string) error {
 		usage()
 	}
 	path := filepath.Join(args[0], "catalog.json")
-	catalog, err := os.ReadFile(path)
+	catalog, sc, never, err := readShield(args[0])
 	if err != nil {
 		return err
 	}
@@ -329,6 +359,13 @@ func promote(args []string) error {
 	}
 	if len(batch.Services) != len(want) {
 		return fmt.Errorf("%d of %d ids are in the map", len(batch.Services), len(want))
+	}
+	// The batch must lint against the catalogue it rewrites and its never-block names before anything is written.
+	if problems := trackerlab.LintMap(&batch, sc, never); len(problems) > 0 {
+		for _, p := range problems {
+			fmt.Println(p)
+		}
+		return fmt.Errorf("%d lint problems", len(problems))
 	}
 	out, done, err := trackerlab.Promote(catalog, &batch)
 	if err != nil {

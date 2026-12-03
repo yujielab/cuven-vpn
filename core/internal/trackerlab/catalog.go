@@ -77,7 +77,7 @@ type Evidence struct {
 }
 
 // NeverList is data/never.json: names that must never be blocked (sign-in, payment and purchases, push, deep links,
-// crash reporting), each with a vendor source that names it. Captcha and the app's own hosts (relay, module source,
+// crash reporting, captcha), each with a vendor source that names it. The app's own hosts (relay, module source,
 // speed test, DoH presets) are never-block in the shield's code, not here.
 type NeverList struct {
 	V       int         `json:"v"`
@@ -399,7 +399,7 @@ func Export(c *Catalog, never *NeverList) (catalog []byte, allow []byte, err err
 	}
 	var a bytes.Buffer
 	a.WriteString("# Never-block names (Cuven Tracker Lab, data/never.json): sign-in, payment and purchases, push, deep\n")
-	a.WriteString("# links and crash reporting. No catalogue entry may cover one.\n")
+	a.WriteString("# links, crash reporting and captcha. No catalogue entry may cover one.\n")
 	allowNames := make([]string, 0)
 	if never != nil {
 		for _, n := range never.Entries {
@@ -411,4 +411,51 @@ func Export(c *Catalog, never *NeverList) (catalog []byte, allow []byte, err err
 		a.WriteString(n + "\n")
 	}
 	return buf.Bytes(), a.Bytes(), nil
+}
+
+// ParseAllow returns the names of an allow.txt (one per line; blank lines and # comments skipped).
+func ParseAllow(data []byte) []string {
+	var names []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			names = append(names, line)
+		}
+	}
+	return names
+}
+
+// ExportConflicts says why exporting c and never over an existing catalog.json and allow.txt (either may be nil:
+// absent) would lose data: a service id the existing catalogue has and the Lab lacks, or a never-block name the
+// existing allow.txt has and the Lab lacks. An export must never shrink the shield's never-block list or drop its
+// services; the Lab's own data dir is the place to add them first.
+func ExportConflicts(existingCatalog, existingAllow []byte, c *Catalog, never *NeverList) []string {
+	var problems []string
+	if existingCatalog != nil {
+		sc, err := ParseShieldCatalog(existingCatalog)
+		if err != nil {
+			problems = append(problems, "the existing catalog.json does not parse: "+err.Error())
+		} else {
+			ids := map[uint16]bool{}
+			for _, s := range c.Services {
+				ids[s.ID] = true
+			}
+			for _, s := range sc.Services {
+				if !ids[s.ID] {
+					problems = append(problems, fmt.Sprintf("service %d (%s) is in the existing catalog.json, not in the Lab", s.ID, s.Name))
+				}
+			}
+		}
+	}
+	lab := map[string]bool{}
+	if never != nil {
+		for _, e := range never.Entries {
+			lab[e.Name] = true
+		}
+	}
+	for _, name := range ParseAllow(existingAllow) {
+		if !lab[name] {
+			problems = append(problems, fmt.Sprintf("never-block %s is in the existing allow.txt, not in the Lab", name))
+		}
+	}
+	return problems
 }

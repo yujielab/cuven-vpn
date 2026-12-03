@@ -8,13 +8,14 @@ import (
 )
 
 // TestLabNeverLinked is the CI proof of DESIGN13 §3.2: for the host and for iOS (the gomobile target), with or
-// without the trackerlab tag, no package the app or the tunnel extension links depends on the Lab; without the tag
+// without the trackerlab tag, no package the app, the tunnel extension or the relay links depends on the Lab; without the tag
 // the Lab compiles to this documentation only.
 func TestLabNeverLinked(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go is not on PATH")
 	}
-	bound := []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilespeed", "./mobilemodules"}
+	// What ships: the gomobile bindings (app and extension) and the relay server.
+	bound := []string{"./mobile", "./mobileenroll", "./mobileexempt", "./mobilespeed", "./mobilemodules", "./cmd/cuven-wg-relay"}
 	// The host build and the real one (gomobile bind -target=ios: GOOS=ios, cgo on), with and without the tag.
 	type build struct{ tags, goos string }
 	for _, b := range []build{{"", ""}, {"trackerlab", ""}, {"", "ios"}, {"trackerlab", "ios"}} {

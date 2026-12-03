@@ -450,3 +450,56 @@ func TestPromote(t *testing.T) {
 		t.Fatal("a missing id was accepted")
 	}
 }
+
+func TestLintMap(t *testing.T) {
+	sc := &ShieldCatalog{V: 1, Services: []ShieldService{
+		{ID: 1, Name: "A", Suffixes: []string{"vendor.example"}},
+		{ID: 2, Name: "B", Suffixes: []string{"b.example"}, Documented: []string{"old.b.example"}},
+	}}
+	never := []string{"login.vendor.example"}
+	ok := &ShieldMap{V: 1, Services: []MappedService{
+		{ID: 1, Sources: []Evidence{{URL: "https://docs.vendor.example/sdk", Covers: []string{"collect.vendor.example"}}}},
+		{ID: 2, Sources: []Evidence{{URL: "https://b.example/csp", Covers: []string{"*.b.example"}}}},
+	}}
+	if problems := LintMap(ok, sc, never); len(problems) != 0 {
+		t.Fatalf("a valid map: %v", problems)
+	}
+	for name, m := range map[string]MappedService{
+		"unknown id":        {ID: 9, Sources: []Evidence{{URL: "https://s.example/", Covers: []string{"x.example"}}}},
+		"outside its names": {ID: 1, Sources: []Evidence{{URL: "https://s.example/", Covers: []string{"other.example"}}}},
+		"new zone":          {ID: 1, Sources: []Evidence{{URL: "https://s.example/", Covers: []string{"*.example"}}}},
+		"never-block":       {ID: 1, Sources: []Evidence{{URL: "https://s.example/", Covers: []string{"login.vendor.example"}}}},
+		"covered twice":     {ID: 1, Sources: []Evidence{{URL: "https://s.example/", Covers: []string{"a.vendor.example", "x.a.vendor.example"}}}},
+		"not https":         {ID: 1, Sources: []Evidence{{URL: "http://s.example/", Covers: []string{"collect.vendor.example"}}}},
+		"no name":           {ID: 1, Sources: []Evidence{{URL: "https://s.example/"}}},
+		"invalid name":      {ID: 1, Sources: []Evidence{{URL: "https://s.example/", Covers: []string{"bad name.vendor.example"}}}},
+	} {
+		if problems := LintMap(&ShieldMap{V: 1, Services: []MappedService{m}}, sc, never); len(problems) == 0 {
+			t.Errorf("%s: no lint problem", name)
+		}
+	}
+	repeated := &ShieldMap{V: 1, Services: []MappedService{ok.Services[0], ok.Services[0]}}
+	if problems := LintMap(repeated, sc, never); len(problems) == 0 {
+		t.Error("a repeated id: no lint problem")
+	}
+}
+
+func TestExportConflicts(t *testing.T) {
+	c := &Catalog{V: 1, Services: []Service{{ID: 1, Name: "A"}}}
+	n := &NeverList{Entries: []NeverName{{Name: "login.vendor.example"}}}
+	catalog := []byte(`{"v":1,"services":[{"id":1,"name":"A","cat":"ads","suffixes":["a.example"],"evidence":"https://a.example/","breaks":"","ack":false}]}`)
+	if p := ExportConflicts(nil, nil, c, n); len(p) != 0 {
+		t.Fatalf("an empty dir: %v", p)
+	}
+	if p := ExportConflicts(catalog, []byte("# header\nlogin.vendor.example\n"), c, n); len(p) != 0 {
+		t.Fatalf("the same data: %v", p)
+	}
+	more := []byte(`{"v":1,"services":[{"id":1,"name":"A","cat":"ads","suffixes":["a.example"],"evidence":"https://a.example/","breaks":"","ack":false},` +
+		`{"id":7,"name":"Z","cat":"ads","suffixes":["z.example"],"evidence":"https://z.example/","breaks":"","ack":false}]}`)
+	if p := ExportConflicts(more, []byte("login.vendor.example\npay.shop.example\n"), c, n); len(p) != 2 {
+		t.Fatalf("a shield dir with more: %v", p)
+	}
+	if p := ExportConflicts([]byte("{"), nil, c, n); len(p) != 1 {
+		t.Fatalf("an unreadable catalog: %v", p)
+	}
+}
