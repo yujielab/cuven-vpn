@@ -17,13 +17,22 @@ for copy in a b; do
     # The tracked tree only: what a tag checkout holds.
     git -C "$root" archive --format=tar "${REPRO_REF:-HEAD}" core | tar -x -C "$work/$copy/src-$copy"
 done
+# The build uses the installed Go release only (GOTOOLCHAIN=local), so it never downloads a toolchain and the
+# owner's signing computer can stay offline; that release must be the one go.mod's "go" line names.
+want=go$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$work/a/src-a/core/go.mod")
+have=$(cd "$work/a/src-a/core" && GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)
+if [[ $have != "$want" ]]; then
+    printf 'repro-relay: the source needs %s, this computer has %s; install %s (the build never downloads one)\n' \
+        "$want" "${have:-no Go}" "$want" >&2
+    exit 1
+fi
 status=0
 for arch in "${arches[@]}"; do
     sums=()
     for copy in a b; do
         out=$work/$copy/cuven-wg-relay-linux-$arch
         (cd "$work/$copy/src-$copy/core" &&
-            GOCACHE=$work/$copy/cache GOMODCACHE=$work/$copy/mod GOFLAGS=-buildvcs=false CGO_ENABLED=0 GOOS=linux \
+            GOTOOLCHAIN=local GOCACHE=$work/$copy/cache GOMODCACHE=$work/$copy/mod GOFLAGS=-buildvcs=false CGO_ENABLED=0 GOOS=linux \
                 GOARCH=$arch go build -trimpath -mod=vendor -ldflags='-s -w' -o "$out" ./cmd/cuven-wg-relay)
         sums+=("$(sha256sum <"$out" | cut -d ' ' -f 1)")
     done

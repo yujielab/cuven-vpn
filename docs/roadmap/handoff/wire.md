@@ -205,18 +205,28 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   (fail closed), and `RELEASE_SIGNED_REQUIRED=0` keeps unsigned releases installable with a warning. Rule, enforced by
   `test_release_signature`: pinning real keys and `RELEASE_SIGNED_REQUIRED=1` go in the same commit, so there is no
   window in which a release can drop its signature.
-- **Owner steps (offline computer, in a checkout that has the release tag).** `scripts/release/sign-release.sh keygen
-  release-1.pem` (and `release-2.pem`, the rotation key, kept apart); for each release, download its assets into DIR,
-  then `sign-release.sh sign DIR vX.Y.Z SEQ release-1.pem`. Before signing it checks that DIR holds exactly what the
-  tag builds: the relay binaries against a reproducible build of the tag, `cuvenctl` and `cuven-install.sh` against the
-  tag's sources, and refuses anything else, so a release tampered with before the owner downloads it is never
-  signed. `release-1.pem.seq` records the highest sequence signed, and a sequence at or below it is refused. Upload
-  `SHA256SUMS` and `SHA256SUMS.sig`, replacing the workflow's unsigned `SHA256SUMS`. The private keys never leave that
-  computer; `.gitignore` excludes `*.pem`.
+- **Owner steps (offline computer, in a checkout that has the release tag, with the Go release named by core/go.mod's
+  `go` line installed: the reproducible build runs with `GOTOOLCHAIN=local` and never downloads one).**
+  `scripts/release/sign-release.sh keygen release-1-release-key.pem` (and `release-2-release-key.pem`, the rotation
+  key; keygen accepts only names ending in `release-key.pem`, which `.gitignore` excludes); for each release, download
+  its assets into DIR, then `sign-release.sh sign DIR vX.Y.Z SEQ release-1-release-key.pem`. Before signing it checks
+  that DIR holds exactly what the tag builds: the relay binaries against a reproducible build of the tag, `cuvenctl` and
+  `cuven-install.sh` against the tag's sources, and refuses anything else, so a release tampered with before the owner
+  downloads it is never signed. `release.seq` next to the key (or `--seq-file FILE`) records the highest sequence
+  signed for the release line, whichever key signed it, and a sequence at or below it is refused; keep both keys in one
+  directory so a rotation does not restart the count. Upload `SHA256SUMS` and `SHA256SUMS.sig`, replacing the
+  workflow's unsigned `SHA256SUMS`. The private keys never leave that computer.
+- **Test signatures.** `sign --unattested` (no source check) needs `CUVEN_SIGN_TEST_ONLY=1`, refuses any key pinned in
+  the checkout's `RELEASE_KEYS`, keeps the sequence record too, and writes the header `… unattested`, which the shipped
+  installer and `cuvenctl` refuse; `test_release_signature` relaxes the pattern in its own copies.
+- **`cuvenctl upgrade` copies first.** It copies `SHA256SUMS`, `SHA256SUMS.sig` and `cuven-install.sh` once each
+  (symbolic links followed) into a root-only directory under /run, verifies and runs only those copies, and removes
+  them on exit, so a user who can write DIR cannot swap a file between the check and the run. A signed release on a
+  host without OpenSSL installs the `openssl` package first (it is in the package list too).
 - **Reproducibility.** `scripts/release/repro-relay.sh` builds the relay twice from source archives at different paths
-  with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares; the
-  release workflow builds with the same flags (`-buildvcs=false`), and a release-style build matched the reproducible
-  one in a local check. The app and xcframework are not covered: their reproducibility is "not verified".
+  with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares (on pushes
+  to main and by hand, not on pull requests); the release workflow builds with the same flags (`-buildvcs=false`) and
+  fails unless its binaries equal a reproducible build of the tag. The app and xcframework are not covered: their reproducibility is "not verified".
 
 ## GC arm — DESIGN19 COST-B
 

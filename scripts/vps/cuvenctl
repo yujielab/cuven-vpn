@@ -1083,21 +1083,36 @@ cmd_verify_release() {
 # cmd_upgrade runs a new release's installer only after this cuvenctl, with the
 # keys pinned when the server was installed, has verified it: DIR holds the
 # release's cuven-install.sh, SHA256SUMS and SHA256SUMS.sig. Piping a fresh
-# installer into bash would let a forged release bring its own keys.
+# installer into bash would let a forged release bring its own keys. DIR may be
+# writable by another user, so each file is copied once (symbolic links
+# followed) into a directory only root can open, and every check and the run
+# use those copies: the bytes checked are the bytes signed and the bytes run.
 cmd_upgrade() {
     (($# == 2)) || usage_error "upgrade takes DIR and VERSION"
     require_root upgrade
     require_installed
-    local dir=$1 version=$2
+    local dir=$1 version=$2 name
     [[ -f $dir/cuven-install.sh ]] || die "$dir has no cuven-install.sh"
-    grep -qE "^[0-9a-f]{64} [ *](\./)?cuven-install\.sh\$" "$dir/SHA256SUMS" 2>/dev/null ||
+    [[ -f $dir/SHA256SUMS && -f $dir/SHA256SUMS.sig ]] || die "$dir has no SHA256SUMS and SHA256SUMS.sig"
+    # Removed by cleanup when cuvenctl exits.
+    make_secret_dir
+    for name in SHA256SUMS SHA256SUMS.sig cuven-install.sh; do
+        cp --dereference -- "$dir/$name" "$SECRETS/$name" || die "could not copy $name from $dir"
+    done
+    grep -qE "^[0-9a-f]{64} [ *](\./)?cuven-install\.sh\$" "$SECRETS/SHA256SUMS" ||
         die "the release's SHA256SUMS does not list cuven-install.sh"
-    check_release_dir "$dir" "$version"
+    check_release_dir "$SECRETS" "$version"
     ((RELEASE_DIR_SEQ >= S_RELEASE_SEQ)) ||
         die "release $version has sequence $RELEASE_DIR_SEQ, below $S_RELEASE_SEQ installed: a rollback"
-    grep -qxF "CUVEN_VERSION='$version'" "$dir/cuven-install.sh" || die "cuven-install.sh in $dir is not the $version installer"
+    grep -qxF "CUVEN_VERSION='$version'" "$SECRETS/cuven-install.sh" ||
+        die "cuven-install.sh in $dir is not the $version installer"
     log "Release $version verified (sequence $RELEASE_DIR_SEQ); running its installer"
-    exec bash "$dir/cuven-install.sh" --yes
+    # Not exec: cleanup must remove the copies afterwards. The function is parsed
+    # already, so exiting here reads nothing more of a cuvenctl file the
+    # installer may have replaced.
+    local status=0
+    bash "$SECRETS/cuven-install.sh" --yes || status=$?
+    exit "$status"
 }
 
 # perf_cgroup_usec prints the CPU microseconds of a systemd unit or slice from

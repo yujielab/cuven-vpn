@@ -431,7 +431,7 @@ Recommended: a domain and a decoy, --domain NAME with --decoy-dir PATH or
 --decoy-url URL. The relay then shows a name and a real certificate, and
 probes see an ordinary website. A bare IP (the default) still works fully, but
 it is easier to identify: clients send no server name and probes get the
-relay's built-in empty answer.
+relay's built-in default answer (a plain 404).
 
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
@@ -470,7 +470,7 @@ Options:
                     makes probes of the relay see an ordinary web server
   --decoy-url URL   instead reverse proxy those requests to this http or
                     https origin, for example a web server on this host
-  --no-decoy        go back to the relay's built-in empty answer
+  --no-decoy        go back to the relay's built-in default answer (a plain 404)
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
                     server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
@@ -851,6 +851,7 @@ fetch_artifacts() {
 check_release_signature() {
     local base=$1 seq
     if download "$base/SHA256SUMS.sig" "$WORK/download/SHA256SUMS.sig" 2>/dev/null; then
+        command -v openssl >/dev/null || install_openssl
         openssl_ed25519 ||
             die "release $VERSION is signed, and verifying it needs OpenSSL 3 (Ed25519 with -rawin); this host has $(openssl version 2>/dev/null || echo no OpenSSL). Nothing was installed"
         seq=$(verify_release "$WORK/download/SHA256SUMS" "$WORK/download/SHA256SUMS.sig" "$VERSION") ||
@@ -893,8 +894,25 @@ install_relay_binary() {
     die "the cuven-wg-relay binary does not run on this machine ($ARCH)"
 }
 
+# install_openssl installs only OpenSSL, which checking a signed release needs
+# before the other packages are installed (a minimal host may lack it).
+install_openssl() {
+    log "Installing OpenSSL to check the release signature"
+    case $PACKAGE_MANAGER in
+    apt)
+        { DEBIAN_FRONTEND=noninteractive apt-get update -q &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends openssl; } ||
+            die "could not install OpenSSL, which checking the signed release $VERSION needs; install the openssl package and run the installer again. Nothing else was changed"
+        ;;
+    dnf)
+        dnf install -y -q openssl ||
+            die "could not install OpenSSL, which checking the signed release $VERSION needs; install the openssl package and run the installer again. Nothing else was changed"
+        ;;
+    esac
+}
+
 install_packages() {
-    local commands=(wg wg-quick qrencode iptables curl ip ss sha256sum)
+    local commands=(wg wg-quick qrencode iptables curl ip ss sha256sum openssl)
     local missing=0 command
     for command in "${commands[@]}"; do
         command -v "$command" >/dev/null || missing=1
@@ -904,18 +922,18 @@ install_packages() {
         log "Required packages are already installed"
         return 0
     fi
-    log "Installing packages: wireguard-tools qrencode iptables ca-certificates curl iproute2"
+    log "Installing packages: wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl"
     case $PACKAGE_MANAGER in
     apt)
         DEBIAN_FRONTEND=noninteractive apt-get update -q ||
             die "apt-get update failed"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-            wireguard-tools qrencode iptables ca-certificates curl iproute2 ||
+            wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl ||
             die "package installation failed"
         ;;
     dnf)
-        local packages=(wireguard-tools qrencode iptables ca-certificates curl iproute)
+        local packages=(wireguard-tools qrencode iptables ca-certificates curl iproute openssl)
         if ! dnf install -y -q "${packages[@]}"; then
             log "Retrying with EPEL enabled"
             if ! dnf install -y -q epel-release || ! dnf install -y -q "${packages[@]}"; then
@@ -1813,7 +1831,7 @@ fingerprint_advice() {
         FINGERPRINT_NOTE="Easier to identify: bare IP without a server name. Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
-        warn "no decoy: probes get the relay's built-in empty answer. Recommended: --decoy-dir PATH or --decoy-url URL."
+        warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."
         FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
     fi
 }

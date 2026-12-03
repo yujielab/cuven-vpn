@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
 # Signs a Cuven Solomon release for DESIGN19 PRIV-4, on the owner's offline computer. Usage:
 #
-#   sign-release.sh keygen KEY.pem                   # once: a new Ed25519 key (mode 0600) and its pinned form
+#   sign-release.sh keygen NAME-release-key.pem      # once: a new Ed25519 key (mode 0600) and its pinned form
 #   sign-release.sh public KEY.pem                   # the pinned form of KEY.pem's public key, for RELEASE_KEYS
-#   sign-release.sh sign DIR VERSION SEQ KEY.pem     # write DIR/SHA256SUMS (with the release header) and its .sig
+#   sign-release.sh sign [--seq-file FILE] DIR VERSION SEQ KEY.pem
+#                                                    # write DIR/SHA256SUMS (with the release header) and its .sig
 #
 # Before it signs, sign checks that DIR holds what tag VERSION builds, so a release that was tampered with before the
 # owner downloaded it is never signed: each cuven-wg-relay-linux-ARCH must equal a reproducible build of the tag
 # (repro-relay.sh), cuvenctl must equal the tag's scripts/vps/cuvenctl, and cuven-install.sh the tag's installer with
 # its version and repository filled in. Any other file in DIR is refused. Run it in a checkout that has the tag.
-# KEY.pem.seq keeps the highest sequence signed with the key; a sequence at or below it is refused.
-# "sign --unattested" skips the source check and the sequence record; it is for tests only.
+# The relay build needs the Go release named by core/go.mod's "go" line installed on this computer (for example
+# go1.26.11): the build never downloads a toolchain, so the signing computer can stay offline.
+#
+# The sequence file (default: release.seq next to KEY.pem; --seq-file names another) keeps the highest sequence
+# signed for the release line, whichever key signed it, and a sequence at or below it is refused. Keep the current
+# and the next key in the same directory, or pass the same --seq-file for both, so a key rotation does not restart
+# the count at a sequence that servers would refuse as a rollback.
+#
+# "sign --unattested" skips the source check, for tests only: it needs CUVEN_SIGN_TEST_ONLY=1, refuses a key pinned
+# in this checkout's RELEASE_KEYS, and writes the header "... unattested", which the installer and cuvenctl refuse.
 #
 # DIR holds the release assets as published (cuven-wg-relay-linux-*, cuvenctl, cuven-install.sh, ...). sign
 # rewrites SHA256SUMS over every file in DIR except SHA256SUMS*, with the header
@@ -66,10 +75,19 @@ attest_release() {
     fi
 }
 
+# pinned_keys prints the keys pinned in this checkout's installer and cuvenctl, one per line.
+pinned_keys() {
+    local root
+    root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+    sed -n 's/^RELEASE_KEYS=(\(.*\))$/\1/p' "$root/scripts/vps/cuven-install.sh" "$root/scripts/vps/cuvenctl" | tr ' ' '\n'
+}
+
 command -v openssl >/dev/null || die "openssl is missing"
 case ${1:-} in
 keygen)
-    (($# == 2)) || die "usage: keygen KEY.pem"
+    (($# == 2)) || die "usage: keygen NAME-release-key.pem"
+    # .gitignore excludes this name, so the key cannot be committed by accident.
+    [[ $2 == *release-key.pem ]] || die "name the key file NAME-release-key.pem (for example release-1-release-key.pem)"
     [[ ! -e $2 ]] || die "$2 exists; refusing to overwrite a key"
     (umask 077 && openssl genpkey -algorithm ed25519 -out "$2")
     printf 'pinned form (RELEASE_KEYS): %s\n' "$(public "$2")"
@@ -79,14 +97,30 @@ public)
     public "$2"
     ;;
 sign)
-    attest=1
-    if [[ ${2:-} == --unattested ]]; then
-        attest=0
+    shift
+    attest=1 seq_file=''
+    while (($# > 0)); do
+        case $1 in
+        --unattested) attest=0 ;;
+        --seq-file)
+            (($# > 1)) || die "--seq-file needs a FILE"
+            seq_file=$2
+            shift
+            ;;
+        *) break ;;
+        esac
         shift
+    done
+    (($# == 4)) || die "usage: sign [--seq-file FILE] DIR VERSION SEQ KEY.pem"
+    dir=$1 version=$2 seq=$3 key=$4
+    [[ -n $seq_file ]] || seq_file=$(dirname -- "$key")/release.seq
+    if ((!attest)); then
+        [[ ${CUVEN_SIGN_TEST_ONLY:-} == 1 ]] || die "--unattested is for tests only (CUVEN_SIGN_TEST_ONLY=1)"
+        pub=$(public "$key")
+        [[ -n $pub ]] || die "cannot read $key"
+        ! pinned_keys | grep -qxF -- "$pub" || die "--unattested refuses a key pinned in RELEASE_KEYS"
         printf 'sign-release: --unattested: the assets are NOT checked against the source (tests only)\n' >&2
     fi
-    (($# == 5)) || die "usage: sign [--unattested] DIR VERSION SEQ KEY.pem"
-    dir=$2 version=$3 seq=$4 key=$5
     [[ -d $dir ]] || die "$dir is not a directory"
     [[ $version =~ ^[A-Za-z0-9._+-]{1,64}$ ]] || die "invalid version $version"
     [[ $seq =~ ^[1-9][0-9]{0,8}$ ]] || die "the sequence must be a positive integer below 10^9"
@@ -95,15 +129,15 @@ sign)
         files+=("${file#./}")
     done < <(cd "$dir" && find . -maxdepth 1 -type f ! -name 'SHA256SUMS*' -print0 | sort -z)
     ((${#files[@]} > 0)) || die "$dir holds no release files"
-    if ((attest)); then
-        high=0
-        [[ ! -f $key.seq ]] || high=$(<"$key.seq")
-        [[ $high =~ ^[0-9]+$ ]] || die "$key.seq is not a number"
-        ((seq > high)) || die "sequence $seq is not above $high, the highest signed with this key ($key.seq)"
-        attest_release "$dir" "$version" "${files[@]}"
-    fi
+    high=0
+    [[ ! -f $seq_file ]] || high=$(<"$seq_file")
+    [[ $high =~ ^[0-9]+$ ]] || die "$seq_file is not a number"
+    ((seq > high)) || die "sequence $seq is not above $high, the highest signed for this release line ($seq_file)"
+    ((!attest)) || attest_release "$dir" "$version" "${files[@]}"
+    marker=''
+    ((attest)) || marker=' unattested'
     {
-        printf '# cuven-release v1 seq=%s version=%s\n' "$seq" "$version"
+        printf '# cuven-release v1 seq=%s version=%s%s\n' "$seq" "$version" "$marker"
         (cd "$dir" && sha256sum -- "${files[@]}")
     } >"$dir/SHA256SUMS"
     signature=$(mktemp)
@@ -117,8 +151,8 @@ sign)
     openssl pkeyutl -verify -pubin -inkey "$signature.pub" -rawin -in "$dir/SHA256SUMS" -sigfile "$signature" >/dev/null ||
         die "the new signature does not verify"
     rm -f "$signature.pub"
-    ((!attest)) || printf '%s\n' "$seq" >"$key.seq"
+    printf '%s\n' "$seq" >"$seq_file"
     printf 'signed %s files of %s with sequence %s by key %s\n' "${#files[@]}" "$version" "$seq" "$(public "$key")"
     ;;
-*) die "usage: sign-release.sh keygen KEY.pem | public KEY.pem | sign DIR VERSION SEQ KEY.pem" ;;
+*) die "usage: sign-release.sh keygen NAME-release-key.pem | public KEY.pem | sign [--seq-file FILE] DIR VERSION SEQ KEY.pem" ;;
 esac

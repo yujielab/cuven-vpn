@@ -14,6 +14,7 @@
 .DS_Store
 
 # Release signing keys (scripts/release/sign-release.sh) belong on the owner's offline computer, never here.
-*.pem
-*.pem.seq
-!core/third_party/cuventls/testdata/*.pem
+# keygen accepts only names ending in release-key.pem; release.seq is the sequence record.
+*release-key.pem
+*release-key.pem.seq
+release.seq
