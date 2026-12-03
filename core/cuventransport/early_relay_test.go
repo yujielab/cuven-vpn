@@ -89,7 +89,7 @@ func awaitClientTicket(t *testing.T, cache tls.ClientSessionCache, old *tls.Clie
 
 // earlyRequest sends an early CONNECT-UDP request with nonce and a probe capsule on h3 (both 0-RTT data while the
 // handshake is running) and returns the stream, the answer's status and the early codec.
-func earlyRequest(t *testing.T, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte) (*http3.RequestStream, int, *Codec) {
+func earlyRequest(t *testing.T, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
 	t.Helper()
 	stream, err := h3.OpenRequestStream(t.Context())
 	if err != nil {
@@ -114,10 +114,20 @@ func earlyRequest(t *testing.T, h3 *http3.ClientConn, key []byte, nonce [EarlyNo
 	if err != nil {
 		t.Fatal(err)
 	}
-	capsule := quicvarint.Append(quicvarint.Append(nil, uint64(datagramCapsule)), uint64(1+len(probe)))
-	capsule = append(append(capsule, 0), probe...)
-	if _, err := stream.Write(capsule); err != nil {
-		t.Fatal(err)
+	envelopes := [][]byte{probe}
+	for _, data := range extra { // e.g. a coalesced WireGuard initiation in the 0-RTT flight
+		envelope, err := codec.Seal(ClientToServer, Data, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelopes = append(envelopes, envelope)
+	}
+	for _, envelope := range envelopes {
+		capsule := quicvarint.Append(quicvarint.Append(nil, uint64(datagramCapsule)), uint64(1+len(envelope)))
+		capsule = append(append(capsule, 0), envelope...)
+		if _, err := stream.Write(capsule); err != nil {
+			t.Fatal(err)
+		}
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
@@ -153,7 +163,7 @@ func replayFlight(t *testing.T, socket *net.UDPConn, addr *net.UDPAddr, flight [
 }
 
 // REL-1b's replay cell (DESIGN19 §2.6 gate b): an honest client's 0-RTT first flight (ClientHello, the early
-// CONNECT-UDP request and its probe), captured off the wire and replayed, creates no session and forwards nothing:
+// CONNECT-UDP request, its probe and a WireGuard initiation), captured off the wire and replayed, creates no session and forwards nothing:
 // from the client's own address and from another, before and after a relay restart. The honest session itself
 // forwards (the baseline). A replay sends the 0-RTT packets of a ticket already used for early data, so the relay
 // resumes it without 0-RTT and drops them; the nonce cache is the second line, tested below.
@@ -195,7 +205,10 @@ func TestEarlyReplayCell(t *testing.T) {
 	}
 	var nonce [EarlyNonceSize]byte
 	rand.Read(nonce[:])
-	stream, status, codec := earlyRequest(t, h3, key, nonce)
+	// The flight carries a WireGuard initiation besides the probe, as coalescing (REL-1a) would put it there.
+	initiation := make([]byte, 148)
+	initiation[0] = 1
+	stream, status, codec := earlyRequest(t, h3, key, nonce, initiation)
 	flight := recorder.flight()
 	if len(flight) == 0 {
 		t.Fatal("no first flight recorded")
@@ -205,6 +218,9 @@ func TestEarlyReplayCell(t *testing.T) {
 	}
 	if kind, _ := receiveEnvelope(t, stream, codec); kind != ProbeAck {
 		t.Fatalf("relay answered the early probe with kind %v", kind)
+	}
+	if got := readPacket(t, upstream); !bytes.Equal(got, initiation) {
+		t.Fatal("the honest early session did not forward its initiation")
 	}
 	data := wireGuardData(0x44)
 	envelope, err := codec.Seal(ClientToServer, Data, data)
@@ -386,16 +402,35 @@ func TestEarlyTicketAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	ss := &tls.SessionState{}
-	if _, err := cfg.WrapSession(tls.ConnectionState{}, ss); err == nil {
-		var got []byte
-		for _, x := range ss.Extra {
-			if rest, ok := bytes.CutPrefix(x, earlyStampPrefix); ok {
-				got = rest
-			}
+	if _, err := cfg.WrapSession(tls.ConnectionState{}, ss); err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	for _, x := range ss.Extra {
+		if rest, ok := bytes.CutPrefix(x, earlyStampPrefix); ok {
+			got = rest
 		}
-		if got == nil || binary.BigEndian.Uint64(got) != uint64(clock.Sub(e.start)) {
-			t.Fatal("the ticket stamp is not the monotonic time since start")
-		}
+	}
+	if got == nil || binary.BigEndian.Uint64(got) != uint64(clock.Sub(e.start)) {
+		t.Fatal("the ticket stamp is not the monotonic time since start")
+	}
+}
+
+// A configuration that GetConfigForClient returns for a connection carries the ticket hooks too.
+func TestEarlyConfigForClientHooks(t *testing.T) {
+	e := newEarlyData()
+	inner := &tls.Config{}
+	cfg := &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return inner, nil }}
+	if err := e.configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil || got == nil || got.WrapSession == nil || got.UnwrapSession == nil || got == inner {
+		t.Fatalf("per-connection configuration %v (hooks %v %v), %v", got, got != nil && got.WrapSession != nil,
+			got != nil && got.UnwrapSession != nil, err)
+	}
+	if inner.WrapSession != nil {
+		t.Fatal("the hook changed the caller's configuration")
 	}
 }
 
@@ -449,7 +484,8 @@ func TestEarlySessionUpgrades(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(100 * time.Millisecond) // the relay's handshake completes with the client's Finished
+	// No wait: the client's first envelope under the session key may reach the relay before its upgrading goroutine
+	// runs; the codec then upgrades as it opens it (the lazy upgrade).
 	send(session, wireGuardData(0x51))
 	got, peer := read(t, upstream)
 	if !bytes.Equal(got, wireGuardData(0x51)) {

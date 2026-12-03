@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -255,21 +256,57 @@ func (h *relayHub) withdrawDownlinkCC(granted grant, headers relayHeaders) (gran
 }
 
 // upgradeWhenConfirmed moves an early session's codec to the exporter-bound one (Codec.Upgrade) as soon as the
-// QUIC handshake completes; a handshake that never completes leaves the session to the handshake timeout.
+// QUIC handshake completes: at once when an envelope arrives after it (the codec's lazy upgrade), else from a
+// goroutine. A handshake that never completes leaves the session to the handshake timeout. It must be called before
+// the codec is shared.
 func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stream quic.StreamID, codec *Codec) {
 	key = bytes.Clone(key)
+	var once sync.Once
+	var session *Codec
+	build := func() *Codec {
+		select {
+		case <-conn.HandshakeComplete():
+		default:
+			return nil
+		}
+		once.Do(func() {
+			s, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream)
+			clear(key)
+			if err != nil {
+				_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
+				return
+			}
+			s.now = codec.now
+			session = s
+		})
+		return session
+	}
+	codec.upgrade.lazy = build
 	go func() {
-		defer clear(key)
 		select {
 		case <-conn.HandshakeComplete():
 		case <-ctx.Done():
 			return
 		}
-		session, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream)
-		if err != nil {
-			_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
-			return
-		}
-		_ = codec.Upgrade(session)
+		codec.upgrade.load()
 	}()
+}
+
+// awaitHandshake holds a request that is not an early CONNECT-UDP until its connection's handshake has completed,
+// so no handler but the early session's acts on 0-RTT data that could be replayed. It reports false when the
+// connection or the request ended first. Without -early-data there is no 0-RTT and it returns at once.
+func (h *https3Relay) awaitHandshake(r *http.Request) bool {
+	if h.early == nil {
+		return true
+	}
+	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+	if slot == nil || slot.earlyConn == nil {
+		return true
+	}
+	select {
+	case <-slot.earlyConn.HandshakeComplete():
+		return true
+	case <-r.Context().Done():
+		return false
+	}
 }

@@ -684,7 +684,15 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) || h.hub.speed.serve(w, r) {
+	if h.serveConnectUDP(w, r) {
+		return
+	}
+	// REL-1b: with 0-RTT accepted, any other request (the speed test, the routes, enrollment, the decoy) may be a
+	// replayed one; it is served only once the handshake has completed, which costs a genuine client nothing.
+	if !h.awaitHandshake(r) {
+		return
+	}
+	if h.hub.speed.serve(w, r) {
 		return
 	}
 	// The TCP decoy's read and write timeouts, so a slow request cannot
@@ -858,8 +866,11 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 		var scratch [MaxDatagramSize]byte
 		for {
 			packet, err := ReadConnectUDPCapsule(parser, scratch[:])
-			if err != nil || !c.early.allow(len(packet)) {
+			if err != nil {
 				return
+			}
+			if !c.early.allow(len(packet)) {
+				continue // REL-1b: over the early-data cap before the handshake completes: dropped
 			}
 			c.received()
 			select {
@@ -871,8 +882,11 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 	})
 	for {
 		packet, err := c.stream.ReceiveDatagram(ctx)
-		if err != nil || !c.early.allow(len(packet)) {
+		if err != nil {
 			break
+		}
+		if !c.early.allow(len(packet)) {
+			continue // REL-1b: over the early-data cap before the handshake completes: dropped
 		}
 		c.received()
 		if envelope, ok := ParseConnectUDPDatagram(packet); ok {
