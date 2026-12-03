@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/pathclass"
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -208,15 +210,34 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 // ccTunnel is a WireGuard tunnel whose HTTPS/3 carrier reports its controllers, as *wg.Tunnel does.
 type ccTunnel struct {
 	recordingTunnel
+	mu      sync.Mutex
 	status  wg.UplinkCCStatus
 	https3  bool
 	granted cuventransport.NegSet
 }
 
-func (c *ccTunnel) UplinkCC() (wg.UplinkCCStatus, bool) { return c.status, c.https3 }
-func (c *ccTunnel) RelayGranted() cuventransport.NegSet { return c.granted }
+func (c *ccTunnel) UplinkCC() (wg.UplinkCCStatus, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status, c.https3
+}
+
+func (c *ccTunnel) RelayGranted() cuventransport.NegSet {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.granted
+}
+
+func (c *ccTunnel) set(change func(*ccTunnel)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	change(c)
+}
 
 func TestSetTunnelCC(t *testing.T) {
+	restore := ccPollInterval
+	ccPollInterval = time.Millisecond
+	t.Cleanup(func() { ccPollInterval = restore })
 	engine := NewEngine()
 	for _, mode := range []int64{-1, 4} {
 		if err := engine.SetTunnelCC(mode); err != errInvalidTunnelCC {
@@ -235,21 +256,22 @@ func TestSetTunnelCC(t *testing.T) {
 	if err := engine.SetTunnelCC(tunnelCCNewReno); err != errEngineUsed {
 		t.Fatalf("SetTunnelCC after start: %v", err)
 	}
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCUpload != "" })
 	stats := engine.Stats()
 	if stats.TunnelCCUpload != "bbr3" || stats.TunnelCCDownload != "none" || stats.TunnelCCFallbacks != 2 || stats.TunnelCCAutoSwitches != 0 {
 		t.Fatalf("stats %+v", stats)
 	}
-	stack.granted = cuventransport.NegSetOf(cuventransport.NegTCC)
-	if got := engine.Stats().TunnelCCDownload; got != "breaker" {
-		t.Fatalf("granted download %q", got)
-	}
-	stack.granted = cuventransport.NegSetOf(cuventransport.NegBB3)
-	if got := engine.Stats().TunnelCCDownload; got != "bbr3" {
-		t.Fatalf("granted download %q", got)
-	}
-	// On TCP the carrier has no controller of its own: unknown.
-	stack.https3 = false
-	if got := engine.Stats(); got.TunnelCCUpload != "" || got.TunnelCCDownload != "" || got.TunnelCCFallbacks != -1 {
+	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegTCC) })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "breaker" })
+	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegBB3) })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "bbr3" })
+	// A new carrier connection starts its count at 0: the session's total keeps the earlier fallbacks.
+	stack.set(func(c *ccTunnel) { c.status.CCFallbacks = 1 })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCFallbacks == 3 })
+	// On TCP the carrier has no controller of its own: unknown, with the session's fallbacks kept.
+	stack.set(func(c *ccTunnel) { c.https3 = false })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCUpload == "" })
+	if got := engine.Stats(); got.TunnelCCDownload != "" || got.TunnelCCFallbacks != 3 {
 		t.Fatalf("on another carrier: %+v", got)
 	}
 }
@@ -521,7 +543,10 @@ func TestSyncUplink(t *testing.T) {
 	}{
 		{"already asked", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3}, tunnelCCBBR3, false},
 		{"a change", wg.UplinkCCStatus{Requested: wg.TunnelCCNewReno}, tunnelCCBBR3, true},
-		{"refused within 10 s", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: errors.New("too soon")}, tunnelCCBBR3, true},
+		{"refused within 10 s", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: quic.ErrCongestionControlTooSoon}, tunnelCCBBR3, true},
+		{"handshake not confirmed", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: quic.ErrHandshakeNotConfirmed}, tunnelCCBBR3, true},
+		{"failed to start", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: quic.ErrCongestionControlStart}, tunnelCCBBR3, false},
+		{"connection closed", wg.UplinkCCStatus{Requested: wg.TunnelCCBBR3, Err: errors.New("closed")}, tunnelCCBBR3, false},
 		{"断路器 not granted", wg.UplinkCCStatus{Requested: wg.TunnelCCBreaker, Err: wg.ErrBreakerNotGranted}, tunnelCCBreaker, false},
 		{"back from 断路器", wg.UplinkCCStatus{Requested: wg.TunnelCCBreaker, Err: wg.ErrBreakerNotGranted}, tunnelCCNewReno, true},
 	} {

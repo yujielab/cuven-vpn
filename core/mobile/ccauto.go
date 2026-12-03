@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
@@ -290,7 +292,9 @@ func syncUplink(tunnel any, want int64) {
 	if !ok {
 		return // not on HTTPS/3 now: the chooser decides at the next QUIC connection
 	}
-	retry := st.Err != nil && !errors.Is(st.Err, wg.ErrBreakerNotGranted) && !errors.Is(st.Err, wg.ErrUplinkCCUnsupported)
+	// Only the fork's passing refusals are asked again; a controller that failed to start, 断路器 without the relay's
+	// grant or a closed connection are not (the next connection asks afresh).
+	retry := errors.Is(st.Err, quic.ErrCongestionControlTooSoon) || errors.Is(st.Err, quic.ErrHandshakeNotConfirmed)
 	if int64(st.Requested) != want || retry {
 		_ = c.SetUplinkCC(wg.TunnelCC(want))
 	}
@@ -345,3 +349,45 @@ var (
 	_ uplinkController = (*wg.Tunnel)(nil)
 	_ ccReporter       = (*wg.Tunnel)(nil)
 )
+
+// ccSnapshot is the tunnel's controllers as Stats shows them, read off the Stats path: wg's UplinkCC takes the
+// carrier's controller lock, which a controller change holds while it waits for the QUIC connection.
+type ccSnapshot struct {
+	upload, download string
+	// fallbacks counts controllers replaced by NewReno this session, over every carrier connection.
+	fallbacks int64
+}
+
+// watchCC keeps live.cc current while the session runs (HTTPS/3 sessions whose tunnel reports its controllers).
+func watchCC(live *session, reporter ccReporter) {
+	ticker := time.NewTicker(ccPollInterval)
+	defer ticker.Stop()
+	var base, last uint64
+	for {
+		snap := ccSnapshot{fallbacks: clamp(base + last)}
+		if st, ok := reporter.UplinkCC(); ok {
+			// A connection's count starts at 0: a smaller count is a new carrier connection.
+			if st.CCFallbacks < last {
+				base += last
+			}
+			last = st.CCFallbacks
+			snap.upload, snap.fallbacks = ccName(int64(st.InEffect)), clamp(base+last)
+			switch granted := reporter.RelayGranted(); {
+			case granted.Has(cuventransport.NegBB3):
+				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegTCC):
+				snap.download = "breaker"
+			default:
+				snap.download = "none"
+			}
+		}
+		live.cc.Store(&snap)
+		select {
+		case <-live.ctx.Done():
+			return
+		case <-live.closed:
+			return
+		case <-ticker.C:
+		}
+	}
+}
