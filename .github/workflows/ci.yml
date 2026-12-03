@@ -84,6 +84,10 @@ jobs:
         run: |
           go vet -tags trackercore ./modules
           go test -count=1 -tags trackercore -run Tracker ./modules
+      - name: Tracker Lab (build tag trackerlab, never linked into the app or the relay)
+        run: |
+          go vet -tags trackerlab ./internal/trackerlab/... ./cmd/cuven-tracker-lab
+          go test -count=1 -tags trackerlab ./internal/trackerlab/... ./cmd/cuven-tracker-lab
       - name: Adversary Lab (build tag advlab, never linked into the app or the relay)
         run: |
           go vet -tags advlab ./...
