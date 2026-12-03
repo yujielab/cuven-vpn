@@ -87,8 +87,8 @@ var experiments = []experiment{
 	{
 		ID:          experimentShaping,
 		Title:       "报文大小整形",
-		Detail:      "神经网络决定填充大小；模型无法加载时连接失败",
-		Info:        "由小型神经网络选择每个报文填充后的大小，不改变时序和总流量，效果未经验证。模型无法加载时连接失败。",
+		Detail:      "在默认填充之上由神经网络加大；模型无法加载时连接失败",
+		Info:        "先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否加大，报文不会小于默认填充。不改变时序和包数，效果未经验证。模型无法加载时连接失败。",
 		Memory:      "不保留任何数据：只读取内置或已启用的整形模型。",
 		Section:     experimentSectionConnection,
 		Requires:    []string{experimentNeedsCuven, experimentNeedsSmart},
@@ -105,9 +105,9 @@ func registerExperiment(e experiment) {
 	sort.SliceStable(experiments, func(i, j int) bool { return experiments[i].order < experiments[j].order })
 }
 
-// experimentsReachExtension is set once the tunnel extension hands its start to ExperimentalSet (D13-EXT, app
-// track). Until then a wired switch would act only in the app process, so no switch feature is listed.
-var experimentsReachExtension = false
+// experimentsReachExtension says the tunnel extension hands every start to ExperimentalSet (D13-EXT,
+// PacketTunnelProvider.begin), so a wired switch acts in the extension too; without it no switch feature is listed.
+var experimentsReachExtension = true
 
 // listed reports whether the page shows e: a profile feature, or one whose switch is wired in the core and reached
 // by the extension.

@@ -419,3 +419,6 @@ func (c *Client) Close() {
 
 // Warm reports whether a usable connection is open, so an exchange now needs no handshake (RS1's warm figures).
 func (c *Client) Warm() bool { return c.ready() != nil }
+
+// SharedBudget returns the budget the client's sessions share, or nil for each session's own.
+func (c *Client) SharedBudget() *Budget { return c.budget }

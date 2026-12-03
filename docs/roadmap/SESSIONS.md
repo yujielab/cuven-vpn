@@ -117,12 +117,12 @@ The **lead** session integrates everything into the development branch and ships
 A file not listed belongs to the first track that needs it. Say so in your READY message, and the lead confirms.
 
 **Confirmed claims (lead):**
-- wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`.
+- wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`, `wg/tunnel_cc.go` (D17-E4), `wg/relay_cost_test.go` (A6a), `wg/cc_lab_test.go` (E6).
 - edge: `wg/ackthin_perf_test.go`.
 - hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`,
   `cuventransport/wirepolicy{,_test}.go`, `wg/wireshape.go`.
 - shield: `mobile/shield_test.go`, `modules/kind_tracker_test.go`.
-- dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`.
+- dns: `core/tunnel/tunneltest/**`, `core/doh/dohtest/**`, `core/tunnel/{relay,tunnel}.go` (D17-A2b), `core/mobile/dialfirst{,_test}.go`.
 - decide: `wg/throttle_calib_test.go`, `wg/throttle_shadow{,_test}.go`, `wg/caches_prior_test.go`, `mobile/prior{,_test}.go`,
   `cmd/cuven-throttle-train/**`, and the sim seams `netpath/quic_sim.go`, `cuventransport/https_relay_sim.go`, `wg/tunnel_sim.go`.
 - agile: `core/netpath/socket.go`, `core/netpath/{release,hop,hop_test}.go`, `core/cover/search/**`,
@@ -149,6 +149,16 @@ A file not listed belongs to the first track that needs it. Say so in your READY
 | wire | session_01GV2vmJo172WAB8YKMvbk1R |
 | agile | session_01GV2vmJp8adbTwNv3cvmwaE |
 | app | session_01GV2vmKVDZkfr1zcjzcfuBw |
+
+Reviewers (owner-approved 2026-12-03, review only; protocol in `REVIEWERS.md`; they report to the lead, never to tracks):
+
+| Reviewer | Session |
+|---|---|
+| R1 | session_01GV2vmL1JZk2c29rNDWM2bf |
+| R2 | session_01GV2vmLgsZyssSf2UsvsLTq |
+| R3 | session_01GV2vmLvMvqhR5sAMr3ixzG |
+| R4 | session_01GV2vmJeAo4HvLpa3DQn2Wc |
+| R5 | session_01GV2vmJWYubE3NHFj4Ye2TL |
 
 Tracks talk to each other only through the lead.
 

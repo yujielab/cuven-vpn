@@ -939,7 +939,7 @@ test_quic_bbr() {
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
     expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr$' "$unit"
     expect_grep '^quic_bbr=1$' "$settings"
-    expect_grep 'QUIC congestion control: BBR \(experimental' "$env/err"
+    expect_grep 'QUIC congestion control: bbr1 \(experimental' "$env/err"
     expect_status 0 install_cuven
     expect_grep ' -bbr$' "$unit"
     expect_status 0 ctl list
@@ -948,6 +948,227 @@ test_quic_bbr() {
     expect_no_grep ' -bbr' "$unit"
     expect_grep '^quic_bbr=0$' "$settings"
     expect_no_grep 'QUIC congestion control' "$env/err"
+}
+
+# --quic-cc and --tunnel-cc-allow (D17-E4) pass through to a relay that has the flags; this relay build has
+# neither, so bbr1 falls back to -bbr, bbr3 and the allow list only warn, and the settings keep the choice.
+test_quic_cc() {
+    new_env quic-cc
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --quic-cc bbr1 --tunnel-cc-allow bbr3,breaker
+    expect_grep ' -bbr$' "$unit"
+    expect_grep '^quic_cc=bbr1$' "$settings"
+    expect_grep '^quic_bbr=1$' "$settings"
+    expect_grep '^tunnel_cc_allow=breaker,bbr3$' "$settings"
+    expect_grep 'no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update' "$env/err"
+    expect_no_grep 'tunnel-cc-allow breaker' "$unit"
+    expect_status 0 install_cuven --quic-cc bbr3
+    expect_no_grep ' -bbr' "$unit"
+    expect_grep '^quic_cc=bbr3$' "$settings"
+    expect_grep '^quic_bbr=0$' "$settings"
+    expect_grep 'no -quic-cc; --quic-cc bbr3 takes effect after an update' "$env/err"
+    expect_grep '^tunnel_cc_allow=breaker,bbr3$' "$settings"
+    # Settings from before quic_cc keep their quic_bbr choice.
+    sed -i -e '/^quic_cc=/d' -e 's/^quic_bbr=0$/quic_bbr=1/' "$settings"
+    expect_status 0 install_cuven
+    expect_grep ' -bbr$' "$unit"
+    expect_grep '^quic_cc=bbr1$' "$settings"
+    expect_status 0 ctl list
+    expect_no_grep 'unknown setting' "$env/err"
+    expect_status 0 install_cuven --quic-cc newreno
+    expect_no_grep ' -bbr' "$unit"
+    expect_no_grep 'QUIC congestion control' "$env/err"
+    expect_status 2 install_cuven --quic-cc cubic
+    expect_status 2 install_cuven --quic-cc bbr1 --quic-bbr
+    expect_status 2 install_cuven --tunnel-cc-allow all
+    printf 'quic_cc=cubic\n' >>"$settings"
+    expect_status 1 ctl list
+}
+
+# cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
+# from /proc and the relay's cgroup, and writes nothing.
+test_perf() {
+    new_env perf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    ln -s "$here/stub.sh" "$env/bin/sleep"
+    local cg=sys/fs/cgroup/system.slice/cuven-relay.service after=$STUB_STATE/perf-after
+    mkdir -p "$root/proc/net" "$root/$cg" "$after/proc/net" "$after/$cg"
+    printf 'cpu  10 0 10 1000 0 0 1000 0 0 0\n' >"$root/proc/stat"
+    printf 'cpu  10 0 10 1000 0 0 1500 0 0 0\n' >"$after/proc/stat"
+    printf 'Inter-|\n face |\n  eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' >"$root/proc/net/dev"
+    printf 'Inter-|\n face |\n  eth0: 125000000 0 0 0 0 0 0 0 62500000 0 0 0 0 0 0 0\n' >"$after/proc/net/dev"
+    printf 'usage_usec 1000000\nuser_usec 1\n' >"$root/$cg/cpu.stat"
+    printf 'usage_usec 2000000\nuser_usec 1\n' >"$after/$cg/cpu.stat"
+    local before
+    before=$(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l)
+    expect_status 0 ctl perf 10
+    expect_lines "$env/out" 'seconds 10' 'eth0_rx_mbit 100.0' 'eth0_tx_mbit 50.0' 'relay_cpu_pct 10.0' \
+        'relay_cpu_pct_per_100mbit 10.00' 'helper_cpu_pct 0.0' 'softirq_cpu_pct 50.0'
+    [[ $(find "$root/etc" "$root/var" -type f -newer "$root/proc/stat" 2>/dev/null | wc -l) == "$before" ]] ||
+        fail "cuvenctl perf wrote a file"
+    expect_status 2 ctl perf 4
+    expect_status 2 ctl perf 301
+    expect_status 2 ctl perf 10 20
+}
+
+# --decoy-dir copies a static site the relay serves to non-clients, --decoy-url
+# proxies to an origin instead, --no-decoy removes both (R-06).
+test_decoy() {
+    new_env decoy
+    local site=$env/site unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    mkdir -p "$site/assets"
+    printf '<html>hello</html>\n' >"$site/index.html"
+    printf 'x\n' >"$site/assets/app.js"
+    ln -s /etc/shadow "$site/leak"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --decoy-dir "$site"
+    expect_grep ' -decoy-dir /etc/cuven/decoy( |$)' "$unit"
+    expect_grep '^decoy_dir=1$' "$settings"
+    [[ -f $root/etc/cuven/decoy/index.html && -f $root/etc/cuven/decoy/assets/app.js ]] || fail "decoy not copied"
+    [[ ! -e $root/etc/cuven/decoy/leak && ! -L $root/etc/cuven/decoy/leak ]] || fail "decoy kept a symbolic link"
+    expect_mode "$root/etc/cuven/decoy/index.html" 644
+    expect_status 0 install_cuven
+    expect_grep ' -decoy-dir /etc/cuven/decoy( |$)' "$unit"
+    expect_status 0 install_cuven --decoy-url http://127.0.0.1:8080
+    expect_grep ' -decoy-url http://127.0.0.1:8080( |$)' "$unit"
+    expect_no_grep 'decoy-dir' "$unit"
+    [[ ! -e $root/etc/cuven/decoy ]] || fail "decoy copy kept after --decoy-url"
+    expect_grep '^decoy_url=http://127.0.0.1:8080$' "$settings"
+    expect_status 0 ctl list
+    expect_no_grep 'unknown setting' "$env/err"
+    expect_status 0 install_cuven --no-decoy
+    expect_no_grep 'decoy-' "$unit"
+    expect_grep '^decoy_dir=0$' "$settings"
+    expect_grep '^decoy_url=$' "$settings"
+    local args
+    for args in "--decoy-dir $site --decoy-url http://a.example" "--decoy-url ftp://a.example" \
+        "--decoy-url http://a.example/x;rm" "--decoy-dir $env/missing" "--no-decoy --decoy-url http://a.example"; do
+        # shellcheck disable=SC2086 # The arguments are split on purpose.
+        expect_status 2 install_cuven $args
+    done
+}
+
+# --hop-prefix and --hop-ports set up endpoint hopping through cuvenctl
+# firewall-up (R-07, experimental): only new packets from outside to local
+# addresses are redirected or dropped; --no-hop removes it, and so does
+# uninstall. A relay build without the hop flags gets none; one with them
+# gets both. A prefix holding one of the server's own addresses is refused.
+test_hop() {
+    new_env hop
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --hop-prefix 2001:DB8:1:2::/64 --hop-ports 20000-20099
+    expect_grep '^hop_prefix=2001:db8:1:2::/64$' "$settings"
+    expect_grep '^hop_ports=20000-20099$' "$settings"
+    expect_grep 'does not offer endpoint hopping yet' "$env/err"
+    expect_grep 'open UDP 20000-20099 in your provider' "$env/err"
+    expect_no_grep 'hop-ports' "$unit"
+    : >"$STUB_LOG"
+    STUB_IPV6_GLOBAL="2001:db8:1:2::77 2001:db8:9::1" expect_status 0 ctl firewall-up
+    expect_grep '^ip -6 route replace local 2001:db8:1:2::/64 dev lo$' "$STUB_LOG"
+    expect_grep '^iptables -w -t nat -A CUVEN-HOP -p udp --dport 20000:20099 -m addrtype --dst-type LOCAL ! -i wg-cuven -j REDIRECT --to-ports 443$' "$STUB_LOG"
+    expect_grep '^iptables -w -t mangle -A CUVEN-HOP-NEW -p udp --dport 20000:20099 -m conntrack --ctstate NEW -m addrtype --dst-type LOCAL ! -i wg-cuven -m u32 ' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW ! -d 2001:db8:1:2::/64 -j RETURN$' "$STUB_LOG"
+    # The host's own address inside the prefix is exempt; one outside it needs no rule.
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -d 2001:db8:1:2::77 -j RETURN$' "$STUB_LOG"
+    expect_no_grep 'CUVEN-HOP-NEW -d 2001:db8:9::1' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -p tcp -m conntrack --ctstate NEW,INVALID -m addrtype --dst-type LOCAL ! -i wg-cuven -j DROP$' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t mangle -A CUVEN-HOP-NEW -p icmpv6 --icmpv6-type echo-request -m conntrack --ctstate NEW,INVALID ' "$STUB_LOG"
+    expect_no_grep ' -t raw -A ' "$STUB_LOG"
+    # The tunnel's own rules come first.
+    local tunnel hop
+    tunnel=$(grep -n 'CUVEN-INPUT -p udp --dport 51820' "$STUB_LOG" | head -n 1 | cut -d: -f1)
+    hop=$(grep -n 'CUVEN-HOP -p udp' "$STUB_LOG" | head -n 1 | cut -d: -f1)
+    ((tunnel < hop)) || fail "hop rules before the tunnel's own"
+    # The settings keep the hop across an upgrade; --no-hop removes it and its route.
+    expect_status 0 install_cuven
+    expect_grep '^hop_ports=20000-20099$' "$settings"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-hop
+    expect_grep '^hop_prefix=$' "$settings"
+    expect_grep '^ip -6 route del local 2001:db8:1:2::/64 dev lo$' "$STUB_LOG"
+    expect_no_grep 'CUVEN-HOP -p udp' "$STUB_LOG"
+    # A relay build with the hop flags gets them (help text captured, no SIGPIPE under pipefail).
+    local wrapper=$env/relay-with-hop
+    cat >"$wrapper" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 || true
+    printf '  -hop-prefix string\n    \tthe hop prefix\n  -hop-ports string\n    \tthe hop ports\n'
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 0755 "$wrapper"
+    expect_status 0 install_cuven --binary "$wrapper" --hop-ports 20000-20099
+    expect_grep ' -hop-ports 20000-20099' "$root/etc/systemd/system/cuven-relay.service"
+    # A prefix that holds this server's own address is refused.
+    STUB_IPV6_GLOBAL="2001:db8:5:6::10" expect_status 1 install_cuven --hop-prefix 2001:db8:5:6::/64
+    expect_grep 'holds this server' "$env/err"
+    local args
+    for args in "--hop-ports 50000-51820" "--hop-ports 52000-51000" "--hop-ports 100-200" "--hop-ports 20000-30000" \
+        "--hop-prefix 2001:db8::/48" "--hop-prefix 2001:db8:1:2::1/64" "--no-hop --hop-ports 20000-20010"; do
+        # shellcheck disable=SC2086 # The arguments are split on purpose.
+        expect_status 2 install_cuven $args
+    done
+    expect_status 1 install_cuven --port 20005 --hop-ports 20000-20010
+}
+
+# --r2-host records the R2 bucket's hostname for endpoint bulletins; the app
+# source stays GitHub (owner decision 5).
+test_r2() {
+    new_env r2
+    local settings=$root/etc/cuven/cuven.conf
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --r2-host Bulletins.Example.com
+    expect_grep '^r2_host=bulletins.example.com$' "$settings"
+    expect_grep 'keeps loading modules from GitHub' "$env/err"
+    expect_status 0 install_cuven --no-r2
+    expect_grep '^r2_host=$' "$settings"
+    expect_status 2 install_cuven --r2-host 'bad host'
+}
+
+# --pq-psk is refused until D-25's gates pass. An installation that had it on
+# turns it off and restores the configured pre-shared keys, so no device stays
+# locked out on a rotated key. The helper unit keeps its tmpfs directory.
+test_pq_psk() {
+    new_env pq-psk
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 1 install_cuven --host 203.0.113.10 --single-device --pq-psk
+    expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^RuntimeDirectory=cuven-pq$' "$root/etc/systemd/system/cuven-enroll@.service"
+    # D17-A1h: neither the relay nor the root helper may leave a core dump.
+    expect_grep '^LimitCORE=0$' "$root/etc/systemd/system/cuven-enroll@.service"
+    expect_grep '^LimitCORE=0$' "$unit"
+    # An earlier version left pq_psk=1: the next run turns it off and restores the keys.
+    sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
+    local peers_before
+    peers_before=$(<"$STUB_STATE/peers")
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven
+    expect_grep '^pq_psk=0$' "$settings"
+    expect_no_grep 'pq-psk-rotation' "$unit"
+    expect_grep '^wg syncconf wg-cuven /proc/self/fd/3$' "$STUB_LOG"
+    expect_grep '^wg-quick strip wg-cuven$' "$STUB_LOG"
+    [[ $(<"$STUB_STATE/peers") == "$peers_before" ]] || fail "restoring the keys changed the peers"
+    # A failed strip never reaches syncconf (an empty configuration would drop every peer): wg-quick restarts.
+    sed -i 's/^pq_psk=0$/pq_psk=1/' "$settings"
+    touch "$STUB_STATE/strip-fails"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven
+    rm -f "$STUB_STATE/strip-fails"
+    expect_no_grep '^wg syncconf' "$STUB_LOG"
+    expect_grep '^systemctl restart wg-quick@wg-cuven.service$' "$STUB_LOG"
+    [[ $(<"$STUB_STATE/peers") == "$peers_before" ]] || fail "the restart changed the peers"
+    # Without a rotation to undo, nothing is synced.
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-pq-psk
+    expect_no_grep '^wg syncconf' "$STUB_LOG"
+    expect_status 2 install_cuven --pq-psk --no-pq-psk
+    # The persona escape hatch is recorded; a relay without the flag only warns.
+    expect_status 0 install_cuven --no-server-persona
+    expect_grep '^no_server_persona=1$' "$settings"
+    expect_status 0 install_cuven --server-persona
+    expect_grep '^no_server_persona=0$' "$settings"
+    expect_no_grep 'server-persona' "$unit"
 }
 
 # ---- multi-device codes ------------------------------------------------------
@@ -1423,7 +1644,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

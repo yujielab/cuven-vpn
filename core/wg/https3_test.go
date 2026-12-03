@@ -118,7 +118,7 @@ func TestHTTPS3RequestHeaders(t *testing.T) {
 	// and the requested cover level.
 	value := request.header.Get(cuventransport.ClientHeader)
 	features, ok := cuventransport.ParseClientFeatures(value)
-	if !ok || len(value) != 40 || features.SessionID == ([cuventransport.SessionIDSize]byte{}) || features.CoverLevel != 0 {
+	if !ok || len(value) != 95 || features.SessionID == ([cuventransport.SessionIDSize]byte{}) || features.CoverLevel != 0 {
 		t.Fatalf("Cuven-Client %q parsed as %+v, %v", value, features, ok)
 	}
 	if !errors.Is(err, ErrRelayRejected) {

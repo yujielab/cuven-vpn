@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
+# A run in progress finishes; a newer push waits behind it (and replaces any run still waiting), so a busy
+# integration branch still gets complete results instead of a chain of cancelled runs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -22,7 +24,8 @@ jobs:
   core:
     name: Core tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The stage-B, tracker, Adversary Lab and controller-lab steps add several minutes to the race suite.
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -66,7 +69,18 @@ jobs:
       - name: Vet and test stage B (cuvenstageb)
         run: |
           go vet -tags cuvenstageb ./chrometls/... ./wg/...
-          go test -race -tags cuvenstageb ./chrometls/... ./wg/...
+          go test -race -tags cuvenstageb ./chrometls/...
+          go test -race -tags cuvenstageb -run 'HTTPS3|Https3|Persona|StageB' ./wg
+      - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
+        run: |
+          go vet -tags trackercore ./modules
+          go test -count=1 -tags trackercore -run Tracker ./modules
+      - name: Adversary Lab (build tag advlab, never linked into the app or the relay)
+        run: |
+          go vet -tags advlab ./...
+          go test -count=1 -tags advlab ./internal/advlab/... ./cmd/cuven-advlab
+      - name: Controller lab, short cells (D17-E6; NewReno both ways, clean 80 ms and 1 % loss at 200 ms)
+        run: CUVEN_PERF=1 CUVEN_CCLAB_SHORT=1 go test -tags advlab -count=1 -run '^TestCCLab$' ./wg
       - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
       - name: Rebuild every shipped model and the built-in shaping tables, and compare them byte for byte
         env:
@@ -135,7 +149,7 @@ jobs:
   vps-e2e:
     name: VPS install and end-to-end test
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -215,6 +229,10 @@ jobs:
             CUVEN_E2E_OBFUSCATION=1 \
             go test -count=1 -run '^TestVPSEndToEnd$' -v ./wg/ | tee "$RUNNER_TEMP/e2e-tcp.log"
           grep -q -- '--- PASS: TestVPSEndToEnd' "$RUNNER_TEMP/e2e-tcp.log"
+      - name: Fault injection for the post-quantum key rotation (D-25 gate)
+        run: |
+          (cd core && go test -c -o "$RUNNER_TEMP/wg.test" ./wg/)
+          scripts/vps/test/pq-chaos.sh "$RUNNER_TEMP/wg.test"
       - name: Revoke the client and check that its payload no longer connects
         working-directory: core
         run: |

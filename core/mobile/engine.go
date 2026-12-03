@@ -129,6 +129,8 @@ type Engine struct {
 	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
 	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
 	resolverAddrs resolverAddresses
+	// dialFirst is SetDialFirst (mobile/dialfirst.go, D17-A2b): it applies from the next Hysteria 2 session.
+	dialFirst atomic.Bool
 	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
 	// started on, its caches and its start.
 	prior startPrior
@@ -354,6 +356,11 @@ func preferredCarriers(preference int64, https3 bool) []wg.Carrier {
 	}
 }
 
+// hy2TunnelOptions are the next Hysteria 2 session's packet pipeline options; DialFirst is SetDialFirst's (D17-A2b).
+func (e *Engine) hy2TunnelOptions(mtu int64, blockLAN bool) tunnel.Options {
+	return tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN, DialFirst: e.dialFirst.Load()}
+}
+
 // Start establishes the Hysteria 2 transport and initializes the IP stack.
 // Stop may be called concurrently to cancel startup. The address includes the
 // server port. certificatePin is empty or the SHA-256 fingerprint of the
@@ -375,6 +382,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 	}
 	policy := packetPolicy{blockPlainDNS: highSecurity}
 	level := e.obfuscationLevel()
+	options := e.hy2TunnelOptions(mtu, blockLAN)
 	caches := cachesFor("cuven/hy2", []byte(address), []byte(serverName), pin, secretDigest(auth))
 	return e.startCarrier(carrierHY2, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		session, err := dialHY2Session(ctx, hy2.Config{
@@ -408,7 +416,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 				return udp, nil
 			},
 			Done: session.Done(),
-		}, tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN})
+		}, options)
 		if err != nil {
 			_ = session.Close()
 			return nil, nil, err

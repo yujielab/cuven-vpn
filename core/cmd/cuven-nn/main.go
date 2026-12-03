@@ -8,8 +8,9 @@
 //	cuven-nn bench  -site S FILE   time inference
 //	cuven-nn verify --rebuild -all rebuild every shipped model from its seed and
 //	                               data and compare it byte for byte with the
-//	                               committed file (run on linux/amd64 and
-//	                               darwin/arm64 in CI)
+//	                               committed file (CI runs it on linux/amd64
+//	                               and darwin/arm64; no model ships yet, so it
+//	                               checks nothing until one does)
 //
 // The site names are those of tinynn.Site.String (test, shaper-select,
 // throttle, release, trackerflow, names, tracker-names, selfcheck).

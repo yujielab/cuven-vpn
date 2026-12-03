@@ -552,6 +552,7 @@ func BenchmarkLoadTrackerflow(b *testing.B) {
 func TestLoadChecksSiteFirst(t *testing.T) {
 	m := handModel(t)
 	data, _ := m.Encode()
+	data[len(data)-1] ^= 1 // a bad digest: only a site check before decoding names the site
 	if _, err := Load(data, SiteThrottle); err == nil || !strings.Contains(err.Error(), "for site") {
 		t.Fatalf("site byte not checked first: %v", err)
 	}

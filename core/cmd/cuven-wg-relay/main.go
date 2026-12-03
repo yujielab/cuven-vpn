@@ -95,7 +95,6 @@ type adminOptions struct {
 }
 
 type relayOptions struct {
-	shape         shapeOptions // DESIGN12-U6 (flags_shape.go)
 	mode          string
 	listen        string
 	upstream      string
@@ -147,6 +146,8 @@ type relayOptions struct {
 	admin        adminOptions
 	// adminArgs are the operation, its flags and its operand.
 	adminArgs []string
+	// extensions are the flags of the WP-NEG registry (flags.go).
+	extensions relayExtensionSet
 }
 
 // stringList collects the values of a repeatable flag.
@@ -184,9 +185,7 @@ func main() {
 	default:
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err = opts.shape.install(); err == nil {
-			err = run(ctx, opts)
-		}
+		err = run(ctx, opts)
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -197,7 +196,6 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	var opts relayOptions
 	flags := flag.NewFlagSet("cuven-wg-relay", flag.ContinueOnError)
 	flags.SetOutput(output)
-	opts.shape.register(flags)
 	flags.StringVar(&opts.listen, "listen", ":51821", "UDP listen address; with -tcp-decoy also the TCP address")
 	flags.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
 	flags.IntVar(&opts.maxPeers, "max-peers", 0, "maximum concurrent upstream sessions, 1 to 1024; 0 selects 512 with -https3 and 64 without")
@@ -253,6 +251,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.StringVar(&opts.admin.root, "root", "", "with -enroll-admin, a directory that prefixes every path (tests only)")
 	flags.IntVar(&opts.admin.lockFD, "lock-fd", -1, "with -enroll-admin, a descriptor of /etc/cuven/lock that the caller holds locked")
 
+	opts.extensions = registerExtensionFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return opts, err
 	}
@@ -459,6 +458,10 @@ func run(ctx context.Context, opts relayOptions) error {
 		Upstream: upstream, MaxPeers: maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
 		IdleTimeout: opts.idle, Version: cuventransport.Version(version),
 	}
+	if config.Negotiation, err = opts.extensions.apply(opts.https3); err != nil {
+		conn.Close()
+		return err
+	}
 	if !opts.https3 {
 		if version != int(cuventransport.Version3) {
 			log.Printf("warning: envelope version %d has no timestamp, a weaker replay defence and, for version 1, "+
@@ -499,6 +502,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		reloader.router = router
 		https3.Routes = router
 	}
+	https3.Routes = config.Negotiation.WrapRoutes(ring, https3.Routes)
 	udpPort := conn.LocalAddr().(*net.UDPAddr).Port
 	var tcp net.Listener
 	if opts.tcpDecoy {

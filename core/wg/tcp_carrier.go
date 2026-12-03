@@ -257,7 +257,7 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 		response.Body.Close()
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
-	features := cuventransport.ParseRelayFeatures(response.Header.Get(cuventransport.RelayHeader))
+	features := cuventransport.ParseRelayHeaders(response.Header, c.opts.client)
 	c.features.Store(&features)
 	go c.readLoop(response.Body)
 	go c.writeLoop(bodyWriter)

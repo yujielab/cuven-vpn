@@ -466,6 +466,7 @@ type tcpAdmission struct {
 	preAuth   map[netip.Addr]int // Connections without an authorized stream, per wide prefix.
 	holds     holdCounts         // HoldConnection.
 	slots     map[*tcpSlot]struct{}
+	exempt    func(bucket netip.Addr) bool // Chain mode's upstream relays skip the per-address limits (WP-CHAIN).
 }
 
 func newTCPAdmission(total, perIP int) *tcpAdmission {
@@ -520,10 +521,11 @@ func (a *tcpAdmission) admit(conn net.Conn, now time.Time) *tcpSlot {
 // in the total, and one from the same network also frees room in the total.
 func (a *tcpAdmission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr) bool {
 	var inTheWay func(*tcpSlot) bool
+	exempt := a.exempt != nil && a.exempt(bucket)
 	switch {
-	case a.perBucket[bucket] >= a.perIP:
+	case a.perBucket[bucket] >= a.perIP && !exempt:
 		inTheWay = func(s *tcpSlot) bool { return s.bucket == bucket }
-	case a.preAuth[prefix] >= a.perPrefix:
+	case a.preAuth[prefix] >= a.perPrefix && !exempt:
 		inTheWay = func(s *tcpSlot) bool { return s.prefix == prefix }
 	case a.count >= a.total:
 		inTheWay = func(*tcpSlot) bool { return true }

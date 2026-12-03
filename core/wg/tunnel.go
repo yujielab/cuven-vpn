@@ -92,6 +92,41 @@ type Config struct {
 	// nil selects the parameters UseThrottle set, or DefaultThrottleParams.
 	// Open rejects parameters the controller cannot work with.
 	Throttle *ThrottleParams
+	// Negotiate holds the WP-NEG positions the client asks HTTPS relays for
+	// (ClientFeatures.Bits). A relay grants at most these; the carriers'
+	// relay features report what it granted. Zero asks for nothing, which
+	// behaves exactly as before WP-NEG.
+	Negotiate cuventransport.NegSet
+	// MachineDigest is the cm item: the digest of the client's cover
+	// machine definitions, zero for the built-in machines.
+	MachineDigest [cuventransport.MachineDigestSize]byte
+	// DownstreamShaping asks HTTPS relays for DESIGN12-U6 (NEG bit shp,
+	// the 实验性功能 row 「下行整形」): a relay started with
+	// -shape then sizes its downstream envelopes with the provable channel.
+	// Tunnel.RelayGranted reports whether it did (已授予/未授予).
+	DownstreamShaping bool
+	// RawUDPPostQuantum turns on DESIGN15 I12a for the raw UDP carrier
+	// (后量子前向安全, 实验性): before any WireGuard packet the client and
+	// the relay agree a session key with X25519 and ML-KEM-768, and the
+	// carrier fails closed (ErrPostQuantumUnavailable) when the relay
+	// completes no exchange. It does nothing on HTTPS carriers, whose
+	// envelope key already comes from the hybrid TLS exporter.
+	RawUDPPostQuantum bool
+	// TunnelCC is the tunnel congestion controller (DESIGN17 E7, 实验性):
+	// HTTPS/3 asks the relay for it as the session's downlink controller
+	// (NEG tcc or bb3), and the client's own sender uses it for upload.
+	TunnelCC TunnelCC
+	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
+	// carrier connection (decide's 自动, E5); nil means NewReno.
+	CCChooser func() TunnelCC
+	// PQPresharedKeyRotation turns on DESIGN15 I12b for HTTPS carriers
+	// (后量子前向安全, 实验性): before the first WireGuard handshake, and
+	// every two hours, the client and the relay's root helper rotate the
+	// peer's pre-shared key with ML-KEM-768 (package pqpsk). It fails
+	// closed: against a relay that does not grant pqr, or when the rotation
+	// fails, Open returns ErrPostQuantumUnavailable and nothing is sent
+	// inside the tunnel. It requires HTTPS3.
+	PQPresharedKeyRotation bool
 }
 
 // carriers validates Carriers and applies its default.
@@ -148,8 +183,8 @@ type healthConfig struct {
 	staleAfter time.Duration
 	// quicIdle and quicKeepAlive configure the HTTPS/3 carrier's QUIC
 	// connection. quic-go closes it when it received nothing for the
-	// smaller of quicIdle and the relay's value, which cuven-wg-relay sets
-	// to its -idle-timeout (60 s by default) but at least 15 s, so the
+	// smaller of quicIdle and the relay's value (30 s with the relay's
+	// server persona, X5 P4b, matching what clients announce), so the
 	// effective timeout is normally 30 s. An idle connection sends a PING
 	// quicKeepAlive after the last packet it received (at most half the
 	// effective timeout). The carrier manager replaces a carrier that
@@ -350,8 +385,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		quicKeepAlive, persistentKeepalive = 0, 0
 	}
 	features := cuventransport.ClientFeatures{
-		SessionID:  carrierSessionID(relayKey, &keys.private),
-		CoverLevel: int(cfg.Obfuscation),
+		SessionID:     carrierSessionID(relayKey, &keys.private),
+		CoverLevel:    int(cfg.Obfuscation),
+		Bits:          pqBits(cfg) &^ 1,
+		MachineDigest: cfg.MachineDigest,
+		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
 	}
 	m.dial = carrierDialers{
 		quic: func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
@@ -369,7 +407,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				sessionCache: caches.quicTLS,
 				tokenStore:   caches.tokens,
 				persona:      caches.persona,
-				client:       features,
+				client:       quicFeatures(cfg, features),
 			})
 			if err != nil {
 				return nil, err
@@ -399,7 +437,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			if err != nil {
 				return nil, err
 			}
-			return udpPending{carrier}, nil
+			return udpPending{carrier: carrier, pq: cfg.RawUDPPostQuantum}, nil
 		},
 	}
 	if dialers != nil {
@@ -431,6 +469,26 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	var rotator *pqRotator
+	if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
+		if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
+			return nil, err
+		}
+		defer rotator.clear()
+	}
+	if cfg.PQPresharedKeyRotation {
+		// Fail closed: no rotation, no WireGuard packet.
+		if rotator == nil {
+			return nil, errPQRotation
+		}
+		psk, err := rotator.rotate(starting)
+		if err != nil {
+			return nil, errors.Join(ErrPostQuantumUnavailable, err)
+		}
+		copy(keys.preshared[:], psk)
+		clear(psk)
+		keys.hasPSK = true
+	}
 	go obf.run(lifetime)
 	// Adding the peer with a persistent keepalive sends the first
 	// handshake now, over the carrier.
@@ -444,6 +502,25 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			peer.SendKeepalive()
 		}
 	}
+	if rotator != nil && !cfg.PQPresharedKeyRotation {
+		// A relay may still hold a rotated key for this device from a
+		// session with the switch on: restore the static key when the first
+		// handshake is slow to come. The goroutine has its own copy of the
+		// keys, since rotator is cleared when Open returns.
+		reverter := *rotator
+		reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+		go func() {
+			defer reverter.clear()
+			select {
+			case <-time.After(pqRevertAfter):
+			case <-starting.Done():
+				return
+			}
+			if last, err := lastHandshake(dev); err == nil && last == 0 {
+				_ = reverter.revert(starting)
+			}
+		}()
+	}
 	watch, err := waitForHandshake(starting, dev)
 	if err != nil {
 		return nil, err
@@ -455,6 +532,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		t.device.Close()
 	}
 	applied = true
+	if cfg.PQPresharedKeyRotation {
+		periodic := *rotator
+		periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+		go t.rotatePeriodically(lifetime, &periodic, keys.public)
+	}
 	go m.supervise(lifetime)
 	go t.monitor(lifetime, watch)
 	if m.allowed[CarrierUDP] {
@@ -881,6 +963,23 @@ func (t *Tunnel) RelayCoverLevel() cover.Level {
 		return cover.Off
 	}
 	return t.mgr.relayCoverLevel()
+}
+
+// RelayGranted returns the WP-NEG positions the relay granted the current
+// carrier: empty without one, on raw UDP and against a relay from before
+// WP-NEG. It is always a subset of Config.Negotiate.
+func (t *Tunnel) RelayGranted() cuventransport.NegSet {
+	if t.mgr == nil {
+		return 0
+	}
+	ac := t.mgr.current.Load()
+	if ac == nil {
+		return 0
+	}
+	if features := ac.conn.relayFeatures(); features.Present && features.X.Present {
+		return features.X.Granted
+	}
+	return 0
 }
 
 // FlowStarted reports a new inner flow to the obfuscation; innerRTT is 0
