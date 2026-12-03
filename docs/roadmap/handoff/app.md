@@ -154,7 +154,17 @@ storage approval is needed. The report says 「只计入在 HTTP/3 通道上的�
 - Remembered 放行 also survive every settings save: `writeConfiguration` writes `Trackers`.
 - The draft's switch follows D-11 (on where 防止应用绕过 VPN is in force) until the user sets the row.
 
-**Storage (needs the lead's approval):** the app keeps the remembered 放行 in UserDefaults `TrackerSettings` (app
+**Tested pure parts** (Tests/TrackerShieldTests.swift): the reader's step (`ShieldReading`: 256 packets delivered,
+garbage skipped, stop only on close or another session), what a save carries (`ConfigurationCarry`: Trackers kept),
+the connect-time push decision (`PrivacyShieldModel.refreshes`), the reply's revision and pause. **Untested glue**
+(device only): the provider's queue hops around `ShieldReading.step`, `writeConfiguration`'s merge of
+`ConfigurationCarry.values`, and the `.connected` branch calling `refresh`.
+
+**Order for later (lead, 3f8a303 review):** when the in-core resolver is attached (dns/app), call
+`resolver.attach(engine)` before `engine.setShield(shield)` on every engine: `SetShield` snapshots the resolver's
+steerer once, so attaching afterwards leaves C8 steering off without an error (shield may make the order irrelevant).
+
+**Storage (approved by the lead, 2026-12-03):** the app keeps the remembered 放行 in UserDefaults `TrackerSettings` (app
 only, `StorageManifest` row 「追踪器放行」: catalogue service ids and names, no site, address or traffic). It is written
 into the saved configuration's `Trackers` only while the tunnel is down, as 例外网络's settings are. It is removed
 with 「删除配置和密钥」.
