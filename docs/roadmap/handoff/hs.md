@@ -87,7 +87,7 @@ No new persistent storage: the persona session caches are per profile and in mem
    - takes the early form only on a connection whose 0-RTT was accepted (`Used0RTT`); a missing `Used0RTT` or a bad bearer is the decoy, like a wrong key;
    - ticket keys: random, in memory, rotated; a ticket allows early data once and only within 10 minutes of issue (checked when it is unwrapped; a refused ticket still resumes without 0-RTT);
    - the nonce must be fresh (a bounded freshness cache shared by every connection, 10 min). A seen nonce or a full cache answers **425 Too Early**, and the client redoes the request in 1-RTT on the same connection;
-   - then today's path (claim, join, 200, runSession) with the early codec, so the probe is acknowledged at 0.5-RTT. No downlink controller is granted to an early session in v1. At most 16 KiB of envelopes are read before the handshake completes. A session whose handshake never completes is torn down by the QUIC handshake timeout, releasing its lease, join and slot. carrier_sessions counts it at handshake completion.
+   - then today's path (claim, join, 200, runSession) with the early codec, so the probe is acknowledged at 0.5-RTT. The admission slot is promoted without waiting for the handshake (`promoteEarly`: the relay key and the single-use nonce stand in for the handshake's address validation); a 1-RTT request still waits as before. No downlink controller is granted to an early session in v1. At most 16 KiB of envelopes are read before the handshake completes. A session whose handshake never completes is torn down by the QUIC handshake timeout, releasing its lease, join and slot. carrier_sessions counts it at handshake completion.
 6. A rejected 0-RTT (`quic.Err0RTTRejected`) is redone on `Conn.NextConnection` with a new HTTP/3 client and today's 1-RTT authorization and codec.
 7. Fail closed: with the persona on (TLS drivers never give 0-RTT keys, patches 7/16), with stage B, with the switch off, or in 高安全 or 智能 (the row's exclusions), the dial is today's.
 
@@ -95,9 +95,9 @@ No new persistent storage: the persona session caches are per profile and in mem
 | Part | What | Owner |
 |---|---|---|
 | C1 | quic-go fork patch 21: early extended CONNECT (remembered SETTINGS; a rejected stream is redone in 1-RTT; landed c743b98) | hs |
-| C2 | client 0-RTT dial: the in-memory ticket cache per profile; uTLS persona driver early data (Chromium sends 0-RTT on QUIC resumption; if uTLS cannot, REL-1b is unavailable with the persona until it can) | hs |
+| C2 | client 0-RTT dial (`wg/https3_early.go`, landed dcb11cb): the switch is `wg.SetFastResume(on bool)` (process-wide, in memory, off). Not with the persona: the row is unavailable with 「QUIC 握手伪装」 on and the ⓘ should say so (TLS drivers never give 0-RTT keys) | hs |
 | C3 | early authorization (nonce + HMAC, no exporter) and the early codec (landed e74fbca, 37c8700) | hs (client), edge (relay check) |
 | C4 | wg option / 实验性 row 「快速恢复连接」, gated to 标准 | hs (wg), app/decide (row) |
-| R1–R3 | relay: Allow0RTT with in-memory ticket keys, the single-use ticket and nonce freshness caches, early data cap, early session with a discardable upstream socket | edge (Hooks or edge commits) |
-| M | ProVerif model extended to early data: a replayed ClientHello+early data creates no session and forwards nothing; injective agreement on forwarding after Finished | wire (Hook) |
-| G | cells: replay (0 sessions, 0 packets forwarded; same and another address; before and after a relay restart), fingerprint with early data, warm connect against TUIC with its 0-RTT on and off | hs (replay, fingerprint), wire's lab (TUIC) |
+| R1–R3 | relay (`cuventransport/early_relay.go` + call sites, `-early-data`; Hooks 2350c53, edd08b5, edge reviews) | hs for edge |
+| M | `core/pqpsk/model/rel1b-early.pv` + 4 mutants (Hook ec097a1; check-models.sh Hook 8cb4a9d), all pass with ProVerif 2.05 | hs for wire |
+| G | replay cell: `cuventransport/early_relay_test.go` TestEarlyReplayCell (0 sessions, 0 packets forwarded; same and another address; before and after a restart; shown non-vacuous by disabling both defences). Fingerprint cell with early data: open (needs a Chromium 0-RTT resumption capture; with the persona off the QUIC hello is Go's anyway). Warm connect against TUIC: wire's DESIGN18 fieldlab (W7) | hs, wire |
