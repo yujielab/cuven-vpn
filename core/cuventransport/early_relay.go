@@ -28,8 +28,9 @@ import (
 //     A seen nonce, or a full cache, answers 425 and the client redoes the request in 1-RTT;
 //   - the early form is accepted only on a connection whose 0-RTT the relay accepted; any other failure is the
 //     decoy, as for a wrong key;
-//   - at most earlyDataCap bytes of envelopes are read from an early session before its handshake completes; a
-//     handshake that never completes is ended by the QUIC handshake timeout, which ends the session.
+//   - before its handshake completes, an early session reads only its first envelope (the probe, answered by the
+//     relay itself); later ones wait for the handshake, so no 0-RTT data reaches WireGuard; a handshake that never
+//     completes is ended by the QUIC handshake timeout, which ends the session.
 //
 // The two caches are fixed rings of earlyCacheSize entries with a map: about 64 B per entry with the map's
 // overhead, so about 2 MiB each at most. Entries are inserted in time order with one lifetime, so the oldest
@@ -38,10 +39,12 @@ import (
 const (
 	// earlyWindow bounds a ticket's age for early data, and so how long a nonce must be remembered.
 	earlyWindow = 10 * time.Minute
-	// earlyDataCap bounds the envelope bytes read from an early session before its handshake completes.
-	earlyDataCap = 16 << 10
+	// earlyCacheLifetime is how long the nonce and ticket caches keep an entry: twice earlyWindow, so every ticket
+	// young enough for early data is still remembered, with a margin, whatever the timing (R4's review).
+	earlyCacheLifetime = 2 * earlyWindow
 	// earlyCacheSize bounds the nonces and the ticket IDs remembered (each): 32768 early connections per 10
-	// minutes, about 55 per second, before early data is refused.
+	// minutes, about 55 per second (entries live 20 minutes: about 27 per second sustained), before early data is
+	// refused.
 	earlyCacheSize = 1 << 15
 	// ticketKeyRotation is how often a new ticket key is made.
 	ticketKeyRotation = time.Hour
@@ -177,7 +180,7 @@ func (e *earlyData) admitNonce(nonce [EarlyNonceSize]byte) bool {
 	return e.nonces.admit(nonce, now)
 }
 
-// onceCache admits each key once within earlyWindow: a fixed ring in insertion order and a map. Not safe for
+// onceCache admits each key once within earlyCacheLifetime: a fixed ring in insertion order and a map. Not safe for
 // concurrent use (earlyData's mutex guards it).
 type onceCache[K comparable] struct {
 	ring []onceEntry[K]
@@ -199,7 +202,7 @@ func newOnceCache[K comparable](size int) *onceCache[K] {
 func (c *onceCache[K]) admit(key K, now time.Time) bool {
 	for c.n > 0 {
 		oldest := c.ring[c.head]
-		if now.Sub(oldest.at) <= earlyWindow { // monotonic: a wall-clock step never expires an entry early
+		if now.Sub(oldest.at) <= earlyCacheLifetime { // monotonic: a wall-clock step never expires an entry early
 			break
 		}
 		delete(c.seen, oldest.key)
@@ -219,24 +222,36 @@ func (c *onceCache[K]) admit(key K, now time.Time) bool {
 	return true
 }
 
-// earlyBudget bounds the envelope bytes an early session reads before its QUIC handshake completes. A nil budget
-// allows everything.
-type earlyBudget struct {
-	conn *quic.Conn
-	used atomic.Int64
+// earlyGate holds an early session's envelopes before its QUIC handshake completes: the first one (the client's
+// probe, answered by the relay itself) is read at once, and every later one waits for the handshake, so nothing that
+// arrived as replayable 0-RTT data reaches WireGuard. A nil gate holds nothing.
+type earlyGate struct {
+	conn  *quic.Conn
+	first atomic.Bool
 }
 
-// allow reports whether n more bytes may be read now.
-func (b *earlyBudget) allow(n int) bool {
-	if b == nil {
+// admit reports, possibly after waiting for the handshake, whether the envelope may be read; false: ctx ended or
+// the connection closed first.
+func (g *earlyGate) admit(ctx context.Context) bool {
+	if g == nil {
 		return true
 	}
 	select {
-	case <-b.conn.HandshakeComplete():
+	case <-g.conn.HandshakeComplete():
 		return true
 	default:
 	}
-	return b.used.Add(int64(n)) <= earlyDataCap
+	if g.first.CompareAndSwap(false, true) {
+		return true
+	}
+	select {
+	case <-g.conn.HandshakeComplete():
+		return true
+	case <-ctx.Done():
+		return false
+	case <-g.conn.Context().Done():
+		return false
+	}
 }
 
 // earlySessions and earlyTooEarly count, process-wide, the early requests that started a session and those

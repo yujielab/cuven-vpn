@@ -806,7 +806,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var err error
 	if early {
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
-		carrier.early = &earlyBudget{conn: conn}
+		carrier.early = &earlyGate{conn: conn}
 		if err == nil {
 			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec)
 		}
@@ -844,9 +844,9 @@ type h3EnvelopeConn struct {
 	// drops early (CoDel) instead, and the upstream socket is always read.
 	queue *sendq.Queue
 	slot  *https3Slot
-	// early bounds what an early session reads before its handshake
-	// completes (REL-1b, early_relay.go); nil otherwise.
-	early *earlyBudget
+	// early holds an early session's envelopes after the first until its
+	// handshake completes (REL-1b, early_relay.go); nil otherwise.
+	early *earlyGate
 	// migrationChecked is when the client's address was last checked, in
 	// Unix nanoseconds.
 	migrationChecked atomic.Int64
@@ -869,8 +869,8 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 			if err != nil {
 				return
 			}
-			if !c.early.allow(len(packet)) {
-				continue // REL-1b: over the early-data cap before the handshake completes: dropped
+			if !c.early.admit(ctx) { // REL-1b: later envelopes wait for the handshake
+				return
 			}
 			c.received()
 			select {
@@ -885,8 +885,8 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 		if err != nil {
 			break
 		}
-		if !c.early.allow(len(packet)) {
-			continue // REL-1b: over the early-data cap before the handshake completes: dropped
+		if !c.early.admit(ctx) { // REL-1b: later envelopes wait for the handshake
+			break
 		}
 		c.received()
 		if envelope, ok := ParseConnectUDPDatagram(packet); ok {

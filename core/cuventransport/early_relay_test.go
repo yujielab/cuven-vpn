@@ -89,7 +89,7 @@ func awaitClientTicket(t *testing.T, cache tls.ClientSessionCache, old *tls.Clie
 
 // earlyRequest sends an early CONNECT-UDP request with nonce and a probe capsule on h3 (both 0-RTT data while the
 // handshake is running) and returns the stream, the answer's status and the early codec.
-func earlyRequest(t *testing.T, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
+func earlyRequest(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
 	t.Helper()
 	stream, err := h3.OpenRequestStream(t.Context())
 	if err != nil {
@@ -132,6 +132,18 @@ func earlyRequest(t *testing.T, h3 *http3.ClientConn, key []byte, nonce [EarlyNo
 	response, err := stream.ReadResponse()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if response.StatusCode == http.StatusOK {
+		// As the client does (wg's sendEarly): the answer comes with the handshake's keys, and from then on the
+		// session's envelopes use the exporter-bound codec; the relay may already seal the probe's answer with it.
+		<-conn.HandshakeComplete()
+		session, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream.StreamID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := codec.Upgrade(session); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return stream, response.StatusCode, codec
 }
@@ -208,7 +220,7 @@ func TestEarlyReplayCell(t *testing.T) {
 	// The flight carries a WireGuard initiation besides the probe, as coalescing (REL-1a) would put it there.
 	initiation := make([]byte, 148)
 	initiation[0] = 1
-	stream, status, codec := earlyRequest(t, h3, key, nonce, initiation)
+	stream, status, codec := earlyRequest(t, conn, h3, key, nonce, initiation)
 	flight := recorder.flight()
 	if len(flight) == 0 {
 		t.Fatal("no first flight recorded")
@@ -310,7 +322,7 @@ func TestEarlyNonceOnce(t *testing.T) {
 		if !conn.ConnectionState().Offered0RTT {
 			t.Fatalf("connection %d: no 0-RTT keys", i)
 		}
-		_, status, _ := earlyRequest(t, h3, key, nonce)
+		_, status, _ := earlyRequest(t, conn, h3, key, nonce)
 		if status != want || !conn.ConnectionState().Used0RTT {
 			t.Fatalf("connection %d: HTTP %d (want %d), used 0-RTT %v", i, status, want, conn.ConnectionState().Used0RTT)
 		}
@@ -463,14 +475,18 @@ func TestEarlySessionUpgrades(t *testing.T) {
 	conn, h3 := dialEarly(t, localSocket(t), relayAddr, earlyClientTLS(cert, cache))
 	var nonce [EarlyNonceSize]byte
 	rand.Read(nonce[:])
-	stream, status, early := earlyRequest(t, h3, key, nonce)
+	stream, status, upgraded := earlyRequest(t, conn, h3, key, nonce)
 	if status != http.StatusOK || !conn.ConnectionState().Used0RTT {
 		t.Fatalf("early request: HTTP %d", status)
 	}
-	if kind, _ := receiveEnvelope(t, stream, early); kind != ProbeAck {
+	if kind, _ := receiveEnvelope(t, stream, upgraded); kind != ProbeAck {
 		t.Fatalf("probe answered with kind %v", kind)
 	}
 	session, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream.StreamID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	early, err := NewHTTPS3EarlyCodec(key, nonce, stream.StreamID()) // the early key alone, never upgraded
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,4 +514,125 @@ func TestEarlySessionUpgrades(t *testing.T) {
 	if kind, payload := receiveEnvelope(t, stream, session); kind != Data || !bytes.Equal(payload, wireGuardData(0x53)) {
 		t.Fatal("the relay's envelope did not open under the session key")
 	}
+}
+
+// finishHolder holds the client's Handshake and 1-RTT packets (its Finished and anything after it) until released,
+// so the relay's handshake cannot complete; Initial and 0-RTT packets pass.
+type finishHolder struct {
+	net.PacketConn
+	mu       sync.Mutex
+	released bool
+	held     [][]byte
+	to       net.Addr
+}
+
+// onlyInitialOr0RTT reports whether a datagram's coalesced packets are all Initial or 0-RTT long-header packets.
+func onlyInitialOr0RTT(b []byte) bool {
+	for len(b) > 0 {
+		if b[0]&0x80 == 0 {
+			return false // a short header (1-RTT) packet
+		}
+		longType := (b[0] & 0x30) >> 4
+		if longType != 0 && longType != 1 {
+			return false // Handshake or Retry
+		}
+		off := 5 // first byte, version
+		if len(b) < off+1 {
+			return false
+		}
+		off += 1 + int(b[off]) // DCID
+		if len(b) < off+1 {
+			return false
+		}
+		off += 1 + int(b[off]) // SCID
+		if longType == 0 {     // Initial: token
+			tokenLen, n, err := quicvarint.Parse(b[off:])
+			if err != nil {
+				return false
+			}
+			off += n + int(tokenLen)
+		}
+		length, n, err := quicvarint.Parse(b[off:])
+		if err != nil || off+n+int(length) > len(b) {
+			return false
+		}
+		b = b[off+n+int(length):]
+	}
+	return true
+}
+
+func (h *finishHolder) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if onlyInitialOr0RTT(b) {
+		return h.PacketConn.WriteTo(b, addr)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released {
+		return h.PacketConn.WriteTo(b, addr)
+	}
+	h.held, h.to = append(h.held, bytes.Clone(b)), addr
+	return len(b), nil
+}
+
+func (h *finishHolder) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.released = true
+	for _, b := range h.held {
+		_, _ = h.PacketConn.WriteTo(b, h.to)
+	}
+}
+
+// Before its handshake completes, an early session answers the probe but forwards nothing to WireGuard: the
+// initiation in the 0-RTT flight waits for the handshake (R4's review).
+func TestEarlyHoldsUntilHandshake(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	serveEarlyRelay(t, listener, cert, key, upstream)
+	cache := tls.NewLRUClientSessionCache(4)
+	{
+		f := &https3Fixture{cert: cert, addr: relayAddr}
+		socket := localSocket(t)
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(ctx, f.addr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+	}
+	holder := &finishHolder{PacketConn: localSocket(t)}
+	conn, h3 := dialEarly(t, holder, relayAddr, earlyClientTLS(cert, cache))
+	initiation := make([]byte, 148)
+	initiation[0] = 1
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stream, status, codec := earlyRequest(t, conn, h3, key, nonce, initiation)
+		if status != http.StatusOK {
+			t.Errorf("HTTP %d", status)
+			return
+		}
+		if kind, _ := receiveEnvelope(t, stream, codec); kind != ProbeAck {
+			t.Errorf("probe answered with kind %v", kind)
+		}
+	}()
+	expectSilence(t, upstream, "the relay forwarded 0-RTT data before its handshake completed")
+	time.Sleep(200 * time.Millisecond)
+	expectSilence(t, upstream, "the relay forwarded 0-RTT data before its handshake completed")
+	holder.release()
+	if got := readPacket(t, upstream); !bytes.Equal(got, initiation) {
+		t.Fatal("the held initiation was not forwarded after the handshake")
+	}
+	<-done
 }
