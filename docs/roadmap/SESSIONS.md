@@ -117,7 +117,7 @@ The **lead** session integrates everything into the development branch and ships
 A file not listed belongs to the first track that needs it. Say so in your READY message, and the lead confirms.
 
 **Confirmed claims (lead):**
-- wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`.
+- wire: `wg/carriers_udp.go`, `wg/negotiate_test.go`, `wg/pq_raw_test.go`, `wg/tunnel_cc.go` (D17-E4), `wg/relay_cost_test.go` (A6a), `wg/cc_lab_test.go` (E6).
 - edge: `wg/ackthin_perf_test.go`.
 - hs: `enrollclient/persona_test.go`, `speedtest/persona_test.go`, `wg/https3_persona_test.go`,
   `cuventransport/wirepolicy{,_test}.go`, `wg/wireshape.go`.
@@ -129,7 +129,7 @@ A file not listed belongs to the first track that needs it. Say so in your READY
   `cmd/cuven-machine-train/**`, `core/internal/cc/**` (DESIGN17 E3).
 - shape: `cmd/cuven-names-train/**`.
 - tlab: `core/modules/ktx_test.go`.
-- edge: `core/internal/synedit/**` (DESIGN17 A5).
+- edge: `core/internal/synedit/**` (DESIGN17 A5), `wg/rotate_perf_test.go`, `wg/perf_helpers_test.go` (shared test helper; others change it with a Hook).
 - decide: `core/mobile/ccauto{,_test}.go` (DESIGN17 E5).
 - tlab's branch is merged into the development branch with `git merge --squash` (its early history holds test strings
   that the content rules below forbid). Keep merging the development branch into yours as usual; never rewrite history.

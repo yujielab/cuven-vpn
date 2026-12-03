@@ -198,6 +198,18 @@ type Config struct {
 	Allow0RTT bool
 	// Enable QUIC datagram support (RFC 9221).
 	EnableDatagrams bool
+	// Cuven: DatagramCCBypass enables Conn.SendDatagramBypass (patch 15,
+	// DESIGN15 I14): a 1-RTT packet that carries only such datagrams (and
+	// possibly an ACK) is sent even when the congestion window is full,
+	// Not-ECT, paced by its own budget at max(r × delivery rate, 2 Mbit/s),
+	// r 1.0 while the path is queueing and 1.25 otherwise; never once
+	// feedback has stopped; and a circuit breaker turns it off on sustained
+	// loss, queueing delay or stopped feedback (CUVEN.md, patch 15). Off:
+	// SendDatagramBypass is SendDatagram. It may be set before anything is
+	// negotiated: it only enables SendDatagramBypass, and until that is
+	// called nothing on the wire changes; the caller decides per datagram,
+	// after negotiation.
+	DatagramCCBypass bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.
@@ -229,17 +241,65 @@ type Config struct {
 	// of the random destination connection ID of a client's first Initial;
 	// 0 keeps upstream's random length (patch 9).
 	InitialDestinationConnectionIDLength int
+	// Cuven: InitialPacketNumber is the packet number of a client's first
+	// packet (0–16; upstream: 0). quic-go numbers all spaces from one
+	// counter, so later packets follow it (patch 9).
+	InitialPacketNumber int
 	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
 	// of each Initial packet: split into fragments, sent in another order,
 	// with PING frames between them (patch 9). It is asked with the data's
 	// length; a layout that does not describe that length is ignored.
 	InitialLayout func(length int) InitialLayout
+	// Cuven: DisableClientHelloScrambling turns off upstream's splitting of
+	// the client's ClientHello around the SNI (patch 9), so the CRYPTO data
+	// is sent in offset order, as one fragment per packet. A layout turns
+	// the scrambling off as well.
+	DisableClientHelloScrambling bool
+	// Cuven: InitialPlan, if set on a client, lays out the whole first
+	// flight (patch 9): it is asked once with the ClientHello's length and
+	// the CRYPTO payload room of one Initial packet, and returns the items of
+	// each Initial packet in order (CRYPTO ranges of the ClientHello, PINGs,
+	// PADDING runs, at most one fill run per packet that takes what the
+	// packet's size leaves). The CRYPTO ranges must cover the ClientHello
+	// exactly once; a plan that does not is replaced by quic-go's own
+	// in-order packets. Retransmissions are packed as upstream. It replaces
+	// InitialLayout and upstream's ClientHello scrambling.
+	InitialPlan func(helloLength, maxPayload int) [][]InitialItem
 	// Cuven: HandshakeSizePolicy pads datagrams that carry a Handshake
 	// packet and no Initial, Handshake PTO probes included (patch 13): the
 	// PADDING goes into the last packet of the datagram, 1-RTT or
 	// Handshake. A Handshake CONNECTION_CLOSE keeps upstream's size, and
 	// datagrams with an Initial are already padded to the Initial size.
 	HandshakeSizePolicy PacketSizePolicy
+	// Cuven: ServerHelloTap, if set on a server, is given the complete first
+	// ClientHello (the Initial CRYPTO data, before the TLS stack sees it)
+	// and decides once which tls.Config the connection uses and whether its
+	// transport parameters offer DATAGRAM frames (patch 10). It replaces
+	// GetConfigForClient's tls.Config choice for that connection. An error
+	// closes the connection with CONNECTION_REFUSED. It runs on the
+	// connection's run loop: it must be fast and must not block. Ignored by
+	// clients.
+	ServerHelloTap func(info *ClientInfo, hello []byte) (ServerHelloDecision, error)
+	// Cuven: CarefulResume, if set on a client, is asked once when the
+	// connection starts for the congestion window (bytes) and smoothed RTT a
+	// previous connection on the same path measured, typically the one this
+	// connection replaces (patch 12, draft-ietf-tsvwg-careful-resume).
+	// Congestion before the handshake is confirmed (a loss, an ECN CE mark or
+	// a PTO) cancels it. Once confirmed, if the smoothed RTT at the first ACK
+	// is within a factor of two of rtt, the window jumps to half of cwnd. Any
+	// loss or ECN CE (of packets already in flight at the jump too) before
+	// an ACK beyond the unvalidated flight (a jumped window's worth of data
+	// after the jump) retreats to max(min(PipeSize, jump)/2, the minimum
+	// window), PipeSize being the flight at the jump plus what was
+	// acknowledged of packets sent after it. NewReno only; BBR ignores it.
+	// Ignored by servers.
+	CarefulResume func() (cwnd uint64, rtt time.Duration, ok bool)
+	// Cuven: ServerTLSDriver, if set on a server, creates each connection's
+	// TLS stack instead of crypto/tls (patch 16): the relay's cuventls. The
+	// driver never accepts 0-RTT. A factory error closes the connection.
+	// ServerHelloTap's choice, when set, takes precedence. Ignored by
+	// clients.
+	ServerTLSDriver func(info *ClientInfo) (ServerTLSDriver, error)
 	// Enable QUIC Stream Resets with Partial Delivery.
 	// See https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset-09.
 	EnableStreamResetPartialDelivery bool
@@ -261,6 +321,43 @@ type ClientInfo struct {
 
 // Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
 type ClientTLSDriver = handshake.TLSDriver
+
+// Cuven: ServerTLSDriver is a server TLS stack for patch 16
+// (Config.ServerTLSDriver, ServerHelloDecision.Driver).
+type ServerTLSDriver = handshake.ServerTLSDriver
+
+// Cuven: ServerHelloDecision is what Config.ServerHelloTap chose (patch 10).
+type ServerHelloDecision struct {
+	// TLSConfig is the server configuration of the connection; nil keeps
+	// the listener's.
+	TLSConfig *tls.Config
+	// NoDatagrams omits max_datagram_frame_size from the server's transport
+	// parameters (an identity that does not offer datagrams).
+	NoDatagrams bool
+	// Driver, if set, runs this connection's TLS instead of crypto/tls
+	// (patch 16); TLSConfig is then unused.
+	Driver ServerTLSDriver
+}
+
+// Cuven: InitialItem is one frame of a planned Initial packet (Config.InitialPlan, patch 9).
+type InitialItem struct {
+	Kind InitialItemKind
+	// Offset and Length: the ClientHello range of a CRYPTO item, or the
+	// length of a PADDING run.
+	Offset, Length int
+}
+
+// Cuven: InitialItemKind is the kind of an InitialItem.
+type InitialItemKind uint8
+
+const (
+	InitialCrypto InitialItemKind = iota + 1
+	InitialPing
+	InitialPadding
+	// InitialFill is a PADDING run that takes whatever room the packet's
+	// size leaves; without one the room goes before the frames, as upstream.
+	InitialFill
+)
 
 // Cuven: InitialLayout lays out the CRYPTO data of one client Initial packet
 // (Config.InitialLayout, patch 9).

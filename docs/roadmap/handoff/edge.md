@@ -29,5 +29,83 @@ No exported function is added by the edge track; the app track owns the exported
 | Linux kernel sender and receiver, CUBIC and BBR (`internal/ackthin/lab_linux_test.go`, tag `ackthinlab`), median of 3 pairs, 8 s | 20 ms/100 Mbit, 60 ms/50 Mbit, 60 ms 5↑/50↓, each also with 200 µs per-batch service time | unchanged (−0.3 % … +0.0 %) | −4 % … −34 % (mean batch 1.3–2.3 packets) |
 | gVisor client in the BENCH7 harness (`wg/ackthin_perf_test.go`) | HTTPS/3 clean, 60 ms/50 Mbit, asymmetric, 1 % loss | unchanged within noise | ≈ 0 %: gVisor already sends few ACKs and the batches are single packets |
 
+**CPU (DESIGN14's 0.5 µs/packet line):** `Thin` costs 127 ns per packet typically and 353 ns in the worst case
+measured, a batch of 64 flows (the scan is quadratic within a 64-packet window), on the 2.1 GHz build VM; both under
+the line.
+
 **Device gate (not run):** on the oldest supported iPhone, a 30 s download with the row on and off: 「本次连接」 upstream
 packets and download speed; also the batch size the extension receives from `readPackets` during a download.
+
+## X7 / D14-P6 — connection rotation (连接轮换)
+
+**State:** built and wired, **off** (实验性). The supervisor's rotation timer (`core/wg/rotate.go`, hooked into
+`carriers_supervise.go`) asks WP-HOP's arbiter for each rotation (`remedyRotate` / `causeRotation`: within the
+relay's takeover damper, never in a hop's minute) and records it. **Gate not met:** the oracle (`TestPerfRotate`,
+`CUVEN_PERF=1`) keeps 94.5 % (HTTPS/3) and 73.5 % (TCP) of no-rotation goodput against the 97 % line, with inner
+retransmission timeouts at the swaps; it needs hs's quic-go patch 12 (careful resume) and a relay takeover that keeps
+the old connection's in-flight data. The row stays unlisted until the gate passes.
+
+**Go API (package `wg`, set from `core/mobile/experimental.go` through a one-line exported setter the app track adds
+in `core/wg` or by asking edge for one):** `carrierRotation.Store(on)`; applies to tunnels started afterwards.
+
+**UI row (实验性功能):**
+- Title: 「连接轮换（实验性）」
+- Footnote: 「隔一段时间（通常几分钟到几十分钟，优先在空闲时）换一条新的加密连接，避免一条连接持续数小时。每次轮换都重新完成
+  完整的证书校验。只在实验室测过，对真实识别系统的效果未经验证；可能偶尔多一次握手的耗时。」
+- Default off. Runs at 混淆强度 强 only (the core ignores the switch at 关闭 and 平衡 until the gate passes) and waits
+  on a constrained path (Low Data Mode). Only the HTTPS/3 and TCP carriers rotate; never changes the carrier kind
+  (高安全 unaffected). A failed rotation backs off from 30 s, doubling, up to 45 min.
+
+## D14-P5c — first-flight padding (TCP carrier)
+
+Part of the one switch 「报文与时序整形」 (ROADMAP16 decision 30): when that switch is on, also
+`tcpFirstFlightPadding.Store(true)` (package `wg`); the relay side is the operator flag `-first-flight-padding`.
+
+## X3 — h2lite on the TCP carrier
+
+No UI. `tcpCarrierH2lite` (package `wg`) selects Cuven's own HTTP/2 for the TCP carrier (the wire bytes equal
+x/net's, so it is not an experimental feature).
+
+**Rule:** `tcpCarrierH2lite` and the relay's `-h2lite-relay` stay off until h2lite's TCP-carrier throughput is at
+least x/net's in every BENCH7 TCP cell (`wg/perf_*_test.go` with `CUVEN_TCP_H2LITE=1` / `CUVEN_H2LITE_RELAY=1`
+against the same run without), median of 3. Last run (edge, build VM): bulk download −6 % … +4 % against x/net across
+the clean, 60 ms/50 Mbit, asymmetric and 1 % loss cells, within run-to-run noise but not yet ≥ in every cell; the
+200 ms/20 Mbit cell is bimodal on both stacks (pre-existing), so it decides nothing until that is fixed.
+
+## Relay operator flags (for WP-OPS, the installer)
+
+- `-server-persona` (default on; `=false` restores the old stack values). Old-client change, for the lead to
+  record: the relay's QUIC idle timeout becomes 30 s, so clients older than v0.2.0 (which announce 60 s) negotiate
+  30 s instead of 60 s. quic-go halves their 25 s keepalive to 15 s against the 30 s idle, so an idle tunnel holds
+  but tolerates about 15 s of lost keepalives instead of about 35 s. The gate `TestPersonaOldClientsHoldTheTunnel`
+  (CUVEN_COMPAT=1, both released clients' QUIC parameters against the new relay, 45 s idle after the first WireGuard
+  frame, clean path) passes. Run with the parameters, not the old binaries; no lossy-path variant was run.
+- `-mirage off|compat|strict` (default off). Offer strict only after compat's log line
+  「Mirage: N of M relay keys seen with a device token since start」 shows N = M, and say: 「严格模式下，不支持此功能的旧版
+  App 无法通过 TCP 连接，但仍可用注册码注册新设备。」 QUIC is not covered until quic-go patch 10.
+- `-pad-chain N` (实验性, `-tls-cert` relays only): N = the DER length of the decoy domain's CA chain.
+- `-first-flight-padding` (实验性).
+- `-h2lite-relay` (实验性): the relay's TCP carrier is served by Cuven's own HTTP/2 server (same SETTINGS as the
+  persona reference).
+- `-twin-listen ADDR -twin-origin HOST:PORT` (实验性, Origin Twin, needs `-acme-domain`): a second address the
+  domain's DNS points to; devices with a Mirage token reach the relay there and everyone else reaches the operator's
+  own website unchanged. The relay refuses to start unless the origin's certificate covers the domain, and unless
+  the origin is a public address: every visitor reaches the origin from the relay's address, so a loopback or
+  private origin would treat them as local (admin pages, localhost-only locations, per-address limits).
+  `-twin-origin-private` accepts one anyway; `-twin-proxy-protocol` sends each visitor's address in a PROXY v2
+  header (the origin must expect it). Installer copy: 「孪生模式：访客看到的是你自己的网站，设备照常连接。需要你已有一个
+  使用同一域名证书、可从公网访问的网站；网站会看到所有访客都来自本服务器的地址，请勿把本服务器的地址加入网站的白名单或管理入口。」
+
+## D17-A5 — TCP segments fitted to the carrier (TCP 分段适配)
+
+**State:** the editor is built (`core/internal/synedit`, `*synedit.Editor`), **off**: nothing calls it until decide
+wires the engine's `synedit` slot (REGISTRY §10) and its `Limits` accessor in `wg/carriers.go` over hs's patch 20
+(`Conn.MaxDatagramPayload`). The perf gate (DatagramTooLarge injected at 1250/1300/1350 B, a download-only cell, a
+netns cell) runs once those land; LEDGER with the switch on is a device gate (not run).
+
+**UI row (实验性功能, 标准 only):**
+- Row: 「TCP 分段适配」 — 「当前网络放不下完整的 HTTP/3 数据报时，新 TCP 连接改用较小的固定分段。网站可能因此看出你的网络允许的包长较小，并可能看出你在使用本功能。」
+- What it covers (for the ⓘ): paths of at least 1280 bytes; when QUIC falls back to 1200-byte packets it cannot help.
+- Locked in 高安全 and 智能: 「高安全模式和智能模式下不可用：网站可能从分段大小看出你的网络特征。」
+- The privacy page says the same while the switch is on. Default off; promotion to on in 标准 only after one field
+  A/B (D-31).

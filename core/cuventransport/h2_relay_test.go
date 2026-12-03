@@ -33,7 +33,23 @@ type tcpRelayFixture struct {
 
 func tcpStartRelay(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
 	t.Helper()
-	f := &tcpRelayFixture{cert: newTestCertificate(t), upstream: localSocket(t)}
+	return tcpStartRelayWithCert(t, newTestCertificate(t), cfg, opts)
+}
+
+// tcpStartRelayProduction is tcpStartRelay with the production TLS configuration of a relay without -acme-domain
+// (cmd/cuven-wg-relay serverTLSConfigs): TLS 1.3 only, before the persona's own changes.
+func tcpStartRelayProduction(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
+	t.Helper()
+	cert := newTestCertificate(t)
+	cert.server = cert.server.Clone()
+	cert.server.MinVersion = tls.VersionTLS13
+	return tcpStartRelayWithCert(t, cert, cfg, opts)
+}
+
+// tcpStartRelayWithCert is tcpStartRelay with a given certificate (shape T's tests share it with the origin).
+func tcpStartRelayWithCert(t *testing.T, cert testCertificate, cfg RelayConfig, opts HTTPS3Options) *tcpRelayFixture {
+	t.Helper()
+	f := &tcpRelayFixture{cert: cert, upstream: localSocket(t)}
 	udp := localSocket(t)
 	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -41,6 +57,8 @@ func tcpStartRelay(t *testing.T, cfg RelayConfig, opts HTTPS3Options) *tcpRelayF
 	}
 	f.udp, f.tcp = udp.LocalAddr().(*net.UDPAddr), tcp.Addr().String()
 	cfg.Upstream = socketAddr(f.upstream)
+	// CUVEN_H2LITE_RELAY=1 runs these tests with h2lite's server on the TCP port.
+	opts.H2liteRelay = opts.H2liteRelay || os.Getenv("CUVEN_H2LITE_RELAY") == "1"
 	f.relay, err = newHTTPSRelay(udp, tcp, f.cert.server, f.cert.server, cfg, opts)
 	if err != nil {
 		t.Fatal(err)

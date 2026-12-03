@@ -56,6 +56,9 @@ func validateConfig(config *Config) error {
 	if l := config.InitialDestinationConnectionIDLength; l != 0 && (l < protocol.MinConnectionIDLenInitial || l > protocol.MaxConnIDLen) {
 		return fmt.Errorf("invalid initial destination connection ID length: %d", l)
 	}
+	if n := config.InitialPacketNumber; n < 0 || n > 16 {
+		return fmt.Errorf("invalid initial packet number: %d", n)
+	}
 	// check that all QUIC versions are actually supported
 	for _, v := range config.Versions {
 		if !protocol.IsValidVersion(v) {
@@ -129,13 +132,20 @@ func populateConfig(config *Config) *Config {
 		RequireStreamCreditRelease:           config.RequireStreamCreditRelease,
 		TokenStore:                           config.TokenStore,
 		EnableDatagrams:                      config.EnableDatagrams,
+		DatagramCCBypass:                     config.DatagramCCBypass, // Cuven: patch 15
 		CongestionControlBBR:                 config.CongestionControlBBR,
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.
 		InitialDestinationConnectionIDLength: config.InitialDestinationConnectionIDLength, // Cuven: see Config.
+		InitialPacketNumber:                  config.InitialPacketNumber,                  // Cuven: see Config.
 		InitialLayout:                        config.InitialLayout,                        // Cuven: see Config.
+		DisableClientHelloScrambling:         config.DisableClientHelloScrambling,         // Cuven: see Config.
+		InitialPlan:                          config.InitialPlan,                          // Cuven: see Config.
 		HandshakeSizePolicy:                  config.HandshakeSizePolicy,                  // Cuven: see Config.
+		ServerHelloTap:                       config.ServerHelloTap,                       // Cuven: see Config.
+		CarefulResume:                        config.CarefulResume,                        // Cuven: see Config.
+		ServerTLSDriver:                      config.ServerTLSDriver,                      // Cuven: see Config.
 		InitialPacketSize:                    config.InitialPacketSize,
 		DisablePathMTUDiscovery:              config.DisablePathMTUDiscovery,
 		EnableStreamResetPartialDelivery:     config.EnableStreamResetPartialDelivery,

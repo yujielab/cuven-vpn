@@ -272,7 +272,7 @@ func (t *Transport) dial(ctx context.Context, addr net.Addr, host string, tlsCon
 		newSendConn(t.conn, addr, udp.PacketInfo{}, utils.DefaultLogger),
 		tlsConf,
 		conf,
-		0,
+		protocol.PacketNumber(conf.InitialPacketNumber), // Cuven: patch 9
 		false,
 		use0RTT,
 		conf.Versions[0],

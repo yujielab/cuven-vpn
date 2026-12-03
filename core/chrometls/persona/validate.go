@@ -165,9 +165,9 @@ const (
 	minStreamWindow       = 64 << 10
 	maxStreamWindow       = 8 << 20
 	minDatagramFrame      = 1500 // envelope ceiling 1452 + quarter stream id, context id and frame header
-	maxDatagramFrame      = 65535
+	maxDatagramFrame      = 65536
 	minUDPPayload         = 1200
-	maxUDPPayload         = 65527
+	maxUDPPayload         = 1472
 	minConnectionIDLimit  = 4 // endpoint hopping (D15-I8) needs CID churn
 	maxConnectionIDLimit  = 16
 	maxStreamsBidi        = 128
@@ -204,11 +204,21 @@ var (
 	// TLS 1.3's AEAD suites, the only ones a Cuven connection negotiates.
 	suites13 = []uint16{0x1301, 0x1302, 0x1303}
 	// TLS 1.2 suites a browser advertises. A hello may list them for
-	// parity: supported_versions offers TLS 1.3 first, and Cuven refuses any
-	// connection that does not negotiate TLS 1.3, so none is ever used.
+	// parity: supported_versions offers TLS 1.3 first, and Cuven refuses a
+	// server that chooses TLS 1.2, during the handshake (stage B's
+	// VerifyConnection, before the client's key exchange), so none is ever
+	// used. Those crypto/tls does not offer (RSA key exchange: 0x009c,
+	// 0x009d, 0x002f, 0x0035) are advertise-only in cuventls besides: a
+	// server that picks one fails the handshake.
 	suites12 = []uint16{0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035}
 	groups   = []uint16{Grease, x25519MLKEM768, 0x001d, 0x0017, 0x0018}
-	sigAlgs  = []uint16{0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0603, 0x0807}
+	// Signature schemes a hello may offer. ML-DSA (0x0904–0x0906) and
+	// rsa_pkcs1_sha1 (0x0201) are advertised by Chromium; Cuven's TLS 1.3
+	// stacks refuse a SHA-1 or PKCS#1 v1.5 CertificateVerify and cannot
+	// verify ML-DSA, so a server that picks one fails the handshake. On TLS
+	// 1.2, cuventls checks a ServerKeyExchange against its own list and
+	// uTLS cannot verify ML-DSA; SHA-1 is refused on TCP (see validate).
+	sigAlgs  = []uint16{Grease, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0603, 0x0807, 0x0904, 0x0905, 0x0906, 0x0201}
 	certAlgs = []uint16{1, 2, 3} // zlib, brotli, zstd
 	// Transport parameters the program may place (RFC 9000 §18.2, RFC 9221,
 	// RFC 9368, the GREASE QUIC bit and reset_stream_at).
@@ -282,7 +292,7 @@ func printable(v string, limit int) bool {
 }
 
 // parameters says which parameter fields each extension type may set.
-type parameters struct{ groups, algorithms, versions, protocols, codepoint, lengths bool }
+type parameters struct{ groups, algorithms, versions, protocols, codepoint, lengths, data bool }
 
 var extensionTypes = map[string]parameters{
 	ExtGrease: {}, ExtServerName: {}, ExtExtendedMaster: {}, ExtRenegotiation: {},
@@ -291,6 +301,7 @@ var extensionTypes = map[string]parameters{
 	ExtKeyShare: {groups: true}, ExtPSKModes: {}, ExtSupportedVers: {versions: true},
 	ExtCompressCert: {algorithms: true}, ExtAppSettings: {protocols: true, codepoint: true},
 	ExtECHGrease: {lengths: true}, ExtQUICParams: {}, ExtPadding: {}, ExtPreSharedKey: {},
+	ExtOpaque: {codepoint: true, data: true},
 }
 
 // required are the extensions every hello carries.
@@ -326,11 +337,12 @@ func (h *Hello) validate(quic bool) error {
 			return errorf("不允许的扩展 %q", e.Type)
 		}
 		seen[e.Type]++
-		if e.Type != ExtGrease && seen[e.Type] > 1 || seen[ExtGrease] > maxGrease {
+		if e.Type != ExtGrease && e.Type != ExtOpaque && seen[e.Type] > 1 || seen[ExtGrease] > maxGrease {
 			return errorf("扩展 %s 重复", e.Type)
 		}
 		if (!p.groups && e.Groups != nil) || (!p.algorithms && e.Algorithms != nil) || (!p.versions && e.Versions != nil) ||
-			(!p.protocols && e.Protocols != nil) || (!p.codepoint && e.Codepoint != 0) || (!p.lengths && e.Lengths != nil) {
+			(!p.protocols && e.Protocols != nil) || (!p.codepoint && e.Codepoint != 0) || (!p.lengths && e.Lengths != nil) ||
+			(!p.data && e.Data != "") {
 			return errorf("扩展 %s 带有不属于它的参数", e.Type)
 		}
 		switch e.Type {
@@ -356,6 +368,27 @@ func (h *Hello) validate(quic bool) error {
 		case ExtSignatureAlgs:
 			if err := uniqueFrom("signature_algorithms", e.Algorithms, sigAlgs, 1); err != nil {
 				return err
+			}
+			// Something Cuven's relay can sign with must be offered.
+			if !slices.Contains(e.Algorithms, 0x0403) {
+				return errorf("signature_algorithms 必须包含 ecdsa_secp256r1_sha256")
+			}
+			// On TCP the hello may negotiate TLS 1.2, where uTLS verifies a
+			// ServerKeyExchange against the hello's own list: SHA-1 only
+			// where TLS 1.3 alone is spoken (QUIC).
+			if !quic && slices.Contains(e.Algorithms, 0x0201) {
+				return errorf("rsa_pkcs1_sha1 只能用于 QUIC")
+			}
+		case ExtOpaque:
+			limit, ok := OpaqueExtensions[e.Codepoint]
+			body, err := hex.DecodeString(e.Data)
+			if !ok || err != nil || len(body) > limit {
+				return errorf("不允许的扩展 0x%04x", e.Codepoint)
+			}
+			for _, o := range h.Extensions[:i] {
+				if o.Type == ExtOpaque && o.Codepoint == e.Codepoint {
+					return errorf("扩展 0x%04x 重复", e.Codepoint)
+				}
 			}
 		case ExtCompressCert:
 			if err := uniqueFrom("compress_certificate", e.Algorithms, certAlgs, 1); err != nil {
@@ -482,6 +515,14 @@ func (t *Transport) validate() error {
 			return errorf("order 缺少参数 0x%x", id)
 		}
 	}
+	for i, id := range t.Omit {
+		if !slices.Contains(Omittable, id) || slices.Contains(t.Omit[:i], id) || slices.Contains(t.Order, id) {
+			return errorf("omit 只能包含 0x0b、0x0e，且不能同时在 order 中")
+		}
+	}
+	if t.VersionInformation != slices.Contains(t.Order, 0x11) {
+		return errorf("versionInformation 与 order 中的 0x11 必须一致")
+	}
 	if g := t.GreaseLength; g[0] < 0 || g[1] < g[0] || g[1] > 16 {
 		return errorf("greaseLength 应在 0–16 之间")
 	}
@@ -539,6 +580,14 @@ func (i *Initial) validate() error {
 		return errorf("fragments 应在 1–16 之间")
 	case i.Pings[0] < 0 || i.Pings[1] < i.Pings[0] || i.Pings[1] > 8:
 		return errorf("pings 应在 0–8 之间")
+	case i.FirstPacketNumber < 0 || i.FirstPacketNumber > 16:
+		return errorf("firstPacketNumber 应在 0–16 之间")
+	}
+	if c := i.Chaos; c != nil {
+		in := func(r [2]int, lo, hi int) bool { return r[0] >= lo && r[1] >= r[0] && r[1] <= hi }
+		if !in(c.Packets, 1, 6) || !in(c.Pieces, 1, 16) || !in(c.Pings, 0, 16) || !in(c.Paddings, 0, 12) || !in(c.PaddingLength, 1, 300) {
+			return errorf("chaos 超出范围")
+		}
 	}
 	return nil
 }
@@ -585,5 +634,22 @@ func (h *H2) validate() error {
 			return errorf("pseudoHeaderOrder 无效")
 		}
 	}
+	return nil
+}
+
+// Range is a closed range [min, max]. Its JSON form is an array of exactly two
+// integers: encoding/json would silently zero-fill or drop elements of a
+// fixed array, so a range of another length is refused.
+type Range [2]int
+
+func (r *Range) UnmarshalJSON(data []byte) error {
+	var v []int
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v) != 2 {
+		return errorf("范围必须是两个整数")
+	}
+	copy(r[:], v)
 	return nil
 }

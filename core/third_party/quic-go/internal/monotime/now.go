@@ -9,3 +9,7 @@ import "time"
 func now() Time {
 	return Time(time.Since(start).Nanoseconds())
 }
+
+func toTime(t Time) time.Time { return start.Add(time.Duration(t)) }
+
+func fromTime(t time.Time) Time { return Time(t.Sub(start).Nanoseconds()) }

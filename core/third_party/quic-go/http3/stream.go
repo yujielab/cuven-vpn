@@ -28,6 +28,7 @@ type datagramStream interface {
 	SetPriority(urgency int8, incremental bool)
 	TryWriteAll([]byte) error
 	SendDatagram(b []byte) error
+	SendDatagramBypass(b []byte) error // Cuven: patch 15
 	ReceiveDatagram(ctx context.Context) ([]byte, error)
 
 	QUICStream() *quic.Stream
@@ -431,6 +432,14 @@ func (s *Stream) SendDatagram(b []byte) error {
 	return maybeReplaceError(s.datagramStream.SendDatagram(b))
 }
 
+// Cuven: SendDatagramBypass sends a datagram that may skip the congestion window (patch 15, see
+// quic.Config.DatagramCCBypass); without it, it is SendDatagram.
+func (s *Stream) SendDatagramBypass(b []byte) error {
+	s.addQlogProducer()
+	defer s.removeQlogProducer()
+	return maybeReplaceError(s.datagramStream.SendDatagramBypass(b))
+}
+
 func (s *Stream) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	// TODO: reject if datagrams are not negotiated (yet)
 	b, err := s.datagramStream.ReceiveDatagram(ctx)
@@ -565,6 +574,11 @@ func (s *RequestStream) SetDeadline(t time.Time) error {
 // as the server might drop datagrams which it can't associate with an existing request.
 func (s *RequestStream) SendDatagram(b []byte) error {
 	return s.str.SendDatagram(b)
+}
+
+// Cuven: SendDatagramBypass is Stream.SendDatagramBypass.
+func (s *RequestStream) SendDatagramBypass(b []byte) error {
+	return s.str.SendDatagramBypass(b)
 }
 
 // ReceiveDatagram receives HTTP Datagrams (RFC 9297).

@@ -90,6 +90,12 @@ type Policer struct {
 // Window is a span of time since the link's first packet.
 type Window struct{ From, To time.Duration }
 
+// LossWindow is an extra loss probability during a window.
+type LossWindow struct {
+	Window
+	Loss float64
+}
+
 // GilbertElliott is a two-state loss model: in the good state packets are lost with LossGood, in the bad state
 // with LossBad; before each packet the state flips with PGoodToBad or PBadToGood.
 type GilbertElliott struct {
@@ -111,6 +117,9 @@ type Config struct {
 	// Loss is a Bernoulli loss probability; GE, when set, replaces it.
 	Loss float64
 	GE   *GilbertElliott
+	// LossWindows add a Bernoulli loss inside their windows (measured like Blackouts), after Loss or GE: a loss
+	// episode, such as the FOCI loss-response detector's probe.
+	LossWindows []LossWindow
 	// Policers apply in order; a packet must pass every one that matches it.
 	Policers []Policer
 	// Blackouts drop everything inside their windows, measured from Epoch (or, if zero, from the link's first
@@ -229,6 +238,12 @@ func (l *Link) Process(now time.Time, p Packet) (time.Time, Reason) {
 	if l.lost() {
 		l.stats.Loss++
 		return time.Time{}, DroppedLoss
+	}
+	for _, w := range l.cfg.LossWindows {
+		if since >= w.From && since < w.To && w.Loss > 0 && l.rng.Float64() < w.Loss {
+			l.stats.Loss++
+			return time.Time{}, DroppedLoss
+		}
 	}
 	// Every matching bucket is refilled and checked first; only a packet that passes them all pays any.
 	var charged [8]*bucket

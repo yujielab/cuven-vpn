@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"log"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,5 +188,49 @@ func TestPQRevertAllWithoutHelper(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the startup revert retried without a helper socket")
+	}
+}
+
+// TestPQRevertAllLogs: a helper from before WP-PQ (an answer it did not mean for revert-all) is left quietly after
+// one attempt; a helper that never answers is logged once, after every attempt.
+func TestPQRevertAllLogs(t *testing.T) {
+	defer func(a int, b time.Duration) { revertAllAttempts, revertAllBackoff = a, b }(revertAllAttempts, revertAllBackoff)
+	revertAllAttempts, revertAllBackoff = 3, time.Millisecond
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	for _, c := range []struct {
+		name   string
+		answer string // "" closes without answering
+		asked  int
+		logs   bool
+	}{
+		{"old helper", `{"enrolled":false}` + "\n", 1, false},
+		{"silent helper", "", 3, true},
+	} {
+		logged.Reset()
+		socket := filepath.Join(t.TempDir(), "helper.sock")
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var asked atomic.Int32
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				asked.Add(1)
+				_, _ = bufio.NewReader(conn).ReadString('\n')
+				_, _ = conn.Write([]byte(c.answer))
+				conn.Close()
+			}
+		}()
+		revertAllAtStartup(pqpsk.UnixHelper{Path: socket, Timeout: 2 * time.Second})
+		ln.Close()
+		if int(asked.Load()) != c.asked || strings.Contains(logged.String(), "restart wg-quick") != c.logs {
+			t.Fatalf("%s: asked %d times, log %q", c.name, asked.Load(), logged.String())
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -17,7 +18,9 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"golang.zx2c4.com/wireguard/device"
 )
 
 type capturedRequest struct {
@@ -371,4 +374,201 @@ func TestHTTPS3EarlyProbe(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the relay never acknowledged the early probe")
 	}
+}
+
+// With a wrong relay key the early probe's request reaches the decoy: however
+// the relay ends the stream (an answer, or STOP_SENDING before the capsule is
+// written), the result is a rejection, never a path failure.
+func TestHTTPS3EarlyProbeWrongKey(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	wrong := bytes.Clone(env.relayKey)
+	wrong[0] ^= 1
+	for range 5 {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		pending, err := dialHTTPS3(ctx, https3Options{
+			endpoint:    env.endpoint,
+			authority:   env.cfg.Endpoint,
+			serverName:  testServerName,
+			roots:       env.roots,
+			relayKey:    wrong,
+			idleTimeout: time.Minute,
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		var prober earlyProber = pending
+		conn, _, err := prober.authorizeWithProbe(ctx, make([]byte, cuventransport.TokenSize))
+		cancel()
+		if err == nil {
+			conn.Close()
+			t.Fatal("a wrong relay key was accepted")
+		}
+		if !errors.Is(err, ErrRelayRejected) {
+			t.Fatalf("wrong key: %v, want ErrRelayRejected", err)
+		}
+	}
+}
+
+// With wire shaping on, the HTTP/3 carrier still connects, authorizes and
+// carries the early probe, with and without the QUIC persona.
+func TestHTTPS3WireShaping(t *testing.T) {
+	SetWireShaping(true)
+	t.Cleanup(func() { SetWireShaping(false) })
+	t.Run("stock", TestHTTPS3EarlyProbe)
+	chrometls.SetQUICPersona(true)
+	t.Cleanup(func() { chrometls.SetQUICPersona(false) })
+	t.Run("persona", TestHTTPS3EarlyProbe)
+}
+
+// A server that ends the CONNECT-UDP stream both ways without any response
+// (after or before the early probe's capsule is written) is a path failure,
+// never ErrRelayRejected: only an answer rejects, so the race keeps trying
+// other endpoints.
+func TestHTTPS3EarlyProbeNoAnswerIsNotRejection(t *testing.T) {
+	serverTLS, roots, _ := newTLSConfig(t, testServerName)
+	serverTLS = http3.ConfigureTLSConfig(serverTLS.Clone())
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http3.Server{
+		TLSConfig:       serverTLS,
+		EnableDatagrams: true,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			str := w.(http3.HTTPStreamer).HTTPStream()
+			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+			str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+		}),
+	}
+	go server.Serve(udp)
+	t.Cleanup(func() { server.Close(); udp.Close() })
+	endpoint := udp.LocalAddr().(*net.UDPAddr).AddrPort()
+	for range 5 {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		pending, err := dialHTTPS3(ctx, https3Options{
+			endpoint:    endpoint,
+			authority:   endpoint.String(),
+			serverName:  testServerName,
+			roots:       roots,
+			relayKey:    make([]byte, 32),
+			idleTimeout: time.Minute,
+		})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		var prober earlyProber = pending
+		_, _, err = prober.authorizeWithProbe(ctx, make([]byte, cuventransport.TokenSize))
+		cancel()
+		if err == nil || errors.Is(err, ErrRelayRejected) {
+			t.Fatalf("no answer: %v, want a path failure", err)
+		}
+	}
+}
+
+// recordingDatagramStream records which send method each datagram used.
+type recordingDatagramStream struct {
+	normal, bypass int
+	limit          int // refuse datagrams larger than this (0: none)
+}
+
+func (r *recordingDatagramStream) SendDatagram(b []byte) error {
+	if r.limit > 0 && len(b) > r.limit {
+		return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(r.limit)}
+	}
+	r.normal++
+	return nil
+}
+
+func (r *recordingDatagramStream) SendDatagramBypass(b []byte) error {
+	if r.limit > 0 && len(b) > r.limit {
+		return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(r.limit)}
+	}
+	r.bypass++
+	return nil
+}
+
+func (r *recordingDatagramStream) TryWriteAll([]byte) error { return nil }
+
+// D15-I14 on the carrier: the bypass writer uses quic-go patch 15's
+// SendDatagramBypass with the same learned limit; the carrier uses it only
+// with the policy flag on and tcc granted by the relay, so today (WP-NEG not
+// landed: RelayFeatures has no Granted) it stays inert.
+func TestHTTPS3DatagramBypass(t *testing.T) {
+	stream := &recordingDatagramStream{}
+	limiter := newDatagramLimiter(stream, 0)
+	if err := (bypassWriter{limiter}).SendDatagram(make([]byte, 100)); err != nil || stream.bypass != 1 || stream.normal != 0 {
+		t.Fatalf("bypass writer: %v, %d bypass, %d normal", err, stream.bypass, stream.normal)
+	}
+	if err := limiter.SendDatagram(make([]byte, 100)); err != nil || stream.normal != 1 {
+		t.Fatalf("normal writer: %v", err)
+	}
+	stream.limit = 50
+	_ = (bypassWriter{limiter}).SendDatagram(make([]byte, 100))
+	if got := limiter.maxEnvelope(time.Now()); got >= cuventransport.MaxDatagramSize {
+		t.Fatalf("the bypass writer did not learn the limit (%d)", got)
+	}
+	c := &https3Carrier{}
+	if c.bypassing() {
+		t.Fatal("bypassing by default")
+	}
+	c.setDatagramBypass(true)
+	if _, granted := any(c.features).(granter); !granted && c.bypassing() {
+		t.Fatal("bypassing without tcc granted")
+	}
+}
+
+// eligibleCarrier records which envelopes the manager marked as eligible for
+// the datagram congestion-control bypass.
+type eligibleCarrier struct {
+	fixedLimitCarrier
+	eligible, plain int
+}
+
+func (c *eligibleCarrier) writePacket(p []byte) error { c.plain++; return nil }
+func (c *eligibleCarrier) writeBypassEligible(p []byte) error {
+	c.eligible++
+	return nil
+}
+
+// Only inner WireGuard data may use the bypass (D15-I14, the rule agreed with
+// agile): a Data envelope with a WireGuard transport message with content.
+// Probes, keepalives (the keepers' included) and handshakes stay under the
+// congestion window (review of e14dbdb).
+func TestHTTPS3BypassEligibility(t *testing.T) {
+	codec, err := cuventransport.NewCodecVersion(make32(2), cuventransport.Version3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrier := &eligibleCarrier{fixedLimitCarrier: fixedLimitCarrier{limit: cuventransport.MaxDatagramSize}}
+	m := newTestManager()
+	ac := &activeCarrier{conn: carrier, codec: codec}
+	m.current.Store(ac)
+	data := make([]byte, 200)
+	binary.LittleEndian.PutUint32(data, device.MessageTransportType)
+	handshake := make([]byte, device.MessageInitiationSize)
+	binary.LittleEndian.PutUint32(handshake, device.MessageInitiationType)
+	keepalive := make([]byte, device.MessageKeepaliveSize)
+	binary.LittleEndian.PutUint32(keepalive, device.MessageTransportType)
+	for _, c := range []struct {
+		name     string
+		kind     cuventransport.Kind
+		payload  []byte
+		eligible bool
+	}{
+		{"data", cuventransport.Data, data, true},
+		{"keepalive", cuventransport.Data, keepalive, false},
+		{"handshake initiation", cuventransport.Data, handshake, false},
+		{"probe", cuventransport.Probe, make([]byte, 16), false},
+	} {
+		carrier.eligible, carrier.plain = 0, 0
+		if _, err := m.send(ac, c.kind, c.payload); err != nil {
+			t.Fatal(err)
+		}
+		if (carrier.eligible == 1) != c.eligible || carrier.eligible+carrier.plain != 1 {
+			t.Fatalf("%s: %d eligible, %d plain", c.name, carrier.eligible, carrier.plain)
+		}
+	}
+	m.current.Store(nil)
 }

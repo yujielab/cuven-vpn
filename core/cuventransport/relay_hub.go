@@ -58,6 +58,8 @@ type relayHub struct {
 	// speed serves the speed test routes; nil when they are disabled. It is
 	// announced in RelayHeader.
 	speed *speedService
+	// firstFlightPadding: carrier responses carry Cuven-Relay-P (D14-P5c, firstflight.go).
+	firstFlightPadding bool
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
 	// dialUpstream opens a session's upstream: the loopback WireGuard, or
@@ -94,18 +96,19 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		speed = newSpeedService(ring, tcpCarrier)
 	}
 	return &relayHub{
-		ring:              ring,
-		maxSessionsPerKey: cfg.MaxSessionsPerKey,
-		upstream:          net.UDPAddrFromAddrPort(cfg.Upstream),
-		idleTimeout:       cfg.IdleTimeout,
-		slots:             make(chan struct{}, cfg.MaxPeers),
-		leases:            newLeaseRegistry(cfg.MaxPeers),
-		maxCover:          cover.Level(opts.MaxCoverLevel),
-		limiter:           newCoverLimiter(opts.CoverBytesPerSecond),
-		tcpCarrier:        tcpCarrier,
-		speed:             speed,
-		negotiation:       cfg.Negotiation,
-		dialUpstream:      cfg.Negotiation.Upstream,
+		ring:               ring,
+		maxSessionsPerKey:  cfg.MaxSessionsPerKey,
+		upstream:           net.UDPAddrFromAddrPort(cfg.Upstream),
+		idleTimeout:        cfg.IdleTimeout,
+		slots:              make(chan struct{}, cfg.MaxPeers),
+		leases:             newLeaseRegistry(cfg.MaxPeers),
+		maxCover:           cover.Level(opts.MaxCoverLevel),
+		limiter:            newCoverLimiter(opts.CoverBytesPerSecond),
+		tcpCarrier:         tcpCarrier,
+		speed:              speed,
+		negotiation:        cfg.Negotiation,
+		dialUpstream:       cfg.Negotiation.Upstream,
+		firstFlightPadding: opts.FirstFlightPadding,
 	}
 }
 
@@ -174,6 +177,19 @@ func (h *relayHub) release() { <-h.slots }
 // RelayXHeader. A client that sent the WP-NEG items gets RelayXHeader with
 // the positions it asked for that the relay offers.
 func (h *relayHub) negotiate(value string) (ClientFeatures, bool, grant, relayHeaders) {
+	return h.negotiateCarrier(value, true)
+}
+
+// negotiateTCP is negotiate for the TCP carrier, which rides the kernel's congestion control: it never grants a
+// downlink controller (tcc, bb3; DESIGN17 E4).
+func (h *relayHub) negotiateTCP(value string) (ClientFeatures, bool, grant, relayHeaders) {
+	return h.negotiateCarrier(value, false)
+}
+
+// downlinkCC are the positions that choose the session's downlink controller (DESIGN17 E4).
+var downlinkCC = NegSetOf(NegTCC, NegBB3)
+
+func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bool, grant, relayHeaders) {
 	client, ok := ParseClientFeatures(value)
 	var granted grant
 	if ok {
@@ -189,6 +205,11 @@ func (h *relayHub) negotiate(value string) (ClientFeatures, bool, grant, relayHe
 			offer = offer.With(NegShp)
 		}
 		granted.bits = client.Bits & offer &^ 1
+		// One downlink controller at most: a client asking for both gets neither, and only HTTPS/3 sessions
+		// have an outer controller to choose.
+		if !quic || client.Bits&downlinkCC == downlinkCC {
+			granted.bits &^= downlinkCC
+		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
 	return client, ok, granted, headers

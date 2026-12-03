@@ -33,6 +33,12 @@ type cryptoSetup struct {
 	// startErr fails StartHandshake when it refused them.
 	program  func([]byte) ([]byte, error)
 	startErr error
+	// Cuven: patch 10, the server's ClientHello tap. Until it ran, conn is
+	// nil and startCtx holds StartHandshake's context.
+	tap                   func([]byte) (ServerChoice, error)
+	tapBuf                []byte
+	startCtx              context.Context
+	localAddr, remoteAddr net.Addr
 
 	events []Event
 
@@ -137,6 +143,8 @@ func NewCryptoSetupServer(
 	qlogger qlogwriter.Recorder,
 	logger utils.Logger,
 	version protocol.Version,
+	tap func(hello []byte) (ServerChoice, error), // Cuven: patch 10; nil: upstream
+	newDriver func() (ServerTLSDriver, error), // Cuven: patch 16; nil: crypto/tls
 ) CryptoSetup {
 	cs := newCryptoSetup(
 		connID,
@@ -149,12 +157,42 @@ func NewCryptoSetupServer(
 	)
 	cs.allow0RTT = allow0RTT
 
+	if tap != nil {
+		// Cuven: patch 10. The TLS stack is created from the tap's choice
+		// once the first Initial ClientHello is complete (handleMessage).
+		cs.tap = tap
+		cs.tlsConf = tlsConf
+		cs.localAddr, cs.remoteAddr = localAddr, remoteAddr
+		return cs
+	}
+
+	if newDriver != nil {
+		// Cuven: patch 16. A factory error fails the handshake at its start.
+		cs.tlsConf = tlsConf
+		driver, err := newDriver()
+		if err != nil || driver == nil {
+			if err == nil {
+				err = errors.New("cuven: no TLS driver")
+			}
+			cs.startErr = &qerr.TransportError{ErrorCode: qerr.InternalError, ErrorMessage: "cuven: server TLS driver"}
+			driver = failedServerDriver{failedDriver{err: err}}
+		}
+		cs.driver = driver
+		cs.conn = serverDriverConn{driver}
+		return cs
+	}
+
 	tlsConf = setupConfigForServer(tlsConf, localAddr, remoteAddr)
 
 	cs.tlsConf = tlsConf
 	cs.conn = tls.QUICServer(getQUICConfig(tlsConf, localAddr, remoteAddr))
 	return cs
 }
+
+// failedServerDriver stands in for a server driver whose factory failed.
+type failedServerDriver struct{ failedDriver }
+
+func (f failedServerDriver) SendSessionTicket(bool, [][]byte) error { return f.err }
 
 func newCryptoSetup(
 	connID protocol.ConnectionID,
@@ -231,6 +269,14 @@ func (h *cryptoSetup) StartHandshake(ctx context.Context) error {
 	if h.startErr != nil { // Cuven: patch 8
 		return h.startErr
 	}
+	if h.conn == nil && h.tap != nil { // Cuven: patch 10 starts at the ClientHello
+		h.startCtx = ctx
+		return nil
+	}
+	return h.start(ctx)
+}
+
+func (h *cryptoSetup) start(ctx context.Context) error {
 	err := h.conn.Start(context.WithValue(ctx, QUICVersionContextKey, h.version))
 	if err != nil {
 		return wrapError(err)
@@ -258,7 +304,41 @@ func (h *cryptoSetup) StartHandshake(ctx context.Context) error {
 // Close closes the crypto setup.
 // It aborts the handshake, if it is still running.
 func (h *cryptoSetup) Close() error {
+	if h.conn == nil { // Cuven: patch 10, before the tap ran
+		return nil
+	}
 	return h.conn.Close()
+}
+
+// Cuven: maxTapHello bounds the ClientHello patch 10 buffers (crypto/tls's
+// own limit on a handshake message is 64 KiB plus its header).
+const maxTapHello = 4 + 65536
+
+// Cuven: patch 10. startFromHello runs the tap on the complete first
+// ClientHello, then creates and starts the TLS stack it chose.
+func (h *cryptoSetup) startFromHello(hello []byte, encLevel protocol.EncryptionLevel) error {
+	if h.startCtx == nil {
+		return &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, ErrorMessage: "cuven: no ClientHello"}
+	}
+	choice, err := h.tap(hello)
+	if err != nil {
+		return &qerr.TransportError{ErrorCode: qerr.ConnectionRefused, ErrorMessage: "cuven: refused"}
+	}
+	if choice.NoDatagrams {
+		h.ourParams.MaxDatagramFrameSize = protocol.InvalidByteCount
+	}
+	if choice.Driver != nil { // Cuven: patch 16 through the tap
+		h.driver = choice.Driver
+		h.conn = serverDriverConn{choice.Driver}
+		return h.start(h.startCtx)
+	}
+	conf := choice.Config
+	if conf == nil {
+		conf = h.tlsConf
+	}
+	h.tlsConf = setupConfigForServer(conf, h.localAddr, h.remoteAddr)
+	h.conn = tls.QUICServer(getQUICConfig(h.tlsConf, h.localAddr, h.remoteAddr))
+	return h.start(h.startCtx)
 }
 
 // HandleMessage handles a TLS handshake message.
@@ -271,6 +351,27 @@ func (h *cryptoSetup) HandleMessage(data []byte, encLevel protocol.EncryptionLev
 }
 
 func (h *cryptoSetup) handleMessage(data []byte, encLevel protocol.EncryptionLevel) error {
+	if h.conn == nil && h.tap != nil { // Cuven: patch 10
+		// CRYPTO data arrives in pieces; the tap needs the whole ClientHello.
+		if encLevel != protocol.EncryptionInitial {
+			return &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, ErrorMessage: "cuven: no ClientHello"}
+		}
+		h.tapBuf = append(h.tapBuf, data...)
+		if len(h.tapBuf) < 4 {
+			return nil
+		}
+		size := 4 + (int(h.tapBuf[1])<<16 | int(h.tapBuf[2])<<8 | int(h.tapBuf[3]))
+		if h.tapBuf[0] != 1 || size > maxTapHello {
+			return &qerr.TransportError{ErrorCode: qerr.ProtocolViolation, ErrorMessage: "cuven: bad ClientHello"}
+		}
+		if len(h.tapBuf) < size {
+			return nil
+		}
+		if err := h.startFromHello(h.tapBuf[:size], encLevel); err != nil {
+			return err
+		}
+		data, h.tapBuf = h.tapBuf, nil
+	}
 	if err := h.conn.HandleData(encLevel.ToTLSEncryptionLevel(), data); err != nil {
 		return err
 	}
@@ -431,6 +532,9 @@ func (h *cryptoSetup) getDataForSessionTicket() []byte {
 // Due to limitations in crypto/tls, it's only possible to generate a single session ticket per connection.
 // It is only valid for the server.
 func (h *cryptoSetup) GetSessionTicket() ([]byte, error) {
+	if h.conn == nil { // Cuven: patch 10
+		return nil, errors.New("cuven: handshake not started")
+	}
 	if err := h.conn.SendSessionTicket(tls.QUICSessionTicketOptions{
 		EarlyData: h.allow0RTT,
 		Extra:     [][]byte{addSessionStateExtraPrefix(h.getDataForSessionTicket())},
@@ -750,6 +854,11 @@ func (h *cryptoSetup) maybeDrop0RTTKeys() {
 }
 
 func (h *cryptoSetup) ConnectionState() ConnectionState {
+	if h.conn == nil { // Cuven: patch 10, before the tap ran
+		return ConnectionState{Exporter: func(string, []byte, int) ([]byte, error) {
+			return nil, errors.New("cuven: handshake not started")
+		}}
+	}
 	state := ConnectionState{
 		ConnectionState: h.conn.ConnectionState(),
 		Used0RTT:        h.used0RTT.Load(),

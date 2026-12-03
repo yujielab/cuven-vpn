@@ -1,0 +1,330 @@
+{
+  "h1/CONNECT": {
+    "body_length": 0,
+    "close": true,
+    "headers": [
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-length: 0",
+      "date"
+    ],
+    "proto": "HTTP/1.1",
+    "status": "404 Not Found"
+  },
+  "h1/GET /": {
+    "body_length": 45,
+    "close": false,
+    "headers": [
+      "accept-ranges: bytes",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-length: 45",
+      "content-type: text/html; charset=utf-8",
+      "date",
+      "last-modified"
+    ],
+    "proto": "HTTP/1.1",
+    "status": "200 OK"
+  },
+  "h1/GET /index.html/": {
+    "body_length": 0,
+    "close": false,
+    "headers": [
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-length: 0",
+      "date",
+      "location: ../index.html"
+    ],
+    "proto": "HTTP/1.1",
+    "status": "301 Moved Permanently"
+  },
+  "h1/GET /missing": {
+    "body_length": 19,
+    "close": false,
+    "headers": [
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-length: 19",
+      "content-type: text/plain; charset=utf-8",
+      "date",
+      "x-content-type-options: nosniff"
+    ],
+    "proto": "HTTP/1.1",
+    "status": "404 Not Found"
+  },
+  "h1/HTTP/1.0": {
+    "body_length": 45,
+    "close": true,
+    "headers": [
+      "accept-ranges: bytes",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-length: 45",
+      "content-type: text/html; charset=utf-8",
+      "date",
+      "last-modified"
+    ],
+    "proto": "HTTP/1.0",
+    "status": "200 OK"
+  },
+  "h1/garbage": {
+    "body_length": 15,
+    "close": true,
+    "headers": [
+      "content-type: text/plain; charset=utf-8"
+    ],
+    "proto": "HTTP/1.1",
+    "status": "400 Bad Request"
+  },
+  "h1/no host": {
+    "body_length": 45,
+    "close": true,
+    "headers": [
+      "content-type: text/plain; charset=utf-8"
+    ],
+    "proto": "HTTP/1.1",
+    "status": "400 Bad Request: missing required Host header"
+  },
+  "h2/GET /": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS",
+      "DATA end=true"
+    ],
+    "headers": [
+      ":status: 200",
+      "accept-ranges: bytes",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-type: text/html; charset=utf-8",
+      "last-modified",
+      "content-length: 45",
+      "date"
+    ]
+  },
+  "h2/GET /index.html": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS"
+    ],
+    "headers": [
+      ":status: 301",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "location",
+      "content-length: 0",
+      "date"
+    ]
+  },
+  "h2/GET /index.html/": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS"
+    ],
+    "headers": [
+      ":status: 301",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "location",
+      "content-length: 0",
+      "date"
+    ]
+  },
+  "h2/GET /missing": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS",
+      "DATA end=true"
+    ],
+    "headers": [
+      ":status: 404",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
+      "date"
+    ]
+  },
+  "h2/GET /sub": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS"
+    ],
+    "headers": [
+      ":status: 301",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "location",
+      "content-length: 0",
+      "date"
+    ]
+  },
+  "h2/GET /sub/": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS",
+      "DATA end=true"
+    ],
+    "headers": [
+      ":status: 200",
+      "accept-ranges: bytes",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-type: text/html; charset=utf-8",
+      "last-modified",
+      "content-length: 11",
+      "date"
+    ]
+  },
+  "h2/OPTIONS *": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS"
+    ],
+    "headers": [
+      ":status: 200",
+      "content-length: 0",
+      "date"
+    ]
+  },
+  "h2/POST /": {
+    "frames": [
+      "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
+      "WINDOW_UPDATE stream=0 increment=8323073",
+      "HEADERS"
+    ],
+    "headers": [
+      ":status: 405",
+      "allow: GET, HEAD",
+      "alt-svc: h3=\":PORT\"; ma=86400",
+      "content-length: 0",
+      "date"
+    ]
+  },
+  "quic": {
+    "alpn": "h3",
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "X25519MLKEM768",
+    "datagrams": true,
+    "h3/GET /": {
+      "body_length": 45,
+      "headers": [
+        ":status: 200",
+        "accept-ranges: bytes",
+        "content-length: 45",
+        "content-type: text/html; charset=utf-8",
+        "date",
+        "last-modified"
+      ]
+    },
+    "h3/GET /cuven-probe-missing": {
+      "body_length": 19,
+      "headers": [
+        ":status: 404",
+        "content-length: 19",
+        "content-type: text/plain; charset=utf-8",
+        "date",
+        "x-content-type-options: nosniff"
+      ]
+    },
+    "h3/GET /sub": {
+      "body_length": 0,
+      "headers": [
+        ":status: 301",
+        "content-length: 0",
+        "date",
+        "location"
+      ]
+    },
+    "h3_control": "type=0 frame=0x4",
+    "h3_settings": [
+      "0x6=8192",
+      "0x33=1",
+      "0x8=1"
+    ],
+    "tp": {
+      "ack_delay_exponent": 3,
+      "active_connection_id_limit": 4,
+      "cid_length": 4,
+      "disable_active_migration": false,
+      "initial_max_data": 131072,
+      "initial_max_stream_data_bl": 65536,
+      "initial_max_stream_data_br": 65536,
+      "initial_max_stream_data_u": 65536,
+      "initial_max_streams_bidi": 16,
+      "initial_max_streams_uni": 8,
+      "max_ack_delay": "26ms",
+      "max_datagram_frame_size": 16383,
+      "max_idle_timeout": "1m0s",
+      "max_udp_payload_size": 1452,
+      "preferred_address": false,
+      "reset_stream_at": false,
+      "stateless_reset_token": true
+    },
+    "version": "TLS 1.3"
+  },
+  "tls/tls11": {
+    "error": "alert:protocol version"
+  },
+  "tls/tls12-cbc": {
+    "error": "alert:protocol version"
+  },
+  "tls/tls12-chacha": {
+    "error": "alert:protocol version"
+  },
+  "tls/tls12-h2": {
+    "error": "alert:protocol version"
+  },
+  "tls/tls12-p256": {
+    "error": "alert:protocol version"
+  },
+  "tls/tls13-h2": {
+    "alpn": "h2",
+    "chain_length": 1,
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "X25519MLKEM768",
+    "session_tickets": 1,
+    "version": "TLS 1.3"
+  },
+  "tls/tls13-http11": {
+    "alpn": "http/1.1",
+    "chain_length": 1,
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "X25519MLKEM768",
+    "session_tickets": 1,
+    "version": "TLS 1.3"
+  },
+  "tls/tls13-noalpn": {
+    "alpn": "",
+    "chain_length": 1,
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "X25519MLKEM768",
+    "session_tickets": 1,
+    "version": "TLS 1.3"
+  },
+  "tls/tls13-p256": {
+    "alpn": "h2",
+    "chain_length": 1,
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "CurveP256",
+    "session_tickets": 1,
+    "version": "TLS 1.3"
+  },
+  "tls/tls13-p384": {
+    "alpn": "h2",
+    "chain_length": 1,
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "CurveP384",
+    "session_tickets": 1,
+    "version": "TLS 1.3"
+  },
+  "tls/tls13-unknown-alpn": {
+    "error": "alert:no application protocol"
+  },
+  "tls/tls13-x25519": {
+    "alpn": "h2",
+    "chain_length": 1,
+    "cipher": "TLS_AES_128_GCM_SHA256",
+    "curve": "X25519",
+    "session_tickets": 1,
+    "version": "TLS 1.3"
+  }
+}
