@@ -130,7 +130,7 @@ For **shape's runner** (input): one JSON Line per lab connection, the client's f
 {"protocol":"solomon","mode":"tcp-carrier","transport":"tcp","payload":"<hex>"}
 ```
 
-`transport` is `tcp` or `udp`; no other field is accepted (no address, port, name or time). Lab-generated
+`protocol` and `mode` match `^[a-z0-9][a-z0-9._-]{0,31}$` (mode may be empty); `transport` is `tcp` or `udp`; no other field is accepted (no address, port, name or time). In `-json`, UDP rows have `"applicable": false` and no flagged fields. Lab-generated
 connections between lab processes only. Then `go run -tags fieldlab ./internal/fieldlab/fet/cmd/fetreport [-json] <
 samples.jsonl` prints per protocol and mode: n, the flagged share with a Wilson 95 % interval, flagged × p, for UDP
 rows the share flagged if the rule applied to UDP (Appendix A), and the exemption that saved the rest (first holding in
