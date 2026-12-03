@@ -8,11 +8,14 @@ import (
 
 // Local idle (DESIGN19 COST-5a): after innerIdleAfter without an inner packet — WireGuard transport data with
 // content, sent or received — or while the system sleeps (Tunnel.Sleep), the tunnel suspends the work that sends
-// nothing: the throttle controller stops arming windows, and samplers that wait on WaitInner stop ticking. Nothing
-// changes on the wire: keepalives and cover go on as configured, and IdlePacketsSent counts them. Memory only.
+// nothing: the throttle controller stops arming windows, and work that waits on WaitInner (decide's feed) pauses.
+// Nothing changes on the wire: keepalives and cover go on as configured, and IdlePacketsSent counts them. The
+// engine's receive sampler keeps running: IdleSeconds counts every packet received, acknowledgements included, and
+// app's 唤醒后立即重连 relies on it staying low on a healthy, quiet connection (R5). Memory only.
 
-// innerIdleAfter is how long without an inner packet the tunnel counts as idle.
-var innerIdleAfter = 30 * time.Second // A variable for tests.
+// innerIdleAfter is how long without an inner packet the tunnel counts as idle. A variable for tests, read once per
+// tunnel (idleState.init), so a test that changes it never races with an earlier test's tunnel.
+var innerIdleAfter = 30 * time.Second
 
 // idleState is the manager's view of inner activity.
 type idleState struct {
@@ -21,17 +24,19 @@ type idleState struct {
 	sent      atomic.Int64 // Outer envelopes sent while idle (IdlePacketsSent).
 	sleptAt   atomic.Int64 // Unix nanoseconds of the latest Sleep.
 	wake      atomic.Pointer[chan struct{}]
+	after     int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
 }
 
 func (s *idleState) init(now time.Time) {
 	s.lastInner.Store(now.UnixNano())
+	s.after = int64(innerIdleAfter)
 	ch := make(chan struct{})
 	s.wake.Store(&ch)
 }
 
 // idle reports whether the tunnel counts as idle at now.
 func (s *idleState) idle(now time.Time) bool {
-	return s.asleep.Load() || now.UnixNano()-s.lastInner.Load() >= int64(innerIdleAfter)
+	return s.asleep.Load() || now.UnixNano()-s.lastInner.Load() >= s.after
 }
 
 // noteInner records an inner packet at now and wakes the waiters when it ends an idle period.

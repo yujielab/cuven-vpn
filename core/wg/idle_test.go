@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
@@ -254,5 +255,44 @@ func roundTripWithin(ctx context.Context, client *Tunnel, env *testEnv, d time.D
 		return true
 	case <-ctx.Done():
 		return false
+	}
+}
+
+// TestIdleCountsCover (R5, COST-5a): at 流量混淆 level 1 the cover sent while idle counts in IdlePacketsSent, one
+// per envelope, and arms no throttle window; cover sent while active is not counted.
+func TestIdleCountsCover(t *testing.T) {
+	saved := innerIdleAfter
+	innerIdleAfter = 200 * time.Millisecond
+	t.Cleanup(func() { innerIdleAfter = saved })
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cfg := env.cfg
+	cfg.Obfuscation = cover.Balanced
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	before := client.IdlePacketsSent()
+	if _, ok := client.mgr.sendCover(cover.PlainBody(), 64); !ok {
+		t.Fatal("cover not sent")
+	}
+	if client.IdlePacketsSent() != before {
+		t.Fatal("cover sent while active counted as idle")
+	}
+	time.Sleep(innerIdleAfter + 50*time.Millisecond)
+	client.mgr.sendSeen.Store(false)
+	before = client.IdlePacketsSent()
+	const n = 5
+	for range n {
+		time.Sleep(10 * time.Millisecond) // the carrier's cover queue is shallow
+		if _, ok := client.mgr.sendCover(cover.PlainBody(), 64); !ok {
+			t.Fatal("cover not sent")
+		}
+	}
+	// Keepalives may count too; at least every cover envelope does.
+	if got := client.IdlePacketsSent() - before; got < n {
+		t.Fatalf("%d idle envelopes counted for %d cover envelopes", got, n)
+	}
+	if client.mgr.sendSeen.Load() {
+		t.Fatal("idle cover armed a throttle window")
 	}
 }
