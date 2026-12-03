@@ -1151,8 +1151,8 @@ test_tuning_without_bbr() {
     expect_no_grep 'congestion|qdisc' "$file"
     [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "the module file stayed without BBR"
     expect_grep "this kernel has no BBR, so the relay's TCP port uses cubic\.$" "$env/err"
-    # No tuning warning; the bare-IP fingerprint advice (FP-3) is the only one.
-    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名') == 0 ]] ||
+    # No tuning warning; the fingerprint advice (FP-3, and the summary's no-decoy warning) is the only one.
+    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名\|^warning: no decoy site:\|^warning: 没有伪装站点') == 0 ]] ||
         fail "unexpected warning" "$(grep '^warning' "$env/err")"
 
     new_env tuning-container
@@ -1254,6 +1254,7 @@ test_fingerprint_advice() {
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '没有域名' "$env/err"
     expect_grep 'no domain: clients send no server name \(SNI\)' "$env/err"
+    expect_grep 'no decoy site: every request that is not an authorized Cuven carrier gets a plain 404' "$env/err"
     expect_grep 'Easier to identify: bare IP without a server name' "$env/err"
     expect_grep 'Cuven Solomon is installed' "$env/err"
     # A decoy alone does not hide the missing name.

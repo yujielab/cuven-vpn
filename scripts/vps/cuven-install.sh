@@ -1842,6 +1842,11 @@ main() {
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
+    # The relay logs the same at startup (noDecoyWarning); the summary is where an operator reads it.
+    if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then
+        warn "没有伪装站点：所有不是 Cuven 授权连接的请求都得到一个普通的 404，服务器还声明 HTTP/3（alt-svc）且不发送 Server 头，主动探测可以把它与普通网站区分开。推荐：--decoy-url（你控制的网站）或 --decoy-dir。"
+        warn "no decoy site: every request that is not an authorized Cuven carrier gets a plain 404 from a server that announces HTTP/3 (alt-svc) and sends no Server header, which an active prober can tell apart from an ordinary website. Recommended: --decoy-url URL (a site you control) or --decoy-dir PATH."
+    fi
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
 }
 
