@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,7 +20,7 @@ const (
 	maxTCPConns     = 16
 	tcpWindow       = 65535
 	tcpMaxBuffered  = 72 << 10  // receive plus send bytes held per connection: one largest answer and its framing
-	tcpAllBuffered  = 512 << 10 // the same over every connection
+	tcpAllBuffered  = 256 << 10 // the same over every connection
 	tcpIdle         = 10 * time.Second
 	tcpRetransmit   = 400 * time.Millisecond
 	tcpMaxRetries   = 6
@@ -88,7 +89,14 @@ type terminator struct {
 
 type tomb struct {
 	seq, ack uint32 // our next sequence number and the device's, at the close
+	// The flow's timestamps, so the tomb's acknowledgments carry them like every other segment of the flow.
+	tsOK               bool
+	tsRecent, tsServer uint32
+	tsAt               time.Time
 }
+
+// maxTombs bounds the tombs; Adopt refuses while they are full.
+const maxTombs = 64
 
 const tombLinger = 3 * time.Second
 
@@ -107,7 +115,7 @@ func (t *terminator) bury(c *tcpConn) {
 	if t.tombs == nil {
 		t.tombs = make(map[tcpKey]tomb)
 	}
-	t.tombs[c.key] = tomb{seq: c.sndMax, ack: c.rcvNxt}
+	t.tombs[c.key] = tomb{seq: c.sndMax, ack: c.rcvNxt, tsOK: c.tsOK, tsRecent: c.tsRecent, tsServer: c.tsServer, tsAt: c.tsAt}
 	key := c.key
 	time.AfterFunc(tombLinger, func() {
 		t.mu.Lock()
@@ -175,7 +183,13 @@ type tcpQuery struct {
 	reply *tcpReply
 }
 
+// terminatorTestHook, set only by tests, runs at the start of segmentLocked and fire, under the lock.
+var terminatorTestHook atomic.Pointer[func()]
+
 func (t *terminator) segmentLocked(p *ipPacket) (queries []tcpQuery) {
+	if hook := terminatorTestHook.Load(); hook != nil {
+		(*hook)()
+	}
 	tcp := p.transport
 	seq := binary.BigEndian.Uint32(tcp[4:])
 	ack := binary.BigEndian.Uint32(tcp[8:])
@@ -445,6 +459,9 @@ func (t *terminator) fire(c *tcpConn) {
 	defer t.r.recoverFault() // a timer goroutine: a panic is the resolver's fault, never the extension's crash
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if hook := terminatorTestHook.Load(); hook != nil {
+		(*hook)()
+	}
 	if c.closed {
 		return
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/doh/dohtest"
 	"github.com/yujielab/cuven-vpn/core/shield"
+	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"github.com/yujielab/cuven-vpn/core/tunnel/tunneltest"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -594,6 +595,8 @@ func TestNewResolverRefuses(t *testing.T) {
 		"r4 not IPv4":         `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"fd00::1","local4":"10.7.0.2"}`,
 		"exempt outside pool": `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","exempt":"10.0.0.1","local4":"10.7.0.2"}`,
 		"no served address":   `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"local4":"10.7.0.2"}`,
+		"rebind block smart":  `{"stage":"serve","mode":"smart","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","rebindBlock":true}`,
+		"rebind block high":   `{"stage":"serve","mode":"high","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","rebindBlock":true}`,
 		"accept in high":      `{"stage":"serve","mode":"high","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","accept":true}`,
 		"spread in high":      `{"stage":"serve","mode":"high","doh":"https://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","spread":[{"doh":"https://e.test/q","bootstrap":["192.0.2.2"]}]}`,
 		"http URL":            `{"stage":"serve","mode":"smart","doh":"http://d.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`,
@@ -924,5 +927,71 @@ func TestDiscoveryKeepsFallback(t *testing.T) {
 	}
 	if plain.Load() != before+1 {
 		t.Fatalf("the plain server was asked %d times", plain.Load()-before)
+	}
+}
+
+// TestSteerAdapter: the shield.Steerer shape maps onto Steering; nothing is refused before the probe passed.
+func TestSteerAdapter(t *testing.T) {
+	res, err := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","steer":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	a := res.steerer()
+	if a == nil || a.RefusePort(853) || a.RefuseListed([]byte("dns.google")) {
+		t.Fatal("refused before the probe passed")
+	}
+	res.steering.ProbePassed(time.Now())
+	a.FlowStarted()
+	if !a.RefusePort(853) || !a.RefuseListed([]byte("dns.google")) || a.RefuseListed([]byte("dns.test")) {
+		t.Fatal("armed adapter: wrong refusals (the session's own DoH host must pass)")
+	}
+	off, _ := NewResolver(`{"stage":"serve","mode":"standard","doh":"https://dns.test/q","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2"}`)
+	defer off.Close()
+	if off.steerer() != nil {
+		t.Fatal("an adapter without the switch")
+	}
+}
+
+// TestAppendBatchPacket: a packet the batch format cannot frame is dropped, never truncated, and zeroed either way.
+func TestAppendBatchPacket(t *testing.T) {
+	small, big := []byte{1, 2, 3}, make([]byte, 70000)
+	big[0] = 9
+	batch := appendBatchPacket(nil, small)
+	batch = appendBatchPacket(batch, big)
+	if len(batch) != 5 || batch[1] != 3 || big[0] != 0 || small[0] != 0 {
+		t.Fatalf("batch %x", batch)
+	}
+}
+
+// TestRetiredResolverDiverts (the lead's review): after Detach, the client stack's late segments on the old engine are
+// still diverted for tunnel.ClientLinger (never the device's), while the resolver no longer answers there.
+func TestRetiredResolverDiverts(t *testing.T) {
+	rig := newResolverRig(t, "smart", true)
+	if rig.ask(resR4, 1, 3*time.Second) == nil {
+		t.Fatal("no answer")
+	}
+	var port uint16
+	for _, p := range rig.tun.packets() {
+		if src := binary.BigEndian.Uint16(p[20:]); p[9] == 6 && src >= 20000 && src < 21000 {
+			port = src
+			break
+		}
+	}
+	if port == 0 {
+		t.Fatal("no DoH connection seen")
+	}
+	late := tcpSegment(netip.AddrPortFrom(dohServer, 443), netip.AddrPortFrom(deviceAddr, port), 1, 1, 0x10, "")
+	rig.res.Detach()
+	c := composerOf(rig.engine)
+	if !c.Divert(late) {
+		t.Fatal("a late segment of the stack's connection is not diverted after Detach")
+	}
+	if c.Intercept(appendTestUDP(netip.AddrPortFrom(deviceAddr, 5), netip.AddrPortFrom(resR4, 53), dnsQuery(t, 2, "x.example."))) {
+		t.Fatal("a detached resolver still intercepts")
+	}
+	time.Sleep(tunnel.ClientLinger + 500*time.Millisecond)
+	if c.Divert(late) {
+		t.Fatal("still diverting after the linger")
 	}
 }

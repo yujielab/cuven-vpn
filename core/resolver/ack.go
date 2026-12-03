@@ -249,7 +249,7 @@ func (r *Resolver) Adopt(packet []byte) (serverReset []byte, ok bool) {
 	t := r.tcp
 	t.mu.Lock()
 	_, buried := t.tombs[key]
-	if r.closed.Load() || buried || t.conns[key] != nil || t.adopted >= maxAdopted {
+	if r.closed.Load() || buried || t.conns[key] != nil || t.adopted >= maxAdopted || len(t.tombs) >= maxTombs {
 		t.mu.Unlock()
 		return nil, false
 	}
@@ -293,6 +293,16 @@ func looksHTTP1(b []byte) bool {
 	return i >= 3 && i < len(b) && b[i] == ' '
 }
 
+// tsVal returns the TSval of a TCP header's timestamp option, or 0.
+func tsVal(tcp []byte) uint32 {
+	var c tcpConn
+	c.noteTimestamps(tcp)
+	if !c.tsOK {
+		return 0
+	}
+	return c.tsRecent
+}
+
 // adoptedKey reads a TCP packet's key as the terminator files it (device, served), from either direction.
 func adoptedKey(packet []byte, fromDevice bool) (tcpKey, *ipPacket, bool) {
 	var p ipPacket
@@ -329,7 +339,11 @@ func (r *Resolver) TakeFlow(packet []byte) bool {
 				tb.ack = end
 				t.tombs[key] = tb
 			}
-			t.emit(key, tb.seq, tb.ack, tcpACK, nil)
+			if fresh := tsVal(p.transport); fresh != 0 {
+				tb.tsRecent = fresh
+				t.tombs[key] = tb
+			}
+			t.emitC(&tcpConn{key: key, tsOK: tb.tsOK, tsRecent: tb.tsRecent, tsServer: tb.tsServer, tsAt: tb.tsAt}, tb.seq, tb.ack, tcpACK, nil)
 		}
 		t.mu.Unlock()
 		return true

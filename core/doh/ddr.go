@@ -26,6 +26,12 @@ type Designation struct {
 	VerifyIP netip.Addr
 }
 
+const (
+	// maxHints and maxDesignations bound what a plain server's answer can make the client try.
+	maxHints        = 4
+	maxDesignations = 4
+)
+
 var (
 	errNoDesignation = errors.New("doh: no DoH designation")
 	errPrivateServer = errors.New("doh: no verified discovery for a private address")
@@ -100,6 +106,9 @@ func parseDesignations(answer []byte, server netip.Addr) ([]Designation, error) 
 		return nil, errNoDesignation
 	}
 	slices.SortStableFunc(found, func(a, b candidate) int { return int(a.priority) - int(b.priority) })
+	if len(found) > maxDesignations {
+		found = found[:maxDesignations]
+	}
 	out := make([]Designation, len(found))
 	for i, c := range found {
 		out[i] = c.d
@@ -132,6 +141,9 @@ func designation(r dnsmessage.SVCBResource, server netip.Addr) (Designation, boo
 	if target == "" || target == "." {
 		return Designation{}, false
 	}
+	if _, err := netip.ParseAddr(target); err == nil {
+		return Designation{}, false // a designation names its resolver; an IP-literal target is not one
+	}
 	port := uint16(443)
 	if v, ok := r.GetParam(dnsmessage.SVCParamPort); ok && len(v) == 2 {
 		port = binary.BigEndian.Uint16(v)
@@ -150,11 +162,16 @@ func designation(r dnsmessage.SVCBResource, server netip.Addr) (Designation, boo
 		size int
 	}{{dnsmessage.SVCParamIPv4Hint, 4}, {dnsmessage.SVCParamIPv6Hint, 16}} {
 		v, _ := r.GetParam(hint.key)
-		for size := hint.size; len(v) >= size; v = v[size:] {
+		kept := 0
+		for size := hint.size; len(v) >= size && kept < maxHints; v = v[size:] {
 			a, _ := netip.AddrFromSlice(v[:size])
-			if a.IsValid() && !slices.Contains(bootstrap, a.Unmap()) {
-				bootstrap = append(bootstrap, a.Unmap())
+			a = a.Unmap()
+			// Only public unicast hints: a designation must not steer the client stack to a local address.
+			if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || slices.Contains(bootstrap, a) {
+				continue
 			}
+			bootstrap = append(bootstrap, a)
+			kept++
 		}
 	}
 	return Designation{URL: url, Bootstrap: bootstrap, VerifyIP: server}, true

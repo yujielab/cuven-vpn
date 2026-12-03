@@ -64,3 +64,70 @@ func TestPrivateOnly(t *testing.T) {
 		}
 	}
 }
+
+// privateAnswer answers with one record whose address is set by addr (A or AAAA by the question).
+func privateAnswer(addr string) func(q []byte) ([]byte, error) {
+	return func(q []byte) ([]byte, error) {
+		var p dnsmessage.Parser
+		h, err := p.Start(q)
+		if err != nil {
+			return nil, err
+		}
+		question, _ := p.Question()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+		_ = b.StartQuestions()
+		_ = b.Question(question)
+		_ = b.StartAnswers()
+		a := netip.MustParseAddr(addr)
+		rh := dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 60}
+		if a.Is4() {
+			_ = b.AResource(rh, dnsmessage.AResource{A: a.As4()})
+		} else {
+			_ = b.AAAAResource(rh, dnsmessage.AAAAResource{AAAA: a.As16()})
+		}
+		return b.Finish()
+	}
+}
+
+// TestRebindGuard: a private-only answer for a public name passes and is counted (RebindCount), or gets the blocked
+// answer (RebindBlock); an allow-listed name and a filtering resolver's 0.0.0.0 are neither blocked nor counted.
+func TestRebindGuard(t *testing.T) {
+	for _, mode := range []RebindMode{RebindCount, RebindBlock} {
+		up := &fakeUpstream{answer: privateAnswer("192.168.1.1")}
+		r := newTest(t, up, func(c *Config) { c.Rebind = mode })
+		a := parseMsg(t, ask(t, r, client, r4, clientQuery{id: 1, name: "evil.example.", qtype: dnsmessage.TypeA}.build(t), wait))
+		switch mode {
+		case RebindCount:
+			if a.Header.RCode != dnsmessage.RCodeSuccess || len(a.Answers) != 1 {
+				t.Errorf("count mode changed the answer: %+v", a)
+			}
+		case RebindBlock:
+			if a.Header.RCode != dnsmessage.RCodeSuccess || len(a.Answers) != 0 || len(a.Authorities) != 1 {
+				t.Errorf("block mode: %+v", a)
+			}
+		}
+		if got := r.Stats().Rebind; got != 1 {
+			t.Errorf("mode %d: rebind count %d", mode, got)
+		}
+		a = parseMsg(t, ask(t, r, client, r4, clientQuery{id: 2, name: "www.routerlogin.net.", qtype: dnsmessage.TypeA}.build(t), wait))
+		if len(a.Answers) != 1 || r.Stats().Rebind != 1 {
+			t.Errorf("mode %d: an allow-listed name was blocked or counted", mode)
+		}
+		up.answer = privateAnswer("0.0.0.0")
+		a = parseMsg(t, ask(t, r, client, r4, clientQuery{id: 3, name: "blocked-upstream.example.", qtype: dnsmessage.TypeA}.build(t), wait))
+		if len(a.Answers) != 1 || r.Stats().Rebind != 1 {
+			t.Errorf("mode %d: 0.0.0.0 was counted as rebinding", mode)
+		}
+		up.answer = privateAnswer("fd00::5")
+		ask(t, r, client, r4, clientQuery{id: 4, name: "evil6.example.", qtype: dnsmessage.TypeAAAA}.build(t), wait)
+		if r.Stats().Rebind != 2 {
+			t.Errorf("mode %d: a ULA-only answer was not counted", mode)
+		}
+	}
+	// Off: nothing counted.
+	r := newTest(t, &fakeUpstream{answer: privateAnswer("10.0.0.1")}, func(c *Config) { c.Rebind = RebindOff })
+	ask(t, r, client, r4, clientQuery{id: 5, name: "evil.example.", qtype: dnsmessage.TypeA}.build(t), wait)
+	if r.Stats().Rebind != 0 {
+		t.Error("RebindOff counted")
+	}
+}

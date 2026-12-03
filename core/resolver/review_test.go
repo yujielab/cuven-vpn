@@ -189,7 +189,7 @@ func TestAdoptReviewFindings(t *testing.T) {
 	if !r.OwnsReply(server) {
 		t.Fatal("the server's late reset would reach the device")
 	}
-	if segs := drainSegments(r); len(segs) != 1 || segs[0].transport[13] != tcpACK {
+	if segs := drainSegments(r); len(segs) != 1 || segs[0].transport[13] != tcpACK || int(segs[0].transport[12]>>4)*4 != tcpHeaderLen+12 {
 		t.Fatalf("the FIN after close was not acknowledged: %d segments", len(segs))
 	}
 	time.Sleep(tombLinger + 200*time.Millisecond)

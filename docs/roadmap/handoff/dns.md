@@ -37,7 +37,8 @@ Config JSON:
   - `probeKey` (base64 of the mailbox key K) + `probeZone` (chosen by G12): the authenticated 「DNS 路径自检」. The app
     asks TXT `hex(nonce‖tag).ns.zone` through the system resolver and checks the TXT answer; derivation and a test
     vector in `core/resolver/probe.go` / `probe_test.go` (`TestProbeVector`, cross-checked in Python).
-  - `rebindBlock`: 「局域网重绑定防护」 blocks instead of only counting (标准 with LAN allowed only; refused otherwise).
+  - `rebindBlock`: 「局域网重绑定防护」 blocks instead of only counting. Send it only in 标准 with 「阻止局域网访问」
+    off (with the LAN blocked the policy already stops the connection); the core refuses it in 智能模式 and 高安全模式.
   - `steer`: 「让应用的 DNS 也经过拦截」 (C8). It arms only after the probe passed this session; any path change
     disarms it.
   - `discover`: 标准 with a custom plain server: RFC 9462 verified discovery inside the tunnel; `dnsPath` becomes

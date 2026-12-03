@@ -47,6 +47,9 @@ type Config struct {
 	Timeout time.Duration
 	// RootCAs replaces the system's trust store; nil uses it. Tests only.
 	RootCAs *x509.CertPool
+	// Budget, when set, is shared with the resolver's other DoH clients (answer bytes in flight); nil gives each
+	// session its own.
+	Budget *Budget
 	// VerifyIP, when valid, must also be covered by the server's certificate: RFC 9462 verified discovery, where the
 	// designated resolver proves it speaks for the plain server's address.
 	VerifyIP netip.Addr
@@ -118,6 +121,7 @@ type Client struct {
 	timeout   time.Duration
 	tls       *tls.Config
 	verifyIP  netip.Addr
+	budget    *Budget
 
 	mu      sync.Mutex
 	session *Session
@@ -163,7 +167,7 @@ func New(cfg Config) (*Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	c := &Client{endpoint: endpoint, bootstrap: bootstrap, stack: cfg.Stack, timeout: timeout, verifyIP: cfg.VerifyIP.Unmap()}
+	c := &Client{endpoint: endpoint, bootstrap: bootstrap, stack: cfg.Stack, timeout: timeout, verifyIP: cfg.VerifyIP.Unmap(), budget: cfg.Budget}
 	c.tls = &tls.Config{
 		ServerName: endpoint.Host,
 		RootCAs:    cfg.RootCAs,
@@ -362,7 +366,7 @@ func (c *Client) dialOne(ctx context.Context, addr netip.Addr) (*Session, error)
 	if state.DidResume {
 		c.stats.resumed.Add(1)
 	}
-	return NewSession(conn, c.endpoint.authority(), c.endpoint.Path)
+	return newSession(conn, c.endpoint.authority(), c.endpoint.Path, c.budget)
 }
 
 // drop discards s if it is still the current session.

@@ -60,7 +60,7 @@ const (
 	maxHeaderBlock = 16 << 10
 	// maxStreams bounds the streams in flight on one session (the resolver's 64 queries).
 	maxStreams = 64
-	// maxInFlightBytes bounds the answer bytes all streams of a session hold at once: an answer that would pass it
+	// maxInFlightBytes is a session's own answer-byte budget when it shares none (Budget): an answer that would pass it
 	// fails (the resolver answers SERVFAIL or, in strict modes, nothing) instead of growing the extension's memory.
 	maxInFlightBytes = 1 << 20
 	// connWindow is the connection receive window advertised beyond the default: room for every stream's answer.
@@ -129,7 +129,8 @@ type Session struct {
 	cond        *sync.Cond // signals send-window credit, stream slots and closure
 	streams     map[uint32]*stream
 	active      int // streams holding a slot of the concurrency limit, sent or not
-	inBytes     int // answer bytes held by streams not yet finished (maxInFlightBytes)
+	inBytes     int // answer bytes held by this session's streams not yet finished
+	budget      *Budget
 	nextID      uint32
 	peerMax     uint32 // SETTINGS_MAX_CONCURRENT_STREAMS
 	peerWindow  int64  // SETTINGS_INITIAL_WINDOW_SIZE
@@ -154,14 +155,55 @@ type Session struct {
 	readerr        chan struct{}
 }
 
+// Budget bounds the answer bytes in flight across every session that shares it: one per resolver, shared by its DoH
+// clients (the profile's, the spread presets', a discovered one), so their sum stays inside the resolver's memory line.
+type Budget struct {
+	mu          sync.Mutex
+	used, limit int
+}
+
+// NewBudget returns a budget of limit bytes.
+func NewBudget(limit int) *Budget { return &Budget{limit: limit} }
+
+func (b *Budget) take(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.used+n > b.limit {
+		return false
+	}
+	b.used += n
+	return true
+}
+
+func (b *Budget) release(n int) {
+	b.mu.Lock()
+	b.used -= n
+	b.mu.Unlock()
+}
+
+// Used returns the bytes taken now.
+func (b *Budget) Used() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used
+}
+
 // NewSession starts HTTP/2 on conn, an established and authenticated byte stream (TLS with ALPN "h2"), for requests
 // to authority and path. The session owns conn and closes it.
 func NewSession(conn io.ReadWriteCloser, authority, path string) (*Session, error) {
+	return newSession(conn, authority, path, nil)
+}
+
+// newSession is NewSession with a shared budget (nil: the session's own, maxInFlightBytes).
+func newSession(conn io.ReadWriteCloser, authority, path string, budget *Budget) (*Session, error) {
+	if budget == nil {
+		budget = NewBudget(maxInFlightBytes)
+	}
 	if authority == "" || path == "" || path[0] != '/' {
 		return nil, errors.New("doh: bad authority or path")
 	}
 	s := &Session{
-		conn: conn, authority: authority, path: path,
+		conn: conn, authority: authority, path: path, budget: budget,
 		streams: make(map[uint32]*stream), nextID: 1,
 		peerMax: 100, peerWindow: defaultWindow, peerFrame: defaultFrameSize, connSend: defaultWindow,
 		wbuf: make([]byte, 0, frameHeaderLen+defaultFrameSize), readerr: make(chan struct{}),
@@ -491,6 +533,7 @@ func (s *Session) complete(st *stream, err error) {
 		st.released = true
 		s.active--
 		s.inBytes -= len(st.out)
+		s.budget.release(len(st.out))
 	}
 	s.lastUse = time.Now()
 	if st.sending {
@@ -776,7 +819,7 @@ func (s *Session) onData(flags byte, id uint32, p []byte) error {
 	if !st.headers {
 		return errProtocol
 	}
-	if len(st.out)+len(body) > MaxMessage || s.inBytes+len(body) > maxInFlightBytes {
+	if len(st.out)+len(body) > MaxMessage || !s.budget.take(len(body)) {
 		s.complete(st, errTooLarge)
 		return nil
 	}

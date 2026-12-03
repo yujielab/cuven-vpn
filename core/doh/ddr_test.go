@@ -3,6 +3,8 @@ package doh
 import (
 	"context"
 	"net/netip"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/doh/dohtest"
@@ -127,6 +129,46 @@ func TestDiscoverSkipsPrivate(t *testing.T) {
 		}
 		if _, err := Discover(context.Background(), plain); err != errPrivateServer {
 			t.Errorf("%s: %v", a, err)
+		}
+	}
+}
+
+// TestDesignationLimits (the lead's review): only public unicast hints, at most four per family, at most four
+// designations, and no IP-literal target.
+func TestDesignationLimits(t *testing.T) {
+	server := netip.MustParseAddr("192.0.2.1")
+	q, _ := ddrQuery()
+	hints := []byte{10, 0, 0, 1, 127, 0, 0, 1, 0, 0, 0, 0}
+	for i := range 6 {
+		hints = append(hints, 198, 51, 100, byte(i+1))
+	}
+	var records []dnsmessage.SVCBResource
+	for i := range 6 {
+		records = append(records, dnsmessage.SVCBResource{Priority: uint16(i + 1), Target: dnsmessage.MustNewName("r" + strconv.Itoa(i) + ".example."), Params: []dnsmessage.SVCParam{
+			{Key: dnsmessage.SVCParamALPN, Value: alpn("h2")},
+			{Key: dnsmessage.SVCParamIPv4Hint, Value: hints},
+			{Key: dnsmessage.SVCParamDOHPath, Value: []byte("/q{?dns}")}}})
+	}
+	records = append(records, dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName("203.0.113.9."), Params: []dnsmessage.SVCParam{
+		{Key: dnsmessage.SVCParamALPN, Value: alpn("h2")}, {Key: dnsmessage.SVCParamDOHPath, Value: []byte("/q")}}})
+	ds, err := parseDesignations(svcbAnswer(t, q, records...), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds) != maxDesignations {
+		t.Fatalf("%d designations", len(ds))
+	}
+	for _, d := range ds {
+		if strings.Contains(d.URL, "203.0.113.9") {
+			t.Fatal("an IP-literal target was kept")
+		}
+		if len(d.Bootstrap) != 1+maxHints {
+			t.Fatalf("bootstrap %v", d.Bootstrap)
+		}
+		for _, a := range d.Bootstrap[1:] {
+			if a.IsPrivate() || a.IsLoopback() || a.IsUnspecified() {
+				t.Fatalf("a local hint was kept: %s", a)
+			}
 		}
 	}
 }

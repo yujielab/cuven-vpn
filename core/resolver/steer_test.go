@@ -1,8 +1,11 @@
 package resolver
 
 import (
+	"net/netip"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestSteering(t *testing.T) {
@@ -57,5 +60,41 @@ func TestSteering(t *testing.T) {
 	}
 	if off := NewSteering(false); off.State() != SteerOff || off.RefusePort(853) {
 		t.Error("disabled steering refuses")
+	}
+}
+
+// TestSteeringFeed: the resolver feeds steering. A system query refreshes it; a valid probe the resolver answers
+// arms it; a resolver fault or Close turns it off.
+func TestSteeringFeed(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	p, _ := NewProbe(key, "probe.example")
+	st := NewSteering(true)
+	r := newTest(t, &fakeUpstream{}, func(c *Config) { c.Probe = p; c.Steering = st })
+	if st.State() != SteerUnproven {
+		t.Fatal("armed before any probe")
+	}
+	before := time.Now()
+	ask(t, r, client, r4, clientQuery{id: 1, name: "www.example.com.", qtype: dnsmessage.TypeA}.build(t), wait)
+	st.mu.Lock()
+	refreshed := !st.lastQuery.Before(before)
+	st.mu.Unlock()
+	if !refreshed {
+		t.Fatal("a system query did not reach SystemQuery")
+	}
+	ask(t, r, client, r4, clientQuery{id: 2, name: p.Name([8]byte{9}) + ".", qtype: dnsmessage.TypeTXT}.build(t), wait)
+	if st.State() != SteerArmed {
+		t.Fatalf("a valid probe did not arm steering: %d", st.State())
+	}
+	r.SetFilter(panicFilter{})
+	r.Intercept(udpPacket(client, netip.AddrPortFrom(r4, 53), clientQuery{id: 3, name: "x.example.", qtype: dnsmessage.TypeA}.build(t)))
+	if !r.Faulted() || st.State() != SteerOff {
+		t.Fatalf("after a fault: faulted %v, state %d", r.Faulted(), st.State())
+	}
+	st2 := NewSteering(true)
+	r2 := newTest(t, &fakeUpstream{}, func(c *Config) { c.Probe = p; c.Steering = st2 })
+	ask(t, r2, client, r4, clientQuery{id: 4, name: p.Name([8]byte{8}) + ".", qtype: dnsmessage.TypeTXT}.build(t), wait)
+	r2.Close()
+	if st2.State() != SteerOff {
+		t.Fatal("steering still on after Close")
 	}
 }

@@ -107,8 +107,9 @@ func (d *tcpDevice) messages() []dnsmessage.Message {
 	var out []dnsmessage.Message
 	b := d.got
 	for len(b) >= 2 && len(b) >= 2+int(be16(b)) {
-		out = append(out, parseMsg(d.t, b[2:2+be16(b)]))
-		b = b[2+be16(b):]
+		n := int(be16(b))
+		out = append(out, parseMsg(d.t, b[2:2+n]))
+		b = b[2+n:]
 	}
 	return out
 }
@@ -269,4 +270,39 @@ func FuzzTCPTerminator(f *testing.F) {
 			t.Fatal("Close hung")
 		}
 	})
+}
+
+// TestTerminatorPanics (the lead's review): a panic under the terminator's lock, on a segment or in a timer, faults
+// the resolver and releases the lock, so Close still returns.
+func TestTerminatorPanics(t *testing.T) {
+	for _, where := range []string{"segment", "timer"} {
+		r := newTest(t, &fakeUpstream{}, nil)
+		d := &tcpDevice{t: t, r: r, from: netip.AddrPortFrom(dev4, 40900), to: netip.AddrPortFrom(r4, 53)}
+		boom := func() { panic("injected") }
+		if where == "segment" {
+			terminatorTestHook.Store(&boom)
+			d.seq = 1
+			d.send(tcpSYN, nil)
+		} else {
+			d.connect()
+			terminatorTestHook.Store(&boom)
+			r.tcp.mu.Lock()
+			for _, c := range r.tcp.conns {
+				c.timer.Reset(time.Millisecond)
+			}
+			r.tcp.mu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+		}
+		terminatorTestHook.Store(nil)
+		if !r.Faulted() {
+			t.Fatalf("%s: no fault", where)
+		}
+		done := make(chan struct{})
+		go func() { r.Close(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: Close hung: the lock was kept", where)
+		}
+	}
 }

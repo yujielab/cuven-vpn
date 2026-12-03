@@ -84,7 +84,7 @@ const (
 	MaxInFlight = 64
 	// queueSize and queueBytes bound the packets waiting for the device, in number and in bytes.
 	queueSize  = 256
-	queueBytes = 512 << 10
+	queueBytes = 256 << 10
 	// maxQuery bounds a query the resolver takes.
 	maxQuery = 4096
 	// exchangeTimeout bounds one query's upstream work, fallback included.

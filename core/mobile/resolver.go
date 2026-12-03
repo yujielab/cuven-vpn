@@ -45,6 +45,8 @@ type Resolver struct {
 	plain  *doh.Plain
 	res    *resolver.Resolver // serve stage
 	shadow *resolver.Shadow   // shadow stage
+	// budget is the answer bytes in flight shared by every DoH client of this resolver.
+	budget *doh.Budget
 	// spread are the further DoH clients of 分散解析.
 	spread []*doh.Client
 	// steering is C8's decision when the switch is on.
@@ -108,6 +110,10 @@ type spreadPreset struct {
 	Bootstrap []string `json:"bootstrap"`
 }
 
+// dohBudget is the answer bytes in flight across all of a resolver's DoH clients; with the device queue's and the
+// TCP terminator's 256 KiB each it keeps the resolver's peak near DESIGN13's 1 MiB line.
+const dohBudget = 512 << 10
+
 var (
 	errResolverConfig = errors.New("invalid resolver configuration")
 	errResolverClosed = errors.New("resolver is closed")
@@ -151,7 +157,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		bootstrap = append(bootstrap, a)
 	}
 	mtu := uint32(max(cfg.MTU, 0))
-	r := &Resolver{cfg: cfg, stage: cfg.Stage}
+	r := &Resolver{cfg: cfg, stage: cfg.Stage, budget: doh.NewBudget(dohBudget)}
 	var err error
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.stack, err = tunnel.NewClient(tunnel.ClientOptions{Local4: local4, Local6: local6, MTU: mtu, Output: r.output})
@@ -166,7 +172,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		return nil, errResolverConfig
 	}
 	if cfg.DoH != "" {
-		if r.doh, err = doh.New(doh.Config{URL: cfg.DoH, Bootstrap: bootstrap, Stack: r.stack, RootCAs: resolverRootCAs}); err != nil {
+		if r.doh, err = doh.New(doh.Config{URL: cfg.DoH, Bootstrap: bootstrap, Stack: r.stack, RootCAs: resolverRootCAs, Budget: r.budget}); err != nil {
 			return fail()
 		}
 	}
@@ -228,7 +234,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 					}
 					boot = append(boot, a)
 				}
-				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs})
+				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: r.budget})
 				if err != nil {
 					return fail()
 				}
@@ -409,35 +415,33 @@ func (r *Resolver) ReadBatch() ([]byte, error) {
 		<-r.ctx.Done()
 		return nil, errResolverClosed
 	}
-	var first []byte
-	for first == nil {
+	var batch []byte
+	for len(batch) == 0 {
 		p, err := r.res.Next(r.ctx)
 		if err != nil {
 			return nil, errResolverClosed
 		}
-		if len(p) <= 65535 {
-			first = p
-		} else {
-			clear(p) // the batch format cannot frame it; never truncate a length prefix
-		}
+		batch = appendBatchPacket(batch, p)
 	}
-	batch := binary.BigEndian.AppendUint16(nil, uint16(len(first)))
-	batch = append(batch, first...)
-	clear(first)
 	for count := 1; count < maxBatchPackets; count++ {
 		packet := r.res.TryNext()
 		if packet == nil {
 			break
 		}
-		if len(packet) > 65535 {
-			clear(packet)
-			continue
-		}
-		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
-		batch = append(batch, packet...)
-		clear(packet)
+		batch = appendBatchPacket(batch, packet)
 	}
 	return batch, nil
+}
+
+// appendBatchPacket appends packet in the engine's batch format and zeroes it. A packet the 16-bit length cannot
+// frame is dropped, never truncated: a wrapped prefix would make the rest of it read as further packets.
+func appendBatchPacket(batch, packet []byte) []byte {
+	if len(packet) <= 65535 {
+		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
+		batch = append(batch, packet...)
+	}
+	clear(packet)
+	return batch
 }
 
 // NetworkChanged closes the DoH connection after a network change; the next query dials again with resumption.
@@ -547,6 +551,30 @@ func (r *Resolver) adopt(packet []byte) bool {
 	return ok
 }
 
+// steerAdapter is C8's decision in the shape of shield.Steerer (FlowStarted, RefusePort, RefuseListed): the shield's
+// gate calls it through composerOf(e) once its seam lands; until then nothing calls it, and a nil one means today's
+// behaviour.
+type steerAdapter struct{ s *resolver.Steering }
+
+// FlowStarted feeds the valve with a new device flow.
+func (a steerAdapter) FlowStarted() { a.s.FlowStarted(time.Now()) }
+
+// RefusePort refuses a new flow to port 853 while armed.
+func (a steerAdapter) RefusePort(port uint16) bool { return a.s.RefusePort(port) }
+
+// RefuseListed refuses a new flow whose name the shield found on its DoH or HTTPDNS lists, while armed.
+func (a steerAdapter) RefuseListed(name []byte) bool {
+	return a.s.RefuseName(name, func([]byte) bool { return true })
+}
+
+// steerer returns the adapter, or nil when steering is off.
+func (r *Resolver) steerer() *steerAdapter {
+	if r.steering == nil {
+		return nil
+	}
+	return &steerAdapter{r.steering}
+}
+
 // dohClient returns the DoH client in use: the configured one, or the one discovery verified.
 func (r *Resolver) dohClient() *doh.Client {
 	if r.doh != nil {
@@ -566,7 +594,7 @@ func (r *Resolver) discover() {
 		return
 	}
 	for _, d := range designations {
-		client, err := doh.New(doh.Config{URL: d.URL, Bootstrap: d.Bootstrap, Stack: r.stack, RootCAs: resolverRootCAs, VerifyIP: d.VerifyIP})
+		client, err := doh.New(doh.Config{URL: d.URL, Bootstrap: d.Bootstrap, Stack: r.stack, RootCAs: resolverRootCAs, VerifyIP: d.VerifyIP, Budget: r.budget})
 		if err != nil {
 			continue
 		}

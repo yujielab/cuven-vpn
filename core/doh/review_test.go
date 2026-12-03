@@ -127,3 +127,63 @@ func TestHeaderTableSizeZero(t *testing.T) {
 		}
 	}
 }
+
+// TestSharedBudget (the lead's review): answers in flight on every session sharing a Budget stay within it; an
+// answer that would pass it fails, and every byte is given back.
+func TestSharedBudget(t *testing.T) {
+	b := NewBudget(100)
+	// Each server answers HEADERS and 60 body bytes, and never ends the stream: the bytes stay in flight.
+	open := func() *Session {
+		client, server := net.Pipe()
+		go func() {
+			preface := make([]byte, len(clientPreface))
+			if _, err := io.ReadFull(server, preface); err != nil {
+				return
+			}
+			var head [frameHeaderLen]byte
+			for {
+				if _, err := io.ReadFull(server, head[:]); err != nil {
+					return
+				}
+				p := make([]byte, int(head[0])<<16|int(head[1])<<8|int(head[2]))
+				if _, err := io.ReadFull(server, p); err != nil {
+					return
+				}
+				if head[3] == frameHeaders {
+					block := headerBlock(":status", "200", "content-type", "application/dns-message")
+					go server.Write(append(frame(frameHeaders, flagEndHeaders, 1, block), frame(frameData, 0, 1, make([]byte, 60))...))
+				}
+			}
+		}()
+		s, err := newSession(client, "dns.test", "/dns-query", b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s1, s2 := open(), open()
+	first, second := make(chan error, 1), make(chan error, 1)
+	_ = s1.Start(query(1, 40), nil, 2*time.Second, func(_ []byte, err error) { first <- err })
+	deadline := time.Now().Add(time.Second)
+	for b.Used() != 60 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b.Used() != 60 {
+		t.Fatalf("first session holds %d bytes", b.Used())
+	}
+	_ = s2.Start(query(2, 40), nil, 2*time.Second, func(_ []byte, err error) { second <- err })
+	select {
+	case err := <-second:
+		if err != errTooLarge {
+			t.Fatalf("second session: %v, want errTooLarge", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the second session was not refused while the first held the budget")
+	}
+	s1.Close()
+	s2.Close()
+	<-first
+	if b.Used() != 0 {
+		t.Fatalf("%d bytes never given back", b.Used())
+	}
+}
