@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 )
 
 // TestCCLab is DESIGN17 E6 (A7a/A7b for the control engine): every tunnel congestion controller in both directions
@@ -32,6 +34,9 @@ import (
 //	cd core && CUVEN_PERF=1 go test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v
 func TestCCLab(t *testing.T) {
 	perfRequire(t)
+	saved := cuventransport.DownlinkSwitch
+	cuventransport.DownlinkSwitch = ccDownlinkSwitch
+	t.Cleanup(func() { cuventransport.DownlinkSwitch = saved })
 	short := os.Getenv("CUVEN_CCLAB_SHORT") == "1"
 	measure := perfSeconds(6 * time.Second)
 	if short {
@@ -123,8 +128,11 @@ func TestCCLab(t *testing.T) {
 // ccController is one tunnel controller. relay sets it on the relay (download); client is whether the client can
 // select it for upload. pendingDown and pendingUp say what has not landed yet.
 type ccController struct {
-	name                   string
-	relay                  func(*cuventransport.HTTPS3Options)
+	name  string
+	relay func(*cuventransport.HTTPS3Options)
+	// configure sets a per-session controller: the client's TunnelCC (upload) and the relay's NEG offer, which
+	// the relay applies through DownlinkSwitch (download).
+	configure              func(*Config, *cuventransport.RelayConfig)
 	pendingDown, pendingUp string
 }
 
@@ -143,7 +151,13 @@ func ccControllers() []ccController {
 		{name: "newreno"},
 		{name: "bbr1", relay: func(o *cuventransport.HTTPS3Options) { o.BBRCongestionControl = true }, pendingUp: client},
 		{name: "breaker", pendingDown: "patch 15 (I14) not landed", pendingUp: "patch 15 (I14) not landed"},
-		{name: "bbr3", pendingDown: "bbr3 (agile, E3) not landed", pendingUp: "bbr3 (agile, E3) not landed"},
+		// agile's BBRv3 (E3): the client uploads with it, and the relay runs it for the session once granted bb3
+		// (ccDownlinkSwitch). A lab relay offers bb3 directly; the shipped relay offers it only once
+		// bbr3.GatePassed, which these cells decide.
+		{name: "bbr3", configure: func(cfg *Config, relay *cuventransport.RelayConfig) {
+			cfg.TunnelCC = TunnelCCBBR3
+			relay.Negotiation.Offer = relay.Negotiation.Offer.With(cuventransport.NegBB3)
+		}},
 		{name: "auto", pendingDown: "ccauto (decide, E5) not landed", pendingUp: "ccauto (decide, E5) not landed"},
 	}
 }
@@ -210,7 +224,7 @@ func ccPath(c ccController, up, down *emulate.Link, meter *ccMeter) perfPath {
 	if c.name == "bare" {
 		carrier = CarrierNone
 	}
-	return perfPath{carrier: carrier, level: cover.Off, impaired: true, relayOptions: c.relay,
+	return perfPath{carrier: carrier, level: cover.Off, impaired: true, relayOptions: c.relay, configure: c.configure,
 		udpPath: func(t *testing.T, front *net.UDPConn, relay netip.AddrPort) {
 			ccForward(t, front, relay, up, down, meter)
 		}}
@@ -448,4 +462,13 @@ func (t *ccTable) markdown() string {
 			num(r.goodput), num(r.probeP99), jain, foci, r.note)
 	}
 	return b.String()
+}
+
+// ccDownlinkSwitch stands in for edge's relay hook: a session granted bb3 runs agile's BBRv3, through patch 19.
+// (tcc, 断路器, waits for patch 15.)
+func ccDownlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
+	if controller == cuventransport.NegBB3 {
+		return conn.SetCongestionControl(bbr3.NewQUIC())
+	}
+	return errors.New("cc lab: no downlink controller for " + controller.String())
 }
