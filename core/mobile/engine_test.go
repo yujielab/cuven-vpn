@@ -925,6 +925,10 @@ func TestShaperPathCostChanged(t *testing.T) {
 	if _, _, set := shaper.last(); set {
 		t.Fatal("the switches were set before any path report")
 	}
+	engine.PathCostChanged(netpath.FlagIPv4 | netpath.FlagExpensive)
+	if got := pathCost.Load(); got != netpath.FlagExpensive {
+		t.Fatalf("PathCostChanged kept bits other than the cost: %d", got)
+	}
 	engine.PathCostChanged(netpath.FlagConstrained | netpath.FlagIPv4)
 	if low, expensive, set := shaper.last(); !set || !low || expensive {
 		t.Fatalf("after PathCostChanged: low data %v, expensive %v, set %v", low, expensive, set)

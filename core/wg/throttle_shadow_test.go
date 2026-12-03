@@ -356,3 +356,22 @@ func TestThrottleShadowKeptEpisode(t *testing.T) {
 		}
 	})
 }
+
+// A second hold keeps the first remedy's rule mark and adds the candidate's, which came later.
+func TestThrottleShadowSecondHoldKeepsFirst(t *testing.T) {
+	var sh throttleShadow
+	quiet, shaped := shadowWindow(0)
+	sh.observe(quiet, shaped, 10*time.Second, false, true)
+	sh.observe(quiet, shaped, 10*time.Second, true, true) // rule at 2, the candidate never
+	sh.hold()                                             // a new source port
+	sh.forget()
+	before, light := shadowWindow(15)
+	sh.observe(before, light, 10*time.Second, false, false)
+	sh.observe(before, light, 10*time.Second, false, false) // candidate only, at 4
+	sh.hold()                                               // the TCP A/B
+	sh.forget()
+	sh.outcome(true)
+	if got := sh.snapshot(); got.CandidateEarlier != 0 || got.CandidateMissed != 0 || got.Agree != 1 {
+		t.Fatalf("shadow %+v", got)
+	}
+}

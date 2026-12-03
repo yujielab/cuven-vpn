@@ -47,6 +47,8 @@ type flowDetector struct {
 	observer   flowObserver
 	seed       maphash.Seed
 	now        func() time.Time
+	// trace, set only by the engine slot tests, sees every packet the slot is given.
+	trace func(slot string, packet []byte)
 
 	mu   sync.Mutex
 	ring [flowRing]flowStart
@@ -66,6 +68,11 @@ func newFlowDetector(level cover.Level, measureRTT bool, observer flowObserver) 
 func (d *flowDetector) outbound(packets [][]byte) {
 	if d == nil {
 		return
+	}
+	if d.trace != nil {
+		for _, packet := range packets {
+			d.trace("flows-out", packet)
+		}
 	}
 	for _, packet := range packets {
 		header, ok := parseIP(packet, false)
@@ -93,6 +100,9 @@ func (d *flowDetector) outbound(packets [][]byte) {
 
 // inbound inspects one packet admitted for delivery to the device.
 func (d *flowDetector) inbound(packet []byte) {
+	if d != nil && d.trace != nil {
+		d.trace("flows-in", packet)
+	}
 	if d == nil || !d.measureRTT {
 		return
 	}

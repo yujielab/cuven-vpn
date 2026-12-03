@@ -32,6 +32,11 @@ func TestCarrierLimits(t *testing.T) {
 	}
 	// A carrier without the accessor, or another kind, reports no limit; its age restarts.
 	tcp := newFailoverCarrier(t, CarrierTCP, cuventransport.RelayFeatures{})
+	tcpPayload := &payloadCarrier{failoverCarrier: newFailoverCarrier(t, CarrierTCP, cuventransport.RelayFeatures{}), payload: 1250}
+	m.install(&activeCarrier{conn: tcpPayload, codec: tcpPayload.codec}, swapTrial)
+	if got := m.carrierLimits(time.Now()); got.Up != 0 || got.Down != 0 {
+		t.Fatalf("a TCP carrier reported a datagram payload: %+v", got)
+	}
 	m.install(&activeCarrier{conn: tcp, codec: tcp.codec}, swapTrial)
 	if got := m.carrierLimits(time.Now()); !got.OK || got.Carrier != CarrierTCP || got.Up != 0 || got.Down != 0 || got.Age > time.Second {
 		t.Fatalf("TCP: %+v", got)
