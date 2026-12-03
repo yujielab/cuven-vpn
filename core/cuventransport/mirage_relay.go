@@ -1,7 +1,9 @@
 package cuventransport
 
 import (
+	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -169,8 +171,8 @@ type mirageSplit struct {
 	router *mirageRouter
 	relay  *chanListener
 	decoy  *chanListener
-	// twin, when set (shape T, twin.go), takes every connection that is not routed to the relay instead of the
-	// decoy listener.
+	// twin, when set (shape T, twin.go, or the Mirage origin of the relay's TCP port), takes every connection that
+	// is not routed to the relay instead of the decoy listener, while it is active.
 	twin    *twinRoute
 	closing sync.Once
 }
@@ -210,7 +212,18 @@ func (s *mirageSplit) run() {
 func (s *mirageSplit) route(conn net.Conn) {
 	budget := time.Now().Add(miragePeekTimeout)
 	_ = conn.SetReadDeadline(budget)
-	raw, hello, err := mirage.ReadClientHello(conn)
+	// With an origin (shape T, or the Mirage origin), the origin is dialled now, while the hello is read
+	// (origin_dial.go): its own timeouts run from the moment the visitor connected.
+	var dial *originDial
+	if s.twin != nil {
+		dial = s.twin.dial(conn)
+	}
+	peek := &greedyReader{r: conn}
+	_, hello, err := mirage.ReadClientHello(peek)
+	raw := peek.buf
+	if dial != nil {
+		dial.peeked()
+	}
 	_ = conn.SetReadDeadline(time.Time{})
 	lc, ok := conn.(*limitConn)
 	if !ok {
@@ -225,16 +238,45 @@ func (s *mirageSplit) route(conn net.Conn) {
 	// have without Mirage.
 	target := s.relay
 	if s.router.toDecoy(hello, err) && !(s.twin != nil && err == nil && s.twin.relayHello(hello)) {
-		if s.twin != nil {
+		if s.twin != nil && (dial != nil || s.twin.active()) {
 			lc.deadlineCap = time.Time{}
-			s.twin.splice(conn)
+			s.twin.splice(conn, dial)
 			return
 		}
 		target = s.decoy
 	}
+	dial.discard()
 	if !target.deliver(conn) {
 		conn.Close()
 	}
+}
+
+// greedyReader reads as much as the connection has (up to its buffer) on each read and keeps it all: what the peek
+// read is replayed as one prefix, so the server behind it (the relay, the decoy-only server or an origin) reads the
+// client's bytes in the same chunks as without the peek. Reading only what the hello parser asks for would split a
+// garbage first flight into the parser's 5 bytes and the rest, and an origin that closes after the 5 bytes would
+// then reset the connection where, reached directly, it ends it with a FIN (DESIGN19 PROBE-1).
+type greedyReader struct {
+	r   io.Reader
+	buf []byte // every byte read
+	off int    // how much of buf has been returned
+}
+
+// greedyChunk is how much greedyReader asks for when its buffer is drained: one TLS record and its header.
+const greedyChunk = 5 + 1<<14
+
+func (g *greedyReader) Read(p []byte) (int, error) {
+	if g.off == len(g.buf) {
+		g.buf = slices.Grow(g.buf, greedyChunk)
+		n, err := g.r.Read(g.buf[len(g.buf) : len(g.buf)+greedyChunk])
+		g.buf = g.buf[:len(g.buf)+n]
+		if n == 0 {
+			return 0, err
+		}
+	}
+	n := copy(p, g.buf[g.off:])
+	g.off += n
+	return n, nil
 }
 
 func (s *mirageSplit) Close() error {

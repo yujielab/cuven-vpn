@@ -87,6 +87,14 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 			return nil, err
 		}
 	}
+	if opts.MirageOrigin != nil {
+		if opts.Mirage != MirageStrict || tcp == nil || opts.MirageOrigin.Listener != nil {
+			return nil, errors.New("a Mirage origin needs Mirage strict on the relay's TCP port, and no listener of its own")
+		}
+		if err := opts.MirageOrigin.CheckMirageOrigin(tcp.Addr()); err != nil {
+			return nil, err
+		}
+	}
 	hub := newRelayHub(cfg.KeyRing, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
 	decoy, release, err := newDecoyHandler(opts)
 	if err != nil {
@@ -165,9 +173,15 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 			carrier = r.hub
 		}
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
+		var origin *twinRoute
+		if r.opts.MirageOrigin != nil {
+			var stop func()
+			origin, stop = r.originRoute(ctx, r.opts.MirageOrigin)
+			defer stop()
+		}
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, nil)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, origin)
 		}()
 	}
 	if r.opts.Twin != nil {

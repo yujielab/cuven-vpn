@@ -3,7 +3,6 @@ package cuventransport
 import (
 	"bytes"
 	"encoding/binary"
-	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -60,7 +59,7 @@ func TestMirageReplayGoesToTheOrigin(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	cert := newTestCertificate(t)
 	var spliced atomic.Int32
-	origin := scriptedOrigin(t, cert, func(c net.Conn) { spliced.Add(1); io.Copy(io.Discard, c); c.Close() })
+	origin := scriptedOrigin(t, cert, countSpliced(&spliced))
 	twin := twinOptions(t, cert, origin, cert.roots)
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Twin: twin})
 	addr := twin.Listener.Addr().String()
@@ -106,7 +105,7 @@ func TestMirageReplayAcrossAddresses(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	cert := newTestCertificate(t)
 	var spliced atomic.Int32
-	origin := scriptedOrigin(t, cert, func(c net.Conn) { spliced.Add(1); io.Copy(io.Discard, c); c.Close() })
+	origin := scriptedOrigin(t, cert, countSpliced(&spliced))
 	twin := twinOptions(t, cert, origin, cert.roots)
 	counters := &RelayCounters{}
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Twin: twin, Mirage: MirageStrict, Counters: counters})

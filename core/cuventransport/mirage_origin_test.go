@@ -1,0 +1,322 @@
+package cuventransport
+
+import (
+	"bytes"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/mirage"
+)
+
+// mirageOriginOptions is a Mirage origin at origin (on loopback) for the relay's domain relay.test.
+func mirageOriginOptions(cert testCertificate, origin string) *TwinOptions {
+	return &TwinOptions{Origin: origin, Domain: "relay.test", TLS: cert.server, Roots: cert.roots,
+		AllowPrivateOrigin: true}
+}
+
+func visit(t *testing.T, addr string, cert testCertificate) (int, string) {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cert.client()}, Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	response, err := client.Get("https://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(body)
+}
+
+// TestMirageOriginRoutesByToken: on the relay's own TCP port a device with a token reaches the carrier, anyone else
+// gets the origin's own page, and a replayed token is spliced like no token (DESIGN19 PROBE-1).
+func TestMirageOriginRoutesByToken(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, startOrigin(t, cert))})
+
+	device := mirageDial(t, f.tcp, f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("a device with a token got HTTP %d", status)
+	}
+	if status, body := visit(t, f.tcp, cert); status != http.StatusOK || body != "the origin's own page" {
+		t.Fatalf("a visitor without a token got HTTP %d %q", status, body)
+	}
+	if conn := mirageDial(t, f.tcp, f.cert, nil); conn.ConnectionState().NegotiatedProtocol == "h2" {
+		t.Fatal("a connection without a token negotiated the relay's h2")
+	}
+}
+
+// TestMirageOriginReplay: a device's hello replayed on the relay's port is spliced to the origin.
+func TestMirageOriginReplay(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	var spliced atomic.Int32
+	origin := scriptedOrigin(t, cert, countSpliced(&spliced))
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
+	device := mirageDial(t, f.tcp, f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("the device got HTTP %d", status)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if spliced.Load() != 0 {
+		t.Fatal("the device's connection was spliced")
+	}
+	replayHello(t, f.tcp, device.HandshakeState.Hello.Raw)
+	deadline := time.Now().Add(3 * time.Second)
+	for spliced.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if spliced.Load() != 1 {
+		t.Fatal("a replayed token was not spliced to the origin")
+	}
+}
+
+// TestMirageOriginNeedsTheRelaysChain: an origin whose certificate covers the domain but is not the relay's own
+// leaves those connections to the decoy-only server.
+func TestMirageOriginNeedsTheRelaysChain(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	relayCert, originCert := newTestCertificate(t), newTestCertificate(t)
+	origin := mirageOriginOptions(relayCert, startOrigin(t, originCert))
+	origin.Roots = originCert.roots
+	var warnings atomic.Int32
+	origin.Warn = func(string, ...any) { warnings.Add(1) }
+	f := tcpStartRelayWithCert(t, relayCert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: origin})
+	if origin.active() || warnings.Load() == 0 {
+		t.Fatalf("an origin with another chain is active (warnings %d)", warnings.Load())
+	}
+	if status, body := visit(t, f.tcp, relayCert); status != http.StatusNotFound || strings.Contains(body, "origin") {
+		t.Fatalf("a visitor got HTTP %d %q, want the decoy-only server's 404", status, body)
+	}
+}
+
+func TestMirageOriginNeedsStrict(t *testing.T) {
+	cert := newTestCertificate(t)
+	for _, mode := range []MirageMode{MirageOff, MirageCompat} {
+		udp := localSocket(t)
+		tcp, _ := net.Listen("tcp4", "127.0.0.1:0")
+		_, err := newHTTPSRelay(udp, tcp, cert.server, cert.server, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize),
+			Upstream: socketAddr(localSocket(t))}, HTTPS3Options{Mirage: mode, MirageOrigin: mirageOriginOptions(cert, startOrigin(t, cert))})
+		tcp.Close()
+		if err == nil {
+			t.Fatalf("a Mirage origin with Mirage %v was accepted", mode)
+		}
+	}
+}
+
+// TestOriginDialEarly: the origin sees each connection when it is accepted, before any byte; when the origin ends a
+// silent connection (its own handshake timeout), the client's ends then too, not when the relay's peek runs out.
+func TestOriginDialEarly(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	accepted := make(chan time.Time, 4)
+	const originTimeout = 300 * time.Millisecond
+	origin := scriptedOrigin(t, cert, func(c net.Conn) {
+		accepted <- time.Now()
+		c.SetReadDeadline(time.Now().Add(originTimeout))
+		io.Copy(io.Discard, c)
+		c.Close()
+	})
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
+	start := time.Now()
+	c, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case at := <-accepted:
+		if at.Sub(start) > time.Second {
+			t.Fatalf("the origin saw the connection %v after it was made", at.Sub(start))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the origin did not see a silent connection")
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadAll(c); err != nil {
+		t.Fatalf("the silent connection did not end: %v", err)
+	}
+	if took := time.Since(start); took > originTimeout+time.Second {
+		t.Fatalf("the silent connection ended after %v, want about the origin's %v", took, originTimeout)
+	}
+}
+
+// TestOriginDialDiscarded: a device's connection opens one origin connection, which is closed without a byte.
+func TestOriginDialDiscarded(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	closed := make(chan int, 4)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) {
+		n, _ := io.Copy(io.Discard, c)
+		closed <- int(n)
+		c.Close()
+	})
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
+	device := mirageDial(t, f.tcp, f.cert, key)
+	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+		t.Fatalf("the device got HTTP %d", status)
+	}
+	select {
+	case n := <-closed:
+		if n != 0 {
+			t.Fatalf("the discarded origin connection carried %d bytes", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the device's early origin connection was not closed")
+	}
+}
+
+// TestOriginDialProxyHeaderFirst: with the PROXY protocol the header goes out when the connection is dialled, so an
+// origin that waits for it (and times out without it) sees it at once, even for a client that is still silent.
+func TestOriginDialProxyHeaderFirst(t *testing.T) {
+	cert := newTestCertificate(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	commands := make(chan byte, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(3 * time.Second))
+				head := make([]byte, 16)
+				if _, err := io.ReadFull(c, head); err != nil || !bytes.Equal(head[:12], proxySignature) {
+					return
+				}
+				body := make([]byte, int(head[14])<<8|int(head[15]))
+				if _, err := io.ReadFull(c, body); err != nil {
+					return
+				}
+				commands <- head[12]
+				if head[12] == 0x20 { // LOCAL: the relay's check
+					tls.Server(c, cert.server.Clone()).Handshake()
+				}
+			}()
+		}
+	}()
+	options := mirageOriginOptions(cert, ln.Addr().String())
+	options.ProxyProtocol = true
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: options})
+	if command := <-commands; command != 0x20 {
+		t.Fatalf("the start check sent command %#x, want LOCAL (0x20)", command)
+	}
+	c, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case command := <-commands:
+		if command != 0x21 {
+			t.Fatalf("the origin got command %#x, want PROXY (0x21)", command)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no PROXY header for a silent client")
+	}
+}
+
+// chunkReader returns data in chunks of the sizes given (cycled), like a TCP stream's reads.
+type chunkReader struct {
+	data  []byte
+	sizes []byte
+	i     int
+}
+
+func (c *chunkReader) Read(p []byte) (int, error) {
+	if len(c.data) == 0 {
+		return 0, io.EOF
+	}
+	n := len(c.data)
+	if len(c.sizes) > 0 {
+		n = min(n, int(c.sizes[c.i%len(c.sizes)])+1)
+		c.i++
+	}
+	n = copy(p, c.data[:n])
+	c.data = c.data[n:]
+	return n, nil
+}
+
+// FuzzGreedyPeek: reading the hello through greedyReader parses exactly as reading it directly, and what it keeps
+// for the replay is a prefix of the stream that holds every byte the parser consumed.
+func FuzzGreedyPeek(f *testing.F) {
+	f.Add([]byte{22, 3, 1, 0, 4, 1, 0, 0, 0}, []byte{})
+	f.Add([]byte("GET / HTTP/1.1\r\n\r\n"), []byte{2, 0})
+	f.Add(append([]byte{22, 3, 1, 0, 6, 1, 0, 0, 2, 0, 0}, "trailing"...), []byte{4})
+	f.Fuzz(func(t *testing.T, data, sizes []byte) {
+		raw1, hello1, err1 := mirage.ReadClientHello(&chunkReader{data: data, sizes: sizes})
+		g := &greedyReader{r: &chunkReader{data: data, sizes: sizes}}
+		raw2, hello2, err2 := mirage.ReadClientHello(g)
+		if (err1 == nil) != (err2 == nil) || !bytes.Equal(hello1, hello2) || !bytes.Equal(raw1, raw2) {
+			t.Fatalf("direct %x %x %v, greedy %x %x %v", raw1, hello1, err1, raw2, hello2, err2)
+		}
+		if !bytes.HasPrefix(data, g.buf) || !bytes.HasPrefix(g.buf, raw2) {
+			t.Fatalf("kept %x of %x (consumed %x)", g.buf, data, raw2)
+		}
+	})
+}
+
+// TestSpliceEndsLikeTheOrigin: an origin that closes with the client's bytes unread resets the connection, and the
+// client sees that reset; after the client ends its side, the origin's answer still reaches it, then a FIN.
+func TestSpliceEndsLikeTheOrigin(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) {
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(c, buf); err != nil {
+			c.Close()
+			return
+		}
+		if string(buf) == "RESET" {
+			time.Sleep(50 * time.Millisecond) // the rest arrives, unread
+			c.Close()
+			return
+		}
+		io.Copy(io.Discard, c) // until the client's FIN
+		c.Write([]byte("answer after the client's FIN"))
+		c.Close()
+	})
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
+		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
+
+	c, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("RESET and more bytes the origin never reads"))
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadAll(c); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the origin's reset reached the client as %v", err)
+	}
+
+	c, err = net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("HELLO"))
+	c.(*net.TCPConn).CloseWrite()
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if answer, err := io.ReadAll(c); err != nil || string(answer) != "answer after the client's FIN" {
+		t.Fatalf("after the client's FIN it got %q, %v", answer, err)
+	}
+}

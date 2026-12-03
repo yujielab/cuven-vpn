@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
@@ -77,6 +82,43 @@ func TestTwinFlags(t *testing.T) {
 		t.Fatalf("%+v %v", twin, err)
 	}
 	twin.Listener.Close()
+}
+
+func TestMirageOriginFlags(t *testing.T) {
+	strict := cuventransport.MirageStrict
+	if o, err := (&mirageOptions{mode: strict}).mirageOrigin("relay.example", nil); o != nil || err != nil {
+		t.Error("no -mirage-origin must mean no origin")
+	}
+	if _, err := (&mirageOptions{origin: "origin.example:443", mode: cuventransport.MirageCompat}).mirageOrigin("relay.example", nil); err == nil {
+		t.Error("-mirage-origin without -mirage strict accepted")
+	}
+	if _, err := (&mirageOptions{origin: "origin.example", mode: strict}).mirageOrigin("relay.example", nil); err == nil {
+		t.Error("an origin without a port accepted")
+	}
+	// The domain is -acme-domain, or else the certificate's first DNS name; an IP-only certificate has none.
+	config := func(dnsNames []string, ips []string) *tls.Config {
+		template, err := certificateTemplate(ips, dnsNames, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	}
+	m := &mirageOptions{origin: "origin.example:443", mode: strict, twinProxy: true}
+	if _, err := m.mirageOrigin("", config(nil, []string{"192.0.2.1"})); err == nil {
+		t.Error("an IP-only relay accepted")
+	}
+	o, err := m.mirageOrigin("", config([]string{"relay.example", "www.relay.example"}, nil))
+	if err != nil || o.Domain != "relay.example" || !o.ProxyProtocol || o.Listener != nil {
+		t.Fatalf("%+v %v", o, err)
+	}
+	if o, err = m.mirageOrigin("acme.example", nil); err != nil || o.Domain != "acme.example" {
+		t.Fatalf("%+v %v", o, err)
+	}
 }
 
 // TestOperatorCounters: the endpoint is loopback only, serves the counters as sorted "name value" lines, and stops

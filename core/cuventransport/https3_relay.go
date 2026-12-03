@@ -134,6 +134,16 @@ type HTTPS3Options struct {
 	Mirage MirageMode
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
+	// MirageOrigin is DESIGN19 PROBE-1's Mirage 直通 (实验性, an operator opt-in, off by default; D-20): with Mirage
+	// strict, the TCP port's connections without a valid token (replays included) are spliced to the operator's
+	// own origin web server instead of the decoy-only server, exactly as shape T splices (twin.go, origin_dial.go;
+	// the same bounds, PROXY header and private-origin rule), but on the relay's primary address. It needs a domain
+	// relay whose origin serves the relay's very certificate chain (the same ACME certificate files): the start
+	// check verifies the origin's chain for Domain (WebPKI, or Roots) and the splice runs only while that chain is
+	// byte for byte the relay's own, checked at start and every twinCompareEvery; otherwise those connections get
+	// the decoy-only server, as without the option. Its Listener stays nil (the relay's TCP listener serves). nil:
+	// none. TCP only: the QUIC port is not covered.
+	MirageOrigin *TwinOptions
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
 	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to TCPCarrierWindow for an authorized
 	// carrier only (announce, then raise).

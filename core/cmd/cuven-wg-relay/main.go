@@ -583,6 +583,18 @@ func run(ctx context.Context, opts relayOptions) error {
 			return err
 		}
 	}
+	if https3.MirageOrigin, err = opts.mirage.mirageOrigin(opts.acmeDomain, tcpTLS); err != nil {
+		return err
+	}
+	if https3.MirageOrigin != nil {
+		if tcp == nil {
+			return errors.New("-mirage-origin requires the TCP decoy")
+		}
+		// Before the relay reports ready, as for the twin: an origin that is down or not the domain's ends the start.
+		if err := https3.MirageOrigin.CheckMirageOrigin(tcp.Addr()); err != nil {
+			return err
+		}
+	}
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }

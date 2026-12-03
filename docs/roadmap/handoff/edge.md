@@ -164,3 +164,44 @@ The operator counter `mirage_replays` (PROBE-E) counts them.
   `localhost` tell; it does not claim parity with WebPKI (FP-3's domain path). `TestNewInstallCertificate` (advlab)
   captures a fresh install's leaf parameters through the probe suite.
 - The start warning for a relay without a decoy site stays (warn, do not refuse).
+
+## DESIGN19 PROBE-1 — Mirage 直通 (Mirage pass-through on the primary address, TCP)
+
+实验性, an operator opt-in, off by default (D-20). `-mirage strict -mirage-origin HOST:PORT`: connections to the
+relay's TCP port without a valid token, replays included, are spliced byte for byte to the operator's own origin
+(Caddy in the installer's plan) instead of the decoy-only server. `-twin-origin-private` and `-twin-proxy-protocol`
+apply to it as to shape T; the bounds are shape T's (32 per IPv4 address or IPv6 /64, 128 per /24 or /48, 1024 in
+all, 5 min idle, never evicting).
+
+- Domain relays only. The domain is `-acme-domain`, or else the first DNS name of `-tls-cert`; the start check
+  verifies the origin's chain for it against the system roots, so the origin must hold a WebPKI certificate.
+- The splice runs only while the origin presents the relay's very certificate chain, byte for byte. Give both the
+  same certificate files: `-tls-cert`/`-tls-key` pointing at the origin's certificate. The relay re-checks at
+  start, one minute later and then every hour. While the chains differ, or the origin is unreachable, those
+  connections get the decoy-only server, and the log says so. The relay does not reload `-tls-cert`, so restart it
+  after the origin renews: until then the hourly check keeps the decoy-only server. Residual: up to an hour can pass
+  between a renewal and the check that notices it.
+- The origin is dialled when a connection is accepted, during the ClientHello peek, for every connection. A device's
+  connection discards that dial, closing it without a byte (after only the PROXY header, if enabled). The origin's
+  own timeouts therefore run from the moment the visitor connected. If the origin sends or closes first, for example
+  a silent client hitting its handshake timeout, the peek ends at once and the client sees what the origin did.
+  Shape T gets the same change, which removes its "dialled after the peek" residual. With the PROXY protocol the
+  header goes out at dial time.
+- The splice passes the origin's TCP reset to the client, and the client's reset to the origin. After the client's
+  FIN the origin's answer still flows. Before this fix shape T sent the client a FIN as soon as the client half-closed.
+- The peek reads whatever the kernel holds (up to one TLS record) and replays it as one prefix. The origin therefore
+  reads a garbage first flight in the same chunk as when reached directly, where before it got the parser's
+  5 bytes first and then reset instead of sending a FIN.
+- The pass line (advlab `TestMirageOriginProbeParity`; the origin is a plain Go server, Caddy not run): every TCP
+  probe of the suite (35 of them) gives the same transcript through the relay as from the origin itself.
+- First-byte timing, measured on loopback (n = 300 each):
+  - The relay adds about 230 µs at the median: origin about 440 µs, relay about 670 µs.
+  - KS p ≈ 1e-55, so the §5 line "KS p > 0.05" is **not** met on loopback.
+  - No splice can meet it there: a bare pre-dialled TCP proxy adds about 90 µs, and the early dial (about 90 µs on
+    loopback) is still in flight when the hello arrives.
+  - With independent Gaussian path jitter σ added to every sample, KS tells the two apart in 100 % of trials at
+    σ = 0.5 ms, about 70 % at 1 ms, about 25 % at 2 ms and about 6 % at 5 ms (the 5 % false-positive floor).
+  - The test fails only above 2 ms at the median. The lead decides how the timing line applies.
+- QUIC is not covered: the UDP port is the relay's own, and the demultiplexer is later work.
+- Cost: every TCP connection, a device's included, opens one connection to the origin. Nothing new is persisted or
+  logged; the logs name no addresses.
