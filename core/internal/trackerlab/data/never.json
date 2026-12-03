@@ -37,9 +37,19 @@
       "evidence": "https://developer.apple.com/tutorials/data/documentation/signinwithapplerestapi/generate-and-validate-tokens.json"
     },
     {
+      "name": "challenges.cloudflare.com",
+      "why": "验证码（Cloudflare Turnstile）",
+      "evidence": "https://developers.cloudflare.com/turnstile/reference/content-security-policy/"
+    },
+    {
       "name": "graph.facebook.com",
       "why": "Facebook 登录（之后读取权限和资料）。同一主机也接收 Facebook App Events 和归因数据；登录需要它，所以它们不被拦截（披露）。",
       "evidence": "https://raw.githubusercontent.com/facebook/facebook-ios-sdk/4f1ea996cc946e03165914f02aacd808a5528c9c/samples/FacebookLoginSample/FacebookLoginSample/LoginDetailsViewController.swift"
+    },
+    {
+      "name": "hcaptcha.com",
+      "why": "验证码（hCaptcha）",
+      "evidence": "https://docs.hcaptcha.com/"
     },
     {
       "name": "notify.bugsnag.com",
@@ -65,6 +75,16 @@
       "name": "www.googleapis.com",
       "why": "Google 登录（用户信息）",
       "evidence": "https://raw.githubusercontent.com/google/GoogleSignIn-iOS/1ed9addeb9e3adfaac7a62e2f51bb7cf1971fa2c/GoogleSignIn/Sources/GIDSignInPreferences.m"
+    },
+    {
+      "name": "www.gstatic.com",
+      "why": "验证码（reCAPTCHA 的脚本与资源）",
+      "evidence": "https://developers.google.com/recaptcha/docs/faq"
+    },
+    {
+      "name": "www.recaptcha.net",
+      "why": "验证码（reCAPTCHA，google.com 不可用时的域名）",
+      "evidence": "https://developers.google.com/recaptcha/docs/faq"
     }
   ],
   "pending": [
