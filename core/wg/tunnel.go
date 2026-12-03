@@ -100,9 +100,6 @@ type Config struct {
 	// MachineDigest is the cm item: the digest of the client's cover
 	// machine definitions, zero for the built-in machines.
 	MachineDigest [cuventransport.MachineDigestSize]byte
-	// PSKEpoch is the pqe item: the epoch of the post-quantum pre-shared
-	// key, zero for the static key.
-	PSKEpoch uint32
 	// DownstreamShaping asks HTTPS relays for DESIGN12-U6 (NEG bit shp,
 	// the 实验性功能 row 「下行整形」): a relay started with
 	// -shape then sizes its downstream envelopes with the provable channel.
@@ -385,7 +382,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		CoverLevel:    int(cfg.Obfuscation),
 		Bits:          pqBits(cfg) &^ 1,
 		MachineDigest: cfg.MachineDigest,
-		PSKEpoch:      cfg.PSKEpoch,
+		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
 	}
 	m.dial = carrierDialers{
 		quic: func(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
