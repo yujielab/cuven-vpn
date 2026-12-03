@@ -26,7 +26,7 @@ final class StorageAuditTests: XCTestCase {
                      TunnelConfiguration.automaticFallbackKey, TunnelConfiguration.alternateProfileKey,
                      TunnelConfiguration.alternateCredentialKey, TunnelConfiguration.notificationsKey,
                      TunnelConfiguration.exemptionsKey, TunnelConfiguration.mailboxKey,
-                     TunnelConfiguration.mailboxKeyCreatedKey] {
+                     TunnelConfiguration.mailboxKeyCreatedKey, TunnelConfiguration.trackersKey] {
             XCTAssertNotNil(StorageManifest.configurationKey(named: name), name)
         }
         XCTAssertNotNil(StorageManifest.keychainService(TunnelConfiguration.mailboxService))

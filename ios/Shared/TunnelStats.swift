@@ -88,6 +88,39 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// The extension's memory when the reply was made; nil from an extension that predates it, or
     /// when neither the system nor the core reported a figure.
     var memory: Memory?
+    /// 隧道拥塞控制 (实验性, DESIGN17 E7), only while the session runs another choice than NewReno;
+    /// nil otherwise and from an extension that predates it.
+    var tunnelCC: TunnelCC? = nil
+
+    /// The running connection's tunnel congestion control.
+    struct TunnelCC: Codable, Equatable, Sendable {
+        /// The engine mode the session asked for: 1 断路器, 2 BBRv3, 3 自动.
+        var mode: Int64
+        /// The upload controller in effect: "newreno" | "breaker" | "bbr3"; nil off HTTPS/3, while
+        /// no engine runs, or when the core does not say.
+        var upload: String?
+        /// The download controller the server granted: "newreno" | "breaker" | "bbr3"; "none" when
+        /// the server did not enable one; nil when unknown.
+        var download: String?
+        /// 自动's controller changes on this connection.
+        var switches: Int64?
+        /// Falls back to NewReno after a controller broke an invariant (`ccFallbacks`).
+        var fallbacks: Int64?
+
+        /// nil for mode 0 (NewReno): nothing experimental to show.
+        init?(mode: Int64, live: CoreStatsValues?) {
+            guard (1...3).contains(mode) else { return nil }
+            self.mode = mode
+            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3"]) }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "none"]) }
+            switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
+            fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
+        }
+
+        private static func known(_ value: String, _ names: Set<String>) -> String? {
+            names.contains(value) ? value : nil
+        }
+    }
 
     /// The extension's memory for 诊断 › 扩展资源 and the ROADMAP16 §1.7 ledgers, in bytes. Numbers
     /// only. A value is nil when the system or the core did not report it.
@@ -255,6 +288,12 @@ struct CoreStatsValues: Equatable, Sendable {
     var paddingBytesSent: Int64 = -1, paddingBytesReceived: Int64 = -1
     var coverBytesSent: Int64 = -1, coverBytesReceived: Int64 = -1
     var carrierReconnects: Int64 = -1, pathMigrations: Int64 = -1, carrierFallbacks: Int64 = -1
+    /// 隧道拥塞控制 (decide's Stats, handoff/decide.md DESIGN17 E7), of the running connection: the
+    /// upload controller in effect ("newreno" | "breaker" | "bbr3"; "" unknown), the download
+    /// controller the server granted (a controller name; "none" not enabled; "" unknown), 自动's
+    /// changes (-1 unless 自动) and the fallbacks to NewReno (-1 unknown).
+    var tunnelCCUpload = "", tunnelCCDownload = ""
+    var tunnelCCAutoSwitches: Int64 = -1, tunnelCCFallbacks: Int64 = -1
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -389,6 +428,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var obfuscation: String? = nil
     /// `relayCoverLevel()` of the running engine; nil while none runs.
     var relayCover: Int64? = nil
+    /// 隧道拥塞控制's engine mode for the session (`ExperimentalStart.tunnelCCMode`); 0 NewReno.
+    var tunnelCC: Int64 = 0
 }
 
 extension TunnelStatsSnapshot {
@@ -456,7 +497,8 @@ extension TunnelStatsSnapshot {
             carrierReconnects: totals.carrierReconnects,
             migrations: totals.pathMigrations,
             carrierFallbacks: totals.carrierFallbacks,
-            memory: memory
+            memory: memory,
+            tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live)
         )
     }
 }

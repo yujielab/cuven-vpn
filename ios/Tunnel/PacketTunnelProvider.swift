@@ -137,9 +137,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// re-verifies every signature, hash, bound and required case in memory; a module that fails, or
     /// that the blob does not carry, uses its built-in version, and no item means built-ins
     /// everywhere. The extension keeps one number, the floor in `ModuleSeqFloor`, and refuses a blob
-    /// whose signed index is older than one it already used. A tampered item can still make it use
-    /// an older signed version that the current index lists, or built-ins, but never an index below
-    /// the floor and never unsigned data; a neural shaping profile still never runs unshaped.
+    /// whose signed index is older than one it already used. That is all the floor gives: a replayed
+    /// or tampered item can still bring back any owner-signed version that some signed index at or
+    /// above the floor lists, including one a newer index withdrew or one whose index has expired,
+    /// or make it fall back to built-ins; with floor 0 (nothing imported yet) a blob without a head
+    /// is admitted as before. It never admits an index below the floor or unsigned data, and a
+    /// neural shaping profile still never runs unshaped.
     private static func importModules(credential: Data) {
         let blob = KeychainCredential.accessGroup(reference: credential)
             .flatMap { ModuleKeychainItem(accessGroup: $0).read() }
@@ -239,7 +242,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
         // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
         let experiments = ExperimentalStart.coreArguments(profile: profile, option: experimentsOption)
-        _ = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
+        let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,
@@ -270,6 +273,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             primary: primary, alternate: alternate, adaptive: adaptive, alwaysOn: profile.alwaysOn,
             routing: routing, completion: completionHandler
         )
+        // 隧道拥塞控制: the choice the core accepted for this session's connections.
+        session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
+        // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
+        session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -319,6 +326,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             "ipv4": true,
             "ipv6": true,
             "mtu": TunnelConfiguration.mtu,
+            "dialFirst": session.dialFirst,
         ]
         guard let json = try? JSONSerialization.data(withJSONObject: config) else { return nil }
         var error: NSError?
@@ -434,6 +442,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let connection = session.current
         let blockLAN = session.blockLAN
+        let tunnelCC = session.tunnelCC
+        let dialFirst = session.dialFirst
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
         // are installed (startPathMonitor).
@@ -445,11 +455,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                    // 隧道拥塞控制 (实验性): `engine.setTunnelCC(tunnelCC)` lands with decide's
+                    // Engine.SetTunnelCC (handoff/app.md H-APP-3); the picker is not listed until then.
+                    _ = tunnelCC
                 }
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
                 case .hy2(let password):
+                    // 连接前先确认目标 (实验性): from this start; off unless the core accepted it.
+                    engine.setDialFirst(dialFirst)
                     try engine.start(
                         endpoint,
                         auth: password,
@@ -1083,6 +1098,10 @@ private final class Session {
     let alwaysOn: Bool
     /// The configuration's routing flags, for the protection facts in `cuven.stats.v1`.
     let routing: TunnelRoutingPolicy
+    /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
+    var tunnelCC: Int64 = 0
+    /// 连接前先确认目标 (实验性), as the core accepted it for this session.
+    var dialFirst = false
     var current: ConnectionProfile {
         didSet { publishStats() }
     }
@@ -1291,7 +1310,8 @@ private final class Session {
             dnsPath: installedDNS ?? dnsChoice.path,
             ipv4Tunneled: current.plan.ipv4 != nil,
             ipv6Tunneled: current.plan.ipv6 != nil,
-            constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false
+            constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
+            tunnelCC: tunnelCC
         )
     }
 
