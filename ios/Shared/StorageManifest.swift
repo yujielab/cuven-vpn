@@ -76,7 +76,7 @@ enum StorageManifest {
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
                     detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
         DefaultsKey(name: "ConfigurationGeneration", site: .tunnel, title: "配置编号（扩展）",
-                    detail: "扩展上次启动时配置的随机编号；配置换新（删除后重新添加）时，先清除扩展保存的例外规则、通知记录和传输方式记录", holds: .setting),
+                    detail: "扩展上次启动时配置的随机编号；配置换新（如删除后重新添加）时，先清除扩展保存的例外规则、通知偏好、通知记录、提醒次数和传输方式记录", holds: .setting),
         DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
                     detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据；只是一个数字，保留到卸载应用", holds: .setting),
     ]

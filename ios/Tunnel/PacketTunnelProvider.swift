@@ -379,19 +379,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func applyExemptions(_ settings: ExemptionSettings) -> Data {
         let stored = exemptionCache.load()
         let newest = ExemptionSettings.newest(stored, settings)
-        if newest == settings, newest != stored {
-            // Cached even when the layer refuses the rules, so the next start retries them.
-            exemptionCache.save(settings)
-            if let session, let bypass = session.exemptions?.bypass {
-                let applied = (try? bypass.setRules(settings.encodedString)) != nil
-                if session.routesInstalled && !session.ready {
-                    markBlocking(session)
-                }
-                // The revision actually in effect: the app resends while it is behind.
-                if !applied { return ExemptionMessage.reply(revision: UInt64(max(0, bypass.revision()))) }
+        guard newest == settings else { return ExemptionMessage.reply(revision: newest.revision) }
+        // Cached even when the layer refuses the rules, so the next start retries them.
+        if newest != stored { exemptionCache.save(settings) }
+        guard let session, let bypass = session.exemptions?.bypass else {
+            return ExemptionMessage.reply(revision: newest.revision)
+        }
+        // Applied when new, and again on a resend while the layer is behind (a refused earlier try
+        // already cached them).
+        if newest != stored || UInt64(max(0, bypass.revision())) < settings.revision {
+            _ = try? bypass.setRules(settings.encodedString)
+            if session.routesInstalled && !session.ready {
+                markBlocking(session)
             }
         }
-        return ExemptionMessage.reply(revision: newest.revision)
+        // The revision actually in effect, so the app resends while it is behind.
+        return ExemptionMessage.reply(revision: UInt64(max(0, bypass.revision())))
     }
 
     /// While the tunnel blocks traffic (reconnecting, fail-closed), exempt names keep working only if

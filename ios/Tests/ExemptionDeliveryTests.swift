@@ -123,17 +123,22 @@ final class ExemptionDeliveryTests: XCTestCase {
         defaults.set("A", forKey: ExtensionErasure.generationStorageKey)
         for key in ExtensionErasure.clearedKeys { XCTAssertNotNil(defaults.object(forKey: key), key) }
 
-        XCTAssertFalse(ExtensionErasure.apply(generation: "A", defaults: defaults), "same configuration: nothing")
+        XCTAssertFalse(ExtensionErasure.apply(generation: "A", defaults: defaults, readable: { true }),
+                       "same configuration: nothing")
+        // Before the first unlock nothing is decided, cleared or recorded.
+        XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { false }))
+        for key in ExtensionErasure.clearedKeys { XCTAssertNotNil(defaults.object(forKey: key), key) }
+        XCTAssertEqual(defaults.string(forKey: ExtensionErasure.generationStorageKey), "A")
         for key in ExtensionErasure.clearedKeys { XCTAssertNotNil(defaults.object(forKey: key), key) }
 
-        XCTAssertTrue(ExtensionErasure.apply(generation: "B", defaults: defaults))
+        XCTAssertTrue(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { true }))
         for key in ExtensionErasure.clearedKeys { XCTAssertNil(defaults.object(forKey: key), key) }
         XCTAssertEqual(defaults.integer(forKey: ModuleSeqFloor.key), 7, "the rollback floor is not user data")
         XCTAssertEqual(defaults.string(forKey: ExtensionErasure.generationStorageKey), "B")
 
         // A start that then fails and is retried does not clear again (the notice limits hold).
         fill()
-        XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults))
+        XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { true }))
         XCTAssertNotNil(defaults.object(forKey: TerminalNoticeGate.storageKey))
         XCTAssertNotNil(defaults.object(forKey: AlertBudgetStore.storageKey))
 
