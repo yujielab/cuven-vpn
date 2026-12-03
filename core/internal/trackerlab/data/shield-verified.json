@@ -116,6 +116,18 @@
       ]
     },
     {
+      "id": 26,
+      "name": "InMobi",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/inmobiBidAdapter.js",
+          "covers": [
+            "api.w.inmobi.com"
+          ]
+        }
+      ]
+    },
+    {
       "id": 31,
       "name": "Smaato",
       "sources": [
@@ -582,6 +594,18 @@
           "covers": [
             "d.adroll.com",
             "s.adroll.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 112,
+      "name": "Lotame",
+      "sources": [
+        {
+          "url": "https://raw.githubusercontent.com/prebid/Prebid.js/5bfe7933f8a5ca9e8bcc9015c8a3ac41eac04806/modules/lotamePanoramaIdSystem.js",
+          "covers": [
+            "id.crwdcntrl.net"
           ]
         }
       ]
