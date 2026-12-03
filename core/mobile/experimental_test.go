@@ -334,7 +334,8 @@ func TestExperimentalSetPicker(t *testing.T) {
 	wired, unwired := true, false
 	var fitOn bool
 	fit := func(on bool) { fitOn = on }
-	choices := []experimentChoice{{Title: "默认"}, {ID: "cc-x", Title: "X"}, {ID: "cc-y", Title: "Y"}}
+	choices := []experimentChoice{{Title: "默认"}, {ID: "cc-x", Title: "X", Armable: true}, {ID: "cc-y", Title: "Y", Armable: true},
+		{ID: "cc-z", Title: "Z (gated)"}}
 	experiments = []experiment{
 		{ID: "cc", RelayBit: experimentNoRelayBit, Comparable: true, Requires: []string{experimentNeedsHTTPS3},
 			Excludes: []string{experimentHighSecurity}, Locked: "locked", Choices: choices, engine: &wired},
@@ -350,6 +351,8 @@ func TestExperimentalSetPicker(t *testing.T) {
 		{"the picker's own id turns nothing on", "cc", "", "https3", ""},
 		{"two saved choices conflict: today's behaviour", "cc-x,cc-y", "", "https3", ""},
 		{"arm choice from today's behaviour", "", "cc-y", "https3", "cc-y"},
+		{"a choice not armable is refused as an arm", "", "cc-z", "https3", ""},
+		{"but may be saved", "cc-z", "", "https3", "cc-z"},
 		{"the saved choice wins over the arm", "cc-x", "cc-y", "https3", "cc-x"},
 		{"two arm choices conflict", "", "cc-x,cc-y", "https3", ""},
 		{"no arm in 高安全模式", "", "cc-y", "https3,high", ""},
@@ -402,7 +405,7 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 			}
 		}
 		if !strings.Contains(e.Info, "HTTP/3") || !strings.Contains(e.Info, "尚未经过实地测试") ||
-			!strings.Contains(e.Info, "服务器启用") {
+			!strings.Contains(e.Info, "服务器支持") {
 			t.Error("the ⓘ says it is HTTP/3 only, untested in the field, and download needs the server")
 		}
 		if len(e.Excludes) != 1 || e.Excludes[0] != experimentHighSecurity {
@@ -550,7 +553,8 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 			info = e.Info
 		}
 	}
-	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "两个方向都需要服务器启用，否则保持 NewReno", "监控页显示实际使用的算法",
+	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
+		"自动：在丢包多、延迟高的网络上改用 BBRv3 或断路器，二者目前都按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
 		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)
@@ -560,5 +564,23 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 		if strings.Contains(info, wrong) {
 			t.Errorf("info claims %q", wrong)
 		}
+	}
+}
+
+// While BBRv3 and 断路器 are gated, every 隧道拥塞控制 choice runs NewReno: none may be a 对比测试 arm (a run would
+// report "no difference" as a result), though the user may still choose one, and the catalogue says so per choice.
+func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	for _, id := range []string{experimentTunnelCCBreaker, experimentTunnelCCBBR3, experimentTunnelCCAuto} {
+		if got := ExperimentalSet("", id, "cuven,https3"); got != "" {
+			t.Errorf("arm %s accepted: %q", id, got)
+		}
+		if got := ExperimentalSet(id, "", "cuven,https3"); got != id {
+			t.Errorf("saved %s refused: %q", id, got)
+		}
+	}
+	list := ExperimentalList()
+	if strings.Contains(list, `"armable":true`) {
+		t.Errorf("a gated choice is listed armable: %s", list)
 	}
 }

@@ -120,6 +120,8 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// BBRv3 was chosen and NewReno uploads instead: BBRv3 has not passed its gate. nil when not
         /// so, and from an extension that predates it.
         var bbr3Unavailable: Bool?
+        /// The upload controller asked for, 自动 resolved: "newreno" | "breaker" | "bbr3"; nil unknown.
+        var requested: String?
 
         /// nil for mode 0 (NewReno): nothing experimental to show.
         init?(mode: Int64, live: CoreStatsValues?) {
@@ -130,6 +132,7 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
             bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil
+            requested = live.flatMap { Self.known($0.tunnelCCRequested, ["newreno", "breaker", "bbr3"]) }
         }
 
         private static func known(_ value: String, _ names: Set<String>) -> String? {
@@ -325,6 +328,7 @@ struct CoreStatsValues: Equatable, Sendable {
     var tunnelCCUpload = "", tunnelCCDownload = ""
     var tunnelCCAutoSwitches: Int64 = -1, tunnelCCFallbacks: Int64 = -1
     var tunnelCCBBR3Unavailable = false
+    var tunnelCCRequested = ""
 }
 
 /// Totals of the engines a tunnel session has retired.

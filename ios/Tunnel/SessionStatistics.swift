@@ -66,7 +66,8 @@ extension CoreStatsValues {
             tunnelCCDownload: stats.tunnelCCDownload,
             tunnelCCAutoSwitches: stats.tunnelCCAutoSwitches,
             tunnelCCFallbacks: stats.tunnelCCFallbacks,
-            tunnelCCBBR3Unavailable: stats.tunnelCCBBR3Unavailable
+            tunnelCCBBR3Unavailable: stats.tunnelCCBBR3Unavailable,
+            tunnelCCRequested: stats.tunnelCCRequested
         )
     }
 }

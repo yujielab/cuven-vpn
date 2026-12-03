@@ -45,7 +45,9 @@ enum TunnelCCLine {
         let reason: String
         if stats.bbr3Unavailable == true {
             reason = "（BBRv3 未启用）"
-        } else if stats.mode == 1, stats.upload == "newreno", stats.download == "none" {
+        } else if stats.requested == "breaker" || (stats.requested == nil && stats.mode == 1),
+                  stats.upload == "newreno", stats.download == "none" {
+            // 断路器 asked for (chosen, or 自动's pick) without the server's grant.
             reason = "（服务器未启用断路器）"
         } else {
             reason = ""

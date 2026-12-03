@@ -98,6 +98,10 @@ type experimentChoice struct {
 	// ID is "" for the first choice (today's behaviour), otherwise "<feature id>-<choice>".
 	ID    string `json:"id"`
 	Title string `json:"title"`
+	// Armable says 对比测试 may take the choice as arm B: false while the choice runs today's behaviour
+	// anyway (a gate not passed), so a run could only measure "no difference". The app leaves such a choice
+	// out of the candidates and ExperimentalSet refuses it as an arm; the user may still choose it.
+	Armable bool `json:"armable"`
 }
 
 // experimentNoRelayBit marks a feature the relay does not take part in.
@@ -212,7 +216,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			// The saved choice, when exactly one is saved; otherwise the arm's, only from today's behaviour.
 			choice := experimentChoiceOf(e, fromSaved)
 			if choice == "" && experimentChoiceCount(e, fromSaved) == 0 && armable {
-				choice = experimentChoiceOf(e, fromArm)
+				if arm := experimentChoiceOf(e, fromArm); experimentChoiceArmable(e, arm) {
+					choice = arm
+				}
 			}
 			if choice != "" && experimentMeets(e, met) {
 				active[choice] = true
@@ -285,6 +291,16 @@ func experimentChoiceOf(e experiment, ids map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// experimentChoiceArmable reports whether choice id of picker e may be an arm.
+func experimentChoiceArmable(e experiment, id string) bool {
+	for _, c := range e.Choices {
+		if c.ID == id {
+			return id != "" && c.Armable
+		}
+	}
+	return false
 }
 
 // experimentOn reports whether the extension turned the feature on for this connection. Code that wires an EXP

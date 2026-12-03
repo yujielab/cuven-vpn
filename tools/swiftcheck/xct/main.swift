@@ -477,6 +477,7 @@ XCTMain([
         ("testOneChoiceAtATime", TunnelCCTests.testOneChoiceAtATime),
         ("testEngineMode", TunnelCCTests.testEngineMode),
         ("testComparisonOffersEachChoiceFromNewRenoOnly", TunnelCCTests.testComparisonOffersEachChoiceFromNewRenoOnly),
+        ("testGatedChoicesAreNotCandidates", TunnelCCTests.testGatedChoicesAreNotCandidates),
         ("testAPickerRunCountsOnlyOnHTTP3", TunnelCCTests.testAPickerRunCountsOnlyOnHTTP3),
         ("testAnArmChangesOnlyAfterAnHTTP3Connection", TunnelCCTests.testAnArmChangesOnlyAfterAnHTTP3Connection),
         ("testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice", TunnelCCTests.testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice),

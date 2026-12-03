@@ -104,6 +104,21 @@ final class TunnelCCTests: XCTestCase {
 
     private let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
+    /// A choice the core marks not armable (gated: it runs NewReno anyway) is never a 对比测试 candidate,
+    /// though it stays a choice of the picker.
+    func testGatedChoicesAreNotCandidates() throws {
+        let gated = ExperimentalCatalog.decode("""
+        [{"id":"tunnel-cc","title":"隧道拥塞控制","detail":"一行","info":"说明。","memory":"内存。","section":"连接",\
+        "requires":["cuven","https3"],"relayBit":-1,"failsClosed":false,"comparable":true,"profile":false,\
+        "excludes":["high"],"locked":"不可用。","choices":[{"id":"","title":"NewReno（默认）","armable":false},\
+        {"id":"tunnel-cc-breaker","title":"断路器（实验性）","armable":false},\
+        {"id":"tunnel-cc-bbr3","title":"BBRv3（实验性）","armable":true},\
+        {"id":"tunnel-cc-auto","title":"自动（实验性）","armable":false}]}]
+        """)
+        XCTAssertEqual(gated.first?.choices?.count, 4, "every choice stays on the page")
+        XCTAssertEqual(ExperimentalCatalog.candidates(gated).map(\.id), ["tunnel-cc-bbr3"])
+    }
+
     private var bbr3: ExperimentalFeature {
         ExperimentalCatalog.candidates(Self.catalogue).first { $0.id == "tunnel-cc-bbr3" }!
     }
@@ -310,6 +325,16 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertEqual(TunnelCCLine.value(breakerOff, carrier: "https3"), "上传 NewReno（服务器未启用断路器） · 下载 服务器未启用")
         XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 3, live: refused)),
                                           carrier: "https3"), "上传 NewReno · 下载 服务器未启用", "自动 chose NewReno: no reason")
+        // 自动 picked 断路器 without the server's grant: the same reason.
+        var autoBreaker = refused
+        autoBreaker.tunnelCCRequested = "breaker"
+        XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 3, live: autoBreaker)),
+                                          carrier: "https3"), "上传 NewReno（服务器未启用断路器） · 下载 服务器未启用")
+        var autoNewReno = refused
+        autoNewReno.tunnelCCRequested = "newreno"
+        XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 1, live: autoNewReno)),
+                                          carrier: "https3"), "上传 NewReno · 下载 服务器未启用",
+                       "the requested controller decides when known")
         var granted = CoreStatsValues()
         granted.tunnelCCUpload = "breaker"
         granted.tunnelCCDownload = "breaker"
