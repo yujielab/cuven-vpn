@@ -7,8 +7,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-
-	"github.com/yujielab/cuven-vpn/core/internal/tlshello"
 )
 
 // Features is a sparse, named feature vector. Absent names are 0.
@@ -26,7 +24,7 @@ const (
 // extensions, groups and signature schemes it offers, the extensions' relative order and the message length. GREASE
 // values count as one value; the random, session ID and key-share bytes are left out (they are random in every
 // stack).
-func HelloFeatures(h *tlshello.Hello, raw []byte) Features {
+func HelloFeatures(h *Hello, raw []byte) Features {
 	f := Features{"hello.len": float64(len(raw)), "hello.sessionid.len": float64(len(h.SessionID))}
 	f["suites.n"] = float64(len(h.CipherSuites))
 	for i, s := range h.CipherSuites {
@@ -46,7 +44,7 @@ func HelloFeatures(h *tlshello.Hello, raw []byte) Features {
 		if e == nil {
 			continue
 		}
-		if l, ok := tlshello.U16List(e.Data); ok {
+		if l, ok := u16List(e.Data); ok {
 			f[prefix+"n"] = float64(len(l))
 			for i, v := range l {
 				f[prefix+tlsName(v)] = 1
@@ -55,7 +53,7 @@ func HelloFeatures(h *tlshello.Hello, raw []byte) Features {
 		}
 	}
 	if e := h.Extension(extKeyShare); e != nil {
-		if g, ok := tlshello.KeyShareGroups(e.Data); ok {
+		if g, ok := keyShareGroups(e.Data); ok {
 			f["keyshare.n"] = float64(len(g))
 			for _, v := range g {
 				f["keyshare."+tlsName(v)] = 1

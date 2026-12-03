@@ -4,8 +4,6 @@ package fingerprint
 
 import (
 	"errors"
-
-	"github.com/yujielab/cuven-vpn/core/internal/tlshello"
 )
 
 // Flight is a client's first QUIC flight: the datagrams up to the one that completes the ClientHello.
@@ -13,8 +11,8 @@ type Flight struct {
 	Datagrams []int    // UDP payload sizes
 	Packets   []Packet // the Initial packets, in order
 	Frames    [][]Frame
-	Hello     *tlshello.Hello // parsed from the reassembled CRYPTO stream
-	Raw       []byte          // the ClientHello handshake message
+	Hello     *Hello // parsed from the reassembled CRYPTO stream
+	Raw       []byte // the ClientHello handshake message
 	Params    []TransportParameter
 }
 
@@ -57,17 +55,17 @@ func ParseFlight(datagrams [][]byte) (*Flight, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch r, h := tlshello.ParseHello(stream); r {
-		case tlshello.Done:
+		switch r, h, size := parseHello(stream); r {
+		case helloDone:
 			f.Hello = h
-			f.Raw = stream[:4+int(stream[1])<<16|int(stream[2])<<8|int(stream[3])]
+			f.Raw = stream[:size]
 			if e := h.Extension(extQUICParams); e != nil {
 				if f.Params, err = ParseTransportParameters(e.Data); err != nil {
 					return nil, err
 				}
 			}
 			return f, nil
-		case tlshello.Invalid:
+		case helloInvalid:
 			return nil, errFlight
 		}
 	}

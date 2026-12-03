@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
-	"github.com/yujielab/cuven-vpn/core/internal/tlshello"
 )
 
 // CompileQUIC is the QUIC half of the persona compiler (cuven-fpc, DESIGN14 P1): it sets the persona's measured
@@ -114,7 +113,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 	if a, b := nonGrease(out.QUIC.CipherSuites), nonGrease(h.CipherSuites); !slices.Equal(a, b) {
 		note("QUIC cipher suites: persona %#04x, captured %#04x", a, b)
 	}
-	captured := map[uint16]tlshello.Extension{}
+	captured := map[uint16]Extension{}
 	for _, e := range h.Extensions {
 		if !IsGrease(e.Type) {
 			captured[e.Type] = e
@@ -139,7 +138,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		}
 		switch e.Type {
 		case persona.ExtSupportedGroups, persona.ExtSignatureAlgs:
-			l, _ := tlshello.U16List(c.Data)
+			l, _ := u16List(c.Data)
 			want := e.Groups
 			if e.Type == persona.ExtSignatureAlgs {
 				want = e.Algorithms
@@ -148,7 +147,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 				note("QUIC hello %s: persona %#04x, captured %#04x", e.Type, nonGrease(want), nonGrease(l))
 			}
 		case persona.ExtKeyShare:
-			g, _ := tlshello.KeyShareGroups(c.Data)
+			g, _ := keyShareGroups(c.Data)
 			if !slices.Equal(nonGrease(e.Groups), nonGrease(g)) {
 				note("QUIC hello key_share: persona %#04x, captured %#04x", nonGrease(e.Groups), nonGrease(g))
 			}
