@@ -357,11 +357,11 @@ func rawForm(p *Package) ([]byte, error) {
 // maxRawHeader bounds the JSON header of a raw form: the manifest and up to maxCases cases.
 const maxRawHeader = 1 << 20
 
-// payloadLimit is the most payload a package of module id may carry: its extension cap for a module the extension
-// uses, MaxPackageSize otherwise.
+// payloadLimit is the most payload a package of module id may carry: its extension cap (definition.capBytes, the
+// cap Package.check enforces) for a module the extension uses, MaxPackageSize otherwise.
 func payloadLimit(id string) int {
-	if s, ok := slots[id]; ok && s.site != SiteApp {
-		return s.capKiB << 10
+	if def, ok := definitions[id]; ok && def.capBytes() > 0 {
+		return def.capBytes()
 	}
 	return MaxPackageSize
 }

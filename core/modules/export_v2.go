@@ -4,8 +4,8 @@ package modules
 //
 // The v1 export is one JSON blob of base64 packages written as one keychain item. KTX replaces it with:
 //
-//   - CVMX2, a binary container: a small header, then one DEFLATE stream of length-prefixed indexes, signatures and
-//     packages. A package travels in its raw form (files as raw bytes, no base64), as a delta against its module's
+//   - CVMX2, a binary container: a small header, then one DEFLATE stream of length-prefixed indexes, signatures,
+//     packages and the app's last accepted index with its signature (the head, N8a). A package travels in its raw form (files as raw bytes, no base64), as a delta against its module's
 //     built-in payload when the module registered one (delta.go; none does yet: tracker-core will) and the delta is
 //     smaller, or, for a package not in the stable layout, as its exact bytes. The inflated body grows only with
 //     what the stream really holds, up to the announced size; each package's payload is checked against its module
@@ -14,9 +14,11 @@ package modules
 //     with a manifest (TransferManifest) holding every chunk's SHA-256, the total SHA-256, the size, a generation and
 //     the index seq. The extension hands the chunks to a Receiver one at a time; the container exists once, in Go.
 //
-// Every package is verified at import exactly as the v1 import does (signature, index hash, bounds, required
-// cases); KTX only moves bytes. The extension caps of core/REGISTRY.md §7 are enforced here: per module (KiB of
-// inflated payload) and in total (≤ 2 MiB compressed, ≤ 4 MiB inflated).
+// The extension admits a container's head and packages with AdmitWithFloor, exactly as a v1 blob's: signature,
+// index hash, bounds, required cases, the head and the seq floor; KTX only moves bytes. The floor comes from the
+// verified head alone, never from the container's header. The extension caps of core/REGISTRY.md §7 hold
+// throughout: per module (Package.check, at every ParsePackage) and in total (≤ 2 MiB compressed, ≤ 4 MiB
+// inflated); the decoder checks them before it rebuilds a package.
 
 import (
 	"bytes"
@@ -53,26 +55,28 @@ const (
 	formExact = 2 // the package's bytes as signed
 )
 
-// extensionTotalInflated is ExtensionTotalInflated; tests lower it.
-var extensionTotalInflated = ExtensionTotalInflated
-
 // IsContainerV2 reports whether data is a CVMX2 container rather than a v1 JSON blob.
 func IsContainerV2(data []byte) bool { return bytes.HasPrefix(data, []byte(ContainerV2Magic)) }
 
 // ExportV2 returns the CVMX2 container for the tunnel extension: the same modules as Export (every active module
 // the extension uses, with the signed index that lists it), each in its smallest form. A module above its extension
 // cap, or one that would take the container past the inflated total, is left out, so the extension uses its
-// built-in version and the others still arrive (Activate refuses such versions; this covers ones activated before
-// the caps). It refuses with ErrTooLarge only when the compressed container exceeds its total.
+// built-in version and the others still arrive (no such package parses today: the module caps sum to less than the
+// total). The container carries the same head as Export. It refuses with ErrTooLarge only when the compressed
+// container exceeds its total.
 func (r *Registry) ExportV2() ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	data, _, err := r.exportV2(r.live)
+	head, err := r.exportHead()
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := exportV2(r.live, head)
 	return data, err
 }
 
-// exportV2 builds the container for live and returns the ids it left out. r.mu is held.
-func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, []string, error) {
+// exportV2 builds the container for live and head and returns the ids it left out. r.mu is held.
+func exportV2(live map[string]*liveModule, head *exportIndex) ([]byte, []string, error) {
 	var skipped []string
 	var indexes []exportIndex
 	type entry struct {
@@ -90,7 +94,7 @@ func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, []string, erro
 			continue
 		}
 		form, data, size, err := smallestForm(lm.raw.container)
-		if err != nil || checkModuleCap(id, size) != nil || inflated+size > extensionTotalInflated {
+		if err != nil || inflated+size > ExtensionTotalInflated {
 			skipped = append(skipped, id)
 			continue
 		}
@@ -118,6 +122,18 @@ func (r *Registry) exportV2(live map[string]*liveModule) ([]byte, []string, erro
 		writeUvarint(&body, uint64(p.index))
 		writeUvarint(&body, uint64(len(p.data)))
 		body.Write(p.data)
+	}
+	if head == nil {
+		body.WriteByte(0)
+	} else {
+		body.WriteByte(1)
+		writeUvarint(&body, uint64(len(head.Index)))
+		body.Write(head.Index)
+		writeUvarint(&body, uint64(len(head.Sig)))
+		body.Write(head.Sig)
+		if parsed, err := ParseIndex(head.Index); err == nil {
+			seq = max(seq, parsed.Seq)
+		}
 	}
 	if body.Len() > maxBody {
 		return nil, skipped, ErrTooLarge.with("隧道扩展的模块总量")
@@ -167,35 +183,23 @@ func payloadSize(p *Package) int {
 	return n
 }
 
-// maxExtensionCap is the largest extension cap of the registry, in bytes.
+// maxExtensionCap is the largest extension cap of the registry (definition.capBytes), in bytes.
 func maxExtensionCap() int {
 	largest := 0
-	for _, s := range slots {
-		if s.site != SiteApp {
-			largest = max(largest, s.capKiB<<10)
-		}
+	for _, def := range definitions {
+		largest = max(largest, def.capBytes())
 	}
 	return largest
 }
 
-// checkModuleCap refuses a payload larger than the module's extension cap (core/REGISTRY.md §7).
-func checkModuleCap(id string, size int) error {
-	if s, ok := slots[id]; ok && s.site != SiteApp && size > s.capKiB<<10 {
-		return ErrTooLarge.withf("%s 超过隧道扩展的上限 %d KiB", definitions[id].title, s.capKiB)
-	}
-	return nil
-}
-
-// fitsExtension reports whether the extension can carry lm as module id next to the other modules in use: its own
-// cap and the totals. ModulesActivate calls it, so an activated version always reaches the extension. Another
-// module already left out of the export (above its cap) does not block this one. r.mu is held.
+// fitsExtension reports whether the extension can carry lm as module id next to the other modules in use: the
+// totals (its own cap is Package.check's, so a version above it never verifies). ModulesActivate calls it, so an
+// activated version always reaches the extension. r.mu is held.
 func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 	if !definitions[id].extension {
 		return nil
 	}
-	if _, _, size, err := smallestForm(lm.raw.container); err != nil {
-		return err
-	} else if err := checkModuleCap(id, size); err != nil {
+	if _, _, _, err := smallestForm(lm.raw.container); err != nil {
 		return err
 	}
 	live := make(map[string]*liveModule, len(r.live))
@@ -203,7 +207,8 @@ func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 		live[k] = v
 	}
 	live[id] = lm
-	_, skipped, err := r.exportV2(live)
+	// The head is left out: it is the same for every candidate and well within the body's overhead.
+	_, skipped, err := exportV2(live, nil)
 	if err != nil {
 		return err
 	}
@@ -213,63 +218,69 @@ func (r *Registry) fitsExtension(id string, lm *liveModule) error {
 	return nil
 }
 
-// importV2 is Import for a CVMX2 container. r.mu is not held.
-func (r *Registry) importV2(data []byte) error {
-	packages, err := decodeContainerV2(data)
+// importV2 is ImportWithFloor for a CVMX2 container: it decodes the container and hands its head and the packages
+// it could rebuild to AdmitWithFloor, which decides what is used and returns the floor. A package that could not be
+// rebuilt (over its cap or the total, a delta against another base, a broken raw form) then falls back on its own,
+// as a v1 package that fails verification does. A container that cannot be read at all puts every extension module
+// on its built-in version with reason transfer and leaves the floor unchanged. r.mu is not held.
+func (r *Registry) importV2(data []byte, floor uint64) (uint64, error) {
+	c, err := decodeContainerV2(data)
+	if err != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		live := map[string]*liveModule{}
+		for _, id := range moduleOrder {
+			live[id] = builtinLive(id)
+		}
+		markTransfer(live)
+		r.live, r.head = live, nil
+		r.applyAll()
+		return floor, err
+	}
+	packages := make([]ImportPackage, 0, len(c.packages))
+	var failed []containerPackage
+	for _, p := range c.packages {
+		if p.err != nil {
+			failed = append(failed, p)
+			continue
+		}
+		packages = append(packages, ImportPackage{Index: SignedIndex{Index: p.sp.index, Sig: p.sp.sig}, Data: p.sp.container})
+	}
+	kept, err := r.AdmitWithFloor(c.head, packages, floor)
+	if len(failed) == 0 {
+		return kept, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	live := map[string]*liveModule{}
-	for _, id := range moduleOrder {
-		live[id] = builtinLive(id)
-	}
-	defer func() {
-		r.live = live
-		r.applyAll()
-	}()
-	if err != nil {
-		markTransfer(live)
-		return err
-	}
 	var problems []string
-	for _, p := range packages {
-		id, lm, err := p.id, (*liveModule)(nil), p.err
-		if err == nil {
-			id, lm, err = r.verifyPackage(&p.sp, "", 0, extensionCases)
-		}
-		def, known := definitions[id]
-		if !known {
-			if err == nil {
-				err = ErrUnknownModule
-			}
-			problems = append(problems, err.Error())
-			continue
-		}
-		if live[id].status != StatusBuiltin {
+	for _, p := range failed {
+		def, known := definitions[p.id]
+		switch {
+		case !known:
+			problems = append(problems, p.err.Error())
+		case r.live[p.id].status != StatusBuiltin:
 			problems = append(problems, fmt.Sprintf("%s：重复的模块", def.title))
-			continue
+		default:
+			r.live[p.id] = importFallback(p.id, p.err)
+			r.apply(p.id)
+			problems = append(problems, fmt.Sprintf("%s：%s", def.title, p.err.Error()))
 		}
-		if err == nil {
-			err = checkModuleCap(id, p.size)
-		}
-		if err != nil {
-			fallback := builtinLive(id)
-			fallback.status = StatusFallback
-			fallback.notice = fmt.Sprintf("已启用的版本未通过校验，已改用内置 v%d：%s", fallback.number, err.Error())
-			fallback.reason = reasonOf(err)
-			live[id] = fallback
-			problems = append(problems, fmt.Sprintf("%s：%s", def.title, err.Error()))
-			continue
-		}
-		live[id] = lm
 	}
-	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "；"))
+	joined := strings.Join(problems, "；")
+	if err != nil {
+		return kept, fmt.Errorf("%w；%s", err, joined)
 	}
-	return nil
+	return kept, errors.New(joined)
+}
+
+// containerV2 is a decoded container: its packages and its head (nil when it carries none).
+type containerV2 struct {
+	packages []containerPackage
+	head     *SignedIndex
 }
 
 // containerPackage is one package read from a container: rebuilt and ready to verify, or the reason it could not
-// be rebuilt.
+// be rebuilt. id is empty when not even the module is known.
 type containerPackage struct {
 	id   string
 	sp   signedPackage
@@ -279,7 +290,7 @@ type containerPackage struct {
 
 // decodeContainerV2 inflates and parses a container. A container that cannot be read at all is an error; a
 // package that cannot be rebuilt is returned with its error, so only its module falls back.
-func decodeContainerV2(data []byte) ([]containerPackage, error) {
+func decodeContainerV2(data []byte) (*containerV2, error) {
 	refuse := ErrFormat.with("模块数据")
 	if len(data) > ExtensionTotalCompressed {
 		return nil, ErrTooLarge.with("模块数据")
@@ -342,7 +353,7 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 			return nil, refuse
 		}
 		p := containerPackage{sp: signedPackage{index: indexes[position].Index, sig: indexes[position].Sig}}
-		budget := extensionTotalInflated - inflated
+		budget := ExtensionTotalInflated - inflated
 		var container []byte
 		var err error
 		switch form {
@@ -364,8 +375,9 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 		if err == nil {
 			var pkg *Package
 			if pkg, err = ParsePackage(container); err == nil {
+				// ParsePackage has checked the module's cap (Package.check); the total is the container's.
 				p.id, p.size = pkg.Manifest.ID, payloadSize(pkg)
-				if err = checkModuleCap(p.id, p.size); err == nil && p.size > budget {
+				if p.size > budget {
 					err = ErrTooLarge.with("隧道扩展的模块总量")
 				}
 			}
@@ -378,10 +390,22 @@ func decodeContainerV2(data []byte) ([]containerPackage, error) {
 		p.sp.container, p.err = container, err
 		out = append(out, p)
 	}
+	c := &containerV2{packages: out}
+	switch hasHead, ok := r.byte(); {
+	case !ok || hasHead > 1:
+		return nil, refuse
+	case hasHead == 1:
+		index, ok1 := r.bytes(MaxIndexSize)
+		sig, ok2 := r.bytes(MaxSignatureSize)
+		if !ok1 || !ok2 {
+			return nil, refuse
+		}
+		c.head = &SignedIndex{Index: index, Sig: sig}
+	}
 	if r.more() {
 		return nil, refuse
 	}
-	return out, nil
+	return c, nil
 }
 
 // fixedWriter appends into a slice of fixed capacity and refuses to grow it.

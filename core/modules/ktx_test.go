@@ -240,8 +240,8 @@ func TestExportV2Import(t *testing.T) {
 // rewriteBody inflates a container, lets edit change the body, and deflates it again.
 func rewriteBody(t *testing.T, container []byte, edit func([]byte) []byte) []byte {
 	t.Helper()
-	packages, err := decodeContainerV2(container)
-	if err != nil || len(packages) == 0 {
+	c, err := decodeContainerV2(container)
+	if err != nil || len(c.packages) == 0 {
 		t.Fatal(err)
 	}
 	full := new(bytes.Buffer)
@@ -323,7 +323,7 @@ func TestInflationBomb(t *testing.T) {
 	if _, err := decodeContainerV2(c.Bytes()); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("oversized header: %v", err)
 	}
-	// A valid empty body ("no indexes, no packages") followed by more inflated bytes than the header announces, and
+	// A valid empty body ("no indexes, no packages, no head") followed by more inflated bytes than the header announces, and
 	// one shorter than it announces: both refused.
 	container := func(announced uint32, body []byte) []byte {
 		var c bytes.Buffer
@@ -337,20 +337,20 @@ func TestInflationBomb(t *testing.T) {
 		w.Close()
 		return c.Bytes()
 	}
-	if _, err := decodeContainerV2(container(2, []byte{0, 0})); err != nil {
+	if _, err := decodeContainerV2(container(3, []byte{0, 0, 0})); err != nil {
 		t.Fatalf("the empty container: %v", err)
 	}
-	bomb := container(2, append([]byte{0, 0}, make([]byte, 64<<20)...))
+	bomb := container(3, append([]byte{0, 0, 0}, make([]byte, 64<<20)...))
 	if len(bomb) > ExtensionTotalCompressed {
 		t.Fatalf("bomb is %d bytes", len(bomb))
 	}
-	for name, bad := range map[string][]byte{"bomb": bomb, "short": container(1000, []byte{0, 0})} {
+	for name, bad := range map[string][]byte{"bomb": bomb, "short": container(1000, []byte{0, 0, 0})} {
 		if _, err := decodeContainerV2(bad); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
 	// A header announcing the largest body over a tiny stream allocates about what the stream holds.
-	lying := container(maxBody, []byte{0, 0})
+	lying := container(maxBody, []byte{0, 0, 0})
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	for range 10 {
@@ -366,34 +366,38 @@ func TestInflationBomb(t *testing.T) {
 	}
 }
 
+// The module caps are Package.check's (definition.capBytes): a package above its cap is refused wherever it is
+// parsed, so it can be neither built, staged, activated nor imported; the decoder's limits are the same caps.
 func TestExtensionCaps(t *testing.T) {
-	if err := checkModuleCap(Throttle, 32<<10); err != nil {
-		t.Fatal(err)
+	// maxExtensionCap covers the modules defined so far (a package of an undefined module never parses).
+	if payloadLimit(Throttle) != 32<<10 || payloadLimit(DomainRisk) != MaxPackageSize || maxExtensionCap() < 64<<10 ||
+		maxExtensionCap() >= MaxPackageSize {
+		t.Fatalf("limits %d %d %d", payloadLimit(Throttle), payloadLimit(DomainRisk), maxExtensionCap())
 	}
-	if err := checkModuleCap(Throttle, 32<<10+1); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("throttle above 32 KiB: %v", err)
+	for id, def := range definitions {
+		if payloadLimit(id) != def.capBytes() && def.capBytes() != 0 {
+			t.Fatalf("%s: decoder limit %d, cap %d", id, payloadLimit(id), def.capBytes())
+		}
 	}
-	if err := checkModuleCap(DomainRisk, 100<<20); err != nil {
-		t.Fatalf("an app-only module has no extension cap: %v", err)
-	}
-	// Activate refuses a version the extension could not carry.
-	pub := newPublisher(t)
 	big := throttleFiles(t, nil)
 	big["params.json"] = append(bytes.TrimRight(big["params.json"], "\n}"), []byte(strings.Repeat(" ", 40<<10)+"}\n")...)
 	if _, err := loadThrottle(big); err != nil {
 		t.Fatalf("throttle parameters cannot be padded: %v", err)
 	}
-	pub.add(Throttle, 2, big, nil)
-	r := openRegistry(t, pub)
-	index, sig := pub.publish()
-	if _, err := r.CheckIndex(index, sig); err != nil {
+	m := Manifest{ID: Throttle, Version: 2, Title: definitions[Throttle].title, Kind: KindParams, Bounds: 1}
+	if _, err := NewPackage(m, big, nil); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a package above the throttle cap was built: %v", err)
+	}
+	data, err := encodeJSON(&Package{Format: PackageFormat, V: PackageVersion, Manifest: m, Cases: []Case{},
+		Files: []File{{Name: "params.json", SHA256: sha256Hex(big["params.json"]), Data: big["params.json"]}}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Stage(Throttle, 2, pub.packages[packageName(Throttle, 2)]); err != nil {
-		t.Fatal(err)
+	if _, err := ParsePackage(data); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a package above the throttle cap parsed: %v", err)
 	}
-	if err := r.Activate(Throttle, 2); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("activation above the cap: %v", err)
+	if _, _, _, err := smallestForm(data); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("the export took a package above its cap: %v", err)
 	}
 }
 
@@ -631,9 +635,9 @@ func FuzzContainerV2(f *testing.F) {
 	c.WriteString(ContainerV2Magic)
 	c.WriteByte(0)
 	c.Write(make([]byte, 8))
-	c.Write([]byte{0, 0, 0, 2})
+	c.Write([]byte{0, 0, 0, 3})
 	w, _ := flate.NewWriter(&c, flate.BestSpeed)
-	w.Write([]byte{0, 0})
+	w.Write([]byte{0, 0, 0})
 	w.Close()
 	f.Add(c.Bytes())
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -698,55 +702,96 @@ func BenchmarkImportV1(b *testing.B) {
 	}
 }
 
-// The inflated total: an export leaves out what does not fit (later modules in order), the others still arrive;
-// Activate refuses a version that would not fit; the extension refuses a container whose packages exceed it.
+// The inflated total: every module at its cap, plus the body's overhead, fits the totals, so a container of valid
+// packages never meets them; the decoder and the export still hold them as a second line.
 func TestExtensionTotals(t *testing.T) {
+	sum := 0
+	for _, def := range definitions {
+		sum += def.capBytes()
+	}
+	if sum > ExtensionTotalInflated || sum+maxBodyOverhead > maxBody {
+		t.Fatalf("the module caps sum to %d bytes, the total is %d", sum, ExtensionTotalInflated)
+	}
 	resetConsumers(t)
-	pub, app := fourModules(t, false)
-	full, err := app.ExportV2()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := extensionTotalInflated
-	t.Cleanup(func() { extensionTotalInflated = saved })
-	sizes := map[string]int{}
-	for _, id := range []string{Shaper, ExemptionGuard, Throttle} {
-		_, _, size, err := smallestForm(pub.packages[packageName(id, 2)])
-		if err != nil {
-			t.Fatal(err)
-		}
-		sizes[id] = size
-	}
-	// Room for the shaper and the guard, not the throttle parameters.
-	extensionTotalInflated = sizes[Shaper] + sizes[ExemptionGuard] + sizes[Throttle] - 1
-	small, err := app.ExportV2()
-	if err != nil {
-		t.Fatal(err)
-	}
-	extension, err := importAll(t, pub, small)
-	if err != nil {
-		t.Fatal(err)
-	}
-	list := extension.List()
-	if list[0].Status != StatusActive || list[2].Status != StatusActive || list[3].Status != StatusBuiltin {
-		t.Fatalf("after a partial export: %+v %+v %+v", list[0], list[2], list[3])
-	}
-	// The full container no longer fits: the throttle package is refused, the others are in use.
-	extension, err = importAll(t, pub, full)
-	if err == nil {
-		t.Fatal("a container above the total was accepted")
-	}
-	list = extension.List()
-	if list[3].Status != StatusFallback || list[3].Reason != ErrTooLarge.Code || list[0].Status != StatusActive {
-		t.Fatalf("after a container above the total: %+v %+v", list[3], list[0])
-	}
-	// Activation of a version that would not fit is refused.
+	_, app := fourModules(t, false)
 	app.mu.Lock()
-	err = app.fitsExtension(Throttle, app.live[Throttle])
+	err := app.fitsExtension(Throttle, app.live[Throttle])
 	app.mu.Unlock()
-	if !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("fitsExtension above the total: %v", err)
+	if err != nil {
+		t.Fatalf("fitsExtension: %v", err)
 	}
+}
+
+// The floor comes from the container's signed head (N8a), never from its header: a container older than the floor
+// is refused whole, one without its head cannot pass a floor, and a header seq raised by hand raises nothing.
+func TestContainerHead(t *testing.T) {
+	resetConsumers(t)
+	withGuardBase(t)
+	pub, app := fourModules(t, false)
+	container, err := app.ExportV2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := decodeContainerV2(container)
+	if err != nil || c.head == nil {
+		t.Fatalf("the container has no head: %v", err)
+	}
+	head, err := ParseIndex(c.head.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := head.Seq
+	if binary.BigEndian.Uint64(container[len(ContainerV2Magic)+1:]) != seq {
+		t.Fatal("the header seq is not the head's")
+	}
+	extension, err := Open(Options{Keys: pub.keys(), Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if floor, err := extension.ImportWithFloor(container, 0); err != nil || floor != seq {
+		t.Fatalf("import: floor %d, %v", floor, err)
+	}
+	if again, err := extension.ExportV2(); err != nil || !bytes.Equal(again, container) {
+		t.Fatalf("re-export differs: %v", err)
+	}
+	if floor, err := extension.ImportWithFloor(container, seq+1); !errors.Is(err, ErrRollback) || floor != seq+1 {
+		t.Fatalf("a container below the floor: %d, %v", floor, err)
+	}
+	for _, e := range extension.List()[:4] {
+		if e.ID != DomainRisk && (e.Status != StatusFallback || e.Reason != ErrRollback.Code) {
+			t.Fatalf("after a container below the floor: %+v", e)
+		}
+	}
+	// Without its head: imported only at floor 0, and the floor stays.
+	headless := rewriteBody(t, container, func(body []byte) []byte {
+		cut := len(body) - (1 + uvarintLen(len(c.head.Index)) + len(c.head.Index) + uvarintLen(len(c.head.Sig)) + len(c.head.Sig))
+		return append(bytes.Clone(body[:cut]), 0)
+	})
+	if hc, err := decodeContainerV2(headless); err != nil || hc.head != nil || len(hc.packages) != len(c.packages) {
+		t.Fatalf("the headless container: %v", err)
+	}
+	if floor, err := extension.ImportWithFloor(headless, 0); err != nil || floor != 0 {
+		t.Fatalf("a headless container at floor 0: %d, %v", floor, err)
+	}
+	if floor, err := extension.ImportWithFloor(headless, 1); !errors.Is(err, ErrRollback) || floor != 1 {
+		t.Fatalf("a headless container above floor 0: %d, %v", floor, err)
+	}
+	// A header seq raised by hand (the body is untouched) is not a floor.
+	raised := bytes.Clone(container)
+	binary.BigEndian.PutUint64(raised[len(ContainerV2Magic)+1:], seq+100)
+	if floor, err := extension.ImportWithFloor(raised, 0); err != nil || floor != seq {
+		t.Fatalf("a raised header seq: floor %d, %v", floor, err)
+	}
+	// A head byte other than 0 or 1 is a broken container.
+	broken := rewriteBody(t, headless, func(body []byte) []byte { body[len(body)-1] = 2; return body })
+	if floor, err := extension.ImportWithFloor(broken, 3); err == nil || floor != 3 || extension.List()[3].Reason != ReasonTransfer {
+		t.Fatalf("a broken head byte: %d, %v", floor, err)
+	}
+}
+
+func uvarintLen(n int) int {
+	var b [binary.MaxVarintLen64]byte
+	return binary.PutUvarint(b[:], uint64(n))
 }
 
 // An exact-form package larger than any extension module may be is refused from its length, before it is copied
@@ -769,6 +814,7 @@ func TestExactFormCapBeforeDecode(t *testing.T) {
 	writeUvarint(&body, 0)
 	writeUvarint(&body, uint64(len(blob)))
 	body.Write(blob)
+	body.WriteByte(0) // no head
 	var c bytes.Buffer
 	c.WriteString(ContainerV2Magic)
 	c.WriteByte(0)
@@ -781,10 +827,10 @@ func TestExactFormCapBeforeDecode(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	packages, err := decodeContainerV2(c.Bytes())
+	decoded, err := decodeContainerV2(c.Bytes())
 	runtime.ReadMemStats(&after)
-	if err != nil || len(packages) != 1 || !errors.Is(packages[0].err, ErrTooLarge) {
-		t.Fatalf("an oversized exact package: %v %+v", err, packages)
+	if err != nil || len(decoded.packages) != 1 || !errors.Is(decoded.packages[0].err, ErrTooLarge) {
+		t.Fatalf("an oversized exact package: %v %+v", err, decoded)
 	}
 	// The inflated body itself (≈ 4 MiB, grown in a buffer) is the only large allocation.
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(3*body.Len()) {
