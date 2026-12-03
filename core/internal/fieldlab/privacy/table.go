@@ -123,7 +123,20 @@ func pqCell(d *Measured) string {
 		}
 	}
 	slices.Sort(groups)
-	return fmt.Sprintf("%d/%d 次握手提供（%s）", pq, all, strings.Join(slices.Compact(groups), "、"))
+	cell := fmt.Sprintf("%d/%d 次握手提供（%s）", pq, all, strings.Join(slices.Compact(groups), "、"))
+	if len(d.ServerGroups) > 0 {
+		chosen := 0
+		var names []string
+		for _, g := range d.ServerGroups {
+			if pqGroups[g] {
+				chosen++
+			}
+			names = append(names, groupName(g))
+		}
+		slices.Sort(names)
+		cell += fmt.Sprintf("；服务端选定 %d/%d（%s）", chosen, len(d.ServerGroups), strings.Join(slices.Compact(names), "、"))
+	}
+	return cell
 }
 
 func groupName(g uint16) string {

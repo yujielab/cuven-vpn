@@ -29,6 +29,8 @@ type Measured struct {
 	FilesWritten []string `json:"filesWritten"`
 	// Metadata on the client's link (default level only).
 	Hellos []Hello `json:"hellos,omitempty"`
+	// ServerGroups is the key-exchange group each ServerHello selected (0: not found).
+	ServerGroups []uint16 `json:"serverGroups,omitempty"`
 	// StableSame and StablePrefix compare the first client payload of two sessions (see StableBytes); FirstSize is
 	// the size of each session's first payload.
 	StableSame   int   `json:"stableSame"`
@@ -158,6 +160,7 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	}
 	server := netip.AddrPortFrom(netip.MustParseAddr(lab.ServerIP), uint16(lab.ServerPort))
 	m.Hellos = ClientHellos(packets, server)
+	m.ServerGroups = ServerGroups(packets, server)
 	flows := FirstPayloads(packets, server, 1)
 	for _, f := range flows {
 		if len(f) > 0 {

@@ -181,6 +181,10 @@
         "quic": true
       }
     ],
+    "serverGroups": [
+      4588,
+      4588
+    ],
     "stableSame": 13,
     "stablePrefix": 0,
     "firstSize": [
@@ -248,6 +252,10 @@
         "resumption": false,
         "quic": true
       }
+    ],
+    "serverGroups": [
+      4588,
+      4588
     ],
     "stableSame": 11,
     "stablePrefix": 0,
@@ -327,6 +335,10 @@
         "quic": true
       }
     ],
+    "serverGroups": [
+      4588,
+      4588
+    ],
     "stableSame": 12,
     "stablePrefix": 0,
     "firstSize": [
@@ -394,6 +406,10 @@
         "resumption": false,
         "quic": true
       }
+    ],
+    "serverGroups": [
+      4588,
+      4588
     ],
     "stableSame": 14,
     "stablePrefix": 0,
@@ -478,6 +494,10 @@
         "quic": true
       }
     ],
+    "serverGroups": [
+      4588,
+      4588
+    ],
     "stableSame": 10,
     "stablePrefix": 0,
     "firstSize": [
@@ -551,6 +571,10 @@
         "resumption": false,
         "quic": true
       }
+    ],
+    "serverGroups": [
+      4588,
+      4588
     ],
     "stableSame": 6,
     "stablePrefix": 0,
@@ -681,6 +705,12 @@
         "quic": false
       }
     ],
+    "serverGroups": [
+      4588,
+      4588,
+      4588,
+      4588
+    ],
     "stableSame": 62,
     "stablePrefix": 11,
     "firstSize": [
@@ -802,6 +832,12 @@
         "resumption": false,
         "quic": false
       }
+    ],
+    "serverGroups": [
+      4588,
+      4588,
+      4588,
+      4588
     ],
     "stableSame": 60,
     "stablePrefix": 4,
@@ -938,6 +974,12 @@
         "quic": false
       }
     ],
+    "serverGroups": [
+      4588,
+      4588,
+      4588,
+      4588
+    ],
     "stableSame": 220,
     "stablePrefix": 11,
     "firstSize": [
@@ -1063,6 +1105,12 @@
         "resumption": false,
         "quic": false
       }
+    ],
+    "serverGroups": [
+      4588,
+      4588,
+      4588,
+      4588
     ],
     "stableSame": 224,
     "stablePrefix": 11,
