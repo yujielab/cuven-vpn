@@ -84,6 +84,10 @@ type https3Options struct {
 	// caches may be nil.
 	persona personaCaches
 	client  cuventransport.ClientFeatures
+	// cc is the tunnel congestion controller resolved for this connection
+	// (DESIGN17 E7): its upload half is applied after authorization, its
+	// download half is in client's NEG bits.
+	cc TunnelCC
 }
 
 // https3Pending is a QUIC connection after phase 1 (handshake and the
@@ -107,6 +111,8 @@ type https3Carrier struct {
 	// and tcc granted by the relay, data envelopes go out with quic-go
 	// patch 15's SendDatagramBypass. Off by default; see setDatagramBypass.
 	bypass atomic.Bool
+	// cc is the upload controller (https3_cc.go).
+	cc uplinkCC
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -322,6 +328,10 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 	}
+	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
+	// controller; BBRv3 is installed now that the handshake is confirmed (the
+	// relay answered), and a refusal leaves NewReno, as a failure does.
+	_ = carrier.applyUplinkCC(p.opts.cc)
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
 	go carrier.writeLoop()

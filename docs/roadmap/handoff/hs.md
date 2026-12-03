@@ -44,3 +44,27 @@ Card title 「握手指纹参数」; notes as in `core/modules/kind_fingerprint.
 ## 3. Not needed
 
 No new persistent storage: the persona session caches are per profile and in memory only.
+
+## DESIGN17 control engine: patches 19 and 20, the client's tunnel controller (hs, W4)
+
+- **Patch 19, for edge (relay hook, E4) and agile (BBRv3, E3).**
+  - `github.com/quic-go/quic-go/congestion` (the fork's public package) defines `Controller`, the optional `SelfPacing` and `BypassExcluding`, and the built-ins `NewReno()` and `BBRv1()`.
+  - `(*quic.Conn).SetCongestionControl(c)`:
+    - allowed after the handshake is confirmed;
+    - at most once per `quic.CongestionControlInterval` (10 s; `quic.ErrCongestionControlTooSoon`);
+    - never from the connection's own goroutine.
+  - A controller that panics or reports an invalid window or rate falls back to NewReno (`ConnectionStats.CCFallbacks`).
+  - BBRv3 should not implement `BypassExcluding` (its samples include the bypass). 「断路器」 is `NewReno()` plus patch 15.
+  - The relay calls it right after authorization for the granted controller.
+- **agile's BBRv3 on the client:** set `wg.newBBR3` (wg/https3_cc.go) to the bbr3 package's constructor, in a Hook. Until then, BBRv3 uploads with NewReno and `UplinkCCStatus.BBR3Unavailable` is true.
+- **Patch 20, for edge's synedit (A5):**
+  - `(*quic.Conn).MaxDatagramPayload()`;
+  - the HTTP/3 carrier's `maxDatagramPayload()` is the largest envelope one DATAGRAM carries now (after the quarter stream ID and context ID).
+- **The client (E4/E7), for decide (自动, E5) and the app (E7):**
+  - Each HTTPS/3 carrier connection resolves `Config.TunnelCC` once (自动 through `Config.CCChooser`). wire's NEG bits and the upload controller follow that same answer.
+  - After authorization:
+    - NewReno changes nothing;
+    - 「断路器」 turns on patch 15 for eligible data, in effect only where the relay granted tcc;
+    - BBRv3 installs agile's controller.
+  - `(*Tunnel).SetUplinkCC(cc)` switches the upload controller of the current HTTPS/3 carrier. It returns `ErrUplinkCCUnsupported` on TCP/UDP and the fork's 10 s error. The next carrier follows the config again.
+  - `(*Tunnel).UplinkCC()` returns the requested controller and the one in effect, `BBR3Unavailable` and `CCFallbacks`, for the stats row.
