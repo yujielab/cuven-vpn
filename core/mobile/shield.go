@@ -138,7 +138,7 @@ func servicesJSON(c *trackerdata.Catalog) string {
 //
 // The engine holds one composed set of hooks (composerOf, with the in-core resolver's Intercept and Divert): the
 // shield is its inner part. When the resolver attached to e steers apps' own encrypted DNS (C8), the shield's gates
-// get its Steerer; attach the resolver first, or call SetShield again after attaching it.
+// follow its steering, in either order of SetShield and Resolver.Attach.
 func (e *Engine) SetShield(s *Shield) {
 	quiet()
 	c := composerOf(e)
@@ -149,13 +149,38 @@ func (e *Engine) SetShield(s *Shield) {
 	s.mu.Lock()
 	s.engine = e
 	s.mu.Unlock()
-	s.s.SetSteerer(nil) // untyped nil: no steering
-	if r := c.resolver.Load(); r != nil {
-		if st := r.steerer(); st != nil {
-			s.s.SetSteerer(st)
-		}
-	}
+	// C8's steering is read from e's composer on every call, so the order of Engine.SetShield and Resolver.Attach
+	// does not matter: a resolver attached (or retired) later is seen by the next flow.
+	s.s.SetSteerer(&composerSteerer{c})
 	c.setInner(s.s)
+}
+
+// composerSteerer is the shield's Steerer for one engine: the steering of the resolver attached to it now, or no
+// steering (nothing refused, the valve not fed) when none is attached or its steering is off. Lock-free and
+// allocation-free per call.
+type composerSteerer struct{ c *composedHooks }
+
+func (l *composerSteerer) adapter() (steerAdapter, bool) {
+	if r := l.c.resolver.Load(); r != nil && r.steering != nil {
+		return steerAdapter{s: r.steering}, true // as Resolver.steerer builds it, without boxing it per call
+	}
+	return steerAdapter{}, false
+}
+
+func (l *composerSteerer) FlowStarted() {
+	if a, ok := l.adapter(); ok {
+		a.FlowStarted()
+	}
+}
+
+func (l *composerSteerer) RefusePort(port uint16) bool {
+	a, ok := l.adapter()
+	return ok && a.RefusePort(port)
+}
+
+func (l *composerSteerer) RefuseListed(name []byte) bool {
+	a, ok := l.adapter()
+	return ok && a.RefuseListed(name)
 }
 
 // SetShield makes the exemption layer ask the shield: a listed name is never exempt, and a query for a blocked name
