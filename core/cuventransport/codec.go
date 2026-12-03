@@ -296,8 +296,9 @@ func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == 
 // REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
 
 // earlyKeyGrace is how long after the upgrade an envelope under the early key is still opened (until the peer's
-// first envelope under the session key, at most this long): enough for the probe and packets in flight.
-const earlyKeyGrace = 3 * time.Second
+// first envelope under the session key, at most this long): enough for a 0-RTT probe retransmitted in 1-RTT after
+// PTO backoff on a lossy 300 ms path (about 1 + 2 + 4 s).
+const earlyKeyGrace = 10 * time.Second
 
 // upgraded returns the session codec to seal with, carrying this copy's size policy, or nil before the upgrade.
 func (c *Codec) upgraded() *Codec {
@@ -308,10 +309,7 @@ func (c *Codec) upgraded() *Codec {
 	if n == nil {
 		return nil
 	}
-	if n.policy == c.policy {
-		return n
-	}
-	withPolicy := *n
+	withPolicy := *n // always a copy: comparing policies could panic on a non-comparable policy type
 	withPolicy.policy = c.policy
 	return &withPolicy
 }
@@ -364,7 +362,8 @@ func (u *codecUpgrade) open(c *Codec, direction Direction, dst, packet []byte) (
 			u.peer[direction].Store(true)
 			return kind, payload, nil
 		}
-		if u.peer[direction].Load() || time.Since(upgradeEpoch)-time.Duration(u.at.Load()) > earlyKeyGrace {
+		at := u.at.Load() // 0: set an instant ago (next is published before at)
+		if u.peer[direction].Load() || (at != 0 && time.Since(upgradeEpoch)-time.Duration(at) > earlyKeyGrace) {
 			return 0, nil, err
 		}
 	}
