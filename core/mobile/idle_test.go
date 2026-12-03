@@ -21,7 +21,7 @@ func TestEngineSleepWake(t *testing.T) {
 	if engine.Sleep() || engine.Wake() {
 		t.Fatal("Sleep/Wake reported a tunnel before Start")
 	}
-	tun := &sleepyTunnel{idleTunnel: idleTunnel{wake: make(chan struct{})}}
+	tun := &sleepyTunnel{}
 	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return tun, nil })
 	if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
 		false, false, true, "relay.example", "", 0); err != nil {

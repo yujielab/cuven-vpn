@@ -955,20 +955,10 @@ func (s *session) idleSeconds() int64 {
 	return int64(s.clock.idle(now) / time.Second)
 }
 
-// innerWaiter is implemented by *wg.Tunnel: local idle (DESIGN19 COST-5a).
-type innerWaiter interface {
-	InnerIdle() (idle bool, since time.Time)
-	WaitInner(ctx context.Context) time.Time
-}
-
-// sampleReceived updates the receive clock until the session ends. While the tunnel is idle (no inner packet for
-// 30 s, or the system asleep) it stops ticking and waits for inner activity (COST-5a): the clock then resumes at the
-// time of that activity, so the packets counted next are dated no earlier than it, and an idle period is never
-// shortened.
+// sampleReceived updates the receive clock until the session ends.
 func (s *session) sampleReceived(interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	waiter, _ := s.tunnel.(innerWaiter)
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -977,30 +967,6 @@ func (s *session) sampleReceived(interval time.Duration) {
 			return
 		case <-ticker.C:
 			s.clock.sample(s.received)
-			if waiter == nil {
-				continue
-			}
-			if idle, _ := waiter.InnerIdle(); !idle {
-				continue
-			}
-			ticker.Stop()
-			ctx, cancel := context.WithCancel(s.ctx)
-			stop := make(chan struct{})
-			go func() {
-				select {
-				case <-s.closed:
-					cancel()
-				case <-stop:
-				}
-			}()
-			at := waiter.WaitInner(ctx)
-			close(stop)
-			cancel()
-			if at.IsZero() {
-				return
-			}
-			s.clock.resume(at)
-			ticker.Reset(interval)
 		}
 	}
 }
@@ -1031,16 +997,6 @@ func (c *receiveClock) sample(count func() uint64) time.Time {
 	now := time.Now()
 	c.observeLocked(now, count())
 	return now
-}
-
-// resume moves the latest sample to at, the inner activity that ended an idle period, when that is later: a packet
-// first counted after it is dated at at, not at the sample before the idle period.
-func (c *receiveClock) resume(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if at.After(c.sampled) {
-		c.sampled = at
-	}
 }
 
 func (c *receiveClock) observe(now time.Time, count uint64) {
