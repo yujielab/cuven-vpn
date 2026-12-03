@@ -97,7 +97,8 @@ func (s *Shield) walkAnswer(msg []byte, m *dnsMessage) (Decision, uint16, tracke
 		return Passed, 0, 0, false
 	}
 	set := s.set.Load()
-	if q := set.lookup(slot[:n]); q.never || q.listed {
+	q := set.lookup(slot[:n])
+	if q.never || q.listed && q.verified {
 		return Passed, 0, 0, false // the question itself is the gate's and the in-place layer's
 	}
 	off, links := m.questionEnd, 0
@@ -141,16 +142,23 @@ func (s *Shield) walkAnswer(msg []byte, m *dnsMessage) (Decision, uint16, tracke
 		if t.never {
 			return Passed, 0, 0, false
 		}
-		if (t.listed || t.cloak) && !found {
+		// The strongest link decides: one that blocks (a verified listing, a verified cloak zone) over a counted one,
+		// else the first. A counted-only listing earlier in the chain never hides a verified zone behind it.
+		if (t.listed || t.cloak) && (!found || blocks(t) && !blocks(hit)) {
 			hit, found = t, true
 		}
 	}
-	if !found {
+	// A counted-only question is the gate's and the in-place layer's unless a link blocks.
+	if !found || q.listed && !blocks(hit) {
 		return Passed, 0, 0, false
 	}
 	decision, service, category := s.decideMatch(hit, true)
 	return decision, service, category, true
 }
+
+// blocks reports whether an alias link's match blocks when no 放行 or pause applies: a verified listing, or a cloak
+// zone of a verified service (decideMatch's cloak rule).
+func blocks(m match) bool { return m.listed && m.verified || m.cloak && m.cloakVerified }
 
 // Verdict implements NameFilter for the resolver: the one decision on a query name (normalized or not; it is
 // normalized in a slot). The resolver answers a blocked name itself and counts it through the shield's report.

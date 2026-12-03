@@ -1,10 +1,13 @@
 package shield
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/quic-go/quic-go"
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/yujielab/cuven-vpn/core/shield/trackerdata"
 )
 
 // segments returns the TCP segments of payload cut at cuts, with the stream starting at isn+1.
@@ -320,5 +323,74 @@ func TestQUICBlockedConnectionSlidingWindow(t *testing.T) {
 	}
 	if g := s.Stats().Gates["quic"]; g.Blocked != 2 || g.Checked != 3 {
 		t.Fatalf("%+v", g)
+	}
+}
+
+// C5 keeps the strongest link of an alias chain: a counted-only question or an earlier counted hop never hides a
+// verified cloaking zone behind it (an update listing a first-party name as documented must not turn its block into
+// a count).
+func TestAliasChainStrongestLink(t *testing.T) {
+	answer := func(question string, chain ...string) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, Response: true})
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(question), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+		b.StartAnswers()
+		owner := question
+		for _, target := range chain {
+			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Class: dnsmessage.ClassINET},
+				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(target)})
+			owner = target
+		}
+		msg, _ := b.Finish()
+		return msg
+	}
+	c := &trackerdata.Catalog{
+		Services: []trackerdata.Service{
+			{ID: 1, Name: "counted", Category: trackerdata.Analytics, Tier: trackerdata.TierDocumented,
+				Suffixes: []string{"first.shop.example", "cdn-hop.example"}},
+			{ID: 2, Name: "verified", Category: trackerdata.Analytics, Tier: trackerdata.TierVerified,
+				Suffixes: []string{"collect.cloak-v.example"}},
+		},
+		Cloak: []trackerdata.CloakTarget{{Suffix: "cloak-v.example", Service: 2}},
+	}
+	for _, tc := range []struct {
+		question string
+		chain    []string
+		block    bool
+	}{
+		{"first.shop.example.", []string{"x.cdn-hop.example.", "y.cloak-v.example."}, true},
+		{"m.shop.example.", []string{"x.cdn-hop.example.", "y.cloak-v.example."}, true},
+		{"first.shop.example.", []string{"y.cloak-v.example."}, true},
+		{"first.shop.example.", []string{"x.cdn-hop.example."}, false},
+		{"m.shop.example.", []string{"x.cdn-hop.example."}, false},
+	} {
+		s := New(Config{Catalog: c, Version: 1, CNAME: true})
+		if block, service := s.AnswerVerdict(answer(tc.question, tc.chain...)); block != tc.block || block && service != 2 {
+			t.Errorf("%s → %v: block %v, service %d", tc.question, tc.chain, block, service)
+		}
+	}
+}
+
+// Every built-in cloak target of a verified service is also a verified name of that service (the suffix or a parent
+// of it), so the update floor on verified suffixes keeps covering cloak.json.
+func TestBuiltinVerifiedCloakTargetsListed(t *testing.T) {
+	b := trackerdata.Builtin()
+	n := 0
+	for _, target := range b.Cloak {
+		sv := b.Service(target.Service)
+		if sv == nil || !sv.Verified() {
+			continue
+		}
+		n++
+		covered := false
+		for parent := range trackerdata.Suffixes(target.Suffix) {
+			covered = covered || slices.Contains(sv.Suffixes, parent)
+		}
+		if !covered {
+			t.Errorf("cloak target %s of verified service %d is not one of its verified suffixes", target.Suffix, sv.ID)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no verified cloak target in the built-in")
 	}
 }
