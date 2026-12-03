@@ -206,7 +206,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -217,7 +217,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -248,6 +248,7 @@ load_settings() {
         quic_cc) S_QUIC_CC=$value ;;
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         release_seq) S_RELEASE_SEQ=$value ;;
+        peer_scrub) S_PEER_SCRUB=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -422,7 +423,9 @@ Single-device clients:
                     revoke): remove its WireGuard peer and relay key
 
   list              list the codes, the clients and the devices
-  status            show the services, the server settings and the counts
+  status [--peers]  show the services, the server settings and the counts;
+                    --peers adds each WireGuard peer's handshake time and
+                    transfer counters
   upgrade DIR VERSION
                     upgrade to a release you downloaded into DIR (its
                     cuven-install.sh, SHA256SUMS and SHA256SUMS.sig): runs the
@@ -1009,7 +1012,15 @@ cmd_list() {
 }
 
 cmd_status() {
-    (($# == 0)) || usage_error "status takes no arguments"
+    local peers=0
+    case $# in
+    0) ;;
+    1)
+        [[ $1 == --peers ]] || usage_error "status takes only --peers"
+        peers=1
+        ;;
+    *) usage_error "status takes only --peers" ;;
+    esac
     require_root status
     require_installed
     lock
@@ -1032,7 +1043,14 @@ cmd_status() {
     printf 'installed release: %s\n' "${S_VERSION:-local build}"
     if wg show "$WG_IF" >/dev/null 2>&1; then
         printf '\n'
-        wg show "$WG_IF"
+        if ((peers)); then
+            wg show "$WG_IF"
+        else
+            # Per-peer handshake times and transfer counters only on request (DESIGN19 PRIV-2).
+            wg show "$WG_IF" | awk '/^peer: / { exit } { print }'
+            printf 'peers: %s (status --peers shows their handshake times and transfer counters)\n' \
+                "$(wg show "$WG_IF" peers | grep -c . || true)"
+        fi
     fi
 }
 

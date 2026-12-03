@@ -1170,6 +1170,32 @@ test_fingerprint_advice() {
     expect_no_grep 'Easier to identify\|no decoy\|no domain' "$env/err"
 }
 
+# PRIV-2 (DESIGN19): cuvenctl status shows per-peer handshake times and transfer
+# counters only with --peers; the installer's --peer-scrub passes -peer-scrub.
+test_peer_privacy() {
+    new_env peer-privacy
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_status 0 ctl status
+    expect_grep '^interface: wg-cuven$' "$env/out"
+    expect_grep '^peers: 1 \(status --peers shows' "$env/out"
+    expect_no_grep 'latest handshake\|transfer:\|^peer: ' "$env/out"
+    expect_status 0 ctl status --peers
+    expect_grep '^peer: ' "$env/out"
+    expect_grep 'latest handshake' "$env/out"
+    expect_status 2 ctl status --all
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_no_grep 'peer-scrub' "$unit"
+    expect_status 0 install_cuven --peer-scrub
+    expect_grep ' -peer-scrub( |$)' "$unit"
+    expect_grep '^peer_scrub=1$' "$settings"
+    expect_status 0 install_cuven
+    expect_grep ' -peer-scrub( |$)' "$unit"
+    expect_status 0 install_cuven --no-peer-scrub
+    expect_no_grep 'peer-scrub' "$unit"
+    expect_grep '^peer_scrub=0$' "$settings"
+    expect_status 2 install_cuven --peer-scrub --no-peer-scrub
+}
+
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
 # from /proc and the relay's cgroup, and writes nothing.
 test_perf() {
@@ -1868,7 +1894,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

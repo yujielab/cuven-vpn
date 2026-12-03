@@ -216,7 +216,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -227,7 +227,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -258,6 +258,7 @@ load_settings() {
         quic_cc) S_QUIC_CC=$value ;;
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         release_seq) S_RELEASE_SEQ=$value ;;
+        peer_scrub) S_PEER_SCRUB=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -485,6 +486,10 @@ Options:
                     their WireGuard pre-shared key with ML-KEM-768 (off by
                     default; it passed its formal model and fault-injection
                     gates in CI, not yet in the field)
+  --peer-scrub      privacy: clear each WireGuard peer's handshake time and
+                    transfer counters about five minutes after its session
+                    ends (otherwise the kernel keeps them until a reboot)
+  --no-peer-scrub   keep them (the default)
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -510,7 +515,7 @@ EOF
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -566,7 +571,7 @@ parse_args() {
         --r2-host) OPT_R2_HOST=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --server-persona | --no-server-persona | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --server-persona | --no-server-persona | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -578,6 +583,8 @@ parse_args() {
             --no-r2) OPT_NO_R2=1 ;;
             --pq-psk) OPT_PQ_PSK=1 ;;
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
+            --peer-scrub) OPT_PEER_SCRUB=1 ;;
+            --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
             --yes) ASSUME_YES=1 ;;
@@ -640,6 +647,7 @@ parse_args() {
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
+    ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
@@ -773,6 +781,9 @@ resolve_options() {
         warn "post-quantum key rotation is turned off until it passes its gates; the configured pre-shared keys are restored"
         PQ_PSK=0
     fi
+    PEER_SCRUB=$S_PEER_SCRUB
+    ((OPT_PEER_SCRUB == 0)) || PEER_SCRUB=1
+    ((OPT_NO_PEER_SCRUB == 0)) || PEER_SCRUB=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -1080,7 +1091,7 @@ write_settings() {
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
-        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1464,6 +1475,14 @@ write_unit() {
             warn "this relay build has no server persona; --no-server-persona changes nothing"
         fi
     fi
+    # Relay amnesia (DESIGN19 PRIV-2, operator option): the helper clears idle peers' handshake times and counters.
+    if ((PEER_SCRUB)); then
+        if relay_has_flag peer-scrub; then
+            arguments+=" -peer-scrub"
+        else
+            warn "this relay build has no -peer-scrub; --peer-scrub takes effect after an update"
+        fi
+    fi
     # Post-quantum pre-shared key rotation (D-25, experimental), through the enrollment helper.
     if ((PQ_PSK)); then
         if relay_has_flag pq-psk-rotation; then
@@ -1763,6 +1782,9 @@ main() {
     fi
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
         log "Endpoint hopping (experimental): ${HOP_PREFIX:-no IPv6 prefix}, ${HOP_PORTS:-no port range}; --no-hop removes it."
+    fi
+    if ((PEER_SCRUB)); then
+        log "Peer scrub: idle peers' handshake times and transfer counters are cleared; --no-peer-scrub keeps them."
     fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."

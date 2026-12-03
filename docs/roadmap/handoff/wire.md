@@ -239,3 +239,20 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   sequential order was still waiting for the dead address when the test's 3 s limit ended it. Healthy relay → same
   time as before (under 1 ms with fake carriers), second address never dialled.
 - Before listing: DESIGN19 §5's device gate (20 cold starts per network type, wake-to-first-byte). No claim before.
+
+## Relay amnesia — DESIGN19 PRIV-2
+
+- Operator option, off by default: installer `--peer-scrub` (`--no-peer-scrub`), relay `-peer-scrub`. The relay asks
+  the root helper every minute (`pqpsk.PeerScrubLine`); the helper, under its lock, removes every WireGuard peer whose
+  latest handshake is more than 5 minutes old and adds it back from the configuration, which zeroes its handshake time
+  and transfer counters. Such a peer cannot have a live session (WireGuard rekeys every 2 minutes and drops a session
+  key after 3), so no tunnel in use is touched; a peer that rotated its PQ key within 5 minutes is skipped, as the
+  stale sweep skips it. Under the helper's lock it never overlaps a rotation, a revert or an enrollment sync
+  (`TestPeerScrubRacesRotations`). The helper logs nothing on success. The liveness signal is the kernel's handshake
+  age, not a relay session list: the relay does not know which WireGuard peer a carrier session belongs to.
+- `cuvenctl status` shows the interface and a peer count; per-peer handshake times and counters only with `--peers`.
+- Residue: `TestPeerScrubResidue` (store, fake WireGuard, T+5 min) and `scripts/vps/test/residue.sh` in the VPS job
+  (real kernel WireGuard: positive control after a session, then handshake time and counters zero at T+5 min + one
+  period). The journal, conntrack and the resolver are not judged yet (on the CI runner the client is 127.0.0.1);
+  process memory is not claimed. Claim wording: "a test you can rerun on your own relay", never "no logs" for the
+  host.

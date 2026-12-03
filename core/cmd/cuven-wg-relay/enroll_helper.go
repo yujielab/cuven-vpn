@@ -90,6 +90,9 @@ func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
 	if readErr == nil && string(frame) == pqpsk.RevertAllLine {
 		return servePQRevertAll(ctx, conn, env)
 	}
+	if readErr == nil && string(frame) == pqpsk.PeerScrubLine {
+		return servePeerScrub(ctx, conn, env)
+	}
 
 	resp := cuvenenroll.HelperResponse{Error: cuvenenroll.ErrBadRequest}
 	var info store.EnrollInfo
@@ -193,6 +196,29 @@ func servePQRevertAll(ctx context.Context, conn *net.UnixConn, env helperEnv) er
 		}
 	} else {
 		fmt.Fprintf(env.journal, "post-quantum pre-shared key restore refused: %s\n", refused)
+	}
+	return nil
+}
+
+// servePeerScrub clears the kernel's handshake time and transfer counters of every peer without a live session
+// (DESIGN19 PRIV-2). It logs nothing on success: a count every few minutes would itself be a record of activity.
+func servePeerScrub(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
+	refused := store.PQRefusedUnavailable
+	s := store.Open(env.paths, env.wg, env.now)
+	if unlock, err := s.Lock(ctx, helperLockWait); err == nil {
+		if _, err := s.PeerScrub(ctx); err == nil {
+			refused = ""
+		}
+		unlock()
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(helperReadTimeout)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(pqpsk.EncodeHelperResponse(nil, refused)); err != nil {
+		return errors.New("-enroll-helper: could not send the answer")
+	}
+	if refused != "" {
+		fmt.Fprintln(env.journal, "peer scrub failed")
 	}
 	return nil
 }
