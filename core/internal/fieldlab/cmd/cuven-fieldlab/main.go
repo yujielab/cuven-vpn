@@ -1,0 +1,551 @@
+//go:build fieldlab && advlab
+
+// Command cuven-fieldlab runs DESIGN18's field matrix in a session container:
+// every row's server and client as separate unprivileged processes on
+// loopback, with fieldlab's impairment proxy between them.
+//
+//	go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-fieldlab run -cell bulk -n 10 -out DIR
+//	go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-fieldlab fetch
+//
+// "serve" and "client" are the helper processes run starts; they are not for
+// direct use. Nothing leaves the container: every socket is on 127.0.0.1, and
+// fetch only downloads pinned releases.
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|fetch|serve|client ...")
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "run":
+		err = run(os.Args[2:])
+	case "fetch":
+		err = fetch()
+	case "serve":
+		err = serve(os.Args[2:])
+	case "client":
+		err = client(os.Args[2:])
+	default:
+		err = fmt.Errorf("unknown command %q", os.Args[1])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cuven-fieldlab:", err)
+		os.Exit(1)
+	}
+}
+
+func fetch() error {
+	all, err := fieldlab.Artifacts()
+	if err != nil {
+		return err
+	}
+	for _, a := range all {
+		path, err := fieldlab.Fetch(a)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s %s verified %s\n", a.Name, a.Version, path)
+	}
+	return nil
+}
+
+// serve is the server helper: the WireGuard server with the bulk service,
+// and with -relay Solomon's relay in front of it.
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	setupPath := fs.String("setup", "", "setup file")
+	relay := fs.Bool("relay", false, "run Solomon's relay in front of the WireGuard server")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	s, err := fieldlab.LoadWGSetup(*setupPath)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return fieldlab.ServeWireGuard(ctx, s, *relay, func() { fmt.Println("ready") })
+}
+
+// client is the client helper: it opens the row's tunnel, downloads the bulk
+// stream and prints the transfer as JSON.
+func client(args []string) error {
+	fs := flag.NewFlagSet("client", flag.ContinueOnError)
+	setupPath := fs.String("setup", "", "setup file")
+	proto := fs.String("proto", "", "solomon or wireguard")
+	carrier := fs.String("carrier", "https3", "Solomon's carrier: https3 or tcp")
+	level := fs.Int("obfuscation", 0, "Solomon's cover level: 0 关闭, 1 平衡, 2 强")
+	warmup := fs.Duration("warmup", 3*time.Second, "unmeasured start")
+	span := fs.Duration("span", 10*time.Second, "measured span")
+	direction := fs.String("direction", "down", "down or up")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	s, err := fieldlab.LoadWGSetup(*setupPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var st *fieldlab.Stack
+	var closeFn func()
+	switch *proto {
+	case "wireguard":
+		st, closeFn, err = fieldlab.BareWireGuardClient(s)
+	case "solomon":
+		c := wg.CarrierHTTPS3
+		if *carrier == "tcp" {
+			c = wg.CarrierTCP
+		}
+		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level})
+	default:
+		return fmt.Errorf("unknown protocol %q", *proto)
+	}
+	// From here on a failure is the tunnel's, not the harness's: the run is
+	// reported (exit 0) as a flagged transfer of zero bytes.
+	flagged := func(cause string, err error) error {
+		return json.NewEncoder(os.Stdout).Encode(fieldlab.Transfer{Failure: cause + ": " + err.Error()})
+	}
+	if err != nil {
+		return flagged("tunnel did not come up", err)
+	}
+	defer closeFn()
+	var conn net.Conn
+	for attempt := 0; ; attempt++ {
+		dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
+		conn, err = st.Dial(dctx, netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort))
+		dcancel()
+		if err == nil || attempt == 5 {
+			break
+		}
+	}
+	if err != nil {
+		return flagged("tunnel did not carry a connection", err)
+	}
+	defer conn.Close()
+	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
+		// Diagnostic: the inner round trip under load, as the time to open
+		// a second TCP connection through the tunnel during the download.
+		go func() {
+			time.Sleep(*warmup + 2*time.Second)
+			for range 5 {
+				start := time.Now()
+				c2, err := st.Dial(ctx, netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort))
+				if err == nil {
+					fmt.Fprintf(os.Stderr, "inner rtt under load: %v\n", time.Since(start).Round(time.Millisecond))
+					c2.Close()
+				}
+				time.Sleep(time.Second)
+			}
+		}()
+	}
+	measure := fieldlab.Download
+	if *direction == "up" {
+		measure = fieldlab.Upload
+	}
+	t, err := measure(conn, *warmup, *span)
+	if errors.Is(err, fieldlab.ErrNoData) {
+		return flagged("no data", err)
+	}
+	if err != nil {
+		return flagged("connection failed", err)
+	}
+	return json.NewEncoder(os.Stdout).Encode(t)
+}
+
+// paths are the first deliverable's paths (DESIGN18 §2.1): 20 Mbit/s each
+// way with 40 ms each way (80 ms RTT), clean and with 3 % random loss each
+// way. The queue is one bandwidth-delay product (emulate's default).
+var paths = []fieldlab.Path{
+	{Name: "clean 20 Mbit/s, 80 ms RTT", Up: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond},
+		Down: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond}},
+	{Name: "3 % loss each way, 20 Mbit/s, 80 ms RTT", Up: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, Loss: 0.03},
+		Down: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, Loss: 0.03}},
+}
+
+// pathKind says how every path in this runner is made (R3: until the move to
+// dns's bridge, every figure carries it).
+const pathKind = "loopback UDP proxy, gVisor inner TCP"
+
+type rowSpec struct {
+	key                                   string // -rows selects by key
+	protocol, mode, version, config, note string
+	clientArgs                            []string
+	relay, reference                      bool
+	mtu                                   int
+	notRun                                string
+}
+
+func rows(b build) []rowSpec {
+	hy := "rival rows run in tlab's container (this session's permission check refuses executing downloaded " +
+		"third-party binaries); not yet joined to this scorecard"
+	hyVersion := "app/v2.14.0 (c2b181e, built from source by tlab)"
+	wgVersion := "wireguard-go " + b.dep("golang.zx2c4.com/wireguard")
+	return []rowSpec{
+		{key: "solomon", protocol: "Solomon", mode: "标准, HTTPS/3, cover 平衡", version: b.commit, relay: true, reference: true,
+			mtu: fieldlab.SolomonMTU, note: "app default",
+			config: "core/wg.Open as the app starts it: HTTPS/3 carrier, cover level 1 平衡 (the app's default, " +
+				"VPNProfile.swift), default bucket padding, MTU 1280 (VPNProfile.swift); relay = cuventransport.ServeHTTPSRelay",
+			clientArgs: []string{"-proto", "solomon", "-carrier", "https3", "-obfuscation", "1"}},
+		{key: "solomon-off", protocol: "Solomon", mode: "标准, HTTPS/3, cover 关闭", version: b.commit, relay: true,
+			mtu: fieldlab.SolomonMTU, note: "non-default user setting",
+			config:     "as the reference row with cover level 0 关闭",
+			clientArgs: []string{"-proto", "solomon", "-carrier", "https3", "-obfuscation", "0"}},
+		{key: "wireguard", protocol: "WireGuard", mode: "userspace, MTU 1420", version: wgVersion, mtu: fieldlab.WireGuardMTU,
+			config:     "wireguard-go device, default settings, MTU 1420 (wg-quick's default)",
+			clientArgs: []string{"-proto", "wireguard"}},
+		{key: "wireguard-1280", protocol: "WireGuard", mode: "userspace, MTU 1280", version: wgVersion, mtu: fieldlab.SolomonMTU,
+			note: "non-default, MTU matched to Solomon's", config: "as above with MTU 1280",
+			clientArgs: []string{"-proto", "wireguard"}},
+		{key: "hysteria-brutal", protocol: "Hysteria 2", mode: "Brutal, rate = path rate (best case)", version: hyVersion, notRun: hy,
+			config: "docs (v2.hysteria.network, Full Client Config): `bandwidth: {up, down}` set to the path rate selects Brutal"},
+		{key: "hysteria-bbr", protocol: "Hysteria 2", mode: "BBR (no bandwidth)", version: hyVersion, notRun: hy,
+			config: "docs: omitting `bandwidth` on the client uses BBR"},
+	}
+}
+
+// build is what the running binary knows about itself, read once.
+type build struct {
+	commit string // vcs.revision, short, with "+dirty" when vcs.modified
+	dirty  bool
+	deps   map[string]string
+	sha256 string // of the executable
+}
+
+func (b build) dep(path string) string {
+	if v := b.deps[path]; v != "" {
+		return v
+	}
+	return "(unknown)"
+}
+
+// readBuild reads the binary's build info: the commit from vcs.revision and
+// vcs.modified (stamped by `go build`; `go run` stamps none, so it falls back
+// to `git describe --always --dirty`), dependency versions, and the
+// executable's SHA-256.
+func readBuild(self string) (build, error) {
+	b := build{deps: map[string]string{}}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, d := range info.Deps {
+			v := d.Version
+			if d.Replace != nil {
+				v += " => " + d.Replace.Path + " " + d.Replace.Version
+			}
+			b.deps[d.Path] = v
+		}
+		for _, kv := range info.Settings {
+			switch kv.Key {
+			case "vcs.revision":
+				b.commit = kv.Value[:min(len(kv.Value), 12)]
+			case "vcs.modified":
+				b.dirty = kv.Value == "true"
+			}
+		}
+	}
+	if b.commit == "" {
+		out, err := exec.Command("git", "describe", "--always", "--dirty", "--abbrev=12").Output()
+		if err != nil {
+			return b, fmt.Errorf("no vcs stamp and no git: %w", err)
+		}
+		b.commit = strings.TrimSpace(string(out))
+		b.dirty = strings.HasSuffix(b.commit, "-dirty")
+		b.commit = strings.TrimSuffix(b.commit, "-dirty")
+	}
+	if b.dirty {
+		b.commit += "+dirty"
+	}
+	f, err := os.Open(self)
+	if err != nil {
+		return b, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return b, err
+	}
+	b.sha256 = hex.EncodeToString(h.Sum(nil))
+	return b, nil
+}
+
+func freePort(network string) (uint16, error) {
+	switch network {
+	case "udp":
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			return 0, err
+		}
+		defer c.Close()
+		return uint16(c.LocalAddr().(*net.UDPAddr).Port), nil
+	default:
+		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			return 0, err
+		}
+		defer l.Close()
+		return uint16(l.Addr().(*net.TCPAddr).Port), nil
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	cell := fs.String("cell", "bulk", "cell to run (bulk: goodput)")
+	direction := fs.String("direction", "down", "down, up or both")
+	n := fs.Int("n", fieldlab.MinRuns, "valid runs per row")
+	maxRuns := fs.Int("max-runs", 0, "run cap per row (default 2n); a row short of n valid runs at the cap is unstable")
+	outDir := fs.String("out", "", "directory for the scorecard (JSON and Markdown)")
+	span := fs.Duration("span", 10*time.Second, "measured span per run")
+	only := fs.String("rows", "", "comma-separated row keys (solomon, solomon-off, wireguard, wireguard-1280, hysteria-brutal, hysteria-bbr; default all)")
+	rate := fs.Float64("rate-mbps", 0, "custom path: rate each way in Mbit/s (replaces the cell's paths)")
+	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
+	loss := fs.Float64("loss", 0, "custom path: random loss each way")
+	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
+	diag := fs.Bool("diag", false, "allow CUVEN_FIELDLAB_* diagnostic variables (the scorecard is marked not for publication)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cellPaths := paths
+	if *rate > 0 || *loss > 0 {
+		c := emulate.Config{RateBps: int64(*rate * 1e6), Delay: *rtt / 2, Loss: *loss}
+		cellPaths = []fieldlab.Path{{Name: fmt.Sprintf("custom: %.0f Mbit/s each way, %v RTT, %.1f %% loss each way", *rate, *rtt, 100**loss), Up: c, Down: c}}
+	}
+	if *cell != "bulk" || *outDir == "" {
+		return errors.New("run needs -cell bulk and -out")
+	}
+	dirs := map[string][]string{"down": {"down"}, "up": {"up"}, "both": {"down", "up"}}[*direction]
+	if dirs == nil {
+		return fmt.Errorf("unknown -direction %q", *direction)
+	}
+	if *maxRuns == 0 {
+		*maxRuns = 2 * *n
+	}
+	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	b, err := readBuild(self)
+	if err != nil {
+		return err
+	}
+	if b.dirty && !*allowDirty {
+		return fmt.Errorf("binary built from a modified tree (%s); commit first or pass -allow-dirty", b.commit)
+	}
+	var diagnostics []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "CUVEN_FIELDLAB_") && !strings.HasPrefix(kv, "CUVEN_FIELDLAB_CACHE=") {
+			diagnostics = append(diagnostics, kv)
+		}
+	}
+	if len(diagnostics) > 0 && !*diag {
+		return fmt.Errorf("diagnostic variables set (%s); they perturb runs: unset them or pass -diag", strings.Join(diagnostics, ", "))
+	}
+	var specs []rowSpec
+	for _, r := range rows(b) {
+		if *only == "" || slices.Contains(strings.Split(*only, ","), r.key) {
+			specs = append(specs, r)
+		}
+	}
+	if len(specs) == 0 {
+		return fmt.Errorf("no row matches -rows %q", *only)
+	}
+	sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: b.commit, When: time.Now(), Machine: fieldlab.ThisMachine(),
+		Method: fmt.Sprintf("Bulk transfer through the tunnel: a warm-up of max(3 s, 20 × RTT), then goodput over %v counted "+
+			"from the first read after it, by when the bytes are read (upload: by the server, as it receives them). Rows run "+
+			"interleaved: at each run index every row that still needs runs goes once, in an order rotated by the index, on "+
+			"the same path seed. A run the harness fails (a helper does not start or exits, no data after the warm-up) is "+
+			"rerun and never compared. A run with a gap of %v or more between reads inside the span, or on a clean path a "+
+			"goodput below %.0f %% of the path rate, is flagged and kept at its measured value. Rows run until the reference "+
+			"row (Solomon, app default) has %d kept pairs with every other row, or %d run indices (then the comparison is "+
+			"unstable). Each comparison is the paired difference over seeds, analysed over clean pairs and over all kept "+
+			"pairs; a lead or a loss needs both to show ≥ %d pairs, a 95 %% interval excluding zero, and ≥ %.0f %% relative "+
+			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
+			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
+			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
+			"from the kernel TCP that proxy rows would use).",
+			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
+	sc.Diagnostics = diagnostics
+	for pi, path := range cellPaths {
+		clean := path.Up.Loss == 0 && path.Down.Loss == 0 && path.Up.GE == nil && path.Down.GE == nil
+		warmup := max(3*time.Second, 20*(path.Up.Delay+path.Down.Delay))
+		for _, dir := range dirs {
+			pathMbps := float64(path.Down.RateBps) / 1e6
+			if dir == "up" {
+				pathMbps = float64(path.Up.RateBps) / 1e6
+			}
+			c := fieldlab.Cell{Name: "bulk " + map[string]string{"down": "download", "up": "upload"}[dir], Metric: "goodput",
+				Unit: "Mbit/s", HigherIsBetter: true, Path: path.Name, PathKind: pathKind}
+			if !clean {
+				c.Note = "inner-TCP-limited"
+			}
+			for _, r := range specs {
+				row := fieldlab.Row{Key: r.key, Protocol: r.protocol, Mode: r.mode, Version: r.version, Config: r.config,
+					Note: r.note, Reference: r.reference, NotRun: r.notRun, Harness: b.sha256}
+				if r.notRun == "" {
+					row.Binary = b.sha256 // the runner's helpers carry these rows' traffic
+				}
+				c.Rows = append(c.Rows, row)
+			}
+			fieldlab.RunCell(&c, *n, *maxRuns, func(i int) uint64 { return uint64(pi*1000 + i + 1) }, func(k, i int, seed uint64) fieldlab.Run {
+				r := specs[k]
+				var run fieldlab.Run
+				t, stats, err := runOnce(self, r, path, seed, dir, warmup, *span)
+				run.Stats = &stats
+				if err != nil {
+					run.Harness = err.Error()
+				} else {
+					run.Value, run.LongestGap, run.Intervals = t.Mbps, t.LongestGap, t.Intervals
+					run.Flag = fieldlab.Flag(t, pathMbps, clean)
+				}
+				fmt.Fprintf(os.Stderr, "%s [%s] / %s / %s / run %d: %.2f Mbit/s %s%s\n", r.protocol, r.key, path.Name, dir, i,
+					run.Value, run.Harness, run.Flag)
+				return run
+			})
+			sc.Cells = append(sc.Cells, c)
+		}
+	}
+	sc.Machine.EndLoad()
+	if err := sc.WriteJSON(filepath.Join(*outDir, "scorecard.json")); err != nil {
+		return err
+	}
+	md := sc.Markdown()
+	fmt.Print(md)
+	return os.WriteFile(filepath.Join(*outDir, "scorecard.md"), []byte(md), 0o644)
+}
+
+// runOnce runs one row once on one path in one direction.
+func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string, warmup, span time.Duration) (_ fieldlab.Transfer, stats fieldlab.RunStats, _ error) {
+	var none fieldlab.Transfer
+	dir, err := os.MkdirTemp("", "fieldlab-run-")
+	if err != nil {
+		return none, stats, err
+	}
+	defer os.RemoveAll(dir)
+	s, err := fieldlab.NewWGSetup()
+	if err != nil {
+		return none, stats, err
+	}
+	if s.WGPort, err = freePort("udp"); err != nil {
+		return none, stats, err
+	}
+	if s.RelayPort, err = freePort("udp"); err != nil {
+		return none, stats, err
+	}
+	if s.RelayTCPPort, err = freePort("tcp"); err != nil {
+		return none, stats, err
+	}
+	target := s.WGPort
+	if r.relay {
+		target = s.RelayPort
+	}
+	proxy, err := fieldlab.NewUDPProxy(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), target), path, seed)
+	if err != nil {
+		return none, stats, err
+	}
+	defer proxy.Close()
+	defer func() {
+		stats.Up, stats.Down = proxy.Stats()
+		stats.MaxLateness = proxy.MaxLateness()
+	}()
+	s.Endpoint = proxy.Addr().String()
+	s.InnerMTU = r.mtu
+	setup := filepath.Join(dir, "setup.json")
+	if err := s.Save(setup); err != nil {
+		return none, stats, err
+	}
+	serverArgs := []string{"serve", "-setup", setup}
+	if r.relay {
+		serverArgs = append(serverArgs, "-relay")
+	}
+	server := exec.Command(self, serverArgs...)
+	stdout, err := server.StdoutPipe()
+	if err != nil {
+		return none, stats, err
+	}
+	server.Stderr = os.Stderr
+	if err := server.Start(); err != nil {
+		return none, stats, err
+	}
+	defer func() {
+		_ = server.Process.Signal(syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() { _ = server.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = server.Process.Kill()
+			<-done
+		}
+		if ps := server.ProcessState; ps != nil {
+			stats.ServerCPU = ps.UserTime() + ps.SystemTime()
+		}
+	}()
+	ready := make(chan bool, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		ready <- strings.TrimSpace(line) == "ready"
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			return none, stats, errors.New("server helper did not become ready")
+		}
+	case <-time.After(20 * time.Second):
+		return none, stats, errors.New("server helper timed out")
+	}
+	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String(), "-warmup", warmup.String(),
+		"-direction", dir}, r.clientArgs...)
+	cmd := exec.Command(self, clientArgs...)
+	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
+		cmd.Stderr = os.Stderr
+	}
+	out, err := cmd.Output()
+	if ps := cmd.ProcessState; ps != nil {
+		stats.ClientCPU = ps.UserTime() + ps.SystemTime()
+	}
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return none, stats, fmt.Errorf("client: %s", strings.TrimSpace(string(ee.Stderr)))
+		}
+		return none, stats, err
+	}
+	if up, down := proxy.Stats(); os.Getenv("CUVEN_FIELDLAB_PATHSTATS") != "" {
+		fmt.Fprintf(os.Stderr, "path stats %s: up %+v down %+v\n", r.protocol, up, down)
+	}
+	var t fieldlab.Transfer
+	if err := json.Unmarshal(out, &t); err != nil {
+		return none, stats, fmt.Errorf("client output %q: %w", out, err)
+	}
+	return t, stats, nil
+}
