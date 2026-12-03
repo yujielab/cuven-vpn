@@ -63,8 +63,8 @@ the active `tracker-core` module); a Go accessor for the app side lands with D13
 
 - Only **verified** services (the Tracker Lab found every name on a pinned source) block. **Documented** services are
   counted only: `gates.*.observed`, shown as 「疑似追踪（未核实）」, never blocked, never exempt.
-- Built-in tracker-core v1 after tlab batches 1–3: **42 verified services (79 names) block; 79 documented services and
-  the documented names of verified services (302 names) are counted only**; 122 never-block names in `allow.txt` plus a compiled floor of 21; 10 cloak targets (they block
+- Built-in tracker-core v1 after tlab batches 1–4: **44 verified services (82 names) block; 77 documented services and
+  the documented names of verified services (299 names) are counted only**; 122 never-block names in `allow.txt` plus a compiled floor of 21; 10 cloak targets (they block
   only for a verified service). `trackerdata.Catalog.TierCounts()` gives the numbers for any version.
 - No consent, GDPR, purchase-verification or SDK-config host is listed.
 - Evidence rule: a source naming `*.zone` (the vendor's own documentation of its SDK's collection domain) verifies the
