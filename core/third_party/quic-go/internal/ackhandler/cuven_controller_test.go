@@ -108,6 +108,10 @@ func newCCRun(useBBR bool) ccRun {
 		func(protocol.PacketNumber) {}, protocol.PerspectiveClient, nil, utils.DefaultLogger, useBBR).(*sentPacketHandler)
 	e := &switchableECN{}
 	h.ecnTracker = e
+	// The trace numbers its packets itself, from 1. A 1-RTT PTO skips the
+	// generator's next number (at random, as the generator skips too): far
+	// above the trace's, so no ACK of the trace ever names it.
+	h.pns = newPacketNumberGenerator(1<<40, skipPacketInitialPeriod, skipPacketMaxPeriod)
 	return ccRun{h: h, ecn: e}
 }
 
