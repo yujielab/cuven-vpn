@@ -22,7 +22,7 @@ import (
 // ccOp is one step of a recorded trace: send n packets, receive an ACK of
 // [lo, hi] (with an ECN CE increase), or let the loss detection timer fire.
 type ccOp struct {
-	kind   int // 0 send, 1 ack, 2 timeout, 3 a late ACK of an earlier gap (spurious loss)
+	kind   int // 0 send, 1 ack, 2 timeout, 3 a late ACK of an earlier gap (spurious loss), 4 a PTO probe abandoning the oldest packet
 	n      int
 	lo, hi protocol.PacketNumber
 	ecnCE  bool
@@ -32,7 +32,10 @@ type ccOp struct {
 
 // recordTrace draws a trace from seed: bursts of sends, ACKs of ranges with
 // gaps (losses), some ECN CE increases, and loss timer firings.
-func recordTrace(seed uint64, steps int) []ccOp {
+func recordTrace(seed uint64, steps int) []ccOp { return recordTraceWith(seed, steps, false) }
+
+// recordTraceWith is recordTrace, with PTO probes that abandon the oldest packet (QueueProbePacket) when probes.
+func recordTraceWith(seed uint64, steps int, probes bool) []ccOp {
 	rng := rand.New(rand.NewPCG(seed, seed))
 	var ops []ccOp
 	next, acked := protocol.PacketNumber(1), protocol.PacketNumber(0)
@@ -71,6 +74,8 @@ func recordTrace(seed uint64, steps int) []ccOp {
 		case r == 9 && len(gaps) > 0 && rng.IntN(2) == 0:
 			g := gaps[rng.IntN(len(gaps))]
 			ops = append(ops, ccOp{kind: 3, lo: g, hi: acked, wait: time.Millisecond})
+		case probes && rng.IntN(3) == 0:
+			ops = append(ops, ccOp{kind: 4})
 		default:
 			ops = append(ops, ccOp{kind: 2})
 		}
@@ -149,6 +154,8 @@ func replay(t *testing.T, r ccRun, t0 monotime.Time, ops []ccOp, check func(step
 			if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, now); err != nil {
 				t.Fatalf("step %d: %v", i, err)
 			}
+		case 4:
+			r.h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
 		case 2:
 			if at := r.h.GetLossDetectionTimeout(); !at.IsZero() {
 				now = at
@@ -173,7 +180,8 @@ func TestControllerConformance(t *testing.T) {
 	t.Cleanup(func() { bbr.RandInt31n = randInt31n })
 	for _, useBBR := range []bool{false, true} {
 		for seed := uint64(1); seed <= 20; seed++ {
-			ops := recordTrace(seed, 400)
+			// With PTO probes abandoning the oldest packet: the built-ins skip what the senders run directly never hear.
+			ops := recordTraceWith(seed, 400, true)
 			t0 := monotime.Now()
 			direct, viaController := newCCRun(useBBR), newCCRun(useBBR)
 			for _, r := range []ccRun{direct, viaController} {
@@ -602,6 +610,23 @@ func TestControllerHearsProbeQueueLoss(t *testing.T) {
 	if r.h.bytesInFlight != 2400 {
 		t.Fatalf("bytes in flight %d", r.h.bytesInFlight)
 	}
+	// A late ACK of the abandoned packet (it was only delayed), twice: the controller hears it was spurious, once.
+	lost := r.h.connStats.PacketsLost.Load()
+	var all []string
+	for range 2 {
+		log = nil
+		ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 3}}}
+		if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, t0.Add(30*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, log...)
+	}
+	if n := strings.Count(strings.Join(all, "\n")+"\n", "spurious 1\n"); n != 1 {
+		t.Fatalf("the abandoned packet's late ACK was reported spurious %d times: %q", n, all)
+	}
+	if r.h.connStats.PacketsLost.Load() != lost {
+		t.Fatal("connStats changed: the probe-abandoned packet is not quic-go's loss")
+	}
 
 	// Built-in: nothing (spySender logs every call it gets).
 	var direct []string
@@ -614,6 +639,14 @@ func TestControllerHearsProbeQueueLoss(t *testing.T) {
 	b.h.QueueProbePacket(protocol.Encryption1RTT.PacketNumberSpace())
 	if len(direct) != 0 {
 		t.Fatalf("the built-in sender got %q", direct)
+	}
+	if _, err := b.h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 1}}}, protocol.Encryption1RTT, t0.Add(30*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range direct {
+		if strings.HasPrefix(l, "spurious") {
+			t.Fatalf("the built-in sender heard a spurious loss it never heard of: %q", direct)
+		}
 	}
 }
 

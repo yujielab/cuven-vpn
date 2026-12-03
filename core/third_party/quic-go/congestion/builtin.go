@@ -28,7 +28,12 @@ type builtin struct {
 	bbr bool
 	s   builtinSender
 	ex  icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+	// skipped are the NoCongestion losses not forwarded (most recent maxSkipped), so their spurious reports are
+	// not forwarded either: the sender run directly hears of neither.
+	skipped []int64
 }
+
+const maxSkipped = 64
 
 type fixedClock monotime.Time
 
@@ -66,6 +71,16 @@ func (b *builtin) OnPacketAcked(pn int64, priorInFlight int) {
 }
 
 func (b *builtin) OnAckEvent(e AckEvent) {
+	// NoCongestion losses are skipped, and remembered so their spurious reports are skipped too, whichever sender
+	// this is (NewReno takes no ACK events, but hears spurious losses).
+	for _, p := range e.Lost {
+		if p.NoCongestion {
+			if len(b.skipped) == maxSkipped {
+				b.skipped = b.skipped[1:]
+			}
+			b.skipped = append(b.skipped, p.PacketNumber)
+		}
+	}
 	if b.ex == nil {
 		return
 	}
@@ -86,8 +101,16 @@ func (b *builtin) OnAckEvent(e AckEvent) {
 	b.ex.OnCongestionEventEx(protocol.ByteCount(e.PriorInFlight), monotime.FromTime(e.Time), acked, lost)
 }
 
-func (b *builtin) OnSpuriousLoss(pn int64) { b.s.OnSpuriousLoss(protocol.PacketNumber(pn)) }
-func (b *builtin) OnPTO(time.Time)         {}
+func (b *builtin) OnSpuriousLoss(pn int64) {
+	for i, s := range b.skipped {
+		if s == pn { // a loss it never heard of
+			b.skipped = append(b.skipped[:i], b.skipped[i+1:]...)
+			return
+		}
+	}
+	b.s.OnSpuriousLoss(protocol.PacketNumber(pn))
+}
+func (b *builtin) OnPTO(time.Time) {}
 func (b *builtin) SetMaxDatagramSize(size int) {
 	b.s.SetMaxDatagramSize(protocol.ByteCount(size))
 }

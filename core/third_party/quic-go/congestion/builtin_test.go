@@ -33,3 +33,30 @@ func TestBuiltinSkipsNoCongestion(t *testing.T) {
 		t.Fatalf("forwarded %v, want only packet 2", rec.events)
 	}
 }
+
+// spuriousRecorder records the spurious losses its sender hears.
+type spuriousRecorder struct {
+	builtinSender
+	spurious []protocol.PacketNumber
+}
+
+func (r *spuriousRecorder) OnSpuriousLoss(pn protocol.PacketNumber) {
+	r.spurious = append(r.spurious, pn)
+}
+
+// The spurious report of a NoCongestion loss a built-in skipped is not forwarded either; other ones are.
+func TestBuiltinSkipsSpuriousOfSkipped(t *testing.T) {
+	for _, withEx := range []bool{true, false} { // BBR takes ACK events, NewReno does not
+		rec := &spuriousRecorder{}
+		b := &builtin{s: rec}
+		if withEx {
+			b.ex = &exRecorder{}
+		}
+		b.OnAckEvent(AckEvent{Time: time.Now(), Lost: []LostPacket{{PacketNumber: 7, Bytes: 1200, NoCongestion: true}}})
+		b.OnSpuriousLoss(7)
+		b.OnSpuriousLoss(8)
+		if len(rec.spurious) != 1 || rec.spurious[0] != 8 {
+			t.Fatalf("with ACK events %v: forwarded spurious losses %v, want [8]", withEx, rec.spurious)
+		}
+	}
+}
