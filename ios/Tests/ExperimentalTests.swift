@@ -94,7 +94,7 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(ExperimentalCatalog.comparable([Self.feature("field", profile: true)], saved: saved, savedOn: []), [],
                        "a profile field is the same in both arms")
         XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: false, https3: false, highSecurity: true),
-                       ["high"])
+                       ["hy2", "high"])
     }
 
     func testOnCountSkipsUnknownAndUnavailableIDs() {
@@ -252,13 +252,29 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.rows.map(\.title), ["轮次", "连接", "失败", "中断", "握手中位数", "TCP 切换", "中转测速中位数", "天数"])
     }
 
-    func testDayNumbersAreConsecutiveAcrossDaylightSaving() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Europe/London")!
-        // 2026-03-29: clocks go forward.
-        let before = calendar.date(from: DateComponents(year: 2026, month: 3, day: 28, hour: 12))!
-        let after = calendar.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: 12))!
-        XCTAssertEqual(ComparisonRun.day(of: after, calendar: calendar) - ComparisonRun.day(of: before, calendar: calendar), 1)
+    /// Fixed instants and fixed time zones: nothing depends on the runner's clock or zone.
+    func testDayNumbersAreConsecutiveAcrossDaylightSaving() throws {
+        func day(_ iso: String, _ zone: String) throws -> Int {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: zone))
+            let date = try XCTUnwrap(ISO8601DateFormatter().date(from: iso))
+            return ComparisonRun.day(of: date, calendar: calendar)
+        }
+        // London, 2026-03-29: clocks go forward at 01:00 UTC; 2026-10-25: back.
+        XCTAssertEqual(try day("2026-03-29T12:00:00Z", "Europe/London") - day("2026-03-28T12:00:00Z", "Europe/London"), 1)
+        XCTAssertEqual(try day("2026-03-29T00:30:00Z", "Europe/London") - day("2026-03-28T23:30:00Z", "Europe/London"), 1)
+        XCTAssertEqual(try day("2026-10-25T23:30:00Z", "Europe/London") - day("2026-10-25T00:30:00Z", "Europe/London"), 0,
+                       "the 25-hour day is one day")
+        // Santiago changes at midnight: 2026-09-06 00:00 local does not exist.
+        XCTAssertEqual(try day("2026-09-06T12:00:00Z", "America/Santiago") - day("2026-09-05T12:00:00Z", "America/Santiago"), 1)
+        // The local date, not UTC's: 23:30 UTC is already the next day in Shanghai.
+        XCTAssertEqual(try day("2026-12-31T23:30:00Z", "Asia/Shanghai") - day("2026-12-31T12:00:00Z", "Asia/Shanghai"), 1)
+        // Leap day and year boundary.
+        XCTAssertEqual(try day("2028-03-01T12:00:00Z", "UTC") - day("2028-02-28T12:00:00Z", "UTC"), 2)
+        // The numbers of Foundation's Gregorian ordinal in the era, so tokens already kept stay valid.
+        XCTAssertEqual(try day("2001-01-01T12:00:00Z", "UTC"), 730_486)
+        XCTAssertEqual(try day("1970-01-01T12:00:00Z", "UTC"), 719_163)
+        XCTAssertEqual(try day("2026-03-29T12:00:00Z", "UTC"), 739_704)
     }
 
     // MARK: Start option and saved list
@@ -276,13 +292,28 @@ final class ExperimentalTests: XCTestCase {
         let args = ExperimentalStart.coreArguments(profile: hy2, option: "x-1,bad id")
         XCTAssertEqual(args.saved, "hop,rot")
         XCTAssertEqual(args.arm, "x-1", "arm ids stay apart for the core's stricter rule")
-        XCTAssertEqual(args.conditions, "")
+        XCTAssertEqual(args.conditions, "hy2")
         XCTAssertEqual(ExperimentalStart.coreArguments(profile: hy2, option: nil).arm, "")
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: true, https3: false),
                        ["cuven", "https3", "smart"], "smart mode always uses HTTPS/3")
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: true), ["cuven", "https3"])
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: false), ["cuven", "rawudp"])
-        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: true, https3: false), ["smart"])
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: true, https3: false), ["hy2", "smart"])
+    }
+
+    /// 连接前先确认目标 (D17-A2b): Hysteria 2 only, 高安全模式 included; the extension reads it from the
+    /// core's result.
+    func testDialFirstNeedsHysteria2() {
+        let dialFirst = Self.feature("dial-first", requires: ["hy2"])
+        typealias C = ExperimentalCatalog.Configuration
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(dialFirst, in: C(transport: .hy2, smartMode: false)))
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(dialFirst, in: C(transport: .hy2, smartMode: false,
+                                                                             highSecurity: true)))
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(dialFirst, in: C(transport: .cuvenWG, smartMode: false)),
+                       "需要 Hysteria 2。")
+        XCTAssertTrue(ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: "ack-thinning, dial-first"))
+        XCTAssertFalse(ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: "dial-first-v2,ack-thinning"))
+        XCTAssertFalse(ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: ""))
     }
 
     func testAppProcessArgumentsFollowTheExtensionsPath() throws {

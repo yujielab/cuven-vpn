@@ -19,7 +19,7 @@ func TestStatsBeforeStart(t *testing.T) {
 	if stats == nil {
 		t.Fatal("Stats() returned nil before Start")
 	}
-	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1}
+	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1, TunnelCCAutoSwitches: -1}
 	if *stats != want {
 		t.Fatalf("Stats() before Start = %+v, want %+v", *stats, want)
 	}
@@ -140,6 +140,10 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
 		// Nor does it have a throttle controller.
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
+		// Shaping 0 runs no provable shaper.
+		shaperOff.fill(&test.want)
+		// Nor a selectable congestion controller; 自动 is not chosen.
+		test.want.TunnelCCFallbacks, test.want.TunnelCCAutoSwitches = -1, -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()
@@ -335,5 +339,20 @@ func BenchmarkReadMemory(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		ReadMemory()
+	}
+}
+
+func TestShaperReadingModule(t *testing.T) {
+	reading := shaperReading{read: true, on: true}
+	reading.stats.Module = true
+	reading.stats.Digest[0], reading.stats.Digest[3] = 0x29, 0x88
+	reading.stats.Draws, reading.stats.Lengthened, reading.stats.BudgetEmpty = 10, 4, 1
+	reading.stats.Meter.N, reading.stats.Meter.WireLow, reading.stats.Meter.Shown = 12000, 1.7, true
+	var stats Stats
+	reading.fill(&stats)
+	if stats.ShaperModel != "module" || stats.ChannelVersion != "模块 v2 · 29000088" || stats.ChannelDraws != 10 ||
+		stats.ChannelLengthened != 4 || stats.ChannelBudgetEmpty != 1 || stats.LengthEnvelopes != 12000 ||
+		stats.LengthWireLow != 1.7 || !stats.LengthShown {
+		t.Fatalf("stats %+v", stats)
 	}
 }

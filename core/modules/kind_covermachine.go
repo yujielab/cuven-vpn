@@ -3,6 +3,7 @@ package modules
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -18,6 +19,9 @@ import (
 // coverCaseSeeds consecutive seeds so no single trace can be tuned against:
 //   - "overhead": at 强, the dummies plus requested downstream envelopes per real packet stay at most Limit;
 //   - "overheadBalanced": the same at 平衡.
+//
+// The runs share one scheduling budget, ceil(Limit × packets × 8) + 1, and each stops once the machines made more
+// than 64 budgeted draws per packet (cover.SimulateBounded); either stop fails the case with its own output.
 
 const (
 	coverMachineFile = "machines.cmr"
@@ -74,14 +78,34 @@ func runCoverMachines(payload any, c Case) CaseResult {
 	if c.Expect == expectOverheadBalanced {
 		profile = cover.ProfileBalanced
 	}
+	// The runs share one budget, the most the limit allows over all of them, so a set that asks for much more
+	// stops early instead of costing the extension minutes of CPU.
+	budget := int(math.Ceil(t.Limit*float64(t.Envelopes)*coverCaseSeeds)) + 1
 	var perPacket float64
 	for k := range uint64(coverCaseSeeds) {
-		r := cover.Simulate(set, t.Seed+k, t.Envelopes, profile)
+		if budget <= 0 {
+			// The runs so far already used the whole budget: the average is over the limit.
+			return result(false, coverOverBudget)
+		}
+		r := cover.SimulateBounded(set, t.Seed+k, t.Envelopes, profile, budget)
+		switch {
+		case r.WorkExceeded:
+			return result(false, coverOverWork)
+		case r.Truncated:
+			return result(false, coverOverBudget)
+		}
+		budget -= r.Dummies + r.Requested
 		perPacket += float64(r.Dummies+r.Requested) / float64(max(r.Real, 1))
 	}
 	perPacket /= coverCaseSeeds
 	return result(perPacket <= t.Limit, fmt.Sprintf("每个真实包平均附加 %.2f 个掩护包", perPacket))
 }
+
+// Case outputs of a run stopped early.
+const (
+	coverOverBudget = "掩护开销超出上限，已提前停止"
+	coverOverWork   = "掩护机器的计算量超出上限，已提前停止"
+)
 
 // coverMachineDefinition is registered (register, from init) once the lead publishes the signed v1 package
 // modules/packages/cover-machine-1.json in a signing session (ROADMAP16 R-02), as X10 does for fingerprint. Until

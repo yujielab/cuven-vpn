@@ -39,16 +39,27 @@ type quicTLS interface {
 	Close() error
 }
 
-var errDriverSession = errors.New("cuven: the TLS driver emitted a session event")
+var (
+	errDriverSession   = errors.New("cuven: the TLS driver emitted a session event")
+	errDriverEarlyData = errors.New("cuven: a TLS driver set 0-RTT keys")
+)
 
 // driverConn adapts a TLSDriver. Session events from a driver are a bug and
 // fail the handshake.
 type driverConn struct{ TLSDriver }
 
-func (d driverConn) NextEvent() tls.QUICEvent {
-	ev := d.TLSDriver.NextEvent()
+func (d driverConn) NextEvent() tls.QUICEvent { return checkDriverEvent(d.TLSDriver.NextEvent()) }
+
+// checkDriverEvent turns what a driver must never emit into an error event:
+// session events, and 0-RTT keys in either direction (never 0-RTT, whatever
+// the driver's TLS stack accepted; quic-go's own 0-RTT checks run on the
+// session events, which a driver never sends).
+func checkDriverEvent(ev tls.QUICEvent) tls.QUICEvent {
 	if ev.Kind == tls.QUICResumeSession || ev.Kind == tls.QUICStoreSession {
 		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverSession}
+	}
+	if (ev.Kind == tls.QUICSetReadSecret || ev.Kind == tls.QUICSetWriteSecret) && ev.Level == tls.QUICEncryptionLevelEarly {
+		return tls.QUICEvent{Kind: tls.QUICErrorEvent, Err: errDriverEarlyData}
 	}
 	return ev
 }
@@ -70,3 +81,35 @@ func (failedDriver) SetTransportParameters([]byte)                              
 func (failedDriver) ConnectionState() tls.ConnectionState                       { return tls.ConnectionState{} }
 func (f failedDriver) ExportKeyingMaterial(string, []byte, int) ([]byte, error) { return nil, f.err }
 func (failedDriver) Close() error                                               { return nil }
+
+// Cuven: patch 16, the server TLS driver.
+//
+// ServerTLSDriver runs the server side of the handshake in place of
+// crypto/tls's QUICConn (cuventls on the relay). It handles session
+// resumption itself and never accepts 0-RTT: it never emits
+// QUICResumeSession or QUICStoreSession. SendSessionTicket sends one
+// NewSessionTicket carrying quic-go's extra data.
+type ServerTLSDriver interface {
+	TLSDriver
+	SendSessionTicket(earlyData bool, extra [][]byte) error
+}
+
+type serverDriverConn struct{ ServerTLSDriver }
+
+func (d serverDriverConn) NextEvent() tls.QUICEvent {
+	return checkDriverEvent(d.ServerTLSDriver.NextEvent())
+}
+
+func (serverDriverConn) StoreSession(*tls.SessionState) error { return errDriverSession }
+
+func (d serverDriverConn) SendSessionTicket(o tls.QUICSessionTicketOptions) error {
+	return d.ServerTLSDriver.SendSessionTicket(false, o.Extra) // never 0-RTT
+}
+
+// ServerChoice is what patch 10's tap decided for a connection: a tls.Config
+// for crypto/tls, or a server driver (patch 16), and the datagram offer.
+type ServerChoice struct {
+	Config      *tls.Config
+	Driver      ServerTLSDriver
+	NoDatagrams bool
+}

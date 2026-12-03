@@ -24,7 +24,8 @@ jobs:
   core:
     name: Core tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The stage-B, tracker, Adversary Lab and controller-lab steps add several minutes to the race suite.
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -64,6 +65,12 @@ jobs:
       - run: go vet ./...
       - name: Vet the build-tagged code (sim seams, the Sim)
         run: go vet -tags sim ./...
+      # Stage B (cuventls) is linked only with the cuvenstageb tag until the W6 gate; test it here.
+      - name: Vet and test stage B (cuvenstageb)
+        run: |
+          go vet -tags cuvenstageb ./chrometls/... ./wg/...
+          go test -race -tags cuvenstageb ./chrometls/...
+          go test -race -tags cuvenstageb -run 'HTTPS3|Https3|Persona|StageB' ./wg
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
           go vet -tags trackercore ./modules

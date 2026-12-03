@@ -78,6 +78,8 @@ type Extension struct {
 	Codepoint uint16 `json:"codepoint,omitempty"`
 	// Lengths: ech_grease payload lengths, one drawn per handshake.
 	Lengths []uint16 `json:"lengths,omitempty"`
+	// Data: an opaque extension's body, hexadecimal; Codepoint names it.
+	Data string `json:"data,omitempty"`
 }
 
 // Extension types.
@@ -102,7 +104,18 @@ const (
 	ExtQUICParams      = "quic_transport_parameters"
 	ExtPadding         = "padding"
 	ExtPreSharedKey    = "pre_shared_key"
+	// ExtOpaque is an extension Cuven does not interpret, sent with a fixed
+	// body, from a closed set of codepoints (OpaqueExtensions).
+	ExtOpaque = "opaque"
 )
+
+// OpaqueExtensions are the codepoints an opaque extension may have, with the
+// largest body each may carry: extensions Chromium sends that change nothing
+// in a handshake with a Cuven relay (the relay ignores them).
+var OpaqueExtensions = map[uint16]int{
+	0x12e0: 16,  // seen empty in Chromium 158
+	0xca34: 512, // a list of trust anchor identifiers (draft-ietf-tls-trust-anchor-ids)
+}
 
 // Shuffle modes.
 const (
@@ -129,11 +142,25 @@ type Transport struct {
 	Order []uint64 `json:"order"`
 	// GreaseLength bounds the GREASE parameter's random value length;
 	// both zero sends an empty value.
-	GreaseLength [2]int `json:"greaseLength"`
+	GreaseLength Range `json:"greaseLength"`
 	// Opaque parameters, sent as given, from a closed set of ids.
 	Opaque  []Opaque `json:"opaque,omitempty"`
 	Windows Windows  `json:"windows"`
+	// Shuffle permutes the whole order (GREASE included) per connection,
+	// as Chromium does.
+	Shuffle bool `json:"shuffle,omitempty"`
+	// VersionInformation sends version_information (RFC 9368, id 0x11):
+	// chosen QUIC v1, available v1 and a GREASE version. List 0x11 in Order.
+	VersionInformation bool `json:"versionInformation,omitempty"`
+	// Omit leaves out parameters quic-go writes, from a closed set:
+	// active_connection_id_limit (0x0e; the peer then assumes 2, which only
+	// lowers what it gives us) and max_ack_delay (0x0b; the peer assumes
+	// 25 ms, 1 ms below quic-go's own bound).
+	Omit []uint64 `json:"omit,omitempty"`
 }
+
+// Omittable are the parameters Transport.Omit may name.
+var Omittable = []uint64{0x0b, 0x0e}
 
 // GreaseID marks the GREASE transport parameter in Transport.Order.
 const GreaseID = 27
@@ -149,10 +176,13 @@ type Opaque struct {
 // timeout is not one of them: it stays Cuven's dead-path setting, and a
 // difference from the population is a stated residual.
 type Windows struct {
-	InitialMaxData          uint64 `json:"initialMaxData"`
-	InitialMaxStreamData    uint64 `json:"initialMaxStreamData"` // bidi local, bidi remote and uni
-	InitialMaxStreamsBidi   uint64 `json:"initialMaxStreamsBidi"`
-	InitialMaxStreamsUni    uint64 `json:"initialMaxStreamsUni"`
+	InitialMaxData        uint64 `json:"initialMaxData"`
+	InitialMaxStreamData  uint64 `json:"initialMaxStreamData"` // bidi local, bidi remote and uni
+	InitialMaxStreamsBidi uint64 `json:"initialMaxStreamsBidi"`
+	InitialMaxStreamsUni  uint64 `json:"initialMaxStreamsUni"`
+	// MaxUDPPayloadSize and MaxDatagramFrameSize may advertise more than
+	// quic-go enforces (up to 1472 and 65536): a Cuven relay never sends
+	// a packet above 1452 bytes, quic-go's own limit, whatever is advertised.
 	MaxUDPPayloadSize       uint64 `json:"maxUdpPayloadSize"`
 	MaxDatagramFrameSize    uint64 `json:"maxDatagramFrameSize"`
 	ActiveConnectionIDLimit uint64 `json:"activeConnectionIdLimit"`
@@ -161,15 +191,33 @@ type Windows struct {
 // Initial is the client's CID and Initial shape (quic-go patches 9 and 13).
 type Initial struct {
 	DCIDLength int `json:"dcidLength"` // 8–20
-	SCIDLength int `json:"scidLength"` // 0 or 8
+	// FirstPacketNumber is the packet number of the client's first Initial (0–16; Chromium 158 sends 1).
+	FirstPacketNumber int `json:"firstPacketNumber,omitempty"`
+	SCIDLength        int `json:"scidLength"` // 0 or 8
 	// PacketSize is the size of every Initial datagram, 1200–1452.
 	PacketSize int `json:"packetSize"`
 	// Fragments bounds the CRYPTO frames the ClientHello is split into
 	// (one count drawn uniformly per handshake); Shuffle permutes them.
-	Fragments [2]int `json:"fragments"`
-	Shuffle   bool   `json:"shuffle"`
+	Fragments Range `json:"fragments"`
+	Shuffle   bool  `json:"shuffle"`
 	// Pings bounds the PING frames interleaved with the fragments.
-	Pings [2]int `json:"pings"`
+	Pings Range `json:"pings"`
+	// Chaos, when set, replaces Fragments, Shuffle and Pings: the whole
+	// first flight is laid out across packets as Chromium does it (quic-go
+	// patch 9's InitialPlan), each range drawn per connection.
+	Chaos *Chaos `json:"chaos,omitempty"`
+}
+
+// Chaos describes a first flight spread over several Initial packets: the
+// ClientHello cut into pieces placed in any packet in any order, with PINGs
+// and PADDING runs between them and the rest of each packet's room as one
+// more PADDING run at a random place.
+type Chaos struct {
+	Packets       Range `json:"packets"`       // Initial packets in the first flight
+	Pieces        Range `json:"pieces"`        // CRYPTO pieces per packet
+	Pings         Range `json:"pings"`         // PINGs per packet
+	Paddings      Range `json:"paddings"`      // PADDING runs per packet, besides the fill
+	PaddingLength Range `json:"paddingLength"` // bytes per PADDING run
 }
 
 // H2 is the HTTP/2 first flight (DESIGN14 P5b, h2lite).
@@ -196,4 +244,26 @@ type Carrier struct {
 	RaceDelayMs int `json:"raceDelayMs"`
 	// BrokenBackoffSec is how long QUIC counts as broken after a failure.
 	BrokenBackoffSec int `json:"brokenBackoffSec"`
+}
+
+// codepoints are the TLS extension types of the persona's named extension types (GREASE, application_settings and
+// opaque extensions carry their own: see Extension.TLSType).
+var codepoints = map[string]uint16{
+	ExtServerName: 0, ExtExtendedMaster: 23, ExtRenegotiation: 0xff01,
+	ExtSupportedGroups: 10, ExtPointFormats: 11, ExtSessionTicket: 35,
+	ExtALPN: 16, ExtStatusRequest: 5, ExtSignatureAlgs: 13, ExtSCT: 18,
+	ExtKeyShare: 51, ExtPSKModes: 45, ExtSupportedVers: 43, ExtCompressCert: 27,
+	ExtECHGrease: 0xfe0d, ExtQUICParams: 57, ExtPadding: 21, ExtPreSharedKey: 41,
+}
+
+// TLSType returns the extension's TLS type; ok is false for GREASE, whose value is drawn per handshake.
+func (e Extension) TLSType() (uint16, bool) {
+	switch e.Type {
+	case ExtGrease:
+		return 0, false
+	case ExtAppSettings, ExtOpaque:
+		return e.Codepoint, true
+	}
+	c, ok := codepoints[e.Type]
+	return c, ok
 }

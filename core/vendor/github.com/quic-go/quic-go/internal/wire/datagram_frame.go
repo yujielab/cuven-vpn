@@ -17,6 +17,9 @@ var MaxDatagramSize protocol.ByteCount = 16383
 type DatagramFrame struct {
 	DataLenPresent bool
 	Data           []byte
+	// Cuven: Bypass marks a datagram the sender queued with
+	// SendDatagramBypass (patch 15); it is not encoded.
+	Bypass bool
 }
 
 func parseDatagramFrame(b []byte, typ FrameType, _ protocol.Version) (*DatagramFrame, int, error) {

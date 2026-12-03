@@ -137,6 +137,11 @@ type natEntry struct {
 	closing bool
 }
 
+// DirectOptions are the options of the direct relay's packet pipeline (DialFirst: D17-A2b, off unless configured).
+func (d *Director) DirectOptions() tunnel.Options {
+	return tunnel.Options{MTU: uint32(max(d.cfg.MTU, 1280)), DialFirst: d.cfg.DialFirst}
+}
+
 // New starts a director. hint returns the current physical path; it may be nil.
 func New(cfg Config, hint func() netpath.Hint) (*Director, error) {
 	if !ResolverPrefix.Contains(cfg.Resolver) {
@@ -175,7 +180,7 @@ func New(cfg Config, hint func() netpath.Hint) (*Director, error) {
 		now:       time.Now,
 	}
 	d.rules.Store(names.NewRuleSet(nil))
-	direct, err := tunnel.OpenRelay(ctx, tunnel.Relay{OpenTCP: d.openTCP, OpenUDP: d.openUDP}, tunnel.Options{MTU: uint32(max(cfg.MTU, 1280)), DialFirst: cfg.DialFirst})
+	direct, err := tunnel.OpenRelay(ctx, tunnel.Relay{OpenTCP: d.openTCP, OpenUDP: d.openUDP}, d.DirectOptions())
 	if err != nil {
 		cancel()
 		return nil, err

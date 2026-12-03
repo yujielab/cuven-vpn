@@ -1,6 +1,8 @@
 package chrometls
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 
 	utls "github.com/refraction-networking/utls"
@@ -92,6 +94,10 @@ func extension(e persona.Extension) (utls.TLSExtension, error) {
 	case persona.ExtSignatureAlgs:
 		algs := make([]utls.SignatureScheme, len(e.Algorithms))
 		for i, a := range e.Algorithms {
+			if a == persona.Grease {
+				// uTLS draws no GREASE for this list: draw one per hello.
+				a = randomGREASE()
+			}
 			algs[i] = utls.SignatureScheme(a)
 		}
 		return &utls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: algs}, nil
@@ -141,6 +147,20 @@ func extension(e persona.Extension) (utls.TLSExtension, error) {
 		return &utls.UtlsPaddingExtension{GetPaddingLen: utls.BoringPaddingStyle}, nil
 	case persona.ExtPreSharedKey:
 		return &utls.UtlsPreSharedKeyExtension{}, nil
+	case persona.ExtOpaque:
+		body, err := hex.DecodeString(e.Data)
+		if err != nil {
+			return nil, errPersona
+		}
+		return &utls.GenericExtension{Id: e.Codepoint, Data: body}, nil
 	}
 	return nil, errPersona
+}
+
+// randomGREASE draws one RFC 8701 GREASE value.
+func randomGREASE() uint16 {
+	var b [1]byte
+	_, _ = rand.Read(b[:])
+	x := uint16(b[0]&0xf0) | 0x0a
+	return x<<8 | x
 }

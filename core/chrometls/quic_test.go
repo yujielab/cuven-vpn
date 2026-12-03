@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -73,6 +75,11 @@ func TestQUICPersonaLayout(t *testing.T) {
 			t.Fatal(err)
 		}
 		exporterMatches(t, conn)
+		// uTLS does not report the group; the driver reads it from the
+		// ServerHello (诊断 would otherwise show 「未知」).
+		if g := conn.ConnectionState().TLS.CurveID; g != tls.X25519MLKEM768 {
+			t.Fatalf("group %v", g)
+		}
 		conn.CloseWithError(0, "")
 	}
 	p.Initial.SCIDLength = 0
@@ -313,4 +320,165 @@ func FuzzTransportProgram(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestTransportProgramChromiumFeatures(t *testing.T) {
+	all := []rawParam{{4, []byte{0x44, 0}}, {5, []byte{0x41, 0}}, {6, []byte{0x41, 0}}, {7, []byte{0x41, 0}}, {8, []byte{0}},
+		{9, []byte{3}}, {3, []byte{0x45, 0xac}}, {0x0e, []byte{4}}, {0x20, []byte{0x7f, 0xff}}, {0x0b, []byte{0x1a}}, {1, []byte{0x40, 0x10}}, {0x0f, nil}}
+	tp := persona.Transport{
+		Order:   []uint64{persona.GreaseID, 0x11, 4, 0x0f, 1, 5, 6, 7, 8, 9, 3, 0x20},
+		Windows: persona.Windows{InitialMaxData: 0x400, InitialMaxStreamData: 0x100, InitialMaxStreamsUni: 3, MaxUDPPayloadSize: 1472, ActiveConnectionIDLimit: 4, MaxDatagramFrameSize: 65536},
+		Shuffle: true, VersionInformation: true, Omit: []uint64{0x0b, 0x0e},
+	}
+	program := TransportProgram(tp, func(b []byte) { rand.Read(b) })
+	orders := map[string]bool{}
+	for range 50 {
+		out, err := program(encodeParams(all...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := tpOf(t, out)
+		if _, ok := got[0x0e]; ok {
+			t.Fatal("omitted active_connection_id_limit sent")
+		}
+		if _, ok := got[0x0b]; ok {
+			t.Fatal("omitted max_ack_delay sent")
+		}
+		if v, _, _ := quicvarint.Parse(got[0x03]); v != 1472 {
+			t.Fatalf("max_udp_payload_size %d", v)
+		}
+		if v, _, _ := quicvarint.Parse(got[0x20]); v != 65536 {
+			t.Fatalf("max_datagram_frame_size %d", v)
+		}
+		vi := got[0x11]
+		if len(vi) != 12 || !bytes.Equal(vi[:8], []byte{0, 0, 0, 1, 0, 0, 0, 1}) || vi[8]&0x0f != 0x0a || vi[11]&0x0f != 0x0a {
+			t.Fatalf("version_information %x", vi)
+		}
+		params, _ := parseTransportParameters(out)
+		var ids []byte
+		for _, p := range params {
+			ids = quicvarint.Append(ids, p.id%1000)
+		}
+		orders[string(ids)] = true
+	}
+	if len(orders) < 10 {
+		t.Fatal("order not shuffled")
+	}
+	// Advertising less than quic-go writes is refused (only larger sizes may be advertised).
+	tp.Windows.MaxUDPPayloadSize = 1400
+	if _, err := TransportProgram(tp, func(b []byte) { rand.Read(b) })(encodeParams(all...)); err == nil {
+		t.Fatal("smaller max_udp_payload_size accepted")
+	}
+}
+
+// TestInitialPlanFor checks drawn plans: the pieces cover the ClientHello
+// exactly once, every packet fits its room with the frame headers, counts
+// stay in the persona's ranges, and plans differ between connections.
+func TestInitialPlanFor(t *testing.T) {
+	c := persona.Chaos{Packets: [2]int{2, 3}, Pieces: [2]int{3, 10}, Pings: [2]int{1, 6}, Paddings: [2]int{1, 4}, PaddingLength: [2]int{1, 270}}
+	plan := InitialPlanFor(c, func(b []byte) { rand.Read(b) })
+	seen := map[string]bool{}
+	for _, n := range []int{300, 1695, 1729} {
+		for range 300 {
+			p := plan(n, 1180)
+			if p == nil {
+				t.Fatalf("n %d: no plan", n)
+			}
+			covered := make([]int, n)
+			key := ""
+			for _, packet := range p {
+				used, pings, pads, fills := 0, 0, 0, 0
+				for _, it := range packet {
+					switch it.Kind {
+					case quic.InitialCrypto:
+						used += it.Length + 7
+						for i := it.Offset; i < it.Offset+it.Length; i++ {
+							covered[i]++
+						}
+						key += fmt.Sprint(it.Offset, ",")
+					case quic.InitialPing:
+						used++
+						pings++
+					case quic.InitialPadding:
+						used += it.Length
+						pads++
+					case quic.InitialFill:
+						fills++
+					}
+				}
+				if used > 1180 || fills != 1 || pings < 1 || pings > 6 || pads < 1 || pads > 4 {
+					t.Fatalf("packet uses %d bytes, %d fills, %d pings, %d paddings", used, fills, pings, pads)
+				}
+				key += "|"
+			}
+			for i, k := range covered {
+				if k != 1 {
+					t.Fatalf("n %d: byte %d covered %d times", n, i, k)
+				}
+			}
+			seen[key] = true
+		}
+	}
+	if len(seen) < 800 {
+		t.Fatalf("only %d distinct plans of 900", len(seen))
+	}
+}
+
+func TestServerHelloGroup(t *testing.T) {
+	// A minimal ServerHello with key_share (X25519) after supported_versions.
+	body := append([]byte{3, 3}, make([]byte, 32)...)
+	body = append(body, 0, 0x13, 0x01, 0)
+	exts := []byte{0, 43, 0, 2, 3, 4, 0, 51, 0, 6, 0, 29, 0, 2, 1, 2}
+	body = append(body, byte(len(exts)>>8), byte(len(exts)))
+	body = append(body, exts...)
+	msg := append([]byte{2, 0, byte(len(body) >> 8), byte(len(body))}, body...)
+	if g, skip := serverHelloGroup(msg); g != 29 || skip != 0 {
+		t.Fatalf("group %d, skip %d", g, skip)
+	}
+	for n := range len(msg) {
+		if g, skip := serverHelloGroup(msg[:n]); g != 0 || skip != 0 {
+			t.Fatalf("truncated at %d: group %d, skip %d", n, g, skip)
+		}
+	}
+	// A cookie-only HelloRetryRequest is skipped whole.
+	hrr := append([]byte{}, msg...)
+	copy(hrr[4+2+32+4+2+6:], []byte{0, 44}) // key_share becomes cookie
+	if g, skip := serverHelloGroup(hrr); g != 0 || skip != len(hrr) {
+		t.Fatalf("cookie-only: group %d, skip %d", g, skip)
+	}
+	msg[0] = 1
+	if g, skip := serverHelloGroup(msg); g != 0 || skip != 0 {
+		t.Fatal("not a ServerHello: accepted")
+	}
+}
+
+// TestInitialPlanRarelyFallsBack: a drawing that does not fit makes quic-go
+// send the ClientHello in order, which stands out. With the committed
+// persona and with the grammar's widest chaos ranges, a 1750-byte hello in
+// 1150-byte rooms is planned in at least 99.5 % of first flights.
+func TestInitialPlanRarelyFallsBack(t *testing.T) {
+	data, err := os.ReadFile("persona/testdata/chromium-158-loopback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := persona.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widest := *p.Initial.Chaos
+	widest.Pings, widest.Paddings, widest.PaddingLength = persona.Range{0, 16}, persona.Range{0, 12}, persona.Range{1, 300}
+	for name, c := range map[string]persona.Chaos{"committed": *p.Initial.Chaos, "widest": widest} {
+		plan := InitialPlanFor(c, randomBytes)
+		failed := 0
+		const runs = 4000
+		for range runs {
+			if plan(1750, 1150) == nil {
+				failed++
+			}
+		}
+		t.Logf("%s chaos ranges: %d of %d drawings fell back", name, failed, runs)
+		if failed > runs/200 {
+			t.Fatalf("%s: %d of %d drawings fell back to an in-order ClientHello", name, failed, runs)
+		}
+	}
 }

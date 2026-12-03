@@ -83,6 +83,9 @@ func (c *Conn) logLongHeaderPacket(p *longHeaderPacket, ecn protocol.ECN, datagr
 			frames = append(frames, toQlogFrame(p.ack))
 		}
 		for _, f := range p.frames {
+			if _, ok := f.Frame.(*fillFrame); ok {
+				continue // Cuven: patch 9's padding runs are not qlog frames
+			}
 			frames = append(frames, toQlogFrame(f.Frame))
 		}
 		for _, f := range p.streamFrames {
@@ -141,6 +144,9 @@ func (c *Conn) logShortHeaderPacketWithDatagramPayloadChecksum(p shortHeaderPack
 			fs = append(fs, toQlogFrame(p.Ack))
 		}
 		for _, f := range p.Frames {
+			if _, ok := f.Frame.(*fillFrame); ok {
+				continue // Cuven: patch 9's padding runs are not qlog frames
+			}
 			fs = append(fs, toQlogFrame(f.Frame))
 		}
 		for _, f := range p.StreamFrames {

@@ -55,7 +55,7 @@ struct ExperimentalView: View {
 
     private var configuration: ExperimentalCatalog.Configuration {
         ExperimentalCatalog.Configuration(transport: vpn.server == nil ? nil : vpn.transport, smartMode: vpn.smartMode,
-                                          https3: vpn.server?.https3 == true)
+                                          https3: vpn.server?.https3 == true, highSecurity: vpn.highSecurity)
     }
 
     private var changedIDs: Set<String> {
@@ -68,6 +68,58 @@ struct ExperimentalView: View {
 
     @ViewBuilder
     private func row(_ feature: ExperimentalFeature) -> some View {
+        if let choices = feature.choices {
+            pickerRow(feature, choices: choices)
+        } else {
+            toggleRow(feature)
+        }
+    }
+
+    /// A picker (隧道拥塞控制): the menu sits on the value, so the title keeps its ⓘ. While the
+    /// configuration rules it out, the row shows today's behaviour and why.
+    @ViewBuilder
+    private func pickerRow(_ feature: ExperimentalFeature, choices: [ExperimentalFeature.Choice]) -> some View {
+        let lock = vpn.settingsRowLock
+        let reason = ExperimentalCatalog.unavailableReason(feature, in: configuration)
+        let current = reason == nil ? ExperimentalCatalog.choice(feature, in: vpn.experiments) ?? "" : ""
+        let value = choices.first { $0.id == current }?.title ?? choices.first?.title ?? "—"
+        PanelRow(PanelRowText(title: feature.title, description: lock == .none ? (reason ?? feature.detail) : feature.detail,
+                              info: feature.infoText, hidesTextFromAccessibility: lock == .none && reason == nil),
+                 changed: changed(feature)) {
+            if lock == .locked {
+                PanelLockedValue(value: value)
+            } else if reason != nil {
+                PanelValueText(value)
+            } else {
+                Menu {
+                    ForEach(choices) { choice in
+                        Button {
+                            vpn.experiments = ExperimentalCatalog.choosing(choice.id, of: feature, in: vpn.experiments)
+                        } label: {
+                            if choice.id == current {
+                                Label(choice.title, systemImage: "checkmark")
+                            } else {
+                                Text(choice.title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        PanelValueText(value)
+                        PanelRowChevron(kind: .menu)
+                    }
+                }
+                .menuStyle(.button)
+                .disabled(lock == .busy)
+                .accessibilityLabel(feature.title)
+                .accessibilityValue(value)
+                .accessibilityHint(changed(feature) ? "未保存的更改。\(feature.detail)" : feature.detail)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func toggleRow(_ feature: ExperimentalFeature) -> some View {
         let lock = vpn.settingsRowLock
         let reason = ExperimentalCatalog.unavailableReason(feature, in: configuration)
         let binding = self.binding(feature)
@@ -100,6 +152,7 @@ struct ExperimentalView: View {
 
     private func changed(_ feature: ExperimentalFeature) -> Bool {
         if feature.profile { return feature.id == "shaping" && vpn.settingsChanges.contains(.shaping) }
+        if feature.isPicker { return feature.choiceIDs.contains(where: changedIDs.contains) }
         return changedIDs.contains(feature.id)
     }
 }

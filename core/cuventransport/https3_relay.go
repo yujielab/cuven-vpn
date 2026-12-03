@@ -121,6 +121,24 @@ type HTTPS3Options struct {
 	// speed test upload may grow its QUIC receive windows past those of a relay without the
 	// option; every other connection, an unauthenticated one included, sees the same windows.
 	SpeedTest bool
+	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, the TCP
+	// port's TLS versions and suites of the given configuration (TLS 1.3 only with a pinned certificate, TLS 1.2 with
+	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
+	// QUIC idle timeout of max(15 s, IdleTimeout).
+	NoServerPersona bool
+	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
+	// covered until the server CRYPTO tap (quic-go patch 10) lands.
+	Mirage MirageMode
+	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
+	Twin *TwinOptions
+	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
+	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to TCPCarrierWindow for an authorized
+	// carrier only (announce, then raise).
+	H2liteRelay bool
+	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
+	FirstFlightPadding bool
+	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
+	MirageReport func(MirageCoverage)
 }
 
 // applyHTTPSDefaults fills in and checks opts.
@@ -183,6 +201,9 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	defer transport.Close()
 	quicTLS := tlsConfig.Clone()
 	quicTLS.MinVersion = tls.VersionTLS13
+	if !opts.NoServerPersona {
+		personaTLS(quicTLS, false)
+	}
 	// ListenEarly: the relay's HTTP/3 SETTINGS go out with its first flight
 	// (0.5-RTT), so a client can send its request one round trip earlier.
 	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
@@ -224,6 +245,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		MaxStreamReceiveWindow:         https3StreamWindow,
 		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
 		MaxConnectionReceiveWindow:     https3ConnectionWindow,
+	}
+	if !opts.NoServerPersona {
+		config.MaxIdleTimeout = personaQUICIdleTimeout
 	}
 	if opts.SpeedTest {
 		// Windows may grow up to speedReceiveWindow, but only on a
@@ -709,6 +733,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	client, valid, granted, relayHeader := h.hub.negotiate(r.Header.Get(ClientHeader))
+	// DESIGN17 E4: the granted downlink controller, or no grant (downlink_cc.go).
+	granted, relayHeader = h.hub.applyDownlinkCC(conn, granted, relayHeader)
 	defer h.hub.claim(entry, client, valid, cancel)()
 	leave, ok := h.hub.join(entry, cancel)
 	if !ok {
@@ -723,6 +749,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
+	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		carrier.reject(http3.ErrCodeRequestCanceled)

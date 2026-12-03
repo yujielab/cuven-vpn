@@ -7,8 +7,18 @@ import UniformTypeIdentifiers
 /// table, 拷贝 and 结束对比. The table holds counts and durations only (ComparisonRecorder).
 extension ComparisonRecorder {
     /// The app's one recorder, following the app's speed test, kept in Application Support.
-    static let shared = ComparisonRecorder(speedTest: .shared, store: ComparisonFileStore(),
-                                           dayKeys: ComparisonDayKeychain(), catalogue: ExperimentalCatalog.current)
+    /// A run that counts on one carrier reads it from one `cuven.stats.v1` request.
+    static let shared: ComparisonRecorder = {
+        let recorder = ComparisonRecorder(speedTest: .shared, store: ComparisonFileStore(),
+                                          dayKeys: ComparisonDayKeychain(), catalogue: ExperimentalCatalog.current)
+        recorder.statsRequest = {
+            let outcome = await VPNController.shared.providerRequest(TunnelStatsSnapshot.messageData,
+                                                                     timeout: .seconds(2))
+            guard case .snapshot(let snapshot) = StatsReply.classify(outcome) else { return nil }
+            return snapshot
+        }
+        return recorder
+    }()
 }
 
 struct ComparisonView: View {

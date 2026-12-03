@@ -97,6 +97,9 @@ func recordHint(available bool, name string, index, kind, flags int64) netpath.H
 	hint := parseHint(available, name, index, kind, flags)
 	hint.Network = currentNetwork()
 	lastHint.Store(&hint)
+	if available {
+		pathCost.Store(hint.Flags & costFlags)
+	}
 	return hint
 }
 
@@ -127,6 +130,13 @@ type connectionChecker interface {
 func (e *Engine) NetworkChanged(available bool, interfaceName string, interfaceIndex, interfaceType, flags int64) bool {
 	quiet()
 	hint := recordHint(available, interfaceName, interfaceIndex, interfaceType, flags)
+	// The shaper's cost switches take the latest report under e.mu, so a
+	// start finishing at the same time cannot leave an older one in place.
+	e.mu.Lock()
+	if e.live != nil && e.live.shaper != nil {
+		applyShaperCost(e.live.shaper)
+	}
+	e.mu.Unlock()
 	live := e.current()
 	if live == nil || !live.running() {
 		return false

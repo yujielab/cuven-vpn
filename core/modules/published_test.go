@@ -124,8 +124,15 @@ func TestPublishedModules(t *testing.T) {
 	if len(check.Available) != len(moduleOrder) {
 		t.Fatalf("available %+v", check.Available)
 	}
+	// The shaper's published v1 entry keeps the title it was signed with; the module was renamed when mode 1 moved to
+	// the provable channel, and its next publication (v2, channel.cvch) carries the new title.
+	publishedTitle := map[string]string{Shaper: "神经网络流量整形模型"}
 	for _, a := range check.Available {
-		if a.Newer || a.Version != builtinOf(a.ID) || a.Title != definitions[a.ID].title {
+		title := definitions[a.ID].title
+		if old, ok := publishedTitle[a.ID]; ok {
+			title = old
+		}
+		if a.Newer || a.Version != builtinOf(a.ID) || a.Title != title {
 			t.Fatalf("published v1 offered as an update: %+v", a)
 		}
 	}

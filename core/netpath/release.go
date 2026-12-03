@@ -2,11 +2,12 @@ package netpath
 
 import "time"
 
-// Releasing retired sockets (DESIGN15 I8d, ROADMAP16 C7). A QUIC transport cannot be closed while its connection
-// lives (closing it would close the connection), so a retired path used to keep its OS socket until Close and
-// MaxPaths capped the migrations of a connection. Now a retired path keeps delivering late packets for
-// releaseLinger, then its OS socket is closed while the pathConn and its transport stay: reads wait for Close,
-// writes are dropped. Only open OS sockets count towards MaxPaths; maxRetained bounds what stays in memory.
+// Releasing retired sockets (DESIGN15 I8d, ROADMAP16 C7), once the connection hopped (D15-I8, 实验性). A QUIC
+// transport cannot be closed while its connection lives (closing it would close the connection), so a retired path
+// keeps its OS socket until Close and MaxPaths caps the migrations of a connection: stage 11's behaviour, kept for
+// every connection that never hops. After a Hop, a retired path keeps delivering late packets for releaseLinger,
+// then its OS socket is closed while the pathConn and its transport stay: reads wait for Close, writes are dropped.
+// Only open OS sockets then count towards MaxPaths; maxRetained bounds what stays in memory.
 
 // releaseLinger is how long a retired path still receives (a variable for tests).
 var releaseLinger = 3 * time.Second
