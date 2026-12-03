@@ -24,7 +24,7 @@ func TestInstallerHopPrefix(t *testing.T) {
 	}
 	script, err := os.ReadFile("../../../scripts/vps/cuven-install.sh")
 	if err != nil {
-		t.Skipf("installer not found: %v", err)
+		t.Fatal(err)
 	}
 	fn := regexp.MustCompile(`(?ms)^hop_prefix_routable\(\) \{\n.*?^\}\n`).Find(script)
 	if fn == nil {
@@ -65,7 +65,12 @@ while IFS= read -r p; do if hop_prefix_routable "$p"; then echo 1; else echo 0; 
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(out))
 	in2000 := netip.MustParsePrefix("2000::/3")
+	answered := 0
 	for i := 0; scanner.Scan(); i++ {
+		answered++
+		if i >= len(inputs) {
+			t.Fatalf("bash answered more lines than inputs")
+		}
 		p := inputs[i]
 		installer := scanner.Text() == "1"
 		_, err := parseHopPrefix(p.String())
@@ -76,5 +81,9 @@ while IFS= read -r p; do if hop_prefix_routable "$p"; then echo 1; else echo 0; 
 		case in2000.Contains(p.Addr()) && installer != relay:
 			t.Errorf("%s: installer %v, relay %v", p, installer, relay)
 		}
+	}
+	// A function that stops the shell early must not pass by answering fewer prefixes.
+	if answered != len(inputs) {
+		t.Fatalf("bash answered %d of %d prefixes", answered, len(inputs))
 	}
 }
