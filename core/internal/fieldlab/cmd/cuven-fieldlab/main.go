@@ -98,7 +98,7 @@ func serve(args []string) error {
 
 // client is the client helper: it opens the row's tunnel, downloads the bulk
 // stream and prints the transfer as JSON.
-func client(args []string) error {
+func client(args []string) (err error) {
 	fs := flag.NewFlagSet("client", flag.ContinueOnError)
 	setupPath := fs.String("setup", "", "setup file")
 	proto := fs.String("proto", "", "solomon or wireguard")
@@ -114,6 +114,20 @@ func client(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *proto != "wireguard" && *proto != "solomon" {
+		return fmt.Errorf("unknown protocol %q", *proto)
+	}
+	// From here on a failure is the tunnel's, not the harness's: the run is
+	// reported (exit 0) as a flagged transfer of zero bytes. That includes a
+	// panic in the row's own client code on this goroutine.
+	flagged := func(cause string, err error) error {
+		return json.NewEncoder(os.Stdout).Encode(fieldlab.Transfer{Failure: cause + ": " + err.Error()})
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = flagged("client crashed", fmt.Errorf("%v", r))
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var st *fieldlab.Stack
@@ -127,13 +141,6 @@ func client(args []string) error {
 			c = wg.CarrierTCP
 		}
 		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level})
-	default:
-		return fmt.Errorf("unknown protocol %q", *proto)
-	}
-	// From here on a failure is the tunnel's, not the harness's: the run is
-	// reported (exit 0) as a flagged transfer of zero bytes.
-	flagged := func(cause string, err error) error {
-		return json.NewEncoder(os.Stdout).Encode(fieldlab.Transfer{Failure: cause + ": " + err.Error()})
 	}
 	if err != nil {
 		return flagged("tunnel did not come up", err)
@@ -182,14 +189,24 @@ func client(args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(t)
 }
 
+// newPath is rate Mbit/s each way, rtt round trip (half each way), loss each
+// way, and a drop-tail queue of bdps bandwidth-delay products (rate × RTT).
+func newPath(name string, mbps float64, rtt time.Duration, loss, bdps float64) fieldlab.Path {
+	rate := int64(mbps * 1e6)
+	queue := max(int(float64(rate)/8*rtt.Seconds()*bdps), 64<<10)
+	c := emulate.Config{RateBps: rate, Delay: rtt / 2, Loss: loss, QueueBytes: queue}
+	return fieldlab.Path{Name: fmt.Sprintf("%s: %.0f Mbit/s, %v RTT, %.1f %% loss each way, drop-tail queue = %g BDP", name, mbps, rtt,
+		100*loss, bdps), Up: c, Down: c}
+}
+
 // paths are the first deliverable's paths (DESIGN18 §2.1): 20 Mbit/s each
-// way with 40 ms each way (80 ms RTT), clean and with 3 % random loss each
-// way. The queue is one bandwidth-delay product (emulate's default).
+// way with 80 ms RTT, clean and with 3 % random loss each way, behind a
+// drop-tail queue of one bandwidth-delay product; and the clean path with a
+// 3 BDP queue, since unpaced senders lose bursts at 1 BDP (R3).
 var paths = []fieldlab.Path{
-	{Name: "clean 20 Mbit/s, 80 ms RTT", Up: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond},
-		Down: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond}},
-	{Name: "3 % loss each way, 20 Mbit/s, 80 ms RTT", Up: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, Loss: 0.03},
-		Down: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, Loss: 0.03}},
+	newPath("clean", 20, 80*time.Millisecond, 0, 1),
+	newPath("clean, deep queue", 20, 80*time.Millisecond, 0, 3),
+	newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1),
 }
 
 // pathKind says how every path in this runner is made (R3: until the move to
@@ -327,6 +344,7 @@ func run(args []string) error {
 	rate := fs.Float64("rate-mbps", 0, "custom path: rate each way in Mbit/s (replaces the cell's paths)")
 	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
 	loss := fs.Float64("loss", 0, "custom path: random loss each way")
+	queueBDP := fs.Float64("queue-bdp", 1, "custom path: drop-tail queue in bandwidth-delay products")
 	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
 	diag := fs.Bool("diag", false, "allow CUVEN_FIELDLAB_* diagnostic variables (the scorecard is marked not for publication)")
 	if err := fs.Parse(args); err != nil {
@@ -334,8 +352,7 @@ func run(args []string) error {
 	}
 	cellPaths := paths
 	if *rate > 0 || *loss > 0 {
-		c := emulate.Config{RateBps: int64(*rate * 1e6), Delay: *rtt / 2, Loss: *loss}
-		cellPaths = []fieldlab.Path{{Name: fmt.Sprintf("custom: %.0f Mbit/s each way, %v RTT, %.1f %% loss each way", *rate, *rtt, 100**loss), Up: c, Down: c}}
+		cellPaths = []fieldlab.Path{newPath("custom", *rate, *rtt, *loss, *queueBDP)}
 	}
 	if *cell != "bulk" || *outDir == "" {
 		return errors.New("run needs -cell bulk and -out")
@@ -431,6 +448,12 @@ func run(args []string) error {
 					run.Value, run.Harness, run.Flag)
 				return run
 			})
+			for _, r := range c.Rows {
+				if r.Failed() > 1 {
+					c.Note = strings.TrimPrefix(c.Note+"; ", "; ") +
+						fmt.Sprintf("not for publication: %s %s had %d harness failures", r.Protocol, r.Mode, r.Failed())
+				}
+			}
 			sc.Cells = append(sc.Cells, c)
 		}
 	}
