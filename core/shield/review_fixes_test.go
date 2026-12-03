@@ -1,7 +1,9 @@
 package shield
 
 import (
+	"bytes"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -463,6 +465,19 @@ func TestAllowedPairs(t *testing.T) {
 	if d, _, _ := fresh.Decide([]byte("collect.pair-test.example")); d != Allowed {
 		t.Fatal("a bare session id ignored before any swap")
 	}
+	// Over the cap a list is dropped whole: MaxAllowed+1 session pairs (a Go caller, past the decoder's count).
+	over := make([]ServiceRef, MaxAllowed+1)
+	for i := range over {
+		over[i] = ServiceRef{ID: 5, Name: "Tracker B"}
+	}
+	s.Apply(Control{Rev: 7, Session: over})
+	if decide() != Blocked {
+		t.Fatal("a session list over MaxAllowed applied")
+	}
+	s.Apply(Control{Rev: 8, Session: over[:MaxAllowed]})
+	if decide() != Allowed {
+		t.Fatal("a session list at MaxAllowed ignored")
+	}
 	var c Control
 	if json.Unmarshal([]byte(`{"allowed":["x"]}`), &c) == nil {
 		t.Fatal("a string accepted as a 放行")
@@ -519,5 +534,50 @@ func TestAllowedBoundToSet(t *testing.T) {
 	}
 	if d, _, _ := s.Decide([]byte("collect.pair-test.example")); d != Allowed {
 		t.Fatalf("the new set's own match: %v", d)
+	}
+}
+
+// A 放行 list counts while it decodes: tiny elements past MaxAllowed are scanned, not kept, so a control message at
+// the byte cap cannot decode into tens of thousands of refs; a list at the cap is kept, one over is dropped whole.
+func TestServiceRefsDecodeBounded(t *testing.T) {
+	build := func(field, elem string, n int) []byte {
+		var b bytes.Buffer
+		b.WriteString(`{"rev":1,"pause":60,"` + field + `":[`)
+		for i := range n {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(elem)
+		}
+		b.WriteString(`]}`)
+		return b.Bytes()
+	}
+	for _, tc := range []struct{ field, elem string }{{"session", "1"}, {"allowed", "{}"}} {
+		msg := build(tc.field, tc.elem, 128<<10/(len(tc.elem)+1)) // ~128 KiB of tiny elements
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		var c Control
+		err := json.Unmarshal(msg, &c)
+		runtime.ReadMemStats(&after)
+		if err != nil || c.Pause != 60 || len(c.Session)+len(c.Allowed) != 0 {
+			t.Fatalf("%s: %v, pause %d, %d + %d refs kept", tc.field, err, c.Pause, len(c.Session), len(c.Allowed))
+		}
+		if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 4<<20 {
+			t.Errorf("%s: %d bytes allocated decoding %d bytes", tc.field, alloc, len(msg))
+		}
+		var at Control
+		if err := json.Unmarshal(build(tc.field, tc.elem, MaxAllowed), &at); err != nil || len(at.Session)+len(at.Allowed) != MaxAllowed {
+			t.Fatalf("%s: a list at the cap: %v", tc.field, err)
+		}
+	}
+	var c Control
+	for _, bad := range []string{`{"session":{}}`, `{"allowed":"x"}`, `{"session":[1,`} {
+		if json.Unmarshal([]byte(bad), &c) == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"allowed":null,"session":[]}`), &c); err != nil || c.Allowed != nil || len(c.Session) != 0 {
+		t.Fatalf("null and empty lists: %v", err)
 	}
 }
