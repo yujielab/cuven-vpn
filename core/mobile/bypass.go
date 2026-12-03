@@ -28,6 +28,14 @@ type Bypass struct {
 	mu     sync.Mutex
 	engine *Engine
 	mtu    int
+	// out is where ReadBatch reads the layer's packets: the director (a seam for tests).
+	out packetSource
+}
+
+// packetSource is the director's packet queue for the system, as ReadBatch reads it.
+type packetSource interface {
+	ReadPacket(ctx context.Context) ([]byte, error)
+	TryReadPacket() []byte
 }
 
 // bypassConfig is NewBypass's JSON.
@@ -97,7 +105,7 @@ func NewBypass(configJSON string) (*Bypass, error) {
 	}
 	recorder := capture.New(config.Session, director.Matches)
 	director.SetTap(recorder)
-	return &Bypass{director: director, recorder: recorder, mtu: mtu}, nil
+	return &Bypass{director: director, recorder: recorder, mtu: mtu, out: director}, nil
 }
 
 // Capture answers one 例外网络 capture request (DESIGN6-capture §5.1):
@@ -208,14 +216,14 @@ func (b *Bypass) ReadBatch() ([]byte, error) {
 	quiet()
 	var batch []byte
 	for len(batch) == 0 {
-		first, err := b.director.ReadPacket(context.Background())
+		first, err := b.out.ReadPacket(context.Background())
 		if err != nil {
 			return nil, errBypassClosed
 		}
 		batch = b.appendFramed(batch, first)
 	}
 	for count := 1; count < maxBatchPackets; {
-		packet := b.director.TryReadPacket()
+		packet := b.out.TryReadPacket()
 		if packet == nil {
 			break
 		}

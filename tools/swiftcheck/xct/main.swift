@@ -95,6 +95,7 @@ XCTMain([
         ("testRulesFooter", ExemptionDeliveryTests.testRulesFooter),
         ("testANewGenerationClearsOnce", ExemptionDeliveryTests.testANewGenerationClearsOnce),
         ("testErasureClearsTheUserDataOnceAndKeepsTheModuleFloor", ExemptionDeliveryTests.testErasureClearsTheUserDataOnceAndKeepsTheModuleFloor),
+        ("testGenerationIsReadOnlyByTheErasure", ExemptionDeliveryTests.testGenerationIsReadOnlyByTheErasure),
     ]),
     testCase([
         ("testSealAndOpen", MailboxTests.testSealAndOpen),

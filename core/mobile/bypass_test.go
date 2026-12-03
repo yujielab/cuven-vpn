@@ -172,3 +172,59 @@ func TestBypassFramesOnlyAcceptablePackets(t *testing.T) {
 		t.Fatalf("batch = %d bytes, header %x", len(batch), batch[:2])
 	}
 }
+
+// queuedPackets is a packetSource over a fixed queue; ReadPacket fails once it is empty (a closed layer).
+type queuedPackets struct{ queue [][]byte }
+
+func (q *queuedPackets) ReadPacket(context.Context) ([]byte, error) {
+	if len(q.queue) == 0 {
+		return nil, errBypassClosed
+	}
+	p := q.queue[0]
+	q.queue = q.queue[1:]
+	return p, nil
+}
+
+func (q *queuedPackets) TryReadPacket() []byte {
+	if len(q.queue) == 0 {
+		return nil
+	}
+	p := q.queue[0]
+	q.queue = q.queue[1:]
+	return p
+}
+
+// ReadBatch's loops: a dropped first packet waits for the next, dropped packets do not count towards the 64, and
+// a closed layer is an error, never an empty batch.
+func TestBypassReadBatchDropsAndCounts(t *testing.T) {
+	good := make([]byte, 40)
+	good[0] = 0x45
+	queue := [][]byte{nil, make([]byte, 1281)}
+	for i := 0; i < 70; i++ {
+		queue = append(queue, good)
+		if i%10 == 0 {
+			queue = append(queue, []byte{})
+		}
+	}
+	source := &queuedPackets{queue: queue}
+	b := &Bypass{mtu: 1280, out: source}
+	batch, err := b.ReadBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := maxBatchPackets * (2 + len(good)); len(batch) != want {
+		t.Fatalf("first batch = %d bytes, want %d (64 good packets)", len(batch), want)
+	}
+	batch, err = b.ReadBatch()
+	if err != nil || len(batch) != 6*(2+len(good)) {
+		t.Fatalf("second batch = %d bytes, %v", len(batch), err)
+	}
+	if batch, err = b.ReadBatch(); err == nil || batch != nil {
+		t.Fatalf("closed: %d bytes, %v", len(batch), err)
+	}
+	// Only bad packets, then closed: an error, not an empty batch.
+	b.out = &queuedPackets{queue: [][]byte{{}, make([]byte, 2000)}}
+	if batch, err = b.ReadBatch(); err == nil || batch != nil {
+		t.Fatalf("bad then closed: %d bytes, %v", len(batch), err)
+	}
+}

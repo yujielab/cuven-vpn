@@ -147,4 +147,33 @@ final class ExemptionDeliveryTests: XCTestCase {
         XCTAssertEqual(Set(tunnelKeys), Set(ExtensionErasure.clearedKeys + [ModuleSeqFloor.key,
                                                                              ExtensionErasure.generationStorageKey]))
     }
+
+    /// The configuration generation never leaves the device and serves only the one-time clear (lead's
+    /// storage approval): only the code that makes it (VPNController.writeConfiguration), reads it at
+    /// the start (PacketTunnelProvider.startTunnel), decides (ExtensionErasure) and declares it
+    /// (StorageManifest) names it, so no statistics reply, 统计中转, 复制诊断信息, copy or 对比测试 result
+    /// can carry it. 本机保存的内容 reads configuration key names, never values.
+    func testGenerationIsReadOnlyByTheErasure() throws {
+        var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("ios/Shared").path) {
+            guard root.pathComponents.count > 1 else { throw XCTSkip("sources not found") }
+            root.deleteLastPathComponent()
+        }
+        let needles = ["generationKey", "generationStorageKey", "\"Generation\"", "\"ConfigurationGeneration\""]
+        var uses: [String: Int] = [:]
+        for folder in ["ios/App", "ios/Shared", "ios/Tunnel"] {
+            let base = root.appendingPathComponent(folder)
+            let files = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)?
+                .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
+            for file in files {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                let count = text.components(separatedBy: "\n").filter { line in needles.contains { line.contains($0) } }.count
+                if count > 0 { uses[file.lastPathComponent, default: 0] += count }
+            }
+        }
+        XCTAssertEqual(Set(uses.keys), ["ExemptionSettings.swift", "StorageManifest.swift", "VPNController.swift",
+                                        "PacketTunnelProvider.swift"])
+        XCTAssertEqual(uses["VPNController.swift"], 2, "written once, in writeConfiguration, from the previous value")
+        XCTAssertEqual(uses["PacketTunnelProvider.swift"], 1, "read once, at the start, for ExtensionErasure")
+    }
 }
