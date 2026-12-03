@@ -5,10 +5,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
@@ -321,31 +323,148 @@ func TestTwinCompareAsksAsATLS13Client(t *testing.T) {
 	}
 }
 
-// TestTwinProxyProtocol: with ProxyProtocol the origin receives the visitor's address in a PROXY v2 header first.
+// TestTwinProxyProtocol: with ProxyProtocol every connection to the origin starts with a PROXY v2 header: the start
+// check's is LOCAL (an origin that requires the header accepts the check), a visitor's carries the visitor's address.
 func TestTwinProxyProtocol(t *testing.T) {
 	cert := newTestCertificate(t)
-	got := make(chan []byte, 1)
-	origin := scriptedOrigin(t, cert, func(c net.Conn) {
-		buf := make([]byte, 28+5)
-		c.SetReadDeadline(time.Now().Add(3 * time.Second))
-		io.ReadFull(c, buf)
-		got <- buf
-		c.Close()
-	})
-	twin := twinOptions(t, cert, origin, cert.roots)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	commands := make(chan byte, 8)
+	visitor := make(chan []byte, 1)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(3 * time.Second))
+				head := make([]byte, 16)
+				// An origin that requires PROXY protocol: no valid header, no answer.
+				if _, err := io.ReadFull(c, head); err != nil || !bytes.Equal(head[:12], proxySignature) {
+					return
+				}
+				body := make([]byte, int(head[14])<<8|int(head[15]))
+				if _, err := io.ReadFull(c, body); err != nil {
+					return
+				}
+				commands <- head[12]
+				if head[12] == 0x20 { // LOCAL: the relay's check
+					tls.Server(c, cert.server.Clone()).Handshake()
+					return
+				}
+				rest := make([]byte, 5)
+				io.ReadFull(c, rest)
+				visitor <- append(append(head, body...), rest...)
+			}()
+		}
+	}()
+	twin := twinOptions(t, cert, ln.Addr().String(), cert.roots)
 	twin.ProxyProtocol = true
 	tcpStartRelayWithCert(t, cert, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{Twin: twin})
+	if command := <-commands; command != 0x20 {
+		t.Fatalf("the start check sent command %#x, want LOCAL (0x20)", command)
+	}
 	c, err := net.Dial("tcp4", twin.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
 	c.Write([]byte("HELLO"))
-	header := <-got
+	header := <-visitor
 	local := c.LocalAddr().(*net.TCPAddr)
-	if !bytes.Equal(header[:12], proxySignature) || header[12] != 0x21 || header[13] != 0x11 ||
-		!net.IP(header[16:20]).Equal(local.IP) || int(header[24])<<8|int(header[25]) != local.Port ||
-		string(header[28:]) != "HELLO" {
+	if header[12] != 0x21 || header[13] != 0x11 || !net.IP(header[16:20]).Equal(local.IP) ||
+		int(header[24])<<8|int(header[25]) != local.Port || string(header[28:]) != "HELLO" {
 		t.Fatalf("origin received %x", header)
+	}
+}
+
+// TestTwinRefusesSharedAddressSpace: RFC 6598's 100.64.0.0/10 (CGNAT, Tailscale) is a private origin too.
+func TestTwinRefusesSharedAddressSpace(t *testing.T) {
+	for addr, private := range map[string]bool{
+		"100.64.0.1": true, "100.127.255.254": true, "100.63.255.255": false, "100.128.0.1": false,
+		"10.1.2.3": true, "fd00::1": true, "127.0.0.1": true, "203.0.113.7": false, "2001:db8::1": false,
+	} {
+		if got := privateOrigin(netip.MustParseAddr(addr)); got != private {
+			t.Errorf("%s: private %v, want %v", addr, got, private)
+		}
+	}
+}
+
+// fakeConn is a net.Conn with only a remote address, for twinSplices' accounting.
+type fakeConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c fakeConn) RemoteAddr() net.Addr { return c.remote }
+
+// TestTwinSplicesBounds: twinMaxSplicesIP per IPv4 address or IPv6 /64 (two addresses of one /64 share it),
+// prefixConnectionFactor times that per /24 or /48, and a slot returns when its splice ends.
+func TestTwinSplicesBounds(t *testing.T) {
+	s := newTwinSplices()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release); s.close() })
+	hold := func() { <-release }
+	start := func(ip string) bool {
+		return s.start(fakeConn{remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 1}}, hold)
+	}
+	fill := func(n int, addr func(i int) string) int {
+		started := 0
+		for i := range n {
+			if start(addr(i)) {
+				started++
+			}
+		}
+		return started
+	}
+	// One IPv4 address.
+	if got := fill(twinMaxSplicesIP+5, func(int) string { return "198.51.100.1" }); got != twinMaxSplicesIP {
+		t.Fatalf("one IPv4 address: %d splices, want %d", got, twinMaxSplicesIP)
+	}
+	// One /24: the address above already holds its share.
+	perPrefix := prefixConnectionFactor * twinMaxSplicesIP
+	if got := fill(perPrefix, func(i int) string { return fmt.Sprintf("198.51.100.%d", 2+i/twinMaxSplicesIP) }); got != perPrefix-twinMaxSplicesIP {
+		t.Fatalf("one /24: %d more splices, want %d", got, perPrefix-twinMaxSplicesIP)
+	}
+	// Two IPv6 addresses of one /64 share its bound.
+	if got := fill(twinMaxSplicesIP+5, func(i int) string { return fmt.Sprintf("2001:db8:1:1::%x", 1+i%2) }); got != twinMaxSplicesIP {
+		t.Fatalf("one /64: %d splices, want %d", got, twinMaxSplicesIP)
+	}
+	// One /48 over many /64s.
+	if got := fill(perPrefix, func(i int) string { return fmt.Sprintf("2001:db8:1:%x::1", 2+i/twinMaxSplicesIP) }); got != perPrefix-twinMaxSplicesIP {
+		t.Fatalf("one /48: %d more splices, want %d", got, perPrefix-twinMaxSplicesIP)
+	}
+	// Another network is unaffected.
+	if !start("203.0.113.9") {
+		t.Fatal("another network was refused")
+	}
+}
+
+// TestTwinSplicesReleaseSlots: a slot returns when its splice ends.
+func TestTwinSplicesReleaseSlots(t *testing.T) {
+	s := newTwinSplices()
+	defer s.close()
+	conn := fakeConn{remote: &net.TCPAddr{IP: net.ParseIP("198.51.100.1"), Port: 1}}
+	for range 3 * twinMaxSplicesIP {
+		done := make(chan struct{})
+		if !s.start(conn, func() { close(done) }) {
+			t.Fatal("a slot was not returned")
+		}
+		<-done
+		// The deferred release runs after f returns: wait for it.
+		for deadline := time.Now().Add(time.Second); ; {
+			s.mu.Lock()
+			n := s.perBucket[addrBucket(conn.RemoteAddr())]
+			s.mu.Unlock()
+			if n == 0 || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 }

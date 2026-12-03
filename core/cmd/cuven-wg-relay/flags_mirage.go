@@ -42,7 +42,7 @@ func (m *mirageOptions) registerTwin(flags *flag.FlagSet) {
 	flags.StringVar(&m.twinOrigin, "twin-origin", "", "with -https3 and -acme-domain, Origin Twin (experimental): "+
 		"connections to -twin-listen without a device token are spliced to this host:port, your own web server, "+
 		"whose certificate must cover the -acme-domain. The origin must be a public address: a loopback or private "+
-		"origin would see every visitor arrive from this relay's address (bypassing localhost-only pages and "+
+		"origin (also 100.64.0.0/10, CGNAT or Tailscale) would see every visitor arrive from this relay's address (bypassing localhost-only pages and "+
 		"per-address limits) unless -twin-origin-private is given")
 	flags.BoolVar(&m.twinPrivate, "twin-origin-private", false, "with -twin-origin, accept a loopback, private or "+
 		"link-local origin (only for an origin that treats the relay's address as untrusted, or with -twin-proxy-protocol)")

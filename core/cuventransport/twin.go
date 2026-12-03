@@ -110,6 +110,14 @@ func (t *TwinOptions) Check() error {
 	if err != nil {
 		return fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err)
 	}
+	if t.ProxyProtocol {
+		// An origin that requires PROXY protocol drops a connection without the header: the check's own is LOCAL.
+		_ = raw.SetWriteDeadline(time.Now().Add(twinDialTimeout))
+		if _, err := raw.Write(proxyHeaderLocal()); err != nil {
+			raw.Close()
+			return fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err)
+		}
+	}
 	conn := tls.Client(raw, &tls.Config{ServerName: t.Domain, RootCAs: t.Roots})
 	_ = conn.SetDeadline(time.Now().Add(twinDialTimeout))
 	if err := conn.Handshake(); err != nil {
@@ -133,8 +141,12 @@ func (t *TwinOptions) Check() error {
 
 // privateOrigin reports whether an origin at ip would trust the relay's own address as a local one.
 func privateOrigin(ip netip.Addr) bool {
-	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || sharedAddressSpace.Contains(ip)
 }
+
+// sharedAddressSpace is RFC 6598's 100.64.0.0/10 (carrier-grade NAT, and overlay networks such as Tailscale's).
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
 
 // twinLoops reports whether dialling addr would reach the twin listener at listen.
 func twinLoops(addr string, listen net.Addr) bool {
@@ -428,7 +440,8 @@ func copyIdle(dst, src net.Conn, activity *idleClock) {
 	}
 }
 
-// spliceBuffers are copyIdle's buffers: 8 KiB, pooled, so an idle splice holds none.
+// spliceBuffers are copyIdle's buffers: 8 KiB, pooled. Each splice holds two while it lasts (one per direction,
+// idle or not), so at most 16 MiB in all at twinMaxSplices; they return to the pool when it ends.
 var spliceBuffers = sync.Pool{New: func() any {
 	buf := make([]byte, 8<<10)
 	return &buf
@@ -437,13 +450,19 @@ var spliceBuffers = sync.Pool{New: func() any {
 // proxySignature is the PROXY protocol v2 signature.
 var proxySignature = []byte("\r\n\r\n\x00\r\nQUIT\n")
 
+// proxyHeaderLocal is a PROXY protocol v2 LOCAL header: a connection of the relay's own (the start check), no
+// addresses.
+func proxyHeaderLocal() []byte {
+	return append(append([]byte(nil), proxySignature...), 0x20, 0x00, 0, 0)
+}
+
 // proxyHeaderV2 is a PROXY protocol v2 header for a TCP connection from src to dst (LOCAL when either is not TCP).
 func proxyHeaderV2(src, dst net.Addr) []byte {
 	header := append([]byte(nil), proxySignature...)
 	s, ok1 := src.(*net.TCPAddr)
 	d, ok2 := dst.(*net.TCPAddr)
 	if !ok1 || !ok2 {
-		return append(header, 0x20, 0x00, 0, 0) // LOCAL, UNSPEC
+		return proxyHeaderLocal()
 	}
 	sa, _ := netip.AddrFromSlice(s.IP)
 	da, _ := netip.AddrFromSlice(d.IP)
