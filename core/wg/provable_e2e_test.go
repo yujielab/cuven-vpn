@@ -43,31 +43,36 @@ func newRecordingProvable(t *testing.T) *recordingProvable {
 	return &recordingProvable{p: p}
 }
 
-// check verifies every recorded size: inside [minWire, maxWire], at or above
-// the default draw's floor, and either an output of the table the limit
-// selects or an unchanged default draw.
-func (r *recordingProvable) check(t *testing.T) []int {
+// check verifies every recorded size: inside [minWire, maxWire], never below
+// shaping.BucketFloor, never unpadded when the envelope had room, and either
+// an unchanged default draw (a bucket value), the floor map's output (the
+// limit) or an output of the table the limit selects. It returns the sizes
+// and how many calls had no bucket under their limit (where the floor acts).
+func (r *recordingProvable) check(t *testing.T) (sizes []int, floorCalls int) {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.calls) == 0 {
 		t.Fatal("the provable policy sized no envelope")
 	}
-	var sizes []int
 	for _, c := range r.calls {
 		sizes = append(sizes, c.wire)
-		if c.maxWire <= c.minWire {
+		limit := min(c.maxWire, cuventransport.MaxDatagramSize)
+		if limit <= c.minWire {
 			if c.wire != c.minWire {
 				t.Fatalf("%+v: a full envelope was resized", c)
 			}
 			continue
 		}
-		limit := min(c.maxWire, cuventransport.MaxDatagramSize)
-		if c.wire < c.minWire || c.wire > limit {
-			t.Fatalf("%+v: outside [minWire, maxWire]", c)
+		floor := shaping.BucketFloor(c.minWire, limit)
+		if c.wire < floor || c.wire > limit {
+			t.Fatalf("%+v: outside [BucketFloor %d, limit %d]", c, floor, limit)
 		}
-		if floor := drawFloor(c.minWire, limit); c.wire < floor {
-			t.Fatalf("%+v: below the floor %d", c, floor)
+		if c.wire == c.minWire && floor != c.minWire {
+			t.Fatalf("%+v: sent unpadded with room", c)
+		}
+		if floor == limit && !slices.Contains(cuventransport.WireBuckets(), limit) {
+			floorCalls++ // no bucket under the limit: the floor map decides
 		}
 		table := 0
 		for _, g := range solve.GridLimits {
@@ -75,12 +80,13 @@ func (r *recordingProvable) check(t *testing.T) []int {
 				table = g
 			}
 		}
-		defaultDraw := c.wire <= c.minWire+32 || slices.Contains(cuventransport.WireBuckets(), c.wire)
-		if !defaultDraw && (table == 0 || !slices.Contains(channel.Alphabet(table), c.wire)) {
-			t.Fatalf("%+v: neither a default draw nor an output of table %d", c, table)
+		ok := c.wire == limit || slices.Contains(cuventransport.WireBuckets(), c.wire) ||
+			(table != 0 && slices.Contains(channel.Alphabet(table), c.wire))
+		if !ok {
+			t.Fatalf("%+v: neither a default draw, the floor's limit nor an output of table %d", c, table)
 		}
 	}
-	return sizes
+	return sizes, floorCalls
 }
 
 func TestProvableRawUDP(t *testing.T) {
@@ -102,7 +108,7 @@ func TestProvableRawUDP(t *testing.T) {
 			assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", size)
 		}
 	}
-	chosen := policy.check(t)
+	chosen, _ := policy.check(t)
 	// On raw UDP the envelope is the datagram: every client datagram on the
 	// wire is one of the sizes the policy chose.
 	for _, size := range sniffer.sizes() {
@@ -133,6 +139,46 @@ func TestProvableCarriers(t *testing.T) {
 			policy.check(t)
 			itestOpenUntilEnd(t, client)
 		})
+	}
+}
+
+// TestProvableReachesTheFloor runs HTTPS/3 with a 1312-byte tunnel MTU and
+// pings of 1290 to 1312 bytes, so envelopes of 1369 to 1391 bytes fall
+// between the 1360 bucket and the 1402-byte datagram limit, where only the
+// floor map pads them. It fails if NewProvable stops turning the floor on.
+func TestProvableReachesTheFloor(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	policy := newRecordingProvable(t)
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.SizePolicy = policy
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	client, err := open(ctx, cfg, 1312, itestHealth())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	// The test server's TUN takes at most 1280 bytes and drops the larger
+	// pings after decryption; the client still seals and sends them, which is
+	// what is checked here.
+	// While the datagram limit is still the 1402-byte start value (before
+	// path MTU discovery raises it), these envelopes have no bucket under it.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		for size := 1290; size <= 1312; size++ {
+			if err := client.WritePacket(makeTestPacket(itestClient, itestServer, size)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		if _, floorCalls := policy.check(t); floorCalls > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no envelope reached the floor map; the test proves nothing")
+		}
 	}
 }
 
