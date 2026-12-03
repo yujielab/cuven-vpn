@@ -55,6 +55,7 @@ export PATH LC_ALL=C
     UNIT_FILE=$ROOT/etc/systemd/system/cuven-relay.service
     ENROLL_SOCKET_FILE=$ROOT/etc/systemd/system/cuven-enroll.socket
     ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
+    ENROLL_DROPIN_DIR=$ROOT/etc/systemd/system/cuven-enroll@.service.d
     WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
     MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
@@ -744,7 +745,7 @@ resolve_options() {
     RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT=''
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1509,12 +1510,27 @@ write_unit() {
         fi
     fi
     # Relay amnesia (DESIGN19 PRIV-2, operator option): the helper clears idle peers' handshake times and counters.
+    # With it, a drop-in caps the helper's journal at notice: systemd's per-request lines and the helper's info lines
+    # (enrollments included) would otherwise date every rotation and scrub.
+    PEER_SCRUB_IN_EFFECT=0
     if ((PEER_SCRUB)); then
         if relay_has_flag peer-scrub; then
             arguments+=" -peer-scrub"
+            PEER_SCRUB_IN_EFFECT=1
         else
             warn "this relay build has no -peer-scrub; --peer-scrub takes effect after an update"
         fi
+    fi
+    if ((PEER_SCRUB_IN_EFFECT)); then
+        mkdir -p "$ENROLL_DROPIN_DIR"
+        write_file "$ENROLL_DROPIN_DIR/cuven-quiet.conf" 0644 root:root <<'EOF' || die "could not write the helper's drop-in"
+# Written by cuven-install.sh (--peer-scrub).
+[Service]
+LogLevelMax=notice
+EOF
+    else
+        rm -f -- "$ENROLL_DROPIN_DIR/cuven-quiet.conf"
+        rmdir -- "$ENROLL_DROPIN_DIR" 2>/dev/null || true
     fi
     # Post-quantum pre-shared key rotation (D-25, experimental), through the enrollment helper.
     if ((PQ_PSK)); then
@@ -1816,8 +1832,8 @@ main() {
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
         log "Endpoint hopping (experimental): ${HOP_PREFIX:-no IPv6 prefix}, ${HOP_PORTS:-no port range}; --no-hop removes it."
     fi
-    if ((PEER_SCRUB)); then
-        log "Peer scrub: idle peers' handshake times and transfer counters are cleared; --no-peer-scrub keeps them."
+    if ((PEER_SCRUB_IN_EFFECT)); then
+        log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."

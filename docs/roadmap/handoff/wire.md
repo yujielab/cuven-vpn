@@ -277,16 +277,29 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 ## Relay amnesia — DESIGN19 PRIV-2
 
 - Operator option, off by default: installer `--peer-scrub` (`--no-peer-scrub`), relay `-peer-scrub`. The relay asks
-  the root helper every minute (`pqpsk.PeerScrubLine`); the helper, under its lock, removes every WireGuard peer whose
-  latest handshake is more than 5 minutes old and adds it back from the configuration, which zeroes its handshake time
-  and transfer counters. Such a peer cannot have a live session (WireGuard rekeys every 2 minutes and drops a session
-  key after 3), so no tunnel in use is touched; a peer that rotated its PQ key within 5 minutes is skipped, as the
-  stale sweep skips it. Under the helper's lock it never overlaps a rotation, a revert or an enrollment sync
-  (`TestPeerScrubRacesRotations`). The helper logs nothing on success. The liveness signal is the kernel's handshake
-  age, not a relay session list: the relay does not know which WireGuard peer a carrier session belongs to.
+  the root helper every minute (`pqpsk.PeerScrubLine`); the helper, under its lock, first finishes any interrupted
+  transaction (`Recover`), then removes every WireGuard peer whose latest handshake is more than 5 minutes old and adds
+  it back from the configuration, which zeroes its handshake time and transfer counters. It converges: a configured
+  peer missing from the interface (a sync that failed after a removal, or a helper that died in between) is put back
+  on the next scrub, and the sync error is returned until then (`TestPeerScrubHealsFailedSync`).
+- Why a live Cuven session is never scrubbed: the client sends a keepalive every 25 s (or the obfuscation's own), so
+  WireGuard handshakes at least every 2 minutes, and it declares its tunnel dead after 200 s without a handshake
+  (`wg/tunnel.go`): a live session's handshake age at the relay stays under about 235 s, below 300 s. A plain
+  WireGuard client without keepalives can be scrubbed while idle; the relay then cannot reach it until it sends again
+  (its next packet costs one ordinary handshake). A peer that rotated its PQ key within 5 minutes is skipped, as the
+  stale sweep skips it. Under the helper's lock the scrub never overlaps a rotation, a revert, an enrollment, a
+  revocation or a revert-all (`TestPeerScrubRacesEverything`, failing syncs included). The helper logs nothing on
+  success. The liveness signal is the kernel's handshake age: the relay does not know which peer a session is.
 - `cuvenctl status` shows the interface and a peer count; per-peer handshake times and counters only with `--peers`.
-- Residue: `TestPeerScrubResidue` (store, fake WireGuard, T+5 min) and `scripts/vps/test/residue.sh` in the VPS job
-  (real kernel WireGuard: positive control after a session, then handshake time and counters zero at T+5 min + one
-  period). The journal, conntrack and the resolver are not judged yet (on the CI runner the client is 127.0.0.1);
-  process memory is not claimed. Claim wording: "a test you can rerun on your own relay", never "no logs" for the
-  host.
+- Other residue the option handles: the helper's tmpfs rotation log (`/run/cuven-pq/rotations`, "hash(peer) kind
+  time" lines) is pruned of entries past the 5-minute window on every scrub and removed when empty; a drop-in
+  (`cuven-enroll@.service.d/cuven-quiet.conf`, `LogLevelMax=notice`) keeps the helper's info lines out of the
+  journal, enrollment lines included. Whether systemd's own per-instance lines (Started/Deactivated for each
+  socket-activated request) are filtered by it depends on the systemd version and is not verified here:
+  `residue.sh` prints the measured count of journal lines about the helper's instances on the runner. The summary
+  line about the scrub appears only when the relay build has `-peer-scrub`.
+- Residue cells: `TestPeerScrubResidue` (store, fake WireGuard, T+5 min) and `scripts/vps/test/residue.sh` in its own
+  CI job (pushes to main, tags, by hand, and pull requests touching scripts/vps, the store or pqpsk; real kernel
+  WireGuard: positive control after a session, then handshake time and counters zero at T+5 min + one period).
+  Conntrack and the resolver are not judged yet (on the CI runner the client is 127.0.0.1); process memory is not
+  claimed. Claim wording: "a test you can rerun on your own relay", never "no logs" for the host.

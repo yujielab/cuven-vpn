@@ -7,8 +7,8 @@
 # where WG_TEST is "go test -c ./wg" of core. It turns on --peer-scrub, connects a client once, checks that the
 # kernel recorded its handshake and traffic (the positive control), waits until the session has been over for the
 # scrub window plus one scrub period, and then requires the peer's latest handshake and transfer counters to be
-# zero. It restores the server's previous setting on exit. It covers the kernel's WireGuard state only; the journal,
-# conntrack and the resolver are not judged here (on the runner the client is 127.0.0.1, which they hold anyway).
+# zero. It restores the server's previous setting on exit. It judges the kernel's WireGuard state only; it measures
+# (and prints) the journal lines about the helper's instances; conntrack and the resolver are not judged here (on the runner the client is 127.0.0.1, which they hold anyway).
 set -euo pipefail
 
 WG_TEST=${1:?usage: residue.sh WG_TEST}
@@ -45,9 +45,12 @@ peer_value() { # peer_value FIELD prints the client's latest-handshakes or trans
     sudo wg show "$IF" "$1" | awk -v k="$pub" '$1 == k { $1 = ""; print substr($0, 2) }'
 }
 
+start=$(date +%s)
 sudo bash "$INSTALLER" --binary /usr/local/bin/cuven-wg-relay --cuvenctl /usr/local/sbin/cuvenctl --yes --peer-scrub \
     >/dev/null 2>"$WORK/install.err" || { cat "$WORK/install.err" >&2; fail "could not turn on --peer-scrub"; }
 grep -q -- ' -peer-scrub' /etc/systemd/system/cuven-relay.service || fail "the relay unit has no -peer-scrub"
+grep -qx 'LogLevelMax=notice' /etc/systemd/system/cuven-enroll@.service.d/cuven-quiet.conf ||
+    fail "the helper has no journal drop-in"
 # The payload file belongs to the user running the script, so the shell redirects.
 # shellcheck disable=SC2024
 (umask 077 && sudo /usr/local/sbin/cuvenctl add-client "$CLIENT" --payload-only >"$WORK/payload")
@@ -68,3 +71,7 @@ log "at T+5 min: handshake $handshake, transfer $transfer"
 [[ $handshake == 0 ]] || fail "the kernel still holds the peer's handshake time"
 [[ $transfer == "0 0" ]] || fail "the kernel still holds the peer's transfer counters"
 log "no WireGuard residue for the peer"
+# Measured, not judged: what the journal holds about the helper (systemd's lines about each socket-activated
+# instance and the helper's own) since --peer-scrub was turned on, with LogLevelMax=notice on the helper.
+helper_lines=$(sudo journalctl --no-pager -q --since "@$start" -u 'cuven-enroll@*' -o cat 2>/dev/null | wc -l)
+log "measured: $helper_lines journal lines about the helper's instances since --peer-scrub was turned on ($(systemctl --version | head -n 1))"

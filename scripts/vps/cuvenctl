@@ -45,6 +45,7 @@ export PATH LC_ALL=C
     UNIT_FILE=$ROOT/etc/systemd/system/cuven-relay.service
     ENROLL_SOCKET_FILE=$ROOT/etc/systemd/system/cuven-enroll.socket
     ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
+    ENROLL_DROPIN_DIR=$ROOT/etc/systemd/system/cuven-enroll@.service.d
     WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
     MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
@@ -1337,6 +1338,7 @@ cmd_uninstall() {
     systemctl stop 'cuven-enroll@*.service' >/dev/null 2>&1 9>&- || true
     systemctl reset-failed 'cuven-enroll@*' >/dev/null 2>&1 9>&- || true
     rm -f -- "$ENROLL_SOCKET_FILE" "$ENROLL_SERVICE_FILE"
+    rm -rf -- "$ENROLL_DROPIN_DIR"
     rm -rf -- "$WG_DROPIN_DIR"
     systemctl daemon-reload >/dev/null 2>&1 9>&- || true
     local file

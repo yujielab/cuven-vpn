@@ -1282,15 +1282,32 @@ test_peer_privacy() {
     expect_status 2 ctl status --all
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
     expect_no_grep 'peer-scrub' "$unit"
+    local quiet=$root/etc/systemd/system/cuven-enroll@.service.d/cuven-quiet.conf
+    [[ ! -e $quiet ]] || fail "the helper's journal drop-in exists without --peer-scrub"
     expect_status 0 install_cuven --peer-scrub
     expect_grep ' -peer-scrub( |$)' "$unit"
     expect_grep '^peer_scrub=1$' "$settings"
+    expect_grep '^LogLevelMax=notice$' "$quiet"
+    expect_grep 'Peer scrub: idle peers' "$env/err"
     expect_status 0 install_cuven
     expect_grep ' -peer-scrub( |$)' "$unit"
     expect_status 0 install_cuven --no-peer-scrub
     expect_no_grep 'peer-scrub' "$unit"
     expect_grep '^peer_scrub=0$' "$settings"
+    [[ ! -e $quiet ]] || fail "the helper's journal drop-in stays after --no-peer-scrub"
     expect_status 2 install_cuven --peer-scrub --no-peer-scrub
+    # A relay build without -peer-scrub: a warning, no drop-in and no summary line claiming the scrub.
+    old_relay
+    sed -i 's/hop-ports)( |/hop-ports|peer-scrub)( |/' "$env/relay-old"
+    grep -qF 'peer-scrub)' "$env/relay-old" || fail "the old relay still offers -peer-scrub"
+    expect_status 0 install_old --peer-scrub
+    expect_grep 'has no -peer-scrub' "$env/err"
+    expect_no_grep 'Peer scrub: idle peers' "$env/err"
+    [[ ! -e $quiet ]] || fail "the helper's journal drop-in without a relay that scrubs"
+    # Uninstalling removes the drop-in directory.
+    expect_status 0 install_cuven --peer-scrub
+    expect_status 0 ctl uninstall --yes
+    [[ ! -e ${quiet%/*} ]] || fail "uninstall left the helper's drop-in directory"
 }
 
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window

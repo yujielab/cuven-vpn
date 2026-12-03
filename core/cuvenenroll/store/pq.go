@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -314,15 +316,35 @@ func (s *Store) allowPQ(peer, kind string) bool {
 		return false
 	}
 	events = append(events, pqEvent{id: pqPeerID(peer), kind: kind, at: s.now()})
+	return s.writePQEvents(events) == nil
+}
+
+// writePQEvents replaces the log with events; with none it removes the log.
+func (s *Store) writePQEvents(events []pqEvent) error {
+	path := s.paths.path(relPQRate)
+	if len(events) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	var b strings.Builder
 	for _, e := range events {
 		b.WriteString(e.id + " " + e.kind + " " + strconv.FormatInt(e.at.Unix(), 10) + "\n")
 	}
-	path := s.paths.path(relPQRate)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false
+		return err
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o600) == nil
+	return os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+// prunePQEvents drops the log's entries older than pqStaleAfter now, and the log itself when none is left
+// (PRIV-2: the times of rotations no longer needed for limits or the stale sweep are not kept).
+func (s *Store) prunePQEvents() error {
+	if _, err := os.Stat(s.paths.path(relPQRate)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return s.writePQEvents(s.pqEvents())
 }
 
 // keepRotated runs sync with the kernel's rotated keys kept: wg syncconf sets every peer's configured static key,
