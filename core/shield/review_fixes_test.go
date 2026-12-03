@@ -270,7 +270,7 @@ func TestApplySwapsAllowedWhole(t *testing.T) {
 		case <-done:
 			return
 		default:
-			if !s.isAllowed(7) {
+			if !s.isAllowed(s.set.Load(), 7) {
 				t.Fatal("放行 briefly missing")
 			}
 		}
@@ -444,13 +444,24 @@ func TestAllowedPairs(t *testing.T) {
 	if decide() != Blocked {
 		t.Fatal("a bare id 放行ed (must fail closed)")
 	}
-	apply(5, `{"session":[5]}`)
+	// This connection's 放行: a pair is checked like a remembered one; a bare id from the report counts only until a
+	// catalogue is swapped in live (the shields above have swapped: a fresh one shows the bare form).
+	apply(5, `{"session":[{"id":5,"name":"Tracker A"}]}`)
 	if decide() != Allowed {
-		t.Fatal("this connection's 放行 ignored")
+		t.Fatal("a session pair ignored")
 	}
-	s.SetCatalog(catalog("Tracker B"), 4) // this connection's 放行 ids belong to the old catalogue's report
+	s.SetCatalog(catalog("Tracker B"), 4)
 	if decide() != Blocked {
-		t.Fatal("a session 放行 carried over to a reused id")
+		t.Fatal("a session pair carried over to a reused id")
+	}
+	apply(6, `{"session":[5]}`) // re-sent after the swap: the bare id came from the old report
+	if decide() != Blocked {
+		t.Fatal("a bare session id counted after a live swap")
+	}
+	fresh, _ := testShield(t, Config{Catalog: catalog("Tracker A"), Version: 1})
+	fresh.Apply(Control{Rev: 1, Session: []ServiceRef{{ID: 5, Bare: true}}})
+	if d, _, _ := fresh.Decide([]byte("collect.pair-test.example")); d != Allowed {
+		t.Fatal("a bare session id ignored before any swap")
 	}
 	var c Control
 	if json.Unmarshal([]byte(`{"allowed":["x"]}`), &c) == nil {
@@ -488,5 +499,25 @@ func TestAliasChainAllowedLinkHidesNothing(t *testing.T) {
 	}
 	if block, _ := s.AnswerVerdict(answer("x.a-zone.example.")); block {
 		t.Error("the 放行ed service alone was blocked")
+	}
+}
+
+// The 放行 bits are bound to the set they were checked against: a reader that took its match from the old set and
+// loads the bits after a live swap is allowed nothing, so a pair valid in the new catalogue never 放行s the old
+// catalogue's service with that id.
+func TestAllowedBoundToSet(t *testing.T) {
+	catalog := func(name string) *trackerdata.Catalog {
+		return &trackerdata.Catalog{Services: []trackerdata.Service{{ID: 5, Name: name, Category: trackerdata.Analytics,
+			Tier: trackerdata.TierVerified, Suffixes: []string{"collect.pair-test.example"}}}}
+	}
+	s, _ := testShield(t, Config{Catalog: catalog("Tracker A"), Version: 1})
+	s.Apply(Control{Rev: 1, Allowed: []ServiceRef{{ID: 5, Name: "Tracker B"}}})
+	old := s.set.Load().lookup([]byte("collect.pair-test.example")) // a reader mid-decision under the old set
+	s.SetCatalog(catalog("Tracker B"), 2)
+	if d, _, _ := s.decideMatch(old, false); d != Blocked {
+		t.Fatalf("a match from the old set was %v under the new set's 放行", d)
+	}
+	if d, _, _ := s.Decide([]byte("collect.pair-test.example")); d != Allowed {
+		t.Fatalf("the new set's own match: %v", d)
 	}
 }

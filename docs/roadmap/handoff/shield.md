@@ -17,10 +17,10 @@ or the QR code.
 | app control | `shield.control(json)` → `Bool` applied | `{rev, pause, allowed, session, clear, allowExperimental}` (shape below); higher `rev` wins; `allowExperimental` 放行s the experimental blocks (仿冒域名, 未列名追踪) for this connection, also in 高安全模式 |
 | `stopTunnel` | `engine.setShield(nil)`, `bypass.setShield(nil)`, `shield.close()` | wipes counters and session sets |
 
-Control JSON (≤ 16 KiB, ≤ 1024 `allowed` pairs):
+Control JSON (≤ 128 KiB, ≤ 1024 `allowed` pairs and ≤ 1024 `session` entries; over a cap that list is dropped):
 
 ```json
-{"rev":12,"pause":0,"allowed":[{"id":17,"name":"AppsFlyer"}],"session":[54],"clear":false,"allowExperimental":false}
+{"rev":12,"pause":0,"allowed":[{"id":17,"name":"AppsFlyer"}],"session":[{"id":54,"name":"Mixpanel"}],"clear":false,"allowExperimental":false}
 ```
 
 - `allowed`: the remembered 放行s as **(id, name) pairs**, the name exactly as `servicesJSON()` gave it when the user
@@ -28,7 +28,8 @@ Control JSON (≤ 16 KiB, ≤ 1024 `allowed` pairs):
   re-checked when a module update swaps the catalogue); a mismatched or unknown pair keeps the service blocked. The
   old bare-id form (`"allowed":[17]`) still parses for one release but **放行s nothing** (fail closed). Ignored in
   高安全模式.
-- `session`: this connection's 放行 ids, taken from this shield's own report (`statsJSON`, `recentJSON`).
+- `session`: this connection's 放行s, as (id, name) pairs checked the same way (send these). Bare ids from this
+  shield's own report (`statsJSON`, `recentJSON`) are still accepted, but only until a catalogue is swapped in live.
 
 `configJSON`:
 

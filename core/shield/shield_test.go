@@ -191,7 +191,7 @@ func TestControl(t *testing.T) {
 	if try(strict, 5) != Blocked || strict.Stats().State != "on" {
 		t.Fatal("高安全模式 honoured a pause or a remembered 放行")
 	}
-	strict.Apply(Control{Rev: 2, Session: []uint16{id}})
+	strict.Apply(Control{Rev: 2, Session: []ServiceRef{{ID: id, Bare: true}}})
 	if try(strict, 6) != Allowed {
 		t.Fatal("高安全模式 ignored this connection's 放行")
 	}

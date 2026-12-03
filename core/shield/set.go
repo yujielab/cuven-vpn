@@ -123,6 +123,7 @@ func (s *Set) find(hash uint64) *setEntry {
 
 // match is what the set says about a name.
 type match struct {
+	set      *Set // the set the match was taken from (the 放行 bits are bound to it)
 	never    bool
 	session  bool // a never-block suffix is this session's own host
 	listed   bool
@@ -138,7 +139,7 @@ type match struct {
 // lookup walks the normalized name and its parents (≥ 2 labels). The longest listed suffix names the service; a
 // never-block suffix anywhere wins over it (DESIGN13 I6).
 func (s *Set) lookup(name []byte) match {
-	var m match
+	m := match{set: s}
 	for from := 0; from >= 0; from = nextSuffix(name, from) {
 		e := s.find(hashName(s.seed, name[from:]))
 		if e == nil {

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -419,5 +420,30 @@ func TestShieldServicesJSON(t *testing.T) {
 				t.Fatalf("service %+v", sv)
 			}
 		}
+	}
+}
+
+// A control message with the largest 放行 list the shield keeps (shield.MaxAllowed pairs) is applied, not refused
+// whole by the byte cap.
+func TestShieldControlLargeAllowed(t *testing.T) {
+	s, err := NewShield(`{"mode":"standard"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var b strings.Builder
+	b.WriteString(`{"rev":1,"pause":60,"allowed":[`)
+	for i := range shield.MaxAllowed {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"id":%d,"name":"%s"}`, i+1, strings.Repeat("服", 20)) // 60-byte names
+	}
+	b.WriteString(`]}`)
+	if ok, err := s.Control(b.String()); !ok || err != nil {
+		t.Fatalf("a %d-byte control with %d pairs: %v %v", b.Len(), shield.MaxAllowed, ok, err)
+	}
+	if !strings.Contains(s.StatsJSON(), `"state":"paused"`) {
+		t.Fatal("the pause in a large control was lost")
 	}
 }

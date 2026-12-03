@@ -59,11 +59,12 @@ type Shield struct {
 	// Control (C6): pause until (session millis), the remembered and the session's 放行 service ids.
 	pauseUntil atomic.Uint32
 	revision   atomic.Int64
-	allowed    atomic.Pointer[[1024]uint64] // bit per service id: 65,536 ids; swapped whole by Apply
-	applyMu    sync.Mutex                   // one Apply at a time, so a later revision's 放行 is the one left
+	allowed    atomic.Pointer[allowedSet] // bit per service id, bound to its set; swapped whole by Apply
+	applyMu    sync.Mutex                 // one Apply at a time, so a later revision's 放行 is the one left
 	// allowedRefs and sessionIDs are the last applied 放行 (under applyMu), re-checked when the catalogue changes.
 	allowedRefs []ServiceRef
-	sessionIDs  []uint16
+	sessionRefs []ServiceRef
+	swapped     bool // a catalogue was swapped in live (SetCatalog): bare session ids no longer count
 	// lookalikeAllowed is this connection's 放行 of the experimental blocks (C9 look-alikes, C7 suspects), which
 	// carry no catalogue service id to 放行 one by one: the undo DESIGN13 §2.3 asks for, also in 高安全模式.
 	lookalikeAllowed atomic.Bool
@@ -102,21 +103,13 @@ func (s *Shield) SetCatalog(c *trackerdata.Catalog, version int) {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	set := NewSet(c, version, s.config.SessionHosts)
-	// This connection's 放行 ids came from the old catalogue's report: dropped (fail closed). A remembered pair is
-	// re-checked against the new names. The bitmap narrows first (old ∧ new), so no reader matches the new catalogue
-	// against an id the old one allowed; then the catalogue, then the new bitmap.
-	s.sessionIDs = nil
-	old := s.allowed.Load()
-	next := s.allowedBits(set)
-	narrowed := new([1024]uint64)
-	if old != nil {
-		for i := range narrowed {
-			narrowed[i] = old[i] & next[i]
-		}
-	}
-	s.allowed.Store(narrowed)
+	// Remembered and session pairs are re-checked against the new names; bare session ids stop counting (they came
+	// from the old catalogue's report).
+	// The 放行 bits are bound to the set they were built for: between the two stores a reader's match from either
+	// set finds bits of the other and is allowed nothing (fail closed), never a reused id's 放行.
+	s.swapped = true
 	s.set.Store(set)
-	s.allowed.Store(next)
+	s.storeAllowed(set)
 }
 
 func (s *Shield) now() uint32 { return s.clock() }
@@ -152,7 +145,7 @@ func (s *Shield) decideMatch(m match, cloak bool) (Decision, uint16, trackerdata
 		return Allowed, service, category
 	case !s.config.Strict && s.now() < s.pauseUntil.Load():
 		return Allowed, service, category
-	case s.isAllowed(service):
+	case s.isAllowed(m.set, service):
 		return Allowed, service, category
 	case !verified:
 		return Observed, service, category // documented evidence only: counted, never blocked
@@ -191,28 +184,37 @@ func (s *Shield) Listed(name []byte) bool {
 	return m.listed && !m.never
 }
 
-// storeAllowed builds the 放行 bitmap aside and swaps it in (readers never see a half-built set): a remembered pair
-// counts only when set's catalogue names its id the same; this connection's ids always count. Called with applyMu
-// held.
-func (s *Shield) storeAllowed(set *Set) { s.allowed.Store(s.allowedBits(set)) }
-
-// allowedBits builds the 放行 bitmap for set's catalogue. Called with applyMu held.
-func (s *Shield) allowedBits(set *Set) *[1024]uint64 {
-	bits := new([1024]uint64)
-	for _, r := range s.allowedRefs {
-		if !r.Bare && r.ID != 0 && r.Name != "" && set.serviceName(r.ID) == r.Name {
-			bits[r.ID/64] |= 1 << (r.ID % 64)
-		}
-	}
-	for _, id := range s.sessionIDs {
-		bits[id/64] |= 1 << (id % 64)
-	}
-	return bits
+// allowedSet is the 放行 bitmap (a bit per service id) and the set whose names it was checked against.
+type allowedSet struct {
+	set  *Set
+	bits [1024]uint64
 }
 
-func (s *Shield) isAllowed(id uint16) bool {
-	bits := s.allowed.Load()
-	return id != 0 && bits != nil && bits[id/64]&(1<<(id%64)) != 0
+// storeAllowed builds the 放行 bitmap for set aside and swaps it in (readers never see a half-built one). A pair
+// counts only when set's catalogue names its id the same; a bare session id (the form before pairs, from this
+// connection's report) only while no catalogue has been swapped in live. Called with applyMu held.
+func (s *Shield) storeAllowed(set *Set) {
+	a := &allowedSet{set: set}
+	add := func(r ServiceRef) {
+		if r.ID != 0 && (r.Bare && !s.swapped || !r.Bare && r.Name != "" && set.serviceName(r.ID) == r.Name) {
+			a.bits[r.ID/64] |= 1 << (r.ID % 64)
+		}
+	}
+	for _, r := range s.allowedRefs {
+		if !r.Bare { // a remembered 放行 is always a pair
+			add(r)
+		}
+	}
+	for _, r := range s.sessionRefs {
+		add(r)
+	}
+	s.allowed.Store(a)
+}
+
+// isAllowed reports whether id is 放行ed for a match taken from set: bits built for another set allow nothing.
+func (s *Shield) isAllowed(set *Set, id uint16) bool {
+	a := s.allowed.Load()
+	return id != 0 && a != nil && a.set == set && a.bits[id/64]&(1<<(id%64)) != 0
 }
 
 // Control is the app's control message (DESIGN13 C6): {rev, pause, allowed, session, clear}.
@@ -222,9 +224,10 @@ type Control struct {
 	Pause int `json:"pause"`
 	// Allowed are the remembered 放行s as (id, name) pairs (ignored in 高安全模式): a pair 放行s its service only
 	// while the catalogue in force names that id so (a reused or unknown id stays blocked). A bare id, the form
-	// before pairs, 放行s nothing (fail closed). Session are this connection's 放行 service ids (from its own report).
+	// before pairs, 放行s nothing (fail closed). Session are this connection's 放行s: pairs (checked the same way), or
+	// bare ids from this shield's own report, which count only until a catalogue is swapped in live.
 	Allowed []ServiceRef `json:"allowed"`
-	Session []uint16     `json:"session"`
+	Session []ServiceRef `json:"session"`
 	// Clear wipes the report and the session's hashed sets.
 	Clear bool `json:"clear"`
 	// AllowExperimental 放行s the experimental blocks (look-alikes, suspects) for this connection.
@@ -288,7 +291,11 @@ func (s *Shield) Apply(c Control) bool {
 	if s.config.Strict || len(allowed) > MaxAllowed {
 		allowed = nil
 	}
-	s.allowedRefs, s.sessionIDs = slices.Clone(allowed), slices.Clone(c.Session)
+	session := c.Session
+	if len(session) > MaxAllowed {
+		session = nil
+	}
+	s.allowedRefs, s.sessionRefs = slices.Clone(allowed), slices.Clone(session)
 	s.storeAllowed(s.set.Load())
 	s.lookalikeAllowed.Store(c.AllowExperimental)
 	if c.Clear {

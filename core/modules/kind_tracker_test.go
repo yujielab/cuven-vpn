@@ -170,7 +170,7 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 		s["suffixes"] = append(s["suffixes"].([]any), name)
 		s["sources"] = append(s["sources"].([]any), map[string]any{"url": "https://example.com/doc", "names": []any{name}})
 	}
-	moved := edit(func(byID map[uint16]map[string]any) {
+	drop := func(byID map[uint16]map[string]any) {
 		mixpanel := byID[54]
 		kept := []any{}
 		for _, n := range mixpanel["suffixes"].([]any) {
@@ -192,6 +192,17 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 			}
 			src["names"] = names
 		}
+	}
+	// Deleting a built-in verified suffix (Churn allows 10 % of removals) is refused by the floor alone.
+	deleted := edit(drop)
+	if _, err := loadTracker(deleted); !errors.Is(err, ErrBounds) {
+		t.Fatalf("cdn.mxpnl.com deleted from 54: %v", err)
+	}
+	if c, err := trackerdata.Load(deleted, 1); err != nil || !trackerdata.Churn(trackerdata.Builtin(), c) {
+		t.Fatalf("the deleting catalogue must be well formed and within churn, so only the floor refuses it: %v", err)
+	}
+	moved := edit(func(byID map[uint16]map[string]any) {
+		drop(byID)
 		give(byID[3], "cdn.mxpnl.com")
 	})
 	if _, err := loadTracker(moved); !errors.Is(err, ErrBounds) {
