@@ -462,4 +462,3 @@ func FuzzQUICInitial(f *testing.F) {
 		cryptoClientHello(d)
 	})
 }
-
