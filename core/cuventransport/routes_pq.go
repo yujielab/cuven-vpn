@@ -99,32 +99,44 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 		!speedAuthorized(entry, r) {
 		return p.next != nil && p.next.ServeRoute(w, r)
 	}
-	if !p.allow(entry) {
-		w.WriteHeader(http.StatusTooManyRequests)
+	// A request on the carrier connection (NEG pqi, DESIGN19 PRIV-1) is padded to pqpsk.PaddedSize, and so is
+	// every answer to it, refusals included, so a refusal is not a size distinguisher; the separate connection's
+	// (pqr) is not padded. Before the body is read, the announced length says which it is.
+	padded := r.ContentLength == pqpsk.PaddedSize
+	answer := func(status int, body []byte) bool {
+		if padded {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(status)
+			_, _ = w.Write(pqpsk.PadAnswer(body))
+			return true
+		}
+		if body != nil {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
 		return true
+	}
+	if !p.allow(entry) {
+		return answer(http.StatusTooManyRequests, nil)
 	}
 	release, ok := HoldConnection(r, pqHelperTimeout)
 	if !ok {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
+		return answer(http.StatusServiceUnavailable, nil)
 	}
 	defer release()
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pqpsk.PaddedSize))
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return true
+		return answer(http.StatusBadRequest, nil)
 	}
-	// A request on the carrier connection (NEG pqi, DESIGN19 PRIV-1) is padded to pqpsk.PaddedSize, and so is its
-	// answer; the separate connection's (pqr) is not.
-	body, padded, err := pqpsk.UnpadRequest(raw)
+	padded = len(raw) == pqpsk.PaddedSize
+	body, _, err := pqpsk.UnpadRequest(raw)
 	if err != nil || (len(body) != pqpsk.RotateSize && len(body) != pqpsk.RevertSize) {
-		w.WriteHeader(http.StatusBadRequest)
-		return true
+		return answer(http.StatusBadRequest, nil)
 	}
 	ekm, err := r.TLS.ExportKeyingMaterial(pqpsk.ExporterLabel, nil, pqpsk.EKMSize)
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
+		return answer(http.StatusServiceUnavailable, nil)
 	}
 	defer clear(ekm)
 	ctx, cancel := context.WithTimeout(r.Context(), pqHelperTimeout)
@@ -133,21 +145,17 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 	var refusal pqpsk.Refusal
 	switch {
 	case err == nil:
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.WriteHeader(http.StatusOK)
-		if padded {
-			_, _ = w.Write(pqpsk.PadAnswer(ct))
-		} else {
-			_, _ = w.Write(ct)
+		if ct == nil {
+			ct = []byte{} // a revert's answer: empty, with the content type as a rotation's
 		}
+		return answer(http.StatusOK, ct)
 	case errors.As(err, &refusal) && refusal == "rate":
-		w.WriteHeader(http.StatusTooManyRequests)
+		return answer(http.StatusTooManyRequests, nil)
 	case errors.As(err, &refusal) && (refusal == "proof" || refusal == "unknown"):
-		w.WriteHeader(http.StatusForbidden)
+		return answer(http.StatusForbidden, nil)
 	case errors.As(err, &refusal) && refusal == "format":
-		w.WriteHeader(http.StatusBadRequest)
+		return answer(http.StatusBadRequest, nil)
 	default:
-		w.WriteHeader(http.StatusServiceUnavailable)
+		return answer(http.StatusServiceUnavailable, nil)
 	}
-	return true
 }

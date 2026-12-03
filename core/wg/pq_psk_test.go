@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -139,11 +140,20 @@ func startPQEnvWith(t *testing.T, offer cuventransport.NegSet) *pqEnv {
 // startPQEnvDelayed is startPQEnvWith with TCP to the relay delayed tcpDelay each way (pqDelayTCP).
 func startPQEnvDelayed(t *testing.T, offer cuventransport.NegSet, tcpDelay time.Duration) *pqEnv {
 	t.Helper()
+	return startPQEnvCurves(t, offer, tcpDelay, nil)
+}
+
+// startPQEnvCurves is startPQEnvDelayed with the relay's TLS (TCP and QUIC) limited to curves when not nil.
+func startPQEnvCurves(t *testing.T, offer cuventransport.NegSet, tcpDelay time.Duration, curves []tls.CurveID) *pqEnv {
+	t.Helper()
 	clientKey, serverKey := newWireGuardKey(t), newWireGuardKey(t)
 	psk, relayKey := randomSharedKey(t), randomSharedKey(t)
 	env := &pqEnv{server: startWireGuardServer(t, serverKey, clientKey.PublicKey(), psk)}
 	env.helper = &pqServerHelper{server: env.server, serverKey: serverKey, client: clientKey.PublicKey(), static: psk}
 	serverTLS, roots, _ := newTLSConfig(t, testServerName)
+	if curves != nil {
+		serverTLS.CurvePreferences = curves
+	}
 	relayUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +177,8 @@ func startPQEnvDelayed(t *testing.T, offer cuventransport.NegSet, tcpDelay time.
 		t.Fatal(err)
 	}
 	var opts cuventransport.HTTPS3Options
+	// The server persona sets its own curves; a test that limits them runs without it.
+	opts.NoServerPersona = curves != nil
 	relay := cuventransport.RelayConfig{KeyRing: ring, Upstream: env.server.addr, MaxPeersPerIP: 64}
 	if offer != 0 {
 		relay.Negotiation.Offer = offer

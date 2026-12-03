@@ -278,3 +278,51 @@ func TestPQInCarrierFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestPQInCarrierNeedsHybridGroup (R1): with pqi granted but the carrier's handshake limited to X25519, the
+// rotation never rides the carrier: without PQInCarrierOnly it uses the separate connection (unpadded), with it
+// Open fails closed; the relay sees no padded request in either case.
+func TestPQInCarrierNeedsHybridGroup(t *testing.T) {
+	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
+		for _, only := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v only=%v", carrier, only), func(t *testing.T) {
+				env := startPQEnvCurves(t, pqBoth, 0, []tls.CurveID{tls.X25519})
+				cfg := env.cfg
+				cfg.Carriers = []Carrier{carrier}
+				cfg.PQPresharedKeyRotation, cfg.PQInCarrierOnly = true, only
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				client, err := open(ctx, cfg, 1280, itestHealth())
+				for _, seen := range env.routes.requests() {
+					if seen == "h3 "+strconv.Itoa(pqpsk.PaddedSize) || seen == "h2 "+strconv.Itoa(pqpsk.PaddedSize) {
+						t.Fatalf("a padded request rode an X25519-only carrier: %q", env.routes.requests())
+					}
+				}
+				if only {
+					if err == nil {
+						client.Close()
+						t.Fatal("the tunnel opened without a hybrid outer handshake")
+					}
+					if !errors.Is(err, errPQInCarrier) {
+						t.Fatalf("Open: %v, want the in-carrier-only refusal", err)
+					}
+					if got := env.routes.requests(); len(got) != 0 {
+						t.Fatalf("the relay saw %q", got)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				if curve := client.KeyExchange(); curve != tls.X25519 {
+					t.Fatalf("carrier key exchange %v, want X25519 (the relay is limited to it)", curve)
+				}
+				want := []string{"h2 " + strconv.Itoa(pqpsk.RotateSize)}
+				if got := env.routes.requests(); !slices.Equal(got, want) {
+					t.Fatalf("the relay saw %q, want the separate connection's %q", got, want)
+				}
+			})
+		}
+	}
+}

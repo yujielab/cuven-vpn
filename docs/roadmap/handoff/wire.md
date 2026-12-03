@@ -24,7 +24,11 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Connect-time cell (`TestPQConnectTimeCell`, `CUVEN_PQ_CELL=20`, loopback relay, HTTPS/3, 25 ms each way on QUIC
   and TCP, n=20 per arm): off median 207.5 ms (p95 208.4); on in the carrier 260.3 ms (262.8), one round trip more;
   on over the separate connection 314.6 ms (316.3). Lab only; no device or field number yet.
-- Still open: the request is not inside a cover episode (WP-OPEN), refusals (400/403/429) are not padded, and the
+- Still open: the request is not inside a cover episode (WP-OPEN); nothing in core/mobile sets `PQInCarrierOnly`
+  yet, so every mode falls back today (the lead routes the wiring to app/decide); in 标准 a failed in-carrier
+  request falls back to the separate connection, the pattern PRIV-1 removes; a rotation and a revert differ in
+  timing (ML-KEM encapsulation only on rotate), to be measured in the §5 gate; status codes differ by a few HPACK
+  bytes (refusals are padded to 1280 B like the answers since R1's review). The
   §5 substitute gate's distinguishability AUC (hundreds of traces) is not run. On TCP 443 dropped: in the lab an
   HTTPS/3 tunnel rotates without opening any TCP connection (`TestPQRotationInCarrier`); no field cell yet. The relay
   side is off by default; installer `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models;
