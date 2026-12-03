@@ -8,6 +8,10 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
+// spaceOpens waits out wireguard-go's handshake flood protection: the test server drops an initiation from the
+// same peer (every test tunnel reuses one client key) within 50 ms of the previous one.
+func spaceOpens() { time.Sleep(100 * time.Millisecond) }
+
 // TestIntegrationCoalescing (DESIGN15 I2b, DESIGN19 REL-1a): with 握手合并 on, on each HTTPS carrier,
 //   - the client asks for cw and a relay offering it grants it;
 //   - the first tunnel, to a relay not yet seen granting cw, does not coalesce, and still does not wait out
@@ -33,6 +37,7 @@ func TestIntegrationCoalescing(t *testing.T) {
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{carrier}
 			for i, wantCoalesced := range []bool{false, true} {
+				spaceOpens()
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 				before := coalescedFlights.Load()
 				start := time.Now()
@@ -66,6 +71,7 @@ func TestIntegrationCoalescingOffRelay(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
 	before := coalescedFlights.Load()
 	for range 2 {
+		spaceOpens()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		start := time.Now()
 		client := itestOpen(t, ctx, env.cfg, itestHealth())
@@ -78,5 +84,122 @@ func TestIntegrationCoalescingOffRelay(t *testing.T) {
 	}
 	if coalescedFlights.Load() != before {
 		t.Fatal("coalesced to a relay that never granted cw")
+	}
+}
+
+// TestIntegrationCoalescingFallback: a coalesced HTTPS/3 flight the relay refuses without reading its body gives
+// the initiation back, so the TCP carrier that wins next completes the handshake at once (before the fix, WireGuard's
+// retransmission came after the relay had closed the TCP session for silence, and Open failed after 16 s).
+func TestIntegrationCoalescingFallback(t *testing.T) {
+	t.Cleanup(func() { EnableCoalescing(false); coalesceTestFail = nil })
+	EnableCoalescing(true)
+	saved := processGrants
+	processGrants = &grantMemory{granted: map[string]struct{}{}}
+	t.Cleanup(func() { processGrants = saved })
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+		Offer: cuventransport.NegSetOf(cuventransport.NegCW)}}, cuventransport.HTTPS3Options{})
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3, CarrierTCP}
+	// Learn the grant on both carriers' paths.
+	for _, carriers := range [][]Carrier{{CarrierHTTPS3}, {CarrierTCP}} {
+		c := cfg
+		c.Carriers = carriers
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		itestOpen(t, ctx, c, itestHealth()).Close()
+		cancel()
+	}
+	coalesceTestFail = func(kind Carrier) bool { return kind == CarrierHTTPS3 }
+	spaceOpens()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	if took := time.Since(start); took > 3*time.Second || client.Carrier() != "tcp" {
+		t.Fatalf("opened on %s after %v", client.Carrier(), took)
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+}
+
+// TestIntegrationCoalescingObfuscated: with 流量混淆 (the obfuscation owns the keepalives, so adding the peer starts no
+// handshake), the initiation still rides in the flight.
+func TestIntegrationCoalescingObfuscated(t *testing.T) {
+	t.Cleanup(func() { EnableCoalescing(false) })
+	EnableCoalescing(true)
+	saved := processGrants
+	processGrants = &grantMemory{granted: map[string]struct{}{}}
+	t.Cleanup(func() { processGrants = saved })
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+		Offer: cuventransport.NegSetOf(cuventransport.NegCW)}}, cuventransport.HTTPS3Options{})
+	cfg := env.cfg
+	cfg.Carriers, cfg.Obfuscation = []Carrier{CarrierHTTPS3}, 1
+	for i := range 2 {
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		before := coalescedFlights.Load()
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+		if got := coalescedFlights.Load() - before; (got > 0) != (i == 1) {
+			t.Fatalf("tunnel %d: %d coalesced flights", i, got)
+		}
+		client.Close()
+		cancel()
+	}
+}
+
+// TestIntegrationCoalescingInFlight: the initiation is in the request flight, not sent after the response: at a
+// 200 ms round trip a coalesced HTTPS/3 open completes the handshake within about two round trips (QUIC handshake,
+// request), where a third round trip would put it past 2.6.
+func TestIntegrationCoalescingInFlight(t *testing.T) {
+	if testing.Short() {
+		t.Skip("about 3 s of delayed opens")
+	}
+	t.Cleanup(func() { EnableCoalescing(false) })
+	EnableCoalescing(true)
+	saved := processGrants
+	processGrants = &grantMemory{granted: map[string]struct{}{}}
+	t.Cleanup(func() { processGrants = saved })
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+		Offer: cuventransport.NegSetOf(cuventransport.NegCW)}}, cuventransport.HTTPS3Options{})
+	const oneWay = 100 * time.Millisecond
+	proxy := startDelayProxy(t, env.cfg.Endpoint, oneWay)
+	cfg := env.cfg
+	cfg.Endpoint, cfg.Carriers = proxy.addr, []Carrier{CarrierHTTPS3}
+	var took time.Duration
+	for range 2 { // The first open teaches the grant.
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		start := time.Now()
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		took = time.Since(start)
+		client.Close()
+		cancel()
+	}
+	if limit := 2*oneWay*2 + 2*oneWay*6/10; took > limit {
+		t.Fatalf("coalesced open took %v, want under %v (two round trips and slack)", took, limit)
+	}
+}
+
+// TestIntegrationCoalescingOff: with the switch off the client does not ask for cw (a relay offering it grants
+// nothing) and no flight carries an initiation.
+func TestIntegrationCoalescingOff(t *testing.T) {
+	EnableCoalescing(false)
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+		Offer: cuventransport.NegSetOf(cuventransport.NegCW)}}, cuventransport.HTTPS3Options{})
+	before := coalescedFlights.Load()
+	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP} {
+		cfg := env.cfg
+		cfg.Carriers = []Carrier{carrier}
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		if client.RelayGranted().Has(cuventransport.NegCW) {
+			t.Fatalf("%v: cw granted with the switch off", carrier)
+		}
+		client.Close()
+		cancel()
+	}
+	if coalescedFlights.Load() != before {
+		t.Fatal("a flight carried an initiation with the switch off")
 	}
 }

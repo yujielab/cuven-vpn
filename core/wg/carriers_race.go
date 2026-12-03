@@ -133,7 +133,7 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 		if err != nil {
 			return nil, err
 		}
-		return m.finish(ctx, pending)
+		return m.finish(ctx, pending, endpoint)
 	}
 	now := time.Now()
 	network := hint.Key()
@@ -240,7 +240,7 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	// failed on this network.
 	quicLost := winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil
 
-	ac, err := m.finish(ctx, winner.pending)
+	ac, err := m.finish(ctx, winner.pending, endpoint)
 	if err == nil {
 		m.learn(network, winner.kind, ac, &failures, quicLost)
 		return ac, nil
@@ -270,7 +270,7 @@ func (m *carrierManager) tryCarrier(ctx context.Context, kind Carrier, endpoint 
 	if err != nil {
 		return nil, err
 	}
-	return m.finish(ctx, pending)
+	return m.finish(ctx, pending, endpoint)
 }
 
 func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
@@ -282,7 +282,7 @@ func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoin
 
 // finish runs phase 2: authorization, then one relay probe. A carrier that
 // can sends the probe in its request body (earlyProber).
-func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*activeCarrier, error) {
+func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, endpoint netip.AddrPort) (*activeCarrier, error) {
 	token, ack, done := m.newProbeWaiter()
 	defer done()
 	authorizeCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
@@ -292,8 +292,21 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	early, sent := pending.(earlyProber)
 	var plan openingPlan
 	coalesce, coalesces := pending.(coalescer)
+	// The grant memory knows a relay by its key and its address: another relay behind the same name is new.
+	relay := m.relayID + "|" + endpoint.String()
 	if coalesces {
-		plan = m.opening.plan(coalesce.carrierKind(), m.relayID)
+		plan = m.opening.plan(coalesce.carrierKind(), relay)
+	}
+	// A flight that carried the initiation and failed gives it back, at its original age, for the carrier that
+	// tries next (another carrier or address): WireGuard would retransmit only after 5 s, past the relay's
+	// wait for the first WireGuard packet. This helps when the relay refused the request without reading its body
+	// (busy, a stopped stream). When it had already forwarded the initiation, WireGuard refuses the copy (same
+	// timestamp) and the handshake waits for WireGuard's retransmission, as a first handshake lost after
+	// authorization does today.
+	giveBack := func() {
+		if plan.Initiation != nil {
+			m.opening.restore(plan)
+		}
 	}
 	switch {
 	case plan.Initiation != nil:
@@ -304,7 +317,13 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 			probe = token[:]
 		}
 		coalescedFlights.Add(1)
-		conn, codec, err = coalesce.authorizeCoalesced(authorizeCtx, probe, plan.Initiation)
+		if coalesceTestFail != nil && coalesceTestFail(coalesce.carrierKind()) {
+			// As a relay that refuses the request without reading its body (busy, stopped stream).
+			pending.abandon()
+			conn, codec, err = nil, nil, errors.New("test: coalesced flight refused")
+		} else {
+			conn, codec, err = coalesce.authorizeCoalesced(authorizeCtx, probe, plan.Initiation)
+		}
 	case sent:
 		conn, codec, err = early.authorizeWithProbe(authorizeCtx, token[:])
 	default:
@@ -312,12 +331,12 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	}
 	cancel()
 	if err != nil {
+		giveBack()
 		return nil, err
 	}
 	if coalesces {
-		if features := conn.relayFeatures(); features.Present {
-			m.opening.grant(m.relayID, features.Granted(cuventransport.NegCW))
-		}
+		// A relay that sends no negotiation header (an older build) grants nothing.
+		m.opening.grant(relay, conn.relayFeatures().Granted(cuventransport.NegCW))
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
 	go m.pump(ac)
@@ -326,6 +345,7 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	cancel()
 	if err != nil {
 		_ = conn.Close()
+		giveBack()
 		return nil, err
 	}
 	if plan.Initiation == nil {

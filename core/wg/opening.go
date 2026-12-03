@@ -2,7 +2,9 @@ package wg
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +43,10 @@ const maxCoalescingRelays = 16
 // relays behave exactly as today; until then only relays remembered in memory get it.
 const coalesceFirstContact = false
 
+// coalesceTestFail, set only by tests, refuses a coalesced flight of a carrier kind as a relay that never reads the
+// request body does (busy, a stopped stream).
+var coalesceTestFail func(Carrier) bool
+
 // coalescedFlights counts request flights that carried a WireGuard initiation (tests and the in-memory stats).
 var coalescedFlights atomic.Int64
 
@@ -75,6 +81,8 @@ type openingPlan struct {
 	// StartupCover is how long cover is spaced one envelope at a time after
 	// the carrier comes up.
 	StartupCover time.Duration
+	// heldAt is when Initiation was held (restore keeps its age).
+	heldAt time.Time
 }
 
 // openingScheduler is safe for concurrent use. A nil scheduler plans
@@ -170,16 +178,33 @@ func (o *openingScheduler) plan(kind Carrier, relay string) openingPlan {
 	if !coalesceFirstContact && !o.granted(relay) {
 		return p
 	}
-	p.Initiation = o.take()
+	p.Initiation, p.heldAt = o.takeAt()
 	return p
+}
+
+// restore puts back the initiation of a plan whose flight failed, at its original age, unless a newer one is held.
+func (o *openingScheduler) restore(p openingPlan) {
+	if o == nil || p.Initiation == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.held) == 0 || o.heldAt.Before(p.heldAt) {
+		o.held, o.heldAt = append(o.held[:0], p.Initiation...), p.heldAt
+	}
 }
 
 // take returns the held initiation while it is fresh, and forgets it either way: it is sent at most once. The
 // carrier that did not coalesce it sends it right after authorization, so WireGuard does not wait out its 5 s
 // retransmission.
 func (o *openingScheduler) take() []byte {
+	msg, _ := o.takeAt()
+	return msg
+}
+
+func (o *openingScheduler) takeAt() ([]byte, time.Time) {
 	if o == nil {
-		return nil
+		return nil, time.Time{}
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -187,8 +212,15 @@ func (o *openingScheduler) take() []byte {
 	if len(o.held) > 0 && o.clock().Sub(o.heldAt) <= openingHoldMax {
 		msg = append([]byte(nil), o.held...)
 	}
+	at := o.heldAt
 	o.held = nil
-	return msg
+	return msg, at
+}
+
+// relayFingerprint names a relay key in the grant memory: the first 8 bytes of its SHA-256, in memory only.
+func relayFingerprint(key []byte) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:8])
 }
 
 // coalescer is a pendingCarrier that can send a held WireGuard initiation in its request flight (HTTPS/3 and the TCP
