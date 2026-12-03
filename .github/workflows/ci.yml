@@ -55,6 +55,10 @@ jobs:
           chmod +x hysteria
           echo "CUVEN_HYSTERIA_BIN=$PWD/hysteria" >> "$GITHUB_ENV"
       - run: go test -race ./...
+      # The race detector makes the floor tests draw 10^6 sizes instead of 10^7 and shortens their
+      # exhaustive checks, and it leaves out the deployed-accuracy record; run them in full here.
+      - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)
+        run: go test -count=1 -run '^TestFloor' ./shaping/...
       - run: go vet ./...
       - run: go build ./cmd/cuven-wg-relay ./cmd/cuven-shaper-train
       - name: Check for known vulnerabilities
@@ -385,6 +389,7 @@ jobs:
           (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../Cuven-unsigned.ipa)
           shasum -a 256 Cuven-unsigned.ipa | tee Cuven-unsigned.ipa.sha256
       - name: Upload the unsigned IPA
+        id: ipa
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: Cuven-unsigned-ipa
@@ -393,9 +398,6 @@ jobs:
             Cuven-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14
-      # After the upload, so a failing gate still leaves the IPA to inspect.
-      - name: Privacy gate on the built IPA
-        run: bash scripts/privacy-gate.sh Cuven-unsigned.ipa
       - name: List the available simulators
         run: xcrun simctl list devices available
       # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
@@ -415,3 +417,8 @@ jobs:
           path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
           retention-days: 7
+      # Last, and whatever the tests did, as long as the IPA was built and uploaded: a gate failure
+      # and a test failure are both reported by the same run, and the IPA is there to inspect.
+      - name: Privacy gate on the built IPA
+        if: ${{ !cancelled() && steps.ipa.outcome == 'success' }}
+        run: bash scripts/privacy-gate.sh Cuven-unsigned.ipa
