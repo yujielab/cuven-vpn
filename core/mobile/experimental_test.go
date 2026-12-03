@@ -530,3 +530,30 @@ func TestFastResumeClaims(t *testing.T) {
 		}
 	}
 }
+
+// 隧道拥塞控制 is listed with all four choices, and BBRv3's ⓘ says it runs NewReno until it passes its gate (no
+// sentence about behaviour users do not get).
+func TestTunnelCCListedAndHonest(t *testing.T) {
+	list := ExperimentalList()
+	for _, id := range []string{`"id":"tunnel-cc"`, `"tunnel-cc-breaker"`, `"tunnel-cc-bbr3"`, `"tunnel-cc-auto"`} {
+		if !strings.Contains(list, id) {
+			t.Errorf("not listed: %s", id)
+		}
+	}
+	var info string
+	for _, e := range experiments {
+		if e.ID == experimentTunnelCC {
+			info = e.Info
+		}
+	}
+	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "两个方向都需要服务器启用，否则保持 NewReno", "监控页显示实际使用的算法"} {
+		if !strings.Contains(info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"在干净的线路上可能更慢", "丢包时可能更稳定", "改用自研 BBRv3"} {
+		if strings.Contains(info, wrong) {
+			t.Errorf("info claims %q", wrong)
+		}
+	}
+}

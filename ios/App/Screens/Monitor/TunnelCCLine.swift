@@ -27,7 +27,8 @@ enum TunnelCCLine {
         }
     }
 
-    /// 「上传 BBRv3 · 下载 服务器未启用」; off HTTPS/3 the picker does not apply.
+    /// 「上传 BBRv3 · 下载 服务器未启用」, 「上传 NewReno（BBRv3 未启用） · 下载 服务器未启用」; off HTTPS/3
+    /// the picker does not apply.
     static func value(_ stats: Stats, carrier: String?) -> String {
         if let carrier, carrier != "https3" { return "仅用于 HTTP/3 通道" }
         // Reconnecting, or a core that does not say: nothing is known about either direction.
@@ -38,7 +39,9 @@ enum TunnelCCLine {
         case let granted?: download = name(granted) ?? "—"
         case nil: download = "—"
         }
-        return "上传 \(upload) · 下载 \(download)"
+        // BBRv3 chosen but not past its gate: NewReno uploads, and the line says why.
+        let reason = stats.bbr3Unavailable == true ? "（BBRv3 未启用）" : ""
+        return "上传 \(upload)\(reason) · 下载 \(download)"
     }
 
     /// 「已选自动 · 切换 2 次 · 回退 0 次」: what the user chose, then the counters the core reports.

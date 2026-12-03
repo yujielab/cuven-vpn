@@ -294,6 +294,14 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertEqual(TunnelCCLine.value(try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: asked)),
                                           carrier: "https3"), "上传 BBRv3 · 下载 —")
         XCTAssertEqual(TunnelCCLine.footnote(unknown), "已选BBRv3")
+        // BBRv3 has not passed its gate: NewReno uploads, and 监控 says why.
+        var gated = CoreStatsValues()
+        gated.tunnelCCUpload = "newreno"
+        gated.tunnelCCDownload = "none"
+        gated.tunnelCCBBR3Unavailable = true
+        let ungated = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: gated))
+        XCTAssertEqual(TunnelCCLine.value(ungated, carrier: "https3"), "上传 NewReno（BBRv3 未启用） · 下载 服务器未启用")
+        XCTAssertNil(cc.bbr3Unavailable, "absent unless the core says so")
         var granted = CoreStatsValues()
         granted.tunnelCCUpload = "breaker"
         granted.tunnelCCDownload = "breaker"
