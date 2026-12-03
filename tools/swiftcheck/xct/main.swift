@@ -93,6 +93,8 @@ XCTMain([
         ("testFallbackWhenTheMessageFails", ExemptionDeliveryTests.testFallbackWhenTheMessageFails),
         ("testWhatAffectsTheRunningTunnel", ExemptionDeliveryTests.testWhatAffectsTheRunningTunnel),
         ("testRulesFooter", ExemptionDeliveryTests.testRulesFooter),
+        ("testANewerEmptyRevisionMarksADeletion", ExemptionDeliveryTests.testANewerEmptyRevisionMarksADeletion),
+        ("testErasureClearsTheUserDataAndKeepsTheModuleFloor", ExemptionDeliveryTests.testErasureClearsTheUserDataAndKeepsTheModuleFloor),
     ]),
     testCase([
         ("testSealAndOpen", MailboxTests.testSealAndOpen),

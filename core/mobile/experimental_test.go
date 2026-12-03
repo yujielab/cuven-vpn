@@ -550,7 +550,8 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 			info = e.Info
 		}
 	}
-	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "两个方向都需要服务器启用，否则保持 NewReno", "监控页显示实际使用的算法"} {
+	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "两个方向都需要服务器启用，否则保持 NewReno", "监控页显示实际使用的算法",
+		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)
 		}

@@ -310,3 +310,31 @@ struct CaptureStatus: Decodable, Equatable, Sendable {
         return try? JSONDecoder().decode(CaptureStatus.self, from: data)
     }
 }
+
+/// What the tunnel extension clears of its own preferences when the user deleted the configuration
+/// (「删除配置和密钥」). The app cannot reach the extension's container, so the extension does it
+/// itself, when it sees either sign of a deletion:
+/// - it starts without a server profile in the configuration;
+/// - it receives exemption settings with a newer revision that are empty (switch off, no rules) than
+///   its cache. The app sends such a revision on deletion: to the running tunnel just before it
+///   removes the configuration, and in the next configuration it saves. Emptying the rules by hand
+///   and turning the switch off gives the same revision; clearing then loses nothing the user keeps.
+/// It clears the cached exemption rules (sites the user chose), the cached notification preferences,
+/// the notice rate log, the alert budget and the transport outcomes. It keeps `moduleSeqFloor`: one
+/// number that refuses older module data, not data about the user; clearing it would weaken that.
+enum ExtensionErasure {
+    static let clearedKeys = [
+        ExemptionSettingsStore.storageKey, NotificationPreferencesStore.storageKey, TerminalNoticeGate.storageKey,
+        AlertBudgetStore.storageKey, AdaptiveTransportSelector.storageKey,
+    ]
+
+    /// Whether `incoming` (the configuration's or a message's copy) marks a deletion against `cached`.
+    static func marksDeletion(_ incoming: ExemptionSettings?, cached: ExemptionSettings?) -> Bool {
+        guard let incoming, incoming.revision > 0, !incoming.enabled, incoming.rules.isEmpty else { return false }
+        return incoming.revision > (cached?.revision ?? 0)
+    }
+
+    static func erase(_ defaults: UserDefaults = .standard) {
+        for key in clearedKeys { defaults.removeObject(forKey: key) }
+    }
+}

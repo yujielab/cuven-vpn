@@ -250,6 +250,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func begin(origin: StartOrigin, experimentsOption: String?,
                        completionHandler: @escaping (Error?) -> Void) throws {
+        eraseAfterDeletion()
         guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
               let values = configuration.providerConfiguration,
               let profileData = values[TunnelConfiguration.profileKey] as? Data,
@@ -369,11 +370,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return Session.Exemptions(bypass: bypass, resolver: resolver)
     }
 
+    /// The user deleted the configuration (`ExtensionErasure`): a start without a server profile,
+    /// or the saved configuration's exemptions are a newer empty revision than the cache.
+    private func eraseAfterDeletion() {
+        let values = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+        let saved = (values?[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
+        if !(values?[TunnelConfiguration.profileKey] is Data)
+            || ExtensionErasure.marksDeletion(saved, cached: exemptionCache.load()) {
+            ExtensionErasure.erase()
+        }
+    }
+
     /// Stores and applies settings the app sent while the tunnel runs; replies with the revision in
     /// effect. Turning the switch on or off needs new DNS settings, so the app restarts the tunnel
     /// for that; here only the rules change.
     private func applyExemptions(_ settings: ExemptionSettings) -> Data {
         let stored = exemptionCache.load()
+        // The app sends a newer empty revision just before it deletes the configuration.
+        if ExtensionErasure.marksDeletion(settings, cached: stored) { ExtensionErasure.erase() }
         let newest = ExemptionSettings.newest(stored, settings)
         if newest == settings, newest != stored {
             exemptionCache.save(settings)

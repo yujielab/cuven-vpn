@@ -30,7 +30,7 @@ func init() {
 			"两个方向都需要服务器启用，否则保持 NewReno。\n" +
 			tunnelCCBBR3Gated + "\n" +
 			"自动：按这个网络最近测得的丢包和延迟为每个连接选择；受到限速时立即改用 NewReno，其他情况下每个网络最多 10 分钟改变一次。\n" +
-			"都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。",
+			"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法。都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。",
 		Memory:     "选择「自动」时，只在内存中按网络保留最近几个统计窗口的丢包和延迟判断，不写入存储；其他选项不保留任何数据。",
 		Section:    experimentSectionConnection,
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
