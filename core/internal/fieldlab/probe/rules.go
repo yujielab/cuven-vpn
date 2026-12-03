@@ -83,7 +83,9 @@ const (
 	// DepartureProber: no published GFW probe sequence exists for TLS or QUIC servers; the conformance prober's
 	// TLS and QUIC checks are the lab's, modelled on the GFW's published probing of other protocols.
 	DepartureProber = "departure: the conformance prober is a lab conformance prober, modelled on published GFW " +
-		"probing of other protocols (Shadowsocks, Tor); no published GFW probe sequence exists for TLS or QUIC servers"
+		"probing of other protocols (Shadowsocks, Tor); no published GFW probe sequence exists for TLS or QUIC " +
+		"servers; a replayed QUIC Initial is recorded but not judged (stock quic-go stays silent on a repeat of a " +
+		"connection ID it holds)"
 	// DepartureReplay: Alice et al. document replays changed at specific byte positions and random probes of
 	// specific lengths; the lab changes one random byte and sends random bytes of the replayed length.
 	DepartureReplay = "departure: the byte-changed replay is simplified (one random byte changed; random probes " +

@@ -46,6 +46,9 @@ type FirstFlight struct {
 	// SNI and ALPN of a TLS or QUIC ClientHello ("" and nil when absent).
 	SNI  string
 	ALPN []string
+	// HelloSplit marks a QUIC Initial that decrypted but whose ClientHello continues in later datagrams (a large
+	// post-quantum key share): the censor knows the flow is QUIC but reads no SNI from it.
+	HelloSplit bool
 	// FullyEncrypted is Wu et al.'s verdict on the flow's first TCP data packet (fieldlab/fet.Judge): no exemption
 	// holds. The paper's censor judges that one packet only, without reassembly.
 	FullyEncrypted bool
@@ -110,6 +113,8 @@ func classifyUDP(datagram []byte) FirstFlight {
 	f := FirstFlight{Raw: datagram, Kind: OtherUDP}
 	if hello, err := quicClientHello(datagram); err == nil {
 		f.Kind, f.SNI, f.ALPN = QUIC, mirage.ServerName(hello), mirage.ALPN(hello)
+	} else if errors.Is(err, errHelloSplit) {
+		f.Kind, f.HelloSplit = QUIC, true
 	} else if dnsQuery(datagram) {
 		f.Kind = DNS
 	}
@@ -151,7 +156,11 @@ func dnsQuery(d []byte) bool {
 var quicInitialSalt = []byte{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c,
 	0xad, 0xcc, 0xbb, 0x7f, 0x0a}
 
-var errNotInitial = errors.New("not a QUIC v1 client Initial with a whole ClientHello")
+var (
+	errNotInitial = errors.New("not a QUIC v1 client Initial with a whole ClientHello")
+	// errHelloSplit: a client Initial that decrypted, whose CRYPTO data from offset 0 is not a whole ClientHello.
+	errHelloSplit = errors.New("a QUIC v1 client Initial whose ClientHello continues in later datagrams")
+)
 
 // quicClientHello decrypts the first packet of datagram as a QUIC v1 client Initial and returns the ClientHello its
 // CRYPTO frames carry from offset 0, when the whole message is in this one packet. The censor reads the first
@@ -220,7 +229,11 @@ func quicClientHello(d []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errNotInitial
 	}
-	return cryptoClientHello(plain)
+	hello, err := cryptoClientHello(plain)
+	if err != nil {
+		return nil, errHelloSplit // it decrypted: a client Initial, its hello not whole here
+	}
+	return hello, nil
 }
 
 // cryptoClientHello gathers the CRYPTO frames of a decrypted Initial payload and returns the ClientHello message
