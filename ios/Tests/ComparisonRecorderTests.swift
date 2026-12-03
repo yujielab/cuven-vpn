@@ -94,6 +94,21 @@ final class ComparisonRecorderTests: XCTestCase {
         XCTAssertEqual(a.handshakeMillis.count, 1)
     }
 
+    func testBeginRefusesFeaturesBothArmsCannotDifferIn() throws {
+        let recorder = recorder()
+        for json in [#""failsClosed":true,"comparable":true,"profile":false"#,
+                     #""failsClosed":false,"comparable":false,"profile":false"#,
+                     #""failsClosed":false,"comparable":true,"profile":true"#] {
+            let feature = ExperimentalCatalog.decode("""
+            [{"id":"x","title":"x","detail":"x","info":"x","memory":"x","section":"连接","requires":[],"relayBit":-1,\(json)}]
+            """)[0]
+            recorder.begin(feature, saved: try profile())
+            XCTAssertNil(recorder.run, json)
+        }
+        recorder.begin(Self.feature, saved: try VPNProfile(host: "203.0.113.1", highSecurity: true))
+        XCTAssertNil(recorder.run, "no 对比测试 in 高安全模式")
+    }
+
     func testDigestFollowsEverySavedField() throws {
         XCTAssertEqual(ComparisonRecorder.digest(try profile()), ComparisonRecorder.digest(try profile()))
         XCTAssertNotEqual(ComparisonRecorder.digest(try profile()), ComparisonRecorder.digest(try profile(obfuscation: .off)))

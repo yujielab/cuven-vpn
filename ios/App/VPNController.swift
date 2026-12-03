@@ -817,6 +817,8 @@ final class VPNController: ObservableObject {
             try manager.connection.startVPNTunnel(options: options)
         } catch {
             ComparisonRecorder.shared.cancelAppStart()
+            // The arm's switches of the app process go back to the saved ones.
+            ExperimentalCore.apply(savedProfile)
             throw error
         }
         connectionRequested = true

@@ -14,14 +14,12 @@ enum ExperimentalCore {
     ///   speed test it records runs with the same switches as the tunnel ("" otherwise).
     static func apply(_ profile: VPNProfile?, arm: String = "") {
         guard let profile else {
-            _ = MobilemodulesExperimentalSet("", "")
+            _ = MobilemodulesExperimentalSet("", "", "")
             return
         }
-        // The app binding takes no arm of its own: the arm id joins the saved ones, which the core
-        // checks against the same requirements. Only comparable features ever arrive as an arm.
-        // 高安全模式 takes no arm.
-        let saved = profile.experiments + (arm.isEmpty || profile.highSecurity ? [] : [arm])
-        _ = MobilemodulesExperimentalSet(saved.joined(separator: ","),
+        // The arm stays apart, so the core holds it to its arm rule (comparable, never fail-closed,
+        // never in 高安全模式) in this process as in the extension.
+        _ = MobilemodulesExperimentalSet(profile.experiments.joined(separator: ","), arm,
                                          ExperimentalStart.conditions(profile).joined(separator: ","))
     }
 }

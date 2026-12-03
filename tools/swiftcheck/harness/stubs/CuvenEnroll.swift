@@ -23,7 +23,7 @@ public func MobileexemptClean(_ inputJSON: String?) -> String { "" }
 public func MobilemodulesInit(_ dir: String?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobilemodulesList() -> String { "[]" }
 public func MobilemodulesExperimentalList() -> String { "[]" }
-public func MobilemodulesExperimentalSet(_ saved: String?, _ conditions: String?) -> String { "" }
+public func MobilemodulesExperimentalSet(_ saved: String?, _ arm: String?, _ conditions: String?) -> String { "" }
 public func MobilemodulesCheckIndex(_ index: Data?, _ signature: Data?, _ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
 public func MobilemodulesStage(_ id_: String?, _ version: Int64, _ pkg: Data?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobilemodulesEvaluate(_ id_: String?, _ version: Int64, _ error: UnsafeMutablePointer<NSError?>?) -> String { "" }

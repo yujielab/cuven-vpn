@@ -107,6 +107,8 @@ final class ComparisonRecorder {
 
     /// Starts comparing `feature` under the `saved` configuration, replacing any earlier run.
     func begin(_ feature: ExperimentalFeature, saved: VPNProfile) {
+        // Only a feature both arms can differ in, and that never blocks traffic.
+        guard feature.comparable, !feature.failsClosed, !feature.profile, !saved.highSecurity else { return }
         dayKey = dayKeys?.create() ?? Self.randomKey()
         run = ComparisonRun(feature: feature)
         configuration = Self.digest(saved)

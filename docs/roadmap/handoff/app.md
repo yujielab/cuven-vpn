@@ -12,15 +12,22 @@
   按两组分别统计连接、失败、中断、握手时间、TCP 切换和到中继的测速。结果不会上传，需要时点「拷贝结果」自行发送。」
 
 **隐私说明 / 本机保存** (lead owns `PrivacyView.swift`), one sentence:
-「对比测试进行时，应用在本机保存一份不进入备份的统计：所测功能的编号、两组的次数、时长与测速结果，以及每组最近一天的不可还原标记（用只存在本机钥匙串里的随机密钥计算，不含日期），不含服务器、地址、网站、密钥或时间；结束对比、删除配置或「删除配置和密钥」时连同该密钥一起删除。」时删除。」
+「对比测试进行时，应用在本机保存一份不进入备份的统计：所测功能的编号、两组的次数、时长与测速结果，以及每组最近一天的、没有本机钥匙串里的随机密钥就无法还原的标记（不含日期）；不含服务器、地址、网站、密钥或时间。结束对比、删除配置或「删除配置和密钥」时连同该密钥一起删除。」
 
 **ROADMAP16 §4** (field A/B protocol): replace 「keeps a per-arm table in memory only」 with 「keeps a per-arm table of
 aggregates only (feature id, counts, at most 64 handshake and 64 relay-speed values, day count and a keyed day token, never a date), in one backup-excluded
 file with complete file protection, deleted on 结束对比, a deleted configuration and 删除配置和密钥 (lead, 2026-12-02)」.
 
 **StorageManifest** row (H12): lands from the app track once `StorageManifest.swift` (W1 HARDEN-UI) is merged:
-Application Support/Comparison.json, 「对比测试的统计」, and its day-token key (keychain service
-`dev.cuven.vpn.comparison`, ThisDeviceOnly), both removed on 结束对比 / 删除配置和密钥.
+Application Support/Comparison.json (FileArea, complete protection, excluded from backup), 「对比测试的统计」,
+and its day-token key (KeychainService `dev.cuven.vpn.comparison`, account `day.<bundle id>`, the app's private
+group `<team>.<bundle id>`, whenUnlockedThisDeviceOnly — a new accessibility case for StorageInventoryReader), both
+removed on 结束对比 / 删除配置和密钥. Also `DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
+holds: .setting)` once StorageManifest is on dev (the floor is written only by the extension wiring, which lands
+after it).
+
+Device-only check (not run): the day key is stored in `<team>.<bundle id>`, not in the shared group, and a second
+copy of the app under another bundle id neither sees nor deletes it.
 
 ## Extension wiring still to come (D13-EXT, after W1's provider work merges)
 
@@ -31,7 +38,8 @@ Application Support/Comparison.json, 「对比测试的统计」, and its day-to
   shows 「未知」 while QUIC 握手伪装 is on (hs §1); the U10 meter and U1 channel lines (`LengthMeterText`) read the
   stats fields N8 adds.
 - `ErrPostQuantumUnavailable` → 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
-- N8a: `MobileModulesImportWithFloor(blob, ModuleSeqFloor().value)`, store the result; clear the floor when the
+- N8a: `MobileModulesImportWithFloor(blob, ModuleSeqFloor().value)` (ModuleSeqFloor.swift from 5c6eab4, parked
+  until StorageManifest lists its key), store the result; clear the floor when the
   extension starts without a configuration; StorageManifest row 「模块索引序号（扩展）」 (removed at the next start
   after 删除配置和密钥, not at once).
 - KTX: switch the app's writer and the extension's reader to `ModuleTransfer` together, on tlab's Go API once merged.
