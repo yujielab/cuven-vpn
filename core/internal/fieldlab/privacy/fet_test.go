@@ -3,6 +3,7 @@
 package privacy
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,17 +99,30 @@ func firstPackets(p configs.Protocol, noJunk bool, bin, site, dir string, n int)
 	if err := configs.StartSite(net, site); err != nil {
 		return nil, err
 	}
-	pcap := filepath.Join(dir, "fet.pcap")
-	capture := exec.Command("ip", "netns", "exec", net.Namespace("client"), "tcpdump", "-i", net.Dev("client"), "-U", "-s", "0", "-w", pcap)
-	if err := capture.Start(); err != nil {
-		return nil, err
-	}
-	time.Sleep(300 * time.Millisecond)
 	if err := net.RunSide("server", "server", setup.Server, filepath.Join(dir, "run-server")); err != nil {
 		return nil, err
 	}
+	// One capture per client session: a userspace WireGuard client binds a fresh ephemeral port, which the kernel
+	// may hand out again, so flows across sessions cannot be told apart by their ports.
+	server := netip.AddrPortFrom(netip.MustParseAddr(lab.ServerIP), uint16(lab.ServerPort))
+	var rows []fetRow
 	for i := range n {
 		label := fmt.Sprintf("client%d", i)
+		pcap := filepath.Join(dir, label+".pcap")
+		capture := exec.Command("ip", "netns", "exec", net.Namespace("client"), "tcpdump", "-i", net.Dev("client"), "--immediate-mode", "-U", "-s", "0", "-w", pcap)
+		var stderr syncBuffer
+		capture.Stderr = &stderr
+		if err := capture.Start(); err != nil {
+			return nil, err
+		}
+		// tcpdump says "listening" once its socket is open; a client that is quicker would go uncaptured.
+		for range 100 {
+			if strings.Contains(stderr.String(), "listening") {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		time.Sleep(200 * time.Millisecond)
 		if err := net.RunSide("client", label, setup.Client, filepath.Join(dir, "run-"+label)); err != nil {
 			return nil, err
 		}
@@ -114,31 +130,44 @@ func firstPackets(p configs.Protocol, noJunk bool, bin, site, dir string, n int)
 			return nil, fmt.Errorf("fetch: %v: %s", err, body)
 		}
 		net.Stop(label)
-	}
-	time.Sleep(300 * time.Millisecond)
-	capture.Process.Signal(os.Interrupt)
-	capture.Wait()
-	packets, err := ReadPcap(pcap)
-	if err != nil {
-		return nil, err
-	}
-	server := netip.AddrPortFrom(netip.MustParseAddr(lab.ServerIP), uint16(lab.ServerPort))
-	var rows []fetRow
-	for _, flow := range FirstPayloads(packets, server, 1) {
-		transport := "tcp"
-		if isUDP(packets, server) {
-			transport = "udp"
+		time.Sleep(200 * time.Millisecond)
+		capture.Process.Signal(os.Interrupt)
+		capture.Wait()
+		packets, err := ReadPcap(pcap)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v: %s", label, err, stderr.String())
 		}
-		rows = append(rows, fetRow{Transport: transport, Payload: hex.EncodeToString(flow[0])})
+		before := len(rows)
+		for _, p := range packets {
+			if p.Dst == server && len(p.Payload) > 0 {
+				transport := "tcp"
+				if p.UDP {
+					transport = "udp"
+				}
+				rows = append(rows, fetRow{Transport: transport, Payload: hex.EncodeToString(p.Payload)})
+				break
+			}
+		}
+		if len(rows) == before {
+			return nil, fmt.Errorf("%s: no client payload to %s in %d packets: %s", label, server, len(packets), stderr.String())
+		}
 	}
 	return rows, nil
 }
 
-func isUDP(packets []Packet, server netip.AddrPort) bool {
-	for _, p := range packets {
-		if p.Dst == server {
-			return p.UDP
-		}
-	}
-	return false
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

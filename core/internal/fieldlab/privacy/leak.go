@@ -117,7 +117,7 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 
 // probePhase captures the client's link while it probes IPv4, IPv6 and DNS.
 func probePhase(n *configs.Net, lab configs.Lab, pcap string) (Phase, error) {
-	capture := exec.Command("ip", "netns", "exec", n.Namespace("client"), "tcpdump", "-i", n.Dev("client"), "-U", "-s", "0", "-w", pcap)
+	capture := exec.Command("ip", "netns", "exec", n.Namespace("client"), "tcpdump", "-i", n.Dev("client"), "--immediate-mode", "-U", "-s", "0", "-w", pcap)
 	if err := capture.Start(); err != nil {
 		return Phase{}, err
 	}
