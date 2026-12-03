@@ -33,10 +33,13 @@ func TestImportFloodFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	headFlood := base64.StdEncoding.EncodeToString(flood(`{"v":1,"seq":1,"modules":[`, 80_000, `]}`))
 	for name, blob := range map[string][]byte{
-		"indexes":  flood(`{"v":1,"indexes":[`, 1_000_000, `],"packages":[]}`),
-		"packages": flood(`{"v":1,"indexes":[],"packages":[`, 1_000_000, `]}`),
-		"cases":    pkgBlob,
+		"head":         []byte(`{"v":1,"indexes":[],"packages":[],"head":{"index":"` + headFlood + `","sig":"e30="}}`),
+		"head+package": []byte(`{"v":1,"indexes":[{"index":"e30=","sig":"e30="}],"packages":[{"index":0,"data":"e30="}],"head":{"index":"` + headFlood + `","sig":"e30="}}`),
+		"indexes":      flood(`{"v":1,"indexes":[`, 1_000_000, `],"packages":[]}`),
+		"packages":     flood(`{"v":1,"indexes":[],"packages":[`, 1_000_000, `]}`),
+		"cases":        pkgBlob,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if len(blob) > MaxImportSize {
@@ -52,7 +55,8 @@ func TestImportFloodFailsClosed(t *testing.T) {
 			runtime.ReadMemStats(&before)
 			_, err = r.ImportWithFloor(blob, 0)
 			runtime.ReadMemStats(&after)
-			if err == nil {
+			// A blob without packages is built-ins everywhere: its bad head is ignored, not an error.
+			if err == nil && name != "head" {
 				t.Fatal("the flood was accepted")
 			}
 			// The blob itself, base64-decoded once, plus small change.
@@ -65,5 +69,32 @@ func TestImportFloodFailsClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// One genuine signed index named by many empty packages costs one verification and one parse, not one per package.
+func TestImportReplayedIndex(t *testing.T) {
+	pub := newPublisher(t)
+	pub.add(Shaper, 2, shaperFiles(t, 0.75), nil)
+	index, sig := pub.publish()
+	signed := map[string][]byte{"index": index, "sig": sig}
+	packages := make([]map[string]any, 1000)
+	for i := range packages {
+		packages[i] = map[string]any{"index": 0, "data": ""}
+	}
+	blob, err := json.Marshal(map[string]any{"v": 1, "indexes": []any{signed}, "packages": packages, "head": signed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(Options{Dir: t.TempDir(), Keys: pub.keys(), Now: func() time.Time { return testNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := indexChecks.Load()
+	if _, err := r.ImportWithFloor(blob, 0); err == nil {
+		t.Fatal("empty packages were accepted")
+	}
+	if got := indexChecks.Load() - checks; got != 1 {
+		t.Fatalf("%d packages over one index: %d verifications", len(packages), got)
 	}
 }

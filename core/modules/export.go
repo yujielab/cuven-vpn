@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -162,6 +163,8 @@ type ImportPackage struct {
 func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, floor uint64) (uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.indexes = map[[sha256.Size]byte]checkedIndex{}
+	defer func() { r.indexes = nil }()
 	live := map[string]*liveModule{}
 	for _, id := range moduleOrder {
 		live[id] = builtinLive(id)
@@ -175,7 +178,7 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 	if len(packages) == 0 {
 		// Built-ins everywhere; a valid head still raises the floor.
 		if head != nil {
-			if parsed, err := ParseIndex(head.Index); err == nil && VerifySignature(r.keys, head.Index, head.Sig) == nil {
+			if parsed, err := r.signedIndex(head.Index, head.Sig); err == nil {
 				kept = &exportIndex{Index: head.Index, Sig: head.Sig}
 				return max(floor, parsed.Seq), nil
 			}
@@ -189,15 +192,16 @@ func (r *Registry) AdmitWithFloor(head *SignedIndex, packages []ImportPackage, f
 			return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据没有头部索引"))
 		}
 	} else {
-		parsed, err := ParseIndex(head.Index)
-		if err != nil || VerifySignature(r.keys, head.Index, head.Sig) != nil {
+		parsed, err := r.signedIndex(head.Index, head.Sig)
+		if err != nil {
 			return floor, r.refuseAll(live, packages, ErrSignature.with("模块数据的头部索引"))
 		}
 		for _, p := range packages {
-			if VerifySignature(r.keys, p.Index.Index, p.Index.Sig) != nil {
+			idx, err := r.signedIndex(p.Index.Index, p.Index.Sig)
+			if err != nil {
 				continue // the package fails on its own below
 			}
-			if idx, err := ParseIndex(p.Index.Index); err == nil && idx.Seq > parsed.Seq {
+			if idx.Seq > parsed.Seq {
 				return floor, r.refuseAll(live, packages, ErrRollback.with("模块数据的索引晚于其头部"))
 			}
 		}
