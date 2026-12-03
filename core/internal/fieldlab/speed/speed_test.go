@@ -151,7 +151,13 @@ const method = "Speed cells (dns, core/internal/fieldlab/speed). Every run is a 
 	"queue. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
 	"> 0.1 % of packets > 5 ms late) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
 	"the origin from the row's own address. A protocol failure (a timeout, a refused connection) is kept at the " +
-	"deadline (times) or 0 (rates) and flagged. Each row's note says which congestion controller crosses the path."
+	"deadline (times) or 0 (rates) and flagged; a row that does not connect across the path (a client not ready by " +
+	"its deadline, a first request timing out through the tunnel) is such a failure, never a rerun. Mode says which " +
+	"congestion controller crosses the lossy path, which is not always the sender set: Solomon's TCP carrier " +
+	"downloads over the relay's BBR in every sender set. The container allows only reno and bbr as a namespace " +
+	"default, so sender set cubic means cubic on the harness sockets and reno as the namespace default; on these " +
+	"paths cubic and reno measured alike for direct kernel TCP (R5: 96.5/96.5 vs 95.5/96.5 Mbit/s clean at " +
+	"100 Mbit/s, 200 ms; 1.44/1.35 vs 1.47/1.47 at 1 %, 80 ms; 0.65/0.84 vs 0.72/0.93 at 3 %, 80 ms)."
 
 func scorecard(t *testing.T, set Settings) *fieldlab.Scorecard {
 	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
@@ -303,5 +309,62 @@ func TestBridgeHooks(t *testing.T) {
 	_, _ = Run(b2, s2, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 5 * time.Second})
 	if h := b2.Health(); h.Oversize == 0 || h.MaxDown <= 1280 {
 		t.Fatalf("oversize %d, max down %d", h.Oversize, h.MaxDown)
+	}
+}
+
+// TestVoidRules checks every void rule on synthetic lags, without a lab (R5: the 50 ms rule could never fire when it
+// read the histogram, which stops at 10 ms).
+func TestVoidRules(t *testing.T) {
+	fill := func(n int, d time.Duration, b *Bridge) {
+		for range n {
+			b.health.lag(d)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		set  func(b *Bridge)
+		void bool
+	}{
+		{"clean", func(b *Bridge) { fill(100_000, 50*time.Microsecond, b) }, false},
+		{"one lag of 60 ms", func(b *Bridge) { fill(100_000, 0, b); fill(1, 60*time.Millisecond, b) }, true},
+		{"50 lags of 40 ms in 100 050 (0.05 % > 5 ms)", func(b *Bridge) { fill(100_000, 0, b); fill(50, 40*time.Millisecond, b) }, false},
+		{"200 lags of 6 ms in 100 200 (0.2 % > 5 ms)", func(b *Bridge) { fill(100_000, 0, b); fill(200, 6*time.Millisecond, b) }, true},
+		{"p99 of 600 µs", func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 600*time.Microsecond, b) }, true},
+		{"a short run's single 2 ms lag", func(b *Bridge) { fill(10, 0, b); fill(1, 2*time.Millisecond, b) }, false},
+		{"overflow", func(b *Bridge) { fill(10, 0, b); b.health.overflow.Add(1) }, true},
+	} {
+		b := &Bridge{}
+		before := b.Health()
+		c.set(b)
+		h := b.Health().Since(before)
+		if got := h.Void() != ""; got != c.void {
+			t.Errorf("%s: void %v (%q), want %v", c.name, got, h.Void(), c.void)
+		}
+	}
+	b := &Bridge{}
+	fill(1, 60*time.Millisecond, b)
+	if h := b.Health(); h.LargestLag != 60*time.Millisecond {
+		t.Errorf("largest lag %v, want 60 ms", h.LargestLag)
+	}
+}
+
+// TestConnectFailureIsProtocol: over a path that blocks UDP, Solomon HTTPS/3 (its client never becomes ready) and
+// WireGuard (its first request times out through the tunnel) fail as the protocol, kept and flagged, not as the
+// harness (R5: such failures were rerun and never compared).
+func TestConnectFailureIsProtocol(t *testing.T) {
+	requireLab(t)
+	relay, err := BuildRelay(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := symmetric("UDP blocked", 20*time.Millisecond, 20*mbit, 0, nil)
+	blocked.Up.Block, blocked.Up.BlockOn = emulate.MatchUDP, true
+	set := Settings{N: 1, MaxRuns: 1, Sender: "cubic", Measure: time.Second}
+	for _, p := range []Protocol{Solomon{Carrier: "https3", Relay: relay}, BareWireGuard{}} {
+		err := withSession(blocked, p, set, 1, func(*Bridge, Session) error { return nil })
+		run := result(0, err, 1)
+		if run.Harness != "" || run.Flag == "" {
+			t.Errorf("%s over a UDP-blocked path: harness %q, flag %q (err %v); want a flagged protocol failure", p.Name(), run.Harness, run.Flag, err)
+		}
 	}
 }

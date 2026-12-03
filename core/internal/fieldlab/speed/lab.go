@@ -140,14 +140,23 @@ func CleanEnv() []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 }
 
-// CheckVia confirms that s's requests reach the origin from s.Via.
+// ConnectError is a row failing to connect across the emulated path: a client still not ready by its deadline, or
+// a request through a running tunnel that timed out. It is the protocol's failure (kept at the penalty value and
+// flagged), never the harness's.
+type ConnectError struct{ error }
+
+func (e ConnectError) Unwrap() error { return e.error }
+
+// CheckVia confirms that s's requests reach the origin from s.Via. A request that fails or times out over the
+// tunnel is a ConnectError; one that arrives from the wrong address (a client that went another way, such as
+// through NO_PROXY) is a plain error: the harness's, and the run is redone.
 func CheckVia(b *Bridge, s Session) error {
 	if !s.Via.IsValid() {
 		return fmt.Errorf("the row names no Via address")
 	}
 	r, err := Run(b, s, Job{Kind: "who", Deadline: 30 * time.Second})
 	if err != nil {
-		return fmt.Errorf("who: %w", err)
+		return ConnectError{fmt.Errorf("first request through the tunnel: %w", err)}
 	}
 	if r.Who != s.Via.String() {
 		return fmt.Errorf("requests arrive from %s, not %s: the row's traffic went another way", r.Who, s.Via)

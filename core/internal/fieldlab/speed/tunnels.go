@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -120,7 +121,7 @@ func serveSolomon(spec string) error {
 	}
 	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, false, true,
 		c.ServerName, c.Pin, 0); err != nil {
-		return fmt.Errorf("start: %w", err)
+		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
 	fmt.Println("ready")
 	errs := make(chan error, 2)
@@ -188,6 +189,29 @@ func startRole(b *Bridge, ns, role, spec string, wait time.Duration) (stop func(
 	return startReady(cmd, wait)
 }
 
+// NotReadyError is a process that was still running but not ready by its deadline. For a client that dials across
+// the emulated path (Solomon's engine waits for its handshake before ready), it is the protocol failing to connect,
+// not the harness.
+type NotReadyError struct {
+	What   string
+	Wait   time.Duration
+	Stderr string
+}
+
+func (e *NotReadyError) Error() string {
+	return fmt.Sprintf("%s still running but not ready after %v: %s", e.What, e.Wait, strings.TrimSpace(e.Stderr))
+}
+
+// clientErr classifies an error starting a row's client: not ready in time is a ConnectError (the protocol did not
+// connect across the path); anything else (the process exited, could not start) stays a local failure.
+func clientErr(err error) error {
+	var nr *NotReadyError
+	if errors.As(err, &nr) {
+		return ConnectError{err}
+	}
+	return err
+}
+
 // startReady starts cmd and waits until it prints a line "ready" (or, for tools that do not, until wait passes
 // with the process alive when wait is negative).
 func startReady(cmd *exec.Cmd, wait time.Duration) (stop func(), err error) {
@@ -222,10 +246,14 @@ func startReady(cmd *exec.Cmd, wait time.Duration) (stop func(), err error) {
 	case <-ready:
 		return stop, nil
 	case <-exited:
-		return nil, fmt.Errorf("%s exited: %s", filepath.Base(cmd.Args[len(cmd.Args)-1]), stderr.String())
+		err := fmt.Errorf("%s exited: %s", filepath.Base(cmd.Args[len(cmd.Args)-1]), stderr.String())
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == exitConnectFailed {
+			return nil, ConnectError{err}
+		}
+		return nil, err
 	case <-time.After(wait):
 		stop()
-		return nil, fmt.Errorf("%s did not start in %v: %s", cmd.Args, wait, stderr.String())
+		return nil, &NotReadyError{What: filepath.Base(cmd.Args[len(cmd.Args)-1]), Wait: wait, Stderr: stderr.String()}
 	}
 }
 
@@ -294,7 +322,7 @@ func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) })
 	if _, err := client0.restart(nil); err != nil {
 		stopServer()
-		return Session{}, err
+		return Session{}, clientErr(err)
 	}
 	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopServer() }, RestartClient: client0.restart, Via: InnerClient}, nil
 }
@@ -383,7 +411,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		stopRelay()
 		stopWG()
 		cleanup()
-		return Session{}, err
+		return Session{}, clientErr(err)
 	}
 	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
 		RestartClient: client0.restart, Via: InnerClient}, nil
@@ -463,7 +491,7 @@ func (r *restarter) restart(beforeStart func()) (time.Duration, error) {
 	launched := time.Now()
 	stop, err := r.start()
 	if err != nil {
-		return 0, err
+		return 0, clientErr(err)
 	}
 	r.current = stop
 	return time.Since(launched), nil

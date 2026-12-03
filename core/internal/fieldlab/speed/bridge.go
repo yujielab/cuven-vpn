@@ -345,8 +345,11 @@ type health struct {
 	// oversize counts packets above the path MTU (dropped); filtered those a Filter dropped; maxUp and maxDown the
 	// largest packets seen.
 	oversize, filtered atomic.Uint64
-	maxUp, maxDown     atomic.Int64
-	buckets            [lagBuckets]atomic.Uint64 // bucket i: lag in [i, i+1) steps
+	// late and overMax count lags above LateLag and MaxLag exactly; maxLag is the largest lag seen, in ns.
+	late, overMax  atomic.Uint64
+	maxLag         atomic.Int64
+	maxUp, maxDown atomic.Int64
+	buckets        [lagBuckets]atomic.Uint64 // bucket i: lag in [i, i+1) steps
 }
 
 func (h *health) size(up bool, n int) {
@@ -360,6 +363,15 @@ func (h *health) size(up bool, n int) {
 
 func (h *health) lag(d time.Duration) {
 	h.buckets[min(int(max(d, 0)/lagStep), lagBuckets-1)].Add(1)
+	// The histogram stops at lagBuckets steps, so the large lags are counted apart, exactly.
+	if d > LateLag {
+		h.late.Add(1)
+	}
+	if d > MaxLag {
+		h.overMax.Add(1)
+	}
+	for v := h.maxLag.Load(); int64(d) > v && !h.maxLag.CompareAndSwap(v, int64(d)); v = h.maxLag.Load() {
+	}
 }
 
 // Health is a snapshot of the bridge's own error since the bridge started.
@@ -368,6 +380,10 @@ type Health struct {
 	Overflow uint64
 	// Oversize counts packets above the path MTU, dropped; Filtered those the Filter dropped.
 	Oversize, Filtered uint64
+	// Late and OverMax count packets delivered more than LateLag and MaxLag late (exact, beyond the histogram).
+	Late, OverMax uint64
+	// LargestLag is the largest lag seen since the bridge started (not differenced by Since).
+	LargestLag time.Duration
 	// MaxUp and MaxDown are the largest packets seen since the bridge started (not differenced by Since).
 	MaxUp, MaxDown int
 	// Buckets is the delivery-lag histogram, lagStep wide each.
@@ -379,6 +395,8 @@ func (b *Bridge) Health() Health {
 	var h Health
 	h.Overflow = b.health.overflow.Load()
 	h.Oversize, h.Filtered = b.health.oversize.Load(), b.health.filtered.Load()
+	h.Late, h.OverMax = b.health.late.Load(), b.health.overMax.Load()
+	h.LargestLag = time.Duration(b.health.maxLag.Load())
 	h.MaxUp, h.MaxDown = int(b.health.maxUp.Load()), int(b.health.maxDown.Load())
 	for i := range h.Buckets {
 		h.Buckets[i] = b.health.buckets[i].Load()
@@ -389,7 +407,8 @@ func (b *Bridge) Health() Health {
 // Since is the counters accumulated after before.
 func (h Health) Since(before Health) Health {
 	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
-		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown}
+		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
+		Late: h.Late - before.Late, OverMax: h.OverMax - before.OverMax, LargestLag: h.LargestLag}
 	for i := range d.Buckets {
 		d.Buckets[i] = h.Buckets[i] - before.Buckets[i]
 	}
@@ -432,11 +451,13 @@ func (h Health) Void() string {
 			return fmt.Sprintf("bridge delivery lag p99 ≤ %v over %d packets exceeds %v", p99, n, MaxLagP99)
 		}
 	}
-	if m := h.MaxLag(); m > MaxLag {
-		return fmt.Sprintf("bridge delivery lag max ≤ %v exceeds %v", m, MaxLag)
+	if h.OverMax > 0 {
+		return fmt.Sprintf("%d packets delivered more than %v late", h.OverMax, MaxLag)
 	}
-	if f := h.LagOver(LateLag); f > MaxLateFraction {
-		return fmt.Sprintf("%.2f %% of packets delivered more than %v late (bound %.1f %%)", 100*f, LateLag, 100*MaxLateFraction)
+	if n := h.Packets(); n > 0 {
+		if f := float64(h.Late) / float64(n); f > MaxLateFraction {
+			return fmt.Sprintf("%.2f %% of packets delivered more than %v late (bound %.1f %%)", 100*f, LateLag, 100*MaxLateFraction)
+		}
 	}
 	return ""
 }

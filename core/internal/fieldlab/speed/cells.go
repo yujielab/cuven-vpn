@@ -117,6 +117,15 @@ type errHarness struct{ error }
 
 func harness(err error) error { return errHarness{err} }
 
+// local is harness(err) unless err is a ConnectError: a row that did not connect across the path failed itself.
+func local(err error) error {
+	var c ConnectError
+	if errors.As(err, &c) {
+		return err
+	}
+	return harness(err)
+}
+
 // result is one run's outcome: a value, a protocol failure (kept at the penalty value and flagged) or a harness
 // failure (rerun).
 func result(value float64, err error, penalty float64) fieldlab.Run {
@@ -159,11 +168,11 @@ func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bri
 	defer stop()
 	s, err := p.Start(b)
 	if err != nil {
-		return harness(fmt.Errorf("start %s: %w", p.Name(), err))
+		return local(fmt.Errorf("start %s: %w", p.Name(), err))
 	}
 	defer s.Stop()
 	if err := CheckVia(b, s); err != nil {
-		return harness(err)
+		return local(err)
 	}
 	return f(b, s)
 }
@@ -181,13 +190,15 @@ func measure(b *Bridge, s Session, job Job) (Result, error) {
 // newCell is a fieldlab.Cell with one row per protocol.
 func newCell(name, metric, unit string, higher bool, path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	ns := NamespaceSender(set.Sender)
-	c := fieldlab.Cell{Name: name, Metric: metric, Unit: unit, HigherIsBetter: higher, Path: path.Name,
+	c := fieldlab.Cell{Name: fmt.Sprintf("%s [sender set %s]", name, set.Sender), Metric: metric, Unit: unit,
+		HigherIsBetter: higher, Path: path.Name,
 		PathKind: fmt.Sprintf("two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; "+
-			"harness sockets %s, namespace default %s", set.Sender, ns)}
+			"sender set %s: harness sockets %s, namespace default %s", set.Sender, set.Sender, ns)}
 	for _, p := range protocols {
-		row := fieldlab.Row{Key: p.Name(), Protocol: p.Name(), Mode: set.Sender, Config: p.Config()}
+		row := fieldlab.Row{Key: p.Name(), Protocol: p.Name(), Mode: "sender set " + set.Sender, Config: p.Config()}
 		if x, ok := p.(Crosser); ok {
-			row.Note = "crosses the path with " + x.Crossing(set.Sender, ns)
+			// Mode is what crosses the lossy path, which is not always the sender set (R5).
+			row.Mode = x.Crossing(set.Sender, ns)
 		}
 		if v, ok := p.(Versioner); ok {
 			row.Version = v.Version()
@@ -239,7 +250,7 @@ func ConnectCells(path Path, protocols []Protocol, set Settings) []fieldlab.Cell
 			if s.RestartClient != nil {
 				var err error
 				if d, err = s.RestartClient(b.ArmFirstUp); err != nil {
-					return harness(fmt.Errorf("restart client: %w", err))
+					return local(fmt.Errorf("restart client: %w", err))
 				}
 			} else {
 				b.ArmFirstUp()
