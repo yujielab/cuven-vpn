@@ -30,7 +30,9 @@ for model in "${models[@]}"; do
 		status=1
 		continue
 	fi
-	results=$(printf '%s\n' "$out" | grep '^Query ' || true)
+	# ProVerif prints "Query … is true." for each query, or, when the model has restrictions, " - Query … is true."
+	# in its summary only.
+	results=$(printf '%s\n' "$out" | grep -E '^( - )?Query ' || true)
 	if [ -z "$results" ]; then
 		echo "FAIL $rel: no query results" >&2
 		printf '%s\n' "$out" | tail -n 20 >&2
