@@ -244,3 +244,40 @@ func TestSessionOutageEnds(t *testing.T) {
 		t.Fatalf("carrier %q after the end", session.Carrier())
 	}
 }
+
+// TestSessionReconnectStormBacksOff (R4's hostile-relay audit): with every connection closed as soon as it is
+// installed, the session reconnected at full handshake speed; the backoff now carries across reconnects while
+// connections die young, and the outage budget runs out.
+func TestSessionReconnectStormBacksOff(t *testing.T) {
+	server := startSessionServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	session, err := DialSession(ctx, server.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	stop := make(chan struct{})
+	go func() {
+		var last *Client
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if c := session.client.Load(); c != nil && c != last {
+				last = c
+				_ = c.Close()
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	time.Sleep(3 * time.Second)
+	close(stop)
+	n := session.reconnects.Load()
+	t.Logf("%d reconnects in 3 s of a storm", n)
+	if n > 10 || n < 2 {
+		t.Fatalf("%d reconnects in 3 s of a storm, want 2..10", n)
+	}
+}
