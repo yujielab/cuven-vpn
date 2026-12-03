@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,10 +34,12 @@ func TestImportFloodFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	longNumber := base64.StdEncoding.EncodeToString([]byte(`{"format":"cuven-module","v":` + strings.Repeat("9", 5_000_000) + `}`))
 	headFlood := base64.StdEncoding.EncodeToString(flood(`{"v":1,"seq":1,"modules":[`, 80_000, `]}`))
 	for name, blob := range map[string][]byte{
 		"head":         []byte(`{"v":1,"indexes":[],"packages":[],"head":{"index":"` + headFlood + `","sig":"e30="}}`),
 		"head+package": []byte(`{"v":1,"indexes":[{"index":"e30=","sig":"e30="}],"packages":[{"index":0,"data":"e30="}],"head":{"index":"` + headFlood + `","sig":"e30="}}`),
+		"long number":  []byte(`{"v":1,"indexes":[{"index":"e30=","sig":"e30="}],"packages":[{"index":0,"data":"` + longNumber + `"}]}`),
 		"indexes":      flood(`{"v":1,"indexes":[`, 1_000_000, `],"packages":[]}`),
 		"packages":     flood(`{"v":1,"indexes":[],"packages":[`, 1_000_000, `]}`),
 		"cases":        pkgBlob,

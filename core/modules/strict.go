@@ -40,6 +40,8 @@ const (
 	strictMaxArray    = 1024  // elements of one array
 	strictMaxElements = 8192  // array elements in the whole input
 	strictMaxKeys     = 16384 // object keys in the whole input
+	// strictMaxScalar bounds a number or literal token: every int64, uint64 and float64 a module file holds fits.
+	strictMaxScalar = 64
 )
 
 var (
@@ -116,8 +118,13 @@ func (w *strictWalker) value(t reflect.Type) error {
 		w.str()
 		return nil
 	default:
+		start := w.pos
 		for w.pos < len(w.data) && !strings.ContainsRune(",]} \t\n\r", rune(w.data[w.pos])) {
 			w.pos++
+		}
+		// json.Unmarshal copies an over-long number into its error: refuse it here, before anything is decoded.
+		if w.pos-start > strictMaxScalar {
+			return errTooMany
 		}
 		return nil
 	}
