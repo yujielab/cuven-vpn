@@ -107,7 +107,23 @@ func TestResolverMemoryLargeAnswers(t *testing.T) {
 		d.send(tcpACK|tcpPSH, framed(msg))
 	}
 	time.Sleep(300 * time.Millisecond)
+	// The bound that holds under any load: the bytes the resolver accounts for itself.
+	r.tcp.mu.Lock()
+	term := r.tcp.buffered()
+	r.tcp.mu.Unlock()
+	if term > tcpAllBuffered {
+		t.Fatalf("terminator holds %d bytes", term)
+	}
+	// The process heap also counts what other tests in this package left behind (goroutines winding down, timers):
+	// that only adds, so the least of a few samples is the resolver's share.
 	used := int64(liveBytes()) - int64(before)
+	for range 4 {
+		if used <= 2<<20 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+		used = min(used, int64(liveBytes())-int64(before))
+	}
 	t.Logf("large answers, stalled reader: %d KiB live, %d KiB queued, %d KiB in the terminator", used>>10, r.queued.Load()>>10, func() int {
 		r.tcp.mu.Lock()
 		defer r.tcp.mu.Unlock()
