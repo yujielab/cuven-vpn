@@ -29,8 +29,8 @@
 // default draw. The U10 meter (core/shaping/meter) counts this tunnel's own
 // envelopes for 诊断. The floor map costs padding only while a limit falls
 // between buckets: computed exactly on the lab prior at every limit from 1200
-// to 1452 it adds at most 0.15 point (worst at 1231, just below the 1232
-// bucket); over uniform lengths at those limits total padding is 19.5 % with
+// to 1452 it adds at most 0.153 point with the budget set aside (about 0.16
+// with it), worst at 1231, just below the 1232 bucket; over uniform lengths at those limits total padding is 19.5 % with
 // the floor against 19.2 % without (TestFloorCost, TestFloorCostUniform).
 //
 // # Neural (the W1 interim floor)

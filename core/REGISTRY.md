@@ -291,12 +291,12 @@ against its allotment. Memory in MiB only.
 <!-- table:memory -->
 | Line | Allotment | Measured | Gate |
 |---|---|---|---|
-| DESIGN13 | 2.0 | resolver steady ≤ 0.49 (≤ 0.97 with 分散解析), host-measured worst of runs; shield and C9 not yet | fails at 2.0; D13-G4 is this ledger's device check. The parts' bounded sum (≈ 2.5–2.85) exceeds 2.0, so they fit only at typical load; the resolver's bounded worst case (≤ 1.62, ≤ 2.10 with three presets) counts against the peak line |
+| DESIGN13 | 2.0 | resolver steady ≤ 0.53 (≤ 1.00 with 分散解析), host-measured worst of runs; shield and C9 not yet | fails at 2.0; D13-G4 is this ledger's device check. The parts' bounded sum (≈ 2.5–2.85) exceeds 2.0, so they fit only at typical load; the resolver's bounded worst case (≤ 1.62, ≤ 2.10 with three presets) counts against the peak line. The parts at their bounds: ≈ 2.6–3.1 |
 | DESIGN12 | 0.5 | — | — |
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10) |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on) |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 
