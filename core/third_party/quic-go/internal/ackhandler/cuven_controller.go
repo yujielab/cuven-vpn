@@ -19,9 +19,10 @@ import (
 // is replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks).
 type controllerSender struct {
 	c              congestion.Controller
-	selfPaced      congestion.SelfPacing // c, when it paces itself
-	pacer          *icc.RatePacer        // otherwise
-	excludesBypass bool                  // c leaves patch 15's bypass out of its window (congestion.BypassExcluding)
+	selfPaced      congestion.SelfPacing      // c, when it paces itself
+	pacer          *icc.RatePacer             // otherwise
+	excludesBypass bool                       // c leaves patch 15's bypass out of its window (congestion.BypassExcluding)
+	appLimited     congestion.AppLimitedAware // c, when it wants the app-limited signal
 
 	rttStats        *utils.RTTStats
 	connStats       *utils.ConnectionStats
@@ -54,6 +55,7 @@ func newControllerSender(c congestion.Controller, rttStats *utils.RTTStats, conn
 	// Type assertions only: every method of c runs inside call (ExcludesBypass in startFresh).
 	s := &controllerSender{c: c, rttStats: rttStats, connStats: connStats, maxDatagramSize: maxDatagramSize}
 	s.selfPaced, _ = c.(congestion.SelfPacing)
+	s.appLimited, _ = c.(congestion.AppLimitedAware)
 	if s.selfPaced == nil {
 		s.pacer = icc.NewRatePacer(maxDatagramSize)
 	}
@@ -276,6 +278,15 @@ func (s *controllerSender) OnSpuriousLoss(pn protocol.PacketNumber) {
 		return
 	}
 	s.call(func() { s.c.OnSpuriousLoss(int64(pn)) })
+}
+
+// onAppLimited forwards the send loop's app-limited signal (congestion.AppLimitedAware), guarded.
+func (s *controllerSender) onAppLimited(bytesInFlight protocol.ByteCount) {
+	if s.appLimited == nil || s.fallback != nil {
+		return
+	}
+	s.noBudgetAt = 0 // an event: the last pacing check is stale
+	s.call(func() { s.appLimited.OnAppLimited(int(bytesInFlight)) })
 }
 
 func (s *controllerSender) onPTO(now monotime.Time) {
