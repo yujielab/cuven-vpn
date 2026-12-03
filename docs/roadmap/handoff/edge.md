@@ -29,6 +29,10 @@ No exported function is added by the edge track; the app track owns the exported
 | Linux kernel sender and receiver, CUBIC and BBR (`internal/ackthin/lab_linux_test.go`, tag `ackthinlab`), median of 3 pairs, 8 s | 20 ms/100 Mbit, 60 ms/50 Mbit, 60 ms 5↑/50↓, each also with 200 µs per-batch service time | unchanged (−0.3 % … +0.0 %) | −4 % … −34 % (mean batch 1.3–2.3 packets) |
 | gVisor client in the BENCH7 harness (`wg/ackthin_perf_test.go`) | HTTPS/3 clean, 60 ms/50 Mbit, asymmetric, 1 % loss | unchanged within noise | ≈ 0 %: gVisor already sends few ACKs and the batches are single packets |
 
+**CPU (DESIGN14's 0.5 µs/packet line):** `Thin` costs 127 ns per packet typically and 353 ns in the worst case
+measured, a batch of 64 flows (the scan is quadratic within a 64-packet window), on the 2.1 GHz build VM; both under
+the line.
+
 **Device gate (not run):** on the oldest supported iPhone, a 30 s download with the row on and off: 「本次连接」 upstream
 packets and download speed; also the batch size the extension receives from `readPackets` during a download.
 
