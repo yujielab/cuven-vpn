@@ -15,10 +15,12 @@
 #   - a fresh client without rotation connects (it asks the relay to restore its static key after 5 s without a
 #     handshake), and the kernel then holds the static key again.
 #
-# The faults: the helper killed mid-rotation, the relay killed mid-rotation, and wg-quick restarted. "Mid-rotation"
-# is best effort: the first helper instance the rotation starts is killed as soon as systemd lists it, which lands
-# before, during or after its "wg set". TestStorePQChaos covers each exact point in process; this script covers the
-# real units. No key is printed: the script only compares them.
+# The faults: the helper killed mid-rotation, the relay killed mid-rotation, and wg-quick restarted. A drop-in delays
+# every helper instance by a second (ExecStartPre=/bin/sleep 1), so "mid-rotation" is deterministic: the fault lands
+# while the request waits at the helper, before any answer reaches the client. A helper started for a relay that
+# was killed may still set a key no client received; the client's retry rotates again over it. TestStorePQChaos
+# covers each exact point inside the helper in process; this script covers the real units. No key is printed: the
+# script only compares them.
 set -euo pipefail
 
 WG_TEST=${1:?usage: pq-chaos.sh WG_TEST}
@@ -32,6 +34,10 @@ WG_UNIT=wg-quick@$IF.service
 RELAY_FILE=/etc/systemd/system/$RELAY_UNIT
 DROPIN_DIR=/etc/systemd/system/$RELAY_UNIT.d
 DROPIN=$DROPIN_DIR/pq-chaos.conf
+# Every helper instance waits a second before it starts, so the fault always lands while a request waits at the
+# helper: the relay holds the client's rotation and no answer has gone out yet.
+HELPER_DROPIN_DIR=/etc/systemd/system/cuven-enroll@.service.d
+HELPER_DROPIN=$HELPER_DROPIN_DIR/pq-chaos.conf
 CLIENT=pqchaos
 
 WORK=$(mktemp -d)
@@ -57,6 +63,11 @@ cleanup() {
         wait "$BG_PID" 2>/dev/null || true
     fi
     sudo /usr/local/sbin/cuvenctl remove "$CLIENT" >/dev/null 2>&1 || true
+    if [[ -e $HELPER_DROPIN ]]; then
+        sudo rm -f "$HELPER_DROPIN"
+        sudo rmdir "$HELPER_DROPIN_DIR" 2>/dev/null || true
+        sudo systemctl daemon-reload
+    fi
     if [[ -e $DROPIN ]]; then
         sudo rm -f "$DROPIN"
         sudo rmdir "$DROPIN_DIR" 2>/dev/null || true
@@ -78,6 +89,8 @@ enable_rotation() {
     sudo mkdir -p "$DROPIN_DIR"
     printf '[Service]\nExecStart=\n%s -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock\n' "$exec" |
         sudo tee "$DROPIN" >/dev/null
+    sudo mkdir -p "$HELPER_DROPIN_DIR"
+    printf '[Service]\nExecStartPre=/bin/sleep 1\n' | sudo tee "$HELPER_DROPIN" >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl restart "$RELAY_UNIT"
     systemctl is-active --quiet "$RELAY_UNIT" || fail "the relay did not start with rotation on"
@@ -152,7 +165,7 @@ kill_at_first_helper() {
     for _ in $(seq 1 1200); do
         # awk reads all of its input, so systemctl never meets a closed pipe.
         unit=$(systemctl list-units --plain --no-legend --all 'cuven-enroll@*.service' 2>/dev/null |
-            awk '!found && ($3 == "active" || $4 == "running") { print $1; found = 1 }' || true)
+            awk '!found && ($3 == "activating" || $3 == "active") { print $1; found = 1 }' || true)
         if [[ -n $unit ]]; then
             case $action in
             helper) sudo systemctl kill --signal=KILL "$unit" || true ;;
