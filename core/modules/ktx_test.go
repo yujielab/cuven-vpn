@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1249,5 +1250,159 @@ func TestUnsignedHeadBounded(t *testing.T) {
 		if alloc := after.TotalAlloc - before.TotalAlloc; floor != 3 || alloc > 2<<20 {
 			t.Fatalf("%s, an unsigned head of %d bytes: floor %d, %d bytes allocated", name, len(head.Index), floor, alloc)
 		}
+	}
+}
+
+// throttleCases returns accepted throttle cases at the rune limits whose JSON is about n bytes.
+func throttleCases(n int) []Case {
+	var cases []Case
+	for i := 0; ; i++ {
+		c := Case{Name: fmt.Sprintf("c%03d", i) + strings.Repeat("n", maxCaseName-4), Input: strings.Repeat("i", maxCaseInput),
+			Expect: expectClean, Window: &WindowCase{Sent: 100, Received: 100}}
+		if data, _ := json.Marshal(append(cases, c)); len(data) > n {
+			return cases
+		}
+		cases = append(cases, c)
+	}
+}
+
+// guardCases returns accepted exemption-guard cases whose JSON is about n bytes.
+func guardCases(n int) []Case {
+	var cases []Case
+	for i := 0; ; i++ {
+		c := Case{Name: fmt.Sprintf("g%03d", i) + strings.Repeat("n", 100), Input: fmt.Sprintf("host%03d.example", i), Expect: expectAllowed}
+		if data, _ := json.Marshal(append(cases, c)); len(data) > n || len(cases) == maxCases {
+			return cases
+		}
+		cases = append(cases, c)
+	}
+}
+
+// The proofs and cases budget is per container: one package above it is refused with ErrTooLarge, unread; two that
+// each fit alone do not fit together (the second is refused); the export leaves out what would not fit.
+func TestArraysBudget(t *testing.T) {
+	resetConsumers(t)
+	rng := rand.New(rand.NewPCG(9, 10))
+	index := []exportIndex{{Index: []byte("{}")}}
+	over := atCapWith(t, rng, Throttle, throttleCases(maxContainerArrays+4<<10))
+	c, err := decodeContainerV2(buildContainer(index, nil, containerPart{formRaw, 0, over}))
+	if err != nil || !errors.Is(c.packages[0].err, ErrTooLarge) {
+		t.Fatalf("one package above the budget: %v %+v", err, c)
+	}
+	extension, err := Open(Options{Keys: newPublisher(t).keys(), Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Against an empty import (which puts every module back on its built-in version): the refused package costs
+	// its bytes, not its decoded cases.
+	importAlloc := func(container []byte) uint64 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		extension.ImportWithFloor(container, 0)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	base := importAlloc(buildContainer(index, nil))
+	if alloc := importAlloc(buildContainer(index, nil, containerPart{formRaw, 0, over})); alloc > base+3*uint64(len(over)) {
+		t.Fatalf("a package above the budget cost %d bytes over an empty import (%d-byte raw form)", alloc-base, len(over))
+	}
+
+	// 20 KiB each: alone each is accepted; together the second is refused.
+	pThrottle := atCapWith(t, rng, Throttle, throttleCases(20<<10))
+	pGuard := atCapWith(t, rng, ExemptionGuard, guardCases(20<<10))
+	for name, raw := range map[string][]byte{"throttle": pThrottle, "guard": pGuard} {
+		if c, err := decodeContainerV2(buildContainer(index, nil, containerPart{formRaw, 0, raw})); err != nil || c.packages[0].err != nil {
+			t.Fatalf("%s alone: %v %v", name, err, c.packages[0].err)
+		}
+	}
+	c, err = decodeContainerV2(buildContainer(index, nil, containerPart{formRaw, 0, pThrottle}, containerPart{formRaw, 0, pGuard}))
+	if err != nil || c.packages[0].err != nil || !errors.Is(c.packages[1].err, ErrTooLarge) {
+		t.Fatalf("two packages above the budget together: %v %+v", err, c)
+	}
+
+	// The export: a module whose arrays would pass the budget is left out.
+	live := map[string]*liveModule{}
+	for _, id := range moduleOrder {
+		live[id] = builtinLive(id)
+	}
+	activate := func(id string, files map[string][]byte, cases []Case) {
+		p, err := NewPackage(Manifest{ID: id, Version: 2, Title: definitions[id].title, Kind: definitions[id].kind, Bounds: 1}, files, cases)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := EncodePackage(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live[id] = &liveModule{number: 2, status: StatusActive, raw: &signedPackage{seq: 1, index: []byte("{}"), container: data}}
+	}
+	activate(Throttle, throttleFiles(t, nil), throttleCases(maxContainerArrays+4<<10))
+	if _, skipped, err := exportV2(live, nil); err != nil || !slices.Contains(skipped, Throttle) {
+		t.Fatalf("a module above the budget was exported: %v %v", skipped, err)
+	}
+	activate(Throttle, throttleFiles(t, nil), throttleCases(20<<10))
+	activate(ExemptionGuard, guardFiles(t, nil), guardCases(20<<10))
+	if _, skipped, err := exportV2(live, nil); err != nil || !slices.Equal(skipped, []string{Throttle}) && !slices.Equal(skipped, []string{ExemptionGuard}) {
+		t.Fatalf("two modules above the budget together: skipped %v, %v", skipped, err)
+	}
+}
+
+// The manifest must be valid UTF-8: a title of 0xff bytes, which decoding would turn into U+FFFD and re-encode
+// three times larger, is refused.
+func TestManifestUTF8(t *testing.T) {
+	p, err := NewPackage(Manifest{ID: Throttle, Version: 2, Title: "TTTT", Kind: KindParams, Bounds: 1}, throttleFiles(t, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := rawForm(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lim := rebuildLimits{payload: MaxPackageSize, header: maxRawHeader, arrays: maxRawHeader}
+	if _, err := fromRawForm(raw, lim); err != nil {
+		t.Fatalf("the valid raw form: %v", err)
+	}
+	bad := bytes.Replace(raw, []byte(`"title":"TTTT"`), []byte("\"title\":\"\xff\xff\xff\xff\""), 1)
+	if bytes.Equal(bad, raw) {
+		t.Fatal("the edit did not apply")
+	}
+	if _, err := fromRawForm(bad, lim); !errors.Is(err, ErrFormat) {
+		t.Fatalf("a manifest with invalid UTF-8: %v", err)
+	}
+}
+
+// Refused whole (an unsigned head), KTX packages are not parsed again to name their modules: the transfer's ids do.
+func TestRefuseAllNoReparse(t *testing.T) {
+	rng := rand.New(rand.NewPCG(11, 12))
+	c, err := decodeContainerV2(buildContainer([]exportIndex{{Index: []byte("{}")}}, nil,
+		containerPart{formRaw, 0, atCap(t, rng, Shaper)}, containerPart{formRaw, 0, atCap(t, rng, ExemptionGuard)},
+		containerPart{formRaw, 0, atCap(t, rng, Throttle)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packages []ImportPackage
+	for _, p := range c.packages {
+		if p.err != nil {
+			t.Fatal(p.err)
+		}
+		packages = append(packages, ImportPackage{Index: SignedIndex{Index: p.sp.index, Sig: p.sp.sig}, Data: p.sp.container, id: p.id})
+	}
+	r, err := Open(Options{Keys: newPublisher(t).keys(), Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := &SignedIndex{Index: []byte(`{"modules":[]}`), Sig: bytes.Repeat([]byte{1}, 64)}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err = r.AdmitWithFloor(head, packages, 0)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrSignature) || r.List()[3].Status != StatusFallback {
+		t.Fatalf("an unsigned head: %v %+v", err, r.List()[3])
+	}
+	// Parsing the three at-cap packages again would cost their payloads (152 KiB) several times over.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 64<<10 {
+		t.Fatalf("refusing three KTX packages allocated %d bytes", alloc)
 	}
 }

@@ -120,15 +120,24 @@ func TestNoAllocations(t *testing.T) {
 
 // trackerflow is a leaf: the standard library without networking, and core/shield's types.
 func TestImports(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", ".").CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	list := func(pkg string) []string {
+		out, err := exec.Command("go", "list", "-deps", pkg).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return strings.Fields(string(out))
 	}
-	for _, dep := range strings.Fields(string(out)) {
+	// The core packages allowed are the shield's own dependencies (whatever the shield needs), plus tinynn for the
+	// learned scorer; nothing may reach the network or start processes.
+	allowed := map[string]bool{}
+	for _, dep := range list("../shield") {
+		allowed[dep] = true
+	}
+	for _, dep := range list(".") {
 		switch {
 		case dep == "net" || strings.HasPrefix(dep, "net/") || dep == "os/exec" || dep == "crypto/tls":
 			t.Errorf("imports %s", dep)
-		case strings.Contains(dep, "cuven-vpn/core/") && !strings.HasSuffix(dep, "/shield") && !strings.HasSuffix(dep, "/trackerflow") && !strings.HasSuffix(dep, "/tinynn"):
+		case strings.Contains(dep, "cuven-vpn/core/") && !allowed[dep] && !strings.HasSuffix(dep, "/trackerflow") && !strings.HasSuffix(dep, "/tinynn"):
 			t.Errorf("imports %s", dep)
 		}
 	}
