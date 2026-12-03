@@ -1136,7 +1136,7 @@ func TestImportPeakWorstCase(t *testing.T) {
 func TestEncodePackageSized(t *testing.T) {
 	p := &Package{Format: PackageFormat, V: PackageVersion,
 		Manifest: Manifest{ID: Throttle, Version: 3, Title: "节流 \"data\": null <&>", Kind: KindParams, Bounds: 2},
-		Files: []File{{Name: "a", Data: []byte{}}, {Name: "b", Data: []byte("\x00\xffdata\": null")}, {Name: "c", Data: bytes.Repeat([]byte{7}, 1000)}},
+		Files:    []File{{Name: "a", Data: []byte{}}, {Name: "b", Data: []byte("\x00\xffdata\": null")}, {Name: "c", Data: bytes.Repeat([]byte{7}, 1000)}},
 		Cases: []Case{{Name: `"data": null`, Input: "x", Required: true, Expect: "y", Window: &WindowCase{Sent: 1}, Site: CaseSiteApp},
 			{Name: "t", Trace: &TraceCase{Seed: 2, Limit: 0.5}}}}
 	for i := range p.Files {
