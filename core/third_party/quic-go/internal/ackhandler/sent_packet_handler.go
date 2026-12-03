@@ -1232,17 +1232,22 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 
 // Cuven: patch 15, see SentPacketHandler.CanSendBypass.
 func (h *sentPacketHandler) CanSendBypass(now monotime.Time) bool {
-	if h.ptoCount != 0 || h.hist.Len() >= protocol.MaxOutstandingSentPackets {
-		return false
+	return h.hist.Len() < protocol.MaxOutstandingSentPackets && !h.FeedbackStopped(now)
+}
+
+// Cuven: patch 15, see SentPacketHandler.FeedbackStopped.
+func (h *sentPacketHandler) FeedbackStopped(now monotime.Time) bool {
+	if h.ptoCount != 0 {
+		return true
 	}
 	// Feedback has stopped when the oldest outstanding packet left a PTO ago and nothing was acknowledged for a PTO.
 	// The PTO itself would say so, but every bypass packet moves its deadline.
 	if _, p := h.hist.FirstOutstanding(protocol.PacketNumberSpaceAppData); p != nil {
 		if pto := h.rttStats.PTO(true); now.Sub(p.SendTime) >= pto && now.Sub(h.lastNewAck) >= pto {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func (h *sentPacketHandler) TimeUntilSend() monotime.Time {

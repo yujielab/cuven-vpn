@@ -48,4 +48,6 @@ type SentPacketHandler interface {
 	// stopped: after a PTO until an ACK arrives, or while the oldest
 	// outstanding packet is a PTO old with nothing acknowledged since.
 	CanSendBypass(now monotime.Time) bool
+	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
+	FeedbackStopped(now monotime.Time) bool
 }

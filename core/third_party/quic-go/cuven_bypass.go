@@ -4,7 +4,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/quic-go/quic-go/internal/ackhandler"
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/wire"
@@ -53,9 +52,6 @@ type ccBypass struct {
 	srtt, minRTT, pto time.Duration
 	sampleAt          monotime.Time
 	sampleAcks        uint64
-	// Feedback: the connection's acknowledged bytes when last seen, and when they last grew.
-	lastAcked uint64
-	lastAckAt monotime.Time
 	// When the last packet that was not a bypass packet and was ack-eliciting left.
 	normalSentAt monotime.Time
 
@@ -66,7 +62,7 @@ type ccBypass struct {
 	// Circuit breaker.
 	intervalAt     monotime.Time
 	sentIv         uint64
-	firstSentIvAt  monotime.Time // the interval's first bypass packet
+	noFeedbackIv   bool // bypass datagrams waited while the sent packet handler saw feedback stopped
 	lostIv         uint64
 	queuedIv       bool // queueing delay ≥ BypassBreakerQueueing was seen in the interval
 	badIntervals   int
@@ -106,9 +102,6 @@ func (b *ccBypass) pacingRate() float64 {
 func (b *ccBypass) sampleDelivery(now monotime.Time, srtt, minRTT, pto time.Duration, acked uint64) {
 	b.rollInterval(now)
 	b.srtt, b.minRTT, b.pto = srtt, minRTT, pto
-	if acked != b.lastAcked || b.lastAckAt.IsZero() {
-		b.lastAcked, b.lastAckAt = acked, now
-	}
 	if minRTT > 0 && srtt-minRTT >= BypassBreakerQueueing {
 		b.queuedIv = true
 	}
@@ -162,14 +155,14 @@ func (b *ccBypass) migrated() {
 	b.rate, b.srtt, b.minRTT = 0, 0, 0
 	b.sampleAt, b.sampleAcks = 0, 0
 	b.budget, b.refillAt = 0, 0
+	// The old path's in-flight bypass packets are declared lost at a migration: they say nothing about the new
+	// path, so the current interval starts over.
+	b.sentIv, b.lostIv, b.queuedIv, b.noFeedbackIv = 0, 0, false, false
 }
 
 // sent records a bypass packet.
 func (b *ccBypass) sent(now monotime.Time, size protocol.ByteCount) {
 	b.budget -= float64(size)
-	if b.sentIv == 0 {
-		b.firstSentIvAt = now
-	}
 	b.sentIv++
 	b.packets.Add(1)
 }
@@ -184,11 +177,12 @@ func (b *ccBypass) rollInterval(now monotime.Time) {
 	for end := b.intervalAt.Add(BypassBreakerInterval); !now.Before(end); end = b.intervalAt.Add(BypassBreakerInterval) {
 		// An interval without bypass packets is clean, whatever was seen in
 		// it, so a quiet connection never trips on a stale interval. An
-		// interval whose bypass packets went out a PTO or more before it
-		// ended, with nothing acknowledged in its last PTO, counts as lossy:
-		// feedback has stopped (RFC 8084).
-		stalled := b.sentIv > 0 && b.pto > 0 && end.Sub(b.firstSentIvAt) >= b.pto && end.Sub(b.lastAckAt) >= b.pto
-		if stalled || b.sentIv > 0 && float64(b.lostIv) >= BypassBreakerLoss*float64(b.sentIv) {
+		// interval in which bypass datagrams waited while the sent packet
+		// handler saw feedback stopped (the oldest outstanding packet a PTO
+		// old, nothing acknowledged for a PTO, or a PTO without an ACK since)
+		// counts as lossy, sent packets or not (RFC 8084): the gate already
+		// holds the bypass back, and this ends it if feedback stays away.
+		if b.noFeedbackIv || b.sentIv > 0 && float64(b.lostIv) >= BypassBreakerLoss*float64(b.sentIv) {
 			b.badIntervals++
 		} else {
 			b.badIntervals = 0
@@ -198,7 +192,7 @@ func (b *ccBypass) rollInterval(now monotime.Time) {
 		} else {
 			b.queueIntervals = 0
 		}
-		b.sentIv, b.lostIv, b.queuedIv = 0, 0, false
+		b.sentIv, b.lostIv, b.queuedIv, b.noFeedbackIv = 0, 0, false, false
 		b.intervalAt = b.intervalAt.Add(BypassBreakerInterval)
 		if b.badIntervals >= BypassBreakerIntervals || b.queueIntervals >= BypassBreakerIntervals {
 			b.trip(now)
@@ -219,9 +213,21 @@ func (b *ccBypass) trip(now monotime.Time) {
 	b.offUntil = now.Add(BypassBreakerOff)
 }
 
-func isBypassHandler(h ackhandler.FrameHandler) bool {
-	_, ok := h.(bypassFrameHandler)
-	return ok
+// carriesWaitingFrames reports whether a packet carried what HasPendingFrames waits on: stream frames or control
+// frames. PING (an ACK made ack-eliciting, an MTU probe, a keep-alive) and DATAGRAM frames do not count, so they never
+// hold off the starvation bound.
+func carriesWaitingFrames(p shortHeaderPacket) bool {
+	if len(p.StreamFrames) > 0 {
+		return true
+	}
+	for _, f := range p.Frames {
+		switch f.Frame.(type) {
+		case *wire.PingFrame, *wire.DatagramFrame:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // bypassFrameHandler counts the losses of bypass datagrams for the breaker.

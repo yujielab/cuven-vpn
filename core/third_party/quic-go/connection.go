@@ -2962,10 +2962,8 @@ func (c *Conn) registerPackedShortHeaderPacket(p shortHeaderPacket, ecn protocol
 	if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && (len(p.StreamFrames) > 0 || ackhandler.HasAckElicitingFrames(p.Frames)) {
 		c.firstAckElicitingPacketAfterIdleSentTime = now
 	}
-	if len(p.StreamFrames) > 0 || ackhandler.HasAckElicitingFrames(p.Frames) { // Cuven: patch 15
-		if len(p.Frames) == 0 || !isBypassHandler(p.Frames[0].Handler) {
-			c.bypass.normalSentAt = now
-		}
+	if carriesWaitingFrames(p) { // Cuven: patch 15
+		c.bypass.normalSentAt = now
 	}
 
 	largestAcked := protocol.InvalidPacketNumber
@@ -3437,6 +3435,9 @@ func (c *Conn) sendBypassPackets(now monotime.Time, pacingLimited bool) error {
 	c.bypass.sampleDelivery(now, c.rttStats.SmoothedRTT(), c.rttStats.MinRTT(), c.rttStats.PTO(true), c.connStats.BytesAcked.Load())
 	// Waiting stream and control frames go first: when the pacer is the limit, the next slot is theirs; after a PTO
 	// without a packet of their own, the bypass pauses until one leaves.
+	if c.datagramQueue.PeekBypass() != nil && c.bypass.active(now) && c.sentPacketHandler.FeedbackStopped(now) {
+		c.bypass.noFeedbackIv = true
+	}
 	if pending := c.packer.HasPendingFrames(); pending && (pacingLimited || c.bypass.starving(now, pending)) {
 		return nil
 	}

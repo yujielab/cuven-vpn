@@ -618,12 +618,16 @@ func (p *packetPacker) AppendBypassPacket(
 	head := p.datagramQueue.PeekBypass()
 	head.DataLenPresent = true
 	headSize := head.Length(v)
-	if headSize > p.maxDatagramFrameSize {
+	for headSize > p.maxDatagramFrameSize {
 		// Larger than the peer allows (0-RTT rejected with a smaller limit): dropped, as the normal path does, so it
 		// never holds the bypass queue.
 		p.datagramQueue.PopFrom(true)
 		p.datagramQueue.logger.Debugf("dropping bypass DATAGRAM frame larger than the peer's max_datagram_frame_size")
-		return shortHeaderPacket{}, errNothingToPack
+		if head = p.datagramQueue.PeekBypass(); head == nil {
+			return shortHeaderPacket{}, errNothingToPack
+		}
+		head.DataLenPresent = true
+		headSize = head.Length(v)
 	}
 	if headSize > maxPayloadSize {
 		// Like the normal path: it may still fit without the length field,

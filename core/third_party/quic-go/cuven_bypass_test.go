@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/internal/ackhandler"
 	"github.com/quic-go/quic-go/internal/handshake"
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
@@ -317,29 +318,47 @@ func TestDatagramQueueBypassSeparate(t *testing.T) {
 	}
 }
 
-// RFC 8084: when feedback stops (nothing acknowledged since bypass packets
-// went out a PTO or more before the interval ended), the interval counts
-// against the bypass like a lossy one; with feedback it is clean.
+// RFC 8084: intervals in which bypass datagrams waited while feedback had
+// stopped trip the breaker, sent packets or not; bursts that were all
+// acknowledged, then idle, never do (review of 28283bf: they did).
 func TestBypassBreakerFeedbackStops(t *testing.T) {
-	for _, acks := range []bool{true, false} {
+	for _, stopped := range []bool{false, true} {
 		b := ccBypass{enabled: true}
 		now := monotime.Now()
 		b.active(now)
-		var acked uint64
-		for range 3 {
-			b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond, acked)
-			for range 10 {
-				b.sent(now, 1200)
-			}
-			if acks {
-				acked += 12000
-				b.sampleDelivery(now.Add(900*time.Millisecond), 50*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond, acked)
+		for i := range 3 {
+			b.sampleDelivery(now, 50*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond, uint64(i)*12000)
+			if !stopped {
+				for range 10 {
+					b.sent(now, 1200) // a burst, all acknowledged; then idle
+				}
+			} else {
+				b.noFeedbackIv = true
 			}
 			now = now.Add(BypassBreakerInterval)
 		}
 		b.active(now)
-		if tripped := b.trips.Load() > 0; tripped == acks {
-			t.Fatalf("acknowledged %v: tripped %v", acks, tripped)
+		if tripped := b.trips.Load() > 0; tripped != stopped {
+			t.Fatalf("feedback stopped %v: tripped %v", stopped, tripped)
+		}
+	}
+}
+
+// Only stream and control frames count as the packet the waiting frames get:
+// an ACK made ack-eliciting with a PING (every 20th, upstream), an MTU probe
+// or a datagram never holds off the starvation bound.
+func TestCarriesWaitingFrames(t *testing.T) {
+	for _, c := range []struct {
+		p    shortHeaderPacket
+		want bool
+	}{
+		{shortHeaderPacket{Frames: []ackhandler.Frame{{Frame: &wire.PingFrame{}}}}, false},
+		{shortHeaderPacket{Frames: []ackhandler.Frame{{Frame: &wire.DatagramFrame{}}}}, false},
+		{shortHeaderPacket{StreamFrames: []ackhandler.StreamFrame{{Frame: &wire.StreamFrame{}}}}, true},
+		{shortHeaderPacket{Frames: []ackhandler.Frame{{Frame: &wire.PingFrame{}}, {Frame: &wire.MaxDataFrame{}}}}, true},
+	} {
+		if got := carriesWaitingFrames(c.p); got != c.want {
+			t.Fatalf("%+v: %v", c.p, got)
 		}
 	}
 }
@@ -427,7 +446,7 @@ func TestDatagramQueueBypassWakeup(t *testing.T) {
 }
 
 // A bypass datagram larger than the peer now allows is dropped, never left
-// to hold the bypass queue.
+// to hold the bypass queue: the one behind it goes in the same call.
 func TestAppendBypassPacketDropsOversizedHead(t *testing.T) {
 	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
 	dq := newDatagramQueue(func() {}, utils.DefaultLogger, nil)
@@ -436,9 +455,6 @@ func TestAppendBypassPacketDropsOversizedHead(t *testing.T) {
 	p.SetMaxDatagramFrameSize(100)
 	_ = dq.Add(&wire.DatagramFrame{Data: make([]byte, 200), Bypass: true})
 	_ = dq.Add(&wire.DatagramFrame{Data: make([]byte, 50), Bypass: true})
-	if _, err := p.AppendBypassPacket(udp.GetPacketBuffer(), 1280, nil, monotime.Now(), protocol.Version1); err != errNothingToPack {
-		t.Fatalf("oversized head: %v", err)
-	}
 	packet, err := p.AppendBypassPacket(udp.GetPacketBuffer(), 1280, nil, monotime.Now(), protocol.Version1)
 	if err != nil || len(packet.Frames) != 1 || len(packet.Frames[0].Frame.(*wire.DatagramFrame).Data) != 50 {
 		t.Fatalf("the datagram behind it: %v, %d frames", err, len(packet.Frames))
