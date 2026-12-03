@@ -43,7 +43,7 @@ fun senc(bitstring, bitstring): bitstring.
 reduc forall m: bitstring, k: bitstring; sdec(senc(m, k), k) = m.
 
 const label_psk: bitstring.   (* "cuven/pq-psk" *)
-const label_proof: bitstring. (* "cuven/pq-psk/prf" *)
+const label_proof: bitstring. (* "cuven/pq-psk/proof" *)
 const label_kc: bitstring.    (* key confirmation: the WireGuard handshake *)
 const op_rotate: bitstring.
 const op_revert: bitstring.

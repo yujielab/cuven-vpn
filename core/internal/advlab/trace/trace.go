@@ -54,7 +54,7 @@ const (
 
 // Meta describes a trace.
 type Meta struct {
-	// Name identifies the trace in its set, such as "h3-browse/0007": lowercase letters, digits, '-', '.' and
+	// Name identifies the trace in its set, such as "h3-browse/0007": lowercase letters, digits, '-' and
 	// '/' only (namePattern), so it cannot hold a site, an address or a person.
 	Name string `json:"name"`
 	// Label is the class a classifier should learn ("cuven-h3", "chrome-h3", ...), with Name's alphabet.
@@ -90,7 +90,7 @@ type Trace struct {
 const MaxSize = 65535
 
 // namePattern is the alphabet of names and labels; maxNotes bounds the free text.
-var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}(/[a-z0-9.-]{1,64}){0,3}$`)
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}(/[a-z0-9-]{1,64}){0,3}$`)
 
 const maxNotes = 200
 

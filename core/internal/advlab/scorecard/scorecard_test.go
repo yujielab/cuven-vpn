@@ -29,6 +29,12 @@ func TestCompare(t *testing.T) {
 		"missing":   {card(base.Rows[0], base.Rows[1]), []string{"c"}},
 		"ungated":   {card(base.Rows[0], base.Rows[1], Row{ID: "c", Better: Lower, NoGate: true, Value: 11}), []string{"c"}},
 		"new row":   {card(base.Rows[0], base.Rows[1], base.Rows[2], Row{ID: "d", Better: Higher, Threshold: 1, Value: 0}), []string{"d"}},
+		// A gate loosened in code does not pass a run: the baseline's gate judges, and the change is reported.
+		"loosened": {card(Row{ID: "a", Better: Lower, Threshold: 0.9, Margin: 0.02, Value: 0.565}, base.Rows[1], base.Rows[2]), []string{"a"}},
+		"loosened and failing": {card(base.Rows[0], Row{ID: "b", Better: Higher, Threshold: 0.5, Margin: 0.5, Value: 0.94}, base.Rows[2]),
+			[]string{"b", "b", "b"}},
+		"ungated now": {card(Row{ID: "a", Better: Lower, NoGate: true, Margin: 0.02, Value: 0.7}, base.Rows[1], base.Rows[2]),
+			[]string{"a", "a", "a"}},
 	} {
 		var ids []string
 		for _, p := range Compare(base, c.current) {

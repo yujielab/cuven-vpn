@@ -132,28 +132,62 @@ type Problem struct {
 
 func (p Problem) String() string { return p.ID + ": " + p.Reason }
 
-// Compare checks current against baseline: every baseline row must still exist, pass its threshold and be no
-// worse than the baseline beyond its margin; every current row must pass its threshold. Rows only in current are
-// new and need only pass.
+// Compare checks current against baseline: every baseline row must still exist, pass the baseline's gate and be
+// no worse than the baseline beyond its margin; every row only in current is new and need only pass its own gate.
+// A row of a baseline is judged by the baseline's gate (Better, Threshold, NoGate, Floor, Floored), never by the
+// gate this run carries, so loosening a gate in code cannot pass a run: a changed gate is itself a problem, and
+// the baseline must be regenerated on purpose.
 func Compare(baseline, current *Card) []Problem {
 	var problems []Problem
 	for _, base := range baseline.Rows {
 		row, ok := current.Row(base.ID)
-		switch {
-		case !ok:
+		if !ok {
 			problems = append(problems, Problem{base.ID, "missing from this run"})
-		case row.worseThan(base):
+			continue
+		}
+		if changed := gateChanges(base, row); changed != "" {
+			problems = append(problems, Problem{base.ID, "gate changed from the baseline: " + changed})
+		}
+		judged := row
+		judged.Better, judged.Threshold, judged.NoGate = base.Better, base.Threshold, base.NoGate
+		judged.Floor, judged.Floored = base.Floor, base.Floored
+		if judged.worseThan(base) {
 			problems = append(problems, Problem{base.ID, fmt.Sprintf("%.4g is worse than the baseline %.4g beyond the margin %.4g",
 				row.Value, base.Value, base.Margin)})
 		}
+		if !judged.Passes() {
+			problems = append(problems, gateProblem(judged))
+		}
 	}
 	for _, row := range current.Rows {
-		if !row.Passes() {
-			problems = append(problems, Problem{row.ID, fmt.Sprintf("%.4g fails the gate (threshold %.4g, floor %.4g, %s is better)",
-				row.Value, row.Threshold, row.Floor, row.Better)})
+		if _, ok := baseline.Row(row.ID); !ok && !row.Passes() {
+			problems = append(problems, gateProblem(row))
 		}
 	}
 	return problems
+}
+
+func gateProblem(r Row) Problem {
+	return Problem{r.ID, fmt.Sprintf("%.4g fails the gate (threshold %.4g, floor %.4g, %s is better)",
+		r.Value, r.Threshold, r.Floor, r.Better)}
+}
+
+// gateChanges describes the gate fields of row that differ from base, or returns "".
+func gateChanges(base, row Row) string {
+	var changes []string
+	if row.Better != base.Better {
+		changes = append(changes, fmt.Sprintf("better %s -> %s", base.Better, row.Better))
+	}
+	if row.Threshold != base.Threshold {
+		changes = append(changes, fmt.Sprintf("threshold %.4g -> %.4g", base.Threshold, row.Threshold))
+	}
+	if row.NoGate != base.NoGate {
+		changes = append(changes, fmt.Sprintf("noGate %t -> %t", base.NoGate, row.NoGate))
+	}
+	if row.Floored != base.Floored || (base.Floored && row.Floor != base.Floor) {
+		changes = append(changes, fmt.Sprintf("floor %.4g (%t) -> %.4g (%t)", base.Floor, base.Floored, row.Floor, row.Floored))
+	}
+	return strings.Join(changes, ", ")
 }
 
 // Read reads a card; unknown fields are refused.
