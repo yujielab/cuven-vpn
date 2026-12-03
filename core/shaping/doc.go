@@ -102,7 +102,10 @@
 // the synthetic target from shaped traffic with accuracy 0.987 (0.929 with
 // the floor in both directions; seed 1, same windows), so the floor buys its
 // length bound with the mimicry the bare network showed on this synthetic
-// target.
+// target. Over seeds 1 to 6 the stronger of the two reaches 0.987 to 1.000
+// as deployed, against 0.978 to 0.995 for the bare network upstream and
+// 0.989 to 1.000 for bucket padding (train.TestFloorDeployedAccuracy): all
+// three are about equally easy to tell from the target.
 //
 // # Model format
 //
