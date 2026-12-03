@@ -165,10 +165,8 @@ func TestDesignationLimits(t *testing.T) {
 		}
 		// The oracle is literal, not specialHint: 10/8, 127/8, 0/8, 198.18/15, 100.64/10 and 240/4 are all skipped,
 		// and the first four public hints kept.
-		want := []netip.Addr{server}
-		for i := range maxHints {
-			want = append(want, netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)}))
-		}
+		want := []netip.Addr{server, netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("198.51.100.2"),
+			netip.MustParseAddr("198.51.100.3"), netip.MustParseAddr("198.51.100.4")}
 		if !slices.Equal(d.Bootstrap, want) {
 			t.Fatalf("bootstrap %v, want %v", d.Bootstrap, want)
 		}

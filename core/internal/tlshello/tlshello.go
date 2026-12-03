@@ -78,45 +78,8 @@ func messageSize(handshake []byte) int {
 
 // serverName returns the host_name of the server_name extension of a ClientHello body.
 func serverName(body []byte) (string, bool) {
-	r := reader{b: body}
-	r.skip(2 + 32) // legacy_version, random
-	r.skip(int(r.u8()))
-	r.skip(int(r.u16()))
-	r.skip(int(r.u8()))
-	if r.bad {
-		return "", false
-	}
-	if r.empty() {
-		return "", true
-	}
-	extensions := reader{b: r.bytes(int(r.u16()))}
-	if r.bad {
-		return "", false
-	}
-	for !extensions.empty() {
-		kind := extensions.u16()
-		data := extensions.bytes(int(extensions.u16()))
-		if extensions.bad {
-			return "", false
-		}
-		if kind != 0 {
-			continue
-		}
-		list := reader{b: data}
-		entries := reader{b: list.bytes(int(list.u16()))}
-		for !entries.empty() {
-			nameType := entries.u8()
-			host := entries.bytes(int(entries.u16()))
-			if entries.bad {
-				return "", false
-			}
-			if nameType == 0 {
-				return string(host), true
-			}
-		}
-		return "", !list.bad
-	}
-	return "", true
+	host, _, ok := scanHello(body)
+	return string(host), ok
 }
 
 type reader struct {
