@@ -175,4 +175,14 @@ func TestBoundDialer(t *testing.T) {
 	if _, err := BoundDialer("nosuchif0", 0).ListenUDP(t.Context(), "udp4"); err == nil {
 		t.Fatal("UDP bound to a missing interface")
 	}
+	// An empty name (Linux) unbinds rather than binds: refused, never the default route.
+	if _, err := BoundDialer("", 7).DialTCP(t.Context(), addr); err == nil {
+		t.Fatal("an empty interface name connected on the default route")
+	}
+	if _, err := BoundDialer("", 7).ListenUDP(t.Context(), "udp4"); err == nil {
+		t.Fatal("an empty interface name opened a UDP socket on the default route")
+	}
+	if CanBind("", 7) || !CanBind("lo", 0) {
+		t.Fatal("CanBind")
+	}
 }

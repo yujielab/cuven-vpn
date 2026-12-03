@@ -14,7 +14,8 @@ func TestNewLeakCheckConfig(t *testing.T) {
 	key := strings.Repeat("B", 42) + "E="
 	for _, bad := range []string{
 		"", "{", `{"interfaceName":"lo"}`, // no probe
-		`{"gateway":"192.168.1.1"}`, // no interface
+		`{"gateway":"192.168.1.1"}`,                                                    // no interface
+		`{"interfaceIndex":7,"gateway":"192.168.1.1"}`,                                 // Linux binds by name: an index alone would not bind
 		`{"interfaceName":"lo","relay4":"[2001:db8::1]:443","relayKey":"` + key + `"}`, // v6 in relay4
 		`{"interfaceName":"lo","relay4":"192.0.2.1:443"}`,                              // no key
 		`{"interfaceName":"lo","relay4":"192.0.2.1:443","relayKey":"x"}`,               // bad key
@@ -26,7 +27,7 @@ func TestNewLeakCheckConfig(t *testing.T) {
 			t.Errorf("accepted %s", bad)
 		}
 	}
-	c, err := NewLeakCheck(`{"interfaceIndex":4,"relay4":"192.0.2.1:443","relay6":"[2001:db8::1]:443","relayKey":"` + key +
+	c, err := NewLeakCheck(`{"interfaceName":"eth0","interfaceIndex":4,"relay4":"192.0.2.1:443","relay6":"[2001:db8::1]:443","relayKey":"` + key +
 		`","pin":"` + strings.Repeat("ab", 32) + `","resolver4":"192.168.1.1","resolver6":"fe80::1","gateway":"192.168.1.1"}`)
 	if err != nil || len(c.cfg.Probes()) != 5 {
 		t.Fatalf("%v", err)

@@ -67,7 +67,9 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 	if len(configJSON) > 8<<10 || json.Unmarshal([]byte(configJSON), &in) != nil {
 		return nil, errLeakConfig
 	}
-	if in.InterfaceName == "" && in.InterfaceIndex <= 0 || in.TimeoutMs < 0 || in.TimeoutMs > 30_000 {
+	// The binding the platform uses must be named: an index on iOS and macOS, a name on Linux (the lab). A missing
+	// one would leave the probes on the default route, where a leak reads as a pass.
+	if !leakcheck.CanBind(in.InterfaceName, in.InterfaceIndex) || in.TimeoutMs < 0 || in.TimeoutMs > 30_000 {
 		return nil, errLeakConfig
 	}
 	var cfg leakcheck.Config

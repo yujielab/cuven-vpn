@@ -184,3 +184,18 @@ wording is 「本次检查未发现泄漏」, never "no leaks". It is an evidenc
 Probes: `witness4`/`witness6` (the relay says whether the bound request arrived from outside the tunnel),
 `dns4`/`dns6` (any answer from the network's resolver on the bound socket), `lan` (the gateway accepts or refuses a
 TCP connection). Before-unlock cannot be tested by software: always 「依据文档」.
+
+**PRIV-3 is parked (LOSSY-1 first).** Not ready for app until these, from the adversarial review of 462e05b, are done
+(the BLOCKER, an empty or zero interface binding silently unbinding, is fixed: the binding must be named, an index on
+iOS, a name on Linux):
+1. A probe error counts as no answer, so in a round under the tunnel it can read as a pass; a network change makes
+   every probe fail on the old interface. Needs a per-probe error state (error in a round → 无法判断) and, for
+   network_change, the new interface and targets (or 无法判断).
+2. LAN and DNS probes cannot tell the tunnel path from the physical one: a bound socket routed into the tunnel gets
+   the client netstack's accept/reset, or a relay-forwarded DNS answer, and reads as a leak. Needs a path check
+   (e.g. the answer's arrival interface, or the witness as the only path oracle).
+3. A test that the witness stays behind the speed quota.
+4. Minors: Close vs running probes (key read without the lock), tests for the key wipe and DNS ID matching, the
+   witness's 'O' for non-public special ranges (documentation, 6to4, NAT64, 198.18/15, 240/4), a witness 'I' under
+   the tunnel judged as a pass (decide: 无法判断?), the silent 2-minute transition cap, config validation (port 0,
+   zoneless link-local resolver, loopback or unspecified targets), and test names the lead's `-run` filter matches.
