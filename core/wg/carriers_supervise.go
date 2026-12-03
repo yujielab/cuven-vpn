@@ -91,6 +91,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
 			m.networkSwitched(s)
+		case <-m.redialCh:
+			m.redialAfterSleep(ctx, s)
 		case <-m.throttle:
 			m.armWindow(s)
 		case <-timerC(s.throttle.windowTimer):
@@ -411,4 +413,18 @@ func (m *carrierManager) healthy(s *supervisor) {
 		m.caches.memory.setImpaired(s.upgradedOn, false)
 		m.caches.memory.clearVerdicts(s.upgradedOn)
 	}
+}
+
+// redialAfterSleep replaces the carrier at once after a sleep longer than the idle timeout (DESIGN19 REL-B): the
+// relay has dropped the session by then, so the stall watchdog, its probe and the wait for it would only delay the
+// redial. The new carrier gets switchDwell before the throttle controller acts, as after any path change.
+func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
+	if !m.pathUsable() {
+		return
+	}
+	if ac := m.current.Load(); ac != nil && m.current.CompareAndSwap(ac, nil) {
+		m.retire(ac, 0)
+	}
+	m.pathChanged(s)
+	m.recover(ctx, s)
 }

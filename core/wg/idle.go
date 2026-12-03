@@ -19,6 +19,7 @@ type idleState struct {
 	lastInner atomic.Int64 // Unix nanoseconds of the latest inner packet (the tunnel's start before one).
 	asleep    atomic.Bool  // Tunnel.Sleep until Wake or an inner packet.
 	sent      atomic.Int64 // Outer envelopes sent while idle (IdlePacketsSent).
+	sleptAt   atomic.Int64 // Unix nanoseconds of the latest Sleep.
 	wake      atomic.Pointer[chan struct{}]
 }
 
@@ -69,15 +70,28 @@ func (s *idleState) noteSend(now time.Time, innerData bool) bool {
 // packet or Wake ends it. Nothing is sent or stopped on the wire.
 func (t *Tunnel) Sleep() {
 	if t != nil && t.mgr != nil {
+		t.mgr.idle.sleptAt.Store(time.Now().UnixNano())
 		t.mgr.idle.asleep.Store(true)
 	}
 }
 
-// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes the samplers; the idle timer itself runs on.
-func (t *Tunnel) Wake() {
-	if t != nil && t.mgr != nil && t.mgr.idle.asleep.CompareAndSwap(true, false) {
-		t.mgr.idle.signal()
+// Wake ends Sleep (NEPacketTunnelProvider.wake) and wakes the samplers; the idle timer itself runs on. After a sleep
+// longer than the carrier's idle timeout (DESIGN19 REL-B) the relay has dropped the session, so the carrier is
+// replaced at once, without the stall watchdog's probe and wait. It reports whether it asked for that redial.
+func (t *Tunnel) Wake() bool {
+	if t == nil || t.mgr == nil {
+		return false
 	}
+	m := t.mgr
+	if !m.idle.asleep.CompareAndSwap(true, false) {
+		return false
+	}
+	m.idle.signal()
+	if time.Now().UnixNano()-m.idle.sleptAt.Load() > int64(m.health.quicIdle) {
+		post(m.redialCh)
+		return true
+	}
+	return false
 }
 
 // InnerIdle reports whether the tunnel is idle: asleep, or no inner packet for innerIdleAfter. since is the time

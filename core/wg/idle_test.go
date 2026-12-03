@@ -2,6 +2,8 @@ package wg
 
 import (
 	"context"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,5 +99,160 @@ func TestTunnelLocalIdle(t *testing.T) {
 	client.Wake()
 	if idle, _ := client.InnerIdle(); idle {
 		t.Fatal("still idle after Wake within the threshold")
+	}
+}
+
+// cutProxy forwards UDP from clients to target, one upstream socket per client address, and can silently drop every
+// flow it has seen so far (cut): a NAT binding or a relay session that expired while the device slept, with nothing
+// answering. New client sockets get through.
+type cutProxy struct {
+	addr string
+	mu   sync.Mutex
+	dead map[string]bool
+	seen map[string]bool
+}
+
+func startCutProxy(t *testing.T, target string) *cutProxy {
+	t.Helper()
+	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := net.ResolveUDPAddr("udp", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &cutProxy{addr: front.LocalAddr().String(), dead: map[string]bool{}, seen: map[string]bool{}}
+	ups := map[string]*net.UDPConn{}
+	t.Cleanup(func() {
+		front.Close()
+		p.mu.Lock()
+		for _, up := range ups {
+			up.Close()
+		}
+		p.mu.Unlock()
+	})
+	go func() {
+		buf := make([]byte, 65536)
+		for {
+			n, from, err := front.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			key := from.String()
+			p.mu.Lock()
+			if p.dead[key] {
+				p.mu.Unlock()
+				continue
+			}
+			p.seen[key] = true
+			up, ok := ups[key]
+			if !ok {
+				if up, err = net.DialUDP("udp", nil, to); err != nil {
+					p.mu.Unlock()
+					continue
+				}
+				ups[key] = up
+				client := from
+				go func() {
+					rb := make([]byte, 65536)
+					for {
+						n, err := up.Read(rb)
+						if err != nil {
+							return
+						}
+						p.mu.Lock()
+						dead := p.dead[client.String()]
+						p.mu.Unlock()
+						if !dead {
+							_, _ = front.WriteToUDP(rb[:n], client)
+						}
+					}
+				}()
+			}
+			p.mu.Unlock()
+			_, _ = up.Write(buf[:n])
+		}
+	}()
+	return p
+}
+
+func (p *cutProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k := range p.seen {
+		p.dead[k] = true
+	}
+}
+
+// TestWakeRedialsAfterLongSleep (DESIGN19 REL-B): the path the carrier used died silently while the device slept
+// (an expired NAT binding: a proxy drops the old flow). Woken after a sleep longer than the idle timeout, the tunnel redials at once; without it, the
+// first packets wait for the stall watchdog, its probe and the wait before the redial. Reports both times.
+func TestWakeRedialsAfterLongSleep(t *testing.T) {
+	measure := func(t *testing.T, wake bool) time.Duration {
+		env := newTestEnv(t, true, 0)
+		proxy := startCutProxy(t, env.cfg.Endpoint)
+		cfg := env.cfg
+		cfg.Endpoint = proxy.addr
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		client, err := Open(ctx, cfg, 1280)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+		client.Sleep()
+		proxy.cut() // The NAT binding expired during the sleep: the old flow goes nowhere, silently.
+		before := client.mgr.reconnects.Load()
+		start := time.Now()
+		if wake {
+			// The sleep lasted longer than the idle timeout.
+			client.mgr.idle.sleptAt.Add(-int64(client.mgr.health.quicIdle) - int64(time.Second))
+			if !client.Wake() {
+				t.Fatal("Wake after a long sleep did not redial")
+			}
+		}
+		for {
+			if roundTripWithin(ctx, client, env, 300*time.Millisecond) {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("never recovered")
+			}
+		}
+		took := time.Since(start)
+		if wake && client.mgr.reconnects.Load() == before {
+			t.Fatal("no reconnect after the wake redial")
+		}
+		return took
+	}
+	redial := measure(t, true)
+	t.Logf("first packet after wake: %v with the wake redial", redial)
+	if testing.Short() {
+		return
+	}
+	probe := measure(t, false)
+	t.Logf("first packet after wake: %v without it (stall watchdog and probe)", probe)
+	if redial >= probe {
+		t.Fatalf("the wake redial (%v) was not faster than the watchdog path (%v)", redial, probe)
+	}
+}
+
+// roundTripWithin sends one packet up and reports whether its echo came back within d.
+func roundTripWithin(ctx context.Context, client *Tunnel, env *testEnv, d time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	up := makeTestPacket("192.0.2.2", "198.51.100.8", 200)
+	if err := client.WritePacket(up); err != nil {
+		time.Sleep(d)
+		return false
+	}
+	select {
+	case got := <-env.server.tun.egress:
+		_ = got
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
