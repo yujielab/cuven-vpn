@@ -2,6 +2,7 @@ package leakcheck
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"syscall"
@@ -39,6 +40,9 @@ func (b boundDialer) ListenUDP(ctx context.Context, network string) (net.PacketC
 	lc := net.ListenConfig{Control: b.control}
 	return lc.ListenPacket(ctx, network, "")
 }
+
+// errUnbound refuses a binding that would leave the socket on the default route (a false pass).
+var errUnbound = errors.New("leakcheck: no interface to bind to")
 
 // PlainDialer is an unbound Dialer (tests, and the lab when the netns itself is the binding).
 var PlainDialer Dialer = plainDialer{}
