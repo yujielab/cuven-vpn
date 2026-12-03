@@ -72,6 +72,8 @@ type assessment struct {
 	upLoss, downLoss float64
 	upLost, downLost uint64
 	srtt             time.Duration
+	// network is the salted gateway digest of the path the window was measured on (netpath.Hint.Network at arm).
+	network string
 }
 
 // throttleState is the controller's part of the supervisor.
@@ -82,6 +84,8 @@ type throttleState struct {
 	carrier     *activeCarrier
 	base        carrierStats
 	windowAt    time.Time
+	// windowNetwork is the path's network when the window was armed.
+	windowNetwork string
 	// windows are the latest windows, newest first; count are valid.
 	windows [assessWindows]assessment
 	count   int
@@ -199,6 +203,9 @@ type WindowView struct {
 	SRTT             time.Duration
 	// Suspect: the window was suspect; Loss: for its loss.
 	Suspect, Loss bool
+	// Network is the salted gateway digest (netpath.Hint.Network) of the path the window was measured on, stamped
+	// when it was armed, so a reader keys it to that network even when the path changed before it looked.
+	Network string
 }
 
 // ThrottleView is a read-only copy of the throttle controller's latest
@@ -214,7 +221,9 @@ type ThrottleView struct {
 	TCPBetter bool
 	// Closed counts the windows closed so far on the tunnel's QUIC carriers; it only grows. Recent are the latest
 	// of them, newest first, which no carrier change, migration or move to TCP clears, so a reader polling the view
-	// knows which windows are new since its last look (the newest Closed minus its last count of Recent).
+	// knows which windows are new since its last look (the newest Closed minus its last count of Recent). Recent
+	// holds at most assessWindows (3): a reader that misses more windows than that between looks (about 30 s
+	// without a look) loses the oldest of them.
 	Closed uint64
 	Recent []WindowView
 
@@ -230,7 +239,7 @@ func (m *carrierManager) publishView(t *throttleState) {
 	}
 	view := func(w assessment) WindowView {
 		return WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
-			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss}
+			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss, Network: w.network}
 	}
 	for i, w := range t.windows[:t.count] {
 		v.Windows[i] = view(w)
@@ -254,7 +263,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 		m.publishView(t)
 		m.shadow.forget()
 	}
-	t.base, t.windowAt = ac.conn.stats(), time.Now()
+	t.base, t.windowAt, t.windowNetwork = ac.conn.stats(), time.Now(), m.currentHint().Network
 	t.windowTimer = time.NewTimer(m.health.throttleWindow)
 }
 
@@ -291,6 +300,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 	now := time.Now()
 	copy(t.windows[1:], t.windows[:assessWindows-1])
 	t.windows[0] = m.health.assess(ac.conn.kind(), t.base, ac.conn.stats(), now.Sub(t.windowAt))
+	t.windows[0].network = t.windowNetwork
 	t.count = min(t.count+1, assessWindows)
 	t.closed++
 	t.recent = append([]assessment{t.windows[0]}, t.recent[:min(len(t.recent), assessWindows-1)]...)
