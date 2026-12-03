@@ -51,7 +51,7 @@ func TestReconnectStormBacksOff(t *testing.T) {
 	}
 }
 
-// TestReconnectStormEndsAfterHealthyCarrier: a carrier that lived stormHealthy ends the storm, so its death is
+// TestReconnectStormEndsAfterHealthyCarrier: a carrier that lived health.stormHealthy ends the storm, so its death is
 // followed by an immediate reconnect, as before.
 func TestReconnectStormEndsAfterHealthyCarrier(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
@@ -67,7 +67,7 @@ func TestReconnectStormEndsAfterHealthyCarrier(t *testing.T) {
 	close(stop)
 	waitCarrier(t, ctx, m)
 	// The current carrier "lived" stormHealthy; its death reconnects at once.
-	m.installedAt.Add(-int64(stormHealthy))
+	m.installedAt.Add(-int64(m.health.stormHealthy))
 	before := m.reconnects.Load()
 	start := time.Now()
 	_ = m.current.Load().conn.Close()
@@ -112,5 +112,40 @@ func waitCarrier(t *testing.T, ctx context.Context, m *carrierManager) {
 			t.Fatal("no carrier")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestReconnectStormEndsWithoutRecovery (review): a storm's state does not outlive it. After stormHealthy without a
+// recovery (the storm's carrier was replaced by an upgrade, a rotation or the throttle controller, not killed), a
+// young carrier's death is a new event: it reconnects at once instead of resuming the storm's backoff and budget,
+// which could fail the tunnel on its first young death.
+func TestReconnectStormEndsWithoutRecovery(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	health := itestHealth()
+	health.stormHealthy = 500 * time.Millisecond
+	client := itestOpen(t, ctx, env.cfg, health)
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	m := client.mgr
+	stop := make(chan struct{})
+	go killYoung(m, stop)
+	time.Sleep(2 * time.Second) // well into the backoff
+	close(stop)
+	waitCarrier(t, ctx, m)
+	time.Sleep(health.stormHealthy + 100*time.Millisecond)
+	// An upgrade just installed this carrier; it dies young.
+	m.installedAt.Store(time.Now().UnixNano())
+	before := m.reconnects.Load()
+	start := time.Now()
+	_ = m.current.Load().conn.Close()
+	for m.reconnects.Load() == before {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("no reconnect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if took := time.Since(start); took > 200*time.Millisecond {
+		t.Fatalf("reconnect took %v: the old storm's backoff was resumed", took)
 	}
 }

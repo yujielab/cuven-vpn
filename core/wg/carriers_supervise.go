@@ -46,14 +46,14 @@ type supervisor struct {
 // forever, since each recovery started again at the first, immediate attempt and every race succeeded. A recovery
 // after a carrier that lived less than stormHealthy continues the previous one's backoff, and the carrier's short
 // life, the waits and the races count against the outage budget, so a sustained storm slows to the last backoff step
-// and then fails the tunnel. A carrier that lives stormHealthy ends the storm.
+// and then fails the tunnel. A carrier that lives health.stormHealthy (10 s) ends the storm, and so does that long without a
+// recovery: carriers installed meanwhile by an upgrade, a rotation or the throttle controller replaced the storm's
+// one without dying, so a later young death is a new event, not the storm going on.
 type stormState struct {
 	attempt int           // the next recovery's first attempt index
 	spent   time.Duration // outage budget spent by the storm so far
+	at      int64         // wall-clock Unix nanoseconds of the storm's latest recovery
 }
-
-// stormHealthy is how long a carrier must live for the next recovery to start afresh.
-const stormHealthy = 10 * time.Second
 
 func timerC(t *time.Timer) <-chan time.Time {
 	if t == nil {
@@ -232,8 +232,9 @@ func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint ne
 // path is usable; the tunnel then fails.
 func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 	budget := m.health.outage
-	lived := time.Duration(time.Now().UnixNano() - m.installedAt.Load())
-	if lived >= stormHealthy || lived < 0 {
+	now := time.Now().UnixNano()
+	lived := time.Duration(now - m.installedAt.Load())
+	if since := time.Duration(now - s.storm.at); lived >= m.health.stormHealthy || lived < 0 || since >= m.health.stormHealthy || since < 0 {
 		s.storm = stormState{}
 	} else if m.installedAt.Load() != 0 {
 		s.storm.spent += lived // A carrier that died young counts as outage.
@@ -282,7 +283,7 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 			if m.pathUsable() {
 				online += time.Since(mark)
 			}
-			s.storm = stormState{attempt: attempt + 1, spent: online}
+			s.storm = stormState{attempt: attempt + 1, spent: online, at: time.Now().UnixNano()}
 			m.install(ac, swapReconnect)
 			s.arbiter.record(time.Now(), remedyReturn, causeForced, m.currentHint().Key())
 			// Stalls reported meanwhile were about the old carrier.
