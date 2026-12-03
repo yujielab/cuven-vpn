@@ -492,6 +492,10 @@ XCTMain([
         ("testAChangeKeepsAPause", asyncTest(TrackerShieldTests.testAChangeKeepsAPause)),
     ]),
     testCase([
+        ("testCuvenSolomonShowsEveryLayer", KeyExchangeRowsTests.testCuvenSolomonShowsEveryLayer),
+        ("testHysteria2AndUnknownTransports", KeyExchangeRowsTests.testHysteria2AndUnknownTransports),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),
