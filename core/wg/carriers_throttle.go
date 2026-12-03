@@ -178,7 +178,7 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 	a.suspect = a.loss || shaped
 	a.upLost, a.downLost, a.srtt = lost, missing, after.srtt
 	if sent > 0 {
-		a.upLoss = float64(lost) / float64(sent)
+		a.upLoss = min(float64(lost)/float64(sent), 1) // quic-go's lost count can include earlier windows' packets.
 	}
 	if received+missing > 0 {
 		a.downLoss = float64(missing) / float64(received+missing)
@@ -188,8 +188,8 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 
 // WindowView is one closed throttle window as ThrottleView shows it.
 type WindowView struct {
-	// UpLoss and DownLoss are the loss ratios per direction; UpLost and
-	// DownLost the packets lost (upload) and missing (download).
+	// UpLoss and DownLoss are the loss ratios per direction (0–1); UpLost
+	// and DownLost the packets lost (upload) and missing (download).
 	UpLoss, DownLoss float64
 	UpLost, DownLost uint64
 	SRTT             time.Duration

@@ -142,7 +142,27 @@ func TestThrottleViewPublishesWindows(t *testing.T) {
 	// The suspicion leads to a TCP A/B on this network, and TCP (three times faster) wins a verdict: the view
 	// shows the trial while it runs, then the verdict.
 	tun := &Tunnel{mgr: m}
+	// While QUIC carries, Tunnel.ThrottleView shows the windows, as a copy.
+	if got := tun.ThrottleView(); m.current.Load().conn.kind() == CarrierHTTPS3 && len(got.Windows) > 0 {
+		got.Windows[0].UpLost = 1 << 60
+		if again := tun.ThrottleView(); len(again.Windows) > 0 && again.Windows[0].UpLost == 1<<60 {
+			t.Fatal("ThrottleView aliases the published windows")
+		}
+	}
 	waitFor(t, 15*time.Second, "the A/B in the view", func() bool { return tun.ThrottleView().Trial })
+	// TCP carries the A/B. QUIC windows left in the view (as after a fallback from a QUIC carrier that died idle,
+	// which resets nothing) are not shown for it.
+	if kind := m.current.Load().conn.kind(); kind != CarrierTCP {
+		t.Fatalf("the A/B runs on %v", kind)
+	}
+	if p := m.throttleView.Load(); p != nil {
+		stale := *p
+		stale.Windows, stale.Suspicion = []WindowView{{Suspect: true, Loss: true}}, true
+		m.throttleView.Store(&stale)
+	}
+	if got := tun.ThrottleView(); len(got.Windows) != 0 || got.Suspicion {
+		t.Fatalf("view on TCP %+v", got)
+	}
 	waitFor(t, 30*time.Second, "the TCP better verdict in the view", func() bool {
 		got := tun.ThrottleView()
 		return got.TCPBetter && !got.Trial
