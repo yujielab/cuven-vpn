@@ -278,11 +278,16 @@ type Config struct {
 	// Cuven: CarefulResume, if set on a client, is asked once when the
 	// connection starts for the congestion window (bytes) and smoothed RTT a
 	// previous connection on the same path measured, typically the one this
-	// connection replaces (patch 12, draft-ietf-tsvwg-careful-resume). When
-	// the first RTT sample is within a factor of two of rtt, the window jumps
-	// to half of cwnd; a loss of a packet sent after the jump, before one of
-	// them is acknowledged, retreats to what was delivered since the jump.
-	// NewReno only; BBR ignores it. Ignored by servers.
+	// connection replaces (patch 12, draft-ietf-tsvwg-careful-resume).
+	// Congestion before the handshake is confirmed (a loss, an ECN CE mark or
+	// a PTO) cancels it. Once confirmed, if the smoothed RTT at the first ACK
+	// is within a factor of two of rtt, the window jumps to half of cwnd. Any
+	// loss or ECN CE (of packets already in flight at the jump too) before
+	// an ACK beyond the unvalidated flight (a jumped window's worth of data
+	// after the jump) retreats to max(min(PipeSize, jump)/2, the minimum
+	// window), PipeSize being the flight at the jump plus what was
+	// acknowledged of packets sent after it. NewReno only; BBR ignores it.
+	// Ignored by servers.
 	CarefulResume func() (cwnd uint64, rtt time.Duration, ok bool)
 	// Cuven: ServerTLSDriver, if set on a server, creates each connection's
 	// TLS stack instead of crypto/tls (patch 16): the relay's cuventls. The

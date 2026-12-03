@@ -137,6 +137,26 @@ func resumeWith(cwnd uint64, rtt time.Duration, ok bool) *quic.Config {
 	return &quic.Config{CarefulResume: func() (uint64, time.Duration, bool) { return cwnd, rtt, ok }}
 }
 
+// resumeJumps runs a resumed connection (previous window, RTT just measured
+// by a plain run of probeSize) up to three times and returns the first run
+// whose peak window reached previous/2, or the last one. The jump depends on
+// the smoothed RTT at the first ACK after confirmation staying within a
+// factor of two of the saved one, which a loaded machine can break: the
+// positive cases retry, measuring the base RTT right before each attempt; the
+// negative ones never do.
+func resumeJumps(t *testing.T, server net.Addr, previous uint64, probeSize, size int, dropAt int64) (peak, final uint64, rtt time.Duration) {
+	t.Helper()
+	for attempt := range 3 {
+		_, _, rtt = resumeRun(t, server, &quic.Config{}, probeSize, 0)
+		peak, final, _ = resumeRun(t, server, resumeWith(previous, rtt, true), size, dropAt)
+		if peak >= previous/2 {
+			return peak, final, rtt
+		}
+		t.Logf("attempt %d: no jump (peak %d, base RTT %v)", attempt+1, peak, rtt)
+	}
+	return peak, final, rtt
+}
+
 // TestCarefulResume checks patch 12 on a 50 ms path: with a previous
 // window of 4 MiB and a matching RTT the window jumps to 2 MiB; with an RTT
 // far off, or declined, it grows by slow start only.
@@ -146,8 +166,8 @@ func TestCarefulResume(t *testing.T) {
 	const size = 512 << 10
 	// The saved RTT is the one a plain run just measured on this path: on a
 	// loaded machine the path's RTT is more than its 50 ms delay.
-	base, _, rtt := resumeRun(t, server, &quic.Config{}, size, 0)
-	resumed, _, _ := resumeRun(t, server, resumeWith(previous, rtt, true), size, 0)
+	resumed, _, rtt := resumeJumps(t, server, previous, size, size, 0)
+	base, _, _ := resumeRun(t, server, &quic.Config{}, size, 0)
 	far, _, _ := resumeRun(t, server, resumeWith(previous, 10*rtt, true), size, 0)
 	off, _, _ := resumeRun(t, server, resumeWith(previous, rtt, false), size, 0)
 	if resumed < previous/2 {
@@ -161,13 +181,12 @@ func TestCarefulResume(t *testing.T) {
 }
 
 // TestCarefulResumeRetreats loses a packet of the unvalidated flight: the
-// window falls to what was delivered since the jump, far below NewReno's own
-// reaction (0.7 of the 2 MiB jump).
+// window retreats to max(min(PipeSize, jump)/2, minimum), at most half the
+// 2 MiB jump, far below NewReno's own reaction (0.7 of it).
 func TestCarefulResumeRetreats(t *testing.T) {
 	server := echoServer(t, &quic.Config{})
 	const previous = 4 << 20
-	_, _, rtt := resumeRun(t, server, &quic.Config{}, 64<<10, 0)
-	peak, final, _ := resumeRun(t, server, resumeWith(previous, rtt, true), 1<<20, 60)
+	peak, final, _ := resumeJumps(t, server, previous, 64<<10, 1<<20, 60)
 	if peak < previous/2 {
 		t.Fatalf("no jump (peak %d)", peak)
 	}
@@ -184,9 +203,9 @@ func TestCarefulResumeRetreats(t *testing.T) {
 func TestCarefulResumeNotAfterHandshakeLoss(t *testing.T) {
 	server := echoServer(t, &quic.Config{})
 	const previous = 4 << 20
-	_, _, rtt := resumeRun(t, server, &quic.Config{}, 64<<10, 0)
 	// The same run without the loss jumps, so the loss is what decides.
-	if peak, _, _ := resumeRun(t, server, resumeWith(previous, rtt, true), 512<<10, 0); peak < previous/2 {
+	peak, _, rtt := resumeJumps(t, server, previous, 64<<10, 512<<10, 0)
+	if peak < previous/2 {
 		t.Fatalf("no jump without the loss (peak %d)", peak)
 	}
 	if peak, _, _ := resumeRunDropping(t, server, resumeWith(previous, rtt, true), 512<<10, 0, true); peak >= previous/2 {

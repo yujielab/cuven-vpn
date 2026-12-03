@@ -29,11 +29,11 @@ A second switch on the 实验性功能 page, **off by default**, independent of 
   them from `core/mobile/experimental.go` and call the setter at tunnel start from the saved switch (extension
   process); carriers dialled afterwards follow it.
 - Effect: the HTTPS/3 carrier pads each packet it sends to one of a fixed set of sizes, so several small packets
-  combined no longer show their exact total size. Upload only; the relay side is not built. About 2–3 % more upload
-  data on typical traffic; TCP is unchanged.
+  combined no longer show their exact total size. Upload only; the relay side is not built. About 2–4 % more upload
+  data: about 2 % on typical traffic, more for small packets (TCP ACKs upstream of a download); TCP is unchanged.
 - Copy (Chinese):
   - Title: 「数据包大小整形（实验性）」
-  - Footer: 「把 HTTPS/3 通道发出的每个数据包补齐到固定的几种大小，使合并发送的数据看不出确切长度。只作用于上传方向，会多用约 2–3% 的上传流量；未在真实审查或限速网络上验证。」
+  - Footer: 「把 HTTPS/3 通道发出的每个数据包补齐到固定的几种大小，使合并发送的数据看不出确切长度。只作用于上传方向，会多用约 2–4% 的上传流量（小数据包较多时偏高）；未在真实审查或限速网络上验证。」
 - 对比测试 (WP-APP): arm A = off, arm B = on.
 
 ## 2. 模型 › 指纹 card (W4, after the `fingerprint` module registers)

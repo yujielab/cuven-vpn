@@ -15,10 +15,13 @@ import (
 // Experimental (client flag 「wire-shaping」, off by default). Downstream shaping needs the relay to pad its packets
 // (NEG bit wsh), which a WirePolicy on the relay's quic.Config does once a relay offers it.
 
-// WireOverhead is what a 1-RTT packet carrying one envelope in a DATAGRAM frame adds to the envelope: a short header
-// with an 8-byte connection ID and up to a 4-byte packet number, the frame's type and length, the quarter stream ID
-// and the AEAD tag.
-const WireOverhead = 1 + 8 + 4 + 1 + 2 + 1 + 16
+// WireOverhead is what a 1-RTT packet carrying one envelope in a DATAGRAM frame adds to the envelope, as the HTTP/3
+// carrier frames it: a short header with quic-go's 4-byte connection ID and a packet number of up to 4 bytes (quic-go
+// usually sends 2), the frame's type and 2-byte length, the quarter stream ID, the CONNECT-UDP context ID and the
+// AEAD tag: 30 bytes at most, so a packet with one bucketed envelope never overshoots its target. Measured, quic-go
+// sends such a packet with a 2-byte packet number and no length on its last frame, 26 bytes: it gets 4 bytes of
+// padding.
+const WireOverhead = 1 + 4 + 4 + 1 + 2 + 1 + 1 + 16
 
 // wireTargets are the packet sizes a WirePolicy pads to: each envelope bucket plus WireOverhead, so a packet with one
 // bucketed envelope lands exactly on a target, and packets that coalesce envelopes or carry stream data round up to

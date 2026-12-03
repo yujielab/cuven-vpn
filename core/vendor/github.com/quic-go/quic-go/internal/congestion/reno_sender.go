@@ -173,9 +173,10 @@ func (c *renoSender) carefulResumeSent(pn protocol.PacketNumber, bytes protocol.
 	}
 }
 
-// carefulResumeLost reports whether a loss was a safe retreat, which replaces
-// the normal reaction: the window falls to half of what was delivered since
-// the jump.
+// carefulResumeLost reports whether a loss (or ECN CE) was a safe retreat,
+// which replaces the normal reaction: the window falls to
+// max(min(PipeSize, jump)/2, the minimum window), PipeSize being the flight
+// at the jump plus what was acknowledged of packets sent after it.
 func (c *renoSender) carefulResumeLost(lost protocol.PacketNumber) bool {
 	switch c.cr.phase {
 	case crReconnaissance:
