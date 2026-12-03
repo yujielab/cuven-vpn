@@ -62,7 +62,13 @@ decide merge plan:
 - **decide:**
   - The pre-existing v1 import DoS: count caps in decodeStrict, verify before ParsePackage.
   - Minors: escaped keys, a dominance test, the second-hold pin, the slot-order log, ccauto/CarrierLimits asserts, the relay_hub comment Hook.
-- **edge:** a minor only: x/net parity for an HPACK size update after a field when the table is empty.
+- **edge:**
+  - A minor only: x/net parity for an HPACK size update after a field when the table is empty.
+  - **READY arrived at the pause: ce690ff7**, which includes:
+    - the size-update fix;
+    - the E4 relay hook through a DownlinkSwitch seam: the grant goes out only if the switch succeeded, and nothing is switched today;
+    - Hook (wg/negotiate_test.go → wire).
+  - On resume, send it for a light review. Check that the grant is withdrawn on a failed or missing switch, and that sessions asking for nothing are untouched.
 - **wire:**
   - Minors: a TCP-carrier tcc/bb3 test, the installer help wording, dropping the duplicate NegShp offer.
   - Flip PQ_PSK_GATE after a green vps-e2e on a run with the deterministic pq-chaos.
