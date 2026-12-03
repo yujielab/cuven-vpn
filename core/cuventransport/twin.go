@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/yujielab/cuven-vpn/core/mirage"
-	"log"
 	"net"
 	"sync"
 	"time"
@@ -57,6 +56,9 @@ type TwinOptions struct {
 	AllowPrivateOrigin bool
 	// ProxyProtocol starts every spliced connection to the origin with a PROXY protocol v2 header.
 	ProxyProtocol bool
+	// Warn receives the operator warnings of the periodic certificate comparison (cuven-wg-relay logs them; the
+	// package itself never logs, internal/nolog).
+	Warn func(format string, args ...any)
 
 	mu       sync.Mutex
 	resolved string // Origin's address, resolved once by Check
@@ -73,6 +75,8 @@ var (
 	// beyond them a connection is closed, never another evicted.
 	twinMaxSplices   = 1024
 	twinMaxSplicesIP = 32
+	// twinLinger is how long a spliced connection stays half-closed after the origin ended its side.
+	twinLinger = time.Second
 	// twinCompareEvery is how often the relay's certificate is compared with the origin's.
 	twinCompareEvery = 12 * time.Hour
 )
@@ -186,10 +190,16 @@ func (t *TwinOptions) compare() {
 	}
 	if leaf.PublicKeyAlgorithm != theirs.PublicKeyAlgorithm || len(relay.Certificate) != len(origin) ||
 		length(relay.Certificate) != length(origin) {
-		log.Printf("Origin Twin: the relay's certificate (%v, %d certificates, %d bytes) differs from the origin's "+
+		t.report("Origin Twin: the relay's certificate (%v, %d certificates, %d bytes) differs from the origin's "+
 			"(%v, %d, %d): a prober can tell them apart; give the relay the origin's key type and CA",
 			leaf.PublicKeyAlgorithm, len(relay.Certificate), length(relay.Certificate),
 			theirs.PublicKeyAlgorithm, len(origin), length(origin))
+	}
+}
+
+func (t *TwinOptions) report(format string, args ...any) {
+	if t.Warn != nil {
+		t.Warn(format, args...)
 	}
 }
 
@@ -360,7 +370,14 @@ func spliceToOrigin(ctx context.Context, conn net.Conn, origin string, proxyProt
 	}()
 	select {
 	case <-fromOrigin:
-		// The origin is done: so is the connection, as on the origin itself.
+		// The origin is done: so is the connection, as on the origin itself. Its FIN goes first, and what the
+		// client still sends meets the closed origin; a client that stays silent is closed after twinLinger.
+		closeWrite(conn)
+		upstream.Close()
+		select {
+		case <-fromClient:
+		case <-time.After(twinLinger):
+		}
 		closeBoth()
 		<-fromClient
 	case <-fromClient:

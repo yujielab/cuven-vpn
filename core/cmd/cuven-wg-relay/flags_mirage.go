@@ -69,7 +69,7 @@ func (m *mirageOptions) twin(acmeDomain string, tcpTLS *tls.Config) (*cuventrans
 	}
 	log.Printf("Origin Twin (experimental) listening on TCP %s", listener.Addr())
 	return &cuventransport.TwinOptions{Listener: listener, Origin: m.twinOrigin, Domain: acmeDomain, TLS: tcpTLS,
-		AllowPrivateOrigin: m.twinPrivate, ProxyProtocol: m.twinProxy}, nil
+		AllowPrivateOrigin: m.twinPrivate, ProxyProtocol: m.twinProxy, Warn: log.Printf}, nil
 }
 
 // check validates the mode against the other options: Mirage works on the TCP port only.
