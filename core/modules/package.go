@@ -168,9 +168,9 @@ func (p *Package) check() error {
 			return ErrFormat.with("模块包文件不符")
 		}
 		switch {
-		case def.hasFile(f.Name):
+		case slices.Contains(def.required(m.Bounds), f.Name):
 			required++
-		case m.Bounds >= 2 && slices.Contains(def.optional, f.Name):
+		case def.known(f.Name, m.Bounds):
 		default:
 			return ErrFormat.with("模块包文件不符")
 		}
@@ -179,7 +179,7 @@ func (p *Package) check() error {
 		}
 		inflated += len(f.Data)
 	}
-	if required != len(def.files) {
+	if required != len(def.required(m.Bounds)) {
 		return ErrFormat.with("模块包文件不符")
 	}
 	if limit := def.capBytes(); limit > 0 && inflated > limit {
@@ -281,8 +281,23 @@ func (p *Package) payload() map[string][]byte {
 	return files
 }
 
-// NewPackage builds a package from a manifest, payload files and cases, and checks it.
+// NewPackage builds a package from a manifest, payload files and cases, and checks it. For BoundsVersion 2 without
+// proofs in the manifest, it computes the module's cheap proofs (those the device re-runs) for the files given;
+// heavy proofs must come in the manifest.
 func NewPackage(m Manifest, files map[string][]byte, cases []Case) (*Package, error) {
+	if def, ok := definitions[m.ID]; ok && m.Bounds >= 2 && m.Proofs == nil {
+		for _, rule := range def.proofs {
+			data, carried := files[rule.file]
+			if !carried || rule.check == nil {
+				continue
+			}
+			result, err := rule.check(data)
+			if err != nil {
+				return nil, ErrBounds.withf("证明「%s」未通过：%v", rule.claim, err)
+			}
+			m.Proofs = append(m.Proofs, Proof{File: rule.file, Claim: rule.claim, Result: result, Digest: ProofDigest(rule.claim, result, data)})
+		}
+	}
 	p := &Package{Format: PackageFormat, V: PackageVersion, Manifest: m, Cases: cases}
 	if p.Cases == nil {
 		p.Cases = []Case{}

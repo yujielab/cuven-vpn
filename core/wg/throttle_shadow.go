@@ -35,9 +35,14 @@ type ThrottleShadow struct {
 type throttleShadow struct {
 	mu    sync.Mutex
 	tally ThrottleShadow
-	// candidate is the candidate's verdicts of the latest windows, newest first; count are valid.
+	// candidate is the candidate's verdicts of the latest windows, newest first; count are valid. kept are the
+	// latest windows, oldest first, for a classifier's sketch.
 	candidate [assessWindows]pathclass.Verdict
 	count     int
+	kept      []pathclass.Window
+	// classifier, when set (a throttle module's U3 classifier), is the candidate, guarded by R1 inside the loss
+	// band; otherwise the candidate is TR1.
+	classifier *pathclass.Classifier
 	// windows counts closed windows; ruleAt and candidateAt are the window at which each first held a suspicion in
 	// this episode (0: none); counted marks the candidate-only episode as counted.
 	windows, ruleAt, candidateAt int
@@ -51,13 +56,22 @@ func (sh *throttleShadow) observe(before, after carrierStats, elapsed time.Durat
 		Elapsed: elapsed,
 		Sent:    delta(after.packetsSent, before.packetsSent), Lost: delta(after.packetsLost, before.packetsLost),
 		Received: delta(after.packetsReceived, before.packetsReceived), Missing: delta(after.packetsMissing, before.packetsMissing),
-		SRTT: after.srtt, MinRTT: after.minRTT,
+		Bytes: delta(after.bytesSent, before.bytesSent) + delta(after.bytesReceived, before.bytesReceived),
+		SRTT:  after.srtt, MinRTT: after.minRTT,
 	}
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.windows++
 	copy(sh.candidate[1:], sh.candidate[:assessWindows-1])
-	sh.candidate[0] = shadowCandidate.Assess(w)
+	sh.kept = append(sh.kept, w)
+	if len(sh.kept) > assessWindows {
+		sh.kept = sh.kept[1:]
+	}
+	if sh.classifier != nil {
+		sh.candidate[0] = pathclass.Guarded{Rule: pathclass.R1, Model: sh.classifier, BandLow: 0.01}.Assess(sh.kept)
+	} else {
+		sh.candidate[0] = shadowCandidate.Assess(w)
+	}
 	sh.count = min(sh.count+1, assessWindows)
 	candidateNow := suspicion(sh.candidate[:sh.count])
 	if !ruleNow && !candidateNow {
@@ -105,6 +119,7 @@ func (sh *throttleShadow) outcome(tcpBetter bool) {
 	}
 	sh.endEpisode()
 	sh.count = 0
+	sh.kept = sh.kept[:0]
 }
 
 // endEpisode clears the episode's marks; mu is held.
@@ -118,6 +133,7 @@ func (sh *throttleShadow) forget() {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	sh.count = 0
+	sh.kept = sh.kept[:0]
 	sh.endEpisode()
 }
 

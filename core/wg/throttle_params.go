@@ -2,6 +2,8 @@ package wg
 
 import (
 	"errors"
+
+	"github.com/yujielab/cuven-vpn/core/pathclass"
 	"math"
 	"sync/atomic"
 	"time"
@@ -44,6 +46,11 @@ type ThrottleParams struct {
 	// keeps today's order (DefaultRemedyOrder) until then. It is never
 	// mutated once built.
 	Plan *RemedyPlan
+	// Classifier (DESIGN12 U3, throttle module BoundsVersion 2, EXP) is the
+	// monotone suspect score over the window sketch. It never acts here: the
+	// throttle shadow runs it as its candidate (inside the loss band, beside
+	// the rule) and counts how it compares with the A/B outcomes.
+	Classifier *pathclass.Classifier
 }
 
 // Remedy is one action of the throttle controller's fixed action set.

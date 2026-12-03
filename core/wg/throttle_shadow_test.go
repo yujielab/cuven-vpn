@@ -1,8 +1,11 @@
 package wg
 
 import (
+	"os"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/pathclass"
 )
 
 // shadowWindow is a 10 s window with the given downstream loss in per mille.
@@ -71,5 +74,49 @@ func TestThrottleShadowInTheController(t *testing.T) {
 	got := m.shadow.snapshot()
 	if got.Agree != 1 || got.Differ != 0 || got.RuleSuspicions < 1 {
 		t.Fatalf("shadow %+v", got)
+	}
+}
+
+// A throttle module's classifier becomes the shadow's candidate: inside the loss band beside R1, it suspects windows
+// that neither R1 nor TR1 (the candidate without a module) suspects, so only it leads the rule.
+func TestThrottleShadowClassifier(t *testing.T) {
+	data, err := os.ReadFile("../pathclass/testdata/u3-candidate.cvnn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := pathclass.LoadClassifier(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1.03 % downstream loss at a flat 4.8 Mbit/s: below TR1's 1.1 %, inside the classifier's band.
+	band := carrierStats{packetsSent: 3000, packetsReceived: 5000, packetsMissing: 52, bytesReceived: 6_000_000,
+		srtt: 40 * time.Millisecond, minRTT: 40 * time.Millisecond}
+	if pathclass.TR1.Assess(pathclass.Window{Elapsed: 10 * time.Second, Sent: 3000, Received: 5000, Missing: 52}).Suspect {
+		t.Fatal("the band window is suspect to TR1: it cannot tell the candidates apart")
+	}
+	run := func(m *carrierManager) ThrottleShadow {
+		for range 3 {
+			m.shadow.observe(carrierStats{}, band, 10*time.Second, false)
+		}
+		heavy := band
+		heavy.packetsMissing = 300
+		m.shadow.observe(carrierStats{}, heavy, 10*time.Second, true)
+		m.shadow.outcome(true)
+		return m.shadow.snapshot()
+	}
+	without := failoverManager(t, newFailoverDialers(t), throttleHealth())
+	if got := run(without); got.CandidateEarlier != 0 || got.CandidateMissed != 1 {
+		t.Fatalf("TR1 as the candidate led the rule: %+v", got)
+	}
+	p := DefaultThrottleParams()
+	p.Classifier = c
+	UseThrottle(&p)
+	t.Cleanup(func() { UseThrottle(nil) })
+	m := failoverManager(t, newFailoverDialers(t), throttleHealth())
+	if m.shadow.classifier != c {
+		t.Fatal("the module's classifier is not the shadow's candidate")
+	}
+	if got := run(m); got.CandidateEarlier != 1 {
+		t.Fatalf("the classifier did not lead the rule: %+v", got)
 	}
 }

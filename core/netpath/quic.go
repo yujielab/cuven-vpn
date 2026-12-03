@@ -45,9 +45,16 @@ type QUICConn struct {
 	hopped atomic.Bool
 }
 
+// simDial, set only in builds with the tag sim (quic_sim.go), dials over the Cuven Sim's in-memory path instead of
+// a socket. It is nil in every other build.
+var simDial func(ctx context.Context, remote netip.AddrPort, tlsConf *tls.Config, conf *quic.Config) (*QUICConn, error)
+
 // DialQUIC opens a socket for hint and runs the QUIC handshake to remote.
 func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config) (*QUICConn, error) {
 	remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
+	if simDial != nil {
+		return simDial(ctx, remote, tlsConf, conf)
+	}
 	socket, err := listenPath(remote, hint)
 	if err != nil {
 		return nil, err
