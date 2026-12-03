@@ -250,7 +250,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         Self.importModules(credential: credential)
         // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
         // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
-        let experiments = ExperimentalStart.coreArguments(profile: profile, option: experimentsOption)
+        let experiments = ExperimentalStart.coreArguments(
+            profile: profile, option: experimentsOption,
+            fallback: values[TunnelConfiguration.automaticFallbackKey] as? Bool == true)
         let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
@@ -449,8 +451,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         session.engine = engine
         if StartPipeline.preinstalls(enabled: session.earlySettingsEnabled, routesInstalled: session.routesInstalled,
-                                     hasAlternate: session.alternate != nil, adaptive: session.adaptive,
-                                     state: session.earlySettings) {
+                                     hasAlternate: session.alternate != nil, state: session.earlySettings) {
             preinstallSettings(session)
         }
         if session.hasStartupFallback || (!session.routesInstalled && session.nextEndpoint < session.endpoints.count) {
@@ -536,10 +537,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.selector.record(success: true, for: connection.profile.transport)
                 }
                 switch StartPipeline.next(early: session.earlySettings,
-                                          settingsCurrent: session.appliedSettings.isCurrent(for: connection.profile.transport)) {
+                                          settingsCurrent: session.appliedSettings.isCurrent(for: connection.profile.transport),
+                                          routesInstalled: session.routesInstalled) {
                 case .wait:
-                    // The settings installed while it dialed finish it (preinstallSettings).
+                    // The settings installed while it dialed finish it (preinstallSettings); if they
+                    // do not answer in time, it installs its own as today.
                     session.awaitingSettings = engine
+                    self.state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session, weak engine] in
+                        guard let self, let session, let engine, self.session === session, session.engine === engine,
+                              session.awaitingSettings === engine else { return }
+                        session.awaitingSettings = nil
+                        session.earlySettings = .failed
+                        self.applyNetworkSettings(session, engine: engine)
+                    }
                 case .activate:
                     self.settingsReady(session, engine: engine)
                 case .install:
@@ -602,9 +612,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let apply = session.appliedSettings.begin()
         setTunnelNetworkSettings(settings) { error in
             self.state.async {
-                guard self.session === session else { return }
+                guard self.session === session, session.earlySettings == .pending else { return }
                 let waiting = session.awaitingSettings
                 session.awaitingSettings = nil
+                if session.failClosedAwaitingSettings {
+                    // 始终开启's fail-closed start waited for this answer instead of installing beside it.
+                    session.failClosedAwaitingSettings = false
+                    session.earlySettings = error == nil ? .done : .failed
+                    guard error == nil else {
+                        self.failStart(session, failure: .settings)
+                        return
+                    }
+                    session.appliedSettings.succeeded(apply, transport: transport)
+                    session.installedDNS = dns.path
+                    self.finishFailClosed(session)
+                    return
+                }
                 guard error == nil else {
                     session.earlySettings = .failed
                     // The connection that came up meanwhile installs its own, as today.
@@ -1109,6 +1132,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.forgetEndpoints()
         }
         let transport = session.current.profile.transport
+        // 提前安装隧道设置: never a second install beside a pending early one (REL-5).
+        session.awaitingSettings = nil
+        switch StartPipeline.failClosed(early: session.earlySettings,
+                                        settingsCurrent: session.appliedSettings.isCurrent(for: transport)) {
+        case .useEarly:
+            finishFailClosed(session)
+            return
+        case .awaitEarly:
+            session.failClosedAwaitingSettings = true
+            // An answer that never comes must not stall the start: install as today after the wait.
+            state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session] in
+                guard let self, let session, self.session === session, session.failClosedAwaitingSettings else { return }
+                session.failClosedAwaitingSettings = false
+                session.earlySettings = .failed
+                self.startFailClosed(session)
+            }
+            return
+        case .install:
+            break
+        }
         let dns = session.dnsChoice
         let settings = Self.networkSettings(for: session.current.plan, dns: dns)
         let apply = session.appliedSettings.begin()
@@ -1122,17 +1165,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 session.appliedSettings.succeeded(apply, transport: transport)
                 session.installedDNS = dns.path
-                session.routesInstalled = true
-                session.statistics.connectionLost(wasReady: false)
-                self.startPathMonitor(session)
-                session.finishStart(nil)
-                self.notices.send(.failClosedStart)
-                self.markBlocking(session)
-                self.schedulePacketRead()
-                self.startBypassReader(session)
-                self.scheduleReconnect(session)
+                self.finishFailClosed(session)
             }
         }
+    }
+
+    /// The fail-closed start's settings are installed: routes count, the start finishes, traffic
+    /// stays blocked and the connection is retried.
+    private func finishFailClosed(_ session: Session) {
+        session.routesInstalled = true
+        session.statistics.connectionLost(wasReady: false)
+        startPathMonitor(session)
+        session.finishStart(nil)
+        notices.send(.failClosedStart)
+        markBlocking(session)
+        schedulePacketRead()
+        startBypassReader(session)
+        scheduleReconnect(session)
     }
 }
 
@@ -1237,6 +1286,8 @@ private final class Session {
     var earlySettings = StartPipeline.EarlySettings.off
     /// A connection that came up while the early install was pending; it finishes on the answer.
     var awaitingSettings: MobileEngine?
+    /// 始终开启's fail-closed start waits for the pending early install's answer.
+    var failClosedAwaitingSettings = false
     var current: ConnectionProfile {
         didSet { publishStats() }
     }

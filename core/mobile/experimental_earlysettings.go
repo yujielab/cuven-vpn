@@ -17,11 +17,14 @@ func init() {
 		Title:  "提前安装隧道设置",
 		Detail: "拨号的同时安装路由和 DNS，连接可能更快建立",
 		Info: "连接时，在连上服务器之前就安装隧道的路由和 DNS，省去连上后再安装的等待。从安装起，流量就留在隧道里等待，" +
-			"不会从隧道外发出；首次连接失败时和现在一样结束。只用于单一服务器的配置（没有自动切换、不是智能模式的配对）。" +
+			"不会从隧道外发出，所以连接建立前（以及连接失败前）网络暂时不可用。首次连接失败时和现在一样处理" +
+			"（始终开启时保持阻断并重试）。只用于单一服务器的配置（没有自动切换、不是智能模式的配对）。" +
 			"只在实验室测过，尚未经过实地测试。下次连接时生效。",
 		Memory:     "不保留任何数据。",
 		Section:    experimentSectionConnection,
 		Requires:   []string{},
+		Excludes:   []string{experimentFallback},
+		Locked:     "开启自动切换时不可用：备用服务器可能使用不同的路由和 DNS。",
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
 		order:      80,

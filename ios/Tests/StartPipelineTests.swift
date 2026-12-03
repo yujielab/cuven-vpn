@@ -5,29 +5,60 @@ import XCTest
 /// carrier dials, and what a connection that comes up does about them.
 final class StartPipelineTests: XCTestCase {
     func testPreinstallsOnlyOnAFixedProfilesFirstAttempt() {
-        func pre(enabled: Bool = true, routes: Bool = false, alternate: Bool = false, adaptive: Bool = false,
+        func pre(enabled: Bool = true, routes: Bool = false, alternate: Bool = false,
                  state: StartPipeline.EarlySettings = .off) -> Bool {
-            StartPipeline.preinstalls(enabled: enabled, routesInstalled: routes, hasAlternate: alternate,
-                                      adaptive: adaptive, state: state)
+            StartPipeline.preinstalls(enabled: enabled, routesInstalled: routes, hasAlternate: alternate, state: state)
         }
         XCTAssertTrue(pre())
         XCTAssertFalse(pre(enabled: false), "off by default")
         XCTAssertFalse(pre(routes: true), "a reconnect keeps the routes it has")
         XCTAssertFalse(pre(alternate: true), "fallback: the other profile may bring other settings")
-        XCTAssertFalse(pre(adaptive: true), "smart pair: the transport may change")
         for state in [StartPipeline.EarlySettings.pending, .done, .failed] {
             XCTAssertFalse(pre(state: state), "once per session (the next address reuses it)")
         }
     }
 
     func testAConnectionWaitsForAPendingInstall() {
-        XCTAssertEqual(StartPipeline.next(early: .pending, settingsCurrent: false), .wait)
-        XCTAssertEqual(StartPipeline.next(early: .pending, settingsCurrent: true), .wait)
-        XCTAssertEqual(StartPipeline.next(early: .done, settingsCurrent: true), .activate)
-        XCTAssertEqual(StartPipeline.next(early: .done, settingsCurrent: false), .install,
-                       "superseded by a later apply: install its own")
-        XCTAssertEqual(StartPipeline.next(early: .failed, settingsCurrent: false), .install, "as today")
-        XCTAssertEqual(StartPipeline.next(early: .off, settingsCurrent: false), .install, "as today")
-        XCTAssertEqual(StartPipeline.next(early: .off, settingsCurrent: true), .activate, "a reconnect, as today")
+        func next(_ early: StartPipeline.EarlySettings, current: Bool, routes: Bool = false) -> StartPipeline.Next {
+            StartPipeline.next(early: early, settingsCurrent: current, routesInstalled: routes)
+        }
+        XCTAssertEqual(next(.pending, current: false), .wait)
+        XCTAssertEqual(next(.pending, current: true), .wait)
+        XCTAssertEqual(next(.pending, current: true, routes: true), .activate,
+                       "once routes count (fail-closed start), a reconnect never waits for it")
+        XCTAssertEqual(next(.pending, current: false, routes: true), .install)
+        XCTAssertEqual(next(.done, current: true), .activate)
+        XCTAssertEqual(next(.done, current: false), .install, "superseded by a later apply: install its own")
+        XCTAssertEqual(next(.failed, current: false), .install, "as today")
+        XCTAssertEqual(next(.off, current: false), .install, "as today")
+        XCTAssertEqual(next(.off, current: true, routes: true), .activate, "a reconnect, as today")
+        XCTAssertEqual(StartPipeline.settingsWait, 8)
+    }
+
+    /// 始终开启's fail-closed start never puts a second install beside a pending early one.
+    func testFailClosedStartUsesOrAwaitsTheEarlyInstall() {
+        XCTAssertEqual(StartPipeline.failClosed(early: .pending, settingsCurrent: false), .awaitEarly)
+        XCTAssertEqual(StartPipeline.failClosed(early: .done, settingsCurrent: true), .useEarly)
+        XCTAssertEqual(StartPipeline.failClosed(early: .done, settingsCurrent: false), .install)
+        XCTAssertEqual(StartPipeline.failClosed(early: .failed, settingsCurrent: false), .install)
+        XCTAssertEqual(StartPipeline.failClosed(early: .off, settingsCurrent: false), .install, "as today")
+    }
+
+    /// The 实验性功能 row is locked (and the core refuses it) with a second profile configured, where
+    /// the extension would do nothing.
+    func testRowIsLockedWithFallback() throws {
+        let row = ExperimentalCatalog.decode("""
+        [{"id":"early-settings","title":"提前安装隧道设置","detail":"一行","info":"说明。","memory":"内存。",\
+        "section":"连接","requires":[],"relayBit":-1,"failsClosed":false,"comparable":true,"profile":false,\
+        "excludes":["fallback"],"locked":"开启自动切换时不可用：备用服务器可能使用不同的路由和 DNS。"}]
+        """)[0]
+        typealias C = ExperimentalCatalog.Configuration
+        XCTAssertNil(ExperimentalCatalog.unavailableReason(row, in: C(transport: .hy2, smartMode: false)))
+        XCTAssertEqual(ExperimentalCatalog.unavailableReason(row, in: C(transport: .hy2, smartMode: false, fallback: true)),
+                       "开启自动切换时不可用：备用服务器可能使用不同的路由和 DNS。")
+        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["early-settings"])
+        XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil, fallback: true).conditions, "hy2,fallback")
+        XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil).conditions, "hy2",
+                       "no new condition without fallback")
     }
 }

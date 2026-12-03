@@ -444,3 +444,17 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 		}
 	}
 }
+
+// 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
+func TestEarlySettingsExcludesFallback(t *testing.T) {
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	if got := ExperimentalSet(experimentEarlySettings, "", "hy2"); got != experimentEarlySettings {
+		t.Fatalf("on = %q", got)
+	}
+	if got := ExperimentalSet(experimentEarlySettings, "", "hy2,fallback"); got != "" {
+		t.Fatalf("with fallback on = %q", got)
+	}
+	if got := ExperimentalSet("", experimentEarlySettings, "cuven,https3,fallback"); got != "" {
+		t.Fatalf("arm with fallback on = %q", got)
+	}
+}

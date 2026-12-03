@@ -21,10 +21,14 @@ enum StartPipeline {
     /// with no fallback or smart pair whose other profile could bring other addresses or DNS. The
     /// caller has resolved the server name (the extension's own lookup must not meet the tunnel's
     /// DNS).
-    static func preinstalls(enabled: Bool, routesInstalled: Bool, hasAlternate: Bool, adaptive: Bool,
-                            state: EarlySettings) -> Bool {
-        enabled && !routesInstalled && !hasAlternate && !adaptive && state == .off
+    static func preinstalls(enabled: Bool, routesInstalled: Bool, hasAlternate: Bool, state: EarlySettings) -> Bool {
+        // A smart pair always has an alternate.
+        enabled && !routesInstalled && !hasAlternate && state == .off
     }
+
+    /// How long a connection that came up waits for a pending early install before it installs
+    /// its own (as today): the same bound as an attempt.
+    static let settingsWait: TimeInterval = 8
 
     /// What a connection that just came up does about settings.
     enum Next: Equatable, Sendable {
@@ -36,8 +40,27 @@ enum StartPipeline {
         case install
     }
 
-    static func next(early: EarlySettings, settingsCurrent: Bool) -> Next {
-        if early == .pending { return .wait }
+    static func next(early: EarlySettings, settingsCurrent: Bool, routesInstalled: Bool) -> Next {
+        // Only the first connection waits: once routes count, the early install is history.
+        if early == .pending && !routesInstalled { return .wait }
         return settingsCurrent ? .activate : .install
+    }
+
+    /// What 始终开启's fail-closed start does about settings while an early install exists.
+    enum FailClosed: Equatable, Sendable {
+        /// Install them as today.
+        case install
+        /// The early install is in place: go on with it.
+        case useEarly
+        /// The early install is in flight: finish on its answer, never a second install beside it.
+        case awaitEarly
+    }
+
+    static func failClosed(early: EarlySettings, settingsCurrent: Bool) -> FailClosed {
+        switch early {
+        case .pending: .awaitEarly
+        case .done where settingsCurrent: .useEarly
+        default: .install
+        }
     }
 }

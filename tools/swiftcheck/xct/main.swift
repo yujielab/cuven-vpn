@@ -499,6 +499,8 @@ XCTMain([
     testCase([
         ("testPreinstallsOnlyOnAFixedProfilesFirstAttempt", StartPipelineTests.testPreinstallsOnlyOnAFixedProfilesFirstAttempt),
         ("testAConnectionWaitsForAPendingInstall", StartPipelineTests.testAConnectionWaitsForAPendingInstall),
+        ("testFailClosedStartUsesOrAwaitsTheEarlyInstall", StartPipelineTests.testFailClosedStartUsesOrAwaitsTheEarlyInstall),
+        ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
