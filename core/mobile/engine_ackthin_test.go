@@ -55,7 +55,7 @@ func TestACKThinningSwitch(t *testing.T) {
 	for carrier, want := range map[string]bool{carrierUDP: true, carrierHTTPS3: true, carrierHY2: false} {
 		engine, tun := NewEngine(), &loggingTunnel{queueTunnel: newQueueTunnel(), log: &slotLog{}}
 		open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
-		if err := engine.startCarrier(carrier, 1280, packetPolicy{}, open); err != nil {
+		if err := engine.startCarrier(carrier, 1280, packetPolicy{}, nil, open); err != nil {
 			t.Fatal(err)
 		}
 		if got := engine.current().ackthin != nil; got != want {

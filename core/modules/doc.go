@@ -6,7 +6,7 @@
 // # Modules
 //
 //	id               title              kind     payload files                                  used in
-//	shaper           神经网络流量整形模型 model    model.json (core/shaping)                      extension
+//	shaper           报文大小整形表      model    channel.cvch, v1 model.json (core/shaping)     extension
 //	domain-risk      域名风险模型        model    model.bin + confusables, dynamic, system,       app
 //	                                             trackers, wellknown .txt (core/exempt/clean)
 //	exemption-guard  例外网络防护名单    ruleset  ipecho, pathtenants, resolvers, special, stun,  app and extension

@@ -529,3 +529,22 @@ func TestThrottleClassifier(t *testing.T) {
 		t.Fatal("a model for another site was packed")
 	}
 }
+
+// An unreadable last index is not a withdrawal: the notice says so and the reason is the storage refusal.
+func TestListUnreadableIndexIsNotWithdrawal(t *testing.T) {
+	// The signature, or the index itself: neither is a withdrawal, and the notice promises no time of recovery
+	// (a missing index is not rewritten by a check of the same sequence number).
+	for name, file := range map[string]func(uint64) string{"signature": sigFileName, "index": indexFileName} {
+		t.Run(name, func(t *testing.T) {
+			_, app := fourModules(t, false)
+			if err := os.Remove(app.path(file(app.st.Seq))); err != nil {
+				t.Fatal(err)
+			}
+			entry := app.List()[3]
+			if entry.Status != StatusActive || entry.Reason == ErrNotInIndex.Code || entry.Reason == "" ||
+				entry.Notice != "无法读取已接受的更新索引，更新索引恢复前无法确认这个版本" {
+				t.Fatalf("%+v", entry)
+			}
+		})
+	}
+}

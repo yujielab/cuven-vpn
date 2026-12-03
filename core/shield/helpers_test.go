@@ -132,3 +132,12 @@ func checksumOK(b []byte) bool {
 	src, dst := b[8:24], b[24:40]
 	return fold(checksum(b[ip:], pseudo(true, src, dst, proto, len(b)-ip))) == 0
 }
+
+// pairs returns remembered 放行 pairs for ids, named as the shield's catalogue in force names them.
+func pairs(s *Shield, ids ...uint16) []ServiceRef {
+	var refs []ServiceRef
+	for _, id := range ids {
+		refs = append(refs, ServiceRef{ID: id, Name: s.set.Load().serviceName(id)})
+	}
+	return refs
+}

@@ -11,9 +11,10 @@ import (
 // quic-go fork is silenced. A new exported entry fails this test until it calls quiet() and gets a line here.
 func TestQuietAtEveryEntry(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
-	savedHint, savedNetwork := lastHint.Load(), networkIdentity.Load()
+	savedHint, savedNetwork, savedCost := lastHint.Load(), networkIdentity.Load(), pathCost.Load()
 	t.Cleanup(func() {
 		lastHint.Store(savedHint)
+		pathCost.Store(savedCost)
 		networkIdentity.Store(savedNetwork)
 	})
 	const bypassConfig = `{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`
@@ -58,11 +59,13 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.StartWireGuard": func() {
 			_ = NewEngine().StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, true, "", "not a pin", 0)
 		},
-		"Engine.WriteBatch":     func() { _ = engine.WriteBatch(nil) },
-		"Engine.ReadBatch":      func() { _, _ = engine.ReadBatch() },
-		"Engine.Stop":           func() { NewEngine().Stop() },
-		"Engine.IdleSeconds":    func() { engine.IdleSeconds() },
-		"Engine.NetworkChanged": func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.WriteBatch":      func() { _ = engine.WriteBatch(nil) },
+		"Engine.ReadBatch":       func() { _, _ = engine.ReadBatch() },
+		"Engine.Stop":            func() { NewEngine().Stop() },
+		"Engine.IdleSeconds":     func() { engine.IdleSeconds() },
+		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
+		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},

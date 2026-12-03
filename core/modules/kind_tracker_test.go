@@ -170,7 +170,7 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 		s["suffixes"] = append(s["suffixes"].([]any), name)
 		s["sources"] = append(s["sources"].([]any), map[string]any{"url": "https://example.com/doc", "names": []any{name}})
 	}
-	moved := edit(func(byID map[uint16]map[string]any) {
+	drop := func(byID map[uint16]map[string]any) {
 		mixpanel := byID[54]
 		kept := []any{}
 		for _, n := range mixpanel["suffixes"].([]any) {
@@ -192,6 +192,17 @@ func TestTrackerVerifiedOnlyGrows(t *testing.T) {
 			}
 			src["names"] = names
 		}
+	}
+	// Deleting a built-in verified suffix (Churn allows 10 % of removals) is refused by the floor alone.
+	deleted := edit(drop)
+	if _, err := loadTracker(deleted); !errors.Is(err, ErrBounds) {
+		t.Fatalf("cdn.mxpnl.com deleted from 54: %v", err)
+	}
+	if c, err := trackerdata.Load(deleted, 1); err != nil || !trackerdata.Churn(trackerdata.Builtin(), c) {
+		t.Fatalf("the deleting catalogue must be well formed and within churn, so only the floor refuses it: %v", err)
+	}
+	moved := edit(func(byID map[uint16]map[string]any) {
+		drop(byID)
 		give(byID[3], "cdn.mxpnl.com")
 	})
 	if _, err := loadTracker(moved); !errors.Is(err, ErrBounds) {
@@ -248,5 +259,26 @@ func TestTrackerCaseOutputsFollowTiers(t *testing.T) {
 	// The built-in's split (docs/roadmap/handoff/shield.md §3a): a data change that moves it updates the claim too.
 	if counted != 10 || blocking != 3 {
 		t.Fatalf("%d counted, %d blocking must-block cases; the handoff says 10 and 3", counted, blocking)
+	}
+}
+
+// keepsOwners follows the built-in's own decision: a built-in that nests verified C (service 2) inside verified P
+// (service 1) re-ships as an update, a name inside C stays with 2, and a name of P's subtree given to 2 is refused.
+func TestTrackerKeepsOwnersNested(t *testing.T) {
+	catalog := func(extra ...string) *trackerdata.Catalog {
+		return &trackerdata.Catalog{Services: []trackerdata.Service{
+			{ID: 1, Name: "outer", Tier: trackerdata.TierVerified, Suffixes: []string{"p.nest-test.example"}},
+			{ID: 2, Name: "inner", Tier: trackerdata.TierVerified, Suffixes: append([]string{"c.p.nest-test.example"}, extra...)},
+		}}
+	}
+	builtin := catalog()
+	if _, err := keepsOwners(builtin, builtin); err != nil {
+		t.Fatalf("the built-in re-shipped: %v", err)
+	}
+	if _, err := keepsOwners(builtin, catalog("x.c.p.nest-test.example")); err != nil {
+		t.Fatalf("a name inside C kept by C's service: %v", err)
+	}
+	if _, err := keepsOwners(builtin, catalog("y.p.nest-test.example")); !errors.Is(err, ErrBounds) {
+		t.Fatalf("a name of P's subtree given to C's service: %v", err)
 	}
 }

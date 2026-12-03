@@ -777,3 +777,78 @@ func TestBluntRateCapMatchesReference(t *testing.T) {
 		}
 	}
 }
+
+// TestTimerDispatchGate: the engine dispatches EvTimer on every step, not only at Deadline. Dispatching it every
+// 50 µs for one simulated second to the hostile set of TestHostileWakesAreBounded runs machines at most once per
+// MinWakeGap.
+func TestTimerDispatchGate(t *testing.T) {
+	filler := GapFiller{Base: MinWakeGap, Burst: []uint8{255, 1}, Gap: []uint8{255, 1}}
+	set := &Set{Side: SideClient}
+	for i := range MaxSetMachines {
+		set.Machines = append(set.Machines, Machine{Name: fmt.Sprintf("waker-%d", i), Side: SideClient,
+			Profiles: 1, States: 1, Consts: [][]int64{{}, {}, {}}, GapFillers: []GapFiller{filler, filler},
+			Handlers: []Handler{
+				{Event: EvRealSent, States: 1, Ops: []Op{{Code: OpGapReal, Kind: 0}, {Code: OpGapReal, Kind: 1}}},
+				{Event: EvTimer, States: 1, Ops: []Op{
+					{Code: OpGapFire, Kind: 0, A: Imm(0)}, {Code: OpGapFire, Kind: 1, A: Imm(0)},
+					{Code: OpGapReal, Kind: 0}, {Code: OpGapReal, Kind: 1},
+				}},
+			}})
+	}
+	rt := NewRuntime(set, SeededRand(5), machineEpoch, nil)
+	for i := range MaxSetMachines {
+		// Stagger the machines so their deadlines interleave.
+		rt.Dispatch(EvRealSent, ProfileBalanced, machineEpoch.Add(time.Duration(i)*100*time.Microsecond), Inputs{}, func(Event) {})
+	}
+	runs, last := 0, rt.lastWake
+	for now := machineEpoch; now.Before(machineEpoch.Add(time.Second)); now = now.Add(50 * time.Microsecond) {
+		rt.Dispatch(EvTimer, ProfileBalanced, now, Inputs{}, func(Event) {})
+		if rt.lastWake != last {
+			runs++
+			last = rt.lastWake
+		}
+	}
+	if runs == 0 || runs > int(time.Second/MinWakeGap) {
+		t.Fatalf("%d timer runs in one second", runs)
+	}
+}
+
+// drawOnlySet draws 100 offsets on every real packet and never schedules them.
+func drawOnlySet() *Set {
+	return &Set{Side: SideClient, Machines: []Machine{{Name: "draw-only", Side: SideClient, Profiles: 0b111, States: 1,
+		Consts: [][]int64{{}, {}, {}},
+		Handlers: []Handler{{Event: EvRealSent, States: 1, Ops: []Op{
+			{Code: OpOffsets, Kind: DistUniform, A: Imm(100), B: Imm(0), C: Imm(0)},
+		}}}}}}
+}
+
+// TestSimulateWorkCutoff: a set that only draws stops at simWorkPerEvent budgeted draws per trace event (plus the
+// fixed MaxWork allowance), with WorkExceeded, although it schedules nothing; without the cut-off it would run all
+// 20000 packets. The built-in machines never reach it, at any profile, trace length or seed.
+func TestSimulateWorkCutoff(t *testing.T) {
+	set := drawOnlySet()
+	if err := set.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r := SimulateBounded(set, 1, 20000, ProfileStrong, 0)
+	if !r.Truncated || !r.WorkExceeded || r.Dummies != 0 || r.Real > (20000*simWorkPerEvent+MaxWork)/100+1 {
+		t.Fatalf("draw-only set: %+v", r)
+	}
+	// The built-in machines never reach it, short traces included (their start and drain need up to 364 draws),
+	// and a negative budget allows nothing scheduled.
+	for _, p := range []Profile{ProfileBalanced, ProfileStrong, ProfileStrongExpensive} {
+		for _, n := range []int{0, 1, 2, 3, 5, 10, 100, 1000} {
+			for seed := uint64(1); seed <= 200; seed++ {
+				if b := Simulate(BuiltinClient(), seed, n, p); b.Truncated {
+					t.Fatalf("built-in machines stopped at profile %v, %d events, seed %d: %+v", p, n, seed, b)
+				}
+			}
+		}
+	}
+	if b := Simulate(BuiltinClient(), 1, 20000, ProfileStrong); b.Truncated {
+		t.Fatalf("built-in machines stopped: %+v", b)
+	}
+	if b := SimulateBounded(BuiltinClient(), 1, 1000, ProfileStrong, -1); !b.Truncated || b.WorkExceeded {
+		t.Fatalf("negative budget: %+v", b)
+	}
+}

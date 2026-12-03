@@ -179,7 +179,10 @@ func TestReachabilityGrid(t *testing.T) {
 	t.Log("reachability grid (connect() outcome and time, against plain NAT):\n" + strings.Join(rows, "\n"))
 }
 
-// connectOutcome connects from the device and classifies what the app sees, with the time connect() took.
+// connectOutcome connects from the device and classifies the outcome, with the time connect() took. A reset is
+// told apart by the wire, not by the app's error: if a SYN-ACK reached the device first, the connection was accepted
+// and then reset (the app's connect() may still report the reset, when the RST lands before it returns, which is a
+// race in the stack and not a different outcome); with no SYN-ACK it was refused before any handshake.
 func connectOutcome(t *testing.T, device *Device, to netip.AddrPort) (outcome, time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -187,11 +190,15 @@ func connectOutcome(t *testing.T, device *Device, to netip.AddrPort) (outcome, t
 	start := time.Now()
 	conn, err := device.DialTCP(ctx, to)
 	took := time.Since(start)
+	accepted := device.SYNACKs(to.Port()) > 0
 	switch {
 	case err == nil:
 	case errors.Is(err, context.DeadlineExceeded):
 		return timedOut, took
 	case strings.Contains(err.Error(), "refused") || strings.Contains(err.Error(), "reset"):
+		if accepted {
+			return acceptedReset, took
+		}
 		return refused, took
 	case strings.Contains(err.Error(), "unreachable"):
 		return unreachable, took
@@ -199,6 +206,9 @@ func connectOutcome(t *testing.T, device *Device, to netip.AddrPort) (outcome, t
 		t.Fatalf("connect to %s: unclassified error %v", to, err)
 	}
 	defer conn.Close()
+	if !accepted {
+		t.Fatalf("connect to %s succeeded without a SYN-ACK on the wire", to)
+	}
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 	b := make([]byte, 2)
 	if _, err := conn.Read(b); err != nil || string(b) != "ok" {

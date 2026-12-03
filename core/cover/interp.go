@@ -56,6 +56,8 @@ type Runtime struct {
 	lastWake int64 // Tick of the last timer event that ran machines; 0 before the first.
 	emitted  int   // Dummies scheduled for the event being dispatched, at most MaxEmit.
 	work     int   // Draws made for the event being dispatched, at most MaxWork.
+	// workTotal is every draw since the runtime started.
+	workTotal int64
 }
 
 type rateSlot struct {
@@ -227,8 +229,13 @@ func (rt *Runtime) Dispatch(ev EventKind, p Profile, now time.Time, inputs Input
 			woke = true
 		}
 	}
+	rt.workTotal += int64(rt.work)
 	return woke
 }
+
+// Work returns the budgeted draws (offsets, classes and gap-filler draws, as MaxWork counts them) the machines made
+// since the runtime started.
+func (rt *Runtime) Work() int64 { return rt.workTotal }
 
 func (in *instance) handler(ev EventKind) *Handler {
 	bit := uint32(1) << in.state

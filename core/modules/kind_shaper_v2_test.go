@@ -1,8 +1,13 @@
 package modules
 
 import (
+	"encoding/binary"
 	"errors"
+	mathrand "math/rand/v2"
+	"strings"
 	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
@@ -128,5 +133,70 @@ func TestShaperV2CasesDeterministic(t *testing.T) {
 		if a != b || !a.Pass {
 			t.Fatalf("%s: %+v then %+v", c.Name, a, b)
 		}
+	}
+}
+
+// The overhead the case reports (11.4 % for the built-in tables) agrees with an independent estimate: the same seeded
+// draws, each envelope's row sampled directly from its weights.
+func TestShaperV2OverheadIndependent(t *testing.T) {
+	payload, err := loadShaper(channelFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := payload.(*shaperChannel)
+	var overheadCase Case
+	for _, c := range shaperDefinition().cases {
+		if c.Expect == expectOverhead {
+			overheadCase = c
+		}
+	}
+	got := runShaper(payload, overheadCase)
+	if !strings.Contains(got.Output, "11.4%") {
+		t.Fatalf("overhead output %q, want 11.4%%", got.Output)
+	}
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], overheadCase.Trace.Seed)
+	copy(key[8:], "cuven-modules-shaper-draws")
+	draws := mathrand.New(mathrand.NewChaCha8(key))
+	samples := mathrand.New(mathrand.NewPCG(1, 2))
+	var base, pad float64
+	for _, e := range syntheticTrace(overheadCase.Trace.Seed, overheadCase.Trace.Envelopes) {
+		d := cuventransport.BucketSize(draws.Uint64(), e.minWire, e.maxWire)
+		// The envelope table of the largest limit at or below maxWire, found again here.
+		var row *channel.Row
+		limit := 0
+		for i := range ch.file.Tables {
+			tab := &ch.file.Tables[i]
+			if tab.Unit != channel.UnitEnvelope || tab.Limit > e.maxWire || tab.Limit < limit {
+				continue
+			}
+			limit, row = tab.Limit, nil
+			for j := range tab.Rows {
+				if tab.Rows[j].Draw == d && d <= tab.Limit {
+					row = &tab.Rows[j]
+				}
+			}
+		}
+		const n = 64
+		var sum float64
+		for range n {
+			w := d
+			if row != nil {
+				u := samples.Uint32N(channel.WeightTotal)
+				for k, weight := range row.Weights {
+					if u < weight {
+						w = row.Sizes[k]
+						break
+					}
+					u -= weight
+				}
+			}
+			sum += float64(w)
+		}
+		base += float64(e.minWire)
+		pad += sum/n - float64(e.minWire)
+	}
+	if estimate := pad / base; estimate < 0.110 || estimate > 0.118 {
+		t.Fatalf("independent estimate %.4f, the case says 11.4 %%", estimate)
 	}
 }
