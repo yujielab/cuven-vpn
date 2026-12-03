@@ -69,6 +69,14 @@ func serverTLSConfigs(opts relayOptions, stateDir string) (quicTLS, tcpTLS *tls.
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		if opts.persona.padChain > 0 {
+			// P4c: only the leaf is kept and padded; the pin covers it alone.
+			pads, err := padChain(pair.Certificate[0], opts.persona.padChain)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			pair.Certificate = append(pair.Certificate[:1:1], pads...)
+		}
 		config := &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
 		return config, config, nil, nil
 	}

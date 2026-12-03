@@ -13,11 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/quicvarint"
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+	"golang.org/x/crypto/cryptobyte"
 )
 
 // QUICOptions configures persona QUIC handshakes (DESIGN14 P2, quic-go
@@ -26,10 +28,23 @@ import (
 // TransportParameterProgram and the windows (ApplyQUICWindows) from one
 // persona, or none of them.
 type QUICOptions struct {
-	RootCAs      *x509.CertPool          // nil: system roots; ignored with Pin
-	Pin          []byte                  // SHA-256 of the leaf DER; when set it alone authenticates
-	SessionCache utls.ClientSessionCache // nil: no resumption
-	Persona      *persona.Spec           // nil: the built-in
+	RootCAs *x509.CertPool // nil: system roots; ignored with Pin
+	Pin     []byte         // SHA-256 of the leaf DER; when set it alone authenticates
+	// SessionCache resumes uTLS sessions; nil: no resumption. Only the
+	// tunnel carrier passes one (its profile's, never persisted), so
+	// enrollment and speed test sessions are never linked to it, as on the
+	// stock path. ActiveQUICConfig scopes it to the relay's pin.
+	SessionCache utls.ClientSessionCache
+	Persona      *persona.Spec // nil: the active one (UsePersona)
+	// StageB runs the handshake on cuventls instead of uTLS (experimental;
+	// only in builds with the cuvenstageb tag, refused elsewhere);
+	// StageBCache is its session cache (nil: no resumption).
+	StageB      bool
+	StageBCache StageBCache
+	// ClientRandom chooses client_random (the Mirage token, see
+	// ClientRandomFunc); stage B only:
+	// with uTLS a set ClientRandom refuses the handshake.
+	ClientRandom func(transcript []byte) ([]byte, error)
 	// PinError is the error a pin mismatch fails the handshake with (wrapped
 	// as a TLS alert), so callers keep telling it apart; nil: chrometls's.
 	PinError error
@@ -41,7 +56,7 @@ func (o QUICOptions) persona() (*persona.Spec, error) {
 	if o.Persona != nil {
 		return o.Persona, nil
 	}
-	return builtinPersona()
+	return Persona()
 }
 
 // QUICDriver returns a quic.Config.ClientTLSDriver that runs the persona's
@@ -49,7 +64,13 @@ func (o QUICOptions) persona() (*persona.Spec, error) {
 // pin (also on resumed sessions, against the stored leaf), keeps sessions in
 // o.SessionCache and never offers 0-RTT.
 func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
+	if o.StageB {
+		return stageBDriver(o)
+	}
 	return func(conf *tls.Config) (quic.ClientTLSDriver, error) {
+		if o.ClientRandom != nil {
+			return nil, errQUICPersona // uTLS hides the QUIC hello; stage B only
+		}
 		p, err := o.persona()
 		if err != nil {
 			return nil, errQUICPersona
@@ -106,6 +127,11 @@ func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
 type uquicDriver struct {
 	conn   *utls.UQUICConn
 	params *utls.QUICTransportParametersExtension
+	// initial buffers the server's Initial-level CRYPTO data until the
+	// ServerHello is whole; group is the key exchange it selected (uTLS
+	// does not report it), 0 until then.
+	initial []byte
+	group   atomic.Uint32
 }
 
 // rawParam is one encoded transport parameter.
@@ -189,6 +215,22 @@ func tlsLevel(l utls.QUICEncryptionLevel) tls.QUICEncryptionLevel {
 }
 
 func (d *uquicDriver) HandleData(level tls.QUICEncryptionLevel, data []byte) error {
+	if level == tls.QUICEncryptionLevelInitial && d.group.Load() == 0 && len(d.initial) < maxServerHello {
+		d.initial = append(d.initial, data...)
+		for {
+			g, n := serverHelloGroup(d.initial)
+			if g != 0 {
+				d.group.Store(uint32(g))
+				d.initial = nil
+			}
+			if n == 0 {
+				break
+			}
+			// A whole message without a group (a cookie-only
+			// HelloRetryRequest): the ServerHello follows it.
+			d.initial = d.initial[n:]
+		}
+	}
 	var l utls.QUICEncryptionLevel
 	switch level {
 	case tls.QUICEncryptionLevelInitial:
@@ -203,8 +245,8 @@ func (d *uquicDriver) HandleData(level tls.QUICEncryptionLevel, data []byte) err
 	return tlsError(d.conn.HandleData(l, data))
 }
 
-// ConnectionState fills crypto/tls's state from uTLS's. uTLS does not report
-// the negotiated group, so CurveID stays 0 (unknown). Its
+// ConnectionState fills crypto/tls's state from uTLS's, with the group the
+// ServerHello selected (uTLS does not report it; 0 before the ServerHello). Its
 // ExportKeyingMaterial method panics, as crypto/tls's does without an
 // exporter; quic-go's ConnectionState carries the driver's exporter instead
 // (patch 7), and cuventransport.TLSSessionFromQUIC uses it.
@@ -214,7 +256,43 @@ func (d *uquicDriver) ConnectionState() tls.ConnectionState {
 		Version: s.Version, HandshakeComplete: s.HandshakeComplete, DidResume: s.DidResume,
 		CipherSuite: s.CipherSuite, NegotiatedProtocol: s.NegotiatedProtocol,
 		ServerName: s.ServerName, PeerCertificates: s.PeerCertificates, VerifiedChains: s.VerifiedChains,
+		CurveID: tls.CurveID(d.group.Load()),
 	}
+}
+
+// maxServerHello bounds the Initial-level data buffered for the ServerHello.
+const maxServerHello = 4096
+
+// serverHelloGroup reads the ServerHello (or HelloRetryRequest) at the start
+// of b. It returns the group of its key_share, or 0 while the message is
+// incomplete or if it is malformed; skip is the message's length when it is
+// whole but carries no group, so the caller can read the next one.
+func serverHelloGroup(b []byte) (group uint16, skip int) {
+	s := cryptobyte.String(b)
+	var typ uint8
+	var body cryptobyte.String
+	if !s.ReadUint8(&typ) || typ != 2 || !s.ReadUint24LengthPrefixed(&body) {
+		return 0, 0
+	}
+	whole := len(b) - len(s)
+	var sessionID, exts cryptobyte.String
+	var suite uint16
+	var compression uint8
+	if !body.Skip(2+32) || !body.ReadUint8LengthPrefixed(&sessionID) || !body.ReadUint16(&suite) ||
+		!body.ReadUint8(&compression) || !body.ReadUint16LengthPrefixed(&exts) {
+		return 0, 0
+	}
+	for !exts.Empty() {
+		var typ uint16
+		var data cryptobyte.String
+		if !exts.ReadUint16(&typ) || !exts.ReadUint16LengthPrefixed(&data) {
+			return 0, 0
+		}
+		if typ == 51 && data.ReadUint16(&group) && group != 0 {
+			return group, 0
+		}
+	}
+	return 0, whole
 }
 
 func (d *uquicDriver) ExportKeyingMaterial(label string, context []byte, length int) ([]byte, error) {
@@ -279,6 +357,38 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 			}
 			written[p.id] = p.value
 		}
+		// Advertised equals enforced: every semantic value the persona
+		// names must be what the live configuration wrote; the two sizes a
+		// persona may advertise above quic-go's limits are rewritten.
+		w := t.Windows
+		advertised := map[uint64][]byte{}
+		for id, want := range map[uint64]uint64{
+			0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
+			0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize,
+			0x0e: w.ActiveConnectionIDLimit, 0x20: w.MaxDatagramFrameSize,
+		} {
+			if id == 0x0e && slices.Contains(t.Omit, 0x0e) {
+				continue
+			}
+			got, ok := written[id]
+			if !ok {
+				return nil, errTransportProgram
+			}
+			v, n, err := quicvarint.Parse(got)
+			if err != nil || n != len(got) {
+				return nil, errTransportProgram
+			}
+			switch {
+			case v == want:
+			case (id == 0x03 || id == 0x20) && want > v:
+				advertised[id] = quicvarint.Append(nil, want)
+			default:
+				return nil, errTransportProgram
+			}
+		}
+		for _, id := range t.Omit {
+			delete(written, id)
+		}
 		opaque := map[uint64][]byte{}
 		for _, o := range t.Opaque {
 			v, err := hex.DecodeString(o.Value)
@@ -287,9 +397,18 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 			}
 			opaque[o.ID] = v
 		}
+		order := slices.Clone(t.Order)
+		if t.Shuffle {
+			for k := len(order) - 1; k > 0; k-- {
+				var b [4]byte
+				random(b[:])
+				j := int(binary.BigEndian.Uint32(b[:]) % uint32(k+1))
+				order[k], order[j] = order[j], order[k]
+			}
+		}
 		var out []byte
 		used := 0
-		for _, id := range t.Order {
+		for _, id := range order {
 			var value []byte
 			switch {
 			case id == persona.GreaseID:
@@ -305,6 +424,14 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 				}
 				value = make([]byte, n)
 				random(value)
+			case id == 0x11 && t.VersionInformation:
+				// Chosen v1; available v1 and a GREASE version (0x?a?a?a?a).
+				var r [4]byte
+				random(r[:])
+				value = []byte{0, 0, 0, 1, 0, 0, 0, 1}
+				for _, x := range r {
+					value = append(value, x&0xf0|0x0a)
+				}
 			case opaque[id] != nil:
 				value = opaque[id]
 			default:
@@ -318,6 +445,9 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 					continue
 				}
 				value = v
+				if a, ok := advertised[id]; ok {
+					value = a
+				}
 				used++
 			}
 			out = quicvarint.Append(out, id)
@@ -326,23 +456,6 @@ func TransportProgram(t persona.Transport, random func([]byte)) func([]byte) ([]
 		}
 		if used != len(written) {
 			return nil, errTransportProgram // quic-go wrote a parameter the persona does not place
-		}
-		// Advertised equals enforced: every semantic value the persona
-		// names must be what the live configuration wrote.
-		w := t.Windows
-		for id, want := range map[uint64]uint64{
-			0x04: w.InitialMaxData, 0x05: w.InitialMaxStreamData, 0x06: w.InitialMaxStreamData, 0x07: w.InitialMaxStreamData,
-			0x08: w.InitialMaxStreamsBidi, 0x09: w.InitialMaxStreamsUni, 0x03: w.MaxUDPPayloadSize,
-			0x0e: w.ActiveConnectionIDLimit, 0x20: w.MaxDatagramFrameSize,
-		} {
-			got, ok := written[id]
-			if !ok {
-				return nil, errTransportProgram
-			}
-			v, n, err := quicvarint.Parse(got)
-			if err != nil || n != len(got) || v != want {
-				return nil, errTransportProgram
-			}
 		}
 		return out, nil
 	}
@@ -397,7 +510,16 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	if p.Initial.SCIDLength != 8 {
 		return nil, errSCID
 	}
+	// version_information names v1 as the chosen version: only a v1-only
+	// configuration may send it (no v2, no version negotiation to another).
+	if p.Transport.VersionInformation && base.Versions != nil &&
+		!slices.Equal(base.Versions, []quic.Version{quic.Version1}) {
+		return nil, errQUICPersona
+	}
 	c := base.Clone()
+	if p.Transport.VersionInformation {
+		c.Versions = []quic.Version{quic.Version1}
+	}
 	o.Persona = p
 	c.ClientTLSDriver = QUICDriver(o)
 	// The persona advertises max_datagram_frame_size (its population does),
@@ -406,10 +528,17 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	c.TransportParameterProgram = TransportProgram(p.Transport, randomBytes)
 	ApplyQUICWindows(c, p)
 	c.InitialDestinationConnectionIDLength = p.Initial.DCIDLength
+	c.InitialPacketNumber = p.Initial.FirstPacketNumber
 	c.InitialPacketSize = uint16(p.Initial.PacketSize)
-	if p.Initial.Fragments[1] > 1 || p.Initial.Pings[1] > 0 {
+	if p.Initial.Chaos != nil {
+		c.InitialPlan = InitialPlanFor(*p.Initial.Chaos, randomBytes)
+	} else if p.Initial.Fragments[1] > 1 || p.Initial.Pings[1] > 0 {
 		c.InitialLayout = InitialLayoutFor(p.Initial, randomBytes)
-	} // else quic-go's own Initials (and its ClientHello scrambling) stay
+	} else {
+		// One fragment and no PINGs: the ClientHello in offset order, without
+		// quic-go's own scrambling (and without a layout's reserved room).
+		c.DisableClientHelloScrambling = true
+	}
 	return c, nil
 }
 
@@ -465,6 +594,137 @@ func InitialLayoutFor(in persona.Initial, random func([]byte)) func(int) quic.In
 	}
 }
 
-// newSessionCache is the in-memory uTLS session cache of persona QUIC
-// handshakes: never persisted, bounded, keyed by server name.
-func newSessionCache() utls.ClientSessionCache { return utls.NewLRUClientSessionCache(32) }
+// scopedCache keys a shared cache by a scope as well as uTLS's key (the
+// server name), so relays that share a name never share tickets.
+type scopedCache struct {
+	inner utls.ClientSessionCache
+	scope string
+}
+
+func (c scopedCache) Get(key string) (*utls.ClientSessionState, bool) {
+	return c.inner.Get(c.scope + key)
+}
+func (c scopedCache) Put(key string, s *utls.ClientSessionState) { c.inner.Put(c.scope+key, s) }
+
+func pinScope(pin []byte) string {
+	digest := sha256.Sum256(pin)
+	return hex.EncodeToString(digest[:8]) + "|"
+}
+
+// InitialPlanFor draws a first-flight plan (quic-go patch 9's InitialPlan)
+// from the persona's chaos ranges: the ClientHello cut into pieces spread
+// over the packets in random order, PINGs and PADDING runs between them, and
+// one fill run per packet at a random place. It returns nil (quic-go then
+// sends the ClientHello in order) when no drawing fits after a few tries.
+func InitialPlanFor(c persona.Chaos, random func([]byte)) func(int, int) [][]quic.InitialItem {
+	draw := func(lo, hi int) int {
+		if hi <= lo {
+			return lo
+		}
+		var b [2]byte
+		random(b[:])
+		return lo + int(binary.BigEndian.Uint16(b[:]))%(hi-lo+1)
+	}
+	const frameHeader = 1 + 4 + 2 // CRYPTO type, offset and length varints at most
+	return func(n, room int) [][]quic.InitialItem {
+		for try := 0; try < 16; try++ {
+			if plan := drawPlan(c, n, room, frameHeader, draw); plan != nil {
+				return plan
+			}
+		}
+		return nil
+	}
+}
+
+func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][]quic.InitialItem {
+	packets := draw(c.Packets[0], c.Packets[1])
+	type slot struct {
+		items  []quic.InitialItem
+		pieces int
+		free   int
+	}
+	slots := make([]slot, packets)
+	total := 0
+	for i := range slots {
+		s := &slots[i]
+		s.pieces = draw(c.Pieces[0], c.Pieces[1])
+		total += s.pieces
+		s.free = room
+		for range draw(c.Pings[0], c.Pings[1]) {
+			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPing})
+			s.free--
+		}
+	}
+	if total > n {
+		total = n
+	}
+	// The PADDING runs share what the ClientHello and its frame headers leave
+	// of the flight, equally per packet (less a margin for uneven pieces), so
+	// a drawing almost always fits instead of falling back to an in-order
+	// ClientHello, which would stand out. A run is cut to its packet's
+	// remaining share; one that would be empty ends the packet's runs.
+	slack := packets*room - n - total*header
+	for i := range slots {
+		s := &slots[i]
+		budget := slack/packets - (room - s.free) - room/8
+		for range draw(c.Paddings[0], c.Paddings[1]) {
+			l := min(draw(c.PaddingLength[0], c.PaddingLength[1]), budget)
+			if l < 1 {
+				break
+			}
+			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPadding, Length: l})
+			s.free -= l
+			budget -= l
+		}
+		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialFill})
+	}
+	// total-1 distinct cut points split the ClientHello into pieces.
+	cuts := map[int]bool{}
+	for k := 0; len(cuts) < total-1 && k < 64*total; k++ {
+		cuts[draw(1, n-1)] = true
+	}
+	bounds := []int{0}
+	for x := range cuts {
+		bounds = append(bounds, x)
+	}
+	bounds = append(bounds, n)
+	slices.Sort(bounds)
+	pieces := make([][2]int, 0, len(bounds)-1)
+	for i := 1; i < len(bounds); i++ {
+		pieces = append(pieces, [2]int{bounds[i-1], bounds[i] - bounds[i-1]})
+	}
+	// Shuffle the pieces, then place each in a random packet with room.
+	for i := len(pieces) - 1; i > 0; i-- {
+		j := draw(0, i)
+		pieces[i], pieces[j] = pieces[j], pieces[i]
+	}
+	for _, p := range pieces {
+		start := draw(0, packets-1)
+		placed := false
+		for k := 0; k < packets; k++ {
+			s := &slots[(start+k)%packets]
+			if s.free >= p[1]+header {
+				s.items = append(s.items, quic.InitialItem{Kind: quic.InitialCrypto, Offset: p[0], Length: p[1]})
+				s.free -= p[1] + header
+				placed = true
+				break
+			}
+		}
+		if !placed {
+			return nil
+		}
+	}
+	plan := make([][]quic.InitialItem, 0, packets)
+	for _, s := range slots {
+		if s.free < 0 {
+			return nil
+		}
+		items := s.items
+		for i := len(items) - 1; i > 0; i-- {
+			j := draw(0, i)
+			items[i], items[j] = items[j], items[i]
+		}
+		plan = append(plan, items)
+	}
+	return plan
+}

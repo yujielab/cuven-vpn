@@ -60,6 +60,8 @@ enum ExperimentalStart {
         if transport == .cuvenWG {
             keys.append("cuven")
             keys.append(smartMode || https3 ? "https3" : "rawudp")
+        } else if transport == .hy2 {
+            keys.append("hy2")
         }
         if smartMode { keys.append("smart") }
         if highSecurity { keys.append("high") }
@@ -69,6 +71,27 @@ enum ExperimentalStart {
     static func conditions(_ profile: VPNProfile) -> [String] {
         conditions(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage,
                    highSecurity: profile.highSecurity)
+    }
+
+    /// 连接前先确认目标 (core/mobile/experimental_dialfirst.go).
+    static let dialFirst = "dial-first"
+
+    /// Whether `on`, the ids `ExperimentalSet` returned, names `id`.
+    static func isOn(_ id: String, in on: String) -> Bool {
+        on.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == id }
+    }
+
+    /// 隧道拥塞控制 (core/mobile/experimental_tunnelcc.go): the choice ids in the order of the
+    /// engine's modes, `Engine.setTunnelCC`: 0 NewReno (no id), 1 断路器, 2 BBRv3, 3 自动.
+    static let tunnelCCChoices = ["tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto"]
+
+    /// The engine's tunnel congestion control mode for `on`, the ids `ExperimentalSet` returned:
+    /// the mode of the one choice it turned on, otherwise 0 (NewReno). The core turns on at most one,
+    /// never in 高安全模式 and only over HTTPS/3.
+    static func tunnelCCMode(on: String) -> Int64 {
+        let ids = Set(on.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        let chosen = tunnelCCChoices.indices.filter { ids.contains(tunnelCCChoices[$0]) }
+        return chosen.count == 1 ? Int64(chosen[0] + 1) : 0
     }
 
     private static func isTokenScalar(_ scalar: Unicode.Scalar) -> Bool {

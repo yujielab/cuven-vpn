@@ -123,14 +123,14 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 6 | path-migration data race | — | landed |
 | 7 | client TLS driver | X2 | landed |
 | 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
-| 9 | CID and Initial shape (its empty-SCID test includes hopping) | X2 | landed |
-| 10 | server CRYPTO tap | X2 | reserved |
+| 9 | CID and Initial shape (its empty-SCID test includes hopping; partial: the empty client SCID waits for WP-HOP) | X2 | landed |
+| 10 | server CRYPTO tap | X2 | landed |
 | 11 | PacketSizePolicy | X2 | landed |
-| 12 | careful resume | X2 | reserved |
-| 13 | choreography (was "9b") | X2 | landed |
+| 12 | careful resume | X2 | landed |
+| 13 | choreography (was "9b"; partial: Handshake sizes only, ACK timing in the Initial and Handshake spaces not built) | X2 | landed |
 | 14 | monotime pin (tag `sim` only) | X2 | landed |
-| 15 | congestion-control bypass (D15-I14; lands after 12) | WP-CC | reserved |
-| 16 | server TLS driver for cuventls | X1 | reserved |
+| 15 | congestion-control bypass (D15-I14; lands after 12) | WP-CC | landed |
+| 16 | server TLS driver for cuventls | X1 | landed |
 | 17 | fork log silence (`SilenceLogs`) | lead | landed |
 | 18 | stream-window hook (`AllowStreamWindowIncrease`; stage 11, numbered 7 before W0) | — | landed |
 | 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | reserved |
@@ -175,7 +175,7 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
-| `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | X4 | reserved |
+| `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |
 | `cuven/flight` | HMAC label varying D15-I2a's flight per relay (key pin ‖ host) | `wg/opening_morph.go` | landed |
 | `cuven/hop` | HKDF info prefix of D15-I8's daily hop secret (+ UTC `YYYYMMDD`) | `netpath/hop.go` | landed |
 | `cuven/bulletin` | HKDF info of the endpoint bulletin key (D-27) | `bulletin/bulletin.go` | landed |
@@ -278,7 +278,13 @@ TestInboundSlotOrder).
 - **Tunnel → device** (`deliver`): inbound filter (`admit`) → shield `Divert` (the core stack's replies) → `synedit`
   (D17-A5, reserved) → flow detector (`flows.inbound`) → shield `Inbound` → exemption rewrite (`rewriteInbound`).
 - Fillers: D13-CORE-INT (the shield's four hooks and the resolver addresses), X8 (`*ackthin.Thinner`, landed: off by default, 实验性), N5 (policy lines of
-  the shaper, if any). WriteBatch stays allocation-free (TestWriteBatchDoesNotAllocate).
+  the shaper, if any), D17-A5 (`*synedit.Editor`, `core/internal/synedit`, built; decide wires the slot). WriteBatch
+  stays allocation-free (TestWriteBatchDoesNotAllocate).
+- D17-A5's pinned constants (`internal/synedit`): `MSSLow4` = 1112 and `MSSLow6` = 1092, the clamped MSS of a device
+  SYN or an inbound SYN-ACK (a full-size segment, padded to 16 by WireGuard, fits one DATAGRAM on a 1280-byte QUIC
+  path: envelope 1231 ≤ 1238; TestConstantsFit derives them); `FullEnvelope` = 1359 (1280 + 32 + 47), below which a
+  direction's limit engages it.
+  Changing a value is a new row, never an edit (a site may learn which constant a client uses).
 
 ## 11. Ledgers (lead-owned)
 
@@ -291,12 +297,12 @@ against its allotment. Memory in MiB only.
 <!-- table:memory -->
 | Line | Allotment | Measured | Gate |
 |---|---|---|---|
-| DESIGN13 | 2.0 | resolver steady ≤ 0.49 (≤ 0.97 with 分散解析), host-measured worst of runs; shield and C9 not yet | fails at 2.0; D13-G4 is this ledger's device check. The parts' bounded sum (≈ 2.5–2.85) exceeds 2.0, so they fit only at typical load; the resolver's bounded worst case (≤ 1.62, ≤ 2.10 with three presets) counts against the peak line |
+| DESIGN13 | 2.0 | resolver steady ≤ 0.53 (≤ 1.00 with 分散解析), host-measured worst of runs; shield and C9 not yet | fails at 2.0; D13-G4 is this ledger's device check. The parts' bounded sum (≈ 2.5–2.85) exceeds 2.0, so they fit only at typical load; the resolver's bounded worst case (≤ 1.62, ≤ 2.10 with three presets) counts against the peak line. The parts at their bounds: ≈ 2.6–3.1 |
 | DESIGN12 | 0.5 | — | — |
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10) |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on) |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 

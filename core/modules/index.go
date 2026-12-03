@@ -162,19 +162,6 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// decodeStrict decodes exactly one JSON value into v, refusing unknown fields and trailing data.
-func decodeStrict(data []byte, v any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return errors.New("trailing data")
-	}
-	return nil
-}
-
 // encodeJSON encodes v indented, without HTML escaping, with a final newline: the stable layout the CLI writes.
 func encodeJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer

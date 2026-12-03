@@ -58,20 +58,22 @@ fail() {
 
 cleanup() {
     local status=$?
+    # Every step of the cleanup runs, whatever fails before it.
+    set +e
     if [[ -n $BG_PID ]]; then
         kill "$BG_PID" 2>/dev/null || true
         wait "$BG_PID" 2>/dev/null || true
     fi
     sudo /usr/local/sbin/cuvenctl remove "$CLIENT" >/dev/null 2>&1 || true
     if [[ -e $HELPER_DROPIN ]]; then
-        sudo rm -f "$HELPER_DROPIN"
-        sudo rmdir "$HELPER_DROPIN_DIR" 2>/dev/null || true
-        sudo systemctl daemon-reload
+        sudo rm -f "$HELPER_DROPIN" || status=1
+        sudo rmdir "$HELPER_DROPIN_DIR" 2>/dev/null
+        sudo systemctl daemon-reload || status=1
     fi
     if [[ -e $DROPIN ]]; then
-        sudo rm -f "$DROPIN"
-        sudo rmdir "$DROPIN_DIR" 2>/dev/null || true
-        sudo systemctl daemon-reload
+        sudo rm -f "$DROPIN" || status=1
+        sudo rmdir "$DROPIN_DIR" 2>/dev/null
+        sudo systemctl daemon-reload || status=1
         sudo systemctl restart "$RELAY_UNIT" || status=1
     fi
     rm -rf "$WORK"
@@ -179,6 +181,13 @@ kill_at_first_helper() {
     fail "no helper instance appeared within 60 s"
 }
 
+# rate_pause waits out the helper's rotation limit (3 per peer per minute, pqRotateBurst), since every step
+# rotates the same device.
+rate_pause() {
+    log "waiting 61 s for the helper's rotation limit"
+    sleep 61
+}
+
 # recover NAME checks that fresh clients with and without rotation connect after a step.
 recover() {
     local name=$1
@@ -203,6 +212,7 @@ main() {
     connect static baseline-static
     expect_static "baseline without rotation"
 
+    rate_pause
     log "step 1: the helper killed mid-rotation"
     start_held helper
     kill_at_first_helper helper
@@ -211,15 +221,19 @@ main() {
     finish_held helper
     recover helper
 
+    rate_pause
     log "step 2: the relay killed mid-rotation"
     start_held relay
     kill_at_first_helper relay
     wait_connected relay
     expect_rotated "relay kill"
     finish_held relay
+    # The relay's death failed the client's first Open, so the client must have retried.
+    grep -q 'attempt [0-9]*: .*retrying' "$WORK/relay.log" || fail "relay kill: the client never retried"
     systemctl is-active --quiet "$RELAY_UNIT" || fail "the relay did not come back"
     recover relay
 
+    rate_pause
     log "step 3: wg-quick restarted"
     connect pq wgquick-before
     expect_rotated "before the wg-quick restart"

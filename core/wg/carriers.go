@@ -70,6 +70,9 @@ type activeCarrier struct {
 	// each may leave a socket open on a QUIC connection (netpath.MaxPaths).
 	// Only the supervisor goroutine touches it.
 	migrateCalls int
+	// installed is when install made the carrier current, written before
+	// the carrier is published (CarrierLimits' age).
+	installed time.Time
 }
 
 type carrierTotals struct{ packets, sent, received uint64 }
@@ -164,6 +167,8 @@ type carrierManager struct {
 	lastKind Carrier
 	// shadow is the throttle shadow (DESIGN12 U3(d)): display-only tallies of the rule against A/B outcomes.
 	shadow throttleShadow
+	// throttleView is the throttle controller's latest windows (carriers_throttle.go, DESIGN17 E5).
+	throttleView atomic.Pointer[ThrottleView]
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -404,7 +409,16 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 	if err != nil {
 		return 0, err
 	}
-	if err := ac.conn.writePacket(envelope); err != nil {
+	// Only inner WireGuard data may use the HTTP/3 carrier's datagram
+	// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
+	// envelope whose WireGuard message is transport data with content (type
+	// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
+	// probes, cover, capsules and stream frames stay under the window.
+	write := ac.conn.writePacket
+	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
+		write = w.writeBypassEligible
+	}
+	if err := write(envelope); err != nil {
 		return 0, err
 	}
 	m.lastAct.Store(time.Now().UnixNano())
@@ -416,6 +430,12 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 		post(m.throttle)
 	}
 	return len(envelope), nil
+}
+
+// isWireGuardTransportData reports a WireGuard transport message with content
+// (type 4, longer than a keepalive).
+func isWireGuardTransportData(message []byte) bool {
+	return len(message) > device.MessageKeepaliveSize && binary.LittleEndian.Uint32(message) == device.MessageTransportType
 }
 
 // isWireGuardKeepalive reports a WireGuard transport message without payload:
@@ -586,6 +606,11 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	// The next send arms a throttle window on the new carrier: a QUIC
 	// carrier that follows TCP must not inherit the flag TCP's sends left.
 	m.sendSeen.Store(false)
+	// Only a TCP A/B or move the throttle controller chose keeps the shadow's episode (swapTrial).
+	if reason != swapTrial {
+		m.shadow.drop()
+	}
+	ac.installed = time.Now()
 	old := m.current.Swap(ac)
 	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
 		// shutdown ran meanwhile and missed the new carrier.

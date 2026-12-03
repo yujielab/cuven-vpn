@@ -25,6 +25,7 @@ type packet struct {
 
 	includedInBytesInFlight bool
 	isPathProbePacket       bool
+	isBypass                bool // Cuven: patch 15
 }
 
 func (p *packet) Outstanding() bool {
@@ -48,6 +49,7 @@ func getPacket() *packet {
 	p.IsPathMTUProbePacket = false
 	p.includedInBytesInFlight = false
 	p.isPathProbePacket = false
+	p.isBypass = false
 	return p
 }
 

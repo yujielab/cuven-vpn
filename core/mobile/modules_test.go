@@ -206,8 +206,9 @@ func TestModulesFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := policy.(*shaping.Neural); !ok {
-		t.Fatalf("neural shaping returned %T", policy)
+	// A v1 shaper package carries no channel tables: the provable shaper runs on the built-in ones.
+	if p, ok := policy.(*shaping.Provable); !ok || p.Stats().Module {
+		t.Fatalf("shaping mode 1 returned %T", policy)
 	}
 	if inUse, _ := shaping.ModelInUse(); !reflect.DeepEqual(inUse, builtin) {
 		t.Fatal("the shaper module is not the model in use")
@@ -394,7 +395,7 @@ func must(t *testing.T) func(string, error) string {
 
 // TestModulesListUnchanged compares ModulesList of the built-in registry with its output at 9827cba (stage 11), byte
 // for byte: per-definition built-in versions, self-registration and the reason field change nothing a client reads
-// while every module is on its built-in version.
+// while every module is on its built-in version. The shaper's title and notes changed on purpose when mode 1 moved to the provable channel.
 func TestModulesListUnchanged(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
 	want, err := os.ReadFile(filepath.Join("testdata", "moduleslist-builtin.json"))

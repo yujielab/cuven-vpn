@@ -16,4 +16,7 @@ type ConnectionStats struct {
 	// Cuven: PacketsMissing counts gaps in the peer's 1-RTT packet numbers
 	// that no later packet filled (see ConnectionStats.PacketsMissing).
 	PacketsMissing atomic.Int64
+	// Cuven: BytesAcked counts the bytes of acknowledged packets (patch 15's
+	// delivery rate).
+	BytesAcked atomic.Uint64
 }

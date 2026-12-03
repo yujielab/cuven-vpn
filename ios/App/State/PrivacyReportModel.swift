@@ -113,7 +113,7 @@ struct PrivacyReportCard: Equatable {
         let parts = (known + (others > 0 ? [("other", others)] : [])).filter { $0.1 > 0 }
         let categoryLine = parts.isEmpty ? nil
             : parts.map { "\(PrivacyCategory.title($0.0)) \($0.1)" }.joined(separator: " · ")
-        let remembered = Set(settings.allowed)
+        let remembered = Set(settings.allowedIDs)
         let services = (counting?.byService ?? []).sorted { ($0.blocked, -$0.id) > ($1.blocked, -$1.id) }.map {
             ServiceRow(id: $0.id, name: name($0.id) ?? "服务商 #\($0.id)", blocked: $0.blocked,
                        allowed: session.contains($0.id) || (!strict && remembered.contains($0.id)))

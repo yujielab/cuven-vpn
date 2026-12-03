@@ -106,12 +106,31 @@ type sentPacketHandler struct {
 	peerAddressValidated bool
 
 	handshakeConfirmed bool
+	// Cuven: patch 12, careful resume waiting for the handshake to be confirmed.
+	resumeCwnd protocol.ByteCount
+	resumeRTT  time.Duration
+	// resumeCongested: congestion (a loss, an ECN CE mark or a PTO) was seen
+	// before the handshake was confirmed; careful resume is then never
+	// armed (draft-ietf-tsvwg-careful-resume: congestion during the
+	// handshake means the path is not the one measured before).
+	resumeCongested bool
 
 	ignorePacketsBelow func(protocol.PacketNumber)
 
 	ackedPackets []packetWithPacketNumber // to avoid allocations in detectAndRemoveAckedPackets
 
 	bytesInFlight protocol.ByteCount
+	// Cuven: patch 15. bypassInFlight is the part of bytesInFlight sent in
+	// bypass packets. With NewReno the congestion window admits other
+	// packets on the rest, so the bypass never holds stream and control
+	// frames behind it (bypass datagrams sent in ordinary packets, when the
+	// window is open, still count). BBR keeps them in the window check: its
+	// bandwidth and in-flight samples include the bypass, so excluding them
+	// would send the bypass on top of a window sized for the whole path.
+	bypassInFlight protocol.ByteCount
+	// Cuven: patch 15. lastNewAck is when an ACK last acknowledged a 1-RTT
+	// packet for the first time.
+	lastNewAck monotime.Time
 
 	congestion congestion.SendAlgorithm
 	rttStats   *utils.RTTStats
@@ -218,6 +237,9 @@ func (h *sentPacketHandler) removeFromBytesInFlight(p *packet) {
 			panic("negative bytes_in_flight")
 		}
 		h.bytesInFlight -= p.Length
+		if p.isBypass { // Cuven: patch 15
+			h.bypassInFlight -= p.Length
+		}
 		if p.Outstanding() {
 			h.getPacketNumberSpace(p.EncryptionLevel.PacketNumberSpace()).numOutstanding--
 		}
@@ -263,6 +285,7 @@ func (h *sentPacketHandler) DropPackets(encLevel protocol.EncryptionLevel, now m
 		// Dropping the handshake packet number space means that the handshake is confirmed,
 		// see section 4.9.2 of RFC 9001.
 		h.handshakeConfirmed = true
+		h.armCarefulResume() // Cuven: patch 12
 		h.handshakePackets = nil
 	case protocol.Encryption0RTT:
 		// This function is only called when 0-RTT is rejected,
@@ -343,6 +366,13 @@ func (h *sentPacketHandler) SentPacket(
 		pnSpace.lastAckElicitingPacketTime = t
 		h.bytesInFlight += size
 		p.includedInBytesInFlight = true
+		for _, f := range frames { // Cuven: patch 15
+			if _, ok := f.Handler.(BypassFrameHandler); ok {
+				p.isBypass = true
+				h.bypassInFlight += size
+				break
+			}
+		}
 		if h.numProbesToSend > 0 {
 			h.numProbesToSend--
 		}
@@ -472,6 +502,9 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	// update the RTT, if:
 	// * the largest acked is newly acknowledged, AND
 	// * at least one new ack-eliciting packet was acknowledged
+	if len(ackedPackets) > 0 && encLevel == protocol.Encryption1RTT { // Cuven: patch 15
+		h.lastNewAck = rcvTime
+	}
 	if len(ackedPackets) > 0 {
 		if p := ackedPackets[len(ackedPackets)-1]; p.PacketNumber == ack.LargestAcked() && !p.isPathProbePacket && hasAckEliciting {
 			// don't use the ack delay for Initial and Handshake packets
@@ -506,6 +539,7 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 		if encLevel == protocol.Encryption1RTT && h.ecnTracker != nil && largestAcked > pnSpace.largestAcked {
 			congested := h.ecnTracker.HandleNewlyAcked(ackedPackets, int64(ack.ECT0), int64(ack.ECT1), int64(ack.ECNCE))
 			if congested {
+				h.noteCongestionBeforeResume() // Cuven: patch 12
 				h.congestion.OnCongestionEvent(largestAcked)
 			}
 		}
@@ -538,7 +572,11 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	var acked1RTTPacket bool
 	for _, p := range ackedPackets {
 		if p.includedInBytesInFlight {
+			if cr, ok := h.congestion.(congestion.CarefulResumer); ok { // Cuven: patch 12
+				cr.CarefulResumeAcked(p.PacketNumber, p.Length)
+			}
 			h.congestion.OnPacketAcked(p.PacketNumber, priorInFlight)
+			h.connStats.BytesAcked.Add(uint64(p.Length)) // Cuven: patch 15
 			h.ackedInfo = append(h.ackedInfo, congestion.AckedPacketInfo{PacketNumber: p.PacketNumber, BytesAcked: p.Length})
 		}
 		if p.EncryptionLevel == protocol.Encryption1RTT {
@@ -1006,11 +1044,12 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 					h.connStats.PacketsLost.Add(1)
 					h.connStats.BytesLost.Add(int64(p.Length))
 					h.congestion.OnCongestionEvent(pn)
+					h.noteCongestionBeforeResume() // Cuven: patch 12
 					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
 				}
 			}
 			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
-			if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
+			if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil && !p.isBypass { // Cuven: patch 15, bypass packets are Not-ECT
 				h.ecnTracker.LostPacket(pn)
 			}
 		}
@@ -1080,6 +1119,11 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		return nil
 	}
 	h.ptoCount++
+	// Cuven: patch 12. quic-go answers a lost handshake packet with a PTO
+	// probe, which declares the original lost without a congestion event:
+	// for careful resume a PTO before the handshake is confirmed counts as
+	// congestion (it can only cancel a jump).
+	h.noteCongestionBeforeResume()
 	if h.logger.Debug() {
 		h.logger.Debugf("Loss detection alarm for %s fired in PTO mode. PTO count: %d", encLevel, h.ptoCount)
 	}
@@ -1164,7 +1208,11 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 		return h.ptoMode
 	}
 	// Only send ACKs if we're congestion limited.
-	if !h.congestion.CanSend(h.bytesInFlight) {
+	inFlight := h.bytesInFlight
+	if !h.useBBR { // Cuven: patch 15, see bypassInFlight
+		inFlight -= h.bypassInFlight
+	}
+	if !h.congestion.CanSend(inFlight) {
 		if h.logger.Debug() {
 			h.logger.Debugf("Congestion limited: bytes in flight %d, window %d", h.bytesInFlight, h.congestion.GetCongestionWindow())
 		}
@@ -1180,6 +1228,26 @@ func (h *sentPacketHandler) SendMode(now monotime.Time) SendMode {
 		return SendPacingLimited
 	}
 	return SendAny
+}
+
+// Cuven: patch 15, see SentPacketHandler.CanSendBypass.
+func (h *sentPacketHandler) CanSendBypass(now monotime.Time) bool {
+	return h.hist.Len() < protocol.MaxOutstandingSentPackets && !h.FeedbackStopped(now)
+}
+
+// Cuven: patch 15, see SentPacketHandler.FeedbackStopped.
+func (h *sentPacketHandler) FeedbackStopped(now monotime.Time) bool {
+	if h.ptoCount != 0 {
+		return true
+	}
+	// Feedback has stopped when the oldest outstanding packet left a PTO ago and nothing was acknowledged for a PTO.
+	// The PTO itself would say so, but every bypass packet moves its deadline.
+	if _, p := h.hist.FirstOutstanding(protocol.PacketNumberSpaceAppData); p != nil {
+		if pto := h.rttStats.PTO(true); now.Sub(p.SendTime) >= pto && now.Sub(h.lastNewAck) >= pto {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
@@ -1209,7 +1277,7 @@ func (h *sentPacketHandler) QueueProbePacket(space protocol.PacketNumberSpace) b
 	h.hist.DeclareLost(pn)
 	h.removeFromBytesInFlight(p)
 	h.queueFramesForRetransmission(p)
-	if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
+	if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil && !p.isBypass { // Cuven: patch 15
 		h.ecnTracker.LostPacket(pn)
 	}
 	return true
@@ -1234,6 +1302,7 @@ func (h *sentPacketHandler) queueFramesForRetransmission(p *packet) {
 }
 
 func (h *sentPacketHandler) ResetForRetry(now monotime.Time) {
+	h.bypassInFlight = 0 // Cuven: patch 15
 	h.bytesInFlight = 0
 	var firstPacketSendTime monotime.Time
 	// Only Initial and 0-RTT packets can have been sent before a Retry.
@@ -1307,6 +1376,39 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	}
 	h.qlogRecoveryParametersSet(true)
 	h.setLossDetectionTimer(now)
+}
+
+// Cuven: SetCarefulResume arms careful resume (patch 12) when the congestion
+// controller supports it.
+// It takes effect once the handshake is confirmed: until then packet numbers
+// of three spaces mix in the controller, and the jump belongs to 1-RTT data.
+func (h *sentPacketHandler) SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration) {
+	h.resumeCwnd, h.resumeRTT = cwnd, rtt
+	if h.handshakeConfirmed {
+		h.armCarefulResume()
+	}
+}
+
+// noteCongestionBeforeResume remembers congestion (a loss, an ECN CE mark or
+// a PTO) seen while careful resume waits for the handshake to be confirmed.
+func (h *sentPacketHandler) noteCongestionBeforeResume() {
+	if !h.handshakeConfirmed {
+		h.resumeCongested = true
+	}
+}
+
+func (h *sentPacketHandler) armCarefulResume() {
+	if h.resumeRTT <= 0 {
+		return
+	}
+	if h.resumeCongested {
+		h.resumeRTT = 0 // never jump after congestion during the handshake
+		return
+	}
+	if cr, ok := h.congestion.(congestion.CarefulResumer); ok {
+		cr.SetCarefulResume(h.resumeCwnd, h.resumeRTT)
+	}
+	h.resumeRTT = 0
 }
 
 // Cuven: newCongestionSender returns BBR (internal/congestion/bbr) or quic-go's

@@ -47,6 +47,12 @@ func packetName(packet []byte) string {
 }
 
 // fakeShield intercepts, drops, diverts and drops inbound by source or destination port.
+// fakeSegments is the synedit slot, logging what it sees.
+type fakeSegments struct{ log *slotLog }
+
+func (f fakeSegments) Outbound(packet []byte) { f.log.add("synedit-out", packet) }
+func (f fakeSegments) Inbound(packet []byte)  { f.log.add("synedit-in", packet) }
+
 type fakeShield struct {
 	log                                  *slotLog
 	intercept, drop, divert, dropInbound map[string]bool
@@ -115,13 +121,15 @@ func startSlotEngine(t *testing.T, policy packetPolicy, log *slotLog) (*Engine, 
 
 // TestOutboundSlotOrder checks the outbound order of ROADMAP16 decision 7 with the shield's slots filled: Intercept
 // sees every packet first, the policy runs before the gates, and a gate's drop happens before connection tracking
-// (its reply is not admitted in 高安全模式). The ACK-thinning slot (X8) comes after tracking and passes everything.
+// (its reply is not admitted in 高安全模式). synedit (D17-A5) sees what the gates passed; the ACK-thinning slot (X8)
+// comes after tracking and passes everything.
 func TestOutboundSlotOrder(t *testing.T) {
 	log := &slotLog{}
 	engine, _ := startSlotEngine(t, packetPolicy{blockPlainDNS: true, filterInbound: true}, log)
 	engine.setShield(&fakeShield{log: log, intercept: map[string]bool{"1001": true}, drop: map[string]bool{"1003": true}})
 	live := engine.current()
 	live.ackthin = &ackthin.Thinner{}
+	live.synedit = fakeSegments{log}
 
 	blocked := testIPv4(slotLocal, "127.0.0.1", protocolUDP, testUDP(1002, 443, []byte("query")))
 	if err := engine.WriteBatch(encodeTestBatch(slotOut(1001), blocked, slotOut(1003), slotOut(1004), slotOut(1005))); err != nil {
@@ -129,10 +137,10 @@ func TestOutboundSlotOrder(t *testing.T) {
 	}
 	want := []string{
 		"intercept:1001",
-		"intercept:1002", // then the policy drops it: the gates never see it
-		"intercept:1003", "outbound:1003",
-		"intercept:1004", "outbound:1004",
-		"intercept:1005", "outbound:1005",
+		"intercept:1002",                  // then the policy drops it: the gates never see it
+		"intercept:1003", "outbound:1003", // dropped by the gate: synedit never sees it
+		"intercept:1004", "outbound:1004", "synedit-out:1004",
+		"intercept:1005", "outbound:1005", "synedit-out:1005",
 		"tunnel:1004", "tunnel:1005",
 	}
 	if got := log.take(); !slices.Equal(got, want) {
@@ -146,8 +154,8 @@ func TestOutboundSlotOrder(t *testing.T) {
 	}
 }
 
-// TestInboundSlotOrder checks the inbound order: the inbound filter first, then Divert, the flow detector, the
-// shield's Inbound and the exemption rewrite last.
+// TestInboundSlotOrder checks the inbound order: the inbound filter first, then Divert, synedit (D17-A5), the flow
+// detector, the shield's Inbound and the exemption rewrite last.
 func TestInboundSlotOrder(t *testing.T) {
 	log := &slotLog{}
 	engine, tun := startSlotEngine(t, packetPolicy{blockPlainDNS: true, filterInbound: true}, log)
@@ -155,6 +163,7 @@ func TestInboundSlotOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.setShield(&fakeShield{log: log, divert: map[string]bool{"2001": true}, dropInbound: map[string]bool{"2002": true}})
+	engine.current().synedit = fakeSegments{log}
 	rewrite := func(packet []byte) { log.add("rewrite", packet) }
 	engine.inbound.Store(&rewrite)
 	log.take()
@@ -171,9 +180,9 @@ func TestInboundSlotOrder(t *testing.T) {
 	}
 	want := []string{
 		"divert:2001",
-		"divert:2002", "inbound:2002",
+		"divert:2002", "synedit-in:2002", "inbound:2002",
 		// 2009 is unsolicited: the inbound filter drops it before any shield slot.
-		"divert:2003", "inbound:2003", "rewrite:2003",
+		"divert:2003", "synedit-in:2003", "inbound:2003", "rewrite:2003",
 	}
 	if got := log.take(); !slices.Equal(got, want) {
 		t.Fatalf("inbound slots:\n got %v\nwant %v", got, want)

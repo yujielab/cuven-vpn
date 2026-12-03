@@ -11,9 +11,10 @@ import (
 // quic-go fork is silenced. A new exported entry fails this test until it calls quiet() and gets a line here.
 func TestQuietAtEveryEntry(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
-	savedHint, savedNetwork := lastHint.Load(), networkIdentity.Load()
+	savedHint, savedNetwork, savedCost := lastHint.Load(), networkIdentity.Load(), pathCost.Load()
 	t.Cleanup(func() {
 		lastHint.Store(savedHint)
+		pathCost.Store(savedCost)
 		networkIdentity.Store(savedNetwork)
 	})
 	const bypassConfig = `{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`
@@ -23,6 +24,14 @@ func TestQuietAtEveryEntry(t *testing.T) {
 			t.Fatal(err)
 		}
 		return b
+	}
+	newShield := func() *Shield {
+		s, err := NewShield(`{"mode":"standard"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		return s
 	}
 	shared := newBypass()
 	t.Cleanup(shared.Close)
@@ -50,11 +59,13 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.StartWireGuard": func() {
 			_ = NewEngine().StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, true, "", "not a pin", 0)
 		},
-		"Engine.WriteBatch":     func() { _ = engine.WriteBatch(nil) },
-		"Engine.ReadBatch":      func() { _, _ = engine.ReadBatch() },
-		"Engine.Stop":           func() { NewEngine().Stop() },
-		"Engine.IdleSeconds":    func() { engine.IdleSeconds() },
-		"Engine.NetworkChanged": func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.WriteBatch":      func() { _ = engine.WriteBatch(nil) },
+		"Engine.ReadBatch":       func() { _, _ = engine.ReadBatch() },
+		"Engine.Stop":            func() { NewEngine().Stop() },
+		"Engine.IdleSeconds":     func() { engine.IdleSeconds() },
+		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
+		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},
@@ -80,7 +91,18 @@ func TestQuietAtEveryEntry(t *testing.T) {
 			_, _ = b.ReadBatch()
 		},
 		"Bypass.StatsJSON": func() { shared.StatsJSON() },
-		"Bypass.Close":     func() { newBypass().Close() },
+		"Bypass.SetShield": func() { shared.SetShield(nil) },
+
+		"NewShield":           func() { _, _ = NewShield("not json") },
+		"Engine.SetShield":    func() { NewEngine().SetShield(nil) },
+		"Shield.ReadBatch":    func() { s := newShield(); s.Close(); _, _ = s.ReadBatch() },
+		"Shield.Control":      func() { _, _ = newShield().Control("not json") },
+		"Shield.StatsJSON":    func() { newShield().StatsJSON() },
+		"Shield.RecentJSON":   func() { newShield().RecentJSON() },
+		"Shield.Close":        func() { newShield().Close() },
+		"Shield.ServicesJSON": func() { newShield().ServicesJSON() },
+		"TrackerServicesJSON": func() { TrackerServicesJSON() },
+		"Bypass.Close":        func() { newBypass().Close() },
 
 		"ExperimentalList": func() { ExperimentalList() },
 		"ExperimentalSet":  func() { ExperimentalSet("", "", "") },
@@ -104,6 +126,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ModulesImportUnavailable":  func() { ModulesImportUnavailable("locked") },
 
 		"Engine.SetResolverAddresses": func() { _ = NewEngine().SetResolverAddresses("198.19.255.53", "") },
+		"Engine.SetDialFirst":         func() { NewEngine().SetDialFirst(true) },
 		"NewResolver":                 func() { _, _ = NewResolver("not json") },
 		"Resolver.Attach":             func() { sharedResolver.Attach(nil) },
 		"Resolver.Detach":             func() { sharedResolver.Detach() },

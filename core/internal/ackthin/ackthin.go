@@ -8,7 +8,8 @@
 // The rule is deliberately narrow. A packet is a candidate only if it is an unfragmented IPv4 packet without options
 // or an IPv6 packet whose next header is TCP, not marked ECN-CE, with no TCP payload, exactly the ACK flag, and no TCP
 // option other than NOP, EOL and timestamps (so never a SACK block). A candidate is dropped only when the nearest later
-// candidate of the same flow (addresses and ports) in the batch, with no other TCP packet of that flow in between, has
+// kept candidate of the same flow (addresses and ports) in the batch (a later candidate that is itself dropped is
+// skipped, so 300, 200, 400 keeps only 400), with no other TCP packet of that flow in between, has
 // the same sequence number, the same window, the same IP traffic class, the same option layout (timestamp values may
 // differ) and a strictly higher acknowledgment number in serial arithmetic (RFC 1982). Any TCP packet of the flow
 // that is not a candidate (data, flags, SACK, CE, IP options) is a barrier no drop crosses, and a packet that may be

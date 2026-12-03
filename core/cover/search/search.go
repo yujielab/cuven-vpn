@@ -85,8 +85,14 @@ func Run(cfg Config) ([]Candidate, error) {
 	}
 	r := rand.New(rand.NewPCG(cfg.Seed, 0x6936)) // "I6"
 	s := &searcher{cfg: cfg, r: r}
-	pop := []*individual{s.evaluate(clone(cfg.Base))}
-	for len(pop) < cfg.Population {
+	base := s.evaluate(clone(cfg.Base))
+	if base == nil {
+		return nil, errors.New("search: the base set fails a constraint or scores a non-finite value")
+	}
+	pop := []*individual{base}
+	// As in the generations, a bounded number of attempts: an objective or constraint that discards nearly every
+	// mutant leaves a smaller population rather than a search that never starts.
+	for attempts := 0; len(pop) < cfg.Population && attempts < 20*cfg.Population; attempts++ {
 		if ind := s.evaluate(s.mutate(cfg.Base, 0.5)); ind != nil {
 			pop = append(pop, ind)
 		}
@@ -137,8 +143,8 @@ func (s *searcher) evaluate(set *cover.Set) *individual {
 	ind := &individual{set: set, scores: make([]float64, len(s.cfg.Objectives))}
 	for i, o := range s.cfg.Objectives {
 		v := o.Evaluate(set)
-		if math.IsNaN(v) {
-			return nil
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil // A non-finite score would make crowding distances NaN.
 		}
 		ind.scores[i] = v
 	}
@@ -273,12 +279,19 @@ func crowd(front []*individual) {
 	}
 	for o := range front[0].scores {
 		slices.SortStableFunc(front, func(a, b *individual) int { return cmpFloat(a.scores[o], b.scores[o]) })
-		lo, hi := front[0].scores[o], front[len(front)-1].scores[o]
-		front[0].crowding, front[len(front)-1].crowding = math.Inf(1), math.Inf(1)
+		// The range is over finished members; Unfinished ones count as boundaries, so one of them does not flatten
+		// everyone else's distances.
+		last := len(front) - 1
+		for last > 0 && front[last].scores[o] == Unfinished {
+			front[last].crowding = math.Inf(1)
+			last--
+		}
+		lo, hi := front[0].scores[o], front[last].scores[o]
+		front[0].crowding, front[last].crowding = math.Inf(1), math.Inf(1)
 		if hi <= lo {
 			continue
 		}
-		for k := 1; k < len(front)-1; k++ {
+		for k := 1; k < last; k++ {
 			front[k].crowding += (front[k+1].scores[o] - front[k-1].scores[o]) / (hi - lo)
 		}
 	}
@@ -310,10 +323,17 @@ func cmpFloat(a, b float64) int {
 }
 
 // Overhead is the bench objective: dummies plus requested downstream envelopes per real packet at 强 on
-// cover.Simulate's trace for seed.
+// cover.Simulate's trace for seed. A run stopped at the work cut-off scores Unfinished.
 func Overhead(seed uint64, packets int) Objective {
 	return Objective{Name: "overhead", Evaluate: func(set *cover.Set) float64 {
 		r := cover.Simulate(set, seed, packets, cover.ProfileStrong)
+		if r.Truncated {
+			return Unfinished
+		}
 		return float64(r.Dummies+r.Requested) / float64(max(r.Real, 1))
 	}}
 }
+
+// Unfinished is the score of a run stopped at the work cut-off: worse than any finished candidate, and finite, so
+// crowding distances and the JSON report stay well defined.
+const Unfinished = math.MaxFloat64

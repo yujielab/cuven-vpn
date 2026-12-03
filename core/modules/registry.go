@@ -819,7 +819,7 @@ func (r *Registry) Rollback(id string) error {
 
 // ListEntry is one element of ModulesList's JSON array:
 //
-//	{"id":"shaper","title":"神经网络流量整形模型","kind":"model","group":"智能模块","notes":"…",
+//	{"id":"shaper","title":"报文大小整形表","kind":"model","group":"智能模块","notes":"…",
 //	 "builtinVersion":1,"activeVersion":2,"stagedVersions":[3],"status":"active","notice":""}
 //
 // builtinVersion is the module's own built-in version. activeVersion is the version in use (the built-in one when
@@ -863,9 +863,17 @@ func (r *Registry) List() []ListEntry {
 		// A version the last accepted index no longer lists stays active here (it was activated while listed), but
 		// the tunnel extension refuses it and uses the built-in version: say so.
 		if lm.status == StatusActive && r.dir != "" && r.st.Seq > 0 {
-			if rec, ok := r.findRecord(id, lm.number); ok && r.listedInLatest(rec) != nil {
-				entry.Notice = fmt.Sprintf("新的更新索引已撤回 v%d：连接时改用内置 v%d，请恢复内置版本或启用新版本", lm.number, def.builtinVersion)
-				entry.Reason = ErrNotInIndex.Code
+			if rec, ok := r.findRecord(id, lm.number); ok {
+				switch err := r.listedInLatest(rec); {
+				case err == nil:
+				case errors.Is(err, ErrNotInIndex):
+					entry.Notice = fmt.Sprintf("新的更新索引已撤回 v%d：连接时改用内置 v%d，请恢复内置版本或启用新版本", lm.number, def.builtinVersion)
+					entry.Reason = ErrNotInIndex.Code
+				default:
+					// The stored index cannot be read or verified now: that says nothing about withdrawal.
+					entry.Notice = "无法读取已接受的更新索引，更新索引恢复前无法确认这个版本"
+					entry.Reason = reasonOf(err)
+				}
 			}
 		}
 		if id == Throttle {
@@ -885,7 +893,7 @@ func (r *Registry) List() []ListEntry {
 }
 
 // Event is one element of ModulesHistory's JSON array, newest first:
-// {"id":"shaper","title":"神经网络流量整形模型","from":1,"to":2,"kind":"activated","at":"2026-12-02T12:48:00Z"}.
+// {"id":"shaper","title":"报文大小整形表","from":1,"to":2,"kind":"activated","at":"2026-12-02T12:48:00Z"}.
 // kind is "staged", "activated", "rolledBack", "refused" or "fallback"; from is the version in use before the
 // event and to the version concerned (for a fallback, the built-in version).
 type Event struct {

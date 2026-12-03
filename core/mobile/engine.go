@@ -19,6 +19,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/shield"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
@@ -52,7 +53,7 @@ var receiveSampleInterval = 5 * time.Second
 // Values of StartWireGuard's shaping parameter.
 const (
 	shapingBucket int64 = 0 // cuventransport.DefaultSizePolicy
-	shapingNeural int64 = 1 // experimental shaping.Neural with the embedded model
+	shapingNeural int64 = 1 // experimental shaping.Provable (DESIGN12 U1), the module's tables or the built-in ones
 )
 
 // Values of SetTransportPreference (传输方式).
@@ -84,12 +85,13 @@ var (
 		}
 		return t, nil
 	}
-	newNeuralPolicy = func() (cuventransport.SizePolicy, error) {
-		n, err := shaping.NewNeural()
+	// newShaperPolicy builds mode 1's policy. It returns an untyped nil on error, never a nil *Provable.
+	newShaperPolicy = func() (cuventransport.SizePolicy, error) {
+		p, err := shaping.NewProvable()
 		if err != nil {
 			return nil, err
 		}
-		return n, nil
+		return p, nil
 	}
 )
 
@@ -121,6 +123,11 @@ type Engine struct {
 	// with HTTPS/3: transportAuto, transportPreferTCP or
 	// transportHTTPS3Only.
 	transport int64
+	// tunnelCC is the 隧道拥塞控制 choice for the next start (SetTunnelCC); auto is 自动's state when it is 3.
+	tunnelCC int64
+	auto     ccAuto
+	// autoOn is set when a start runs 自动 (not in 高安全模式).
+	autoOn atomic.Bool
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
 	inbound atomic.Pointer[func([]byte)]
 	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
@@ -129,6 +136,8 @@ type Engine struct {
 	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
 	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
 	resolverAddrs resolverAddresses
+	// dialFirst is SetDialFirst (mobile/dialfirst.go, D17-A2b): it applies from the next Hysteria 2 session.
+	dialFirst atomic.Bool
 	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
 	// started on, its caches and its start.
 	prior startPrior
@@ -185,6 +194,18 @@ type session struct {
 	// ackthin, when set, thins the device's pure TCP acknowledgments before they are encrypted (DESIGN14 P7, X8);
 	// nil sends every packet.
 	ackthin *ackthin.Thinner
+	// shaper is the provable size shaper of mode 1, for Stats; nil otherwise.
+	shaper shaperStatsSource
+	// synedit is the segment slot (DESIGN17 D17-A5, REGISTRY §10); nil passes every packet.
+	synedit segmentEditor
+}
+
+// segmentEditor fills the synedit slot (edge, core/internal/synedit): it may lower the MSS option of a TCP SYN in
+// place, on the way out (device SYNs) and on the way in (SYN-ACKs to the device). It never drops a packet or changes
+// its length.
+type segmentEditor interface {
+	Outbound(packet []byte)
+	Inbound(packet []byte)
 }
 
 // ackThinning turns on D14-P7's ACK thinning for the WireGuard carriers of sessions started afterwards. It stays off
@@ -354,6 +375,11 @@ func preferredCarriers(preference int64, https3 bool) []wg.Carrier {
 	}
 }
 
+// hy2TunnelOptions are the next Hysteria 2 session's packet pipeline options; DialFirst is SetDialFirst's (D17-A2b).
+func (e *Engine) hy2TunnelOptions(mtu int64, blockLAN bool) tunnel.Options {
+	return tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN, DialFirst: e.dialFirst.Load()}
+}
+
 // Start establishes the Hysteria 2 transport and initializes the IP stack.
 // Stop may be called concurrently to cancel startup. The address includes the
 // server port. certificatePin is empty or the SHA-256 fingerprint of the
@@ -375,8 +401,9 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 	}
 	policy := packetPolicy{blockPlainDNS: highSecurity}
 	level := e.obfuscationLevel()
+	options := e.hy2TunnelOptions(mtu, blockLAN)
 	caches := cachesFor("cuven/hy2", []byte(address), []byte(serverName), pin, secretDigest(auth))
-	return e.startCarrier(carrierHY2, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	return e.startCarrier(carrierHY2, mtu, policy, nil, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		session, err := dialHY2Session(ctx, hy2.Config{
 			Address:               address,
 			Auth:                  auth,
@@ -408,7 +435,7 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 				return udp, nil
 			},
 			Done: session.Done(),
-		}, tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN})
+		}, options)
 		if err != nil {
 			_ = session.Close()
 			return nil, nil, err
@@ -427,8 +454,10 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 // valid for serverName.
 // highSecurity rejects plaintext DNS and drops inbound packets that belong to
 // no flow the device opened. shaping selects the envelope padding: 0 for the
-// default bucket padding, 1 for the experimental neural shaper, which fails
-// the start if its model cannot be loaded.
+// default bucket padding, 1 for the experimental provable size channel
+// (报文大小整形, DESIGN12 U1), which fails the start when its tables (the
+// shaper module's, else the built-in ones) cannot be loaded; it never falls
+// back to bucket padding.
 func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKey, transportKey string, mtu int64, blockLAN, highSecurity, https3 bool, serverName, certificatePin string, shaping int64) error {
 	quiet()
 	pin, err := parseCertificatePin(certificatePin)
@@ -452,7 +481,10 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
 	e.notePriorStart(https3, caches.wg)
-	return e.startCarrier(carrier, mtu, policy, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	shaper, _ := sizePolicy.(shaperStatsSource)
+	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
+	applyShaperCost(sizePolicy)
+	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
 			PrivateKey:     privateKey,
@@ -467,6 +499,8 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			Hint:           currentHint(),
 			SessionCaches:  caches.wg,
 			Obfuscation:    level,
+			TunnelCC:       tunnelCC,
+			CCChooser:      ccChooser,
 		}, int(mtu))
 		return stack, nil, err
 	})
@@ -501,15 +535,62 @@ func parseCertificatePin(pin string) ([]byte, error) {
 	return digest, nil
 }
 
+// shaperCost is implemented by *shaping.Provable: Low Data Mode makes it
+// exactly default padding; an expensive path halves the rate at which its
+// padding budget earns (β/2), so credit earned before still spends (DESIGN12
+// U1, ROADMAP16 §1.7 #33).
+type shaperCost interface {
+	SetLowDataMode(on bool)
+	SetExpensivePath(on bool)
+}
+
+// pathCost is the latest cost of the device's path, for every engine of the
+// process: netpath.FlagExpensive and netpath.FlagConstrained bits from
+// NetworkChanged (available paths only) or PathCostChanged; -1 before any.
+var pathCost = func() *atomic.Int64 { var c atomic.Int64; c.Store(-1); return &c }()
+
+// costFlags are the bits of a path's flags that pathCost keeps.
+const costFlags = netpath.FlagExpensive | netpath.FlagConstrained
+
+// applyShaperCost sets a shaper's cost switches from the latest path cost.
+// Before any report it changes nothing (both start off).
+func applyShaperCost(policy any) {
+	cost, ok := policy.(shaperCost)
+	flags := pathCost.Load()
+	if !ok || flags < 0 {
+		return
+	}
+	cost.SetLowDataMode(flags&netpath.FlagConstrained != 0)
+	cost.SetExpensivePath(flags&netpath.FlagExpensive != 0)
+}
+
+// PathCostChanged reports the cost of the device's path alone, the
+// NetworkChanged flags argument (FlagExpensive 1, FlagConstrained 2; other
+// bits are ignored): for a Low Data Mode or expensive-path change the app
+// sees while the tunnel connects or reconnects, or with no other change of
+// path. It applies to the size shaper only, on the running connection at once
+// and at the next start; cover traffic and the carrier follow NetworkChanged
+// alone. It never blocks.
+func (e *Engine) PathCostChanged(flags int64) {
+	quiet()
+	pathCost.Store(flags & costFlags)
+	e.mu.Lock()
+	if e.live != nil && e.live.shaper != nil {
+		applyShaperCost(e.live.shaper)
+	}
+	e.mu.Unlock()
+}
+
 // selectSizePolicy maps StartWireGuard's shaping mode to a size policy. A nil
-// policy selects cuventransport.DefaultSizePolicy. The neural shaper is never
-// replaced by the default policy when it cannot be loaded.
+// policy selects cuventransport.DefaultSizePolicy. The shaper is opt-in, so it
+// is never replaced by the default policy when its tables cannot be loaded
+// (SPEC11: the connection fails instead).
 func selectSizePolicy(mode int64) (cuventransport.SizePolicy, error) {
 	switch mode {
 	case shapingBucket:
 		return nil, nil
 	case shapingNeural:
-		policy, err := newNeuralPolicy()
+		policy, err := newShaperPolicy()
 		if err != nil {
 			return nil, fmt.Errorf("experimental traffic shaper: %w", err)
 		}
@@ -523,11 +604,12 @@ func selectSizePolicy(mode int64) (cuventransport.SizePolicy, error) {
 }
 
 func (e *Engine) start(mtu int64, policy packetPolicy, open func(context.Context) (packetTunnel, io.Closer, error)) error {
-	return e.startCarrier("", mtu, policy, open)
+	return e.startCarrier("", mtu, policy, nil, open)
 }
 
-// startCarrier is start with the carrier name that Stats reports.
-func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, open func(context.Context) (packetTunnel, io.Closer, error)) error {
+// startCarrier is start with the carrier name that Stats reports and the
+// size shaper whose counters it reports (nil for none).
+func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, shaper shaperStatsSource, open func(context.Context) (packetTunnel, io.Closer, error)) error {
 	if mtu < minMTU || mtu > maxMTU {
 		return errInvalidMTU
 	}
@@ -551,7 +633,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 		e.Stop()
 		return err
 	}
-	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy}
+	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy, shaper: shaper}
 	live.attachWireStats(carrier)
 	// Burst blunting watches the inner flows of Cuven WG only; it times
 	// SYN to SYN-ACK at the strong level.
@@ -584,6 +666,12 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, op
 	}
 	e.live = live
 	e.state = engineRunning
+	// A path reported during the handshake reached no session: apply the
+	// latest one now. NetworkChanged also applies under e.mu, so whichever
+	// runs last applies the latest report.
+	if live.shaper != nil {
+		applyShaperCost(live.shaper)
+	}
 	e.mu.Unlock()
 	if live.received != nil {
 		go live.sampleReceived(receiveSampleInterval)
@@ -643,7 +731,7 @@ func (e *Engine) writeCore(packets [][]byte) error {
 
 // writeFrom runs the outbound slots in the order ROADMAP16 decision 7 fixes, and sends what is left:
 //
-//	Intercept → packet policy (drops the resolver's addresses) → shield Outbound → connection tracking →
+//	Intercept → packet policy (drops the resolver's addresses) → shield Outbound → synedit → connection tracking →
 //	flow detector → ACK thinning → tunnel
 //
 // Empty slots pass every packet. Later lanes fill them (D13-CORE-INT the shield, X8 ACK thinning) without moving them.
@@ -662,6 +750,9 @@ func (e *Engine) writeFrom(live *session, packets [][]byte, origin packetOrigin)
 		}
 		if hooks != nil && hooks.Outbound(packet) == shield.Drop {
 			continue
+		}
+		if live.synedit != nil {
+			live.synedit.Outbound(packet)
 		}
 		allowed = append(allowed, packet)
 	}
@@ -761,7 +852,8 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 // deliver runs the inbound slots in the order ROADMAP16 decision 7 fixes and reports whether packet goes to the
 // device:
 //
-//	inbound filter → shield Divert (the core stack's replies) → flow detector → shield Inbound → exemption rewrite
+//	inbound filter → shield Divert (the core stack's replies) → synedit → flow detector → shield Inbound →
+//	exemption rewrite
 //
 // Empty slots pass every packet; D13-CORE-INT fills the shield's.
 func (e *Engine) deliver(live *session, packet []byte) bool {
@@ -771,6 +863,9 @@ func (e *Engine) deliver(live *session, packet []byte) bool {
 	hooks := e.shieldHooks()
 	if hooks != nil && hooks.Divert(packet) {
 		return false
+	}
+	if live.synedit != nil {
+		live.synedit.Inbound(packet)
 	}
 	live.flows.inbound(packet)
 	if hooks != nil && hooks.Inbound(packet) == shield.Drop {
