@@ -37,7 +37,8 @@ final class StorageAuditTests: XCTestCase {
                        .whenUnlockedThisDeviceOnly)
         #endif
         XCTAssertTrue(StorageManifest.files.contains {
-            $0.path == "Library/Application Support" && $0.names == [ComparisonFileStore.fileName]
+            $0.path == "Library/Application Support"
+                && $0.names == [ComparisonFileStore.fileName, ComparisonFileStore.temporaryName]
         })
         #if canImport(UIKit)
         XCTAssertEqual(StorageManifest.defaultsKey(named: AppAppearance.storageKey)?.site, .app)
@@ -104,6 +105,9 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertEqual(place("Library/Application Support/servers.json"), .undeclared("应用支持文件夹"))
         XCTAssertEqual(place("Library/Application Support/Comparison.json"), .declared(1))
         XCTAssertEqual(place("Library/Application Support/Modules/state.json"), .declared(0), "the deeper area wins")
+        XCTAssertEqual(place("Library/Application Support/Comparison.json.tmp"), .declared(1))
+        XCTAssertEqual(place("Library/Application Support/com.apple.foo/bar"), .system,
+                       "a framework's folder under Application Support stays the system's")
         XCTAssertEqual(place("Library/Logs/run.log"), .undeclared("资料库"))
     }
 

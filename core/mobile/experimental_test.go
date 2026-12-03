@@ -247,3 +247,13 @@ func TestExperimentalSetFlipsACKThinning(t *testing.T) {
 		t.Fatal("an arm turned ackThinning on in 高安全模式")
 	}
 }
+
+// The extension hands every start to ExperimentalSet, so wired switches are listed by default.
+func TestWiredSwitchesAreListedByDefault(t *testing.T) {
+	if !experimentsReachExtension {
+		t.Fatal("experimentsReachExtension is off: the extension wiring (PacketTunnelProvider.begin) is in place")
+	}
+	if !strings.Contains(ExperimentalList(), `"id":"`+experimentACKThinning+`"`) {
+		t.Fatal("精简确认包 is wired but not listed")
+	}
+}

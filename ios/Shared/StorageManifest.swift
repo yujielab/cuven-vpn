@@ -73,7 +73,7 @@ enum StorageManifest {
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
                     detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
         DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
-                    detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据", holds: .setting),
+                    detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据；只是一个数字，保留到卸载应用", holds: .setting),
     ]
 
     /// Name prefixes of preferences iOS and its frameworks write into an app's own domain
@@ -160,7 +160,7 @@ enum StorageManifest {
                  title: "模块文件", detail: "已下载的模块、更新索引和启用记录", place: "模块文件夹", holds: .modules,
                  protection: .complete, excludedFromBackup: true),
         // ComparisonFileStore: only while a 对比测试 runs (the lead approved it, 2026-12-02).
-        FileArea(path: "Library/Application Support", names: ["Comparison.json"],
+        FileArea(path: "Library/Application Support", names: ["Comparison.json", "Comparison.json.tmp"],
                  title: "对比测试的统计", detail: "所测功能的编号和两组的次数、时长与测速结果，不含日期、地址或网站",
                  place: "应用支持文件夹", holds: .setting, protection: .complete, excludedFromBackup: true),
     ]

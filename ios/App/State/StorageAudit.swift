@@ -242,16 +242,23 @@ enum StorageAudit {
                 return .undeclared(store.place)
             }
         }
+        // A declared area claims only the names it lists; anything else in it is the system's when it
+        // looks like the system's (a com.apple. folder under Application Support), else undeclared in
+        // the innermost area that holds it.
+        var unlistedIn: String?
         for (index, area) in StorageManifest.files.enumerated() where isInside(path, area.path) {
             let name = String(path.dropFirst(area.path.count + 1))
-            let named = !name.contains("/") && area.names.contains { StorageManifest.matches(name, pattern: $0) }
-            return named ? .declared(index) : .undeclared(area.place)
+            if !name.contains("/") && area.names.contains(where: { StorageManifest.matches(name, pattern: $0) }) {
+                return .declared(index)
+            }
+            if unlistedIn == nil { unlistedIn = area.place }
         }
         if path == StorageManifest.preferencesFile(bundleIdentifier: bundleIdentifier) { return .preferences }
         if StorageManifest.systemFileAreas.contains(where: { isInside(path, $0) })
             || parts.contains(where: { $0.hasPrefix("com.apple.") }) {
             return .system
         }
+        if let unlistedIn { return .undeclared(unlistedIn) }
         switch parts.first {
         case "Documents": return .undeclared("文稿")
         case "tmp": return .system

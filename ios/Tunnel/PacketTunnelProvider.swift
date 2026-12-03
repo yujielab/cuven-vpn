@@ -231,10 +231,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               let values = configuration.providerConfiguration,
               let profileData = values[TunnelConfiguration.profileKey] as? Data,
               let credential = configuration.passwordReference ?? values[TunnelConfiguration.credentialKey] as? Data else {
-            // No configuration (删除配置和密钥): the module floor goes with it; the next import sets it again.
-            if session == nil && (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration == nil {
-                ModuleSeqFloor().clear()
-            }
             throw TunnelFailure.configuration
         }
         let profile = try VPNProfile.decode(profileData)

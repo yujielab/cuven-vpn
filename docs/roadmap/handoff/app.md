@@ -39,8 +39,12 @@ copy of the app under another bundle id neither sees nor deletes it.
 - decide's throttle shadow (Stats `ThrottleRuleAgree`, `ThrottleRuleDiffer`): 诊断 lines for agree and differ; the
   「候选…提前识别 n 次」 line (`ThrottleCandidateEarlier`) is held until decide fixes it always reading 0 (lead, 12-03).
 - `ErrPostQuantumUnavailable` → 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
-- DONE: N8a floor via `MobileModulesImportWithFloor` and `ModuleSeqFloor`, cleared when the extension starts
-  without a configuration; StorageManifest row 「模块索引序号（扩展）」.
+- DONE: N8a floor via `MobileModulesImportWithFloor` and `ModuleSeqFloor`; StorageManifest row 「模块索引序号（扩展）」.
+  It is kept until the app is uninstalled: the app cannot reach the extension's container and iOS never starts an
+  extension whose configuration was removed (decide.md's "cleared by 删除配置和密钥" should read so too).
+- 对比测试 accuracy (open): with automatic fallback to Hysteria 2 an arm-B connection runs without a WireGuard-only
+  feature yet counts as B. Fix with the TunnelStats field that reports the ids ExperimentalSet returned and the
+  carrier used; count B only when the id was active.
 - KTX: switch the app's writer and the extension's reader to `ModuleTransfer` together, on tlab's Go API once merged.
 
 ## Commits to merge only with their Go side
