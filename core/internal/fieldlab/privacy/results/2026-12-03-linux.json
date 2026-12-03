@@ -1,0 +1,1135 @@
+[
+  {
+    "protocol": "wireguard",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 765,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 1530,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/root/.config/go/telemetry/local/compile@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/gofmt@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/vet@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/tmp/env-manager.log",
+      "/tmp/environment-manager-2978497301.diag.log",
+      "/tmp/environment-manager.out"
+    ],
+    "stableSame": 22,
+    "stablePrefix": 4,
+    "firstSize": [
+      148,
+      148
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 2,
+    "keepaliveMedianMs": 25000
+  },
+  {
+    "protocol": "wireguard",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 4283,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 8788,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "stableSame": 20,
+    "stablePrefix": 4,
+    "firstSize": [
+      148,
+      148
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "amneziawg",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 867,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 1734,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/root/.config/go/telemetry/local/compile@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/gofmt@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/link@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/vet@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count"
+    ],
+    "stableSame": 0,
+    "stablePrefix": 0,
+    "firstSize": [
+      46,
+      47
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 3,
+    "keepaliveMedianMs": 25001
+  },
+  {
+    "protocol": "amneziawg",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 6237,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 9227,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "stableSame": 0,
+    "stablePrefix": 0,
+    "firstSize": [
+      61,
+      54
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "hysteria2-brutal",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 1171,
+      "clientAddress": true,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 708,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/tmp/env-manager.log",
+      "/tmp/environment-manager-2978497301.diag.log",
+      "/tmp/environment-manager.out"
+    ],
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      }
+    ],
+    "stableSame": 13,
+    "stablePrefix": 0,
+    "firstSize": [
+      1250,
+      1250
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 10,
+    "keepaliveMedianMs": 25
+  },
+  {
+    "protocol": "hysteria2-brutal",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 2794,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2480,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      }
+    ],
+    "stableSame": 11,
+    "stablePrefix": 0,
+    "firstSize": [
+      1250,
+      1250
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "hysteria2-bbr",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 1157,
+      "clientAddress": true,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 694,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/root/.config/go/telemetry/local/compile@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/gofmt@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/link@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/vet@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/tmp/env-manager.log",
+      "/tmp/environment-manager-2978497301.diag.log",
+      "/tmp/environment-manager.out"
+    ],
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      }
+    ],
+    "stableSame": 12,
+    "stablePrefix": 0,
+    "firstSize": [
+      1250,
+      1250
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 10,
+    "keepaliveMedianMs": 25
+  },
+  {
+    "protocol": "hysteria2-bbr",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 2780,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2466,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      }
+    ],
+    "stableSame": 14,
+    "stablePrefix": 0,
+    "firstSize": [
+      1250,
+      1250
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "tuic-v5",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 2518,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2459,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/root/.config/go/telemetry/local/compile@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/gofmt@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/vet@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/tmp/env-manager.log",
+      "/tmp/environment-manager-2978497301.diag.log",
+      "/tmp/environment-manager.out"
+    ],
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      }
+    ],
+    "stableSame": 10,
+    "stablePrefix": 0,
+    "firstSize": [
+      1280,
+      1280
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 24,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "tuic-v5",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 2499,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2454,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 0,
+        "resumption": false,
+        "quic": true
+      }
+    ],
+    "stableSame": 6,
+    "stablePrefix": 0,
+    "firstSize": [
+      1280,
+      1280
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "vless-reality-vision",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 413,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 826,
+      "clientAddress": false,
+      "destination": false,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/root/.config/go/telemetry/local/compile@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/gofmt@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/vet@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/tmp/env-manager.log",
+      "/tmp/environment-manager-2978497301.diag.log",
+      "/tmp/environment-manager.out"
+    ],
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          14906,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          14906,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          39578,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          39578,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          23130,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          23130,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          2570,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          2570,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      }
+    ],
+    "stableSame": 62,
+    "stablePrefix": 11,
+    "firstSize": [
+      1727,
+      1759,
+      1823,
+      1727
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 6,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "vless-reality-vision",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 4850,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 4866,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          43690,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          43690,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          47802,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          47802,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          47802,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          47802,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          14906,
+          4588,
+          29,
+          23,
+          24
+        ],
+        "keyShares": [
+          14906,
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      }
+    ],
+    "stableSame": 60,
+    "stablePrefix": 4,
+    "firstSize": [
+      1727,
+      1823,
+      1759,
+      1791
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "trojan",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 2268,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2457,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": [
+      "/root/.config/go/telemetry/local/compile@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.24.7-go1.24.7-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/go@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/link@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/root/.config/go/telemetry/local/vet@go1.26.11-go1.26.11-linux-amd64-2026-12-03.v1.count",
+      "/tmp/env-manager.log",
+      "/tmp/environment-manager-2978497301.diag.log",
+      "/tmp/environment-manager.out"
+    ],
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      }
+    ],
+    "stableSame": 220,
+    "stablePrefix": 11,
+    "firstSize": [
+      1527,
+      1527,
+      1527,
+      1527
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "trojan",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 2278,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2477,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "hellos": [
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      },
+      {
+        "sni": "www.fieldlab.test",
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "groups": [
+          4588,
+          4587,
+          4589,
+          29,
+          23,
+          24,
+          25
+        ],
+        "keyShares": [
+          4588,
+          29
+        ],
+        "postQuantum": true,
+        "sessionIdLen": 32,
+        "resumption": false,
+        "quic": false
+      }
+    ],
+    "stableSame": 224,
+    "stablePrefix": 11,
+    "firstSize": [
+      1527,
+      1527,
+      1527,
+      1527
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "shadowsocks-2022",
+    "logLevel": "default",
+    "serverLogs": {
+      "bytes": 2385,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2494,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "stableSame": 2,
+    "stablePrefix": 0,
+    "firstSize": [
+      783,
+      653,
+      325,
+      1044
+    ],
+    "idleSeconds": 60,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  },
+  {
+    "protocol": "shadowsocks-2022",
+    "logLevel": "debug",
+    "serverLogs": {
+      "bytes": 2380,
+      "clientAddress": true,
+      "destination": true,
+      "urlPath": false
+    },
+    "clientLogs": {
+      "bytes": 2118,
+      "clientAddress": false,
+      "destination": true,
+      "urlPath": false
+    },
+    "filesWritten": null,
+    "stableSame": 1,
+    "stablePrefix": 0,
+    "firstSize": [
+      177,
+      509,
+      958,
+      843
+    ],
+    "idleSeconds": 0,
+    "idlePackets": 0,
+    "keepaliveMedianMs": 0
+  }
+]

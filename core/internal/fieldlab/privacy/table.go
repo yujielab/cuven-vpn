@@ -64,10 +64,25 @@ func logCell(l LogFindings) string {
 	return fmt.Sprintf("%s（%d B）", strings.Join(held, "、"), l.Bytes)
 }
 
+// environmentWriters are files the lab machine itself writes while a run lasts (the Go toolchain's telemetry
+// counters, the container's environment manager), not the competitors: they are left out of the table.
+var environmentWriters = []string{"/root/.config/go/", "/tmp/env-manager", "/tmp/environment-manager"}
+
 func filesCell(d, g *Measured) string {
-	files := slices.Clone(d.FilesWritten)
-	if g != nil {
-		files = append(files, g.FilesWritten...)
+	var files []string
+	for _, m := range []*Measured{d, g} {
+		if m == nil {
+			continue
+		}
+	next:
+		for _, f := range m.FilesWritten {
+			for _, w := range environmentWriters {
+				if strings.HasPrefix(f, w) {
+					continue next
+				}
+			}
+			files = append(files, f)
+		}
 	}
 	slices.Sort(files)
 	files = slices.Compact(files)
