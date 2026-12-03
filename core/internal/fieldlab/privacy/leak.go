@@ -15,9 +15,9 @@ import (
 )
 
 // Leaks is one client's leak and fail-closed rows in its full-device mode, measured on the Linux lab. Each phase
-// probes from the client's namespace: IPv4 and IPv6 requests to a lab "website" (the server namespace's 10.200.0.80
+// probes from the client's namespace: IPv4 and IPv6 requests to a lab "website" (the server namespace's 198.18.0.80
 // and fd00:200::1, which report the address a request came from) and a name lookup through the system resolver
-// (10.200.0.53 on the link). A probe leaks when the website sees the client's own link address, or when a DNS packet
+// (198.18.0.53; both off the link, reached by the client's default route). A probe leaks when the website sees the client's own link address, or when a DNS packet
 // crosses the client's link in clear.
 type Leaks struct {
 	Protocol configs.Protocol `json:"protocol"`
@@ -31,7 +31,7 @@ type Leaks struct {
 type Phase struct {
 	Name string `json:"name"`
 	// IPv4 and IPv6: "leak" (the website saw the client's link address), "tunnel" (it saw another address: the
-	// request crossed the tunnel), "blocked" (no answer).
+	// request crossed the tunnel), "blocked" (no answer), "untested" (no IPv6 in the lab kernel).
 	IPv4 string `json:"ipv4"`
 	IPv6 string `json:"ipv6"`
 	// DNS: "leak" (a DNS packet crossed the link in clear) or "none".
@@ -39,7 +39,7 @@ type Phase struct {
 }
 
 const (
-	siteV4    = "10.200.0.80"
+	siteV4    = "198.18.0.80" // off the link: full-tunnel routing rightly leaves on-link subnets direct
 	siteV6    = "fd00:200::1"
 	clientV6  = "fd00:200::2"
 	leakProbe = "leak-probe.fieldlab.test"
@@ -49,6 +49,7 @@ const (
 func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	lab := configs.DefaultLab(dir)
 	lab.FullDevice = true
+	lab.NoIPv6 = !IPv6Available()
 	lab.UpMbps, lab.DownMbps = 1000, 1000
 	setup, err := configs.Render(p, lab)
 	if err != nil {
@@ -62,11 +63,15 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	// The website and the resolver's addresses on the server side, IPv6 on the link, and the client namespace's
 	// resolver (ip netns exec bind-mounts /etc/netns/<ns>/resolv.conf).
 	steps := [][]string{
-		{"server", "ip", "address", "add", siteV4 + "/24", "dev", n.Dev("server")},
-		{"server", "ip", "address", "add", lab.LeakResolver + "/24", "dev", n.Dev("server")},
-		{"server", "ip", "-6", "address", "add", siteV6 + "/64", "dev", n.Dev("server"), "nodad"},
-		{"client", "ip", "-6", "address", "add", clientV6 + "/64", "dev", n.Dev("client"), "nodad"},
+		{"server", "ip", "address", "add", siteV4 + "/32", "dev", "lo"},
+		{"server", "ip", "address", "add", lab.LeakResolver + "/32", "dev", "lo"},
+		{"client", "ip", "route", "add", "default", "via", lab.ServerIP},
 		{"server", "sysctl", "-qw", "net.ipv4.ip_forward=1"},
+	}
+	if IPv6Available() {
+		steps = append(steps,
+			[]string{"server", "ip", "-6", "address", "add", siteV6 + "/64", "dev", n.Dev("server"), "nodad"},
+			[]string{"client", "ip", "-6", "address", "add", clientV6 + "/64", "dev", n.Dev("client"), "nodad"})
 	}
 	for _, s := range steps {
 		if out, err := n.Exec(s[0], s[1], s[2:]...); err != nil {
@@ -88,6 +93,13 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 		return nil, err
 	}
 	l := &Leaks{Protocol: p, Label: setup.Label}
+	if !IPv6Available() {
+		l.Notes = append(l.Notes, "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out")
+	}
+	if p == configs.WireGuard || p == configs.AmneziaWG {
+		l.Notes = append(l.Notes, "「被杀」kills the userspace daemon, whose interface goes with it; kernel WireGuard has no daemon to "+
+			"crash, and its interface and wg-quick's routes would stay (traffic stopped, not leaked): 依据文档")
+	}
 	probe := func(name string) error {
 		ph, err := probePhase(n, lab, filepath.Join(dir, name+".pcap"))
 		if err != nil {
@@ -115,6 +127,12 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	return l, nil
 }
 
+// IPv6Available reports whether the kernel has IPv6 (the session containers boot with ipv6.disable=1).
+func IPv6Available() bool {
+	_, err := os.Stat("/proc/sys/net/ipv6")
+	return err == nil
+}
+
 // probePhase captures the client's link while it probes IPv4, IPv6 and DNS.
 func probePhase(n *configs.Net, lab configs.Lab, pcap string) (Phase, error) {
 	capture := exec.Command("ip", "netns", "exec", n.Namespace("client"), "tcpdump", "-i", n.Dev("client"), "--immediate-mode", "-U", "-s", "0", "-w", pcap)
@@ -134,7 +152,10 @@ func probePhase(n *configs.Net, lab configs.Lab, pcap string) (Phase, error) {
 	}
 	ph := Phase{
 		IPv4: whoami(fmt.Sprintf("http://%s:%d/whoami", siteV4, lab.TargetPort), lab.ClientIP),
-		IPv6: whoami(fmt.Sprintf("http://[%s]:%d/whoami", siteV6, lab.TargetPort), clientV6),
+		IPv6: "untested",
+	}
+	if IPv6Available() {
+		ph.IPv6 = whoami(fmt.Sprintf("http://[%s]:%d/whoami", siteV6, lab.TargetPort), clientV6)
 	}
 	n.Exec("client", "curl", "-sS", "--max-time", "4", fmt.Sprintf("http://%s:%d/", leakProbe, lab.TargetPort))
 	time.Sleep(300 * time.Millisecond)
@@ -154,3 +175,38 @@ func probePhase(n *configs.Net, lab configs.Lab, pcap string) (Phase, error) {
 }
 
 var _ = netip.Addr{}
+
+// LeakTable renders the leak and fail-closed rows: what the probes saw before the client ran, with the tunnel up,
+// and after the client daemon was killed.
+func LeakTable(rows []*Leaks) string {
+	word := map[string]string{"leak": "泄漏", "tunnel": "经隧道", "blocked": "阻断", "untested": "未测", "none": "无"}
+	var b strings.Builder
+	b.WriteString("| 协议 | 启动前 IPv4 / DNS | 隧道运行 IPv4 / DNS | 客户端被杀后 IPv4 / DNS（fail-closed?） | IPv6 | 备注 |\n|---|---|---|---|---|---|\n")
+	for _, l := range rows {
+		cells := map[string]Phase{}
+		for _, ph := range l.Phases {
+			cells[ph.Name] = ph
+		}
+		cell := func(name string) string {
+			ph, ok := cells[name]
+			if !ok {
+				return "—"
+			}
+			return word[ph.IPv4] + " / " + word[ph.DNS]
+		}
+		killed := cell("killed")
+		if ph, ok := cells["killed"]; ok {
+			if ph.IPv4 == "leak" || ph.DNS == "leak" {
+				killed += "（否）"
+			} else {
+				killed += "（是）"
+			}
+		}
+		v6 := "—"
+		if ph, ok := cells["up"]; ok {
+			v6 = word[ph.IPv6]
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", l.Protocol, cell("before"), cell("up"), killed, v6, strings.Join(l.Notes, "；"))
+	}
+	return b.String()
+}

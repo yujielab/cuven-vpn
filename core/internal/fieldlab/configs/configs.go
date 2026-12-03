@@ -71,8 +71,11 @@ type Lab struct {
 	// FullDevice renders the client in its documented full-device mode (all routes and DNS into the tunnel) for the
 	// leak and fail-closed rows; Render returns ErrNoFullDevice for a client that has none in the lab build.
 	FullDevice bool
+	// NoIPv6 leaves IPv6 out of the full-device modes, for a kernel without IPv6 (a departure stated in Notes).
+	NoIPv6 bool
 	// LeakResolver is the DNS server the client namespace's system resolver and the full-device clients use: a lab
-	// address on the link, so a query that leaves outside the tunnel is seen there.
+	// address in the server namespace, off the link (reached by the default route), so a query that leaves outside
+	// the tunnel is seen on the link.
 	LeakResolver string
 	// LogLevel is "" for each implementation's default logging, or "debug" for its most verbose level (the privacy
 	// rows run both).
@@ -83,7 +86,7 @@ type Lab struct {
 func DefaultLab(dir string) Lab {
 	return Lab{Dir: dir, ServerIP: "10.200.0.1", ClientIP: "10.200.0.2", ServerPort: 443, SitePort: 8443, TargetPort: 8080,
 		SOCKSPort: 1080, TunnelServerIP: "10.66.0.1", TunnelClientIP: "10.66.0.2", ServerName: "www.fieldlab.test",
-		LeakResolver: "10.200.0.53"}
+		LeakResolver: "198.18.0.53"}
 }
 
 // Command is one process: a binary named as in fieldlab's versions.txt (or a system tool such as ip), its arguments

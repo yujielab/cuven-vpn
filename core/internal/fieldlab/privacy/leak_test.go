@@ -34,8 +34,14 @@ func TestLeaks(t *testing.T) {
 	var rows []*Leaks
 	for _, p := range protocols {
 		l, err := MeasureLeaks(p, bin, site, t.TempDir())
+		if p == configs.Naive {
+			if _, err := os.Stat(filepath.Join(bin, "naive")); err != nil {
+				rows = append(rows, &Leaks{Protocol: p, Notes: []string{"未测：实验环境无法获取 NaiveProxy 客户端"}})
+				continue
+			}
+		}
 		if errors.Is(err, configs.ErrNoFullDevice) {
-			rows = append(rows, &Leaks{Protocol: p, Notes: []string{"no full-device mode in the lab build: 依据文档"}})
+			rows = append(rows, &Leaks{Protocol: p, Notes: []string{"no full-device mode in the lab build (Xray's TUN is not in the configs): 依据文档"}})
 			continue
 		}
 		if err != nil {
@@ -45,8 +51,15 @@ func TestLeaks(t *testing.T) {
 		t.Logf("%s: %+v", p, l.Phases)
 		rows = append(rows, l)
 	}
-	data, _ := json.MarshalIndent(rows, "", "  ")
+	hashes := configs.Hashes(bin)
+	hashes["fieldlab-site"] = FileHash(site)
+	data, _ := json.MarshalIndent(map[string]any{"commit": HeadCommit(), "binaries": hashes, "rows": rows}, "", "  ")
 	if err := os.WriteFile(filepath.Join(out, "leaks-linux.json"), append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &Results{Commit: HeadCommit(), Binaries: hashes}
+	text := Binaries([]*Results{r}) + "\n" + LeakTable(rows)
+	if err := os.WriteFile(filepath.Join(out, "leaks-linux.md"), []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

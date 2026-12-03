@@ -17,9 +17,12 @@ var ErrNoFullDevice = errors.New("configs: this client has no full-device mode i
 // fullDevice turns a rendered client into its documented full-device mode, for the leak and fail-closed rows:
 // every route (IPv4 and IPv6) and DNS into the tunnel, as each project documents it. The SOCKS proxy stays.
 func fullDevice(s *Setup, lab Lab) error {
+	if lab.NoIPv6 {
+		s.Notes = append(s.Notes, "IPv6 left out of the full-device routes and addresses: the lab kernel has none (ipv6.disable=1)")
+	}
 	switch s.Protocol {
 	case WireGuard, AmneziaWG:
-		return wgQuickRoutes(s)
+		return wgQuickRoutes(s, lab)
 	case TUIC, Trojan, Shadowsocks2022:
 		return singBoxTUN(s, lab)
 	case Hysteria2Brutal, Hysteria2BBR:
@@ -31,7 +34,7 @@ func fullDevice(s *Setup, lab Lab) error {
 // wgQuickRoutes gives the client wg-quick's full-tunnel routing for AllowedIPs 0.0.0.0/0, ::/0: the peer takes
 // every address, the interface's packets carry fwmark 51820, and two rules send everything else to a table whose
 // default route is the interface (wg-quick(8); its add_default).
-func wgQuickRoutes(s *Setup) error {
+func wgQuickRoutes(s *Setup, lab Lab) error {
 	conf := s.Client.Setup[0].Args[2]
 	data, err := os.ReadFile(conf)
 	if err != nil {
@@ -40,16 +43,20 @@ func wgQuickRoutes(s *Setup) error {
 	text := string(data)
 	i := strings.Index(text, "AllowedIPs = ")
 	j := strings.Index(text[i:], "\n")
-	text = text[:i] + "AllowedIPs = 0.0.0.0/0, ::/0" + text[i+j:]
+	allowed, families := "0.0.0.0/0, ::/0", []string{"-4", "-6"}
+	if lab.NoIPv6 {
+		allowed, families = "0.0.0.0/0", []string{"-4"}
+	}
+	text = text[:i] + "AllowedIPs = " + allowed + text[i+j:]
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		return err
 	}
 	tool, iface := s.Client.Setup[0].Binary, s.Client.Daemon.Args[1]
-	add := []Command{
-		{Binary: tool, Args: []string{"set", iface, "fwmark", "51820"}},
-		{Binary: "ip", Args: []string{"-6", "address", "add", "fd66::2/64", "dev", iface}},
+	add := []Command{{Binary: tool, Args: []string{"set", iface, "fwmark", "51820"}}}
+	if !lab.NoIPv6 {
+		add = append(add, Command{Binary: "ip", Args: []string{"-6", "address", "add", "fd66::2/64", "dev", iface}})
 	}
-	for _, family := range []string{"-4", "-6"} {
+	for _, family := range families {
 		def := map[string]string{"-4": "0.0.0.0/0", "-6": "::/0"}[family]
 		add = append(add,
 			Command{Binary: "ip", Args: []string{family, "route", "add", def, "dev", iface, "table", "51820"}},
@@ -76,9 +83,13 @@ func singBoxTUN(s *Setup, lab Lab) error {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return err
 	}
+	address := []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}
+	if lab.NoIPv6 {
+		address = address[:1]
+	}
 	c["inbounds"] = append(c["inbounds"].([]any), map[string]any{
 		"type": "tun", "tag": "tun-in", "interface_name": "sbtun0",
-		"address": []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}, "auto_route": true, "strict_route": true,
+		"address": address, "auto_route": true, "strict_route": true,
 	})
 	outbound := c["outbounds"].([]any)[0].(map[string]any)
 	outbound["tag"] = "proxy"
@@ -107,18 +118,20 @@ func hysteriaTUN(s *Setup, lab Lab) error {
 	if err != nil {
 		return err
 	}
+	v6addr, v6route := "\n    ipv6: 2001::ffff:ffff:ffff:fff1/126", "\n    ipv6: [\"::/0\"]"
+	if lab.NoIPv6 {
+		v6addr, v6route = "", ""
+	}
 	text := string(data) + fmt.Sprintf(`tun:
   name: hytun0
   mtu: 1500
   timeout: 5m
   address:
-    ipv4: 100.100.100.101/30
-    ipv6: 2001::ffff:ffff:ffff:fff1/126
+    ipv4: 100.100.100.101/30%s
   route:
-    ipv4: [0.0.0.0/0]
-    ipv6: ["::/0"]
+    ipv4: [0.0.0.0/0]%s
     ipv4Exclude: [%s/32]
-`, lab.ServerIP)
+`, v6addr, v6route, lab.ServerIP)
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		return err
 	}
