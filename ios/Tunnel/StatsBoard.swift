@@ -59,7 +59,8 @@ struct StatsSource {
             ipv6Tunneled: ipv6Tunneled,
             obfuscation: effectiveObfuscation.rawValue,
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
-            tunnelCC: tunnelCC
+            tunnelCC: tunnelCC,
+            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes, redials: statistics.wakeRedials)
         )
     }
 
@@ -84,7 +85,24 @@ struct StatsSource {
 /// through the mailbox). No timer, no wake-up, nothing kept.
 enum ExtensionMemory {
     static func sample() -> TunnelStatsSnapshot.Memory? {
-        TunnelStatsSnapshot.Memory.make(task: taskVMInfo(), goHeapLive: MobileReadMemory()?.goHeapLive)
+        let core = MobileReadMemory()
+        return TunnelStatsSnapshot.Memory.make(task: taskVMInfo(), goHeapLive: core?.goHeapLive,
+                                               gcCycles: core?.gcCycles, cpuMillis: cpuMillis())
+    }
+
+    /// CPU time this process has used since it started, user and system, in milliseconds (COST-A).
+    static func cpuMillis() -> Int64? {
+        var usage = rusage()
+        #if os(Linux)
+        // The Linux typecheck harness: glibc spells RUSAGE_SELF as an enum.
+        let who = __rusage_who_t(RUSAGE_SELF.rawValue)
+        #else
+        let who = RUSAGE_SELF
+        #endif
+        guard getrusage(who, &usage) == 0 else { return nil }
+        let seconds = Int64(usage.ru_utime.tv_sec) + Int64(usage.ru_stime.tv_sec)
+        let micros = Int64(usage.ru_utime.tv_usec) + Int64(usage.ru_stime.tv_usec)
+        return seconds * 1000 + micros / 1000
     }
 
     /// `task_info(TASK_VM_INFO)` of this process; nil when the call fails.

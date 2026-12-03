@@ -248,6 +248,7 @@ final class ComparisonRecorder {
     func observe(_ snapshot: TunnelStatsSnapshot) {
         guard tracking, var current = run else { return }
         if let fallbacks = snapshot.carrierFallbacks { current.observe(switches: fallbacks) }
+        if let wakes = snapshot.wakes { current.observe(wakes: wakes.solomon, redials: wakes.redials) }
         let counted = current.pendingCounts
         current.observe(carrier: snapshot.carrier)
         run = current

@@ -94,6 +94,14 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// 追踪器拦截's report (`Shield.statsJSON`: counts and catalogue ids only); nil while the switch
     /// is off and from an extension that predates it.
     var privacy: PrivacyReport? = nil
+    /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
+    /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
+    var wakes: Wakes? = nil
+
+    struct Wakes: Codable, Equatable, Sendable {
+        let solomon: Int64
+        let redials: Int64
+    }
 
     /// The running connection's tunnel congestion control.
     struct TunnelCC: Codable, Equatable, Sendable {
@@ -140,6 +148,15 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// The Go core's heap that its last garbage collection found live (`ReadMemory` in
         /// core/mobile); 0 before the first collection.
         var goHeap: Int64?
+        /// The Go core's garbage collections since the extension process started (DESIGN19 COST-A).
+        var gcCycles: Int64? = nil
+        /// CPU time the extension process has used since it started, user and system, in
+        /// milliseconds (`getrusage`; COST-A). Read on each reply, kept nowhere.
+        var cpuMillis: Int64? = nil
+        /// Outer packets the running connection sent while no inner packet had crossed for a while
+        /// (keepalives, cover, probes): the radio's idle wake-ups (COST-A, the core's
+        /// `Stats.IdlePacketsSent`, agile COST-5a); nil when the core does not count them.
+        var idlePackets: Int64? = nil
 
         /// ROADMAP16 §1.7 (core/REGISTRY.md ledgers): the extension's footprint stays at or below
         /// 40 MiB (p99), and the live Go heap at or below 24 MiB.
@@ -241,15 +258,21 @@ struct TaskVMReading: Equatable, Sendable {
 extension TunnelStatsSnapshot.Memory {
     /// From the kernel's reply (nil when `task_info` failed) and the core's live heap (nil when not
     /// read). nil when neither reported a figure.
-    static func make(task: TaskVMReading?, goHeapLive: Int64?) -> Self? {
+    static func make(task: TaskVMReading?, goHeapLive: Int64?, gcCycles: Int64? = nil, cpuMillis: Int64? = nil,
+                     idlePackets: Int64? = nil) -> Self? {
         let footprint = task.flatMap { $0.value($0.footprint) }
         let recordedPeak = task.flatMap { $0.value($0.peak) }
         // The ledger peak is never below the footprint; a late read must not show it so.
         let peak = recordedPeak.map { max($0, footprint ?? 0) }
         let available = task.flatMap { $0.value($0.available) }
         let goHeap = goHeapLive.flatMap { $0 >= 0 ? $0 : nil }
-        guard footprint != nil || peak != nil || available != nil || goHeap != nil else { return nil }
-        return Self(footprint: footprint, peak: peak, available: available, goHeap: goHeap)
+        let gc = gcCycles.flatMap { $0 >= 0 ? $0 : nil }
+        let cpu = cpuMillis.flatMap { $0 >= 0 ? $0 : nil }
+        let idle = idlePackets.flatMap { $0 >= 0 ? $0 : nil }
+        guard footprint != nil || peak != nil || available != nil || goHeap != nil || gc != nil || cpu != nil
+            || idle != nil else { return nil }
+        return Self(footprint: footprint, peak: peak, available: available, goHeap: goHeap, gcCycles: gc, cpuMillis: cpu,
+                    idlePackets: idle)
     }
 }
 
@@ -433,6 +456,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var relayCover: Int64? = nil
     /// 隧道拥塞控制's engine mode for the session (`ExperimentalStart.tunnelCCMode`); 0 NewReno.
     var tunnelCC: Int64 = 0
+    /// Solomon wakes and their redials (`TunnelStatsSnapshot.wakes`).
+    var wakes: TunnelStatsSnapshot.Wakes? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -502,7 +527,8 @@ extension TunnelStatsSnapshot {
             carrierFallbacks: totals.carrierFallbacks,
             memory: memory,
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
-            privacy: privacy
+            privacy: privacy,
+            wakes: facts.wakes
         )
     }
 }

@@ -123,22 +123,26 @@ enum ExperimentalCatalog {
         var https3 = false
         /// 高安全模式: no 对比测试 arm.
         var highSecurity = false
+        /// A second profile is configured (automatic fallback or a smart pair).
+        var fallback = false
 
-        init(transport: VPNTransport?, smartMode: Bool, https3: Bool = false, highSecurity: Bool = false) {
+        init(transport: VPNTransport?, smartMode: Bool, https3: Bool = false, highSecurity: Bool = false,
+             fallback: Bool = false) {
             self.transport = transport
             self.smartMode = smartMode
             self.https3 = https3
             self.highSecurity = highSecurity
+            self.fallback = fallback
         }
 
-        init(profile: VPNProfile) {
+        init(profile: VPNProfile, fallback: Bool = false) {
             self.init(transport: profile.transport, smartMode: profile.smartMode, https3: profile.https3Camouflage,
-                      highSecurity: profile.highSecurity)
+                      highSecurity: profile.highSecurity, fallback: fallback)
         }
 
         var conditions: Set<String> {
             Set(ExperimentalStart.conditions(transport: transport, smartMode: smartMode, https3: https3,
-                                             highSecurity: highSecurity))
+                                             highSecurity: highSecurity) + (fallback ? ["fallback"] : []))
         }
     }
 
