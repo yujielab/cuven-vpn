@@ -144,7 +144,7 @@ type carrierManager struct {
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
-	floors    struct{ packets, sent, received atomic.Uint64 }
+	floors    struct{ packets, sent, received, capsules, capsuleDrops atomic.Uint64 }
 
 	hint      atomic.Pointer[netpath.Hint]
 	hintKnown atomic.Bool
@@ -779,7 +779,8 @@ func (m *carrierManager) capsuleTotals() (capsules, drops uint64) {
 		capsules += stats.capsules
 		drops += stats.capsuleDrops
 	}
-	return capsules, drops
+	// Monotonic across a swap, as wireTotals is.
+	return monotonic(&m.floors.capsules, capsules), monotonic(&m.floors.capsuleDrops, drops)
 }
 
 func (m *carrierManager) keyExchange() tls.CurveID {
