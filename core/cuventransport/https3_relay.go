@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,9 +71,19 @@ const (
 	// stream, and a slow-start burst during PMTUD must not run out of credit). They match the client's own
 	// maximum windows (wg/https3.go, 4 MiB and 5 MiB). Every other connection keeps the bounds above, and the
 	// initial values in the transport parameters stay today's (the unauthenticated bound, TestServerPersona).
-	// Worst case at -max-peers 512, every session's window full and unread: 512 × 5 MiB = 2.5 GiB; the session
-	// loop reads its stream continuously into a bounded queue, so the relay holds far less in practice.
-	carrierStreamWindow     = 4 << 20
+	// What carrier connections grow past https3ConnectionWindow comes out of one window budget for the relay
+	// (carrierWindowBudget), so the worst case (every session's window full and unread) is the budget plus
+	// today's https3ConnectionWindow per connection, not 512 × 5 MiB = 2.5 GiB at -max-peers 512.
+	carrierStreamWindow = 4 << 20
+	// carrierRaiseStream and carrierRaiseConnection are the windows an authorized CONNECT-UDP stream and its
+	// connection are raised to at authorization, before the 200 (RaiseReceiveWindow, quic-go patch 22): MAX_STREAM_DATA
+	// and MAX_DATA go out at once, inside 1-RTT packets, so a capsule burst in the session's first RTTs has credit
+	// without a larger initial value in the transport parameters. Auto-tuning may then grow them to the carrier
+	// bounds.
+	carrierRaiseStream     = 2 << 20
+	carrierRaiseConnection = 5 << 19
+	// carrierWindowBudgetMax caps the window budget: min(256 MiB, GOMEMLIMIT/4).
+	carrierWindowBudgetMax  = 256 << 20
 	carrierConnectionWindow = 5 << 20
 )
 
@@ -320,6 +331,35 @@ type https3Admission struct {
 	preAuth    map[netip.Addr]int // Validated and unauthorized, per wide prefix.
 	holds      holdCounts         // HoldConnection.
 	slots      map[*https3Slot]struct{}
+	// windowBudget bounds what carrier connections' receive windows grow past https3ConnectionWindow, together;
+	// windowRaised is what they hold of it (https3Slot.growWindow).
+	windowBudget uint64
+	windowRaised atomic.Uint64
+	// counters, when set, counts carrier_window_budget_full.
+	counters *RelayCounters
+}
+
+// carrierWindowBudget returns min(carrierWindowBudgetMax, GOMEMLIMIT/4): a small VPS that sets a memory limit
+// keeps its carrier windows to a quarter of it.
+func carrierWindowBudget() uint64 {
+	budget := uint64(carrierWindowBudgetMax)
+	if limit := debug.SetMemoryLimit(-1); limit > 0 && uint64(limit)/4 < budget {
+		budget = uint64(limit) / 4
+	}
+	return budget
+}
+
+// reserveWindow takes n bytes of the window budget, unless that exceeds it.
+func (a *https3Admission) reserveWindow(n uint64) bool {
+	for {
+		raised := a.windowRaised.Load()
+		if n > a.windowBudget-raised {
+			return false
+		}
+		if a.windowRaised.CompareAndSwap(raised, raised+n) {
+			return true
+		}
+	}
 }
 
 // newHTTPS3Admission returns the admission of a relay with budget = MaxPeers
@@ -327,15 +367,16 @@ type https3Admission struct {
 func newHTTPS3Admission(budget, perIP int) *https3Admission {
 	maxPeers := max(0, budget-preAuthBudget)
 	return &https3Admission{
-		budget:     budget,
-		perIP:      perIP,
-		perPrefix:  min(budget, prefixConnectionFactor*perIP),
-		preAuthCap: preAuthBudget + min(64, maxPeers/8),
-		pending:    make(map[netip.Addr]int),
-		validated:  make(map[netip.Addr]int),
-		preAuth:    make(map[netip.Addr]int),
-		holds:      newHoldCounts(),
-		slots:      make(map[*https3Slot]struct{}),
+		budget:       budget,
+		perIP:        perIP,
+		perPrefix:    min(budget, prefixConnectionFactor*perIP),
+		preAuthCap:   preAuthBudget + min(64, maxPeers/8),
+		pending:      make(map[netip.Addr]int),
+		validated:    make(map[netip.Addr]int),
+		preAuth:      make(map[netip.Addr]int),
+		holds:        newHoldCounts(),
+		slots:        make(map[*https3Slot]struct{}),
+		windowBudget: carrierWindowBudget(),
 	}
 }
 
@@ -375,6 +416,11 @@ type https3Slot struct {
 	// carrier is set once the connection carries an authorized CONNECT-UDP session: its windows may then grow to
 	// carrierStreamWindow and carrierConnectionWindow.
 	carrier atomic.Bool
+	// raised is what the connection's window holds of the admission's window budget; budgetFull is set once the
+	// budget refused it (carrier_window_budget_full).
+	raised     atomic.Uint64
+	budgetFull atomic.Bool
+	closed     atomic.Bool // Set by release, before it returns raised.
 }
 
 // allowWindowIncrease is quic-go's AllowConnectionWindowIncrease for the
@@ -411,23 +457,62 @@ func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
 }
 
 // growWindow records that the connection's receive window grows by delta,
-// unless that takes it past its limit.
+// unless that takes it past its limit. Growth past https3ConnectionWindow on a
+// carrier connection comes out of the admission's window budget; once the
+// budget is spent the connection keeps today's limit. A speed test upload's
+// growth is bounded by its own admission and does not use the budget.
 func (s *https3Slot) growWindow(delta uint64) bool {
-	limit := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
-	if s.carrier.Load() {
+	base := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
+	limit := base
+	carrier := s.carrier.Load() && !s.budgetFull.Load()
+	if carrier {
 		limit = carrierConnectionWindow - https3InitialConnectionWindow
 	}
-	if s.speedUpload.Load() {
+	speed := s.speedUpload.Load()
+	if speed {
 		limit = max(limit, speedReceiveWindow-https3InitialConnectionWindow)
 	}
 	for {
 		grown := s.window.Load()
-		if delta > limit-grown {
+		if grown > limit || delta > limit-grown {
 			return false
 		}
+		var need uint64 // Bytes past base, from the budget.
+		if carrier && !speed && grown+delta > base {
+			need = grown + delta - max(grown, base)
+		}
+		if need > 0 && !s.admission.reserveWindow(need) {
+			if s.budgetFull.CompareAndSwap(false, true) {
+				s.admission.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierWindowBudgetFull })
+			}
+			carrier, limit = false, base
+			continue
+		}
 		if s.window.CompareAndSwap(grown, grown+delta) {
+			s.raised.Add(need)
+			if s.closed.Load() { // release ran meanwhile: give it back here, once
+				s.admission.windowRaised.Add(-s.raised.Swap(0))
+			}
 			return true
 		}
+		if need > 0 {
+			s.admission.windowRaised.Add(-need)
+		}
+	}
+}
+
+// windowRaiser is the RaiseReceiveWindow of quic-go patch 22, on the request's stream.
+type windowRaiser interface {
+	RaiseReceiveWindow(stream, conn uint64)
+}
+
+// raiseCarrierWindow raises the receive windows of an authorized CONNECT-UDP stream and its connection to
+// carrierRaiseStream and carrierRaiseConnection, before the 200. quic-go asks allowStreamWindowIncrease and
+// allowWindowIncrease as auto-tuning does, so the window budget sees the raise, and a refusal leaves that half at
+// today's auto-tune.
+func raiseCarrierWindow(w http.ResponseWriter) {
+	if r, ok := any(w.(http3.HTTPStreamer).HTTPStream()).(windowRaiser); ok {
+		r.RaiseReceiveWindow(carrierRaiseStream, carrierRaiseConnection)
 	}
 }
 
@@ -688,6 +773,9 @@ func (s *https3Slot) releaseLocked() {
 	}
 	s.released = true
 	s.held.endLocked(&a.holds)
+	// The connection is closed or closing: its windows go with it.
+	s.closed.Store(true)
+	a.windowRaised.Add(-s.raised.Swap(0))
 	delete(a.slots, s)
 	a.total--
 	if !s.validated {
@@ -820,6 +908,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		return true
 	}
 	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
+	raiseCarrierWindow(w)
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.

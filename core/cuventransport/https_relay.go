@@ -119,6 +119,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
 		decoy:        decoy, releaseDecoy: release,
 	}
+	r.admission.counters = opts.Counters
 	r.tcpAdmission.exempt = cfg.Negotiation.ChainFrom.exemptBucket
 	return r, nil
 }

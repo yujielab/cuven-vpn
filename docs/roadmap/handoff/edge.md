@@ -118,7 +118,8 @@ A/B on their own relay. D-31: no promotion without it.
 
 **Counters.** `-operator-counters 127.0.0.1:9471` (with `-https3`; loopback only, off by default) serves totals since
 the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
-`carrier_capsule_dropped`, `carrier_refused`, `carrier_relayed`, `carrier_sessions`, `decoy_requests`,
+`carrier_capsule_dropped`, `carrier_refused`, `carrier_relayed`, `carrier_sessions`,
+`carrier_window_budget_full`, `decoy_requests`,
 `mirage_valid`, `mirage_misses`,
 `mirage_replays`, `twin_splices`, `twin_refused`. Read them with `curl -s 127.0.0.1:9471` (GET or HEAD only; at
 most 4 connections at once, 5 s timeouts, no keep-alive, headers up to about 8 KiB: MaxHeaderBytes 4 KiB plus
@@ -133,6 +134,10 @@ net/http's 4 KiB slack). A restart resets them.
 - `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
   no room (HTTPS/3; an envelope too large for a DATAGRAM goes as a capsule). Descriptive: the throughput lab's
   measure of the PMTUD-phase loss, not an A/B decision metric.
+- `carrier_window_budget_full`: HTTPS/3 carrier sessions whose receive window could not grow past today's 512 KiB
+  because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent; once per session. Such a session
+  keeps today's auto-tune. Non-zero means the host is short of memory for its carriers' bursts: set a larger
+  GOMEMLIMIT or lower -max-peers.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
@@ -341,7 +346,11 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
 - **Who sets chrometls' ClientRandom in the client core.** Today no caller in core/wg sets it, so the client sends
   no Mirage device token, and Mirage strict refuses its TCP carrier (README: 目前的应用都不发送设备令牌…).
   Found by PROBE-6's real-flight test. Mirage compat routes nothing differently and stays usable.
-- **HTTPS/3 relay stream window, the initial value (item 1 of the throughput fix).** Done: an authorized carrier's
-  windows may grow to 4 MiB per stream and 5 MiB per connection. Open: the initial window. 64 KiB is pinned as the
-  unauthenticated bound, and a burst over it inside one RTT is lost (hs's TestHTTPS3CapsuleBurst). Either a quic-go
-  patch raises the window at authorization (invisible to probers), or the lead raises the visible initial values.
+- **HTTPS/3 relay stream window (item 1 of the throughput fix).** The lead's decision (A): the transport
+  parameters keep today's initial windows (the unauthenticated bound); at authorization, before the 200, the relay
+  raises the CONNECT-UDP stream to 2 MiB and its connection to 2.5 MiB (RaiseReceiveWindow, hs's quic-go patch 22;
+  MAX_STREAM_DATA / MAX_DATA in 1-RTT packets, invisible to probers, who never authorize), and auto-tuning may grow
+  them to 4 / 5 MiB. What carrier connections grow past 512 KiB comes out of one budget, min(256 MiB,
+  GOMEMLIMIT/4) (`carrier_window_budget_full`); N unread sessions hold at most the budget plus N × 512 KiB.
+  Open: the raise is called through an interface until patch 22 is on dev (a no-op before); the end-to-end check
+  is hs's TestHTTPS3CapsuleBurst at 0 drops.
