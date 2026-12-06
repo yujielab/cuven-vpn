@@ -339,8 +339,11 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
 - No smaller window lowered goodput on any path. The 20 Mbit/s, 200 ms path is bimodal at every window, so
   something other than the window limits it there (likely the harness or the inner TCP over the 50 ms queue).
 - 2 MiB is under the 100 Mbit/s × 200 ms bandwidth-delay product (2.5 MB), which would cap that path near
-  84 Mbit/s. The harness reached about 50 Mbit/s at most there, so the measurement cannot tell 2 MiB from 4 MiB.
-  I chose 4 MiB to keep that margin.
+  84 Mbit/s. The harness reached about 50 Mbit/s at most there.
+- So the measurement cannot separate 2, 4 and 8 MiB. 4 MiB is chosen on the BDP margin (2.5 MB at 100 Mbit/s ×
+  200 ms) and the extension's memory, not on a measured difference.
+- The speed test's TCP connection keeps 8 MiB (`SpeedTestTCPWindow`, chrometls.NewHTTP2ClientConnWindow), so its
+  own window does not limit what it measures (lead's decision; speedtest TestRelayTCPWindow).
 - n = 3 per cell; this is a sizing check, not a scorecard row.
 
 ## Open items

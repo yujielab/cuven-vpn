@@ -21,12 +21,17 @@ const h2Protocol = "h2"
 // 100 Mbit/s, 200 ms path (2.5 MB). It is also the largest buffer a relay can fill in the iOS extension.
 //
 // Measured (wg perf harness, TCP carrier, downstream, 20 and 100 Mbit/s at 80 and 200 ms, three runs each, handoff
-// edge.md): 2, 4 and 8 MiB gave the same goodput within run-to-run spread on every path, so 8 MiB bought nothing.
-// 2 MiB is under the 100 Mbit/s × 200 ms BDP, which the harness could not saturate, so 4 MiB keeps that margin.
+// edge.md): the measurement cannot separate 2, 4 and 8 MiB (the same goodput within run-to-run spread on every
+// path; the harness could not saturate the 100 Mbit/s × 200 ms path). 4 MiB is chosen on the BDP margin (2.5 MB at
+// 100 Mbit/s × 200 ms) and the extension's memory.
 //
 // Windows are announced in SETTINGS and WINDOW_UPDATE, so ends with other windows keep working; only the values
 // change, not the frames or their sizes.
 const TCPCarrierWindow = 4 << 20
+
+// SpeedTestTCPWindow is the client's HTTP/2 receive window on the speed test's TCP connection
+// (chrometls.NewHTTP2ClientConnWindow): the relay's own 8 MiB, so the test's window does not limit what it measures.
+const SpeedTestTCPWindow = relayCarrierWindow
 
 // relayCarrierWindow is the relay's own HTTP/2 receive window on a TCP port with the carrier (uploads): unchanged
 // at 8 MiB, which the relay announces to every connection when the persona is off (pinned in testdata/persona/
