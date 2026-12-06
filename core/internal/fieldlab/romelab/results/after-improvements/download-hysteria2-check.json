@@ -1,0 +1,90 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "6a5ce75d52a7a637899ad15c57244063bc61dee0+dirty",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3004",
+    "binaries": {
+      "cuven-rome-labclient": "0e6e78d46bcfb299b69dc9af5a96098d8969e2470e6dd1fff2562ba051fde881",
+      "cuven-rome-relay": "69c00dd5d87ae70fc168226fae65c2324da84b2073de01ac07d70c3bd1ba40a1",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "be9b9dd0cdcf6052a402d1c1f4fd9be0819be2febf2b1cf0a848e354158081f0"
+    },
+    "cells": [
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "10 % loss",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 17.247080292800792,
+        "Lo": 17.001853688556377,
+        "Hi": 17.492306897045207,
+        "P50": 17.23287384868154,
+        "P95": 17.400099822881728,
+        "Min": 17.058028201988506,
+        "Max": 17.434359997958506,
+        "Errs": [
+          "void: 0.14 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 125
+      },
+      {
+        "Protocol": "hysteria2-brutal",
+        "Path": "10 % loss",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 19.137759630507958,
+        "Lo": 19.025985381780067,
+        "Hi": 19.249533879235848,
+        "P50": 19.147652508956092,
+        "P95": 19.231728449307813,
+        "Min": 19.017683158733536,
+        "Max": 19.238518917651977,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 150
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.66789113540217,
+        "Lo": 18.657260609341588,
+        "Hi": 18.67852166146275,
+        "P50": 18.66441143903021,
+        "P95": 18.679441558076167,
+        "Min": 18.663109737774736,
+        "Max": 18.683175927900066,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 125
+      },
+      {
+        "Protocol": "hysteria2-brutal",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 19.172849465741347,
+        "Lo": 19.099577337774875,
+        "Hi": 19.24612159370782,
+        "P50": 19.19353020691909,
+        "P95": 19.214383463240566,
+        "Min": 19.07102810476407,
+        "Max": 19.215790153274533,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 150
+      }
+    ]
+  }
+]
