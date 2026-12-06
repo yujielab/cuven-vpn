@@ -25,8 +25,8 @@ import (
 //
 // sessions is the user's concurrent sessions (default 4), flows the flows per session (default 96), rate the user's
 // downlink in bytes per second across its sessions (default 0, unlimited), turbo the user's turbo cap in bytes per
-// second (default 0, no turbo). Blank lines and text after '#' are ignored. The file holds public keys and limits
-// only: no names, no addresses.
+// second (default 0, no turbo). Blank lines and text after '#' are ignored; cuvenctl writes each user's name there,
+// and the relay never reads or logs it. The file holds no private keys and no addresses.
 const (
 	romeUsersMaxBytes       = 8 << 20
 	romeUsersMax            = 100_000
