@@ -18,6 +18,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	RunProbeRole()
 	speed.RunRole()
 	os.Exit(m.Run())
 }
