@@ -15,7 +15,8 @@ func TestTunnelUplinkBBR3(t *testing.T) {
 	t.Run("shipped", func(t *testing.T) {
 		tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, newBBR3)
 		st, ok := tunnel.UplinkCC()
-		want := UplinkCCStatus{Requested: TunnelCCBBR3, InEffect: TunnelCCNewReno, BBR3Unavailable: true}
+		// Conn numbers the carrier connection (decide's), whatever it is.
+		want := UplinkCCStatus{Requested: TunnelCCBBR3, InEffect: TunnelCCNewReno, BBR3Unavailable: true, Conn: st.Conn}
 		if bbr3.GatePassed {
 			want.InEffect, want.BBR3Unavailable = TunnelCCBBR3, false
 		}
