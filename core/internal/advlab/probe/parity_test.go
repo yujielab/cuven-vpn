@@ -100,6 +100,10 @@ func startRelay(t *testing.T, cert tls.Certificate, dir string, persona bool) Ta
 func startReference(t *testing.T, cert tls.Certificate, dir string) Target {
 	udp, tcp := listenPair(t)
 	files := http.FileServer(http.Dir(dir))
+	if dir == "" {
+		// A stock server that serves nothing: the default install's reference (DESIGN19 PROBE-2).
+		files = http.NotFoundHandler()
+	}
 	h3 := &http3.Server{Handler: files, TLSConfig: http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}})}
 	port := tcp.Addr().(*net.TCPAddr).Port
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,13 +139,16 @@ func TestRelayProbeParity(t *testing.T) {
 				known = maps.Clone(knownDifferences)
 				maps.Copy(known, personaDifferences)
 			}
-			relayProbeParity(t, persona, known)
+			relayProbeParity(t, persona, site(t), known)
 		})
 	}
+	// The default install has no decoy site (DESIGN19 PROBE-2): it must answer as a stock Go server that serves
+	// nothing, persona on (the default), with only noDecoyDifferences.
+	t.Run("no decoy", func(t *testing.T) { relayProbeParity(t, true, "", noDecoyDifferences) })
 }
 
-func relayProbeParity(t *testing.T, persona bool, knownDifferences map[string]string) {
-	cert, dir := testCertificate(t), site(t)
+func relayProbeParity(t *testing.T, persona bool, dir string, knownDifferences map[string]string) {
+	cert := testCertificate(t)
 	relay, reference := startRelay(t, cert, dir, persona), startReference(t, cert, dir)
 	suite := Suite()
 	a := Run(t.Context(), relay, suite)
@@ -234,3 +241,11 @@ var personaDifferences = func() map[string]string {
 	}
 	return d
 }()
+
+// noDecoyDifferences are the default install's (no decoy site) differences from a stock Go server that serves
+// nothing (http.NotFoundHandler): only two already listed above, none in the HTTP answers (its 404 is the stock
+// one, DESIGN19 PROBE-2).
+var noDecoyDifferences = map[string]string{
+	"quic.wrong-sni datagrams": knownDifferences["quic.wrong-sni datagrams"],
+	"tls.tls12-cbc":            personaDifferences["tls.tls12-cbc"],
+}
