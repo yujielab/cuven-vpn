@@ -234,7 +234,8 @@ final class ModuleUpdaterTests: XCTestCase {
         world.core.evaluateResult = .success(Self.comparisonJSON(blocking: []))
         let core = world.core
         core.onStage = { core.listJSON = Self.listJSON(shaperActive: 1, staged: [2]) }
-        await world.updater.downloadAndEvaluate("shaper")
+        // CI once lost this test's host after 831 s here: fail fast, naming the step, instead.
+        try await Self.within(30, "download, stage and evaluate") { await world.updater.downloadAndEvaluate("shaper") }
         // Capped at the signed size.
         XCTAssertEqual(world.transport.requests.last?.url, packageURL)
         XCTAssertEqual(world.transport.requests.last?.maxBytes, 5)
@@ -456,6 +457,39 @@ final class ModuleUpdaterTests: XCTestCase {
         XCTAssertFalse(world.updater.modules.isEmpty)
     }
 
+    // MARK: Bounded waits
+
+    /// Runs `operation` and fails the test, naming `step`, when it has not finished after `seconds`:
+    /// a hang (a detached task that never runs, a continuation never resumed) then reads as a failure
+    /// within seconds instead of a host killed after many minutes. Both sides run on the main actor,
+    /// so the timer fires even when the cooperative pool is starved.
+    @MainActor
+    static func within(_ seconds: Double, _ step: String, _ operation: @escaping @MainActor () async -> Void) async throws {
+        final class Once {
+            var continuation: CheckedContinuation<Bool, Never>?
+            func finish(_ value: Bool) {
+                continuation?.resume(returning: value)
+                continuation = nil
+            }
+        }
+        let once = Once()
+        let finished = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            once.continuation = continuation
+            Task { @MainActor in
+                await operation()
+                once.finish(true)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                once.finish(false)
+            }
+        }
+        guard finished else {
+            XCTFail("\(step) did not finish within \(Int(seconds)) s")
+            throw CancellationError()
+        }
+    }
+
     // MARK: Fakes
 
     @MainActor
@@ -463,19 +497,22 @@ final class ModuleUpdaterTests: XCTestCase {
         let core = FakeCore()
         let transport = FakeTransport()
         let delivery = FakeDelivery()
+        /// The seal is a no-op: the tests never touch a real folder (in the simulator /tmp is the
+        /// host's), and `StorageProtection.seal` has tests of its own.
         lazy var updater = ModuleUpdater(core: core, transport: transport, delivery: delivery,
                                          directory: { URL(fileURLWithPath: "/tmp/modules-test") },
+                                         seal: { _ in },
                                          now: { Date(timeIntervalSince1970: 1_800_000_000) })
         var source: ModuleSource { ModuleSource(core.sourceDefault())! }
 
         /// Loaded, checked, with v2 of the shaper offered.
         static func withUpdate() async throws -> World {
             let world = World()
-            await world.updater.load()
+            try await ModuleUpdaterTests.within(30, "load") { await world.updater.load() }
             world.transport.answer(world.source.indexURL, .success(Data(ModuleUpdaterTests.indexJSON.utf8)))
             world.transport.answer(world.source.signatureURL, .success(Data("sig".utf8)))
             world.core.checkResult = .success(#"{"seq":2,"available":[{"id":"shaper","version":2,"newer":true,"size":5}]}"#)
-            await world.updater.checkForUpdates()
+            try await ModuleUpdaterTests.within(30, "check for updates") { await world.updater.checkForUpdates() }
             return world
         }
 
@@ -487,7 +524,9 @@ final class ModuleUpdaterTests: XCTestCase {
             world.core.evaluateResult = .success(ModuleUpdaterTests.comparisonJSON(blocking: blocking))
             let core = world.core
             core.onStage = { core.listJSON = ModuleUpdaterTests.listJSON(shaperActive: 1, staged: [2]) }
-            await world.updater.downloadAndEvaluate("shaper")
+            try await ModuleUpdaterTests.within(30, "download, stage and evaluate") {
+                await world.updater.downloadAndEvaluate("shaper")
+            }
             XCTAssertNotNil(world.updater.comparison(for: "shaper"))
             return world
         }
@@ -496,7 +535,13 @@ final class ModuleUpdaterTests: XCTestCase {
     private final class FakeCore: ModuleCore, @unchecked Sendable {
         private let lock = NSLock()
         private var _calls: [String] = []
-        var listJSON = ModuleUpdaterTests.listJSON(shaperActive: 1, staged: [])
+        private var _listJSON = ModuleUpdaterTests.listJSON(shaperActive: 1, staged: [])
+        /// Written by `onStage`/`onActivate` on the updater's detached task and read on the main actor:
+        /// behind the lock.
+        var listJSON: String {
+            get { lock.lock(); defer { lock.unlock() }; return _listJSON }
+            set { lock.lock(); _listJSON = newValue; lock.unlock() }
+        }
         var historyJSON = "[]"
         var checkResult: Result<String, Error> = .success(#"{"seq":1,"available":[]}"#)
         var evaluateResult: Result<String, Error> = .failure(ModuleCoreError("没有候选"))
