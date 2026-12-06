@@ -1,0 +1,1957 @@
+{
+  "header": {
+    "binaries_sha256": {
+      "cuven-rome-labclient": "95a8893c9d4e085e833ab23b82eeb4048ba86aef26eeef9980a35a5e69f4f122",
+      "cuven-rome-relay": "b0e70bea3cdd62c4f86487b30f6597ca6c9ff22e94739a4c5d246d3cea3efdf2",
+      "fieldlab-site": "e77a7b1d068d8ee294b7f03c6c110677ff72580fa6f7bac74bfc2f1e097e6b88",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "probes.test": "2108ea4c99f5ae24ddf9e2ee91adc7c96a735dcfe8eead74cc2e9b73abf5fbcf",
+      "romelab.test (origin and driver roles)": "2108ea4c99f5ae24ddf9e2ee91adc7c96a735dcfe8eead74cc2e9b73abf5fbcf"
+    },
+    "commit": "382a1077720633da8573452ad6a1f0245e746307+dirty",
+    "machine": "vm",
+    "time": "2026-12-06T09:05:17Z"
+  },
+  "hysteria2-masquerade": {
+    "hy2": {
+      "HTTP/3": {
+        "POST /auth to authority hysteria, empty password": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "POST /auth to authority hysteria, no Hysteria fields": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "POST /auth to authority hysteria, wrong password": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "POST /auth, the site's authority, right password": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "control: POST /auth to authority hysteria, right password": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "ordinary GET /": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "ordinary GET /cuven-probe-missing": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "ordinary POST /": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "ordinary POST /auth, the site's authority, no Hysteria fields": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407"
+      },
+      "replay": {
+        "connection A: POST /auth, right password": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "connection B: the same Hysteria-Auth value": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "connection C (X25519 only): the same Hysteria-Auth value": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442"
+      }
+    },
+    "params": {
+      "alpn": "h3",
+      "cipher": "TLS_AES_128_GCM_SHA256",
+      "curve": "X25519MLKEM768",
+      "datagrams": true,
+      "h3_control": "type=0 frame=0x4",
+      "h3_settings": [
+        "0x6=1048576",
+        "0x8=1"
+      ],
+      "tp": {
+        "ack_delay_exponent": 3,
+        "active_connection_id_limit": 4,
+        "cid_length": 4,
+        "disable_active_migration": false,
+        "initial_max_data": 20971520,
+        "initial_max_stream_data_bl": 8388608,
+        "initial_max_stream_data_br": 8388608,
+        "initial_max_stream_data_u": 8388608,
+        "initial_max_streams_bidi": 1024,
+        "initial_max_streams_uni": 100,
+        "max_ack_delay": "26ms",
+        "max_datagram_frame_size": 1200,
+        "max_idle_timeout": "30s",
+        "max_udp_payload_size": 1452,
+        "preferred_address": false,
+        "reset_stream_at": false,
+        "stateless_reset_token": true
+      },
+      "version": "TLS 1.3"
+    },
+    "server config": "listen: 10.201.0.2:443\ntls:\n  cert: /tmp/probes-688341661/hy2-masquerade/cert.pem\n  key: /tmp/probes-688341661/hy2-masquerade/key.pem\nauth:\n  type: password\n  password: \u003cpassword\u003e\nmasquerade:\n  type: proxy\n  proxy:\n    url: https://10.201.0.2:8443/\n    rewriteHost: true\n    insecure: true\n",
+    "server log (first 12 lines)": [
+      "2026-12-06T09:06:24Z\t\u001b[34mINFO\u001b[0m\tserver mode",
+      "2026-12-06T09:06:24Z\t\u001b[34mINFO\u001b[0m\tserver up and running\t{\"listen\": \"10.201.0.2:443\"}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:50959\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:50959\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:44646\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:32973\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:32973\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:39876\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:44646\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:06:25Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:39876\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}"
+    ],
+    "server log lines": 10,
+    "suite": {
+      "h2.connect": {
+        "skipped": "not an h2 request"
+      },
+      "h2.get-missing": {
+        "error": "error"
+      },
+      "h2.get-root": {
+        "error": "error"
+      },
+      "h2.head-root": {
+        "error": "error"
+      },
+      "h2.masque-path": {
+        "error": "error"
+      },
+      "h2.options-star": {
+        "skipped": "not an h2 request"
+      },
+      "h2.post-root": {
+        "error": "error"
+      },
+      "h3.connect": {
+        "skipped": "not an h3 request"
+      },
+      "h3.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.options-star": {
+        "skipped": "not an h3 request"
+      },
+      "h3.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "http1.connect": {
+        "error": "error"
+      },
+      "http1.get-missing": {
+        "error": "error"
+      },
+      "http1.get-root": {
+        "error": "error"
+      },
+      "http1.head-root": {
+        "error": "error"
+      },
+      "http1.masque-path": {
+        "error": "error"
+      },
+      "http1.options-star": {
+        "error": "error"
+      },
+      "http1.post-root": {
+        "error": "error"
+      },
+      "quic.alpn-hq": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.alpn-none": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.garbage": {
+        "answers": "1",
+        "kinds": "short"
+      },
+      "quic.replayed-initial": {
+        "first": "long-type-0",
+        "second": ""
+      },
+      "quic.short-header": {
+        "answers": "1",
+        "kinds": "short"
+      },
+      "quic.version-negotiation": {
+        "answers": "1",
+        "echoes-cids": "true",
+        "versions": "0x00000001 0x6b3343cf grease"
+      },
+      "quic.wrong-sni": {
+        "handshake": "transport error 0x150 remote true"
+      },
+      "tcp.garbage.1": {
+        "connect": "error"
+      },
+      "tcp.garbage.4096": {
+        "connect": "error"
+      },
+      "tcp.garbage.50": {
+        "connect": "error"
+      },
+      "tcp.garbage.517": {
+        "connect": "error"
+      },
+      "tcp.garbage.7": {
+        "connect": "error"
+      },
+      "tcp.http-plain": {
+        "connect": "error"
+      },
+      "tcp.idle": {
+        "connect": "error"
+      },
+      "tls.flipped-hello": {
+        "connect": "error"
+      },
+      "tls.replayed-hello": {
+        "first": "",
+        "second": ""
+      },
+      "tls.tls10": {
+        "connect": "error"
+      },
+      "tls.tls12-13-h2": {
+        "connect": "error"
+      },
+      "tls.tls12-cbc": {
+        "connect": "error"
+      },
+      "tls.tls12-ecdhe-gcm": {
+        "connect": "error"
+      },
+      "tls.tls13-alpn-unknown": {
+        "connect": "error"
+      },
+      "tls.tls13-h2": {
+        "connect": "error"
+      },
+      "tls.tls13-http11": {
+        "connect": "error"
+      },
+      "tls.tls13-no-alpn": {
+        "connect": "error"
+      },
+      "tls.tls13-no-sni": {
+        "connect": "error"
+      },
+      "tls.tls13-p256-only": {
+        "connect": "error"
+      },
+      "tls.tls13-wrong-sni": {
+        "connect": "error"
+      },
+      "tls.truncated-hello": {
+        "connect": "error"
+      }
+    },
+    "suite of the upstream site itself (TCP 8443)": {
+      "h2.connect": {
+        "skipped": "not an h2 request"
+      },
+      "h2.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.options-star": {
+        "skipped": "not an h2 request"
+      },
+      "h2.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h3.connect": {
+        "skipped": "not an h3 request"
+      },
+      "h3.get-missing": {
+        "error": "timeout"
+      },
+      "h3.get-root": {
+        "error": "timeout"
+      },
+      "h3.head-root": {
+        "error": "timeout"
+      },
+      "h3.masque-path": {
+        "error": "timeout"
+      },
+      "h3.options-star": {
+        "skipped": "not an h3 request"
+      },
+      "h3.post-root": {
+        "error": "timeout"
+      },
+      "http1.connect": {
+        "body": "b16e15764b8bc06c",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "19",
+        "proto": "1",
+        "status": "404 Not Found"
+      },
+      "http1.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.options-star": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "0",
+        "headers": "Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "quic.alpn-hq": {
+        "handshake": "timeout"
+      },
+      "quic.alpn-none": {
+        "handshake": "timeout"
+      },
+      "quic.garbage": {
+        "answers": "0",
+        "kinds": ""
+      },
+      "quic.replayed-initial": {
+        "first": "",
+        "second": ""
+      },
+      "quic.short-header": {
+        "answers": "0",
+        "kinds": ""
+      },
+      "quic.version-negotiation": {
+        "answers": "0"
+      },
+      "quic.wrong-sni": {
+        "handshake": "timeout"
+      },
+      "tcp.garbage.1": {
+        "answer": "timeout"
+      },
+      "tcp.garbage.4096": {
+        "answer": "reset"
+      },
+      "tcp.garbage.50": {
+        "answer": "eof"
+      },
+      "tcp.garbage.517": {
+        "answer": "eof"
+      },
+      "tcp.garbage.7": {
+        "answer": "eof"
+      },
+      "tcp.http-plain": {
+        "answer": "http HTTP/1.0 400 Bad Request"
+      },
+      "tcp.idle": {
+        "answer": "timeout"
+      },
+      "tls.flipped-hello": {
+        "answer": "tls-handshake type 2"
+      },
+      "tls.replayed-hello": {
+        "first": "tls-handshake type 2",
+        "second": "tls-handshake type 2"
+      },
+      "tls.tls10": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls12-13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls12-cbc": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls12-ecdhe-gcm": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls13-alpn-unknown": {
+        "handshake": "remote error: tls: no application protocol"
+      },
+      "tls.tls13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-http11": {
+        "alpn": "http/1.1",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-alpn": {
+        "alpn": "",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-p256-only": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-wrong-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "fb6b459dde058f69",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.truncated-hello": {
+        "answer": "timeout"
+      }
+    }
+  },
+  "hysteria2-masquerade-tcp": {
+    "hy2": {
+      "HTTP/3": {
+        "POST /auth to authority hysteria, empty password": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "POST /auth to authority hysteria, no Hysteria fields": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "POST /auth to authority hysteria, wrong password": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "POST /auth, the site's authority, right password": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "control: POST /auth to authority hysteria, right password": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "ordinary GET /": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "ordinary GET /cuven-probe-missing": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "ordinary POST /": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407",
+        "ordinary POST /auth, the site's authority, no Hysteria fields": "200 [content-length: 169; content-type: text/html; charset=utf-8; date] body 169 bytes 1c2b7407"
+      },
+      "replay": {
+        "connection A: POST /auth, right password": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "connection B: the same Hysteria-Auth value": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "connection C (X25519 only): the same Hysteria-Auth value": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442"
+      }
+    },
+    "params": {
+      "alpn": "h3",
+      "cipher": "TLS_AES_128_GCM_SHA256",
+      "curve": "X25519MLKEM768",
+      "datagrams": true,
+      "h3_control": "type=0 frame=0x4",
+      "h3_settings": [
+        "0x6=1048576",
+        "0x8=1"
+      ],
+      "tp": {
+        "ack_delay_exponent": 3,
+        "active_connection_id_limit": 4,
+        "cid_length": 4,
+        "disable_active_migration": false,
+        "initial_max_data": 20971520,
+        "initial_max_stream_data_bl": 8388608,
+        "initial_max_stream_data_br": 8388608,
+        "initial_max_stream_data_u": 8388608,
+        "initial_max_streams_bidi": 1024,
+        "initial_max_streams_uni": 100,
+        "max_ack_delay": "26ms",
+        "max_datagram_frame_size": 1200,
+        "max_idle_timeout": "30s",
+        "max_udp_payload_size": 1452,
+        "preferred_address": false,
+        "reset_stream_at": false,
+        "stateless_reset_token": true
+      },
+      "version": "TLS 1.3"
+    },
+    "server config": "listen: 10.201.0.2:443\ntls:\n  cert: /tmp/probes-688341661/hy2-masquerade-tcp/cert.pem\n  key: /tmp/probes-688341661/hy2-masquerade-tcp/key.pem\nauth:\n  type: password\n  password: \u003cpassword\u003e\nmasquerade:\n  type: proxy\n  proxy:\n    url: https://10.201.0.2:8443/\n    rewriteHost: true\n    insecure: true\n  listenHTTPS: 10.201.0.2:443\n",
+    "server log (first 12 lines)": [
+      "2026-12-06T09:07:18Z\t\u001b[34mINFO\u001b[0m\tserver mode",
+      "2026-12-06T09:07:18Z\t\u001b[34mINFO\u001b[0m\tmasquerade HTTPS server up and running\t{\"listen\": \"10.201.0.2:443\"}",
+      "2026-12-06T09:07:18Z\t\u001b[34mINFO\u001b[0m\tserver up and running\t{\"listen\": \"10.201.0.2:443\"}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:35185\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:35185\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:39183\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:35840\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:35840\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:58302\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:39183\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:07:19Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:58302\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026/12/06 09:07:20 http: TLS handshake error from 10.201.0.1:52802: EOF"
+    ],
+    "server log lines": 26,
+    "suite": {
+      "h2.connect": {
+        "skipped": "not an h2 request"
+      },
+      "h2.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.options-star": {
+        "skipped": "not an h2 request"
+      },
+      "h2.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h3.connect": {
+        "skipped": "not an h3 request"
+      },
+      "h3.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.options-star": {
+        "skipped": "not an h3 request"
+      },
+      "h3.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "http1.connect": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "headers": "Alt-Svc Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "502 Bad Gateway"
+      },
+      "http1.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.options-star": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "0",
+        "headers": "Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Alt-Svc Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "quic.alpn-hq": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.alpn-none": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.garbage": {
+        "answers": "1",
+        "kinds": "short"
+      },
+      "quic.replayed-initial": {
+        "first": "long-type-0",
+        "second": ""
+      },
+      "quic.short-header": {
+        "answers": "1",
+        "kinds": "short"
+      },
+      "quic.version-negotiation": {
+        "answers": "1",
+        "echoes-cids": "true",
+        "versions": "0x00000001 0x6b3343cf grease"
+      },
+      "quic.wrong-sni": {
+        "handshake": "transport error 0x150 remote true"
+      },
+      "tcp.garbage.1": {
+        "answer": "timeout"
+      },
+      "tcp.garbage.4096": {
+        "answer": "reset"
+      },
+      "tcp.garbage.50": {
+        "answer": "eof"
+      },
+      "tcp.garbage.517": {
+        "answer": "eof"
+      },
+      "tcp.garbage.7": {
+        "answer": "eof"
+      },
+      "tcp.http-plain": {
+        "answer": "http HTTP/1.0 400 Bad Request"
+      },
+      "tcp.idle": {
+        "answer": "timeout"
+      },
+      "tls.flipped-hello": {
+        "answer": "tls-handshake type 2"
+      },
+      "tls.replayed-hello": {
+        "first": "tls-handshake type 2",
+        "second": "tls-handshake type 2"
+      },
+      "tls.tls10": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls12-13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls12-cbc": {
+        "alpn": "",
+        "chain": "1",
+        "cipher": "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.2"
+      },
+      "tls.tls12-ecdhe-gcm": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.2"
+      },
+      "tls.tls13-alpn-unknown": {
+        "handshake": "remote error: tls: no application protocol"
+      },
+      "tls.tls13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-http11": {
+        "alpn": "http/1.1",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-alpn": {
+        "alpn": "",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-p256-only": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-wrong-sni": {
+        "handshake": "remote error: tls: internal error"
+      },
+      "tls.truncated-hello": {
+        "answer": "timeout"
+      }
+    },
+    "suite of the upstream site itself (TCP 8443)": {
+      "h2.connect": {
+        "skipped": "not an h2 request"
+      },
+      "h2.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.options-star": {
+        "skipped": "not an h2 request"
+      },
+      "h2.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h3.connect": {
+        "skipped": "not an h3 request"
+      },
+      "h3.get-missing": {
+        "error": "timeout"
+      },
+      "h3.get-root": {
+        "error": "timeout"
+      },
+      "h3.head-root": {
+        "error": "timeout"
+      },
+      "h3.masque-path": {
+        "error": "timeout"
+      },
+      "h3.options-star": {
+        "skipped": "not an h3 request"
+      },
+      "h3.post-root": {
+        "error": "timeout"
+      },
+      "http1.connect": {
+        "body": "b16e15764b8bc06c",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "19",
+        "proto": "1",
+        "status": "404 Not Found"
+      },
+      "http1.get-missing": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.get-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.masque-path": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.options-star": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "0",
+        "headers": "Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.post-root": {
+        "body": "1c2b7407c9d9bbd8",
+        "header.Content-Length": "169",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "headers": "Content-Length Content-Type Date",
+        "length": "169",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "quic.alpn-hq": {
+        "handshake": "timeout"
+      },
+      "quic.alpn-none": {
+        "handshake": "timeout"
+      },
+      "quic.garbage": {
+        "answers": "0",
+        "kinds": ""
+      },
+      "quic.replayed-initial": {
+        "first": "",
+        "second": ""
+      },
+      "quic.short-header": {
+        "answers": "0",
+        "kinds": ""
+      },
+      "quic.version-negotiation": {
+        "answers": "0"
+      },
+      "quic.wrong-sni": {
+        "handshake": "timeout"
+      },
+      "tcp.garbage.1": {
+        "answer": "timeout"
+      },
+      "tcp.garbage.4096": {
+        "answer": "reset"
+      },
+      "tcp.garbage.50": {
+        "answer": "eof"
+      },
+      "tcp.garbage.517": {
+        "answer": "eof"
+      },
+      "tcp.garbage.7": {
+        "answer": "eof"
+      },
+      "tcp.http-plain": {
+        "answer": "http HTTP/1.0 400 Bad Request"
+      },
+      "tcp.idle": {
+        "answer": "timeout"
+      },
+      "tls.flipped-hello": {
+        "answer": "tls-handshake type 2"
+      },
+      "tls.replayed-hello": {
+        "first": "tls-handshake type 2",
+        "second": "tls-handshake type 2"
+      },
+      "tls.tls10": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls12-13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls12-cbc": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls12-ecdhe-gcm": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls13-alpn-unknown": {
+        "handshake": "remote error: tls: no application protocol"
+      },
+      "tls.tls13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-http11": {
+        "alpn": "http/1.1",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-alpn": {
+        "alpn": "",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-p256-only": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-wrong-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "a5111da37aff4206",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.truncated-hello": {
+        "answer": "timeout"
+      }
+    }
+  },
+  "hysteria2-none": {
+    "hy2": {
+      "HTTP/3": {
+        "POST /auth to authority hysteria, empty password": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "POST /auth to authority hysteria, no Hysteria fields": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "POST /auth to authority hysteria, wrong password": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "POST /auth, the site's authority, right password": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "control: POST /auth to authority hysteria, right password": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "ordinary GET /": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "ordinary GET /cuven-probe-missing": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "ordinary POST /": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576",
+        "ordinary POST /auth, the site's authority, no Hysteria fields": "404 [content-length: 19; content-type: text/plain; charset=utf-8; date; x-content-type-options: nosniff] body 19 bytes b16e1576"
+      },
+      "replay": {
+        "connection A: POST /auth, right password": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "connection B: the same Hysteria-Auth value": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442",
+        "connection C (X25519 only): the same Hysteria-Auth value": "233 [content-length: 0; date; hysteria-cc-rx: 0; hysteria-padding: \u003crandom\u003e; hysteria-udp: true] body 0 bytes e3b0c442"
+      }
+    },
+    "params": {
+      "alpn": "h3",
+      "cipher": "TLS_AES_128_GCM_SHA256",
+      "curve": "X25519MLKEM768",
+      "datagrams": true,
+      "h3_control": "type=0 frame=0x4",
+      "h3_settings": [
+        "0x6=1048576",
+        "0x8=1"
+      ],
+      "tp": {
+        "ack_delay_exponent": 3,
+        "active_connection_id_limit": 4,
+        "cid_length": 4,
+        "disable_active_migration": false,
+        "initial_max_data": 20971520,
+        "initial_max_stream_data_bl": 8388608,
+        "initial_max_stream_data_br": 8388608,
+        "initial_max_stream_data_u": 8388608,
+        "initial_max_streams_bidi": 1024,
+        "initial_max_streams_uni": 100,
+        "max_ack_delay": "26ms",
+        "max_datagram_frame_size": 1200,
+        "max_idle_timeout": "30s",
+        "max_udp_payload_size": 1452,
+        "preferred_address": false,
+        "reset_stream_at": false,
+        "stateless_reset_token": true
+      },
+      "version": "TLS 1.3"
+    },
+    "server config": "listen: 10.201.0.2:443\ntls:\n  cert: /tmp/probes-688341661/hy2-none/cert.pem\n  key: /tmp/probes-688341661/hy2-none/key.pem\nauth:\n  type: password\n  password: \u003cpassword\u003e\n",
+    "server log (first 12 lines)": [
+      "2026-12-06T09:08:16Z\t\u001b[34mINFO\u001b[0m\tserver mode",
+      "2026-12-06T09:08:16Z\t\u001b[34mINFO\u001b[0m\tserver up and running\t{\"listen\": \"10.201.0.2:443\"}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:55848\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:55848\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:53076\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:34600\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:34600\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient connected\t{\"addr\": \"10.201.0.1:59371\", \"id\": \"user\", \"tx\": 0}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:53076\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}",
+      "2026-12-06T09:08:17Z\t\u001b[34mINFO\u001b[0m\tclient disconnected\t{\"addr\": \"10.201.0.1:59371\", \"id\": \"user\", \"error\": \"accepting stream failed: H3 error (0x0)\"}"
+    ],
+    "server log lines": 10,
+    "suite": {
+      "h2.connect": {
+        "skipped": "not an h2 request"
+      },
+      "h2.get-missing": {
+        "error": "error"
+      },
+      "h2.get-root": {
+        "error": "error"
+      },
+      "h2.head-root": {
+        "error": "error"
+      },
+      "h2.masque-path": {
+        "error": "error"
+      },
+      "h2.options-star": {
+        "skipped": "not an h2 request"
+      },
+      "h2.post-root": {
+        "error": "error"
+      },
+      "h3.connect": {
+        "skipped": "not an h3 request"
+      },
+      "h3.get-missing": {
+        "body": "b16e15764b8bc06c",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "19",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "h3.get-root": {
+        "body": "b16e15764b8bc06c",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "19",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "h3.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "0",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "h3.masque-path": {
+        "body": "b16e15764b8bc06c",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "19",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "h3.options-star": {
+        "skipped": "not an h3 request"
+      },
+      "h3.post-root": {
+        "body": "b16e15764b8bc06c",
+        "header.Content-Length": "19",
+        "header.Content-Type": "text/plain; charset=utf-8",
+        "header.X-Content-Type-Options": "nosniff",
+        "headers": "Content-Length Content-Type Date X-Content-Type-Options",
+        "length": "19",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "http1.connect": {
+        "error": "error"
+      },
+      "http1.get-missing": {
+        "error": "error"
+      },
+      "http1.get-root": {
+        "error": "error"
+      },
+      "http1.head-root": {
+        "error": "error"
+      },
+      "http1.masque-path": {
+        "error": "error"
+      },
+      "http1.options-star": {
+        "error": "error"
+      },
+      "http1.post-root": {
+        "error": "error"
+      },
+      "quic.alpn-hq": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.alpn-none": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.garbage": {
+        "answers": "1",
+        "kinds": "short"
+      },
+      "quic.replayed-initial": {
+        "first": "long-type-0",
+        "second": ""
+      },
+      "quic.short-header": {
+        "answers": "1",
+        "kinds": "short"
+      },
+      "quic.version-negotiation": {
+        "answers": "1",
+        "echoes-cids": "true",
+        "versions": "0x00000001 0x6b3343cf grease"
+      },
+      "quic.wrong-sni": {
+        "handshake": "transport error 0x150 remote true"
+      },
+      "tcp.garbage.1": {
+        "connect": "error"
+      },
+      "tcp.garbage.4096": {
+        "connect": "error"
+      },
+      "tcp.garbage.50": {
+        "connect": "error"
+      },
+      "tcp.garbage.517": {
+        "connect": "error"
+      },
+      "tcp.garbage.7": {
+        "connect": "error"
+      },
+      "tcp.http-plain": {
+        "connect": "error"
+      },
+      "tcp.idle": {
+        "connect": "error"
+      },
+      "tls.flipped-hello": {
+        "connect": "error"
+      },
+      "tls.replayed-hello": {
+        "first": "",
+        "second": ""
+      },
+      "tls.tls10": {
+        "connect": "error"
+      },
+      "tls.tls12-13-h2": {
+        "connect": "error"
+      },
+      "tls.tls12-cbc": {
+        "connect": "error"
+      },
+      "tls.tls12-ecdhe-gcm": {
+        "connect": "error"
+      },
+      "tls.tls13-alpn-unknown": {
+        "connect": "error"
+      },
+      "tls.tls13-h2": {
+        "connect": "error"
+      },
+      "tls.tls13-http11": {
+        "connect": "error"
+      },
+      "tls.tls13-no-alpn": {
+        "connect": "error"
+      },
+      "tls.tls13-no-sni": {
+        "connect": "error"
+      },
+      "tls.tls13-p256-only": {
+        "connect": "error"
+      },
+      "tls.tls13-wrong-sni": {
+        "connect": "error"
+      },
+      "tls.truncated-hello": {
+        "connect": "error"
+      }
+    }
+  },
+  "path": "20 ms",
+  "rome": {
+    "0-RTT flight, built by hand": {
+      "0-RTT flow to the sink": "200 [date; rome-pad: \u003crandom\u003e] body 0 bytes e3b0c442",
+      "echo from the sink": "\"early-flight\"",
+      "flight datagrams (kind of first packet/bytes)": [
+        "initial/1280",
+        "initial/1280",
+        "0rtt/271"
+      ],
+      "local port": 49541,
+      "new connections at the sink (original flight)": 1,
+      "replays": {
+        "another address (10.201.0.3)": {
+          "answer bytes": 7267,
+          "answers": 11,
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.3:46265",
+          "kinds": "initial/41 initial/1280 handshake/308 short/35 short/67 initial/1280 initial/1280 handshake/208 handshake/208 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        },
+        "another port of the same address": {
+          "answer bytes": 7258,
+          "answers": 11,
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.1:39933",
+          "kinds": "initial/41 initial/1280 handshake/304 short/35 short/72 initial/1280 initial/1280 handshake/203 handshake/203 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        },
+        "the same address and port": {
+          "answer bytes": 7222,
+          "answers": 11,
+          "from": "10.201.0.1:49541",
+          "kinds": "initial/41 initial/1280 handshake/293 short/35 short/67 initial/1280 initial/1280 handshake/193 handshake/193 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        }
+      },
+      "server offers EARLY_DATA": 1,
+      "server's first datagrams to the original flight": [
+        "initial/41",
+        "initial/1280",
+        "handshake/295",
+        "short/35",
+        "short/63",
+        "short/40",
+        "short/334",
+        "short/32"
+      ],
+      "session with no value (the website's answer)": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+      "the used ticket again, 1-RTT session request": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+      "used 0-RTT": true
+    },
+    "config": "Cuven Rome (ROME-v1), relay cuven-wg-relay with -rome-users (fieldlab build), client cuven-rome-labclient (a lab client, not the product's). Carrier Q (HTTP/3); default mode: the relay's QUIC sender is bbr1; the client's own sender (uploads) is BBRv1; key login, pinned certificate with server name, post-quantum key exchange required. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace.",
+    "params": {
+      "alpn": "h3",
+      "cipher": "TLS_AES_128_GCM_SHA256",
+      "curve": "X25519MLKEM768",
+      "datagrams": true,
+      "h3_control": "type=0 frame=0x4",
+      "h3_settings": [
+        "0x33=1",
+        "0x6=8192",
+        "0x8=1"
+      ],
+      "tp": {
+        "ack_delay_exponent": 3,
+        "active_connection_id_limit": 4,
+        "cid_length": 4,
+        "disable_active_migration": false,
+        "initial_max_data": 131072,
+        "initial_max_stream_data_bl": 65536,
+        "initial_max_stream_data_br": 65536,
+        "initial_max_stream_data_u": 65536,
+        "initial_max_streams_bidi": 100,
+        "initial_max_streams_uni": 100,
+        "max_ack_delay": "26ms",
+        "max_datagram_frame_size": 16383,
+        "max_idle_timeout": "30s",
+        "max_udp_payload_size": 1452,
+        "preferred_address": false,
+        "reset_stream_at": false,
+        "stateless_reset_token": true
+      },
+      "version": "TLS 1.3"
+    },
+    "relay log": [
+      "2026/12/06 09:05:17 Cuven Rome served on the same ports for 1 user(s)",
+      "2026/12/06 09:05:17 Cuven WireGuard relay listening on 0.0.0.0:443 using HTTPS/3, envelope version 3 and 0 key(s)",
+      "2026/12/06 09:05:17 HTTPS decoy listening on TCP 0.0.0.0:443",
+      "2026/12/06 09:05:17 Cuven TCP carrier (HTTP/2) served on the same TCP port",
+      "2026/12/06 09:05:17 TCP congestion control of the TCP port: bbr",
+      "2026/12/06 09:05:17 Traffic obfuscation: cover level up to 2, at most 32 Mbit/s of cover in total"
+    ],
+    "rome": {
+      "carrier Q (HTTP/3)": {
+        "control: session, valid key": "200 [date; rome-pad: \u003crandom\u003e] body 0 bytes e3b0c442",
+        "flow to the sink, garbage": "308 [content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "flow to the sink, no authorization (the website's answer)": "308 [content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "flow to the sink, unknown key": "308 [content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "ordinary GET /": "200 [accept-ranges: bytes; content-length: 51; content-type: text/html; charset=utf-8; date; etag; last-modified; vary: Accept-Encoding] body 51 bytes e04c5b53",
+        "ordinary GET /cuven-probe-missing": "404 [content-length: 0; date] body 0 bytes e3b0c442",
+        "ordinary POST /": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, Basic scheme": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, garbage (Bearer AAAA)": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, known key ID, signature by another key": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, no authorization (the website's answer)": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, no authorization, connection with X25519 only": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, not base64 (Bearer !!!!)": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, unknown key": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, unknown type 9": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, valid key, connection with P-256 only": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, valid key, connection with X25519 only": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "session, valid value cut by 10 characters": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442"
+      },
+      "carrier T (HTTP/2 over TCP)": {
+        "control: session, valid key": "200 [date; rome-pad: \u003crandom\u003e] body 0 bytes e3b0c442",
+        "flow to the sink, no authorization (the website's answer)": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "flow to the sink, unknown key": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "ordinary GET /": "200 [accept-ranges: bytes; alt-svc: h3=\":443\"; ma=2592000; content-length: 51; content-type: text/html; charset=utf-8; date; etag; last-modified; vary: Accept-Encoding] body 51 bytes e04c5b53",
+        "ordinary GET /cuven-probe-missing": "404 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date] body 0 bytes e3b0c442",
+        "session, garbage (Bearer AAAA)": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "session, no authorization (the website's answer)": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "session, unknown key": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "session, valid key, connection with X25519 only": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442"
+      },
+      "replay": {
+        "TCP connection: session with A's value": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "TCP connection: session with no value (the website's answer)": "308 [alt-svc: h3=\":443\"; ma=2592000; content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "connection A: echo from the sink": "\"control-flow\"",
+        "connection A: flow to the sink with its own value (control)": "200 [date; rome-pad: \u003crandom\u003e] body 0 bytes e3b0c442",
+        "connection A: session with its own value": "200 [date; rome-pad: \u003crandom\u003e] body 0 bytes e3b0c442",
+        "connection B': flow to the sink with no value (the website's answer)": "308 [content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "connection B': session with no value (the website's answer)": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442",
+        "connection B: flow to the sink with A's value": "308 [content-length: 0; date; location: /] body 0 bytes e3b0c442",
+        "connection B: session with A's value": "405 [allow: GET, HEAD; content-length: 0; date; vary: Accept-Encoding] body 0 bytes e3b0c442"
+      },
+      "timing": {
+        "garbage": [
+          22.003,
+          22.112,
+          21.586,
+          21.526,
+          21.279,
+          21.624,
+          21.589,
+          21.54,
+          21.37,
+          21.546,
+          21.858,
+          21.645,
+          21.587,
+          21.524,
+          21.365,
+          21.599,
+          21.552,
+          21.522,
+          21.196,
+          21.072
+        ],
+        "no authorization": [
+          21.596,
+          21.5,
+          21.818,
+          20.804,
+          22.045,
+          21.268,
+          21.622,
+          21.076,
+          21.219,
+          20.87,
+          21.608,
+          21.814,
+          21.874,
+          21.152,
+          21.599,
+          21.732,
+          21.797,
+          21.487,
+          20.794,
+          21.56
+        ],
+        "unknown key": [
+          21.387,
+          21.804,
+          21.61,
+          21.614,
+          21.657,
+          20.885,
+          21.469,
+          21.126,
+          21.416,
+          21.152,
+          21.573,
+          21.56,
+          21.031,
+          21.221,
+          21.421,
+          21.458,
+          21.228,
+          21.352,
+          21.433,
+          21.315
+        ]
+      }
+    },
+    "sink after params": [
+      "accept_10.201.0.2:43538_12_\"control-flow\""
+    ],
+    "sink after rome": [
+      "accept_10.201.0.2:43538_12_\"control-flow\""
+    ],
+    "sink after suite": [
+      "accept_10.201.0.2:43538_12_\"control-flow\""
+    ],
+    "sink at the end": [
+      "accept_10.201.0.2:43538_12_\"control-flow\"",
+      "accept_10.201.0.2:53016_12_\"early-flight\""
+    ],
+    "suite": {
+      "h2.connect": {
+        "skipped": "not an h2 request"
+      },
+      "h2.get-missing": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "headers": "Alt-Svc Content-Length Date",
+        "length": "0",
+        "proto": "2",
+        "status": "404 Not Found"
+      },
+      "h2.get-root": {
+        "body": "e04c5b5359742055",
+        "header.Accept-Ranges": "bytes",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "51",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Accept-Ranges Alt-Svc Content-Length Content-Type Date Etag Last-Modified Vary",
+        "length": "51",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Accept-Ranges": "bytes",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "51",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Accept-Ranges Alt-Svc Content-Length Content-Type Date Etag Last-Modified Vary",
+        "length": "0",
+        "proto": "2",
+        "status": "200 OK"
+      },
+      "h2.masque-path": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "headers": "Alt-Svc Content-Length Date",
+        "length": "0",
+        "proto": "2",
+        "status": "404 Not Found"
+      },
+      "h2.options-star": {
+        "skipped": "not an h2 request"
+      },
+      "h2.post-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Allow": "GET, HEAD",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Allow Alt-Svc Content-Length Date Vary",
+        "length": "0",
+        "proto": "2",
+        "status": "405 Method Not Allowed"
+      },
+      "h3.connect": {
+        "skipped": "not an h3 request"
+      },
+      "h3.get-missing": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "0",
+        "headers": "Content-Length Date",
+        "length": "0",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "h3.get-root": {
+        "body": "e04c5b5359742055",
+        "header.Accept-Ranges": "bytes",
+        "header.Content-Length": "51",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Accept-Ranges Content-Length Content-Type Date Etag Last-Modified Vary",
+        "length": "51",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Accept-Ranges": "bytes",
+        "header.Content-Length": "51",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Accept-Ranges Content-Length Content-Type Date Etag Last-Modified Vary",
+        "length": "0",
+        "proto": "3",
+        "status": "200 OK"
+      },
+      "h3.masque-path": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "0",
+        "headers": "Content-Length Date",
+        "length": "0",
+        "proto": "3",
+        "status": "404 Not Found"
+      },
+      "h3.options-star": {
+        "skipped": "not an h3 request"
+      },
+      "h3.post-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Allow": "GET, HEAD",
+        "header.Content-Length": "0",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Allow Content-Length Date Vary",
+        "length": "0",
+        "proto": "3",
+        "status": "405 Method Not Allowed"
+      },
+      "http1.connect": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "header.Location": "/",
+        "headers": "Alt-Svc Content-Length Date Location",
+        "length": "0",
+        "proto": "1",
+        "status": "308 Permanent Redirect"
+      },
+      "http1.get-missing": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "headers": "Alt-Svc Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "404 Not Found"
+      },
+      "http1.get-root": {
+        "body": "e04c5b5359742055",
+        "header.Accept-Ranges": "bytes",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "51",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Accept-Ranges Alt-Svc Content-Length Content-Type Date Etag Last-Modified Vary",
+        "length": "51",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.head-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Accept-Ranges": "bytes",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "51",
+        "header.Content-Type": "text/html; charset=utf-8",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Accept-Ranges Alt-Svc Content-Length Content-Type Date Etag Last-Modified Vary",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.masque-path": {
+        "body": "e3b0c44298fc1c14",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "headers": "Alt-Svc Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "404 Not Found"
+      },
+      "http1.options-star": {
+        "body": "e3b0c44298fc1c14",
+        "header.Content-Length": "0",
+        "headers": "Content-Length Date",
+        "length": "0",
+        "proto": "1",
+        "status": "200 OK"
+      },
+      "http1.post-root": {
+        "body": "e3b0c44298fc1c14",
+        "header.Allow": "GET, HEAD",
+        "header.Alt-Svc": "h3=\":PORT\"; ma=2592000",
+        "header.Content-Length": "0",
+        "header.Vary": "Accept-Encoding",
+        "headers": "Allow Alt-Svc Content-Length Date Vary",
+        "length": "0",
+        "proto": "1",
+        "status": "405 Method Not Allowed"
+      },
+      "quic.alpn-hq": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.alpn-none": {
+        "handshake": "transport error 0x178 remote true"
+      },
+      "quic.garbage": {
+        "answers": "0",
+        "kinds": ""
+      },
+      "quic.replayed-initial": {
+        "first": "long-type-0",
+        "second": ""
+      },
+      "quic.short-header": {
+        "answers": "0",
+        "kinds": ""
+      },
+      "quic.version-negotiation": {
+        "answers": "1",
+        "echoes-cids": "true",
+        "versions": "0x00000001 0x6b3343cf grease"
+      },
+      "quic.wrong-sni": {
+        "alpn": "h3",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "datagrams": "true",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tcp.garbage.1": {
+        "answer": "timeout"
+      },
+      "tcp.garbage.4096": {
+        "answer": "reset"
+      },
+      "tcp.garbage.50": {
+        "answer": "eof"
+      },
+      "tcp.garbage.517": {
+        "answer": "eof"
+      },
+      "tcp.garbage.7": {
+        "answer": "eof"
+      },
+      "tcp.http-plain": {
+        "answer": "http HTTP/1.0 400 Bad Request"
+      },
+      "tcp.idle": {
+        "answer": "timeout"
+      },
+      "tls.flipped-hello": {
+        "answer": "tls-handshake type 2"
+      },
+      "tls.replayed-hello": {
+        "first": "tls-handshake type 2",
+        "second": "tls-handshake type 2"
+      },
+      "tls.tls10": {
+        "handshake": "remote error: tls: protocol version not supported"
+      },
+      "tls.tls12-13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls12-cbc": {
+        "handshake": "remote error: tls: handshake failure"
+      },
+      "tls.tls12-ecdhe-gcm": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.2"
+      },
+      "tls.tls13-alpn-unknown": {
+        "handshake": "remote error: tls: no application protocol"
+      },
+      "tls.tls13-h2": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-http11": {
+        "alpn": "http/1.1",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-alpn": {
+        "alpn": "",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-no-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-p256-only": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.tls13-wrong-sni": {
+        "alpn": "h2",
+        "chain": "1",
+        "cipher": "TLS_AES_128_GCM_SHA256",
+        "leaf": "4af6ca10df4daeac",
+        "resumed": "false",
+        "version": "TLS 1.3"
+      },
+      "tls.truncated-hello": {
+        "answer": "timeout"
+      }
+    }
+  }
+}
