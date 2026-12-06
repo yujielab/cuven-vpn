@@ -42,9 +42,14 @@ type romeTCPFlow struct {
 	reported  uint64 // recv as last sent in ROME_FLOW_ACK.
 	upEnd     bool   // The client's FIN reached the destination.
 	finished  bool   // The current stream carried the destination's end.
-	lingering bool   // Both directions ended; the flow waits for its last ROME_FLOW_ACK (maybeDone).
+	lingering bool   // Both directions ended; the slot and the destination were released (maybeDone).
 	done      bool
 	slotFreed bool // Guarded by sess.mu: the flow no longer counts against the session's flow limit.
+
+	// progress is when the flow last finished on a stream or the client's acknowledgement last moved; release is the
+	// timer of releaseIfSilent (maybeDone). Guarded by mu.
+	progress time.Time
+	release  *time.Timer
 
 	wmu  sync.Mutex // Serializes writes to the current stream and sent.
 	sent uint64     // Downlink bytes written to the current stream, as an offset.
@@ -104,6 +109,7 @@ func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 	f.gen++
 	st.gen = f.gen
 	f.out = st
+	f.finished = false // this stream has not carried the destination's end, whatever an earlier one did
 	f.sent = from
 	resend := append([]byte(nil), f.buf...)
 	destEnd := f.destEnd
@@ -135,6 +141,7 @@ func (f *romeTCPFlow) finishLocked(st *romeFlowStream, reset bool) {
 		return
 	}
 	f.finished = true
+	f.progress = time.Now()
 	if !st.halfClose {
 		f.upEnd = true // the response's end ends the request too
 	}
@@ -320,6 +327,7 @@ func (f *romeTCPFlow) ack(off uint64) {
 			f.trimLocked(off - f.acked)
 		}
 		f.acked = off
+		f.progress = time.Now()
 	}
 	f.mu.Unlock()
 	f.cond.Broadcast()
@@ -338,43 +346,61 @@ func (f *romeTCPFlow) takeAck() (uint64, bool) {
 }
 
 // maybeDone ends the flow once both directions ended and the client has every downlink byte (or the flow cannot
-// resume anyway). A finished flow still waiting for its last ROME_FLOW_ACK no longer counts against the session's
-// flow limit and has its destination closed; it keeps only its buffer, and only as long as a resume could need it
-// (lingerCheck).
+// resume anyway). A flow that finished both ways on its stream and waits only for the client's last ROME_FLOW_ACK
+// no longer counts against the session's flow limit and has its destination closed at once; it keeps only its buffer,
+// as long as a resume could need it (releaseIfSilent).
 func (f *romeTCPFlow) maybeDone() {
 	f.mu.Lock()
 	both := f.upEnd && f.finished
 	complete := both && (f.acked >= f.read || !f.resumable)
-	linger := both && !complete && !f.lingering && !f.done
-	if linger {
+	waiting := both && !complete && !f.done
+	first := waiting && !f.lingering
+	if first {
 		f.lingering = true
+	}
+	if waiting && f.release == nil {
+		f.release = time.AfterFunc(f.sess.srv.opts.finishLinger, f.releaseIfSilent)
 	}
 	f.mu.Unlock()
 	if complete {
 		f.end(false)
 		return
 	}
-	if linger {
+	if first {
 		_ = f.dest.Close() // nothing more to read or write
 		f.sess.releaseSlot(f)
-		time.AfterFunc(f.sess.srv.opts.finishLinger, f.lingerCheck)
 	}
 }
 
-// lingerCheck ends a finished flow whose client did not send its last ROME_FLOW_ACK. If the flow is on a stream, its
-// connection outlived the linger, which is longer than the QUIC idle timeout: QUIC delivered the bytes, and a resume
-// will not need them. A detached flow is kept for the session's resume and checked again later.
-func (f *romeTCPFlow) lingerCheck() {
+// releaseIfSilent ends a flow that has finished both ways on its stream and whose client has acknowledged nothing
+// more for finishLinger, while the session stayed on that stream's connection. The linger is longer than the QUIC
+// idle timeout, so a connection that stopped working meanwhile has been found dead and the session detached: the
+// client is there and does not take the bytes. A resume would need them only if the client then lost its connection
+// before taking them, which is what this gives up. A client still taking them acknowledges as it goes (every 250 ms at
+// the latest), which moves progress and puts the end off; a flow resumed on another stream since is checked again once
+// that stream finishes (maybeDone); a detached flow waits for the resume, or ends with the session's grace.
+func (f *romeTCPFlow) releaseIfSilent() {
+	linger := f.sess.srv.opts.finishLinger
 	f.mu.Lock()
-	done, attached := f.done, f.out != nil
-	f.mu.Unlock()
-	switch {
-	case done:
-	case attached:
-		f.end(false)
-	default:
-		time.AfterFunc(f.sess.srv.opts.finishLinger, f.lingerCheck)
+	if f.done || !f.upEnd || !f.finished {
+		f.release = nil
+		f.mu.Unlock()
+		return
 	}
+	st, wait := f.out, linger-time.Since(f.progress)
+	if wait > 0 {
+		f.release.Reset(wait)
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+	if st == nil || f.sess.connection() != st.conn {
+		f.mu.Lock()
+		f.release = nil
+		f.mu.Unlock()
+		return // detached or moved: the flow waits for the resume, or ends with the session
+	}
+	f.end(false)
 }
 
 // bufferLocked keeps downlink bytes for resumption; f.mu is held. On a live stream, a flow that would go over its own
@@ -454,6 +480,9 @@ func (f *romeTCPFlow) end(reset bool) {
 		return
 	}
 	f.done = true
+	if f.release != nil {
+		f.release.Stop()
+	}
 	st := f.out
 	f.out = nil
 	f.sess.giveBuffer(len(f.buf))
