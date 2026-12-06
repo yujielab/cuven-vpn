@@ -295,7 +295,7 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 	// The grant memory knows a relay by its key and its address: another relay behind the same name is new.
 	relay := m.relayID + "|" + endpoint.String()
 	if coalesces {
-		plan = m.opening.plan(coalesce.carrierKind(), relay)
+		plan = m.opening.planFor(coalesce.carrierKind(), relay, coalesce.zeroRTT())
 	}
 	// A flight that carried the initiation and failed gives it back, at its original age, for the carrier that
 	// tries next (another carrier or address): WireGuard would retransmit only after 5 s, past the relay's

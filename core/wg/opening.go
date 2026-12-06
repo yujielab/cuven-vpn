@@ -241,6 +241,9 @@ func relayFingerprint(key []byte) string {
 type coalescer interface {
 	pendingCarrier
 	carrierKind() Carrier
+	// zeroRTT reports whether the request flight will be 0-RTT data (快速恢复连接): planFor then never takes the
+	// held initiation, which stays held and goes out once the carrier is up.
+	zeroRTT() bool
 	authorizeCoalesced(ctx context.Context, probe, initiation []byte) (carrierConn, *cuventransport.Codec, error)
 }
 
