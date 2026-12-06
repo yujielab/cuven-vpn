@@ -1,8 +1,9 @@
 # Cuven Rome, version 1: wire specification
 
-Draft 1, 2026-12-06. For review by the owner before the server is built. Design rationale, phases, targets and open
-decisions are in `docs/roadmap/DESIGN20-rome.md`. The keywords MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
-BCP 14 (RFC 2119, RFC 8174) when they appear in capitals.
+Draft 2, 2026-12-06. The owner approved the plan on 2026-12-06; draft 2 replaces draft 1's Extended CONNECT and
+CONNECT-UDP with plain CONNECT and UDP inside the session (§1). Design rationale, phases, targets and open decisions are
+in `docs/roadmap/DESIGN20-rome.md`. The keywords MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in BCP 14
+(RFC 2119, RFC 8174) when they appear in capitals.
 
 Priorities, in order: speed and privacy, then security and resistance to detection. Where they conflict, this
 document says which wins and why.
@@ -19,16 +20,20 @@ anyone who is not an authenticated Rome client:
 
 | Rome object | HTTP form | Standard |
 |---|---|---|
-| Session | Extended CONNECT, `:protocol` = `rome`, a long-lived request stream carrying capsules | RFC 8441, RFC 9220, RFC 9297 |
-| TCP flow | CONNECT to `host:port`, one request stream per flow | RFC 9113 §8.5, RFC 9114 §4.4 |
-| UDP flow | CONNECT-UDP, one request stream per destination, payloads in HTTP Datagrams | RFC 9298, RFC 9297 |
+| Session | `CONNECT` to the server's own authority: a long-lived request stream whose bodies are capsules | RFC 9113 §8.5, RFC 9114 §4.4, RFC 9297 (capsule format) |
+| TCP flow | `CONNECT` to `host:port`, one request stream per flow | RFC 9113 §8.5, RFC 9114 §4.4 |
+| UDP flow | Opened and closed by capsules on the session stream; payloads in the session stream's HTTP Datagrams (carrier Q) or DATAGRAM capsules | RFC 9297 |
 | Errors | Status code plus `Proxy-Status` | RFC 9209 |
+
+Rome uses no Extended CONNECT. The reference web server whose behaviour the server's front reproduces (the Solomon
+relay's server persona) announces Extended CONNECT on HTTP/3 but not on HTTP/2; a server that offered it on HTTP/2
+would differ from the website it is. Plain CONNECT needs nothing announced on either version.
 
 Two carriers carry the same HTTP semantics:
 
 ```
 device app ──TCP/UDP──> Rome client (local termination)
-                          │  session (extended CONNECT) + flows (CONNECT, CONNECT-UDP)
+                          │  session (CONNECT, capsules; UDP inside it) + TCP flows (CONNECT)
                           ├── carrier Q: HTTP/3 over QUIC v1, UDP 443
                           └── carrier T: HTTP/2 over TLS 1.3 over TCP 443
                                    │
@@ -86,18 +91,17 @@ the link and on the device.
 ### 4.1 Carrier Q: HTTP/3
 
 - QUIC version 1 (RFC 9000, RFC 9001). ALPN `h3`. HTTP/3 (RFC 9114).
-- The server's SETTINGS enable Extended CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL` = 1) and HTTP Datagrams
-  (`SETTINGS_H3_DATAGRAM` = 1), and its transport parameters include `max_datagram_frame_size`. The client's SETTINGS
-  MUST enable `SETTINGS_H3_DATAGRAM`.
-- The server allows at least 100 concurrent bidirectional streams per connection. A client that needs more flows MAY
-  open a second connection and a second session.
+- The server's SETTINGS enable HTTP Datagrams (`SETTINGS_H3_DATAGRAM` = 1) and its transport parameters include
+  `max_datagram_frame_size`. It also announces `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as its reference web server does;
+  Rome does not use it. The client's SETTINGS MUST enable `SETTINGS_H3_DATAGRAM`.
+- The server allows at least 100 concurrent bidirectional streams per connection, as its reference does. A client that
+  needs more TCP flows MAY open a second connection and a second session.
 - `max_udp_payload_size` SHOULD allow 1452 bytes; path MTU discovery SHOULD be on at both ends.
 
 ### 4.2 Carrier T: HTTP/2
 
-- TLS 1.3 over TCP. ALPN `h2`. HTTP/2 (RFC 9113) with `SETTINGS_ENABLE_CONNECT_PROTOCOL` = 1 from the server
-  (RFC 8441).
-- UDP flows on carrier T carry their payloads in DATAGRAM capsules (§7.2).
+- TLS 1.3 over TCP. ALPN `h2`. HTTP/2 (RFC 9113). Nothing beyond the reference web server's SETTINGS is needed.
+- UDP flows on carrier T carry their payloads in DATAGRAM capsules on the session stream (§7.2).
 - The server SHOULD set `TCP_NOTSENT_LOWAT` and the operator SHOULD enable BBR and `fq` on the host, as the Solomon
   installer does.
 
@@ -115,21 +119,18 @@ the link and on the device.
 
 ### 5.1 Session request
 
-The first Rome request on a connection is the session request:
+The session request is a plain CONNECT to the server itself:
 
 | Field | Value |
 |---|---|
 | `:method` | `CONNECT` |
-| `:protocol` | `rome` |
-| `:scheme` | `https` |
-| `:authority` | `sni` (or the address literal), with `:port` when the port is not 443 |
-| `:path` | Any absolute path, chosen by the client (for example a path of the website) |
+| `:authority` | The server's own authority: `sni` (or the entrance address literal, IPv6 in brackets) and the port, for example `example.com:443` |
 | `authorization` | `Bearer <b64url(T)>`, T as in §5.2 |
-| `capsule-protocol` | `?1` |
 | `rome-pad` | Optional: 0–255 random characters from `[0-9A-Za-z]` |
 
-The client SHOULD send it in the same flight as the end of the TLS handshake and MAY send flow requests right behind
-it, without waiting for the response (§5.4).
+There is no `:scheme`, `:path` or `:protocol` (RFC 9113 §8.5, RFC 9114 §4.4). The client SHOULD send it on the
+connection's first request stream, in the same flight as the end of the TLS handshake, and MAY send flow requests
+right behind it (§5.4).
 
 ### 5.2 Authorization
 
@@ -166,6 +167,12 @@ the server accepts each ticket at most once, whether the request was early or no
 same ticket twice, except that a ticket the server never saw (0-RTT rejected by TLS) MAY be sent again on the next
 attempt.
 
+**One value per connection.** Every Rome request on a connection, the session request and each flow request,
+carries the same `authorization` value. The server verifies the first one it processes (it may process a connection's
+requests in any order) and compares the others with the verified value in constant time. For type 2 the single use is
+per connection: the first verified request enters the ticket in the used-ticket register, and the same value stays
+valid on that connection only.
+
 **Type 3** is reserved for unlinkable tokens (Privacy Pass, RFC 9576–9578; DESIGN20 phase 2). Other types are
 invalid.
 
@@ -173,31 +180,35 @@ invalid.
 
 1. TLS 1.3, the carrier's ALPN, group `X25519MLKEM768`, handshake complete (type 1 and type 2 with early = 0) or
    0-RTT accepted (type 2 with early = 1).
-2. `capsule-protocol: ?1`, `:protocol` = `rome`, `T` well-formed.
+2. `:method` = `CONNECT`, `:authority` names this server (one of its configured names or addresses, with its
+   port), `T` well-formed.
 3. Type 1: `key_id` names an enabled user, and the signature verifies against that user's public key.
    Type 2: the ticket decrypts under a current ticket key, has not expired, names an enabled user, the tag verifies,
    and the ticket ID is not in the used-ticket register; then the ID is added to the register.
 4. The user is under its session limit, and the server has a session slot.
 
 A failure at steps 1–3 makes the server answer the request exactly as the website would answer the same request
-without `authorization`, `capsule-protocol` and `rome-*` fields (§10.1). Step 4 fails with `429` (user limit) or
+without `authorization` and `rome-*` fields (§10.1). Step 4 fails with `429` (user limit) or
 `503` (server full), each with `Proxy-Status: rome; error=connection_limit_reached`; these reach only authenticated
 clients.
 
 ### 5.3 Session response
 
-On success the server answers `200` with `capsule-protocol: ?1` and, when the session was resumed (§8.2),
-`rome-resumed: ?1`. Its first capsule is `ROME_SETTINGS`, followed by a `ROME_TICKET`. The request stream then stays
-open for the session's life and carries capsules in both directions (§5.5). Closing it (FIN or reset, either side)
-ends the session; the server then ends its flows, unless the connection was lost and the session is resumable (§8.2).
+On success the server answers `200` and, when the session was resumed (§8.2), `rome-resumed: ?1`. From then on the
+client's request body and the server's response body on this stream are sequences of capsules (§5.5). The server's
+first capsule is `ROME_SETTINGS`, followed by a `ROME_TICKET`. The stream stays open for the session's life. Closing
+it (FIN or reset, either side) ends the session; the server then ends its flows, unless the connection was lost and
+the session is resumable (§8.2).
 
 ### 5.4 Pipelining
 
-A client MAY send flow requests on a connection before the session response arrives. The server MUST NOT act on a flow
-request (no DNS lookup, no dial, no buffering beyond the request itself) until the session request on the same
-connection has been authenticated. It waits at most 3 s for that; a flow request on a connection without a session
-after that is answered as the website would answer it (§10.1). A cold connection therefore reaches the destination
-after the TLS handshake plus one round trip; a 0-RTT connection (§8.3) after one round trip.
+Because every request carries the connection's authorization value (§5.2), a client MAY send flow requests right
+behind the session request, before any response. The server serves each one as soon as it is verified, in whatever
+order it processes them, and attaches it to the connection's session. A cold connection therefore reaches the
+destination one round trip after the TLS handshake, and a 0-RTT connection (§8.3) one round trip after its first
+flight. The session request is still required: the server ends the flows of a connection whose session request has
+not arrived 10 s after its first verified request. No request ever waits for another, so the server answers a request
+that is not Rome exactly as fast as the website would.
 
 ### 5.5 Session capsules
 
@@ -206,6 +217,7 @@ types it does not know and MUST close the session on a malformed known capsule.
 
 | Type | Name | Direction | Value |
 |---|---|---|---|
+| 0x00 | `DATAGRAM` (RFC 9297) | both | `flow_id (varint) ‖ UDP payload` (§7.2) |
 | 0x3a00 | `ROME_SETTINGS` | both | Sequence of `id (varint) ‖ value (varint)` |
 | 0x3a01 | `ROME_TICKET` | server → client | `ticket_secret (32) ‖ lifetime_s (varint) ‖ ticket (rest)` |
 | 0x3a02 | `ROME_FLOW_ACK` | both | Sequence of `flow_id (varint) ‖ received_offset (varint)` |
@@ -218,7 +230,10 @@ types it does not know and MUST close the session on a malformed known capsule.
 | 0x3a09 | `ROME_QUOTA` | server → client | Reserved: remaining bytes and seconds |
 | 0x3a0a | `ROME_COVER` | client → server | Reserved: cover traffic request |
 | 0x3a0b | `ROME_PATH_REPORT` | server → client | Reserved: the server's view of the path (loss, RTT, rate) |
-| 0x3a0c–0x3aff | — | — | Reserved for Rome |
+| 0x3a0c | `ROME_UDP_OPEN` | client → server | `flow_id (varint) ‖ flags (varint) ‖ authority (rest)` (§7.1) |
+| 0x3a0d | `ROME_UDP_STATUS` | server → client | `flow_id (varint) ‖ status (varint) ‖ error (varint)` (§7.1) |
+| 0x3a0e | `ROME_UDP_CLOSE` | both | `flow_id (varint)` (§7.3) |
+| 0x3a0f–0x3aff | — | — | Reserved for Rome |
 
 **Settings** (`ROME_SETTINGS`; unknown IDs are ignored; a setting absent from the server's capsule takes its default):
 
@@ -262,7 +277,8 @@ fixed-interval QUIC PINGs; on carrier T it SHOULD use `ROME_PING` to detect a de
 No `:scheme` and `:path`, as RFC 9113 and RFC 9114 require for CONNECT. The client SHOULD send the host name when it
 knows it (from the device's DNS query or the TLS server name): the server's resolver then picks the address family and
 the content network's location for the server's position, which is faster than an address resolved on the device.
-Flow IDs are chosen by the client, unique within the session, never reused, and at most 2^32−1.
+Flow IDs are chosen by the client, unique within the session (TCP and UDP flows share one space), never reused,
+and at most 2^32−1; larger values are reserved.
 
 ### 6.2 Optimistic data
 
@@ -317,28 +333,45 @@ never delivered twice and none are lost.
 
 ## 7. UDP flows
 
-### 7.1 Request
+### 7.1 Opening
 
-A CONNECT-UDP request (RFC 9298) per destination: `:protocol` = `connect-udp`, `:path` =
-`/.well-known/masque/udp/{target_host}/{target_port}/` (percent-encoded as RFC 9298 requires), `capsule-protocol: ?1`,
-and optionally `rome-flow: <flow_id>` and `rome-pad`. Responses and errors are as in §6.3. The server opens one UDP
-socket per flow, connected to the destination and bound to the egress address (§10.2), so the destination sees one
-stable source port for the flow's life.
+A client opens a UDP flow with `ROME_UDP_OPEN` on the session stream: a new `flow_id`, flags (bit 0 resumable,
+bit 1 resume an existing flow, §8.2; other bits 0) and the destination `host:port` (a DNS name or an IP literal, IPv6
+in brackets). The server answers with `ROME_UDP_STATUS`; status and error codes mean what §6.3 says:
+
+| status | error | Meaning |
+|---|---|---|
+| 200 | 0 none | Open |
+| 400 | 1 `http_request_error` | Malformed authority, or a reused flow ID |
+| 403 | 2 `destination_ip_prohibited` | The egress policy refuses the destination (§10.2) |
+| 410 | 3 `connection_terminated` | A resumed flow the server no longer has |
+| 429 | 4 `connection_limit_reached` | `MAX_FLOWS` or the user's limits |
+| 502 | 5 `dns_error`, 6 `destination_ip_unroutable`, 7 `destination_unavailable` | The name did not resolve, or there is no route |
+| 504 | 8 `dns_timeout` | The lookup timed out |
+
+The client MAY send datagrams for the flow right after `ROME_UDP_OPEN`: the server keeps up to 8 of them (at most
+64 KiB) until the flow is open and sends them then, or drops them if it fails. A DNS query therefore costs one round
+trip. The server opens one UDP socket per flow, connected to the destination and bound to the egress address (§10.2),
+so the destination sees one stable source port for the flow's life.
 
 ### 7.2 Payloads
 
-- Carrier Q: HTTP Datagrams (RFC 9297) on QUIC DATAGRAM frames: `quarter_stream_id (varint) ‖ context_id (varint) ‖
-  payload`. Context ID 0 is the UDP payload. A payload too large for a QUIC datagram on the current path goes as a
-  DATAGRAM capsule (type 0x00) on the request stream, with the same context ID and payload.
-- Carrier T: DATAGRAM capsules only.
-- Context ID 1 is reserved for Rome loss repair (§9.3); a receiver drops context IDs it has not negotiated, as RFC 9298
-  requires.
+A UDP payload of a flow travels as `flow_id (varint) ‖ payload`:
+
+- carrier Q: in an HTTP Datagram of the session stream (RFC 9297; on the wire `quarter_stream_id ‖ flow_id ‖ payload`
+  in a QUIC DATAGRAM frame), or in a DATAGRAM capsule (type 0x00) on the session stream when it does not fit the
+  path's datagram size;
+- carrier T: in a DATAGRAM capsule on the session stream.
+
+The prefix is 2–3 bytes for the first 16,383 flows. A receiver drops payloads for flow IDs it does not know; version
+1.1 uses flow IDs above 2^32−1 for repair datagrams (§9.3).
 
 ### 7.3 Lifetime
 
-A UDP flow ends when either side closes its request stream. The server ends a flow that carried nothing either way for
-60 s (10 s for destination port 53 after a response). A resumable UDP flow keeps its server socket, and so its source
-port, during the resume grace; datagrams lost meanwhile are lost.
+Either side ends a flow with `ROME_UDP_CLOSE`. The server ends a flow that carried nothing either way for 60 s
+(10 s for destination port 53 after a response) and tells the client with `ROME_UDP_CLOSE`. A resumable UDP flow keeps
+its server socket, and so its source port, during the resume grace; the client re-opens it with flags bit 1, the same
+`flow_id` and the same authority. Datagrams lost meanwhile are lost.
 
 ## 8. Tickets, resumption and 0-RTT
 
@@ -410,17 +443,17 @@ loss response (Wang et al., FOCI 2025, found such senders 100 % identifiable). T
 
 ### 9.3 Loss resilience (reserved for version 1.1)
 
-Version 1.1 adds forward error correction for UDP flows: repair datagrams in context ID 1, parameters negotiated in the
-CONNECT-UDP request, sent only to clients that ask. Stream FEC and key-packet duplication follow in later versions.
-Version 1 senders send none, and version 1 receivers drop context ID 1.
+Version 1.1 adds forward error correction for UDP flows: repair datagrams under flow IDs above 2^32−1, parameters
+negotiated in `ROME_UDP_OPEN`, sent only to clients that ask. Stream FEC and key-packet duplication follow in later
+versions. Version 1 senders send none, and version 1 receivers drop them.
 
 ## 10. Server behaviour
 
 ### 10.1 Probe resistance
 
-- Anything that is not a valid Rome request on a Rome-authenticated connection, including a session request that
-  fails §5.2 steps 1–3 and any flow request on a connection without a session, is answered exactly as the website
-  answers the same request without the `authorization`, `capsule-protocol` and `rome-*` fields. The server shares the
+- Any request without a valid authorization value for its connection (§5.2), whether it is shaped like a session
+  request or a flow request, is answered exactly as the website answers the same request without the
+  `authorization` and `rome-*` fields, and as fast. The server shares the
   website, TLS certificate, server persona and admission control of the Solomon relay, so a prober sees one website.
 - A failed authorization changes no state a prober can observe, except the used-ticket register when a valid ticket is
   replayed (which yields the website's answer).
@@ -476,6 +509,7 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
 
 - Authenticate the server (§4.3) and require `X25519MLKEM768` before sending Rome requests, except type 2 early data.
 - Keep the link's seed, tickets and ticket secrets in the platform's secure storage or memory, never in logs.
+- Send the connection's one authorization value on every Rome request of the connection (§5.2).
 - Never reuse a ticket the server has seen; never reuse a flow ID in a session.
 - Ask for turbo only after the user's informed choice (§9.2).
 - Send random-length `rome-pad` values; do not send device, version or network information in any field.
@@ -489,13 +523,12 @@ To be entered in `core/REGISTRY.md` with the first code that uses them:
 | Kind | Value |
 |---|---|
 | Link prefix | `ROME1:` |
-| Extended CONNECT protocol | `rome` |
 | Exporter labels | `EXPORTER-Cuven-Rome-Authorization`, `EXPORTER-Cuven-Rome-Ticket` |
 | Labels | `cuven/rome/1`, `cuven/rome/authorization/v1`, `cuven/rome/ticket-auth/v1`, `cuven/rome/ticket/v1` |
 | Header fields | `rome-flow`, `rome-pad`, `rome-resumed`, `rome-resume` |
-| Capsule types | 0x3a00–0x3aff (§5.5) |
+| Capsule types | 0x3a00–0x3aff (§5.5); DATAGRAM 0x00 is RFC 9297's |
 | Settings IDs | 0x01–0x07 (§5.5) |
-| Datagram context IDs | 0 (UDP payload, RFC 9298), 1 (Rome repair, reserved) |
+| Flow IDs | 1 to 2^32−1; above that reserved for repair datagrams (§7.2, §9.3) |
 | `Proxy-Status` name | `rome` |
 
 ## 13. Security considerations
@@ -509,7 +542,7 @@ To be entered in `core/REGISTRY.md` with the first code that uses them:
   replay-checked before anything acts on them.
 - **Denial of service.** Before authentication a client costs the server a TLS handshake and one signature check,
   under the admission control the Solomon relay already applies (per-address and global limits, QUIC Retry under
-  load). Flow requests wait for authentication and cost nothing before it.
+  load). Every later request on the connection costs a constant-time comparison.
 - **The server as an open proxy.** Only authenticated users reach the egress, and §10.2 keeps them off the server's own
   network and from sending mail.
 - **Turbo** is detectable by design (§9.2).
@@ -530,7 +563,7 @@ authorization types (with a fixed exporter value), ticket sealing, capsule encod
 | Authentication | Static password in an `Hysteria-Auth` header, success is status 233 | Ed25519 proof bound to the TLS exporter, or a single-use ticket; failure is answered by the real website |
 | Post-quantum | Outer TLS if both ends happen to offer it | Required (`X25519MLKEM768`) for every session |
 | TCP flow | Stream with type 0x401, address and padding; reply is one status byte | CONNECT; reply is a status code with `Proxy-Status` (refused, unreachable, DNS, timeout, prohibited) |
-| UDP flow | Address in every datagram, 8-byte prefix | Address once per flow (CONNECT-UDP), 2–3-byte prefix |
+| UDP flow | Address in every datagram, 8-byte prefix | Address once per flow (one capsule), 2–3-byte prefix; the first datagrams may follow the open at once |
 | Connection lost | Every proxied TCP connection is reset | Flows resume on a new connection, any carrier, within the grace |
 | Cold connect | TLS, then an auth round trip, then a flow round trip | TLS, then session and flows pipelined in one round trip; 0-RTT with a ticket |
 | Lossy paths | Brutal (fixed rate, always on when configured) or BBR | BBR-family by default; turbo only on the user's informed request, with a circuit breaker |

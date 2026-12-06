@@ -19,12 +19,15 @@ from the field lab (`fieldlab`, 2026-12-03) or the Solomon report of 2026-12-05.
 6. **Roles:** the lead designs the protocol and builds the server; the owner builds the client.
 7. **Co-location:** the Rome server runs inside the Solomon relay (`cuven-wg-relay`) on the same ports, certificate,
    website and admission control.
+8. **"按你的方案来" (go with the lead's plan), on §6's questions:** the server proceeds as a CONNECT proxy (question 2);
+   no lifeline in v1 (question 4); quota counters stay in memory (question 6); ticket keys stay in memory
+   (question 7).
 
 ## 1. What Rome is, in one paragraph
 
 A Rome client opens an HTTP/3 connection (or HTTP/2 over TLS over TCP when UDP fails) to the operator's own server,
 proves its key with an Ed25519 signature over the TLS exporter, and then asks for each TCP connection with a CONNECT and
-each UDP destination with a CONNECT-UDP, all pipelined behind the session request. The server answers everyone else
+for each UDP destination with a capsule on its session stream, all pipelined behind the session request. The server answers everyone else
 with its real website. Flows survive a lost connection: the server keeps them for a grace period and the client
 re-attaches them on a new connection, on either carrier, with a single-use ticket that also allows 0-RTT. Sessions
 exist only on hybrid post-quantum TLS. The server writes nothing about who connected or where they went. Turbo is there
@@ -32,8 +35,11 @@ for users who choose speed over stealth.
 
 ## 2. Why this shape
 
-**HTTP semantics for every object.** The session is an Extended CONNECT, a TCP flow a CONNECT, a UDP flow a
-CONNECT-UDP, errors are status codes with `Proxy-Status`. The alternative, Hysteria's raw QUIC streams with a private
+**HTTP semantics for every object.** The session is a plain CONNECT to the server itself whose stream carries
+capsules, a TCP flow is a CONNECT, a UDP flow lives inside the session (opened by a capsule, payloads in the session's
+HTTP Datagrams or DATAGRAM capsules), errors are status codes with `Proxy-Status`. Extended CONNECT is avoided on
+purpose: the reference web server the relay imitates announces it on HTTP/3 but not on HTTP/2, so offering it on
+HTTP/2 would be a difference any prober can read from the SETTINGS frame. The alternative, Hysteria's raw QUIC streams with a private
 header, is a few bytes leaner per flow and nothing else: inside TLS neither shape is visible, and the speed of a proxy
 is decided by congestion control, loss recovery, round trips and the data path, not by a HEADERS frame per flow. HTTP
 semantics give one protocol on both carriers (HTTP/2 has streams too), standard error meanings richer than Hysteria's
@@ -85,7 +91,7 @@ without a measurement say what decides them by construction.
 | Same, warm | 3 (Cuven's HY2 client sends no 0-RTT) | 1 | 0-RTT with tickets (spec §8.3) |
 | UDP blocked | No connection | Works over TCP 443 | Carrier T |
 | Connection lost, path back within 30 s | Proxied TCP reset | Flows resume | Spec §8.2 |
-| UDP overhead per datagram | 8 bytes plus the address | 2–3 bytes | CONNECT-UDP |
+| UDP overhead per datagram | 8 bytes plus the address | 2–3 bytes | Flow ID instead of an address (spec §7.2) |
 | Error detail on a failed connect | Success or failure | Refused, unreachable, DNS, timeout, prohibited | `Proxy-Status` |
 | Post-quantum confidentiality | Only if both ends offer it | Required | Spec §4.3 |
 | Server logs | Destination addresses by default | None | Spec §10.3 |
@@ -115,8 +121,9 @@ client) and in the relay (`core/cuventransport/rome_*.go`, flags in `core/cmd/cu
 | **P3** | QUIC handshake hiding; sessions over two connections (Wi-Fi and cellular); stream FEC and ACK frequency in the quic-go fork; two-hop chain; per-deployment dialects | open |
 
 Changes P1 makes to the shared relay, each with its probe-parity run: QUIC stream limits from 16/8 to 100/100
-(closer to the persona reference, which has 100/100); HTTP/2 Extended CONNECT on (x/net's `http2xconnect` or h2lite);
-the request router gains Rome between the Solomon carrier and the decoy.
+(closer to the persona reference, which has 100/100); receive windows that may grow, on Rome-authorized connections
+only, as they already do for the speed test; the request router gains Rome between the Solomon carrier and the decoy.
+Nothing new is announced in SETTINGS on either HTTP version.
 
 ## 6. Conflicts with standing rules, and owner questions
 
