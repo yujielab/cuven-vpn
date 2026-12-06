@@ -8,6 +8,8 @@ import (
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/tun"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 // DESIGN19 LOSSY-E, selective duplication (实验性, Config.FlowDuplication, off by default): on the HTTPS/3 carrier
@@ -31,10 +33,11 @@ import (
 // MTU), so a match checks the length too and a mismatch (a packet wireguard-go dropped) resynchronizes.
 
 const (
-	dupSpacing   = 10 * time.Millisecond
-	dupTailGap   = 5 * time.Millisecond
-	dupShare     = 0.03
-	dupAllowance = 16 << 10
+	// The same timing and budget as the relay's copies (cuventransport/relay_dup.go).
+	dupSpacing   = cuventransport.FlowDupSpacing
+	dupTailGap   = cuventransport.FlowDupTailGap
+	dupShare     = cuventransport.FlowDupShare
+	dupAllowance = cuventransport.FlowDupAllowance
 	// dupQueue bounds the inner packets waiting for their transport message (the TUN queue's size).
 	dupQueue = packetQueueSize
 	// dupResync bounds how many queued entries one transport message may skip to find its match.

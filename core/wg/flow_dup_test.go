@@ -204,3 +204,56 @@ collect:
 	}
 	itestOpenUntilEnd(t, client)
 }
+
+// TestFlowDuplicationRelayDirection: a relay with -flow-duplication (offer dup) copies the flow-start messages it
+// sends to a client that asked (its FlowDuplication switch), and each still reaches the client's inner stack once;
+// a client that did not ask gets no copies.
+func TestFlowDuplicationRelayDirection(t *testing.T) {
+	for _, asked := range []bool{true, false} {
+		env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+			Offer: cuventransport.NegSetOf(cuventransport.NegDup)}}, cuventransport.HTTPS3Options{})
+		cfg := env.cfg
+		cfg.Carriers = []Carrier{CarrierHTTPS3}
+		cfg.FlowDuplication = asked
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		time.Sleep(3 * cuventransport.FlowDupIdle)
+		before := cuventransport.FlowDupCopies.Load()
+		var down [][]byte
+		for i := range 3 {
+			p := makeTestPacket(itestServer, itestClient, 300+100*i)
+			p[len(p)-1] = byte(i)
+			down = append(down, p)
+			if err := env.server.tun.inject(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		seen := map[string]int{}
+		deadline := time.After(time.Second)
+	collect:
+		for {
+			readCtx, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+			got, err := client.ReadPacket(readCtx)
+			stop()
+			if err == nil {
+				seen[string(got)]++
+			}
+			select {
+			case <-deadline:
+				break collect
+			default:
+			}
+		}
+		for i, p := range down {
+			if seen[string(p)] != 1 {
+				t.Fatalf("asked %v: packet %d reached the client %d times", asked, i, seen[string(p)])
+			}
+		}
+		copies := cuventransport.FlowDupCopies.Load() - before
+		if asked && copies < 2 || !asked && copies != 0 {
+			t.Fatalf("asked %v: the relay sent %d copies (want ≥ 2 when asked: the idle start and the tail; 0 otherwise)", asked, copies)
+		}
+		cancel()
+	}
+}

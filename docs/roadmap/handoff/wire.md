@@ -323,6 +323,13 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   messages, the timestamp for an initiation, no waiting handshake for a response). `TestFlowDuplicationOnce`
   (real relay and WireGuard server over HTTPS/3): a SYN, a DNS query and a burst tail are each copied and each
   reaches the server's inner stack exactly once.
-- Not yet: the relay → client direction (SYN-ACK, DNS answers), the data-report tag for the copies (they are in the
-  3 % cap but not yet tagged in §11.3's report), and the §5 cell (page-load p95 at 1–3 % loss, 80 and 200 ms, on
+- Relay → client (NEG `dup`, bit 17): the client asks for it with the same switch; the relay grants it only with
+  its operator flag `-flow-duplication` (installer `--flow-duplication`, off by default), so a client that did not
+  ask never pays for copies. The relay holds no WireGuard keys and cannot see inner SYN-ACKs or DNS answers, so it
+  copies what it can tell: handshake messages, the first transport message after 50 ms without downstream data
+  (which carries the start of what the client asked for), and the burst tail; same spacing and budget
+  (`cuventransport/relay_dup.go`). `TestFlowDuplicationRelayDirection`: copies sent when asked, none when not, each
+  packet delivered once. The copies carry the DUP tag of REGISTRY §11.3 (counters only; the cover/budget report
+  itself is agile's).
+- Not yet: the §5 cell (page-load p95 at 1–3 % loss, 80 and 200 ms, on
   dns's page cell in fieldlab once it merges; classifiers no worse). No claim before that.

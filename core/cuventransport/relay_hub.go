@@ -309,6 +309,12 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
 	rc := newRelayCover(granted.cover, session, h.limiter)
+	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
+	var dup *relayDup
+	if _, h3 := conn.(*h3EnvelopeConn); h3 && granted.bits.Has(NegDup) {
+		dup = newRelayDup(func(message []byte) error { return session.send(Data, message) })
+		defer dup.stop()
+	}
 	var workers sync.WaitGroup
 	var peer io.ReadWriteCloser
 	defer func() {
@@ -378,6 +384,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 						if session.send(Data, response[:n]) != nil {
 							return
 						}
+						dup.observe(response[:n])
 					}
 				})
 			}
