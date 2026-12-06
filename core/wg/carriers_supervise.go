@@ -44,15 +44,16 @@ type supervisor struct {
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
 // it at once, or an on-path attacker resetting the TCP carrier, made the client reconnect at full handshake speed
 // forever, since each recovery started again at the first, immediate attempt and every race succeeded. A recovery
-// after a carrier that lived less than stormHealthy continues the previous one's backoff, and the carrier's short
-// life, the waits and the races count against the outage budget, so a sustained storm slows to the last backoff step
-// and then fails the tunnel. A carrier that lives health.stormHealthy (10 s) ends the storm, and so does that long without a
-// recovery: carriers installed meanwhile by an upgrade, a rotation or the throttle controller replaced the storm's
-// one without dying, so a later young death is a new event, not the storm going on.
+// after a young death continues the previous one's backoff (250 ms … 4 s), so a sustained storm is held to one
+// handshake per about 4 s. A death is young when the carrier lived less than max(1 s, 4 × SRTT), or carried no inner
+// data in either direction: what only an attacker or a broken relay produces. A carrier that carried traffic for
+// longer (a merely flaky link) restarts the backoff at the immediate first attempt, and so does health.stormHealthy
+// without a recovery (carriers installed meanwhile by an upgrade, a rotation or the throttle controller replaced the
+// storm's one without dying). The outage budget counts only time without a working carrier (the waits and races),
+// never a carrier's life, so neither a storm nor a flaky link fails the tunnel through it (R4's second review).
 type stormState struct {
-	attempt int           // the next recovery's first attempt index
-	spent   time.Duration // outage budget spent by the storm so far
-	at      int64         // wall-clock Unix nanoseconds of the storm's latest recovery
+	attempt int   // the next recovery's first attempt index
+	at      int64 // wall-clock Unix nanoseconds of the storm's latest recovery
 }
 
 func timerC(t *time.Timer) <-chan time.Time {
@@ -233,13 +234,14 @@ func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint ne
 func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 	budget := m.health.outage
 	now := time.Now().UnixNano()
-	lived := time.Duration(now - m.installedAt.Load())
-	if since := time.Duration(now - s.storm.at); lived >= m.health.stormHealthy || lived < 0 || since >= m.health.stormHealthy || since < 0 {
+	installed := m.installedAt.Load()
+	lived := time.Duration(now - installed)
+	young := lived >= 0 && (lived < max(time.Second, 4*time.Duration(m.lastSRTT.Load())) || m.idle.lastInner.Load() <= installed)
+	if since := time.Duration(now - s.storm.at); installed == 0 || !young || since >= m.health.stormHealthy || since < 0 {
 		s.storm = stormState{}
-	} else if m.installedAt.Load() != 0 {
-		s.storm.spent += lived // A carrier that died young counts as outage.
 	}
-	online, first := s.storm.spent, s.storm.attempt
+	var online time.Duration
+	first := s.storm.attempt
 	mark := time.Now()
 	lastErr := errRelayClosed
 	if first > 0 {
@@ -280,10 +282,7 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 		interrupted := raceCtx.Err() != nil && ctx.Err() == nil && time.Since(mark) < budget-online
 		cancel()
 		if err == nil {
-			if m.pathUsable() {
-				online += time.Since(mark)
-			}
-			s.storm = stormState{attempt: attempt + 1, spent: online, at: time.Now().UnixNano()}
+			s.storm = stormState{attempt: attempt + 1, at: time.Now().UnixNano()}
 			m.install(ac, swapReconnect)
 			s.arbiter.record(time.Now(), remedyReturn, causeForced, m.currentHint().Key())
 			// Stalls reported meanwhile were about the old carrier.

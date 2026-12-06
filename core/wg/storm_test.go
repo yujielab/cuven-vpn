@@ -51,9 +51,9 @@ func TestReconnectStormBacksOff(t *testing.T) {
 	}
 }
 
-// TestReconnectStormEndsAfterHealthyCarrier: a carrier that lived health.stormHealthy ends the storm, so its death is
-// followed by an immediate reconnect, as before.
-func TestReconnectStormEndsAfterHealthyCarrier(t *testing.T) {
+// TestReconnectStormEndsAfterTraffic: a carrier that carried inner data for longer than the young threshold ends
+// the storm, so its death is followed by an immediate reconnect, as before (a merely flaky link, R4's review).
+func TestReconnectStormEndsAfterTraffic(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -66,8 +66,9 @@ func TestReconnectStormEndsAfterHealthyCarrier(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	close(stop)
 	waitCarrier(t, ctx, m)
-	// The current carrier "lived" stormHealthy; its death reconnects at once.
-	m.installedAt.Add(-int64(m.health.stormHealthy))
+	// The current carrier lived past the young threshold and carried inner data; its death reconnects at once.
+	m.installedAt.Add(-int64(2 * time.Second))
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
 	before := m.reconnects.Load()
 	start := time.Now()
 	_ = m.current.Load().conn.Close()
@@ -78,18 +79,19 @@ func TestReconnectStormEndsAfterHealthyCarrier(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if took := time.Since(start); took > time.Second {
-		t.Fatalf("reconnect after a healthy carrier took %v: the storm's backoff was kept", took)
+		t.Fatalf("reconnect after a carrier that carried traffic took %v: the storm's backoff was kept", took)
 	}
 }
 
-// TestReconnectStormFailsTunnel: a sustained storm spends the outage budget and fails the tunnel (the app then
-// reconnects with its own backoff) instead of reconnecting forever.
-func TestReconnectStormFailsTunnel(t *testing.T) {
+// TestReconnectStormNeverSpendsBudget: a sustained storm is held by the backoff and never fails the tunnel: the
+// outage budget counts only time without a carrier within one recovery (at most the 4 s step and a race), never a
+// carrier's life or earlier recoveries (R4's review). The budget here is 6 s, past the last backoff step.
+func TestReconnectStormNeverSpendsBudget(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	health := itestHealth()
-	health.outage = 3 * time.Second
+	health.outage = 6 * time.Second
 	client := itestOpen(t, ctx, env.cfg, health)
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
 	stop := make(chan struct{})
@@ -97,11 +99,8 @@ func TestReconnectStormFailsTunnel(t *testing.T) {
 	go killYoung(client.mgr, stop)
 	select {
 	case <-client.tun.done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the tunnel survived a 30 s storm with a 3 s outage budget")
-	}
-	if client.failed() == nil {
-		t.Fatal("the tunnel closed without a failure")
+		t.Fatalf("a storm failed the tunnel: %v", client.failed())
+	case <-time.After(20 * time.Second):
 	}
 }
 
