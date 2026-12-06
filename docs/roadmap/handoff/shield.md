@@ -138,6 +138,12 @@ that saved the rest (first holding in the paper's order; the paper cannot tell t
 outside the measured system (TCP only, §4.4); a separate sensitivity note applies the TCP rule unchanged to UDP
 payloads (not in the paper; it would flag browsers' QUIC Initials too). Keys are matched exactly and one object per line; anything else on a line is refused.
 
+Current results: `results/2026-12-06-fet.{md,json}` (tlab's samples at 00152ed, n = 12 per variant, Solomon
+included). Solomon TCP carrier (IP and `--domain`): flagged 0/12 each, saved by Ex5 (Wilson 95 % 0–24.2 %); Solomon
+HTTPS/3: UDP, not applicable (the sensitivity note flags its QUIC Initials 12/12, as it does Hysteria 2's, TUIC's and
+a browser's). Shadowsocks 2022 12/12 flagged; Trojan and VLESS+REALITY 0/12 (Ex5). `2026-12-03-rivals` is the
+earlier run, kept for history (Solomon pending there).
+
 ## 7. 泄漏自检 (DESIGN19 PRIV-3): the core half, for **app**
 
 Go: `core/mobile/leakcheck.go` (in CuvenCore). Results are JSON for the screen only: never store, upload or send them
