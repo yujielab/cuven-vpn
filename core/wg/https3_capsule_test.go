@@ -77,7 +77,10 @@ func TestHTTPS3CapsuleBurst(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		c := client.Counters()
-		if sent, dropped := c.CapsulesSent-before.CapsulesSent, c.CapsuleDrops-before.CapsuleDrops; sent+dropped >= burst {
+		// The relay's receive window is edge's (its initial 64 KiB still drops
+		// some); until it grows, this checks that every full-size envelope is
+		// counted, and that some went as capsules.
+		if sent, dropped := c.CapsulesSent-before.CapsulesSent, c.CapsuleDrops-before.CapsuleDrops; sent+dropped >= burst && sent > 0 {
 			t.Logf("upstream: %d capsules sent, %d dropped", sent, dropped)
 			break
 		}
@@ -95,11 +98,12 @@ func TestHTTPS3PaddingFitsRoom(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	env, client := itestCapsulePath(t, ctx, 0, cover.Strong)
-	before := client.Counters()
 	for range 50 {
 		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1000)
 	}
-	if c := client.Counters(); c.CapsulesSent != before.CapsulesSent || c.CapsuleDrops != 0 {
-		t.Fatalf("capsules: %+v (before the 50 packets %+v)", c, before)
+	// Since the connection began, the warm-up round trip included: a refusal
+	// there would teach the old writer the limit and hide the first capsule.
+	if c := client.Counters(); c.CapsulesSent != 0 || c.CapsuleDrops != 0 {
+		t.Fatalf("capsules: %+v", c)
 	}
 }
