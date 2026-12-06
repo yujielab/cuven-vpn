@@ -1,0 +1,539 @@
+# Cuven Rome, version 1: wire specification
+
+Draft 1, 2026-12-06. For review by the owner before the server is built. Design rationale, phases, targets and open
+decisions are in `docs/roadmap/DESIGN20-rome.md`. The keywords MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
+BCP 14 (RFC 2119, RFC 8174) when they appear in capitals.
+
+Priorities, in order: speed and privacy, then security and resistance to detection. Where they conflict, this
+document says which wins and why.
+
+## 1. Overview
+
+Rome is a proxy protocol. The client terminates the device's TCP connections and UDP flows locally and asks the
+server to open each one; the server dials the destination. This is what makes a QUIC proxy fast on lossy paths: the
+application's TCP never sees the path's loss. Rome shares that model with Hysteria 2 and nothing else: its wire
+format, authentication, sending behaviour and server behaviour are new, and it does not interoperate with Hysteria 2.
+
+Everything Rome sends is ordinary HTTP inside TLS 1.3, to the operator's own server, which serves a real website to
+anyone who is not an authenticated Rome client:
+
+| Rome object | HTTP form | Standard |
+|---|---|---|
+| Session | Extended CONNECT, `:protocol` = `rome`, a long-lived request stream carrying capsules | RFC 8441, RFC 9220, RFC 9297 |
+| TCP flow | CONNECT to `host:port`, one request stream per flow | RFC 9113 §8.5, RFC 9114 §4.4 |
+| UDP flow | CONNECT-UDP, one request stream per destination, payloads in HTTP Datagrams | RFC 9298, RFC 9297 |
+| Errors | Status code plus `Proxy-Status` | RFC 9209 |
+
+Two carriers carry the same HTTP semantics:
+
+```
+device app ──TCP/UDP──> Rome client (local termination)
+                          │  session (extended CONNECT) + flows (CONNECT, CONNECT-UDP)
+                          ├── carrier Q: HTTP/3 over QUIC v1, UDP 443
+                          └── carrier T: HTTP/2 over TLS 1.3 over TCP 443
+                                   │
+              Rome server (the same process and port as the Cuven Solomon relay; decoy website for everyone else)
+                                   │
+                              destination
+```
+
+A client SHOULD prefer carrier Q and MUST be able to use carrier T: UDP is blocked outright on some networks, and
+throttled or filtered by SNI on others.
+
+## 2. Terms
+
+- **Server**: the Rome server. In the reference deployment it is part of `cuven-wg-relay` and shares its ports, TLS
+  certificate, decoy website, server persona and admission control with Cuven Solomon.
+- **Connection**: one QUIC connection (carrier Q) or one TLS-over-TCP connection (carrier T).
+- **Session**: the authenticated state created by a session request. A session lives on one connection at a time and
+  can move to a new connection (§8).
+- **Flow**: one proxied TCP connection or UDP destination. Every flow belongs to the session on its connection.
+- **User**: a credential holder. A single-user deployment has one; an operator's server has many.
+- **Varint**: the QUIC variable-length integer (RFC 9000 §16). `u16`, `u64`: big-endian unsigned integers.
+  `‖`: concatenation. Strings are ASCII without a terminator unless a `0x00` is written.
+- **b64url**: base64url without padding (RFC 4648 §5).
+
+## 3. Provisioning link
+
+A client is provisioned only from a link, normally shown as a QR code:
+
+```
+ROME1:<b64url(JSON)>
+```
+
+The JSON object is compact, at most 2048 bytes after encoding, and has only these keys; a decoder MUST reject
+duplicate keys, unknown keys and wrong types.
+
+| Key | Type | Required | Meaning |
+|---|---|---|---|
+| `v` | number | yes | `1` |
+| `t` | string | yes | `"rome"` |
+| `n` | string | yes | Display name, 1–64 characters |
+| `h` | array of strings | yes | 1–8 numeric entrance addresses (IPv4 or IPv6), tried in order |
+| `p` | number | yes | Port, normally 443, used for both carriers |
+| `sni` | string | no | Server name for TLS and `:authority`. Without it the client sends no SNI and uses the address literal |
+| `pin` | string | no | SHA-256 of the server's leaf certificate DER, 64 lowercase hex. Without it the certificate MUST validate against the system roots and `sni` |
+| `u` | string | yes | Key ID, b64url of 16 bytes |
+| `k` | string | yes | Ed25519 private key seed, b64url of 32 bytes (RFC 8032) |
+| `spk` | string | no | Server signing key, b64url of a 32-byte Ed25519 public key (endpoint updates, §10.6) |
+| `c` | number | no | Carriers allowed: 1 = Q, 2 = T, 3 = both (default 3) |
+
+At least one of `sni` and `pin` MUST be present. The server keeps only the public key of `k`; the seed exists only in
+the link and on the device.
+
+## 4. Carriers
+
+### 4.1 Carrier Q: HTTP/3
+
+- QUIC version 1 (RFC 9000, RFC 9001). ALPN `h3`. HTTP/3 (RFC 9114).
+- The server's SETTINGS enable Extended CONNECT (`SETTINGS_ENABLE_CONNECT_PROTOCOL` = 1) and HTTP Datagrams
+  (`SETTINGS_H3_DATAGRAM` = 1), and its transport parameters include `max_datagram_frame_size`. The client's SETTINGS
+  MUST enable `SETTINGS_H3_DATAGRAM`.
+- The server allows at least 100 concurrent bidirectional streams per connection. A client that needs more flows MAY
+  open a second connection and a second session.
+- `max_udp_payload_size` SHOULD allow 1452 bytes; path MTU discovery SHOULD be on at both ends.
+
+### 4.2 Carrier T: HTTP/2
+
+- TLS 1.3 over TCP. ALPN `h2`. HTTP/2 (RFC 9113) with `SETTINGS_ENABLE_CONNECT_PROTOCOL` = 1 from the server
+  (RFC 8441).
+- UDP flows on carrier T carry their payloads in DATAGRAM capsules (§7.2).
+- The server SHOULD set `TCP_NOTSENT_LOWAT` and the operator SHOULD enable BBR and `fq` on the host, as the Solomon
+  installer does.
+
+### 4.3 TLS, both carriers
+
+- TLS 1.3 only. A Rome session is accepted only when the negotiated key exchange group is `X25519MLKEM768`
+  (hybrid post-quantum). The server still completes handshakes with other groups, which then reach only the website;
+  a client MUST offer `X25519MLKEM768` and SHOULD offer it first.
+- The client MUST authenticate the server before sending anything other than 0-RTT data permitted by §8.3: with `pin`,
+  the leaf certificate's SHA-256 equals the pin (constant-time comparison, also on resumed connections); without
+  `pin`, the WebPKI and the name in `sni`.
+- TLS session resumption is allowed. 0-RTT is allowed only as §8.3 describes.
+
+## 5. The session
+
+### 5.1 Session request
+
+The first Rome request on a connection is the session request:
+
+| Field | Value |
+|---|---|
+| `:method` | `CONNECT` |
+| `:protocol` | `rome` |
+| `:scheme` | `https` |
+| `:authority` | `sni` (or the address literal), with `:port` when the port is not 443 |
+| `:path` | Any absolute path, chosen by the client (for example a path of the website) |
+| `authorization` | `Bearer <b64url(T)>`, T as in §5.2 |
+| `capsule-protocol` | `?1` |
+| `rome-pad` | Optional: 0–255 random characters from `[0-9A-Za-z]` |
+
+The client SHOULD send it in the same flight as the end of the TLS handshake and MAY send flow requests right behind
+it, without waiting for the response (§5.4).
+
+### 5.2 Authorization
+
+`T` starts with a type byte.
+
+**Type 1, key (always available).**
+
+```
+T  = 0x01 ‖ key_id (16) ‖ signature (64)
+E1 = TLS-Exporter(label = "EXPORTER-Cuven-Rome-Authorization",
+                  context = "cuven/rome/1" ‖ key_id,
+                  length = 32)
+M1 = "cuven/rome/authorization/v1" ‖ 0x00 ‖ E1 ‖ u16(len(A)) ‖ A
+signature = Ed25519-Sign(seed k, M1)
+```
+
+`A` is the request's `:authority` exactly as sent. The exporter binds the proof to this TLS connection, so a proof
+cannot be replayed on another one; the label differs from every Solomon label, so neither protocol's credential works
+for the other.
+
+**Type 2, ticket (after a first session; required for 0-RTT).**
+
+```
+T  = 0x02 ‖ flags (1) ‖ u16(len(ticket)) ‖ ticket ‖ tag (32)
+flags: bit 0 = early (the request is sent as 0-RTT data); other bits 0
+E2 = TLS-Exporter(label = "EXPORTER-Cuven-Rome-Ticket", context = "cuven/rome/1", length = 32)   (1-RTT only)
+M2 = "cuven/rome/ticket-auth/v1" ‖ 0x00 ‖ flags ‖ u16(len(A)) ‖ A ‖ X
+X  = E2 when early = 0; empty when early = 1
+tag = HMAC-SHA256(ticket_secret, M2)
+```
+
+`ticket` and `ticket_secret` come from a `ROME_TICKET` capsule (§5.5) of an earlier session. A ticket is single-use:
+the server accepts each ticket at most once, whether the request was early or not (§8.1). A client MUST NOT send the
+same ticket twice, except that a ticket the server never saw (0-RTT rejected by TLS) MAY be sent again on the next
+attempt.
+
+**Type 3** is reserved for unlinkable tokens (Privacy Pass, RFC 9576–9578; DESIGN20 phase 2). Other types are
+invalid.
+
+**Server checks**, in this order, all of which MUST pass:
+
+1. TLS 1.3, the carrier's ALPN, group `X25519MLKEM768`, handshake complete (type 1 and type 2 with early = 0) or
+   0-RTT accepted (type 2 with early = 1).
+2. `capsule-protocol: ?1`, `:protocol` = `rome`, `T` well-formed.
+3. Type 1: `key_id` names an enabled user, and the signature verifies against that user's public key.
+   Type 2: the ticket decrypts under a current ticket key, has not expired, names an enabled user, the tag verifies,
+   and the ticket ID is not in the used-ticket register; then the ID is added to the register.
+4. The user is under its session limit, and the server has a session slot.
+
+A failure at steps 1–3 makes the server answer the request exactly as the website would answer the same request
+without `authorization`, `capsule-protocol` and `rome-*` fields (§10.1). Step 4 fails with `429` (user limit) or
+`503` (server full), each with `Proxy-Status: rome; error=connection_limit_reached`; these reach only authenticated
+clients.
+
+### 5.3 Session response
+
+On success the server answers `200` with `capsule-protocol: ?1` and, when the session was resumed (§8.2),
+`rome-resumed: ?1`. Its first capsule is `ROME_SETTINGS`, followed by a `ROME_TICKET`. The request stream then stays
+open for the session's life and carries capsules in both directions (§5.5). Closing it (FIN or reset, either side)
+ends the session; the server then ends its flows, unless the connection was lost and the session is resumable (§8.2).
+
+### 5.4 Pipelining
+
+A client MAY send flow requests on a connection before the session response arrives. The server MUST NOT act on a flow
+request (no DNS lookup, no dial, no buffering beyond the request itself) until the session request on the same
+connection has been authenticated. It waits at most 3 s for that; a flow request on a connection without a session
+after that is answered as the website would answer it (§10.1). A cold connection therefore reaches the destination
+after the TLS handshake plus one round trip; a 0-RTT connection (§8.3) after one round trip.
+
+### 5.5 Session capsules
+
+Capsules (RFC 9297) on the session stream: `Type (varint) ‖ Length (varint) ‖ Value`. A receiver MUST ignore capsule
+types it does not know and MUST close the session on a malformed known capsule.
+
+| Type | Name | Direction | Value |
+|---|---|---|---|
+| 0x3a00 | `ROME_SETTINGS` | both | Sequence of `id (varint) ‖ value (varint)` |
+| 0x3a01 | `ROME_TICKET` | server → client | `ticket_secret (32) ‖ lifetime_s (varint) ‖ ticket (rest)` |
+| 0x3a02 | `ROME_FLOW_ACK` | both | Sequence of `flow_id (varint) ‖ received_offset (varint)` |
+| 0x3a03 | `ROME_CC` | both | `mode (varint) ‖ rate (varint, bytes/s) ‖ reason (varint)` |
+| 0x3a04 | `ROME_PING` | both | `id (varint) ‖ padding` |
+| 0x3a05 | `ROME_PONG` | both | `id (varint) ‖ padding`, echoing a `ROME_PING` id |
+| 0x3a06 | `ROME_PADDING` | both | Ignored bytes |
+| 0x3a07 | `ROME_GOAWAY` | server → client | `reason (varint) ‖ retry_after_ms (varint)` |
+| 0x3a08 | `ROME_ENDPOINTS` | server → client | Reserved (§10.6) |
+| 0x3a09 | `ROME_QUOTA` | server → client | Reserved: remaining bytes and seconds |
+| 0x3a0a | `ROME_COVER` | client → server | Reserved: cover traffic request |
+| 0x3a0b | `ROME_PATH_REPORT` | server → client | Reserved: the server's view of the path (loss, RTT, rate) |
+| 0x3a0c–0x3aff | — | — | Reserved for Rome |
+
+**Settings** (`ROME_SETTINGS`; unknown IDs are ignored; a setting absent from the server's capsule takes its default):
+
+| ID | Name | Sender | Default | Meaning |
+|---|---|---|---|---|
+| 0x01 | `MAX_FLOWS` | server | 96 | Concurrent flows (TCP and UDP) allowed in the session; on carrier Q the connection's stream limit also applies |
+| 0x02 | `RESUME_GRACE_MS` | server | 0 | How long the server keeps a lost session (§8.2); 0 = no resumption |
+| 0x03 | `RESUME_BUFFER` | server | 0 | Bytes per flow and direction the server keeps for resumption |
+| 0x04 | `TURBO_MAX_RATE` | server | 0 | Highest turbo downlink rate in bytes/s (§9.2); 0 = no turbo |
+| 0x05 | `IDLE_TIMEOUT_MS` | server | 30000 | The server ends a session idle for this long |
+| 0x06 | `EARLY_DATA` | server | 0 | 1 = the server accepts type 2 authorization in 0-RTT |
+| 0x07 | `PADDING` | client | 0 | Requested padding level: 0 off, 1 balanced, 2 strong (§10.5) |
+
+**`ROME_CC`.** From the client: the requested mode (0 default, 1 turbo) and, for turbo, the downlink target rate;
+`reason` is 0. From the server: the mode in force, the granted rate (0 in default mode) and a reason: 0 granted,
+1 turbo not offered, 2 above the user's cap (rate lowered), 3 circuit breaker (turbo ended, §9.2), 4 policy.
+
+**`ROME_GOAWAY` reasons:** 0 shutdown, 1 user disabled, 2 quota exhausted, 3 session replaced by a resumed one,
+4 maintenance (retry after `retry_after_ms`).
+
+**`ROME_TICKET`.** The server sends one right after `ROME_SETTINGS` and MAY send more later. Tickets are opaque to the
+client. A client keeps at most the two newest, drops a ticket once used, and drops all of them when the user's key
+changes.
+
+**Keepalive.** The server never sends on its own on an idle session except as §9 and §10.5 allow. A client SHOULD keep
+NAT bindings with `ROME_PING` capsules after a random 3–9 s of silence, padded to random lengths, rather than with
+fixed-interval QUIC PINGs; on carrier T it SHOULD use `ROME_PING` to detect a dead path. A receiver answers a
+`ROME_PING` with a `ROME_PONG` within 50 ms, padded to a random length.
+
+## 6. TCP flows
+
+### 6.1 Request
+
+| Field | Value |
+|---|---|
+| `:method` | `CONNECT` |
+| `:authority` | `host:port`. Host is a DNS name or an IP literal (IPv6 in brackets) |
+| `rome-flow` | Optional. `<flow_id>` for a resumable flow (§6.5); `<flow_id>; o=<offset>` when resuming |
+| `rome-pad` | Optional, as in §5.1 |
+
+No `:scheme` and `:path`, as RFC 9113 and RFC 9114 require for CONNECT. The client SHOULD send the host name when it
+knows it (from the device's DNS query or the TLS server name): the server's resolver then picks the address family and
+the content network's location for the server's position, which is faster than an address resolved on the device.
+Flow IDs are chosen by the client, unique within the session, never reused, and at most 2^32−1.
+
+### 6.2 Optimistic data
+
+The client MAY send the first bytes of the flow right after the request headers, before the response. The server
+buffers up to 64 KiB of them and writes them to the destination once connected; it discards them if the dial fails.
+A client that wants truthful connect semantics (the device's connection succeeds only when the destination accepts)
+waits for the response before completing the device's handshake; one that wants speed completes it at once and sends
+optimistically. The choice is the client's.
+
+### 6.3 Response
+
+| Status | `Proxy-Status` error (RFC 9209) | Meaning |
+|---|---|---|
+| 200 | — | Connected. Data follows |
+| 400 | `http_request_error` | Malformed authority or a flow ID reused |
+| 403 | `destination_ip_prohibited` | The server's egress policy refuses the destination (§10.2) |
+| 410 | `connection_terminated` | A resumed flow the server no longer has (§6.5) |
+| 429 | `connection_limit_reached` | The session's `MAX_FLOWS` or the user's limits |
+| 502 | `connection_refused`, `destination_unavailable`, `destination_ip_unroutable`, `dns_error`, `connection_terminated` | The destination refused, was unreachable, or its name did not resolve (`dns_error` carries `rcode`) |
+| 504 | `connection_timeout`, `dns_timeout` | The dial or the lookup timed out (server dial timeout: 10 s) |
+
+The proxy name in `Proxy-Status` is `rome`. A client SHOULD map these onto the device's connection: refusal and
+prohibition to a TCP reset, unreachable to ICMP-like failure where the platform allows, timeout to a timeout.
+
+### 6.4 Data, half-close and reset
+
+After `200`, the request and response bodies are the byte stream in each direction (HTTP/3 DATA frames; HTTP/2 DATA
+frames).
+
+- End of the client's body (HTTP/3 stream FIN; HTTP/2 END_STREAM) = the device closed its sending side: the server
+  half-closes its TCP connection (shutdown write). The reverse direction works the same way.
+- A TCP reset from the destination: the server resets the stream (HTTP/3 `H3_CONNECT_ERROR`; HTTP/2 `RST_STREAM`
+  with `CONNECT_ERROR`). A client reset: the server resets its TCP connection.
+- Either side MAY use HTTP/2 `PADDED` DATA frames on carrier T. On carrier Q, a sender MAY insert reserved HTTP/3 frame
+  types (`0x1f·N + 0x21`), which receivers ignore (RFC 9114 §7.2.8), as padding.
+
+### 6.5 Resumable flows
+
+A flow requested with `rome-flow` is resumable while the session is (§8.2). For each resumable flow, each side counts
+`received`: bytes of the peer's stream it has accepted from the carrier. Each side:
+
+- sends `ROME_FLOW_ACK` with its `received` for the flow whenever it has grown by 64 KiB or by a quarter of the
+  server's `RESUME_BUFFER` since the last acknowledgement, or 250 ms after unacknowledged growth;
+- keeps the bytes it sent and the peer has not yet acknowledged, up to `RESUME_BUFFER` (the server's setting applies
+  to both directions; a client MAY keep less and then MUST NOT ask to resume past what it kept).
+
+If a sender's unacknowledged bytes exceed its buffer, it keeps sending (speed first) and the flow stops being
+resumable; a later resume attempt for it gets `410`. When a session resumes on a new connection, the client sends the
+flow's request again with `rome-flow: <flow_id>; o=<received>` and the same `:authority`; the server answers `200`
+with `rome-flow: <flow_id>; o=<its received>`, and each side resends from the offset the other reported. Bytes are
+never delivered twice and none are lost.
+
+## 7. UDP flows
+
+### 7.1 Request
+
+A CONNECT-UDP request (RFC 9298) per destination: `:protocol` = `connect-udp`, `:path` =
+`/.well-known/masque/udp/{target_host}/{target_port}/` (percent-encoded as RFC 9298 requires), `capsule-protocol: ?1`,
+and optionally `rome-flow: <flow_id>` and `rome-pad`. Responses and errors are as in §6.3. The server opens one UDP
+socket per flow, connected to the destination and bound to the egress address (§10.2), so the destination sees one
+stable source port for the flow's life.
+
+### 7.2 Payloads
+
+- Carrier Q: HTTP Datagrams (RFC 9297) on QUIC DATAGRAM frames: `quarter_stream_id (varint) ‖ context_id (varint) ‖
+  payload`. Context ID 0 is the UDP payload. A payload too large for a QUIC datagram on the current path goes as a
+  DATAGRAM capsule (type 0x00) on the request stream, with the same context ID and payload.
+- Carrier T: DATAGRAM capsules only.
+- Context ID 1 is reserved for Rome loss repair (§9.3); a receiver drops context IDs it has not negotiated, as RFC 9298
+  requires.
+
+### 7.3 Lifetime
+
+A UDP flow ends when either side closes its request stream. The server ends a flow that carried nothing either way for
+60 s (10 s for destination port 53 after a response). A resumable UDP flow keeps its server socket, and so its source
+port, during the resume grace; datagrams lost meanwhile are lost.
+
+## 8. Tickets, resumption and 0-RTT
+
+### 8.1 Tickets
+
+A ticket is the server's encrypted record of `ticket_id (16)`, `key_id (16)`, `session_id (16)`, issue and expiry
+times, flags and `ticket_secret (32)`, sealed with AES-256-GCM under a ticket key the server keeps only in memory and
+rotates at least daily. Lifetime: at most 7 days. The used-ticket register holds each used ticket ID until the ticket
+would have expired, so a ticket works once in its lifetime. After a server restart all tickets are invalid and
+clients fall back to type 1 (privacy first: no ticket key on disk).
+
+### 8.2 Resuming a session
+
+When a connection dies without a clean close (idle timeout, path loss, reset), the server keeps its session and the
+session's resumable flows for `RESUME_GRACE_MS` (default 30 s, at most 120 s). Destination connections stay open; the
+server keeps reading from them until each flow's resume buffer is full.
+
+A client resumes by opening a new connection (either carrier, any entrance address) and sending a session request with
+type 2 authorization whose ticket names that session. The server answers `200` with `rome-resumed: ?1`, moves the
+session to the new connection, closes the old one if it still exists (`ROME_GOAWAY` reason 3), and waits up to the
+rest of the grace for the client to re-request each resumable flow (§6.5, §7.1). Flows not re-requested by then are
+closed. A ticket whose session has ended starts a new session; the response then has no `rome-resumed`, and the client
+resets the device connections it was carrying.
+
+A client MAY send `rome-resume: ?0` in a type 2 session request to start a new session even when the old one lives;
+the server then ends the old one.
+
+### 8.3 0-RTT
+
+When the server's `EARLY_DATA` setting was 1, a client resuming TLS MAY send in 0-RTT data: the session request with
+type 2 authorization and `early` = 1, and flow requests with up to 16 KiB of optimistic data each. The server:
+
+- checks the ticket and the used-ticket register before acting on anything in the flight, so a replayed flight finds
+  its ticket used and gets the website's answers (§10.1);
+- MAY dial the flight's flows before the handshake completes; this is where 0-RTT saves its round trip;
+- sends nothing but the website's answers on a connection whose handshake never completes.
+
+0-RTT data is not forward-secret against a compromise of the server's TLS session ticket key: a client that ranks
+privacy above the saved round trip does not use it, and the server keeps that key only in memory and rotates it at
+least daily.
+
+## 9. Sending behaviour
+
+### 9.1 Default mode
+
+Both ends run a congestion controller that responds to congestion as RFC 8085 §3.1 asks. Implementations SHOULD use a
+BBR-family controller, which does not cut its rate for random loss the way a loss-based one does; the reference server
+offers `bbr1` now and the in-house BBRv3 once it passes its gate. On carrier Q the controller is per connection.
+
+### 9.2 Turbo mode (极速模式)
+
+Turbo is a fixed-rate sender. It holds a target rate through loss instead of backing off, which makes it faster than
+a congestion controller on lossy paths, unfair to other traffic on the same bottleneck, and easy to detect from its
+loss response (Wang et al., FOCI 2025, found such senders 100 % identifiable). Therefore:
+
+- A client MUST NOT request turbo unless the user turned it on knowingly; the client MUST tell the user, before turbo
+  can be switched on, that it is detectable and unfair. A server MAY offer no turbo at all (`TURBO_MAX_RATE` = 0).
+- The client asks with `ROME_CC` (mode 1, the downlink rate it wants, normally the measured line rate). The server
+  grants min(requested, the user's cap, `TURBO_MAX_RATE`) and answers with `ROME_CC`; until then the default controller
+  runs. A client MAY return to default mode at any time with `ROME_CC` mode 0.
+- **The turbo controller**, normative for every turbo sender (the server downlink; a client uplink if it offers turbo):
+  - `A` is the acknowledged fraction of sent bytes over the last `max(4·SRTT, 1 s)`, with ECN-CE counted as loss;
+  - pacing rate `P = R / max(A, 0.8)`, where `R` is the granted rate (so it compensates up to 20 % loss);
+  - congestion window `max(2·P·SRTT, 32 packets)`;
+  - **circuit breaker**: if `A < 0.5` over three consecutive measurement periods, halve `R` (never below 256 KiB/s);
+    if `A < 0.2` for 10 s, end turbo: switch to the default controller and send `ROME_CC` (mode 0, reason 3). The
+    client may ask again after 60 s.
+- Turbo applies to carrier Q only. On carrier T, TCP's own congestion control applies.
+
+### 9.3 Loss resilience (reserved for version 1.1)
+
+Version 1.1 adds forward error correction for UDP flows: repair datagrams in context ID 1, parameters negotiated in the
+CONNECT-UDP request, sent only to clients that ask. Stream FEC and key-packet duplication follow in later versions.
+Version 1 senders send none, and version 1 receivers drop context ID 1.
+
+## 10. Server behaviour
+
+### 10.1 Probe resistance
+
+- Anything that is not a valid Rome request on a Rome-authenticated connection, including a session request that
+  fails §5.2 steps 1–3 and any flow request on a connection without a session, is answered exactly as the website
+  answers the same request without the `authorization`, `capsule-protocol` and `rome-*` fields. The server shares the
+  website, TLS certificate, server persona and admission control of the Solomon relay, so a prober sees one website.
+- A failed authorization changes no state a prober can observe, except the used-ticket register when a valid ticket is
+  replayed (which yields the website's answer).
+- Verification cost is a constant-time Ed25519 or HMAC check, small against network jitter; the server does not answer
+  a failed attempt faster or slower on purpose.
+
+### 10.2 Egress
+
+- The server MUST refuse (`403`, `destination_ip_prohibited`) destinations in loopback, unspecified, link-local,
+  private (RFC 1918, RFC 4193), shared (100.64.0.0/10), multicast, broadcast and reserved ranges, the server's own
+  addresses, and IPv4-mapped or NAT64 forms of these, checked after name resolution and again on the connected
+  address. It refuses TCP port 25 unless the operator allows it.
+- **Entrance and exit separation.** The operator MAY give the server exit addresses (IPv4, IPv6); flows then leave from
+  them, so the address that destinations and their trackers see differs from the address the device connects to.
+- The server resolves names with its configured resolver and keeps answers only in an in-memory cache bounded by
+  their TTL.
+
+### 10.3 Privacy
+
+- The server MUST NOT write to logs or disk any client address, key ID, destination, flow timing or volume. It keeps
+  sessions, flows, tickets and the used-ticket register in memory only, and reports only aggregate counters
+  (sessions, flows, bytes) without user or destination.
+- Core dumps are disabled and the process is not dumpable, as for the Solomon relay.
+- What the server necessarily learns: the client's address, the user's key ID, each flow's destination, and its
+  timing and volume. This is inherent in a proxy; the Solomon relay sees the same at the IP layer. Type 3 tokens
+  (phase 2) remove the key ID from what the server learns.
+
+### 10.4 Multi-user operation
+
+- Each user has a key ID, an Ed25519 public key and limits: concurrent sessions, flows per session, a downlink rate,
+  a turbo cap and a quota. Violations get `429` on the request that would exceed them; an exhausted quota gets
+  `ROME_GOAWAY` reason 2.
+- Users share the host's bandwidth fairly: when the server's uplink is saturated, it SHOULD divide it between active
+  users equally before any user's share is divided between that user's flows.
+- Removing or disabling a user ends that user's sessions at once and voids that user's tickets.
+
+### 10.5 Padding
+
+- Every request and response MAY carry `rome-pad`; the server adds one of random length to every Rome response.
+- With `PADDING` = 1 (balanced) the server pads its capsules and `ROME_PONG`s to random lengths, and with 2 (strong) it
+  also sends `ROME_PADDING` capsules in idle gaps, within a byte budget of at most 12 % of the session's real bytes.
+  Packet-size shaping of QUIC packets (Solomon's size policies) is version 1.1.
+
+### 10.6 Endpoint updates (reserved for version 1.1)
+
+`ROME_ENDPOINTS` will carry a list of entrance addresses, ports and carriers with a validity window, signed with the
+server signing key (`spk` in the link), so a client can follow the server to new addresses after a block. The same
+signed object is meant to be published out of band.
+
+## 11. Client duties that the protocol depends on
+
+The client is the owner's; these are the parts of its behaviour the protocol's guarantees rest on.
+
+- Authenticate the server (§4.3) and require `X25519MLKEM768` before sending Rome requests, except type 2 early data.
+- Keep the link's seed, tickets and ticket secrets in the platform's secure storage or memory, never in logs.
+- Never reuse a ticket the server has seen; never reuse a flow ID in a session.
+- Ask for turbo only after the user's informed choice (§9.2).
+- Send random-length `rome-pad` values; do not send device, version or network information in any field.
+- Prefer carrier Q; fall back to carrier T when QUIC fails; resume (§8.2) rather than start over after a network
+  change that QUIC migration could not survive.
+
+## 12. Registry
+
+To be entered in `core/REGISTRY.md` with the first code that uses them:
+
+| Kind | Value |
+|---|---|
+| Link prefix | `ROME1:` |
+| Extended CONNECT protocol | `rome` |
+| Exporter labels | `EXPORTER-Cuven-Rome-Authorization`, `EXPORTER-Cuven-Rome-Ticket` |
+| Labels | `cuven/rome/1`, `cuven/rome/authorization/v1`, `cuven/rome/ticket-auth/v1`, `cuven/rome/ticket/v1` |
+| Header fields | `rome-flow`, `rome-pad`, `rome-resumed`, `rome-resume` |
+| Capsule types | 0x3a00–0x3aff (§5.5) |
+| Settings IDs | 0x01–0x07 (§5.5) |
+| Datagram context IDs | 0 (UDP payload, RFC 9298), 1 (Rome repair, reserved) |
+| `Proxy-Status` name | `rome` |
+
+## 13. Security considerations
+
+- **Authentication.** Type 1 proves possession of the user's Ed25519 key for this TLS connection; the server holds
+  public keys only, so a leak of its user list does not let anyone log in. Ed25519 is not post-quantum; forging it
+  needs a quantum computer at login time, not later. A hybrid with ML-DSA is planned.
+- **Confidentiality.** Rome sessions exist only on `X25519MLKEM768` connections, so recorded traffic stays protected
+  if X25519 is broken later.
+- **Replay.** Type 1 proofs are bound to the connection's exporter. Type 2 tickets are single-use; 0-RTT flights are
+  replay-checked before anything acts on them.
+- **Denial of service.** Before authentication a client costs the server a TLS handshake and one signature check,
+  under the admission control the Solomon relay already applies (per-address and global limits, QUIC Retry under
+  load). Flow requests wait for authentication and cost nothing before it.
+- **The server as an open proxy.** Only authenticated users reach the egress, and §10.2 keeps them off the server's own
+  network and from sending mail.
+- **Turbo** is detectable by design (§9.2).
+- **Detection residuals** this version does not address: the QUIC Initial shows the TLS server name in the clear on
+  carrier Q (carrier T shows it in the ClientHello), and the client's QUIC and TLS fingerprints are the client's. See
+  DESIGN20 for the planned handshake hiding and the regional profiles.
+
+## 14. Test vectors
+
+Generated from the reference server's tests and added here before the client is built: link encoding, both
+authorization types (with a fixed exporter value), ticket sealing, capsule encodings and `rome-flow` parsing.
+
+## Appendix A. Rome and Hysteria 2
+
+| | Hysteria 2 | Rome |
+|---|---|---|
+| Carriers | QUIC only | HTTP/3 over QUIC, and HTTP/2 over TLS over TCP |
+| Authentication | Static password in an `Hysteria-Auth` header, success is status 233 | Ed25519 proof bound to the TLS exporter, or a single-use ticket; failure is answered by the real website |
+| Post-quantum | Outer TLS if both ends happen to offer it | Required (`X25519MLKEM768`) for every session |
+| TCP flow | Stream with type 0x401, address and padding; reply is one status byte | CONNECT; reply is a status code with `Proxy-Status` (refused, unreachable, DNS, timeout, prohibited) |
+| UDP flow | Address in every datagram, 8-byte prefix | Address once per flow (CONNECT-UDP), 2–3-byte prefix |
+| Connection lost | Every proxied TCP connection is reset | Flows resume on a new connection, any carrier, within the grace |
+| Cold connect | TLS, then an auth round trip, then a flow round trip | TLS, then session and flows pipelined in one round trip; 0-RTT with a ticket |
+| Lossy paths | Brutal (fixed rate, always on when configured) or BBR | BBR-family by default; turbo only on the user's informed request, with a circuit breaker |
+| Server logs | Destination addresses at default settings | None: no client address, key ID or destination is written |
+| Multi-user | The server knows each session's user | The same in version 1; unlinkable tokens in phase 2 |
+| Exit address | Same as the entrance | MAY differ (entrance and exit separation) |
