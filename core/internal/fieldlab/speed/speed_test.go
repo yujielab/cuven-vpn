@@ -33,7 +33,7 @@ func requireLab(t *testing.T) {
 
 // TestBridgeDelivers checks the userspace netem itself, on the direct path with CUBIC: the connect at 80 ms RTT is
 // one round trip for the handshake plus one for the request (≈ 160 ms); 20 and 100 Mbit/s lines deliver close to
-// their rate both ways, at 20 and 200 ms; and the bridge's own lag stays under MaxLagP99 with no overflow.
+// their rate both ways, at 20 and 200 ms; and no run is void (overflow, lag p99, stalls).
 func TestBridgeDelivers(t *testing.T) {
 	requireLab(t)
 	for i, line := range []struct {
@@ -59,12 +59,19 @@ func TestBridgeDelivers(t *testing.T) {
 			t.Errorf("connect at %v RTT took %.3f s, want ≈ %.3f", line.rtt, c.Seconds, want)
 		}
 		for _, kind := range []string{"down", "up"} {
-			before := b.Health()
-			r, err := Run(b, s, Job{Kind: kind, Warm: max(3*time.Second, 20*line.rtt), Measure: 5 * time.Second, Deadline: time.Minute, Sender: "cubic"})
-			if err != nil {
-				t.Fatal(err)
+			var r Result
+			var h Health
+			for attempt := range 2 { // a rare stall voids a run, and a void run is rerun, as in the cells
+				before := b.Health()
+				r, err = Run(b, s, Job{Kind: kind, Warm: max(3*time.Second, 20*line.rtt), Measure: 5 * time.Second, Deadline: time.Minute, Sender: "cubic"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if h = b.Health().Since(before); h.Void() == "" || attempt == 1 {
+					break
+				}
+				t.Logf("void, rerun: %s", h.Void())
 			}
-			h := b.Health().Since(before)
 			rate := float64(line.rate) / 1e6
 			t.Logf("direct %.0f Mbit/s %v %s: %.1f Mbit/s; bridge lag p99 ≤ %v over %d packets, %d overflow",
 				rate, line.rtt, kind, r.Mbit, h.LagQuantile(0.99), h.Packets(), h.Overflow)
@@ -317,7 +324,7 @@ func TestBridgeHooks(t *testing.T) {
 func TestVoidRules(t *testing.T) {
 	fill := func(n int, d time.Duration, b *Bridge) {
 		for range n {
-			b.health.lag(d)
+			b.health.lag(true, d)
 		}
 	}
 	for _, c := range []struct {
@@ -327,9 +334,15 @@ func TestVoidRules(t *testing.T) {
 	}{
 		{"clean", func(b *Bridge) { fill(100_000, 50*time.Microsecond, b) }, false},
 		{"one lag of 60 ms", func(b *Bridge) { fill(100_000, 0, b); fill(1, 60*time.Millisecond, b) }, true},
-		{"50 lags of 40 ms in 100 050 (0.05 % > 5 ms)", func(b *Bridge) { fill(100_000, 0, b); fill(50, 40*time.Millisecond, b) }, false},
-		{"200 lags of 6 ms in 100 200 (0.2 % > 5 ms)", func(b *Bridge) { fill(100_000, 0, b); fill(200, 6*time.Millisecond, b) }, true},
+		{"one stall of 80 packets at 40 ms", func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, false},
+		{"three separate stalls in an instant", func(b *Bridge) {
+			for range 3 {
+				fill(1000, 0, b)
+				fill(80, 6*time.Millisecond, b)
+			}
+		}, true},
 		{"p99 of 600 µs", func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 600*time.Microsecond, b) }, true},
+		{"p99 of 400 µs", func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 400*time.Microsecond, b) }, false},
 		{"a short run's single 2 ms lag", func(b *Bridge) { fill(10, 0, b); fill(1, 2*time.Millisecond, b) }, false},
 		{"overflow", func(b *Bridge) { fill(10, 0, b); b.health.overflow.Add(1) }, true},
 	} {
