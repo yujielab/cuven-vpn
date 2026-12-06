@@ -305,6 +305,8 @@ func romeStatus(errType string) int {
 // romeUDPError is the ROME_UDP_STATUS error code of a Proxy-Status error type (ROME-v1 §7.1).
 func romeUDPError(errType string) uint64 {
 	switch errType {
+	case "":
+		return rome.UDPErrNone
 	case rome.ErrRequest:
 		return rome.UDPErrRequest
 	case rome.ErrProhibited:
