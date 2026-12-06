@@ -43,6 +43,11 @@ type romeTCPFlow struct {
 	finished  bool   // The current stream carried the destination's end.
 	done      bool
 
+	// progress is when the flow last finished on a stream or the client's acknowledgement last moved; release is the
+	// timer of releaseIfSilent (maybeDone).
+	progress time.Time
+	release  *time.Timer
+
 	wmu  sync.Mutex // Serializes writes to the current stream and sent.
 	sent uint64     // Downlink bytes written to the current stream, as an offset.
 }
@@ -130,6 +135,7 @@ func (f *romeTCPFlow) finishLocked(st *romeFlowStream, reset bool) {
 		return
 	}
 	f.finished = true
+	f.progress = time.Now()
 	if !st.halfClose {
 		f.upEnd = true // the response's end ends the request too
 	}
@@ -319,6 +325,7 @@ func (f *romeTCPFlow) ack(off uint64) {
 			f.buf = f.buf[off-f.acked:]
 		}
 		f.acked = off
+		f.progress = time.Now()
 	}
 	f.mu.Unlock()
 	f.cond.Broadcast()
@@ -341,10 +348,47 @@ func (f *romeTCPFlow) takeAck() (uint64, bool) {
 func (f *romeTCPFlow) maybeDone() {
 	f.mu.Lock()
 	complete := f.upEnd && f.finished && (f.acked >= f.read || !f.resumable)
+	if !complete && f.upEnd && f.finished && !f.done && f.release == nil {
+		// Only the client's last acknowledgement is missing. A client that drops the flow without sending it would
+		// otherwise pin the destination connection, the buffer and a slot of the user's flow limit until the session
+		// ends.
+		f.release = time.AfterFunc(f.sess.srv.opts.ResumeGrace, f.releaseIfSilent)
+	}
 	f.mu.Unlock()
 	if complete {
 		f.end(false)
 	}
+}
+
+// releaseIfSilent ends a flow that has finished both ways on its stream and whose client has acknowledged nothing
+// more for the resume grace, while the session stayed on that stream's connection. A resume needs the kept bytes
+// only if the client loses the connection before it has them: a client that is still taking them acknowledges as it
+// goes (every 250 ms at the latest), which moves progress and puts the release off; a session whose connection was
+// lost or replaced in the meantime keeps the flow (the grace timer or the resume decides). What this gives up: a
+// client that holds the last bytes unread for longer than the grace, acknowledging nothing, and loses its connection
+// after that.
+func (f *romeTCPFlow) releaseIfSilent() {
+	grace := f.sess.srv.opts.ResumeGrace
+	f.mu.Lock()
+	if f.done || !f.upEnd || !f.finished {
+		f.release = nil // resumed on another stream meanwhile: maybeDone arms it again when that one finishes
+		f.mu.Unlock()
+		return
+	}
+	st, wait := f.out, grace-time.Since(f.progress)
+	if wait > 0 {
+		f.release.Reset(wait)
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Unlock()
+	if st == nil || f.sess.connection() != st.conn {
+		f.mu.Lock()
+		f.release = nil
+		f.mu.Unlock()
+		return // detached or moved: the flow waits for the resume, or ends with the session
+	}
+	f.end(false)
 }
 
 // abort resets the destination and the current stream.
@@ -357,6 +401,9 @@ func (f *romeTCPFlow) end(reset bool) {
 		return
 	}
 	f.done = true
+	if f.release != nil {
+		f.release.Stop()
+	}
 	st := f.out
 	f.out = nil
 	f.buf = nil
