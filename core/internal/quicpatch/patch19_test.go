@@ -90,6 +90,40 @@ func TestSetCongestionControl(t *testing.T) {
 	}
 }
 
+// TestSetInitialCongestionControl (patch 19): a connection's first controller,
+// installed with SetInitialCongestionControl, does not spend the interval: a
+// SetCongestionControl follows at once, and the interval applies from then
+// on. A second initial installation is refused.
+func TestSetInitialCongestionControl(t *testing.T) {
+	server := echoServer(t, &quic.Config{EnableDatagrams: true})
+	conn := dialPatch19(t, server)
+	first := &countingController{}
+	if err := conn.SetInitialCongestionControl(first); err != nil {
+		t.Fatal(err)
+	}
+	exchange(t, conn, 64<<10, 0, 0)
+	if first.starts.Load() != 1 || first.sent.Load() == 0 {
+		t.Fatalf("initial controller: %d starts, %d sent", first.starts.Load(), first.sent.Load())
+	}
+	if err := conn.SetInitialCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+		t.Fatalf("a second initial controller: %v", err)
+	}
+	second := &countingController{}
+	if err := conn.SetCongestionControl(second); err != nil {
+		t.Fatalf("a controller right after the initial one: %v", err)
+	}
+	exchange(t, conn, 0, 20, 1000) // datagrams: the echo server serves one stream
+	if second.starts.Load() != 1 || second.sent.Load() == 0 {
+		t.Fatalf("second controller: %d starts, %d sent", second.starts.Load(), second.sent.Load())
+	}
+	if err := conn.SetCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+		t.Fatalf("a third controller within the interval: %v", err)
+	}
+	if err := conn.SetInitialCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+		t.Fatalf("an initial controller after others: %v", err)
+	}
+}
+
 // TestSetCongestionControlGuard: a controller that panics on the live
 // connection is replaced by NewReno; the transfer completes and
 // CCFallbacks counts it.
