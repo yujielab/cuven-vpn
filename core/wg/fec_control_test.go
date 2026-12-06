@@ -35,32 +35,34 @@ func TestFECLossEstimator(t *testing.T) {
 	}
 }
 
-// TestFECController: starts off, moves up only past 1.25 × the current ceiling and down only under 70 % of the lower
-// level's ceiling, and can jump several levels.
+// TestFECController: starts off, moves up only at 1.25 × the current ceiling, and steps down to the lowest level the
+// hysteresis allows (a level j under 70 % of its ceiling), several levels at once when the band allows. The table is
+// shield's TestAdaptStepsDown (core/internal/fec/sim), so the two stay the same rule.
 func TestFECController(t *testing.T) {
 	var c fecController
-	for _, step := range []struct {
-		bp      uint16
-		level   int
-		changed bool
-	}{
-		{0, 0, false},
-		{35, 0, false},  // 0.35 %: above 0.3 % but not past 1.25 × 0.3 % = 0.375 %
-		{40, 1, true},   // 0.40 %: up to (32, 2)
-		{25, 1, false},  // 0.25 %: not under 0.7 × 0.3 % = 0.21 %
-		{20, 0, true},   // 0.20 %: off again
-		{500, 3, true},  // 5 %: straight to (8, 2)
-		{350, 3, false}, // 3.5 %: not under 0.7 × 4 % = 2.8 %
-		{270, 2, true},  // 2.7 %: down to (16, 2)
-		{1200, 4, true}, // 12 %: (8, 3)
-		{10000, 4, false},
-	} {
-		level, changed := c.report(step.bp)
-		if c.level != step.level || changed != step.changed || level != fecLevels[step.level] {
-			t.Fatalf("report %d bp: level %d (changed %v), want %d (%v)", step.bp, c.level, changed, step.level, step.changed)
-		}
+	if level, changed := c.report(0); changed || level != fecLevels[0] || level.step != 0 {
+		t.Fatal("the controller does not start off")
 	}
-	if fecLevels[0].step != 0 {
-		t.Fatal("level 0 must be off")
+	for _, tc := range []struct {
+		loss  float64
+		level int
+	}{
+		{0.07, 3},   // up at once from off: 7 % is past 1.25 × 0.3 %
+		{0.014, 2},  // 1.4 %: level 1's band, but over 70 % of its ceiling: the lowest allowed is 2
+		{0.011, 2},  // still over 70 % of 1.5 %
+		{0.009, 1},  // under 70 % of 1.5 %
+		{0.0025, 1}, // over 70 % of 0.3 %: stays at 1
+		{0.001, 0},  // off
+		{0.0034, 0}, // under 1.25 × 0.3 %: no step up
+		{0.005, 1},  // past it
+		{0.045, 3},  // straight to level 3 (4 %–8 %), past 1.25 × 1.5 %
+		{0.0035, 1}, // down two levels at once when the band allows it
+		{0.12, 4},   // (8, 3)
+	} {
+		previous := c.level
+		level, changed := c.report(uint16(tc.loss*10000 + 0.5))
+		if c.level != tc.level || level != fecLevels[tc.level] || changed != (previous != tc.level) {
+			t.Fatalf("after %.2f %%: level %d, want %d", 100*tc.loss, c.level, tc.level)
+		}
 	}
 }

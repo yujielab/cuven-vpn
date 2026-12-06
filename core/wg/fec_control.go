@@ -60,8 +60,8 @@ var fecLevels = [...]fecLevel{
 }
 
 const (
-	fecUpFactor   = 1.25 // move up only past 1.25 × the current level's ceiling
-	fecDownFactor = 0.7  // move down only under 70 % of the lower level's ceiling
+	fecUpFactor   = 1.25 // move up only at 1.25 × the current level's ceiling or more
+	fecDownFactor = 0.7  // a lower level j is allowed only under 70 % of its own ceiling
 )
 
 // fecController picks the level from the reported loss. Not safe for concurrent use.
@@ -78,10 +78,19 @@ func (c *fecController) report(bp uint16) (fecLevel, bool) {
 	}
 	previous := c.level
 	switch {
-	case target > c.level && loss > fecUpFactor*fecLevels[c.level].ceiling:
-		c.level = target
-	case target < c.level && loss < fecDownFactor*fecLevels[c.level-1].ceiling:
-		c.level = target
+	case target > c.level:
+		if loss >= fecUpFactor*fecLevels[c.level].ceiling {
+			c.level = target
+		}
+	case target < c.level:
+		// Down to the lowest level the hysteresis allows, not all-or-nothing to the target: a loss between two
+		// lower levels' bands must still leave a costly level (shield's adapt, core/internal/fec/sim).
+		for j := target; j < c.level; j++ {
+			if loss < fecDownFactor*fecLevels[j].ceiling {
+				c.level = j
+				break
+			}
+		}
 	}
 	return fecLevels[c.level], c.level != previous
 }
