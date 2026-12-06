@@ -62,6 +62,9 @@ func (c *client) openFlow(local net.Conn, target string) error {
 	if f.resumable {
 		h.Set(rome.HeaderFlow, strconv.FormatUint(id, 10))
 	}
+	if a.fresh.Load() {
+		h.Set(rome.HeaderResume, "?0")
+	}
 	s, err := a.c.open(context.Background(), request(target, a.auth, h))
 	if err != nil {
 		c.removeFlow(id)

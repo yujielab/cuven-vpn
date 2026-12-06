@@ -43,6 +43,10 @@ type attachment struct {
 	dead    chan struct{}
 	once    sync.Once
 	pong    atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	// fresh is set while a new session's request is unanswered: a flow request sent then says rome-resume: ?0 as
+	// the session request does, because the server may verify the flow request first, and a ticket that names a
+	// living session would then resume it (with its used flow IDs) instead of starting the new one.
+	fresh atomic.Bool
 }
 
 func (a *attachment) kill() {
@@ -228,6 +232,7 @@ func (c *client) attach(ctx context.Context, wantNew bool, provisional func(*att
 	a.ctrl = ctrl
 	a.pong.Store(time.Now().UnixNano())
 	if provisional != nil {
+		a.fresh.Store(wantNew)
 		provisional(a)
 	}
 	var r response
@@ -247,7 +252,7 @@ func (c *client) attach(ctx context.Context, wantNew bool, provisional func(*att
 		}
 		return nil, fmt.Errorf("session refused: HTTP %d %s", r.rsp.StatusCode, r.rsp.Header.Get("Proxy-Status"))
 	}
-	a.ctrl = ctrl
+	a.fresh.Store(false)
 	a.resumed = r.rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.pong.Store(time.Now().UnixNano())
 	if q, ok := cn.(*qConn); ok {
