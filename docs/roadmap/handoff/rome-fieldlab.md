@@ -30,12 +30,13 @@ the same `unshare` wrapper as `run.sh` does.
   client's first packet; `Health` says whether the bridge itself lagged (a run with p99 lag above 500 µs is void).
 - **Rows** implement `speed.Protocol`: `Start(b)` brings the server up in the server namespace and the client in the
   client namespace and returns a `speed.Session` (its SOCKS5 address, the origin's address, `Via`, `RestartClient`).
-  - `romelab.Rome` (`romelab/rows.go`) is the Rome row. Fields: `RelayCC` (`""`/`newreno` or `bbr1`), `ClientBBR`,
+  - `romelab.Rome` (`romelab/rows.go`) is the Rome row. Fields: `RomeCC` (`""`/`bbr1`, Rome's default, or `newreno`;
+    `-rome-quic-cc`; until 2026-12-06 the rows set the relay's `-quic-cc` as `RelayCC`), `ClientBBR`,
     `Turbo`, `Carrier` (`q`, `t`, `auto`), `ZeroRTT` (the restarted client keeps its ticket), `NoResume`, `Padding`,
     `EgressPolicy` (keep Rome's egress policy on), `RelayArgs`, `ClientArgs`, `LogDir`, and `Started func(Files)`, which
     hands a cell the run's relay log, client log, client event log (`events.jsonl`) and process IDs.
-  - `romelab.Rows(bin, keep)` names the standard rows: `rome-newreno` (the relay's and the installer's default sender),
-    `rome-bbr` (`-quic-cc bbr1`, the same BBRv1 code as Hysteria 2's, ported from v2.14.0), `rome-turbo` (极速模式 at the
+  - `romelab.Rows(bin, keep)` names the standard rows: `rome-newreno` (`-rome-quic-cc newreno`), `rome-bbr` (Rome's
+    default: BBRv1, the same code as Hysteria 2's, ported from v2.14.0), `rome-turbo` (极速模式 at the
     path rate, as Brutal states the path rate), `rome-bbr-t` (carrier T), `rome-bbr-0rtt`, `hysteria2-bbr`,
     `hysteria2-brutal` (tlab's configurations, `core/internal/fieldlab/configs/protocols.go`, taken from Hysteria 2's
     documentation: password auth, masquerade proxy to the lab site, Brutal at the path rate).

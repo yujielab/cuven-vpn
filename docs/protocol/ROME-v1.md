@@ -219,6 +219,10 @@ flight. The session request is still required: the server ends the flows of a co
 not arrived 10 s after its first verified request. No request ever waits for another, so the server answers a request
 that is not Rome exactly as fast as the website would.
 
+A client that waits for the session response before its first flow request spends one more round trip on every cold
+connection. A client that sends `rome-resume: ?0` (§8.2) sends it on every request it pipelines behind the session
+request too: the server decides on the first request of the connection that it verifies, which may be a flow request.
+
 ### 5.5 Session capsules
 
 Capsules (RFC 9297) on the session stream: `Type (varint) ‖ Length (varint) ‖ Value`. A receiver MUST ignore capsule
@@ -271,7 +275,11 @@ changes.
 **Keepalive.** The server never sends on its own on an idle session except as §9 and §10.5 allow. A client SHOULD keep
 NAT bindings with `ROME_PING` capsules after a random 3–9 s of silence, padded to random lengths, rather than with
 fixed-interval QUIC PINGs; on carrier T it SHOULD use `ROME_PING` to detect a dead path. A receiver answers a
-`ROME_PING` with a `ROME_PONG` within 50 ms, padded to a random length.
+`ROME_PING` with a `ROME_PONG` within 50 ms, padded to a random length. To notice a dead path quickly while flows are
+open, a client MAY ping every second and treat the path as dead after about 3 s without a `ROME_PONG` (the field lab
+measured a 4 s stall when the path was cut); when no flow is open it SHOULD return to the random 3–9 s, because each
+ping costs packets an observer can count (the field lab counted 120 upstream packets in an idle minute with a ping
+every second, 16–18 with one every 10 s, and 12–14 for Hysteria 2).
 
 ## 6. TCP flows
 
@@ -336,10 +344,28 @@ A flow requested with `rome-flow` is resumable while the session is (§8.2). For
   to both directions; a client MAY keep less and then MUST NOT ask to resume past what it kept).
 
 If a sender's unacknowledged bytes exceed its buffer, it keeps sending (speed first) and the flow stops being
-resumable; a later resume attempt for it gets `410`. When a session resumes on a new connection, the client sends the
-flow's request again with `rome-flow: <flow_id>; o=<received>` and the same `:authority`; the server answers `200`
-with `rome-flow: <flow_id>; o=<its received>`, and each side resends from the offset the other reported. Bytes are
-never delivered twice and none are lost.
+resumable; a later resume attempt for it gets `410`. The server also bounds the buffers of one session's flows
+together and of all sessions together: on a live connection, a flow that would go over either bound stops being
+resumable in the same way; while the session waits for a resume, the server stops reading a flow's destination until
+there is room.
+
+A flow's unacknowledged bytes are at most the receiver's stream window plus what the receiver has taken off the stream
+but not yet acknowledged. A client that wants every flow to stay resumable however slowly its device reads keeps its
+stream receive window for a resumable flow (QUIC's on carrier Q, HTTP/2's on carrier T) at most three quarters of
+`RESUME_BUFFER`. A larger window lets one flow go faster on a path with a large bandwidth-delay product and only costs
+resumability when the flow outruns the buffer.
+
+When both directions of a flow have ended, each side sends its last `ROME_FLOW_ACK` for the flow at once. A finished
+flow no longer counts against `MAX_FLOWS`, and its destination connection is closed; the sender keeps the flow's
+unacknowledged bytes only for that acknowledgement, while a resume could need them (the reference server keeps them at
+most 35 s while the connection lives, longer than the QUIC idle timeout).
+
+When a session resumes on a new connection, the client sends the flow's request again with
+`rome-flow: <flow_id>; o=<received>` and the same `:authority`; the server answers `200` with
+`rome-flow: <flow_id>; o=<its received>`, and each side resends from the offset the other reported. Bytes are never
+delivered twice and none are lost: a receiver counts as received the bytes it has taken off the stream to deliver,
+and once it has asked to resume from an offset it delivers nothing more that it reads from the old stream, because the
+peer sends those bytes again.
 
 ## 7. UDP flows
 
@@ -404,7 +430,8 @@ type 2 authorization whose ticket names that session. The server answers `200` w
 session to the new connection, closes the old one if it still exists (`ROME_GOAWAY` reason 3), and waits up to the
 rest of the grace for the client to re-request each resumable flow (§6.5, §7.1). Flows not re-requested by then are
 closed. A ticket whose session has ended starts a new session; the response then has no `rome-resumed`, and the client
-resets the device connections it was carrying.
+resets the device connections it was carrying. It does the same when the session request is refused or its
+connection fails before the answer: no flow waits for a resume that cannot come.
 
 A client MAY send `rome-resume: ?0` in a type 2 session request to start a new session even when the old one lives;
 the server then ends the old one.
@@ -428,8 +455,11 @@ least daily.
 ### 9.1 Default mode
 
 Both ends run a congestion controller that responds to congestion as RFC 8085 §3.1 asks. Implementations SHOULD use a
-BBR-family controller, which does not cut its rate for random loss the way a loss-based one does; the reference server
-offers `bbr1` now and the in-house BBRv3 once it passes its gate. On carrier Q the controller is per connection.
+BBR-family controller, which does not cut its rate for random loss the way a loss-based one does. The reference server
+runs `bbr1` (BBRv1, ported from Hysteria 2 v2.14.0, whose default it is) on Rome's connections unless its operator
+chooses NewReno, and the in-house BBRv3 once it passes its gate; in the field lab, NewReno kept 11 %, 7 % and 4 % of
+`bbr1`'s download rate at 1 %, 3 % and 10 % random loss (20 Mbit/s, 80 ms). On carrier Q the controller is per
+connection.
 
 ### 9.2 Turbo mode (极速模式)
 

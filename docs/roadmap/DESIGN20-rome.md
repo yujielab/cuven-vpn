@@ -125,14 +125,19 @@ client) and in the relay (`core/cuventransport/rome_*.go`, flags in `core/cmd/cu
 register, resumption, 0-RTT, TCP and UDP flows, the default and turbo controllers with the breaker, the egress policy
 and exit addresses, per-user session, flow and rate limits, padding levels 0–2, the users file with SIGHUP reloads,
 `cuven-wg-relay -rome-new-user`, `cuven-install.sh --rome` and `cuvenctl rome`, probe parity on both carriers,
-end-to-end tests with a test client, and the spec's test vectors (`core/rome/testdata/ROME-v1-vectors.json`). Still
-open in P1: fair sharing between users at a saturated uplink (§10.4 SHOULD; today each session is its own congested
+end-to-end tests with a test client, and the spec's test vectors (`core/rome/testdata/ROME-v1-vectors.json`). A lab
+client (`core/cmd/cuven-rome-labclient`) and the emulated field lab (`core/internal/fieldlab/romelab`) measured Rome
+against Hysteria 2 v2.14.0 (results in `romelab/results/`). After those measurements: Rome's connections send with
+BBRv1 by default (`-rome-quic-cc`); resume buffers are 8 MiB per flow by default, bounded per session (32 MiB) and per
+server (256 MiB); finished flows release their slot and destination at once. Still open in P1: fair sharing between users at a saturated uplink (§10.4 SHOULD; today each session is its own congested
 connection, so a user's share grows with its sessions, at most `sessions=`, default 4, and operators can cap users with
 `rate=`); the measurements of §7 on a real server and network; and the owner's client.
 
 Changes P1 makes to the shared relay, each with its probe-parity run: QUIC stream limits from 16/8 to 100/100
 (closer to the persona reference, which has 100/100); receive windows that may grow, on Rome-authorized connections
-only, as they already do for the speed test; the request router gains Rome between the Solomon carrier and the decoy.
+only, as they already do for the speed test; the request router gains Rome between the Solomon carrier and the decoy;
+a Rome-authorized QUIC connection changes to Rome's sender when it is admitted (quic-go patch 19's
+`SetInitialCongestionControl`), so Cuven Solomon's sessions keep `-quic-cc`.
 Nothing new is announced in SETTINGS on either HTTP version.
 
 ## 6. Conflicts with standing rules, and owner questions
