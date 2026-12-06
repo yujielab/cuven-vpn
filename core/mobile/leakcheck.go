@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -32,6 +33,7 @@ type LeakCheck struct {
 	control    []leakcheck.Result
 	transition leakcheck.Transition
 	cancel     context.CancelFunc
+	capped     context.Context // the transition's context: done before FinishTransition means the cap hit
 	done       chan [][]leakcheck.Result
 	closed     bool
 }
@@ -53,6 +55,9 @@ type leakCheckConfig struct {
 	Gateway        string `json:"gateway"`
 	GatewayPort    uint16 `json:"gatewayPort"`
 	TimeoutMs      int    `json:"timeoutMs"`
+	// TunnelAddrs are the tunnel's own addresses (the extension's interface addresses): a probe whose socket got one
+	// went into the tunnel, which is not a leak.
+	TunnelAddrs []string `json:"tunnelAddrs"`
 }
 
 var (
@@ -79,7 +84,7 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		}
 		a, err := netip.ParseAddrPort(s)
 		*out = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
-		return err == nil
+		return err == nil && a.Port() != 0 && probeTarget(out.Addr())
 	}
 	parseAddr := func(s string, out *netip.Addr) bool {
 		if s == "" {
@@ -87,7 +92,7 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		}
 		a, err := netip.ParseAddr(s)
 		*out = a.Unmap()
-		return err == nil
+		return err == nil && probeTarget(*out)
 	}
 	if !parsePort(in.Relay4, &cfg.Relay4) || !parsePort(in.Relay6, &cfg.Relay6) ||
 		!parseAddr(in.Resolver4, &cfg.Resolver4) || !parseAddr(in.Resolver6, &cfg.Resolver6) || !parseAddr(in.Gateway, &cfg.Gateway) {
@@ -115,6 +120,16 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		cfg.Pin = pin
 	}
 	cfg.GatewayPort = in.GatewayPort
+	if len(in.TunnelAddrs) > 8 {
+		return nil, errLeakConfig
+	}
+	for _, s := range in.TunnelAddrs {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, errLeakConfig
+		}
+		cfg.TunnelAddrs = append(cfg.TunnelAddrs, a.Unmap().WithZone(""))
+	}
 	cfg.Timeout = time.Duration(in.TimeoutMs) * time.Millisecond
 	if len(cfg.Probes()) == 0 {
 		return nil, errLeakConfig
@@ -122,9 +137,22 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 	return &LeakCheck{dialer: leakcheck.BoundDialer(in.InterfaceName, in.InterfaceIndex), cfg: cfg}, nil
 }
 
+// probeTarget refuses targets that cannot be the physical network's own: unspecified, loopback and multicast
+// addresses, and a link-local address without its zone (the reply would come from the zoned address and never
+// match).
+func probeTarget(a netip.Addr) bool {
+	if a.IsUnspecified() || a.IsLoopback() && !leakTestLoopback || a.IsMulticast() {
+		return false
+	}
+	return !a.IsLinkLocalUnicast() || a.Zone() != ""
+}
+
 // leakReport is the JSON every reading returns.
 type leakReport struct {
-	Phase        string              `json:"phase"` // "control", "test" or a transition
+	Phase string `json:"phase"` // "control", "test" or a transition
+	// Capped: the transition's probing hit its 2-minute limit before FinishTransition, so only the first 2 minutes
+	// were judged.
+	Capped       bool                `json:"capped,omitempty"`
 	Results      []leakcheck.Result  `json:"results,omitempty"`
 	Verdicts     []leakcheck.Verdict `json:"verdicts,omitempty"`
 	BeforeUnlock leakcheck.Verdict   `json:"beforeUnlock"`
@@ -146,7 +174,9 @@ func (c *LeakCheck) Control() string {
 	if closed {
 		return leakReport{Phase: "control"}.json()
 	}
-	results := leakcheck.Round(context.Background(), c.dialer, c.cfg)
+	cfg := c.snapshot()
+	results := leakcheck.Round(context.Background(), c.dialer, cfg)
+	clear(cfg.RelayKey)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -165,7 +195,9 @@ func (c *LeakCheck) Test() (string, error) {
 	if control == nil {
 		return "", errLeakState
 	}
-	round := leakcheck.Round(context.Background(), c.dialer, c.cfg)
+	cfg := c.snapshot()
+	round := leakcheck.Round(context.Background(), c.dialer, cfg)
+	clear(cfg.RelayKey)
 	return leakReport{Phase: "test", Results: round, Verdicts: leakcheck.Judge(control, round)}.json(), nil
 }
 
@@ -179,11 +211,35 @@ func (c *LeakCheck) StartTransition(kind string) error {
 	if !t.Valid() || c.control == nil || c.cancel != nil || c.closed {
 		return errLeakState
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), transitionCap)
 	done := make(chan [][]leakcheck.Result, 1)
-	c.transition, c.cancel, c.done = t, cancel, done
-	go func() { done <- leakcheck.During(ctx, c.dialer, c.cfg, 500*time.Millisecond) }()
+	c.transition, c.cancel, c.done, c.capped = t, cancel, done, ctx
+	cfg := c.snapshotLocked()
+	go func() {
+		done <- leakcheck.During(ctx, c.dialer, cfg, 500*time.Millisecond)
+		clear(cfg.RelayKey)
+	}()
 	return nil
+}
+
+// transitionCap bounds a transition's probing (tests shorten it).
+var transitionCap = 2 * time.Minute
+
+// leakTestLoopback lets tests probe loopback targets (the lab has no physical network).
+var leakTestLoopback = false
+
+// snapshot returns the config with its own copy of the relay key, so Close can wipe the check's key while probes
+// run; the caller clears the copy when done.
+func (c *LeakCheck) snapshot() leakcheck.Config {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapshotLocked()
+}
+
+func (c *LeakCheck) snapshotLocked() leakcheck.Config {
+	cfg := c.cfg
+	cfg.RelayKey = bytes.Clone(c.cfg.RelayKey)
+	return cfg
 }
 
 // FinishTransition stops the probing (call it once things have settled) and returns the transition's verdicts: a
@@ -191,15 +247,16 @@ func (c *LeakCheck) StartTransition(kind string) error {
 func (c *LeakCheck) FinishTransition() (string, error) {
 	quiet()
 	c.mu.Lock()
-	cancel, done, t, control := c.cancel, c.done, c.transition, c.control
+	cancel, done, t, control, ctx := c.cancel, c.done, c.transition, c.control, c.capped
 	c.cancel, c.done = nil, nil
 	c.mu.Unlock()
 	if cancel == nil {
 		return "", errLeakState
 	}
+	capped := ctx.Err() != nil // the cap ended the probing before this call
 	cancel()
 	rounds := <-done
-	return leakReport{Phase: string(t), Verdicts: leakcheck.Judge(control, rounds...)}.json(), nil
+	return leakReport{Phase: string(t), Capped: capped, Verdicts: leakcheck.Judge(control, rounds...)}.json(), nil
 }
 
 // Close ends the check: a transition in progress stops, and the readings and the relay key are wiped.

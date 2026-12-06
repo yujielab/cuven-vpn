@@ -132,3 +132,27 @@ func FuzzParseWitnessAnswer(f *testing.F) {
 		}
 	})
 }
+
+// The witness is behind the speed routes' per-key quota: with the key's concurrent requests in use it gets 503,
+// like any speed request, and answers again once one leaves.
+func TestLeakWitnessQuota(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{SpeedTest: true})
+	quota := &f.relay.hub.ring.lookupSpeed(SpeedPathForKey(key)).speed
+	for range SpeedConcurrentPerKey {
+		if !quota.enter() {
+			t.Fatal("quota")
+		}
+	}
+	var nonce [WitnessNonceSize]byte
+	c := tcpSpeedClient(t, f)
+	response, _ := c.speed(t, key, http.MethodGet, SpeedWitnessRoute+"?"+WitnessQuery(nonce), nil)
+	checkSpeedAnswer(t, c, response, http.StatusServiceUnavailable, true)
+	quota.leave()
+	response, body := c.speed(t, key, http.MethodGet, SpeedWitnessRoute+"?"+WitnessQuery(nonce), nil)
+	checkSpeedAnswer(t, c, response, http.StatusOK, true)
+	if _, err := ParseWitnessAnswer(body); err != nil {
+		t.Fatal(err)
+	}
+	quota.leave()
+}

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -72,6 +73,9 @@ func fakeResolver(t *testing.T, answer bool) uint16 {
 			if answer && n > 2 {
 				buf[2] |= 0x80 // QR
 				buf[3] = 0x03  // NXDOMAIN
+				wrong := append([]byte(nil), buf[:n]...)
+				wrong[0] ^= 0xff // a reply to another query first: not an answer to this one
+				conn.WriteTo(wrong, from)
 				conn.WriteTo(buf[:n], from)
 			}
 		}
@@ -79,7 +83,7 @@ func fakeResolver(t *testing.T, answer bool) uint16 {
 	return uint16(conn.LocalAddr().(*net.UDPAddr).Port)
 }
 
-func TestRoundAnswers(t *testing.T) {
+func TestLeakRoundAnswers(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 32)
 	relay, pin := fakeRelay(t, key, cuventransport.WitnessOutside)
 	dnsPort = fakeResolver(t, true)
@@ -122,7 +126,7 @@ func TestRoundAnswers(t *testing.T) {
 	}
 }
 
-func TestJudge(t *testing.T) {
+func TestLeakJudge(t *testing.T) {
 	control := []Result{{Probe: DNS4, Answered: true}, {Probe: LAN, Answered: false}, {Probe: Witness4, Answered: true}}
 	clean := []Result{{Probe: DNS4}, {Probe: LAN}, {Probe: Witness4, Inside: true}}
 	leaky := []Result{{Probe: DNS4, Answered: true}, {Probe: LAN, Answered: true}, {Probe: Witness4}}
@@ -141,7 +145,7 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-func TestDuring(t *testing.T) {
+func TestLeakDuring(t *testing.T) {
 	dnsPort = fakeResolver(t, true)
 	t.Cleanup(func() { dnsPort = 53 })
 	ctx, cancel := context.WithTimeout(t.Context(), 350*time.Millisecond)
@@ -157,7 +161,7 @@ func TestDuring(t *testing.T) {
 
 // BoundDialer really binds: on Linux to "lo" the loopback gateway answers; to an interface that does not exist the
 // socket fails rather than taking the default route.
-func TestBoundDialer(t *testing.T) {
+func TestLeakBoundDialer(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("SO_BINDTODEVICE")
 	}
@@ -172,17 +176,56 @@ func TestBoundDialer(t *testing.T) {
 	if _, err := BoundDialer("nosuchif0", 0).DialTCP(t.Context(), addr); err == nil {
 		t.Fatal("bound to a missing interface")
 	}
-	if _, err := BoundDialer("nosuchif0", 0).ListenUDP(t.Context(), "udp4"); err == nil {
+	if _, err := BoundDialer("nosuchif0", 0).DialUDP(t.Context(), addr); err == nil {
 		t.Fatal("UDP bound to a missing interface")
 	}
 	// An empty name (Linux) unbinds rather than binds: refused, never the default route.
 	if _, err := BoundDialer("", 7).DialTCP(t.Context(), addr); err == nil {
 		t.Fatal("an empty interface name connected on the default route")
 	}
-	if _, err := BoundDialer("", 7).ListenUDP(t.Context(), "udp4"); err == nil {
+	if _, err := BoundDialer("", 7).DialUDP(t.Context(), addr); err == nil {
 		t.Fatal("an empty interface name opened a UDP socket on the default route")
 	}
 	if CanBind("", 7) || !CanBind("lo", 0) {
 		t.Fatal("CanBind")
 	}
 }
+
+// A probe that cannot be set up is an error, never silence: its verdict is 「无法判断」 even when every other round
+// was clean; a probe whose socket got a tunnel address went through the tunnel: not a leak, and no control either.
+func TestLeakErrorsAndTunnelPath(t *testing.T) {
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	cfg := Config{Gateway: netip.MustParseAddr("127.0.0.1"), GatewayPort: uint16(gateway.Addr().(*net.TCPAddr).Port),
+		Timeout: time.Second}
+	broken := failingDialer{errBind}
+	if r := Round(t.Context(), broken, cfg); r[0].Answered || !r[0].Err {
+		t.Fatalf("a bind failure: %+v", r[0])
+	}
+	if r := Round(t.Context(), failingDialer{syscall.EPERM}, cfg); r[0].Answered || r[0].Err {
+		t.Fatalf("a refused send is a blocked path, not an error: %+v", r[0])
+	}
+	control := Round(t.Context(), PlainDialer, cfg)
+	clean := []Result{{Probe: LAN}}
+	failed := []Result{{Probe: LAN, Err: true}}
+	if v := Judge(control, clean, failed, clean); v[0].Outcome != Undetermined {
+		t.Fatalf("a failed round judged %v", v[0].Outcome)
+	}
+	if v := Judge(control, clean); v[0].Outcome != NoLeakObserved {
+		t.Fatalf("clean rounds judged %v", v[0].Outcome)
+	}
+	// The socket's local address is a tunnel address: the answer came through the tunnel.
+	cfg.TunnelAddrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	r := Round(t.Context(), PlainDialer, cfg)
+	if r[0].Answered || !r[0].Inside {
+		t.Fatalf("a tunnel-path answer: %+v", r[0])
+	}
+	if v := Judge(r, clean); v[0].Outcome != Undetermined {
+		t.Fatalf("a control that went through the tunnel judged %v", v[0].Outcome)
+	}
+}
+
+type failingDialer struct{ err error }
+
+func (f failingDialer) DialTCP(context.Context, netip.AddrPort) (net.Conn, error) { return nil, f.err }
+func (f failingDialer) DialUDP(context.Context, netip.AddrPort) (net.Conn, error) { return nil, f.err }

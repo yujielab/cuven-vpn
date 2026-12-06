@@ -22,13 +22,19 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		`{"interfaceName":"lo","gateway":"192.168.1.1","pin":"00"}`,
 		`{"interfaceName":"lo","gateway":"192.168.1.1","timeoutMs":60000}`,
 		`{"interfaceName":"lo","resolver6":"192.168.1.1"}`,
+		`{"interfaceName":"lo","resolver6":"fe80::1"}`,                           // link-local without its zone
+		`{"interfaceName":"lo","gateway":"127.0.0.1"}`,                           // loopback
+		`{"interfaceName":"lo","gateway":"0.0.0.0"}`,                             // unspecified
+		`{"interfaceName":"lo","gateway":"224.0.0.1"}`,                           // multicast
+		`{"interfaceName":"lo","relay4":"192.0.2.1:0","relayKey":"` + key + `"}`, // port 0
+		`{"interfaceName":"lo","gateway":"192.168.1.1","tunnelAddrs":["x"]}`,
 	} {
 		if _, err := NewLeakCheck(bad); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
 	c, err := NewLeakCheck(`{"interfaceName":"eth0","interfaceIndex":4,"relay4":"192.0.2.1:443","relay6":"[2001:db8::1]:443","relayKey":"` + key +
-		`","pin":"` + strings.Repeat("ab", 32) + `","resolver4":"192.168.1.1","resolver6":"fe80::1","gateway":"192.168.1.1"}`)
+		`","pin":"` + strings.Repeat("ab", 32) + `","resolver4":"192.168.1.1","resolver6":"fe80::1%en0","gateway":"192.168.1.1"}`)
 	if err != nil || len(c.cfg.Probes()) != 5 {
 		t.Fatalf("%v", err)
 	}
@@ -41,6 +47,8 @@ func TestLeakCheckFlow(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("binds to lo")
 	}
+	leakTestLoopback = true
+	t.Cleanup(func() { leakTestLoopback = false })
 	gateway, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -99,5 +107,38 @@ func TestLeakCheckFlow(t *testing.T) {
 	c.Close()
 	if err := c.StartTransition("reconnect"); err == nil {
 		t.Fatal("a transition after Close")
+	}
+}
+
+// Close wipes the relay key; a transition that outlives its cap says so.
+func TestLeakCheckCloseAndCap(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	leakTestLoopback, transitionCap = true, 300*time.Millisecond
+	t.Cleanup(func() { leakTestLoopback, transitionCap = false, 2*time.Minute })
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	key := strings.Repeat("B", 42) + "E="
+	c, err := NewLeakCheck(`{"interfaceName":"lo","gateway":"127.0.0.1","gatewayPort":` +
+		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"relay4":"192.0.2.1:443","relayKey":"` + key + `","timeoutMs":200}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Control()
+	if err := c.StartTransition("reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	out, err := c.FinishTransition()
+	if err != nil || !strings.Contains(out, `"capped":true`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	stored := c.cfg.RelayKey
+	c.Close()
+	for _, b := range stored {
+		if b != 0 {
+			t.Fatal("Close left the relay key")
+		}
 	}
 }
