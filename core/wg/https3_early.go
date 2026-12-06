@@ -27,7 +27,8 @@ import (
 //     each nonce once and derives nothing for a nonce it has seen, so a replayed flight gets nothing.
 //   - Phase 1 returns at once, so the race (carriers_race.go) gets no liveness signal from it; instead the handshake
 //     must complete within the race's head start (max(300 ms, 3 × the relay's last smoothed RTT)), or the connection
-//     is closed and the TCP carrier is tried, as it would have been started by then.
+//     is closed, the relay's remembered state forgotten, and the race run again cold (a 1-RTT QUIC dial, TCP after
+//     the head start), so a network slower than last time is never marked QUIC-impaired for it (errEarlyLate).
 //   - The relay's HTTP/3 SETTINGS are remembered in memory per profile (quic-go patch 21); tickets live in the
 //     profile's in-memory session cache. Nothing is persisted: the first connect after the process starts is cold.
 //   - Never with the QUIC persona or stage B (a TLS driver never gives 0-RTT keys), so the switch has no effect
@@ -124,21 +125,34 @@ func (p *https3Pending) rememberSettings() {
 // errEarlyRetry: the 0-RTT request was not accepted (0-RTT rejected, or 425); redo it in 1-RTT.
 var errEarlyRetry = errors.New("Cuven HTTPS/3: redo the early request in 1-RTT")
 
+// errEarlyLate: the resumed handshake missed the liveness bound. The remembered SETTINGS and RTT are forgotten, so
+// the caller redials cold, with today's race (a 1-RTT QUIC dial, TCP after the head start): a slower network than
+// last time (a network change, a lost Initial) is not taken for impaired QUIC.
+var errEarlyLate = errors.New("Cuven HTTPS/3: the resumed handshake missed its liveness bound")
+
 // connectEarly sends the CONNECT-UDP request and the probe as 0-RTT data and starts the carrier on the relay's
 // answer. It returns errEarlyRetry, with the connection ready for a 1-RTT request, when the relay rejected 0-RTT or
 // answered 425; any other error closes the connection.
 func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
 	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier.
+	var late atomic.Bool
 	liveness := time.AfterFunc(p.liveness(), func() {
 		select {
 		case <-connection.HandshakeComplete():
 		default:
+			late.Store(true)
 			_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		}
 	})
 	defer liveness.Stop()
 	carrier, codec, err := p.sendEarly(ctx, probe, stopCancellation)
+	if err != nil && late.Load() {
+		if memory := p.opts.persona.early; memory != nil {
+			memory.forget(earlyKey(p.opts, p.serverName))
+		}
+		return nil, nil, fmt.Errorf("%w: %w", errEarlyLate, err)
+	}
 	switch {
 	case err == nil:
 		p.rememberSettings()

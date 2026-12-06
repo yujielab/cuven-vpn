@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"testing"
 	"time"
 
@@ -236,4 +237,43 @@ func TestOpeningNeverCoalescesInto0RTT(t *testing.T) {
 	if p := o.planFor(CarrierHTTPS3, "relay", false); p.Initiation == nil {
 		t.Fatal("the held initiation was consumed by the 0-RTT opening")
 	}
+}
+
+// A resumed handshake slower than the liveness bound (here a path much slower than the last one, as after a network
+// change) fails with errEarlyLate and forgets the relay's remembered state, so the race redials cold instead of
+// taking QUIC for impaired (app's review of 快速恢复连接).
+func TestHTTPS3FastResumeLateForgets(t *testing.T) {
+	setFastResume(t, true)
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	opts := fastResumeOptions(env, NewSessionCaches())
+	carrier, _, _ := connectProbed(t, opts)
+	awaitTicket(t, opts, nil)
+	carrier.Close()
+	env.quic.delay.Store(int64(400 * time.Millisecond)) // 800 ms RTT against a bound of max(300 ms, 3 × loopback)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pending, err := dialHTTPS3(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pending.early {
+		t.Fatal("no 0-RTT keys")
+	}
+	if conn, _, err := pending.authorize(ctx); err == nil {
+		conn.Close()
+		t.Fatal("authorized past the liveness bound")
+	} else if !errors.Is(err, errEarlyLate) {
+		t.Fatalf("error %v, want errEarlyLate", err)
+	}
+	if s, _ := opts.persona.early.get(earlyKey(opts, testServerName)); s != nil {
+		t.Fatal("the relay's SETTINGS are still remembered: the redial would be early again")
+	}
+	cold, err := dialHTTPS3(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cold.early {
+		t.Fatal("the redial took 0-RTT")
+	}
+	cold.abandon()
 }
