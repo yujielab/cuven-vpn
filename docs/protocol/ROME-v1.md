@@ -1,7 +1,8 @@
 # Cuven Rome, version 1: wire specification
 
-Draft 2, 2026-12-06. The owner approved the plan on 2026-12-06; draft 2 replaces draft 1's Extended CONNECT and
-CONNECT-UDP with plain CONNECT and UDP inside the session (§1). Design rationale, phases, targets and open decisions are
+Draft 3, 2026-12-06. The owner approved the plan on 2026-12-06. Draft 2 replaced draft 1's CONNECT-UDP with UDP
+inside the session; draft 3 keeps Extended CONNECT for the session on carrier Q only, where HTTP Datagrams need it
+(§1). Design rationale, phases, targets and open decisions are
 in `docs/roadmap/DESIGN20-rome.md`. The keywords MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in BCP 14
 (RFC 2119, RFC 8174) when they appear in capitals.
 
@@ -20,20 +21,22 @@ anyone who is not an authenticated Rome client:
 
 | Rome object | HTTP form | Standard |
 |---|---|---|
-| Session | `CONNECT` to the server's own authority: a long-lived request stream whose bodies are capsules | RFC 9113 §8.5, RFC 9114 §4.4, RFC 9297 (capsule format) |
+| Session | Carrier Q: Extended CONNECT, `:protocol` = `rome`. Carrier T: `CONNECT` to the server's own authority. Either way a long-lived request stream whose bodies are capsules | RFC 9220, RFC 9113 §8.5, RFC 9297 |
 | TCP flow | `CONNECT` to `host:port`, one request stream per flow | RFC 9113 §8.5, RFC 9114 §4.4 |
 | UDP flow | Opened and closed by capsules on the session stream; payloads in the session stream's HTTP Datagrams (carrier Q) or DATAGRAM capsules | RFC 9297 |
 | Errors | Status code plus `Proxy-Status` | RFC 9209 |
 
-Rome uses no Extended CONNECT. The reference web server whose behaviour the server's front reproduces (the Solomon
-relay's server persona) announces Extended CONNECT on HTTP/3 but not on HTTP/2; a server that offered it on HTTP/2
-would differ from the website it is. Plain CONNECT needs nothing announced on either version.
+Why the session request differs by carrier: HTTP Datagrams may only be sent on a request whose method defines them,
+and only an Extended CONNECT protocol can (RFC 9297 §2), so on carrier Q the session is an Extended CONNECT. The
+reference web server whose behaviour the server's front reproduces (the Solomon relay's server persona) announces
+Extended CONNECT on HTTP/3 but not on HTTP/2; on carrier T Rome needs no HTTP Datagrams (UDP payloads travel in
+capsules), so it uses a plain CONNECT there and announces nothing the reference does not.
 
 Two carriers carry the same HTTP semantics:
 
 ```
 device app ──TCP/UDP──> Rome client (local termination)
-                          │  session (CONNECT, capsules; UDP inside it) + TCP flows (CONNECT)
+                          │  session (capsules; UDP inside it) + TCP flows (CONNECT)
                           ├── carrier Q: HTTP/3 over QUIC v1, UDP 443
                           └── carrier T: HTTP/2 over TLS 1.3 over TCP 443
                                    │
@@ -92,8 +95,8 @@ the link and on the device.
 
 - QUIC version 1 (RFC 9000, RFC 9001). ALPN `h3`. HTTP/3 (RFC 9114).
 - The server's SETTINGS enable HTTP Datagrams (`SETTINGS_H3_DATAGRAM` = 1) and its transport parameters include
-  `max_datagram_frame_size`. It also announces `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as its reference web server does;
-  Rome does not use it. The client's SETTINGS MUST enable `SETTINGS_H3_DATAGRAM`.
+  `max_datagram_frame_size`, and it announces `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as its reference web server does,
+  for the session request (§5.1). The client's SETTINGS MUST enable `SETTINGS_H3_DATAGRAM`.
 - The server allows at least 100 concurrent bidirectional streams per connection, as its reference does. A client that
   needs more TCP flows MAY open a second connection and a second session.
 - `max_udp_payload_size` SHOULD allow 1452 bytes; path MTU discovery SHOULD be on at both ends.
@@ -119,16 +122,19 @@ the link and on the device.
 
 ### 5.1 Session request
 
-The session request is a plain CONNECT to the server itself:
+The session request addresses the server itself:
 
-| Field | Value |
-|---|---|
-| `:method` | `CONNECT` |
-| `:authority` | The server's own authority: `sni` (or the entrance address literal, IPv6 in brackets) and the port, for example `example.com:443` |
-| `authorization` | `Bearer <b64url(T)>`, T as in §5.2 |
-| `rome-pad` | Optional: 0–255 random characters from `[0-9A-Za-z]` |
+| Field | Carrier Q (HTTP/3) | Carrier T (HTTP/2) |
+|---|---|---|
+| `:method` | `CONNECT` | `CONNECT` |
+| `:protocol` | `rome` (Extended CONNECT, RFC 9220) | absent |
+| `:scheme` | `https` | absent |
+| `:path` | Any absolute path chosen by the client, for example a page of the website | absent |
+| `:authority` | The server's own authority: `sni` (or the entrance address literal, IPv6 in brackets) and the port, for example `example.com:443` | the same |
+| `authorization` | `Bearer <b64url(T)>`, T as in §5.2 | the same |
+| `rome-pad` | Optional: 0–255 random characters from `[0-9A-Za-z]` | the same |
 
-There is no `:scheme`, `:path` or `:protocol` (RFC 9113 §8.5, RFC 9114 §4.4). The client SHOULD send it on the
+On carrier T this is a plain CONNECT (RFC 9113 §8.5). The client SHOULD send it on the
 connection's first request stream, in the same flight as the end of the TLS handshake, and MAY send flow requests
 right behind it (§5.4).
 
@@ -180,8 +186,9 @@ invalid.
 
 1. TLS 1.3, the carrier's ALPN, group `X25519MLKEM768`, handshake complete (type 1 and type 2 with early = 0) or
    0-RTT accepted (type 2 with early = 1).
-2. `:method` = `CONNECT`, `:authority` names this server (one of its configured names or addresses, with its
-   port), `T` well-formed.
+2. `:method` = `CONNECT`; on carrier Q `:protocol` = `rome`, on carrier T no `:protocol`; `:authority` names this
+   server (the TLS server name the client sent or, without one, the address the connection reached, with the port);
+   `T` well-formed.
 3. Type 1: `key_id` names an enabled user, and the signature verifies against that user's public key.
    Type 2: the ticket decrypts under a current ticket key, has not expired, names an enabled user, the tag verifies,
    and the ticket ID is not in the used-ticket register; then the ID is added to the register.
@@ -518,11 +525,12 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
 
 ## 12. Registry
 
-To be entered in `core/REGISTRY.md` with the first code that uses them:
+Labels are in `core/REGISTRY.md`; the other values are entered there with the first code that uses them:
 
 | Kind | Value |
 |---|---|
 | Link prefix | `ROME1:` |
+| Extended CONNECT protocol (carrier Q session) | `rome` |
 | Exporter labels | `EXPORTER-Cuven-Rome-Authorization`, `EXPORTER-Cuven-Rome-Ticket` |
 | Labels | `cuven/rome/1`, `cuven/rome/authorization/v1`, `cuven/rome/ticket-auth/v1`, `cuven/rome/ticket/v1` |
 | Header fields | `rome-flow`, `rome-pad`, `rome-resumed`, `rome-resume` |

@@ -35,11 +35,12 @@ for users who choose speed over stealth.
 
 ## 2. Why this shape
 
-**HTTP semantics for every object.** The session is a plain CONNECT to the server itself whose stream carries
-capsules, a TCP flow is a CONNECT, a UDP flow lives inside the session (opened by a capsule, payloads in the session's
-HTTP Datagrams or DATAGRAM capsules), errors are status codes with `Proxy-Status`. Extended CONNECT is avoided on
-purpose: the reference web server the relay imitates announces it on HTTP/3 but not on HTTP/2, so offering it on
-HTTP/2 would be a difference any prober can read from the SETTINGS frame. The alternative, Hysteria's raw QUIC streams with a private
+**HTTP semantics for every object.** The session is a CONNECT to the server itself whose stream carries capsules (an
+Extended CONNECT on HTTP/3, because only Extended CONNECT can give a request HTTP Datagrams, RFC 9297 §2; a plain
+CONNECT on HTTP/2, where the reference web server the relay imitates announces no Extended CONNECT and Rome needs no
+datagrams), a TCP flow is a CONNECT, a UDP flow lives inside the session (opened by a capsule, payloads in the
+session's HTTP Datagrams or DATAGRAM capsules), errors are status codes with `Proxy-Status`. Nothing is announced in
+SETTINGS that the reference does not announce. The alternative, Hysteria's raw QUIC streams with a private
 header, is a few bytes leaner per flow and nothing else: inside TLS neither shape is visible, and the speed of a proxy
 is decided by congestion control, loss recovery, round trips and the data path, not by a HEADERS frame per flow. HTTP
 semantics give one protocol on both carriers (HTTP/2 has streams too), standard error meanings richer than Hysteria's
