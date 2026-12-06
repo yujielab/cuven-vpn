@@ -42,7 +42,7 @@ type Rome struct {
 	// sender, keeps its default (NewReno), as the one-click installer leaves it: Rome's connections change to their
 	// sender when they are admitted.
 	RomeCC string
-	// ClientBBR makes the lab client send with BBRv1 (uploads); otherwise NewReno, quic-go's default.
+	// ClientBBR makes the lab client send with BBRv1 (uploads); otherwise NewReno (-cc newreno).
 	ClientBBR bool
 	// Turbo asks for 极速模式 at TurboScale times the path's downlink rate (0: 1), as Hysteria 2's Brutal row states
 	// the path rate; the user's and the server's caps allow it.
@@ -256,6 +256,8 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	}
 	if r.ClientBBR {
 		clientArgs = append(clientArgs, "-cc", "bbr")
+	} else {
+		clientArgs = append(clientArgs, "-cc", "newreno") // the lab client's default is bbr
 	}
 	if r.Turbo {
 		clientArgs = append(clientArgs, "-turbo-mbps", fmt.Sprint(turboMbps))

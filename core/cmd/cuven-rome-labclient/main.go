@@ -44,7 +44,7 @@ func main() {
 	resume := flag.Bool("resume", true, "resumable flows, and resume the session after a lost connection")
 	ping := flag.Duration("ping", time.Second, "send a ROME_PING this often")
 	dead := flag.Duration("dead-after", 3*time.Second, "declare the connection lost after this long without a PONG (more than -ping)")
-	cc := flag.String("cc", "newreno", "the client's own QUIC sender, for uploads: newreno or bbr (the fork's BBRv1)")
+	cc := flag.String("cc", "bbr", "the client's own QUIC sender, for uploads: bbr (the fork's BBRv1, as ROME-v1 §9.1 recommends and Rome's server uses) or newreno")
 	turbo := flag.Int("turbo-mbps", 0, "ask for turbo (极速模式) at this rate in Mbit/s; 0: default mode")
 	padding := flag.Uint64("padding", 0, "padding level to ask for: 0, 1 or 2")
 	statePath := flag.String("state", "", "file for tickets and remembered SETTINGS between runs (default: memory only)")
