@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -117,5 +119,56 @@ func TestHTTPS3PaddingFitsRoom(t *testing.T) {
 	// there would teach the old writer the limit and hide the first capsule.
 	if c := client.Counters(); c.CapsulesSent != 0 || c.CapsuleDrops != 0 {
 		t.Fatalf("capsules: %+v", c)
+	}
+}
+
+// unsentStream is a capsule stream with a fixed unsent backlog.
+type unsentStream struct {
+	unsent, writes int
+}
+
+func (s *unsentStream) SendDatagram(b []byte) error {
+	return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: 1200}
+}
+func (s *unsentStream) TryWriteAll(b []byte) error { s.writes++; return nil }
+func (s *unsentStream) UnsentBytes() int           { return s.unsent }
+
+// Lead decision 3: a capsule that would leave more than the backlog bound
+// unsent in the stream is dropped and reported as such, so the larger
+// windows do not trade drops for a standing queue.
+func TestCapsuleBacklogBound(t *testing.T) {
+	for _, tc := range []struct {
+		cwnd uint64
+		srtt time.Duration
+		want int
+	}{
+		{0, 0, minCapsuleBacklog},
+		{400 << 10, 0, minCapsuleBacklog},
+		{40 << 10, 80 * time.Millisecond, minCapsuleBacklog}, // 25 KiB in 50 ms
+		{400 << 10, 80 * time.Millisecond, 250 << 10},        // 20 Mbit/s-ish: 5 MiB/s for 50 ms
+		{1 << 40, time.Microsecond, 1 << 30},
+	} {
+		if got := capsuleBacklog(tc.cwnd, tc.srtt); got != tc.want {
+			t.Errorf("capsuleBacklog(%d, %v) = %d, want %d", tc.cwnd, tc.srtt, got, tc.want)
+		}
+	}
+	envelope := make([]byte, cuventransport.MaxDatagramSize)
+	for _, tc := range []struct {
+		unsent int
+		want   cuventransport.SendPath
+	}{
+		{0, cuventransport.SentCapsule},
+		{minCapsuleBacklog - 2000, cuventransport.SentCapsule},
+		{minCapsuleBacklog - 1000, cuventransport.DroppedCapsule},
+	} {
+		stream := &unsentStream{unsent: tc.unsent}
+		w := newDatagramLimiter(stream, 0)
+		w.backlog = func() int { return minCapsuleBacklog }
+		if path, err := cuventransport.SendConnectUDPPath(w, envelope); err != nil || path != tc.want {
+			t.Errorf("%d unsent: %v, %v; want %v", tc.unsent, path, err, tc.want)
+		}
+		if tc.want == cuventransport.DroppedCapsule && stream.writes != 0 {
+			t.Errorf("%d unsent: a dropped capsule was written", tc.unsent)
+		}
 	}
 }

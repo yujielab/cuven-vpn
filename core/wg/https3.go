@@ -409,6 +409,10 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
 	carrier.writer.room = connection.MaxDatagramPayload
+	carrier.writer.backlog = func() int {
+		stats := connection.ConnectionStats()
+		return capsuleBacklog(stats.CongestionWindow, stats.SmoothedRTT)
+	}
 	// Only now, authorized, the stream and connection get their capsule
 	// windows (quic-go patch 22): MAX_STREAM_DATA and MAX_DATA leave at once.
 	stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
@@ -679,8 +683,31 @@ type datagramLimiter struct {
 	// 20's MaxDatagramPayload, 0 when the relay accepts no datagrams), so
 	// sizing starts from the limit before any refusal (hs throughput spec B).
 	// Without it (tests) the limit is learned from refusals.
-	room  func() int
-	limit atomic.Pointer[learnedLimit]
+	room func() int
+	// backlog bounds the capsule data waiting unsent in the stream (see
+	// capsuleBacklog); nil (tests) does not bound it.
+	backlog func() int
+	limit   atomic.Pointer[learnedLimit]
+}
+
+// The capsule backlog bound (hs throughput spec A, lead decision 3): a larger
+// window must remove only the slow-start burst drops, not trade drops for a
+// standing queue. A capsule that would leave more than max(64 KiB, 50 ms at
+// the connection's rate) unsent in the request stream is dropped and counted,
+// as a full window drops it.
+const (
+	minCapsuleBacklog   = 64 << 10
+	capsuleBacklogDelay = 50 * time.Millisecond
+)
+
+// capsuleBacklog is the bound for a connection whose congestion window is cwnd
+// bytes at smoothed RTT srtt: its rate (cwnd per srtt) for
+// capsuleBacklogDelay, at least minCapsuleBacklog.
+func capsuleBacklog(cwnd uint64, srtt time.Duration) int {
+	if srtt <= 0 {
+		return minCapsuleBacklog
+	}
+	return max(minCapsuleBacklog, int(min(float64(cwnd)*float64(capsuleBacklogDelay)/float64(srtt), 1<<30)))
 }
 
 type learnedLimit struct {
@@ -722,6 +749,14 @@ func (w *datagramLimiter) send(data []byte, bypass bool) error {
 	return err
 }
 
+// TryWriteAll queues a capsule unless the stream's flow control has no room
+// or the unsent backlog would pass its bound; either way it returns
+// quic.ErrWouldBlock, which SendConnectUDPPath reports as a dropped capsule.
 func (w *datagramLimiter) TryWriteAll(data []byte) error {
+	if w.backlog != nil {
+		if s, ok := w.stream.(interface{ UnsentBytes() int }); ok && s.UnsentBytes()+len(data) > w.backlog() {
+			return quic.ErrWouldBlock
+		}
+	}
 	return w.stream.TryWriteAll(data)
 }
