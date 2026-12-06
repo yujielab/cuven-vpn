@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -259,6 +260,81 @@ func rows(b build) []rowSpec {
 	}
 }
 
+// rowTokens splits -rows on commas, re-joining a parametrised row's
+// parameters: "solomon:mtu=1340,cover=2,wireguard" is two rows.
+func rowTokens(list string) []string {
+	var out []string
+	for _, t := range strings.Split(list, ",") {
+		if n := len(out); n > 0 && strings.Contains(out[n-1], ":") && strings.Contains(t, "=") && !strings.Contains(t, ":") {
+			out[n-1] += "," + t
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// rowFor returns the row named by tok: a fixed key from rows, or a
+// parametrised "solomon:" or "wireguard:" row. Parameters: mtu=<inner MTU>
+// (both), cover=0|1|2 (Solomon's 关闭/平衡/强), carrier=https3 (Solomon; the
+// TCP carrier needs a TCP path, which the UDP proxy cannot give), ref=1 (make
+// it the reference row). The mode and config text come from the parameters.
+func rowFor(b build, tok string) (rowSpec, error) {
+	base, params, ok := strings.Cut(tok, ":")
+	all := rows(b)
+	for _, r := range all {
+		if r.key == base {
+			if !ok {
+				return r, nil
+			}
+			break
+		}
+	}
+	if !ok {
+		return rowSpec{}, fmt.Errorf("no row %q", tok)
+	}
+	var r rowSpec
+	switch base {
+	case "solomon":
+		r = all[0]
+	case "wireguard":
+		r = all[2]
+	default:
+		return rowSpec{}, fmt.Errorf("row %q: only solomon: and wireguard: take parameters", tok)
+	}
+	r.key, r.reference, r.note = tok, false, "parametrised row"
+	cover, carrier := 1, "https3"
+	for _, kv := range strings.Split(params, ",") {
+		k, v, _ := strings.Cut(kv, "=")
+		n, err := strconv.Atoi(v)
+		switch {
+		case k == "mtu" && err == nil && n >= 576 && n <= 9000:
+			r.mtu = n
+		case k == "cover" && base == "solomon" && err == nil && n >= 0 && n <= 2:
+			cover = n
+		case k == "carrier" && base == "solomon" && v == "https3":
+			carrier = v
+		case k == "carrier" && base == "solomon" && v == "tcp":
+			return rowSpec{}, fmt.Errorf("row %q: the TCP carrier needs a TCP path; the UDP proxy shapes only UDP (it waits for the bridge)", tok)
+		case k == "ref" && v == "1":
+			r.reference = true
+		default:
+			return rowSpec{}, fmt.Errorf("row %q: bad parameter %q", tok, kv)
+		}
+	}
+	if base == "solomon" {
+		level := []string{"关闭", "平衡", "强"}[cover]
+		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
+		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
+			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
+		r.clientArgs = []string{"-proto", "solomon", "-carrier", carrier, "-obfuscation", strconv.Itoa(cover)}
+	} else {
+		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
+		r.config = fmt.Sprintf("wireguard-go device, default settings, MTU %d", r.mtu)
+	}
+	return r, nil
+}
+
 // build is what the running binary knows about itself, read once.
 type build struct {
 	commit string // vcs.revision, short, with "+dirty" when vcs.modified
@@ -411,8 +487,14 @@ func run(args []string) error {
 		return fmt.Errorf("diagnostic variables set (%s); they perturb runs: unset them or pass -diag", strings.Join(diagnostics, ", "))
 	}
 	var specs []rowSpec
-	for _, r := range rows(b) {
-		if *only == "" || slices.Contains(strings.Split(*only, ","), r.key) {
+	if *only == "" {
+		specs = rows(b)
+	} else {
+		for _, tok := range rowTokens(*only) {
+			r, err := rowFor(b, tok)
+			if err != nil {
+				return err
+			}
 			specs = append(specs, r)
 		}
 	}
