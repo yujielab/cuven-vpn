@@ -31,9 +31,9 @@ type romeTCPFlow struct {
 
 	mu        sync.Mutex
 	cond      *sync.Cond
-	buf       []byte // Downlink bytes from offset acked on.
-	acked     uint64 // The client's downlink offset: everything before it arrived.
-	read      uint64 // Downlink bytes read from the destination.
+	chunks    romeChunks // Downlink bytes from offset acked on.
+	acked     uint64     // The client's downlink offset: everything before it arrived.
+	read      uint64     // Downlink bytes read from the destination.
 	resumable bool
 	destEnd   int // 0 open, 1 the destination's FIN, 2 a reset or read error
 	out       *romeFlowStream
@@ -112,7 +112,7 @@ func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 	f.out = st
 	f.finished = false // this stream has not carried the destination's end, whatever an earlier one did
 	f.sent = from
-	resend := append([]byte(nil), f.buf...)
+	resend := f.chunks.bytes()
 	destEnd := f.destEnd
 	recv := f.recv
 	f.mu.Unlock()
@@ -154,22 +154,36 @@ func (f *romeTCPFlow) finishLocked(st *romeFlowStream, reset bool) {
 }
 
 // pump copies the destination's bytes to the client's current stream, keeping what the client has not acknowledged
-// while the flow is resumable. It runs for the flow's life.
+// while the flow is resumable. It runs for the flow's life. A resumable flow reads straight into its resume buffer
+// (romeChunks), so keeping the bytes costs no copy.
 func (f *romeTCPFlow) pump() {
-	bp := romeBuffers.Get().(*[]byte)
-	defer romeBuffers.Put(bp)
-	buf := *bp
+	var scratch *[]byte // the pump's own buffer once the flow is not resumable
+	defer func() {
+		if scratch != nil {
+			romeBuffers.Put(scratch)
+		}
+	}()
 	for {
 		f.mu.Lock()
-		for f.out == nil && !f.done && (!f.resumable || len(f.buf) >= f.limit || !f.sess.bufferRoom()) {
+		for f.out == nil && !f.done && (!f.resumable || f.chunks.n >= f.limit || !f.sess.bufferRoom()) {
 			f.cond.Wait() // detached with a full buffer, or the session's or server's: wait for the resume (or the end)
 		}
 		if f.done {
 			f.mu.Unlock()
 			return
 		}
+		keep := f.resumable
+		var dst []byte
+		if keep {
+			dst = f.chunks.space()
+		} else {
+			if scratch == nil {
+				scratch = romeBuffers.Get().(*[]byte)
+			}
+			dst = (*scratch)[:cap(*scratch)]
+		}
 		f.mu.Unlock()
-		n, err := f.dest.Read(buf)
+		n, err := f.dest.Read(dst)
 		if n > 0 {
 			if !f.sess.downlink(n) {
 				return
@@ -177,13 +191,13 @@ func (f *romeTCPFlow) pump() {
 			f.mu.Lock()
 			off := f.read
 			f.read += uint64(n)
-			if f.resumable {
-				f.bufferLocked(buf[:n])
+			if keep && f.resumable && !f.done {
+				f.keepLocked(n)
 			}
 			st := f.out
 			f.mu.Unlock()
 			if st != nil {
-				f.writeAt(st, off, buf[:n])
+				f.writeAt(st, off, dst[:n])
 			}
 		}
 		if err != nil {
@@ -404,26 +418,106 @@ func (f *romeTCPFlow) releaseIfSilent() {
 	f.end(false)
 }
 
-// bufferLocked keeps downlink bytes for resumption; f.mu is held. On a live stream, a flow that would go over its own
-// buffer or the session's or server's bound stops being resumable and keeps its speed. A detached flow keeps them:
-// its reads wait for room (pump), so it goes over by at most one read.
-func (f *romeTCPFlow) bufferLocked(data []byte) {
+// keepLocked keeps the n bytes the pump just read into f.chunks.space(); f.mu is held. On a live stream, a flow that
+// would go over its own buffer or the session's or server's bound stops being resumable and keeps its speed. A
+// detached flow keeps them: its reads wait for room (pump), so it goes over by at most one read.
+func (f *romeTCPFlow) keepLocked(n int) {
 	attached := f.out != nil
-	if attached && (len(f.buf)+len(data) > f.limit || !f.sess.takeBuffer(len(data), false)) {
-		f.sess.giveBuffer(len(f.buf))
-		f.resumable, f.buf = false, nil
+	if attached && (f.chunks.n+n > f.limit || !f.sess.takeBuffer(n, false)) {
+		f.sess.giveBuffer(f.chunks.n)
+		f.resumable = false
+		f.chunks.drop() // the last buffer, holding the bytes just read, is the pump's until it has written them
 		return
 	}
 	if !attached {
-		f.sess.takeBuffer(len(data), true)
+		f.sess.takeBuffer(n, true)
 	}
-	f.buf = append(f.buf, data...)
+	f.chunks.grow(n)
 }
 
 // trimLocked drops the first n buffered bytes, which the client has; f.mu is held.
 func (f *romeTCPFlow) trimLocked(n uint64) {
-	f.buf = f.buf[n:]
+	f.chunks.trim(int(n))
 	f.sess.giveBuffer(int(n))
+}
+
+// romeChunks is a flow's resume buffer: the downlink bytes the client has not acknowledged, kept in the pooled
+// buffers (romeBuffers) the pump read them into, so that keeping them costs no copy, allocation or clearing. The
+// flow's mu guards it. Only the pump adds bytes, and only into the last buffer, which therefore never goes back to the
+// pool from here: the pump may be reading into it. A buffer before it goes back once the client has all its bytes.
+type romeChunks struct {
+	list []*[]byte // each holds bytes in [0, len); the first from head on
+	head int
+	n    int // bytes kept
+}
+
+// romeChunkMinRead is the least free room in the last buffer worth reading into; below it the pump takes a new one.
+const romeChunkMinRead = 4 << 10
+
+// space returns room to read into after the last kept byte. The caller reads into it and then calls grow, or
+// leaves it unused.
+func (c *romeChunks) space() []byte {
+	if k := len(c.list); k > 0 {
+		if last := *c.list[k-1]; cap(last)-len(last) >= romeChunkMinRead {
+			return last[len(last):cap(last)]
+		}
+	}
+	bp := romeBuffers.Get().(*[]byte)
+	*bp = (*bp)[:0]
+	c.list = append(c.list, bp)
+	return (*bp)[:cap(*bp)]
+}
+
+// grow keeps n bytes read into the room space returned.
+func (c *romeChunks) grow(n int) {
+	last := c.list[len(c.list)-1]
+	*last = (*last)[:len(*last)+n]
+	c.n += n
+}
+
+// trim drops the first n kept bytes.
+func (c *romeChunks) trim(n int) {
+	c.n -= n
+	for n > 0 {
+		avail := len(*c.list[0]) - c.head
+		if n < avail || len(c.list) == 1 {
+			c.head += n
+			return
+		}
+		n -= avail
+		romePutChunk(c.list[0])
+		c.list[0] = nil
+		c.list = c.list[1:]
+		c.head = 0
+	}
+}
+
+// bytes returns a copy of the kept bytes.
+func (c *romeChunks) bytes() []byte {
+	out := make([]byte, 0, c.n)
+	for i, bp := range c.list {
+		b := *bp
+		if i == 0 {
+			b = b[c.head:]
+		}
+		out = append(out, b...)
+	}
+	return out
+}
+
+// drop forgets every kept byte. The buffers go back to the pool except the last, which the pump may still be using;
+// the garbage collector takes it.
+func (c *romeChunks) drop() {
+	for i := 0; i+1 < len(c.list); i++ {
+		romePutChunk(c.list[i])
+	}
+	*c = romeChunks{}
+}
+
+// romePutChunk returns a buffer to romeBuffers at its full length, as the pool's other users take them.
+func romePutChunk(bp *[]byte) {
+	*bp = (*bp)[:cap(*bp)]
+	romeBuffers.Put(bp)
 }
 
 // romeBudget is a bound on resume buffer bytes, shared by flows.
@@ -486,8 +580,8 @@ func (f *romeTCPFlow) end(reset bool) {
 	}
 	st := f.out
 	f.out = nil
-	f.sess.giveBuffer(len(f.buf))
-	f.buf = nil
+	f.sess.giveBuffer(f.chunks.n)
+	f.chunks.drop()
 	f.mu.Unlock()
 	f.cond.Broadcast()
 	if reset {

@@ -30,48 +30,106 @@ func TestRomeResumeBudgets(t *testing.T) {
 		f.out = &romeFlowStream{ended: make(chan struct{})}
 		return f, sess
 	}
-	data := make([]byte, 60)
+	// read stands for the pump's read of n bytes into the flow's resume buffer.
+	read := func(f *romeTCPFlow, n int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for i := range n {
+			f.chunks.space()[i] = byte(f.read) + byte(i)
+		}
+		f.read += uint64(n)
+		f.keepLocked(n)
+	}
 
 	f, sess := newFlow(100, 1000)
-	f.mu.Lock()
-	f.bufferLocked(data)
-	f.mu.Unlock()
-	if len(f.buf) != 60 || sess.budget.used.Load() != 60 || sess.srv.budget.used.Load() != 60 {
-		t.Fatalf("buffered %d, session %d, server %d", len(f.buf), sess.budget.used.Load(), sess.srv.budget.used.Load())
+	read(f, 60)
+	if f.chunks.n != 60 || sess.budget.used.Load() != 60 || sess.srv.budget.used.Load() != 60 {
+		t.Fatalf("buffered %d, session %d, server %d", f.chunks.n, sess.budget.used.Load(), sess.srv.budget.used.Load())
 	}
-	f.mu.Lock()
-	f.bufferLocked(data) // 120 > the session's 100
-	f.mu.Unlock()
-	if f.resumable || f.buf != nil || sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
+	read(f, 60) // 120 > the session's 100
+	if f.resumable || f.chunks.n != 0 || sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
 		t.Fatalf("over the session bound: resumable %v, session %d, server %d", f.resumable, sess.budget.used.Load(), sess.srv.budget.used.Load())
 	}
 
 	f, sess = newFlow(1000, 100) // the server's bound binds
-	f.mu.Lock()
-	f.bufferLocked(data)
-	f.bufferLocked(data)
-	f.mu.Unlock()
+	read(f, 60)
+	read(f, 60)
 	if f.resumable || sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
 		t.Fatalf("over the server bound: resumable %v, session %d, server %d", f.resumable, sess.budget.used.Load(), sess.srv.budget.used.Load())
 	}
 
 	f, sess = newFlow(100, 1000) // detached: kept past the bound, no more room
 	f.out = nil
-	f.mu.Lock()
-	f.bufferLocked(data)
-	f.bufferLocked(data)
-	f.mu.Unlock()
-	if !f.resumable || len(f.buf) != 120 || sess.bufferRoom() {
-		t.Fatalf("detached: resumable %v, buffered %d, room %v", f.resumable, len(f.buf), sess.bufferRoom())
+	read(f, 60)
+	read(f, 60)
+	if !f.resumable || f.chunks.n != 120 || sess.bufferRoom() {
+		t.Fatalf("detached: resumable %v, buffered %d, room %v", f.resumable, f.chunks.n, sess.bufferRoom())
 	}
-	f.read = 120
 	f.ack(50)
-	if len(f.buf) != 70 || sess.budget.used.Load() != 70 || sess.srv.budget.used.Load() != 70 {
-		t.Fatalf("after an acknowledgement: buffered %d, session %d", len(f.buf), sess.budget.used.Load())
+	if f.chunks.n != 70 || sess.budget.used.Load() != 70 || sess.srv.budget.used.Load() != 70 {
+		t.Fatalf("after an acknowledgement: buffered %d, session %d", f.chunks.n, sess.budget.used.Load())
+	}
+	if got := f.chunks.bytes(); len(got) != 70 || got[0] != byte(50) || got[69] != byte(60)+byte(59) {
+		t.Fatalf("kept bytes %d, from %d to %d", len(got), got[0], got[len(got)-1])
 	}
 	f.end(true)
 	if sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
 		t.Fatalf("after the end: session %d, server %d", sess.budget.used.Load(), sess.srv.budget.used.Load())
+	}
+}
+
+// romeChunks keeps bytes across its pooled buffers in order, trims from the front, and never returns the buffer the
+// pump may be reading into.
+func TestRomeChunks(t *testing.T) {
+	var c romeChunks
+	var want []byte
+	next := byte(0)
+	add := func(n int) {
+		room := c.space()
+		if len(room) < n {
+			n = len(room)
+		}
+		for i := range n {
+			room[i] = next
+			want = append(want, next)
+			next++
+		}
+		c.grow(n)
+	}
+	for _, n := range []int{1000, 30000, 5000, 40000, 100, 32768, 7} {
+		for n > 0 {
+			before := len(want)
+			add(n)
+			n -= len(want) - before
+		}
+	}
+	if c.n != len(want) || string(c.bytes()) != string(want) {
+		t.Fatalf("kept %d bytes, want %d", c.n, len(want))
+	}
+	for _, n := range []int{10, 1000, 31000, 70000} {
+		c.trim(n)
+		want = want[n:]
+		if c.n != len(want) || string(c.bytes()) != string(want) {
+			t.Fatalf("after trimming %d: kept %d, want %d", n, c.n, len(want))
+		}
+	}
+	last := c.list[len(c.list)-1]
+	c.trim(len(want))
+	if c.n != 0 || len(c.bytes()) != 0 || len(c.list) != 1 || c.list[0] != last {
+		t.Fatalf("trimmed to nothing: %d kept, %d buffers, last kept %v", c.n, len(c.list), c.list[0] == last)
+	}
+	add(10)
+	if string(c.bytes()) != string([]byte{next - 10, next - 9, next - 8, next - 7, next - 6, next - 5, next - 4, next - 3, next - 2, next - 1}) {
+		t.Fatalf("after reuse: %v", c.bytes())
+	}
+	c.drop()
+	if c.n != 0 || c.list != nil {
+		t.Fatal("drop kept something")
+	}
+	for range 64 { // what went back to the pool is at its full length for the pool's other users
+		if bp := romeBuffers.Get().(*[]byte); len(*bp) != romeCopyBuffer {
+			t.Fatalf("a pooled buffer of %d bytes", len(*bp))
+		}
 	}
 }
 
