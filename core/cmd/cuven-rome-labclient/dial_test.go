@@ -10,9 +10,15 @@ import (
 	"time"
 )
 
-type fakeConn struct{ closed atomic.Bool }
+type fakeConn struct {
+	closed atomic.Bool
+	openFn func(*http.Request) (*stream, error)
+}
 
-func (*fakeConn) open(context.Context, *http.Request) (*stream, error) {
+func (f *fakeConn) open(_ context.Context, req *http.Request) (*stream, error) {
+	if f.openFn != nil {
+		return f.openFn(req)
+	}
 	return nil, errors.New("fake")
 }
 func (*fakeConn) state() tls.ConnectionState { return tls.ConnectionState{} }
