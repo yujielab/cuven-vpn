@@ -4,8 +4,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1250,
-        "first_byte": "0xcb",
-        "bits_set_per_byte": 3.9168,
+        "first_byte": "0xc8",
+        "bits_set_per_byte": 4.0024,
         "quic_initial_readable": true,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -34,8 +34,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1250,
-        "first_byte": "0xc1",
-        "bits_set_per_byte": 4.0288,
+        "first_byte": "0xc5",
+        "bits_set_per_byte": 4.0072,
         "quic_initial_readable": true,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -64,8 +64,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1250,
-        "first_byte": "0xc7",
-        "bits_set_per_byte": 3.9992,
+        "first_byte": "0xc0",
+        "bits_set_per_byte": 3.9736,
         "quic_initial_readable": true,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -96,8 +96,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1258,
-        "first_byte": "0xe2",
-        "bits_set_per_byte": 3.9841017488076313,
+        "first_byte": "0x7f",
+        "bits_set_per_byte": 3.962639109697933,
         "quic_initial_readable": false,
         "client_hello_readable": false,
         "client_hello_packets": 0,
@@ -117,8 +117,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1258,
-        "first_byte": "0x2e",
-        "bits_set_per_byte": 4.058028616852146,
+        "first_byte": "0x07",
+        "bits_set_per_byte": 4.037360890302066,
         "quic_initial_readable": false,
         "client_hello_readable": false,
         "client_hello_packets": 0,
@@ -138,8 +138,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1258,
-        "first_byte": "0x05",
-        "bits_set_per_byte": 3.961049284578696,
+        "first_byte": "0xf9",
+        "bits_set_per_byte": 4.028616852146264,
         "quic_initial_readable": false,
         "client_hello_readable": false,
         "client_hello_packets": 0,
@@ -161,8 +161,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1280,
-        "first_byte": "0xc5",
-        "bits_set_per_byte": 3.9875,
+        "first_byte": "0xc9",
+        "bits_set_per_byte": 3.9703125,
         "quic_initial_readable": true,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -187,8 +187,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1280,
-        "first_byte": "0xc5",
-        "bits_set_per_byte": 3.9484375,
+        "first_byte": "0xc0",
+        "bits_set_per_byte": 3.97578125,
         "quic_initial_readable": true,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -213,8 +213,8 @@
       {
         "transport": "UDP",
         "first_payload_bytes": 1280,
-        "first_byte": "0xcf",
-        "bits_set_per_byte": 3.87421875,
+        "first_byte": "0xce",
+        "bits_set_per_byte": 3.95234375,
         "quic_initial_readable": true,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -242,7 +242,7 @@
         "transport": "TCP",
         "first_payload_bytes": 1448,
         "first_byte": "0x16",
-        "bits_set_per_byte": 3.5904696132596685,
+        "bits_set_per_byte": 3.5773480662983426,
         "quic_initial_readable": false,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -268,7 +268,7 @@
         "transport": "TCP",
         "first_payload_bytes": 1448,
         "first_byte": "0x16",
-        "bits_set_per_byte": 3.6035911602209945,
+        "bits_set_per_byte": 3.584254143646409,
         "quic_initial_readable": false,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -294,7 +294,7 @@
         "transport": "TCP",
         "first_payload_bytes": 1448,
         "first_byte": "0x16",
-        "bits_set_per_byte": 3.540745856353591,
+        "bits_set_per_byte": 3.5200276243093924,
         "quic_initial_readable": false,
         "client_hello_readable": true,
         "client_hello_packets": 2,
@@ -322,122 +322,162 @@
     "binaries_sha256": {
       "cuven-rome-labclient": "95a8893c9d4e085e833ab23b82eeb4048ba86aef26eeef9980a35a5e69f4f122",
       "cuven-rome-relay": "b0e70bea3cdd62c4f86487b30f6597ca6c9ff22e94739a4c5d246d3cea3efdf2",
-      "fieldlab-site": "f4d1a2b669036d2a5be3d944a3eb2ed052ef09aa58314aeb761e68284dc8a73b",
+      "fieldlab-site": "e77a7b1d068d8ee294b7f03c6c110677ff72580fa6f7bac74bfc2f1e097e6b88",
       "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
-      "probes.test": "457a7d96a66fab791a1cbd4569826ae00bb200721aa760230fdf7f09b08272b1",
-      "romelab.test (origin and driver roles)": "457a7d96a66fab791a1cbd4569826ae00bb200721aa760230fdf7f09b08272b1"
+      "probes.test": "2108ea4c99f5ae24ddf9e2ee91adc7c96a735dcfe8eead74cc2e9b73abf5fbcf",
+      "romelab.test (origin and driver roles)": "2108ea4c99f5ae24ddf9e2ee91adc7c96a735dcfe8eead74cc2e9b73abf5fbcf"
     },
-    "commit": "75fc329cf161f6f85f11d2fed17277c16df11090",
+    "commit": "382a1077720633da8573452ad6a1f0245e746307+dirty",
     "machine": "vm",
-    "time": "2026-12-06T08:57:16Z"
+    "time": "2026-12-06T11:43:34Z"
   },
   "path": "20 ms",
   "rome lab client 0-RTT flight replay": [
     {
-      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":26,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796547460404,\"used_0rtt\":true}",
+      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":24,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796557438793,\"used_0rtt\":true}",
       "flight datagrams (kind of first packet/bytes)": [
         "initial/1280",
         "initial/1280",
-        "0rtt/308"
+        "0rtt/48",
+        "0rtt/306"
       ],
       "replays": {
         "another address (10.201.0.3)": {
-          "answer bytes": 0,
-          "answers": 0,
-          "from": "10.201.0.3:42714",
-          "kinds": "",
+          "answer bytes": 7212,
+          "answers": 11,
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.3:56162",
+          "kinds": "initial/37 initial/1280 handshake/281 short/36 short/88 initial/1280 initial/1280 handshake/185 handshake/185 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 3
+          "sent": 4
         },
         "another port of the same address": {
-          "answer bytes": 7237,
+          "answer bytes": 7251,
           "answers": 11,
-          "from": "10.201.0.1:34745",
-          "kinds": "initial/37 initial/1280 handshake/291 short/31 short/88 initial/1280 initial/1280 handshake/195 handshake/195 initial/1280 initial/1280",
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.1:38578",
+          "kinds": "initial/37 initial/1280 handshake/294 short/36 short/88 initial/1280 initial/1280 handshake/198 handshake/198 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 3
+          "sent": 4
         },
         "the same address and port": {
-          "answer bytes": 7240,
+          "answer bytes": 7230,
           "answers": 11,
-          "from": "10.201.0.1:44467",
-          "kinds": "initial/37 initial/1280 handshake/287 short/31 short/93 initial/1280 initial/1280 handshake/196 handshake/196 initial/1280 initial/1280",
+          "from": "10.201.0.1:58046",
+          "kinds": "initial/37 initial/1280 handshake/282 short/36 short/93 initial/1280 initial/1280 handshake/191 handshake/191 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 3
+          "sent": 4
         }
       },
-      "run": 0
+      "run": 0,
+      "server's first datagrams to the original flight": [
+        "initial/37",
+        "initial/1280",
+        "handshake/286",
+        "short/31",
+        "short/24",
+        "short/526",
+        "short/328",
+        "short/1366",
+        "short/27",
+        "short/29"
+      ]
     },
     {
-      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":25,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796547474616,\"used_0rtt\":true}",
+      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":24,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796557493044,\"used_0rtt\":true}",
       "flight datagrams (kind of first packet/bytes)": [
         "initial/1280",
         "initial/1280",
-        "0rtt/51",
-        "0rtt/294"
+        "0rtt/324"
       ],
       "replays": {
         "another address (10.201.0.3)": {
-          "answer bytes": 0,
-          "answers": 0,
-          "from": "10.201.0.3:45599",
-          "kinds": "",
+          "answer bytes": 7255,
+          "answers": 11,
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.3:48925",
+          "kinds": "initial/37 initial/1280 handshake/297 short/31 short/88 initial/1280 initial/1280 handshake/201 handshake/201 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 4
+          "sent": 3
         },
         "another port of the same address": {
-          "answer bytes": 7237,
+          "answer bytes": 7211,
           "answers": 11,
-          "from": "10.201.0.1:55164",
-          "kinds": "initial/37 initial/1280 handshake/290 short/31 short/93 initial/1280 initial/1280 handshake/193 handshake/193 initial/1280 initial/1280",
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.1:39542",
+          "kinds": "initial/37 initial/1280 handshake/283 short/31 short/88 initial/1280 initial/1280 handshake/186 handshake/186 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 4
+          "sent": 3
         },
         "the same address and port": {
-          "answer bytes": 7240,
+          "answer bytes": 7246,
           "answers": 11,
-          "from": "10.201.0.1:40745",
-          "kinds": "initial/37 initial/1280 handshake/291 short/36 short/88 initial/1280 initial/1280 handshake/194 handshake/194 initial/1280 initial/1280",
+          "from": "10.201.0.1:43009",
+          "kinds": "initial/37 initial/1280 handshake/294 short/31 short/88 initial/1280 initial/1280 handshake/198 handshake/198 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 4
+          "sent": 3
         }
       },
-      "run": 1
+      "run": 1,
+      "server's first datagrams to the original flight": [
+        "initial/37",
+        "initial/1280",
+        "handshake/300",
+        "short/359",
+        "short/328",
+        "short/1366",
+        "short/27",
+        "short/29"
+      ]
     },
     {
-      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":26,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796547488866,\"used_0rtt\":true}",
+      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":25,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796557547303,\"used_0rtt\":true}",
       "flight datagrams (kind of first packet/bytes)": [
         "initial/1280",
         "initial/1280",
-        "0rtt/304"
+        "0rtt/53",
+        "0rtt/300"
       ],
       "replays": {
         "another address (10.201.0.3)": {
-          "answer bytes": 0,
-          "answers": 0,
-          "from": "10.201.0.3:41041",
-          "kinds": "",
+          "answer bytes": 7248,
+          "answers": 11,
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.3:47163",
+          "kinds": "initial/37 initial/1280 handshake/288 short/36 short/93 initial/1280 initial/1280 handshake/197 handshake/197 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 3
+          "sent": 4
         },
         "another port of the same address": {
-          "answer bytes": 7210,
-          "answers": 11,
-          "from": "10.201.0.1:49725",
-          "kinds": "initial/37 initial/1280 handshake/277 short/31 short/93 initial/1280 initial/1280 handshake/186 handshake/186 initial/1280 initial/1280",
+          "answer bytes": 7250,
+          "answers": 12,
+          "control: version negotiation probe from this address": "version-negotiation/31",
+          "from": "10.201.0.1:44296",
+          "kinds": "initial/37 initial/1280 handshake/284 short/31 short/24 short/88 initial/1280 initial/1280 handshake/193 handshake/193 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 3
+          "sent": 4
         },
         "the same address and port": {
-          "answer bytes": 7225,
+          "answer bytes": 7233,
           "answers": 11,
-          "from": "10.201.0.1:60843",
-          "kinds": "initial/37 initial/1280 handshake/282 short/31 short/93 initial/1280 initial/1280 handshake/191 handshake/191 initial/1280 initial/1280",
+          "from": "10.201.0.1:39131",
+          "kinds": "initial/37 initial/1280 handshake/288 short/31 short/93 initial/1280 initial/1280 handshake/192 handshake/192 initial/1280 initial/1280",
           "new connections at the sink": 0,
-          "sent": 3
+          "sent": 4
         }
       },
-      "run": 2
+      "run": 2,
+      "server's first datagrams to the original flight": [
+        "initial/37",
+        "initial/1280",
+        "handshake/300",
+        "short/37",
+        "short/536",
+        "short/328",
+        "short/1366",
+        "short/27",
+        "short/29"
+      ]
     }
   ],
   "runs": 3
