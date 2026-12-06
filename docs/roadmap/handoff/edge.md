@@ -149,15 +149,20 @@ net/http's 4 KiB slack). A restart resets them.
    - An A day with no authorized request is a dropped pair; extend the run by a pair, so n pairs are complete.
 6. Per pair i compute `d_i = s_B,i − s_A,i`. Over the n pairs, take the mean d̄ and the standard deviation sd.
    Compute the one-sided 95 % lower bound `L = d̄ − t(0.95, n−1) · sd / √n`, where t(0.95, n−1) is Student's t
-   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15). Report the exact sign test on the d_i
-   beside it as a check that does not assume normal differences.
-7. For Mirage features (Mirage strict, the Mirage origin, Origin Twin), also per day the valid share
+   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15). Beside it, report the exact one-sided
+   sign test on d_i + δ (H0: the median of d is at most −δ): the count k of pairs with d_i + δ > 0 out of the
+   n' pairs where it is not 0, and the exact binomial p = P(K ≥ k) for K ~ Binomial(n', 1/2). It is a check that
+   does not assume normal differences.
+7. For Mirage strict and the Mirage origin, also per day the valid share
    `v = mirage_valid / (mirage_valid + mirage_misses)`, paired the same way into `L_v`. A B that sends devices to
    the decoy shows up here, while s, which counts only the devices that reached the relay, would not show it.
    Outsiders can raise `mirage_misses` on either arm; the random pairing spreads that over both.
+   Origin Twin has no L_v. Its B arm counts every tokenless hello on the twin address in `mirage_misses` (site
+   visitors, ACME, probers), which A, with no twin, never sees, so v is not comparable between the arms. Twin is
+   decided on s, the `mirage_valid > 0` floor, and `twin_refused`.
 8. Decide. B may be promoted only if:
    - `L ≥ −δ`;
-   - for Mirage features: `mirage_valid > 0` on every B day, and `L_v ≥ −δ_v`;
+   - for Mirage features: `mirage_valid > 0` on every B day, and `L_v ≥ −δ_v` (not for Origin Twin, step 7);
    - for Origin Twin or the Mirage origin: `twin_refused` is 0 on every B day (the splice bounds were never
      reached).
    Otherwise B stays off.
@@ -217,7 +222,8 @@ all, 5 min idle, never evicting).
     server answers. Residual: up to 5 minutes can pass between a renewal and the check that notices it.
 - The origin is dialled when a connection is accepted, during the ClientHello peek, for every connection. A device's
   connection discards that dial, closing it without a byte. With `-twin-proxy-protocol` the PROXY header is written
-  only when the connection is spliced, so a device's address never reaches the origin. The origin's
+  only when the connection is spliced, so a device's address never reaches the origin, except for a device
+  spliced under the residual below (a late hello, or a token that fails to verify). The origin's
   own timeouts therefore run from the moment the visitor connected. If the origin sends, closes, resets or refuses
   first, for example a silent client hitting its handshake timeout, the peek ends and the client sees what the
   origin did. The peek never ends sooner than 1 s after the accept, so an origin that closes everything at once

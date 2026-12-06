@@ -76,6 +76,7 @@ type TwinOptions struct {
 	mu       sync.Mutex
 	resolved string // Origin's address, resolved once by Check
 	chain    [][]byte
+	mismatch string // compare's last warning: it is repeated only when it changes
 }
 
 var (
@@ -102,10 +103,12 @@ var (
 // splice dials that address). cuven-wg-relay calls it before it reports ready; the relay calls it again at start.
 func (t *TwinOptions) Check() error {
 	err := t.check()
-	t.down.Store(err != nil)
+	wasDown := t.down.Swap(err != nil)
+	reported := false
 	if t.primary {
 		same := err == nil && t.sameChain()
 		if was := t.same.Swap(same); was != same || !same {
+			reported = true
 			if same {
 				t.report("Mirage origin: the origin serves the relay's own certificate; connections without a " +
 					"token are spliced to it")
@@ -117,6 +120,9 @@ func (t *TwinOptions) Check() error {
 				t.report("Mirage origin: %v; connections without a token get the decoy-only server", err)
 			}
 		}
+	}
+	if wasDown && err == nil && t.active() && !reported {
+		t.report("the origin is reachable again: connections without a token are spliced to it again")
 	}
 	return err
 }
@@ -258,12 +264,21 @@ func (t *TwinOptions) compare() {
 		}
 		return n
 	}
+	var warning string
 	if leaf.PublicKeyAlgorithm != theirs.PublicKeyAlgorithm || len(relay.Certificate) != len(origin) ||
 		length(relay.Certificate) != length(origin) {
-		t.report("Origin Twin: the relay's certificate (%v, %d certificates, %d bytes) differs from the origin's "+
-			"(%v, %d, %d): a prober can tell them apart; give the relay the origin's key type and CA",
+		warning = fmt.Sprintf("Origin Twin: the relay's certificate (%v, %d certificates, %d bytes) differs from the "+
+			"origin's (%v, %d, %d): a prober can tell them apart; give the relay the origin's key type and CA",
 			leaf.PublicKeyAlgorithm, len(relay.Certificate), length(relay.Certificate),
 			theirs.PublicKeyAlgorithm, len(origin), length(origin))
+	}
+	// Checked every twinCompareEvery: the warning is repeated only when it changes.
+	t.mu.Lock()
+	changed := warning != t.mismatch
+	t.mismatch = warning
+	t.mu.Unlock()
+	if changed && warning != "" {
+		t.report("%s", warning)
 	}
 }
 
