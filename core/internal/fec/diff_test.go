@@ -343,3 +343,25 @@ func TestSetSchedule(t *testing.T) {
 		t.Fatalf("due %d, %+v", due, h)
 	}
 }
+
+// ForceBurst owes n repairs (clamped to the schedule's Repairs); turning repairs off drops the pending count, and
+// SetSchedule(0, x) with x ≠ 0 is refused.
+func TestForceBurstAndOff(t *testing.T) {
+	enc, _ := NewEncoder(Config{Window: 32, Step: 16, Repairs: 2})
+	enc.Add(0, []byte{1})
+	if enc.ForceBurst(1) != 1 || enc.Pending() != 0 {
+		t.Fatalf("ForceBurst(1): due %d", enc.Due())
+	}
+	enc.Add(1, []byte{1})
+	if enc.ForceBurst(9) != 3 {
+		t.Fatalf("ForceBurst(9) not clamped to 2: due %d", enc.Due())
+	}
+	enc.Add(2, []byte{1})
+	if enc.Pending() != 1 || !enc.SetSchedule(0, 0) || enc.Pending() != 0 || enc.SetSchedule(0, 2) {
+		t.Fatal("off")
+	}
+	enc.SetSchedule(16, 2)
+	if enc.Pending() != 0 || enc.ForceBurst(2) != 3 {
+		t.Fatalf("on again: pending %d, due %d", enc.Pending(), enc.Due())
+	}
+}

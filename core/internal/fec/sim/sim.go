@@ -13,14 +13,20 @@
 //   - The path drops each datagram (sources, repairs, retransmissions, NACKs, inner ACKs) by the loss model, in
 //     both directions, after a one-way delay of RTT/2. There is no other queue: the tunnel paces at the bottleneck.
 //   - The tunnel egress decodes, delivers sources at once and recovered ones when their repair arrives, and NACKs a
-//     seq still missing NackDelay after a later one arrived; the ingress resends it once per NACK while it is younger
-//     than Deadline. A seq still missing Deadline after its gap was seen is residual loss.
+//     seq still missing NackDelay after a later one arrived, once; the ingress resends it while it is younger than
+//     Deadline. A seq still missing Deadline after its gap was seen is residual loss.
+//
+// Optimistic, so the bridge cells must confirm: the time bound and the deadline use the true RTT (a tunnel has only
+// its measured min RTT); loss reports cost no bytes; the path never reorders; a loss at the very end of a run is
+// not counted.
 package sim
 
 import (
 	"container/heap"
+	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/fec"
@@ -467,7 +473,15 @@ func (s *sim) innerOf(seq uint32) (int, bool) {
 
 // scanGaps NACKs gaps older than NackDelay and writes off those older than Deadline.
 func (s *sim) scanGaps() {
-	for seq, since := range s.gapSince {
+	// In seq order: the order decides which random draw each NACK gets, so a map's order would make runs
+	// irreproducible.
+	seqs := make([]uint32, 0, len(s.gapSince))
+	for seq := range s.gapSince {
+		seqs = append(seqs, seq)
+	}
+	slices.Sort(seqs)
+	for _, seq := range seqs {
+		since := s.gapSince[seq]
 		age := s.now - since
 		if age > s.p.Deadline {
 			continue // residual unless it still arrives; counted at the end
@@ -475,8 +489,8 @@ func (s *sim) scanGaps() {
 		if age < s.p.NackDelay {
 			continue
 		}
-		if last, ok := s.nacked[seq]; ok && s.now-last < s.p.RTT+s.p.NackDelay {
-			continue
+		if _, ok := s.nacked[seq]; ok {
+			continue // one NACK per gap: a second retransmission would arrive after the inner sender resent it
 		}
 		s.nacked[seq] = s.now
 		if !s.rev.Drop(s.r) {
@@ -697,11 +711,22 @@ func (s *sim) adapt(loss float64) {
 			break
 		}
 	}
-	if want > s.level && loss < 1.25*s.p.Levels[s.level].MaxLoss {
-		return
-	}
-	if want < s.level && loss > 0.7*s.p.Levels[want].MaxLoss {
-		return
+	switch {
+	case want > s.level:
+		if loss < 1.25*s.p.Levels[s.level].MaxLoss {
+			return
+		}
+	case want < s.level:
+		// Down to the lowest level the hysteresis allows (a level j is allowed under 70 % of its ceiling), not
+		// all-or-nothing: a loss between two lower levels' bands must still leave a costly level.
+		next := s.level
+		for j := want; j < s.level; j++ {
+			if loss < 0.7*s.p.Levels[j].MaxLoss {
+				next = j
+				break
+			}
+		}
+		want = next
 	}
 	if want != s.level {
 		s.setLevel(want)
@@ -714,7 +739,9 @@ func (s *sim) setLevel(i int) {
 	} else {
 		s.res.LevelTime[s.level] += s.now - s.levelSince
 	}
-	s.level, s.levelSince = i, s.now
 	l := s.p.Levels[i]
-	s.enc.SetSchedule(l.Step, l.Repairs)
+	if !s.enc.SetSchedule(l.Step, l.Repairs) {
+		panic(fmt.Sprintf("sim: level %d (%+v) is not a schedule the window carries", i, l))
+	}
+	s.level, s.levelSince = i, s.now
 }
