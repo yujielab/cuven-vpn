@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +48,8 @@ type romeUser struct {
 
 type romeUsers struct {
 	byID map[rome.KeyID]*romeUser
+	// digest is the SHA-256 of the file's contents in lowercase hex.
+	digest string
 }
 
 func (u *romeUsers) lookup(id rome.KeyID) *romeUser {
@@ -55,21 +59,44 @@ func (u *romeUsers) lookup(id rome.KeyID) *romeUser {
 	return u.byID[id]
 }
 
-// loadRomeUsers reads and parses a users file.
-func loadRomeUsers(path string) (*romeUsers, error) {
+// ErrRomeUsersUnreadable wraps the errors of reading the users file, as opposed to parsing it.
+var ErrRomeUsersUnreadable = errors.New("cannot read the Rome users file")
+
+// loadRomeUsers reads and parses a users file. It returns the SHA-256 of the file's contents in lowercase hex, or "-"
+// when the file could not be read, also on error. Whoever can write the file can add users, so a file that group or
+// others may write is refused.
+func loadRomeUsers(path string) (*romeUsers, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, "-", fmt.Errorf("%w: %w", ErrRomeUsersUnreadable, err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "-", fmt.Errorf("%w: %w", ErrRomeUsersUnreadable, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "-", fmt.Errorf("%w: not a regular file", ErrRomeUsersUnreadable)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return nil, "-", fmt.Errorf("%w: mode %04o lets group or others write it; restrict it, for example with chmod 640",
+			ErrRomeUsersUnreadable, info.Mode().Perm())
+	}
 	data, err := io.ReadAll(io.LimitReader(f, romeUsersMaxBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, "-", fmt.Errorf("%w: %w", ErrRomeUsersUnreadable, err)
 	}
 	if len(data) > romeUsersMaxBytes {
-		return nil, fmt.Errorf("Rome users file is larger than %d bytes", romeUsersMaxBytes)
+		return nil, "-", fmt.Errorf("%w: larger than %d bytes", ErrRomeUsersUnreadable, romeUsersMaxBytes)
 	}
-	return parseRomeUsers(data)
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	users, err := parseRomeUsers(data)
+	if err != nil {
+		return nil, digest, err
+	}
+	users.digest = digest
+	return users, digest, nil
 }
 
 func parseRomeUsers(data []byte) (*romeUsers, error) {

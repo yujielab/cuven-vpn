@@ -110,13 +110,27 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	return s, nil
 }
 
-// ReloadUsers reads the users file again and returns the number of users. On error the previous users stay. Sessions
-// of users that were removed or disabled end at once, and their tickets stop working.
-func (s *RomeServer) ReloadUsers() (int, error) {
-	users, err := loadRomeUsers(s.opts.UsersFile)
+// RomeUsers is a users file that LoadUsers read and ApplyUsers puts in use.
+type RomeUsers struct{ users *romeUsers }
+
+// Len returns the number of users.
+func (u *RomeUsers) Len() int { return len(u.users.byID) }
+
+// LoadUsers reads and parses the users file without putting it in use. It returns the SHA-256 of the file's contents
+// in lowercase hex, or "-" when the file could not be read, also on error; errors of reading it wrap
+// ErrRomeUsersUnreadable.
+func (s *RomeServer) LoadUsers() (*RomeUsers, string, error) {
+	users, digest, err := loadRomeUsers(s.opts.UsersFile)
 	if err != nil {
-		return 0, err
+		return nil, digest, err
 	}
+	return &RomeUsers{users: users}, digest, nil
+}
+
+// ApplyUsers puts loaded users in use and returns their number. Sessions of users that were removed or disabled, or
+// whose public key changed, end at once, and their tickets stop working.
+func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
+	users := loaded.users
 	old := s.users.Load()
 	for id, u := range users.byID {
 		if prev := old.lookup(id); prev != nil && prev.rate == u.rate {
@@ -138,8 +152,21 @@ func (s *RomeServer) ReloadUsers() (int, error) {
 		sess.goAway(rome.GoAwayDisabled)
 		sess.close()
 	}
-	return len(users.byID), nil
+	return len(users.byID)
 }
+
+// ReloadUsers reads the users file again and puts it in use (LoadUsers, then ApplyUsers). On error the previous
+// users stay.
+func (s *RomeServer) ReloadUsers() (int, error) {
+	loaded, _, err := s.LoadUsers()
+	if err != nil {
+		return 0, err
+	}
+	return s.ApplyUsers(loaded), nil
+}
+
+// UsersDigest returns the SHA-256 of the users file in use, in lowercase hex.
+func (s *RomeServer) UsersDigest() string { return s.users.Load().digest }
 
 // Users returns the number of users in the users file.
 func (s *RomeServer) Users() int { return len(s.users.Load().byID) }

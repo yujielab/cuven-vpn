@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -54,49 +55,70 @@ func reloadStatusPath(stateDirectory string) string {
 func (r *keyReloader) started(set keySet) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.writeStatus(set, "")
+	romeDigest := ""
+	if r.rome != nil {
+		romeDigest = r.rome.UsersDigest()
+	}
+	r.writeStatus(set, romeDigest, "")
 }
 
-// reload reads the key files, the environment key and the credential again
-// and swaps them in. On error it keeps the previous keys.
+// reload reads the key files, the environment key, the credential and the
+// Rome users file again and swaps them in. On error it keeps the previous
+// keys and users.
 func (r *keyReloader) reload() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	set, err := loadRelayKeys(r.sources)
 	defer set.clear()
+	var users *cuventransport.RomeUsers
+	romeDigest := ""
+	if r.rome != nil {
+		var romeErr error
+		users, romeDigest, romeErr = r.rome.LoadUsers()
+		if err == nil && romeErr != nil {
+			stage := stageParse
+			if errors.Is(romeErr, cuventransport.ErrRomeUsersUnreadable) {
+				stage = stageRead
+			}
+			err = stageError(stage, fmt.Errorf("-rome-users: %w", romeErr))
+		}
+	}
 	if r.afterRead != nil {
 		r.afterRead()
 	}
 	if err != nil {
-		r.writeStatus(set, stageOf(err))
-		r.logf("reload failed: %s; keeping %d relay key(s) and %d enrollment code(s)", stageOf(err), r.ring.Len(), r.codes())
+		r.writeStatus(set, romeDigest, stageOf(err))
+		r.logf("reload failed: %s; keeping %s", stageOf(err), r.describe(r.ring.Len(), r.codes()))
 		return err
 	}
 	// loadRelayKeys checked every limit, so neither Replace fails.
 	if _, _, err := r.ring.Replace(set.relay); err != nil {
-		r.writeStatus(set, stageLimit)
-		r.logf("reload failed: %s; keeping %d relay key(s) and %d enrollment code(s)", stageLimit, r.ring.Len(), r.codes())
+		r.writeStatus(set, romeDigest, stageLimit)
+		r.logf("reload failed: %s; keeping %s", stageLimit, r.describe(r.ring.Len(), r.codes()))
 		return err
 	}
 	if r.router != nil {
 		if err := r.router.Replace(set.enroll); err != nil {
-			r.writeStatus(set, stageLimit)
+			r.writeStatus(set, romeDigest, stageLimit)
 			r.logf("reload failed: %s; keeping %d enrollment code(s)", stageLimit, r.codes())
 			return err
 		}
 	}
-	r.generation++
-	r.writeStatus(set, "")
-	r.logf("reloaded %d relay key(s) and %d enrollment code(s)", len(set.relay), len(set.enroll))
-	if r.rome != nil {
-		users, err := r.rome.ReloadUsers()
-		if err != nil {
-			r.logf("Rome users reload failed; keeping the previous users")
-			return err
-		}
-		r.logf("reloaded %d Rome user(s)", users)
+	if users != nil {
+		r.rome.ApplyUsers(users)
 	}
+	r.generation++
+	r.writeStatus(set, romeDigest, "")
+	r.logf("reloaded %s", r.describe(len(set.relay), len(set.enroll)))
 	return nil
+}
+
+// describe counts the keys and codes, and the Rome users in use, for the log.
+func (r *keyReloader) describe(keys, codes int) string {
+	if r.rome == nil {
+		return fmt.Sprintf("%d relay key(s) and %d enrollment code(s)", keys, codes)
+	}
+	return fmt.Sprintf("%d relay key(s), %d enrollment code(s) and %d Rome user(s)", keys, codes, r.rome.Users())
 }
 
 func (r *keyReloader) codes() int {
@@ -120,16 +142,22 @@ func (r *keyReloader) serveHangups(ctx context.Context, signals <-chan os.Signal
 }
 
 // writeStatus rewrites the status file atomically with the outcome of a
-// load: the digests of the files and the counts, or the failed stage.
-func (r *keyReloader) writeStatus(set keySet, failedStage string) {
+// load: the digests of the files and the counts, or the failed stage. With
+// Rome the line also holds the digest of the Rome users file (romeDigest)
+// and, on success, the number of Rome users.
+func (r *keyReloader) writeStatus(set keySet, romeDigest, failedStage string) {
 	if r.statusPath == "" {
 		return
 	}
-	line := fmt.Sprintf("v=1 gen=%d result=ok relay-keys=%s enroll-keys=%s keys=%d codes=%d\n",
-		r.generation, set.relayDigest, set.enrollDigest, len(set.relay), len(set.enroll))
+	files := fmt.Sprintf("relay-keys=%s enroll-keys=%s", set.relayDigest, set.enrollDigest)
+	counts := fmt.Sprintf("keys=%d codes=%d", len(set.relay), len(set.enroll))
+	if r.rome != nil {
+		files += " rome-users=" + romeDigest
+		counts += fmt.Sprintf(" users=%d", r.rome.Users())
+	}
+	line := fmt.Sprintf("v=1 gen=%d result=ok %s %s\n", r.generation, files, counts)
 	if failedStage != "" {
-		line = fmt.Sprintf("v=1 gen=%d result=failed relay-keys=%s enroll-keys=%s stage=%s\n",
-			r.generation, set.relayDigest, set.enrollDigest, failedStage)
+		line = fmt.Sprintf("v=1 gen=%d result=failed %s stage=%s\n", r.generation, files, failedStage)
 	}
 	if err := writeFileAtomic(r.statusPath, []byte(line)); err != nil {
 		r.logf("cannot write the reload status: %v", err)
