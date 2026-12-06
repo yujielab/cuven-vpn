@@ -292,3 +292,38 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestClientNoZeroWindowUpdate: a server that fills the stream's receive window exactly, while the client has not
+// read yet, gets no WINDOW_UPDATE of 0 (which it must answer with a stream PROTOCOL_ERROR, RFC 9113 §6.9): the
+// client credits each unpadded DATA frame's zero padding, and with the window used up that once sent increment 0.
+// This was TestClientStreamingEcho's flake under load.
+func TestClientNoZeroWindowUpdate(t *testing.T) {
+	const window = 65535
+	addr := startServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.Write(bytes.Repeat([]byte{'x'}, window)) // exactly the client's stream window
+		http.NewResponseController(w).Flush()
+		buf := make([]byte, 16)
+		n, _ := r.Body.Read(buf)
+		w.Write(buf[:n])
+	}), nil)
+	cfg := DefaultClientConfig(window)
+	cfg.StreamWindow, cfg.ConnWindow = window, 8<<20 // no raise of the stream window
+	cc := dialClient(t, addr, cfg)
+	s, err := cc.NewStream(t.Context(), Request{Method: "POST", Scheme: "https", Authority: "relay.test", Path: "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := s.Response(t.Context()); err != nil || resp.Status != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	time.Sleep(200 * time.Millisecond) // every DATA frame arrives (the window is used up) before the client reads
+	if _, err := s.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseWrite()
+	got, err := io.ReadAll(s)
+	if err != nil || len(got) != window+4 || string(got[window:]) != "ping" {
+		t.Fatalf("read %d bytes, %v", len(got), err)
+	}
+}

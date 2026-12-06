@@ -71,9 +71,11 @@ var errEarlyAuthorization = errors.New("Cuven CONNECT-UDP early authorization is
 // HTTPS3EarlyAuthorization returns the bearer value for a CONNECT-UDP request sent as 0-RTT data (DESIGN19
 // REL-1b 快速恢复连接), where no TLS exporter exists yet: the nonce and an HMAC under a key derived from the relay
 // key over the nonce and the request's Cuven-Client value. It authenticates the request but does not bind it to the
-// TLS session, and protects nothing against replay by itself: the relay accepts each nonce once (its freshness cache)
-// and creates nothing before the handshake completes, after which the codec (NewHTTPS3CodecSession, from the 1-RTT
-// exporter) binds the session. The nonce must be fresh random bytes for every request.
+// TLS session, and protects nothing against replay by itself: the relay accepts 0-RTT only on a ticket used for early
+// data once and within 10 minutes, and each nonce once (its freshness cache), before it starts the session with the
+// early codec (NewHTTPS3EarlyCodec). Once the handshake completes, both sides move to the exporter-bound codec
+// (Codec.Upgrade), which binds the session to the TLS session. 0-RTT data has no forward secrecy (its keys come from
+// the resumption secret). The nonce must be fresh random bytes for every request.
 func HTTPS3EarlyAuthorization(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) (string, error) {
 	tag, err := earlyTag(key, nonce, clientHeader)
 	if err != nil {
@@ -129,8 +131,33 @@ func NewHTTPS3EarlyCodec(key []byte, nonce [EarlyNonceSize]byte, streamID quic.S
 		return nil, err
 	}
 	defer clear(derived)
-	return NewCodecVersion(derived, Version3)
+	c, err := NewCodecVersion(derived, Version3)
+	if err != nil {
+		return nil, err
+	}
+	c.upgrade = &codecUpgrade{}
+	return c, nil
 }
+
+// Upgrade moves an early codec (NewHTTPS3EarlyCodec) to session, the exporter-bound codec of the same request
+// (NewHTTPS3CodecSession), once the TLS handshake has completed: from then on it seals with session, and opens with
+// session first. An envelope under the early key is still opened in a direction until the peer's first envelope
+// under session arrives (the peer may not have upgraded yet; the probe sent as 0-RTT data may be read late), and
+// refused after it, so the session's envelopes are bound to the TLS session for the rest of its life. It applies
+// to every copy of c (WithSizePolicy), each sealing with its own size policy. It is called once; a later call is
+// ignored. An envelope under the early key is refused in any case once earlyKeyGrace has passed since the upgrade.
+func (c *Codec) Upgrade(session *Codec) error {
+	if c.upgrade == nil || session == nil || session.upgrade != nil {
+		return errors.New("cuventransport: Upgrade needs an early codec and a session codec")
+	}
+	n := *session
+	n.now = c.now
+	c.upgrade.set(&n) // each copy seals with its own size policy (Codec.upgraded)
+	return nil
+}
+
+// Upgraded reports whether an early codec has been upgraded (always false for any other codec).
+func (c *Codec) Upgraded() bool { return c.upgraded() != nil }
 
 func earlyTag(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) ([]byte, error) {
 	if err := validateKey(key); err != nil {

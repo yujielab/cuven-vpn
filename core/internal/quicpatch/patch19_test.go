@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -292,18 +294,34 @@ func TestSetCongestionControlSelfPacingNoSpin(t *testing.T) {
 	}
 }
 
-// appLimitedController is a small fixed window that records the app-limited signal (congestion.AppLimitedAware).
+// appLimitedController is a fixed window and pacing rate that records the app-limited signal
+// (congestion.AppLimitedAware).
 type appLimitedController struct {
 	countingController
 	window     int
+	rate       float64 // bytes per second; 0: countingController's
 	calls      atomic.Int64
 	violations atomic.Int64 // calls while the window blocked sending
-	bulkFrom   atomic.Int64 // sent count at the start of the bulk phase; 0: not started
+	armed      atomic.Bool  // the bulk phase was asked for
+	bulkFrom   atomic.Int64 // sent count at the bulk phase's first full-size packet; 0: not yet
 	bulkEarly  atomic.Int64 // calls in the bulk phase's first packets, when data was certainly queued
 }
 
 func (c *appLimitedController) Window() int               { return c.window }
 func (c *appLimitedController) CanSend(inFlight int) bool { return inFlight < c.window }
+func (c *appLimitedController) PacingRate() float64 {
+	if c.rate != 0 {
+		return c.rate
+	}
+	return c.countingController.PacingRate()
+}
+func (c *appLimitedController) OnPacketSent(p congestion.SentPacket) {
+	c.countingController.OnPacketSent(p)
+	// The bulk phase starts at its first full-size packet: from then on the upload's data is certainly queued.
+	if c.armed.Load() && p.Bytes >= 1200 {
+		c.bulkFrom.CompareAndSwap(0, c.sent.Load())
+	}
+}
 func (c *appLimitedController) OnAppLimited(bytesInFlight int) {
 	c.calls.Add(1)
 	if bytesInFlight >= c.window {
@@ -316,36 +334,82 @@ func (c *appLimitedController) OnAppLimited(bytesInFlight int) {
 
 var _ congestion.AppLimitedAware = (*appLimitedController)(nil)
 
-// TestSetCongestionControlAppLimited (patch 19, congestion.AppLimitedAware): a controller is told when the
-// connection had nothing to send while it could (an application sending little), never while its window blocks
-// sending, and not while a queued upload is being sent under a small window.
+// patch19Dialers are the two send loops: the plain one (delayConn hides the socket's GSO) and the GSO one (an
+// unwrapped UDP socket), which is the relay's downlink path; the GSO one runs only where the kernel offers it.
+func patch19Dialers(t *testing.T) map[string]func(*testing.T, net.Addr) *quic.Conn {
+	return map[string]func(*testing.T, net.Addr) *quic.Conn{
+		"plain": dialPatch19,
+		"gso": func(t *testing.T, server net.Addr) *quic.Conn {
+			if runtime.GOOS != "linux" || os.Getenv("QUIC_GO_DISABLE_GSO") != "" {
+				t.Skip("GSO only on Linux, and not with QUIC_GO_DISABLE_GSO")
+			}
+			udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := &quic.Transport{Conn: udp}
+			t.Cleanup(func() { tr.Close(); udp.Close() })
+			conn, err := tr.Dial(t.Context(), server, clientTLS(), &quic.Config{EnableDatagrams: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { conn.CloseWithError(0, "") })
+			if !conn.ConnectionState().GSO {
+				t.Skip("this kernel offers no GSO on the socket")
+			}
+			time.Sleep(100 * time.Millisecond) // the handshake is confirmed
+			return conn
+		},
+	}
+}
+
+// TestSetCongestionControlAppLimited (patch 19, congestion.AppLimitedAware), on both send loops: a controller is
+// told when the connection had nothing to send while it could (an application sending little), never while its
+// window blocks sending, and not while a queued upload is being sent under a small window, nor while the pacer
+// limits it.
 func TestSetCongestionControlAppLimited(t *testing.T) {
-	server := echoServer(t, &quic.Config{EnableDatagrams: true})
-	conn := dialPatch19(t, server)
-	c := &appLimitedController{window: 8 * 1200}
-	if err := conn.SetCongestionControl(c); err != nil {
-		t.Fatal(err)
-	}
-	// Little to send: a few datagrams, each answered.
-	for range 10 {
-		echoDatagram(t, conn)
-		time.Sleep(10 * time.Millisecond)
-	}
-	if c.calls.Load() == 0 {
-		t.Fatal("no app-limited signal while the application sent little")
-	}
-	// A queued 256 KiB upload under an 8-packet window (below the stream's flow-control window, so only the
-	// congestion window limits it).
-	c.bulkFrom.Store(c.sent.Load() + 1)
-	exchange(t, conn, 256<<10, 0, 0)
-	if n := c.bulkEarly.Load(); n != 0 {
-		t.Fatalf("%d app-limited signals while the upload was queued and the window limited it", n)
-	}
-	if n := c.violations.Load(); n != 0 {
-		t.Fatalf("%d app-limited signals while the window blocked sending", n)
-	}
-	if s := conn.ConnectionStats(); s.CCFallbacks != 0 {
-		t.Fatalf("%d fallbacks", s.CCFallbacks)
+	for name, dial := range patch19Dialers(t) {
+		for _, limit := range []struct {
+			name   string
+			window int
+			rate   float64
+		}{
+			{"window", 8 * 1200, 0},               // an 8-packet window
+			{"pacing", 4 << 20, float64(1 << 20)}, // a 4 MiB window, paced at 1 MiB/s
+		} {
+			t.Run(name+"/"+limit.name, func(t *testing.T) {
+				server := echoServer(t, &quic.Config{EnableDatagrams: true})
+				conn := dial(t, server)
+				c := &appLimitedController{window: limit.window, rate: limit.rate}
+				if err := conn.SetCongestionControl(c); err != nil {
+					t.Fatal(err)
+				}
+				// Little to send: a few datagrams, each answered.
+				for range 10 {
+					echoDatagram(t, conn)
+					time.Sleep(10 * time.Millisecond)
+				}
+				if c.calls.Load() == 0 {
+					t.Fatal("no app-limited signal while the application sent little")
+				}
+				// A queued 256 KiB upload (below the stream's flow-control window, so only the controller limits it).
+				// The check starts at the upload's first full-size packet, when all of it is queued.
+				c.armed.Store(true)
+				exchange(t, conn, 256<<10, 0, 0)
+				if c.bulkFrom.Load() == 0 {
+					t.Fatal("the upload sent no full-size packet")
+				}
+				if n := c.bulkEarly.Load(); n != 0 {
+					t.Fatalf("%d app-limited signals while the queued upload was limited by the %s", n, limit.name)
+				}
+				if n := c.violations.Load(); n != 0 {
+					t.Fatalf("%d app-limited signals while the window blocked sending", n)
+				}
+				if s := conn.ConnectionStats(); s.CCFallbacks != 0 {
+					t.Fatalf("%d fallbacks", s.CCFallbacks)
+				}
+			})
+		}
 	}
 }
 
@@ -353,20 +417,24 @@ type appLimitedPanics struct{ countingController }
 
 func (*appLimitedPanics) OnAppLimited(int) { panic("app-limited") }
 
-// TestSetCongestionControlAppLimitedPanic: a panic in OnAppLimited is contained like any controller call: NewReno
-// takes over and CCFallbacks counts it.
+// TestSetCongestionControlAppLimitedPanic, on both send loops: a panic in OnAppLimited is contained like any
+// controller call: NewReno takes over and CCFallbacks counts it.
 func TestSetCongestionControlAppLimitedPanic(t *testing.T) {
-	server := echoServer(t, &quic.Config{EnableDatagrams: true})
-	conn := dialPatch19(t, server)
-	if err := conn.SetCongestionControl(&appLimitedPanics{}); err != nil {
-		t.Fatal(err)
-	}
-	for range 5 {
-		echoDatagram(t, conn)
-	}
-	exchange(t, conn, 64<<10, 0, 0)
-	if s := conn.ConnectionStats(); s.CCFallbacks != 1 {
-		t.Fatalf("%d fallbacks", s.CCFallbacks)
+	for name, dial := range patch19Dialers(t) {
+		t.Run(name, func(t *testing.T) {
+			server := echoServer(t, &quic.Config{EnableDatagrams: true})
+			conn := dial(t, server)
+			if err := conn.SetCongestionControl(&appLimitedPanics{}); err != nil {
+				t.Fatal(err)
+			}
+			for range 5 {
+				echoDatagram(t, conn)
+			}
+			exchange(t, conn, 64<<10, 0, 0)
+			if s := conn.ConnectionStats(); s.CCFallbacks != 1 {
+				t.Fatalf("%d fallbacks", s.CCFallbacks)
+			}
+		})
 	}
 }
 

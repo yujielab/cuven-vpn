@@ -436,7 +436,10 @@ func (s *Stream) creditLocked(n uint32) []windowUpdate {
 	updates := cc.creditConnLocked(n, nil)
 	if !s.recvEnded && s.err == nil {
 		s.consumed += n
-		if s.consumed >= cc.refreshMin() || int64(s.consumed) >= s.recvLeft {
+		// consumed > 0: with the window used up (recvLeft 0), crediting an unpadded frame's zero padding would
+		// otherwise send a WINDOW_UPDATE of 0, which the peer must treat as a stream PROTOCOL_ERROR (RFC 9113
+		// §6.9). The server's credit has always had this guard.
+		if s.consumed > 0 && (s.consumed >= cc.refreshMin() || int64(s.consumed) >= s.recvLeft) {
 			updates = append(updates, windowUpdate{s.id, s.consumed})
 			s.recvLeft += int64(s.consumed)
 			s.consumed = 0
