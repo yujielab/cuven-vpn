@@ -1,0 +1,107 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "75fc329cf161f6f85f11d2fed17277c16df11090",
+    "settings": {
+      "Runs": 10,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3009",
+    "binaries": {
+      "cuven-rome-labclient": "0d0395f09ed4ee886eac3acbf2d30ac1ef3152e0d5a40548fe5fe7e5b9313acc",
+      "cuven-rome-relay": "ff031e48c9a43dfea4f8b372cfe6d375a5bccab16b741c260cb0d6f734b881b9",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "7a36ddae36eaf9fc85d100e8dc3189a643ad6e4ecae2cd82eead76e7b6508584"
+    },
+    "cells": [
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "policer 10 Mbit/s",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 9.50161204029759,
+        "Lo": 9.467884562211319,
+        "Hi": 9.535339518383863,
+        "P50": 9.502536864726316,
+        "P95": 9.560249358638034,
+        "Min": 9.439256649592984,
+        "Max": 9.565889346108431,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      },
+      {
+        "Protocol": "hysteria2-brutal",
+        "Path": "policer 10 Mbit/s",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 9.727657952334852,
+        "Lo": 9.424061768036518,
+        "Hi": 10.031254136633185,
+        "P50": 9.63291558908498,
+        "P95": 10.388711460368864,
+        "Min": 9.132851247477909,
+        "Max": 10.545509952472674,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 400
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "policer 10 Mbit/s",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 9.527058354616305,
+        "Lo": 9.493427852114127,
+        "Hi": 9.560688857118482,
+        "P50": 9.534375383748962,
+        "P95": 9.571103137844565,
+        "Min": 9.432249442665702,
+        "Max": 9.5725231605897,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 250
+      },
+      {
+        "Protocol": "rome-newreno",
+        "Path": "policer 10 Mbit/s",
+        "N": 9,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 8.281704632848095,
+        "Lo": 8.262693354697594,
+        "Hi": 8.300715910998596,
+        "P50": 8.273516831323438,
+        "P95": 8.31391420299504,
+        "Min": 8.247458462109439,
+        "Max": 8.321363200723761,
+        "Errs": [
+          "void: 0.15 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 200
+      },
+      {
+        "Protocol": "rome-turbo",
+        "Path": "policer 10 Mbit/s",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 9.651450762118566,
+        "Lo": 9.58183742453738,
+        "Hi": 9.721064099699753,
+        "P50": 9.660894090528913,
+        "P95": 9.75935266083591,
+        "Min": 9.476608703826694,
+        "Max": 9.760275422030643,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      }
+    ]
+  }
+]

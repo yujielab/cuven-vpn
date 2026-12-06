@@ -1,0 +1,105 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "75fc329cf161f6f85f11d2fed17277c16df11090",
+    "settings": {
+      "Runs": 10,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3009",
+    "binaries": {
+      "cuven-rome-labclient": "0d0395f09ed4ee886eac3acbf2d30ac1ef3152e0d5a40548fe5fe7e5b9313acc",
+      "cuven-rome-relay": "ff031e48c9a43dfea4f8b372cfe6d375a5bccab16b741c260cb0d6f734b881b9",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "7a36ddae36eaf9fc85d100e8dc3189a643ad6e4ecae2cd82eead76e7b6508584"
+    },
+    "cells": [
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "bloat 1 s FIFO",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.669541927374425,
+        "Lo": 18.654170348495168,
+        "Hi": 18.684913506253682,
+        "P50": 18.667746129567366,
+        "P95": 18.702908063734046,
+        "Min": 18.64397906089907,
+        "Max": 18.70311317557787,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      },
+      {
+        "Protocol": "hysteria2-brutal",
+        "Path": "bloat 1 s FIFO",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 19.25587542557565,
+        "Lo": 19.2558144854715,
+        "Hi": 19.255936365679798,
+        "P50": 19.25586593682106,
+        "P95": 19.2560099230424,
+        "Min": 19.255759020590485,
+        "Max": 19.25601478681528,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 350
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "bloat 1 s FIFO",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.64597280688211,
+        "Lo": 18.633267776498364,
+        "Hi": 18.658677837265856,
+        "P50": 18.643588642834487,
+        "P95": 18.665487745855568,
+        "Min": 18.618460561503607,
+        "Max": 18.666643342201443,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 250
+      },
+      {
+        "Protocol": "rome-newreno",
+        "Path": "bloat 1 s FIFO",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 19.23325130618117,
+        "Lo": 19.233087978650747,
+        "Hi": 19.233414633711593,
+        "P50": 19.233253431002087,
+        "P95": 19.23356502038398,
+        "Min": 19.232887237996547,
+        "Max": 19.233625980651208,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 175
+      },
+      {
+        "Protocol": "rome-turbo",
+        "Path": "bloat 1 s FIFO",
+        "N": 10,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 19.234915086779388,
+        "Lo": 19.234675797805245,
+        "Hi": 19.23515437575353,
+        "P50": 19.23495296214998,
+        "P95": 19.23533453034654,
+        "Min": 19.234291062904937,
+        "Max": 19.235417294762758,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      }
+    ]
+  }
+]
