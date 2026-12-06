@@ -153,10 +153,10 @@ final class ModuleUpdaterTests: XCTestCase {
     // MARK: Updater
 
     @MainActor
-    func testLoadOpensTheRegistryOnceAndReadsModules() async {
+    func testLoadOpensTheRegistryOnceAndReadsModules() async throws {
         let world = World()
-        await world.updater.load()
-        await world.updater.load()
+        try await Self.within(30, "load") { await world.updater.load() }
+        try await Self.within(30, "load") { await world.updater.load() }
         XCTAssertEqual(world.core.calls(named: "initialize"), 1)
         XCTAssertTrue(world.updater.loaded)
         XCTAssertEqual(world.updater.replaceable.map(\.id), ["shaper", "throttle"])
@@ -170,11 +170,11 @@ final class ModuleUpdaterTests: XCTestCase {
     @MainActor
     func testCheckFetchesOnlyTheSignedIndexAndReportsUpdates() async throws {
         let world = World()
-        await world.updater.load()
+        try await Self.within(30, "load") { await world.updater.load() }
         world.transport.answer(world.source.indexURL, .success(Data(Self.indexJSON.utf8)))
         world.transport.answer(world.source.signatureURL, .success(Data("sig".utf8)))
         world.core.checkResult = .success(#"{"seq":2,"available":[{"id":"shaper","version":2,"newer":true,"size":5}]}"#)
-        await world.updater.checkForUpdates()
+        try await Self.within(30, "checkForUpdates") { await world.updater.checkForUpdates() }
         XCTAssertEqual(world.updater.check, .updates(1))
         XCTAssertEqual(world.updater.updates["shaper"]?.version, 2)
         XCTAssertNotNil(world.updater.lastChecked)
@@ -186,42 +186,42 @@ final class ModuleUpdaterTests: XCTestCase {
     }
 
     @MainActor
-    func testCheckSaysUpToDate() async {
+    func testCheckSaysUpToDate() async throws {
         let world = World()
         world.transport.answer(world.source.indexURL, .success(Data(Self.indexJSON.utf8)))
         world.transport.answer(world.source.signatureURL, .success(Data("sig".utf8)))
         world.core.checkResult = .success(#"{"seq":1,"available":[{"id":"shaper","version":1,"newer":false}]}"#)
-        await world.updater.checkForUpdates()
+        try await Self.within(30, "checkForUpdates") { await world.updater.checkForUpdates() }
         XCTAssertEqual(world.updater.check, .upToDate)
         XCTAssertTrue(world.updater.updates.isEmpty)
     }
 
     @MainActor
-    func testUnavailableSourceNamesTheHTTPStatus() async {
+    func testUnavailableSourceNamesTheHTTPStatus() async throws {
         let world = World()
         world.transport.answer(world.source.indexURL, .failure(ModuleFetchError.status(404)))
         world.transport.answer(world.source.signatureURL, .failure(ModuleFetchError.status(404)))
-        await world.updater.checkForUpdates()
+        try await Self.within(30, "checkForUpdates") { await world.updater.checkForUpdates() }
         XCTAssertEqual(world.updater.check, .unavailable("模块源暂不可用 · HTTP 404"))
         XCTAssertNotNil(world.updater.lastChecked)
         XCTAssertEqual(world.core.calls(named: "checkIndex"), 0)
 
         world.transport.answer(world.source.indexURL, .failure(ModuleFetchError.unreachable))
-        await world.updater.checkForUpdates()
+        try await Self.within(30, "checkForUpdates") { await world.updater.checkForUpdates() }
         XCTAssertEqual(world.updater.check, .unavailable("模块源暂不可用"))
     }
 
     @MainActor
-    func testARejectedIndexOffersNothing() async {
+    func testARejectedIndexOffersNothing() async throws {
         let world = World()
         world.transport.answer(world.source.indexURL, .success(Data(Self.indexJSON.utf8)))
         world.transport.answer(world.source.signatureURL, .success(Data("forged".utf8)))
         world.core.checkResult = .failure(ModuleCoreError("签名无效"))
-        await world.updater.checkForUpdates()
+        try await Self.within(30, "checkForUpdates") { await world.updater.checkForUpdates() }
         XCTAssertEqual(world.updater.check, .rejected("签名无效"))
         XCTAssertTrue(world.updater.updates.isEmpty)
         // Without a verified index there is nothing to download.
-        await world.updater.downloadAndEvaluate("shaper")
+        try await Self.within(30, "downloadAndEvaluate") { await world.updater.downloadAndEvaluate("shaper") }
         XCTAssertEqual(world.transport.requests.count, 2)
     }
 
@@ -253,13 +253,13 @@ final class ModuleUpdaterTests: XCTestCase {
         let packageURL = try XCTUnwrap(world.source.packageURL(file: "packages/shaper-2.json"))
         world.transport.answer(packageURL, .success(Data(repeating: 1, count: 5)))
         world.core.stageError = ModuleCoreError("SHA-256 与索引不符")
-        await world.updater.downloadAndEvaluate("shaper")
+        try await Self.within(30, "downloadAndEvaluate") { await world.updater.downloadAndEvaluate("shaper") }
         XCTAssertEqual(world.updater.failures["shaper"], "SHA-256 与索引不符")
         XCTAssertNil(world.updater.comparison(for: "shaper"))
         XCTAssertEqual(world.core.calls(named: "evaluate"), 0)
 
         world.transport.answer(packageURL, .failure(ModuleFetchError.tooLarge))
-        await world.updater.downloadAndEvaluate("shaper")
+        try await Self.within(30, "downloadAndEvaluate") { await world.updater.downloadAndEvaluate("shaper") }
         XCTAssertEqual(world.updater.failures["shaper"], "模块源返回的文件过大")
     }
 
@@ -271,7 +271,7 @@ final class ModuleUpdaterTests: XCTestCase {
             core.listJSON = Self.listJSON(shaperActive: 2, staged: [])
             core.export = Data("blob-v2".utf8)
         }
-        await world.updater.activate("shaper")
+        try await Self.within(30, "activate") { await world.updater.activate("shaper") }
         XCTAssertEqual(world.core.activated, ["shaper#2"])
         XCTAssertEqual(world.delivery.blobs, [Data("blob-v2".utf8)])
         XCTAssertNil(world.updater.comparison(for: "shaper"))
@@ -287,7 +287,7 @@ final class ModuleUpdaterTests: XCTestCase {
     @MainActor
     func testABlockedCandidateIsNeverActivated() async throws {
         let world = try await World.withCandidate(blocking: ["必需用例「regressed」未通过"])
-        await world.updater.activate("shaper")
+        try await Self.within(30, "activate") { await world.updater.activate("shaper") }
         XCTAssertTrue(world.core.activated.isEmpty)
         XCTAssertTrue(world.delivery.blobs.isEmpty)
         XCTAssertNil(world.updater.applied)
@@ -297,11 +297,11 @@ final class ModuleUpdaterTests: XCTestCase {
     func testRollbackDeliversAndSaysSo() async throws {
         let world = World()
         world.core.listJSON = Self.listJSON(shaperActive: 2, staged: [])
-        await world.updater.load()
+        try await Self.within(30, "load") { await world.updater.load() }
         let core = world.core
         core.onRollback = { core.listJSON = Self.listJSON(shaperActive: 1, staged: []) }
         world.delivery.result = .deferred
-        await world.updater.rollback("shaper")
+        try await Self.within(30, "rollback") { await world.updater.rollback("shaper") }
         XCTAssertEqual(world.core.calls(named: "rollback"), 1)
         XCTAssertEqual(world.delivery.blobs.count, 1)
         let applied = try XCTUnwrap(world.updater.applied)
@@ -313,7 +313,7 @@ final class ModuleUpdaterTests: XCTestCase {
         XCTAssertNil(world.updater.applied)
 
         // Nothing to roll back on a built-in version.
-        await world.updater.rollback("shaper")
+        try await Self.within(30, "rollback") { await world.updater.rollback("shaper") }
         XCTAssertEqual(world.core.calls(named: "rollback"), 1)
     }
 
@@ -323,14 +323,14 @@ final class ModuleUpdaterTests: XCTestCase {
     func testAFailedDeliverySaysSoUntilOneLands() async throws {
         let world = try await World.withCandidate()
         world.delivery.result = .failed
-        await world.updater.activate("shaper")
+        try await Self.within(30, "activate") { await world.updater.activate("shaper") }
         XCTAssertEqual(world.updater.applied?.detail, "还没有交给隧道扩展")
         XCTAssertEqual(world.updater.applied?.delivery, .failed)
         XCTAssertEqual(world.updater.undelivered, ["shaper"])
-        await world.updater.syncExtension()
+        try await Self.within(30, "syncExtension") { await world.updater.syncExtension() }
         XCTAssertEqual(world.updater.undelivered, ["shaper"], "still refused")
         world.delivery.result = .delivered
-        await world.updater.syncExtension()
+        try await Self.within(30, "syncExtension") { await world.updater.syncExtension() }
         XCTAssertTrue(world.updater.undelivered.isEmpty)
         XCTAssertEqual(world.delivery.blobs.count, 3)
     }
@@ -358,7 +358,7 @@ final class ModuleUpdaterTests: XCTestCase {
         XCTAssertNil(world.updater.comparison(for: "shaper"))
         XCTAssertEqual(world.updater.pendingCount, 0)
         let evaluations = world.core.calls(named: "evaluate")
-        await world.updater.refresh()
+        try await Self.within(30, "refresh") { await world.updater.refresh() }
         XCTAssertNil(world.updater.comparison(for: "shaper"))
         XCTAssertEqual(world.core.calls(named: "evaluate"), evaluations)
         XCTAssertTrue(world.core.activated.isEmpty)
@@ -370,17 +370,17 @@ final class ModuleUpdaterTests: XCTestCase {
         world.updater.dismiss("shaper")
         let requests = world.transport.requests.count
         XCTAssertTrue(world.updater.isStaged("shaper", version: 2))
-        await world.updater.downloadAndEvaluate("shaper")
+        try await Self.within(30, "downloadAndEvaluate") { await world.updater.downloadAndEvaluate("shaper") }
         XCTAssertEqual(world.transport.requests.count, requests)
         XCTAssertEqual(world.updater.comparison(for: "shaper")?.candidate?.version, 2)
     }
 
     @MainActor
-    func testAStagedCandidateIsEvaluatedAgainAfterARelaunch() async {
+    func testAStagedCandidateIsEvaluatedAgainAfterARelaunch() async throws {
         let world = World()
         world.core.listJSON = Self.listJSON(shaperActive: 1, staged: [2])
         world.core.evaluateResult = .success(Self.comparisonJSON(blocking: []))
-        await world.updater.load()
+        try await Self.within(30, "load") { await world.updater.load() }
         XCTAssertEqual(world.updater.comparison(for: "shaper")?.candidate?.version, 2)
         XCTAssertTrue(world.transport.requests.isEmpty)
     }
@@ -390,13 +390,13 @@ final class ModuleUpdaterTests: XCTestCase {
         let world = try await World.withCandidate()
         world.updater.dismiss("shaper")
         let requests = world.transport.requests.count
-        await world.updater.review("shaper", version: 2)
+        try await Self.within(30, "review") { await world.updater.review("shaper", version: 2) }
         XCTAssertEqual(world.updater.comparison(for: "shaper")?.candidate?.version, 2)
         XCTAssertEqual(world.transport.requests.count, requests, "a staged version is never fetched again")
         // A version that is not staged is not evaluated.
         world.updater.dismiss("shaper")
         let evaluations = world.core.calls(named: "evaluate")
-        await world.updater.review("shaper", version: 3)
+        try await Self.within(30, "review") { await world.updater.review("shaper", version: 3) }
         XCTAssertEqual(world.core.calls(named: "evaluate"), evaluations)
         XCTAssertNil(world.updater.comparison(for: "shaper"))
     }
@@ -448,10 +448,10 @@ final class ModuleUpdaterTests: XCTestCase {
     }
 
     @MainActor
-    func testARegistryProblemIsShown() async {
+    func testARegistryProblemIsShown() async throws {
         let world = World()
         world.core.initializeError = ModuleCoreError("模块状态无法读取，已恢复内置版本")
-        await world.updater.load()
+        try await Self.within(30, "load") { await world.updater.load() }
         XCTAssertEqual(world.updater.setupProblem, "模块状态无法读取，已恢复内置版本")
         // The registry still answers with its built-ins.
         XCTAssertFalse(world.updater.modules.isEmpty)
