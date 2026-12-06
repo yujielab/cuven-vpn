@@ -123,6 +123,9 @@ type https3Carrier struct {
 	cc uplinkCC
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
+	// srtt is the connection's smoothed RTT, which the writer gives its queue
+	// (CoDel); set with the connection (the perf harness has none).
+	srtt func() time.Duration
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -375,6 +378,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
+		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
@@ -505,7 +509,7 @@ func (s *https3Carrier) writeLoop() {
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
-			s.queue.SetRTT(s.conn.ConnectionStats().SmoothedRTT)
+			s.queue.SetRTT(s.srtt())
 		}
 		s.writeMu.Lock()
 		switch {
