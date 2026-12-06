@@ -480,3 +480,34 @@ func BenchmarkDecode(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkDecodeHostile is the decoder's worst case per repair, the question for a relay under a hostile (but
+// authenticated: repairs ride inside the session's sealed envelopes) peer: every source missing, every repair a
+// full-window, full-size combination with a fresh id, so each one is reduced against up to 32 kept rows and then
+// eliminated from all of them, and the window slides one seq per repair so evictions (elimination plus a rebuild of
+// the reduced form) run throughout. The figure is the CPU per repair.
+func BenchmarkDecodeHostile(b *testing.B) {
+	enc, _ := NewEncoder(defaultCfg)
+	pkt := make([]byte, MaxProtected)
+	for i := range pkt {
+		pkt[i] = byte(i*7 + 1)
+	}
+	const n = 4096
+	repairs := make([][]byte, 0, n)
+	for seq := range uint32(n) {
+		enc.Add(seq, pkt)
+		repairs = append(repairs, enc.NextRepair(nil))
+	}
+	b.SetBytes(int64(len(repairs[0])))
+	b.ResetTimer()
+	for i := 0; i < b.N; {
+		dec, _ := NewDecoder(defaultCfg)
+		for _, r := range repairs {
+			if i >= b.N {
+				break
+			}
+			_ = dec.Repair(r, nil)
+			i++
+		}
+	}
+}

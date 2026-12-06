@@ -365,3 +365,25 @@ func TestForceBurstAndOff(t *testing.T) {
 		t.Fatalf("on again: pending %d, due %d", enc.Pending(), enc.Due())
 	}
 }
+
+// The repair id is 8 bits: after 256 repairs over the same first seq the coefficients repeat. A repeated repair is
+// redundant, never harmful: it reduces to an all-zero row (no wrong delivery, no inconsistency) and costs only its
+// bytes. In use it cannot happen: a burst follows new sources (Step, or ForceBurst, which needs a pending source),
+// at most 16 repairs per burst, and the first seq moves once the window is full.
+func TestRepairIDWrap(t *testing.T) {
+	enc, _ := NewEncoder(defaultCfg)
+	dec, _ := NewDecoder(defaultCfg)
+	for seq := uint32(0); seq < 8; seq++ {
+		enc.Add(seq, []byte{byte(seq), 9})
+		if seq%2 == 0 {
+			dec.Source(seq, []byte{byte(seq), 9}, nil)
+		}
+	}
+	var got []uint32
+	for range 600 { // ids wrap twice over the same window
+		dec.Repair(enc.NextRepair(nil), func(s uint32, _ []byte) { got = append(got, s) })
+	}
+	if len(got) != 4 || dec.Inconsistent != 0 {
+		t.Fatalf("recovered %v, inconsistent %d", got, dec.Inconsistent)
+	}
+}
