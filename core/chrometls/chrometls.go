@@ -154,17 +154,25 @@ func KeyExchange(c *utls.UConn) tls.CurveID {
 // NewHTTP2ClientConn starts HTTP/2 on c: no compression, no idle PINGs,
 // MaxHeaderListSize 262144, StrictMaxConcurrentStreams, and a receive window
 // of cuventransport.TCPCarrierWindow per stream and per connection.
+func NewHTTP2ClientConn(c *utls.UConn) (*http2.ClientConn, error) {
+	return NewHTTP2ClientConnWindow(c, cuventransport.TCPCarrierWindow)
+}
+
+// NewHTTP2ClientConnWindow is NewHTTP2ClientConn with a receive window of
+// window bytes per stream and per connection: the speed test uses
+// cuventransport.SpeedTestTCPWindow, so its own window does not limit what
+// it measures.
 //
 // It writes the connection preface, SETTINGS and WINDOW_UPDATE at once. The
 // SETTINGS frame carries four settings; MaxDecoderHeaderTableSize stays
 // unset because a fifth setting would change the record length. The window
 // changes values only (INITIAL_WINDOW_SIZE and the WINDOW_UPDATE increment).
-func NewHTTP2ClientConn(c *utls.UConn) (*http2.ClientConn, error) {
+func NewHTTP2ClientConnWindow(c *utls.UConn, window int) (*http2.ClientConn, error) {
 	// x/net/http2 takes receive windows only from the HTTP2Config of a
 	// net/http Transport. This one only carries them; it never dials.
 	carrier := &http.Transport{HTTP2: &http.HTTP2Config{
-		MaxReceiveBufferPerConnection: cuventransport.TCPCarrierWindow,
-		MaxReceiveBufferPerStream:     cuventransport.TCPCarrierWindow,
+		MaxReceiveBufferPerConnection: window,
+		MaxReceiveBufferPerStream:     window,
 	}}
 	transport, err := http2.ConfigureTransports(carrier)
 	if err != nil {
