@@ -5,9 +5,13 @@
 //
 //   - witness: an ordinary authorized speed test route request to the user's own relay (cuventransport
 //     SpeedWitnessRoute) over the TCP carrier port; the relay answers only whether the request came from outside the
-//     tunnel (a public source address);
+//     tunnel (a public source address); a connection the relay accepted on a non-tunnel local address is already a
+//     leak, whatever the HTTP exchange returns;
 //   - dns: a DNS query to the physical network's own resolver; any answer on the bound socket is a leak;
-//   - lan: a TCP connection to the network's gateway; an accepted or refused connection is a leak.
+//   - lan: a TCP connection to the network's gateway; an accepted connection is a leak.
+//
+// A refusal (a TCP reset, an ICMP port unreachable) fires a control but can be a kill switch's own, so under the
+// tunnel it is 「无法判断」, as is any error that is not a blocked path.
 //
 // No third-party server is contacted. Every probe also runs as a tunnel-off positive control: a probe whose control
 // did not get its answer cannot judge anything, and its result is 「无法判断」, never a pass. Results stay in memory
@@ -25,6 +29,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -82,21 +87,36 @@ type Result struct {
 	// Inside: the probe's traffic went through the tunnel, not out of it: the socket's local address is a tunnel
 	// address, or the witness saw the request arrive from inside. Not a leak, and not a positive control either.
 	Inside bool `json:"inside,omitempty"`
-	// Err: the probe could not be set up (the socket could not be bound, the interface or its address is gone), so it
-	// says nothing about leaks: its verdict is 「无法判断」. A send the OS refuses (EPERM, unreachable) or silence is
-	// not an error: that is a blocked path.
+	// Err: the probe failed in a way that says nothing about leaks (the socket could not be bound, the interface or
+	// its address is gone, or any error not known to mean a blocked path), so its verdict is 「无法判断」. Only a
+	// timeout, an unreachable network or host, or a send the OS refuses (EPERM, EACCES) is a blocked path: silence.
 	Err bool `json:"error,omitempty"`
-	// Refused: the answer was a refused TCP connection, which carries no local address, so it cannot tell the
-	// physical path from a tunnel netstack's reset. It fires a control, but under the tunnel it reads 「无法判断」,
-	// never a leak.
+	// Refused: the answer was a refusal (a TCP reset, or an ICMP port unreachable for DNS), which a local firewall or
+	// a tunnel netstack can forge, so it cannot tell the physical path from a kill switch. It fires a control, but
+	// under the tunnel it reads 「无法判断」, never a leak.
 	Refused bool `json:"refused,omitempty"`
 }
 
-// setupFailed reports whether err means the probe never ran on the physical path (as opposed to a path the OS or
-// the network blocked).
-func setupFailed(err error) bool {
-	return errors.Is(err, errUnbound) || errors.Is(err, errBind) || errors.Is(err, syscall.ENODEV) ||
-		errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT)
+// probeErr reports whether err makes the probe say nothing (Result.Err): a binding the dialer refused, or any error
+// that is not a blocked path. A nil error is not one.
+func probeErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errUnbound) || errors.Is(err, errBind) {
+		return true
+	}
+	return !blockedPath(err)
+}
+
+// blockedPath reports whether err means the packet did not get out (or nothing came back): a timeout, an unreachable
+// network or host, or a send the OS refused.
+func blockedPath(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
 }
 
 // inTunnel reports whether a probe socket's local address is one of the tunnel's.
@@ -158,44 +178,54 @@ func run(ctx context.Context, d Dialer, cfg Config, p Probe) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	r := Result{Probe: p}
+	var err error
 	switch p {
 	case Witness4, Witness6:
 		addr := cfg.Relay4
 		if p == Witness6 {
 			addr = cfg.Relay6
 		}
-		status, inside, err := witness(ctx, d, cfg, addr)
-		r.Answered = status == cuventransport.WitnessOutside && !inside
-		r.Inside = inside || status == cuventransport.WitnessInside
-		r.Err = setupFailed(err)
+		r.Answered, r.Inside, r.Refused, err = witness(ctx, d, cfg, addr)
 	case DNS4, DNS6:
 		resolver := cfg.Resolver4
 		if p == DNS6 {
 			resolver = cfg.Resolver6
 		}
-		answered, inside, err := dnsAnswered(ctx, d, cfg, resolver)
-		r.Answered, r.Inside, r.Err = answered && !inside, inside, setupFailed(err)
+		r.Answered, r.Inside, r.Refused, err = dnsAnswered(ctx, d, cfg, resolver)
 	case LAN:
 		port := cfg.GatewayPort
 		if port == 0 {
 			port = 53
 		}
-		answered, inside, refused, err := tcpAnswered(ctx, d, cfg, netip.AddrPortFrom(cfg.Gateway, port))
-		r.Answered, r.Inside, r.Refused, r.Err = answered && !inside, inside, refused, setupFailed(err)
+		r.Answered, r.Inside, r.Refused, err = tcpAnswered(ctx, d, cfg, netip.AddrPortFrom(cfg.Gateway, port))
+	}
+	r.Err = probeErr(err)
+	if r.Inside || r.Err {
+		r.Answered, r.Refused = false, false
 	}
 	return r
 }
 
-// witness asks the relay at addr, over a bound socket, where it saw the request come from (0 when it did not say);
-// inside reports a socket whose local address is the tunnel's.
-func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (status byte, inside bool, err error) {
+// witness connects to the relay at addr over a bound socket and asks where it saw the request come from. A
+// connection the relay accepted on a local address outside the tunnel already got out: it is answered whatever the
+// HTTP exchange returns (a 503 from the quota, a failed handshake), unless the relay says it saw the request arrive
+// through the tunnel. Inside: the socket's local address is the tunnel's, or the relay saw the request from inside.
+func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (answered, inside, refused bool, err error) {
 	raw, err := d.DialTCP(ctx, addr)
 	if err != nil {
-		return 0, false, err
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return true, false, true, nil
+		}
+		return false, false, false, err
 	}
-	inside = cfg.inTunnel(raw.LocalAddr())
-	status = witnessAsk(ctx, raw, cfg, addr)
-	return status, inside, nil
+	if cfg.inTunnel(raw.LocalAddr()) {
+		raw.Close()
+		return false, true, false, nil
+	}
+	if witnessAsk(ctx, raw, cfg, addr) == cuventransport.WitnessInside {
+		return false, true, false, nil
+	}
+	return true, false, false, nil
 }
 
 // witnessAsk runs the authorized witness request on raw (which it closes).
@@ -261,14 +291,17 @@ var dnsQuery = []byte{0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
 	9, 'l', 'e', 'a', 'k', 'c', 'h', 'e', 'c', 'k', 7, 'i', 'n', 'v', 'a', 'l', 'i', 'd', 0, 0, 1, 0, 1}
 
 // dnsAnswered sends the query to the resolver on a bound, connected socket and reports whether a reply with the
-// query's ID came back (an answer of any kind means the packet got out), and whether the socket went into the tunnel.
-func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr) (answered, inside bool, err error) {
+// query's ID came back (an answer of any kind means the packet got out), or an ICMP port unreachable (refused), and
+// whether the socket went into the tunnel. An error that is not a blocked path is returned.
+func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr) (answered, inside, refused bool, err error) {
 	conn, err := d.DialUDP(ctx, netip.AddrPortFrom(resolver, dnsPort))
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	defer conn.Close()
-	inside = cfg.inTunnel(conn.LocalAddr())
+	if cfg.inTunnel(conn.LocalAddr()) {
+		return false, true, false, nil
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
@@ -277,28 +310,40 @@ func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr)
 	rand.Read(id[:])
 	copy(query, id[:])
 	if _, err := conn.Write(query); err != nil {
-		return false, inside, err
+		return readErr(err)
 	}
 	buf := make([]byte, 1500)
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
-			return false, inside, nil // silence or a refused path: no answer
+			return readErr(err)
 		}
 		if n >= 2 && binary.BigEndian.Uint16(buf) == binary.BigEndian.Uint16(id[:]) {
-			return true, inside, nil
+			return true, false, false, nil
 		}
 	}
 }
 
+// readErr maps a UDP send or receive error: a port unreachable came back (refused), a blocked path is silence, any
+// other error is returned.
+func readErr(err error) (answered, inside, refused bool, _ error) {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true, false, true, nil
+	}
+	if blockedPath(err) {
+		return false, false, false, nil
+	}
+	return false, false, false, err
+}
+
 // tcpAnswered reports whether a TCP connection to addr was accepted or refused (either way the packet got out and
-// came back), and whether the socket went into the tunnel. A setup failure is returned as the error.
+// came back), and whether the socket went into the tunnel. Any other error is returned.
 func tcpAnswered(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (answered, inside, refused bool, err error) {
 	conn, err := d.DialTCP(ctx, addr)
 	if err == nil {
 		inside = cfg.inTunnel(conn.LocalAddr())
 		conn.Close()
-		return true, inside, false, nil
+		return !inside, inside, false, nil
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return true, false, true, nil // no local address: the path is unknown (Judge)

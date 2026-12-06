@@ -151,14 +151,14 @@ so a check there would test nothing.
 | prepare | `MobileNewLeakCheck(configJSON)` | contacts nothing; JSON below |
 | tunnel **off** | `check.control()` → JSON | the positive controls: a probe not answered here is 「无法判断」 in every verdict |
 | tunnel up | `check.test()` → JSON | one round, judged against the control |
-| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | probes every 0.5 s in between, ≤ 2 min; any answered round is a leak |
+| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | probes every 0.5 s in between, ≤ 2 min; a round in progress finishes before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
 | done | `check.close()` | wipes the relay key and the readings |
 
 `configJSON`:
 
 ```json
 {"interfaceIndex":4,"interfaceName":"en0","relay4":"203.0.113.5:443","relay6":"[2001:db8::5]:443",
- "relayKey":"<base64>","sni":"","pin":"<64 hex>","resolver4":"192.168.1.1","resolver6":"fe80::1",
+ "relayKey":"<base64>","sni":"","pin":"<64 hex>","resolver4":"192.168.1.1","resolver6":"fe80::1%en0",
  "gateway":"192.168.1.1","gatewayPort":53,"timeoutMs":3000,"tunnelAddrs":["10.66.66.2","fd66:66::2"]}
 ```
 
@@ -179,19 +179,30 @@ Probes: `witness4`/`witness6` (the relay says whether the bound request arrived 
 `dns4`/`dns6` (any answer from the network's resolver on the bound socket), `lan` (the gateway accepts or refuses a
 TCP connection). Before-unlock cannot be tested by software: always 「依据文档」.
 
-**PRIV-3 review findings: all addressed** (the BLOCKER in 6430c40, the rest after LOSSY-1's codec):
-- A probe that cannot be set up (bind refused, interface or its address gone) is an error (`"error": true`), and an
-  error in any round makes that probe 「无法判断」; a send the OS refuses or silence stays "no answer" (a blocked path).
-  After a network change the old interface's probes fail and read 「无法判断」: start a new check for the new network.
+**PRIV-3 review findings: all addressed** (the BLOCKER in 6430c40; the rest after LOSSY-1's codec, and the second
+review's in the PRIV-3 fix commit after bc70b312):
+- Errors: only a blocked path is silence: a timeout, an unreachable network or host, or a send the OS refuses
+  (EPERM, EACCES). Any other error, including a bind the system refused or an interface or address that is gone, is
+  `"error": true`, and an error in any round makes that probe 「无法判断」.
+- Transitions: a round always runs to completion on its own timeouts, so `finishTransition` never cuts a probe into
+  silence; no round starts after it, and a transition with no complete round reads 「无法判断」. The probes stay bound
+  to the interface the check was made for, so `network_change` can show a leak on the old network but never certify
+  the new one: its pass reads 「无法判断」.
 - Tunnel path: pass the tunnel's own addresses as `tunnelAddrs` (the extension's interface addresses). A probe whose
   socket got one went into the tunnel: `"inside": true`, not a leak (the OS kept the bound socket's traffic in the
-  tunnel); a control that went inside is 「无法判断」. A refused TCP connection carries no local address, so the LAN
-  probe cannot tell the gateway's refusal from a tunnel netstack's reset: a refusal fires the control, but under the
-  tunnel it reads 「无法判断」, never a leak (only an accepted connection on a non-tunnel address is one).
-- Targets: no port 0, no loopback, unspecified or multicast address, and a link-local resolver needs its zone
-  (`fe80::1%en0`).
-- `capped: true` when a transition's probing hit its 2-minute limit before `finishTransition`.
-- The relay key is copied per run and wiped by `close`; the witness stays behind the speed quota (tested).
+  tunnel); a control that went inside is 「无法判断」.
+- Refusals: a refused TCP connection (LAN, witness) or an ICMP port unreachable to the DNS query (`"refused": true`)
+  can be forged by a local firewall or a tunnel netstack (a kill switch that rejects rather than drops): a refusal
+  fires the control, but under the tunnel it reads 「无法判断」, never a leak.
+- Witness: a TCP connection the relay accepted on a non-tunnel local address already got out, so it is a leak
+  whatever the HTTP exchange returns (a 503 from the speed quota, a failed handshake, a wrong key); only the relay's
+  "inside" answer or a tunnel local address clears it. The control needs only that connection too.
+- Every probe needs at least one reading under the tunnel; a probe without one is 「无法判断」.
+- Targets: no port 0, no loopback, unspecified or multicast address, and an IPv6 link-local target needs its zone
+  (`fe80::1%en0`); IPv4 link-local (169.254/16) has none and is accepted.
+- `capped: true` when a transition's probing hit its 2-minute limit before `finishTransition` (absent otherwise).
+- The relay key is copied per run and wiped by `close`; `control` and `test` after `close` run nothing. The witness
+  stays behind the speed quota (`TestLeakWitnessQuota`).
 
 ## 8. LOSSY-1 隧道丢包修复: the codec and the simulation, for **wire**
 
