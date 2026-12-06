@@ -733,8 +733,9 @@ func distinct(list []string) string {
 
 var (
 	endedEarly = regexp.MustCompile(`ended after \d+ of \d+ bytes`)
+	wrongByte  = regexp.MustCompile(`wrong byte at offset \d+`)
 	afterTime  = regexp.MustCompile(`^after [\d.]+ s: `)
-	logStamp   = regexp.MustCompile(`\d{4}/\d\d/\d\d \d\d:\d\d:\d\d `)
+	logStamp   = regexp.MustCompile(`\d{4}[/-]\d\d[/-]\d\d[ T]\d\d:\d\d:\d\dZ?\s*|\x1b\[[0-9;]*m|"unix_ms":\d+,?`)
 	ioTimeout  = regexp.MustCompile(`read tcp [\d.:]+->[\d.:]+: `)
 )
 
@@ -742,6 +743,7 @@ var (
 func short(s string, n int) string {
 	s = strings.ReplaceAll(strings.ReplaceAll(s, "|", "/"), "\n", " ")
 	s = endedEarly.ReplaceAllString(s, "ended early")
+	s = wrongByte.ReplaceAllString(s, "wrong bytes (repeated at the resume point)")
 	s = afterTime.ReplaceAllString(s, "")
 	s = logStamp.ReplaceAllString(s, "")
 	s = ioTimeout.ReplaceAllString(s, "read: ")
@@ -749,6 +751,17 @@ func short(s string, n int) string {
 		return s[:n] + "…"
 	}
 	return s
+}
+
+// buildOrder is the order of the builds in the report, and builds says what each is.
+var buildOrder = []string{"", "fixed", "fixed+buffer", "final", "final+buffer"}
+
+var builds = map[string]string{
+	"":             "as checked out (the lead's commit 75fc329)",
+	"fixed":        "relay with the resume fix (4054712), lab client with the -carrier auto fix (6c6f004)",
+	"fixed+buffer": "as fixed, relay with -rome-resume-buffer-kb 24576 (d44d32d)",
+	"final":        "relay of d44d32d (default buffer, 1 MiB), lab client with the slow-reader fix as well (52267c7)",
+	"final+buffer": "as final, relay with -rome-resume-buffer-kb 24576",
 }
 
 // TestReport reads the run files CONT_IN matches and writes CONT_REPORT (Markdown tables) and CONT_REPORT.json
@@ -772,17 +785,15 @@ func TestReport(t *testing.T) {
 	var b strings.Builder
 	binaries := map[string]map[string]string{}
 	for _, c := range cells {
-		slices.Sort(variants[c.ID])
+		slices.SortFunc(variants[c.ID], func(a, b string) int { return slices.Index(buildOrder, a) - slices.Index(buildOrder, b) })
 		for _, v := range variants[c.ID] {
 			title := fmt.Sprintf("### Cell %s. %s", c.ID, c.Title)
-			if v != "" {
-				title += " — build: " + v
-			}
+			title += " — build: " + builds[v]
 			b.WriteString(title + "\n\n")
 			if c.UDPFromStart {
 				b.WriteString("| Row | connected | launch to ready, s | ready to first response byte, ms | launch to first response byte, s | 30 s goodput, Mbit/s | carrier | void | why not |\n|---|---|---|---|---|---|---|---|---|\n")
 			} else {
-				b.WriteString("| Row | finished byte-exact | longest stall, s (finished runs) | total time, s (finished runs) | failed runs: bytes received of the whole, time to the error | carriers (lab client's attaches) | void | errors |\n|---|---|---|---|---|---|---|---|\n")
+				b.WriteString("| Row | finished byte-exact | longest stall, s (finished runs) | total time, s (finished runs) | failed runs: share of the download received, time from the start to the error | carriers (lab client's attaches) | void | errors |\n|---|---|---|---|---|---|---|---|\n")
 			}
 			rowNames := slices.Clone(c.Rows)
 			for k := range groups {
@@ -833,7 +844,7 @@ func TestReport(t *testing.T) {
 					continue
 				}
 				var stalls, totals []float64
-				var failedAt []string
+				var failedPct, failedSec []float64
 				ok := 0
 				for _, r := range g {
 					if r.Void != "" {
@@ -858,7 +869,7 @@ func TestReport(t *testing.T) {
 							}
 						}
 						errs = append(errs, why)
-						failedAt = append(failedAt, fmt.Sprintf("%.0f %% at %.1f s", 100*float64(d.Bytes)/float64(c.Size), d.Seconds))
+						failedPct, failedSec = append(failedPct, 100*float64(d.Bytes)/float64(c.Size)), append(failedSec, d.Seconds)
 					}
 				}
 				f := func(v []float64) string {
@@ -867,30 +878,31 @@ func TestReport(t *testing.T) {
 					}
 					return speed.Summarize(v, 0, "s", false).Fmt(1, 2)
 				}
+				failedAt := ""
+				if len(failedPct) > 0 {
+					span := func(v []float64, digits int) string {
+						lo, hi := fmt.Sprintf("%.*f", digits, slices.Min(v)), fmt.Sprintf("%.*f", digits, slices.Max(v))
+						if lo == hi {
+							return lo
+						}
+						return lo + " to " + hi
+					}
+					failedAt = fmt.Sprintf("%s %% received, error after %s s (n=%d)", span(failedPct, 0), span(failedSec, 1), len(failedPct))
+				}
 				fmt.Fprintf(&b, "| %s | **%d of %d** | %s | %s | %s | %s | %d | %s |\n", row, ok, len(g)-void, f(stalls), f(totals),
-					strings.Join(failedAt, ", "), distinct(carriers), void, distinct(errs))
+					failedAt, distinct(carriers), void, distinct(errs))
 			}
 			b.WriteString("\n")
 		}
 	}
-	b.WriteString("Summaries are p50 / p95 (mean [95 % CI, Student's t], n) over the runs named in the column. A void run (the bridge itself lagged: p99 above 500 µs) is counted in its column, left out of every other, and was repeated with the same seed.\n\nExecuted binaries (SHA-256) per build:\n\n")
+	b.WriteString("Summaries are p50 / p95 (mean [95 % CI, Student's t], n) over the runs named in the column. A void run (the bridge itself lagged: p99 above 500 µs) is counted in its column, left out of every other, and was repeated with the same seed.\n\nExecuted binaries (SHA-256) per build (each run's checkout is in the JSON; the test binary was rebuilt between batches for the orchestration and the report, its origin and driver did not change):\n\n")
 	vs := make([]string, 0, len(binaries))
 	for v := range binaries {
 		vs = append(vs, v)
 	}
-	slices.Sort(vs)
-	commits := map[string][]string{}
-	for _, r := range recs {
-		if !slices.Contains(commits[r.Variant], r.Commit) {
-			commits[r.Variant] = append(commits[r.Variant], r.Commit)
-		}
-	}
+	slices.SortFunc(vs, func(a, b string) int { return slices.Index(buildOrder, a) - slices.Index(buildOrder, b) })
 	for _, v := range vs {
-		name := v
-		if name == "" {
-			name = "as checked out"
-		}
-		fmt.Fprintf(&b, "- **%s** (commit %s):\n", name, strings.Join(commits[v], ", "))
+		fmt.Fprintf(&b, "- **%s**:\n", builds[v])
 		names := make([]string, 0, len(binaries[v]))
 		for n := range binaries[v] {
 			names = append(names, n)
