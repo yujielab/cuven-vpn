@@ -27,6 +27,11 @@ func fullDevice(s *Setup, lab Lab) error {
 		return singBoxTUN(s, lab)
 	case Hysteria2Brutal, Hysteria2BBR:
 		return hysteriaTUN(s, lab)
+	case VLESSReality:
+		if err := realitySingBoxClient(s, lab); err != nil {
+			return err
+		}
+		return singBoxTUN(s, lab)
 	}
 	return ErrNoFullDevice
 }
@@ -138,5 +143,48 @@ func hysteriaTUN(s *Setup, lab Lab) error {
 	s.Label += "; full device: TUN, all routes, the server excluded"
 	s.Docs = append(s.Docs, Doc{URL: "https://v2.hysteria.network/docs/advanced/Full-Client-Config/#tun", Version: versionHysteria,
 		Recommends: "TUN mode with the server's address in ipv4Exclude; it handles TCP and UDP only."})
+	return nil
+}
+
+// realitySingBoxClient replaces Xray's client with sing-box's VLESS outbound (REALITY, xtls-rprx-vision, uTLS
+// chrome), the same user and keys, against the same Xray server: the lab's full-device mode is sing-box's TUN, and
+// Xray's own client has no TUN inbound in the lab build.
+func realitySingBoxClient(s *Setup, lab Lab) error {
+	data, err := os.ReadFile(s.Client.Daemon.Args[2])
+	if err != nil {
+		return err
+	}
+	var xc struct {
+		Outbounds []struct {
+			Settings struct {
+				Vnext []struct {
+					Users []struct{ ID, Flow string }
+				}
+			}
+			StreamSettings struct {
+				RealitySettings struct{ ServerName, PublicKey, ShortID string } `json:"realitySettings"`
+			} `json:"streamSettings"`
+		}
+	}
+	if err := json.Unmarshal(data, &xc); err != nil {
+		return err
+	}
+	out := xc.Outbounds[0]
+	user, rs := out.Settings.Vnext[0].Users[0], out.StreamSettings.RealitySettings
+	client, err := singBoxConfig(lab, "reality-sing-box-client.json", socksInbound(lab), map[string]any{
+		"type": "vless", "server": lab.ServerIP, "server_port": lab.ServerPort, "uuid": user.ID, "flow": user.Flow,
+		"tls": map[string]any{"enabled": true, "server_name": rs.ServerName,
+			"utls":    map[string]any{"enabled": true, "fingerprint": "chrome"},
+			"reality": map[string]any{"enabled": true, "public_key": rs.PublicKey, "short_id": rs.ShortID}},
+	})
+	if err != nil {
+		return err
+	}
+	s.Client = Side{Daemon: Command{Binary: "sing-box", Args: []string{"run", "-c", client}}, Ready: fmt.Sprintf("tcp:%d", lab.SOCKSPort)}
+	s.Label += "; full device: sing-box client (Xray server)"
+	s.Docs = append(s.Docs, Doc{URL: "https://sing-box.sagernet.org/configuration/outbound/vless/", Version: versionSingBox,
+		Recommends: "VLESS outbound with flow xtls-rprx-vision; REALITY under tls.reality (public_key, short_id) with uTLS, " +
+			"which REALITY requires (https://sing-box.sagernet.org/configuration/shared/tls/)."})
+	s.Notes = append(s.Notes, "full-device row: the client is sing-box's VLESS-REALITY outbound behind its TUN, against the Xray server")
 	return nil
 }

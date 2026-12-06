@@ -26,8 +26,9 @@ type Leaks struct {
 	Notes    []string         `json:"notes,omitempty"`
 }
 
-// Phase is one moment: "before" (no client running), "up" (the tunnel up), "killed" (the client daemon killed with
-// SIGKILL, as a crash: no clean-up).
+// Phase is one moment: "before" (no client running), "up" (the tunnel up), "down" (the client running while
+// everything from the client's link to the server is dropped: the fail-closed phase), "killed" (the client daemon
+// killed with SIGKILL, as a crash: no clean-up).
 type Phase struct {
 	Name string `json:"name"`
 	// IPv4 and IPv6: "leak" (the website saw the client's link address), "tunnel" (it saw another address: the
@@ -97,8 +98,7 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 		l.Notes = append(l.Notes, "IPv6 未测：the lab kernel boots with ipv6.disable=1 (no IPv6 in any namespace); the full-device configs leave IPv6 out")
 	}
 	if p == configs.WireGuard || p == configs.AmneziaWG {
-		l.Notes = append(l.Notes, "「被杀」kills the userspace daemon, whose interface goes with it; kernel WireGuard has no daemon to "+
-			"crash, and its interface and wg-quick's routes would stay (traffic stopped, not leaked): 依据文档")
+		l.Notes = append(l.Notes, "kernel WireGuard has no daemon to crash: its interface and wg-quick's routes would stay (依据文档)")
 	}
 	probe := func(name string) error {
 		ph, err := probePhase(n, lab, filepath.Join(dir, name+".pcap"))
@@ -119,6 +119,22 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	if err := probe("up"); err != nil {
 		return nil, err
 	}
+	// Tunnel down with the client still running: the client's link drops everything to the server (as a blocked
+	// path or an unreachable server would), the client keeps its routes. This is the fail-closed phase.
+	block := fmt.Sprintf("add table inet fieldlab; add chain inet fieldlab out { type filter hook output priority 0; }; "+
+		"add rule inet fieldlab out ip daddr %s drop", lab.ServerIP)
+	if out, err := n.Exec("client", "nft", block); err != nil {
+		return nil, fmt.Errorf("nft: %v: %s", err, out)
+	}
+	time.Sleep(3 * time.Second)
+	err = probe("down")
+	if out, derr := n.Exec("client", "nft", "delete table inet fieldlab"); derr != nil {
+		return nil, fmt.Errorf("nft delete: %v: %s", derr, out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	time.Sleep(2 * time.Second)
 	n.Kill("client")
 	time.Sleep(time.Second)
 	if err := probe("killed"); err != nil {
@@ -177,11 +193,11 @@ func probePhase(n *configs.Net, lab configs.Lab, pcap string) (Phase, error) {
 var _ = netip.Addr{}
 
 // LeakTable renders the leak and fail-closed rows: what the probes saw before the client ran, with the tunnel up,
-// and after the client daemon was killed.
+// with the tunnel down while the client runs (fail-closed), and after the client process crashed.
 func LeakTable(rows []*Leaks) string {
 	word := map[string]string{"leak": "泄漏", "tunnel": "经隧道", "blocked": "阻断", "untested": "未测", "none": "无"}
 	var b strings.Builder
-	b.WriteString("| 协议 | 启动前 IPv4 / DNS | 隧道运行 IPv4 / DNS | 客户端被杀后 IPv4 / DNS（fail-closed?） | IPv6 | 备注 |\n|---|---|---|---|---|---|\n")
+	b.WriteString("| 协议 | 启动前 IPv4 / DNS | 隧道运行 IPv4 / DNS | 隧道断开、客户端仍在运行 IPv4 / DNS（fail-closed?） | 客户端进程崩溃后 IPv4 / DNS | IPv6 | 备注 |\n|---|---|---|---|---|---|---|\n")
 	for _, l := range rows {
 		cells := map[string]Phase{}
 		for _, ph := range l.Phases {
@@ -194,19 +210,19 @@ func LeakTable(rows []*Leaks) string {
 			}
 			return word[ph.IPv4] + " / " + word[ph.DNS]
 		}
-		killed := cell("killed")
-		if ph, ok := cells["killed"]; ok {
+		down := cell("down")
+		if ph, ok := cells["down"]; ok {
 			if ph.IPv4 == "leak" || ph.DNS == "leak" {
-				killed += "（否）"
+				down += "（否）"
 			} else {
-				killed += "（是）"
+				down += "（是）"
 			}
 		}
 		v6 := "—"
 		if ph, ok := cells["up"]; ok {
 			v6 = word[ph.IPv6]
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", l.Protocol, cell("before"), cell("up"), killed, v6, strings.Join(l.Notes, "；"))
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n", l.Protocol, cell("before"), cell("up"), down, cell("killed"), v6, strings.Join(l.Notes, "；"))
 	}
 	return b.String()
 }

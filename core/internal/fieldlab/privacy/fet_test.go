@@ -68,7 +68,7 @@ func TestFirstPackets(t *testing.T) {
 				continue
 			}
 		}
-		rows, err := firstPackets(v.p, v.noJunk, bin, site, t.TempDir(), n)
+		rows, err := firstPackets(rival(v.p, v.noJunk), bin, site, t.TempDir(), n)
 		if err != nil {
 			t.Errorf("%s %s: %v", v.protocol, v.mode, err)
 			continue
@@ -84,10 +84,22 @@ func TestFirstPackets(t *testing.T) {
 	}
 }
 
-func firstPackets(p configs.Protocol, noJunk bool, bin, site, dir string, n int) ([]fetRow, error) {
+// renderFunc sets a configuration up for lab, with an optional step to run once the namespaces exist.
+type renderFunc func(lab configs.Lab) (*configs.Setup, func(*configs.Net) error, error)
+
+// rival renders rival p (AmneziaWG without junk when noJunk).
+func rival(p configs.Protocol, noJunk bool) renderFunc {
+	return func(lab configs.Lab) (*configs.Setup, func(*configs.Net) error, error) {
+		lab.AmneziaNoJunk = noJunk
+		s, err := configs.Render(p, lab)
+		return s, nil, err
+	}
+}
+
+func firstPackets(render renderFunc, bin, site, dir string, n int) ([]fetRow, error) {
 	lab := configs.DefaultLab(dir)
-	lab.UpMbps, lab.DownMbps, lab.AmneziaNoJunk = 1000, 1000, noJunk
-	setup, err := configs.Render(p, lab)
+	lab.UpMbps, lab.DownMbps = 1000, 1000
+	setup, before, err := render(lab)
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +110,11 @@ func firstPackets(p configs.Protocol, noJunk bool, bin, site, dir string, n int)
 	defer net.Close()
 	if err := configs.StartSite(net, site); err != nil {
 		return nil, err
+	}
+	if before != nil {
+		if err := before(net); err != nil {
+			return nil, err
+		}
 	}
 	if err := net.RunSide("server", "server", setup.Server, filepath.Join(dir, "run-server")); err != nil {
 		return nil, err
