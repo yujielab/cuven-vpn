@@ -37,6 +37,7 @@ fun kpk(kemsk): bitstring.
 fun encap_ct(bitstring, nonce): bitstring.
 fun encap_ss(bitstring, nonce): bitstring.
 fun rej(kemsk, bitstring): bitstring.
+fun decap(kemsk, bitstring): bitstring
 reduc forall sk: kemsk, r: nonce; decap(sk, encap_ct(kpk(sk), r)) = encap_ss(kpk(sk), r)
 otherwise forall sk: kemsk, ct: bitstring; decap(sk, ct) = rej(sk, ct).
 

@@ -20,7 +20,8 @@ shows the queries above can fail at all:
 - `no-proof-check.pv`: the helper rotates without checking the proof; query 2 is false.
 - `no-revert-proof.pv`: the helper reverts without checking the proof; query 4 is false.
 
-Limits of the model, stated so nobody reads more into it: the exporter is chosen by the attacker (a compromised
+Limits of the model, stated so nobody reads more into it: ML-KEM decapsulation uses implicit rejection (a foreign
+ciphertext yields an unrelated secret, never a failure), as ML-KEM-768 does. the exporter is chosen by the attacker (a compromised
 relay), so it shows nothing about binding a request to its TLS connection, and the correspondences are
 non-injective (a captured request can be replayed to the helper, which only rotates the key again: a denial of
 service, never a disclosure). Two reverts are not modelled because they take no device proof and only restore
