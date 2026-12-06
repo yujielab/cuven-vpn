@@ -130,7 +130,8 @@ net/http's 4 KiB slack). A restart resets them.
 - `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
   (relay busy), a failed join or a codec error (both carriers).
 - `carrier_sessions`: authorized sessions started (a session can start and never relay). An early (0-RTT) session
-  counts once its handshake completes; a 425 counts in `carrier_refused`.
+  counts once its handshake completes; a 425 counts in `carrier_refused`. A TCP session counts once its 200 is
+  flushed; a stream the client cancels before then is neither a session nor refused.
 - `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
   no room (HTTPS/3; an envelope too large for a DATAGRAM goes as a capsule). Descriptive: the throughput lab's
   measure of the PMTUD-phase loss, not an A/B decision metric.
