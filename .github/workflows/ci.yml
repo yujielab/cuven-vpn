@@ -6,7 +6,7 @@ on:
     branches: [main]
     # Version tags (release.yml's pattern): the whole run, and the perf job, on the released tree.
     tags: ['v*']
-  # Weekly on the default branch (main), for the perf job; every other job runs too.
+  # Weekly on the default branch (main), for the perf job; every other job runs too, except the iOS build.
   schedule:
     - cron: '41 2 * * 0'
   workflow_dispatch:
@@ -599,26 +599,31 @@ jobs:
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app
-      # The commit the IPA is stamped with: Info.plist CuvenCommit in the app and the extension, which 诊断
-      # shows. On a pull request that is the PR's head; the run builds the head merged into its base, and the
-      # next step says whether that tree is the head's own.
-      CUVEN_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      # On a pull request, the PR's head; the run builds the head merged into its base (GITHUB_SHA).
+      HEAD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    outputs:
+      name: ${{ steps.pkg.outputs.name }}
+      exact: ${{ steps.stamp.outputs.exact }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Check that the tree built is the stamped commit's own
+      # CUVEN_COMMIT is the commit the IPA is stamped with (Info.plist CuvenCommit in the app and the extension,
+      # which 诊断 shows): always a commit whose tree is exactly the one built. That is the PR's head when the
+      # merge with its base leaves the head's tree unchanged (the base is behind the head), and otherwise the merge
+      # commit GitHub built, which names the right tree but may later be recomputed; such an IPA is not a final
+      # candidate.
+      - name: Choose the commit the IPA is stamped with
         id: stamp
         run: |
-          # When the base has moved past the PR's head, the merged tree is not the head's: the IPA still names the
-          # head, so it is built and tested as usual but is not a final candidate (the last step).
-          if [[ $GITHUB_SHA != "$CUVEN_COMMIT" ]]; then
-            git fetch --no-tags --depth=1 origin "$CUVEN_COMMIT"
+          commit=$HEAD_COMMIT exact=true
+          if [[ $GITHUB_SHA != "$HEAD_COMMIT" ]]; then
+            git fetch --no-tags --depth=1 origin "$HEAD_COMMIT"
             if [[ $(git rev-parse 'HEAD^{tree}') != $(git rev-parse 'FETCH_HEAD^{tree}') ]]; then
-              echo "::warning::this run builds ${CUVEN_COMMIT:0:12} merged with a newer base; its IPA is not a final candidate"
-              echo exact=false >> "$GITHUB_OUTPUT"
-              exit 0
+              echo "::warning::this run builds ${HEAD_COMMIT:0:12} merged with a newer base; the IPA names the merge commit ${GITHUB_SHA:0:12} and is not a final candidate"
+              commit=$GITHUB_SHA exact=false
             fi
           fi
-          echo exact=true >> "$GITHUB_OUTPUT"
+          echo "CUVEN_COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "exact=$exact" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: core/go.mod
@@ -686,10 +691,11 @@ jobs:
       - name: List the available simulators
         run: xcrun simctl list devices available
       # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
-      # camera behaviour are checked on a real iPhone. A run whose test host never connected to the
-      # simulator (09f89ad4: "Test crashed with signal term before establishing connection") is tried once
-      # more, and only when no test failed. A host killed mid-test is not retried: that can be a real hang
-      # (3908bf6's Calendar call was one).
+      # camera behaviour are checked on a real iPhone. A run whose test host was killed (SIGTERM or SIGKILL)
+      # before it connected to the simulator (09f89ad4: "Test crashed with signal term before establishing
+      # connection") is tried once more, and only when no test failed. Not retried: a host killed or a connection
+      # lost mid-test (3908bf6's Calendar hang was one), and a crash of the app itself at launch (another signal,
+      # or "Early unexpected exit"), which can be a real bug.
       - name: Run the unit tests on iPhone Duo
         run: |
           mkdir -p "$RUNNER_TEMP/test-results"
@@ -702,9 +708,9 @@ jobs:
           }
           unit 1 && exit 0
           log=$RUNNER_TEMP/test-results/unit-1.log
-          never='encountered an error \((Test crashed with signal [a-z]+ before establishing connection|Early unexpected exit, operation never finished bootstrapping|Lost connection to (the )?test manager service)'
+          never='encountered an error \(Test crashed with signal (term|kill) before establishing connection'
           if grep -q -E "$never" "$log" && ! grep -q '^Failing tests:' "$log"; then
-            echo "::warning::the test host never connected to the simulator (no test ran to a failure); running the tests once more"
+            echo "::warning::the test host was killed before it connected to the simulator (no test failed); running the tests once more"
             unit 2
           else
             exit 1
@@ -724,15 +730,30 @@ jobs:
         env:
           IPA: ${{ steps.pkg.outputs.name }}.ipa
         run: bash scripts/privacy-gate.sh "$IPA"
-      # Last: the same IPA, kept 90 days, only when every step above passed (build, tests, privacy gate) and the
-      # tree built is the stamped commit's own. A release IPA is taken from this artifact.
-      - name: Upload the final candidate
-        if: ${{ success() && steps.stamp.outputs.exact == 'true' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+
+  final-candidate:
+    # The same IPA, kept 90 days, only when the whole run passed: every job it needs, so the Go core and its race
+    # tests, the labs, the formal models, the privacy gate's oracle, the VPS end-to-end test and the iOS build, tests
+    # and gate. Not perf (skipped on pull requests, which would skip this job too). And only when the tree built is
+    # the stamped commit's own. A release IPA is taken from this artifact.
+    name: Final candidate IPA
+    needs: [core, labs, formal, privacy, vps-e2e, ios]
+    if: needs.ios.outputs.exact == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.ios.outputs.name }}
+      - name: Check the IPA against its checksum
+        env:
+          NAME: ${{ needs.ios.outputs.name }}
+        run: sha256sum -c "$NAME.ipa.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: Cuven-final-candidate
           path: |
-            ${{ steps.pkg.outputs.name }}.ipa
-            ${{ steps.pkg.outputs.name }}.ipa.sha256
+            ${{ needs.ios.outputs.name }}.ipa
+            ${{ needs.ios.outputs.name }}.ipa.sha256
           if-no-files-found: error
           retention-days: 90
