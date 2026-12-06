@@ -104,6 +104,7 @@ func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 	f.gen++
 	st.gen = f.gen
 	f.out = st
+	f.finished = false // this stream has not carried the destination's end, whatever an earlier one did
 	f.sent = from
 	resend := append([]byte(nil), f.buf...)
 	destEnd := f.destEnd
