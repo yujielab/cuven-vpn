@@ -19,6 +19,8 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -29,6 +31,9 @@ type conn interface {
 	open(ctx context.Context, req *http.Request) (*stream, error)
 	// state is the TLS state; complete reports whether the handshake is done (false while sending 0-RTT data).
 	state() tls.ConnectionState
+	// exporter is the TLS exporter (RFC 8446 §7.5) of the stack that ran the handshake: crypto/tls's, or on carrier Q
+	// with -persona uTLS's (quic-go patch 7), whose tls.ConnectionState has none.
+	exporter() rome.Exporter
 	complete() <-chan struct{}
 	used0RTT() bool
 	carrier() string
@@ -87,7 +92,7 @@ type qConn struct {
 }
 
 func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessionCache, remembered *http3.Settings, early, bbr bool,
-	streamWindow int) (*qConn, error) {
+	streamWindow int, p *persona.Spec) (*qConn, error) {
 	udp, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
@@ -96,9 +101,12 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 		MaxStreamReceiveWindow: uint64(streamWindow), MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr}
 	tc := tlsConfig(l, http3.NextProtoH3, cache)
 	var c *quic.Conn
-	if early {
+	switch {
+	case p != nil:
+		c, err = dialPersona(ctx, udp, l, tc, config, p)
+	case early:
 		c, err = quic.DialAddrEarly(ctx, udp.String(), tc, config)
-	} else {
+	default:
 		c, err = quic.DialAddr(ctx, udp.String(), tc, config)
 	}
 	if err != nil {
@@ -109,6 +117,32 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 		tr.RememberedSettings = remembered
 	}
 	return &qConn{c: c, cc: tr.NewClientConn(c)}, nil
+}
+
+// dialPersona dials carrier Q with a browser's first flight (ROME-v1 §4.4): the persona's TLS ClientHello through
+// uTLS, its transport parameters and windows, and its Initial layout (chrometls, quic-go patches 7 to 9). The pin, or
+// the system roots, authenticate the server; the persona never offers 0-RTT. Its source connection IDs are 8 bytes,
+// so the connection gets a transport of its own.
+func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Config, base *quic.Config, p *persona.Spec) (*quic.Conn, error) {
+	config, err := chrometls.QUICPersonaConfig(base, chrometls.QUICOptions{Persona: p, Pin: l.Pin})
+	if err != nil {
+		return nil, err
+	}
+	sock, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		return nil, err
+	}
+	tr := &quic.Transport{Conn: sock, ConnectionIDLength: p.Initial.SCIDLength}
+	c, err := tr.Dial(ctx, udp, tc, config)
+	if err != nil {
+		_ = tr.Close()
+		return nil, err
+	}
+	go func() {
+		<-c.Context().Done()
+		_ = tr.Close()
+	}()
+	return c, nil
 }
 
 func (q *qConn) open(ctx context.Context, req *http.Request) (*stream, error) {
@@ -132,6 +166,7 @@ func (q *qConn) open(ctx context.Context, req *http.Request) (*stream, error) {
 }
 
 func (q *qConn) state() tls.ConnectionState      { return q.c.ConnectionState().TLS }
+func (q *qConn) exporter() rome.Exporter         { return q.c.ConnectionState().ExportKeyingMaterial }
 func (q *qConn) complete() <-chan struct{}       { return q.c.HandshakeComplete() }
 func (q *qConn) used0RTT() bool                  { return q.c.ConnectionState().Used0RTT }
 func (q *qConn) carrier() string                 { return "q" }
@@ -199,10 +234,14 @@ func (t *tConn) open(ctx context.Context, req *http.Request) (*stream, error) {
 }
 
 func (t *tConn) state() tls.ConnectionState { return t.tc.ConnectionState() }
-func (t *tConn) complete() <-chan struct{}  { return t.done }
-func (t *tConn) used0RTT() bool             { return false }
-func (t *tConn) carrier() string            { return "t" }
-func (t *tConn) close()                     { _ = t.cc.Close(); _ = t.tc.Close() }
+func (t *tConn) exporter() rome.Exporter {
+	st := t.tc.ConnectionState()
+	return st.ExportKeyingMaterial
+}
+func (t *tConn) complete() <-chan struct{} { return t.done }
+func (t *tConn) used0RTT() bool            { return false }
+func (t *tConn) carrier() string           { return "t" }
+func (t *tConn) close()                    { _ = t.cc.Close(); _ = t.tc.Close() }
 
 // lazyReader reads a response body that arrives later.
 type lazyReader struct {

@@ -289,18 +289,21 @@ type Flight struct {
 	// QUICInitial: the first datagram opens as a QUIC Initial with the keys anyone derives from its connection ID.
 	QUICInitial bool `json:"quic_initial_readable"`
 	// HelloReadable: a complete TLS ClientHello was read from the flight; HelloDatagrams is how many packets it spans.
-	HelloReadable bool     `json:"client_hello_readable"`
-	HelloPackets  int      `json:"client_hello_packets"`
-	SNI           string   `json:"server_name"`
-	ALPN          []string `json:"alpn"`
-	Groups        []string `json:"supported_groups"`
-	KeyShares     []string `json:"key_shares"`
-	ECH           bool     `json:"ech_extension"`
-	ServerGroup   string   `json:"server_selected_group"`
-	FETFlagged    bool     `json:"fet_flagged"`
-	FETIfUDP      bool     `json:"fet_flagged_if_rule_covered_udp"`
-	FETExemptions []string `json:"fet_exemptions"`
-	Note          string   `json:"note,omitempty"`
+	HelloReadable bool   `json:"client_hello_readable"`
+	HelloPackets  int    `json:"client_hello_packets"`
+	SNI           string `json:"server_name"`
+	// NameInFirstPacket: the server name is in the first datagram's CRYPTO data contiguous from offset 0, as a reader
+	// of that one packet that does not reassemble out of order sees it (QUIC only).
+	NameInFirstPacket bool     `json:"server_name_in_first_packet_in_order"`
+	ALPN              []string `json:"alpn"`
+	Groups            []string `json:"supported_groups"`
+	KeyShares         []string `json:"key_shares"`
+	ECH               bool     `json:"ech_extension"`
+	ServerGroup       string   `json:"server_selected_group"`
+	FETFlagged        bool     `json:"fet_flagged"`
+	FETIfUDP          bool     `json:"fet_flagged_if_rule_covered_udp"`
+	FETExemptions     []string `json:"fet_exemptions"`
+	Note              string   `json:"note,omitempty"`
 }
 
 func groupName(g uint16) string {
@@ -569,6 +572,13 @@ func Analyze(packets []Packet) Flight {
 		f.HelloPackets = 0
 		f.Note = "the first datagram does not open as a QUIC version 1 or 2 Initial"
 		return f
+	}
+	if f.SNI != "" {
+		one, oneAsm := quicinitial.NewOpener(), &quicinitial.Assembly{}
+		oneAsm.Reset()
+		if r := one.Open(first.Payload, oneAsm); r == quicinitial.More || r == quicinitial.Done {
+			f.NameInFirstPacket = bytes.Contains(oneAsm.Prefix(), []byte(f.SNI))
+		}
 	}
 	if ok {
 		for _, p := range downs {

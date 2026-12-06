@@ -56,6 +56,8 @@ type Rome struct {
 	NoResume bool
 	// Padding is the padding level the client asks for.
 	Padding int
+	// Persona, when set, is a browser persona file the lab client's carrier Q first flight follows (-persona).
+	Persona string
 	// EgressPolicy keeps Rome's egress policy on (no -rome-lab-allow-private): the lab's origin is then refused.
 	EgressPolicy bool
 	// RelayArgs and ClientArgs are appended to the two command lines.
@@ -99,6 +101,9 @@ func (r Rome) Config() string {
 	}
 	if r.Padding > 0 {
 		extra += fmt.Sprintf(" Padding level %d.", r.Padding)
+	}
+	if r.Persona != "" {
+		extra += " Carrier Q's first flight follows the browser persona " + filepath.Base(r.Persona) + " (ROME-v1 §4.4)."
 	}
 	return fmt.Sprintf("Cuven Rome (ROME-v1), relay cuven-wg-relay with -rome-users (fieldlab build), client cuven-rome-labclient (a lab client, not the product's). Carrier %s; %s; the client's own sender (uploads) is %s; key login, pinned certificate with server name, post-quantum key exchange required.%s Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace.",
 		carrier, mode, client, extra)
@@ -253,6 +258,9 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 		"-socks", fmt.Sprintf("127.0.0.1:%d", SOCKSPort), "-events", f.Events}
 	if r.Carrier != "" {
 		clientArgs = append(clientArgs, "-carrier", r.Carrier)
+	}
+	if r.Persona != "" {
+		clientArgs = append(clientArgs, "-persona", r.Persona)
 	}
 	if r.ClientBBR {
 		clientArgs = append(clientArgs, "-cc", "bbr")

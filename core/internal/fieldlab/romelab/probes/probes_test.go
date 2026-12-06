@@ -309,9 +309,13 @@ func TestFirstFlight(t *testing.T) {
 		name  string
 		start func(b *speed.Bridge, dir string) (stop func(), err error)
 	}
-	romeRow := func(carrier string) func(b *speed.Bridge, dir string) (func(), error) {
+	chromium, err := filepath.Abs("../../../../chrometls/persona/testdata/chromium-158-loopback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	romeRow := func(carrier, persona string) func(b *speed.Bridge, dir string) (func(), error) {
 		return func(b *speed.Bridge, dir string) (func(), error) {
-			s, err := romelab.Rome{Bin: bin, Label: "rome-" + carrier, ClientBBR: true, Carrier: carrier, LogDir: dir}.Start(b)
+			s, err := romelab.Rome{Bin: bin, Label: "rome-" + carrier, ClientBBR: true, Carrier: carrier, Persona: persona, LogDir: dir}.Start(b)
 			if err != nil {
 				return nil, err
 			}
@@ -329,8 +333,9 @@ func TestFirstFlight(t *testing.T) {
 		}
 	}
 	rows := []row{
-		{"rome, carrier Q (lab client)", romeRow("q")},
-		{"rome, carrier T (lab client)", romeRow("t")},
+		{"rome, carrier Q (lab client)", romeRow("q", "")},
+		{"rome, carrier Q (lab client, Chromium 158 persona)", romeRow("q", chromium)},
+		{"rome, carrier T (lab client)", romeRow("t", "")},
 		{"hysteria2 (official client and server, tlab's configuration)", hyRow("masquerade")},
 		{"hysteria2 with Salamander obfs (official client and server)", hyRow("salamander")},
 	}

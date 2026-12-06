@@ -118,6 +118,45 @@ the link and on the device.
   `pin`, the WebPKI and the name in `sni`.
 - TLS session resumption is allowed. 0-RTT is allowed only as §8.3 describes.
 
+### 4.4 The client's first flight
+
+Before any key exchange a passive observer reads the client's first flight: the TLS ClientHello in the clear on
+carrier T, and on carrier Q inside Initial packets whose keys anyone derives (RFC 9001 §5.2). Version 1 does not hide
+the server name (§13). The client makes its first flight that of one current browser release, chosen per client build
+and updated with that browser's releases:
+
+- **ClientHello, both carriers:**
+  - the browser's cipher suites, extensions and extension order, including its per-connection shuffling and GREASE
+    values;
+  - its supported groups and key shares (current Chromium offers `X25519MLKEM768`, `X25519`, P-256 and P-384 and
+    sends `X25519MLKEM768` and `X25519` shares);
+  - its signature algorithms and ALPN (`h3` on carrier Q; `h2` and `http/1.1` on carrier T);
+  - the extensions it sends without an ECH configuration, as that browser sends them.
+
+  A hello offering `X25519MLKEM768` alone, as the lab client's stock hello does, is itself a mark: no browser or
+  common TLS library sends it.
+- **Carrier Q:**
+  - the browser's transport parameters (set, values and order, its GREASE parameter included);
+  - its connection ID lengths, first packet number and Initial datagram size;
+  - its first-flight layout. Chromium 158 spreads its ClientHello over two Initial packets of 1250 bytes, cut into 3
+    to 12 CRYPTO pieces per packet in random order, with 2 to 10 PING frames and 1 to 7 PADDING runs per packet. That
+    is what 60 captured first flights show (`core/chrometls/persona/testdata`).
+
+  The server name then sits at a random place. A reader of one packet in offset order gets it in some flights, as with
+  Chromium itself: 2 of 3 lab flights. quic-go's own scrambling cuts the name deliberately, but no browser does that.
+- **Not to be used:**
+  - a random-looking first packet (Salamander-style obfuscation), which no browser sends and which a censor can
+    single out because it does not open as a QUIC Initial;
+  - QUIC to an address without a server name, which browsers do not do;
+  - another site's name.
+
+The server accepts every CRYPTO order, fragmentation and interleaving RFC 9000 allows. The reference server's
+conformance test `TestRomeChromeFirstFlight` dials it with the Chromium 158 persona: the ClientHello is complete only
+with the second datagram, key login uses the TLS exporter of the stack that ran the handshake, and a session and a
+flow follow. Go clients can produce such a flight with `core/chrometls`: `QUICPersonaConfig` with a persona that
+`cuven-fpc` compiled from captures, and 8-byte source connection IDs until per-socket demultiplexing allows
+Chromium's empty one. The lab client does this with `-persona`, on carrier Q, without 0-RTT.
+
 ## 5. The session
 
 ### 5.1 Session request
@@ -577,6 +616,7 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
 - Send random-length `rome-pad` values; do not send device, version or network information in any field.
 - Prefer carrier Q; fall back to carrier T when QUIC fails; resume (§8.2) rather than start over after a network
   change that QUIC migration could not survive.
+- Make its first flight a current browser's (§4.4): hello, groups, transport parameters and Initial layout.
 
 ## 12. Registry
 
@@ -609,9 +649,12 @@ Labels are in `core/REGISTRY.md`; the other values are entered there with the fi
 - **The server as an open proxy.** Only authenticated users reach the egress, and §10.2 keeps them off the server's own
   network and from sending mail.
 - **Turbo** is detectable by design (§9.2).
-- **Detection residuals** this version does not address: the QUIC Initial shows the TLS server name in the clear on
-  carrier Q (carrier T shows it in the ClientHello), and the client's QUIC and TLS fingerprints are the client's. See
-  DESIGN20 for the planned handshake hiding and the regional profiles.
+- **Detection residuals.**
+  - The TLS server name stays readable on both carriers. On carrier Q an observer that reassembles the Initials reads
+    it, and §4.4 only puts it at a random place.
+  - The client's QUIC and TLS fingerprints are the client's: §4.4 requires a current browser's, and a client that
+    ignores it is marked by its own.
+  - See DESIGN20 for the planned handshake hiding and the regional profiles.
 
 ## 14. Test vectors
 

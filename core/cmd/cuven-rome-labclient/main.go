@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -50,6 +51,7 @@ func main() {
 	statePath := flag.String("state", "", "file for tickets and remembered SETTINGS between runs (default: memory only)")
 	eventsPath := flag.String("events", "", "file for the event log (JSON lines)")
 	window := flag.Int("stream-window-kb", 6144, "carrier Q's largest stream receive window, KiB (64 to 32768): at most three quarters of the server's RESUME_BUFFER keeps every flow resumable however slowly it is read (ROME-v1 §6.5); carrier T keeps HTTP/2's 4 MiB")
+	personaFile := flag.String("persona", "", "carrier Q's first flight from this browser persona (JSON, as cuven-fpc compiles it, e.g. core/chrometls/persona/testdata/chromium-158-loopback.json): hello, transport parameters and Initial layout (ROME-v1 §4.4); not with -0rtt")
 	pipeline := flag.Bool("pipeline", true, "at start, listen at once and send flow requests right behind the session request, before its answer (ROME-v1 §5.4); false: listen only once the session is answered")
 	var udp udpList
 	flag.Var(&udp, "udp", "UDP forwarder LOCAL=REMOTE, both host:port (repeatable)")
@@ -57,14 +59,28 @@ func main() {
 	if *cc != "newreno" && *cc != "bbr" || *ping <= 0 || *dead <= *ping || *window < 64 || *window > 32768 {
 		log.Fatal("-cc must be newreno or bbr, -dead-after longer than -ping, and -stream-window-kb 64 to 32768")
 	}
+	var p *persona.Spec
+	if *personaFile != "" {
+		if *early {
+			log.Fatal("-persona never offers 0-RTT: leave out -0rtt")
+		}
+		data, err := os.ReadFile(*personaFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if p, err = persona.Parse(data); err != nil {
+			log.Fatalf("-persona: %v", err)
+		}
+	}
 	if err := run(*linkFile, *server, *socks, *carrier, *fallback, *early, *resume, *ping, *dead, *cc == "bbr", *turbo,
-		*padding, *statePath, *eventsPath, udp, *pipeline, *window<<10); err != nil {
+		*padding, *statePath, *eventsPath, udp, *pipeline, *window<<10, p); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func run(linkFile, server, socks, carrier string, fallback time.Duration, early, resume bool, ping, dead time.Duration,
-	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool, window int) error {
+	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool, window int,
+	p *persona.Spec) error {
 	text, err := os.ReadFile(linkFile)
 	if err != nil {
 		return err
@@ -85,7 +101,7 @@ func run(linkFile, server, socks, carrier string, fallback time.Duration, early,
 		return errors.New("-padding must be 0, 1 or 2 and -turbo-mbps at least 0")
 	}
 	opts := options{addr: server, carrier: carrier, fallbackAfter: fallback, early: early, resume: resume,
-		pingEvery: ping, deadAfter: dead, bbr: bbr, streamWindow: window, turboRate: uint64(turbo) * 125_000,
+		pingEvery: ping, deadAfter: dead, bbr: bbr, streamWindow: window, persona: p, turboRate: uint64(turbo) * 125_000,
 		padding: padding, statePath: statePath}
 	c := newClient(opts, &link, loadState(statePath), openEvents(eventsPath))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -230,7 +230,12 @@ func readCapsule(t *testing.T, r *rome.CapsuleReader) (uint64, []byte) {
 // openSessionQ opens a session with a type 1 authorization and returns its stream, capsule reader, value and ticket.
 func openSessionQ(t *testing.T, c *romeQClient, u romeUserKey) (*http3.RequestStream, *rome.CapsuleReader, string, rome.TicketCapsule, rome.Settings) {
 	t.Helper()
-	auth := keyValue(t, c.conn.ConnectionState().TLS, u)
+	qs := c.conn.ConnectionState() // its exporter works for every TLS stack (quic-go patch 7)
+	a, err := rome.KeyAuthorization(u.key, u.id, qs.ExportKeyingMaterial, strings.ToLower(qs.TLS.ServerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := a.String()
 	str, rsp := c.request(t, sessionRequest(auth))
 	if rsp.StatusCode != http.StatusOK {
 		t.Fatalf("session status %d", rsp.StatusCode)

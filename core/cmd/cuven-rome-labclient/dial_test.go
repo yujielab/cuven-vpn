@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/rome"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,7 @@ func (f *fakeConn) open(_ context.Context, req *http.Request) (*stream, error) {
 	return nil, errors.New("fake")
 }
 func (*fakeConn) state() tls.ConnectionState { return tls.ConnectionState{} }
+func (*fakeConn) exporter() rome.Exporter    { return nil }
 func (*fakeConn) complete() <-chan struct{}  { return nil }
 func (*fakeConn) used0RTT() bool             { return false }
 func (*fakeConn) carrier() string            { return "fake" }

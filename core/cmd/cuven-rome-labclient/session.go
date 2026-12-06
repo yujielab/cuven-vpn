@@ -15,6 +15,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -27,9 +28,10 @@ type options struct {
 	resume        bool // resumable flows and session resumption
 	pingEvery     time.Duration
 	deadAfter     time.Duration
-	bbr           bool   // the client's QUIC sender (uploads)
-	streamWindow  int    // carrier Q's largest stream receive window, bytes
-	turboRate     uint64 // bytes per second, 0: default mode
+	bbr           bool          // the client's QUIC sender (uploads)
+	streamWindow  int           // carrier Q's largest stream receive window, bytes
+	persona       *persona.Spec // carrier Q's first flight as a browser's (ROME-v1 §4.4); nil: quic-go's own
+	turboRate     uint64        // bytes per second, 0: default mode
 	padding       uint64
 	statePath     string
 }
@@ -125,7 +127,8 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	dq := func() (conn, error) {
-		return dialQ(ctx, c.link, c.opts.addr, c.state, c.state.remembered(), early, c.opts.bbr, c.opts.streamWindow)
+		return dialQ(ctx, c.link, c.opts.addr, c.state, c.state.remembered(), early, c.opts.bbr, c.opts.streamWindow,
+			c.opts.persona)
 	}
 	dt := func() (conn, error) { return dialT(ctx, c.link, c.opts.addr, c.state) }
 	switch c.opts.carrier {
@@ -218,14 +221,12 @@ func (c *client) attach(ctx context.Context, wantNew bool, provisional func(*att
 		}
 		var export rome.Exporter
 		if !sentEarly {
-			st := cn.state()
-			export = st.ExportKeyingMaterial
+			export = cn.exporter()
 		}
 		auth, err = rome.TicketAuthorization(ticket.Ticket, ticket.Secret[:], sentEarly, export, sni)
 	} else {
 		<-cn.complete()
-		st := cn.state()
-		auth, err = rome.KeyAuthorization(c.key, c.link.KeyID, st.ExportKeyingMaterial, sni)
+		auth, err = rome.KeyAuthorization(c.key, c.link.KeyID, cn.exporter(), sni)
 	}
 	if err != nil {
 		cn.close()
