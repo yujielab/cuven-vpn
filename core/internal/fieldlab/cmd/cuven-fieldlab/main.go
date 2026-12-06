@@ -117,6 +117,9 @@ func client(args []string) (err error) {
 	if *proto != "wireguard" && *proto != "solomon" {
 		return fmt.Errorf("unknown protocol %q", *proto)
 	}
+	if *direction != "down" && *direction != "up" {
+		return fmt.Errorf("unknown direction %q", *direction)
+	}
 	// From here on a failure is the tunnel's, not the harness's: the run is
 	// reported (exit 0) as a flagged transfer of zero bytes. That includes a
 	// panic in the row's own client code on this goroutine.
@@ -191,22 +194,28 @@ func client(args []string) (err error) {
 
 // newPath is rate Mbit/s each way, rtt round trip (half each way), loss each
 // way, and a drop-tail queue of bdps bandwidth-delay products (rate × RTT).
-func newPath(name string, mbps float64, rtt time.Duration, loss, bdps float64) fieldlab.Path {
+func newPath(name string, mbps float64, rtt time.Duration, loss, bdps float64, mtu int) fieldlab.Path {
 	rate := int64(mbps * 1e6)
 	queue := max(int(float64(rate)/8*rtt.Seconds()*bdps), 64<<10)
 	c := emulate.Config{RateBps: rate, Delay: rtt / 2, Loss: loss, QueueBytes: queue}
-	return fieldlab.Path{Name: fmt.Sprintf("%s: %.0f Mbit/s, %v RTT, %.1f %% loss each way, drop-tail queue = %g BDP", name, mbps, rtt,
-		100*loss, bdps), Up: c, Down: c}
+	if mtu == 0 {
+		mtu = fieldlab.DefaultMTU
+	}
+	return fieldlab.Path{Name: fmt.Sprintf("%s: %.0f Mbit/s, %v RTT, %.1f %% loss each way, drop-tail queue = %g BDP, path MTU %d",
+		name, mbps, rtt, 100*loss, bdps, mtu), Up: c, Down: c, MTU: mtu}
 }
 
 // paths are the first deliverable's paths (DESIGN18 §2.1): 20 Mbit/s each
 // way with 80 ms RTT, clean and with 3 % random loss each way, behind a
-// drop-tail queue of one bandwidth-delay product; and the clean path with a
-// 3 BDP queue, since unpaced senders lose bursts at 1 BDP (R3).
+// drop-tail queue of one bandwidth-delay product and a 1500-byte path MTU;
+// the clean path with a 3 BDP queue, since unpaced senders lose bursts at 1
+// BDP (R3); and the clean path with a 1400-byte MTU, as on many cellular
+// links, where the HTTPS/3 carrier cannot fit a full envelope in a datagram.
 var paths = []fieldlab.Path{
-	newPath("clean", 20, 80*time.Millisecond, 0, 1),
-	newPath("clean, deep queue", 20, 80*time.Millisecond, 0, 3),
-	newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1),
+	newPath("clean", 20, 80*time.Millisecond, 0, 1, 0),
+	newPath("deep queue", 20, 80*time.Millisecond, 0, 3, 0),
+	newPath("cellular-like", 20, 80*time.Millisecond, 0, 1, 1400),
+	newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0),
 }
 
 // pathKind says how every path in this runner is made (R3: until the move to
@@ -345,14 +354,28 @@ func run(args []string) error {
 	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
 	loss := fs.Float64("loss", 0, "custom path: random loss each way")
 	queueBDP := fs.Float64("queue-bdp", 1, "custom path: drop-tail queue in bandwidth-delay products")
+	pathFilter := fs.String("paths", "", "comma-separated default path names (clean, deep queue, cellular-like, 3 % loss); default all")
+	mtu := fs.Int("mtu", fieldlab.DefaultMTU, "custom path: path MTU (IPv4 packet bytes; bigger packets are dropped without ICMP)")
 	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
 	diag := fs.Bool("diag", false, "allow CUVEN_FIELDLAB_* diagnostic variables (the scorecard is marked not for publication)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	cellPaths := paths
+	if *pathFilter != "" {
+		cellPaths = nil
+		for _, p := range paths {
+			name, _, _ := strings.Cut(p.Name, ":")
+			if slices.Contains(strings.Split(*pathFilter, ","), name) {
+				cellPaths = append(cellPaths, p)
+			}
+		}
+		if len(cellPaths) == 0 {
+			return fmt.Errorf("no default path matches -paths %q", *pathFilter)
+		}
+	}
 	if *rate > 0 || *loss > 0 {
-		cellPaths = []fieldlab.Path{newPath("custom", *rate, *rtt, *loss, *queueBDP)}
+		cellPaths = []fieldlab.Path{newPath("custom", *rate, *rtt, *loss, *queueBDP, *mtu)}
 	}
 	if *cell != "bulk" || *outDir == "" {
 		return errors.New("run needs -cell bulk and -out")
@@ -438,9 +461,18 @@ func run(args []string) error {
 				var run fieldlab.Run
 				t, stats, err := runOnce(self, r, path, seed, dir, warmup, *span)
 				run.Stats = &stats
-				if err != nil {
+				// The bulk data must have crossed the link of the cell's
+				// direction: a check on the runner itself.
+				along, against := stats.Down.BytesDelivered, stats.Up.BytesDelivered
+				if dir == "up" {
+					along, against = against, along
+				}
+				switch {
+				case err != nil:
 					run.Harness = err.Error()
-				} else {
+				case t.Bytes > 0 && along < against:
+					run.Harness = fmt.Sprintf("direction check: the %s link carried %d bytes, the other %d", dir, along, against)
+				default:
 					run.Value, run.LongestGap, run.Intervals = t.Mbps, t.LongestGap, t.Intervals
 					run.Flag = fieldlab.Flag(t, pathMbps, clean)
 				}
@@ -467,7 +499,7 @@ func run(args []string) error {
 }
 
 // runOnce runs one row once on one path in one direction.
-func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string, warmup, span time.Duration) (_ fieldlab.Transfer, stats fieldlab.RunStats, _ error) {
+func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction string, warmup, span time.Duration) (_ fieldlab.Transfer, stats fieldlab.RunStats, _ error) {
 	var none fieldlab.Transfer
 	dir, err := os.MkdirTemp("", "fieldlab-run-")
 	if err != nil {
@@ -499,6 +531,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 	defer func() {
 		stats.Up, stats.Down = proxy.Stats()
 		stats.MaxLateness = proxy.MaxLateness()
+		stats.UpMTU, stats.DownMTU = proxy.MTUStats()
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
@@ -547,7 +580,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, dir string
 		return none, stats, errors.New("server helper timed out")
 	}
 	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String(), "-warmup", warmup.String(),
-		"-direction", dir}, r.clientArgs...)
+		"-direction", direction}, r.clientArgs...)
 	cmd := exec.Command(self, clientArgs...)
 	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
 		cmd.Stderr = os.Stderr
