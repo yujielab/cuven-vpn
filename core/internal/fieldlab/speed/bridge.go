@@ -102,11 +102,14 @@ func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
 			return nil, err
 		}
 	}
-	client, err := b.tun("flc"+name, b.ClientNS, ClientAddr, ServerAddr)
+	// The client's own link has the path MTU (its kernel clamps TCP's MSS to it, and fragments or refuses larger
+	// datagrams); the server's is Ethernet's, so a server packet above the path MTU is dropped with no ICMP: a black
+	// hole, as on a narrow access link behind a filtering middlebox.
+	client, err := b.tun("flc"+name, b.ClientNS, ClientAddr, ServerAddr, pathMTU(path))
 	if err != nil {
 		return nil, err
 	}
-	server, err := b.tun("fls"+name, b.ServerNS, ServerAddr, ClientAddr)
+	server, err := b.tun("fls"+name, b.ServerNS, ServerAddr, ClientAddr, bridgeMTU)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +123,8 @@ func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
 	return b, nil
 }
 
-// tun opens a TUN device in this namespace, moves it into ns and gives it local, with a route to peer.
-func (b *Bridge) tun(dev, ns string, local, peer netip.Addr) (*os.File, error) {
+// tun opens a TUN device in this namespace, moves it into ns and gives it local and mtu, with a route to peer.
+func (b *Bridge) tun(dev, ns string, local, peer netip.Addr, mtu int) (*os.File, error) {
 	f, err := tunFile(dev)
 	if err != nil {
 		return nil, err
@@ -129,7 +132,7 @@ func (b *Bridge) tun(dev, ns string, local, peer netip.Addr) (*os.File, error) {
 	b.files = append(b.files, f)
 	for _, args := range [][]string{
 		{"ip", "link", "set", dev, "netns", ns},
-		{"ip", "-n", ns, "link", "set", dev, "mtu", fmt.Sprint(bridgeMTU), "up"},
+		{"ip", "-n", ns, "link", "set", dev, "mtu", fmt.Sprint(mtu), "up"},
 		{"ip", "-n", ns, "addr", "add", local.String() + "/32", "dev", dev},
 		{"ip", "-n", ns, "route", "add", peer.String() + "/32", "dev", dev},
 	} {

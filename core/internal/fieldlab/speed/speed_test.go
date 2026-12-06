@@ -155,8 +155,8 @@ func diagnostics(set Settings) []string {
 const method = "Speed cells (dns, core/internal/fieldlab/speed). Every run is a fresh bridge, origin and session; rows " +
 	"pair by run index and seed (common random numbers). The bridge is two network namespaces joined by TUNs with " +
 	"advlab/emulate applied to every packet in each direction, so TCP and UDP cross the same loss, delay, rate and " +
-	"queue. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
-	"> 0.1 % of packets > 5 ms late) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
+	"queue. The 1400 B MTU cells give the client a 1400 B link and drop larger server packets without ICMP. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
+	"more than 1 + span/10 s stalls of lag > 5 ms) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
 	"the origin from the row's own address. A protocol failure (a timeout, a refused connection) is kept at the " +
 	"deadline (times) or 0 (rates) and flagged; a row that does not connect across the path (a client not ready by " +
 	"its deadline, a first request timing out through the tunnel) is such a failure, never a rerun. Mode says which " +
@@ -176,6 +176,7 @@ func scorecard(t *testing.T, set Settings) *fieldlab.Scorecard {
 // writeScorecard writes sc's Markdown and JSON to CUVEN_FIELDLAB_OUT (a directory) as name.md and name.json.
 func writeScorecard(t *testing.T, sc *fieldlab.Scorecard, name string) {
 	sc.Machine.EndLoad()
+	voidRates(sc)
 	md := sc.Markdown()
 	t.Log("\n" + md)
 	dir := os.Getenv("CUVEN_FIELDLAB_OUT")
@@ -195,9 +196,40 @@ func writeScorecard(t *testing.T, sc *fieldlab.Scorecard, name string) {
 
 func logCell(t *testing.T, c fieldlab.Cell) {
 	for _, r := range c.Rows {
-		t.Logf("%s | %s: mean %.3f [%.3f, %.3f] median %.3f n=%d, %d harness reruns, %d flagged%s", c.Name, r.Protocol,
-			r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.N, r.Failed(), r.Flagged(),
-			map[bool]string{true: " (capped)"}[r.Capped])
+		t.Logf("%s | %s: mean %.3f [%.3f, %.3f] median %.3f n=%d, %d harness reruns (%d void), %d flagged%s", c.Name,
+			r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.N, r.Failed(),
+			voids(r), r.Flagged(), map[bool]string{true: " (capped)"}[r.Capped])
+	}
+}
+
+// voids counts r's runs the bridge voided (rerun as harness failures).
+func voids(r fieldlab.Row) int {
+	n := 0
+	for _, run := range r.Runs {
+		if strings.HasPrefix(run.Harness, "void: ") {
+			n++
+		}
+	}
+	return n
+}
+
+// voidRates adds each row's void rate over the scorecard's cells to its diagnostics, so a reviewer can see whether
+// rerunning voids could favour one row (a row voided far more often than the others would be a bridge bias).
+func voidRates(sc *fieldlab.Scorecard) {
+	var keys []string
+	void, all := map[string]int{}, map[string]int{}
+	for _, c := range sc.Cells {
+		for _, r := range c.Rows {
+			if _, ok := all[r.Protocol]; !ok {
+				keys = append(keys, r.Protocol)
+			}
+			void[r.Protocol] += voids(r)
+			all[r.Protocol] += len(r.Runs)
+		}
+	}
+	for _, k := range keys {
+		sc.Diagnostics = append(sc.Diagnostics, fmt.Sprintf("void runs, %s: %d of %d (%.1f %%)", k, void[k], all[k],
+			100*float64(void[k])/float64(max(all[k], 1))))
 	}
 }
 
@@ -301,7 +333,8 @@ func TestBridgeHooks(t *testing.T) {
 	if _, err := Run(b, s, Job{Kind: "connect", Deadline: 5 * time.Second}); err != nil {
 		t.Fatalf("connect after removing the filter: %v", err)
 	}
-	// A 1280-byte path MTU: the bulk download's 1500-byte packets are dropped and counted (a black hole).
+	// A 1280-byte path MTU: the client's kernel clamps TCP to it, so direct TCP downloads with nothing dropped, but
+	// wireguard-go at MTU 1420 sends 1480-byte datagrams down, which are dropped and counted (a black hole).
 	b2, err := StartBridge("h1", Path{Name: "mtu", MTU: 1280, Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}}, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -313,9 +346,20 @@ func TestBridgeHooks(t *testing.T) {
 	}
 	defer stop2()
 	s2, _ := Direct{}.Start(b2)
-	_, _ = Run(b2, s2, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 5 * time.Second})
-	if h := b2.Health(); h.Oversize == 0 || h.MaxDown <= 1280 {
-		t.Fatalf("oversize %d, max down %d", h.Oversize, h.MaxDown)
+	if r, err := Run(b2, s2, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 10 * time.Second}); err != nil || r.Mbit == 0 {
+		t.Fatalf("direct TCP across a 1280 B path: %v, %v", r, err)
+	}
+	if h := b2.Health(); h.Oversize != 0 || h.MaxDown > 1280 {
+		t.Fatalf("direct TCP: oversize %d, max down %d", h.Oversize, h.MaxDown)
+	}
+	w, err := BareWireGuard{}.Start(b2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	_, _ = Run(b2, w, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 10 * time.Second})
+	if h := b2.Health(); h.Oversize == 0 {
+		t.Fatalf("wireguard-go at 1420: oversize %d, max down %d", h.Oversize, h.MaxDown)
 	}
 }
 

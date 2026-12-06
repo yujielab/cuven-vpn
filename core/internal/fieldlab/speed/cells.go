@@ -34,8 +34,13 @@ func PagePaths() []Path {
 		symmetric("1 % loss, 80 ms", 80*time.Millisecond, 20*mbit, 0.01, nil),
 		symmetric("3 % loss, 80 ms", 80*time.Millisecond, 20*mbit, 0.03, nil),
 		symmetric("bursty (GE ≈ 1.9 %), 80 ms", 80*time.Millisecond, 20*mbit, 0, bursty),
+		narrow(symmetric("clean 80 ms, 1400 B MTU", 80*time.Millisecond, 20*mbit, 0, nil)),
 	}
 }
+
+// narrow gives p DESIGN19's 1400 B path MTU (COST-C): the client's link is 1400 B, and server packets above it are
+// dropped without ICMP (see StartBridge).
+func narrow(p Path) Path { p.MTU = 1400; return p }
 
 // ConnectPaths are the connect-time cells: clean 20 Mbit/s at 20, 80 and 200 ms.
 func ConnectPaths() []Path {
@@ -70,6 +75,7 @@ func BulkPaths() []Path {
 		symmetric("3 % loss", 80*time.Millisecond, 20*mbit, 0.03, nil),
 		symmetric("10 % loss", 80*time.Millisecond, 20*mbit, 0.10, nil),
 		policed, bloat, quic,
+		narrow(symmetric("clean 20 Mbit/s 80 ms, 1400 B MTU", 80*time.Millisecond, 20*mbit, 0, nil)),
 	}
 }
 
