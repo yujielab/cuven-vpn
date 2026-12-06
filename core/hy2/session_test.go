@@ -282,8 +282,8 @@ func TestSessionReconnectStormBacksOff(t *testing.T) {
 	}
 }
 
-// TestSessionFlakyLinkSurvives (R4's second review): every connection dies 3 s after it is installed, as on a bad
-// cellular link; the session must survive 30 s, reconnecting at once each time (no storm backoff, no outage spent
+// TestSessionFlakyLinkSurvives (R4's second review): every connection dies 3 s after it is installed while carrying
+// the user's traffic, as on a bad cellular link; the session must survive 30 s, reconnecting at once each time (no storm backoff, no outage spent
 // by the connections' lives).
 func TestSessionFlakyLinkSurvives(t *testing.T) {
 	if testing.Short() {
@@ -303,7 +303,15 @@ func TestSessionFlakyLinkSurvives(t *testing.T) {
 	var since, gapStart time.Time
 	var worst time.Duration
 	kills := 0
+	var udp *UDPSession
 	for time.Since(start) < 30*time.Second {
+		// The user's traffic: a datagram every 5 ms (a UDP session ends with its connection; open another).
+		if udp == nil {
+			udp, _ = session.OpenUDP()
+		}
+		if udp != nil && udp.Send([]byte("flaky"), "192.0.2.1:443") != nil {
+			udp = nil
+		}
 		select {
 		case <-session.Done():
 			t.Fatalf("session ended after %v, %d kills", time.Since(start).Round(time.Second), kills)

@@ -82,8 +82,11 @@ type Session struct {
 	installedAt  atomic.Int64
 	stormAttempt int
 	stormAt      int64
-	swaps        atomic.Int64
-	curve        atomic.Uint32
+	// lastProxied is when the session last proxied a write for the user (Unix nanoseconds): a connection that
+	// carried none dies young whatever its life (the storm guard).
+	lastProxied atomic.Int64
+	swaps       atomic.Int64
+	curve       atomic.Uint32
 }
 
 // DialSession connects and authenticates like Dial, then keeps the session
@@ -159,6 +162,7 @@ func (s *Session) install(client *Client) {
 }
 
 func (s *Session) noteSend() {
+	s.lastProxied.Store(time.Now().UnixNano())
 	s.watchdog.NoteSend()
 	if s.swapWatch.Load() {
 		s.sentAfterSwap.Store(true)
@@ -254,8 +258,11 @@ func (s *Session) supervise() {
 // the outage budget is spent while a path is usable. A server (or an on-path
 // attacker) that drops every connection at once made this reconnect at full
 // handshake speed forever (R4's hostile-relay audit): after a young death (the
-// connection lived less than max(1 s, 4 × SRTT)), reconnect continues the
-// previous backoff, holding a storm to one handshake per about 4 s. A
+// connection lived less than max(1 s, 4 × SRTT), or proxied nothing for the
+// user), reconnect continues the previous backoff, holding a storm to one
+// handshake per about 4 s; while the user's traffic flows, a server that kills
+// each connection after a second looks like a flaky link and gets about one per
+// second. A
 // connection that lived longer (a merely flaky link), or stormHealthy without
 // a reconnect, restarts at the immediate first attempt. The outage budget
 // counts only time without a connection in this reconnect, never a
@@ -269,7 +276,7 @@ func (s *Session) reconnect() {
 	now := time.Now().UnixNano()
 	installed := s.installedAt.Load()
 	lived := time.Duration(now - installed)
-	young := lived >= 0 && lived < max(time.Second, 4*srtt)
+	young := lived >= 0 && (lived < max(time.Second, 4*srtt) || s.lastProxied.Load() <= installed)
 	if since := time.Duration(now - s.stormAt); installed == 0 || !young || since >= stormHealthy || since < 0 {
 		s.stormAttempt, s.stormAt = 0, 0
 	}
