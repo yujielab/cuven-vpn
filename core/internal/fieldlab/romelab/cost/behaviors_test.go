@@ -381,3 +381,82 @@ func TestLimits(t *testing.T) {
 	}
 	save()
 }
+
+// TestRemoved repeats the removal of a user under a running download and tells apart "the relay kept the session"
+// from "the client kept the local connection open": it counts the server-to-client bytes on the wire from 2 s to
+// 10 s after the reload (a 20 Mbit/s download would be about 20 MB; refused logins are a few kB each).
+func TestRemoved(t *testing.T) {
+	binDir := bin(t)
+	type run struct {
+		Run int
+		// DownloadEndsMs is from the SIGHUP to the driver's last byte; 0 when the driver was still waiting 15 s later.
+		DownloadEndsMs float64
+		DriverEnded    bool
+		DownloadErr    string
+		// DownBytes2to10s are the IP bytes the server sent between 2 s and 10 s after the SIGHUP.
+		DownBytes2to10s uint64
+		FlowFailedEvent bool
+		Reload          string // the relay's reload line
+		Events          string
+	}
+	var runs []run
+	for i := range envInt("COST_RUNS", 10) {
+		func() {
+			r := run{Run: i}
+			defer func() { runs = append(runs, r); writeJSON(t, "removed.json", runs); t.Logf("%+v", r) }()
+			b, w := newBridge(t, clean20, uint64(7100+i))
+			defer b.Close()
+			stopOrigin, err := speed.StartOrigin(b, "cubic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stopOrigin()
+			dir := filepath.Join(outDir(t), "work", fmt.Sprintf("removed-%d", i))
+			os.RemoveAll(dir)
+			row, err := startRow(b, rowNamed(binDir, "rome-bbr"), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer row.Stop()
+			original := readFile(row.Rome.Users)
+			done := make(chan out, 1)
+			go func() {
+				o, err := role(b, b.ClientNS, "get", spec{Proxy: row.Proxy, Target: fmt.Sprintf("%s:%d", row.Target, speed.OriginBulk), N: 1 << 30})
+				if err != nil {
+					o.Err = err.Error()
+				}
+				done <- o
+			}()
+			time.Sleep(8 * time.Second)
+			hup, err := setUser(row.Rome, original, "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Second)
+			at2 := w.snap()
+			time.Sleep(8 * time.Second)
+			r.DownBytes2to10s = w.snap().since(at2).DownBytes
+			select {
+			case o := <-done:
+				r.DriverEnded, r.DownloadErr = true, o.Err
+				r.DownloadEndsMs = float64(o.LastNs-hup.UnixNano()) / 1e6
+			case <-time.After(5 * time.Second):
+				r.DownloadErr = "the driver's connection to the client's SOCKS5 port was still open 15 s after the SIGHUP"
+			}
+			events := readFile(row.Events)
+			r.FlowFailedEvent = strings.Contains(events, "flow_failed")
+			var keep []string
+			for _, l := range strings.Split(events, "\n") {
+				if l != "" && !strings.Contains(l, "attach_failed") {
+					keep = append(keep, l)
+				}
+			}
+			r.Events = strings.Join(keep, "\n")
+			for _, l := range strings.Split(readFile(row.ServerLog), "\n") {
+				if strings.Contains(l, "reload") {
+					r.Reload = l
+				}
+			}
+		}()
+	}
+}

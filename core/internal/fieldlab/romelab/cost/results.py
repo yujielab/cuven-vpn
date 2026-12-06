@@ -208,15 +208,34 @@ if limits:
         newflow = 'fails (no answer within 40 s)' if all(r['NewFlow'].startswith('fails') for r in rs) else '; '.join(sorted(set(r['NewFlow'] for r in rs)))
         ev = sorted(set(json.loads(l).get('err', l) for r in rs for l in r['Events'].split('\n') if 'attach_failed' in l))
         w(f"| user {how} | {', '.join(f'{x:.0f}' for x in ms)} | {ci(ms, 0)} | {'ended early in every run' if ended else '; '.join(('ended early' if r['DownloadEndsMs'] else '**' + r['DownloadErr'] + '**') for r in rs)} | {newflow} | {'; '.join('`'+e.strip()+'`' for e in ev)} |\n")
-    w('\nIn 5 of the 6 runs the session ended at the reload: the download\'s last byte arrived about 0.1 s after the signal, of '
-      'which 0.04 s is the path. **In the first `removed` run the download was still running 60 s after the signal**, when the cell '
-      'gave up waiting; the other two `removed` runs ended like the `disabled` ones. That run\'s client did log refused logins '
-      'afterwards (its last events are `session refused: HTTP 405`), so the user was gone from the reloaded file; why the running '
-      'flow went on was not investigated, and one in three is all this cell can say about how often. Treat removal of a user as '
-      'not reliably ending a running session until this is understood. The lab client then tried to log in again about every 0.7 s and was refused each time with the answer an '
+    w('\nIn 5 of the 6 runs the download ended at the reload: its last byte arrived about 0.1 s after the signal, of which 0.04 s '
+      'is the path. **In the first `removed` run the download had not ended 60 s after the signal.** The follow-up cell below '
+      'shows what that was: the relay had ended the session, and the lab client was holding the driver\'s connection open. '
+      'The lab client then tried to log in again about every 0.7 s and was refused each time with the answer an '
       'unauthenticated request gets (HTTP 405 from the decoy site, no `Proxy-Status`). The cell\'s second figure, the last long '
       'server-to-client packet (`LastDownPacketMs` in the JSON), is not a measure of the flow\'s end: the handshakes of those '
       'refused logins also carry long packets, so it tracks the retries. It is in the JSON and not used.\n')
+    rb, ra = load('removed.json'), load('removed.json', S + 'out-lc/')
+    w('### The removal repeated: relay or client? (follow-up)\n')
+    w('The removal was repeated 10 times (seeds 7100–7109) with two more readings per run: the relay\'s reload line, and the IP '
+      'bytes the server sent between 2 s and 10 s after the signal (a 20 Mbit/s download would be about 20 MB in that window). '
+      'Then the same 10 runs with a fixed lab client.\n')
+    w('| Lab client | runs | reload applied (`reloaded … 0 Rome user(s)`) | server bytes in the 8 s window, min–max | driver\'s download ended | SIGHUP → last byte ms, mean [95 % CI] | driver\'s connection still open after 15 s |\n|---|---|---|---|---|---|---|\n')
+    for label, rs in [('as built by `setup.sh` at the lead\'s commit', rb), ('with the fix (SHA-256 `de34e77c62f958741cd451b7dcfb73aa0786fe01c1760d3805a3e2d73397f2d8`)', ra)]:
+        ended = [r for r in rs if r['DriverEnded']]
+        by = [r['DownBytes2to10s'] for r in rs]
+        w(f"| {label} | {len(rs)} | {sum('0 Rome user(s)' in r['Reload'] for r in rs)} of {len(rs)} | {min(by)}–{max(by)} | {len(ended)} of {len(rs)} | {ci([r['DownloadEndsMs'] for r in ended], 0)} | **{len(rs)-len(ended)} of {len(rs)}** |\n")
+    w('\n**The relay ended the session in 20 of 20 runs.** Every reload applied, and in every run the server sent 26 to 27 kB in the '
+      '8 s window, which is the handshakes of the client\'s refused logins (about 12 of them), not a download. What was "still '
+      'running" in 3 of 10 runs (and in 1 of 3 above) was only the lab client\'s local connection to the download driver: no bytes '
+      'arrived on it. The cause is in the lab client: a resumable flow that sees its session lost before its own stream error waits '
+      'for the session to resume, and when every new login is refused it waits for ever (in those runs the client logged `lost` and '
+      'no `flow_failed`). So this is not a defect of the relay\'s `ApplyUsers` or `close`, and it is not the cell\'s doing either '
+      '(no reload failed).\n')
+    w('**Fixed in its own commit** (`cmd/cuven-rome-labclient/session.go`): when the server answers a login with a refusal, the '
+      'client ends the flows that were waiting for a resume. With it the download ended in 10 of 10 runs. The lab client has no '
+      'unit-test harness; `TestRemoved` in this package is the test (3 of 10 left open before, 0 of 10 after). All other cells of '
+      'this file ran the unfixed lab client; none of them depends on this path. The product client needs the same rule.\n')
     w('### `sessions=N`\n')
     w('The row\'s client holds one session. With `sessions=N` set and reloaded, two more lab clients with the same key were started '
       'one after the other, each given 3 s, then one request through each.\n')
@@ -235,7 +254,7 @@ w('## Rows, commit, binaries\n')
 w(row_lines(['rome-bbr', 'rome-bbr-egress-policy', 'rome-bbr-pad2', 'rome-bbr-ping10s', 'rome-bbr-pad2-ping10s', 'hysteria2-bbr']) + '\n')
 w(commit)
 open(RES + '2026-12-06-behaviors.md', 'w').write(re.sub(r'\|\n\n(?=\|)', '|\n', '\n'.join(b)))
-raw = {'logs': logs, 'egress': egress, 'egress_after_udp_status_fix': egress_fix, 'udp': udp, 'idle': idle, 'limits': limits}
+raw = {'removed_repeat_before_fix': load('removed.json'), 'removed_repeat_after_labclient_fix': load('removed.json', S + 'out-lc/'), 'logs': logs, 'egress': egress, 'egress_after_udp_status_fix': egress_fix, 'udp': udp, 'idle': idle, 'limits': limits}
 for r in raw['egress'] + (raw['egress_after_udp_status_fix'] or []):
     r['ServerLog'] = ansi(r['ServerLog'])
 json.dump(raw, open(RES + '2026-12-06-behaviors.md.json', 'w'), indent=1, ensure_ascii=False)

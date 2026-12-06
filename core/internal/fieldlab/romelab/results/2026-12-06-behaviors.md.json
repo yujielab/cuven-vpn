@@ -1,4 +1,208 @@
 {
+ "removed_repeat_before_fix": [
+  {
+   "Run": 0,
+   "DownloadEndsMs": 0,
+   "DriverEnded": false,
+   "DownloadErr": "the driver's connection to the client's SOCKS5 port was still open 15 s after the SIGHUP",
+   "DownBytes2to10s": 26558,
+   "FlowFailedEvent": false,
+   "Reload": "2026/12/06 11:59:25 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558357913,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558366068}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558366074}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558366074}"
+  },
+  {
+   "Run": 1,
+   "DownloadEndsMs": 70.244472,
+   "DriverEnded": true,
+   "DownloadErr": "got 18798080 of 1073741824 bytes",
+   "DownBytes2to10s": 26663,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 11:59:49 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":169,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558381409,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558389535}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558389537}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558389537}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558389537,\"unix_ms\":1796558389537}"
+  },
+  {
+   "Run": 2,
+   "DownloadEndsMs": 66.810722,
+   "DriverEnded": true,
+   "DownloadErr": "got 18668692 of 1073741824 bytes",
+   "DownBytes2to10s": 26666,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:00:07 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558399883,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558408003}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558408005}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558408005}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558408005,\"unix_ms\":1796558408005}"
+  },
+  {
+   "Run": 3,
+   "DownloadEndsMs": 93.114369,
+   "DriverEnded": true,
+   "DownloadErr": "got 18860544 of 1073741824 bytes",
+   "DownBytes2to10s": 26812,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:00:26 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558418372,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558426518}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558426522}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558426522}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558426522,\"unix_ms\":1796558426522}"
+  },
+  {
+   "Run": 4,
+   "DownloadEndsMs": 0,
+   "DriverEnded": false,
+   "DownloadErr": "the driver's connection to the client's SOCKS5 port was still open 15 s after the SIGHUP",
+   "DownBytes2to10s": 26633,
+   "FlowFailedEvent": false,
+   "Reload": "2026/12/06 12:00:44 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558436855,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558444999}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558445005}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558445005}"
+  },
+  {
+   "Run": 5,
+   "DownloadEndsMs": 93.310486,
+   "DriverEnded": true,
+   "DownloadErr": "got 18857741 of 1073741824 bytes",
+   "DownBytes2to10s": 26615,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:01:08 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":167,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558460387,\"used_0rtt\":false}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558468537,\"unix_ms\":1796558468537}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558468537}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558468537}"
+  },
+  {
+   "Run": 6,
+   "DownloadEndsMs": 90.394936,
+   "DriverEnded": true,
+   "DownloadErr": "got 18859156 of 1073741824 bytes",
+   "DownBytes2to10s": 26668,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:01:26 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558478919,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558487060}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558487065}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558487065,\"unix_ms\":1796558487065}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558487065}"
+  },
+  {
+   "Run": 7,
+   "DownloadEndsMs": 0,
+   "DriverEnded": false,
+   "DownloadErr": "the driver's connection to the client's SOCKS5 port was still open 15 s after the SIGHUP",
+   "DownBytes2to10s": 26668,
+   "FlowFailedEvent": false,
+   "Reload": "2026/12/06 12:01:45 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558497431,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558505566}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558505574}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558505574}"
+  },
+  {
+   "Run": 8,
+   "DownloadEndsMs": 64.936741,
+   "DriverEnded": true,
+   "DownloadErr": "got 18797857 of 1073741824 bytes",
+   "DownBytes2to10s": 26458,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:02:08 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558520913,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558529032}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558529033}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558529033}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558529033,\"unix_ms\":1796558529033}"
+  },
+  {
+   "Run": 9,
+   "DownloadEndsMs": 92.743469,
+   "DriverEnded": true,
+   "DownloadErr": "got 18859147 of 1073741824 bytes",
+   "DownBytes2to10s": 26737,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:02:27 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558539387,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558547530}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558547539}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558547539}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558547539,\"unix_ms\":1796558547539}"
+  }
+ ],
+ "removed_repeat_after_labclient_fix": [
+  {
+   "Run": 0,
+   "DownloadEndsMs": 81.439759,
+   "DriverEnded": true,
+   "DownloadErr": "got 18830625 of 1073741824 bytes",
+   "DownBytes2to10s": 26565,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 11:59:25 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558357908,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558366041}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558366047}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558366047}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"session refused: HTTP 405 \",\"t\":1796558366213,\"unix_ms\":1796558366213}"
+  },
+  {
+   "Run": 1,
+   "DownloadEndsMs": 102.541866,
+   "DriverEnded": true,
+   "DownloadErr": "got 18893100 of 1073741824 bytes",
+   "DownBytes2to10s": 26578,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 11:59:44 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558376407,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558384560}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558384563}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558384563}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"session refused: HTTP 405 \",\"t\":1796558384728,\"unix_ms\":1796558384728}"
+  },
+  {
+   "Run": 2,
+   "DownloadEndsMs": 105.569177,
+   "DriverEnded": true,
+   "DownloadErr": "got 18891662 of 1073741824 bytes",
+   "DownBytes2to10s": 26654,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:00:02 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558394919,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558403068}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558403081}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558403081}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558403081,\"unix_ms\":1796558403081}"
+  },
+  {
+   "Run": 3,
+   "DownloadEndsMs": 87.598349,
+   "DriverEnded": true,
+   "DownloadErr": "got 18859145 of 1073741824 bytes",
+   "DownBytes2to10s": 26486,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:00:21 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558413389,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558421524}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3_CONNECT_ERROR\",\"t\":1796558421533,\"unix_ms\":1796558421533}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558421533}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558421533}"
+  },
+  {
+   "Run": 4,
+   "DownloadEndsMs": 89.665889,
+   "DriverEnded": true,
+   "DownloadErr": "got 18859156 of 1073741824 bytes",
+   "DownBytes2to10s": 26626,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:00:39 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558431857,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558439995}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558440000}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558440000}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558440000,\"unix_ms\":1796558440000}"
+  },
+  {
+   "Run": 5,
+   "DownloadEndsMs": 88.840652,
+   "DriverEnded": true,
+   "DownloadErr": "got 18857741 of 1073741824 bytes",
+   "DownBytes2to10s": 26814,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:00:58 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":166,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558450331,\"used_0rtt\":false}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558458475}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558458475}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558458475,\"unix_ms\":1796558458475}"
+  },
+  {
+   "Run": 6,
+   "DownloadEndsMs": 82.539656,
+   "DriverEnded": true,
+   "DownloadErr": "got 18830636 of 1073741824 bytes",
+   "DownBytes2to10s": 26940,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:01:16 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":167,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558468812,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558476942}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558476949}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558476949}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558476949,\"unix_ms\":1796558476949}"
+  },
+  {
+   "Run": 7,
+   "DownloadEndsMs": 90.246163,
+   "DriverEnded": true,
+   "DownloadErr": "got 18859156 of 1073741824 bytes",
+   "DownBytes2to10s": 26700,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:01:35 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":167,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558487261,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558495408}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558495408}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558495408}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558495408,\"unix_ms\":1796558495408}"
+  },
+  {
+   "Run": 8,
+   "DownloadEndsMs": 31.622559,
+   "DriverEnded": true,
+   "DownloadErr": "got 18728325 of 1073741824 bytes",
+   "DownBytes2to10s": 26672,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:01:53 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":165,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558505739,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558513890}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558513901,\"unix_ms\":1796558513901}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558513901}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558513901}"
+  },
+  {
+   "Run": 9,
+   "DownloadEndsMs": 107.611547,
+   "DriverEnded": true,
+   "DownloadErr": "got 18893312 of 1073741824 bytes",
+   "DownBytes2to10s": 26637,
+   "FlowFailedEvent": true,
+   "Reload": "2026/12/06 12:02:12 reloaded 0 relay key(s), 0 enrollment code(s) and 0 Rome user(s)",
+   "Events": "{\"carrier\":\"q\",\"early\":false,\"event\":\"attach\",\"ms\":167,\"resumed\":false,\"ticket\":false,\"unix_ms\":1796558524208,\"used_0rtt\":false}\n{\"event\":\"goaway\",\"reason\":1,\"unix_ms\":1796558532365}\n{\"err\":\"H3 error (0x0)\",\"event\":\"control_ended\",\"unix_ms\":1796558532374}\n{\"carrier\":\"q\",\"event\":\"lost\",\"unix_ms\":1796558532374}\n{\"event\":\"flow_failed\",\"flow\":1,\"reason\":\"downlink: H3 error (0x0)\",\"t\":1796558532374,\"unix_ms\":1796558532374}"
+  }
+ ],
  "logs": [
   {
    "Row": "rome-bbr",
