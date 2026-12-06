@@ -269,3 +269,107 @@ func TestRomeTurboOffSoon(t *testing.T) {
 		}
 	}
 }
+
+// After a resume, the flows the client does not re-request close at the end of the grace (§8.2): a finished flow
+// whose last ROME_FLOW_ACK was lost with the old connection, and an open flow.
+func TestRomeUnresumedFlowsClose(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, ResumeGrace: 600 * time.Millisecond,
+		resumeMinWait: 300 * time.Millisecond, finishLinger: time.Hour}, u.line(""))
+	c1 := f.dialQ(t)
+	_, _, auth1, ticket, _ := openSessionQ(t, c1, u)
+	finished := flowRequest(helloSource(t), auth1)
+	finished.Header.Set(rome.HeaderFlow, "3")
+	flow, rsp := c1.request(t, finished)
+	if rsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow %d", rsp.StatusCode)
+	}
+	if got, err := io.ReadAll(flow); err != nil || string(got) != "hello" {
+		t.Fatalf("downlink %q %v", got, err)
+	}
+	_ = flow.Close() // both ways ended; no acknowledgement follows
+	open := flowRequest(echoTCP(t), auth1)
+	open.Header.Set(rome.HeaderFlow, "5")
+	if _, rsp := c1.request(t, open); rsp.StatusCode != http.StatusOK {
+		t.Fatalf("open flow %d", rsp.StatusCode)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := resumableFlows(f.server); n != 2 {
+		t.Fatalf("%d flows before the move, want 2", n)
+	}
+	_ = c1.conn.CloseWithError(0x1, "lost")
+	time.Sleep(100 * time.Millisecond)
+	c2 := f.dialQ(t)
+	auth2 := ticketValue(t, c2, ticket)
+	if _, rsp := c2.request(t, sessionRequest(auth2)); rsp.StatusCode != http.StatusOK || rsp.Header.Get(rome.HeaderResumed) != "?1" {
+		t.Fatalf("session resume: %d", rsp.StatusCode)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for resumableFlows(f.server) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d flows not re-requested are still kept", resumableFlows(f.server))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	f.server.mu.Lock()
+	for _, s := range f.server.sessions {
+		if used := s.budget.used.Load(); used != 0 {
+			t.Errorf("session budget still holds %d bytes", used)
+		}
+	}
+	f.server.mu.Unlock()
+}
+
+// Turbo switched off shortly before the fork's interval since it began ends: the default sender comes back when the
+// interval ends, not an interval after the refusal.
+func TestRomeTurboOffNearTheInterval(t *testing.T) {
+	interval := quic.CongestionControlInterval
+	quic.CongestionControlInterval = time.Second
+	t.Cleanup(func() { quic.CongestionControlInterval = interval })
+	type change struct {
+		at  time.Time
+		err error
+	}
+	changes := make(chan change, 8)
+	saved := romeChangeSender
+	romeChangeSender = func(c *quic.Conn, ctrl congestion.Controller) error {
+		err := saved(c, ctrl)
+		changes <- change{time.Now(), err}
+		return err
+	}
+	t.Cleanup(func() { romeChangeSender = saved })
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, TurboMaxRate: 10 << 20}, u.line("turbo=2000000"))
+	session, capsules, _, _, _ := openSessionQ(t, f.dialQ(t), u)
+	var granted time.Time
+	for i, mode := range []uint64{rome.ModeTurbo, rome.ModeDefault} {
+		if i == 1 {
+			time.Sleep(700 * time.Millisecond)
+		}
+		if _, err := session.Write(rome.AppendCC(nil, rome.CC{Mode: mode, Rate: 5_000_000})); err != nil {
+			t.Fatal(err)
+		}
+		typ, value := readCapsule(t, capsules)
+		if cc, err := rome.ParseCC(value); typ != rome.CapsuleCC || err != nil || cc.Mode != mode {
+			t.Fatalf("mode %d: %#x %+v %v", mode, typ, cc, err)
+		}
+		if i == 0 {
+			granted = time.Now()
+		}
+	}
+	for i := range 2 {
+		select {
+		case c := <-changes:
+			if i == 1 {
+				if c.err != nil {
+					t.Fatalf("the default sender came back with %v", c.err)
+				}
+				if late := c.at.Sub(granted); late > 1400*time.Millisecond {
+					t.Fatalf("the default sender came back %v after turbo began, want about the 1 s interval", late)
+				}
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("change %d did not happen", i)
+		}
+	}
+}

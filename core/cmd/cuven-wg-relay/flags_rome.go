@@ -42,8 +42,8 @@ func (o *romeFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&o.maxSessions, "rome-max-sessions", 4096, "Rome sessions of all users together")
 	fs.DurationVar(&o.resume, "rome-resume-grace", 30*time.Second, "how long a Rome session whose connection was lost keeps its flows for the client to resume (0: no resumption, at most 2m)")
 	fs.IntVar(&o.resumeKB, "rome-resume-buffer-kb", 8192, "KiB of a Rome TCP flow's downlink the server keeps until the client acknowledges them, per flow; a flow with more than this unacknowledged goes on at full speed but cannot be resumed (64 to 65536). A flow stays resumable whatever its speed and its reader when this is at least the client's stream receive window plus what it acknowledges late")
-	fs.IntVar(&o.sessionKB, "rome-resume-session-kb", 32768, "KiB of resume buffers of one Rome session's flows together (at least -rome-resume-buffer-kb, at most 1048576)")
-	fs.IntVar(&o.totalMB, "rome-resume-total-mb", 256, "MiB of downlink data all Rome sessions together keep for resumption (16 to 65536); the allocations holding it add some more")
+	fs.IntVar(&o.sessionKB, "rome-resume-session-kb", 0, "KiB of resume buffers of one Rome session's flows together (at least -rome-resume-buffer-kb, at most 1048576); 0: 32768 or -rome-resume-buffer-kb, the larger")
+	fs.IntVar(&o.totalMB, "rome-resume-total-mb", 0, "MiB of downlink data all Rome sessions together keep for resumption (16 to 65536); 0: 256 or one session's, the larger. The allocations holding it add some more")
 	fs.StringVar(&o.quicSender, "rome-quic-cc", "bbr1", "QUIC sender of Rome connections in default mode: bbr1 (BBRv1, Hysteria 2's default) or newreno; Cuven Solomon's connections keep -quic-cc")
 	if romeLabRegister != nil {
 		romeLabRegister(fs, o)
@@ -72,6 +72,12 @@ func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
 	}
 	if o.resumeKB < 64 || o.resumeKB > 65536 {
 		return nil, errors.New("-rome-resume-buffer-kb must be between 64 and 65536")
+	}
+	if o.sessionKB == 0 {
+		o.sessionKB = max(32768, o.resumeKB)
+	}
+	if o.totalMB == 0 {
+		o.totalMB = max(256, (o.sessionKB+1023)>>10)
 	}
 	if o.sessionKB < o.resumeKB || o.sessionKB > 1<<20 {
 		return nil, errors.New("-rome-resume-session-kb must be between -rome-resume-buffer-kb and 1048576")

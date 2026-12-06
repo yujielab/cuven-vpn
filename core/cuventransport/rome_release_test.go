@@ -77,3 +77,41 @@ func TestRomeFinishedFlowReleasedWithoutLastAck(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// On carrier T the destination's end closes the flow's whole HTTP/2 stream, which ends the uplink's read: the flow
+// is finished, not lost, and keeps its unacknowledged bytes for the linger instead of being reset after
+// romeLostWait.
+func TestRomeCarrierTFinishedFlowKept(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, ResumeGrace: 5 * time.Second, finishLinger: time.Hour}, u.line(""))
+	cc, state := f.dialT(t)
+	auth := keyValue(t, state, u)
+	sessionBody, sessionWriter := io.Pipe()
+	defer sessionWriter.Close()
+	req := flowRequest("relay.test:443", auth)
+	req.Header.Set(rome.HeaderSession, "?1")
+	req.Body = sessionBody
+	rsp, err := cc.RoundTrip(req)
+	if err != nil || rsp.StatusCode != http.StatusOK {
+		t.Fatalf("session %v %v", rsp, err)
+	}
+	capsules := rome.NewCapsuleReader(rsp.Body)
+	readCapsule(t, capsules)
+	readCapsule(t, capsules)
+	flowBody, flowWriter := io.Pipe()
+	defer flowWriter.Close()
+	flow := flowRequest(helloSource(t), auth)
+	flow.Header.Set(rome.HeaderFlow, "3")
+	flow.Body = flowBody
+	frsp, err := cc.RoundTrip(flow)
+	if err != nil || frsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow %v %v", frsp, err)
+	}
+	if got, err := io.ReadAll(frsp.Body); err != nil || string(got) != "hello" {
+		t.Fatalf("downlink %q %v", got, err)
+	}
+	time.Sleep(romeLostWait + 500*time.Millisecond)
+	if n := resumableFlows(f.server); n != 1 {
+		t.Fatalf("%d flows kept %v after the end, want 1 (no acknowledgement yet)", n, romeLostWait+500*time.Millisecond)
+	}
+}

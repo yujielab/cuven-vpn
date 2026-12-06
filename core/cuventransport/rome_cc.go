@@ -25,9 +25,10 @@ const (
 
 // ccState is a session's sending mode.
 type ccState struct {
-	turbo      *romeTurbo
-	turboConn  *quic.Conn // the connection turbo runs on
-	retryAfter time.Time  // no turbo before this, after the breaker ended it
+	turbo       *romeTurbo
+	turboConn   *quic.Conn // the connection turbo runs on
+	installedAt time.Time  // when turbo was last installed: the fork's interval between sender changes runs from it
+	retryAfter  time.Time  // no turbo before this, after the breaker ended it
 }
 
 // defaultCC returns the sender of Rome's connections in default mode (RomeOptions.QUICSender).
@@ -62,6 +63,9 @@ func (s *RomeServer) applySender(rc *romeConn) {
 	}
 }
 
+// romeIntervalMargin is added to the rest of the fork's interval before the default sender is put back.
+const romeIntervalMargin = 20 * time.Millisecond
+
 // romeSetSender installs a connection's first sender, which does not spend the fork's interval between sender changes,
 // so the client may ask for turbo at once (quic-go patch 19); tests replace it.
 var romeSetSender = func(c *quic.Conn, ctrl congestion.Controller) error { return c.SetInitialCongestionControl(ctrl) }
@@ -69,8 +73,11 @@ var romeSetSender = func(c *quic.Conn, ctrl congestion.Controller) error { retur
 // romeChangeSender puts the default sender back after turbo (quic-go patch 19); tests replace it.
 var romeChangeSender = func(c *quic.Conn, ctrl congestion.Controller) error { return c.SetCongestionControl(ctrl) }
 
-// requestCC answers a client's ROME_CC: default mode always; turbo when offered, on carrier Q, within the caps.
+// requestCC answers a client's ROME_CC: default mode always; turbo when offered, on carrier Q, within the caps. The
+// session's CC messages go out in the order of the changes they report (ccOutMu).
 func (s *romeSession) requestCC(c rome.CC) {
+	s.ccOutMu.Lock()
+	defer s.ccOutMu.Unlock()
 	_ = s.sendControl(rome.AppendCC(nil, s.changeCC(c)))
 }
 
@@ -116,7 +123,7 @@ func (s *romeSession) changeCC(c rome.CC) rome.CC {
 		return rome.CC{Mode: rome.ModeDefault, Reason: rome.CCPolicy}
 	}
 	s.mu.Lock()
-	s.cc.turbo, s.cc.turboConn = t, quicConn
+	s.cc.turbo, s.cc.turboConn, s.cc.installedAt = t, quicConn, time.Now()
 	s.mu.Unlock()
 	return rome.CC{Mode: rome.ModeTurbo, Rate: rate, Reason: reason}
 }
@@ -125,6 +132,8 @@ func (s *romeSession) changeCC(c rome.CC) rome.CC {
 // controller. It runs off the connection's run loop (the controller's callbacks must not block it), and does nothing
 // once t is no longer the session's turbo (the client ended it, or a new connection came).
 func (s *romeSession) turboBreaker(t *romeTurbo, rate float64, end bool) {
+	s.ccOutMu.Lock()
+	defer s.ccOutMu.Unlock()
 	s.ccMu.Lock()
 	s.mu.Lock()
 	current := s.cc.turbo == t
@@ -154,7 +163,11 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 	if !errors.Is(err, quic.ErrCongestionControlTooSoon) {
 		return
 	}
-	time.AfterFunc(quic.CongestionControlInterval, func() {
+	s.mu.Lock()
+	since := time.Since(s.cc.installedAt)
+	s.mu.Unlock()
+	wait := max(quic.CongestionControlInterval-since, 0) + romeIntervalMargin
+	time.AfterFunc(wait, func() {
 		s.ccMu.Lock()
 		defer s.ccMu.Unlock()
 		s.mu.Lock()
@@ -260,7 +273,7 @@ func (t *romeTurbo) OnAckEvent(e congestion.AckEvent) {
 		}
 	}
 	srtt := t.srtt()
-	if d := e.Time.Sub(t.roundStart); d >= srtt {
+	if d := e.Time.Sub(t.roundStart); d >= srtt && len(e.Acked) > 0 { // a loss timer's event does not end a round
 		t.endRound(d)
 		t.roundStart = e.Time
 	}
@@ -277,13 +290,16 @@ func (t *romeTurbo) OnAckEvent(e congestion.AckEvent) {
 	t.breaker(e.Time)
 }
 
-// endRound applies the queue cap after a round of length d.
+// endRound applies the queue cap after a round of length d. A round without an RTT sample tells nothing about the
+// queue: it counts as neither.
 func (t *romeTurbo) endRound(d time.Duration) {
 	queue := t.baseRTT > 0 && t.roundMinRTT > t.baseRTT+max(t.baseRTT/8, turboQueueMin)
-	if queue {
+	switch {
+	case t.roundMinRTT == 0:
+	case queue:
 		delivered := float64(t.roundAcked) / d.Seconds()
 		t.cap = max(turboDrain*delivered/max(t.ackClean, turboMinAck), t.rate/2)
-	} else {
+	default:
 		t.cleanAcked += t.roundAcked
 		t.cleanLost += t.roundLost
 		if t.cap > 0 {

@@ -867,6 +867,7 @@ func TestRomeTurboController(t *testing.T) {
 	period := func(ack float64) {
 		now = now.Add(time.Second)
 		acked := int(ack * 100_000)
+		turbo.OnRTTUpdated() // the ACK frame's RTT sample, as the connection reports it
 		turbo.OnAckEvent(congestion.AckEvent{Time: now, Acked: []congestion.AckedPacket{{Bytes: acked}},
 			Lost: []congestion.LostPacket{{Bytes: 100_000 - acked}}})
 	}

@@ -11,7 +11,8 @@ import (
 func TestRomeResumeBufferFlag(t *testing.T) {
 	for _, tc := range []struct {
 		value, want string
-	}{{"63", "-rome-resume-buffer-kb must be"}, {"65537", "-rome-resume-buffer-kb must be"}, {"8192", "users file"}} {
+	}{{"63", "-rome-resume-buffer-kb must be"}, {"65537", "-rome-resume-buffer-kb must be"}, {"8192", "users file"},
+		{"65536", "users file"}} { // the session's and server's limits follow a per-flow buffer above their defaults
 		var o romeFlags
 		fs := flag.NewFlagSet("relay", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)

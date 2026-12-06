@@ -45,6 +45,9 @@ type RomeOptions struct {
 	// finishLinger is how long a finished flow waits for its last ROME_FLOW_ACK while its connection lives; zero
 	// selects romeFinishLinger (tests only).
 	finishLinger time.Duration
+	// resumeMinWait is the least time a resumed session waits for its flows to be re-requested; zero selects
+	// romeResumeMinWait (tests only).
+	resumeMinWait time.Duration
 	// idlePadEvery is the range of the wait between idle-padding checks; zero selects romeIdlePadEvery (tests only).
 	idlePadEvery [2]time.Duration
 	// EarlyData accepts type 2 authorization in 0-RTT data (§8.3). The QUIC listener must allow 0-RTT.
@@ -126,6 +129,9 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	}
 	if opts.finishLinger <= 0 {
 		opts.finishLinger = romeFinishLinger
+	}
+	if opts.resumeMinWait <= 0 {
+		opts.resumeMinWait = romeResumeMinWait
 	}
 	if opts.idlePadEvery[1] <= opts.idlePadEvery[0] {
 		opts.idlePadEvery = romeIdlePadEvery

@@ -428,9 +428,11 @@ server keeps reading from them until each flow's resume buffer is full.
 
 A client resumes by opening a new connection (either carrier, any entrance address) and sending a session request with
 type 2 authorization whose ticket names that session. The server answers `200` with `rome-resumed: ?1`, moves the
-session to the new connection, closes the old one if it still exists (`ROME_GOAWAY` reason 3), and waits up to the
-rest of the grace for the client to re-request each resumable flow (§6.5, §7.1). Flows not re-requested by then are
-closed. A ticket whose session has ended starts a new session; the response then has no `rome-resumed`, and the client
+session to the new connection, closes the old one if it still exists (`ROME_GOAWAY` reason 3), and waits for the rest
+of the grace, and at least 5 s, for the client to re-request each resumable flow (§6.5, §7.1). TCP flows not
+re-requested by then are closed: a finished one is forgotten, an open one is reset. UDP flows not re-opened end by
+their idle timeout. Turbo (§9.2) belongs to a connection: a resumed session starts in default mode, and a client that
+wants turbo asks again with `ROME_CC`. A ticket whose session has ended starts a new session; the response then has no `rome-resumed`, and the client
 resets the device connections it was carrying. It does the same when the session request is refused or its
 connection fails before the answer: no flow waits for a resume that cannot come.
 
@@ -477,9 +479,10 @@ loss response (Wang et al., FOCI 2025, found such senders 100 % identifiable). T
   - `A` is the acknowledged fraction of sent bytes over the last `max(4·SRTT, 1 s)`, with ECN-CE counted as loss, and
     `A_c` the same fraction over that period's rounds without a standing queue (the last value when the period had
     fewer than 32 packets' worth of them);
-  - a round ends at the first acknowledgement one SRTT or more after it began. A round has a standing queue when its
-    lowest RTT sample exceeds the base RTT by more than `max(base/8, 3 ms)`; the base RTT is the lowest RTT sample,
-    renewed by the next sample once it is 10 s old;
+  - a round ends at the first acknowledgement one SRTT or more after it began; a loss timer's declaration ends none. A
+    round has a standing queue when its lowest RTT sample exceeds the base RTT by more than `max(base/8, 3 ms)`; the
+    base RTT is the lowest RTT sample, renewed by the next sample once it is 10 s old. A round without an RTT sample
+    counts as neither (its bytes go to `A` only, and `C` stays);
   - queue cap `C`: none at first. After a round with a standing queue, `C = max(0.95·D / max(A_c, 0.8), R/2)`, where `D`
     is the bytes acknowledged in that round per second; after a round without one, `C` grows by 5 %, and goes once it
     reaches `R/0.8`;

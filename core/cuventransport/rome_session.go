@@ -70,12 +70,15 @@ type romeSession struct {
 	detached    bool
 	detachCh    chan struct{} // Closed when the current connection is lost.
 	graceTimer  *time.Timer
+	detachedAt  time.Time       // When the grace began.
+	sweepTimer  *time.Timer     // After a resume: closes the TCP flows not re-requested (§8.2).
 	flows       int             // Open flows, TCP and UDP.
 	ids         map[uint64]bool // Flow IDs used in the session.
 	udp         map[uint64]*romeUDP
 	tcp         map[uint64]*romeTCPFlow // Resumable TCP flows.
 	cc          ccState
 	ccMu        sync.Mutex  // serializes the connection's sender changes (applySender, requestCC, turboBreaker)
+	ccOutMu     sync.Mutex  // keeps CC messages in the order of their changes (requestCC, turboBreaker); before ccMu
 	budget      *romeBudget // resume buffers of the session's flows
 }
 
@@ -142,6 +145,9 @@ func (s *romeSession) close() {
 		if s.graceTimer != nil {
 			s.graceTimer.Stop()
 		}
+		if s.sweepTimer != nil {
+			s.sweepTimer.Stop()
+		}
 		udp, tcp := s.udp, s.tcp
 		s.udp, s.tcp = map[uint64]*romeUDP{}, map[uint64]*romeTCPFlow{}
 		conn := s.conn
@@ -184,6 +190,7 @@ func (s *romeSession) detach(rc *romeConn) {
 		return
 	}
 	s.detached = true
+	s.detachedAt = time.Now()
 	s.control = nil
 	close(s.detachCh)
 	s.graceTimer = time.AfterFunc(s.srv.opts.ResumeGrace, func() {
@@ -207,14 +214,22 @@ func (s *romeSession) resume(rc *romeConn) bool {
 		return false
 	}
 	old, oldControl := s.conn, s.control
+	rest := s.srv.opts.ResumeGrace
 	if s.detached {
 		s.detached = false
 		s.detachCh = make(chan struct{})
 		if s.graceTimer != nil {
 			s.graceTimer.Stop()
 		}
+		rest -= time.Since(s.detachedAt)
 	}
 	s.conn, s.control = rc, nil
+	// The client re-requests the flows it wants within the rest of the grace, and at least romeResumeMinWait; the
+	// others close then (§8.2).
+	if s.sweepTimer != nil {
+		s.sweepTimer.Stop()
+	}
+	s.sweepTimer = time.AfterFunc(max(rest, s.srv.opts.resumeMinWait), s.sweepUnresumed)
 	s.mu.Unlock()
 	if old != rc {
 		// Not on this goroutine: the old connection may be dead without the server knowing (a path that just stopped),
@@ -241,6 +256,38 @@ func (s *romeSession) resume(rc *romeConn) bool {
 
 // romeGoAwayWait is how long a replaced connection gets to take its ROME_GOAWAY before it is closed.
 const romeGoAwayWait = time.Second
+
+// romeResumeMinWait is the least time a resumed session waits for the client to re-request its flows.
+const romeResumeMinWait = 5 * time.Second
+
+// sweepUnresumed closes the resumable TCP flows that are not on the session's current connection, once the client
+// had the rest of the grace to re-request them (§8.2): a finished flow is forgotten, an open one reset. UDP flows end
+// by their idle timeout.
+func (s *romeSession) sweepUnresumed() {
+	s.mu.Lock()
+	conn, detached := s.conn, s.detached
+	var stale []*romeTCPFlow
+	for _, f := range s.tcp {
+		stale = append(stale, f)
+	}
+	s.mu.Unlock()
+	if detached || s.closed() {
+		return // lost again: the new grace decides
+	}
+	for _, f := range stale {
+		f.mu.Lock()
+		here := f.out != nil && f.out.conn == conn
+		finished := f.lingering
+		f.mu.Unlock()
+		switch {
+		case here:
+		case finished:
+			f.end(false)
+		default:
+			f.abort()
+		}
+	}
+}
 
 // sendControl sends capsules on the control stream; it fails while there is none. From padding level 1 a
 // ROME_PADDING capsule of random length follows them.

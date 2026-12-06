@@ -128,3 +128,23 @@ func TestRomeTurboQueueGuard(t *testing.T) {
 		}
 	}
 }
+
+// A loss timer's event (losses, no acknowledgement) does not end a turbo round (§9.2), and a round without an RTT
+// sample counts as neither queued nor clean.
+func TestRomeTurboRounds(t *testing.T) {
+	turbo := newRomeTurbo(1<<20, func(float64, bool) {})
+	rtt := &simRTT{srtt: 50 * time.Millisecond, min: 50 * time.Millisecond, latest: 50 * time.Millisecond}
+	now := time.Unix(1_800_000_000, 0)
+	turbo.Start(congestion.State{Now: now, RTT: rtt, MaxDatagramSize: 1200})
+	start := turbo.roundStart
+	now = now.Add(80 * time.Millisecond)
+	turbo.OnAckEvent(congestion.AckEvent{Time: now, Lost: []congestion.LostPacket{{Bytes: 1200}}})
+	if turbo.roundStart != start || turbo.roundLost != 1200 {
+		t.Fatalf("a loss-only event ended the round (start moved %v, round lost %d)", turbo.roundStart.Sub(start), turbo.roundLost)
+	}
+	now = now.Add(10 * time.Millisecond)
+	turbo.OnAckEvent(congestion.AckEvent{Time: now, Acked: []congestion.AckedPacket{{Bytes: 12000}}}) // no RTT sample
+	if turbo.roundStart != now || turbo.cleanAcked != 0 || turbo.cleanLost != 0 || turbo.cap != 0 {
+		t.Fatalf("a round without an RTT sample: start %v, clean %d/%d, cap %v", turbo.roundStart.Sub(start), turbo.cleanAcked, turbo.cleanLost, turbo.cap)
+	}
+}

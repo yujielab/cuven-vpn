@@ -282,7 +282,13 @@ func (f *romeTCPFlow) uplink(st *romeFlowStream, r io.Reader) {
 			return
 		}
 		if err != nil {
-			f.lost(st)
+			select {
+			case <-st.ended:
+				// This side ended the attachment: on HTTP/2 the destination's end closes the request body. The flow
+				// is finished or elsewhere, not lost.
+			default:
+				f.lost(st)
+			}
 			return
 		}
 	}
@@ -393,7 +399,8 @@ func (f *romeTCPFlow) maybeDone() {
 // client is there and does not take the bytes. A resume would need them only if the client then lost its connection
 // before taking them, which is what this gives up. A client still taking them acknowledges as it goes (every 250 ms at
 // the latest), which moves progress and puts the end off; a flow resumed on another stream since is checked again once
-// that stream finishes (maybeDone); a detached flow waits for the resume, or ends with the session's grace.
+// that stream finishes (maybeDone); a detached flow waits for the resume, or for the grace's end or the resumed
+// session's sweep.
 func (f *romeTCPFlow) releaseIfSilent() {
 	linger := f.sess.srv.opts.finishLinger
 	f.mu.Lock()
@@ -410,10 +417,14 @@ func (f *romeTCPFlow) releaseIfSilent() {
 	}
 	f.mu.Unlock()
 	if st == nil || f.sess.connection() != st.conn {
+		// Detached or moved: the flow waits for the resume, the session's grace or the resumed session's sweep
+		// (§8.2), and is checked again a linger later.
 		f.mu.Lock()
-		f.release = nil
+		if !f.done {
+			f.release.Reset(linger)
+		}
 		f.mu.Unlock()
-		return // detached or moved: the flow waits for the resume, or ends with the session
+		return
 	}
 	f.end(false)
 }
