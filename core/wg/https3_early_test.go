@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // fastResumeOptions dials env's relay with one profile's caches.
@@ -89,7 +91,7 @@ func awaitTicket(t *testing.T, opts https3Options, old *tls.ClientSessionState) 
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s, _ := opts.persona.early.get(earlyKey(opts, testServerName))
+		s := opts.persona.early.get(earlyKey(opts, testServerName))
 		if ticket, ok := opts.sessionCache.Get(testServerName); ok && ticket != nil && ticket != old && s != nil {
 			return ticket
 		}
@@ -164,7 +166,7 @@ func TestHTTPS3FastResumeOff(t *testing.T) {
 				time.Sleep(50 * time.Millisecond) // the ticket
 				carrier.Close()
 			}
-			if s, _ := opts.persona.early.get(earlyKey(opts, testServerName)); (s != nil) != tc.wantRemember {
+			if s := opts.persona.early.get(earlyKey(opts, testServerName)); (s != nil) != tc.wantRemember {
 				t.Fatalf("remembered SETTINGS: %v", s)
 			}
 		})
@@ -180,7 +182,7 @@ func TestHTTPS3FastResumeNotWithPersona(t *testing.T) {
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
 	caches := NewSessionCaches()
 	opts := fastResumeOptions(env, caches)
-	opts.persona.early.put(earlyKey(opts, testServerName), &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}, 0)
+	opts.persona.early.put(earlyKey(opts, testServerName), "", &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}, 0)
 	for range 3 {
 		carrier, early, used := connectProbed(t, opts)
 		if early || used {
@@ -265,7 +267,7 @@ func TestHTTPS3FastResumeLateForgets(t *testing.T) {
 	} else if !errors.Is(err, errEarlyLate) {
 		t.Fatalf("error %v, want errEarlyLate", err)
 	}
-	if s, _ := opts.persona.early.get(earlyKey(opts, testServerName)); s != nil {
+	if s := opts.persona.early.get(earlyKey(opts, testServerName)); s != nil {
 		t.Fatal("the relay's SETTINGS are still remembered: the redial would be early again")
 	}
 	cold, err := dialHTTPS3(ctx, opts)
@@ -276,4 +278,99 @@ func TestHTTPS3FastResumeLateForgets(t *testing.T) {
 		t.Fatal("the redial took 0-RTT")
 	}
 	cold.abandon()
+}
+
+// Lead decision on app's review: the liveness bound is per (relay, network). A reconnect on another network (Wi-Fi
+// then cellular, here ten times the RTT and more than the Wi-Fi bound) has no sample there, so it gets no early
+// deadline: it resumes over QUIC with 0-RTT instead of being cut at the Wi-Fi bound.
+func TestHTTPS3FastResumeNewNetwork(t *testing.T) {
+	setFastResume(t, true)
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	opts := fastResumeOptions(env, NewSessionCaches())
+	wifi := netpath.Hint{Available: true, Type: netpath.InterfaceWiFi, Name: "en0"}
+	cellular := netpath.Hint{Available: true, Type: netpath.InterfaceCellular, Name: "pdp_ip0"}
+	opts.hint = wifi
+	env.quic.delay.Store(int64(20 * time.Millisecond))
+	carrier, _, _ := connectProbed(t, opts)
+	awaitTicket(t, opts, nil)
+	carrier.Close()
+	key := earlyKey(opts, testServerName)
+	if bound, ok := opts.persona.early.liveness(key, wifi.Key()); !ok || bound != minHeadStart {
+		t.Fatalf("Wi-Fi bound %v, %v", bound, ok)
+	}
+	if _, ok := opts.persona.early.liveness(key, cellular.Key()); ok {
+		t.Fatal("a bound for a network never used")
+	}
+	opts.hint = cellular
+	env.quic.delay.Store(int64(200 * time.Millisecond)) // 400 ms RTT: past the Wi-Fi bound of 300 ms
+	carrier, early, used := connectProbed(t, opts)
+	if !early || !used {
+		t.Fatalf("cellular resumption: early %v, used 0-RTT %v", early, used)
+	}
+	carrier.Close()
+	if bound, ok := opts.persona.early.liveness(key, cellular.Key()); !ok || bound < time.Second {
+		t.Fatalf("cellular bound after its connection: %v, %v (want 3 × about 400 ms)", bound, ok)
+	}
+}
+
+// earlyMemory keeps an RTT sample per network, bounded, and forgetting the relay forgets all of them.
+func TestEarlyMemoryPerNetwork(t *testing.T) {
+	m := newEarlyMemory()
+	s := &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}
+	m.put("relay", "wifi", s, 40*time.Millisecond)
+	m.put("relay", "cell", s, 350*time.Millisecond)
+	if b, ok := m.liveness("relay", "wifi"); !ok || b != minHeadStart {
+		t.Fatalf("wifi %v %v", b, ok)
+	}
+	if b, ok := m.liveness("relay", "cell"); !ok || b != 1050*time.Millisecond {
+		t.Fatalf("cell %v %v", b, ok)
+	}
+	if _, ok := m.liveness("relay", "wired"); ok {
+		t.Fatal("a bound without a sample")
+	}
+	for i := range 2 * maxRememberedNetworks {
+		m.put("relay", fmt.Sprint("n", i), s, time.Millisecond)
+	}
+	if n := len(m.relay["relay"].srtt); n > maxRememberedNetworks {
+		t.Fatalf("%d networks remembered", n)
+	}
+	m.forget("relay")
+	if m.get("relay") != nil {
+		t.Fatal("SETTINGS after forget")
+	}
+	if _, ok := m.liveness("relay", "cell"); ok {
+		t.Fatal("a bound after forget")
+	}
+}
+
+// The race (carriers_race.go) after an early miss: with only HTTPS/3 allowed, a resumed connect whose handshake
+// misses the bound on its network reconnects with an ordinary 1-RTT QUIC dial instead of failing, and the network is
+// not marked QUIC-impaired.
+func TestFastResumeMissReconnectsOverQUIC(t *testing.T) {
+	setFastResume(t, true)
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.SessionCaches = NewSessionCaches()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	first := itestOpen(t, ctx, cfg, itestHealth())
+	deadline := time.Now().Add(5 * time.Second)
+	for cfg.SessionCaches.persona.early.get(earlyKey(https3Options{authority: cfg.Endpoint}, testServerName)) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("no remembered SETTINGS after the first connect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the ticket
+	first.Close()
+	env.quic.delay.Store(int64(200 * time.Millisecond)) // 400 ms RTT on the same network: past its 300 ms bound
+	second := itestOpen(t, ctx, cfg, itestHealth())
+	if carrier := second.Carrier(); carrier != "https3" {
+		t.Fatalf("carrier %q, want https3", carrier)
+	}
+	if cfg.SessionCaches.memory.impaired(netpath.Hint{}.Key()) {
+		t.Fatal("an early miss marked the network QUIC-impaired")
+	}
+	assertPacketRoundTrip(t, ctx, second, env.server.tun, itestClient, itestServer, 600)
 }

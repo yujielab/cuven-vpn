@@ -232,7 +232,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// never gives 0-RTT keys anyway.
 	var remembered *http3.Settings
 	if FastResume() && quicConfig.ClientTLSDriver == nil {
-		remembered, _ = opts.persona.early.get(earlyKey(opts, serverName))
+		remembered = opts.persona.early.get(earlyKey(opts, serverName))
 	}
 	dial := netpath.DialQUIC
 	if remembered != nil {
@@ -283,7 +283,7 @@ func (p *https3Pending) awaitSettings(ctx context.Context) error {
 			return errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 		}
 		if FastResume() {
-			p.opts.persona.early.put(earlyKey(p.opts, p.serverName), settings, connection.ConnectionStats().SmoothedRTT)
+			p.opts.persona.early.put(earlyKey(p.opts, p.serverName), p.opts.hint.Key(), settings, connection.ConnectionStats().SmoothedRTT)
 		}
 	}
 	return nil

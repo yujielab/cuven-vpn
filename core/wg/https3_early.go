@@ -50,13 +50,19 @@ func FastResume() bool { return fastResume.Load() }
 const maxRememberedRelays = sessionCacheSize
 
 // earlyMemory remembers, per relay (authority and server name), that its HTTP/3 SETTINGS enabled Extended CONNECT
-// and HTTP datagrams, and the last smoothed RTT. In memory only; safe for concurrent use.
+// and HTTP datagrams, and the last smoothed RTT per network (netpath.Hint.Key) the relay was reached on. In memory
+// only; safe for concurrent use.
 type earlyMemory struct {
 	mu    sync.Mutex
 	relay map[string]earlyRelay
 }
 
-type earlyRelay struct{ srtt time.Duration }
+type earlyRelay struct {
+	srtt map[string]time.Duration // by network
+}
+
+// maxRememberedNetworks bounds the RTT samples kept per relay.
+const maxRememberedNetworks = 8
 
 func newEarlyMemory() *earlyMemory { return &earlyMemory{relay: map[string]earlyRelay{}} }
 
@@ -64,22 +70,37 @@ func earlyKey(opts https3Options, serverName string) string {
 	return opts.authority + "\x00" + serverName
 }
 
-// get returns the remembered SETTINGS and the 0-RTT liveness bound, or nil.
-func (m *earlyMemory) get(key string) (*http3.Settings, time.Duration) {
+// get returns the remembered SETTINGS, or nil.
+func (m *earlyMemory) get(key string) *http3.Settings {
 	if m == nil {
-		return nil, 0
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.relay[key]
-	if !ok {
-		return nil, 0
+	if _, ok := m.relay[key]; !ok {
+		return nil
 	}
-	return &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}, max(minHeadStart, 3*r.srtt)
+	return &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}
 }
 
-// put remembers usable SETTINGS; anything else forgets the relay.
-func (m *earlyMemory) put(key string, s *http3.Settings, srtt time.Duration) {
+// liveness returns the 0-RTT liveness bound on network: max(300 ms, 3 × the RTT last measured to the relay on that
+// network). ok is false without a sample for that network (a network not seen with this relay since the process
+// started): then there is no early bound, only the handshake's own timeout (lead decision on app's review).
+func (m *earlyMemory) liveness(key, network string) (time.Duration, bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	srtt, ok := m.relay[key].srtt[network]
+	if !ok {
+		return 0, false
+	}
+	return max(minHeadStart, 3*srtt), true
+}
+
+// put remembers usable SETTINGS and the RTT measured on network; anything else forgets the relay.
+func (m *earlyMemory) put(key, network string, s *http3.Settings, srtt time.Duration) {
 	if m == nil {
 		return
 	}
@@ -95,10 +116,21 @@ func (m *earlyMemory) put(key string, s *http3.Settings, srtt time.Duration) {
 			break
 		}
 	}
-	m.relay[key] = earlyRelay{srtt: srtt}
+	r := m.relay[key]
+	if r.srtt == nil {
+		r.srtt = map[string]time.Duration{}
+	}
+	if _, ok := r.srtt[network]; !ok && len(r.srtt) >= maxRememberedNetworks {
+		for k := range r.srtt {
+			delete(r.srtt, k)
+			break
+		}
+	}
+	r.srtt[network] = srtt
+	m.relay[key] = r
 }
 
-func (m *earlyMemory) forget(key string) { m.put(key, nil, 0) }
+func (m *earlyMemory) forget(key string) { m.put(key, "", nil, 0) }
 
 // rememberSettings stores the relay's SETTINGS once they arrive, and forgets them when the connection is closed
 // because they were reduced after 0-RTT (patch 21's H3_SETTINGS_ERROR), so the next dial is 1-RTT.
@@ -111,7 +143,7 @@ func (p *https3Pending) rememberSettings() {
 	go func() {
 		select {
 		case <-client.ReceivedSettings():
-			memory.put(key, client.Settings(), conn.ConnectionStats().SmoothedRTT)
+			memory.put(key, p.opts.hint.Key(), client.Settings(), conn.ConnectionStats().SmoothedRTT)
 		case <-conn.Context().Done():
 			var appErr *quic.ApplicationError
 			if errors.As(context.Cause(conn.Context()), &appErr) && !appErr.Remote &&
@@ -135,17 +167,20 @@ var errEarlyLate = errors.New("Cuven HTTPS/3: the resumed handshake missed its l
 // answered 425; any other error closes the connection.
 func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier.
+	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier. Only on a
+	// network with an RTT sample for this relay; elsewhere the handshake's own timeout applies.
 	var late atomic.Bool
-	liveness := time.AfterFunc(p.liveness(), func() {
-		select {
-		case <-connection.HandshakeComplete():
-		default:
-			late.Store(true)
-			_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-		}
-	})
-	defer liveness.Stop()
+	if bound, ok := p.opts.persona.early.liveness(earlyKey(p.opts, p.serverName), p.opts.hint.Key()); ok {
+		liveness := time.AfterFunc(bound, func() {
+			select {
+			case <-connection.HandshakeComplete():
+			default:
+				late.Store(true)
+				_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+			}
+		})
+		defer liveness.Stop()
+	}
 	carrier, codec, err := p.sendEarly(ctx, probe, stopCancellation)
 	if err != nil && late.Load() {
 		if memory := p.opts.persona.early; memory != nil {
@@ -221,11 +256,6 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
 	return carrier, codec, nil
-}
-
-func (p *https3Pending) liveness() time.Duration {
-	_, d := p.opts.persona.early.get(earlyKey(p.opts, p.serverName))
-	return max(d, minHeadStart)
 }
 
 // connectRequest is the CONNECT-UDP request with authorization.
