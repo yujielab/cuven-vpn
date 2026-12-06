@@ -1,0 +1,4336 @@
+[
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547713234980285,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.11149358,
+   "seconds": 18.657766615,
+   "max_stall_s": 5.111998874,
+   "stall_at_s": 8.031589796,
+   "per_second": [
+    1515008,
+    2617344,
+    2413568,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2413568,
+    78848,
+    0,
+    0,
+    0,
+    0,
+    1523712,
+    2505728,
+    2397184,
+    2413568,
+    2397184,
+    1579520
+   ]
+  },
+  "CutAt": 7.992373198,
+  "Dropped": 260,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 150,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Variant": "fixed",
+  "Void": "bridge delivery lag p99 ≤ 1.075ms over 35038 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547732521911131,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111603047,
+   "seconds": 18.643749095,
+   "max_stall_s": 5.096782752,
+   "stall_at_s": 8.045782594,
+   "per_second": [
+    1515008,
+    2617344,
+    2413568,
+    2397184,
+    2394112,
+    2413568,
+    2397184,
+    2397184,
+    124928,
+    0,
+    0,
+    0,
+    0,
+    1510400,
+    2505728,
+    2397184,
+    2413568,
+    2410496,
+    1549824
+   ]
+  },
+  "CutAt": 7.993169341,
+  "Dropped": 258,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 1075,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Variant": "fixed",
+  "Void": "0.18 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": {
+   "start_unix_ns": 1796547751775118713,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111363455,
+   "seconds": 18.665273725,
+   "max_stall_s": 5.120764844,
+   "stall_at_s": 8.031533653,
+   "per_second": [
+    1515008,
+    2650112,
+    2397184,
+    2410496,
+    2380800,
+    2397184,
+    2413568,
+    2397184,
+    78848,
+    0,
+    0,
+    0,
+    0,
+    1523712,
+    2470806,
+    2411872,
+    2398454,
+    2398454,
+    1613598
+   ]
+  },
+  "CutAt": 7.993047873,
+  "Dropped": 270,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 350,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547771174306803,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.112378731,
+   "seconds": 18.632144402,
+   "max_stall_s": 5.101324814,
+   "stall_at_s": 8.038888405,
+   "per_second": [
+    1515008,
+    2617344,
+    2397184,
+    2413568,
+    2394112,
+    2413568,
+    2397184,
+    2413568,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1507328,
+    2564608,
+    2400308,
+    2398666,
+    2405798,
+    1523804
+   ]
+  },
+  "CutAt": 7.993711705,
+  "Dropped": 263,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 500,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547790440154493,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.110811752,
+   "seconds": 18.638111145,
+   "max_stall_s": 5.093174819,
+   "stall_at_s": 8.040132349,
+   "per_second": [
+    1515008,
+    2617344,
+    2397184,
+    2413568,
+    2394112,
+    2397184,
+    2413568,
+    2397184,
+    111616,
+    0,
+    0,
+    0,
+    0,
+    1507328,
+    2538496,
+    2413568,
+    2397184,
+    2394112,
+    1549824
+   ]
+  },
+  "CutAt": 7.989245537,
+  "Dropped": 254,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 350,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547809686286031,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111259522,
+   "seconds": 18.664345218,
+   "max_stall_s": 5.10810352,
+   "stall_at_s": 8.03335672,
+   "per_second": [
+    1515008,
+    2600960,
+    2413568,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2397184,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1523712,
+    2508800,
+    2410496,
+    2380800,
+    2413568,
+    1595904
+   ]
+  },
+  "CutAt": 7.991070691,
+  "Dropped": 287,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 400,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7104,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547829005277695,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111422662,
+   "seconds": 18.652548714,
+   "max_stall_s": 5.107440534,
+   "stall_at_s": 8.034335848,
+   "per_second": [
+    1515008,
+    2633728,
+    2397184,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2397184,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1523712,
+    2502038,
+    2405428,
+    2398454,
+    2406116,
+    1581148
+   ]
+  },
+  "CutAt": 7.993728819,
+  "Dropped": 265,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 250,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7105,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547848314708459,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.112336462,
+   "seconds": 18.665500238,
+   "max_stall_s": 5.111595799,
+   "stall_at_s": 8.035087263,
+   "per_second": [
+    1511936,
+    2636800,
+    2397184,
+    2394112,
+    2397184,
+    2397184,
+    2397184,
+    2397184,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1507328,
+    2508800,
+    2394112,
+    2413568,
+    2397184,
+    1612288
+   ]
+  },
+  "CutAt": 7.993894118,
+  "Dropped": 267,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   247
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 475,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Variant": "fixed",
+  "Void": "bridge delivery lag p99 ≤ 525µs over 34965 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547867682425302,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.113890097,
+   "seconds": 18.62564021,
+   "max_stall_s": 5.079341219,
+   "stall_at_s": 8.049838583,
+   "per_second": [
+    1515008,
+    2617344,
+    2397184,
+    2413568,
+    2394112,
+    2397184,
+    2397184,
+    2413568,
+    124928,
+    0,
+    0,
+    0,
+    0,
+    1510400,
+    2554880,
+    2397184,
+    2410496,
+    2397184,
+    1517056
+   ]
+  },
+  "CutAt": 7.990925112,
+  "Dropped": 252,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 525,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Variant": "fixed",
+  "Void": "bridge delivery lag p99 ≤ 1.575ms over 34888 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547886954259072,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111636707,
+   "seconds": 18.605590482,
+   "max_stall_s": 5.056265035,
+   "stall_at_s": 8.082244283,
+   "per_second": [
+    1515008,
+    2571264,
+    2410496,
+    2397184,
+    2413568,
+    2397184,
+    2410496,
+    2397184,
+    206848,
+    0,
+    0,
+    0,
+    0,
+    1508352,
+    2555904,
+    2408448,
+    2408448,
+    2392064,
+    1464832
+   ]
+  },
+  "CutAt": 7.99183018,
+  "Dropped": 233,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 1575,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547906280447094,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.116227733,
+   "seconds": 18.651717021,
+   "max_stall_s": 5.127053994,
+   "stall_at_s": 8.034132007,
+   "per_second": [
+    1512448,
+    2633728,
+    2397184,
+    2397184,
+    2413568,
+    2397184,
+    2410496,
+    2397184,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1523712,
+    2492416,
+    2397184,
+    2410496,
+    2397184,
+    1582080
+   ]
+  },
+  "CutAt": 7.994103653,
+  "Dropped": 266,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 350,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7107,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547925651870485,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111680147,
+   "seconds": 18.641475225,
+   "max_stall_s": 5.09459949,
+   "stall_at_s": 8.032158569,
+   "per_second": [
+    1515008,
+    2633728,
+    2397184,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2413568,
+    78848,
+    0,
+    0,
+    0,
+    0,
+    1507328,
+    2571264,
+    2380800,
+    2413568,
+    2394112,
+    1549824
+   ]
+  },
+  "CutAt": 7.993843102,
+  "Dropped": 261,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 300,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Variant": "fixed",
+  "Void": "0.18 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": {
+   "start_unix_ns": 1796547944971337277,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111661469,
+   "seconds": 18.722385152,
+   "max_stall_s": 5.099908632,
+   "stall_at_s": 8.035176073,
+   "per_second": [
+    1515008,
+    2617344,
+    2413568,
+    2397184,
+    2394112,
+    2413568,
+    2397184,
+    2348032,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1505280,
+    2555904,
+    2408448,
+    2408448,
+    2408448,
+    1579520
+   ]
+  },
+  "CutAt": 7.993620691,
+  "Dropped": 323,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 325,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547964299019544,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.111001378,
+   "seconds": 18.679299039,
+   "max_stall_s": 5.112516205,
+   "stall_at_s": 8.035013768,
+   "per_second": [
+    1515008,
+    2617344,
+    2397184,
+    2413568,
+    2394112,
+    2397184,
+    2397184,
+    2397184,
+    95232,
+    0,
+    0,
+    0,
+    0,
+    1507328,
+    2538496,
+    2413568,
+    2380800,
+    2413568,
+    1579520
+   ]
+  },
+  "CutAt": 7.994155624,
+  "Dropped": 264,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 250,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7109,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547983616943069,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.110842919,
+   "seconds": 18.653474994,
+   "max_stall_s": 5.102313739,
+   "stall_at_s": 8.032725537,
+   "per_second": [
+    1515008,
+    2617344,
+    2397184,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2413568,
+    78848,
+    0,
+    0,
+    0,
+    0,
+    1523712,
+    2522112,
+    2397184,
+    2413568,
+    2397184,
+    1579520
+   ]
+  },
+  "CutAt": 7.994599194,
+  "Dropped": 264,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   243
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "6c6f004a902a8dea0c1e1b6062cec339e09d5271"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Void": "bridge delivery lag p99 ≤ 650µs over 20367 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547142272308647,
+   "ok": false,
+   "bytes": 18712749,
+   "mismatch": -1,
+   "ttfb_s": 0.1654853,
+   "seconds": 38.26976037,
+   "max_stall_s": 30.174075389,
+   "stall_at_s": 8.095684981,
+   "per_second": [
+    1284768,
+    2753768,
+    2407693,
+    2407915,
+    2406237,
+    2406499,
+    2407893,
+    2406259,
+    231717
+   ],
+   "err": "ended after 18712749 of 31457280 bytes"
+  },
+  "CutAt": 7.994294763,
+  "Dropped": 240,
+  "LagP99Micros": 650,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Void": "bridge delivery lag p99 ≤ 675µs over 20322 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547181266216673,
+   "ok": false,
+   "bytes": 18694141,
+   "mismatch": -1,
+   "ttfb_s": 0.166370741,
+   "seconds": 38.263945113,
+   "max_stall_s": 30.169638107,
+   "stall_at_s": 8.094307006,
+   "per_second": [
+    1309501,
+    2714664,
+    2406499,
+    2407904,
+    2404832,
+    2409109,
+    2405083,
+    2407893,
+    228656
+   ],
+   "err": "ended after 18694141 of 31457280 bytes"
+  },
+  "CutAt": 7.994117839,
+  "Dropped": 237,
+  "LagP99Micros": 675,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Void": "bridge delivery lag p99 ≤ 600µs over 20421 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547220234169436,
+   "ok": false,
+   "bytes": 18617528,
+   "mismatch": -1,
+   "ttfb_s": 0.163558886,
+   "seconds": 38.280619757,
+   "max_stall_s": 30.225951966,
+   "stall_at_s": 8.054667791,
+   "per_second": [
+    1242624,
+    2800103,
+    2406345,
+    2407904,
+    2407664,
+    2406488,
+    2406488,
+    2407664,
+    132248
+   ],
+   "err": "ended after 18617528 of 31457280 bytes"
+  },
+  "CutAt": 7.994841572,
+  "Dropped": 218,
+  "LagP99Micros": 600,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Download": {
+   "start_unix_ns": 1796547259184777299,
+   "ok": false,
+   "bytes": 18687061,
+   "mismatch": -1,
+   "ttfb_s": 0.16522967,
+   "seconds": 38.257840393,
+   "max_stall_s": 30.169404616,
+   "stall_at_s": 8.088435777,
+   "per_second": [
+    1607266,
+    2423759,
+    2408135,
+    2406477,
+    2406259,
+    2407904,
+    2407704,
+    2406488,
+    213069
+   ],
+   "err": "ended after 18687061 of 31457280 bytes"
+  },
+  "CutAt": 7.993905936,
+  "Dropped": 236,
+  "LagP99Micros": 475,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7104,
+  "Download": {
+   "start_unix_ns": 1796547298095755440,
+   "ok": false,
+   "bytes": 18641800,
+   "mismatch": -1,
+   "ttfb_s": 0.164317286,
+   "seconds": 38.23714204,
+   "max_stall_s": 30.168911666,
+   "stall_at_s": 8.068230374,
+   "per_second": [
+    1227661,
+    2806416,
+    2407915,
+    2406476,
+    2407676,
+    2406488,
+    2407904,
+    2406288,
+    164976
+   ],
+   "err": "ended after 18641800 of 31457280 bytes"
+  },
+  "CutAt": 7.993126473,
+  "Dropped": 266,
+  "LagP99Micros": 325,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7105,
+  "Download": {
+   "start_unix_ns": 1796547337120289800,
+   "ok": false,
+   "bytes": 18695568,
+   "mismatch": -1,
+   "ttfb_s": 0.163454017,
+   "seconds": 38.24131481,
+   "max_stall_s": 30.14959756,
+   "stall_at_s": 8.09171725,
+   "per_second": [
+    1568521,
+    2462724,
+    2407915,
+    2406488,
+    2407664,
+    2406488,
+    2407693,
+    2406488,
+    221587
+   ],
+   "err": "ended after 18695568 of 31457280 bytes"
+  },
+  "CutAt": 7.993214715,
+  "Dropped": 233,
+  "LagP99Micros": 225,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Void": "0.23 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": {
+   "start_unix_ns": 1796547376126647194,
+   "ok": false,
+   "bytes": 18648880,
+   "mismatch": -1,
+   "ttfb_s": 0.166931118,
+   "seconds": 38.231096163,
+   "max_stall_s": 30.153777981,
+   "stall_at_s": 8.077318182,
+   "per_second": [
+    1275392,
+    2753032,
+    2397992,
+    2407904,
+    2406277,
+    2407675,
+    2406488,
+    2407904,
+    186216
+   ],
+   "err": "ended after 18648880 of 31457280 bytes"
+  },
+  "CutAt": 7.99393829,
+  "Dropped": 262,
+  "LagP99Micros": 250,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7107,
+  "Void": "0.47 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": {
+   "start_unix_ns": 1796547415055335031,
+   "ok": false,
+   "bytes": 18502272,
+   "mismatch": -1,
+   "ttfb_s": 0.163845992,
+   "seconds": 38.175241136,
+   "max_stall_s": 30.128851593,
+   "stall_at_s": 8.046389543,
+   "per_second": [
+    1603243,
+    2432261,
+    2406488,
+    2407904,
+    2406237,
+    2406499,
+    2319752,
+    2407664,
+    112224
+   ],
+   "err": "ended after 18502272 of 31457280 bytes"
+  },
+  "CutAt": 7.993927723,
+  "Dropped": 370,
+  "LagP99Micros": 325,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Download": {
+   "start_unix_ns": 1796547453978282438,
+   "ok": false,
+   "bytes": 18665861,
+   "mismatch": -1,
+   "ttfb_s": 0.164023527,
+   "seconds": 38.223296352,
+   "max_stall_s": 30.146207445,
+   "stall_at_s": 8.077088907,
+   "per_second": [
+    1608607,
+    2428513,
+    2407693,
+    2406499,
+    2407664,
+    2406488,
+    2406488,
+    2407664,
+    186245
+   ],
+   "err": "ended after 18665861 of 31457280 bytes"
+  },
+  "CutAt": 7.992035546,
+  "Dropped": 244,
+  "LagP99Micros": 225,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7109,
+  "Download": {
+   "start_unix_ns": 1796547492869529342,
+   "ok": false,
+   "bytes": 18675744,
+   "mismatch": -1,
+   "ttfb_s": 0.163792937,
+   "seconds": 38.2607911,
+   "max_stall_s": 30.180102246,
+   "stall_at_s": 8.080688854,
+   "per_second": [
+    1349925,
+    2688611,
+    2406277,
+    2405083,
+    2409080,
+    2407904,
+    2406488,
+    2407664,
+    194712
+   ],
+   "err": "ended after 18675744 of 31457280 bytes"
+  },
+  "CutAt": 7.995638473,
+  "Dropped": 246,
+  "LagP99Micros": 250,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Void": "bridge delivery lag p99 ≤ 775µs over 20817 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547142231657990,
+   "ok": false,
+   "bytes": 18722661,
+   "mismatch": -1,
+   "ttfb_s": 0.163780997,
+   "seconds": 38.283324786,
+   "max_stall_s": 30.198094099,
+   "stall_at_s": 8.085230687,
+   "per_second": [
+    2007248,
+    2402104,
+    2406488,
+    2406488,
+    2066584,
+    2430520,
+    2358184,
+    2421813,
+    223232
+   ],
+   "err": "ended after 18722661 of 31457280 bytes"
+  },
+  "CutAt": 7.994574534,
+  "Dropped": 499,
+  "LagP99Micros": 775,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Void": "bridge delivery lag p99 ≤ 650µs over 20820 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547181153249860,
+   "ok": false,
+   "bytes": 18681408,
+   "mismatch": -1,
+   "ttfb_s": 0.163631518,
+   "seconds": 38.294622029,
+   "max_stall_s": 30.216092746,
+   "stall_at_s": 8.078529283,
+   "per_second": [
+    2007248,
+    2403520,
+    2406488,
+    2407904,
+    2090856,
+    2393533,
+    2366651,
+    2418992,
+    186216
+   ],
+   "err": "ended after 18681408 of 31457280 bytes"
+  },
+  "CutAt": 7.994667677,
+  "Dropped": 498,
+  "LagP99Micros": 650,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Void": "bridge delivery lag p99 ≤ 525µs over 20842 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547220114328059,
+   "ok": false,
+   "bytes": 18755440,
+   "mismatch": -1,
+   "ttfb_s": 0.163498167,
+   "seconds": 38.284251555,
+   "max_stall_s": 30.183996539,
+   "stall_at_s": 8.100255016,
+   "per_second": [
+    2008632,
+    2402125,
+    2406499,
+    2407904,
+    2052424,
+    2407686,
+    2386682,
+    2409080,
+    274408
+   ],
+   "err": "ended after 18755440 of 31457280 bytes"
+  },
+  "CutAt": 7.993403688,
+  "Dropped": 498,
+  "LagP99Micros": 525,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Download": {
+   "start_unix_ns": 1796547259065039110,
+   "ok": false,
+   "bytes": 18759688,
+   "mismatch": -1,
+   "ttfb_s": 0.164164132,
+   "seconds": 38.28069446,
+   "max_stall_s": 30.177259866,
+   "stall_at_s": 8.103434594,
+   "per_second": [
+    2005864,
+    2403477,
+    2406486,
+    2321181,
+    2150488,
+    2407904,
+    2387880,
+    2404832,
+    271576
+   ],
+   "err": "ended after 18759688 of 31457280 bytes"
+  },
+  "CutAt": 7.991766623,
+  "Dropped": 500,
+  "LagP99Micros": 450,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7104,
+  "Download": {
+   "start_unix_ns": 1796547298037733913,
+   "ok": false,
+   "bytes": 18754024,
+   "mismatch": -1,
+   "ttfb_s": 0.163880337,
+   "seconds": 38.291610362,
+   "max_stall_s": 30.192650231000002,
+   "stall_at_s": 8.098960131,
+   "per_second": [
+    2007248,
+    2402093,
+    2407915,
+    2406488,
+    2407664,
+    2076736,
+    2418992,
+    2370888,
+    256000
+   ],
+   "err": "ended after 18754024 of 31457280 bytes"
+  },
+  "CutAt": 7.99263129,
+  "Dropped": 495,
+  "LagP99Micros": 375,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7105,
+  "Download": {
+   "start_unix_ns": 1796547337039385984,
+   "ok": false,
+   "bytes": 18766717,
+   "mismatch": -1,
+   "ttfb_s": 0.164419274,
+   "seconds": 38.284219938,
+   "max_stall_s": 30.181179652,
+   "stall_at_s": 8.103040286,
+   "per_second": [
+    2005864,
+    2403477,
+    2406499,
+    2321168,
+    2149072,
+    2400624,
+    2318285,
+    2510227,
+    251501
+   ],
+   "err": "ended after 18766717 of 31457280 bytes"
+  },
+  "CutAt": 7.99440145,
+  "Dropped": 500,
+  "LagP99Micros": 250,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Download": {
+   "start_unix_ns": 1796547375979407658,
+   "ok": false,
+   "bytes": 18772392,
+   "mismatch": -1,
+   "ttfb_s": 0.163885136,
+   "seconds": 38.29679562,
+   "max_stall_s": 30.191468663,
+   "stall_at_s": 8.105326957,
+   "per_second": [
+    2007248,
+    2403520,
+    2406488,
+    2406488,
+    2068000,
+    2377968,
+    2437600,
+    2385048,
+    280032
+   ],
+   "err": "ended after 18772392 of 31457280 bytes"
+  },
+  "CutAt": 7.99484442,
+  "Dropped": 498,
+  "LagP99Micros": 225,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7107,
+  "Download": {
+   "start_unix_ns": 1796547414936844092,
+   "ok": false,
+   "bytes": 18762509,
+   "mismatch": -1,
+   "ttfb_s": 0.163218489,
+   "seconds": 38.297733817,
+   "max_stall_s": 30.193489816,
+   "stall_at_s": 8.104244001,
+   "per_second": [
+    2008632,
+    2403552,
+    2406477,
+    2322584,
+    2127643,
+    2405072,
+    2414984,
+    2414744,
+    258821
+   ],
+   "err": "ended after 18762509 of 31457280 bytes"
+  },
+  "CutAt": 7.994866185,
+  "Dropped": 497,
+  "LagP99Micros": 250,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Download": {
+   "start_unix_ns": 1796547454026534185,
+   "ok": false,
+   "bytes": 18766728,
+   "mismatch": -1,
+   "ttfb_s": 0.163461582,
+   "seconds": 38.288114048,
+   "max_stall_s": 30.187810497,
+   "stall_at_s": 8.100303551,
+   "per_second": [
+    2007248,
+    2403509,
+    2407915,
+    2315504,
+    2150488,
+    2015437,
+    2801547,
+    2407693,
+    257387
+   ],
+   "err": "ended after 18766728 of 31457280 bytes"
+  },
+  "CutAt": 7.994000358,
+  "Dropped": 500,
+  "LagP99Micros": 225,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "hysteria2-brutal",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7109,
+  "Download": {
+   "start_unix_ns": 1796547492999097828,
+   "ok": false,
+   "bytes": 18752608,
+   "mismatch": -1,
+   "ttfb_s": 0.163890045,
+   "seconds": 38.298164591,
+   "max_stall_s": 30.201582274,
+   "stall_at_s": 8.096582317,
+   "per_second": [
+    2005864,
+    2403477,
+    2407915,
+    2302760,
+    2151704,
+    2407904,
+    2399390,
+    2033834,
+    639760
+   ],
+   "err": "ended after 18752608 of 31457280 bytes"
+  },
+  "CutAt": 7.99035172,
+  "Dropped": 498,
+  "LagP99Micros": 275,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Void": "bridge delivery lag p99 ≤ 825µs over 20934 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547142191711722,
+   "ok": false,
+   "bytes": 18731157,
+   "mismatch": -1,
+   "ttfb_s": 0.08463226,
+   "seconds": 11.853739419,
+   "max_stall_s": 3.817160588,
+   "stall_at_s": 8.036578831,
+   "per_second": [
+    1595197,
+    2616479,
+    2405204,
+    2405072,
+    2404861,
+    2404843,
+    2405072,
+    2405072,
+    89357
+   ],
+   "err": "ended after 18731157 of 31457280 bytes"
+  },
+  "CutAt": 7.994867956,
+  "Dropped": 228,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 825,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Download": {
+   "start_unix_ns": 1796547154639818982,
+   "ok": false,
+   "bytes": 18876120,
+   "mismatch": -1,
+   "ttfb_s": 0.082450628,
+   "seconds": 11.851477083,
+   "max_stall_s": 3.756538447,
+   "stall_at_s": 8.094938636,
+   "per_second": [
+    1595197,
+    2623504,
+    2403843,
+    2405072,
+    2404832,
+    2404872,
+    2405050,
+    2068022,
+    565728
+   ],
+   "err": "ended after 18876120 of 31457280 bytes"
+  },
+  "CutAt": 7.994698731,
+  "Dropped": 184,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Download": {
+   "start_unix_ns": 1796547167072885520,
+   "ok": false,
+   "bytes": 18839344,
+   "mismatch": -1,
+   "ttfb_s": 0.08223409,
+   "seconds": 11.848970364,
+   "max_stall_s": 3.769355852,
+   "stall_at_s": 8.079614512,
+   "per_second": [
+    1491322,
+    2727368,
+    2405270,
+    2405072,
+    2403416,
+    2404872,
+    2405072,
+    2405061,
+    191891
+   ],
+   "err": "ended after 18839344 of 31457280 bytes"
+  },
+  "CutAt": 7.994887784,
+  "Dropped": 241,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Void": "bridge delivery lag p99 ≤ 625µs over 20793 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547179508413643,
+   "ok": false,
+   "bytes": 18553648,
+   "mismatch": -1,
+   "ttfb_s": 0.082402564,
+   "seconds": 11.847953165,
+   "max_stall_s": 3.811536518,
+   "stall_at_s": 8.036416647,
+   "per_second": [
+    838694,
+    3198426,
+    2403456,
+    2405061,
+    2404843,
+    2405072,
+    2403456,
+    2406477,
+    88163
+   ],
+   "err": "ended after 18553648 of 31457280 bytes"
+  },
+  "CutAt": 7.993974296,
+  "Dropped": 213,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 625,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7104,
+  "Download": {
+   "start_unix_ns": 1796547191907277044,
+   "ok": false,
+   "bytes": 18893312,
+   "mismatch": -1,
+   "ttfb_s": 0.083686849,
+   "seconds": 11.900615374000001,
+   "max_stall_s": 3.799006758,
+   "stall_at_s": 8.101608616,
+   "per_second": [
+    1597879,
+    2622227,
+    2403821,
+    2405105,
+    2404832,
+    2404872,
+    2405059,
+    2405085,
+    244432
+   ],
+   "err": "ended after 18893312 of 31457280 bytes"
+  },
+  "CutAt": 7.993763503,
+  "Dropped": 229,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7105,
+  "Download": {
+   "start_unix_ns": 1796547204404094679,
+   "ok": false,
+   "bytes": 18869040,
+   "mismatch": -1,
+   "ttfb_s": 0.082609162,
+   "seconds": 11.851937864,
+   "max_stall_s": 3.757674831,
+   "stall_at_s": 8.094263033,
+   "per_second": [
+    1208321,
+    3004760,
+    2402383,
+    2406488,
+    2404861,
+    2404843,
+    2405072,
+    2405072,
+    227240
+   ],
+   "err": "ended after 18869040 of 31457280 bytes"
+  },
+  "CutAt": 7.992034581,
+  "Dropped": 225,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 250,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Void": "bridge delivery lag p99 ≤ 625µs over 20961 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547216866778747,
+   "ok": false,
+   "bytes": 18871872,
+   "mismatch": -1,
+   "ttfb_s": 0.083111258,
+   "seconds": 11.845962586,
+   "max_stall_s": 3.751164252,
+   "stall_at_s": 8.094798334,
+   "per_second": [
+    1596538,
+    2617937,
+    2403821,
+    2405072,
+    2404872,
+    2404821,
+    2405072,
+    2168896,
+    464843
+   ],
+   "err": "ended after 18871872 of 31457280 bytes"
+  },
+  "CutAt": 7.994096878,
+  "Dropped": 183,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 625,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7107,
+  "Download": {
+   "start_unix_ns": 1796547229318580798,
+   "ok": false,
+   "bytes": 18854920,
+   "mismatch": -1,
+   "ttfb_s": 0.085627155,
+   "seconds": 11.851302279,
+   "max_stall_s": 3.748552004,
+   "stall_at_s": 8.102750275,
+   "per_second": [
+    1208321,
+    2969444,
+    2404920,
+    2404883,
+    2405072,
+    2405072,
+    2404821,
+    2405083,
+    247304
+   ],
+   "err": "ended after 18854920 of 31457280 bytes"
+  },
+  "CutAt": 7.993899065,
+  "Dropped": 225,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Download": {
+   "start_unix_ns": 1796547241740085807,
+   "ok": false,
+   "bytes": 18897560,
+   "mismatch": -1,
+   "ttfb_s": 0.082432945,
+   "seconds": 11.851311267,
+   "max_stall_s": 3.746917843,
+   "stall_at_s": 8.104393424,
+   "per_second": [
+    1604584,
+    2611461,
+    2405083,
+    2405072,
+    2404872,
+    2404832,
+    2405061,
+    2405083,
+    251512
+   ],
+   "err": "ended after 18897560 of 31457280 bytes"
+  },
+  "CutAt": 7.995080917,
+  "Dropped": 214,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7109,
+  "Download": {
+   "start_unix_ns": 1796547254159995401,
+   "ok": false,
+   "bytes": 18863376,
+   "mismatch": -1,
+   "ttfb_s": 0.082507671,
+   "seconds": 11.851575326,
+   "max_stall_s": 3.761606026,
+   "stall_at_s": 8.0899693,
+   "per_second": [
+    1609948,
+    2607348,
+    2405248,
+    2405072,
+    2404832,
+    2403445,
+    2405083,
+    2405072,
+    217328
+   ],
+   "err": "ended after 18863376 of 31457280 bytes"
+  },
+  "CutAt": 7.992503279,
+  "Dropped": 231,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 475,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Download": {
+   "start_unix_ns": 1796547266667644534,
+   "ok": false,
+   "bytes": 18670080,
+   "mismatch": -1,
+   "ttfb_s": 0.110999232,
+   "seconds": 72.855014186,
+   "max_stall_s": 64.801461205,
+   "stall_at_s": 8.053552981,
+   "per_second": [
+    1511936,
+    2620416,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2397184,
+    2397184,
+    141312
+   ],
+   "err": "ended after 18670080 of 31457280 bytes"
+  },
+  "CutAt": 7.994051604,
+  "Dropped": 252,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60989
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 150,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Download": {
+   "start_unix_ns": 1796547340132910391,
+   "ok": false,
+   "bytes": 18607616,
+   "mismatch": -1,
+   "ttfb_s": 0.110869014,
+   "seconds": 72.861827577,
+   "max_stall_s": 64.830157532,
+   "stall_at_s": 8.031670045,
+   "per_second": [
+    1515008,
+    2600960,
+    2397184,
+    2397184,
+    2397184,
+    2410496,
+    2397184,
+    2413568,
+    78848
+   ],
+   "err": "ended after 18607616 of 31457280 bytes"
+  },
+  "CutAt": 7.993168183,
+  "Dropped": 265,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60991
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Download": {
+   "start_unix_ns": 1796547413618666664,
+   "ok": false,
+   "bytes": 18512384,
+   "mismatch": -1,
+   "ttfb_s": 0.111009113,
+   "seconds": 72.864932533,
+   "max_stall_s": 64.824153376,
+   "stall_at_s": 8.040779157,
+   "per_second": [
+    1515008,
+    2617344,
+    2413568,
+    2410496,
+    2397184,
+    2397184,
+    2413568,
+    2236416,
+    111616
+   ],
+   "err": "ended after 18512384 of 31457280 bytes"
+  },
+  "CutAt": 7.993858425,
+  "Dropped": 268,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60995
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 250,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Download": {
+   "start_unix_ns": 1796547487138434023,
+   "ok": false,
+   "bytes": 18624000,
+   "mismatch": -1,
+   "ttfb_s": 0.111578207,
+   "seconds": 72.859301389,
+   "max_stall_s": 64.82284403,
+   "stall_at_s": 8.036457359,
+   "per_second": [
+    1515008,
+    2600960,
+    2413568,
+    2397184,
+    2397184,
+    2394112,
+    2397184,
+    2413568,
+    95232
+   ],
+   "err": "ended after 18624000 of 31457280 bytes"
+  },
+  "CutAt": 7.994714279,
+  "Dropped": 266,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60991
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7104,
+  "Download": {
+   "start_unix_ns": 1796547560622224718,
+   "ok": false,
+   "bytes": 18640384,
+   "mismatch": -1,
+   "ttfb_s": 0.111063579,
+   "seconds": 72.868683913,
+   "max_stall_s": 64.833267464,
+   "stall_at_s": 8.035416449,
+   "per_second": [
+    1515008,
+    2617344,
+    2397184,
+    2413568,
+    2394112,
+    2397184,
+    2413568,
+    2397184,
+    95232
+   ],
+   "err": "ended after 18640384 of 31457280 bytes"
+  },
+  "CutAt": 7.994573348,
+  "Dropped": 266,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60991
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7105,
+  "Download": {
+   "start_unix_ns": 1796547634125432534,
+   "ok": false,
+   "bytes": 18670080,
+   "mismatch": -1,
+   "ttfb_s": 0.111057521,
+   "seconds": 72.856361668,
+   "max_stall_s": 64.81322894,
+   "stall_at_s": 8.043132728,
+   "per_second": [
+    1515008,
+    2617344,
+    2413568,
+    2410496,
+    2397184,
+    2397184,
+    2397184,
+    2413568,
+    108544
+   ],
+   "err": "ended after 18670080 of 31457280 bytes"
+  },
+  "CutAt": 7.994343821,
+  "Dropped": 258,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60989
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 150,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Download": {
+   "start_unix_ns": 1796547707607849703,
+   "ok": false,
+   "bytes": 18640384,
+   "mismatch": -1,
+   "ttfb_s": 0.111162514,
+   "seconds": 72.861542821,
+   "max_stall_s": 64.826399849,
+   "stall_at_s": 8.035142972,
+   "per_second": [
+    1511936,
+    2620416,
+    2397184,
+    2410496,
+    2397184,
+    2397184,
+    2413568,
+    2397184,
+    95232
+   ],
+   "err": "ended after 18640384 of 31457280 bytes"
+  },
+  "CutAt": 7.992441615,
+  "Dropped": 268,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60990
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 475,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7107,
+  "Void": "bridge delivery lag p99 ≤ 575µs over 20822 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547781145734064,
+   "ok": false,
+   "bytes": 18702848,
+   "mismatch": -1,
+   "ttfb_s": 0.110771361,
+   "seconds": 72.866434114,
+   "max_stall_s": 64.815848034,
+   "stall_at_s": 8.05058608,
+   "per_second": [
+    1515008,
+    2633728,
+    2397184,
+    2410496,
+    2397184,
+    2413568,
+    2397184,
+    2410496,
+    128000
+   ],
+   "err": "ended after 18702848 of 31457280 bytes"
+  },
+  "CutAt": 7.994711088,
+  "Dropped": 259,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60994
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 575,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Download": {
+   "start_unix_ns": 1796547854710668383,
+   "ok": false,
+   "bytes": 18637824,
+   "mismatch": -1,
+   "ttfb_s": 0.112149318,
+   "seconds": 72.840871465,
+   "max_stall_s": 64.804767695,
+   "stall_at_s": 8.03610377,
+   "per_second": [
+    1512448,
+    2620416,
+    2394112,
+    2397184,
+    2413568,
+    2397184,
+    2397184,
+    2410496,
+    95232
+   ],
+   "err": "ended after 18637824 of 31457280 bytes"
+  },
+  "CutAt": 7.991898176,
+  "Dropped": 270,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60992
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 300,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-t",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7109,
+  "Download": {
+   "start_unix_ns": 1796547928279821025,
+   "ok": false,
+   "bytes": 18702848,
+   "mismatch": -1,
+   "ttfb_s": 0.112642214,
+   "seconds": 72.841011137,
+   "max_stall_s": 64.789912349,
+   "stall_at_s": 8.051098788,
+   "per_second": [
+    1515008,
+    2633728,
+    2397184,
+    2410496,
+    2397184,
+    2413568,
+    2397184,
+    2410496,
+    128000
+   ],
+   "err": "ended after 18702848 of 31457280 bytes"
+  },
+  "CutAt": 7.989946682,
+  "Dropped": 259,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "Resumed": [
+   false
+  ],
+  "StallMS": [
+   60990
+  ],
+  "FlowEvents": [
+   "failed: session not resumed"
+  ],
+  "LagP99Micros": 350,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Void": "bridge delivery lag p99 ≤ 575µs over 35477 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547142220228197,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082168829,
+   "seconds": 17.574866617,
+   "max_stall_s": 4.007416809,
+   "stall_at_s": 8.09597459,
+   "per_second": [
+    1499965,
+    2714521,
+    2405226,
+    2405061,
+    2403467,
+    2203040,
+    2606864,
+    2065168,
+    571392,
+    0,
+    0,
+    0,
+    822288,
+    3168154,
+    2403401,
+    2403405,
+    2403592,
+    1381736
+   ]
+  },
+  "CutAt": 7.994860098,
+  "Dropped": 186,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   165
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 575,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7101,
+  "Download": {
+   "start_unix_ns": 1796547162389452450,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.08237025,
+   "seconds": 17.506868829,
+   "max_stall_s": 4.019095372,
+   "stall_at_s": 8.079921803,
+   "per_second": [
+    1209651,
+    3011860,
+    2403854,
+    2403667,
+    2404832,
+    2404861,
+    2405061,
+    2403667,
+    193307,
+    0,
+    0,
+    0,
+    1453567,
+    2735540,
+    2402042,
+    2403392,
+    2403603,
+    1218376
+   ]
+  },
+  "CutAt": 7.993625729,
+  "Dropped": 241,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   166
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Void": "bridge delivery lag p99 ≤ 600µs over 21195 packets exceeds 500µs",
+  "Download": {
+   "start_unix_ns": 1796547182550374494,
+   "ok": false,
+   "bytes": 18860544,
+   "mismatch": -1,
+   "ttfb_s": 0.08293319,
+   "seconds": 12.088559222,
+   "max_stall_s": 3.998107642,
+   "stall_at_s": 8.09045158,
+   "per_second": [
+    1216951,
+    2998929,
+    2403819,
+    2405085,
+    2404860,
+    2403417,
+    2405083,
+    2144853,
+    477547
+   ],
+   "err": "ended after 18860544 of 31457280 bytes"
+  },
+  "CutAt": 7.98950535,
+  "Dropped": 188,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   165
+  ],
+  "FlowEvents": [
+   "failed: resume: HTTP 410"
+  ],
+  "LagP99Micros": 600,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Download": {
+   "start_unix_ns": 1796547197200698098,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.085407769,
+   "seconds": 17.566237725,
+   "max_stall_s": 4.073742368,
+   "stall_at_s": 8.070502744,
+   "per_second": [
+    1348570,
+    2858891,
+    2405171,
+    2403412,
+    2405083,
+    2403438,
+    2405083,
+    2404872,
+    170640,
+    0,
+    0,
+    0,
+    1217649,
+    2864210,
+    2402053,
+    2403392,
+    2403581,
+    1361235
+   ]
+  },
+  "CutAt": 7.991843737,
+  "Dropped": 249,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   166
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7104,
+  "Download": {
+   "start_unix_ns": 1796547217331032028,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082668168,
+   "seconds": 17.547451102,
+   "max_stall_s": 4.05583804,
+   "stall_at_s": 8.093193042,
+   "per_second": [
+    1593856,
+    2623429,
+    2403821,
+    2403678,
+    2404850,
+    2404854,
+    2403656,
+    2403656,
+    225824,
+    0,
+    0,
+    0,
+    1605891,
+    2458048,
+    2402031,
+    2403414,
+    2403592,
+    1316680
+   ]
+  },
+  "CutAt": 7.993368752,
+  "Dropped": 229,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   164
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 500,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7105,
+  "Download": {
+   "start_unix_ns": 1796547237456639306,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082492358,
+   "seconds": 17.504994651,
+   "max_stall_s": 4.015231652,
+   "stall_at_s": 8.083804625,
+   "per_second": [
+    1601902,
+    2616986,
+    2403656,
+    2405072,
+    2404832,
+    2403456,
+    2405072,
+    2405072,
+    201792,
+    0,
+    0,
+    0,
+    1533114,
+    2651973,
+    2402054,
+    2404796,
+    2403615,
+    1213888
+   ]
+  },
+  "CutAt": 7.994412274,
+  "Dropped": 239,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   167
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Download": {
+   "start_unix_ns": 1796547257524465366,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.085383026,
+   "seconds": 17.536345445,
+   "max_stall_s": 4.043814861,
+   "stall_at_s": 8.055563581,
+   "per_second": [
+    1600561,
+    2606889,
+    2403766,
+    2404872,
+    2405050,
+    2404854,
+    2403656,
+    2406244,
+    133668,
+    0,
+    0,
+    0,
+    1443702,
+    2744925,
+    2402042,
+    2403381,
+    2403614,
+    1290056
+   ]
+  },
+  "CutAt": 7.994073762,
+  "Dropped": 217,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   165
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 425,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7107,
+  "Download": {
+   "start_unix_ns": 1796547277663435353,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082401623,
+   "seconds": 17.500390941,
+   "max_stall_s": 4.012242641,
+   "stall_at_s": 8.089042659,
+   "per_second": [
+    1596538,
+    2622339,
+    2403656,
+    2405083,
+    2403456,
+    2404832,
+    2405072,
+    2405061,
+    214507,
+    0,
+    0,
+    0,
+    1601463,
+    2582758,
+    2402451,
+    2403381,
+    2403392,
+    1203291
+   ]
+  },
+  "CutAt": 7.995031568,
+  "Dropped": 234,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   166
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 125,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7108,
+  "Download": {
+   "start_unix_ns": 1796547297804217688,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082560954,
+   "seconds": 17.480818777,
+   "max_stall_s": 3.9894068000000003,
+   "stall_at_s": 8.106531579,
+   "per_second": [
+    1593856,
+    2617820,
+    2405204,
+    2403434,
+    2405083,
+    2404843,
+    2403656,
+    2404850,
+    257398,
+    0,
+    0,
+    0,
+    1216143,
+    2978377,
+    2403458,
+    2403614,
+    2403381,
+    1156163
+   ]
+  },
+  "CutAt": 7.992288983,
+  "Dropped": 215,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   165
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 275,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7109,
+  "Download": {
+   "start_unix_ns": 1796547317874015612,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.08248216,
+   "seconds": 17.524788336,
+   "max_stall_s": 4.030107567,
+   "stall_at_s": 8.070081005,
+   "per_second": [
+    1593856,
+    2613605,
+    2405171,
+    2403445,
+    2405083,
+    2404832,
+    2403656,
+    2404850,
+    169246,
+    0,
+    0,
+    0,
+    1549416,
+    2632224,
+    2402429,
+    2403403,
+    2403370,
+    1262694
+   ]
+  },
+  "CutAt": 7.995491876,
+  "Dropped": 246,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   166
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 125,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Download": {
+   "start_unix_ns": 1796548250055122658,
+   "ok": false,
+   "bytes": 18874704,
+   "mismatch": -1,
+   "ttfb_s": 0.082680246,
+   "seconds": 11.848244246,
+   "max_stall_s": 3.752571885,
+   "stall_at_s": 8.095672361,
+   "per_second": [
+    1595197,
+    2619432,
+    2405083,
+    2405072,
+    2404872,
+    2404832,
+    2405059,
+    2403669,
+    231488
+   ],
+   "err": "ended after 18874704 of 31457280 bytes"
+  },
+  "CutAt": 7.993299907,
+  "Dropped": 216,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7103,
+  "Download": {
+   "start_unix_ns": 1796548262447830281,
+   "ok": false,
+   "bytes": 18861960,
+   "mismatch": -1,
+   "ttfb_s": 0.082528521,
+   "seconds": 11.89972313,
+   "max_stall_s": 3.810222961,
+   "stall_at_s": 8.089500169,
+   "per_second": [
+    1208321,
+    3010380,
+    2403843,
+    2405072,
+    2403445,
+    2406259,
+    2403645,
+    2405083,
+    215912
+   ],
+   "err": "ended after 18861960 of 31457280 bytes"
+  },
+  "CutAt": 7.994406291,
+  "Dropped": 227,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr-noresume",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7106,
+  "Download": {
+   "start_unix_ns": 1796548274900831681,
+   "ok": false,
+   "bytes": 18866208,
+   "mismatch": -1,
+   "ttfb_s": 0.082262508,
+   "seconds": 11.851012779,
+   "max_stall_s": 3.76048114,
+   "stall_at_s": 8.090531639,
+   "per_second": [
+    1467197,
+    2748683,
+    2406664,
+    2405072,
+    2404832,
+    2404859,
+    2405085,
+    2405061,
+    218755
+   ],
+   "err": "ended after 18866208 of 31457280 bytes"
+  },
+  "CutAt": 7.99330962,
+  "Dropped": 227,
+  "Carriers": [
+   "q"
+  ],
+  "FlowEvents": [
+   "failed: downlink: H3 error (0x0) (local)"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7100,
+  "Download": {
+   "start_unix_ns": 1796548209777251307,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082919311,
+   "seconds": 17.473397528,
+   "max_stall_s": 3.987323795,
+   "stall_at_s": 8.106121359,
+   "per_second": [
+    1599220,
+    2616671,
+    2403821,
+    2405072,
+    2403456,
+    2404821,
+    2405083,
+    2405072,
+    255749,
+    0,
+    0,
+    0,
+    1605197,
+    2606139,
+    2401035,
+    2404808,
+    2403370,
+    1137766
+   ]
+  },
+  "CutAt": 7.992582417,
+  "Dropped": 218,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   165
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "1",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7102,
+  "Download": {
+   "start_unix_ns": 1796548229834118582,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082442818,
+   "seconds": 17.524895291,
+   "max_stall_s": 4.036686824,
+   "stall_at_s": 8.072612319,
+   "per_second": [
+    1596538,
+    2617948,
+    2405226,
+    2403656,
+    2404861,
+    2404832,
+    2405072,
+    2405083,
+    174688,
+    0,
+    0,
+    0,
+    1601164,
+    2563790,
+    2403790,
+    2404797,
+    2403392,
+    1262443
+   ]
+  },
+  "CutAt": 7.993343357,
+  "Dropped": 244,
+  "Carriers": [
+   "q",
+   "q"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   167
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7200,
+  "Variant": "fixed",
+  "Void": "0.11 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.296862707,
+  "ConnectSeconds": 0.082056789,
+  "Mbit": 18.80030494496787,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 300,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7200,
+  "Variant": "fixed",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.29227391,
+  "ConnectSeconds": 0.082266192,
+  "Mbit": 18.812888242927688,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 325,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7201,
+  "Variant": "fixed",
+  "Void": "0.15 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.281617522,
+  "ConnectSeconds": 0.081564991,
+  "Mbit": 18.635993427704282,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7201,
+  "Variant": "fixed",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.2839939120000001,
+  "ConnectSeconds": 0.082313797,
+  "Mbit": 18.83829750434791,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7202,
+  "Variant": "fixed",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.2943728110000001,
+  "ConnectSeconds": 0.082410334,
+  "Mbit": 18.639833171788496,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 150,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7203,
+  "Variant": "fixed",
+  "Void": "0.14 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.28819888,
+  "ConnectSeconds": 0.081995746,
+  "Mbit": 18.644423735735693,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7203,
+  "Variant": "fixed",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.284656415,
+  "ConnectSeconds": 0.081725733,
+  "Mbit": 18.817717903479856,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7204,
+  "Variant": "fixed",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.2867297149999999,
+  "ConnectSeconds": 0.082061836,
+  "Mbit": 18.843213084771328,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7205,
+  "Variant": "fixed",
+  "Download": null,
+  "Dropped": 12,
+  "ReadySeconds": 1.29530062,
+  "ConnectSeconds": 0.082538036,
+  "Mbit": 19.02526472125966,
+  "Carriers": [
+   "t",
+   "t"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7200,
+  "StartErr": "after 11.2 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 52 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7201,
+  "StartErr": "after 11.3 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 43 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7202,
+  "StartErr": "after 11.3 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 11 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7203,
+  "StartErr": "after 11.2 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 35 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7204,
+  "StartErr": "after 11.2 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 11 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7205,
+  "StartErr": "after 11.2 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 44 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7206,
+  "StartErr": "after 11.2 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 13 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7207,
+  "StartErr": "after 11.4 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 36 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7208,
+  "StartErr": "after 11.3 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 30 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7209,
+  "StartErr": "after 11.2 s: client not ready: panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x71f16e]\n\ngoroutine 27 [running]:\nmain.(*qConn).close(0x0?)\n\t/home/user/cuven-vpn/core/cmd/cuven-rome-labclient/carrier.go:137 +0xe\nma…",
+  "Download": null,
+  "Dropped": 6,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7200,
+  "StartErr": "after 11.2 s: client not ready: 2026/12/06 09:00:38 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547632796}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547638299}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7201,
+  "StartErr": "after 11.2 s: client not ready: 2026/12/06 09:00:50 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547644215}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547649717}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7202,
+  "StartErr": "after 11.3 s: client not ready: 2026/12/06 09:01:01 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547655613}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547661115}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7203,
+  "StartErr": "after 11.2 s: client not ready: 2026/12/06 09:01:13 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547667009}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547672511}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7204,
+  "StartErr": "after 11.2 s: client not ready: 2026/12/06 09:01:24 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547678411}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547683914}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7205,
+  "StartErr": "after 11.3 s: client not ready: 2026/12/06 09:01:36 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547689799}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547695301}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 24,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7206,
+  "StartErr": "after 11.2 s: client not ready: 2026/12/06 09:01:47 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547701311}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547706813}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7207,
+  "StartErr": "after 11.2 s: client not ready: 2026/12/06 09:01:58 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547712653}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547718155}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7208,
+  "StartErr": "after 11.3 s: client not ready: 2026/12/06 09:02:10 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547724066}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547729568}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "rome-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7209,
+  "StartErr": "after 11.3 s: client not ready: 2026/12/06 09:02:21 context canceled\n {\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547735510}\n{\"err\":\"timeout: no recent network activity\",\"event\":\"attach_failed\",\"unix_ms\":1796547741013}\n{\"err\":\"interrupt signal received\",\"event\"…",
+  "Download": null,
+  "Dropped": 22,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7200,
+  "StartErr": "after 11.4 s: client not ready (tcp:1080): 2026-12-06T09:02:21Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:02:26Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7201,
+  "StartErr": "after 11.3 s: client not ready (tcp:1080): 2026-12-06T09:02:33Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:02:38Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7202,
+  "StartErr": "after 11.5 s: client not ready (tcp:1080): 2026-12-06T09:02:44Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:02:49Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7203,
+  "StartErr": "after 11.4 s: client not ready (tcp:1080): 2026-12-06T09:02:56Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:03:01Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7204,
+  "StartErr": "after 11.3 s: client not ready (tcp:1080): 2026-12-06T09:03:08Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:03:13Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7205,
+  "StartErr": "after 11.4 s: client not ready (tcp:1080): 2026-12-06T09:03:19Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:03:24Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7206,
+  "StartErr": "after 11.4 s: client not ready (tcp:1080): 2026-12-06T09:03:31Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:03:36Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7207,
+  "StartErr": "after 11.4 s: client not ready (tcp:1080): 2026-12-06T09:03:42Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:03:47Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7208,
+  "StartErr": "after 11.3 s: client not ready (tcp:1080): 2026-12-06T09:03:54Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:03:59Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "2",
+  "Row": "hysteria2-bbr",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7209,
+  "StartErr": "after 11.3 s: client not ready (tcp:1080): 2026-12-06T09:04:05Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-06T09:04:10Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: no recent network activity\"}\n",
+  "Download": null,
+  "Dropped": 10,
+  "LagP99Micros": 0,
+  "Commit": "75fc329cf161f6f85f11d2fed17277c16df11090"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 0,
+  "Seed": 7300,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547954716142011,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082597414,
+   "seconds": 18.623559096,
+   "max_stall_s": 5.108017566,
+   "stall_at_s": 8.093523723,
+   "per_second": [
+    1215610,
+    2993245,
+    2399529,
+    2403445,
+    2405072,
+    2404843,
+    2404839,
+    2403689,
+    226053,
+    0,
+    0,
+    0,
+    0,
+    1476731,
+    2408448,
+    2408448,
+    2392064,
+    2408448,
+    1506816
+   ]
+  },
+  "CutAt": 7.99408746,
+  "Dropped": 240,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1246
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 300,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 1,
+  "Seed": 7301,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796547975909083215,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.084960041,
+   "seconds": 18.65547332,
+   "max_stall_s": 5.132248642,
+   "stall_at_s": 8.071630252,
+   "per_second": [
+    1218279,
+    2979347,
+    2404883,
+    2403667,
+    2405072,
+    2404832,
+    2404872,
+    2403656,
+    173259,
+    0,
+    0,
+    0,
+    0,
+    1482965,
+    2392064,
+    2408448,
+    2408448,
+    2375680,
+    1591808
+   ]
+  },
+  "CutAt": 7.993719701,
+  "Dropped": 303,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1252
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 300,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7302,
+  "Variant": "fixed",
+  "Void": "0.16 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": {
+   "start_unix_ns": 1796547997152016913,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082232782,
+   "seconds": 18.666944603,
+   "max_stall_s": 5.126984075,
+   "stall_at_s": 8.078411056,
+   "per_second": [
+    1596538,
+    2623546,
+    2405281,
+    2403667,
+    2404832,
+    2403445,
+    2405072,
+    2405072,
+    189059,
+    0,
+    0,
+    0,
+    0,
+    1477088,
+    2392064,
+    2408448,
+    2326528,
+    2408448,
+    1608192
+   ]
+  },
+  "CutAt": 7.994391732,
+  "Dropped": 249,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 500,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 2,
+  "Seed": 7302,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548018354717986,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082321427,
+   "seconds": 18.813786234,
+   "max_stall_s": 5.294439459,
+   "stall_at_s": 7.963822811,
+   "per_second": [
+    1603243,
+    2612648,
+    2405237,
+    2403656,
+    2404861,
+    2404843,
+    2403645,
+    2318347,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1334208,
+    2392064,
+    2408448,
+    2408448,
+    2392064,
+    1965568
+   ]
+  },
+  "CutAt": 7.994847196,
+  "Dropped": 196,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 3,
+  "Seed": 7303,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548039769136693,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.084709347,
+   "seconds": 18.626136805,
+   "max_stall_s": 5.111009029,
+   "stall_at_s": 8.090473181,
+   "per_second": [
+    1219633,
+    2987828,
+    2405171,
+    2404872,
+    2403656,
+    2404821,
+    2405083,
+    2404872,
+    217557,
+    0,
+    0,
+    0,
+    0,
+    1473719,
+    2397749,
+    2410901,
+    2404439,
+    2406487,
+    1510492
+   ]
+  },
+  "CutAt": 7.995197105,
+  "Dropped": 244,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 4,
+  "Seed": 7304,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548061010079706,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082705469,
+   "seconds": 18.608309142,
+   "max_stall_s": 5.111565427,
+   "stall_at_s": 8.093848007,
+   "per_second": [
+    1596538,
+    2617948,
+    2403810,
+    2405061,
+    2404850,
+    2167713,
+    2640808,
+    2129288,
+    501608,
+    0,
+    0,
+    0,
+    0,
+    1504344,
+    2408448,
+    2392064,
+    2408448,
+    2408448,
+    1467904
+   ]
+  },
+  "CutAt": 7.993906268,
+  "Dropped": 190,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1246
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 5,
+  "Seed": 7305,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548082201951392,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082360107,
+   "seconds": 18.614884411,
+   "max_stall_s": 5.101365799,
+   "stall_at_s": 8.098630638,
+   "per_second": [
+    1596538,
+    2618102,
+    2405072,
+    2403656,
+    2404872,
+    2404832,
+    2403656,
+    2405072,
+    238568,
+    0,
+    0,
+    0,
+    0,
+    1482384,
+    2408448,
+    2398208,
+    2392064,
+    2408448,
+    1487360
+   ]
+  },
+  "CutAt": 7.994099169,
+  "Dropped": 230,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 275,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7306,
+  "Variant": "fixed",
+  "Void": "0.13 % of packets delivered more than 5ms late (bound 0.1 %)",
+  "Download": {
+   "start_unix_ns": 1796548103350432224,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.083952847,
+   "seconds": 18.774888114,
+   "max_stall_s": 5.175019812,
+   "stall_at_s": 8.074845202,
+   "per_second": [
+    823370,
+    3207666,
+    2402460,
+    2403656,
+    2404832,
+    2404861,
+    2403667,
+    2405072,
+    180341,
+    0,
+    0,
+    0,
+    0,
+    1345899,
+    2408448,
+    2408448,
+    2392064,
+    2392064,
+    1874432
+   ]
+  },
+  "CutAt": 7.993329768,
+  "Dropped": 298,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1246
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 6,
+  "Seed": 7306,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548124702391156,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082342051,
+   "seconds": 18.627796621999998,
+   "max_stall_s": 5.110451114,
+   "stall_at_s": 8.092580609,
+   "per_second": [
+    1600561,
+    2611104,
+    2403799,
+    2404850,
+    2403666,
+    2404844,
+    2403656,
+    2404850,
+    223214,
+    0,
+    0,
+    0,
+    0,
+    1466368,
+    2408448,
+    2392064,
+    2408448,
+    2408448,
+    1512960
+   ]
+  },
+  "CutAt": 7.994413285,
+  "Dropped": 235,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1245
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 200,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 7,
+  "Seed": 7307,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548145929391743,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.083770806,
+   "seconds": 18.73760549,
+   "max_stall_s": 5.220771864,
+   "stall_at_s": 7.977229958,
+   "per_second": [
+    1599220,
+    2614004,
+    2395160,
+    2404859,
+    2405085,
+    2404832,
+    2403656,
+    2350853,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1479931,
+    2408448,
+    2408448,
+    2392064,
+    2408448,
+    1782272
+   ]
+  },
+  "CutAt": 7.994385181,
+  "Dropped": 200,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 8,
+  "Seed": 7308,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548167234745628,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082500075,
+   "seconds": 18.624270536,
+   "max_stall_s": 5.117052335,
+   "stall_at_s": 8.081907223,
+   "per_second": [
+    1201605,
+    3028789,
+    2404872,
+    2403678,
+    2404832,
+    2403656,
+    2404850,
+    2405094,
+    197533,
+    0,
+    0,
+    0,
+    0,
+    1478147,
+    2408289,
+    2408448,
+    2392064,
+    2408448,
+    1506975
+   ]
+  },
+  "CutAt": 7.994869008,
+  "Dropped": 248,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1244
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 225,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ },
+ {
+  "Cell": "3",
+  "Row": "rome-bbr-auto",
+  "Path": "clean 20 Mbit/s 80 ms",
+  "Run": 9,
+  "Seed": 7309,
+  "Variant": "fixed",
+  "Download": {
+   "start_unix_ns": 1796548188431366936,
+   "ok": true,
+   "bytes": 31457280,
+   "mismatch": -1,
+   "ttfb_s": 0.082660198,
+   "seconds": 18.633440454,
+   "max_stall_s": 5.124429223,
+   "stall_at_s": 8.08109215,
+   "per_second": [
+    1208308,
+    3010393,
+    2405248,
+    2403667,
+    2406248,
+    2404861,
+    2403667,
+    2403656,
+    196128,
+    0,
+    0,
+    0,
+    0,
+    1474496,
+    2392064,
+    2408448,
+    2408448,
+    2408448,
+    1523200
+   ]
+  },
+  "CutAt": 7.994764147,
+  "Dropped": 257,
+  "Carriers": [
+   "q",
+   "t"
+  ],
+  "Resumed": [
+   true
+  ],
+  "StallMS": [
+   1246
+  ],
+  "FlowEvents": [
+   "resumed"
+  ],
+  "LagP99Micros": 175,
+  "Commit": "d44d32d92d87466f7600b4712abff0795f09e865"
+ }
+]

@@ -275,14 +275,24 @@ func (f *flow) pumpDown() {
 		for {
 			n, err := s.r.Read(buf)
 			if n > 0 {
+				// Count the bytes before writing them to the local connection, and only while s is the flow's stream:
+				// a resume asks the server to carry on from recv, so recv must cover what this goroutine holds and
+				// will still write (a slow reader blocks the write for long), and nothing read from the old stream
+				// after the resume took recv may be written (the server sends it again).
+				f.mu.Lock()
+				stale := !f.active || f.str != s
+				if !stale {
+					f.recv += uint64(n)
+				}
+				due := f.resumable && f.recv-f.ackedOut >= ackEvery
+				f.mu.Unlock()
+				if stale {
+					break // wait for the resumed stream
+				}
 				if _, werr := f.local.Write(buf[:n]); werr != nil {
 					f.fail("local write: " + werr.Error())
 					return
 				}
-				f.mu.Lock()
-				f.recv += uint64(n)
-				due := f.resumable && f.recv-f.ackedOut >= ackEvery
-				f.mu.Unlock()
 				if due {
 					f.c.requestAck()
 				}
