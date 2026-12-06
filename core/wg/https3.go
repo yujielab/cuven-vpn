@@ -415,6 +415,10 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	}
 	// Only now, authorized, the stream and connection get their capsule
 	// windows (quic-go patch 22): MAX_STREAM_DATA and MAX_DATA leave at once.
+	// Not before the 200, which would show a decoy the raise (lead decision
+	// 2). The relay is held to the advertised window for about one RTT after
+	// its 200; its first downstream data answers the client's first envelopes,
+	// which leave with or after the raise.
 	stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
