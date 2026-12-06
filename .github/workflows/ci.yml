@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -111,7 +112,7 @@ jobs:
             sudo apt-get install -y -q --no-install-recommends shellcheck
           fi
           shellcheck --version
-          shellcheck scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh
+          shellcheck scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh scripts/release/*.sh
           # The VPS job runs the installer directly, and the test runner links commands to stub.sh.
           for script in scripts/*.sh scripts/vps/*.sh scripts/vps/cuvenctl scripts/vps/test/*.sh; do
             if [ ! -x "$script" ]; then
@@ -158,6 +159,92 @@ jobs:
           work="$(mktemp -d)"
           python3 -I scripts/privacy-gate-fixtures/make-fixture.py "$PWD" scripts/privacy-gate-fixtures "$work"
           bash scripts/privacy-gate.sh --source "$PWD" "$work/good/Cuven.ipa"
+
+  repro:
+    # DESIGN19 PRIV-4: the relay must build to the same bytes on two runners (and twice on each). Four cold builds
+    # per runner, so not on pull requests: on pushes to main and by hand. The release workflow checks its own
+    # binaries against a reproducible build of the tag.
+    name: Reproducible relay build (${{ matrix.os }})
+    if: github.event_name != 'pull_request'
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: core/go.mod
+          cache: false
+      - name: Build twice and hash
+        run: scripts/release/repro-relay.sh amd64 arm64 | tee "$RUNNER_TEMP/repro-${{ matrix.os }}.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: repro-${{ matrix.os }}
+          path: ${{ runner.temp }}/repro-${{ matrix.os }}.txt
+
+  repro-compare:
+    name: Reproducible relay build (two runners agree)
+    needs: repro
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: repro-*
+          merge-multiple: true
+      - name: Compare
+        run: |
+          cat repro-*.txt
+          cmp repro-ubuntu-24.04.txt repro-ubuntu-22.04.txt
+
+  residue:
+    # DESIGN19 PRIV-2's residue cell (about 6.5 min, mostly waiting): on pushes to main, tags and by hand, and on pull
+    # requests that change the installer, the helper's store or pqpsk.
+    name: Relay residue at T+5 min (--peer-scrub)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Decide whether this event needs it
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            run=false
+            # No pipe into grep -q: under pipefail a long list would end git with SIGPIPE (141). A failing diff
+            # fails the step.
+            files=$(git diff --name-only "origin/$BASE...HEAD")
+            if grep -qE '^(scripts/vps/|core/cuvenenroll/store/|core/pqpsk/)' <<<"$files"; then
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: steps.decide.outputs.run == 'true'
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Build and install the server
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          (cd core && CGO_ENABLED=0 go build -trimpath -mod=vendor -o "$RUNNER_TEMP/cuven-wg-relay" ./cmd/cuven-wg-relay)
+          # The QR code holds the code secret, so only its size goes to the log.
+          size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
+            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
+          test "$size" -gt 0
+      - name: Relay residue at T+5 min
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          (cd core && go test -c -o "$RUNNER_TEMP/wg-residue.test" ./wg/)
+          scripts/vps/test/residue.sh "$RUNNER_TEMP/wg-residue.test"
 
   vps-e2e:
     name: VPS install and end-to-end test

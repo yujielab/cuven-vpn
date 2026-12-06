@@ -1,0 +1,380 @@
+//go:build fieldlab && advlab
+
+package probe
+
+import (
+	"context"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/fet"
+	"math/rand/v2"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Verdict is what the censor does with one packet.
+type Verdict int
+
+const (
+	// Pass forwards the packet.
+	Pass Verdict = iota
+	// Drop discards it (a blackhole: the flow times out).
+	Drop
+	// Reset discards it and, for TCP, answers its sender with a RST (the bridge injects it; for UDP it is a Drop).
+	Reset
+)
+
+func (v Verdict) String() string { return [...]string{"pass", "drop", "reset"}[v] }
+
+// Rules configure a Censor. The zero value censors nothing. Each rule's basis is in rules.go; every duration and
+// rate without a published figure is a lab parameter, stated as such in every report.
+type Rules struct {
+	// Name labels the censor in reports.
+	Name string
+	// Action is what a blocked flow's packets get: Drop (default) or Reset.
+	Action Verdict
+
+	// SNIAllow, when not nil, is an allow list: a TLS or QUIC flow whose SNI is not on it (or that has none) is
+	// blocked. Entries match the name or, with a leading ".", any name under it.
+	SNIAllow []string
+	// SNIResolve, with SNIAllow, adds the name-to-IP check: an allowed SNI must resolve (in this table, the
+	// censor's own resolver) to the server's address, or the flow is blocked.
+	SNIResolve map[string][]netip.Addr
+	// Whitelist passes only flows whose first flight is TLS, HTTP or QUIC; any other first flight is blocked.
+	Whitelist bool
+	// ByteBudget, when > 0, blocks a TCP flow once the server has sent more payload bytes than this.
+	ByteBudget int
+	// QUICBlock blocks QUIC flows whose Initial names an SNI on QUICBlockSNI (nil: every QUIC Initial read).
+	QUICBlock    bool
+	QUICBlockSNI []string
+	// FET blocks fully encrypted first flights (Wu et al.), each with probability FETRate (0: always), and then
+	// every flow from that client address to that server endpoint for FETResidual.
+	FET         bool
+	FETRate     float64
+	FETResidual time.Duration
+
+	// Prober, when set, is probe-then-block: a flow whose first flight ProbeWhen selects (nil: every decided flow)
+	// gets its server endpoint probed, at most once per ReprobeAfter; when the prober judges it a proxy, the server
+	// endpoint is blocked for BlockFor, for every client.
+	Prober       Prober
+	ProbeWhen    func(FirstFlight) bool
+	ProbeDelay   time.Duration // how long after the flow the probes start
+	ReprobeAfter time.Duration
+	BlockFor     time.Duration
+
+	// Seed makes FETRate's draws repeatable.
+	Seed uint64
+	// Now is the censor's clock for probe results (default time.Now); packets carry their own time.
+	Now func() time.Time
+}
+
+// Prober judges a server endpoint by probing it, as a censor's active prober does. exempt must be called with the
+// prober's own local endpoint of each connection it opens, before it sends anything on it, so the censor passes its
+// own probes.
+type Prober interface {
+	Probe(ctx context.Context, server netip.AddrPort, first FirstFlight, exempt func(netip.AddrPort)) (block bool, reason string)
+}
+
+// Event is one censor action, for the cell's report. Addresses are lab addresses.
+type Event struct {
+	At     time.Time
+	Rule   string
+	Server netip.AddrPort
+	SNI    string
+	Reason string
+}
+
+// Censor is a stateful middlebox: it reads every packet a lab bridge moves (Packet) and blocks per its Rules.
+type Censor struct {
+	rules Rules
+	now   func() time.Time
+
+	mu       sync.Mutex
+	rng      *rand.Rand
+	flows    map[flowKey]*flow
+	blocked  map[netip.AddrPort]time.Time // server endpoint → until
+	residual map[residualKey]time.Time    // FET residual blocks
+	exempt   map[netip.AddrPort]bool      // the prober's own endpoints
+	probed   map[netip.AddrPort]time.Time // last probe start per server endpoint
+	events   []Event
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	jobs   chan probeJob
+}
+
+type residualKey struct {
+	client netip.Addr
+	server netip.AddrPort
+}
+
+type flow struct {
+	decided     bool
+	blocked     bool
+	first       FirstFlight
+	buf         []byte
+	nextSeq     uint32
+	seqKnown    bool
+	serverBytes int
+	lastSeen    time.Time
+	fet         bool // fet.Judge's verdict on the first data packet
+}
+
+type probeJob struct {
+	server netip.AddrPort
+	first  FirstFlight
+}
+
+// Bounds of the censor's state.
+const (
+	maxFlows   = 1 << 16
+	maxEvents  = 1 << 12
+	flowIdle   = 2 * time.Minute
+	probeQueue = 256
+)
+
+// NewCensor returns a running censor; Close stops its prober.
+func NewCensor(rules Rules) *Censor {
+	if rules.Action == Pass {
+		rules.Action = Drop
+	}
+	if rules.ReprobeAfter == 0 {
+		rules.ReprobeAfter = 10 * time.Minute
+	}
+	if rules.BlockFor == 0 {
+		rules.BlockFor = time.Hour
+	}
+	if rules.FETResidual == 0 {
+		rules.FETResidual = 180 * time.Second
+	}
+	now := rules.Now
+	if now == nil {
+		now = time.Now
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Censor{rules: rules, now: now, rng: rand.New(rand.NewPCG(rules.Seed, 0x9e3779b97f4a7c15)),
+		flows: map[flowKey]*flow{}, blocked: map[netip.AddrPort]time.Time{}, residual: map[residualKey]time.Time{},
+		exempt: map[netip.AddrPort]bool{}, probed: map[netip.AddrPort]time.Time{},
+		ctx: ctx, cancel: cancel, jobs: make(chan probeJob, probeQueue)}
+	if rules.Prober != nil {
+		c.wg.Go(c.probeLoop)
+	}
+	return c
+}
+
+// Close stops the prober and waits for it.
+func (c *Censor) Close() {
+	c.cancel()
+	c.wg.Wait()
+}
+
+// Events returns the censor's actions so far.
+func (c *Censor) Events() []Event {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.events)
+}
+
+// Blocked reports whether server is blocked for every client at now.
+func (c *Censor) Blocked(server netip.AddrPort, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return now.Before(c.blocked[server])
+}
+
+// Packet judges one packet; up says it travels client → server. It is safe for concurrent use.
+func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
+	s, ok := parse(pkt)
+	if !ok || s.fragmented {
+		return Pass
+	}
+	key := s.key(up)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.exempt[key.client] {
+		return Pass
+	}
+	if now.Before(c.blocked[key.server]) || now.Before(c.residual[residualKey{key.client.Addr(), key.server}]) {
+		return c.action(s)
+	}
+	f := c.flows[key]
+	if f == nil {
+		if !up || !c.room(now) {
+			return Pass
+		}
+		f = &flow{}
+		c.flows[key] = f
+	}
+	f.lastSeen = now
+	if f.blocked {
+		return c.action(s)
+	}
+	if !up {
+		if s.proto == protoTCP && c.rules.ByteBudget > 0 {
+			f.serverBytes += len(s.payload)
+			if f.serverBytes > c.rules.ByteBudget {
+				f.blocked = true
+				c.event(now, "byte-budget", key.server, f.first.SNI, "")
+				return c.action(s)
+			}
+		}
+		return Pass
+	}
+	if f.decided {
+		return Pass
+	}
+	switch s.proto {
+	case protoTCP:
+		if s.flags&tcpSYN != 0 {
+			f.nextSeq, f.seqKnown = s.seq+1, true
+			return Pass
+		}
+		if len(s.payload) == 0 {
+			return Pass
+		}
+		if f.seqKnown && s.seq != f.nextSeq {
+			return Pass // only in-order bytes are read (no reassembly of reordered segments)
+		}
+		f.nextSeq, f.seqKnown = s.seq+uint32(len(s.payload)), true
+		if len(f.buf) == 0 {
+			f.fet = fet.Judge(fet.TCP, s.payload).Flagged
+		}
+		f.buf = append(f.buf, s.payload[:min(len(s.payload), maxFirstFlight-len(f.buf))]...)
+		f.first = classifyTCP(f.buf)
+		f.first.FullyEncrypted = f.fet
+		if f.first.Kind == Undecided {
+			return Pass
+		}
+	case protoUDP:
+		if len(s.payload) == 0 {
+			return Pass
+		}
+		f.first = classifyUDP(append([]byte(nil), s.payload...))
+	}
+	f.decided = true
+	f.buf = nil
+	if rule, reason := c.judge(key, f.first, now); rule != "" {
+		f.blocked = true
+		c.event(now, rule, key.server, f.first.SNI, reason)
+		return c.action(s)
+	}
+	c.maybeProbe(key.server, f.first, now)
+	return Pass
+}
+
+// judge applies the passive rules to a decided first flight and names the rule that blocks it, or "".
+func (c *Censor) judge(key flowKey, first FirstFlight, now time.Time) (rule, reason string) {
+	r := &c.rules
+	if r.Whitelist && first.Kind != TLS && first.Kind != HTTP && first.Kind != QUIC {
+		return "protocol-whitelist", first.Kind.String()
+	}
+	if r.SNIAllow != nil && (first.Kind == TLS || first.Kind == QUIC) {
+		if !nameMatches(first.SNI, r.SNIAllow) {
+			return "sni-allow-list", "not on the list"
+		}
+		if r.SNIResolve != nil && !slices.Contains(r.SNIResolve[strings.ToLower(first.SNI)], key.server.Addr()) {
+			return "sni-allow-list", "the name does not resolve to the server"
+		}
+	}
+	if r.QUICBlock && first.Kind == QUIC && (r.QUICBlockSNI == nil || nameMatches(first.SNI, r.QUICBlockSNI)) {
+		return "quic-initial", ""
+	}
+	if r.FET && key.proto == protoTCP && first.FullyEncrypted && (r.FETRate == 0 || c.rng.Float64() < r.FETRate) {
+		c.residual[residualKey{key.client.Addr(), key.server}] = now.Add(r.FETResidual)
+		return "fully-encrypted", ""
+	}
+	return "", ""
+}
+
+func nameMatches(name string, list []string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if name == "" {
+		return false
+	}
+	for _, entry := range list {
+		entry = strings.ToLower(entry)
+		if name == entry || (strings.HasPrefix(entry, ".") && strings.HasSuffix(name, entry)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Censor) maybeProbe(server netip.AddrPort, first FirstFlight, now time.Time) {
+	r := &c.rules
+	if r.Prober == nil || (r.ProbeWhen != nil && !r.ProbeWhen(first)) {
+		return
+	}
+	if last, ok := c.probed[server]; ok && now.Sub(last) < r.ReprobeAfter {
+		return
+	}
+	select {
+	case c.jobs <- probeJob{server: server, first: first}:
+		c.probed[server] = now
+	default: // the queue is full: this flow goes unprobed, as a loaded prober's would
+	}
+}
+
+func (c *Censor) probeLoop() {
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case job := <-c.jobs:
+			if c.rules.ProbeDelay > 0 {
+				select {
+				case <-time.After(c.rules.ProbeDelay):
+				case <-c.ctx.Done():
+					return
+				}
+			}
+			block, reason := c.rules.Prober.Probe(c.ctx, job.server, job.first, c.exemptEndpoint)
+			now := c.now()
+			c.mu.Lock()
+			if block {
+				c.blocked[job.server] = now.Add(c.rules.BlockFor)
+				c.event(now, "probe-then-block", job.server, job.first.SNI, reason)
+			} else {
+				c.event(now, "probed", job.server, job.first.SNI, reason)
+			}
+			c.mu.Unlock()
+		}
+	}
+}
+
+func (c *Censor) exemptEndpoint(local netip.AddrPort) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.exempt) < maxFlows {
+		c.exempt[local] = true
+	}
+}
+
+// room makes space for a new flow: idle flows go first; when none is idle the new flow is not tracked (passed).
+func (c *Censor) room(now time.Time) bool {
+	if len(c.flows) < maxFlows {
+		return true
+	}
+	for k, f := range c.flows {
+		if now.Sub(f.lastSeen) > flowIdle {
+			delete(c.flows, k)
+		}
+	}
+	return len(c.flows) < maxFlows
+}
+
+func (c *Censor) action(s segment) Verdict {
+	if c.rules.Action == Reset && s.proto == protoTCP && s.flags&tcpRST == 0 {
+		return Reset
+	}
+	return Drop
+}
+
+func (c *Censor) event(at time.Time, rule string, server netip.AddrPort, sni, reason string) {
+	if len(c.events) < maxEvents {
+		c.events = append(c.events, Event{At: at, Rule: rule, Server: server, SNI: sni, Reason: reason})
+	}
+}

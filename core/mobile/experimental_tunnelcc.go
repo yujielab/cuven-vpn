@@ -5,6 +5,8 @@ package mobile
 // parameter (decide's Engine.SetTunnelCC: 0 NewReno, 1 断路器, 2 BBRv3, 3 自动). The TCP carrier rides the kernel's
 // controller and raw UDP has none, so the picker needs HTTPS/3; 高安全模式 always keeps NewReno (E4).
 
+import "github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+
 const (
 	experimentTunnelCC        = "tunnel-cc"
 	experimentTunnelCCBreaker = experimentTunnelCC + "-breaker"
@@ -12,23 +14,63 @@ const (
 	experimentTunnelCCAuto    = experimentTunnelCC + "-auto"
 )
 
-// tunnelCCInEngine says the engine applies the choice. Engine.SetTunnelCC is in (decide), but until hs's upload side
-// (patch 19, SetUplinkCC) and the tunnel's TunnelCC report land, only the downlink request moves and the stats read
-// unknown, so the ⓘ's upload sentence would be false: the picker stays unlisted until then (handoff/decide.md E7).
-var tunnelCCInEngine = false
+// tunnelCCInEngine says the engine applies the choice: Engine.SetTunnelCC (decide), hs's upload side (patch 19,
+// SetUplinkCC/UplinkCC) and decide's 自动 upload switch are in. BBRv3 is gated (bbr3.GatePassed false, newBBR3 nil):
+// choosing it uploads with NewReno and Stats.TunnelCCBBR3Unavailable says so; the ⓘ says it plainly.
+var tunnelCCInEngine = true
+
+// tunnelCCBreakerOffered: some relay grants tcc (断路器's download and the client's upload bypass). No relay does
+// yet (cuven-wg-relay's breakerAvailable is false), so 断路器 runs NewReno; set it in the commit that enables it.
+const tunnelCCBreakerOffered = false
+
+// tunnelCCBBR3Installs: this build's client can install BBRv3 on its upload (wg's newBBR3 set). It cannot yet;
+// GatePassed alone changes nothing on the client (flags_cc.go says the same of the relay). Set it in that commit.
+const tunnelCCBBR3Installs = false
+
+// What 对比测试 may arm: a choice only while it can run something other than NewReno (DESIGN17 E3: the picker stays
+// listed, but an arm that runs today's behaviour would report "no difference" as a result). 自动 runs something
+// else only through its lossy-long pick, ccLossyLong.
+var (
+	tunnelCCBBR3Armable    = bbr3.GatePassed && tunnelCCBBR3Installs
+	tunnelCCBreakerArmable = tunnelCCBreakerOffered
+	tunnelCCAutoArmable    = (ccLossyLong == tunnelCCBreaker && tunnelCCBreakerArmable) ||
+		(ccLossyLong == tunnelCCBBR3 && tunnelCCBBR3Armable)
+)
+
+// The ⓘ's sentences for 断路器 and 自动 while they run NewReno (pinned by TestTunnelCCListedAndHonest). A gate that
+// opens takes its sentence out (tunnelCCInfo), and the test then asks for the new one.
+const (
+	tunnelCCBreakerNotOffered = "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。"
+	tunnelCCAutoAsNewReno     = "自动：在丢包多、延迟高的网络上改用断路器；它目前按 NewReno 运行，所以暂时与 NewReno 相同。"
+)
+
+// tunnelCCInfo is the ⓘ: what each choice does, and what it runs today.
+func tunnelCCInfo() string {
+	breaker := "断路器：VPN 内的数据不再受外层拥塞窗口限制，但仍匀速发送；丢包持续过多时暂停这种发送，反复发生则在本次连接中停用。需要服务器支持。"
+	if !tunnelCCBreakerArmable {
+		breaker = tunnelCCBreakerNotOffered
+	}
+	bbr := "BBRv3：iPhone 经 HTTP/3 通道发往服务器的数据改用自研 BBRv3。"
+	if !tunnelCCBBR3Armable {
+		bbr = tunnelCCBBR3Gated
+	}
+	auto := "自动：按这个网络最近测得的丢包和延迟为每个连接选择；受到限速时立即改用 NewReno，其他情况下每个网络最多 10 分钟改变一次。"
+	if !tunnelCCAutoArmable {
+		auto = tunnelCCAutoAsNewReno
+	}
+	return "只用于 HTTP/3 通道：TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制。\n" + breaker + "\n" + bbr + "\n" + auto + "\n" +
+		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法。都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
+}
+
+// tunnelCCBBR3Gated is BBRv3's ⓘ sentence while it has not passed its gate (pinned by TestTunnelCCListedAndHonest).
+const tunnelCCBBR3Gated = "BBRv3：BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用。"
 
 func init() {
 	registerExperiment(experiment{
-		ID:     experimentTunnelCC,
-		Title:  "隧道拥塞控制",
-		Detail: "HTTP/3 通道外层的拥塞控制算法",
-		Info: "只用于 HTTP/3 通道：TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制。\n" +
-			"断路器：VPN 内的数据不再受外层拥塞窗口限制，但仍匀速发送；丢包持续过多时暂停这种发送，反复发生则在本次连接中停用。" +
-			"两个方向都需要服务器启用，否则保持 NewReno。\n" +
-			"BBRv3：iPhone 经 HTTP/3 通道发往服务器的数据改用自研 BBRv3。丢包时可能更稳定，在干净的线路上可能更慢，丢包很多时可能不如旧版 BBR。" +
-			"下载方向只在服务器启用后才改变，否则使用服务器的默认算法。\n" +
-			"自动：按这个网络最近测得的丢包和延迟为每个连接选择；受到限速时立即改用 NewReno，其他情况下每个网络最多 10 分钟改变一次。\n" +
-			"都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。",
+		ID:         experimentTunnelCC,
+		Title:      "隧道拥塞控制",
+		Detail:     "HTTP/3 通道外层的拥塞控制算法",
+		Info:       tunnelCCInfo(),
 		Memory:     "选择「自动」时，只在内存中按网络保留最近几个统计窗口的丢包和延迟判断，不写入存储；其他选项不保留任何数据。",
 		Section:    experimentSectionConnection,
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
@@ -38,9 +80,9 @@ func init() {
 		Comparable: true,
 		Choices: []experimentChoice{
 			{ID: "", Title: "NewReno（默认）"},
-			{ID: experimentTunnelCCBreaker, Title: "断路器（实验性）"},
-			{ID: experimentTunnelCCBBR3, Title: "BBRv3（实验性）"},
-			{ID: experimentTunnelCCAuto, Title: "自动（实验性）"},
+			{ID: experimentTunnelCCBreaker, Title: "断路器（实验性）", Armable: tunnelCCBreakerArmable},
+			{ID: experimentTunnelCCBBR3, Title: "BBRv3（实验性）", Armable: tunnelCCBBR3Armable},
+			{ID: experimentTunnelCCAuto, Title: "自动（实验性）", Armable: tunnelCCAutoArmable},
 		},
 		order:  50,
 		engine: &tunnelCCInEngine,

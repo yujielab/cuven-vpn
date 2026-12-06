@@ -97,6 +97,9 @@ struct ComparisonRun: Equatable, Sendable {
     /// The other choices of the feature's picker (隧道拥塞控制), which a saved configuration must not
     /// turn on for arm A to be today's behaviour; empty for a switch.
     let alternatives: [String]
+    /// What arm B does beyond the feature's own ⓘ, shown with the run and in the report: 提前安装隧道设置
+    /// holds traffic while a connection is being made.
+    var armNote: String? { featureID == "early-settings" ? "B 组：此组在连接建立前会暂停网络" : nil }
     /// The run counts wakes and their redials (唤醒后立即重连, DESIGN19 REL-B).
     var countsWakes: Bool { featureID == Self.wakeRedial }
     static let wakeRedial = "wake-redial"
@@ -384,6 +387,7 @@ struct ComparisonRun: Equatable, Sendable {
         if carrierOnly == "https3" {
             lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
         }
+        if let armNote { lines.append(armNote) }
         if countsWakes {
             lines.append("唤醒只计入连接在 Cuven Solomon 上且有可用网络时的唤醒（智能模式切到 Hysteria 2 时不计）；只统计读到的部分")
         }
