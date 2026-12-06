@@ -154,6 +154,9 @@ type https3Carrier struct {
 	// capsules counts envelopes sent as DATAGRAM capsules, and capsuleDrops
 	// those dropped because the relay's receive window had no room.
 	capsules, capsuleDrops atomic.Uint64
+	// datagrams counts data envelopes handed to quic-go as DATAGRAMs (or
+	// refused by it for another reason than size).
+	datagrams atomic.Uint64
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -574,6 +577,8 @@ func (s *https3Carrier) writeLoop() {
 
 func (s *https3Carrier) count(path cuventransport.SendPath, _ error) {
 	switch path {
+	case cuventransport.SentDatagram:
+		s.datagrams.Add(1)
 	case cuventransport.SentCapsule:
 		s.capsules.Add(1)
 	case cuventransport.DroppedCapsule:
@@ -630,7 +635,7 @@ func (s *https3Carrier) stats() carrierStats {
 		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
 		queued:      s.queue.Waiting(),
 		keyExchange: s.conn.ConnectionState().TLS.CurveID,
-		capsules:    s.capsules.Load(), capsuleDrops: s.capsuleDrops.Load(),
+		capsules:    s.capsules.Load(), capsuleDrops: s.capsuleDrops.Load(), datagrams: s.datagrams.Load(),
 	}
 }
 

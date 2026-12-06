@@ -117,7 +117,7 @@ func TestHTTPS3PaddingFitsRoom(t *testing.T) {
 	}
 	// Since the connection began, the warm-up round trip included: a refusal
 	// there would teach the old writer the limit and hide the first capsule.
-	if c := client.Counters(); c.CapsulesSent != 0 || c.CapsuleDrops != 0 {
+	if c := client.Counters(); c.CapsulesSent != 0 || c.CapsuleDrops != 0 || c.DatagramsSent < 50 {
 		t.Fatalf("capsules: %+v", c)
 	}
 }
