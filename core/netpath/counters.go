@@ -12,4 +12,7 @@ type Counters struct {
 	// capsules (too large for a QUIC datagram now), and CapsuleDrops those
 	// dropped because the relay's receive window had no room.
 	CapsulesSent, CapsuleDrops int64
+	// DatagramsSent counts the HTTPS/3 carrier's data envelopes sent as QUIC
+	// DATAGRAMs: CapsulesSent/(CapsulesSent+DatagramsSent) is the capsule share.
+	DatagramsSent int64
 }
