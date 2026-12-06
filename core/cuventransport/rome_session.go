@@ -214,14 +214,30 @@ func (s *romeSession) resume(rc *romeConn) bool {
 	s.conn, s.control = rc, nil
 	s.mu.Unlock()
 	if old != rc {
-		if oldControl != nil {
-			_ = oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0))
-		}
-		old.close()
+		// Not on this goroutine: the old connection may be dead without the server knowing (a path that just stopped),
+		// and on carrier T a write to it then blocks for as long as TCP keeps trying, with the session request on the
+		// new connection waiting behind it, past the client's patience and the grace.
+		go func() {
+			if oldControl != nil {
+				sent := make(chan struct{})
+				go func() {
+					_ = oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0))
+					close(sent)
+				}()
+				select {
+				case <-sent:
+				case <-time.After(romeGoAwayWait):
+				}
+			}
+			old.close() // also ends a write still blocked on it
+		}()
 	}
 	s.startAttachTimer()
 	return true
 }
+
+// romeGoAwayWait is how long a replaced connection gets to take its ROME_GOAWAY before it is closed.
+const romeGoAwayWait = time.Second
 
 // sendControl sends capsules on the control stream; it fails while there is none. From padding level 1 a
 // ROME_PADDING capsule of random length follows them.
