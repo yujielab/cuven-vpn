@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/rome"
@@ -41,7 +42,9 @@ type romeTCPFlow struct {
 	reported  uint64 // recv as last sent in ROME_FLOW_ACK.
 	upEnd     bool   // The client's FIN reached the destination.
 	finished  bool   // The current stream carried the destination's end.
+	lingering bool   // Both directions ended; the flow waits for its last ROME_FLOW_ACK (maybeDone).
 	done      bool
+	slotFreed bool // Guarded by sess.mu: the flow no longer counts against the session's flow limit.
 
 	wmu  sync.Mutex // Serializes writes to the current stream and sent.
 	sent uint64     // Downlink bytes written to the current stream, as an offset.
@@ -91,7 +94,9 @@ func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 		f.wmu.Unlock()
 		return 0, false
 	}
-	f.buf = f.buf[from-f.acked:]
+	if f.resumable {
+		f.trimLocked(from - f.acked)
+	}
 	f.acked = from
 	if old := f.out; old != nil {
 		old.close()
@@ -148,8 +153,8 @@ func (f *romeTCPFlow) pump() {
 	buf := *bp
 	for {
 		f.mu.Lock()
-		for f.out == nil && !f.done && (!f.resumable || len(f.buf) >= f.limit) {
-			f.cond.Wait() // detached with a full buffer: wait for the resume (or the end)
+		for f.out == nil && !f.done && (!f.resumable || len(f.buf) >= f.limit || !f.sess.bufferRoom()) {
+			f.cond.Wait() // detached with a full buffer, or the session's or server's: wait for the resume (or the end)
 		}
 		if f.done {
 			f.mu.Unlock()
@@ -165,11 +170,7 @@ func (f *romeTCPFlow) pump() {
 			off := f.read
 			f.read += uint64(n)
 			if f.resumable {
-				if len(f.buf)+n > f.limit && f.out != nil {
-					f.resumable, f.buf = false, nil // outrun: keep the speed, give up resumability
-				} else {
-					f.buf = append(f.buf, buf[:n]...)
-				}
+				f.bufferLocked(buf[:n])
 			}
 			st := f.out
 			f.mu.Unlock()
@@ -316,7 +317,7 @@ func (f *romeTCPFlow) ack(off uint64) {
 	f.mu.Lock()
 	if off > f.acked && off <= f.read {
 		if f.resumable {
-			f.buf = f.buf[off-f.acked:]
+			f.trimLocked(off - f.acked)
 		}
 		f.acked = off
 	}
@@ -337,15 +338,111 @@ func (f *romeTCPFlow) takeAck() (uint64, bool) {
 }
 
 // maybeDone ends the flow once both directions ended and the client has every downlink byte (or the flow cannot
-// resume anyway).
+// resume anyway). A finished flow still waiting for its last ROME_FLOW_ACK no longer counts against the session's
+// flow limit and has its destination closed; it keeps only its buffer, and only as long as a resume could need it
+// (lingerCheck).
 func (f *romeTCPFlow) maybeDone() {
 	f.mu.Lock()
-	complete := f.upEnd && f.finished && (f.acked >= f.read || !f.resumable)
+	both := f.upEnd && f.finished
+	complete := both && (f.acked >= f.read || !f.resumable)
+	linger := both && !complete && !f.lingering && !f.done
+	if linger {
+		f.lingering = true
+	}
 	f.mu.Unlock()
 	if complete {
 		f.end(false)
+		return
+	}
+	if linger {
+		_ = f.dest.Close() // nothing more to read or write
+		f.sess.releaseSlot(f)
+		time.AfterFunc(f.sess.srv.opts.finishLinger, f.lingerCheck)
 	}
 }
+
+// lingerCheck ends a finished flow whose client did not send its last ROME_FLOW_ACK. If the flow is on a stream, its
+// connection outlived the linger, which is longer than the QUIC idle timeout: QUIC delivered the bytes, and a resume
+// will not need them. A detached flow is kept for the session's resume and checked again later.
+func (f *romeTCPFlow) lingerCheck() {
+	f.mu.Lock()
+	done, attached := f.done, f.out != nil
+	f.mu.Unlock()
+	switch {
+	case done:
+	case attached:
+		f.end(false)
+	default:
+		time.AfterFunc(f.sess.srv.opts.finishLinger, f.lingerCheck)
+	}
+}
+
+// bufferLocked keeps downlink bytes for resumption; f.mu is held. On a live stream, a flow that would go over its own
+// buffer or the session's or server's bound stops being resumable and keeps its speed. A detached flow keeps them:
+// its reads wait for room (pump), so it goes over by at most one read.
+func (f *romeTCPFlow) bufferLocked(data []byte) {
+	attached := f.out != nil
+	if attached && (len(f.buf)+len(data) > f.limit || !f.sess.takeBuffer(len(data), false)) {
+		f.sess.giveBuffer(len(f.buf))
+		f.resumable, f.buf = false, nil
+		return
+	}
+	if !attached {
+		f.sess.takeBuffer(len(data), true)
+	}
+	f.buf = append(f.buf, data...)
+}
+
+// trimLocked drops the first n buffered bytes, which the client has; f.mu is held.
+func (f *romeTCPFlow) trimLocked(n uint64) {
+	f.buf = f.buf[n:]
+	f.sess.giveBuffer(int(n))
+}
+
+// romeBudget is a bound on resume buffer bytes, shared by flows.
+type romeBudget struct {
+	limit int64
+	used  atomic.Int64
+}
+
+// take reserves n bytes; it fails when they do not fit, unless force.
+func (b *romeBudget) take(n int, force bool) bool {
+	for {
+		u := b.used.Load()
+		if !force && u+int64(n) > b.limit {
+			return false
+		}
+		if b.used.CompareAndSwap(u, u+int64(n)) {
+			return true
+		}
+	}
+}
+
+func (b *romeBudget) give(n int) { b.used.Add(-int64(n)) }
+
+func (b *romeBudget) room() bool { return b.used.Load() < b.limit }
+
+// takeBuffer reserves n resume buffer bytes from the session's bound and the server's.
+func (s *romeSession) takeBuffer(n int, force bool) bool {
+	if !s.budget.take(n, force) {
+		return false
+	}
+	if !s.srv.budget.take(n, force) {
+		s.budget.give(n)
+		return false
+	}
+	return true
+}
+
+func (s *romeSession) giveBuffer(n int) {
+	if n > 0 {
+		s.budget.give(n)
+		s.srv.budget.give(n)
+	}
+}
+
+// bufferRoom reports whether the session's and the server's bounds have room.
+func (s *romeSession) bufferRoom() bool { return s.budget.room() && s.srv.budget.room() }
 
 // abort resets the destination and the current stream.
 func (f *romeTCPFlow) abort() { f.end(true) }
@@ -359,6 +456,7 @@ func (f *romeTCPFlow) end(reset bool) {
 	f.done = true
 	st := f.out
 	f.out = nil
+	f.sess.giveBuffer(len(f.buf))
 	f.buf = nil
 	f.mu.Unlock()
 	f.cond.Broadcast()
@@ -420,9 +518,22 @@ func (s *romeSession) acknowledge(done <-chan struct{}) {
 // removeTCP forgets an ended flow and frees its slot.
 func (s *romeSession) removeTCP(f *romeTCPFlow) {
 	s.mu.Lock()
-	present := s.tcp[f.id] == f
-	if present {
+	if s.tcp[f.id] == f {
 		delete(s.tcp, f.id)
+		if !f.slotFreed {
+			f.slotFreed = true
+			s.flows--
+		}
+	}
+	s.mu.Unlock()
+}
+
+// releaseSlot frees a finished flow's slot of the session's flow limit while the flow waits for its last
+// acknowledgement; its ID stays taken.
+func (s *romeSession) releaseSlot(f *romeTCPFlow) {
+	s.mu.Lock()
+	if s.tcp[f.id] == f && !f.slotFreed {
+		f.slotFreed = true
 		s.flows--
 	}
 	s.mu.Unlock()

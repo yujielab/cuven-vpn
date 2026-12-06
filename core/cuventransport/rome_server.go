@@ -32,8 +32,19 @@ type RomeOptions struct {
 	TurboMaxRate uint64
 	// ResumeGrace is how long a lost session is kept for resumption (§8.2); 0 keeps none. At most 120 s.
 	ResumeGrace time.Duration
-	// ResumeBuffer is the bytes per flow and direction kept for resumption; 0 selects 1 MiB.
+	// ResumeBuffer is the bytes per flow and direction kept for resumption; 0 selects romeDefaultResumeBuffer.
 	ResumeBuffer int
+	// ResumeSessionBuffer bounds the resume buffers of one session's flows together, ResumeTotalBuffer those of all
+	// sessions; 0 selects romeDefaultSessionBuffer and romeDefaultTotalBuffer. A flow that would go over a bound while
+	// its connection lives stops being resumable and keeps its speed; a detached flow stops reading its destination.
+	ResumeSessionBuffer, ResumeTotalBuffer int
+	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbr1" (the fork's BBRv1, ported from
+	// Hysteria 2, whose default it is) or "newreno"; "" selects bbr1. Cuven Solomon's connections keep the relay's
+	// -quic-cc.
+	QUICSender string
+	// finishLinger is how long a finished flow waits for its last ROME_FLOW_ACK while its connection lives; zero
+	// selects romeFinishLinger (tests only).
+	finishLinger time.Duration
 	// idlePadEvery is the range of the wait between idle-padding checks; zero selects romeIdlePadEvery (tests only).
 	idlePadEvery [2]time.Duration
 	// EarlyData accepts type 2 authorization in 0-RTT data (§8.3). The QUIC listener must allow 0-RTT.
@@ -54,7 +65,15 @@ const (
 	romeDialTimeout       = 10 * time.Second
 	romeLookupTimeout     = 5 * time.Second
 	romeMaxResumeGrace    = 120 * time.Second
-	romeUsedTicketLimit   = 1 << 20
+	// Resume buffers (§6.5): per flow, per session, and for the whole server.
+	romeDefaultResumeBuffer  = 8 << 20
+	romeDefaultSessionBuffer = 32 << 20
+	romeDefaultTotalBuffer   = 256 << 20
+	// romeFinishLinger is how long a finished flow keeps its buffer for a last ROME_FLOW_ACK that does not come, while
+	// its connection lives: longer than the QUIC idle timeout, so that a connection that stopped working meanwhile is
+	// detected (and the flow detached, kept for a resume) before the buffer goes.
+	romeFinishLinger    = 35 * time.Second
+	romeUsedTicketLimit = 1 << 20
 	// Receive windows of a Rome-authorized QUIC connection (allowStreamWindowIncrease, growWindow).
 	romeStreamWindow     = 8 << 20
 	romeConnectionWindow = 16 << 20
@@ -70,7 +89,8 @@ type RomeServer struct {
 	used    *rome.UsedTickets
 	egress  *romeEgress
 	now     func() time.Time
-	bbr     bool // the relay's default controller is BBRv1 (-quic-cc)
+	bbr     bool        // the relay's default controller is BBRv1 (-quic-cc)
+	budget  *romeBudget // resume buffers of all sessions
 
 	mu       sync.Mutex
 	sessions map[[16]byte]*romeSession
@@ -86,7 +106,26 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 		opts.MaxSessions = romeDefaultMaxSession
 	}
 	if opts.ResumeBuffer <= 0 {
-		opts.ResumeBuffer = 1 << 20
+		opts.ResumeBuffer = romeDefaultResumeBuffer
+	}
+	if opts.ResumeSessionBuffer <= 0 {
+		opts.ResumeSessionBuffer = romeDefaultSessionBuffer
+	}
+	if opts.ResumeTotalBuffer <= 0 {
+		opts.ResumeTotalBuffer = romeDefaultTotalBuffer
+	}
+	if opts.ResumeSessionBuffer < opts.ResumeBuffer || opts.ResumeTotalBuffer < opts.ResumeSessionBuffer {
+		return nil, errors.New("Rome resume buffers must grow from flow to session to server")
+	}
+	switch opts.QUICSender {
+	case "":
+		opts.QUICSender = "bbr1"
+	case "bbr1", "newreno":
+	default:
+		return nil, errors.New("Rome QUIC sender must be bbr1 or newreno")
+	}
+	if opts.finishLinger <= 0 {
+		opts.finishLinger = romeFinishLinger
 	}
 	if opts.idlePadEvery[1] <= opts.idlePadEvery[0] {
 		opts.idlePadEvery = romeIdlePadEvery
@@ -105,6 +144,7 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 		now:      time.Now,
 		sessions: map[[16]byte]*romeSession{},
 		perUser:  map[rome.KeyID]int{},
+		budget:   &romeBudget{limit: int64(opts.ResumeTotalBuffer)},
 		egress: &romeEgress{exit4: opts.Exit4, exit6: opts.Exit6, allowSMTP: opts.AllowSMTP,
 			allowPrivate: opts.AllowPrivate, own: localAddresses(), resolver: resolver,
 			dialTimeout: romeDialTimeout, lookupWait: romeLookupTimeout},
@@ -402,6 +442,7 @@ func (s *RomeServer) admit(rc *romeConn) bool {
 			return false
 		}
 		rc.slot.romeWindows.Store(true)
+		s.applySender(rc)
 		return true
 	default:
 		return rc.tcpSlot == nil || rc.tcpSlot.authorize()

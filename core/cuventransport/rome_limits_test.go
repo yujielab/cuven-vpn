@@ -1,0 +1,213 @@
+package cuventransport
+
+import (
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
+
+	"github.com/yujielab/cuven-vpn/core/rome"
+)
+
+// The resume buffers of a session's flows, and of all sessions, have bounds: a flow on a live stream that would go
+// over one stops being resumable and gives its bytes back; a detached flow keeps what it reads; every byte taken is
+// given back when the client acknowledges it or the flow ends.
+func TestRomeResumeBudgets(t *testing.T) {
+	newFlow := func(sessLimit, srvLimit int64) (*romeTCPFlow, *romeSession) {
+		srv := &RomeServer{budget: &romeBudget{limit: srvLimit}}
+		sess := &romeSession{srv: srv, budget: &romeBudget{limit: sessLimit}, tcp: map[uint64]*romeTCPFlow{}}
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		f := &romeTCPFlow{id: 1, sess: sess, dest: a, limit: 1000, resumable: true}
+		f.cond = sync.NewCond(&f.mu)
+		f.out = &romeFlowStream{ended: make(chan struct{})}
+		return f, sess
+	}
+	data := make([]byte, 60)
+
+	f, sess := newFlow(100, 1000)
+	f.mu.Lock()
+	f.bufferLocked(data)
+	f.mu.Unlock()
+	if len(f.buf) != 60 || sess.budget.used.Load() != 60 || sess.srv.budget.used.Load() != 60 {
+		t.Fatalf("buffered %d, session %d, server %d", len(f.buf), sess.budget.used.Load(), sess.srv.budget.used.Load())
+	}
+	f.mu.Lock()
+	f.bufferLocked(data) // 120 > the session's 100
+	f.mu.Unlock()
+	if f.resumable || f.buf != nil || sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
+		t.Fatalf("over the session bound: resumable %v, session %d, server %d", f.resumable, sess.budget.used.Load(), sess.srv.budget.used.Load())
+	}
+
+	f, sess = newFlow(1000, 100) // the server's bound binds
+	f.mu.Lock()
+	f.bufferLocked(data)
+	f.bufferLocked(data)
+	f.mu.Unlock()
+	if f.resumable || sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
+		t.Fatalf("over the server bound: resumable %v, session %d, server %d", f.resumable, sess.budget.used.Load(), sess.srv.budget.used.Load())
+	}
+
+	f, sess = newFlow(100, 1000) // detached: kept past the bound, no more room
+	f.out = nil
+	f.mu.Lock()
+	f.bufferLocked(data)
+	f.bufferLocked(data)
+	f.mu.Unlock()
+	if !f.resumable || len(f.buf) != 120 || sess.bufferRoom() {
+		t.Fatalf("detached: resumable %v, buffered %d, room %v", f.resumable, len(f.buf), sess.bufferRoom())
+	}
+	f.read = 120
+	f.ack(50)
+	if len(f.buf) != 70 || sess.budget.used.Load() != 70 || sess.srv.budget.used.Load() != 70 {
+		t.Fatalf("after an acknowledgement: buffered %d, session %d", len(f.buf), sess.budget.used.Load())
+	}
+	f.end(true)
+	if sess.budget.used.Load() != 0 || sess.srv.budget.used.Load() != 0 {
+		t.Fatalf("after the end: session %d, server %d", sess.budget.used.Load(), sess.srv.budget.used.Load())
+	}
+}
+
+// A finished flow whose client never sends its last ROME_FLOW_ACK (session B's lab client defect) no longer holds a
+// slot of the user's flow limit, and is forgotten once its connection outlived the linger.
+func TestRomeFinishedFlowFreesSlot(t *testing.T) {
+	closed := make(chan struct{}, 4)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = c.Write([]byte("hello"))
+				c.(*net.TCPConn).CloseWrite()
+				_, _ = io.Copy(io.Discard, c) // until the client's FIN
+				closed <- struct{}{}
+			}()
+		}
+	}()
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, ResumeGrace: 5 * time.Second, finishLinger: 300 * time.Millisecond}, u.line("flows=1"))
+	c := f.dialQ(t)
+	_, _, auth, _, _ := openSessionQ(t, c, u)
+	req := flowRequest(ln.Addr().String(), auth)
+	req.Header.Set(rome.HeaderFlow, "1")
+	flow, rsp := c.request(t, req)
+	if rsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow 1: %d", rsp.StatusCode)
+	}
+	if got, err := io.ReadAll(flow); err != nil || string(got) != "hello" {
+		t.Fatalf("flow 1 read %q %v", got, err)
+	}
+	_ = flow.Close() // the client's FIN; it never acknowledges the five bytes
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the destination did not see the end")
+	}
+	// The one slot is free again: a second flow opens instead of 429.
+	var rsp2 *http.Response
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		req2 := flowRequest(ln.Addr().String(), auth)
+		req2.Header.Set(rome.HeaderFlow, "2")
+		_, rsp2 = c.request(t, req2)
+		if rsp2.StatusCode == http.StatusOK || time.Now().After(deadline) {
+			break
+		}
+		req2 = nil
+	}
+	if rsp2.StatusCode != http.StatusOK {
+		t.Fatalf("flow 2: %d %s, want 200", rsp2.StatusCode, rsp2.Header.Get("Proxy-Status"))
+	}
+	// The connection outlived the linger: flow 1 is forgotten and its buffer given back.
+	time.Sleep(600 * time.Millisecond)
+	f.server.mu.Lock()
+	var sess *romeSession
+	for _, s := range f.server.sessions {
+		sess = s
+	}
+	f.server.mu.Unlock()
+	sess.mu.Lock()
+	_, kept := sess.tcp[1]
+	sess.mu.Unlock()
+	if kept {
+		t.Fatal("flow 1 still kept after the linger")
+	}
+}
+
+// Rome's connections get Rome's default sender at admission when the relay's -quic-cc differs: bbr1 by default.
+func TestRomeDefaultSender(t *testing.T) {
+	var installed atomic.Int32
+	saved := romeSetSender
+	romeSetSender = func(c *quic.Conn, ctrl congestion.Controller) error {
+		installed.Add(1)
+		return saved(c, ctrl)
+	}
+	t.Cleanup(func() { romeSetSender = saved })
+	for _, tc := range []struct {
+		sender string
+		want   int32
+	}{
+		{"", 1},        // bbr1 on a relay whose -quic-cc is newreno (the fixture's)
+		{"newreno", 0}, // the relay's sender already
+	} {
+		installed.Store(0)
+		u := newRomeUserKey(t)
+		f := startRomeRelay(t, RomeOptions{AllowPrivate: true, QUICSender: tc.sender}, u.line(""))
+		openSessionQ(t, f.dialQ(t), u)
+		if n := installed.Load(); n != tc.want {
+			t.Fatalf("sender %q: installed %d times, want %d", tc.sender, n, tc.want)
+		}
+	}
+}
+
+// Turbo switched off within the fork's interval since it began: the answer comes at once, and the default sender comes
+// back when the interval ends.
+func TestRomeTurboOffSoon(t *testing.T) {
+	interval := quic.CongestionControlInterval
+	quic.CongestionControlInterval = 300 * time.Millisecond
+	t.Cleanup(func() { quic.CongestionControlInterval = interval })
+	changes := make(chan error, 8)
+	saved := romeChangeSender
+	romeChangeSender = func(c *quic.Conn, ctrl congestion.Controller) error {
+		err := saved(c, ctrl)
+		changes <- err
+		return err
+	}
+	t.Cleanup(func() { romeChangeSender = saved })
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, TurboMaxRate: 10 << 20}, u.line("turbo=2000000"))
+	session, capsules, _, _, _ := openSessionQ(t, f.dialQ(t), u)
+	for _, mode := range []uint64{rome.ModeTurbo, rome.ModeDefault} {
+		if _, err := session.Write(rome.AppendCC(nil, rome.CC{Mode: mode, Rate: 5_000_000})); err != nil {
+			t.Fatal(err)
+		}
+		typ, value := readCapsule(t, capsules)
+		if cc, err := rome.ParseCC(value); typ != rome.CapsuleCC || err != nil || cc.Mode != mode {
+			t.Fatalf("mode %d: %#x %+v %v", mode, typ, cc, err)
+		}
+	}
+	for i, want := range []error{quic.ErrCongestionControlTooSoon, nil} {
+		select {
+		case err := <-changes:
+			if !errors.Is(err, want) {
+				t.Fatalf("change %d: %v, want %v", i, err, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("change %d did not happen", i)
+		}
+	}
+}

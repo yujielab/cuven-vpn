@@ -12,8 +12,9 @@ import (
 )
 
 // TestRomeResumeBufferOption: a flow whose client has 3 MiB of the downlink unacknowledged when the connection is
-// lost resumes with a resume buffer above that (every byte again, from the offset the client names), and cannot
-// with the default of 1 MiB (the fieldlab's continuity cells 4a and 4b: a fast path, a slow reader).
+// lost resumes with a resume buffer above that, as the default of 8 MiB is (every byte again, from the offset the
+// client names), and cannot with 1 MiB, the default before the fieldlab's continuity cells 4a and 4b (a fast path, a
+// slow reader) showed it too small.
 func TestRomeResumeBufferOption(t *testing.T) {
 	const size = 3 << 20
 	content := make([]byte, size)
@@ -43,8 +44,8 @@ func TestRomeResumeBufferOption(t *testing.T) {
 		buffer int
 		want   int
 	}{
-		{"default 1 MiB", 0, http.StatusGone},
-		{"8 MiB", 8 << 20, http.StatusOK},
+		{"1 MiB", 1 << 20, http.StatusGone},
+		{"default 8 MiB", 0, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newRomeUserKey(t)

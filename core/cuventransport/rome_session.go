@@ -75,11 +75,14 @@ type romeSession struct {
 	udp         map[uint64]*romeUDP
 	tcp         map[uint64]*romeTCPFlow // Resumable TCP flows.
 	cc          ccState
+	ccMu        sync.Mutex  // serializes the connection's sender changes (applySender, requestCC, turboBreaker)
+	budget      *romeBudget // resume buffers of the session's flows
 }
 
 func newRomeSession(srv *RomeServer, user *romeUser, rc *romeConn) *romeSession {
 	s := &romeSession{srv: srv, user: user, conn: rc, done: make(chan struct{}), ackNow: make(chan struct{}, 1),
-		detachCh: make(chan struct{}), ids: map[uint64]bool{}, udp: map[uint64]*romeUDP{}, tcp: map[uint64]*romeTCPFlow{}}
+		detachCh: make(chan struct{}), ids: map[uint64]bool{}, udp: map[uint64]*romeUDP{}, tcp: map[uint64]*romeTCPFlow{},
+		budget: &romeBudget{limit: int64(srv.opts.ResumeSessionBuffer)}}
 	s.startAttachTimer()
 	return s
 }
