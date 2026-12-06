@@ -20,8 +20,7 @@ const (
 	fastResumeForwardSecrecy = "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。"
 )
 
-// setFastResume is the switch, process-wide and in memory only, read at each HTTPS/3 dial. It stays nil, and the row
-// unlisted, until hs's engine option lands (claude/r16-hs dcb11cb); then: func init() { setFastResume = wg.SetFastResume }.
+// setFastResume is the switch, process-wide and in memory only, read at each HTTPS/3 dial (hs's wg.SetFastResume).
 var setFastResume func(on bool)
 
 func init() { setFastResume = wg.SetFastResume }

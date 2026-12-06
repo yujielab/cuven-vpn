@@ -485,6 +485,9 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 
 // 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
 func TestFastResumeConditions(t *testing.T) {
+	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
+	}
 	var got []bool
 	saved := setFastResume
 	setFastResume = func(on bool) { got = append(got, on) }
