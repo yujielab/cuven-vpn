@@ -245,6 +245,11 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 		m.learn(network, winner.kind, ac, &failures, quicLost)
 		return ac, nil
 	}
+	if errors.Is(err, errEarlyLate) && ctx.Err() == nil {
+		// 快速恢复连接 missed its liveness bound (https3_early.go): its memory is forgotten, so this race runs cold,
+		// and nothing is learned from the early attempt.
+		return m.connect(ctx, endpoint, hint)
+	}
 	failures.set(winner.kind, err)
 	other := CarrierTCP
 	otherAllowed := tcpAllowed
