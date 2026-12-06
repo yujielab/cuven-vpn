@@ -30,6 +30,7 @@ type datagramStream interface {
 	SendDatagram(b []byte) error
 	SendDatagramBypass(b []byte) error      // Cuven: patch 15
 	RaiseReceiveWindow(stream, conn uint64) // Cuven: patch 22
+	UnsentBytes() int                       // Cuven: patch 22
 	ReceiveDatagram(ctx context.Context) ([]byte, error)
 
 	QUICStream() *quic.Stream
@@ -581,6 +582,10 @@ func (s *RequestStream) SendDatagram(b []byte) error {
 func (s *RequestStream) SendDatagramBypass(b []byte) error {
 	return s.str.SendDatagramBypass(b)
 }
+
+// Cuven: patch 22. UnsentBytes is [quic.SendStream.UnsentBytes] on the request stream: DATA frame headers
+// included.
+func (s *RequestStream) UnsentBytes() int { return s.str.UnsentBytes() }
 
 // Cuven: patch 22. RaiseReceiveWindow is [quic.ReceiveStream.RaiseReceiveWindow] on the request stream.
 func (s *RequestStream) RaiseReceiveWindow(stream, conn uint64) {

@@ -3,6 +3,7 @@ package quicpatch
 import (
 	"context"
 	"errors"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,4 +126,62 @@ func TestRaiseReceiveWindow(t *testing.T) {
 		ln, raised := raiseServer(t, smallWindows(), 16<<10, 16<<10)
 		within(t, credit(t, ln, raised), 64<<10)
 	})
+}
+
+// blackholeConn drops every datagram written while blocked is set.
+type blackholeConn struct {
+	net.PacketConn
+	blocked atomic.Bool
+}
+
+func (c *blackholeConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if c.blocked.Load() {
+		return len(b), nil
+	}
+	return c.PacketConn.WriteTo(b, addr)
+}
+
+// Patch 22: UnsentBytes counts what a sender has queued and not sent (behind
+// the congestion window, or lost and waiting for retransmission), and falls
+// to zero once the path delivers it.
+func TestUnsentBytes(t *testing.T) {
+	server := echoServer(t, &quic.Config{InitialStreamReceiveWindow: 1 << 20, InitialConnectionReceiveWindow: 1 << 20})
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hole := &blackholeConn{PacketConn: udp}
+	tr := &quic.Transport{Conn: hole}
+	t.Cleanup(func() { tr.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := tr.Dial(ctx, server, clientTLS(), &quic.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.CloseWithError(0, "") })
+	str, err := conn.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := str.UnsentBytes(); n != 0 {
+		t.Fatalf("%d bytes unsent on a new stream", n)
+	}
+	hole.blocked.Store(true)
+	const written = 512 << 10
+	if err := str.TryWriteAll(make([]byte, written)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the first window leaves, into the hole
+	if n := str.UnsentBytes(); n < written/2 || n > written {
+		t.Fatalf("%d of %d bytes unsent behind a blackholed path", n, written)
+	}
+	hole.blocked.Store(false)
+	deadline := time.Now().Add(10 * time.Second)
+	for str.UnsentBytes() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes still unsent after the path recovered", str.UnsentBytes())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
