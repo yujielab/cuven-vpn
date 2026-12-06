@@ -79,7 +79,7 @@ struct DiagnosticsFacts: Sendable {
     var runtimeProviderIdentifier: String
     /// The runtime identifier came from PlugIns, not from the fallback.
     var providerIdentifierDiscovered: Bool
-    /// `{CFBundleShortVersionString} ({CFBundleVersion})`.
+    /// `{CFBundleShortVersionString} ({CFBundleVersion}) · 提交 {commit}` (`AppVersionText`).
     var appVersion: String
     var now: Date
     var mailbox = MailboxState(keyConfigured: false)
@@ -103,6 +103,27 @@ struct DiagnosticsFacts: Sendable {
             if let name = profile.serverName, !name.isEmpty { return VPNProfile.isIP(name) ? .bareIP : .domain }
             return VPNProfile.isIP(profile.host) ? .bareIP : .domain
         }
+    }
+}
+
+/// The app's version as 诊断 and its copies show it: 「0.2.1 (123) · 提交 1a2b3c4d5e6f」, with the
+/// commit the build was made from (Info.plist `CuvenCommit`, set by CI; the first 12 hex digits),
+/// or 「提交 未知」 when the key is missing, "unknown" or not a commit. Read from the bundle, never stored.
+enum AppVersionText {
+    static let commitKey = "CuvenCommit"
+
+    static func make(_ info: [String: Any]?) -> String {
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        var text = version
+        if let build = info?["CFBundleVersion"] as? String, !build.isEmpty { text += " (\(build))" }
+        return text + " · 提交 " + commit(info?[commitKey] as? String)
+    }
+
+    /// The first 12 hex digits of `value`, or 「未知」.
+    static func commit(_ value: String?) -> String {
+        guard let value = value?.trimmingCharacters(in: .whitespaces).lowercased(), value.count >= 12,
+              value.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { return "未知" }
+        return String(value.prefix(12))
     }
 }
 
