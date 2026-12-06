@@ -129,6 +129,12 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 	case "t":
 		return dt()
 	}
+	return raceDial(dq, dt, c.opts.fallbackAfter)
+}
+
+// raceDial runs first, and second once after has passed or first failed; the first to connect wins and a later one
+// is closed.
+func raceDial(first, second func() (conn, error), after time.Duration) (conn, error) {
 	type result struct {
 		c   conn
 		err error
@@ -145,11 +151,11 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 	startT := func() {
 		if !tcp {
 			tcp = true
-			launch(dt)
+			launch(second)
 		}
 	}
-	launch(dq)
-	timer := time.NewTimer(c.opts.fallbackAfter)
+	launch(first)
+	timer := time.NewTimer(after)
 	defer timer.Stop()
 	var lastErr error
 	for {
@@ -162,7 +168,8 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 				rest := launched - received
 				go func() {
 					for range rest {
-						if late := <-results; late.c != nil {
+						// Not "late.c != nil": a failed dial's conn is a nil pointer in a non-nil interface.
+						if late := <-results; late.err == nil {
 							late.c.close()
 						}
 					}
