@@ -129,6 +129,10 @@ func TestConnectExact(t *testing.T) {
 			p = HyFastOpen{Bin: bin, LogDir: keep}
 		} else if s, ok := stock[n]; ok {
 			p = s
+		} else if base, ok := stock[strings.TrimSuffix(n, "-wait")].(romelab.Rome); ok {
+			// The lab client as it was before -pipeline: it listens only once the session is answered.
+			base.Label, base.ClientArgs = n, append(slices.Clone(base.ClientArgs), "-pipeline=false")
+			p = base
 		} else {
 			t.Fatalf("unknown row %q", n)
 		}

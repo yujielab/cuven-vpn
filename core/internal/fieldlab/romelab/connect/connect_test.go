@@ -24,7 +24,10 @@ func TestMain(m *testing.M) {
 }
 
 // rowNames are package B's connect rows, in table order.
-var rowNames = []string{"rome-bbr", "rome-bbr-0rtt", "rome-bbr-t", "hysteria2-bbr", "hysteria2-bbr-fastopen"}
+// The Rome rows are the lab client's default, -pipeline (flow requests follow the session request, ROME-v1 §5.4); the
+// -wait rows are the same with -pipeline=false (the client listens once the session is answered).
+var rowNames = []string{"rome-bbr", "rome-bbr-0rtt", "rome-bbr-t", "rome-bbr-wait", "rome-bbr-0rtt-wait", "rome-bbr-t-wait",
+	"hysteria2-bbr", "hysteria2-bbr-fastopen"}
 
 // attach is one "attach" line of the lab client's events.jsonl.
 type attach struct {
@@ -100,6 +103,10 @@ func TestConnect(t *testing.T) {
 			p = HyFastOpen{Bin: bin, LogDir: keep}
 		} else if s, ok := stock[n]; ok {
 			p = s
+		} else if base, ok := stock[strings.TrimSuffix(n, "-wait")].(romelab.Rome); ok {
+			// The lab client as it was before -pipeline: it listens only once the session is answered.
+			base.Label, base.ClientArgs = n, append(slices.Clone(base.ClientArgs), "-pipeline=false")
+			p = base
 		} else {
 			t.Fatalf("unknown row %q", n)
 		}
