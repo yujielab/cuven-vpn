@@ -482,6 +482,93 @@ func TestRomeTCPCarrier(t *testing.T) {
 	_ = sessionWriter.Close()
 }
 
+// dialT opens a carrier T connection (HTTP/2 over TLS over TCP) with the given key exchange groups (default: the
+// hybrid group only).
+func (f *romeFixture) dialT(t *testing.T, curves ...tls.CurveID) (*http2.ClientConn, tls.ConnectionState) {
+	t.Helper()
+	config := f.cert.client("h2")
+	config.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	if len(curves) > 0 {
+		config.CurvePreferences = curves
+	}
+	conn, err := tls.Dial("tcp", f.tcp, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	cc, err := (&http2.Transport{}).NewClientConn(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cc, conn.ConnectionState()
+}
+
+// On carrier T too, a Rome request that fails authorization gets the website's answer to the same request without
+// authorization and rome-* fields (spec §10.1).
+func TestRomeProbeParityTCP(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line(""))
+	other := newRomeUserKey(t) // not in the users file
+	answer := func(cc *http2.ClientConn, req *http.Request) string {
+		t.Helper()
+		rsp, err := cc.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rsp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(rsp.Body, 4096))
+		var keys []string
+		for k := range rsp.Header {
+			if k != "Date" {
+				keys = append(keys, k+"="+strings.Join(rsp.Header[k], ","))
+			}
+		}
+		slices.Sort(keys)
+		return fmt.Sprintf("%d %v %q", rsp.StatusCode, keys, body)
+	}
+	session := func(auth string) *http.Request {
+		req := flowRequest("relay.test:443", auth)
+		req.Header.Set(rome.HeaderSession, "?1")
+		return req
+	}
+	cc, _ := f.dialT(t)
+	bareSession := answer(cc, flowRequest("relay.test:443", ""))
+	cc, _ = f.dialT(t)
+	bareFlow := answer(cc, flowRequest("example.com:443", ""))
+	cc, state := f.dialT(t)
+	if got := answer(cc, session(keyValue(t, state, other))); got != bareSession {
+		t.Errorf("session, unknown key: %s, want the website's %s", got, bareSession)
+	}
+	cc, _ = f.dialT(t)
+	if got := answer(cc, session("Bearer AAAA")); got != bareSession {
+		t.Errorf("session, garbage: %s, want the website's %s", got, bareSession)
+	}
+	cc, _ = f.dialT(t)
+	if got := answer(cc, session("")); got != bareSession {
+		t.Errorf("session, no authorization: %s, want the website's %s", got, bareSession)
+	}
+	cc, state = f.dialT(t)
+	if got := answer(cc, flowRequest("example.com:443", keyValue(t, state, other))); got != bareFlow {
+		t.Errorf("flow, unknown key: %s, want the website's %s", got, bareFlow)
+	}
+	// Without the hybrid group no session opens, even with the right key.
+	cc, state = f.dialT(t, tls.X25519)
+	if got := answer(cc, session(keyValue(t, state, u))); got != bareSession {
+		t.Errorf("X25519 only: %s, want the website's %s", got, bareSession)
+	}
+	// The right key on the hybrid group opens the session: the comparisons above were not vacuous.
+	cc, state = f.dialT(t)
+	body, writer := io.Pipe()
+	defer writer.Close()
+	req := session(keyValue(t, state, u))
+	req.Body = body
+	rsp, err := cc.RoundTrip(req)
+	if err != nil || rsp.StatusCode != http.StatusOK {
+		t.Fatalf("the user's session: %v %v", rsp, err)
+	}
+	rsp.Body.Close()
+}
+
 // delayedEchoTCP echoes each chunk after delay and closes after the client's FIN once everything went back.
 func delayedEchoTCP(t *testing.T, delay time.Duration) string {
 	t.Helper()
