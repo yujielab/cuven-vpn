@@ -118,7 +118,8 @@ A/B on their own relay. D-31: no promotion without it.
 
 **Counters.** `-operator-counters 127.0.0.1:9471` (with `-https3`; loopback only, off by default) serves totals since
 the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
-`carrier_refused`, `carrier_relayed`, `carrier_sessions`, `decoy_requests`, `mirage_valid`, `mirage_misses`,
+`carrier_capsule_dropped`, `carrier_refused`, `carrier_relayed`, `carrier_sessions`, `decoy_requests`,
+`mirage_valid`, `mirage_misses`,
 `mirage_replays`, `twin_splices`, `twin_refused`. Read them with `curl -s 127.0.0.1:9471` (GET or HEAD only; at
 most 4 connections at once, 5 s timeouts, no keep-alive, headers up to about 8 KiB: MaxHeaderBytes 4 KiB plus
 net/http's 4 KiB slack). A restart resets them.
@@ -127,7 +128,11 @@ net/http's 4 KiB slack). A restart resets them.
   carriers).
 - `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
   (relay busy), a failed join or a codec error (both carriers).
-- `carrier_sessions`: authorized sessions started (a session can start and never relay).
+- `carrier_sessions`: authorized sessions started (a session can start and never relay). An early (0-RTT) session
+  counts once its handshake completes; a 425 counts in `carrier_refused`.
+- `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
+  no room (HTTPS/3; an envelope too large for a DATAGRAM goes as a capsule). Descriptive: the throughput lab's
+  measure of the PMTUD-phase loss, not an A/B decision metric.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between

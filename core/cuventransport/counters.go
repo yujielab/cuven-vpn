@@ -20,6 +20,9 @@ type RelayCounters struct {
 	// CarrierRelayed counts sessions that passed at least one WireGuard frame each way, once per session: the
 	// availability measure of the operator A/B (relayed / (relayed + refused)).
 	CarrierRelayed atomic.Uint64
+	// CarrierCapsuleDropped counts downstream DATAGRAM capsules the relay dropped because the client's stream
+	// window had no room (HTTPS/3 carrier; an envelope too large for a DATAGRAM goes as a capsule on the stream).
+	CarrierCapsuleDropped atomic.Uint64
 	// MirageValid, MirageMisses and MirageReplays count ClientHellos with a valid token, without one (or invalid),
 	// and with a token already seen (PROBE-A), on every port Mirage examines (the TCP port in compat or strict, the
 	// twin address).
@@ -32,15 +35,16 @@ type RelayCounters struct {
 // Snapshot returns the counters by name, for the operator endpoint.
 func (c *RelayCounters) Snapshot() map[string]uint64 {
 	return map[string]uint64{
-		"decoy_requests":   c.DecoyRequests.Load(),
-		"carrier_sessions": c.CarrierSessions.Load(),
-		"carrier_refused":  c.CarrierRefused.Load(),
-		"carrier_relayed":  c.CarrierRelayed.Load(),
-		"mirage_valid":     c.MirageValid.Load(),
-		"mirage_misses":    c.MirageMisses.Load(),
-		"mirage_replays":   c.MirageReplays.Load(),
-		"twin_splices":     c.TwinSplices.Load(),
-		"twin_refused":     c.TwinRefused.Load(),
+		"decoy_requests":          c.DecoyRequests.Load(),
+		"carrier_sessions":        c.CarrierSessions.Load(),
+		"carrier_refused":         c.CarrierRefused.Load(),
+		"carrier_relayed":         c.CarrierRelayed.Load(),
+		"carrier_capsule_dropped": c.CarrierCapsuleDropped.Load(),
+		"mirage_valid":            c.MirageValid.Load(),
+		"mirage_misses":           c.MirageMisses.Load(),
+		"mirage_replays":          c.MirageReplays.Load(),
+		"twin_splices":            c.TwinSplices.Load(),
+		"twin_refused":            c.TwinRefused.Load(),
 	}
 }
 

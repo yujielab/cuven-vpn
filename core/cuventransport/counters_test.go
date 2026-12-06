@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 // TestRelayCounters: each operator counter moves on its event, over TCP and the twin address.
@@ -61,7 +63,7 @@ func TestRelayCounters(t *testing.T) {
 	defer visitor.Close()
 	visitor.Write([]byte("GET / HTTP/1.1\r\nHost: relay.test\r\n\r\n"))
 
-	want := map[string]uint64{"carrier_sessions": 2, "carrier_refused": 1, "carrier_relayed": 1, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
+	want := map[string]uint64{"carrier_sessions": 2, "carrier_refused": 1, "carrier_relayed": 1, "carrier_capsule_dropped": 0, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
 		"mirage_misses": 1, "twin_splices": 2, "twin_refused": 0}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -108,5 +110,63 @@ func TestRelayCountersRefusals(t *testing.T) {
 	}
 	if got := counters.CarrierRefused.Load(); got != 2 {
 		t.Fatalf("after an HTTP/3 409: carrier_refused %d", got)
+	}
+}
+
+// fakeDatagramStream is a DatagramWriter that refuses datagrams over max and has no stream credit when full.
+type fakeDatagramStream struct {
+	max  int
+	full bool
+	sent [][]byte
+}
+
+func (f *fakeDatagramStream) SendDatagram(b []byte) error {
+	if len(b) > f.max {
+		return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(f.max)}
+	}
+	f.sent = append(f.sent, bytes.Clone(b))
+	return nil
+}
+
+func (f *fakeDatagramStream) TryWriteAll(b []byte) error {
+	if f.full {
+		return quic.ErrWouldBlock
+	}
+	return nil
+}
+
+// TestLimitedDatagramWriter: before any DatagramTooLargeError the envelope limit follows the connection's current
+// DATAGRAM payload (patch 20), not MaxDatagramSize; a learned limit then takes over; a capsule dropped for want of
+// stream credit is counted.
+func TestLimitedDatagramWriter(t *testing.T) {
+	payload := 1200
+	stream := &fakeDatagramStream{max: 1100, full: true}
+	counters := &RelayCounters{}
+	w := &limitedDatagramWriter{stream: stream, prefix: 2, payload: func() int { return payload }, counters: counters}
+	now := time.Now()
+	if got := w.maxEnvelope(now); got != 1198 {
+		t.Fatalf("before any error: %d, want the current payload less the prefix (1198)", got)
+	}
+	payload = 9000 // PMTUD grew past what an envelope can be
+	if got := w.maxEnvelope(now); got != MaxDatagramSize {
+		t.Fatalf("a large payload: %d, want MaxDatagramSize", got)
+	}
+	payload = 0 // unknown (the peer offers no DATAGRAM)
+	if got := w.maxEnvelope(now); got != MaxDatagramSize {
+		t.Fatalf("an unknown payload: %d", got)
+	}
+	// An envelope too large for a datagram goes as a capsule; with no stream credit it is dropped and counted.
+	if err := SendConnectUDP(w, make([]byte, 1200)); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.maxEnvelope(now); got != 1098 {
+		t.Fatalf("after DatagramTooLargeError: %d, want the learned 1098", got)
+	}
+	if counters.CarrierCapsuleDropped.Load() != 1 {
+		t.Fatalf("carrier_capsule_dropped %d, want 1", counters.CarrierCapsuleDropped.Load())
+	}
+	stream.full = false
+	if err := SendConnectUDP(w, make([]byte, 1200)); err != nil || counters.CarrierCapsuleDropped.Load() != 1 {
+		t.Fatalf("a capsule with credit: %v, dropped %d", err, counters.CarrierCapsuleDropped.Load())
 	}
 }

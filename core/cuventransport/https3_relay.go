@@ -799,7 +799,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
 		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
-		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4))},
+		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
+			payload: conn.MaxDatagramPayload, counters: h.hub.counters},
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -1011,9 +1012,15 @@ func (c *h3EnvelopeConn) reject(code http3.ErrCode) {
 // Writes come from the connection's writer goroutine only; maxEnvelope may
 // run concurrently.
 type limitedDatagramWriter struct {
-	stream *http3.Stream
+	stream DatagramWriter
 	prefix int // Quarter stream ID and context ID bytes in each datagram.
 	limit  atomic.Pointer[datagramLimit]
+	// payload is the connection's largest DATAGRAM payload now (quic-go patch 20's Conn.MaxDatagramPayload, which
+	// follows PMTUD); nil: unknown. Before any DatagramTooLargeError the envelope limit follows it, so padding never
+	// pushes an early envelope past what fits and into a capsule.
+	payload func() int
+	// counters counts capsules dropped for want of stream credit (PROBE-E carrier_capsule_dropped); nil: none.
+	counters *RelayCounters
 }
 
 type datagramLimit struct {
@@ -1024,6 +1031,11 @@ type datagramLimit struct {
 func (w *limitedDatagramWriter) maxEnvelope(now time.Time) int {
 	limit := w.limit.Load()
 	if limit == nil || now.Sub(limit.learned) >= datagramLimitLifetime {
+		if w.payload != nil {
+			if p := w.payload(); p > w.prefix {
+				return min(MaxDatagramSize, p-w.prefix)
+			}
+		}
 		return MaxDatagramSize
 	}
 	return limit.envelope
@@ -1039,5 +1051,10 @@ func (w *limitedDatagramWriter) SendDatagram(data []byte) error {
 }
 
 func (w *limitedDatagramWriter) TryWriteAll(data []byte) error {
-	return w.stream.TryWriteAll(data)
+	err := w.stream.TryWriteAll(data)
+	if errors.Is(err, quic.ErrWouldBlock) {
+		// SendConnectUDP drops the capsule (best-effort UDP): counted, for the operator and the throughput lab.
+		w.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsuleDropped })
+	}
+	return err
 }
