@@ -294,6 +294,7 @@ type rowSpec struct {
 	clientArgs                            []string
 	relay, reference                      bool
 	mtu                                   int
+	clamp                                 int // inner TCP MTU at both ends; 0: the tunnel's
 	notRun                                string
 }
 
@@ -373,8 +374,12 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		n, err := strconv.Atoi(v)
 		switch {
-		case k == "mtu" && err == nil && n >= 576 && n <= 9000:
+		case k == "mtu" && err == nil && base == "solomon" && n >= 1280 && n <= 1360: // wg.Open's range
 			r.mtu = n
+		case k == "mtu" && err == nil && base == "wireguard" && n >= 576 && n <= 9000:
+			r.mtu = n
+		case k == "clamp" && err == nil && n >= 576:
+			r.clamp = n
 		case k == "cover" && base == "solomon" && err == nil && n >= 0 && n <= 2:
 			cover = n
 		case k == "carrier" && base == "solomon" && v == "https3":
@@ -387,6 +392,13 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			return rowSpec{}, fmt.Errorf("row %q: bad parameter %q", tok, kv)
 		}
 	}
+	if r.clamp >= r.mtu {
+		return rowSpec{}, fmt.Errorf("row %q: clamp=%d must be below the tunnel MTU %d", tok, r.clamp, r.mtu)
+	}
+	clamp := ""
+	if r.clamp > 0 {
+		clamp = fmt.Sprintf(", inner TCP MTU %d (MSS clamp)", r.clamp)
+	}
 	if base == "solomon" {
 		level := []string{"关闭", "平衡", "强"}[cover]
 		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
@@ -397,6 +409,8 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
 		r.config = fmt.Sprintf("wireguard-go device, default settings, MTU %d", r.mtu)
 	}
+	r.mode += clamp
+	r.config += clamp
 	return r, nil
 }
 
@@ -693,6 +707,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
+	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
 	if err := s.Save(setup); err != nil {
 		return none, stats, err
