@@ -212,69 +212,74 @@ func TestQUICAdapterOnAppLimited(t *testing.T) {
 	fresh.OnAppLimited(mss) // before Start: safe
 }
 
-// TestQUICAdapterRingStale is R4's probe: one packet that leaves bytes in flight unreported (quic-go's
-// QueueProbePacket), then 200k send/ack pairs, must not grow the ring past twice the packets in flight.
+// TestQUICAdapterRingStale is R4's first probe: one packet abandoned by a PTO (quic-go's QueueProbePacket, which
+// patch 19 reports as a NoCongestion loss), then 200k send/ack pairs: the ring stays at its first size (the
+// abandoned packet's slot is freed, not grown past), and the abandonment is no loss sample.
 func TestQUICAdapterRingStale(t *testing.T) {
 	q := NewQUIC().(*QUIC)
 	rtt := &fakeRTT{smoothed: 20 * time.Millisecond, latest: 20 * time.Millisecond, min: 20 * time.Millisecond}
 	q.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
 	now := epoch0
-	q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: 0, Bytes: mss, AckEliciting: true}) // never reported
-	const maxInFlight = 1
+	q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: 0, Bytes: mss, AckEliciting: true})
+	q.OnAckEvent(congestion.AckEvent{Time: now.Add(60 * time.Millisecond), PriorInFlight: mss,
+		Lost: []congestion.LostPacket{{PacketNumber: 0, Bytes: mss, NoCongestion: true}}})
+	if q.c.lostTotal != 0 || q.has(0) {
+		t.Fatalf("abandonment: lost %v, still tracked %v", q.c.lostTotal, q.has(0))
+	}
 	for pn := int64(1); pn <= 200_000; pn++ {
 		now = now.Add(time.Millisecond)
 		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, AckEliciting: true})
 		q.OnAckEvent(congestion.AckEvent{Time: now.Add(20 * time.Millisecond), PriorInFlight: mss,
 			Acked: []congestion.AckedPacket{{PacketNumber: pn, Bytes: mss}}})
 	}
-	if len(q.ring) > max(initialRing, 2*maxInFlight) {
+	if len(q.ring) > initialRing {
 		t.Fatalf("ring grew to %d slots (%d KiB)", len(q.ring), len(q.ring)*int(unsafe.Sizeof(slot{}))/1024)
 	}
-
-	// Where the byte count cannot tell (50 packets from before Start stay in the transport's bytes in flight), the
-	// age bound still frees the slot: 1 ms sends over 20 ms RTT grow the ring to cover about 90 ms, no further.
-	q = NewQUIC().(*QUIC)
-	q.Start(congestion.State{Now: epoch0, RTT: rtt, BytesInFlight: 50 * mss, MaxDatagramSize: mss})
-	now = epoch0
-	q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: 0, Bytes: mss, PriorInFlight: 50 * mss, AckEliciting: true})
-	for pn := int64(1); pn <= 200_000; pn++ {
-		now = now.Add(time.Millisecond)
-		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, PriorInFlight: 50 * mss, AckEliciting: true})
-		q.OnAckEvent(congestion.AckEvent{Time: now.Add(20 * time.Millisecond), PriorInFlight: 51 * mss,
-			Acked: []congestion.AckedPacket{{PacketNumber: pn, Bytes: mss}}})
-	}
-	if len(q.ring) > 128 {
-		t.Fatalf("age bound: ring grew to %d slots", len(q.ring))
-	}
-
-	// A packet still in flight (younger than the bound, or above the largest acknowledged) is never evicted: 100
-	// packets in flight over 20 ms keep all their samples.
+	// A transport that never reported some packets: maxRing bounds the ring.
 	q = NewQUIC().(*QUIC)
 	q.Start(congestion.State{Now: epoch0, RTT: rtt, MaxDatagramSize: mss})
-	now = epoch0
-	for pn := range int64(100) {
-		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, PriorInFlight: int(pn) * mss, AckEliciting: true})
+	for pn := int64(0); pn < 2*maxRing; pn++ {
+		q.OnPacketSent(congestion.SentPacket{Time: epoch0, PacketNumber: pn, Bytes: mss, AckEliciting: true})
 	}
-	// Acknowledge the newest first, as reordering would, then send more: the older 99 stay tracked.
-	q.OnAckEvent(congestion.AckEvent{Time: now.Add(20 * time.Millisecond), PriorInFlight: 100 * mss,
-		Acked: []congestion.AckedPacket{{PacketNumber: 99, Bytes: mss}}})
-	for pn := int64(100); pn < 200; pn++ {
-		q.OnPacketSent(congestion.SentPacket{Time: now.Add(21 * time.Millisecond), PacketNumber: pn, Bytes: mss, PriorInFlight: int(pn) * mss, AckEliciting: true})
+	if len(q.ring) != maxRing {
+		t.Fatalf("ring %d slots for an unreporting transport", len(q.ring))
 	}
-	for pn := range int64(99) {
-		if _, ok := q.take(pn); !ok {
-			t.Fatalf("packet %d, still in flight, was evicted", pn)
-		}
+}
+
+// TestQUICAdapterSpuriousAbandoned: a late acknowledgement of a packet abandoned without a congestion signal
+// (OnSpuriousLoss after a NoCongestion loss) undoes nothing; one of a real loss undoes the recovery (R3).
+func TestQUICAdapterSpuriousAbandoned(t *testing.T) {
+	q := NewQUIC().(*QUIC)
+	q.Start(congestion.State{Now: epoch0, RTT: &fakeRTT{smoothed: 20 * time.Millisecond, latest: 20 * time.Millisecond}, MaxDatagramSize: mss})
+	for pn := range int64(20) {
+		q.OnPacketSent(congestion.SentPacket{Time: epoch0, PacketNumber: pn, Bytes: mss, PriorInFlight: int(pn) * mss, AckEliciting: true})
+	}
+	// A real loss puts the controller in recovery.
+	q.OnAckEvent(congestion.AckEvent{Time: epoch0.Add(30 * time.Millisecond), PriorInFlight: 20 * mss,
+		Acked: []congestion.AckedPacket{{PacketNumber: 5, Bytes: mss}},
+		Lost:  []congestion.LostPacket{{PacketNumber: 1, Bytes: mss}}})
+	if !q.c.inRecovery {
+		t.Fatal("a loss did not start recovery")
+	}
+	q.OnAckEvent(congestion.AckEvent{Time: epoch0.Add(40 * time.Millisecond), PriorInFlight: 18 * mss,
+		Lost: []congestion.LostPacket{{PacketNumber: 0, Bytes: mss, NoCongestion: true, Abandoned: true}}})
+	q.OnSpuriousLoss(0)
+	if !q.c.inRecovery {
+		t.Fatal("the late ACK of an abandoned packet undid the recovery")
+	}
+	q.OnSpuriousLoss(1)
+	if q.c.inRecovery {
+		t.Fatal("the late ACK of a lost packet did not undo the recovery")
 	}
 }
 
 // TestQUICAdapterNeverForgetsReported is R4's second probe, a model of quic-go's reporting: packets arrive with
 // reordering or are lost on the path, ACKs come as they arrive, loss detection declares packets lost by the packet
 // threshold (3, unless reordering disabled it) and the time threshold (9/8 up to 2 × the RTT), and now and then a
-// PTO with nothing new takes the oldest outstanding packet out of flight without a report (QueueProbePacket); the
-// sending rate changes so the ring is at times sized for a smaller window. No packet still in flight is ever
-// forgotten, no acknowledgement or loss is reported for a forgotten one, and the ring stays within four times the
-// packets in flight. (This model does not reproduce R4's failures of the collider eviction, which it replaces.)
+// PTO with nothing new takes the oldest outstanding packet out of flight, reported as a NoCongestion loss
+// (QueueProbePacket, patch 19); the sending rate changes so the ring is at times sized for a smaller window. No
+// packet still in flight is ever forgotten, no acknowledgement or loss is reported for a forgotten one, and the
+// ring stays within four times the packets in flight.
 func TestQUICAdapterNeverForgetsReported(t *testing.T) {
 	const rtt = 20 * time.Millisecond
 	type pkt struct {
@@ -290,6 +295,7 @@ func TestQUICAdapterNeverForgetsReported(t *testing.T) {
 		packetThreshold := rng.IntN(2) == 0
 		eighths := []int{1, 2, 4, 8}[rng.IntN(4)]
 		now, forgot, maxOut := epoch0, 0, 0
+		var abandoned []congestion.LostPacket
 		pn, rate := int64(0), 1
 		for step := range 3000 {
 			now = now.Add(time.Millisecond)
@@ -315,8 +321,10 @@ func TestQUICAdapterNeverForgetsReported(t *testing.T) {
 					}
 				}
 				delete(out, oldest)
+				abandoned = append(abandoned, congestion.LostPacket{PacketNumber: oldest, Bytes: mss, NoCongestion: true, Abandoned: true})
 			}
-			ev := congestion.AckEvent{Time: now, PriorInFlight: len(out) * mss}
+			ev := congestion.AckEvent{Time: now, PriorInFlight: (len(out) + len(abandoned)) * mss, Lost: abandoned}
+			abandoned = nil
 			for p, k := range out {
 				if !k.dropped && !k.arrive.After(now) {
 					ev.Acked = append(ev.Acked, congestion.AckedPacket{PacketNumber: p, Bytes: mss})

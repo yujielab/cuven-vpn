@@ -22,10 +22,10 @@ type QUIC struct {
 	inflight   int    // Bytes in flight, as the connection last reported them plus sends since.
 	rttSampled bool   // OnRTTUpdated since the last ACK event.
 	ce         int    // ECN CE increases since the last ACK event.
-	// largestAcked is the largest packet number acknowledged since Start (-1: none), and tracked the bytes of the
-	// packets in the ring, for stale.
-	largestAcked int64
-	tracked      int
+	// abandoned holds the latest packets a PTO probe abandoned (LostPacket.Abandoned), as many as patch 19 may still
+	// report spurious, so a late acknowledgement of one (OnSpuriousLoss) undoes nothing: no loss was counted for it.
+	abandoned [congestion.MaxAbandoned]int64
+	nextAban  int
 }
 
 type slot struct {
@@ -57,68 +57,28 @@ func (q *QUIC) Start(s congestion.State) {
 	for i := range q.ring {
 		q.ring[i].pn = -1
 	}
-	q.inflight, q.rttSampled, q.ce, q.largestAcked, q.tracked = max(s.BytesInFlight, 0), false, 0, -1, 0
+	q.inflight, q.rttSampled, q.ce = max(s.BytesInFlight, 0), false, 0
+	for i := range q.abandoned {
+		q.abandoned[i] = -1
+	}
+	q.nextAban = 0
 }
 
-// store tracks a packet sent with priorInFlight bytes (the transport's count) already in flight.
-func (q *QUIC) store(pn int64, state PacketState, priorInFlight int) {
+// store tracks a packet. Patch 19 reports every packet that leaves bytes in flight (acknowledged, lost, or
+// abandoned: LostPacket.NoCongestion), so a slot whose packet is still tracked holds one in flight, and the ring
+// grows to fit them; maxRing bounds it against a transport that would not.
+func (q *QUIC) store(pn int64, state PacketState) {
 	if pn < 0 {
 		return
 	}
 	for {
 		i := pn & int64(len(q.ring)-1)
-		o := q.ring[i]
-		if o.pn >= 0 && o.pn != pn {
-			// A collision: first forget the packets the transport dropped without a report, then see again.
-			q.dropUnreported(priorInFlight)
-			o = q.ring[i]
-		}
-		if o.pn < 0 || o.pn == pn || len(q.ring) >= maxRing || q.lost(o, state.sendTime) {
-			if o.pn >= 0 {
-				q.tracked -= o.state.size
-			}
+		if o := q.ring[i]; o.pn < 0 || o.pn == pn || len(q.ring) >= maxRing {
 			q.ring[i] = slot{pn: pn, state: state}
-			q.tracked += state.size
 			return
 		}
 		q.grow()
 	}
-}
-
-// dropUnreported forgets the packets the transport no longer counts in flight but never reported: quic-go's
-// QueueProbePacket takes the first outstanding packet out of bytes in flight when a PTO has nothing new to send,
-// with no callback, and so does a lost MTU probe (and every older packet is then declared lost with it). Without
-// this, growing past such a packet doubled the ring up to maxRing (R4: one such packet and 200k send/ack pairs held
-// 4.5 MiB). While the ring holds more than the transport's bytes in flight, the surplus is those packets, and they
-// are the oldest: the lowest packet number goes first, so a packet still in flight is never forgotten for them
-// (R4's second probe: evicting the colliding packet instead lost reports under reordering). Packets sent before
-// Start count in the transport's bytes but not here, which only makes this more cautious.
-func (q *QUIC) dropUnreported(priorInFlight int) {
-	for q.tracked > priorInFlight {
-		low := -1
-		for i, s := range q.ring {
-			if s.pn >= 0 && (low < 0 || s.pn < q.ring[low].pn) {
-				low = i
-			}
-		}
-		if low < 0 || q.tracked-q.ring[low].state.size < priorInFlight {
-			return
-		}
-		q.tracked -= q.ring[low].state.size
-		q.ring[low].pn = -1
-	}
-}
-
-// lost reports whether an occupant was declared lost by quic-go without the report reaching here: it is below the
-// largest acknowledged and older than twice quic-go's loss delay ceiling (2 × max(smoothed, latest RTT); its packet
-// threshold is sooner) plus 10 ms for the loss timer. A wrong call forgets one packet, as at maxRing: its
-// acknowledgement gives no sample and its loss is not counted.
-func (q *QUIC) lost(o slot, now int64) bool {
-	if o.pn > q.largestAcked || q.rtt == nil {
-		return false
-	}
-	rtt := max(q.rtt.SmoothedRTT(), q.rtt.LatestRTT())
-	return now-o.state.sendTime > int64(4*rtt+10*time.Millisecond)
 }
 
 // grow doubles the ring, keeping every tracked packet. At maxRing it stops: a colliding packet is then overwritten
@@ -150,7 +110,6 @@ func (q *QUIC) take(pn int64) (PacketState, bool) {
 	}
 	s := q.ring[i].state
 	q.ring[i].pn = -1
-	q.tracked -= s.size
 	return s, true
 }
 
@@ -158,7 +117,7 @@ func (q *QUIC) OnPacketSent(p congestion.SentPacket) {
 	if !p.AckEliciting || q.c == nil {
 		return
 	}
-	q.store(p.PacketNumber, q.c.OnPacketSent(p.Time, p.Bytes, p.PriorInFlight), p.PriorInFlight)
+	q.store(p.PacketNumber, q.c.OnPacketSent(p.Time, p.Bytes, p.PriorInFlight))
 	q.inflight = p.PriorInFlight + p.Bytes
 }
 
@@ -181,14 +140,20 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	inflight := e.PriorInFlight
 	for _, a := range e.Acked {
 		inflight -= a.Bytes
-		q.largestAcked = max(q.largestAcked, a.PacketNumber)
 		if s, ok := q.take(a.PacketNumber); ok {
 			ev.Acked = append(ev.Acked, s)
 		}
 	}
 	for _, l := range e.Lost {
 		inflight -= l.Bytes
-		if s, ok := q.take(l.PacketNumber); ok {
+		s, ok := q.take(l.PacketNumber)
+		switch {
+		case l.NoCongestion: // Off the books, no loss sample (a probe-abandoned packet, a lost MTU probe).
+			if l.Abandoned {
+				q.abandoned[q.nextAban] = l.PacketNumber
+				q.nextAban = (q.nextAban + 1) % len(q.abandoned)
+			}
+		case ok:
 			ev.Lost = append(ev.Lost, s)
 		}
 	}
@@ -210,10 +175,19 @@ func (q *QUIC) OnAppLimited(inflight int) {
 	}
 }
 
-func (q *QUIC) OnSpuriousLoss(int64) {
-	if q.c != nil {
-		q.c.OnSpuriousLoss()
+// OnSpuriousLoss: a packet declared lost was acknowledged after all. For a packet abandoned without a congestion
+// signal (NoCongestion) there is nothing to undo.
+func (q *QUIC) OnSpuriousLoss(pn int64) {
+	if q.c == nil {
+		return
 	}
+	for i, a := range q.abandoned {
+		if a == pn && pn >= 0 {
+			q.abandoned[i] = -1
+			return
+		}
+	}
+	q.c.OnSpuriousLoss()
 }
 
 func (q *QUIC) OnPTO(now time.Time) {
