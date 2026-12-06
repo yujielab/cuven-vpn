@@ -178,6 +178,18 @@ func (c *streamFlowController) IsNewlyBlocked() bool {
 	return true
 }
 
+// Cuven: patch 22. Raise grows the stream's window size to stream and the
+// connection's to conn (see receiveFlowController.raise), and reports which
+// grew: each needs a window update queued.
+func (c *streamFlowController) Raise(stream, conn protocol.ByteCount, now monotime.Time) (streamRaised, connRaised bool) {
+	c.mutex.Lock()
+	if !c.receivedFinalOffset {
+		streamRaised = c.raise(stream, now)
+	}
+	c.mutex.Unlock()
+	return streamRaised, c.connection.Raise(conn, now)
+}
+
 func (c *streamFlowController) shouldQueueWindowUpdate() bool {
 	return !c.receivedFinalOffset && c.hasWindowUpdate()
 }

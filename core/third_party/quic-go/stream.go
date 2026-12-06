@@ -109,6 +109,11 @@ func newStream(
 }
 
 // StreamID returns the stream ID.
+// Cuven: patch 22. RaiseReceiveWindow is [ReceiveStream.RaiseReceiveWindow].
+func (s *Stream) RaiseReceiveWindow(stream, conn uint64) {
+	s.receiveStr.RaiseReceiveWindow(stream, conn)
+}
+
 func (s *Stream) StreamID() StreamID {
 	// the result is same for receiveStream and sendStream
 	return s.sendStr.StreamID()

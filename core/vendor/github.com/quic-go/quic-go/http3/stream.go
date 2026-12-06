@@ -28,7 +28,8 @@ type datagramStream interface {
 	SetPriority(urgency int8, incremental bool)
 	TryWriteAll([]byte) error
 	SendDatagram(b []byte) error
-	SendDatagramBypass(b []byte) error // Cuven: patch 15
+	SendDatagramBypass(b []byte) error      // Cuven: patch 15
+	RaiseReceiveWindow(stream, conn uint64) // Cuven: patch 22
 	ReceiveDatagram(ctx context.Context) ([]byte, error)
 
 	QUICStream() *quic.Stream
@@ -579,6 +580,11 @@ func (s *RequestStream) SendDatagram(b []byte) error {
 // Cuven: SendDatagramBypass is Stream.SendDatagramBypass.
 func (s *RequestStream) SendDatagramBypass(b []byte) error {
 	return s.str.SendDatagramBypass(b)
+}
+
+// Cuven: patch 22. RaiseReceiveWindow is [quic.ReceiveStream.RaiseReceiveWindow] on the request stream.
+func (s *RequestStream) RaiseReceiveWindow(stream, conn uint64) {
+	s.str.RaiseReceiveWindow(stream, conn)
 }
 
 // ReceiveDatagram receives HTTP Datagrams (RFC 9297).
