@@ -37,9 +37,12 @@ const (
 // before it asks its origin (decoyBodyBudget), the other decoys drop bodies
 // at once, and route handlers read what they use and return. Without the
 // carrier the defaults stay.
-func tcpHTTP2Config(carrier bool) *http.HTTP2Config {
+func tcpHTTP2Config(carrier, rome bool) *http.HTTP2Config {
 	config := &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams}
-	if carrier {
+	if rome {
+		config.MaxConcurrentStreams = romeH2MaxStreams
+	}
+	if carrier || rome {
 		config.MaxReceiveBufferPerConnection = TCPCarrierWindow
 		config.MaxReceiveBufferPerStream = TCPCarrierWindow
 	}
@@ -57,6 +60,8 @@ type h2ConnState struct {
 	// claimed is set while, and after, the connection carries a carrier
 	// stream: the relay admits one per connection.
 	claimed atomic.Bool
+	// rome is the connection's Rome state (rome_server.go), created on its first Rome-shaped request.
+	rome atomic.Pointer[romeConn]
 }
 
 // serveStream handles an authorized HTTP/2 carrier request and reports

@@ -131,6 +131,7 @@ The session request addresses the server itself:
 | `:scheme` | `https` | absent |
 | `:path` | Any absolute path chosen by the client, for example a page of the website | absent |
 | `:authority` | The server's own authority: `sni` (or the entrance address literal, IPv6 in brackets) and the port, for example `example.com:443` | the same |
+| `rome-session` | absent | `?1`: marks the session request among the connection's CONNECTs |
 | `authorization` | `Bearer <b64url(T)>`, T as in §5.2 | the same |
 | `rome-pad` | Optional: 0–255 random characters from `[0-9A-Za-z]` | the same |
 
@@ -153,9 +154,11 @@ M1 = "cuven/rome/authorization/v1" ‖ 0x00 ‖ E1 ‖ u16(len(A)) ‖ A
 signature = Ed25519-Sign(seed k, M1)
 ```
 
-`A` is the request's `:authority` exactly as sent. The exporter binds the proof to this TLS connection, so a proof
-cannot be replayed on another one; the label differs from every Solomon label, so neither protocol's credential works
-for the other.
+`A` is the TLS server name the client sent (SNI), in lowercase, or the empty string when it sent none. It is not the
+request's `:authority`: flow requests carry the same value (§5.2, "one value per connection") with a destination as
+their authority, and a server behind 1:1 NAT or a port redirect cannot know the address and port the client dialed.
+The exporter binds the proof to this TLS connection, so a proof cannot be replayed on another one; the label differs
+from every Solomon label, so neither protocol's credential works for the other.
 
 **Type 2, ticket (after a first session; required for 0-RTT).**
 
@@ -186,9 +189,8 @@ invalid.
 
 1. TLS 1.3, the carrier's ALPN, group `X25519MLKEM768`, handshake complete (type 1 and type 2 with early = 0) or
    0-RTT accepted (type 2 with early = 1).
-2. `:method` = `CONNECT`; on carrier Q `:protocol` = `rome`, on carrier T no `:protocol`; `:authority` names this
-   server (the TLS server name the client sent or, without one, the address the connection reached, with the port);
-   `T` well-formed.
+2. `T` well-formed. The request is a session request when it is a CONNECT with `:protocol` = `rome` (carrier Q) or
+   a plain CONNECT with `rome-session: ?1` (carrier T); any other CONNECT carrying the value is a flow request.
 3. Type 1: `key_id` names an enabled user, and the signature verifies against that user's public key.
    Type 2: the ticket decrypts under a current ticket key, has not expired, names an enabled user, the tag verifies,
    and the ticket ID is not in the used-ticket register; then the ID is added to the register.
@@ -256,7 +258,8 @@ types it does not know and MUST close the session on a malformed known capsule.
 
 **`ROME_CC`.** From the client: the requested mode (0 default, 1 turbo) and, for turbo, the downlink target rate;
 `reason` is 0. From the server: the mode in force, the granted rate (0 in default mode) and a reason: 0 granted,
-1 turbo not offered, 2 above the user's cap (rate lowered), 3 circuit breaker (turbo ended, §9.2), 4 policy.
+1 turbo not offered, 2 above the user's cap (rate lowered), 3 circuit breaker (§9.2: with mode 1 the rate was
+halved; with mode 0 turbo ended), 4 policy.
 
 **`ROME_GOAWAY` reasons:** 0 shutdown, 1 user disabled, 2 quota exhausted, 3 session replaced by a resumed one,
 4 maintenance (retry after `retry_after_ms`).
@@ -533,7 +536,7 @@ Labels are in `core/REGISTRY.md`; the other values are entered there with the fi
 | Extended CONNECT protocol (carrier Q session) | `rome` |
 | Exporter labels | `EXPORTER-Cuven-Rome-Authorization`, `EXPORTER-Cuven-Rome-Ticket` |
 | Labels | `cuven/rome/1`, `cuven/rome/authorization/v1`, `cuven/rome/ticket-auth/v1`, `cuven/rome/ticket/v1` |
-| Header fields | `rome-flow`, `rome-pad`, `rome-resumed`, `rome-resume` |
+| Header fields | `rome-flow`, `rome-pad`, `rome-resumed`, `rome-resume`, `rome-session` |
 | Capsule types | 0x3a00–0x3aff (§5.5); DATAGRAM 0x00 is RFC 9297's |
 | Settings IDs | 0x01–0x07 (§5.5) |
 | Flow IDs | 1 to 2^32−1; above that reserved for repair datagrams (§7.2, §9.3) |

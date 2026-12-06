@@ -1,0 +1,69 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"net/netip"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
+
+// romeFlags are the relay flags of Cuven Rome (docs/protocol/ROME-v1.md, DESIGN20): Rome is served on the relay's
+// HTTPS ports, next to Cuven Solomon, when -rome-users names a users file.
+type romeFlags struct {
+	users       string
+	exit4       string
+	exit6       string
+	turboMbps   int
+	earlyData   bool
+	allowSMTP   bool
+	maxSessions int
+}
+
+func (o *romeFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&o.users, "rome-users", "", "with -https3: serve Cuven Rome for the users in this file (one \"<key id> <public key> [options]\" per line); SIGHUP reloads it")
+	fs.StringVar(&o.exit4, "rome-exit4", "", "IPv4 source address of Rome flows (entrance and exit separation); empty: the system's choice")
+	fs.StringVar(&o.exit6, "rome-exit6", "", "IPv6 source address of Rome flows; empty: the system's choice")
+	fs.IntVar(&o.turboMbps, "rome-turbo-max-mbps", 0, "highest Rome turbo (fixed-rate) downlink a user may be granted, Mbit/s; 0 offers no turbo. Turbo is detectable and unfair to other traffic")
+	fs.BoolVar(&o.earlyData, "rome-0rtt", false, "accept Rome ticket logins in QUIC 0-RTT data (single-use tickets; the TLS ticket key stays in memory)")
+	fs.BoolVar(&o.allowSMTP, "rome-allow-smtp", false, "let Rome flows reach TCP port 25")
+	fs.IntVar(&o.maxSessions, "rome-max-sessions", 4096, "Rome sessions of all users together")
+}
+
+// server returns the Rome server the flags describe, or nil without -rome-users.
+func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
+	if o.users == "" {
+		if o.exit4 != "" || o.exit6 != "" || o.turboMbps != 0 || o.earlyData || o.allowSMTP {
+			return nil, errors.New("the -rome-* flags require -rome-users")
+		}
+		return nil, nil
+	}
+	if !https {
+		return nil, errors.New("-rome-users requires -https3")
+	}
+	if o.turboMbps < 0 || o.turboMbps > 100_000 {
+		return nil, errors.New("-rome-turbo-max-mbps must be between 0 and 100000")
+	}
+	if o.maxSessions < 1 || o.maxSessions > 1_000_000 {
+		return nil, errors.New("-rome-max-sessions must be between 1 and 1000000")
+	}
+	opts := cuventransport.RomeOptions{
+		UsersFile: o.users, AllowSMTP: o.allowSMTP, EarlyData: o.earlyData, MaxSessions: o.maxSessions,
+		TurboMaxRate: uint64(o.turboMbps) * 1_000_000 / 8,
+	}
+	if o.exit4 != "" {
+		addr, err := netip.ParseAddr(o.exit4)
+		if err != nil || !addr.Is4() {
+			return nil, errors.New("-rome-exit4 must be an IPv4 address")
+		}
+		opts.Exit4 = addr
+	}
+	if o.exit6 != "" {
+		addr, err := netip.ParseAddr(o.exit6)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+			return nil, errors.New("-rome-exit6 must be an IPv6 address")
+		}
+		opts.Exit6 = addr
+	}
+	return cuventransport.NewRomeServer(opts)
+}

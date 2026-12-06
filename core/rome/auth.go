@@ -98,9 +98,10 @@ func ParseAuthorization(value string) (Authorization, error) {
 	return a, nil
 }
 
-// keyMessage returns M1 of spec §5.2 for a key ID, the connection's exporter and the request's authority.
-func keyMessage(export Exporter, id KeyID, authority string) ([]byte, error) {
-	if len(authority) > 0xffff {
+// keyMessage returns M1 of spec §5.2 for a key ID, the connection's exporter and the TLS server name the client
+// sent (lowercase; empty without SNI).
+func keyMessage(export Exporter, id KeyID, serverName string) ([]byte, error) {
+	if len(serverName) > 0xffff {
 		return nil, errAuthorization
 	}
 	context := append([]byte(labelContext), id[:]...)
@@ -111,15 +112,15 @@ func keyMessage(export Exporter, id KeyID, authority string) ([]byte, error) {
 	if len(e1) != exporterSize {
 		return nil, errors.New("rome: the TLS exporter returned the wrong length")
 	}
-	m := make([]byte, 0, len(labelAuthorization)+1+exporterSize+2+len(authority))
+	m := make([]byte, 0, len(labelAuthorization)+1+exporterSize+2+len(serverName))
 	m = append(append(append(m, labelAuthorization...), 0), e1...)
-	m = binary.BigEndian.AppendUint16(m, uint16(len(authority)))
-	return append(m, authority...), nil
+	m = binary.BigEndian.AppendUint16(m, uint16(len(serverName)))
+	return append(m, serverName...), nil
 }
 
-// KeyAuthorization returns the type 1 authorization of a user's key for a connection and authority.
-func KeyAuthorization(key ed25519.PrivateKey, id KeyID, export Exporter, authority string) (Authorization, error) {
-	m, err := keyMessage(export, id, authority)
+// KeyAuthorization returns the type 1 authorization of a user's key for a connection and its TLS server name.
+func KeyAuthorization(key ed25519.PrivateKey, id KeyID, export Exporter, serverName string) (Authorization, error) {
+	m, err := keyMessage(export, id, serverName)
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -129,11 +130,11 @@ func KeyAuthorization(key ed25519.PrivateKey, id KeyID, export Exporter, authori
 }
 
 // VerifyKey checks a type 1 authorization against a user's public key.
-func VerifyKey(a *Authorization, public ed25519.PublicKey, export Exporter, authority string) bool {
+func VerifyKey(a *Authorization, public ed25519.PublicKey, export Exporter, serverName string) bool {
 	if a.Type != AuthKey || len(public) != PublicKeySize {
 		return false
 	}
-	m, err := keyMessage(export, a.KeyID, authority)
+	m, err := keyMessage(export, a.KeyID, serverName)
 	if err != nil {
 		return false
 	}
@@ -141,17 +142,17 @@ func VerifyKey(a *Authorization, public ed25519.PublicKey, export Exporter, auth
 }
 
 // ticketTag returns the tag of spec §5.2 type 2; export is used only when the authorization is not early.
-func ticketTag(secret []byte, flags byte, export Exporter, authority string) ([]byte, error) {
-	if len(secret) != TicketSecretSize || len(authority) > 0xffff {
+func ticketTag(secret []byte, flags byte, export Exporter, serverName string) ([]byte, error) {
+	if len(secret) != TicketSecretSize || len(serverName) > 0xffff {
 		return nil, errAuthorization
 	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(labelTicketAuth))
 	mac.Write([]byte{0, flags})
 	var length [2]byte
-	binary.BigEndian.PutUint16(length[:], uint16(len(authority)))
+	binary.BigEndian.PutUint16(length[:], uint16(len(serverName)))
 	mac.Write(length[:])
-	mac.Write([]byte(authority))
+	mac.Write([]byte(serverName))
 	if flags&FlagEarly == 0 {
 		e2, err := export(ExporterTicket, []byte(labelContext), exporterSize)
 		if err != nil {
@@ -167,7 +168,7 @@ func ticketTag(secret []byte, flags byte, export Exporter, authority string) ([]
 
 // TicketAuthorization returns the type 2 authorization of a ticket. With early set it is for 0-RTT data and export
 // may be nil.
-func TicketAuthorization(ticket, secret []byte, early bool, export Exporter, authority string) (Authorization, error) {
+func TicketAuthorization(ticket, secret []byte, early bool, export Exporter, serverName string) (Authorization, error) {
 	if len(ticket) == 0 || len(ticket) > MaxTicketSize {
 		return Authorization{}, errAuthorization
 	}
@@ -175,7 +176,7 @@ func TicketAuthorization(ticket, secret []byte, early bool, export Exporter, aut
 	if early {
 		a.Flags = FlagEarly
 	}
-	tag, err := ticketTag(secret, a.Flags, export, authority)
+	tag, err := ticketTag(secret, a.Flags, export, serverName)
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -185,10 +186,10 @@ func TicketAuthorization(ticket, secret []byte, early bool, export Exporter, aut
 
 // VerifyTicketTag checks a type 2 authorization's tag with the ticket's secret. The caller has opened the ticket
 // (TicketSealer.Open) and checks single use (UsedTickets).
-func VerifyTicketTag(a *Authorization, secret []byte, export Exporter, authority string) bool {
+func VerifyTicketTag(a *Authorization, secret []byte, export Exporter, serverName string) bool {
 	if a.Type != AuthTicket {
 		return false
 	}
-	tag, err := ticketTag(secret, a.Flags, export, authority)
+	tag, err := ticketTag(secret, a.Flags, export, serverName)
 	return err == nil && hmac.Equal(tag, a.Tag[:])
 }

@@ -75,8 +75,11 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	if _, err := applyRelayDefaults(&cfg); err != nil {
 		return nil, err
 	}
-	if cfg.KeyRing.Len() == 0 && opts.Routes == nil {
+	if cfg.KeyRing.Len() == 0 && opts.Routes == nil && opts.Rome == nil {
 		return nil, errors.New("an HTTPS relay needs a relay key or an enrollment route")
+	}
+	if opts.Rome != nil {
+		opts.Rome.bbr = opts.BBRCongestionControl
 	}
 	if err := applyHTTPSDefaults(&opts, cfg); err != nil {
 		return nil, err
@@ -159,7 +162,7 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, nil)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, nil, r.opts.Rome)
 		}()
 	}
 	if r.opts.Twin != nil {

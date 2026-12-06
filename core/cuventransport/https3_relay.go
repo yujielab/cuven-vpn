@@ -139,6 +139,10 @@ type HTTPS3Options struct {
 	FirstFlightPadding bool
 	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
 	MirageReport func(MirageCoverage)
+	// Rome serves Cuven Rome (ROME-v1) on both ports, between the Solomon carrier and the website; nil: none. With
+	// it the relay allows the persona reference's stream limits (QUIC 100/100, HTTP/2 250), and a Rome-authorized
+	// QUIC connection may grow its receive windows to romeStreamWindow and romeConnectionWindow.
+	Rome *RomeServer
 }
 
 // applyHTTPSDefaults fills in and checks opts.
@@ -192,7 +196,7 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
-	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy}
+	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -249,7 +253,12 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
 	}
-	if opts.SpeedTest {
+	if opts.Rome != nil {
+		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
+		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
+		config.Allow0RTT = opts.Rome.opts.EarlyData
+	}
+	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a
 		// connection that carries an authorized speed test upload: every
 		// other connection, the decoy's visitors and probers included, keeps
@@ -258,6 +267,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// option adds nothing an unauthenticated peer can measure.
 		config.MaxStreamReceiveWindow = speedReceiveWindow
 		config.MaxConnectionReceiveWindow = speedReceiveWindow
+		if opts.Rome != nil {
+			config.MaxStreamReceiveWindow = max(speedReceiveWindow, romeStreamWindow)
+			config.MaxConnectionReceiveWindow = max(speedReceiveWindow, romeConnectionWindow)
+		}
 		config.AllowConnectionWindowIncrease = allowWindowIncrease
 		config.AllowStreamWindowIncrease = allowStreamWindowIncrease
 	}
@@ -328,6 +341,10 @@ type https3Slot struct {
 	// speedUpload is set once the connection carries an authorized speed
 	// test upload; its receive window may then grow to speedReceiveWindow.
 	speedUpload atomic.Bool
+	// rome is the connection's Rome state (rome_server.go), created on its first Rome-shaped request.
+	rome atomic.Pointer[romeConn]
+	// romeWindows is set once the connection carries a Rome session: its windows may grow to the Rome limits.
+	romeWindows atomic.Bool
 }
 
 // allowWindowIncrease is quic-go's AllowConnectionWindowIncrease for the
@@ -351,7 +368,10 @@ func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
 		return true
 	}
 	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
-	return slot != nil && slot.speedUpload.Load()
+	if slot == nil {
+		return false
+	}
+	return slot.speedUpload.Load() && size <= speedReceiveWindow || slot.romeWindows.Load() && size <= romeStreamWindow
 }
 
 // growWindow records that the connection's receive window grows by delta,
@@ -360,6 +380,9 @@ func (s *https3Slot) growWindow(delta uint64) bool {
 	limit := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
 	if s.speedUpload.Load() {
 		limit = speedReceiveWindow - https3InitialConnectionWindow
+	}
+	if s.romeWindows.Load() {
+		limit = max(limit, romeConnectionWindow-https3InitialConnectionWindow)
 	}
 	for {
 		grown := s.window.Load()
@@ -651,17 +674,19 @@ type https3Relay struct {
 	hub    *relayHub
 	routes RouteHandler // May be nil.
 	decoy  http.Handler
+	rome   *RomeServer // May be nil.
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
 // then an authorized speed test request, then the relay's routes, then the
 // decoy.
 func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot); slot != nil {
+	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+	if slot != nil {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) || h.hub.speed.serve(w, r) {
+	if h.serveConnectUDP(w, r) || h.hub.speed.serve(w, r) || h.rome.serveH3(w, r, slot) {
 		return
 	}
 	// The TCP decoy's read and write timeouts, so a slow request cannot

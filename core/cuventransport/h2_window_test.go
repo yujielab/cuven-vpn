@@ -95,7 +95,7 @@ func TestTCPCarrierWindowHoldsUpload(t *testing.T) {
 			received <- n
 		}))
 		server.EnableHTTP2 = true
-		server.Config.HTTP2 = tcpHTTP2Config(tc.carrier)
+		server.Config.HTTP2 = tcpHTTP2Config(tc.carrier, false)
 		server.Config.ErrorLog = log.New(io.Discard, "", 0)
 		server.StartTLS()
 		conn, err := tls.Dial("tcp4", server.Listener.Addr().String(), &tls.Config{

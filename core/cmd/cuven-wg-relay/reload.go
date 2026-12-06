@@ -27,7 +27,8 @@ type keyReloader struct {
 
 	sources keySources
 	ring    *cuventransport.KeyRing
-	router  *cuvenenroll.Router // nil without -enroll-key-file.
+	router  *cuvenenroll.Router        // nil without -enroll-key-file.
+	rome    *cuventransport.RomeServer // nil without -rome-users.
 	// statusPath is the reload status file, or "" to write none.
 	statusPath string
 	logf       func(format string, args ...any)
@@ -87,6 +88,14 @@ func (r *keyReloader) reload() error {
 	r.generation++
 	r.writeStatus(set, "")
 	r.logf("reloaded %d relay key(s) and %d enrollment code(s)", len(set.relay), len(set.enroll))
+	if r.rome != nil {
+		users, err := r.rome.ReloadUsers()
+		if err != nil {
+			r.logf("Rome users reload failed; keeping the previous users")
+			return err
+		}
+		r.logf("reloaded %d Rome user(s)", users)
+	}
 	return nil
 }
 

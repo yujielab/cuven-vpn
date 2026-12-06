@@ -150,6 +150,7 @@ type relayOptions struct {
 	adminArgs []string
 	// extensions are the flags of the WP-NEG registry (flags.go).
 	extensions relayExtensionSet
+	rome       romeFlags
 }
 
 // stringList collects the values of a repeatable flag.
@@ -246,6 +247,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
 	opts.persona.register(flags)
+	opts.rome.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
 
@@ -473,6 +475,10 @@ func run(ctx context.Context, opts relayOptions) error {
 		conn.Close()
 		return err
 	}
+	if !opts.https3 && opts.rome.users != "" {
+		conn.Close()
+		return errors.New("-rome-users requires -https3")
+	}
 	if !opts.https3 {
 		if version != int(cuventransport.Version3) {
 			log.Printf("warning: envelope version %d has no timestamp, a weaker replay defence and, for version 1, "+
@@ -506,6 +512,14 @@ func run(ctx context.Context, opts relayOptions) error {
 		MirageReport:       opts.mirage.report,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
+	if https3.Rome, err = opts.rome.server(opts.https3); err != nil {
+		conn.Close()
+		return err
+	}
+	reloader.rome = https3.Rome
+	if https3.Rome != nil {
+		log.Printf("Cuven Rome served on the same ports for %d user(s)", https3.Rome.Users())
+	}
 	if opts.enrollKeyFile != "" {
 		router, err := cuvenenroll.NewRouter(set.enroll, cuvenenroll.RouterOptions{
 			Helper: cuvenenroll.UnixHelper{Path: opts.enrollSocket, Timeout: helperTimeout},

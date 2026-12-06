@@ -289,7 +289,7 @@ func (r *httpsRelay) serveTwin(ctx context.Context) error {
 	}}
 	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
 	return serveTCP(ctx, twin.Listener, twin.TLS, carrier, r.opts.Routes, r.decoy, h3Port, admission,
-		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route)
+		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route, nil)
 }
 
 // twinSplices bounds the spliced connections (in all, per IP bucket and per wide prefix, never evicting) and starts

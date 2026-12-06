@@ -46,6 +46,7 @@ const (
 	HeaderPad     = "rome-pad"
 	HeaderResumed = "rome-resumed"
 	HeaderResume  = "rome-resume"
+	HeaderSession = "rome-session"
 )
 
 // ProxyName is the proxy name in Proxy-Status fields (RFC 9209).
