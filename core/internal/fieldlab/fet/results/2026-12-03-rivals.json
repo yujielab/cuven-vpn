@@ -2,7 +2,7 @@
   "label": "依据公开论文实现的规则，不代表实际审查系统",
   "source": "Wu et al., How the Great Firewall of China Detects and Blocks Fully Encrypted Traffic, USENIX Security 2023, Algorithm 1 (§4), p (§6.3)",
   "blockProbability": 0.263,
-  "caveat": "flagged × p takes p as the paper's point estimate (its uncertainty is not in the interval); the paper saw blocking only for servers in specific data-center ranges (§6: 98 % of scanned addresses unaffected); it ignores the 120–180 s blocking of the same client, server and port that follows a block (§4.4); UDP rows are not flagged because the paper found the system TCP only (§4.4); Ex1's bounds are inclusive as in Algorithm 1 (Figure 1(d) says strict; only ratios of exactly 3.4 or 4.6 differ).",
+  "caveat": "The block chance assumes the server is in an affected range: the paper saw blocking only for servers in specific data-center ranges (§6: 98 % of scanned addresses unaffected); each connection there is blocked independently with p (§6.3), taken as the paper's point estimate; the 120–180 s blocking of the same client, server and port that follows a block (§4.4) is not modelled. UDP rows are not flagged because the paper found the system TCP only (§4.4). Ex1's bounds are inclusive as in Algorithm 1 (Figure 1(d) says strict; only ratios of exactly 3.4 or 4.6 differ).",
   "rows": [
     {
       "protocol": "amneziawg",
@@ -10,8 +10,8 @@
       "transport": "udp",
       "n": 12,
       "applicable": false,
-      "hypothetical": 1,
-      "hypotheticalInterval": [
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.7575059933447592,
         1
       ],
@@ -25,8 +25,8 @@
       "transport": "udp",
       "n": 12,
       "applicable": false,
-      "hypothetical": 1,
-      "hypotheticalInterval": [
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.7575059933447592,
         1
       ],
@@ -40,8 +40,8 @@
       "transport": "udp",
       "n": 12,
       "applicable": false,
-      "hypothetical": 1,
-      "hypotheticalInterval": [
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.7575059933447592,
         1
       ],
@@ -55,8 +55,8 @@
       "transport": "udp",
       "n": 12,
       "applicable": false,
-      "hypothetical": 1,
-      "hypotheticalInterval": [
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.7575059933447592,
         1
       ],
@@ -76,13 +76,9 @@
         0.7575059933447592,
         1
       ],
-      "flaggedTimesP": 0.263,
-      "flaggedTimesPInterval": [
-        0.19922407624967167,
-        0.263
-      ],
-      "hypothetical": 1,
-      "hypotheticalInterval": [
+      "blockWithin10IfAffected": 0.9527202818845864,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.7575059933447592,
         1
       ],
@@ -100,13 +96,9 @@
         0,
         0.24249400665524082
       ],
-      "flaggedTimesP": 0,
-      "flaggedTimesPInterval": [
-        0,
-        0.06377592375032834
-      ],
-      "hypothetical": 0,
-      "hypotheticalInterval": [
+      "blockWithin10IfAffected": 0,
+      "tcpRuleOnUDPUnchanged": 0,
+      "tcpRuleOnUDPUnchangedInterval": [
         0,
         0.24249400665524082
       ],
@@ -120,8 +112,8 @@
       "transport": "udp",
       "n": 12,
       "applicable": false,
-      "hypothetical": 1,
-      "hypotheticalInterval": [
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.7575059933447592,
         1
       ],
@@ -141,13 +133,9 @@
         0,
         0.24249400665524082
       ],
-      "flaggedTimesP": 0,
-      "flaggedTimesPInterval": [
-        0,
-        0.06377592375032834
-      ],
-      "hypothetical": 0,
-      "hypotheticalInterval": [
+      "blockWithin10IfAffected": 0,
+      "tcpRuleOnUDPUnchanged": 0,
+      "tcpRuleOnUDPUnchangedInterval": [
         0,
         0.24249400665524082
       ],
@@ -161,8 +149,8 @@
       "transport": "udp",
       "n": 12,
       "applicable": false,
-      "hypothetical": 0.75,
-      "hypotheticalInterval": [
+      "tcpRuleOnUDPUnchanged": 0.75,
+      "tcpRuleOnUDPUnchangedInterval": [
         0.46769466506643426,
         0.9110583316059453
       ],

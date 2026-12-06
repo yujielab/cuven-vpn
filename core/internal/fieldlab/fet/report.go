@@ -102,14 +102,16 @@ type Row struct {
 	Flagged         *int        `json:"flagged,omitempty"`
 	FlaggedShare    *float64    `json:"flaggedShare,omitempty"`
 	FlaggedInterval *[2]float64 `json:"flaggedInterval,omitempty"` // Wilson 95 %
-	// FlaggedTimesP is FlaggedShare × p, its interval the flagged interval scaled by p. It is not a predicted
-	// blocking rate: see Table.Caveat.
-	FlaggedTimesP         *float64    `json:"flaggedTimesP,omitempty"`
-	FlaggedTimesPInterval *[2]float64 `json:"flaggedTimesPInterval,omitempty"`
-	// Hypothetical is the flagged share if the rule applied to the first datagram of a UDP protocol too (Appendix
-	// A: "the censor can enable their censorship for UDP"); equal to FlaggedShare on TCP rows.
-	Hypothetical         float64    `json:"hypothetical"`
-	HypotheticalInterval [2]float64 `json:"hypotheticalInterval"`
+	// BlockWithin10 is the chance of at least one block within 10 connections, if the server is in an affected
+	// range (§6): each connection to such a server is flagged with FlaggedShare and a flagged one blocked with p,
+	// independently (§6.3), so 1 − (1 − FlaggedShare·p)^10. A point figure (no interval): p is the paper's point
+	// estimate.
+	BlockWithin10 *float64 `json:"blockWithin10IfAffected,omitempty"`
+	// TCPRuleOnUDP is the share the TCP rule would flag if applied unchanged to the first UDP payload: not in the
+	// paper (Appendix A only says the censor could extend to UDP); it flags every QUIC Initial, browsers' too. A
+	// sensitivity note, not a verdict; equal to FlaggedShare on TCP rows.
+	TCPRuleOnUDP         float64    `json:"tcpRuleOnUDPUnchanged"`
+	TCPRuleOnUDPInterval [2]float64 `json:"tcpRuleOnUDPUnchangedInterval"`
 	// Saved counts the connections each exemption let through, by the first that holds in the paper's order.
 	Saved map[string]int `json:"saved"`
 }
@@ -123,12 +125,13 @@ type Table struct {
 	Rows             []Row   `json:"rows"`
 }
 
-// Caveat qualifies flagged × p in every output.
-const Caveat = "flagged × p takes p as the paper's point estimate (its uncertainty is not in the interval); the paper " +
-	"saw blocking only for servers in specific data-center ranges (§6: 98 % of scanned addresses unaffected); it ignores " +
-	"the 120–180 s blocking of the same client, server and port that follows a block (§4.4); UDP rows are not flagged " +
-	"because the paper found the system TCP only (§4.4); Ex1's bounds are inclusive as in Algorithm 1 (Figure 1(d) says " +
-	"strict; only ratios of exactly 3.4 or 4.6 differ)."
+// Caveat qualifies the table in every output.
+const Caveat = "The block chance assumes the server is in an affected range: the paper saw blocking only for servers " +
+	"in specific data-center ranges (§6: 98 % of scanned addresses unaffected); each connection there is blocked " +
+	"independently with p (§6.3), taken as the paper's point estimate; the 120–180 s blocking of the same client, " +
+	"server and port that follows a block (§4.4) is not modelled. UDP rows are not flagged because the paper found the " +
+	"system TCP only (§4.4). Ex1's bounds are inclusive as in Algorithm 1 (Figure 1(d) says strict; only ratios of " +
+	"exactly 3.4 or 4.6 differ)."
 
 // Report judges every sample and groups them by protocol, mode and transport. p is the block probability (use
 // BlockProbability for the paper's figure).
@@ -175,14 +178,14 @@ func Report(samples []Sample, p float64) (*Table, error) {
 		hshare, hlo, hhi := wilson(a.hyp, a.n)
 		row := Row{
 			Protocol: k.protocol, Mode: k.mode, Transport: k.transport, N: a.n,
-			Hypothetical: hshare, HypotheticalInterval: [2]float64{hlo, hhi},
+			TCPRuleOnUDP: hshare, TCPRuleOnUDPInterval: [2]float64{hlo, hhi},
 			Saved: a.saved,
 		}
 		if k.transport == "tcp" {
-			flagged, timesP := a.flagged, share*p
+			flagged, within := a.flagged, 1-math.Pow(1-share*p, 10)
 			row.Applicable = true
 			row.Flagged, row.FlaggedShare, row.FlaggedInterval = &flagged, &share, &[2]float64{lo, hi}
-			row.FlaggedTimesP, row.FlaggedTimesPInterval = &timesP, &[2]float64{lo * p, hi * p}
+			row.BlockWithin10 = &within
 		}
 		table.Rows = append(table.Rows, row)
 	}
@@ -209,25 +212,34 @@ func wilson(k, n int) (share, lo, hi float64) {
 func (t *Table) Markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s**\n\n%s; p = %.3f.\n\n%s\n\n", t.Label, t.Source, t.BlockProbability, t.Caveat)
-	b.WriteString("| protocol | mode | transport | n | flagged (95 % CI) | flagged × p (95 % CI) | if applied to UDP | saved by |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| protocol | mode | transport | n | flagged (Wilson 95 %) | chance of a block within 10 connections, if the server is in an affected range (§6) | saved by |\n")
+	b.WriteString("|---|---|---|---|---|---|---|\n")
 	pct := func(x float64) string { return fmt.Sprintf("%.1f %%", 100*x) }
+	var udp []Row
 	for _, r := range t.Rows {
 		var saved []string
 		for name, n := range r.Saved {
 			saved = append(saved, fmt.Sprintf("%s: %d", name, n))
 		}
 		slices.Sort(saved)
-		hyp := "—"
-		flagged, timesP := "— (TCP only)", "— (TCP only)"
+		flagged, within := "— (TCP only)", "— (TCP only)"
 		if r.Applicable {
 			flagged = fmt.Sprintf("%s (%s–%s)", pct(*r.FlaggedShare), pct(r.FlaggedInterval[0]), pct(r.FlaggedInterval[1]))
-			timesP = fmt.Sprintf("%s (%s–%s)", pct(*r.FlaggedTimesP), pct(r.FlaggedTimesPInterval[0]), pct(r.FlaggedTimesPInterval[1]))
+			within = pct(*r.BlockWithin10)
 		} else {
-			hyp = fmt.Sprintf("%s (%s–%s)", pct(r.Hypothetical), pct(r.HypotheticalInterval[0]), pct(r.HypotheticalInterval[1]))
+			udp = append(udp, r)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %d | %s | %s | %s | %s |\n", cell(r.Protocol), cell(r.Mode), r.Transport, r.N,
-			flagged, timesP, hyp, strings.Join(saved, ", "))
+		fmt.Fprintf(&b, "| %s | %s | %s | %d | %s | %s | %s |\n", cell(r.Protocol), cell(r.Mode), r.Transport, r.N,
+			flagged, within, strings.Join(saved, ", "))
+	}
+	if len(udp) > 0 {
+		b.WriteString("\nSensitivity note, not a verdict: the TCP rule applied unchanged to UDP payloads (not in the paper: " +
+			"Appendix A only says the censor could extend to UDP; applied unchanged it would also flag browsers' QUIC Initials).\n\n")
+		b.WriteString("| protocol | mode | n | flagged (Wilson 95 %) |\n|---|---|---|---|\n")
+		for _, r := range udp {
+			fmt.Fprintf(&b, "| %s | %s | %d | %s (%s–%s) |\n", cell(r.Protocol), cell(r.Mode), r.N,
+				pct(r.TCPRuleOnUDP), pct(r.TCPRuleOnUDPInterval[0]), pct(r.TCPRuleOnUDPInterval[1]))
+		}
 	}
 	return b.String()
 }

@@ -93,9 +93,10 @@ type Verdict struct {
 	// Holds is every exemption that holds; First is the first of them in the paper's order (0 when Flagged).
 	Holds Exemption
 	First Exemption
-	// Hypothetical is the verdict on the payload alone, ignoring NotTCP: what the rule would say if the censor
-	// enabled it for UDP ("This is merely a stopgap measure, as the censor can enable their censorship for UDP",
-	// Appendix A).
+	// Hypothetical is the verdict on the payload alone, ignoring NotTCP: the TCP rule applied unchanged to a UDP
+	// payload. Not in the paper: Appendix A only calls UDP a stopgap the censor could extend ("the censor can enable
+	// their censorship for UDP"), which motivates the question, not these rules on UDP. Applied unchanged they flag
+	// every QUIC Initial, browsers' included.
 	Hypothetical bool
 }
 
