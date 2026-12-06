@@ -1,0 +1,444 @@
+{
+  "first flights": {
+    "hysteria2 (official client and server, tlab's configuration)": [
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1250,
+        "first_byte": "0xcb",
+        "bits_set_per_byte": 3.9168,
+        "quic_initial_readable": true,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768",
+          "X25519",
+          "P-256",
+          "P-384"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)",
+          "X25519 (32 bytes)"
+        ],
+        "ech_extension": true,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ]
+      },
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1250,
+        "first_byte": "0xc1",
+        "bits_set_per_byte": 4.0288,
+        "quic_initial_readable": true,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768",
+          "X25519",
+          "P-256",
+          "P-384"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)",
+          "X25519 (32 bytes)"
+        ],
+        "ech_extension": true,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ]
+      },
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1250,
+        "first_byte": "0xc7",
+        "bits_set_per_byte": 3.9992,
+        "quic_initial_readable": true,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768",
+          "X25519",
+          "P-256",
+          "P-384"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)",
+          "X25519 (32 bytes)"
+        ],
+        "ech_extension": true,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ]
+      }
+    ],
+    "hysteria2 with Salamander obfs (official client and server)": [
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1258,
+        "first_byte": "0xe2",
+        "bits_set_per_byte": 3.9841017488076313,
+        "quic_initial_readable": false,
+        "client_hello_readable": false,
+        "client_hello_packets": 0,
+        "server_name": "",
+        "alpn": null,
+        "supported_groups": null,
+        "key_shares": null,
+        "ech_extension": false,
+        "server_selected_group": "",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ],
+        "note": "the first datagram does not open as a QUIC version 1 or 2 Initial"
+      },
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1258,
+        "first_byte": "0x2e",
+        "bits_set_per_byte": 4.058028616852146,
+        "quic_initial_readable": false,
+        "client_hello_readable": false,
+        "client_hello_packets": 0,
+        "server_name": "",
+        "alpn": null,
+        "supported_groups": null,
+        "key_shares": null,
+        "ech_extension": false,
+        "server_selected_group": "",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ],
+        "note": "the first datagram does not open as a QUIC version 1 or 2 Initial"
+      },
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1258,
+        "first_byte": "0x05",
+        "bits_set_per_byte": 3.961049284578696,
+        "quic_initial_readable": false,
+        "client_hello_readable": false,
+        "client_hello_packets": 0,
+        "server_name": "",
+        "alpn": null,
+        "supported_groups": null,
+        "key_shares": null,
+        "ech_extension": false,
+        "server_selected_group": "",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ],
+        "note": "the first datagram does not open as a QUIC version 1 or 2 Initial"
+      }
+    ],
+    "rome, carrier Q (lab client)": [
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1280,
+        "first_byte": "0xc5",
+        "bits_set_per_byte": 3.9875,
+        "quic_initial_readable": true,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)"
+        ],
+        "ech_extension": false,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ]
+      },
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1280,
+        "first_byte": "0xc5",
+        "bits_set_per_byte": 3.9484375,
+        "quic_initial_readable": true,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)"
+        ],
+        "ech_extension": false,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ]
+      },
+      {
+        "transport": "UDP",
+        "first_payload_bytes": 1280,
+        "first_byte": "0xcf",
+        "bits_set_per_byte": 3.87421875,
+        "quic_initial_readable": true,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h3"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)"
+        ],
+        "ech_extension": false,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": true,
+        "fet_exemptions": [
+          "UDP (TCP only)"
+        ]
+      }
+    ],
+    "rome, carrier T (lab client)": [
+      {
+        "transport": "TCP",
+        "first_payload_bytes": 1448,
+        "first_byte": "0x16",
+        "bits_set_per_byte": 3.5904696132596685,
+        "quic_initial_readable": false,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h2"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)"
+        ],
+        "ech_extension": false,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": false,
+        "fet_exemptions": [
+          "Ex5 TLS"
+        ]
+      },
+      {
+        "transport": "TCP",
+        "first_payload_bytes": 1448,
+        "first_byte": "0x16",
+        "bits_set_per_byte": 3.6035911602209945,
+        "quic_initial_readable": false,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h2"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)"
+        ],
+        "ech_extension": false,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": false,
+        "fet_exemptions": [
+          "Ex5 TLS"
+        ]
+      },
+      {
+        "transport": "TCP",
+        "first_payload_bytes": 1448,
+        "first_byte": "0x16",
+        "bits_set_per_byte": 3.540745856353591,
+        "quic_initial_readable": false,
+        "client_hello_readable": true,
+        "client_hello_packets": 2,
+        "server_name": "www.fieldlab.test",
+        "alpn": [
+          "h2"
+        ],
+        "supported_groups": [
+          "X25519MLKEM768"
+        ],
+        "key_shares": [
+          "X25519MLKEM768 (1216 bytes)"
+        ],
+        "ech_extension": false,
+        "server_selected_group": "X25519MLKEM768",
+        "fet_flagged": false,
+        "fet_flagged_if_rule_covered_udp": false,
+        "fet_exemptions": [
+          "Ex5 TLS"
+        ]
+      }
+    ]
+  },
+  "header": {
+    "binaries_sha256": {
+      "cuven-rome-labclient": "95a8893c9d4e085e833ab23b82eeb4048ba86aef26eeef9980a35a5e69f4f122",
+      "cuven-rome-relay": "b0e70bea3cdd62c4f86487b30f6597ca6c9ff22e94739a4c5d246d3cea3efdf2",
+      "fieldlab-site": "f4d1a2b669036d2a5be3d944a3eb2ed052ef09aa58314aeb761e68284dc8a73b",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "probes.test": "457a7d96a66fab791a1cbd4569826ae00bb200721aa760230fdf7f09b08272b1",
+      "romelab.test (origin and driver roles)": "457a7d96a66fab791a1cbd4569826ae00bb200721aa760230fdf7f09b08272b1"
+    },
+    "commit": "75fc329cf161f6f85f11d2fed17277c16df11090",
+    "machine": "vm",
+    "time": "2026-12-06T08:57:16Z"
+  },
+  "path": "20 ms",
+  "rome lab client 0-RTT flight replay": [
+    {
+      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":26,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796547460404,\"used_0rtt\":true}",
+      "flight datagrams (kind of first packet/bytes)": [
+        "initial/1280",
+        "initial/1280",
+        "0rtt/308"
+      ],
+      "replays": {
+        "another address (10.201.0.3)": {
+          "answer bytes": 0,
+          "answers": 0,
+          "from": "10.201.0.3:42714",
+          "kinds": "",
+          "new connections at the sink": 0,
+          "sent": 3
+        },
+        "another port of the same address": {
+          "answer bytes": 7237,
+          "answers": 11,
+          "from": "10.201.0.1:34745",
+          "kinds": "initial/37 initial/1280 handshake/291 short/31 short/88 initial/1280 initial/1280 handshake/195 handshake/195 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        },
+        "the same address and port": {
+          "answer bytes": 7240,
+          "answers": 11,
+          "from": "10.201.0.1:44467",
+          "kinds": "initial/37 initial/1280 handshake/287 short/31 short/93 initial/1280 initial/1280 handshake/196 handshake/196 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        }
+      },
+      "run": 0
+    },
+    {
+      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":25,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796547474616,\"used_0rtt\":true}",
+      "flight datagrams (kind of first packet/bytes)": [
+        "initial/1280",
+        "initial/1280",
+        "0rtt/51",
+        "0rtt/294"
+      ],
+      "replays": {
+        "another address (10.201.0.3)": {
+          "answer bytes": 0,
+          "answers": 0,
+          "from": "10.201.0.3:45599",
+          "kinds": "",
+          "new connections at the sink": 0,
+          "sent": 4
+        },
+        "another port of the same address": {
+          "answer bytes": 7237,
+          "answers": 11,
+          "from": "10.201.0.1:55164",
+          "kinds": "initial/37 initial/1280 handshake/290 short/31 short/93 initial/1280 initial/1280 handshake/193 handshake/193 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 4
+        },
+        "the same address and port": {
+          "answer bytes": 7240,
+          "answers": 11,
+          "from": "10.201.0.1:40745",
+          "kinds": "initial/37 initial/1280 handshake/291 short/36 short/88 initial/1280 initial/1280 handshake/194 handshake/194 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 4
+        }
+      },
+      "run": 1
+    },
+    {
+      "client event log, last session line": "{\"carrier\":\"q\",\"early\":true,\"event\":\"attach\",\"ms\":26,\"resumed\":false,\"ticket\":true,\"unix_ms\":1796547488866,\"used_0rtt\":true}",
+      "flight datagrams (kind of first packet/bytes)": [
+        "initial/1280",
+        "initial/1280",
+        "0rtt/304"
+      ],
+      "replays": {
+        "another address (10.201.0.3)": {
+          "answer bytes": 0,
+          "answers": 0,
+          "from": "10.201.0.3:41041",
+          "kinds": "",
+          "new connections at the sink": 0,
+          "sent": 3
+        },
+        "another port of the same address": {
+          "answer bytes": 7210,
+          "answers": 11,
+          "from": "10.201.0.1:49725",
+          "kinds": "initial/37 initial/1280 handshake/277 short/31 short/93 initial/1280 initial/1280 handshake/186 handshake/186 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        },
+        "the same address and port": {
+          "answer bytes": 7225,
+          "answers": 11,
+          "from": "10.201.0.1:60843",
+          "kinds": "initial/37 initial/1280 handshake/282 short/31 short/93 initial/1280 initial/1280 handshake/191 handshake/191 initial/1280 initial/1280",
+          "new connections at the sink": 0,
+          "sent": 3
+        }
+      },
+      "run": 2
+    }
+  ],
+  "runs": 3
+}
