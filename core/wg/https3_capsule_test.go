@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -33,8 +34,19 @@ func itestCapsulePath(t *testing.T, ctx context.Context, delay time.Duration, le
 // as DATAGRAM capsules (larger than a slow-start burst's share of the old
 // 64 KiB stream window) arrives whole: the client's receive window has room,
 // so the relay drops none under flow control. Upstream, every full-size
-// envelope is counted as a capsule sent or dropped.
+// envelope is counted as a capsule sent or dropped. The window is granted at
+// authorization (patch 22), so it holds with the QUIC persona's small
+// advertised windows too.
 func TestHTTPS3CapsuleBurst(t *testing.T) {
+	t.Run("standard", testHTTPS3CapsuleBurst)
+	t.Run("QUIC persona", func(t *testing.T) {
+		chrometls.SetQUICPersona(true)
+		t.Cleanup(func() { chrometls.SetQUICPersona(false); chrometls.UsePersona(nil) })
+		testHTTPS3CapsuleBurst(t)
+	})
+}
+
+func testHTTPS3CapsuleBurst(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	env, client := itestCapsulePath(t, ctx, 20*time.Millisecond, cover.Off)

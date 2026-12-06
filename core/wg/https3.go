@@ -41,18 +41,25 @@ const quicHandshakeIdle = 3 * time.Second
 // DATAGRAM capsules, which the relay sends for envelopes that do not fit the
 // datagram room (during path MTU discovery, and always on a path below
 // 1426/1446 bytes) and drops when the window is full: at 64 KiB a slow-start
-// burst of capsules lost 14–33 segments per run (hs throughput spec A). The
-// initial stream window holds the relay's in-flight capsule data up to a
-// 2 MiB bandwidth-delay product (200 Mbit/s at 80 ms); quic-go grows it, up to
-// the maximum, as the carrier reads faster than one window per RTT. The
-// carrier reads capsules as they arrive and drops when its queue is full, so
-// only data held behind a lost packet stays buffered: about the relay's
-// congestion window, at most the connection maximum (REGISTRY §11).
+// burst of capsules lost 14–33 segments per run (hs throughput spec A).
+//
+// The transport parameters keep advertising quicAdvertisedStreamWindow and
+// quicAdvertisedConnectionWindow (or the QUIC persona's values), so nothing a
+// prober sees changes. The authorized CONNECT-UDP stream is then granted
+// quicStreamWindow and quicConnectionWindow at once (quic-go patch 22),
+// enough for the relay's in-flight capsule data up to a 2 MiB
+// bandwidth-delay product (200 Mbit/s at 80 ms); quic-go grows them, up to the
+// maximums, as the carrier reads faster than one window per RTT. The carrier
+// reads capsules as they arrive and drops when its queue is full, so only data
+// held behind a lost packet stays buffered: about the relay's congestion
+// window, at most the connection maximum (REGISTRY §11).
 const (
-	quicStreamWindow        = 2 << 20
-	quicMaxStreamWindow     = 4 << 20
-	quicConnectionWindow    = quicStreamWindow + 512<<10
-	quicMaxConnectionWindow = quicMaxStreamWindow + 1<<20
+	quicAdvertisedStreamWindow     = 64 << 10
+	quicAdvertisedConnectionWindow = 256 << 10
+	quicStreamWindow               = 2 << 20
+	quicMaxStreamWindow            = 4 << 20
+	quicConnectionWindow           = quicStreamWindow + 512<<10
+	quicMaxConnectionWindow        = quicMaxStreamWindow + 1<<20
 )
 
 // quicDataQueue and quicCoverQueue bound the envelopes waiting for the
@@ -192,9 +199,9 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
-		InitialStreamReceiveWindow:     quicStreamWindow,
+		InitialStreamReceiveWindow:     quicAdvertisedStreamWindow,
 		MaxStreamReceiveWindow:         quicMaxStreamWindow,
-		InitialConnectionReceiveWindow: quicConnectionWindow,
+		InitialConnectionReceiveWindow: quicAdvertisedConnectionWindow,
 		MaxConnectionReceiveWindow:     quicMaxConnectionWindow,
 		HandshakeIdleTimeout:           quicHandshakeIdle,
 		MaxIdleTimeout:                 opts.idleTimeout,
@@ -402,6 +409,9 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
 	carrier.writer.room = connection.MaxDatagramPayload
+	// Only now, authorized, the stream and connection get their capsule
+	// windows (quic-go patch 22): MAX_STREAM_DATA and MAX_DATA leave at once.
+	stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).

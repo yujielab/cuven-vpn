@@ -120,12 +120,12 @@ Root cause (lead, measured): during PMTUD, and always on a path below 1426/1446 
 DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the client's 64 KiB stream window, and
 `SendConnectUDP` silently dropped each capsule that got `ErrWouldBlock`.
 
-- **A, client.** The receive windows (wg/https3.go) are now:
-  - stream 2 MiB initial, 4 MiB maximum;
-  - connection 2.5 MiB initial, 5 MiB maximum.
-
-  The initial stream window holds a 2 MiB bandwidth-delay product (200 Mbit/s at 80 ms). The maximum covers the
-  device's CPU ceiling (BENCH7: 36 µs per packet, about 280 Mbit/s at 1280 bytes) at about 115 ms.
+- **A, client.** The transport parameters keep advertising today's 64 KiB stream and 256 KiB connection windows,
+  or the QUIC persona's own values, so nothing a prober sees changes. At authorization, the CONNECT-UDP stream is
+  granted 2 MiB (stream) and 2.5 MiB (connection) at once with quic-go patch 22's `RaiseReceiveWindow`. Auto-tuning
+  can then grow them to 4 MiB and 5 MiB. The 2 MiB covers a 2 MiB bandwidth-delay product (200 Mbit/s at 80 ms).
+  The maximum covers the device's CPU ceiling (BENCH7: 36 µs per packet, about 280 Mbit/s at 1280 bytes) at about
+  115 ms.
 - **A, counters.** `cuventransport.SendConnectUDPPath` reports `SentDatagram`, `SentCapsule` or `DroppedCapsule`;
   `SendConnectUDP` is unchanged. The client counts `netpath.Counters.CapsulesSent` and `CapsuleDrops` (via
   Tunnel.Counters), cumulative across carrier swaps.
@@ -137,14 +137,14 @@ DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the clie
 - **A, latency risk.** A capsule that finds window room now waits in the sender's stream buffer instead of being
   dropped. A loss-based inner TCP could queue up to the window before it sees loss (2 MiB at 20 Mbit/s is 0.84 s).
   This needs measuring: RTT under load in shape's cell. A sender-side backlog bound would be a follow-up.
-- **A, persona caveat.** With the QUIC persona on (实验性, off), `chrometls.ApplyQUICWindows` sets the initial windows
-  to the built-in persona's advertised values: 64 KiB per stream and 256 KiB per connection (marked "QUIC values
-  unverified"). So A does not help there until the built-in's windows change, which is a fingerprint version change.
+- **A, persona.** Because the window is granted after the handshake, it holds with the QUIC persona on too
+  (`TestHTTPS3CapsuleBurst` runs both), with no fingerprint change.
 - **B, client.** `datagramLimiter.maxEnvelope` uses the connection's live limit (patch 20 `MaxDatagramPayload`) less
   the prefix. It falls back to the learned limit only without one. Padding never pushes an envelope over the room.
 - **Edge (relay):**
   - the relay's QUIC receive windows (upstream capsules): the client's `TestHTTPS3CapsuleBurst` logs about 14 of 60
-    upstream capsules dropped at today's 64 KiB;
+    upstream capsules dropped at today's 64 KiB. Edge raises them with patch 22 before its 200, keeping the advertised
+    values;
   - `limitedDatagramWriter` sizing from `MaxDatagramPayload`;
   - relay counters through `SendConnectUDPPath`.
 - **App:** `mobile.Stats` can show `CapsuleDrops` (诊断).
