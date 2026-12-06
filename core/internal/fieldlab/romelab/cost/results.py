@@ -246,6 +246,11 @@ pad_hy = load('padding.json', S + 'out-hy/')
 if pad_hy:
     pad = [dict(r, Row='hysteria2-bbr (first pass, beside other cells)') if r['Row'] == 'hysteria2-bbr' else r for r in pad] + [dict(r, Row='hysteria2-bbr') for r in pad_hy]
 cpu1, pad1 = load('cpu.json', S + 'pass1/'), load('padding.json', S + 'pass1/')
+cpu_turbo = load('cpu.json', S + 'out-turbo/')
+if cpu_turbo:
+    i = max(k for k, r in enumerate(cpu) if r['Row'] == 'rome-turbo') + 1
+    cpu = [dict(r, Row='rome-turbo (first try: 2 of 5 void)') if r['Row'] == 'rome-turbo' else r for r in cpu]
+    cpu = cpu[:i] + [dict(r, Row='rome-turbo (rerun of the row)') for r in cpu_turbo] + cpu[i:]
 c = []
 w = c.append
 w(open(S + 'cost-summary.md').read())
@@ -274,7 +279,7 @@ if cpu:
     w(f'Clean 100 Mbit/s 20 ms path; each run is one download of 250 000 000 bytes from the lab origin through the proxy (inner '
       f'sender cubic), on a fresh bridge, origin and session; seeds 5000–5004; nothing else running on the machine. CPU is utime + '
       f'stime of the process (all threads) from `/proc/<pid>/stat`, read just before the download and just after, divided by the '
-      f'bytes downloaded in GB (10⁹ bytes). Peak RSS is `VmHWM` at the end. {done} of 25 runs are in this file' + ('.' if done == 25 else ' (**the cell is still running**: rows missing below have not run yet).') + '\n')
+      f'bytes downloaded in GB (10⁹ bytes). Peak RSS is `VmHWM` at the end. {done} runs are in this file' + ('.' if done >= 25 else ' (**the cell is still running**: rows missing below have not run yet).') + '\n')
     w('**Linux lab figures on a 4-CPU cloud VM, not a phone\'s. "Client" for Rome is the lab client, not the product client.**\n')
     w('| Row | n | goodput Mbit/s | server CPU s/GB | client CPU s/GB | server peak RSS MiB | client peak RSS MiB | failed or void runs |\n|---|---|---|---|---|---|---|---|\n')
     for name in names(cpu):
@@ -282,8 +287,9 @@ if cpu:
         g = good(rs)
         col = lambda k, d: ci([r[k] for r in g], d)
         w(f"| {name} | {len(g)} | {col('Mbit',1)} | {col('ServerCPUPerGB',1)} | {col('ClientCPUPerGB',1)} | {col('ServerPeakRSSMiB',1)} | {col('ClientPeakRSSMiB',1)} | {bad(rs)} |\n")
-    w('\nMean [95 % CI, Student\'s t]. A void run is one where the bridge itself delivered late (p99 lag over 500 µs); it is listed, '
-      'not counted.\n')
+    w('\nMean [95 % CI, Student\'s t]. A void run is one where the bridge itself delivered late (the harness\'s rule: p99 lag over 500 µs, or '
+      'more than 0.1 % of packets over 5 ms late); it is listed, not counted. The turbo row was run again whole because two of its '
+      'five runs were void; both sets are shown and the summary quotes the rerun.\n')
     w('The same runs, the wire side (every IP packet either end put on the bridge during the download):\n')
     w('| Row | wire bytes down / payload bytes | wire bytes both ways / payload bytes | packets up per packet down |\n|---|---|---|---|\n')
     for name in names(cpu):
@@ -292,6 +298,18 @@ if cpu:
           f"{ci([r['Wire']['UpPackets']/r['Wire']['DownPackets'] for r in g],3)} |\n")
     w('')
 if pad:
+    w('### CPU at 20 Mbit/s (from cell 7\'s runs)\n')
+    w('Cell 7\'s downloads (75 000 000 bytes on the clean 20 Mbit/s 80 ms path, n = 3) were read the same way. The three Rome rows '
+      'ran while the limits cell ran beside them; Hysteria 2\'s kept runs ran alone. CPU time is per process, so the neighbour '
+      'matters less than for goodput, but the rows were not run under the same load: read the difference between the protocols '
+      'here as indicative.\n')
+    w('| Row | n | server CPU s/GB | client CPU s/GB | server peak RSS MiB | client peak RSS MiB |\n|---|---|---|---|---|---|\n')
+    for name in names(pad):
+        g = good([r for r in pad if r['Row'] == name])
+        if g:
+            col = lambda k, d: ci([r[k] for r in g], d)
+            w(f"| {name} | {len(g)} | {col('ServerCPUPerGB',1)} | {col('ClientCPUPerGB',1)} | {col('ServerPeakRSSMiB',1)} | {col('ClientPeakRSSMiB',1)} |\n")
+    w('')
     w('## 7. Wire overhead of a download\n')
     w('Clean 20 Mbit/s 80 ms path; each run is one download of 75 000 000 bytes (about 31 s), fresh bridge, origin and session; '
       'seeds 5000–5002; n = 3. Wire bytes are the IP lengths of every packet each end put on the bridge from just before the '
