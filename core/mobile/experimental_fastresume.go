@@ -6,6 +6,8 @@ package mobile
 // memory, so the first connect after the extension restarts is a normal one. With QUIC 握手伪装 on it has no effect:
 // the persona's TLS stack never sends 0-RTT.
 
+import "github.com/yujielab/cuven-vpn/core/wg"
+
 const experimentFastResume = "fast-resume"
 
 // The row's honest claims, pinned by TestFastResumeClaims. The tickets live in the profile's session caches for the
@@ -21,6 +23,8 @@ const (
 // setFastResume is the switch, process-wide and in memory only, read at each HTTPS/3 dial. It stays nil, and the row
 // unlisted, until hs's engine option lands (claude/r16-hs dcb11cb); then: func init() { setFastResume = wg.SetFastResume }.
 var setFastResume func(on bool)
+
+func init() { setFastResume = wg.SetFastResume }
 
 func init() {
 	registerExperiment(experiment{
