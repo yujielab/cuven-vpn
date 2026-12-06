@@ -563,8 +563,27 @@ Labels are in `core/REGISTRY.md`; the other values are entered there with the fi
 
 ## 14. Test vectors
 
-Generated from the reference server's tests and added here before the client is built: link encoding, both
-authorization types (with a fixed exporter value), ticket sealing, capsule encodings and `rome-flow` parsing.
+The vectors are in [`core/rome/testdata/ROME-v1-vectors.json`](../../core/rome/testdata/ROME-v1-vectors.json). The
+reference implementation's `TestVectors` (core/rome) computes every one of them from fixed inputs and fails when the
+file differs from what the code produces; the messages, signatures, tags and encodings were also re-derived
+independently from the formulas of this document. Byte strings are lowercase hex unless the field is a wire value
+(a link, an `authorization` value, a header value).
+
+| Key | Vectors |
+|---|---|
+| `links` | Three links (§3): a pin with both carriers; a server name, an IPv6 and an IPv4 address, carrier Q only, `spk` and a non-ASCII name; a server name and a pin with carrier T only. Each gives the fields, the JSON, the link text and the Ed25519 public key of the seed |
+| `invalid_links` | Links a decoder MUST reject: a duplicate key, an unknown key, a number as a string, version 2, neither `sni` nor `pin`, an uppercase pin, a host name in `h`, a 31-byte seed, base64 padding, another prefix, `c` = 4 |
+| `key_authorizations` | Type 1 (§5.2) with and without a server name: the exporter's label and context, a fixed exporter output E1, then M1, the signature and the `authorization` value |
+| `ticket_authorizations` | Type 2 (§5.2) in 1-RTT data (with a fixed E2) and in 0-RTT data, with and without a server name: M2, the tag and the `authorization` value |
+| `capsules` | `ROME_SETTINGS`, `ROME_TICKET`, `ROME_FLOW_ACK`, `ROME_CC` (a request and a capped grant), `ROME_PING`, `ROME_PONG`, `ROME_PADDING`, `ROME_GOAWAY`, `ROME_UDP_OPEN` (resumable, and a resume to an IPv6 destination), `ROME_UDP_STATUS` (open and prohibited) and `ROME_UDP_CLOSE` (§5.5, §7.1), each as a complete capsule |
+| `datagrams` | UDP payloads as HTTP Datagram payloads and as `DATAGRAM` capsules (§7.2), with one- and two-byte flow IDs |
+| `rome_flow` | Valid and invalid `rome-flow` values (§6.5) |
+| `authorities` | Valid and invalid destinations of TCP and UDP flows (§6.1, §7.1), with the host or address and port a server takes from each valid one |
+| `proxy_status` | The `Proxy-Status` value of each error type (§6.3) and its `ROME_UDP_STATUS` error code (§7.1) |
+
+Keys, exporter outputs, tickets and secrets in the vectors are counting byte sequences, not values of a real
+connection. A sealed ticket (§8.1) has no vector: its format is private to the server that issued it, clients treat
+tickets as opaque bytes, and ticket keys never leave the server's memory.
 
 ## Appendix A. Rome and Hysteria 2
 
