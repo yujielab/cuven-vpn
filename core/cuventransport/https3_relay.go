@@ -763,6 +763,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			}
 			if !h.early.admitNonce(nonce) {
 				earlyTooEarly.Add(1)
+				h.hub.counters.refused() // PROBE-E: an authorized request refused (the client redoes it in 1-RTT)
 				http.Error(w, "too early", http.StatusTooEarly)
 				return true
 			}

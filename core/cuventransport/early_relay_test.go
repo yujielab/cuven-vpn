@@ -19,13 +19,17 @@ import (
 )
 
 // serveEarlyRelay runs an HTTPS/3 relay with -early-data on listener until the returned stop is called.
-func serveEarlyRelay(t *testing.T, listener *net.UDPConn, cert testCertificate, key []byte, upstream *net.UDPConn) (stop func()) {
+func serveEarlyRelay(t *testing.T, listener *net.UDPConn, cert testCertificate, key []byte, upstream *net.UDPConn,
+	counters ...*RelayCounters) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
+	opts := HTTPS3Options{EarlyData: true}
+	if len(counters) > 0 {
+		opts.Counters = counters[0]
+	}
 	go func() {
-		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)},
-			HTTPS3Options{EarlyData: true})
+		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)}, opts)
 	}()
 	var once sync.Once
 	stop = func() {
@@ -309,7 +313,8 @@ func TestEarlyNonceOnce(t *testing.T) {
 	upstream := localSocket(t)
 	listener := localSocket(t)
 	relayAddr := listener.LocalAddr().(*net.UDPAddr)
-	serveEarlyRelay(t, listener, cert, key, upstream)
+	counters := &RelayCounters{}
+	serveEarlyRelay(t, listener, cert, key, upstream, counters)
 	cache := tls.NewLRUClientSessionCache(4)
 	f := &https3Fixture{cert: cert, addr: relayAddr}
 	{
@@ -343,6 +348,9 @@ func TestEarlyNonceOnce(t *testing.T) {
 		if want == http.StatusTooEarly {
 			if earlySessions.Load() != sessions || earlyTooEarly.Load() != tooEarly+1 {
 				t.Fatal("a repeated nonce started a session or was not counted")
+			}
+			if counters.CarrierRefused.Load() != 1 {
+				t.Fatalf("the 425 is not in carrier_refused (%d)", counters.CarrierRefused.Load())
 			}
 			// The 1-RTT redo on the same connection.
 			stream, codec := authorize(t, &h3Client{conn: conn, http: h3}, key)
@@ -608,7 +616,8 @@ func TestEarlyHoldsUntilHandshake(t *testing.T) {
 	upstream := localSocket(t)
 	listener := localSocket(t)
 	relayAddr := listener.LocalAddr().(*net.UDPAddr)
-	serveEarlyRelay(t, listener, cert, key, upstream)
+	counters := &RelayCounters{}
+	serveEarlyRelay(t, listener, cert, key, upstream, counters)
 	cache := tls.NewLRUClientSessionCache(4)
 	{
 		f := &https3Fixture{cert: cert, addr: relayAddr}
@@ -647,11 +656,23 @@ func TestEarlyHoldsUntilHandshake(t *testing.T) {
 	expectSilence(t, upstream, "the relay forwarded 0-RTT data before its handshake completed")
 	time.Sleep(200 * time.Millisecond)
 	expectSilence(t, upstream, "the relay forwarded 0-RTT data before its handshake completed")
+	sessions := counters.CarrierSessions.Load() // only the ticket-getting 1-RTT session so far
 	holder.release()
 	if got := readPacket(t, upstream); !bytes.Equal(got, initiation) {
 		t.Fatal("the held initiation was not forwarded after the handshake")
 	}
 	<-done
+	// carrier_sessions counts the early session only once its handshake completed.
+	if sessions != 1 {
+		t.Fatalf("carrier_sessions %d while the early handshake was held, want 1 (the 1-RTT session)", sessions)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for counters.CarrierSessions.Load() != 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := counters.CarrierSessions.Load(); got != 2 {
+		t.Fatalf("carrier_sessions %d after the handshake, want 2", got)
+	}
 }
 
 // A full single-use ticket set admits (counted) rather than turning 0-RTT off for everyone; the previous ticket key
