@@ -12,8 +12,9 @@
    adds 75, and 102 at 1200 bytes. Largest payload in one packet: Rome 1441, Hysteria 2 1365.
 4. **Where Rome loses or falls short:** idle, the lab client's default 1 s ping makes about 120 packets up and 61 down a
    minute against Hysteria 2's 12 to 14 and 9 to 10; with a 10 s ping Rome is still slightly above (16 to 18 and 14 to 16).
-   In 1 of 3 runs, **removing** a user and reloading did not end the user's running download within 60 s (disabling did, in
-   3 of 3, about 0.1 s after the reload). A successful UDP open carried error code 7 where the specification says 0
+   After a user was removed and the relay reloaded, the relay ended the session every time (20 of 20), but the **lab
+   client** left the download's local connection open in 3 of 10 runs, waiting for a resume that could not come (fixed
+   in its own commit: 0 of 10 after). Disabling ended the download about 0.1 s after the reload, 3 of 3. A successful UDP open carried error code 7 where the specification says 0
    (fixed in its own commit, with a test).
 5. **Limits:** `rate=` held goodput to 99.3 to 99.9 % of the stated rate at 10, 5 and 1 Mbit/s (n = 3 each); with
    `sessions=N` the session after the Nth was refused with HTTP 429, `Proxy-Status: rome; error=connection_limit_reached`.
@@ -229,6 +230,7 @@ run() {  # the same wrapper as romelab/run.sh, for this package's binary
     mkdir -p /run/netns && mount -t tmpfs tmpfs /run/netns && ip link set lo up
     exec "$0" -test.v -test.timeout 0 "$@"' /tmp/romelab-bin/cost.test -test.run "$1"; }
 run '^TestLogs$'; run '^TestEgress$'; run '^TestUDP$'; run '^TestIdle$'; run '^TestLimits$'
+run '^TestRemoved$'   # the follow-up to cell 6, 10 runs
 ```
 
 Each test writes its raw results to `$COST_OUT/<cell>.json`; they are merged in the `.json` beside this file. The code is
