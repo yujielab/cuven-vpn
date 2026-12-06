@@ -166,61 +166,133 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 	})
 }
 
-// romeTurbo is the turbo controller. Its methods run on the connection's run loop.
+// romeTurbo is the turbo controller (§9.2). Its methods run on the connection's run loop.
+//
+// It paces at R / max(A_c, 0.8): R is the granted rate and A_c the acknowledged fraction of the last period's rounds
+// without a standing queue, so it compensates random loss as Hysteria 2's Brutal does. Unlike Brutal it does not
+// compensate the loss of its own queue: a fixed-rate sender asked for slightly more than the line carries (the line
+// rate counts packet headers, R does not) sees its queue overflow, raises its rate for the loss, overflows more, and
+// ends at the 0.8 floor, sending 25 % more than the line delivers and keeping the queue full (the field lab measured
+// 1.25 wire bytes per payload byte and 372 RPM, against BBR's 490). After a round whose lowest RTT sample shows a
+// standing queue, the queue cap C holds the rate just under what the line delivered; it grows again by 5 % per round
+// without one.
 type romeTurbo struct {
 	rate        float64 // R, bytes per second
 	rtt         congestion.RTT
 	datagram    int
-	ack         float64 // A over the last period
+	ack         float64 // A over the last period, for the breaker
+	ackClean    float64 // A_c: A over the last period's rounds without a standing queue
 	periodStart time.Time
 	acked, lost int
-	lowPeriods  int
-	severeSince time.Time
-	ended       bool
-	notify      func(rate float64, end bool)
+	// Acknowledged and lost bytes of the period's rounds without a standing queue.
+	cleanAcked, cleanLost int
+	// The current round: its start, its acknowledged and lost bytes, and its lowest RTT sample.
+	roundStart            time.Time
+	roundAcked, roundLost int
+	roundMinRTT, sample   time.Duration
+	baseRTT               time.Duration // the lowest RTT sample, renewed when older than turboBaseRTTWindow
+	baseRTTAt             time.Time
+	cap                   float64 // C, bytes per second; 0: none
+	lowPeriods            int
+	severeSince           time.Time
+	ended                 bool
+	notify                func(rate float64, end bool)
 }
+
+const (
+	turboBaseRTTWindow = 10 * time.Second
+	turboQueueMin      = 3 * time.Millisecond // a standing queue: the round's lowest RTT above base + max(base/8, this)
+	turboDrain         = 0.95                 // C after a round with a standing queue, as a share of the delivery rate
+	turboCapGrowth     = 1.05                 // C's growth per round without one
+)
 
 var _ congestion.Controller = (*romeTurbo)(nil)
 
 func newRomeTurbo(rate float64, notify func(float64, bool)) *romeTurbo {
-	return &romeTurbo{rate: rate, ack: 1, datagram: 1200, notify: notify}
+	return &romeTurbo{rate: rate, ack: 1, ackClean: 1, datagram: 1200, notify: notify}
 }
 
 func (t *romeTurbo) Start(st congestion.State) {
-	t.rtt, t.periodStart = st.RTT, st.Now
+	t.rtt, t.periodStart, t.roundStart = st.RTT, st.Now, st.Now
 	if st.MaxDatagramSize > 0 {
 		t.datagram = st.MaxDatagramSize
 	}
-	t.acked, t.lost = 0, 0
+	t.acked, t.lost, t.cleanAcked, t.cleanLost = 0, 0, 0, 0
+	t.roundAcked, t.roundLost, t.roundMinRTT, t.sample = 0, 0, 0, 0
+	t.baseRTT, t.baseRTTAt, t.cap = 0, time.Time{}, 0 // a new path: forget the old one's queue
 }
 
 func (t *romeTurbo) OnPacketSent(congestion.SentPacket) {}
-func (t *romeTurbo) OnRTTUpdated()                      {}
 func (t *romeTurbo) OnPacketAcked(int64, int)           {}
 func (t *romeTurbo) OnSpuriousLoss(int64)               {}
 func (t *romeTurbo) OnPTO(time.Time)                    {}
 
+// OnRTTUpdated keeps the ACK frame's RTT sample for OnAckEvent, which has the time.
+func (t *romeTurbo) OnRTTUpdated() {
+	if t.rtt != nil {
+		t.sample = t.rtt.LatestRTT()
+	}
+}
+
 func (t *romeTurbo) OnCongestionEvent(_ int64, ecn bool) {
 	if ecn {
 		t.lost += t.datagram // a CE mark counts as a lost packet
+		t.roundLost += t.datagram
 	}
 }
 
 func (t *romeTurbo) OnAckEvent(e congestion.AckEvent) {
 	for _, a := range e.Acked {
 		t.acked += a.Bytes
+		t.roundAcked += a.Bytes
 	}
 	for _, l := range e.Lost {
 		t.lost += l.Bytes
+		t.roundLost += l.Bytes
 	}
-	if e.Time.Sub(t.periodStart) < max(4*t.srtt(), time.Second) {
+	if s := t.sample; s > 0 {
+		t.sample = 0
+		if t.roundMinRTT == 0 || s < t.roundMinRTT {
+			t.roundMinRTT = s
+		}
+		if t.baseRTT == 0 || s <= t.baseRTT || e.Time.Sub(t.baseRTTAt) > turboBaseRTTWindow {
+			t.baseRTT, t.baseRTTAt = s, e.Time
+		}
+	}
+	srtt := t.srtt()
+	if d := e.Time.Sub(t.roundStart); d >= srtt {
+		t.endRound(d)
+		t.roundStart = e.Time
+	}
+	if e.Time.Sub(t.periodStart) < max(4*srtt, time.Second) {
 		return
 	}
 	if total := t.acked + t.lost; total > 0 {
 		t.ack = float64(t.acked) / float64(total)
 	}
-	t.acked, t.lost, t.periodStart = 0, 0, e.Time
+	if total := t.cleanAcked + t.cleanLost; total >= turboMinWindowPackets*t.datagram {
+		t.ackClean = float64(t.cleanAcked) / float64(total)
+	}
+	t.acked, t.lost, t.cleanAcked, t.cleanLost, t.periodStart = 0, 0, 0, 0, e.Time
 	t.breaker(e.Time)
+}
+
+// endRound applies the queue cap after a round of length d.
+func (t *romeTurbo) endRound(d time.Duration) {
+	queue := t.baseRTT > 0 && t.roundMinRTT > t.baseRTT+max(t.baseRTT/8, turboQueueMin)
+	if queue {
+		delivered := float64(t.roundAcked) / d.Seconds()
+		t.cap = max(turboDrain*delivered/max(t.ackClean, turboMinAck), t.rate/2)
+	} else {
+		t.cleanAcked += t.roundAcked
+		t.cleanLost += t.roundLost
+		if t.cap > 0 {
+			if t.cap *= turboCapGrowth; t.cap >= t.rate/turboMinAck {
+				t.cap = 0
+			}
+		}
+	}
+	t.roundAcked, t.roundLost, t.roundMinRTT = 0, 0, 0
 }
 
 // breaker applies §9.2's circuit breaker at the end of a measurement period.
@@ -267,8 +339,14 @@ func (t *romeTurbo) srtt() time.Duration {
 	return 100 * time.Millisecond
 }
 
-// PacingRate is R / max(A, 0.8).
-func (t *romeTurbo) PacingRate() float64 { return t.rate / max(t.ack, turboMinAck) }
+// PacingRate is min(R / max(A_c, 0.8), C).
+func (t *romeTurbo) PacingRate() float64 {
+	p := t.rate / max(t.ackClean, turboMinAck)
+	if t.cap > 0 {
+		p = min(p, t.cap)
+	}
+	return p
+}
 
 // Window is max(2·P·SRTT, 32 packets).
 func (t *romeTurbo) Window() int {

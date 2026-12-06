@@ -474,8 +474,21 @@ loss response (Wang et al., FOCI 2025, found such senders 100 % identifiable). T
   grants min(requested, the user's cap, `TURBO_MAX_RATE`) and answers with `ROME_CC`; until then the default controller
   runs. A client MAY return to default mode at any time with `ROME_CC` mode 0.
 - **The turbo controller**, normative for every turbo sender (the server downlink; a client uplink if it offers turbo):
-  - `A` is the acknowledged fraction of sent bytes over the last `max(4·SRTT, 1 s)`, with ECN-CE counted as loss;
-  - pacing rate `P = R / max(A, 0.8)`, where `R` is the granted rate (so it compensates up to 20 % loss);
+  - `A` is the acknowledged fraction of sent bytes over the last `max(4·SRTT, 1 s)`, with ECN-CE counted as loss, and
+    `A_c` the same fraction over that period's rounds without a standing queue (the last value when the period had
+    fewer than 32 packets' worth of them);
+  - a round ends at the first acknowledgement one SRTT or more after it began. A round has a standing queue when its
+    lowest RTT sample exceeds the base RTT by more than `max(base/8, 3 ms)`; the base RTT is the lowest RTT sample,
+    renewed by the next sample once it is 10 s old;
+  - queue cap `C`: none at first. After a round with a standing queue, `C = max(0.95·D / max(A_c, 0.8), R/2)`, where `D`
+    is the bytes acknowledged in that round per second; after a round without one, `C` grows by 5 %, and goes once it
+    reaches `R/0.8`;
+  - pacing rate `P = min(R / max(A_c, 0.8), C)`, where `R` is the granted rate: it compensates up to 20 % loss, but
+    not the loss of its own queue. Without the cap, a sender asked for slightly more than the line carries (the line
+    rate counts packet headers, `R` does not) overflows its queue, raises its rate for the loss, overflows more, and
+    ends at `R/0.8` with a full queue: the field lab measured 1.25 wire bytes per payload byte (Hysteria 2's Brutal,
+    which has the same loop with a slower 5 s average, 1.17) and 372 round trips per minute under load against BBR's
+    490;
   - congestion window `max(2·P·SRTT, 32 packets)`;
   - **circuit breaker**: if `A < 0.5` over three consecutive measurement periods, halve `R` (never below 256 KiB/s);
     if `A < 0.2` for 10 s, end turbo: switch to the default controller and send `ROME_CC` (mode 0, reason 3). The

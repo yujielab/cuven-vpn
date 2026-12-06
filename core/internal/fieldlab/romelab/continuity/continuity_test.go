@@ -754,7 +754,7 @@ func short(s string, n int) string {
 }
 
 // buildOrder is the order of the builds in the report, and builds says what each is.
-var buildOrder = []string{"", "fixed", "fixed+buffer", "final", "final+buffer"}
+var buildOrder = []string{"", "fixed", "fixed+buffer", "final", "final+buffer", "defaults"}
 
 var builds = map[string]string{
 	"":             "as checked out (the lead's commit 75fc329)",
@@ -762,6 +762,7 @@ var builds = map[string]string{
 	"fixed+buffer": "as fixed, relay with -rome-resume-buffer-kb 24576 (d44d32d)",
 	"final":        "relay of d44d32d (default buffer, 1 MiB), lab client with the slow-reader fix as well (52267c7)",
 	"final+buffer": "as final, relay with -rome-resume-buffer-kb 24576",
+	"defaults":     "relay and lab client of b027c9e: resume buffer 8 MiB per flow by default (32 MiB per session, 256 MiB per server), BBRv1 by default, lab client stream window 6 MiB (-stream-window-kb)",
 }
 
 // TestReport reads the run files CONT_IN matches and writes CONT_REPORT (Markdown tables) and CONT_REPORT.json
