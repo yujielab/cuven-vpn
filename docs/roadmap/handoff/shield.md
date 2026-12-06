@@ -132,12 +132,11 @@ For **shape's runner** (input): one JSON Line per lab connection, the client's f
 
 `protocol` and `mode` match `^[a-z0-9][a-z0-9._-]{0,31}$` (mode may be empty); `transport` is `tcp` or `udp`; no other field is accepted (no address, port, name or time). In `-json`, UDP rows have `"applicable": false` and no flagged fields. Lab-generated
 connections between lab processes only. Then `go run -tags fieldlab ./internal/fieldlab/fet/cmd/fetreport [-json] <
-samples.jsonl` prints per protocol and mode: n, the flagged share with a Wilson 95 % interval, flagged × p, for UDP
-rows the share flagged if the rule applied to UDP (Appendix A), and the exemption that saved the rest (first holding in
-the paper's order; the paper cannot tell the censor's order). Flagged × p is **not** a predicted blocking rate, and
-every output says so: p's own uncertainty is not in the interval, the paper saw blocking only for servers in certain
-data-center ranges (§6), and the 120–180 s blocking of the same client, server and port after a block (§4.4) is not
-modelled. Keys are matched exactly and one object per line; anything else on a line is refused.
+samples.jsonl` prints per protocol and mode: n, the flagged share (Wilson 95 %), the chance of a block within 10
+connections **if the server is in an affected range** (§6: 1 − (1 − flagged·p)^10, a point figure), and the exemption
+that saved the rest (first holding in the paper's order; the paper cannot tell the censor's order). UDP rows are
+outside the measured system (TCP only, §4.4); a separate sensitivity note applies the TCP rule unchanged to UDP
+payloads (not in the paper; it would flag browsers' QUIC Initials too). Keys are matched exactly and one object per line; anything else on a line is refused.
 
 ## 7. 泄漏自检 (DESIGN19 PRIV-3): the core half, for **app**
 
