@@ -1,13 +1,24 @@
 package mobile
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 func TestNewLeakCheckConfig(t *testing.T) {
@@ -28,6 +39,7 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		`{"interfaceName":"lo","gateway":"224.0.0.1"}`,                           // multicast
 		`{"interfaceName":"lo","relay4":"192.0.2.1:0","relayKey":"` + key + `"}`, // port 0
 		`{"interfaceName":"lo","gateway":"192.168.1.1","tunnelAddrs":["x"]}`,
+		`{"interfaceName":"lo","gateway":"fe80::1"}`, // IPv6 link-local without its zone
 	} {
 		if _, err := NewLeakCheck(bad); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -39,6 +51,71 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	c.Close()
+	// IPv4 has no zones: a 169.254/16 gateway is the network's own. Tunnel addresses are kept unmapped and unzoned,
+	// as the socket's address is compared.
+	c, err = NewLeakCheck(`{"interfaceName":"eth0","gateway":"169.254.1.1","tunnelAddrs":["::ffff:10.0.0.2","fe80::2%utun3"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []netip.Addr{netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fe80::2")}; !slices.Equal(c.cfg.TunnelAddrs, want) {
+		t.Fatalf("%v", c.cfg.TunnelAddrs)
+	}
+	c.Close()
+}
+
+// The witness end to end through the mobile API, bound to lo, against a relay that checks the key: every request is
+// authorized (the control's wipe of its key copy never reaches the check's own key), the control is answered and the
+// test is a leak; after Close nothing runs.
+func TestLeakCheckWitness(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	leakTestLoopback = true
+	t.Cleanup(func() { leakTestLoopback = false })
+	key := bytes.Repeat([]byte{9}, 32)
+	var authorized, refused atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want, err := cuventransport.HTTPS2Authorization(key, cuventransport.TLSSessionFromState(*r.TLS))
+		nonce, nerr := hex.DecodeString(strings.TrimPrefix(r.URL.RawQuery, "n="))
+		if err != nil || nerr != nil || r.Header.Get("Authorization") != want || len(nonce) != cuventransport.WitnessNonceSize {
+			refused.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		authorized.Add(1)
+		answer := cuventransport.WitnessAnswer{Status: cuventransport.WitnessOutside}
+		copy(answer.Nonce[:], nonce)
+		w.Write(cuventransport.AppendWitnessAnswer(nil, answer))
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	pin := sha256.Sum256(server.Certificate().Raw)
+	c, err := NewLeakCheck(`{"interfaceName":"lo","relay4":"` + server.Listener.Addr().String() + `","relayKey":"` +
+		base64.StdEncoding.EncodeToString(key) + `","pin":"` + hex.EncodeToString(pin[:]) + `","timeoutMs":2000}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control := c.Control(); !strings.Contains(control, `"probe":"witness4","answered":true`) {
+		t.Fatal(control)
+	}
+	test, err := c.Test()
+	if err != nil || !strings.Contains(test, `"probe":"witness4","outcome":"leak"`) {
+		t.Fatal(test, err)
+	}
+	if authorized.Load() != 2 || refused.Load() != 0 {
+		t.Fatalf("authorized %d, refused %d", authorized.Load(), refused.Load())
+	}
+	c.Close()
+	if control := c.Control(); strings.Contains(control, "results") {
+		t.Fatal("a control after Close ran:", control)
+	}
+	if _, err := c.Test(); err == nil {
+		t.Fatal("a test after Close")
+	}
+	if authorized.Load()+refused.Load() != 2 {
+		t.Fatal("a request after Close")
+	}
 }
 
 // The whole flow on Linux, bound to lo: a gateway that answers is a leak once the control saw it; a resolver that
@@ -98,7 +175,8 @@ func TestLeakCheckFlow(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	finished, err := c.FinishTransition()
-	if err != nil || !strings.Contains(finished, `"phase":"network_change"`) || !strings.Contains(finished, "发现泄漏") {
+	if err != nil || !strings.Contains(finished, `"phase":"network_change"`) || !strings.Contains(finished, "发现泄漏") ||
+		strings.Contains(finished, "capped") {
 		t.Fatal(finished, err)
 	}
 	if _, err := c.FinishTransition(); err == nil {

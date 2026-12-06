@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"runtime"
 	"syscall"
 	"testing"
@@ -56,7 +59,10 @@ func fakeRelay(t *testing.T, key []byte, status byte) (netip.AddrPort, []byte) {
 }
 
 // fakeResolver answers every query on 127.0.0.1 (when answer is true) and returns its port.
-func fakeResolver(t *testing.T, answer bool) uint16 {
+func fakeResolver(t *testing.T, answer bool) uint16 { return slowResolver(t, answer, 0) }
+
+// slowResolver is fakeResolver answering after delay.
+func slowResolver(t *testing.T, answer bool, delay time.Duration) uint16 {
 	t.Helper()
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -75,8 +81,11 @@ func fakeResolver(t *testing.T, answer bool) uint16 {
 				buf[3] = 0x03  // NXDOMAIN
 				wrong := append([]byte(nil), buf[:n]...)
 				wrong[0] ^= 0xff // a reply to another query first: not an answer to this one
-				conn.WriteTo(wrong, from)
-				conn.WriteTo(buf[:n], from)
+				reply := append([]byte(nil), buf[:n]...)
+				time.AfterFunc(delay, func() {
+					conn.WriteTo(wrong, from)
+					conn.WriteTo(reply, from)
+				})
 			}
 		}
 	}()
@@ -102,10 +111,19 @@ func TestLeakRoundAnswers(t *testing.T) {
 			t.Errorf("%+v, want %+v", got[i], want[i])
 		}
 	}
-	// A refused connection is an answer too; silence is not.
+	// A refused connection is an answer too, marked refused; silence is not.
 	gateway.Close()
-	if r := Round(t.Context(), PlainDialer, Config{Gateway: cfg.Gateway, GatewayPort: cfg.GatewayPort}); !r[0].Answered {
-		t.Error("a refused connection was not an answer")
+	if r := Round(t.Context(), PlainDialer, Config{Gateway: cfg.Gateway, GatewayPort: cfg.GatewayPort}); !r[0].Answered || !r[0].Refused || r[0].Err {
+		t.Errorf("a refused connection: %+v", r[0])
+	}
+	// So is a port unreachable to the DNS query, read on the connected socket.
+	dnsPort = cfg.GatewayPort // closed now
+	if r := Round(t.Context(), PlainDialer, Config{Resolver4: cfg.Resolver4, Timeout: time.Second}); !r[0].Answered || !r[0].Refused || r[0].Err {
+		t.Errorf("a refused DNS query: %+v", r[0])
+	}
+	// A refused witness connection too.
+	if r := Round(t.Context(), PlainDialer, Config{Relay4: netip.AddrPortFrom(cfg.Gateway, cfg.GatewayPort), RelayKey: key, Pin: pin}); !r[0].Answered || !r[0].Refused {
+		t.Errorf("a refused witness: %+v", r[0])
 	}
 	dnsPort = fakeResolver(t, false)
 	if r := Round(t.Context(), PlainDialer, Config{Resolver4: cfg.Resolver4, Timeout: 300 * time.Millisecond}); r[0].Answered {
@@ -116,13 +134,36 @@ func TestLeakRoundAnswers(t *testing.T) {
 	if r := Round(t.Context(), PlainDialer, Config{Relay4: inside, RelayKey: key, Pin: pin2}); r[0].Answered || !r[0].Inside {
 		t.Errorf("inside: %+v", r[0])
 	}
-	// A wrong key gets no witness answer (the relay leaves it to the decoy).
-	if r := Round(t.Context(), PlainDialer, Config{Relay4: relay, RelayKey: bytes.Repeat([]byte{8}, 32), Pin: pin}); r[0].Answered || r[0].Inside {
+	// The connection got out on a local address outside the tunnel: a leak whatever the HTTP exchange returns (a
+	// wrong key gets the decoy, a wrong pin no handshake, a busy relay a 503).
+	if r := Round(t.Context(), PlainDialer, Config{Relay4: relay, RelayKey: bytes.Repeat([]byte{8}, 32), Pin: pin}); !r[0].Answered || r[0].Inside || r[0].Err {
 		t.Errorf("wrong key: %+v", r[0])
 	}
-	// A wrong pin never reaches the route.
-	if r := Round(t.Context(), PlainDialer, Config{Relay4: relay, RelayKey: key, Pin: make([]byte, 32)}); r[0].Answered {
+	if r := Round(t.Context(), PlainDialer, Config{Relay4: relay, RelayKey: key, Pin: make([]byte, 32)}); !r[0].Answered || r[0].Err {
 		t.Errorf("wrong pin: %+v", r[0])
+	}
+	closer, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer closer.Close()
+	go func() {
+		for {
+			c, err := closer.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	if r := Round(t.Context(), PlainDialer, Config{Relay4: netip.MustParseAddrPort(closer.Addr().String()), RelayKey: key, Pin: pin}); !r[0].Answered || r[0].Err {
+		t.Errorf("accept then close: %+v", r[0])
+	}
+	// Every probe whose socket got a tunnel address went through the tunnel, answered or not.
+	dnsPort = fakeResolver(t, true)
+	tunnel := []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	in := Round(t.Context(), PlainDialer, Config{Relay4: relay, RelayKey: key, Pin: pin, Resolver4: cfg.Resolver4, TunnelAddrs: tunnel})
+	for _, r := range in {
+		if r.Answered || !r.Inside || r.Err || r.Refused {
+			t.Errorf("through the tunnel: %+v", r)
+		}
 	}
 }
 
@@ -140,6 +181,23 @@ func TestLeakJudge(t *testing.T) {
 	if Judge(control)[0].Outcome != Undetermined {
 		t.Error("no rounds judged as a pass")
 	}
+	if v := Judge(control, []Result{}, []Result{{Probe: LAN}}); v[0].Outcome != Undetermined || v[2].Outcome != Undetermined {
+		t.Errorf("a probe with no reading judged %+v", v)
+	}
+	// A network change can only show a leak: its pass is 「无法判断」; a reconnect's pass stands.
+	for _, tc := range []struct {
+		t    Transition
+		want map[Probe]Outcome
+	}{
+		{NetworkChange, map[Probe]Outcome{DNS4: Leak, LAN: Undetermined, Witness4: Undetermined}},
+		{Reconnect, map[Probe]Outcome{DNS4: Leak, LAN: Undetermined, Witness4: NoLeakObserved}},
+	} {
+		for _, x := range JudgeTransition(tc.t, control, clean, leaky) {
+			if x.Outcome != tc.want[x.Probe] || x.Text != x.Outcome.Text() {
+				t.Errorf("%s: %+v", tc.t, x)
+			}
+		}
+	}
 	if NoLeakObserved.Text() != "本次检查未发现泄漏" || Undetermined.Text() != "无法判断" || BeforeUnlock.Text != "依据文档" {
 		t.Fatal("wording")
 	}
@@ -156,6 +214,79 @@ func TestLeakDuring(t *testing.T) {
 	}
 	if !Reconnect.Valid() || Transition("unlock").Valid() {
 		t.Fatal("transitions")
+	}
+	// Ending the transition mid-round never cuts the round into silence: the answer that was coming still counts.
+	dnsPort = slowResolver(t, true, 300*time.Millisecond)
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	rounds = During(ctx, PlainDialer, Config{Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: 2 * time.Second}, time.Second)
+	if len(rounds) != 1 || !rounds[0][0].Answered {
+		t.Fatalf("a cut round: %+v", rounds)
+	}
+	// No round starts once the transition has ended: no rounds, so 「无法判断」.
+	done, stop := context.WithCancel(t.Context())
+	stop()
+	if rounds := During(done, PlainDialer, Config{Resolver4: netip.MustParseAddr("127.0.0.1")}, 0); len(rounds) != 0 {
+		t.Fatalf("%d rounds after the end", len(rounds))
+	}
+}
+
+// Only a short list of errors means a blocked path (silence); every other error says nothing (Err).
+func TestLeakProbeErr(t *testing.T) {
+	timeout := &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}
+	for _, tc := range []struct {
+		err     error
+		problem bool
+	}{
+		{nil, false},
+		{syscall.ETIMEDOUT, false},
+		{timeout, false},
+		{context.DeadlineExceeded, false},
+		{syscall.EHOSTUNREACH, false},
+		{&net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}, false},
+		{syscall.EPERM, false},
+		{syscall.EACCES, false},
+		{errUnbound, true},
+		{fmt.Errorf("%w: %w", errBind, syscall.EPERM), true}, // the bind was refused, not the send
+		{syscall.ENODEV, true},
+		{syscall.EADDRNOTAVAIL, true},
+		{syscall.ENXIO, true},
+		{syscall.EAFNOSUPPORT, true},
+		{context.Canceled, true},
+		{errors.New("something else"), true},
+	} {
+		if probeErr(tc.err) != tc.problem {
+			t.Errorf("probeErr(%v) = %v", tc.err, !tc.problem)
+		}
+		if tc.err == nil {
+			continue
+		}
+		cfg := Config{Gateway: netip.MustParseAddr("192.0.2.1"), Resolver4: netip.MustParseAddr("192.0.2.1"),
+			Relay4: netip.MustParseAddrPort("192.0.2.1:443"), RelayKey: make([]byte, 32)}
+		for _, r := range Round(t.Context(), failingDialer{tc.err}, cfg) {
+			if r.Answered || r.Err != tc.problem {
+				t.Errorf("%v: %+v", tc.err, r)
+			}
+		}
+	}
+}
+
+// inTunnel compares the socket's address unmapped and without its zone.
+func TestLeakInTunnel(t *testing.T) {
+	cfg := Config{TunnelAddrs: []netip.Addr{netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fe80::2")}}
+	for _, tc := range []struct {
+		addr net.Addr
+		want bool
+	}{
+		{&net.TCPAddr{IP: net.ParseIP("::ffff:10.0.0.2")}, true},
+		{&net.UDPAddr{IP: net.ParseIP("10.0.0.2").To4()}, true},
+		{&net.UDPAddr{IP: net.ParseIP("fe80::2"), Zone: "utun3"}, true},
+		{&net.TCPAddr{IP: net.ParseIP("10.0.0.3")}, false},
+		{&net.IPAddr{IP: net.ParseIP("10.0.0.2")}, false},
+	} {
+		if cfg.inTunnel(tc.addr) != tc.want {
+			t.Errorf("%v: %v", tc.addr, !tc.want)
+		}
 	}
 }
 

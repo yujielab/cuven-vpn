@@ -38,8 +38,8 @@ type Verdict struct {
 
 // Judge compares the tunnel-off control with the readings under the tunnel (one or more rounds): a probe whose
 // control was not answered (or answered through the tunnel, or failed to set up) is 「无法判断」; one answered in any
-// round under the tunnel is a leak; one that failed to set up in any round is 「无法判断」 (it did not probe the
-// physical path then); else none observed. A reading that went through the tunnel ("inside") is not a leak: the OS
+// round under the tunnel is a leak; one that failed in any round, was refused in any round, or has no reading in
+// any round is 「无法判断」 (it did not probe the physical path then); else none observed. A reading that went through the tunnel ("inside") is not a leak: the OS
 // kept the bound socket's traffic in the tunnel.
 func Judge(control []Result, rounds ...[]Result) []Verdict {
 	var out []Verdict
@@ -49,19 +49,20 @@ func Judge(control []Result, rounds ...[]Result) []Verdict {
 		case !c.Answered || c.Inside || c.Err || len(rounds) == 0:
 			v.Outcome = Undetermined
 		default:
-			failed := false
+			failed, read := false, false
 			for _, round := range rounds {
 				for _, r := range round {
 					if r.Probe != c.Probe {
 						continue
 					}
+					read = true
 					if r.Answered && !r.Refused {
 						v.Outcome = Leak
 					}
 					failed = failed || r.Err || r.Answered && r.Refused // a refusal's path is unknown
 				}
 			}
-			if failed && v.Outcome != Leak {
+			if (failed || !read) && v.Outcome != Leak {
 				v.Outcome = Undetermined
 			}
 		}
@@ -87,20 +88,40 @@ const (
 func (t Transition) Valid() bool { return t == Reconnect || t == NetworkChange }
 
 // During probes in rounds every interval until ctx ends, collecting each round: the app starts it, drives the
-// transition, waits for things to settle, then cancels ctx and judges the rounds against its control.
+// transition, waits for things to settle, then cancels ctx and judges the rounds against its control
+// (JudgeTransition). A round always runs to completion on its own timeouts: ctx only stops the probing between
+// rounds, so ending the transition never cuts a probe short into silence, which would read as a pass. No round
+// starts once ctx is done.
 func During(ctx context.Context, d Dialer, cfg Config, interval time.Duration) [][]Result {
 	if interval <= 0 {
 		interval = 500 * time.Millisecond
 	}
+	probe := context.WithoutCancel(ctx)
 	var rounds [][]Result
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
-		rounds = append(rounds, Round(ctx, d, cfg))
+	for ctx.Err() == nil {
+		rounds = append(rounds, Round(probe, d, cfg))
 		select {
 		case <-ctx.Done():
-			return rounds
 		case <-ticker.C:
 		}
 	}
+	return rounds
+}
+
+// JudgeTransition is Judge for a transition's rounds. Every probe stays bound to the interface it started on, so a
+// network change can show a leak on the old network but never certify the new one: its 「本次检查未发现泄漏」 reads
+// 「无法判断」, and the app runs a new check (with its own control) on the new network.
+func JudgeTransition(t Transition, control []Result, rounds ...[]Result) []Verdict {
+	out := Judge(control, rounds...)
+	if t != NetworkChange {
+		return out
+	}
+	for i := range out {
+		if out[i].Outcome == NoLeakObserved {
+			out[i].Outcome, out[i].Text = Undetermined, Undetermined.Text()
+		}
+	}
+	return out
 }
