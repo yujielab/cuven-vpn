@@ -38,8 +38,10 @@ type helperEnv struct {
 // runEnrollHelper serves one connection of the socket-activated enrollment
 // helper on stdin and stdout (-enroll-helper, §8.3).
 func runEnrollHelper() error {
-	// The journal adds the time.
+	// The journal adds the time. Errors that end the helper are logged at err (sd-daemon prefix), so they pass the
+	// LogLevelMax=notice drop-in that --peer-scrub installs.
 	log.SetFlags(0)
+	log.SetPrefix(journalError)
 	conn, err := net.FileConn(os.Stdin)
 	if err != nil {
 		return errors.New("-enroll-helper: standard input is not a socket; systemd starts it from cuven-enroll.socket")
@@ -90,6 +92,9 @@ func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
 	if readErr == nil && string(frame) == pqpsk.RevertAllLine {
 		return servePQRevertAll(ctx, conn, env)
 	}
+	if readErr == nil && string(frame) == pqpsk.PeerScrubLine {
+		return servePeerScrub(ctx, conn, env)
+	}
 
 	resp := cuvenenroll.HelperResponse{Error: cuvenenroll.ErrBadRequest}
 	var info store.EnrollInfo
@@ -117,9 +122,20 @@ func serveHelper(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
 	if _, err := conn.Write(answer); err != nil {
 		return errors.New("-enroll-helper: could not send the answer")
 	}
-	fmt.Fprintln(env.journal, journalLine(resp, info))
+	line := journalLine(resp, info)
+	if !resp.OK {
+		line = journalWarning + line
+	}
+	fmt.Fprintln(env.journal, line)
 	return nil
 }
+
+// journalWarning and journalError are sd-daemon priority prefixes (SyslogLevelPrefix=yes by default): failures stay
+// in the journal under the LogLevelMax=notice drop-in of --peer-scrub, which drops the info-level success lines.
+const (
+	journalWarning = "<4>"
+	journalError   = "<3>"
+)
 
 // journalLine describes an answer with names and counts only.
 func journalLine(resp cuvenenroll.HelperResponse, info store.EnrollInfo) string {
@@ -167,7 +183,7 @@ func servePQ(ctx context.Context, conn *net.UnixConn, env helperEnv, frame []byt
 	if refused == "" {
 		fmt.Fprintf(env.journal, "post-quantum pre-shared key %s done\n", op)
 	} else {
-		fmt.Fprintf(env.journal, "post-quantum pre-shared key %s refused: %s\n", op, refused)
+		fmt.Fprintf(env.journal, journalWarning+"post-quantum pre-shared key %s refused: %s\n", op, refused)
 	}
 	return nil
 }
@@ -192,7 +208,30 @@ func servePQRevertAll(ctx context.Context, conn *net.UnixConn, env helperEnv) er
 			fmt.Fprintf(env.journal, "post-quantum pre-shared keys restored to the configured ones for %d peer(s)\n", restored)
 		}
 	} else {
-		fmt.Fprintf(env.journal, "post-quantum pre-shared key restore refused: %s\n", refused)
+		fmt.Fprintf(env.journal, journalWarning+"post-quantum pre-shared key restore refused: %s\n", refused)
+	}
+	return nil
+}
+
+// servePeerScrub clears the kernel's handshake time and transfer counters of every peer without a live session
+// (DESIGN19 PRIV-2). It logs nothing on success: a count every few minutes would itself be a record of activity.
+func servePeerScrub(ctx context.Context, conn *net.UnixConn, env helperEnv) error {
+	refused := store.PQRefusedUnavailable
+	s := store.Open(env.paths, env.wg, env.now)
+	if unlock, err := s.Lock(ctx, helperLockWait); err == nil {
+		if _, err := s.PeerScrub(ctx); err == nil {
+			refused = ""
+		}
+		unlock()
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(helperReadTimeout)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(pqpsk.EncodeHelperResponse(nil, refused)); err != nil {
+		return errors.New("-enroll-helper: could not send the answer")
+	}
+	if refused != "" {
+		fmt.Fprintln(env.journal, journalWarning+"peer scrub failed")
 	}
 	return nil
 }
