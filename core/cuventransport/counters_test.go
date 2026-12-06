@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -122,6 +123,44 @@ type fakeDatagramStream struct {
 	max  int
 	full bool
 	sent [][]byte
+}
+
+// fakeUnsentStream is a fakeDatagramStream with patch 22's UnsentBytes.
+type fakeUnsentStream struct {
+	fakeDatagramStream
+	unsent int
+}
+
+func (f *fakeUnsentStream) UnsentBytes() int { return f.unsent }
+
+// TestCapsuleBacklog: a downstream capsule that would leave more than CapsuleBacklog unsent on the stream is dropped
+// and counted though the window has room; the bound is max(64 KiB, 50 ms at cwnd/srtt).
+func TestCapsuleBacklog(t *testing.T) {
+	if got := CapsuleBacklog(1<<20, 100*time.Millisecond); got != 512<<10 {
+		t.Fatalf("1 MiB per 100 ms: %d, want 512 KiB", got)
+	}
+	if got := CapsuleBacklog(32<<10, 100*time.Millisecond); got != minCapsuleBacklog {
+		t.Fatalf("a small window: %d, want the 64 KiB floor", got)
+	}
+	if got := CapsuleBacklog(1<<20, 0); got != minCapsuleBacklog {
+		t.Fatalf("no RTT sample: %d, want the floor", got)
+	}
+	stream := &fakeUnsentStream{fakeDatagramStream: fakeDatagramStream{max: 100}}
+	counters := &RelayCounters{}
+	w := &limitedDatagramWriter{stream: stream, prefix: 2, counters: counters,
+		backlog: func() int { return CapsuleBacklog(32<<10, 100*time.Millisecond) }}
+	stream.unsent = minCapsuleBacklog - 1200
+	if err := w.TryWriteAll(make([]byte, 1200)); err != nil || counters.CarrierCapsuleDropped.Load() != 0 {
+		t.Fatalf("a capsule at the bound: %v, dropped %d", err, counters.CarrierCapsuleDropped.Load())
+	}
+	stream.unsent++
+	if err := w.TryWriteAll(make([]byte, 1200)); !errors.Is(err, quic.ErrWouldBlock) || counters.CarrierCapsuleDropped.Load() != 1 {
+		t.Fatalf("a capsule one byte over the bound: %v, dropped %d", err, counters.CarrierCapsuleDropped.Load())
+	}
+	w.backlog = nil // unbounded
+	if err := w.TryWriteAll(make([]byte, 1200)); err != nil {
+		t.Fatalf("no bound: %v", err)
+	}
 }
 
 func (f *fakeDatagramStream) SendDatagram(b []byte) error {

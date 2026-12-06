@@ -916,7 +916,11 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	carrier := &h3EnvelopeConn{
 		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
 		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
-			payload: conn.MaxDatagramPayload, counters: h.hub.counters},
+			payload: conn.MaxDatagramPayload, counters: h.hub.counters,
+			backlog: func() int {
+				stats := conn.ConnectionStats()
+				return CapsuleBacklog(stats.CongestionWindow, stats.SmoothedRTT)
+			}},
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -1137,6 +1141,33 @@ type limitedDatagramWriter struct {
 	payload func() int
 	// counters counts capsules dropped for want of stream credit (PROBE-E carrier_capsule_dropped); nil: none.
 	counters *RelayCounters
+	// backlog is the most stream data a capsule may leave unsent (CapsuleBacklog at the connection's rate); nil
+	// (tests) does not bound it.
+	backlog func() int
+}
+
+// The capsule backlog bound (hs throughput spec A, lead decision 3), the relay's downstream half: a larger window
+// must remove only the slow-start burst drops, not trade drops for a standing queue. A capsule that would leave more
+// than max(64 KiB, 50 ms at the connection's rate) unsent on the request stream is dropped and counted, as a full
+// window drops it. The client bounds its upstream capsules the same way (wg/https3.go).
+const (
+	minCapsuleBacklog   = 64 << 10
+	capsuleBacklogDelay = 50 * time.Millisecond
+)
+
+// CapsuleBacklog is the bound for a connection whose congestion window is cwnd bytes at smoothed RTT srtt: its rate
+// (cwnd per srtt) for capsuleBacklogDelay, at least minCapsuleBacklog.
+func CapsuleBacklog(cwnd uint64, srtt time.Duration) int {
+	if srtt <= 0 {
+		return minCapsuleBacklog
+	}
+	return max(minCapsuleBacklog, int(min(float64(cwnd)*float64(capsuleBacklogDelay)/float64(srtt), 1<<30)))
+}
+
+// unsentStream is quic-go patch 22's UnsentBytes: stream data written and not yet sent (behind cwnd or the pacer,
+// in a blocked write, or lost and queued for retransmission).
+type unsentStream interface {
+	UnsentBytes() int
 }
 
 type datagramLimit struct {
@@ -1167,7 +1198,12 @@ func (w *limitedDatagramWriter) SendDatagram(data []byte) error {
 }
 
 func (w *limitedDatagramWriter) TryWriteAll(data []byte) error {
-	err := w.stream.TryWriteAll(data)
+	var err error
+	if s, ok := w.stream.(unsentStream); ok && w.backlog != nil && s.UnsentBytes()+len(data) > w.backlog() {
+		err = quic.ErrWouldBlock // over the backlog bound: dropped as a full window drops it
+	} else {
+		err = w.stream.TryWriteAll(data)
+	}
 	if errors.Is(err, quic.ErrWouldBlock) {
 		// SendConnectUDP drops the capsule (best-effort UDP): counted, for the operator and the throughput lab.
 		w.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsuleDropped })
