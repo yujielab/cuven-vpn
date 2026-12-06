@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	advclassify "github.com/yujielab/cuven-vpn/core/internal/advlab/classify"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
@@ -51,8 +52,8 @@ type Row struct {
 	// Models names the best model of each repeat.
 	Models []string
 	// AUC is the mean of the repeats' AUCs; Lo and Hi the interval (see the package doc); MinAUC and MaxAUC the
-	// spread of the repeats. Separability is max(AUC, 1−AUC): an AUC below one half is as separable (flip the
-	// classifier).
+	// spread of the repeats. All four are on the AUC scale. Separability is max(AUC, 1−AUC): an AUC below one half
+	// is as separable (flip the classifier).
 	AUC, Lo, Hi    float64
 	MinAUC, MaxAUC float64
 	Separability   float64
@@ -96,11 +97,20 @@ func Cell(positive, negative []*trace.Trace, features, method, notes string) (Ro
 		row.MinAUC, row.MaxAUC = min(row.MinAUC, r.AUC), max(row.MaxAUC, r.AUC)
 	}
 	row.AUC = sum / Repeats
-	row.Separability, row.SepLo, row.SepHi = row.AUC, row.Lo, row.Hi
-	if row.AUC < 0.5 {
-		row.Separability, row.SepLo, row.SepHi = 1-row.AUC, 1-row.Hi, 1-row.Lo
+	row.Separability, row.SepLo, row.SepHi = separability(row.AUC, row.Lo, row.Hi)
+	if row.MinAUC == 1 || row.MaxAUC == 0 {
+		// Every repeat ranked all n/n pairs perfectly: the bootstrap has nothing to resample.
+		row.Notes = strings.TrimPrefix(row.Notes+"; ", "; ") + "all n/n ranked perfectly in every repeat: the interval is degenerate"
 	}
 	return row, nil
+}
+
+// separability maps an AUC and its interval to the separability scale: below one half, the flipped classifier's.
+func separability(auc, lo, hi float64) (sep, sepLo, sepHi float64) {
+	if auc < 0.5 {
+		return 1 - auc, 1 - hi, 1 - lo
+	}
+	return auc, lo, hi
 }
 
 // Cells runs every feature set, in name order.

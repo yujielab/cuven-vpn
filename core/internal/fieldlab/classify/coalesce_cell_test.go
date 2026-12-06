@@ -25,6 +25,10 @@ import (
 // path's own timing does not sit on that threshold.
 const cellDelay = 30 * time.Millisecond
 
+// enableCoalescing is wg.EnableCoalescing (agile's REL-1a) when the rel1a tag builds rel1a_test.go, else nil and the
+// cell skips: the fieldlabcw tag builds on any tree.
+var enableCoalescing func(bool)
+
 // TestCoalescingCell is the 握手合并 pair from REAL captures (wg.EnableCoalescing is agile's REL-1a; the fieldlabcw
 // tag builds this until it is on dev). Per carrier (HTTPS/3 against Chromium over HTTP/3, TCP against Chromium over
 // HTTP/2), with each round capturing every arm once in an order shuffled per round, so neither drift nor position
@@ -57,7 +61,10 @@ func TestCoalescingCell(t *testing.T) {
 	case "tcp":
 		carriers = carriers[1:]
 	}
-	defer wg.EnableCoalescing(false)
+	if enableCoalescing == nil {
+		t.Skip("needs agile's REL-1a: build with -tags 'advlab sim fieldlabcw rel1a' on a tree that has wg.EnableCoalescing")
+	}
+	defer enableCoalescing(false)
 	var rows []Row
 	for _, carrier := range carriers {
 		got, err := coalescingRows(t, carrier, cert, n)
@@ -125,7 +132,7 @@ func coalescingRows(t *testing.T, carrier wg.Carrier, tlsCert tls.Certificate, n
 				stock = append(stock, tr)
 			default:
 				a := arms[k]
-				wg.EnableCoalescing(a.coalesce)
+				enableCoalescing(a.coalesce)
 				tr, at, err := solomonCapture(fmt.Sprintf("%s/%04d", a.label, i), a.label, carrier, a.level, cellDelay, false)
 				if err != nil {
 					return nil, err
@@ -177,6 +184,10 @@ func coalescingRows(t *testing.T, carrier wg.Carrier, tlsCert tls.Certificate, n
 func methodNote(carrier, chromium string) string {
 	// The commit and its parents (a local merge of two pushed branches names both), and whether the tree is dirty.
 	commit, _ := exec.Command("git", "log", "-1", "--format=%h (parents %p)").Output()
+	// A local merge is on no origin branch: CUVEN_FIELDLAB_SOURCES names the pushed commits it was made from.
+	if sources := os.Getenv("CUVEN_FIELDLAB_SOURCES"); sources != "" {
+		commit = append(commit, ", built from "+sources...)
+	}
 	if dirty, _ := exec.Command("git", "status", "--porcelain", "--untracked-files=no").Output(); len(dirty) > 0 {
 		commit = append(commit, " + uncommitted changes"...)
 	}

@@ -3,6 +3,9 @@
 package classify
 
 import (
+	"crypto/tls"
+	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -140,3 +143,62 @@ func TestRelayOrderAndReset(t *testing.T) {
 }
 
 func netipAddrPort(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+
+// separability flips an AUC below one half and its interval; at or above one half it keeps them.
+func TestSeparability(t *testing.T) {
+	for _, c := range []struct{ auc, lo, hi, sep, sepLo, sepHi float64 }{
+		{0.30, 0.20, 0.45, 0.70, 0.55, 0.80},
+		{0.50, 0.40, 0.60, 0.50, 0.40, 0.60},
+		{0.90, 0.85, 0.95, 0.90, 0.85, 0.95},
+	} {
+		sep, lo, hi := separability(c.auc, c.lo, c.hi)
+		if math.Abs(sep-c.sep) > 1e-9 || math.Abs(lo-c.sepLo) > 1e-9 || math.Abs(hi-c.sepHi) > 1e-9 {
+			t.Errorf("separability(%v, %v, %v) = %v, %v, %v", c.auc, c.lo, c.hi, sep, lo, hi)
+		}
+	}
+}
+
+// The TCP relay records the client's TLS records as Up and the server's as Down: the first record is the client's
+// ClientHello, the second the server's first flight.
+func TestTCPRelayDirections(t *testing.T) {
+	cert, err := testCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 16)
+		n, _ := c.Read(buf)
+		_, _ = c.Write(buf[:n])
+	}()
+	r, err := NewTCPRelay(ln.Addr().String(), 5*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	c, err := tls.Dial("tcp", r.Addr(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, make([]byte, 4)); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	time.Sleep(20 * time.Millisecond)
+	recs := r.Trace(trace.Meta{}).Records
+	if len(recs) < 2 || recs[0].Dir != trace.Up || recs[1].Dir != trace.Down {
+		t.Fatalf("records %+v: want the ClientHello Up, then the server's flight Down", recs)
+	}
+}
