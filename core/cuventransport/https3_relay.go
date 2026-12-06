@@ -210,8 +210,10 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	}
 	// ListenEarly: the relay's HTTP/3 SETTINGS go out with its first flight
 	// (0.5-RTT), so a client can send its request one round trip earlier.
-	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
-	// promoted once the handshake has validated its address (serve).
+	// 0-RTT stays off unless Rome accepts early ticket logins (-rome-0rtt).
+	// CONNECT-UDP is then still served only once the handshake completes
+	// (promote), which a replayed flight never does, and a connection's slot
+	// is only promoted once the handshake has validated its address (serve).
 	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), https3QUICConfig(cfg, opts))
 	if err != nil {
 		return err

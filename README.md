@@ -151,7 +151,7 @@ DNS 随隧道生效，可选 Cloudflare（默认）、Quad9 或 Google。普通�
 curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-install.sh | sudo bash -s -- [选项]
 ```
 
-脚本只部署 Cuven Solomon 服务端（内核 WireGuard 加 HTTPS/3 模式的 Cuven Solomon 中继 `cuven-wg-relay`），不含 HY2 服务端。它从同一个 Release 下载中继和 `cuvenctl`，按 `SHA256SUMS` 校验 SHA-256 后安装，然后添加第一个多设备二维码（默认名称 `home`）并在终端显示，每台要使用这台服务器的设备都用 Cuven Solomon 的「扫描二维码」扫描它即可，各自登记自己的密钥（见「多设备二维码」）。`--single-device` 改为像以前一样添加一个单设备客户端。不是来自 Release 的副本（例如仓库中的脚本）只在同时给出 `--binary` 和 `--cuvenctl` 时运行。需要内核 WireGuard（Linux 5.6 及以上或移植了 WireGuard 的内核），OpenVZ 和 LXC 类 VPS 通常没有。多设备二维码约 65–77 列宽，单设备客户端的二维码约 81–93 列宽，终端更窄时会折行而无法扫描，`cuvenctl` 能检测到时会提示。
+脚本只部署 Cuven Solomon 服务端（内核 WireGuard 加 HTTPS/3 模式的 Cuven Solomon 中继 `cuven-wg-relay`），不含 HY2 服务端。它从同一个 Release 下载中继和 `cuvenctl`，按 `SHA256SUMS` 校验 SHA-256 后安装，然后添加第一个多设备二维码（默认名称 `home`）并在终端显示，每台要使用这台服务器的设备都用 Cuven Solomon 的「扫描二维码」扫描它即可，各自登记自己的密钥（见「多设备二维码」）。`--single-device` 改为像以前一样添加一个单设备客户端。加 `--rome` 时，同一个中继还在相同端口、用同一张证书和伪装站点提供 Cuven Rome（见「Cuven Rome」）。不是来自 Release 的副本（例如仓库中的脚本）只在同时给出 `--binary` 和 `--cuvenctl` 时运行。需要内核 WireGuard（Linux 5.6 及以上或移植了 WireGuard 的内核），OpenVZ 和 LXC 类 VPS 通常没有。多设备二维码约 65–77 列宽，单设备客户端的二维码约 81–93 列宽，终端更窄时会折行而无法扫描，`cuvenctl` 能检测到时会提示。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -180,6 +180,11 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--no-pq-psk` | 关闭轮换（默认）；之前开启过时，把每个 Peer 的预共享密钥恢复为配置中的值 |
 | `--no-server-persona` | 备用开关：中继不再让探测者看到的协议栈参数（Alt-Svc、密钥交换组、QUIC 空闲超时等）与常见的 Go 网站服务器一致，改回早期版本的值（中继参数 `-server-persona=false`）。只在客户端与这些参数不兼容时使用 |
 | `--server-persona` | 改回与常见的 Go 网站服务器一致的参数（默认） |
+| `--rome` | 同一个中继还在相同端口提供 Cuven Rome（见「Cuven Rome」），使用同一张证书和伪装站点（中继参数 `-rome-users /etc/cuven/rome-users`）。Rome 还没有用户时添加一个名为 `home` 的用户并显示其链接的二维码。中继版本没有 Rome 时脚本拒绝 `--rome`（退出码 1，不改动设置）；以前保存的 `--rome` 遇到这种版本时关闭 Rome 并给出警告 |
+| `--no-rome` | 停止提供 Cuven Rome，保留 `/etc/cuven/rome-users`，再次使用 `--rome` 时这些用户的链接照常可用 |
+| `--rome-turbo-mbps N` | Rome 用户可以请求的极速模式（固定速率发送）下行速率上限，0–100000 Mbit/s（中继参数 `-rome-turbo-max-mbps`）；默认 0，不提供极速模式。每个用户另需自己的上限（`cuvenctl rome add 名称 --turbo MBPS`），两者取较小值。极速模式对线路上的其他流量不公平，也更容易被识别，见「极速模式」 |
+| `--no-rome-0rtt` | Rome 不接受 QUIC 0-RTT 数据中的票据登录（不加中继参数 `-rome-0rtt`） |
+| `--rome-0rtt` | Rome 接受 0-RTT 票据登录（默认），每张票据只能用一次 |
 | `--version vX.Y.Z` | 安装指定 Release |
 | `--binary 路径`、`--cuvenctl 路径` | 使用本地文件，不下载 |
 | `--yes` | 不询问确认 |
@@ -191,9 +196,9 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 
 - 软件包 wireguard-tools、qrencode、iptables、ca-certificates、curl 和 iproute2，以及 `/usr/local/bin/cuven-wg-relay` 和 `/usr/local/sbin/cuvenctl`。
 - WireGuard 接口 `wg-cuven`（`/etc/wireguard/wg-cuven.conf`，服务 `wg-quick@wg-cuven`）：UDP 51820（已被其他 WireGuard 接口或程序占用时，脚本在写入 Cuven Solomon 的文件和配置前报错退出），MTU 1280，地址 10.66.66.1/24，服务器有全局 IPv6 地址时另加 fd66:66::1/64。
-- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，再按选项另加：`--quic-bbr` 或 `--quic-cc bbr1` 时加 `-quic-cc bbr1`（没有 `-quic-cc` 的旧版中继改加 `-bbr`），`--tunnel-cc-allow` 时加 `-tunnel-cc-allow 列表`（值为 `default` 时不加；目前中继不提供任何下行拥塞控制，这个参数暂无效果），`--decoy-dir` 时加 `-decoy-dir /etc/cuven/decoy`，`--decoy-url` 时加 `-decoy-url URL`，`--no-server-persona` 时加 `-server-persona=false`，`--pq-psk` 时加 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`，`--hop-prefix`、`--hop-ports` 时加 `-hop-prefix 前缀`、`-hop-ports 端口范围`。中继版本没有 `-tunnel-cc-allow`、`-server-persona`、`-pq-psk-rotation`，或缺少 `-hop-prefix` 和 `-hop-ports` 中的任何一个时，脚本给出警告，不加对应参数。服务只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
+- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，再按选项另加：`--quic-bbr` 或 `--quic-cc bbr1` 时加 `-quic-cc bbr1`（没有 `-quic-cc` 的旧版中继改加 `-bbr`），`--tunnel-cc-allow` 时加 `-tunnel-cc-allow 列表`（值为 `default` 时不加；目前中继不提供任何下行拥塞控制，这个参数暂无效果），`--decoy-dir` 时加 `-decoy-dir /etc/cuven/decoy`，`--decoy-url` 时加 `-decoy-url URL`，`--no-server-persona` 时加 `-server-persona=false`，`--pq-psk` 时加 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`，`--hop-prefix`、`--hop-ports` 时加 `-hop-prefix 前缀`、`-hop-ports 端口范围`，`--rome` 时加 `-rome-users /etc/cuven/rome-users`、默认还加 `-rome-0rtt`（`--no-rome-0rtt` 时不加），`--rome-turbo-mbps` 大于 0 时加 `-rome-turbo-max-mbps N`。中继版本没有 `-tunnel-cc-allow`、`-server-persona`、`-pq-psk-rotation`，或缺少 `-hop-prefix` 和 `-hop-ports` 中的任何一个时，脚本给出警告，不加对应参数。服务只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
 - 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven`、`/etc/wireguard` 和 `/run/cuven-pq` 可写（`/run/cuven-pq` 在内存中，各实例共用，服务器重启后清空，保存 `--pq-psk` 开启的实验性后量子密钥轮换的限速记录），20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
-- `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem`、设置文件 `cuven.conf`（root 0600），以及使用 `--decoy-dir` 时伪装站点的副本 `decoy/`（属 root，目录 0755、文件 0644，不保留符号链接）。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
+- `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`rome-users`（使用 `--rome` 时创建，`root:cuven-relay` 0640，每个 Rome 用户一行 `<密钥 ID> <公钥> [选项] # <名称>`，只有公钥）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem`、设置文件 `cuven.conf`（root 0600），以及使用 `--decoy-dir` 时伪装站点的副本 `decoy/`（属 root，目录 0755、文件 0644，不保留符号链接）。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
 - 多文件改动按事务进行：先把要改的文件备份到 `/etc/cuven/.txn`（WireGuard 配置备份到 `/etc/wireguard/.cuven-txn`，服务器私钥不离开该目录），写入清单后才改文件，完成后删除备份。改到一半断电或崩溃时，下一次 `cuvenctl` 命令、登记请求或开机时 `wg-quick@wg-cuven` 的 `ExecStartPre=-cuven-wg-relay -enroll-admin recover`（drop-in `/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf`）会恢复原状；恢复失败也不会阻止 WireGuard 启动。
 - `/etc/sysctl.d/99-cuven.conf`：开启 IPv4 转发，使用 IPv6 时开启 IPv6 转发（IPv6 默认路由网卡的 `accept_ra` 为 1 时改为 2，开启转发后该网卡仍接受路由器通告），以及「网络调优」中的设置；允许的拥塞控制算法（如 BBR）是内核模块时另写 `/etc/modules-load.d/cuven.conf`，开机时先加载它们。脚本还开启 NTP，服务器和 iPhone 的时钟误差需在 90 秒以内。
 
@@ -724,12 +729,70 @@ HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测
 
 中继只有在认证外层报文后才会转发到本机 WireGuard。客户端先确认中继可达，再等待 WireGuard 完成对端认证；之后每隔 15 到 35 秒（随机）探测一次中继，WireGuard 握手超过 200 秒未更新即重连，时长取单调时钟和墙上时钟中较大者，因此 iPhone 休眠期间也计入。客户端作为当前密钥的响应方且恰好丢失一个保活包时，正常的握手间隔可能略超过 200 秒，这时会多一次重连。标准 WireGuard 客户端需要连接原生 WireGuard 端口。 [WireGuard 协议](https://www.wireguard.com/protocol/)
 
+## Cuven Rome
+
+Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的代理，服务端终结 TCP），但与 Hysteria 2 不兼容。完整规范见 [docs/protocol/ROME-v1.md](docs/protocol/ROME-v1.md)，设计取舍和对照 Hysteria 2 的目标见 [docs/roadmap/DESIGN20-rome.md](docs/roadmap/DESIGN20-rome.md)。服务端已在中继中实现，与 Cuven Solomon 共用同一个进程、端口、证书、伪装站点和服务器伪装参数；客户端由 Cuven Rome 应用另行实现，本仓库只含测试用的客户端代码。
+
+- **载体**：载体 Q 是 HTTP/3（UDP），会话是 `:protocol rome` 的扩展 CONNECT；载体 T 是 TLS 上的 HTTP/2（TCP，同一端口），会话是带 `rome-session: ?1` 的普通 CONNECT。TCP 流是普通 CONNECT 请求，失败以状态码和 `Proxy-Status` 说明原因（拒绝、不可达、DNS、超时、禁止）；UDP 流在会话中用胶囊打开，数据走 HTTP 数据报（载体 T 上用 DATAGRAM 胶囊）。
+- **认证**：第一次连接用链接中的 Ed25519 私钥签名，签名绑定这条 TLS 连接的导出密钥和 SNI；之后用服务器发的单次票据（7 天有效，只能用一次）。会话只在密钥交换为 `X25519MLKEM768` 的 TLS 1.3 连接上建立。认证失败的请求得到伪装站点的回应，与没有 Rome 时相同。
+- **日志**：中继不记录客户端地址、密钥 ID 或目标地址，只记录用户数量等计数。
+
+### 用户管理
+
+用 `sudo cuvenctl rome` 管理用户（服务器须以 `--rome` 安装）：
+
+| 命令 | 作用 |
+| --- | --- |
+| `rome add 名称 [--rate MBPS] [--turbo MBPS] [--sessions N] [--show-text \| --payload-only]` | 添加用户并显示一次其 `ROME1:` 链接的二维码。链接含用户的私钥，服务器只保存公钥；`--show-text` 另外显示链接文本，`--payload-only` 只显示文本。`--rate` 限制该用户所有会话合计的下行速率，`--turbo` 允许它请求不超过该速率的极速模式（还受服务器的 `--rome-turbo-mbps` 限制），`--sessions` 限制同时的会话数（1–64，默认 4）。名称 1–32 个 `A-Z a-z 0-9 . _ -` 字符，与 Solomon 的客户端和二维码名称互不影响 |
+| `rome remove 名称` | 删除用户：它的会话立即结束，链接不再能连接 |
+| `rome disable 名称`、`rome enable 名称` | 暂停用户（会话立即结束），或恢复它用原链接连接 |
+| `rome list` | 列出用户：名称、状态、会话数、速率上限、极速模式上限和密钥 ID |
+
+改动后 `cuvenctl` 让中继重新读取用户文件（`systemctl reload`），并像改动 Solomon 密钥时一样等待中继在 `reload-status` 中确认读到的正是这个文件（状态行另有 `rome-users=<SHA-256>` 和 `users=<数量>`）。用户文件读取或解析失败时，中继保留之前的全部密钥和用户。只有 Rome 用户、没有 Solomon 客户端和多设备二维码时中继照常运行；三者都没有时中继停止。`cuvenctl status` 显示 Rome 的状态和用户数，`cuvenctl uninstall` 连同用户文件一起删除。
+
+链接是 `ROME1:` 加上 base64url 编码的 JSON（规范 §3）：显示名称、服务器地址（1–8 个）、端口、SNI 或证书指纹、密钥 ID 和 Ed25519 私钥种子，以及允许的载体。和单设备二维码一样，链接只显示一次，泄露后应删除该用户再添加新用户。
+
+### 中继参数
+
+| 参数 | 作用 |
+| --- | --- |
+| `-rome-users 文件` | 需要 `-https3`。为文件中的用户提供 Cuven Rome；SIGHUP 时重新读取。有这个参数时中继可以没有中继密钥和多设备二维码 |
+| `-rome-turbo-max-mbps N` | 极速模式下行速率的服务器上限，0–100000 Mbit/s；0（默认）不提供极速模式 |
+| `-rome-0rtt` | 接受 QUIC 0-RTT 数据中的票据登录。中继的 QUIC 监听因此接受 0-RTT；Solomon 的 CONNECT-UDP 只在握手完成后受理，转发给 `-decoy-url` 源站的 0-RTT 请求带 `Early-Data: 1`（RFC 8470），源站可回 425 |
+| `-rome-resume-grace 时长` | 连接断开后会话保留多久等待客户端恢复，默认 `30s`，0 表示不恢复，最多 `2m` |
+| `-rome-exit4 地址`、`-rome-exit6 地址` | Rome 流向外连接使用的源地址（入口与出口分离），须是本机地址；默认由系统选择 |
+| `-rome-allow-smtp` | 允许 Rome 的 TCP 流连接 25 端口（默认拒绝） |
+| `-rome-max-sessions N` | 所有用户合计的会话上限，1–1000000，默认 4096 |
+
+`cuven-wg-relay -rome-new-user -rome-user-out 文件 -payload-name 名称 -payload-host 地址[,地址…] [-payload-port 端口] (-payload-sni 域名 | -payload-pin 指纹) [-rome-carriers 1|2|3]` 生成新用户：把用户文件中的一行（密钥 ID 和公钥）写入一个新文件，把 `ROME1:` 链接打印到标准输出，私钥不写入任何文件。`cuvenctl rome add` 就是这样添加用户的。
+
+用户文件每行一个用户：`<密钥 ID，16 字节的 base64url> <Ed25519 公钥，32 字节的 base64url> [sessions=N] [flows=N] [rate=字节每秒] [turbo=字节每秒] [disabled]`。`sessions` 默认 4（1–64），`flows` 是每个会话的流数上限，默认 96（1–1024），`rate` 默认 0（不限），`turbo` 默认 0（不提供极速模式）。`#` 之后是注释，`cuvenctl` 在那里写用户名称。文件最大 8 MiB、最多 100000 个用户；能写这个文件的人就能添加用户，所以中继拒绝组或其他用户可写的文件。
+
+### 极速模式
+
+极速模式是可选的固定速率发送：客户端在会话中请求，中继按请求、用户上限和服务器上限中最小的速率发送，只在载体 Q（HTTP/3）上提供。在断路器动作之前它不因丢包降速，在丢包严重的线路上比默认的拥塞控制快，但会挤占同一线路上的其他流量，其发送模式也更容易被识别；客户端须在用户开启前说明这些。中继带有断路器：每个测量周期（至少 1 秒，且不短于 4 个平滑往返时间）统计确认比例，连续 3 个周期低于 50% 时速率减半（最低 256 KiB/s），低于 20% 持续 10 秒时结束极速模式并恢复默认拥塞控制，60 秒内不再批准。
+
+### 会话恢复与 0-RTT
+
+连接断开后，会话在 `-rome-resume-grace` 内保留。客户端用票据在新连接上恢复会话，两种载体都可以：带 `rome-flow` 标记的 TCP 流从双方确认的位置继续：中继为每个流保留最多 1 MiB 对方尚未确认的下行数据，客户端对上行数据同样如此；未确认的数据超过这个上限时照常发送，只是这个流从此不能恢复；UDP 流继续使用原来的出口套接字。没有恢复的流在宽限期结束时关闭。客户端有票据时可以在 0-RTT 数据中登录并随即发出流请求，省去握手之后的一个往返；每张票据只能用一次，重放的 0-RTT 数据因票据已用而被拒绝。票据密钥只在内存中，中继重启后每个客户端需要重新用签名登录一次。
+
+### 出口策略
+
+Rome 流不能连接本机地址、私有和保留地址（回环、链路本地包括 169.254.0.0/16 云元数据地址、CGNAT、组播、文档和基准测试地址、0.0.0.0/8、240.0.0.0/4、Teredo 等），也不能经 IPv4 映射、NAT64 或 6to4 地址绕过这些限制；连接建立后中继再次检查实际连接的地址。TCP 25 端口默认拒绝。域名由中继解析，IPv6 和 IPv4 地址交替尝试（Happy Eyeballs，间隔 250 毫秒）。
+
+### 已知限制
+
+- 载体 T（HTTP/2）上，目标服务器先关闭连接（FIN）时整个流随即结束，客户端还没发出的上行数据不再送达；载体 Q 支持半关闭。
+- 载体 Q 的 QUIC Initial 中有明文的 TLS 服务器名称，载体 T 的 ClientHello 中也有；客户端的 QUIC 和 TLS 指纹由客户端决定。规范 §13 列出了这一版本未处理的识别特征。
+- 按用户的流量配额只在内存中计数，中继重启后清零。
+
 ## 仍可被观察的信息
 
 - 接入网络能看到服务器 IP 和端口、连接时间、流量时序、包数和总量。填充只隐藏单个报文的确切长度。
 - HY2 和 HTTPS/3 载体的 QUIC/TLS 握手特征来自 quic-go，HTTP/3 的 SETTINGS 宣告支持 CONNECT 和数据报。保活在混淆强度为「关闭」时间隔固定，其他强度下随机（见「流量混淆」）。早期版本保存的原始 UDP 配置在空闲时会在最后一次收到中继报文后 5 到 10 秒发出一次探测（流量混淆开启时每轮间隔为 3–7 秒随机），用来及时发现断线。
 - TCP 备用通道可见：UDP 受阻、「自动」判断 TCP 更快或选择「优先 TCP」时，同一 IP 和端口上出现一条长时间的 TLS 连接，ClientHello 类似 Chrome 133。这一指纹会随 Chrome 更新逐渐过时，只随经过审阅的 uTLS 升级更新。重连时 QUIC 和 TCP 可能并行尝试，落选的 TCP 连接空闲 2–8 秒后关闭。
 - TLS 会话票据和 QUIC 地址令牌让重连更快，服务器可据此关联同一设备的多次连接；不使用 0-RTT。
+- 开启 Cuven Rome 时，中继的 QUIC 监听默认接受 0-RTT（`-rome-0rtt`），拿到会话票据的探测者可以看到这一点。Rome 的极速模式按固定速率发送、丢包时不降速，被动观察者可以从中识别；默认模式使用中继的拥塞控制。
 - WireGuard 约每两分钟重新握手一次；连接时长和总流量都可见。
 - 中继的连接上限和每 IP 限制可以从外部探测到。
 - `-https3` 中继默认开启服务器伪装参数（`-server-persona`，见「HTTPS/3 载体与伪装站点」）：探测者在认证前看到的 Alt-Svc 有效期、密钥交换组、QUIC 空闲超时，以及 `-decoy-dir` 静态站点的回应，与一种常见的 Go 网站服务器相同；TCP 端口也接受 TLS 1.2，但 TLS 1.2 连接只能访问伪装站点，载体、测速和登记都要求 TLS 1.3。仍与该服务器不同、探测者可据此区分的有：证书链长度（实验性的 `-pad-chain` 可把 `-tls-cert` 的证书链补到指定字节数）、QUIC 数据报和 HTTP/3 的 H3_DATAGRAM、QUIC 流数上限和接收窗口、HTTP/3 请求头上限、HTTP/2 的并发流上限和宣告的窗口、HTTP/2 不发送 `SETTINGS_NO_RFC7540_PRIORITIES`、没有 `Server` 回复头，以及较短的 TCP 空闲超时和请求头超时。`-server-persona=false`（一键部署 `--no-server-persona`）恢复早期中继的参数。
@@ -766,7 +829,7 @@ go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
 `core/wg/integration_test.go` 在进程内把客户端、两种载体、中继和流量混淆放在一起测试：HTTPS/3 上的「强」和神经整形、不授予掩护的中继、阻断 QUIC 后改用 TCP 再切回、「强」下切换载体时报文保持顺序，以及核内重连后的会话接管。
 
-`bash scripts/vps/test/run.sh` 在假根目录中用替身命令测试安装脚本和 `cuvenctl`（包括多设备二维码、设备吊销、名称冲突、重新加载确认、密钥文件权限和事务恢复），不需要 root、systemd 或网络。在已部署的服务器上可运行端到端测试：它解码二维码文本，经 HTTPS/3 中继建立隧道，ping 10.66.66.1（有 IPv6 地址时还有 fd66:66::1），并经隧道以 TCP 和 TLS 访问中继的伪装站点。`CUVEN_E2E_EXPECT=revoked` 改为要求中继拒绝该密钥（错误包装 `wg.ErrRelayRejected`）；既没有密钥也没有多设备二维码时中继会停止，所以吊销检查时还需另有一个客户端或二维码。另有五个变量：
+`bash scripts/vps/test/run.sh` 在假根目录中用替身命令测试安装脚本和 `cuvenctl`（包括多设备二维码、设备吊销、名称冲突、重新加载确认、密钥文件权限、事务恢复和 Rome 用户），不需要 root、systemd 或网络。在已部署的服务器上可运行端到端测试：它解码二维码文本，经 HTTPS/3 中继建立隧道，ping 10.66.66.1（有 IPv6 地址时还有 fd66:66::1），并经隧道以 TCP 和 TLS 访问中继的伪装站点。`CUVEN_E2E_EXPECT=revoked` 改为要求中继拒绝该密钥（错误包装 `wg.ErrRelayRejected`）；既没有密钥也没有多设备二维码时中继会停止，所以吊销检查时还需另有一个客户端或二维码。另有五个变量：
 
 | 变量 | 取值 | 作用 |
 | --- | --- | --- |

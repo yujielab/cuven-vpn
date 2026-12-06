@@ -295,6 +295,12 @@ func newDecoyProxy(raw string) (http.Handler, error) {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target) // Also replaces the Host header with the target host.
 			stripCarrierHeaders(r.Out.Header)
+			// A request that arrived in 0-RTT data (Rome's -rome-0rtt lets the listener accept it) can be replayed:
+			// tell the origin, as the persona reference does, so it can answer 425 (RFC 8470).
+			r.Out.Header.Del("Early-Data")
+			if r.In.TLS != nil && !r.In.TLS.HandshakeComplete {
+				r.Out.Header.Set("Early-Data", "1")
+			}
 		},
 		Transport: &http.Transport{
 			DialContext:            dialer.DialContext,
