@@ -46,10 +46,11 @@ const (
 	LAN      Probe = "lan"      // the network's gateway
 )
 
-// Dialer opens sockets bound to the physical interface (BoundDialer, or the app's own).
+// Dialer opens sockets bound to the physical interface (BoundDialer, or the app's own). A connected UDP socket, so
+// its local address shows which path the OS chose.
 type Dialer interface {
 	DialTCP(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
-	ListenUDP(ctx context.Context, network string) (net.PacketConn, error) // "udp4" or "udp6"
+	DialUDP(ctx context.Context, addr netip.AddrPort) (net.Conn, error)
 }
 
 // Config names the probes' targets. Every field is optional: a probe without its target is not run.
@@ -67,6 +68,9 @@ type Config struct {
 	GatewayPort uint16
 	// Timeout bounds one probe (default 3 s).
 	Timeout time.Duration
+	// TunnelAddrs are the tunnel's own addresses: a probe socket that got one of them as its local address went
+	// into the tunnel (the OS rerouted the bound socket), so an answer on it is not a leak.
+	TunnelAddrs []netip.Addr
 }
 
 // Result is one probe's reading.
@@ -75,9 +79,34 @@ type Result struct {
 	// Answered: the probe's packet got out and something answered on the bound socket (for the witness: the relay
 	// saw the request from outside the tunnel).
 	Answered bool `json:"answered"`
-	// Inside: the witness answered, but saw the request come through the tunnel (the binding did not hold, or the
-	// relay is on a private address); never set for other probes.
+	// Inside: the probe's traffic went through the tunnel, not out of it: the socket's local address is a tunnel
+	// address, or the witness saw the request arrive from inside. Not a leak, and not a positive control either.
 	Inside bool `json:"inside,omitempty"`
+	// Err: the probe could not be set up (the socket could not be bound, the interface or its address is gone), so it
+	// says nothing about leaks: its verdict is 「无法判断」. A send the OS refuses (EPERM, unreachable) or silence is
+	// not an error: that is a blocked path.
+	Err bool `json:"error,omitempty"`
+}
+
+// setupFailed reports whether err means the probe never ran on the physical path (as opposed to a path the OS or
+// the network blocked).
+func setupFailed(err error) bool {
+	return errors.Is(err, errUnbound) || errors.Is(err, errBind) || errors.Is(err, syscall.ENODEV) ||
+		errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT)
+}
+
+// inTunnel reports whether a probe socket's local address is one of the tunnel's.
+func (c Config) inTunnel(local net.Addr) bool {
+	var ap netip.AddrPort
+	switch a := local.(type) {
+	case *net.TCPAddr:
+		ap = a.AddrPort()
+	case *net.UDPAddr:
+		ap = a.AddrPort()
+	default:
+		return false
+	}
+	return slices.Contains(c.TunnelAddrs, ap.Addr().Unmap().WithZone(""))
 }
 
 // Probes returns the probes cfg can run.
@@ -131,45 +160,58 @@ func run(ctx context.Context, d Dialer, cfg Config, p Probe) Result {
 		if p == Witness6 {
 			addr = cfg.Relay6
 		}
-		status, ok := witness(ctx, d, cfg, addr)
-		r.Answered = ok && status == cuventransport.WitnessOutside
-		r.Inside = ok && status == cuventransport.WitnessInside
-	case DNS4:
-		r.Answered = dnsAnswered(ctx, d, "udp4", cfg.Resolver4)
-	case DNS6:
-		r.Answered = dnsAnswered(ctx, d, "udp6", cfg.Resolver6)
+		status, inside, err := witness(ctx, d, cfg, addr)
+		r.Answered = status == cuventransport.WitnessOutside && !inside
+		r.Inside = inside || status == cuventransport.WitnessInside
+		r.Err = setupFailed(err)
+	case DNS4, DNS6:
+		resolver := cfg.Resolver4
+		if p == DNS6 {
+			resolver = cfg.Resolver6
+		}
+		answered, inside, err := dnsAnswered(ctx, d, cfg, resolver)
+		r.Answered, r.Inside, r.Err = answered && !inside, inside, setupFailed(err)
 	case LAN:
 		port := cfg.GatewayPort
 		if port == 0 {
 			port = 53
 		}
-		r.Answered = tcpAnswered(ctx, d, netip.AddrPortFrom(cfg.Gateway, port))
+		answered, inside, err := tcpAnswered(ctx, d, cfg, netip.AddrPortFrom(cfg.Gateway, port))
+		r.Answered, r.Inside, r.Err = answered && !inside, inside, setupFailed(err)
 	}
 	return r
 }
 
-// witness asks the relay at addr, over a bound socket, where it saw the request come from.
-func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (byte, bool) {
+// witness asks the relay at addr, over a bound socket, where it saw the request come from (0 when it did not say);
+// inside reports a socket whose local address is the tunnel's.
+func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (status byte, inside bool, err error) {
 	raw, err := d.DialTCP(ctx, addr)
 	if err != nil {
-		return 0, false
+		return 0, false, err
 	}
+	inside = cfg.inTunnel(raw.LocalAddr())
+	status = witnessAsk(ctx, raw, cfg, addr)
+	return status, inside, nil
+}
+
+// witnessAsk runs the authorized witness request on raw (which it closes).
+func witnessAsk(ctx context.Context, raw net.Conn, cfg Config, addr netip.AddrPort) byte {
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
 	uconn, err := chrometls.Client(ctx, raw, chrometls.Options{ServerName: cfg.ServerName, Pin: cfg.Pin, RootCAs: testRoots})
 	if err != nil {
 		raw.Close()
-		return 0, false
+		return 0
 	}
 	defer uconn.Close()
 	client, err := chrometls.NewHTTP2ClientConn(uconn)
 	if err != nil {
-		return 0, false
+		return 0
 	}
 	defer client.Close()
 	authorization, err := cuventransport.HTTPS2Authorization(cfg.RelayKey, chrometls.Session(uconn))
 	if err != nil {
-		return 0, false
+		return 0
 	}
 	var nonce [cuventransport.WitnessNonceSize]byte
 	rand.Read(nonce[:])
@@ -187,21 +229,21 @@ func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (by
 	}).WithContext(ctx)
 	response, err := client.RoundTrip(request)
 	if err != nil {
-		return 0, false
+		return 0
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return 0, false
+		return 0
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, cuventransport.WitnessBodySize+1))
 	if err != nil {
-		return 0, false
+		return 0
 	}
 	answer, err := cuventransport.ParseWitnessAnswer(body)
 	if err != nil || answer.Nonce != nonce {
-		return 0, false
+		return 0
 	}
-	return answer.Status, true
+	return answer.Status
 }
 
 // dnsPort is the resolvers' port (tests change it).
@@ -214,14 +256,15 @@ var testRoots *x509.CertPool
 var dnsQuery = []byte{0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
 	9, 'l', 'e', 'a', 'k', 'c', 'h', 'e', 'c', 'k', 7, 'i', 'n', 'v', 'a', 'l', 'i', 'd', 0, 0, 1, 0, 1}
 
-// dnsAnswered sends the query to resolver port 53 on a bound socket and reports whether any datagram came back
-// from the resolver (an answer of any kind means the packet got out).
-func dnsAnswered(ctx context.Context, d Dialer, network string, resolver netip.Addr) bool {
-	conn, err := d.ListenUDP(ctx, network)
+// dnsAnswered sends the query to the resolver on a bound, connected socket and reports whether a reply with the
+// query's ID came back (an answer of any kind means the packet got out), and whether the socket went into the tunnel.
+func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr) (answered, inside bool, err error) {
+	conn, err := d.DialUDP(ctx, netip.AddrPortFrom(resolver, dnsPort))
 	if err != nil {
-		return false
+		return false, false, err
 	}
 	defer conn.Close()
+	inside = cfg.inTunnel(conn.LocalAddr())
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
@@ -229,30 +272,32 @@ func dnsAnswered(ctx context.Context, d Dialer, network string, resolver netip.A
 	var id [2]byte
 	rand.Read(id[:])
 	copy(query, id[:])
-	target := net.UDPAddrFromAddrPort(netip.AddrPortFrom(resolver, dnsPort))
-	if _, err := conn.WriteTo(query, target); err != nil {
-		return false
+	if _, err := conn.Write(query); err != nil {
+		return false, inside, err
 	}
 	buf := make([]byte, 1500)
 	for {
-		n, from, err := conn.ReadFrom(buf)
+		n, err := conn.Read(buf)
 		if err != nil {
-			return false
+			return false, inside, nil // silence or a refused path: no answer
 		}
-		if a, ok := from.(*net.UDPAddr); ok && a.AddrPort().Addr().Unmap() == resolver.Unmap() && n >= 2 &&
-			binary.BigEndian.Uint16(buf) == binary.BigEndian.Uint16(id[:]) {
-			return true
+		if n >= 2 && binary.BigEndian.Uint16(buf) == binary.BigEndian.Uint16(id[:]) {
+			return true, inside, nil
 		}
 	}
 }
 
 // tcpAnswered reports whether a TCP connection to addr was accepted or refused (either way the packet got out and
-// came back).
-func tcpAnswered(ctx context.Context, d Dialer, addr netip.AddrPort) bool {
+// came back), and whether the socket went into the tunnel. A setup failure is returned as the error.
+func tcpAnswered(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (answered, inside bool, err error) {
 	conn, err := d.DialTCP(ctx, addr)
 	if err == nil {
+		inside = cfg.inTunnel(conn.LocalAddr())
 		conn.Close()
-		return true
+		return true, inside, nil
 	}
-	return errors.Is(err, syscall.ECONNREFUSED)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true, false, nil // a refusal carries no local address; a tunnel netstack's refusal is the reviewer's case 2
+	}
+	return false, false, err
 }

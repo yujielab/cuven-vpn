@@ -37,24 +37,31 @@ type Verdict struct {
 }
 
 // Judge compares the tunnel-off control with the readings under the tunnel (one or more rounds): a probe whose
-// control was not answered is 「无法判断」; one answered in any round under the tunnel is a leak; else none observed.
-// A witness that answered "inside" under the tunnel is not a leak (the request went through the tunnel).
+// control was not answered (or answered through the tunnel, or failed to set up) is 「无法判断」; one answered in any
+// round under the tunnel is a leak; one that failed to set up in any round is 「无法判断」 (it did not probe the
+// physical path then); else none observed. A reading that went through the tunnel ("inside") is not a leak: the OS
+// kept the bound socket's traffic in the tunnel.
 func Judge(control []Result, rounds ...[]Result) []Verdict {
 	var out []Verdict
 	for _, c := range control {
 		v := Verdict{Probe: c.Probe, Outcome: NoLeakObserved}
 		switch {
-		case !c.Answered:
+		case !c.Answered || c.Inside || c.Err || len(rounds) == 0:
 			v.Outcome = Undetermined
 		default:
+			failed := false
 			for _, round := range rounds {
 				for _, r := range round {
-					if r.Probe == c.Probe && r.Answered {
+					if r.Probe != c.Probe {
+						continue
+					}
+					if r.Answered {
 						v.Outcome = Leak
 					}
+					failed = failed || r.Err
 				}
 			}
-			if len(rounds) == 0 {
+			if failed && v.Outcome != Leak {
 				v.Outcome = Undetermined
 			}
 		}
