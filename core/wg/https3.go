@@ -37,6 +37,24 @@ const datagramLimitLifetime = 30 * time.Second
 // quicHandshakeIdle bounds a QUIC handshake that receives nothing.
 const quicHandshakeIdle = 3 * time.Second
 
+// The client's QUIC receive windows. They bound the relay's downstream
+// DATAGRAM capsules, which the relay sends for envelopes that do not fit the
+// datagram room (during path MTU discovery, and always on a path below
+// 1426/1446 bytes) and drops when the window is full: at 64 KiB a slow-start
+// burst of capsules lost 14–33 segments per run (hs throughput spec A). The
+// initial stream window holds the relay's in-flight capsule data up to a
+// 2 MiB bandwidth-delay product (200 Mbit/s at 80 ms); quic-go grows it, up to
+// the maximum, as the carrier reads faster than one window per RTT. The
+// carrier reads capsules as they arrive and drops when its queue is full, so
+// only data held behind a lost packet stays buffered: about the relay's
+// congestion window, at most the connection maximum (REGISTRY §11).
+const (
+	quicStreamWindow        = 2 << 20
+	quicMaxStreamWindow     = 4 << 20
+	quicConnectionWindow    = quicStreamWindow + 512<<10
+	quicMaxConnectionWindow = quicMaxStreamWindow + 1<<20
+)
+
 // quicDataQueue and quicCoverQueue bound the envelopes waiting for the
 // HTTPS/3 carrier's writer, as tcpDataQueue and tcpCoverQueue do for TCP.
 // quicReceiveQueue holds received envelopes; a full queue drops.
@@ -126,6 +144,9 @@ type https3Carrier struct {
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
 	// (CoDel); set with the connection (the perf harness has none).
 	srtt func() time.Duration
+	// capsules counts envelopes sent as DATAGRAM capsules, and capsuleDrops
+	// those dropped because the relay's receive window had no room.
+	capsules, capsuleDrops atomic.Uint64
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -171,10 +192,10 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
-		InitialStreamReceiveWindow:     64 << 10,
-		MaxStreamReceiveWindow:         256 << 10,
-		InitialConnectionReceiveWindow: 256 << 10,
-		MaxConnectionReceiveWindow:     1 << 20,
+		InitialStreamReceiveWindow:     quicStreamWindow,
+		MaxStreamReceiveWindow:         quicMaxStreamWindow,
+		InitialConnectionReceiveWindow: quicConnectionWindow,
+		MaxConnectionReceiveWindow:     quicMaxConnectionWindow,
 		HandshakeIdleTimeout:           quicHandshakeIdle,
 		MaxIdleTimeout:                 opts.idleTimeout,
 		KeepAlivePeriod:                opts.keepAlive,
@@ -380,6 +401,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
+	carrier.writer.room = connection.MaxDatagramPayload
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).
@@ -523,12 +545,21 @@ func (s *https3Carrier) writeLoop() {
 			// carrying a WireGuard transport message with content (type 4,
 			// more than 32 bytes). Keepalives, handshakes, probes, cover,
 			// capsules and stream frames stay under the congestion window.
-			_ = cuventransport.SendConnectUDP(bypassWriter{s.writer}, envelope)
+			s.count(cuventransport.SendConnectUDPPath(bypassWriter{s.writer}, envelope))
 		default:
-			_ = cuventransport.SendConnectUDP(s.writer, envelope)
+			s.count(cuventransport.SendConnectUDPPath(s.writer, envelope))
 		}
 		s.writeMu.Unlock()
 		s.queue.Written()
+	}
+}
+
+func (s *https3Carrier) count(path cuventransport.SendPath, _ error) {
+	switch path {
+	case cuventransport.SentCapsule:
+		s.capsules.Add(1)
+	case cuventransport.DroppedCapsule:
+		s.capsuleDrops.Add(1)
 	}
 }
 
@@ -581,6 +612,7 @@ func (s *https3Carrier) stats() carrierStats {
 		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
 		queued:      s.queue.Waiting(),
 		keyExchange: s.conn.ConnectionState().TLS.CurveID,
+		capsules:    s.capsules.Load(), capsuleDrops: s.capsuleDrops.Load(),
 	}
 }
 
@@ -625,15 +657,20 @@ func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
 	}
 }
 
-// datagramLimiter learns the largest envelope the QUIC connection accepts as
-// a datagram, so padding does not push envelopes onto the capsule fallback.
+// datagramLimiter knows the largest envelope the QUIC connection accepts as a
+// datagram now, so padding does not push envelopes onto the capsule fallback.
 // Writes are serialized by the caller; maxEnvelope may run concurrently.
 type datagramLimiter struct {
 	stream cuventransport.DatagramWriter
 	// prefix is the quarter stream ID and context ID that precede each
 	// envelope in a QUIC DATAGRAM frame.
 	prefix int
-	limit  atomic.Pointer[learnedLimit]
+	// room is the connection's current datagram payload limit (quic-go patch
+	// 20's MaxDatagramPayload, 0 when the relay accepts no datagrams), so
+	// sizing starts from the limit before any refusal (hs throughput spec B).
+	// Without it (tests) the limit is learned from refusals.
+	room  func() int
+	limit atomic.Pointer[learnedLimit]
 }
 
 type learnedLimit struct {
@@ -646,6 +683,11 @@ func newDatagramLimiter(stream cuventransport.DatagramWriter, id quic.StreamID) 
 }
 
 func (w *datagramLimiter) maxEnvelope(now time.Time) int {
+	if w.room != nil {
+		if room := w.room(); room > 0 {
+			return min(max(1, room-w.prefix), cuventransport.MaxDatagramSize)
+		}
+	}
 	if limit := w.limit.Load(); limit != nil && now.Before(limit.expires) {
 		return limit.envelope
 	}

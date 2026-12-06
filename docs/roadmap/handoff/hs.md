@@ -113,3 +113,44 @@ No new persistent storage: the persona session caches are per profile and in mem
 | R1–R3 | relay (`cuventransport/early_relay.go` + call sites, `-early-data`; Hooks 2350c53, edd08b5, edge reviews) | hs for edge |
 | M | `core/pqpsk/model/rel1b-early.pv` + 4 mutants (Hook ec097a1; check-models.sh Hook 8cb4a9d), all pass with ProVerif 2.05 | hs for wire |
 | G | replay cell: `cuventransport/early_relay_test.go` TestEarlyReplayCell (0 sessions, 0 packets forwarded; same and another address; before and after a restart; shown non-vacuous by disabling both defences). Fingerprint cell with early data: open (needs a Chromium 0-RTT resumption capture; with the persona off the QUIC hello is Go's anyway). Warm connect against TUIC: wire's DESIGN18 fieldlab (W7) | hs, wire |
+
+## HTTPS/3 throughput: capsule loss, items A and B (hs)
+
+Root cause (lead, measured): during PMTUD, and always on a path below 1426/1446 bytes, full-size envelopes go as
+DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the client's 64 KiB stream window, and
+`SendConnectUDP` silently dropped each capsule that got `ErrWouldBlock`.
+
+- **A, client.** The receive windows (wg/https3.go) are now:
+  - stream 2 MiB initial, 4 MiB maximum;
+  - connection 2.5 MiB initial, 5 MiB maximum.
+
+  The initial stream window holds a 2 MiB bandwidth-delay product (200 Mbit/s at 80 ms). The maximum covers the
+  device's CPU ceiling (BENCH7: 36 µs per packet, about 280 Mbit/s at 1280 bytes) at about 115 ms.
+- **A, counters.** `cuventransport.SendConnectUDPPath` reports `SentDatagram`, `SentCapsule` or `DroppedCapsule`;
+  `SendConnectUDP` is unchanged. The client counts `netpath.Counters.CapsulesSent` and `CapsuleDrops` (via
+  Tunnel.Counters), cumulative across carrier swaps.
+- **A, memory.** The capsule reader never stalls: it drops when its queue is full. So buffered capsule data is only
+  what is held behind a lost packet: about the relay's congestion window (0.2–0.4 MiB at 20 Mbit/s and 80 ms).
+  The theoretical worst case per carrier is the connection maximum, 5 MiB (was 1 MiB). With two HTTPS/3 carriers
+  overlapping, that is 10 MiB (was 2 MiB): +8 MiB against R4's 11.5 MiB worst-case overlap, so 19.5 MiB in theory.
+  REGISTRY §11 is lead-owned; this figure is for the lead to record.
+- **A, latency risk.** A capsule that finds window room now waits in the sender's stream buffer instead of being
+  dropped. A loss-based inner TCP could queue up to the window before it sees loss (2 MiB at 20 Mbit/s is 0.84 s).
+  This needs measuring: RTT under load in shape's cell. A sender-side backlog bound would be a follow-up.
+- **A, persona caveat.** With the QUIC persona on (实验性, off), `chrometls.ApplyQUICWindows` sets the initial windows
+  to the built-in persona's advertised values: 64 KiB per stream and 256 KiB per connection (marked "QUIC values
+  unverified"). So A does not help there until the built-in's windows change, which is a fingerprint version change.
+- **B, client.** `datagramLimiter.maxEnvelope` uses the connection's live limit (patch 20 `MaxDatagramPayload`) less
+  the prefix. It falls back to the learned limit only without one. Padding never pushes an envelope over the room.
+- **Edge (relay):**
+  - the relay's QUIC receive windows (upstream capsules): the client's `TestHTTPS3CapsuleBurst` logs about 14 of 60
+    upstream capsules dropped at today's 64 KiB;
+  - `limitedDatagramWriter` sizing from `MaxDatagramPayload`;
+  - relay counters through `SendConnectUDPPath`.
+- **App:** `mobile.Stats` can show `CapsuleDrops` (诊断).
+- **Tests:**
+  - `TestHTTPS3CapsuleBurst`: a loopback relay behind a forwarder that drops UDP payloads over 1300 bytes, with
+    20 ms each way. 60 full-size downstream packets arrive whole; on dev, 47 of 60 arrive.
+  - `TestHTTPS3PaddingFitsRoom`: at 强, 50 padded 1000-byte round trips send no capsule; on dev, the first one goes
+    as a capsule.
+  - `TestConnectUDPReportsPath`.
