@@ -89,6 +89,42 @@ One download of 250 MB per run.
 | hysteria2-brutal | 96.0 [96.0, 96.0] | 28.4 [27.5, 29.3] | 1.1422 | 1.1659 [1.1603, 1.1715] | 31.2 |
 | rome-turbo before the change (package E) | 95.9 [95.7, 96.1] | 32.7 [30.4, 35.0] | 1.2196 | 1.2499 [1.2376, 1.2622] | 23.9 |
 
+## Server CPU after the resume buffer change (e035ae1)
+
+A CPU profile of the relay showed what package E's 20 % was. One 200 MiB download at 100 Mbit/s, sampled over the
+same 15 s window:
+
+| Relay | CPU in the window | memmove |
+|---|---|---|
+| Resumable flows, old buffer | 4.18 s | 0.36 s |
+| Plain flows, no resumption | 3.37 s | 0.05 s |
+| Resumable flows, e035ae1 | 3.69 and 3.88 s (two runs) | 0.05 s |
+
+The extra time with the old buffer went to copying every downlink byte into a slice that kept growing, clearing the
+new arrays, and the garbage collector. e035ae1 keeps the bytes in the pooled buffers they were read into.
+
+CPU per GB on this VM drifted by more than 10 % between batches: the same relay measured 32.6 and 28.5 s/GB. Rome
+and Hysteria 2 were therefore run alternately, one run each, five times (clean 100 Mbit/s 20 ms path, 250 MB per
+run, `cost.test -test.run '^TestCPU$'` with `COST_RUNS=1`):
+
+| Pair | 1 | 2 | 3 | 4 | 5 | Mean [95 % CI] |
+|---|---|---|---|---|---|---|
+| rome-bbr, server s/GB | 29.76 | 28.88 | 29.40 | 30.28 | 30.44 | 29.75 [28.96, 30.55] |
+| hysteria2-bbr, server s/GB | 28.76 | 28.16 | 26.44 | 27.04 | 27.20 | 27.52 [26.37, 28.67] |
+
+- **Paired ratio:** Rome uses 1.082 [1.023, 1.142] of Hysteria 2's CPU per GB: **about 8 % more, down from about
+  20 %.**
+- **Peak RSS:** Rome's relay 22.6 MiB, Hysteria 2's server 29.0 MiB.
+- **Goodput:** 93.8 Mbit/s for both.
+- **Where the 8 % goes:** nothing Rome-specific stands out in the profile any more. The resumable pump takes 0.13 s,
+  against 0.12 s for the plain copy. What remains is in quic-go and the Go runtime: HTTP/3 framing and the two
+  forks' differences. That is not pursued further here.
+- **Tried and dropped:** 64 KiB buffers that start a fresh buffer when less than 16 KiB is left, for fewer read
+  calls. They measured 27.9 against 28.5 s/GB, within the drift, so the change stays at 32 KiB.
+
+Raw data: `after-improvements/cpu-alternating/` (one file per run) and `cpu-100mbit-bbr-sequential.json`, the
+sequential batch: 32.6 against 29.5 s/GB.
+
 ## Continuity, cell 4 (package C's cells, new defaults)
 
 | Cell | Row | Finished byte-exact | Longest stall, s | Total time, s |
@@ -132,5 +168,5 @@ One download of 250 MB per run.
 - The turbo controller has not been tested against real wireless jitter. In the fluid model, 8 ms of RTT jitter on a
   20 ms path cost 0.9 % of the line rate. Brutal ignores delay and keeps its full rate there, at its 17 % waste and a
   full queue.
-- Server CPU per GB is still about 12 % above Brutal's for turbo and about 20 % above Hysteria 2's for BBR (package E).
-  That is the next item.
+- Server CPU per GB: turbo's 31.8 against Brutal's 28.4, and Package E's 20 % for BBR, were measured before e035ae1.
+  After it, BBR is about 8 % above Hysteria 2's (see the CPU section). Turbo was not run again.
