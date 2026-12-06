@@ -55,7 +55,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session. Side: client landed (asked by `wg/tunnel_cc.go`); the relay grants nothing yet. That needs `bbr3.GatePassed` (false: E6 gate not met), `bbr3Available` and a `DownlinkSwitch` that installs it | WP-CC | landed |
 | 15 | `pqi` | D19-PRIV-1 PQ pre-shared key rotation inside the carrier connection, padded to `pqpsk.PaddedSize` (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
-| 17–63 | — | — | — | free |
+| 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (off by default), HTTPS/3 only | WP-LOSSY | landed |
+| 18–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -351,7 +352,9 @@ it is read on the device in 诊断 › 扩展资源 (footprint, ledger peak, hea
 One report tags every non-payload byte by source: U1, U5, U6, morph, CMR, P5, P8; the 混淆强度 hint shows its total.
 FEC (D19-LOSSY-1, reserved: repair symbols and bounded retransmissions) is its own tag, outside the 混淆 caps: it is
 charged to the outer congestion window, shown on its own, and a FOCI cell must show offered bytes do not rise under
-injected loss.
+injected loss. DUP (D19-LOSSY-E: the copies of flow-start messages, both directions) is another tag outside the 混淆
+caps, capped at 3 % of the bytes sent plus 16 KiB in each direction; counted by `wg.Tunnel.FlowDuplicates` (client)
+and `cuventransport.FlowDupCopies` (relay).
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 
