@@ -148,3 +148,35 @@ func TestReconnectStormEndsWithoutRecovery(t *testing.T) {
 		t.Fatalf("reconnect took %v: the old storm's backoff was resumed", took)
 	}
 }
+
+// TestReconnectStormIgnoresInjectedInner (review): an envelope the relay injects is counted as inner by the receive
+// path before authentication; it must not make a carrier look like it carried traffic, or a hostile relay could hold
+// the client to one handshake per second. Only the client's own sends and packets wireguard-go authenticated count.
+func TestReconnectStormIgnoresInjectedInner(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client := itestOpen(t, ctx, env.cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	m := client.mgr
+	stop := make(chan struct{})
+	go killYoung(m, stop)
+	time.Sleep(2 * time.Second)
+	close(stop)
+	waitCarrier(t, ctx, m)
+	// The carrier lived past the young threshold, and the receive path saw an "inner" packet the relay made up.
+	m.installedAt.Add(-int64(2 * time.Second))
+	m.idle.noteInner(time.Now())
+	before := m.reconnects.Load()
+	start := time.Now()
+	_ = m.current.Load().conn.Close()
+	for m.reconnects.Load() == before {
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("no reconnect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if took := time.Since(start); took < 150*time.Millisecond {
+		t.Fatalf("reconnect after %v: an injected packet ended the storm", took)
+	}
+}

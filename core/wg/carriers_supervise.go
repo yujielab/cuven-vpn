@@ -46,10 +46,13 @@ type supervisor struct {
 // forever, since each recovery started again at the first, immediate attempt and every race succeeded. A recovery
 // after a young death continues the previous one's backoff (250 ms … 4 s), so a sustained storm is held to one
 // handshake per about 4 s. A death is young when the carrier lived less than max(1 s, 4 × SRTT), or carried no inner
-// data in either direction: what only an attacker or a broken relay produces. A carrier that carried traffic for
-// longer (a merely flaky link) restarts the backoff at the immediate first attempt, and so does health.stormHealthy
-// without a recovery (carriers installed meanwhile by an upgrade, a rotation or the throttle controller replaced the
-// storm's one without dying). The outage budget counts only time without a working carrier (the waits and races),
+// data: neither an inner packet this client sent nor one wireguard-go authenticated (an envelope a relay injects
+// does not count). A carrier that carried traffic for longer (a merely flaky link) restarts the backoff at the
+// immediate first attempt. A relay that kills each carrier after a second while the user's traffic flows looks the
+// same as a flaky link and gets about one handshake per second plus the handshake time; with no traffic, one per
+// about 4 s.
+// health.stormHealthy without a recovery also restarts it (carriers installed meanwhile by an upgrade, a rotation or
+// the throttle controller replaced the storm's one without dying). The outage budget counts only time without a working carrier (the waits and races),
 // never a carrier's life, so neither a storm nor a flaky link fails the tunnel through it (R4's second review).
 type stormState struct {
 	attempt int   // the next recovery's first attempt index
@@ -236,7 +239,7 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 	now := time.Now().UnixNano()
 	installed := m.installedAt.Load()
 	lived := time.Duration(now - installed)
-	young := lived >= 0 && (lived < max(time.Second, 4*time.Duration(m.lastSRTT.Load())) || m.idle.lastInner.Load() <= installed)
+	young := lived >= 0 && (lived < max(time.Second, 4*time.Duration(m.lastSRTT.Load())) || !m.carriedInnerSince(installed))
 	if since := time.Duration(now - s.storm.at); installed == 0 || !young || since >= m.health.stormHealthy || since < 0 {
 		s.storm = stormState{}
 	}
@@ -319,6 +322,13 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 		}
 		timer.Stop()
 	}
+}
+
+// carriedInnerSince reports whether inner data crossed after at (Unix nanoseconds): an inner packet this client
+// sent, or one wireguard-go authenticated and delivered. A relay can inject envelopes the receive path counts as
+// inner before authentication; those do not count here.
+func (m *carrierManager) carriedInnerSince(at int64) bool {
+	return m.idle.lastSent.Load() > at || (m.innerReceived != nil && m.innerReceived() > at)
 }
 
 func drain(ch chan struct{}) {

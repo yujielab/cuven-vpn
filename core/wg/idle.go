@@ -25,7 +25,8 @@ type idleState struct {
 	sent      atomic.Int64 // Outer envelopes sent while idle (IdlePacketsSent).
 	sleptAt   atomic.Int64 // Unix nanoseconds of the latest Sleep.
 	wake      atomic.Pointer[chan struct{}]
-	after     int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
+	lastSent  atomic.Int64 // Unix nanoseconds of the latest inner packet this client sent (the storm guard's).
+	after     int64        // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
 }
 
 func (s *idleState) init(now time.Time) {
@@ -62,6 +63,7 @@ func (s *idleState) signal() {
 // tunnel was active (not idle) for it.
 func (s *idleState) noteSend(now time.Time, innerData bool) bool {
 	if innerData {
+		s.lastSent.Store(now.UnixNano())
 		s.noteInner(now)
 		return true
 	}
