@@ -204,8 +204,17 @@ Codec `core/internal/fec` (pure Go, fixed memory, no allocation per packet):
   `ForceBurst(n)`.
 - Decoder: `Source`, `Repair` (deliver must not re-enter), `Missing` (only seqs a received repair covered),
   `Expire(before)` (stops reporting, keeps data), counters.
-- amd64 (Xeon 2.1 GHz): about 8–11 ms of CPU per MB each way, so 2–3 % of a core at 20 Mbit/s; about 140 KB per
-  decoder, 47 KB per encoder. arm64 not measured here.
+- CPU, measured on an otherwise idle amd64 Xeon 2.3 GHz: encode about 290 MB/s, decode at 3 % loss about 200 MB/s
+  (under 1 % of a core at 20 Mbit/s); about 140 KB per decoder, 47 KB per encoder. arm64 under qemu user emulation
+  (a relative figure only, emulation is several times slower than hardware): encode about 37 MB/s, decode 43 MB/s.
+- Hostile peer (authenticated: repairs ride in the session's sealed envelopes): the worst case found, every source
+  missing and every repair full-window, full-size and sliding the window (elimination plus a rebuild each time),
+  costs about 29 µs per repair on that amd64 (about 34,000 repairs/s, 48 MB/s of repair input, per core; qemu arm64
+  115–128 µs). A relay should bound a session's repair rate (repairs are charged to the outer window anyway) and can
+  stop decoding a session whose Refused or Inconsistent counters climb. `BenchmarkDecodeHostile`.
+- The 8-bit repair id repeats coefficients only after 256 repairs over the same first seq, which the schedule never
+  reaches (bursts follow new sources, ≤ 16 repairs each); a repeated repair is merely redundant
+  (`TestRepairIDWrap`).
 
 Recommended setting (the simulation, `core/internal/fec/sim`, `adaptive()`):
 - Window 32. The egress keeps a loss EWMA over tunnel seqs (256) and reports it every 50 ms on the reverse path; the
