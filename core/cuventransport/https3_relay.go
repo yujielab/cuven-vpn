@@ -148,7 +148,7 @@ type HTTPS3Options struct {
 	// none. TCP only: the QUIC port is not covered.
 	MirageOrigin *TwinOptions
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
-	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to TCPCarrierWindow for an authorized
+	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to relayCarrierWindow for an authorized
 	// carrier only (announce, then raise).
 	H2liteRelay bool
 	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
