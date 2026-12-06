@@ -43,7 +43,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|fetch|serve|client ...")
+		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|render|fetch|serve|client ...")
 		os.Exit(2)
 	}
 	var err error
@@ -56,6 +56,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "client":
 		err = client(os.Args[2:])
+	case "render":
+		err = render(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -63,6 +65,54 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cuven-fieldlab:", err)
 		os.Exit(1)
 	}
+}
+
+// render re-renders scorecards from their JSON with this build's verdict
+// rules: each cell's comparisons are recomputed from the same runs, the
+// cells are merged into one scorecard (the first one's provenance; each
+// file's commit must match), and note is added to the method.
+func render(args []string) error {
+	fs := flag.NewFlagSet("render", flag.ContinueOnError)
+	out := fs.String("out", "", "Markdown output (default stdout)")
+	note := fs.String("note", "", "a note appended to the method")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var sc *fieldlab.Scorecard
+	for _, path := range fs.Args() {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var one fieldlab.Scorecard
+		if err := json.Unmarshal(b, &one); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		cells := one.Cells
+		if sc == nil {
+			sc = &one
+			sc.Cells = nil
+		} else if one.Commit != sc.Commit {
+			return fmt.Errorf("%s: commit %s, the first file's is %s", path, one.Commit, sc.Commit)
+		}
+		sc.Diagnostics = append(sc.Diagnostics, one.Diagnostics...)
+		for _, c := range cells {
+			c.Finish()
+			sc.Cells = append(sc.Cells, c)
+		}
+	}
+	if sc == nil {
+		return errors.New("render needs scorecard JSON files")
+	}
+	if *note != "" {
+		sc.Method += " " + *note
+	}
+	md := sc.Markdown()
+	if *out == "" {
+		fmt.Print(md)
+		return nil
+	}
+	return os.WriteFile(*out, []byte(md), 0o644)
 }
 
 func fetch() error {
