@@ -94,7 +94,8 @@ func (f *romeTCPFlow) resumePoint(from uint64) (uint64, bool) {
 func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 	f.wmu.Lock()
 	f.mu.Lock()
-	if f.done || from > f.read || from < f.acked || (from < f.read && !f.resumable) || f.finished && from == f.read {
+	// A client resuming from the last byte has every byte but not the destination's end, which the new stream carries.
+	if f.done || from > f.read || from < f.acked || (from < f.read && !f.resumable) {
 		f.mu.Unlock()
 		f.wmu.Unlock()
 		return 0, false
