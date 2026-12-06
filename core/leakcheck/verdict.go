@@ -55,10 +55,10 @@ func Judge(control []Result, rounds ...[]Result) []Verdict {
 					if r.Probe != c.Probe {
 						continue
 					}
-					if r.Answered {
+					if r.Answered && !r.Refused {
 						v.Outcome = Leak
 					}
-					failed = failed || r.Err
+					failed = failed || r.Err || r.Answered && r.Refused // a refusal's path is unknown
 				}
 			}
 			if failed && v.Outcome != Leak {

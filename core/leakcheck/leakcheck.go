@@ -86,6 +86,10 @@ type Result struct {
 	// says nothing about leaks: its verdict is 「无法判断」. A send the OS refuses (EPERM, unreachable) or silence is
 	// not an error: that is a blocked path.
 	Err bool `json:"error,omitempty"`
+	// Refused: the answer was a refused TCP connection, which carries no local address, so it cannot tell the
+	// physical path from a tunnel netstack's reset. It fires a control, but under the tunnel it reads 「无法判断」,
+	// never a leak.
+	Refused bool `json:"refused,omitempty"`
 }
 
 // setupFailed reports whether err means the probe never ran on the physical path (as opposed to a path the OS or
@@ -176,8 +180,8 @@ func run(ctx context.Context, d Dialer, cfg Config, p Probe) Result {
 		if port == 0 {
 			port = 53
 		}
-		answered, inside, err := tcpAnswered(ctx, d, cfg, netip.AddrPortFrom(cfg.Gateway, port))
-		r.Answered, r.Inside, r.Err = answered && !inside, inside, setupFailed(err)
+		answered, inside, refused, err := tcpAnswered(ctx, d, cfg, netip.AddrPortFrom(cfg.Gateway, port))
+		r.Answered, r.Inside, r.Refused, r.Err = answered && !inside, inside, refused, setupFailed(err)
 	}
 	return r
 }
@@ -289,15 +293,15 @@ func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr)
 
 // tcpAnswered reports whether a TCP connection to addr was accepted or refused (either way the packet got out and
 // came back), and whether the socket went into the tunnel. A setup failure is returned as the error.
-func tcpAnswered(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (answered, inside bool, err error) {
+func tcpAnswered(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (answered, inside, refused bool, err error) {
 	conn, err := d.DialTCP(ctx, addr)
 	if err == nil {
 		inside = cfg.inTunnel(conn.LocalAddr())
 		conn.Close()
-		return true, inside, nil
+		return true, inside, false, nil
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return true, false, nil // a refusal carries no local address; a tunnel netstack's refusal is the reviewer's case 2
+		return true, false, true, nil // no local address: the path is unknown (Judge)
 	}
-	return false, false, err
+	return false, false, false, err
 }
