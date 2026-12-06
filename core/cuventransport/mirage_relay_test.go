@@ -82,6 +82,16 @@ func mirageClient(t *testing.T, raw net.Conn, cert testCertificate, key []byte) 
 // mirageCarrier sends an authorized carrier request on conn and returns the status.
 func mirageCarrier(t *testing.T, conn *utls.UConn, key []byte) int {
 	t.Helper()
+	response := mirageCarrierStream(t, conn, key)
+	response.Body.Close()
+	return response.StatusCode
+}
+
+// mirageCarrierStream is mirageCarrier with the carrier stream left open: the caller closes the response body. A
+// stream cancelled right after its 200 can end before the relay's flush of that 200 returns, and then no session
+// starts (TestRelayCounters).
+func mirageCarrierStream(t *testing.T, conn *utls.UConn, key []byte) *http.Response {
+	t.Helper()
 	state := conn.ConnectionState()
 	session := TLSSession{Version: state.Version, NegotiatedProtocol: state.NegotiatedProtocol,
 		HandshakeComplete: state.HandshakeComplete, ExportKeyingMaterial: state.ExportKeyingMaterial}
@@ -104,8 +114,7 @@ func mirageCarrier(t *testing.T, conn *utls.UConn, key []byte) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
-	return response.StatusCode
+	return response
 }
 
 func TestMirageCompat(t *testing.T) {

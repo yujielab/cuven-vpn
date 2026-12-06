@@ -127,7 +127,8 @@ net/http's 4 KiB slack). A restart resets them.
   carriers).
 - `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
   (relay busy), a failed join or a codec error (both carriers).
-- `carrier_sessions`: authorized sessions started (a session can start and never relay).
+- `carrier_sessions`: authorized sessions started (a session can start and never relay). A TCP session counts once its
+  200 is flushed; a stream the client cancels before then is neither a session nor refused.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
