@@ -31,7 +31,7 @@ func TestPQRotationFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := opts.extensions.apply(true)
-	if err != nil || n.Offer != cuventransport.NegSetOf(cuventransport.NegPQR) || len(n.Routes) != 1 {
+	if err != nil || n.Offer != cuventransport.NegSetOf(cuventransport.NegPQR, cuventransport.NegPQI) || len(n.Routes) != 1 {
 		t.Fatalf("offer %v, routes %d, %v", n.Offer, len(n.Routes), err)
 	}
 	ring, err := cuventransport.NewKeyRing([][]byte{bytes.Repeat([]byte{7}, 32)})

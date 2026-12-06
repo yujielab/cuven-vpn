@@ -135,6 +135,7 @@ type relayOptions struct {
 	generateCert bool
 	persona      personaOptions
 	mirage       mirageOptions
+	operator     operatorOptions
 	printPin     bool
 	force        bool
 	certIPs      stringList
@@ -248,6 +249,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	opts.persona.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
+	opts.operator.register(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
 		"serve one device enrollment request of the socket-activated root helper on stdin and stdout, and exit")
@@ -474,6 +476,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		return err
 	}
 	if !opts.https3 {
+		if opts.operator.counters != "" {
+			return errors.New("-operator-counters needs -https3 (the raw UDP relay has no decoy or Mirage to count)")
+		}
 		if version != int(cuventransport.Version3) {
 			log.Printf("warning: envelope version %d has no timestamp, a weaker replay defence and, for version 1, "+
 				"a cleartext marker; use it only until old clients are upgraded", version)
@@ -499,6 +504,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		// The app's speed test of the segment to this relay, for each key
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
 		SpeedTest:          true,
+		EarlyData:          relayEarlyData, // -early-data (flags_early.go, REL-1b)
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
 		FirstFlightPadding: opts.persona.firstFlightPadding,
@@ -563,6 +569,11 @@ func run(ctx context.Context, opts relayOptions) error {
 	// systemd may deliver reloads from now on.
 	reloader.started(set)
 	go reloader.serveHangups(ctx, hangups)
+	// DESIGN17 E4: a session granted a downlink controller gets it through patch 19 (downlink_cc.go).
+	cuventransport.DownlinkSwitch = downlinkSwitch
+	if https3.Counters, err = opts.operator.start(ctx); err != nil {
+		return err
+	}
 	if https3.Twin, err = opts.mirage.twin(opts.acmeDomain, tcpTLS); err != nil {
 		return err
 	}
@@ -570,6 +581,18 @@ func run(ctx context.Context, opts relayOptions) error {
 		// Before the relay reports ready: an origin that is down or not the domain's ends the start here.
 		if err := https3.Twin.Check(); err != nil {
 			https3.Twin.Listener.Close()
+			return err
+		}
+	}
+	if https3.MirageOrigin, err = opts.mirage.mirageOrigin(opts.acmeDomain, tcpTLS); err != nil {
+		return err
+	}
+	if https3.MirageOrigin != nil {
+		if tcp == nil {
+			return errors.New("-mirage-origin requires the TCP decoy")
+		}
+		// Before the relay reports ready, as for the twin: an origin that is down or not the domain's ends the start.
+		if err := https3.MirageOrigin.CheckMirageOrigin(tcp.Addr()); err != nil {
 			return err
 		}
 	}
@@ -581,7 +604,8 @@ func run(ctx context.Context, opts relayOptions) error {
 // (DESIGN14 P4a). It is only a log line: nothing on the wire changes, and the
 // Cuven-Relay header stays frozen (TestRelayHeaderFrozen in cuventransport).
 const noDecoyWarning = "warning: no decoy site is configured (-decoy-url or -decoy-dir): every request that is not an " +
-	"authorized Cuven carrier gets an empty 404 from a server that announces HTTP/3, which an active prober can tell " +
+	"authorized Cuven carrier gets the stock Go server's 404 (http.NotFound) from a server that announces HTTP/3 and " +
+	"has no site, which an active prober can tell " +
 	"apart from an ordinary website; proxy a site you control with -decoy-url or serve one with -decoy-dir"
 
 // decoyWarning returns noDecoyWarning for an HTTPS relay with neither

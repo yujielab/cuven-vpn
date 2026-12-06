@@ -18,7 +18,7 @@ func init() {
 		Detail: "让 QUIC 握手按浏览器的样子发出；失败时改用 TCP",
 		Info: "让 HTTPS/3 通道的 QUIC 握手按浏览器的样子发出。目前的参数还未与真实浏览器的采集比对，只用于测试；" +
 			"未在真实审查或限速网络上验证。若握手失败会自动改用 TCP 通道。",
-		Memory:     "握手的会话缓存只在内存里，断开或退出即清除。",
+		Memory:     "握手的会话缓存只在内存里，不写入存储；隧道扩展进程结束时清除（断开连接不会立即清除）。",
 		Section:    experimentSectionConnection,
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
 		RelayBit:   experimentNoRelayBit,

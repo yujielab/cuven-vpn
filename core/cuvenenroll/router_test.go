@@ -652,7 +652,9 @@ func TestRouterOverTCP(t *testing.T) {
 		t.Fatal("not TLS 1.2")
 	}
 	got = do(t, old, http.MethodGet, Path(f.code.RelayKey), http.Header{"Authorization": {"Bearer x"}}, nil)
-	if got.status != http.StatusNotFound || len(got.body) != 0 || got.header.Get("Alt-Svc") == "" || f.routeHits.Load() != hits {
+	// The relay's default decoy (no decoy site) answers as a stock Go server: http.NotFound (DESIGN19 PROBE-2).
+	if got.status != http.StatusNotFound || string(got.body) != "404 page not found\n" || got.header.Get("Alt-Svc") == "" ||
+		f.routeHits.Load() != hits {
 		t.Fatalf("TLS 1.2: %d %q, routes offered %d times", got.status, got.body, f.routeHits.Load()-hits)
 	}
 }

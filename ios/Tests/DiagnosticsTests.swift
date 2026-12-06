@@ -579,4 +579,19 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(DiagnosticsChecks.issues(clean).isEmpty)
         XCTAssertEqual(DiagnosticsChecks.headline(clean), DiagnosticsVerdict.healthy.level == .ok ? "全部正常" : clean.verdictLine)
     }
+
+    /// The version row carries the build's commit (Info.plist CuvenCommit, from CI), 12 hex digits,
+    /// or 「未知」.
+    func testVersionTextCarriesTheCommit() {
+        let info: [String: Any] = ["CFBundleShortVersionString": "0.2.1", "CFBundleVersion": "123",
+                                   "CuvenCommit": "1A2B3C4D5E6F7890abcdef1234567890abcdef12"]
+        XCTAssertEqual(AppVersionText.make(info), "0.2.1 (123) · 提交 1a2b3c4d5e6f")
+        var missing = info
+        missing.removeValue(forKey: "CuvenCommit")
+        XCTAssertEqual(AppVersionText.make(missing), "0.2.1 (123) · 提交 未知", "a missing key reads 未知")
+        for odd in ["unknown", "", "$(CUVEN_COMMIT)", "1a2b3c", "zz2b3c4d5e6f7890"] {
+            XCTAssertEqual(AppVersionText.commit(odd), "未知", odd)
+        }
+        XCTAssertEqual(AppVersionText.make(nil), "— · 提交 未知")
+    }
 }
