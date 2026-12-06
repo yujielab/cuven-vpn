@@ -236,7 +236,7 @@ func (c *client) attach(ctx context.Context, wantNew bool) (*attachment, error) 
 			}
 			return nil, r.err
 		}
-		return nil, fmt.Errorf("session refused: HTTP %d %s", r.rsp.StatusCode, r.rsp.Header.Get("Proxy-Status"))
+		return nil, fmt.Errorf("%w: HTTP %d %s", errSessionRefused, r.rsp.StatusCode, r.rsp.Header.Get("Proxy-Status"))
 	}
 	a.ctrl = ctrl
 	a.resumed = r.rsp.Header.Get(rome.HeaderResumed) == "?1"
@@ -374,6 +374,11 @@ func (c *client) run(ctx context.Context, first *attachment) {
 				break
 			}
 			c.ev.log("attach_failed", map[string]any{"err": errString(err)})
+			if errors.Is(err, errSessionRefused) {
+				// The server answered and refused the login (a removed or disabled user, a session limit): no
+				// session will resume the waiting flows, so they end here and their local connections close.
+				c.abortFlows(err.Error())
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -452,6 +457,9 @@ func (c *client) requestAck() {
 	default:
 	}
 }
+
+// errSessionRefused is a login the server answered with a status other than 200.
+var errSessionRefused = errors.New("session refused")
 
 func (c *client) abortFlows(reason string) {
 	c.mu.Lock()
