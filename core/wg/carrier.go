@@ -66,6 +66,9 @@ type carrierStats struct {
 	// keyExchange is the TLS key exchange group the carrier negotiated, or
 	// 0 for raw UDP or when unknown.
 	keyExchange tls.CurveID
+	// capsules and capsuleDrops are cumulative envelopes the HTTPS/3 carrier
+	// sent as DATAGRAM capsules and dropped for want of flow-control window.
+	capsules, capsuleDrops uint64
 }
 
 // carrierConn is one connection to the relay that exchanges sealed version 3

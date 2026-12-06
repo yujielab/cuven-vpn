@@ -8,4 +8,8 @@ type Counters struct {
 	CarrierReconnects                      int64 // carriers replaced after a failure, in the core
 	PathMigrations                         int64 // successful QUIC migrations or HY2 socket swaps
 	CarrierFallbacks                       int64 // swaps from HTTPS/3 to TCP
+	// CapsulesSent counts envelopes the HTTPS/3 carrier sent as DATAGRAM
+	// capsules (too large for a QUIC datagram now), and CapsuleDrops those
+	// dropped because the relay's receive window had no room.
+	CapsulesSent, CapsuleDrops int64
 }
