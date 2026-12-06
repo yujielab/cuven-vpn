@@ -357,8 +357,9 @@ resumability when the flow outruns the buffer.
 
 When both directions of a flow have ended, each side sends its last `ROME_FLOW_ACK` for the flow at once. A finished
 flow no longer counts against `MAX_FLOWS`, and its destination connection is closed; the sender keeps the flow's
-unacknowledged bytes only for that acknowledgement, while a resume could need them (the reference server keeps them at
-most 35 s while the connection lives, longer than the QUIC idle timeout).
+unacknowledged bytes only for that acknowledgement, while a resume could need them (the reference server drops them
+once the client's acknowledgement has not moved for 35 s while the connection lives, longer than the QUIC idle
+timeout).
 
 When a session resumes on a new connection, the client sends the flow's request again with
 `rome-flow: <flow_id>; o=<received>` and the same `:authority`; the server answers `200` with
