@@ -116,10 +116,24 @@ func firstFlight(packets []Packet, port int) (flight [][]byte, gaps []int64, kin
 	return flight, gaps, kinds
 }
 
+// answerKinds lists the server's first datagrams to the client at port, for comparison with the answers to a replay.
+func answerKinds(packets []Packet, port int) []string {
+	var kinds []string
+	for _, p := range packets {
+		if p.UDP && !p.Up && int(p.DPort) == port && len(kinds) < 12 {
+			kinds = append(kinds, fmt.Sprintf("%s/%d", datagramKind(p.Payload), len(p.Payload)))
+		}
+	}
+	return kinds
+}
+
 // replayFlight sends flight three ways and records the answers and what reached the sink.
 func replayFlight(t *testing.T, b *speed.Bridge, flight [][]byte, gaps []int64, port int, accepts func() []string) map[string]any {
 	udp, _ := server()
 	out := map[string]any{}
+	// The control for each source: a long-header datagram of a reserved QUIC version, which a QUIC server answers
+	// with Version Negotiation whatever its state. No answer means the source does not reach the server.
+	control := append([]byte{0xc0, 0x1a, 0x2a, 0x3a, 0x4a, 8, 1, 2, 3, 4, 5, 6, 7, 8, 4, 9, 10, 11, 12}, make([]byte, 1181)...)
 	for _, c := range []struct {
 		name, ip string
 		port     int
@@ -128,14 +142,29 @@ func replayFlight(t *testing.T, b *speed.Bridge, flight [][]byte, gaps []int64, 
 		{"another address (10.201.0.3)", "10.201.0.3", 0},
 		{"the same address and port", "", port},
 	} {
+		// Each replay meets a server that holds no half-open connection for the flight's connection ID: a replay that
+		// arrives while an earlier one's handshake is still pending is routed to that connection and dropped.
+		time.Sleep(12 * time.Second)
 		before := len(accepts())
-		var r map[string]any
+		var r, ctl map[string]any
+		controlPort := 0
+		if c.ip != "" {
+			controlPort = 40000 // the replay then uses another port of that address
+		}
+		if c.ip != "" || c.port == 0 {
+			if err := Prober(b, Spec{Kind: "send", UDP: udp, Packets: [][]byte{control}, BindIP: c.ip, BindPort: controlPort}, &ctl); err != nil {
+				ctl = map[string]any{"error": err.Error()}
+			}
+		}
 		if err := Prober(b, Spec{Kind: "send", UDP: udp, Packets: flight, GapsUS: gaps, BindIP: c.ip, BindPort: c.port}, &r); err != nil {
 			out[c.name] = "error: " + err.Error()
 			continue
 		}
 		time.Sleep(1500 * time.Millisecond)
 		r["new connections at the sink"] = len(accepts()) - before
+		if ctl != nil {
+			r["control: version negotiation probe from this address"] = ctl["kinds"]
+		}
 		out[c.name] = r
 	}
 	return out
@@ -208,6 +237,7 @@ func TestProbes(t *testing.T) {
 			port := int(early["local port"].(float64))
 			flight, gaps, kinds := firstFlight(capture.Snapshot(), port)
 			early["flight datagrams (kind of first packet/bytes)"] = kinds
+			early["server's first datagrams to the original flight"] = answerKinds(capture.Snapshot(), port)
 			early["replays"] = replayFlight(t, b, flight, gaps, port, accepts)
 		}
 		b.SetFilter(nil)
@@ -218,7 +248,7 @@ func TestProbes(t *testing.T) {
 		out["rome"] = res
 	})
 
-	for _, variant := range []string{"masquerade", "none"} {
+	for _, variant := range []string{"masquerade", "masquerade-tcp", "none"} {
 		t.Run("hysteria2-"+variant, func(t *testing.T) {
 			b, err := speed.StartBridge("ph", path20, 1)
 			if err != nil {
@@ -229,7 +259,7 @@ func TestProbes(t *testing.T) {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			h := &Hysteria{Bin: bin, Dir: dir, Variant: variant, Site: variant == "masquerade"}
+			h := &Hysteria{Bin: bin, Dir: dir, Variant: variant, Site: variant != "none"}
 			defer h.Stop()
 			if err := h.Start(b); err != nil {
 				t.Fatal(err)
@@ -383,6 +413,7 @@ func TestFirstFlight(t *testing.T) {
 			}
 			flight, gaps, kinds := firstFlight(packets, port)
 			res["flight datagrams (kind of first packet/bytes)"] = kinds
+			res["server's first datagrams to the original flight"] = answerKinds(packets, port)
 			// Stop the restarted client without a close, so its port is free and the server still holds the session.
 			if out, err := exec.Command("pkill", "-KILL", "-f", "cuven-rome-labclient").CombinedOutput(); err != nil {
 				res["kill"] = fmt.Sprintf("%v %s", err, out)

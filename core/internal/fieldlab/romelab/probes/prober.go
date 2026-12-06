@@ -351,7 +351,9 @@ func probeRome(s Spec) (any, error) {
 		return func(tls.ConnectionState) string { return v }
 	}
 	flow := func(auth func(tls.ConnectionState) string) func(tls.ConnectionState) (*http.Request, []byte) {
-		return func(st tls.ConnectionState) (*http.Request, []byte) { return flowRequest(s.Sink, auth(st)), []byte("probe-flow") }
+		return func(st tls.ConnectionState) (*http.Request, []byte) {
+			return flowRequest(s.Sink, auth(st)), []byte("probe-flow")
+		}
 	}
 	plain := func(method, path string) func(tls.ConnectionState) (*http.Request, []byte) {
 		return func(tls.ConnectionState) (*http.Request, []byte) { return s.plain(method, path), nil }
@@ -701,7 +703,7 @@ func probeHy2(s Spec) (any, error) {
 		{"ordinary POST /", s.plain("POST", "/")},
 		{"ordinary POST /auth, the site's authority, no Hysteria fields", auth(s.authority(), "", false)},
 		{"POST /auth to authority hysteria, no Hysteria fields", auth("hysteria", "", false)},
-		{"POST /auth to authority hysteria, wrong password", auth("hysteria", "wrong-" + s.Password, true)},
+		{"POST /auth to authority hysteria, wrong password", auth("hysteria", "wrong-"+s.Password, true)},
 		{"POST /auth to authority hysteria, empty password", auth("hysteria", "", true)},
 		{"POST /auth, the site's authority, right password", auth(s.authority(), s.Password, true)},
 		{"control: POST /auth to authority hysteria, right password", auth("hysteria", s.Password, true)},

@@ -120,7 +120,7 @@ func StartSink(b *speed.Bridge, dir string) (stop func(), accepts func() []strin
 // (configs.Hysteria2BBR), optionally without the masquerade section or with Salamander obfuscation.
 type Hysteria struct {
 	Bin, Dir string
-	// Variant: "masquerade" (tlab's file unchanged), "none" (no masquerade section: the server's default),
+	// Variant: "masquerade" (tlab's file unchanged), "masquerade-tcp" (plus masquerade.listenHTTPS on TCP 443), "none" (no masquerade section: the server's default),
 	// "salamander" (obfs added on both sides, as Hysteria 2's documentation writes it).
 	Variant string
 	Client  bool
@@ -166,6 +166,9 @@ func (h *Hysteria) Start(b *speed.Bridge) error {
 			return fmt.Errorf("no masquerade section in tlab's server file")
 		}
 		server = server[:i]
+	case "masquerade-tcp":
+		// Hysteria 2's full server configuration: the masquerade also served over HTTPS on TCP.
+		server = append(server, fmt.Sprintf("  listenHTTPS: %s:443\n", speed.ServerAddr)...)
 	case "salamander":
 		obfs := "obfs:\n  type: salamander\n  salamander:\n    password: fieldlab-salamander-password\n"
 		server, client = append(server, obfs...), append(client, obfs...)
@@ -216,6 +219,7 @@ type Packet struct {
 	Up      bool
 	UDP     bool
 	Src     [4]byte
+	Dst     [4]byte
 	SPort   uint16
 	DPort   uint16
 	Seq     uint32
@@ -239,7 +243,7 @@ func (c *Capture) Filter(pkt []byte, up bool, now time.Time) (bool, bool) {
 		return false, false
 	}
 	l4 := pkt[ihl:]
-	p := Packet{At: now, Up: up, Src: [4]byte(pkt[12:16]), SPort: binary.BigEndian.Uint16(l4), DPort: binary.BigEndian.Uint16(l4[2:])}
+	p := Packet{At: now, Up: up, Src: [4]byte(pkt[12:16]), Dst: [4]byte(pkt[16:20]), SPort: binary.BigEndian.Uint16(l4), DPort: binary.BigEndian.Uint16(l4[2:])}
 	switch pkt[9] {
 	case 17:
 		p.UDP = true
@@ -285,18 +289,18 @@ type Flight struct {
 	// QUICInitial: the first datagram opens as a QUIC Initial with the keys anyone derives from its connection ID.
 	QUICInitial bool `json:"quic_initial_readable"`
 	// HelloReadable: a complete TLS ClientHello was read from the flight; HelloDatagrams is how many packets it spans.
-	HelloReadable  bool     `json:"client_hello_readable"`
-	HelloPackets   int      `json:"client_hello_packets"`
-	SNI            string   `json:"server_name"`
-	ALPN           []string `json:"alpn"`
-	Groups         []string `json:"supported_groups"`
-	KeyShares      []string `json:"key_shares"`
-	ECH            bool     `json:"ech_extension"`
-	ServerGroup    string   `json:"server_selected_group"`
-	FETFlagged     bool     `json:"fet_flagged"`
-	FETIfUDP       bool     `json:"fet_flagged_if_rule_covered_udp"`
-	FETExemptions  []string `json:"fet_exemptions"`
-	Note           string   `json:"note,omitempty"`
+	HelloReadable bool     `json:"client_hello_readable"`
+	HelloPackets  int      `json:"client_hello_packets"`
+	SNI           string   `json:"server_name"`
+	ALPN          []string `json:"alpn"`
+	Groups        []string `json:"supported_groups"`
+	KeyShares     []string `json:"key_shares"`
+	ECH           bool     `json:"ech_extension"`
+	ServerGroup   string   `json:"server_selected_group"`
+	FETFlagged    bool     `json:"fet_flagged"`
+	FETIfUDP      bool     `json:"fet_flagged_if_rule_covered_udp"`
+	FETExemptions []string `json:"fet_exemptions"`
+	Note          string   `json:"note,omitempty"`
 }
 
 func groupName(g uint16) string {
