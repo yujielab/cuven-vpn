@@ -62,6 +62,9 @@ func (c *client) openFlow(local net.Conn, target string) error {
 	if f.resumable {
 		h.Set(rome.HeaderFlow, strconv.FormatUint(id, 10))
 	}
+	if a.fresh.Load() {
+		h.Set(rome.HeaderResume, "?0")
+	}
 	s, err := a.c.open(context.Background(), request(target, a.auth, h))
 	if err != nil {
 		c.removeFlow(id)
@@ -332,11 +335,22 @@ func (f *flow) acked(n uint64) {
 func (f *flow) finishIfDone() {
 	f.mu.Lock()
 	done := f.upEOF && f.downEOF && !f.failed
+	var final uint64
+	var a *attachment
 	if done {
 		f.failed = true // finished: nothing waits any longer
+		if f.resumable && f.recv > f.ackedOut {
+			final, a, f.ackedOut = f.recv, f.att, f.recv
+		}
 	}
 	f.mu.Unlock()
 	if done {
+		// The last ROME_FLOW_ACK (§6.5) goes out before the flow is forgotten: the periodic acknowledgement only sees
+		// flows the client still has, and the server keeps a resumable flow, and its slot of the user's flow limit,
+		// until the client has acknowledged every downlink byte.
+		if a != nil {
+			_ = a.send(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: final}}))
+		}
 		f.cnd.Broadcast()
 		f.c.removeFlow(f.id)
 		_ = f.local.Close()

@@ -43,6 +43,10 @@ type attachment struct {
 	dead    chan struct{}
 	once    sync.Once
 	pong    atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	// fresh is set while a new session's request is unanswered: a flow request sent then says rome-resume: ?0 as
+	// the session request does, because the server may verify the flow request first, and a ticket that names a
+	// living session would then resume it (with its used flow IDs) instead of starting the new one.
+	fresh atomic.Bool
 }
 
 func (a *attachment) kill() {
@@ -180,7 +184,11 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 
 // attach opens a connection and a session on it: resuming the session when a ticket names it, a new one otherwise.
 // It returns the attachment and whether the server resumed the session.
-func (c *client) attach(ctx context.Context, wantNew bool) (*attachment, error) {
+//
+// provisional, when set, is called with the attachment as soon as the session request is sent: new flows may then
+// follow it without waiting for its answer (§5.4; with a ticket in 0-RTT data they share the first flight, §8.3).
+// If attach then fails, the caller ends those flows.
+func (c *client) attach(ctx context.Context, wantNew bool, provisional func(*attachment)) (*attachment, error) {
 	start := time.Now()
 	ticket := c.state.takeTicket()
 	early := c.opts.early && ticket != nil
@@ -221,6 +229,12 @@ func (c *client) attach(ctx context.Context, wantNew bool) (*attachment, error) 
 		cn.close()
 		return nil, err
 	}
+	a.ctrl = ctrl
+	a.pong.Store(time.Now().UnixNano())
+	if provisional != nil {
+		a.fresh.Store(wantNew)
+		provisional(a)
+	}
 	var r response
 	select {
 	case r = <-ctrl.rsp:
@@ -238,7 +252,7 @@ func (c *client) attach(ctx context.Context, wantNew bool) (*attachment, error) 
 		}
 		return nil, fmt.Errorf("session refused: HTTP %d %s", r.rsp.StatusCode, r.rsp.Header.Get("Proxy-Status"))
 	}
-	a.ctrl = ctrl
+	a.fresh.Store(false)
 	a.resumed = r.rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.pong.Store(time.Now().UnixNano())
 	if q, ok := cn.(*qConn); ok {
@@ -349,7 +363,12 @@ func (c *client) readDatagrams(a *attachment, q *qConn) {
 // run keeps the session attached: it pings, declares a silent connection dead, and attaches again, resuming the
 // session and its flows when the server still has them.
 func (c *client) run(ctx context.Context, first *attachment) {
-	c.install(first)
+	c.mu.Lock()
+	installed := c.att == first // -pipeline installed it when the session request went out
+	c.mu.Unlock()
+	if !installed {
+		c.install(first)
+	}
 	for {
 		c.mu.Lock()
 		a := c.att
@@ -364,7 +383,7 @@ func (c *client) run(ctx context.Context, first *attachment) {
 		c.mu.Unlock()
 		c.ev.log("lost", map[string]any{"carrier": a.c.carrier()})
 		for {
-			next, err := c.attach(ctx, !c.opts.resume)
+			next, err := c.attach(ctx, !c.opts.resume, nil)
 			if err == nil {
 				if !next.resumed {
 					c.abortFlows("session not resumed")

@@ -49,6 +49,7 @@ func main() {
 	padding := flag.Uint64("padding", 0, "padding level to ask for: 0, 1 or 2")
 	statePath := flag.String("state", "", "file for tickets and remembered SETTINGS between runs (default: memory only)")
 	eventsPath := flag.String("events", "", "file for the event log (JSON lines)")
+	pipeline := flag.Bool("pipeline", true, "at start, listen at once and send flow requests right behind the session request, before its answer (ROME-v1 §5.4); false: listen only once the session is answered")
 	var udp udpList
 	flag.Var(&udp, "udp", "UDP forwarder LOCAL=REMOTE, both host:port (repeatable)")
 	flag.Parse()
@@ -56,13 +57,13 @@ func main() {
 		log.Fatal("-cc must be newreno or bbr, and -dead-after longer than -ping")
 	}
 	if err := run(*linkFile, *server, *socks, *carrier, *fallback, *early, *resume, *ping, *dead, *cc == "bbr", *turbo,
-		*padding, *statePath, *eventsPath, udp); err != nil {
+		*padding, *statePath, *eventsPath, udp, *pipeline); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func run(linkFile, server, socks, carrier string, fallback time.Duration, early, resume bool, ping, dead time.Duration,
-	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string) error {
+	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool) error {
 	text, err := os.ReadFile(linkFile)
 	if err != nil {
 		return err
@@ -89,12 +90,53 @@ func run(linkFile, server, socks, carrier string, fallback time.Duration, early,
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Attach before listening, as Hysteria 2's client connects before it serves: ready means connected.
+	// Without -pipeline: attach before listening, as Hysteria 2's client connects before it serves (ready means
+	// connected). With it: listen first; a flow waits for the session request to be on its way, not for its answer.
+	accepted := make(chan error, 1)
+	serve := func() error {
+		ln, err := net.Listen("tcp", socks)
+		if err != nil {
+			return err
+		}
+		go func() {
+			<-ctx.Done()
+			ln.Close()
+		}()
+		go func() {
+			for {
+				lc, err := ln.Accept()
+				if err != nil {
+					accepted <- err
+					return
+				}
+				go c.serveSOCKS(lc)
+			}
+		}()
+		return nil
+	}
+	var provisional func(*attachment)
+	if pipeline {
+		if err := serve(); err != nil {
+			return err
+		}
+		provisional = c.install
+	}
 	var first *attachment
 	for {
-		first, err = c.attach(ctx, true)
+		first, err = c.attach(ctx, true, provisional)
 		if err == nil {
 			break
+		}
+		if pipeline {
+			// The session was refused or the connection failed: flows that went ahead of the answer end here.
+			c.mu.Lock()
+			a := c.att
+			c.att = nil
+			c.mu.Unlock()
+			if a != nil {
+				a.kill()
+			}
+			c.abortFlows("session not established")
 		}
 		c.ev.log("attach_failed", map[string]any{"err": errString(err)})
 		select {
@@ -122,25 +164,17 @@ func run(linkFile, server, socks, carrier string, fallback time.Duration, early,
 			return err
 		}
 	}
-	ln, err := net.Listen("tcp", socks)
-	if err != nil {
-		return err
-	}
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-	}()
-	for {
-		lc, err := ln.Accept()
-		if err != nil {
-			c.close()
-			if ctx.Err() != nil {
-				return nil
-			}
+	if !pipeline {
+		if err := serve(); err != nil {
 			return err
 		}
-		go c.serveSOCKS(lc)
 	}
+	err = <-accepted
+	c.close()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 // serveSOCKS serves one SOCKS5 CONNECT without authentication. It answers success at once, so the application's
