@@ -180,7 +180,11 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 
 // attach opens a connection and a session on it: resuming the session when a ticket names it, a new one otherwise.
 // It returns the attachment and whether the server resumed the session.
-func (c *client) attach(ctx context.Context, wantNew bool) (*attachment, error) {
+//
+// provisional, when set, is called with the attachment as soon as the session request is sent: new flows may then
+// follow it without waiting for its answer (§5.4; with a ticket in 0-RTT data they share the first flight, §8.3).
+// If attach then fails, the caller ends those flows.
+func (c *client) attach(ctx context.Context, wantNew bool, provisional func(*attachment)) (*attachment, error) {
 	start := time.Now()
 	ticket := c.state.takeTicket()
 	early := c.opts.early && ticket != nil
@@ -220,6 +224,11 @@ func (c *client) attach(ctx context.Context, wantNew bool) (*attachment, error) 
 	if err != nil {
 		cn.close()
 		return nil, err
+	}
+	a.ctrl = ctrl
+	a.pong.Store(time.Now().UnixNano())
+	if provisional != nil {
+		provisional(a)
 	}
 	var r response
 	select {
@@ -349,7 +358,12 @@ func (c *client) readDatagrams(a *attachment, q *qConn) {
 // run keeps the session attached: it pings, declares a silent connection dead, and attaches again, resuming the
 // session and its flows when the server still has them.
 func (c *client) run(ctx context.Context, first *attachment) {
-	c.install(first)
+	c.mu.Lock()
+	installed := c.att == first // -pipeline installed it when the session request went out
+	c.mu.Unlock()
+	if !installed {
+		c.install(first)
+	}
 	for {
 		c.mu.Lock()
 		a := c.att
@@ -364,7 +378,7 @@ func (c *client) run(ctx context.Context, first *attachment) {
 		c.mu.Unlock()
 		c.ev.log("lost", map[string]any{"carrier": a.c.carrier()})
 		for {
-			next, err := c.attach(ctx, !c.opts.resume)
+			next, err := c.attach(ctx, !c.opts.resume, nil)
 			if err == nil {
 				if !next.resumed {
 					c.abortFlows("session not resumed")
