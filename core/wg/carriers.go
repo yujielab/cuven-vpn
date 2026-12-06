@@ -152,6 +152,9 @@ type carrierManager struct {
 	// installedAt is when the current carrier was installed (wall-clock Unix nanoseconds, so a sleep counts): the
 	// reconnect storm guard measures carrier lifetimes from it (carriers_supervise.go).
 	installedAt atomic.Int64
+	// innerReceived reads when wireguard-go last delivered an authenticated packet (memoryTUN.written); nil in
+	// tests without a TUN.
+	innerReceived func() int64
 
 	retiredMu sync.Mutex
 	retired   carrierTotals

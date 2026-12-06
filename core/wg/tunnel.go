@@ -205,8 +205,8 @@ type healthConfig struct {
 	// outage is how long the tunnel may go without a carrier while a path
 	// is usable before it fails and the app reconnects.
 	outage time.Duration
-	// stormHealthy is how long a carrier must live, or the tunnel go without a recovery, for the reconnect storm
-	// guard to start afresh (carriers_supervise.go stormState).
+	// stormHealthy is how long the tunnel must go without a recovery for the reconnect storm guard to start afresh
+	// (carriers_supervise.go stormState).
 	stormHealthy time.Duration
 	// relayIdle is the relay's -idle-timeout for TCP and UDP sessions (its default): REL-B's wake redial treats a
 	// longer sleep as having outlasted the session.
@@ -466,6 +466,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// relay address.
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
+	m.innerReceived = tun.written.Load
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))

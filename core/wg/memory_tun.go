@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -26,6 +28,9 @@ type memoryTUN struct {
 	done    chan struct{}
 	events  chan tun.Event
 	close   sync.Once
+	// written is when wireguard-go last delivered a packet (wall-clock Unix nanoseconds): one it authenticated and
+	// decrypted, which no relay can forge. The reconnect storm guard reads it (carriers_supervise.go).
+	written atomic.Int64
 }
 
 var _ tun.Device = (*memoryTUN)(nil)
@@ -102,6 +107,9 @@ func (t *memoryTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 }
 
 func (t *memoryTUN) Write(buffers [][]byte, offset int) (int, error) {
+	if len(buffers) > 0 {
+		t.written.Store(time.Now().UnixNano())
+	}
 	for index, buffer := range buffers {
 		select {
 		case <-t.done:
