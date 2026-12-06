@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
 )
 
 func earlyTestKey() []byte { return bytes.Repeat([]byte{7}, KeySize) }
@@ -125,5 +126,141 @@ func TestHTTPS3EarlyCodec(t *testing.T) {
 	}
 	if _, err := NewHTTPS3EarlyCodec(make([]byte, KeySize), [EarlyNonceSize]byte{1}, 0); err == nil {
 		t.Fatal("a zero key")
+	}
+}
+
+// After the handshake an early codec moves to the exporter-bound one (Upgrade): it seals with it, and the early key
+// is opened in a direction only until the peer's first envelope under the session key.
+func TestHTTPS3EarlyCodecUpgrade(t *testing.T) {
+	key := earlyTestKey()
+	early, err := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := early.WithSizePolicy(nil) // a copy, as the carriers hold
+	exporter := func(label string, context []byte, n int) ([]byte, error) { return bytes.Repeat([]byte{3}, n), nil }
+	session, err := NewHTTPS3CodecSession(key, TLSSession{HandshakeComplete: true, Version: tls.VersionTLS13,
+		NegotiatedProtocol: "h3", ExportKeyingMaterial: exporter}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerEarly, _ := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0) // the other side, not upgraded yet
+	token := make([]byte, TokenSize)
+	fromPeerEarly, _ := peerEarly.Seal(ClientToServer, Probe, token)
+	if padded.Upgraded() {
+		t.Fatal("upgraded before Upgrade")
+	}
+	if err := early.Upgrade(session); err != nil {
+		t.Fatal(err)
+	}
+	if !padded.Upgraded() {
+		t.Fatal("a copy did not follow the upgrade")
+	}
+	if err := session.Upgrade(early); err == nil {
+		t.Fatal("a session codec upgraded")
+	}
+	// Sealing uses the session key: the peer's early codec cannot open it.
+	sealed, err := padded.Seal(ServerToClient, ProbeAck, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := peerEarly.Open(ServerToClient, sealed); err == nil {
+		t.Fatal("an upgraded codec sealed with the early key")
+	}
+	if _, _, err := session.Open(ServerToClient, sealed); err != nil {
+		t.Fatal("an upgraded codec did not seal with the session key")
+	}
+	// The early key is still opened until the peer's first session-key envelope...
+	if kind, _, err := padded.Open(ClientToServer, fromPeerEarly); err != nil || kind != Probe {
+		t.Fatalf("an early envelope before the peer upgraded: %v", err)
+	}
+	fromPeerSession, _ := session.Seal(ClientToServer, Data, wireGuardData(1))
+	if _, _, err := padded.Open(ClientToServer, fromPeerSession); err != nil {
+		t.Fatal(err)
+	}
+	// ...and refused after it, in that direction only.
+	late, _ := peerEarly.Seal(ClientToServer, Data, wireGuardData(2))
+	if _, _, err := padded.Open(ClientToServer, late); err == nil {
+		t.Fatal("the early key opened after the peer upgraded")
+	}
+	fromRelayEarly, _ := peerEarly.Seal(ServerToClient, ProbeAck, token)
+	if _, _, err := padded.Open(ServerToClient, fromRelayEarly); err != nil {
+		t.Fatal("the other direction refused the early key before its peer upgraded")
+	}
+}
+
+type fixedSize int
+
+func (f fixedSize) TargetSize(_ Direction, _ Kind, minWire, maxWire int) int {
+	return max(minWire, min(int(f), maxWire))
+}
+
+// Each copy of an upgraded codec seals with its own size policy (a relay session's copy carries the shaper's).
+func TestHTTPS3EarlyCodecUpgradeKeepsCopyPolicy(t *testing.T) {
+	key := earlyTestKey()
+	early, _ := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	shaped := early.WithSizePolicy(fixedSize(700))
+	session, err := NewHTTPS3CodecSession(key, TLSSession{HandshakeComplete: true, Version: tls.VersionTLS13,
+		NegotiatedProtocol: "h3", ExportKeyingMaterial: func(string, []byte, int) ([]byte, error) { return make([]byte, 32), nil }}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := early.Upgrade(session); err != nil { // upgraded through the original, as the relay does
+		t.Fatal(err)
+	}
+	sealed, err := shaped.SealLimit(ServerToClient, Data, wireGuardData(1), 1200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sealed) != 700 {
+		t.Fatalf("an upgraded copy sealed %d bytes, its policy says 700", len(sealed))
+	}
+	if _, _, err := session.Open(ServerToClient, sealed); err != nil {
+		t.Fatal("not sealed with the session key")
+	}
+}
+
+// The early key is refused once earlyKeyGrace has passed since the upgrade, even if the peer never sent under the
+// session key.
+func TestHTTPS3EarlyCodecGrace(t *testing.T) {
+	key := earlyTestKey()
+	early, _ := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	peer, _ := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	session, _ := NewHTTPS3CodecSession(key, TLSSession{HandshakeComplete: true, Version: tls.VersionTLS13,
+		NegotiatedProtocol: "h3", ExportKeyingMaterial: func(string, []byte, int) ([]byte, error) { return make([]byte, 32), nil }}, 0)
+	if err := early.Upgrade(session); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := peer.Seal(ClientToServer, Data, wireGuardData(1))
+	if _, _, err := early.Open(ClientToServer, env); err != nil {
+		t.Fatal("refused within the grace period")
+	}
+	early.upgrade.at.Add(-int64(earlyKeyGrace + time.Second)) // the upgrade was longer ago
+	if _, _, err := early.Open(ClientToServer, env); err == nil {
+		t.Fatal("the early key opened after the grace period")
+	}
+}
+
+// The lazy upgrade: before the upgrading goroutine runs, an envelope under the session key opens as soon as the
+// session codec can be made.
+func TestHTTPS3EarlyCodecLazy(t *testing.T) {
+	key := earlyTestKey()
+	early, _ := NewHTTPS3EarlyCodec(key, [EarlyNonceSize]byte{1}, 0)
+	session, _ := NewHTTPS3CodecSession(key, TLSSession{HandshakeComplete: true, Version: tls.VersionTLS13,
+		NegotiatedProtocol: "h3", ExportKeyingMaterial: func(string, []byte, int) ([]byte, error) { return make([]byte, 32), nil }}, 0)
+	ready := false
+	early.upgrade.lazy = func() *Codec {
+		if !ready {
+			return nil
+		}
+		return session
+	}
+	env, _ := session.Seal(ClientToServer, Data, wireGuardData(1))
+	if _, _, err := early.Open(ClientToServer, env); err == nil {
+		t.Fatal("opened before the session codec could be made")
+	}
+	ready = true
+	if _, _, err := early.Open(ClientToServer, env); err != nil || !early.Upgraded() {
+		t.Fatalf("the lazy upgrade did not happen: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package wg
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -35,7 +36,13 @@ type UplinkCCStatus struct {
 	CCFallbacks uint64
 	// Err is why the last change did not take effect (nil: it did).
 	Err error
+	// Conn identifies the carrier connection the status (CCFallbacks included) belongs to: a process-wide counter,
+	// never 0, new for every HTTPS/3 carrier connection, so totals kept across reconnects can tell connections apart.
+	Conn uint64
 }
+
+// carrierConnSeq numbers HTTPS/3 carrier connections (UplinkCCStatus.Conn).
+var carrierConnSeq atomic.Uint64
 
 // ErrBreakerNotGranted: 断路器 needs the relay's tcc grant, which is asked for when the carrier connects. The
 // carrier then sends with NewReno (applyLocked).
@@ -135,7 +142,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 	fallbacks := s.conn.ConnectionStats().CCFallbacks
 	s.cc.mu.Lock()
 	defer s.cc.mu.Unlock()
-	st := UplinkCCStatus{Requested: s.cc.requested, BBR3Unavailable: s.cc.unavailable, CCFallbacks: fallbacks, Err: s.cc.err}
+	st := UplinkCCStatus{Requested: s.cc.requested, BBR3Unavailable: s.cc.unavailable, CCFallbacks: fallbacks, Err: s.cc.err,
+		Conn: s.connID}
 	switch {
 	case s.cc.bbr3 && fallbacks == s.cc.fallbacks: // a fallback since its install replaced it with NewReno
 		st.InEffect = TunnelCCBBR3

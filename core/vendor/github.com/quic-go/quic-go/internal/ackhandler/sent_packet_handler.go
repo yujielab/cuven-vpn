@@ -145,6 +145,9 @@ type sentPacketHandler struct {
 	useBBR    bool
 	ackedInfo []congestion.AckedPacketInfo
 	lostInfo  []congestion.LostPacketInfo
+	// Cuven: patch 19. cuvenAbandoned are packets a PTO probe abandoned while a controller was installed, until
+	// acknowledged (a spurious loss for the controller) or pushed out (maxAbandoned).
+	cuvenAbandoned []protocol.PacketNumber
 
 	// The number of times a PTO has been sent without receiving an ack.
 	ptoCount uint32
@@ -566,6 +569,9 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 	// report spurious losses after any new congestion events from this ACK
 	for _, pn := range spuriousLosses {
 		h.congestion.OnSpuriousLoss(pn)
+	}
+	if encLevel == protocol.Encryption1RTT {
+		h.reportAbandonedAcked(ack) // Cuven: patch 19
 	}
 	if len(ackedPackets) == 0 {
 		h.reportCongestionEvent(priorInFlight, rcvTime)
@@ -1046,6 +1052,7 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				continue
 			}
 			if p.IsAckEliciting() {
+				wasInFlight := p.includedInBytesInFlight // Cuven: patch 19
 				// the bytes in flight need to be reduced no matter if the frames in this packet will be retransmitted
 				h.removeFromBytesInFlight(p)
 				h.queueFramesForRetransmission(p)
@@ -1055,6 +1062,10 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 					h.congestion.OnCongestionEvent(pn)
 					h.noteCongestionBeforeResume() // Cuven: patch 12
 					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
+				} else if _, ok := h.congestion.(*controllerSender); ok && wasInFlight {
+					// Cuven: patch 19. A lost path MTU probe left bytes in flight without a congestion signal: an
+					// installed controller hears of it (NoCongestion), quic-go's own senders do not.
+					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length, NoCongestion: true})
 				}
 			}
 			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
@@ -1284,11 +1295,24 @@ func (h *sentPacketHandler) QueueProbePacket(space protocol.PacketNumberSpace) b
 	// TODO: don't declare the packet lost here.
 	// Keep track of acknowledged frames instead.
 	// Call DeclareLost before queueFramesForRetransmission, which clears the packet's frames.
+	wasInFlight, prior := p.includedInBytesInFlight, h.bytesInFlight
 	h.hist.DeclareLost(pn)
 	h.removeFromBytesInFlight(p)
 	h.queueFramesForRetransmission(p)
 	if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil && !p.isBypass { // Cuven: patch 15
 		h.ecnTracker.LostPacket(pn)
+	}
+	// Cuven: patch 19. The packet left bytes in flight: an installed controller hears of it as lost, in an AckEvent
+	// marked NoCongestion (quic-go's own senders get no callback here, so there is no OnCongestionEvent and no
+	// congestion response). It is remembered apart from quic-go's lost packets (cuvenAbandoned), so a later ACK of
+	// it (the common case of a tail-loss PTO: the packet was only delayed) is reported to the controller by
+	// OnSpuriousLoss, while loss detection (RACK's thresholds), connStats and qlog stay upstream's.
+	if cs, ok := h.congestion.(*controllerSender); ok && wasInFlight {
+		if space == protocol.PacketNumberSpaceAppData {
+			h.rememberAbandoned(pn)
+		}
+		cs.OnCongestionEventEx(prior, monotime.Now(), nil, []congestion.LostPacketInfo{{PacketNumber: pn, BytesLost: p.Length,
+			NoCongestion: true, Abandoned: space == protocol.PacketNumberSpaceAppData}})
 	}
 	return true
 }
@@ -1364,6 +1388,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	h.timeThresholdEighths = defaultTimeThresholdEighths
 	h.minPNToRelaxReordering = protocol.InvalidPacketNumber
 	h.lostPackets.Reset()
+	h.cuvenAbandoned = h.cuvenAbandoned[:0] // Cuven: patch 19, the restarted controller heard of none of them
 	for pn, p := range h.hist.Packets() {
 		if p.EncryptionLevel.PacketNumberSpace() != protocol.PacketNumberSpaceAppData {
 			continue
@@ -1465,6 +1490,7 @@ func (h *sentPacketHandler) SetCongestionControl(c qcc.Controller, now monotime.
 		return ErrControllerStart
 	}
 	h.congestion = cs
+	h.cuvenAbandoned = h.cuvenAbandoned[:0] // a new controller heard of none of them
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
 	return nil
 }
@@ -1494,4 +1520,37 @@ func (h *sentPacketHandler) OnAppLimited() {
 	if cs, ok := h.congestion.(*controllerSender); ok {
 		cs.onAppLimited(h.windowInFlight())
 	}
+}
+
+// Cuven: patch 19. maxAbandoned bounds the probe-abandoned packets remembered for a late ACK: the late ACK of a
+// packet abandoned more than maxAbandoned abandons earlier is not reported (conservative: the controller keeps the
+// loss). congestion's built-ins keep the same bound in the same order (congestion.MaxAbandoned).
+const maxAbandoned = qcc.MaxAbandoned
+
+// rememberAbandoned records a packet a PTO probe abandoned (QueueProbePacket), for an installed controller only.
+func (h *sentPacketHandler) rememberAbandoned(pn protocol.PacketNumber) {
+	if len(h.cuvenAbandoned) == maxAbandoned {
+		h.cuvenAbandoned = h.cuvenAbandoned[1:]
+	}
+	h.cuvenAbandoned = append(h.cuvenAbandoned, pn)
+}
+
+// reportAbandonedAcked tells the installed controller of every remembered probe-abandoned packet this ACK
+// acknowledges (OnSpuriousLoss), once.
+func (h *sentPacketHandler) reportAbandonedAcked(ack *wire.AckFrame) {
+	if len(h.cuvenAbandoned) == 0 {
+		return
+	}
+	cs, ok := h.congestion.(*controllerSender)
+	kept := h.cuvenAbandoned[:0]
+	for _, pn := range h.cuvenAbandoned {
+		if !ack.AcksPacket(pn) {
+			kept = append(kept, pn)
+			continue
+		}
+		if ok && !cs.failed() { // NewReno after a fallback heard of none of them
+			cs.OnSpuriousLoss(pn)
+		}
+	}
+	h.cuvenAbandoned = kept
 }

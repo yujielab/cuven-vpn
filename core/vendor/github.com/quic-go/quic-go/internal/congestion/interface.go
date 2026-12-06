@@ -31,6 +31,11 @@ type AckedPacketInfo struct {
 type LostPacketInfo struct {
 	PacketNumber protocol.PacketNumber
 	BytesLost    protocol.ByteCount
+	// Cuven: patch 19. NoCongestion marks a packet that left bytes in flight without a congestion signal; only an
+	// installed congestion.Controller is told of it (congestion.LostPacket.NoCongestion).
+	NoCongestion bool
+	// Cuven: patch 19. Abandoned: a PTO probe abandoned it (congestion.LostPacket.Abandoned).
+	Abandoned bool
 }
 
 // Cuven: SendAlgorithmEx is a sender that needs the bytes in flight when a

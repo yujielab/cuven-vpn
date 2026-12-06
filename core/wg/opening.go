@@ -115,8 +115,18 @@ func (o *openingScheduler) grant(relay string, cw bool) {
 // plan returns the opening of a carrier of kind to relay. The held
 // initiation is consumed: it is sent at most once.
 func (o *openingScheduler) plan(kind Carrier, relay string) openingPlan {
+	return o.planFor(kind, relay, false)
+}
+
+// planFor is plan for a carrier whose request flight is 0-RTT data when
+// zeroRTT (快速恢复连接, REL-1b: dialled with DialEarly and holding 0-RTT
+// keys). Such a flight never carries the initiation: 0-RTT data can be
+// replayed at the TLS layer, and nothing replayable may reach WireGuard (R3,
+// R4). The held initiation is then left in place (wireguard-go retransmits
+// it once the carrier is up; a later 1-RTT opening may still take it).
+func (o *openingScheduler) planFor(kind Carrier, relay string, zeroRTT bool) openingPlan {
 	p := openingPlan{StartupCover: cover.StartupPeriod}
-	if o == nil || !o.coalesce || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
+	if o == nil || !o.coalesce || zeroRTT || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
 		return p
 	}
 	o.mu.Lock()
