@@ -193,7 +193,7 @@ func TestProbes(t *testing.T) {
 		}
 		defer stopSink()
 		var files romelab.Files
-		row := romelab.Rome{Bin: bin, Label: "rome", RelayCC: "bbr1", ClientBBR: true, LogDir: keep, Started: func(f romelab.Files) { files = f }}
+		row := romelab.Rome{Bin: bin, Label: "rome", ClientBBR: true, LogDir: keep, Started: func(f romelab.Files) { files = f }}
 		s, err := row.Start(b)
 		if err != nil {
 			t.Fatal(err)
@@ -311,7 +311,7 @@ func TestFirstFlight(t *testing.T) {
 	}
 	romeRow := func(carrier string) func(b *speed.Bridge, dir string) (func(), error) {
 		return func(b *speed.Bridge, dir string) (func(), error) {
-			s, err := romelab.Rome{Bin: bin, Label: "rome-" + carrier, RelayCC: "bbr1", ClientBBR: true, Carrier: carrier, LogDir: dir}.Start(b)
+			s, err := romelab.Rome{Bin: bin, Label: "rome-" + carrier, ClientBBR: true, Carrier: carrier, LogDir: dir}.Start(b)
 			if err != nil {
 				return nil, err
 			}
@@ -379,7 +379,7 @@ func TestFirstFlight(t *testing.T) {
 				t.Error(err)
 			}
 			var files romelab.Files
-			s, err := romelab.Rome{Bin: bin, Label: "rome-0rtt", RelayCC: "bbr1", ClientBBR: true, ZeroRTT: true,
+			s, err := romelab.Rome{Bin: bin, Label: "rome-0rtt", ClientBBR: true, ZeroRTT: true,
 				LogDir: filepath.Join(keep, "replay", fmt.Sprint(i)), Started: func(f romelab.Files) { files = f }}.Start(b)
 			if err != nil {
 				t.Error(err)

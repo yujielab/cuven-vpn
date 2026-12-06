@@ -382,8 +382,8 @@ var cells = []Cell{
 func rows(bin, keep string) map[string]speed.Protocol {
 	all := romelab.Rows(bin, keep)
 	extra := strings.Fields(os.Getenv("CONT_RELAY_ARGS"))
-	all["rome-bbr-noresume"] = romelab.Rome{Bin: bin, Label: "rome-bbr-noresume", LogDir: keep, RelayCC: "bbr1", ClientBBR: true, NoResume: true}
-	all["rome-bbr-auto"] = romelab.Rome{Bin: bin, Label: "rome-bbr-auto", LogDir: keep, RelayCC: "bbr1", ClientBBR: true, Carrier: "auto"}
+	all["rome-bbr-noresume"] = romelab.Rome{Bin: bin, Label: "rome-bbr-noresume", LogDir: keep, ClientBBR: true, NoResume: true}
+	all["rome-bbr-auto"] = romelab.Rome{Bin: bin, Label: "rome-bbr-auto", LogDir: keep, ClientBBR: true, Carrier: "auto"}
 	for name, p := range all {
 		if r, ok := p.(romelab.Rome); ok && len(extra) > 0 {
 			r.RelayArgs = append(slices.Clone(r.RelayArgs), extra...)

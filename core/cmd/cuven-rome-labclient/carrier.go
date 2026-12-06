@@ -86,13 +86,14 @@ type qConn struct {
 	cc *http3.ClientConn
 }
 
-func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessionCache, remembered *http3.Settings, early, bbr bool) (*qConn, error) {
+func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessionCache, remembered *http3.Settings, early, bbr bool,
+	streamWindow int) (*qConn, error) {
 	udp, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
 	}
 	config := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 10 * time.Second, MaxIdleTimeout: 30 * time.Second,
-		MaxStreamReceiveWindow: 16 << 20, MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr}
+		MaxStreamReceiveWindow: uint64(streamWindow), MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr}
 	tc := tlsConfig(l, http3.NextProtoH3, cache)
 	var c *quic.Conn
 	if early {

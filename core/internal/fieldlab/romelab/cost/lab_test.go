@@ -139,9 +139,7 @@ type row struct {
 func rowNamed(binDir, name string) speed.Protocol {
 	rome := func(r romelab.Rome) speed.Protocol {
 		r.Bin, r.Label = binDir, name
-		if r.RelayCC == "" {
-			r.RelayCC, r.ClientBBR = "bbr1", true
-		}
+		r.ClientBBR = true
 		return r
 	}
 	switch name {

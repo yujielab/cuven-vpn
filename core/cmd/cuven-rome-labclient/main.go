@@ -49,21 +49,22 @@ func main() {
 	padding := flag.Uint64("padding", 0, "padding level to ask for: 0, 1 or 2")
 	statePath := flag.String("state", "", "file for tickets and remembered SETTINGS between runs (default: memory only)")
 	eventsPath := flag.String("events", "", "file for the event log (JSON lines)")
+	window := flag.Int("stream-window-kb", 6144, "carrier Q's largest stream receive window, KiB (64 to 32768): at most three quarters of the server's RESUME_BUFFER keeps every flow resumable however slowly it is read (ROME-v1 §6.5); carrier T keeps HTTP/2's 4 MiB")
 	pipeline := flag.Bool("pipeline", true, "at start, listen at once and send flow requests right behind the session request, before its answer (ROME-v1 §5.4); false: listen only once the session is answered")
 	var udp udpList
 	flag.Var(&udp, "udp", "UDP forwarder LOCAL=REMOTE, both host:port (repeatable)")
 	flag.Parse()
-	if *cc != "newreno" && *cc != "bbr" || *ping <= 0 || *dead <= *ping {
-		log.Fatal("-cc must be newreno or bbr, and -dead-after longer than -ping")
+	if *cc != "newreno" && *cc != "bbr" || *ping <= 0 || *dead <= *ping || *window < 64 || *window > 32768 {
+		log.Fatal("-cc must be newreno or bbr, -dead-after longer than -ping, and -stream-window-kb 64 to 32768")
 	}
 	if err := run(*linkFile, *server, *socks, *carrier, *fallback, *early, *resume, *ping, *dead, *cc == "bbr", *turbo,
-		*padding, *statePath, *eventsPath, udp, *pipeline); err != nil {
+		*padding, *statePath, *eventsPath, udp, *pipeline, *window<<10); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func run(linkFile, server, socks, carrier string, fallback time.Duration, early, resume bool, ping, dead time.Duration,
-	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool) error {
+	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool, window int) error {
 	text, err := os.ReadFile(linkFile)
 	if err != nil {
 		return err
@@ -84,8 +85,8 @@ func run(linkFile, server, socks, carrier string, fallback time.Duration, early,
 		return errors.New("-padding must be 0, 1 or 2 and -turbo-mbps at least 0")
 	}
 	opts := options{addr: server, carrier: carrier, fallbackAfter: fallback, early: early, resume: resume,
-		pingEvery: ping, deadAfter: dead, bbr: bbr, turboRate: uint64(turbo) * 125_000, padding: padding,
-		statePath: statePath}
+		pingEvery: ping, deadAfter: dead, bbr: bbr, streamWindow: window, turboRate: uint64(turbo) * 125_000,
+		padding: padding, statePath: statePath}
 	c := newClient(opts, &link, loadState(statePath), openEvents(eventsPath))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

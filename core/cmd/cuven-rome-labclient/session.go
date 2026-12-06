@@ -28,6 +28,7 @@ type options struct {
 	pingEvery     time.Duration
 	deadAfter     time.Duration
 	bbr           bool   // the client's QUIC sender (uploads)
+	streamWindow  int    // carrier Q's largest stream receive window, bytes
 	turboRate     uint64 // bytes per second, 0: default mode
 	padding       uint64
 	statePath     string
@@ -124,7 +125,7 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	dq := func() (conn, error) {
-		return dialQ(ctx, c.link, c.opts.addr, c.state, c.state.remembered(), early, c.opts.bbr)
+		return dialQ(ctx, c.link, c.opts.addr, c.state, c.state.remembered(), early, c.opts.bbr, c.opts.streamWindow)
 	}
 	dt := func() (conn, error) { return dialT(ctx, c.link, c.opts.addr, c.state) }
 	switch c.opts.carrier {

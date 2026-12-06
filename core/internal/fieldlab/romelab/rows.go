@@ -37,9 +37,11 @@ type Rome struct {
 	Bin string
 	// Label is the row's name.
 	Label string
-	// RelayCC is the relay's default QUIC sender, the downlink's: "" or "newreno" (the relay's and the one-click
-	// installer's default), or "bbr1" (-quic-cc bbr1, the fork's BBRv1, ported from Hysteria 2 v2.14.0).
-	RelayCC string
+	// RomeCC is the sender of Rome's connections in default mode, the downlink's: "" (-rome-quic-cc's default, bbr1:
+	// the fork's BBRv1, ported from Hysteria 2 v2.14.0), "bbr1" or "newreno". The relay's -quic-cc, Cuven Solomon's
+	// sender, keeps its default (NewReno), as the one-click installer leaves it: Rome's connections change to their
+	// sender when they are admitted.
+	RomeCC string
 	// ClientBBR makes the lab client send with BBRv1 (uploads); otherwise NewReno, quic-go's default.
 	ClientBBR bool
 	// Turbo asks for 极速模式 at TurboScale times the path's downlink rate (0: 1), as Hysteria 2's Brutal row states
@@ -73,18 +75,18 @@ type Files struct {
 
 func (r Rome) Name() string { return r.Label }
 
-func (r Rome) relayCC() string {
-	if r.RelayCC == "" {
-		return "newreno"
+func (r Rome) romeCC() string {
+	if r.RomeCC == "" {
+		return "bbr1"
 	}
-	return r.RelayCC
+	return r.RomeCC
 }
 
 // Config describes the row.
 func (r Rome) Config() string {
-	mode := "default mode: the relay's QUIC sender is " + r.relayCC()
+	mode := "default mode: Rome's QUIC sender is " + r.romeCC()
 	if r.Turbo {
-		mode = fmt.Sprintf("turbo (极速模式): the client asks for %d× the path's downlink rate, as the Brutal row states the path rate; relay sender otherwise %s", max(r.TurboScale, 1), r.relayCC())
+		mode = fmt.Sprintf("turbo (极速模式): the client asks for %d× the path's downlink rate, as the Brutal row states the path rate; Rome's sender otherwise %s", max(r.TurboScale, 1), r.romeCC())
 	}
 	client := "NewReno"
 	if r.ClientBBR {
@@ -230,8 +232,8 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	if !r.EgressPolicy {
 		relayArgs = append(relayArgs, "-rome-lab-allow-private")
 	}
-	if r.relayCC() != "newreno" {
-		relayArgs = append(relayArgs, "-quic-cc", r.relayCC())
+	if r.RomeCC != "" {
+		relayArgs = append(relayArgs, "-rome-quic-cc", r.RomeCC)
 	}
 	if r.Turbo {
 		relayArgs = append(relayArgs, "-rome-turbo-max-mbps", fmt.Sprint(turboMbps))
@@ -325,13 +327,14 @@ func Rows(bin, keep string) map[string]speed.Protocol {
 		return r
 	}
 	return map[string]speed.Protocol{
-		// The download rows. Uploads are the client's sender: NewReno with rome-newreno, BBRv1 with the others.
-		"rome-newreno": rome("rome-newreno", Rome{}),
-		"rome-bbr":     rome("rome-bbr", Rome{RelayCC: "bbr1", ClientBBR: true}),
-		"rome-turbo":   rome("rome-turbo", Rome{Turbo: true, RelayCC: "bbr1", ClientBBR: true}),
+		// The download rows. rome-bbr is Rome's default configuration (BBRv1); rome-newreno sets -rome-quic-cc
+		// newreno. Uploads are the client's sender: NewReno with rome-newreno, BBRv1 with the others.
+		"rome-newreno": rome("rome-newreno", Rome{RomeCC: "newreno"}),
+		"rome-bbr":     rome("rome-bbr", Rome{ClientBBR: true}),
+		"rome-turbo":   rome("rome-turbo", Rome{Turbo: true, ClientBBR: true}),
 		// Carrier T, and variants for the connect cells.
-		"rome-bbr-t":    rome("rome-bbr-t", Rome{RelayCC: "bbr1", ClientBBR: true, Carrier: "t"}),
-		"rome-bbr-0rtt": rome("rome-bbr-0rtt", Rome{RelayCC: "bbr1", ClientBBR: true, ZeroRTT: true}),
+		"rome-bbr-t":    rome("rome-bbr-t", Rome{ClientBBR: true, Carrier: "t"}),
+		"rome-bbr-0rtt": rome("rome-bbr-0rtt", Rome{ClientBBR: true, ZeroRTT: true}),
 		// Hysteria 2 as tlab configured it from its documentation: BBR without a stated bandwidth, Brutal with the
 		// path's rate.
 		"hysteria2-bbr":    speedrows.Rival{Protocol: configs.Hysteria2BBR, Bin: bin, LogDir: keep},

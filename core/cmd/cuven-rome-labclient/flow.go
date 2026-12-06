@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	upLimit  = 1 << 20  // uplink bytes kept for resumption; past it the flow stops being resumable (§6.5)
+	upLimit  = 8 << 20  // uplink bytes kept for resumption, the server's default RESUME_BUFFER; past it the flow stops being resumable (§6.5)
 	ackEvery = 64 << 10 // downlink growth that asks for a FLOW_ACK at once
 )
 
