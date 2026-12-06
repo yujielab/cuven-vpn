@@ -276,6 +276,9 @@ func (p *https3Pending) authorizeWithProbe(ctx context.Context, token []byte) (c
 // carrierKind implements coalescer.
 func (p *https3Pending) carrierKind() Carrier { return CarrierHTTPS3 }
 
+// zeroRTT implements coalescer: phase 2 sends the request as 0-RTT data (快速恢复连接).
+func (p *https3Pending) zeroRTT() bool { return p.early }
+
 // authorizeCoalesced is authorizeWithProbe with the held WireGuard initiation sealed as a Data envelope in one more
 // capsule behind the probe (DESIGN15 I2b, coalescer).
 func (p *https3Pending) authorizeCoalesced(ctx context.Context, token, initiation []byte) (carrierConn, *cuventransport.Codec, error) {
@@ -293,6 +296,11 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	defer stopCancellation()
+	if p.early && initiation != nil {
+		// Never in 0-RTT data (replayable at the TLS layer; planFor does not offer it), and never dropped: a
+		// caller that holds one gets a 1-RTT request instead.
+		p.early = false
+	}
 	if p.early {
 		p.early = false
 		carrier, codec, err := p.connectEarly(ctx, probe, stopCancellation)

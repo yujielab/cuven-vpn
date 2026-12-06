@@ -237,3 +237,37 @@ func TestOpeningNeverCoalescesInto0RTT(t *testing.T) {
 		t.Fatal("the held initiation was consumed by the 0-RTT opening")
 	}
 }
+
+// TestFastResumeWithCoalescing (merge with REL-1b): with 快速恢复连接 and 握手合并 both on, a resumed connection's
+// 0-RTT request flight carries no initiation, and the initiation is not lost either: the WireGuard handshake
+// completes at once, not after wireguard-go's 5 s retransmission.
+func TestFastResumeWithCoalescing(t *testing.T) {
+	setFastResume(t, true)
+	EnableCoalescing(true)
+	t.Cleanup(func() { EnableCoalescing(false) })
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	cfg := env.cfg
+	cfg.SessionCaches = NewSessionCaches()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	first := itestOpen(t, ctx, cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, first, env.server.tun, itestClient, itestServer, 1280)
+	time.Sleep(500 * time.Millisecond) // the session ticket
+	first.Close()
+	spaceOpens()
+	before := coalescedFlights.Load()
+	start := time.Now()
+	second := itestOpen(t, ctx, cfg, itestHealth())
+	took := time.Since(start)
+	h3, ok := second.mgr.current.Load().conn.(*https3Carrier)
+	if !ok || !h3.conn.ConnectionState().Used0RTT {
+		t.Skip("the second connection did not resume with 0-RTT")
+	}
+	if n := coalescedFlights.Load() - before; n != 0 {
+		t.Fatalf("%d coalesced flights in a 0-RTT opening", n)
+	}
+	if took > 2*time.Second {
+		t.Fatalf("open took %v: the held initiation waited for a retransmission", took)
+	}
+	assertPacketRoundTrip(t, ctx, second, env.server.tun, itestClient, itestServer, 1280)
+}

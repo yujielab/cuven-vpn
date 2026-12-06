@@ -605,6 +605,8 @@ func (p tcpPending) abandon() { p.carrier.abandon() }
 // carrierKind implements coalescer.
 func (p tcpPending) carrierKind() Carrier { return CarrierTCP }
 
+func (p tcpPending) zeroRTT() bool { return false }
+
 // authorizeCoalesced implements coalescer: the TCP carrier sends no early probe, only the initiation.
 func (p tcpPending) authorizeCoalesced(ctx context.Context, _, initiation []byte) (carrierConn, *cuventransport.Codec, error) {
 	codec, err := p.carrier.authorizeCoalesced(ctx, initiation)
