@@ -135,10 +135,11 @@ net/http's 4 KiB slack). A restart resets them.
 - `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
   no room (HTTPS/3; an envelope too large for a DATAGRAM goes as a capsule). Descriptive: the throughput lab's
   measure of the PMTUD-phase loss, not an A/B decision metric.
-- `carrier_window_budget_full`: HTTPS/3 carrier sessions whose receive window could not grow past today's 512 KiB
-  because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent; once per session. Such a session
-  keeps today's auto-tune. Non-zero means the host is short of memory for its carriers' bursts: set a larger
-  GOMEMLIMIT or lower -max-peers.
+- `carrier_window_budget_full`: HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
+  window growth past today's 512 KiB because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent;
+  once per connection. Such a connection keeps what it has (at least today's 512 KiB) and may grow again once
+  budget is freed. Non-zero means the budget is short for the carriers' bursts: a larger GOMEMLIMIT raises it
+  (up to 256 MiB); a lower -max-peers only means fewer connections share it.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
@@ -351,7 +352,9 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
   parameters keep today's initial windows (the unauthenticated bound); at authorization, before the 200, the relay
   raises the CONNECT-UDP stream to 2 MiB and its connection to 2.5 MiB (RaiseReceiveWindow, hs's quic-go patch 22;
   MAX_STREAM_DATA / MAX_DATA in 1-RTT packets, invisible to probers, who never authorize), and auto-tuning may grow
-  them to 4 / 5 MiB. What carrier connections grow past 512 KiB comes out of one budget, min(256 MiB,
-  GOMEMLIMIT/4) (`carrier_window_budget_full`); N unread sessions hold at most the budget plus N × 512 KiB.
-  Open: the raise is called through an interface until patch 22 is on dev (a no-op before); the end-to-end check
-  is hs's TestHTTPS3CapsuleBurst at 0 drops.
+  them to 4 / 5 MiB. What carrier and speed test connections grow past 512 KiB comes out of one budget,
+  min(256 MiB, GOMEMLIMIT/4) (`carrier_window_budget_full`); N unread connections hold at most the budget plus
+  N × 512 KiB (TestCarrierWindowBudget). Open: patch 22 is on hs's branch, not yet on dev or in REGISTRY.md; until
+  it is, the raise is called through an interface and is a no-op, and TestCarrierRaisedAtAuthorization skips
+  (it passed with 7a8d57e cherry-picked). Once the patch is on dev the call becomes direct, so a changed
+  signature fails the build. The end-to-end check is hs's TestHTTPS3CapsuleBurst at 0 drops.

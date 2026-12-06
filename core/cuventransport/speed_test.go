@@ -811,84 +811,149 @@ func newDelayProxy(t *testing.T, target *net.UDPAddr, delay time.Duration) *net.
 	return front.LocalAddr().(*net.UDPAddr)
 }
 
-// TestCarrierWindowBudget pins the lead's bound on the carrier windows: N carrier connections that stop being read
-// hold at most budget + N × https3ConnectionWindow together (each keeps today's window outside the budget), a
-// connection the budget refuses keeps today's auto-tune and counts once in carrier_window_budget_full, a speed test
-// upload does not use the budget, and a released connection returns what it held.
+// growUntilRefused grows s as quic-go would: the raise at authorization, then auto-tuning's doublings, then ever
+// smaller steps, each until refused.
+func growUntilRefused(s *https3Slot) {
+	for _, delta := range []uint64{carrierRaiseConnection - https3InitialConnectionWindow, 128 << 10, 256 << 10,
+		1 << 20, 2 << 20, 64 << 10, 4 << 10, 1} {
+		for s.growWindow(delta) {
+		}
+	}
+}
+
+// TestCarrierWindowBudget pins the lead's bound on the carrier windows: N connections that stop being read hold at
+// most budget + N × https3ConnectionWindow together (each keeps today's window outside the budget); a connection
+// refused a growth keeps what it has, at least today's window, counts once in carrier_window_budget_full, and may
+// still take a smaller growth that fits; a speed test upload draws on the same budget; a released connection
+// returns what it held.
 func TestCarrierWindowBudget(t *testing.T) {
 	const n = 8
 	counters := &RelayCounters{}
 	a := newHTTPS3Admission(n+preAuthBudget, n)
 	a.counters = counters
-	a.windowBudget = 3 * (carrierConnectionWindow - https3ConnectionWindow) // room for three carriers' full growth
-	grow := func(s *https3Slot) {
-		// Auto-tuning doubles the window; the raise asks for the rest at once. Both until refused.
-		for _, delta := range []uint64{128 << 10, 256 << 10, carrierRaiseConnection, 1 << 20, 2 << 20, 64 << 10, 1} {
-			for s.growWindow(delta) {
-			}
-		}
-	}
+	// Room for two carriers' full growth and part of a third: not a whole multiple, so one ends part-raised.
+	full := uint64(carrierConnectionWindow - https3ConnectionWindow)
+	a.windowBudget = 2*full + full/3 + 12345
 	slots := make([]*https3Slot, n)
 	for i := range slots {
 		slots[i] = &https3Slot{admission: a}
 		slots[i].carrier.Store(true)
-		grow(slots[i])
+		growUntilRefused(slots[i])
 	}
-	var held uint64
-	for _, s := range slots {
-		held += https3InitialConnectionWindow + s.window.Load()
-		if s.window.Load()+https3InitialConnectionWindow > carrierConnectionWindow {
-			t.Fatalf("a connection's window grew to %d", s.window.Load()+https3InitialConnectionWindow)
+	var held, raised uint64
+	partial := 0
+	for i, s := range slots {
+		window := s.window.Load() + https3InitialConnectionWindow
+		held += window
+		raised += s.raised.Load()
+		if window < https3ConnectionWindow || window > carrierConnectionWindow {
+			t.Fatalf("connection %d: window %d, outside [%d, %d]", i, window, https3ConnectionWindow, carrierConnectionWindow)
+		}
+		if s.raised.Load() != window-https3ConnectionWindow {
+			t.Fatalf("connection %d: holds %d of the budget for a window of %d", i, s.raised.Load(), window)
+		}
+		if window > https3ConnectionWindow && window < carrierConnectionWindow {
+			partial++
 		}
 	}
 	if bound := a.windowBudget + n*https3ConnectionWindow; held > bound {
 		t.Fatalf("%d connections hold %d bytes of window, over budget + n × %d = %d", n, held, https3ConnectionWindow, bound)
 	}
-	if raised := a.windowRaised.Load(); raised > a.windowBudget {
-		t.Fatalf("raised %d > budget %d", raised, a.windowBudget)
+	if got := a.windowRaised.Load(); got != raised || got != a.windowBudget {
+		t.Fatalf("the budget records %d raised, the connections hold %d, budget %d (fill it exactly)", got, raised,
+			a.windowBudget)
 	}
-	full := 0
-	for _, s := range slots {
-		if s.budgetFull.Load() {
-			full++
-			if s.window.Load()+https3InitialConnectionWindow != https3ConnectionWindow {
-				t.Fatalf("a connection the budget refused has window %d, not today's %d",
-					s.window.Load()+https3InitialConnectionWindow, https3ConnectionWindow)
-			}
-		}
+	if partial != 1 || slots[0].window.Load()+https3InitialConnectionWindow != carrierConnectionWindow {
+		t.Fatalf("%d part-raised connections, first at %d", partial, slots[0].window.Load()+https3InitialConnectionWindow)
 	}
-	if full == 0 || counters.CarrierWindowBudgetFull.Load() != uint64(full) {
-		t.Fatalf("budget full: %d connections, counter %d", full, counters.CarrierWindowBudgetFull.Load())
+	if got := counters.CarrierWindowBudgetFull.Load(); got != n-2 {
+		t.Fatalf("carrier_window_budget_full %d, want %d (every connection the budget refused, once)", got, n-2)
 	}
-	if slots[0].window.Load()+https3InitialConnectionWindow != carrierConnectionWindow {
-		t.Fatalf("the first carrier grew to %d only", slots[0].window.Load()+https3InitialConnectionWindow)
+	// Freed budget lets a refused connection grow again; a speed test upload draws on the budget too.
+	a.mu.Lock()
+	a.slots[slots[0]] = struct{}{}
+	a.total++
+	slots[0].releaseLocked()
+	a.mu.Unlock()
+	last := slots[n-1]
+	if !last.growWindow(1 << 20) {
+		t.Fatal("a connection refused once cannot grow after budget was freed")
 	}
-	// A speed test upload grows past the budget's bounds without using it.
 	speed := &https3Slot{admission: a}
-	speed.carrier.Store(true)
 	speed.speedUpload.Store(true)
-	before := a.windowRaised.Load()
-	grow(speed)
-	if speed.window.Load()+https3InitialConnectionWindow <= carrierConnectionWindow || a.windowRaised.Load() != before {
-		t.Fatalf("speed upload: window %d, raised %d → %d", speed.window.Load(), before, a.windowRaised.Load())
+	growUntilRefused(speed)
+	if a.windowRaised.Load() != a.windowBudget || speed.raised.Load() != speed.window.Load()+https3InitialConnectionWindow-https3ConnectionWindow {
+		t.Fatalf("speed upload: raised %d of budget %d, holds %d", a.windowRaised.Load(), a.windowBudget, speed.raised.Load())
 	}
 	// Releasing every connection returns the budget; a growth after release returns its own share.
 	a.mu.Lock()
-	for _, s := range slots {
+	for _, s := range append(slots[1:], speed) {
 		a.slots[s] = struct{}{}
 		a.total++
 		s.releaseLocked()
 	}
 	a.mu.Unlock()
-	if raised := a.windowRaised.Load(); raised != 0 {
-		t.Fatalf("released connections still hold %d bytes of the budget", raised)
+	if got := a.windowRaised.Load(); got != 0 {
+		t.Fatalf("released connections still hold %d bytes of the budget", got)
 	}
 	late := &https3Slot{admission: a}
 	late.carrier.Store(true)
 	late.closed.Store(true)
-	grow(late)
-	if raised := a.windowRaised.Load(); raised != 0 {
-		t.Fatalf("a growth after release holds %d bytes of the budget", raised)
+	growUntilRefused(late)
+	if got := a.windowRaised.Load(); got != 0 {
+		t.Fatalf("a growth after release holds %d bytes of the budget", got)
+	}
+}
+
+// TestCarrierWindowBudgetConcurrent: connections growing and releasing at once never take the budget past its
+// bound, and leave nothing held once all are released (run with -race).
+func TestCarrierWindowBudgetConcurrent(t *testing.T) {
+	const n = 64
+	a := newHTTPS3Admission(n+preAuthBudget, n)
+	a.windowBudget = 7 * (carrierConnectionWindow - https3ConnectionWindow) / 2
+	var over atomic.Bool
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			s := &https3Slot{admission: a}
+			s.carrier.Store(true)
+			s.speedUpload.Store(i%5 == 0)
+			grow := func() {
+				for range 4 {
+					growUntilRefused(s)
+					if a.windowRaised.Load() > a.windowBudget {
+						over.Store(true)
+					}
+				}
+			}
+			var inner sync.WaitGroup
+			inner.Go(grow)
+			inner.Go(grow)
+			if i%2 == 0 {
+				inner.Go(func() {
+					a.mu.Lock()
+					a.slots[s] = struct{}{}
+					a.total++
+					s.releaseLocked()
+					a.mu.Unlock()
+				})
+			}
+			inner.Wait()
+			if i%2 == 1 {
+				a.mu.Lock()
+				a.slots[s] = struct{}{}
+				a.total++
+				s.releaseLocked()
+				a.mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if over.Load() {
+		t.Fatal("the raised windows went past the budget")
+	}
+	if got := a.windowRaised.Load(); got != 0 {
+		t.Fatalf("after every release the budget still holds %d bytes", got)
 	}
 }
 
@@ -931,8 +996,9 @@ func TestCarrierRaisedAtAuthorization(t *testing.T) {
 	if credit := tracer.largest(stream.StreamID()); credit < carrierRaiseStream {
 		t.Fatalf("the authorized stream had %d bytes of credit at its 200, want ≥ %d", credit, carrierRaiseStream)
 	}
+	// At least the raise (auto-tuning may have grown it since), at most the carrier bound.
 	want := uint64(carrierRaiseConnection - https3ConnectionWindow)
-	if raised := f.relay.admission.windowRaised.Load(); raised != want {
-		t.Fatalf("the window budget holds %d bytes for the raised connection, want %d", raised, want)
+	if raised := f.relay.admission.windowRaised.Load(); raised < want || raised > carrierConnectionWindow-https3ConnectionWindow {
+		t.Fatalf("the window budget holds %d bytes for the raised connection, want ≥ %d", raised, want)
 	}
 }
