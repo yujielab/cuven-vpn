@@ -191,9 +191,9 @@ TCP connection). Before-unlock cannot be tested by software: always 「依据文
   After a network change the old interface's probes fail and read 「无法判断」: start a new check for the new network.
 - Tunnel path: pass the tunnel's own addresses as `tunnelAddrs` (the extension's interface addresses). A probe whose
   socket got one went into the tunnel: `"inside": true`, not a leak (the OS kept the bound socket's traffic in the
-  tunnel); a control that went inside is 「无法判断」. A TCP refusal carries no local address, so a tunnel netstack's
-  reset on the LAN probe can still read as an answer: keep the gateway port one the tunnel's netstack does not
-  answer for (the default 53 is the resolver's, which the tunnel intercepts by address, not this gateway).
+  tunnel); a control that went inside is 「无法判断」. A refused TCP connection carries no local address, so the LAN
+  probe cannot tell the gateway's refusal from a tunnel netstack's reset: a refusal fires the control, but under the
+  tunnel it reads 「无法判断」, never a leak (only an accepted connection on a non-tunnel address is one).
 - Targets: no port 0, no loopback, unspecified or multicast address, and a link-local resolver needs its zone
   (`fe80::1%en0`).
 - `capped: true` when a transition's probing hit its 2-minute limit before `finishTransition`.

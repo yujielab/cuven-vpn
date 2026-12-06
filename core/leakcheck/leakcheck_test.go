@@ -214,6 +214,13 @@ func TestLeakErrorsAndTunnelPath(t *testing.T) {
 	if v := Judge(control, clean); v[0].Outcome != NoLeakObserved {
 		t.Fatalf("clean rounds judged %v", v[0].Outcome)
 	}
+	// A refused connection under the tunnel may be the tunnel netstack's reset: unknown path, not a leak.
+	if v := Judge(control, []Result{{Probe: LAN, Answered: true, Refused: true}}); v[0].Outcome != Undetermined {
+		t.Fatalf("a refusal under the tunnel judged %v", v[0].Outcome)
+	}
+	if v := Judge(control, []Result{{Probe: LAN, Answered: true}}); v[0].Outcome != Leak {
+		t.Fatalf("an accepted connection under the tunnel judged %v", v[0].Outcome)
+	}
 	// The socket's local address is a tunnel address: the answer came through the tunnel.
 	cfg.TunnelAddrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	r := Round(t.Context(), PlainDialer, cfg)
