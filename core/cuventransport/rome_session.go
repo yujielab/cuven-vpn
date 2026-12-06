@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"sync"
@@ -22,7 +23,22 @@ const (
 	romeUDPIdleDNS         = 10 * time.Second
 	romeUDPSweep           = 5 * time.Second
 	romePongPaddingBalance = 64
+
+	// Padding (ROME-v1 §10.5). From level 1, every control write ends with a ROME_PADDING capsule of 0 to
+	// romeCapsulePadMax bytes; the first write of a session (settings and ticket, the same size for every session)
+	// gets 0 to romeFirstPadMax bytes at every level. At level 2 the session also sends ROME_PADDING of
+	// romeIdlePadMin to romeIdlePadMax bytes in idle gaps (romeIdleGap without a downlink write), while all padding
+	// stays within romeIdlePadBudget of the session's real downlink bytes.
+	romeCapsulePadMax = 64
+	romeFirstPadMax   = 255
+	romeIdleGap       = 200 * time.Millisecond
+	romeIdlePadMin    = 64
+	romeIdlePadMax    = 1024
+	romeIdlePadBudget = 0.12
 )
+
+// romeIdlePadEvery is the range of the random wait between idle-padding checks (RomeOptions.idlePadEvery in tests).
+var romeIdlePadEvery = [2]time.Duration{250 * time.Millisecond, 1250 * time.Millisecond}
 
 var errRomeDetached = errors.New("Rome session has no connection")
 
@@ -39,6 +55,13 @@ type romeSession struct {
 	isAttached atomic.Bool   // The current connection's session request arrived.
 	padding    atomic.Uint64 // The client's PADDING setting.
 	ackNow     chan struct{}
+
+	// Downlink accounting for padding: real bytes (flows and control capsules) and padding bytes sent to the
+	// client, and when real bytes were last sent (unix nanoseconds).
+	realBytes   atomic.Uint64
+	padBytes    atomic.Uint64
+	lastSend    atomic.Int64
+	idlePadOnce sync.Once
 
 	mu          sync.Mutex
 	conn        *romeConn
@@ -200,13 +223,69 @@ func (s *romeSession) resume(rc *romeConn) bool {
 	return true
 }
 
-// sendControl sends capsules on the control stream; it fails while there is none.
+// sendControl sends capsules on the control stream; it fails while there is none. From padding level 1 a
+// ROME_PADDING capsule of random length follows them.
 func (s *romeSession) sendControl(b []byte) error {
 	c := s.controlStream()
 	if c == nil {
 		return errRomeDetached
 	}
+	sent := len(b)
+	if s.padding.Load() > 0 {
+		b = appendPaddingCapsule(b, rand.IntN(romeCapsulePadMax+1))
+		s.padBytes.Add(uint64(len(b) - sent))
+	}
+	s.noteSent(sent)
 	return c.send(b)
+}
+
+// appendPaddingCapsule appends a ROME_PADDING capsule with n zero bytes.
+func appendPaddingCapsule(b []byte, n int) []byte {
+	return rome.AppendCapsule(b, rome.CapsulePadding, make([]byte, n))
+}
+
+// downlink waits until the user's rate limit lets n bytes go to the client and counts them; false means the session
+// ended. Every flow's downlink passes here.
+func (s *romeSession) downlink(n int) bool {
+	if !s.user.limiter.wait(n, s.done) {
+		return false
+	}
+	s.noteSent(n)
+	return true
+}
+
+// noteSent counts n real bytes sent to the client now.
+func (s *romeSession) noteSent(n int) {
+	s.realBytes.Add(uint64(n))
+	s.lastSend.Store(time.Now().UnixNano())
+}
+
+// idlePadding sends ROME_PADDING in idle gaps while the client asks for padding level 2 (§10.5), within the budget.
+func (s *romeSession) idlePadding() {
+	for {
+		every := s.srv.opts.idlePadEvery
+		wait := every[0] + rand.N(every[1]-every[0]+1)
+		timer := time.NewTimer(wait)
+		select {
+		case <-s.done:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if s.padding.Load() < 2 || !s.attached() || time.Since(time.Unix(0, s.lastSend.Load())) < romeIdleGap {
+			continue
+		}
+		n := romeIdlePadMin + rand.IntN(romeIdlePadMax-romeIdlePadMin+1)
+		b := appendPaddingCapsule(make([]byte, 0, n+4), n)
+		if float64(s.padBytes.Load()+uint64(len(b))) > romeIdlePadBudget*float64(s.realBytes.Load()) {
+			continue
+		}
+		c := s.controlStream()
+		if c == nil || c.send(b) != nil {
+			continue
+		}
+		s.padBytes.Add(uint64(len(b)))
+	}
 }
 
 // sendUDP sends a UDP payload to the client; it fails while there is no control stream.
@@ -369,7 +448,15 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 	if terr != nil {
 		return
 	}
-	werr := ctrl.send(append(rome.AppendSettings(nil, s.settings(sess.user)), ticket...))
+	// The settings and the ticket have the same size in every session: a ROME_PADDING capsule of random length
+	// follows them whatever the padding level (§10.5).
+	first := append(rome.AppendSettings(nil, s.settings(sess.user)), ticket...)
+	sess.noteSent(len(first))
+	before := len(first)
+	first = appendPaddingCapsule(first, rand.IntN(romeFirstPadMax+1))
+	sess.padBytes.Add(uint64(len(first) - before))
+	werr := ctrl.send(first)
+	clear(first)
 	clear(ticket)
 	if werr != nil {
 		return
@@ -421,6 +508,9 @@ func (s *romeSession) readControl(r io.Reader) error {
 				return err
 			}
 			s.padding.Store(min(set.Get(rome.SettingPadding, 0), 2))
+			if s.padding.Load() == 2 {
+				s.idlePadOnce.Do(func() { go s.idlePadding() })
+			}
 		case rome.CapsulePing:
 			id, err := rome.ParsePing(value)
 			if err != nil {
@@ -575,7 +665,7 @@ func (s *romeSession) readUDP(f *romeUDP, conn *net.UDPConn) {
 		}
 		f.touch()
 		f.sent.Store(true)
-		if !s.user.limiter.wait(n, s.done) {
+		if !s.downlink(n) {
 			return
 		}
 		if s.sendUDP(f.id, buf[:n]) != nil && s.closed() {

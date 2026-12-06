@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -567,6 +568,117 @@ func TestRomeProbeParityTCP(t *testing.T) {
 		t.Fatalf("the user's session: %v %v", rsp, err)
 	}
 	rsp.Body.Close()
+}
+
+// nextRaw reads the next capsule, padding included.
+func nextRaw(t *testing.T, r *rome.CapsuleReader) (uint64, []byte) {
+	t.Helper()
+	typ, value, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return typ, value
+}
+
+// Padding (spec §10.5): the first write of every session ends with ROME_PADDING; from level 1 every control write
+// does; at level 2 the session also pads idle gaps, within 12 % of its real downlink bytes.
+func TestRomePadding(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line(""))
+	ping := func(session io.Writer, id uint64) {
+		t.Helper()
+		if _, err := session.Write(rome.AppendPing(nil, rome.CapsulePing, id, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Level 0: the first write's padding only.
+	session, capsules, _, _, _ := openSessionQ(t, f.dialQ(t), u)
+	if typ, _ := nextRaw(t, capsules); typ != rome.CapsulePadding {
+		t.Fatalf("after the ticket %#x, want ROME_PADDING", typ)
+	}
+	ping(session, 1)
+	ping(session, 2)
+	for _, want := range []uint64{1, 2} {
+		typ, value := nextRaw(t, capsules)
+		if id, err := rome.ParsePing(value); typ != rome.CapsulePong || err != nil || id != want {
+			t.Fatalf("level 0: %#x %d %v, want PONG %d", typ, id, err, want)
+		}
+	}
+
+	// Level 1: a ROME_PADDING capsule after every control write, PONGs padded inside too.
+	session, capsules, _, _, _ = openSessionQ(t, f.dialQ(t), u)
+	nextRaw(t, capsules) // the first write's padding
+	if _, err := session.Write(rome.AppendSettings(nil, rome.Settings{rome.SettingPadding: 1})); err != nil {
+		t.Fatal(err)
+	}
+	lengths := map[int]bool{}
+	for id := uint64(1); id <= 8; id++ {
+		ping(session, id)
+		typ, value := nextRaw(t, capsules)
+		if pid, err := rome.ParsePing(value); typ != rome.CapsulePong || err != nil || pid != id {
+			t.Fatalf("level 1: %#x %d %v, want PONG %d", typ, pid, err, id)
+		}
+		pad, padding := nextRaw(t, capsules)
+		if pad != rome.CapsulePadding || len(padding) > romeCapsulePadMax {
+			t.Fatalf("level 1: after the PONG %#x with %d bytes, want ROME_PADDING", pad, len(padding))
+		}
+		lengths[len(value)+len(padding)] = true
+	}
+	if len(lengths) < 2 {
+		t.Fatalf("level 1: eight PONGs with padding all had the same length")
+	}
+
+	// Level 2: idle gaps are padded, within the budget of the real bytes.
+	f = startRomeRelay(t, RomeOptions{AllowPrivate: true, idlePadEvery: [2]time.Duration{20 * time.Millisecond,
+		40 * time.Millisecond}}, u.line(""))
+	c := f.dialQ(t)
+	session, capsules, auth, _, _ := openSessionQ(t, c, u)
+	var padBytes, controlBytes atomic.Int64
+	go func() {
+		for {
+			typ, value, err := capsules.Next()
+			if err != nil {
+				return
+			}
+			size := int64(len(rome.AppendCapsule(nil, typ, value)))
+			if typ == rome.CapsulePadding {
+				padBytes.Add(size)
+			} else {
+				controlBytes.Add(size)
+			}
+		}
+	}()
+	if _, err := session.Write(rome.AppendSettings(nil, rome.Settings{rome.SettingPadding: 2})); err != nil {
+		t.Fatal(err)
+	}
+	// Before any flow the real bytes (settings and ticket) leave no budget for idle padding.
+	time.Sleep(300 * time.Millisecond)
+	if n := padBytes.Load(); n > romeFirstPadMax+3 {
+		t.Fatalf("%d padding bytes before any flow", n)
+	}
+	flow, rsp := c.request(t, flowRequest(echoTCP(t), auth))
+	if rsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow %d", rsp.StatusCode)
+	}
+	const size = 200 << 10
+	go func() {
+		_, _ = flow.Write(bytes.Repeat([]byte{'r'}, size))
+		_ = flow.Close()
+	}()
+	if got, err := io.ReadAll(flow); err != nil || len(got) != size {
+		t.Fatalf("echo: %d bytes, %v", len(got), err)
+	}
+	before := padBytes.Load()
+	time.Sleep(500 * time.Millisecond) // idle
+	after := padBytes.Load()
+	if after <= before {
+		t.Fatal("no padding in the idle gap")
+	}
+	realBytes := size + controlBytes.Load()
+	if limit := int64(romeIdlePadBudget*float64(realBytes)) + romeFirstPadMax + 3; after > limit {
+		t.Fatalf("%d padding bytes for %d real bytes, more than the budget %d", after, realBytes, limit)
+	}
 }
 
 // delayedEchoTCP echoes each chunk after delay and closes after the client's FIN once everything went back.

@@ -503,8 +503,13 @@ versions. Version 1 senders send none, and version 1 receivers drop them.
 ### 10.5 Padding
 
 - Every request and response MAY carry `rome-pad`; the server adds one of random length to every Rome response.
-- With `PADDING` = 1 (balanced) the server pads its capsules and `ROME_PONG`s to random lengths, and with 2 (strong) it
-  also sends `ROME_PADDING` capsules in idle gaps, within a byte budget of at most 12 % of the session's real bytes.
+- The server's first write in a session, `ROME_SETTINGS` and `ROME_TICKET`, has the same size in every session; at
+  every level the server ends it with a `ROME_PADDING` capsule of random length (the reference server: 0–255 bytes).
+- With `PADDING` = 1 (balanced) the server pads its capsules and `ROME_PONG`s to random lengths (the reference server:
+  each write of capsules ends with a `ROME_PADDING` capsule of 0–64 bytes, and a `ROME_PONG` carries 0–64 bytes after
+  its id), and with 2 (strong) it also sends `ROME_PADDING` capsules in idle gaps, within a byte budget of at most
+  12 % of the session's real bytes (the reference server: 64–1024 bytes when nothing went to the client for 200 ms,
+  checked every 0.25–1.25 s; padding counts against the budget, real bytes are flow data and control capsules).
   Packet-size shaping of QUIC packets (Solomon's size policies) is version 1.1.
 
 ### 10.6 Endpoint updates (reserved for version 1.1)

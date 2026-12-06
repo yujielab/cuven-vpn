@@ -204,7 +204,7 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, sess *romeSess
 	wg.Add(1)
 	go func() { // client to destination
 		defer wg.Done()
-		_, err := copyBuffered(conn, str, nil, nil)
+		_, err := copyBuffered(conn, str, nil)
 		if err == nil {
 			romeCloseWrite(conn) // the client's FIN
 			return
@@ -213,7 +213,7 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, sess *romeSess
 		str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
 	}()
 	// destination to client
-	if _, err := copyBuffered(str, conn, sess.user.limiter, sess.done); err == nil {
+	if _, err := copyBuffered(str, conn, sess.downlink); err == nil {
 		_ = str.Close() // the destination's FIN; the client may still send (half-close)
 	} else {
 		// A reset, or the session ended: reset both directions, which also ends the copy above.
@@ -240,13 +240,13 @@ func (s *RomeServer) pipeH2(w http.ResponseWriter, r *http.Request, conn net.Con
 	upDone := make(chan struct{})
 	go func() {
 		defer close(upDone)
-		if _, err := copyBuffered(conn, r.Body, nil, nil); err == nil {
+		if _, err := copyBuffered(conn, r.Body, nil); err == nil {
 			romeCloseWrite(conn)
 		} else {
 			abortTCP(conn)
 		}
 	}()
-	_, err := copyBuffered(flushWriter{w, controller}, conn, sess.user.limiter, sess.done)
+	_, err := copyBuffered(flushWriter{w, controller}, conn, sess.downlink)
 	select {
 	case <-upDone:
 	default:
@@ -271,9 +271,9 @@ func (f flushWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// copyBuffered copies src to dst with a pooled buffer, waiting on limiter before each write. It returns nil at the
-// end of src, as io.Copy does.
-func copyBuffered(dst io.Writer, src io.Reader, limiter *byteLimiter, done <-chan struct{}) (int64, error) {
+// copyBuffered copies src to dst with a pooled buffer. Before each write it asks gate, when there is one, to let the
+// bytes go (the session's downlink: rate limit and accounting). It returns nil at the end of src, as io.Copy does.
+func copyBuffered(dst io.Writer, src io.Reader, gate func(int) bool) (int64, error) {
 	bp := romeBuffers.Get().(*[]byte)
 	defer romeBuffers.Put(bp)
 	buf := *bp
@@ -281,7 +281,7 @@ func copyBuffered(dst io.Writer, src io.Reader, limiter *byteLimiter, done <-cha
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
-			if limiter != nil && !limiter.wait(n, done) {
+			if gate != nil && !gate(n) {
 				return total, errors.New("Rome session ended")
 			}
 			written, werr := dst.Write(buf[:n])

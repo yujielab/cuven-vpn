@@ -34,6 +34,8 @@ type RomeOptions struct {
 	ResumeGrace time.Duration
 	// ResumeBuffer is the bytes per flow and direction kept for resumption; 0 selects 1 MiB.
 	ResumeBuffer int
+	// idlePadEvery is the range of the wait between idle-padding checks; zero selects romeIdlePadEvery (tests only).
+	idlePadEvery [2]time.Duration
 	// EarlyData accepts type 2 authorization in 0-RTT data (§8.3). The QUIC listener must allow 0-RTT.
 	EarlyData bool
 	// MaxSessions bounds the sessions of all users; 0 selects 4096.
@@ -85,6 +87,9 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	}
 	if opts.ResumeBuffer <= 0 {
 		opts.ResumeBuffer = 1 << 20
+	}
+	if opts.idlePadEvery[1] <= opts.idlePadEvery[0] {
+		opts.idlePadEvery = romeIdlePadEvery
 	}
 	if opts.Exit4.IsValid() && !opts.Exit4.Is4() || opts.Exit6.IsValid() && (!opts.Exit6.Is6() || opts.Exit6.Is4In6()) {
 		return nil, errors.New("Rome exit addresses must be one IPv4 and one IPv6 address")

@@ -158,7 +158,7 @@ func (f *romeTCPFlow) pump() {
 		f.mu.Unlock()
 		n, err := f.dest.Read(buf)
 		if n > 0 {
-			if !f.sess.user.limiter.wait(n, f.sess.done) {
+			if !f.sess.downlink(n) {
 				return
 			}
 			f.mu.Lock()
