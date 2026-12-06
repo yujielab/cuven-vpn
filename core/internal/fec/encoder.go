@@ -55,6 +55,12 @@ func (e *Encoder) SetMaxRepair(n int) bool {
 // schedule the config's window cannot carry (1 ≤ step ≤ Window, 1 ≤ repairs ≤ 16, repairs·Window ≥ 2·step).
 func (e *Encoder) SetSchedule(step, repairs int) bool {
 	if step == 0 {
+		if repairs != 0 {
+			return false
+		}
+		// Off: the pending sources are not given a burst (a loss among them is left to the caller's ARQ), and
+		// sources added while off are kept but never pending, so a burst after turning back on covers them only
+		// once a new source arrives. The config is then Step 0 / Repairs 0, which only Off and the guards read.
 		e.cfg.Step, e.cfg.Repairs, e.since = 0, 0, 0
 		return true
 	}
@@ -168,7 +174,7 @@ func (e *Encoder) NextRepair(dst []byte) []byte {
 // Pending returns the protected sources added since the last burst became due.
 func (e *Encoder) Pending() int { return e.since }
 
-// ForceBurst makes n repairs (1 ≤ n ≤ Repairs) due now for the sources pending, and returns the repairs owed: the
+// ForceBurst makes n repairs (n is clamped to 1 … Repairs) due now for the sources pending, and returns the repairs owed: the
 // caller's time bound, so a loss at a low packet rate is repaired within the inner sender's reordering window (Linux
 // RACK: min RTT / 4) rather than after Step more sources. One repair usually suffices for the few sources pending; a
 // full burst follows Step sources as usual. It does nothing when no source is pending or repairs are off.

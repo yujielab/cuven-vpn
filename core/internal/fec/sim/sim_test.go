@@ -31,7 +31,16 @@ func stats(xs []float64) (float64, float64) {
 	if len(xs) > 1 {
 		v /= float64(len(xs) - 1)
 	}
-	return m, 2.262 * math.Sqrt(v/float64(len(xs))) // t(0.975, 9)
+	return m, tQuantile(len(xs)-1) * math.Sqrt(v/float64(len(xs)))
+}
+
+// tQuantile is Student's t at 0.975 for df degrees of freedom (the 95 % interval's half-width factor).
+func tQuantile(df int) float64 {
+	t := []float64{0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228}
+	if df >= 1 && df < len(t) {
+		return t[df]
+	}
+	return 1.96
 }
 
 // The model reproduces the measured collapse: at 3 % loss, 80 ms and 20 Mbit/s, a bare datagram tunnel carrying
@@ -45,33 +54,7 @@ func TestBaselineMatchesBridge(t *testing.T) {
 	}
 }
 
-// With the chosen shape and ARQ, residual inner loss at 3 % is at most 0.01 % and goodput recovers.
-func TestChosenShapeAt3Percent(t *testing.T) {
-	var res []float64
-	var good []float64
-	for seed := range uint64(10) {
-		p := base(uniform(0.03), 80*time.Millisecond, "cubic", seed+1)
-		p.FEC, p.NackDelay, p.Deadline, p.FlushAfter = Chosen.FEC, Chosen.NackDelay, Chosen.Deadline, Chosen.FlushAfter
-		r := Run(p)
-		res = append(res, r.ResidualRate())
-		good = append(good, r.GoodputBps/1e6)
-	}
-	mr, _ := stats(res)
-	mg, hg := stats(good)
-	t.Logf("residual %.4f %%, goodput %.2f ± %.2f Mbit/s", 100*mr, mg, hg)
-	if mr > 0.0001 {
-		t.Errorf("residual %.4f %% over 0.01 %%", 100*mr)
-	}
-}
-
-// Chosen is the recommended shape for wire (see TestSweep's table).
-var Chosen = struct {
-	FEC                 fec.Config
-	NackDelay, Deadline time.Duration
-	FlushAfter          time.Duration
-}{fec.Config{Window: 32, Step: 16, Repairs: 2}, 10 * time.Millisecond, 150 * time.Millisecond, 5 * time.Millisecond}
-
-// TestSweep prints the table behind the choice (SIM_SWEEP=1; takes minutes).
+// TestSweep prints the fixed shapes the adaptive schedule replaced (SIM_SWEEP=1; takes minutes).
 func TestSweep(t *testing.T) {
 	if os.Getenv("SIM_SWEEP") == "" {
 		t.Skip("SIM_SWEEP=1")

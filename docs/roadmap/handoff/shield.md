@@ -215,7 +215,12 @@ Recommended setting (the simulation, `core/internal/fec/sim`, `adaptive()`):
   else `(8, 3)`.
 - Time bound: `ForceBurst(2)` once a source has waited min RTT/8 (inside Linux RACK's min RTT/4 reordering window;
   one repair is too fragile).
-- NACK a covered gap after 10 ms; retransmit while younger than 2·RTT + 50 ms (one round, under the inner RTO).
+- Step down to the lowest level the hysteresis allows (the review found an all-or-nothing step-down that stayed at
+  25 % overhead for a 1.1–1.4 % loss): `adapt` in `core/internal/fec/sim/sim.go` is the reference to port.
+- ARQ: NACK a covered gap once, 10 ms after it is seen; retransmit while the source is younger than 2·RTT + 50 ms
+  (the bound of the retransmission buffer). At 200 ms RTT the copy arrives about 1.5 RTT after the loss, often after
+  the inner sender's RTO (≈ 200–240 ms there) has resent it: the ARQ lowers the tunnel's residual loss, it does not
+  beat the inner RTO at long RTTs.
 
 Simulated (inner TCP through the tunnel, 20 Mbit/s, n = 10, 30 s; the model without repair is about 2× more
 optimistic than tlab's bridge, so read the ratios, not the absolute figures):
@@ -226,25 +231,34 @@ optimistic than tlab's bridge, so read the ratios, not the absolute figures):
 | 0 % | 80ms | cubic | 19.24 | 19.24 ± 0.00 | 0.0000 | 0.0 |
 | 0 % | 200ms | reno | 13.08 | 13.08 ± 0.00 | 0.0000 | 0.0 |
 | 0 % | 200ms | cubic | 17.91 | 17.91 ± 0.00 | 0.0000 | 0.0 |
-| 1 % | 80ms | reno | 2.25 | 13.02 ± 1.07 | 0.0000 | 12.5 |
-| 1 % | 80ms | cubic | 2.05 | 14.16 ± 0.83 | 0.0003 | 12.1 |
-| 1 % | 200ms | reno | 2.40 | 5.46 ± 0.82 | 0.0000 | 9.8 |
-| 1 % | 200ms | cubic | 3.00 | 8.10 ± 1.39 | 0.0000 | 8.4 |
-| 3 % | 80ms | reno | 1.38 | 10.08 ± 1.50 | 0.0000 | 17.0 |
-| 3 % | 80ms | cubic | 1.19 | 9.40 ± 1.84 | 0.0000 | 18.8 |
-| 3 % | 200ms | reno | 1.19 | 4.36 ± 1.41 | 0.0046 | 17.1 |
-| 3 % | 200ms | cubic | 1.23 | 6.86 ± 2.19 | 0.0008 | 16.5 |
-| 10 % | 80ms | reno | 0.81 | 4.66 ± 1.09 | 0.0005 | 41.3 |
-| 10 % | 80ms | cubic | 0.97 | 3.07 ± 0.46 | 0.0016 | 45.2 |
-| 10 % | 200ms | reno | 0.40 | 1.06 ± 0.33 | 0.0118 | 45.4 |
-| 10 % | 200ms | cubic | 0.58 | 1.19 ± 0.60 | 0.0117 | 47.6 |
-| GE 3 % | 80ms | reno | 1.85 | 3.36 ± 0.22 | 0.0000 | 24.8 |
-| GE 3 % | 80ms | cubic | 1.83 | 3.17 ± 0.41 | 0.0000 | 30.1 |
-| GE 3 % | 200ms | reno | 1.49 | 1.36 ± 0.45 | 0.0058 | 21.1 |
-| GE 3 % | 200ms | cubic | 2.24 | 1.44 ± 0.31 | 0.0028 | 23.4 |
+| 1 % | 80ms | reno | 2.25 | 12.76 ± 1.47 | 0.0005 | 12.6 |
+| 1 % | 80ms | cubic | 2.05 | 14.26 ± 0.97 | 0.0008 | 12.1 |
+| 1 % | 200ms | reno | 2.40 | 5.54 ± 1.09 | 0.0008 | 9.8 |
+| 1 % | 200ms | cubic | 3.00 | 7.90 ± 1.78 | 0.0004 | 8.9 |
+| 3 % | 80ms | reno | 1.38 | 10.66 ± 1.62 | 0.0008 | 16.6 |
+| 3 % | 80ms | cubic | 1.19 | 9.80 ± 1.84 | 0.0011 | 18.4 |
+| 3 % | 200ms | reno | 1.19 | 4.56 ± 0.83 | 0.0021 | 17.0 |
+| 3 % | 200ms | cubic | 1.23 | 7.63 ± 2.34 | 0.0055 | 16.4 |
+| 10 % | 80ms | reno | 0.81 | 4.79 ± 1.16 | 0.0022 | 41.4 |
+| 10 % | 80ms | cubic | 0.97 | 3.04 ± 0.38 | 0.0024 | 45.1 |
+| 10 % | 200ms | reno | 0.40 | 1.29 ± 0.43 | 0.0122 | 44.3 |
+| 10 % | 200ms | cubic | 0.58 | 2.08 ± 1.44 | 0.0026 | 44.4 |
+| GE 3 % | 80ms | reno | 1.85 | 3.35 ± 0.29 | 0.0014 | 24.8 |
+| GE 3 % | 80ms | cubic | 1.83 | 3.13 ± 0.45 | 0.0031 | 28.8 |
+| GE 3 % | 200ms | reno | 1.49 | 1.21 ± 0.30 | 0.0107 | 20.8 |
+| GE 3 % | 200ms | cubic | 2.24 | 1.86 ± 0.68 | 0.0238 | 21.5 |
 
-Reading it: clean paths cost 0 bytes; residual inner loss is ≤ 0.005 % in every cell but 10 % at 200 ms (0.012 %);
-goodput rises 4–8× at 1–3 %. Not met in simulation: the rivals' ~19 Mbit/s at 3 %/80 ms (we reach ~10); bursts at
-200 ms are **worse** with repair than without (1.4 vs 2.2 Mbit/s CUBIC): repairs land after RACK's window during
-bursts and still cost bytes. The overhead floor at 1–3 % (12–19 %) comes from the time bound (two repairs per
-RTT/8), not from the loss. The bridge cells (fieldlab/loss) give the real figures.
+Reading it (the simulation is deterministic per seed; this table reproduces):
+- Clean paths: 0 repair bytes, goodput unchanged.
+- Residual inner loss ≤ 0.01 % in every cell but three: 10 % at 200 ms with Reno (0.012 %) and Gilbert-Elliott
+  bursts at 200 ms (0.011 % Reno, 0.024 % CUBIC).
+- Goodput: 4–8× the no-repair figure at 1–3 % and 80 ms; 2–6× at 200 ms.
+- Overhead: 9–13 % at 1 %, 16–18 % at 3 %, 41–45 % at 10 %. At 1–3 % the floor comes from the time bound (two repairs
+  per RTT/8), not from the loss: at 1 %/80 ms the level is (32, 2), nominally 6.25 %, but repairs are 12 %.
+- Not met: the rivals' ~19 Mbit/s at 3 %/80 ms (we reach ~10 here); bursts at 200 ms are no better with repair than
+  without (1.2 vs 1.5 Mbit/s Reno, 1.9 ± 0.7 vs 2.2 CUBIC) and still cost 21 %.
+- Optimistic in the model, so the bridge must confirm: the time bound and the deadline use the true RTT (a tunnel
+  has only its measured min RTT); loss reports cost nothing (the real 20 reports a second are a TLV on the reverse
+  path, so a clean path costs that, not 0); the path never reorders (reordering would read as loss in the EWMA);
+  a loss at the very end of a run is not counted; overhead's denominator includes inner retransmissions.
+The bridge cells (fieldlab/loss) give the real figures.

@@ -12,7 +12,8 @@ import (
 // adaptive returns the recommended tunnel setting for a path of the given RTT: the adaptive schedule over a window
 // of 32, a flush of two repairs after RTT/8 (inside RACK's reordering window of min RTT/4; one repair is too
 // fragile: when it is lost the recovery misses the window), NACKs after 10 ms and an ARQ
-// deadline of 2·RTT + 50 ms (one retransmission round, under the inner RTO).
+// deadline of 2·RTT + 50 ms (the retransmission buffer's bound; one NACK per gap; at long RTTs the copy often
+// arrives after the inner RTO, so it lowers the tunnel's residual rather than beating the inner sender).
 func adaptive(p Params) Params {
 	p.FEC = fec.Config{Window: 32, Step: 32, Repairs: 2}
 	p.Adaptive, p.Levels = true, DefaultLevels
@@ -74,6 +75,62 @@ func TestSweepAdaptive(t *testing.T) {
 				a := runCell(l.f, rtt, cc, 10, adaptive)
 				fmt.Printf("| %s | %v | %s | %.2f | %.2f ± %.2f | %.4f | %.1f |\n", l.name, rtt, cc, none.good, a.good, a.goodCI, 100*a.residual, 100*a.overhead)
 			}
+		}
+	}
+}
+
+// adapt steps down to the lowest level the hysteresis allows: never stuck at a costly level while the loss sits
+// between two lower levels' bands (the review's case: 7 % then 1.4 %, 1.1 %, 0.25 %).
+func TestAdaptStepsDown(t *testing.T) {
+	enc, _ := fec.NewEncoder(fec.Config{Window: 32, Step: 32, Repairs: 2})
+	s := &sim{p: Params{Levels: DefaultLevels}, enc: enc}
+	s.setLevel(0)
+	for _, tc := range []struct {
+		loss  float64
+		level int
+	}{
+		{0.07, 3},   // up at once from off: 7 % is past 1.25 × 0.3 %
+		{0.014, 2},  // 1.4 %: level 1's band, but over 70 % of its ceiling: the lowest allowed is 2
+		{0.011, 2},  // still over 70 % of 1.5 %
+		{0.009, 1},  // under 70 % of 1.5 %
+		{0.0025, 1}, // over 70 % of 0.3 %: stays at 1
+		{0.001, 0},  // off
+		{0.0034, 0}, // under 1.25 × 0.3 %: no step up
+		{0.005, 1},  // past it
+		{0.045, 3},  // straight to level 3 (4 %–8 %), past 1.25 × 1.5 %
+		{0.0035, 1}, // down two levels at once when the band allows it
+	} {
+		s.adapt(tc.loss)
+		if s.level != tc.level {
+			t.Fatalf("after %.2f %%: level %d, want %d", 100*tc.loss, s.level, tc.level)
+		}
+	}
+}
+
+// One seed, one result: the simulation is reproducible.
+func TestDeterministic(t *testing.T) {
+	p := adaptive(base(GE(0.03), 200*time.Millisecond, "cubic", 3))
+	a, b := Run(p), Run(p)
+	if a.GoodputBps != b.GoodputBps || a.Residual != b.Residual || a.RepairBytes != b.RepairBytes {
+		t.Fatalf("%+v\n%+v", a, b)
+	}
+}
+
+// Under loss the overhead tracks it: ceilings at 1 % and 3 % (80 ms), and the controller sits at the level made for
+// the loss most of the time.
+func TestAdaptiveOverhead(t *testing.T) {
+	for _, tc := range []struct {
+		loss, ceiling float64
+		level         int
+	}{{0.01, 0.15, 1}, {0.03, 0.22, 2}} {
+		p := adaptive(base(uniform(tc.loss), 80*time.Millisecond, "cubic", 1))
+		r := Run(p)
+		var total time.Duration
+		for _, d := range r.LevelTime {
+			total += d
+		}
+		if r.Overhead() > tc.ceiling || r.LevelTime[tc.level] < total*7/10 {
+			t.Errorf("%.0f %%: overhead %.1f %% (ceiling %.0f %%), level times %v", 100*tc.loss, 100*r.Overhead(), 100*tc.ceiling, r.LevelTime)
 		}
 	}
 }
