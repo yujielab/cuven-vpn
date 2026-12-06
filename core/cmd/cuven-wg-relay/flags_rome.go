@@ -20,6 +20,7 @@ type romeFlags struct {
 	allowSMTP   bool
 	maxSessions int
 	resume      time.Duration
+	resumeKB    int
 	// labAllowPrivate lets Rome flows reach private and own addresses: the field lab's origin runs in the relay's
 	// network namespace. Only builds with the fieldlab tag register its flag (flags_rome_lab.go).
 	labAllowPrivate bool
@@ -37,6 +38,7 @@ func (o *romeFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&o.allowSMTP, "rome-allow-smtp", false, "let Rome flows reach TCP port 25")
 	fs.IntVar(&o.maxSessions, "rome-max-sessions", 4096, "Rome sessions of all users together")
 	fs.DurationVar(&o.resume, "rome-resume-grace", 30*time.Second, "how long a Rome session whose connection was lost keeps its flows for the client to resume (0: no resumption, at most 2m)")
+	fs.IntVar(&o.resumeKB, "rome-resume-buffer-kb", 1024, "KiB of a Rome TCP flow's downlink the server keeps until the client acknowledges them, per flow; a flow with more than this unacknowledged goes on at full speed but cannot be resumed (64 to 65536). A flow stays resumable whatever its speed and its reader when this is at least the client's stream receive window plus what it acknowledges late")
 	if romeLabRegister != nil {
 		romeLabRegister(fs, o)
 	}
@@ -62,8 +64,12 @@ func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
 	if o.resume < 0 || o.resume > 2*time.Minute {
 		return nil, errors.New("-rome-resume-grace must be between 0 and 2m")
 	}
+	if o.resumeKB < 64 || o.resumeKB > 65536 {
+		return nil, errors.New("-rome-resume-buffer-kb must be between 64 and 65536")
+	}
 	opts := cuventransport.RomeOptions{
-		UsersFile: o.users, AllowSMTP: o.allowSMTP, EarlyData: o.earlyData, MaxSessions: o.maxSessions,
+		ResumeBuffer: o.resumeKB << 10,
+		UsersFile:    o.users, AllowSMTP: o.allowSMTP, EarlyData: o.earlyData, MaxSessions: o.maxSessions,
 		TurboMaxRate: uint64(o.turboMbps) * 1_000_000 / 8, ResumeGrace: o.resume, AllowPrivate: o.labAllowPrivate,
 	}
 	if o.exit4 != "" {
