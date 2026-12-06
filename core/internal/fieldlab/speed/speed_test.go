@@ -141,6 +141,9 @@ func keep(paths []Path) []Path {
 // diagnostics lists the settings that make a scorecard not for publication.
 func diagnostics(set Settings) []string {
 	var d []string
+	if os.Getenv("CUVEN_FIELDLAB_RAW") == "1" {
+		d = append(d, "RAW: before the bridge's merge and R5 review; not for publication")
+	}
 	for _, v := range []string{"CUVEN_FIELDLAB_PATHS", "CUVEN_FIELDLAB_SECONDS"} {
 		if os.Getenv(v) != "" {
 			d = append(d, v+"="+os.Getenv(v))
