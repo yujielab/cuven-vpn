@@ -302,8 +302,9 @@ TestRelayProbeParity/stock already lists, each with its reason:
 1. **Alt-Svc lifetime: `ma=86400` against quic-go's `ma=2592000`, 11 fields.** Kept as it is: the persona-off mode is
    defined as "everything a prober sees equals the relay before the persona" (TestServerPersonaOff, captures in
    testdata/persona/off*.json). It is a compatibility mode for operators who opt out, not a claim to be a stock Go
-   server. The default (persona on) sends 2592000, the reference's value. Changing it is one line
-   (persona.go:72) plus recapturing off*.json. That is the lead's call, because it breaks that contract.
+   server. The default (persona on) sends 2592000, the reference's value. **Residual, by the lead's decision
+   (2026-12-06):** persona-off stays pinned to the pre-persona relay; the persona is on by default and in the
+   installer.
 2. **The static decoy's POST (405 with Allow) and CONNECT (an empty 404), 31 fields.** net/http.FileServer serves
    the file for any method; the decoy refuses, as common static file servers do. Acceptable: the reference is not
    the target. The persona answers as its Caddy reference.
@@ -334,3 +335,13 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
   84 Mbit/s. The harness reached about 50 Mbit/s at most there, so the measurement cannot tell 2 MiB from 4 MiB.
   I chose 4 MiB to keep that margin.
 - n = 3 per cell; this is a sizing check, not a scorecard row.
+
+## Open items
+
+- **Who sets chrometls' ClientRandom in the client core.** Today no caller in core/wg sets it, so the client sends
+  no Mirage device token, and Mirage strict refuses its TCP carrier (README: 目前的应用都不发送设备令牌…).
+  Found by PROBE-6's real-flight test. Mirage compat routes nothing differently and stays usable.
+- **HTTPS/3 relay stream window, the initial value (item 1 of the throughput fix).** Done: an authorized carrier's
+  windows may grow to 4 MiB per stream and 5 MiB per connection. Open: the initial window. 64 KiB is pinned as the
+  unauthenticated bound, and a burst over it inside one RTT is lost (hs's TestHTTPS3CapsuleBurst). Either a quic-go
+  patch raises the window at authorization (invisible to probers), or the lead raises the visible initial values.

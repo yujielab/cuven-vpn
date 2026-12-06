@@ -65,6 +65,15 @@ const (
 	https3InitialConnectionWindow = 128 << 10
 	https3ConnectionWindow        = 512 << 10
 	https3StreamWindow            = 256 << 10
+	// carrierStreamWindow and carrierConnectionWindow are how far the receive windows of a connection that carries
+	// an authorized CONNECT-UDP session may grow (upstream capsules: an envelope too large for a DATAGRAM rides the
+	// stream, and a slow-start burst during PMTUD must not run out of credit). They match the client's own
+	// maximum windows (wg/https3.go, 4 MiB and 5 MiB). Every other connection keeps the bounds above, and the
+	// initial values in the transport parameters stay today's (the unauthenticated bound, TestServerPersona).
+	// Worst case at -max-peers 512, every session's window full and unread: 512 × 5 MiB = 2.5 GiB; the session
+	// loop reads its stream continuously into a bounded queue, so the relay holds far less in practice.
+	carrierStreamWindow     = 4 << 20
+	carrierConnectionWindow = 5 << 20
 )
 
 var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
@@ -268,9 +277,13 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		MaxIncomingStreams:             16,
 		MaxIncomingUniStreams:          8,
 		InitialStreamReceiveWindow:     64 * 1024,
-		MaxStreamReceiveWindow:         https3StreamWindow,
+		MaxStreamReceiveWindow:         carrierStreamWindow,
 		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
-		MaxConnectionReceiveWindow:     https3ConnectionWindow,
+		MaxConnectionReceiveWindow:     carrierConnectionWindow,
+		// Windows grow past https3StreamWindow and https3ConnectionWindow only on a connection that carries an
+		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
+		AllowConnectionWindowIncrease: allowWindowIncrease,
+		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
@@ -282,10 +295,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// the stream and connection windows of a relay without the speed
 		// test (allowStreamWindowIncrease, allowWindowIncrease), so the
 		// option adds nothing an unauthenticated peer can measure.
-		config.MaxStreamReceiveWindow = speedReceiveWindow
-		config.MaxConnectionReceiveWindow = speedReceiveWindow
-		config.AllowConnectionWindowIncrease = allowWindowIncrease
-		config.AllowStreamWindowIncrease = allowStreamWindowIncrease
+		config.MaxStreamReceiveWindow = max(carrierStreamWindow, speedReceiveWindow)
+		config.MaxConnectionReceiveWindow = max(carrierConnectionWindow, speedReceiveWindow)
 	}
 	return config
 }
@@ -361,6 +372,9 @@ type https3Slot struct {
 	// speedUpload is set once the connection carries an authorized speed
 	// test upload; its receive window may then grow to speedReceiveWindow.
 	speedUpload atomic.Bool
+	// carrier is set once the connection carries an authorized CONNECT-UDP session: its windows may then grow to
+	// carrierStreamWindow and carrierConnectionWindow.
+	carrier atomic.Bool
 }
 
 // allowWindowIncrease is quic-go's AllowConnectionWindowIncrease for the
@@ -377,22 +391,34 @@ func allowWindowIncrease(conn *quic.Conn, delta uint64) bool {
 // allowStreamWindowIncrease is quic-go's AllowStreamWindowIncrease (a Cuven
 // patch, third_party/quic-go/CUVEN.md) for the relay's connections: a
 // stream's receive window may grow to https3StreamWindow, as before the speed
-// test, and past it only on a connection that carries an authorized speed
-// test upload. It must not call into conn.
+// test, and past it only on a connection that carries an authorized session
+// (to carrierStreamWindow) or speed test upload (to speedReceiveWindow). It
+// must not call into conn.
 func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
 	if size <= https3StreamWindow {
 		return true
 	}
 	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
-	return slot != nil && slot.speedUpload.Load()
+	switch {
+	case slot == nil:
+		return false
+	case slot.speedUpload.Load():
+		return size <= speedReceiveWindow
+	case slot.carrier.Load():
+		return size <= carrierStreamWindow
+	}
+	return false
 }
 
 // growWindow records that the connection's receive window grows by delta,
 // unless that takes it past its limit.
 func (s *https3Slot) growWindow(delta uint64) bool {
 	limit := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
+	if s.carrier.Load() {
+		limit = carrierConnectionWindow - https3InitialConnectionWindow
+	}
 	if s.speedUpload.Load() {
-		limit = speedReceiveWindow - https3InitialConnectionWindow
+		limit = max(limit, speedReceiveWindow-https3InitialConnectionWindow)
 	}
 	for {
 		grown := s.window.Load()
@@ -793,6 +819,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		h.hub.counters.refused()
 		return true
 	}
+	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.

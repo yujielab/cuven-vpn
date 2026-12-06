@@ -572,19 +572,18 @@ func TestSpeedAnswersStop(t *testing.T) {
 	}
 }
 
-// The connection window stays at 512 KiB, and stream windows at 256 KiB,
-// unless the connection carries an authorized speed test upload; without the
-// speed test the relay's windows are those from before it.
+// The connection window stays at 512 KiB, and stream windows at 256 KiB, unless the connection carries an
+// authorized session (to 5 MiB and 4 MiB) or speed test upload (to speedReceiveWindow); the initial windows, which a
+// prober sees in the transport parameters, are unchanged.
 func TestSpeedReceiveWindow(t *testing.T) {
 	old := https3QUICConfig(RelayConfig{}, HTTPS3Options{})
-	if old.MaxStreamReceiveWindow != 256<<10 || old.MaxConnectionReceiveWindow != 512<<10 ||
-		old.InitialConnectionReceiveWindow != 128<<10 || old.AllowConnectionWindowIncrease != nil ||
-		old.AllowStreamWindowIncrease != nil {
+	if old.InitialStreamReceiveWindow != 64<<10 || old.InitialConnectionReceiveWindow != 128<<10 ||
+		old.MaxStreamReceiveWindow != carrierStreamWindow || old.MaxConnectionReceiveWindow != carrierConnectionWindow ||
+		old.AllowConnectionWindowIncrease == nil || old.AllowStreamWindowIncrease == nil {
 		t.Fatalf("windows without the speed test: %+v", old)
 	}
 	speed := https3QUICConfig(RelayConfig{}, HTTPS3Options{SpeedTest: true})
-	if speed.MaxConnectionReceiveWindow != speedReceiveWindow || speed.AllowConnectionWindowIncrease == nil ||
-		speed.AllowStreamWindowIncrease == nil {
+	if speed.MaxConnectionReceiveWindow != speedReceiveWindow || speed.InitialStreamReceiveWindow != 64<<10 {
 		t.Fatalf("windows with the speed test: %+v", speed)
 	}
 	var slot https3Slot
@@ -594,15 +593,53 @@ func TestSpeedReceiveWindow(t *testing.T) {
 	if !slot.growWindow(1) || slot.growWindow(1) {
 		t.Fatal("the window grew past 512 KiB")
 	}
+	slot.carrier.Store(true)
+	if !slot.growWindow(carrierConnectionWindow-https3ConnectionWindow) || slot.growWindow(1) {
+		t.Fatal("a carrier connection's window is not bounded by carrierConnectionWindow")
+	}
 	slot.speedUpload.Store(true)
-	if !slot.growWindow(speedReceiveWindow-https3ConnectionWindow) || slot.growWindow(1) {
+	if !slot.growWindow(speedReceiveWindow-carrierConnectionWindow) || slot.growWindow(1) {
 		t.Fatal("a speed test connection's window is not bounded by speedReceiveWindow")
 	}
 }
 
-// Through a path with a 40 ms round trip, a speed test upload over HTTP/3
-// grows its connection's receive window past the 512 KiB that bounds other
-// connections, which would cap it at about 100 Mbit/s there.
+// TestCarrierStreamWindowGrows: a connection's streams may grow past https3StreamWindow only once it carries an
+// authorized CONNECT-UDP session, and then to carrierStreamWindow.
+func TestCarrierStreamWindowGrows(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	client := newH3Client(t, f.h3().mustDial(t))
+	// A request first (the decoy's), so the connection is promoted and visible in its slot.
+	request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://relay.test/", nil)
+	if response, err := client.http.RoundTrip(request); err == nil {
+		io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+	}
+	var slot *https3Slot
+	f.relay.admission.mu.Lock()
+	for s := range f.relay.admission.slots {
+		slot = s
+	}
+	f.relay.admission.mu.Unlock()
+	var conn *quic.Conn
+	if slot != nil {
+		conn = slot.connection() // outside the admission lock, which it takes
+	}
+	if conn == nil {
+		t.Fatal("no served connection")
+	}
+	if !allowStreamWindowIncrease(conn, https3StreamWindow) || allowStreamWindowIncrease(conn, https3StreamWindow+1) {
+		t.Fatal("an unauthorized connection's stream window is not bounded by https3StreamWindow")
+	}
+	authorize(t, client, key)
+	if !slot.carrier.Load() {
+		t.Fatal("authorization did not mark the connection a carrier")
+	}
+	if !allowStreamWindowIncrease(conn, carrierStreamWindow) || allowStreamWindowIncrease(conn, carrierStreamWindow+1) {
+		t.Fatal("an authorized carrier's stream window is not bounded by carrierStreamWindow")
+	}
+}
+
 func TestSpeedUploadWindowGrows(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{SpeedTest: true})
