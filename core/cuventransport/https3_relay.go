@@ -226,7 +226,9 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
-			return ctx
+			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
+			// before (rome_server.go).
+			return context.WithValue(ctx, quicConnKey{}, conn)
 		},
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })

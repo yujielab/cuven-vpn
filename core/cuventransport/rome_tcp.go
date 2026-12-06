@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -37,8 +38,12 @@ func (s *RomeServer) serveTCPFlow(w http.ResponseWriter, r *http.Request, rc *ro
 			fail(rome.ErrRequest)
 			return
 		}
+		if s.opts.ResumeGrace > 0 {
+			s.serveResumableFlow(w, r, rc, f, a)
+			return
+		}
 		if f.Resume {
-			fail(rome.ErrTerminated) // resumption lands with §8.2
+			fail(rome.ErrTerminated) // this server keeps no flows for resumption
 			return
 		}
 		id = f.ID
@@ -71,6 +76,118 @@ func (s *RomeServer) serveTCPFlow(w http.ResponseWriter, r *http.Request, rc *ro
 		return
 	}
 	s.pipeH2(w, r, conn, sess)
+}
+
+// serveResumableFlow serves a flow request with rome-flow on a server with resumption (§6.5): a new resumable
+// flow, or a lost flow's next stream from the offsets both sides report.
+func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, rc *romeConn, fh rome.FlowHeader, a rome.Authority) {
+	sess := rc.session
+	fail := func(errType string) {
+		w.Header().Set("Proxy-Status", rome.ProxyStatus(errType))
+		w.WriteHeader(romeStatus(errType))
+	}
+	var f *romeTCPFlow
+	fresh := !fh.Resume
+	if fresh {
+		if errType := sess.acquireFlow(fh.ID); errType != "" {
+			fail(errType)
+			return
+		}
+		ctx, cancel := romeContext(r.Context(), sess)
+		dest, errType := s.egress.dialTCP(ctx, a)
+		cancel()
+		if errType != "" {
+			sess.releaseFlow()
+			fail(errType)
+			return
+		}
+		f = newRomeTCPFlow(sess, fh.ID, a.String(), dest)
+		sess.mu.Lock()
+		if sess.closed() {
+			sess.mu.Unlock()
+			_ = dest.Close()
+			sess.releaseFlow()
+			return
+		}
+		sess.tcp[fh.ID] = f
+		sess.mu.Unlock()
+		go f.pump()
+	} else {
+		sess.mu.Lock()
+		f = sess.tcp[fh.ID]
+		sess.mu.Unlock()
+		if f == nil || f.target != a.String() {
+			fail(rome.ErrTerminated)
+			return
+		}
+	}
+	recv, ok := f.resumePoint(fh.Offset)
+	if !ok {
+		fail(rome.ErrTerminated)
+		return
+	}
+	st := &romeFlowStream{ended: make(chan struct{}), conn: rc}
+	w.Header().Set(rome.HeaderPad, rome.RandomPad(32))
+	if !fresh {
+		w.Header().Set(rome.HeaderFlow, rome.FlowHeader{ID: fh.ID, Offset: recv, Resume: true}.String())
+	}
+	giveUp := func() {
+		if fresh {
+			f.abort()
+		}
+	}
+	if rc.carrier == romeQ {
+		str := w.(http3.HTTPStreamer).HTTPStream()
+		st.w, st.halfClose = str, true
+		st.end = func(reset bool) {
+			if reset {
+				str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
+				str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
+				return
+			}
+			_ = str.Close()
+		}
+		w.WriteHeader(http.StatusOK)
+		if http.NewResponseController(w).Flush() != nil {
+			giveUp()
+			return
+		}
+		if _, ok := f.attach(st, fh.Offset); !ok {
+			str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
+			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
+			return
+		}
+		go f.uplink(st, str)
+		<-st.ended
+		return
+	}
+	controller := http.NewResponseController(w)
+	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
+		giveUp()
+		return
+	}
+	var reset atomic.Bool
+	st.w, st.halfClose = flushWriter{w, controller}, false
+	st.end = func(r bool) {
+		if r {
+			reset.Store(true)
+		}
+		st.close()
+	}
+	w.WriteHeader(http.StatusOK)
+	if controller.Flush() != nil {
+		giveUp()
+		return
+	}
+	if _, ok := f.attach(st, fh.Offset); !ok {
+		panic(http.ErrAbortHandler)
+	}
+	go f.uplink(st, r.Body)
+	<-st.ended
+	_ = r.Body.Close()
+	if reset.Load() {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // pipeH3 copies between the destination and the flow's HTTP/3 stream.

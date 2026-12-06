@@ -24,26 +24,41 @@ const (
 	romePongPaddingBalance = 64
 )
 
+var errRomeDetached = errors.New("Rome session has no connection")
+
 // romeSession is one Rome session (ROME-v1 §5): a user, the connection it lives on, its control stream once the
-// session request arrived, and its flows.
+// session request arrived, and its flows. With resumption on, a session whose connection is lost waits out the grace
+// for a new connection (§8.2), keeping its flows.
 type romeSession struct {
 	id   [16]byte
 	srv  *RomeServer
 	user *romeUser
-	conn *romeConn
 	done chan struct{}
 
-	closeOnce   sync.Once
-	attachTimer *time.Timer
-	isAttached  atomic.Bool
-	padding     atomic.Uint64 // The client's PADDING setting.
+	closeOnce  sync.Once
+	isAttached atomic.Bool   // The current connection's session request arrived.
+	padding    atomic.Uint64 // The client's PADDING setting.
+	ackNow     chan struct{}
 
-	mu      sync.Mutex
-	control *romeControl
-	flows   int             // Open flows, TCP and UDP.
-	ids     map[uint64]bool // Flow IDs used in the session.
-	udp     map[uint64]*romeUDP
-	cc      ccState
+	mu          sync.Mutex
+	conn        *romeConn
+	control     *romeControl
+	attachTimer *time.Timer
+	detached    bool
+	detachCh    chan struct{} // Closed when the current connection is lost.
+	graceTimer  *time.Timer
+	flows       int             // Open flows, TCP and UDP.
+	ids         map[uint64]bool // Flow IDs used in the session.
+	udp         map[uint64]*romeUDP
+	tcp         map[uint64]*romeTCPFlow // Resumable TCP flows.
+	cc          ccState
+}
+
+func newRomeSession(srv *RomeServer, user *romeUser, rc *romeConn) *romeSession {
+	s := &romeSession{srv: srv, user: user, conn: rc, done: make(chan struct{}), ackNow: make(chan struct{}, 1),
+		detachCh: make(chan struct{}), ids: map[uint64]bool{}, udp: map[uint64]*romeUDP{}, tcp: map[uint64]*romeTCPFlow{}}
+	s.startAttachTimer()
+	return s
 }
 
 func (s *romeSession) closed() bool {
@@ -57,30 +72,155 @@ func (s *romeSession) closed() bool {
 
 func (s *romeSession) attached() bool { return s.isAttached.Load() }
 
+// startAttachTimer ends the session unless a session request arrives on its connection in time (§5.4).
+func (s *romeSession) startAttachTimer() {
+	s.isAttached.Store(false)
+	timer := time.AfterFunc(romeSessionWait, func() {
+		if !s.attached() {
+			s.close()
+		}
+	})
+	s.mu.Lock()
+	if s.attachTimer != nil {
+		s.attachTimer.Stop()
+	}
+	s.attachTimer = timer
+	s.mu.Unlock()
+}
+
+// detachedSignal returns a channel closed when the current connection is lost.
+func (s *romeSession) detachedSignal() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.detachCh
+}
+
+// connection returns the session's current connection, or nil while detached.
+func (s *romeSession) connection() *romeConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.detached {
+		return nil
+	}
+	return s.conn
+}
+
 // close ends the session: its flows close, the server forgets it and its connection closes.
 func (s *romeSession) close() {
 	s.closeOnce.Do(func() {
 		close(s.done)
+		s.mu.Lock()
 		if s.attachTimer != nil {
 			s.attachTimer.Stop()
 		}
-		s.mu.Lock()
-		udp := s.udp
-		s.udp = map[uint64]*romeUDP{}
+		if s.graceTimer != nil {
+			s.graceTimer.Stop()
+		}
+		udp, tcp := s.udp, s.tcp
+		s.udp, s.tcp = map[uint64]*romeUDP{}, map[uint64]*romeTCPFlow{}
+		conn := s.conn
 		s.mu.Unlock()
 		for _, f := range udp {
 			f.close()
 		}
+		for _, f := range tcp {
+			f.abort()
+		}
 		s.srv.forget(s)
-		s.conn.close()
+		conn.close()
 	})
+}
+
+// controlEnded handles the end of the control stream ctrl on rc: a clean end (the client's FIN at a capsule boundary)
+// or a server without resumption ends the session; a lost connection detaches it for the grace.
+func (s *romeSession) controlEnded(rc *romeConn, ctrl *romeControl, err error) {
+	s.mu.Lock()
+	if s.control == ctrl {
+		s.control = nil
+	}
+	current := s.conn == rc
+	s.mu.Unlock()
+	if !current || s.closed() {
+		return // the session moved to another connection, or ended
+	}
+	if err == io.EOF || s.srv.opts.ResumeGrace == 0 {
+		s.close()
+		return
+	}
+	s.detach(rc)
+}
+
+// detach marks the session's connection rc lost and starts the grace (§8.2).
+func (s *romeSession) detach(rc *romeConn) {
+	s.mu.Lock()
+	if s.closed() || s.detached || s.conn != rc {
+		s.mu.Unlock()
+		return
+	}
+	s.detached = true
+	s.control = nil
+	close(s.detachCh)
+	s.graceTimer = time.AfterFunc(s.srv.opts.ResumeGrace, func() {
+		s.mu.Lock()
+		expired := s.detached
+		s.mu.Unlock()
+		if expired {
+			s.close()
+		}
+	})
+	s.mu.Unlock()
+	rc.close()
+}
+
+// resume moves the session to rc (§8.2): from a lost connection, or from a live one (which gets ROME_GOAWAY reason 3
+// and closes). The session request must then arrive on rc.
+func (s *romeSession) resume(rc *romeConn) bool {
+	s.mu.Lock()
+	if s.closed() {
+		s.mu.Unlock()
+		return false
+	}
+	old, oldControl := s.conn, s.control
+	if s.detached {
+		s.detached = false
+		s.detachCh = make(chan struct{})
+		if s.graceTimer != nil {
+			s.graceTimer.Stop()
+		}
+	}
+	s.conn, s.control = rc, nil
+	s.mu.Unlock()
+	if old != rc {
+		if oldControl != nil {
+			_ = oldControl.send(rome.AppendGoAway(nil, rome.GoAwayReplaced, 0))
+		}
+		old.close()
+	}
+	s.startAttachTimer()
+	return true
+}
+
+// sendControl sends capsules on the control stream; it fails while there is none.
+func (s *romeSession) sendControl(b []byte) error {
+	c := s.controlStream()
+	if c == nil {
+		return errRomeDetached
+	}
+	return c.send(b)
+}
+
+// sendUDP sends a UDP payload to the client; it fails while there is no control stream.
+func (s *romeSession) sendUDP(id uint64, payload []byte) error {
+	c := s.controlStream()
+	if c == nil {
+		return errRomeDetached
+	}
+	return c.sendUDP(id, payload)
 }
 
 // goAway sends ROME_GOAWAY when the control stream is attached.
 func (s *romeSession) goAway(reason uint64) {
-	if c := s.controlStream(); c != nil {
-		_ = c.send(rome.AppendGoAway(nil, reason, 0))
-	}
+	_ = s.sendControl(rome.AppendGoAway(nil, reason, 0))
 }
 
 func (s *romeSession) controlStream() *romeControl {
@@ -94,10 +234,8 @@ func (s *romeSession) controlStream() *romeControl {
 func (s *romeSession) acquireFlow(id uint64) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id != 0 {
-		if s.ids[id] {
-			return rome.ErrRequest
-		}
+	if id != 0 && s.ids[id] {
+		return rome.ErrRequest
 	}
 	if s.flows >= s.user.flows {
 		return rome.ErrLimit
@@ -115,9 +253,11 @@ func (s *romeSession) releaseFlow() {
 	s.mu.Unlock()
 }
 
-// romeControl writes the session stream: capsules, and on carrier Q HTTP Datagrams.
+// romeControl writes the session stream: capsules, and on carrier Q HTTP Datagrams. Every write, and the stream's
+// close, holds mu: the stream may not be written while it closes, and not at all once serveSession returned.
 type romeControl struct {
 	mu       sync.Mutex
+	closed   bool
 	write    func([]byte) error
 	datagram func([]byte) error // nil on carrier T
 }
@@ -125,7 +265,20 @@ type romeControl struct {
 func (c *romeControl) send(b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return errRomeDetached
+	}
 	return c.write(b)
+}
+
+// shut stops all writes, then runs fn (which closes the stream) under the same lock.
+func (c *romeControl) shut(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	if fn != nil {
+		fn()
+	}
 }
 
 // sendUDP sends a UDP payload of a flow: an HTTP Datagram, or a DATAGRAM capsule when that does not fit or on
@@ -133,7 +286,13 @@ func (c *romeControl) send(b []byte) error {
 func (c *romeControl) sendUDP(id uint64, payload []byte) error {
 	b := rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload)
 	if c.datagram != nil {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return errRomeDetached
+		}
 		err := c.datagram(b)
+		c.mu.Unlock()
 		var tooLarge *quic.DatagramTooLargeError
 		if err == nil || !errors.As(err, &tooLarge) {
 			return err
@@ -143,7 +302,7 @@ func (c *romeControl) sendUDP(id uint64, payload []byte) error {
 }
 
 // serveSession serves the session request: it attaches the control stream, sends the settings and a ticket, and
-// reads the client's capsules until the session ends.
+// reads the client's capsules until the stream ends.
 func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *romeConn) {
 	sess := rc.session
 	ctrl := &romeControl{}
@@ -170,7 +329,7 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		}
 	}
 	sess.mu.Lock()
-	duplicate := sess.control != nil
+	duplicate := sess.control != nil || sess.conn != rc
 	if !duplicate {
 		sess.control = ctrl
 	}
@@ -186,40 +345,45 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		return
 	}
 	sess.isAttached.Store(true)
-	defer sess.close()
-	if str != nil {
-		defer func() {
+	var err error = io.ErrUnexpectedEOF
+	defer func() {
+		if str != nil {
 			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
-			_ = str.Close()
-		}()
-	}
+		}
+		ctrl.shut(func() {
+			if str != nil {
+				_ = str.Close()
+			}
+		})
+		sess.controlEnded(rc, ctrl, err)
+	}()
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(64))
+	if rc.resumed {
+		w.Header().Set(rome.HeaderResumed, "?1")
+	}
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
 		return
 	}
-	ticket, err := s.issueTicket(sess)
-	if err != nil {
+	ticket, terr := s.issueTicket(sess)
+	if terr != nil {
 		return
 	}
-	if ctrl.send(append(rome.AppendSettings(nil, s.settings(sess.user)), ticket...)) != nil {
-		return
-	}
+	werr := ctrl.send(append(rome.AppendSettings(nil, s.settings(sess.user)), ticket...))
 	clear(ticket)
+	if werr != nil {
+		return
+	}
 	ctx, cancel := romeContext(r.Context(), sess)
 	defer cancel()
 	if str != nil {
 		go sess.receiveDatagrams(ctx, str)
 	}
 	go sess.sweepUDP(ctx)
-	if rc.carrier == romeT {
-		// The body read below only returns at the client's end of stream; the session's end must interrupt it.
-		go func() {
-			<-ctx.Done()
-			sess.close()
-		}()
+	if s.opts.ResumeGrace > 0 {
+		go sess.acknowledge(ctx.Done())
 	}
-	sess.readControl(reader)
+	err = sess.readControl(reader)
 }
 
 // receiveDatagrams hands the client's HTTP Datagrams to their UDP flows.
@@ -235,60 +399,70 @@ func (s *romeSession) receiveDatagrams(ctx context.Context, str *http3.Stream) {
 	}
 }
 
-// readControl reads the client's capsules until the stream ends or a known capsule is malformed.
-func (s *romeSession) readControl(r io.Reader) {
+// readControl reads the client's capsules until the stream ends or a known capsule is malformed. It returns io.EOF
+// at a clean end.
+func (s *romeSession) readControl(r io.Reader) error {
 	capsules := rome.NewCapsuleReader(r)
 	for {
 		typ, value, err := capsules.Next()
 		if err != nil {
-			return
+			return err
 		}
 		switch typ {
 		case rome.CapsuleDatagram:
 			id, payload, err := rome.ParseDatagramPayload(value)
 			if err != nil {
-				return
+				return err
 			}
 			s.udpFromClient(id, payload)
 		case rome.CapsuleSettings:
 			set, err := rome.ParseSettings(value)
 			if err != nil {
-				return
+				return err
 			}
 			s.padding.Store(min(set.Get(rome.SettingPadding, 0), 2))
 		case rome.CapsulePing:
 			id, err := rome.ParsePing(value)
 			if err != nil {
-				return
+				return err
 			}
 			var pad []byte
 			if s.padding.Load() > 0 {
 				pad = []byte(rome.RandomPad(romePongPaddingBalance))
 			}
-			if s.controlStream().send(rome.AppendPing(nil, rome.CapsulePong, id, pad)) != nil {
-				return
+			if err := s.sendControl(rome.AppendPing(nil, rome.CapsulePong, id, pad)); err != nil {
+				return err
 			}
 		case rome.CapsuleCC:
 			c, err := rome.ParseCC(value)
 			if err != nil {
-				return
+				return err
 			}
 			s.requestCC(c)
 		case rome.CapsuleUDPOpen:
 			o, err := rome.ParseUDPOpen(value)
 			if err != nil {
-				return
+				return err
 			}
 			s.openUDP(o)
 		case rome.CapsuleUDPClose:
 			id, err := rome.ParseUDPClose(value)
 			if err != nil {
-				return
+				return err
 			}
 			s.closeUDP(id, false)
 		case rome.CapsuleFlowAck:
-			if _, err := rome.ParseFlowAcks(value); err != nil {
-				return
+			acks, err := rome.ParseFlowAcks(value)
+			if err != nil {
+				return err
+			}
+			for _, a := range acks {
+				s.mu.Lock()
+				f := s.tcp[a.FlowID]
+				s.mu.Unlock()
+				if f != nil {
+					f.ack(a.Received)
+				}
 			}
 		default:
 			// ROME_PONG, ROME_PADDING, reserved and unknown capsules are ignored (RFC 9297).
@@ -322,15 +496,23 @@ func (f *romeUDP) close() {
 	}
 }
 
-// openUDP opens a UDP flow (§7.1): it answers ROME_UDP_STATUS once the socket is open or the open failed, and keeps
-// the client's first datagrams until then.
+// openUDP opens a UDP flow (§7.1), or resumes one: it answers ROME_UDP_STATUS once the socket is open or the open
+// failed, and keeps the client's first datagrams until then.
 func (s *romeSession) openUDP(o rome.UDPOpen) {
 	status := func(code int, errType string) {
-		_ = s.controlStream().send(rome.AppendUDPStatus(nil, rome.UDPStatus{FlowID: o.FlowID, Status: uint64(code),
+		_ = s.sendControl(rome.AppendUDPStatus(nil, rome.UDPStatus{FlowID: o.FlowID, Status: uint64(code),
 			Error: romeUDPError(errType)}))
 	}
 	if o.Flags&rome.UDPResume != 0 {
-		status(http.StatusGone, rome.ErrTerminated) // resumption lands with §8.2
+		s.mu.Lock()
+		f := s.udp[o.FlowID]
+		s.mu.Unlock()
+		if f == nil {
+			status(http.StatusGone, rome.ErrTerminated)
+			return
+		}
+		f.touch()
+		status(http.StatusOK, "") // the socket and its source port were kept
 		return
 	}
 	a, err := rome.ParseAuthority(o.Authority)
@@ -379,14 +561,15 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 	}()
 }
 
-// readUDP sends the destination's datagrams to the client until the flow closes.
+// readUDP sends the destination's datagrams to the client until the flow closes; while the session has no
+// connection it drains them (UDP is lossy; the socket and its source port stay for the resume).
 func (s *romeSession) readUDP(f *romeUDP, conn *net.UDPConn) {
 	buf := make([]byte, 65535)
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
 			if s.removeUDP(f) {
-				_ = s.controlStream().send(rome.AppendUDPClose(nil, f.id))
+				_ = s.sendControl(rome.AppendUDPClose(nil, f.id))
 			}
 			return
 		}
@@ -395,7 +578,7 @@ func (s *romeSession) readUDP(f *romeUDP, conn *net.UDPConn) {
 		if !s.user.limiter.wait(n, s.done) {
 			return
 		}
-		if s.controlStream().sendUDP(f.id, buf[:n]) != nil {
+		if s.sendUDP(f.id, buf[:n]) != nil && s.closed() {
 			return
 		}
 	}
@@ -443,7 +626,7 @@ func (s *romeSession) closeUDP(id uint64, notify bool) {
 	f := s.udp[id]
 	s.mu.Unlock()
 	if f != nil && s.removeUDP(f) && notify {
-		_ = s.controlStream().send(rome.AppendUDPClose(nil, id))
+		_ = s.sendControl(rome.AppendUDPClose(nil, id))
 	}
 }
 

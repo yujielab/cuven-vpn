@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"golang.org/x/net/http2"
@@ -211,7 +212,7 @@ func flowRequest(target, auth string) *http.Request {
 	return &http.Request{Method: http.MethodConnect, Host: target, URL: &url.URL{Host: target}, Header: h}
 }
 
-// readCapsule reads one capsule, skipping PADDING.
+// readCapsule reads one capsule, skipping PADDING and the server's periodic ROME_FLOW_ACK.
 func readCapsule(t *testing.T, r *rome.CapsuleReader) (uint64, []byte) {
 	t.Helper()
 	for {
@@ -219,7 +220,7 @@ func readCapsule(t *testing.T, r *rome.CapsuleReader) (uint64, []byte) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if typ != rome.CapsulePadding {
+		if typ != rome.CapsulePadding && typ != rome.CapsuleFlowAck {
 			return typ, append([]byte(nil), value...)
 		}
 	}
@@ -479,4 +480,299 @@ func TestRomeTCPCarrier(t *testing.T) {
 		t.Fatalf("udp echo %#x %d %q %v", typ, id, payload, err)
 	}
 	_ = sessionWriter.Close()
+}
+
+// delayedEchoTCP echoes each chunk after delay and closes after the client's FIN once everything went back.
+func delayedEchoTCP(t *testing.T, delay time.Duration) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := c.Read(buf)
+					if n > 0 {
+						chunk := append([]byte(nil), buf[:n]...)
+						time.Sleep(delay)
+						if _, werr := c.Write(chunk); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func readFull(t *testing.T, r io.Reader, n int) string {
+	t.Helper()
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		t.Fatalf("reading %d bytes: %v", n, err)
+	}
+	return string(buf)
+}
+
+func ticketValue(t *testing.T, c *romeQClient, ticket rome.TicketCapsule) string {
+	t.Helper()
+	state := c.conn.ConnectionState().TLS
+	a, err := rome.TicketAuthorization(ticket.Ticket, ticket.Secret[:], false, state.ExportKeyingMaterial, strings.ToLower(state.ServerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.String()
+}
+
+// TestRomeResume loses a connection with a TCP flow and a UDP flow open, then resumes the session on a new
+// connection: the destination's bytes that arrived meanwhile are resent, nothing is delivered twice, and the UDP
+// flow keeps its socket.
+func TestRomeResume(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, ResumeGrace: 5 * time.Second}, u.line(""))
+	tcpEcho, udpEcho := delayedEchoTCP(t, 300*time.Millisecond), echoUDP(t)
+
+	c1 := f.dialQ(t)
+	session1, capsules1, auth1, ticket, settings := openSessionQ(t, c1, u)
+	if settings.Get(rome.SettingResumeGraceMS, 0) != 5000 || settings.Get(rome.SettingResumeBuffer, 0) == 0 {
+		t.Fatalf("settings %v", settings)
+	}
+	req := flowRequest(tcpEcho, auth1)
+	req.Header.Set(rome.HeaderFlow, "5")
+	flow1, rsp := c1.request(t, req)
+	if rsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow %d", rsp.StatusCode)
+	}
+	if _, err := session1.Write(rome.AppendUDPOpen(nil, rome.UDPOpen{FlowID: 9, Flags: rome.UDPResumable, Authority: udpEcho})); err != nil {
+		t.Fatal(err)
+	}
+	if typ, value := readCapsule(t, capsules1); typ != rome.CapsuleUDPStatus {
+		t.Fatalf("udp status %#x %x", typ, value)
+	}
+	if _, err := flow1.Write([]byte("part1")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // the relay forwards part1; its echo comes back after the connection is gone
+	_ = c1.conn.CloseWithError(0x1, "lost")
+
+	time.Sleep(100 * time.Millisecond)
+	c2 := f.dialQ(t)
+	auth2 := ticketValue(t, c2, ticket)
+	session2, rsp := c2.request(t, sessionRequest(auth2))
+	if rsp.StatusCode != http.StatusOK || rsp.Header.Get(rome.HeaderResumed) != "?1" {
+		t.Fatalf("resume: %d resumed=%q", rsp.StatusCode, rsp.Header.Get(rome.HeaderResumed))
+	}
+	capsules2 := rome.NewCapsuleReader(session2)
+	if typ, _ := readCapsule(t, capsules2); typ != rome.CapsuleSettings {
+		t.Fatal("no settings after resume")
+	}
+	if typ, _ := readCapsule(t, capsules2); typ != rome.CapsuleTicket {
+		t.Fatal("no ticket after resume")
+	}
+	// The flow resumes from downlink offset 0: the client got nothing back before the loss.
+	req = flowRequest(tcpEcho, auth2)
+	req.Header.Set(rome.HeaderFlow, "5; o=0")
+	flow2, rsp := c2.request(t, req)
+	if rsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow resume %d %q", rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
+	}
+	if fh, err := rome.ParseFlowHeader(rsp.Header.Get(rome.HeaderFlow)); err != nil || !fh.Resume || fh.Offset != 5 {
+		t.Fatalf("server's uplink offset %q", rsp.Header.Get(rome.HeaderFlow))
+	}
+	if got := readFull(t, flow2, 5); got != "part1" {
+		t.Fatalf("resent %q", got)
+	}
+	if _, err := flow2.Write([]byte("part2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFull(t, flow2, 5); got != "part2" {
+		t.Fatalf("after resume %q", got)
+	}
+	// The UDP flow resumes on its kept socket.
+	if _, err := session2.Write(rome.AppendUDPOpen(nil, rome.UDPOpen{FlowID: 9, Flags: rome.UDPResume, Authority: udpEcho})); err != nil {
+		t.Fatal(err)
+	}
+	typ, value := readCapsule(t, capsules2)
+	if status, err := rome.ParseUDPStatus(value); typ != rome.CapsuleUDPStatus || err != nil || status.Status != 200 {
+		t.Fatalf("udp resume %#x %+v %v", typ, status, err)
+	}
+	if err := session2.SendDatagram(rome.AppendDatagramPayload(nil, 9, []byte("again"))); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dg, err := session2.ReceiveDatagram(ctx)
+	if id, payload, perr := rome.ParseDatagramPayload(dg); err != nil || perr != nil || id != 9 || string(payload) != "echo:again" {
+		t.Fatalf("udp after resume %d %q %v", id, payload, err)
+	}
+}
+
+// TestRomeResumeGraceExpires checks that a session not resumed within the grace ends: the ticket then starts a new
+// session and the old flow is gone.
+func TestRomeResumeGraceExpires(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, ResumeGrace: 300 * time.Millisecond}, u.line(""))
+	echo := echoTCP(t)
+	c1 := f.dialQ(t)
+	_, _, auth1, ticket, _ := openSessionQ(t, c1, u)
+	req := flowRequest(echo, auth1)
+	req.Header.Set(rome.HeaderFlow, "5")
+	if _, rsp := c1.request(t, req); rsp.StatusCode != http.StatusOK {
+		t.Fatalf("flow %d", rsp.StatusCode)
+	}
+	_ = c1.conn.CloseWithError(0x1, "lost")
+	time.Sleep(time.Second)
+	c2 := f.dialQ(t)
+	auth2 := ticketValue(t, c2, ticket)
+	_, rsp := c2.request(t, sessionRequest(auth2))
+	if rsp.StatusCode != http.StatusOK || rsp.Header.Get(rome.HeaderResumed) != "" {
+		t.Fatalf("after the grace: %d resumed=%q", rsp.StatusCode, rsp.Header.Get(rome.HeaderResumed))
+	}
+	req = flowRequest(echo, auth2)
+	req.Header.Set(rome.HeaderFlow, "5; o=0")
+	if _, rsp := c2.request(t, req); rsp.StatusCode != http.StatusGone {
+		t.Fatalf("old flow: %d", rsp.StatusCode)
+	}
+}
+
+type fixedRTT time.Duration
+
+func (r fixedRTT) SmoothedRTT() time.Duration { return time.Duration(r) }
+func (r fixedRTT) MinRTT() time.Duration      { return time.Duration(r) }
+func (r fixedRTT) LatestRTT() time.Duration   { return time.Duration(r) }
+
+// TestRomeTurboController checks §9.2: loss compensation up to 20 %, halving after three bad periods, and the end
+// after 10 s of severe loss.
+func TestRomeTurboController(t *testing.T) {
+	type event struct {
+		rate float64
+		end  bool
+	}
+	var events []event
+	turbo := newRomeTurbo(1<<20, func(rate float64, end bool) { events = append(events, event{rate, end}) })
+	now := time.Unix(1_800_000_000, 0)
+	turbo.Start(congestion.State{Now: now, RTT: fixedRTT(50 * time.Millisecond), MaxDatagramSize: 1200})
+	period := func(ack float64) {
+		now = now.Add(time.Second)
+		acked := int(ack * 100_000)
+		turbo.OnAckEvent(congestion.AckEvent{Time: now, Acked: []congestion.AckedPacket{{Bytes: acked}},
+			Lost: []congestion.LostPacket{{Bytes: 100_000 - acked}}})
+	}
+	period(0.9)
+	if got, want := turbo.PacingRate(), float64(1<<20)/0.9; got < want*0.999 || got > want*1.001 {
+		t.Fatalf("pacing at 10 %% loss %.0f, want %.0f", got, want)
+	}
+	period(0.7)
+	if got := turbo.PacingRate(); got != float64(1<<20)/turboMinAck {
+		t.Fatalf("compensation not capped at 20 %%: %.0f", got)
+	}
+	if w := turbo.Window(); w < turboMinWindowPackets*1200 {
+		t.Fatalf("window %d below 32 packets", w)
+	}
+	period(0.4)
+	period(0.4)
+	if len(events) != 0 {
+		t.Fatalf("halved too early: %v", events)
+	}
+	period(0.4)
+	if len(events) != 1 || events[0].end || events[0].rate != 1<<19 {
+		t.Fatalf("no halving after three bad periods: %v", events)
+	}
+	for range 12 {
+		period(0.1)
+	}
+	if last := events[len(events)-1]; !last.end {
+		t.Fatalf("turbo did not end after 10 s of severe loss: %v", events)
+	}
+	for _, e := range events {
+		if !e.end && e.rate < turboFloor {
+			t.Fatalf("rate halved below the floor: %v", events)
+		}
+	}
+}
+
+// TestRomeEarlyData logs in with a ticket in QUIC 0-RTT data: a flow request with optimistic bytes is served, and
+// the same ticket replayed in another 0-RTT flight is refused.
+func TestRomeEarlyData(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true, EarlyData: true}, u.line(""))
+	echo := echoTCP(t)
+	config := f.cert.client(http3.NextProtoH3)
+	config.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	config.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+	quicConfig := &quic.Config{EnableDatagrams: true}
+
+	conn1, err := quic.DialAddr(t.Context(), f.udp.String(), config, quicConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1 := &romeQClient{conn: conn1, client: (&http3.Transport{EnableDatagrams: true}).NewClientConn(conn1)}
+	<-c1.client.ReceivedSettings()
+	_, _, _, ticket, settings := openSessionQ(t, c1, u)
+	if settings.Get(rome.SettingEarlyData, 0) != 1 {
+		t.Fatal("the server does not offer 0-RTT")
+	}
+	time.Sleep(100 * time.Millisecond) // the TLS session ticket arrives after the handshake
+	_ = conn1.CloseWithError(0, "")
+
+	early := func() (int, bool) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		conn, err := quic.DialAddrEarly(ctx, f.udp.String(), config, quicConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.CloseWithError(0, "")
+		a, err := rome.TicketAuthorization(ticket.Ticket, ticket.Secret[:], true, nil, "relay.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := (&http3.Transport{EnableDatagrams: true}).NewClientConn(conn)
+		str, err := client.OpenRequestStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := flowRequest(echo, a.String())
+		req.Header.Set("User-Agent", "")
+		if err := str.SendRequestHeader(req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := str.Write([]byte("early bytes")); err != nil {
+			t.Fatal(err)
+		}
+		rsp, err := str.ReadResponse()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rsp.StatusCode == http.StatusOK {
+			if got := readFull(t, str, len("early bytes")); got != "early bytes" {
+				t.Fatalf("echo %q", got)
+			}
+		}
+		<-conn.HandshakeComplete()
+		return rsp.StatusCode, conn.ConnectionState().Used0RTT
+	}
+	status, used := early()
+	if !used {
+		t.Skip("the client did not use 0-RTT (no session ticket allowing early data)")
+	}
+	if status != http.StatusOK {
+		t.Fatalf("0-RTT ticket login: %d", status)
+	}
+	if status, _ := early(); status == http.StatusOK {
+		t.Fatal("a replayed 0-RTT ticket was accepted")
+	}
 }

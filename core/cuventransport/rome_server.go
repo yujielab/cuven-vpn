@@ -169,6 +169,7 @@ type romeConn struct {
 	mu      sync.Mutex
 	value   string // The verified authorization value; "" until one verifies.
 	session *romeSession
+	resumed bool // The session came from a ticket's earlier connection (rome-resumed).
 }
 
 // close ends the connection: an authorized connection is exempt from eviction, so it must not outlive its session.
@@ -181,12 +182,15 @@ func (c *romeConn) close() {
 	}
 }
 
+// quicConnKey is the request context key of the request's QUIC connection (serveHTTP3).
+type quicConnKey struct{}
+
 // romeConnOfSlot returns the Rome state of a QUIC connection, creating it.
-func romeConnOfSlot(slot *https3Slot) *romeConn {
+func romeConnOfSlot(slot *https3Slot, conn *quic.Conn) *romeConn {
 	if rc := slot.rome.Load(); rc != nil {
 		return rc
 	}
-	rc := &romeConn{carrier: romeQ, slot: slot, quic: slot.connection()}
+	rc := &romeConn{carrier: romeQ, slot: slot, quic: conn}
 	if slot.rome.CompareAndSwap(nil, rc) {
 		return rc
 	}
@@ -215,10 +219,11 @@ func (s *RomeServer) serveH3(w http.ResponseWriter, r *http.Request, slot *https
 	if !session && r.Proto != "HTTP/3.0" {
 		return false
 	}
-	rc := romeConnOfSlot(slot)
-	if rc.quic == nil {
+	conn, _ := r.Context().Value(quicConnKey{}).(*quic.Conn)
+	if conn == nil {
 		return false
 	}
+	rc := romeConnOfSlot(slot, conn)
 	status := s.authorize(rc, r)
 	switch {
 	case status == 0:
@@ -323,6 +328,20 @@ func (s *RomeServer) authorize(rc *romeConn, r *http.Request) int {
 			!s.used.Use(t.ID, t.Expires) {
 			return 0
 		}
+		if old := s.session(t.SessionID, user); old != nil {
+			if r.Header.Get(rome.HeaderResume) == "?0" {
+				old.close() // the client asked for a new session (§8.2)
+			} else if old.resume(rc) {
+				rc.value, rc.session, rc.resumed = value, old, true
+				if early {
+					go s.confirmEarly(rc, old)
+				} else if !s.admit(rc) {
+					old.close()
+					return 0
+				}
+				return http.StatusOK
+			}
+		}
 	default:
 		return 0
 	}
@@ -381,20 +400,27 @@ func (s *RomeServer) newSession(user *romeUser, rc *romeConn) (*romeSession, int
 	if len(s.sessions) >= s.opts.MaxSessions {
 		return nil, http.StatusServiceUnavailable
 	}
-	sess := &romeSession{srv: s, user: user, conn: rc, done: make(chan struct{}), ids: map[uint64]bool{},
-		udp: map[uint64]*romeUDP{}}
-	if _, err := rand.Read(sess.id[:]); err != nil {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
 		return nil, http.StatusServiceUnavailable
 	}
-	s.sessions[sess.id] = sess
-	s.perUser[user.id]++
 	// The session request must follow (§5.4); without it the session ends.
-	sess.attachTimer = time.AfterFunc(romeSessionWait, func() {
-		if !sess.attached() {
-			sess.close()
-		}
-	})
+	sess := newRomeSession(s, user, rc)
+	sess.id = id
+	s.sessions[id] = sess
+	s.perUser[user.id]++
 	return sess, http.StatusOK
+}
+
+// session returns a live session of user by ID, or nil.
+func (s *RomeServer) session(id [16]byte, user *romeUser) *romeSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[id]
+	if sess == nil || sess.user.id != user.id || sess.closed() || s.opts.ResumeGrace == 0 {
+		return nil
+	}
+	return sess
 }
 
 // forget removes an ended session.
@@ -439,6 +465,10 @@ func (s *RomeServer) settings(user *romeUser) rome.Settings {
 	}
 	if s.opts.EarlyData {
 		set[rome.SettingEarlyData] = 1
+	}
+	if s.opts.ResumeGrace > 0 {
+		set[rome.SettingResumeGraceMS] = uint64(s.opts.ResumeGrace / time.Millisecond)
+		set[rome.SettingResumeBuffer] = uint64(s.opts.ResumeBuffer)
 	}
 	return set
 }

@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
@@ -37,8 +38,11 @@ func (s *RomeServer) defaultCC() congestion.Controller {
 
 // requestCC answers a client's ROME_CC: default mode always; turbo when offered, on carrier Q, within the caps.
 func (s *romeSession) requestCC(c rome.CC) {
-	reply := func(r rome.CC) { _ = s.controlStream().send(rome.AppendCC(nil, r)) }
-	quicConn := s.conn.quic
+	reply := func(r rome.CC) { _ = s.sendControl(rome.AppendCC(nil, r)) }
+	var quicConn *quic.Conn
+	if rc := s.connection(); rc != nil {
+		quicConn = rc.quic
+	}
 	if c.Mode == rome.ModeDefault {
 		s.mu.Lock()
 		wasTurbo := s.cc.turbo != nil
@@ -85,17 +89,17 @@ func (s *romeSession) requestCC(c rome.CC) {
 // It runs off the connection's run loop (the controller's callbacks must not block it).
 func (s *romeSession) turboBreaker(rate float64, end bool) {
 	if !end {
-		_ = s.controlStream().send(rome.AppendCC(nil, rome.CC{Mode: rome.ModeTurbo, Rate: uint64(rate), Reason: rome.CCBreaker}))
+		_ = s.sendControl(rome.AppendCC(nil, rome.CC{Mode: rome.ModeTurbo, Rate: uint64(rate), Reason: rome.CCBreaker}))
 		return
 	}
 	s.mu.Lock()
 	s.cc.turbo = nil
 	s.cc.retryAfter = time.Now().Add(turboRetryAfter)
 	s.mu.Unlock()
-	if s.conn.quic != nil {
-		_ = s.conn.quic.SetCongestionControl(s.srv.defaultCC())
+	if rc := s.connection(); rc != nil && rc.quic != nil {
+		_ = rc.quic.SetCongestionControl(s.srv.defaultCC())
 	}
-	_ = s.controlStream().send(rome.AppendCC(nil, rome.CC{Mode: rome.ModeDefault, Reason: rome.CCBreaker}))
+	_ = s.sendControl(rome.AppendCC(nil, rome.CC{Mode: rome.ModeDefault, Reason: rome.CCBreaker}))
 }
 
 // romeTurbo is the turbo controller. Its methods run on the connection's run loop.

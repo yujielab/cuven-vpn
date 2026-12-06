@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"net/netip"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -18,6 +19,7 @@ type romeFlags struct {
 	earlyData   bool
 	allowSMTP   bool
 	maxSessions int
+	resume      time.Duration
 }
 
 func (o *romeFlags) register(fs *flag.FlagSet) {
@@ -28,6 +30,7 @@ func (o *romeFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&o.earlyData, "rome-0rtt", false, "accept Rome ticket logins in QUIC 0-RTT data (single-use tickets; the TLS ticket key stays in memory)")
 	fs.BoolVar(&o.allowSMTP, "rome-allow-smtp", false, "let Rome flows reach TCP port 25")
 	fs.IntVar(&o.maxSessions, "rome-max-sessions", 4096, "Rome sessions of all users together")
+	fs.DurationVar(&o.resume, "rome-resume-grace", 30*time.Second, "how long a Rome session whose connection was lost keeps its flows for the client to resume (0: no resumption, at most 2m)")
 }
 
 // server returns the Rome server the flags describe, or nil without -rome-users.
@@ -47,9 +50,12 @@ func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
 	if o.maxSessions < 1 || o.maxSessions > 1_000_000 {
 		return nil, errors.New("-rome-max-sessions must be between 1 and 1000000")
 	}
+	if o.resume < 0 || o.resume > 2*time.Minute {
+		return nil, errors.New("-rome-resume-grace must be between 0 and 2m")
+	}
 	opts := cuventransport.RomeOptions{
 		UsersFile: o.users, AllowSMTP: o.allowSMTP, EarlyData: o.earlyData, MaxSessions: o.maxSessions,
-		TurboMaxRate: uint64(o.turboMbps) * 1_000_000 / 8,
+		TurboMaxRate: uint64(o.turboMbps) * 1_000_000 / 8, ResumeGrace: o.resume,
 	}
 	if o.exit4 != "" {
 		addr, err := netip.ParseAddr(o.exit4)
