@@ -1,11 +1,13 @@
 {
-  "commit": "154b49a8008ad470e47695e316c7641e1ef74cbc",
+  "commit": "00152ed36402d6573f16f9da28a17c7d149b6129",
   "binaries": {
     "amneziawg-go": "512c0650a2e3fd66b4a451fb7906ed0fa00f8ed3a55068ab9189a1b95d5a7293",
     "awg": "69d1349275a1a97853478c75b62019fcd6707022f231c794e7f45b00e3d0f8e9",
-    "fieldlab-site": "09808294abf308dd03944f8272b2f7d395b4d242fc6b6bd533552726638dee86",
+    "fieldlab-site": "cb8c38428682510d1564ee6e6cf26b348189fde27540411bdb5d252cbc9ea2fe",
     "hysteria": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+    "privacy.test (the harness)": "b46bce150fd01625119e6ab4d48833a96654613386867fed1f46bd484ad4cc7b",
     "sing-box": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+    "wg": "db75235c853de9bb1c20df798ab86c9a3bc4bdf3fc66758e1aaed6f5e23973a8",
     "wireguard": "260a633a96cffcc4bd35c2c42473ce0c02401a3bce3fc2fbe8b8d8e4c7d5cb62",
     "xray": "07c0adc2a14c75f7a4fa13791bf457f503558b4b4624f8119d70028ba9f1e337"
   },
@@ -27,7 +29,6 @@
       },
       "filesWritten": [
         "/tmp/env-manager.log",
-        "/tmp/environment-manager-2978497301.diag.log",
         "/tmp/environment-manager.out"
       ],
       "stableSame": 21,
@@ -83,19 +84,16 @@
         "destination": false,
         "urlPath": false
       },
-      "filesWritten": [
-        "/tmp/env-manager.log",
-        "/tmp/environment-manager.out"
-      ],
+      "filesWritten": null,
       "stableSame": 0,
       "stablePrefix": 0,
       "firstSize": [
-        53,
-        56
+        56,
+        40
       ],
       "idleSeconds": 60,
-      "idlePackets": 3,
-      "idleExchanges": 3,
+      "idlePackets": 2,
+      "idleExchanges": 2,
       "keepaliveMedianMs": 25000
     },
     {
@@ -108,17 +106,17 @@
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 9008,
+        "bytes": 8786,
         "clientAddress": false,
         "destination": false,
         "urlPath": false
       },
       "filesWritten": null,
-      "stableSame": 0,
+      "stableSame": 1,
       "stablePrefix": 0,
       "firstSize": [
-        53,
-        69
+        46,
+        68
       ],
       "idleSeconds": 0,
       "idlePackets": 0,
@@ -188,7 +186,7 @@
         4588
       ],
       "stableSame": 12,
-      "stablePrefix": 0,
+      "stablePrefix": 6,
       "firstSize": [
         1250,
         1250
@@ -260,7 +258,7 @@
         4588,
         4588
       ],
-      "stableSame": 18,
+      "stableSame": 13,
       "stablePrefix": 0,
       "firstSize": [
         1250,
@@ -333,8 +331,8 @@
         4588,
         4588
       ],
-      "stableSame": 14,
-      "stablePrefix": 6,
+      "stableSame": 13,
+      "stablePrefix": 0,
       "firstSize": [
         1250,
         1250
@@ -406,7 +404,7 @@
         4588,
         4588
       ],
-      "stableSame": 11,
+      "stableSame": 13,
       "stablePrefix": 0,
       "firstSize": [
         1250,
@@ -421,7 +419,7 @@
       "protocol": "tuic-v5",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 2533,
+        "bytes": 2523,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
@@ -485,28 +483,28 @@
         4588,
         4588
       ],
-      "stableSame": 9,
+      "stableSame": 16,
       "stablePrefix": 0,
       "firstSize": [
         1280,
         1280
       ],
       "idleSeconds": 60,
-      "idlePackets": 39,
-      "idleExchanges": 10,
-      "keepaliveMedianMs": 7533
+      "idlePackets": 22,
+      "idleExchanges": 6,
+      "keepaliveMedianMs": 10000
     },
     {
       "protocol": "tuic-v5",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 2482,
+        "bytes": 2528,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2464,
+        "bytes": 2469,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -579,13 +577,13 @@
       "protocol": "vless-reality-vision",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 414,
+        "bytes": 411,
         "clientAddress": false,
         "destination": false,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 828,
+        "bytes": 822,
         "clientAddress": false,
         "destination": false,
         "urlPath": false
@@ -599,14 +597,14 @@
             "http/1.1"
           ],
           "groups": [
-            23130,
+            19018,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            23130,
+            19018,
             4588,
             29
           ],
@@ -622,14 +620,14 @@
             "http/1.1"
           ],
           "groups": [
-            27242,
+            19018,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            27242,
+            19018,
             4588,
             29
           ],
@@ -645,14 +643,14 @@
             "http/1.1"
           ],
           "groups": [
-            31354,
+            19018,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            31354,
+            19018,
             4588,
             29
           ],
@@ -668,14 +666,14 @@
             "http/1.1"
           ],
           "groups": [
-            6682,
+            56026,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            6682,
+            56026,
             4588,
             29
           ],
@@ -691,18 +689,18 @@
         4588,
         4588
       ],
-      "stableSame": 57,
+      "stableSame": 51,
       "stablePrefix": 3,
       "firstSize": [
+        1791,
         1759,
-        1727,
-        1759,
+        1823,
         1823
       ],
       "idleSeconds": 60,
       "idlePackets": 6,
       "idleExchanges": 2,
-      "keepaliveMedianMs": 984
+      "keepaliveMedianMs": 975
     },
     {
       "protocol": "vless-reality-vision",
@@ -714,7 +712,7 @@
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 4875,
+        "bytes": 4872,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -728,14 +726,14 @@
             "http/1.1"
           ],
           "groups": [
-            14906,
+            47802,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            14906,
+            47802,
             4588,
             29
           ],
@@ -751,14 +749,14 @@
             "http/1.1"
           ],
           "groups": [
-            23130,
+            2570,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            23130,
+            2570,
             4588,
             29
           ],
@@ -774,14 +772,14 @@
             "http/1.1"
           ],
           "groups": [
-            10794,
+            47802,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            10794,
+            47802,
             4588,
             29
           ],
@@ -797,14 +795,14 @@
             "http/1.1"
           ],
           "groups": [
-            14906,
+            31354,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            14906,
+            31354,
             4588,
             29
           ],
@@ -820,12 +818,12 @@
         4588,
         4588
       ],
-      "stableSame": 56,
+      "stableSame": 65,
       "stablePrefix": 3,
       "firstSize": [
-        1727,
-        1823,
         1791,
+        1791,
+        1823,
         1823
       ],
       "idleSeconds": 0,
@@ -837,13 +835,13 @@
       "protocol": "trojan",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 2273,
+        "bytes": 2283,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2462,
+        "bytes": 2467,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -970,7 +968,7 @@
       "protocol": "trojan",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 2278,
+        "bytes": 2283,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
@@ -1086,7 +1084,7 @@
         4588,
         4588
       ],
-      "stableSame": 220,
+      "stableSame": 217,
       "stablePrefix": 11,
       "firstSize": [
         1527,
@@ -1103,25 +1101,25 @@
       "protocol": "shadowsocks-2022",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 2385,
+        "bytes": 2375,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2489,
+        "bytes": 2479,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
       },
       "filesWritten": null,
-      "stableSame": 2,
+      "stableSame": 1,
       "stablePrefix": 0,
       "firstSize": [
-        184,
-        935,
-        917,
-        404
+        699,
+        417,
+        474,
+        666
       ],
       "idleSeconds": 60,
       "idlePackets": 0,
@@ -1132,7 +1130,7 @@
       "protocol": "shadowsocks-2022",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 2385,
+        "bytes": 2390,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
@@ -1144,13 +1142,13 @@
         "urlPath": false
       },
       "filesWritten": null,
-      "stableSame": 1,
+      "stableSame": 2,
       "stablePrefix": 0,
       "firstSize": [
-        678,
-        870,
-        304,
-        446
+        252,
+        209,
+        485,
+        310
       ],
       "idleSeconds": 0,
       "idlePackets": 0,

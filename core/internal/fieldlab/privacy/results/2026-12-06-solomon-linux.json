@@ -1,0 +1,356 @@
+{
+  "commit": "00152ed36402d6573f16f9da28a17c7d149b6129",
+  "binaries": {
+    "cuven-wg-relay": "e4ee91a5bc0bb2b0bd350c089b72b5a7e59966897240f37a06185ccbfe6bdd66",
+    "fieldlab-site": "cb8c38428682510d1564ee6e6cf26b348189fde27540411bdb5d252cbc9ea2fe",
+    "privacy.test (app engine roles)": "05cb26aefb55a40c363015fb37c88da90a3f7d9a40f357b074f6ca02ce0a6068"
+  },
+  "rows": [
+    {
+      "protocol": "solomon-https3",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 746,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 12,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 14,
+      "stablePrefix": 0,
+      "firstSize": [
+        1280,
+        1280
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 106,
+      "idleExchanges": 11,
+      "keepaliveMedianMs": 5403,
+      "notes": [
+        "IP 模式（安装脚本默认：自签名证书，二维码携带指纹）",
+        "客户端日志和写入磁盘两栏仅引擎（iOS 应用的日志和存储不在此测量）：the client here is the Go engine (mobile.Engine) in dns's test role, not the iOS app and its extension; what the app stores is stated in README 隐私说明 and PrivacyView, and enforced by StorageManifest and the privacy gate",
+        "relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+        "cuven-wg-relay has no debug log level: default only"
+      ],
+      "engineOnly": true,
+      "sniMode": "IP 模式；推荐的 --domain 安装会像其他协议一样明文发送域名（见 --domain 行）"
+    },
+    {
+      "protocol": "solomon-https3-domain",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 418,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 12,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 9,
+      "stablePrefix": 0,
+      "firstSize": [
+        1280,
+        1280
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 160,
+      "idleExchanges": 10,
+      "keepaliveMedianMs": 4602,
+      "notes": [
+        "--domain 模式（推荐安装：CA 证书 + --decoy-dir，二维码携带域名）",
+        "客户端日志和写入磁盘两栏仅引擎（iOS 应用的日志和存储不在此测量）：the client here is the Go engine (mobile.Engine) in dns's test role, not the iOS app and its extension; what the app stores is stated in README 隐私说明 and PrivacyView, and enforced by StorageManifest and the privacy gate",
+        "relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+        "cuven-wg-relay has no debug log level: default only"
+      ],
+      "engineOnly": true
+    },
+    {
+      "protocol": "solomon-tcp",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 746,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 12,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            35466,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            35466,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            19018,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            19018,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 69,
+      "stablePrefix": 4,
+      "firstSize": [
+        1733,
+        1701
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 21,
+      "idleExchanges": 7,
+      "keepaliveMedianMs": 9747,
+      "notes": [
+        "IP 模式（安装脚本默认：自签名证书，二维码携带指纹）",
+        "客户端日志和写入磁盘两栏仅引擎（iOS 应用的日志和存储不在此测量）：the client here is the Go engine (mobile.Engine) in dns's test role, not the iOS app and its extension; what the app stores is stated in README 隐私说明 and PrivacyView, and enforced by StorageManifest and the privacy gate",
+        "relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+        "cuven-wg-relay has no debug log level: default only"
+      ],
+      "engineOnly": true,
+      "sniMode": "IP 模式；推荐的 --domain 安装会像其他协议一样明文发送域名（见 --domain 行）"
+    },
+    {
+      "protocol": "solomon-tcp-domain",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 418,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 12,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            31354,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            31354,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            51914,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            51914,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 56,
+      "stablePrefix": 4,
+      "firstSize": [
+        1727,
+        1791
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 184,
+      "idleExchanges": 7,
+      "keepaliveMedianMs": 9950,
+      "notes": [
+        "--domain 模式（推荐安装：CA 证书 + --decoy-dir，二维码携带域名）",
+        "客户端日志和写入磁盘两栏仅引擎（iOS 应用的日志和存储不在此测量）：the client here is the Go engine (mobile.Engine) in dns's test role, not the iOS app and its extension; what the app stores is stated in README 隐私说明 and PrivacyView, and enforced by StorageManifest and the privacy gate",
+        "relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+        "cuven-wg-relay has no debug log level: default only"
+      ],
+      "engineOnly": true
+    }
+  ]
+}
