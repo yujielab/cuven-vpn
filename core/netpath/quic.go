@@ -53,6 +53,18 @@ var simDial func(ctx context.Context, remote netip.AddrPort, tlsConf *tls.Config
 
 // DialQUIC opens a socket for hint and runs the QUIC handshake to remote.
 func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config) (*QUICConn, error) {
+	return dialQUIC(ctx, remote, hint, tlsConf, conf, false)
+}
+
+// DialQUICEarly is DialQUIC with 0-RTT (quic-go's DialEarly, hs's REL-1b): with a resumable ticket that allows early
+// data it returns as soon as the 0-RTT keys exist, before the handshake completes, and the caller must check
+// Conn.ConnectionState().Offered0RTT and handle quic.Err0RTTRejected. Without such a ticket it is DialQUIC. The Cuven
+// Sim's path has no 0-RTT: there it is DialQUIC.
+func DialQUICEarly(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config) (*QUICConn, error) {
+	return dialQUIC(ctx, remote, hint, tlsConf, conf, true)
+}
+
+func dialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config, early bool) (*QUICConn, error) {
 	remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
 	if simDial != nil {
 		return simDial(ctx, remote, tlsConf, conf)
@@ -62,7 +74,11 @@ func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tl
 		return nil, err
 	}
 	transport := &quic.Transport{Conn: socket, ConnectionIDLength: connectionIDLength}
-	conn, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(remote), tlsConf, conf)
+	dial := transport.Dial
+	if early {
+		dial = transport.DialEarly
+	}
+	conn, err := dial(ctx, net.UDPAddrFromAddrPort(remote), tlsConf, conf)
 	if err != nil {
 		_ = transport.Close()
 		_ = socket.Close()

@@ -27,10 +27,27 @@ type AckedPacket struct {
 type LostPacket struct {
 	PacketNumber int64
 	Bytes        int
+	// NoCongestion: the packet left bytes in flight without being a congestion signal: a PTO probe abandoned the
+	// oldest packet (nothing new to send), or a path MTU probe was lost. No OnCongestionEvent precedes it, and
+	// quic-go's own senders never hear of it; a controller should drop the packet from its books and not react to
+	// it as congestion. A probe-abandoned packet may later be reported by OnSpuriousLoss (it was only delayed); a
+	// lost MTU probe never is (quic-go does not resurrect it). NewReno() and BBRv1() skip both, and the spurious
+	// report of a packet they skipped.
+	NoCongestion bool
+	// Abandoned: a PTO probe abandoned the packet (NoCongestion is set too). Only such a packet may later be
+	// reported by OnSpuriousLoss: once, if it is acknowledged before MaxAbandoned later abandons and before a path
+	// migration; otherwise never (conservative: the loss stands). A lost MTU probe is NoCongestion without it.
+	Abandoned bool
 }
 
+// MaxAbandoned bounds the probe-abandoned packets whose late ACK is reported as a spurious loss.
+const MaxAbandoned = 64
+
 // AckEvent is one ACK frame's outcome, or one loss timer's: what it newly acknowledged and newly declared lost (in
-// flight packets only), after the per-packet calls for them.
+// flight packets only), after the per-packet calls for them. A third kind carries no per-packet calls: a PTO probe
+// that abandons the oldest packet (Lost only, NoCongestion, no OnCongestionEvent before it; it may later be
+// reported spurious), and a lost path MTU probe (a NoCongestion entry, in a loss event or alone). Time is when the
+// event was made; for a probe-abandoned packet that is the moment it was abandoned, not the PTO's deadline.
 type AckEvent struct {
 	Time          time.Time
 	PriorInFlight int
@@ -58,7 +75,10 @@ type State struct {
 // Controller is a congestion controller. The connection calls it from its run loop only, never concurrently, in
 // this order for one ACK frame: OnRTTUpdated (when the frame gave an RTT sample), OnCongestionEvent for an ECN CE
 // increase, OnCongestionEvent per lost packet, OnPacketAcked per acknowledged packet, then OnAckEvent. Packets sent
-// before Start may be acknowledged or lost afterwards.
+// before Start may be acknowledged or lost afterwards. Packets that leave bytes in flight without a congestion
+// signal (a PTO probe abandoning the oldest packet, a lost path MTU probe) are reported only in an AckEvent, as Lost
+// entries marked NoCongestion, with no OnCongestionEvent before them; a probe-abandoned one may later be reported
+// by OnSpuriousLoss.
 //
 // A Controller that panics, or reports a window ≤ 0 or a pacing rate that is not a finite number, is
 // replaced by NewReno for the rest of the connection (ConnectionStats.CCFallbacks); so is a pacing rate below one
@@ -74,7 +94,8 @@ type Controller interface {
 	OnCongestionEvent(pn int64, ecn bool)
 	OnPacketAcked(pn int64, priorInFlight int)
 	OnAckEvent(AckEvent)
-	// OnSpuriousLoss: a packet declared lost was acknowledged after all.
+	// OnSpuriousLoss: a packet declared lost (by loss detection, or abandoned by a PTO probe) was acknowledged after
+	// all.
 	OnSpuriousLoss(pn int64)
 	// OnPTO: a probe timeout fired.
 	OnPTO(now time.Time)
