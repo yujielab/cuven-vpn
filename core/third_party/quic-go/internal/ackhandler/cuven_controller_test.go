@@ -22,7 +22,7 @@ import (
 // ccOp is one step of a recorded trace: send n packets, receive an ACK of
 // [lo, hi] (with an ECN CE increase), or let the loss detection timer fire.
 type ccOp struct {
-	kind   int // 0 send, 1 ack, 2 timeout, 3 a late ACK of an earlier gap (spurious loss)
+	kind   int // 0 send, 1 ack, 2 timeout, 3 a late ACK of an earlier gap (spurious loss), 4 a PTO probe abandoning the oldest packet
 	n      int
 	lo, hi protocol.PacketNumber
 	ecnCE  bool
@@ -32,7 +32,10 @@ type ccOp struct {
 
 // recordTrace draws a trace from seed: bursts of sends, ACKs of ranges with
 // gaps (losses), some ECN CE increases, and loss timer firings.
-func recordTrace(seed uint64, steps int) []ccOp {
+func recordTrace(seed uint64, steps int) []ccOp { return recordTraceWith(seed, steps, false) }
+
+// recordTraceWith is recordTrace, with PTO probes that abandon the oldest packet (QueueProbePacket) when probes.
+func recordTraceWith(seed uint64, steps int, probes bool) []ccOp {
 	rng := rand.New(rand.NewPCG(seed, seed))
 	var ops []ccOp
 	next, acked := protocol.PacketNumber(1), protocol.PacketNumber(0)
@@ -71,6 +74,8 @@ func recordTrace(seed uint64, steps int) []ccOp {
 		case r == 9 && len(gaps) > 0 && rng.IntN(2) == 0:
 			g := gaps[rng.IntN(len(gaps))]
 			ops = append(ops, ccOp{kind: 3, lo: g, hi: acked, wait: time.Millisecond})
+		case probes && rng.IntN(3) == 0:
+			ops = append(ops, ccOp{kind: 4})
 		default:
 			ops = append(ops, ccOp{kind: 2})
 		}
@@ -149,6 +154,8 @@ func replay(t *testing.T, r ccRun, t0 monotime.Time, ops []ccOp, check func(step
 			if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, now); err != nil {
 				t.Fatalf("step %d: %v", i, err)
 			}
+		case 4:
+			r.h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
 		case 2:
 			if at := r.h.GetLossDetectionTimeout(); !at.IsZero() {
 				now = at
@@ -173,7 +180,8 @@ func TestControllerConformance(t *testing.T) {
 	t.Cleanup(func() { bbr.RandInt31n = randInt31n })
 	for _, useBBR := range []bool{false, true} {
 		for seed := uint64(1); seed <= 20; seed++ {
-			ops := recordTrace(seed, 400)
+			// With PTO probes abandoning the oldest packet: the built-ins skip what the senders run directly never hear.
+			ops := recordTraceWith(seed, 400, true)
 			t0 := monotime.Now()
 			direct, viaController := newCCRun(useBBR), newCCRun(useBBR)
 			for _, r := range []ccRun{direct, viaController} {
@@ -575,4 +583,272 @@ func TestControllerHybridSlowStart(t *testing.T) {
 			t.Fatalf("step %d: window %d through the Controller, %d direct", step, got, want[step])
 		}
 	})
+}
+
+// QueueProbePacket (a PTO with nothing new to send) declares the first outstanding packet lost and removes it from
+// bytes in flight: an installed controller hears of it as lost (an AckEvent, no congestion event); the built-in
+// path gets no call, as upstream.
+func TestControllerHearsProbeQueueLoss(t *testing.T) {
+	t0 := monotime.Now()
+	var log []string
+	r := newCCRun(false)
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	if err := r.h.SetCongestionControl(spyController{Controller: qcc.NewReno(), log: &log}, t0); err != nil {
+		t.Fatal(err)
+	}
+	for pn := protocol.PacketNumber(1); pn <= 3; pn++ {
+		r.h.SentPacket(t0, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+	}
+	log = nil
+	if !r.h.QueueProbePacket(protocol.Encryption1RTT.PacketNumberSpace()) {
+		t.Fatal("no packet to probe with")
+	}
+	if len(log) != 1 || !strings.HasPrefix(log[0], "event 3600 ") || !strings.HasSuffix(log[0], " 0 1") {
+		t.Fatalf("the controller heard %q, want one AckEvent with the packet lost and 3600 bytes in flight before", log)
+	}
+	if r.h.bytesInFlight != 2400 {
+		t.Fatalf("bytes in flight %d", r.h.bytesInFlight)
+	}
+	// A late ACK of the abandoned packet (it was only delayed), twice: the controller hears it was spurious, once.
+	lost := r.h.connStats.PacketsLost.Load()
+	var all []string
+	for range 2 {
+		log = nil
+		ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 3}}}
+		if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, t0.Add(30*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, log...)
+	}
+	if n := strings.Count(strings.Join(all, "\n")+"\n", "spurious 1\n"); n != 1 {
+		t.Fatalf("the abandoned packet's late ACK was reported spurious %d times: %q", n, all)
+	}
+	if r.h.connStats.PacketsLost.Load() != lost {
+		t.Fatal("connStats changed: the probe-abandoned packet is not quic-go's loss")
+	}
+
+	// Built-in: nothing (spySender logs every call it gets).
+	var direct []string
+	b := newCCRun(false)
+	b.h.DropPackets(protocol.EncryptionInitial, t0)
+	b.h.DropPackets(protocol.EncryptionHandshake, t0)
+	b.h.congestion = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(b.h.rttStats, 1252, nil)}, log: &direct}
+	b.h.SentPacket(t0, 1, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+	direct = nil
+	b.h.QueueProbePacket(protocol.Encryption1RTT.PacketNumberSpace())
+	if len(direct) != 0 {
+		t.Fatalf("the built-in sender got %q", direct)
+	}
+	if _, err := b.h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 1, Largest: 1}}}, protocol.Encryption1RTT, t0.Add(30*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range direct {
+		if strings.HasPrefix(l, "spurious") {
+			t.Fatalf("the built-in sender heard a spurious loss it never heard of: %q", direct)
+		}
+	}
+}
+
+// lostRecorder records the Lost entries of every AckEvent and the congestion events.
+type lostRecorder struct {
+	qcc.Controller
+	lost       []qcc.LostPacket
+	congestion []int64
+}
+
+func (r *lostRecorder) OnAckEvent(e qcc.AckEvent) {
+	r.lost = append(r.lost, e.Lost...)
+	r.Controller.OnAckEvent(e)
+}
+func (r *lostRecorder) OnCongestionEvent(pn int64, ecn bool) {
+	r.congestion = append(r.congestion, pn)
+	r.Controller.OnCongestionEvent(pn, ecn)
+}
+
+// A lost path MTU probe leaves bytes in flight without a congestion signal: an installed controller hears of it as
+// lost, marked NoCongestion, with no congestion event; the sender run directly hears nothing of it (as upstream).
+func TestControllerHearsLostMTUProbe(t *testing.T) {
+	t0 := monotime.Now()
+	run := func(install func(r ccRun)) ccRun {
+		r := newCCRun(false)
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		install(r)
+		ping := []Frame{{Frame: &wire.PingFrame{}}}
+		r.h.SentPacket(t0, 1, protocol.InvalidPacketNumber, nil, ping, protocol.Encryption1RTT, protocol.ECNNon, 1400, true, false)
+		for pn := protocol.PacketNumber(2); pn <= 5; pn++ {
+			r.h.SentPacket(t0, pn, protocol.InvalidPacketNumber, nil, ping, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+		}
+		ack := &wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: 2, Largest: 5}}}
+		if _, err := r.h.ReceivedAck(ack, protocol.Encryption1RTT, t0.Add(50*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	rec := &lostRecorder{Controller: qcc.NewReno()}
+	run(func(r ccRun) {
+		if err := r.h.SetCongestionControl(rec, t0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(rec.lost) != 1 || rec.lost[0].PacketNumber != 1 || !rec.lost[0].NoCongestion || rec.lost[0].Bytes != 1400 {
+		t.Fatalf("the controller heard losses %+v", rec.lost)
+	}
+	if len(rec.congestion) != 0 {
+		t.Fatalf("a lost MTU probe was a congestion event: %v", rec.congestion)
+	}
+	var direct []string
+	run(func(r ccRun) {
+		r.h.congestion = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(r.h.rttStats, 1252, nil)}, log: &direct}
+	})
+	for _, l := range direct {
+		if strings.HasPrefix(l, "congestion") || (strings.HasPrefix(l, "event") && !strings.HasSuffix(l, " 0")) {
+			t.Fatalf("the sender run directly heard of the MTU probe: %q", direct)
+		}
+	}
+}
+
+// appLimitedSpy records what OnAppLimited is told.
+type appLimitedSpy struct {
+	qcc.Controller
+	excludes bool
+	panics   bool
+	got      []int
+}
+
+func (s *appLimitedSpy) ExcludesBypass() bool { return s.excludes }
+func (s *appLimitedSpy) OnAppLimited(inFlight int) {
+	if s.panics {
+		panic("app-limited")
+	}
+	s.got = append(s.got, inFlight)
+}
+
+// OnAppLimited gets the bytes in flight the window admits against: without patch 15's bypass bytes for a
+// controller that excludes them, with them otherwise; a controller without AppLimitedAware is not called, and
+// nothing reaches a controller after a fallback.
+func TestOnAppLimitedBytesInFlight(t *testing.T) {
+	t0 := monotime.Now()
+	setup := func(c qcc.Controller) *sentPacketHandler {
+		r := newCCRun(false)
+		r.h.DropPackets(protocol.EncryptionInitial, t0)
+		r.h.DropPackets(protocol.EncryptionHandshake, t0)
+		if err := r.h.SetCongestionControl(c, t0); err != nil {
+			t.Fatal(err)
+		}
+		r.h.SentPacket(t0, 1, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+		bypass := []Frame{{Frame: &wire.DatagramFrame{}, Handler: testBypassHandler{}}}
+		r.h.SentPacket(t0, 2, protocol.InvalidPacketNumber, nil, bypass, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
+		return r.h
+	}
+	for _, excludes := range []bool{true, false} {
+		spy := &appLimitedSpy{Controller: qcc.NewReno(), excludes: excludes}
+		h := setup(spy)
+		h.OnAppLimited()
+		want := 2200
+		if excludes {
+			want = 1200
+		}
+		if len(spy.got) != 1 || spy.got[0] != want {
+			t.Fatalf("excludes bypass %v: OnAppLimited got %v, want [%d]", excludes, spy.got, want)
+		}
+	}
+	// Not AppLimitedAware: nothing to call, nothing breaks.
+	setup(qcc.NewReno()).OnAppLimited()
+	// A panic falls back to NewReno; after it the controller hears nothing more.
+	spy := &appLimitedSpy{Controller: qcc.NewReno(), panics: true}
+	h := setup(spy)
+	h.OnAppLimited()
+	if !h.congestion.(*controllerSender).failed() {
+		t.Fatal("a panicking OnAppLimited did not fall back")
+	}
+	spy.panics = false
+	h.OnAppLimited()
+	if len(spy.got) != 0 {
+		t.Fatalf("a controller replaced by NewReno still heard %v", spy.got)
+	}
+}
+
+// abandonRun installs c, sends n ack-eliciting packets from pn 1 and lets a PTO probe abandon the oldest k of them.
+func abandonRun(t *testing.T, c qcc.Controller, n, k int) (ccRun, monotime.Time) {
+	t.Helper()
+	t0 := monotime.Now()
+	r := newCCRun(false)
+	r.h.ecnTracker = nil // the ECN stub cannot follow a migration
+	r.h.DropPackets(protocol.EncryptionInitial, t0)
+	r.h.DropPackets(protocol.EncryptionHandshake, t0)
+	if err := r.h.SetCongestionControl(c, t0); err != nil {
+		t.Fatal(err)
+	}
+	for pn := protocol.PacketNumber(1); pn <= protocol.PacketNumber(n); pn++ {
+		r.h.SentPacket(t0, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}}, protocol.Encryption1RTT, protocol.ECNNon, 1200, false, false)
+	}
+	for range k {
+		r.h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
+	}
+	return r, t0
+}
+
+func ackLate(t *testing.T, r ccRun, t0 monotime.Time, lo, hi protocol.PacketNumber) {
+	t.Helper()
+	if _, err := r.h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: lo, Largest: hi}}}, protocol.Encryption1RTT, t0.Add(30*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hasSpurious(log []string) bool {
+	for _, l := range log {
+		if strings.HasPrefix(l, "spurious") {
+			return true
+		}
+	}
+	return false
+}
+
+// A path migration restarts the controller, which then hears no spurious report of a packet abandoned before it.
+func TestAbandonedForgottenOnMigration(t *testing.T) {
+	var log []string
+	r, t0 := abandonRun(t, spyController{Controller: qcc.NewReno(), log: &log}, 3, 1)
+	r.h.MigratedPath(t0, 1252)
+	log = nil
+	ackLate(t, r, t0, 1, 1)
+	if hasSpurious(log) {
+		t.Fatalf("the restarted controller heard %q", log)
+	}
+}
+
+// panicOnAckEvent panics on its first AckEvent: the abandon's report makes it fall back.
+type panicOnAckEvent struct{ qcc.Controller }
+
+func (panicOnAckEvent) OnAckEvent(qcc.AckEvent) { panic("ack event") }
+
+// After a fallback, NewReno hears no spurious report of a packet abandoned earlier (it could undo a real cutback).
+func TestAbandonedNotReportedAfterFallback(t *testing.T) {
+	r, t0 := abandonRun(t, panicOnAckEvent{qcc.NewReno()}, 3, 1)
+	cs := r.h.congestion.(*controllerSender)
+	if !cs.failed() {
+		t.Fatal("no fallback")
+	}
+	var log []string
+	cs.fallback = spySender{SendAlgorithmEx: renoEx{icc.NewRenoSender(r.h.rttStats, 1252, nil)}, log: &log}
+	ackLate(t, r, t0, 1, 1)
+	if hasSpurious(log) {
+		t.Fatalf("the fallback sender heard %q", log)
+	}
+}
+
+// The late ACK of a packet abandoned more than MaxAbandoned abandons earlier is not reported (the loss stands).
+func TestAbandonedBound(t *testing.T) {
+	var log []string
+	r, t0 := abandonRun(t, spyController{Controller: qcc.NewReno(), log: &log}, qcc.MaxAbandoned+2, qcc.MaxAbandoned+1)
+	log = nil
+	ackLate(t, r, t0, 1, 1)
+	if hasSpurious(log) {
+		t.Fatalf("a packet abandoned %d abandons ago was reported: %q", qcc.MaxAbandoned+1, log)
+	}
+	ackLate(t, r, t0, 2, 2)
+	if !slices.Contains(log, "spurious 2") {
+		t.Fatalf("a packet within the bound was not reported: %q", log)
+	}
 }

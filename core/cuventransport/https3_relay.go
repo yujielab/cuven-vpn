@@ -124,6 +124,9 @@ type HTTPS3Options struct {
 	// speed test upload may grow its QUIC receive windows past those of a relay without the
 	// option; every other connection, an unauthenticated one included, sees the same windows.
 	SpeedTest bool
+	// EarlyData accepts 0-RTT on the HTTPS/3 port for 快速恢复连接 (DESIGN19 REL-1b, 实验性; early_relay.go): a
+	// CONNECT-UDP request in a client's 0-RTT data starts its session one round trip earlier. Off: 0-RTT stays off.
+	EarlyData bool
 	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, the TCP
 	// port's TLS versions and suites of the given configuration (TLS 1.3 only with a pinned certificate, TLS 1.2 with
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
@@ -219,9 +222,19 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	}
 	// ListenEarly: the relay's HTTP/3 SETTINGS go out with its first flight
 	// (0.5-RTT), so a client can send its request one round trip earlier.
-	// 0-RTT stays off (Allow0RTT is false), and a connection's slot is only
-	// promoted once the handshake has validated its address (serve).
-	quicListener, err := transport.ListenEarly(http3.ConfigureTLSConfig(quicTLS), https3QUICConfig(cfg, opts))
+	// 0-RTT stays off (Allow0RTT is false) unless EarlyData (REL-1b,
+	// early_relay.go), and a connection's slot is only promoted once the
+	// handshake has validated its address (serve) or an early request passed.
+	quicConfig := https3QUICConfig(cfg, opts)
+	if opts.EarlyData {
+		relay.early = newEarlyData()
+		if err := relay.early.configure(quicTLS); err != nil {
+			return err
+		}
+		quicConfig.Allow0RTT = true
+	}
+	listenTLS := http3.ConfigureTLSConfig(quicTLS)
+	quicListener, err := transport.ListenEarly(listenTLS, quicConfig)
 	if err != nil {
 		return err
 	}
@@ -335,6 +348,13 @@ type https3Slot struct {
 	// promote runs once: it waits for the handshake, then records that HTTP/3
 	// serves the connection (admission.promote). Set before HTTP/3 serves it.
 	promote func() bool
+	// promoteEarly is promote without the wait, for a REL-1b early request
+	// that passed its authorization and the freshness cache: the relay key
+	// and a single-use nonce stand in for the handshake's address validation,
+	// so the request is answered at 0.5-RTT (early_relay.go). earlyConn is the
+	// connection, for its Used0RTT. Both set with promote.
+	promoteEarly func() bool
+	earlyConn    *quic.Conn
 	// window is the connection's QUIC receive window so far, minus
 	// https3InitialConnectionWindow (allowWindowIncrease).
 	window atomic.Uint64
@@ -486,14 +506,16 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
 		return
 	}
-	slot.promote = sync.OnceValue(func() bool {
+	run := sync.OnceValue(func() bool { return a.promote(conn, slot, maxAge) })
+	slot.promote = func() bool {
 		select {
 		case <-conn.HandshakeComplete():
 		case <-conn.Context().Done():
 			return false
 		}
-		return a.promote(conn, slot, maxAge)
-	})
+		return run()
+	}
+	slot.promoteEarly, slot.earlyConn = run, conn
 	go slot.promote()
 }
 
@@ -664,6 +686,7 @@ type https3Relay struct {
 	hub    *relayHub
 	routes RouteHandler // May be nil.
 	decoy  http.Handler
+	early  *earlyData // REL-1b (early_relay.go); nil: 0-RTT is off.
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
@@ -674,7 +697,15 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) || h.hub.speed.serve(w, r) {
+	if h.serveConnectUDP(w, r) {
+		return
+	}
+	// REL-1b: with 0-RTT accepted, any other request (the speed test, the routes, enrollment, the decoy) may be a
+	// replayed one; it is served only once the handshake has completed, which costs a genuine client nothing.
+	if !h.awaitHandshake(r) {
+		return
+	}
+	if h.hub.speed.serve(w, r) {
 		return
 	}
 	// The TCP decoy's read and write timeouts, so a slow request cannot
@@ -706,14 +737,37 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 	defer clear(key)
-	authorization, err := HTTPS3Authorization(key, *r.TLS)
-	if err != nil || !hmac.Equal([]byte(authorization), []byte(r.Header.Get("Authorization"))) {
+	// REL-1b: the early form (early_relay.go) only with -early-data; otherwise
+	// it is a wrong key like any other.
+	bearer := r.Header.Get("Authorization")
+	early := h.early != nil && IsHTTPS3EarlyAuthorization(bearer)
+	var nonce [EarlyNonceSize]byte
+	if early {
+		var err error
+		if nonce, err = VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader)); err != nil {
+			return false
+		}
+	} else if authorization, err := HTTPS3Authorization(key, *r.TLS); err != nil ||
+		!hmac.Equal([]byte(authorization), []byte(bearer)) {
 		return false
 	}
 	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
 	var conn *quic.Conn
 	if slot != nil {
-		if slot.promote != nil {
+		switch {
+		case early:
+			// REL-1b: only on a connection whose 0-RTT was accepted, and only
+			// once per nonce; then promoted without waiting for the handshake.
+			if slot.earlyConn == nil || !slot.earlyConn.ConnectionState().Used0RTT {
+				return false
+			}
+			if !h.early.admitNonce(nonce) {
+				earlyTooEarly.Add(1)
+				http.Error(w, "too early", http.StatusTooEarly)
+				return true
+			}
+			slot.promoteEarly()
+		case slot.promote != nil:
 			slot.promote()
 		}
 		conn = slot.connection()
@@ -750,7 +804,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	defer cancel()
 	client, valid, granted, relayHeader := h.hub.negotiate(r.Header.Get(ClientHeader))
 	// DESIGN17 E4: the granted downlink controller, or no grant (downlink_cc.go).
-	granted, relayHeader = h.hub.applyDownlinkCC(conn, granted, relayHeader)
+	if early {
+		// REL-1b v1: no downlink controller for an early session (patch 19
+		// refuses a change before the handshake is confirmed anyway).
+		granted, relayHeader = h.hub.withdrawDownlinkCC(granted, relayHeader)
+	} else {
+		granted, relayHeader = h.hub.applyDownlinkCC(conn, granted, relayHeader)
+	}
 	defer h.hub.claim(entry, client, valid, cancel)()
 	leave, ok := h.hub.join(entry, cancel)
 	if !ok {
@@ -759,7 +819,17 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		return true
 	}
 	defer leave()
-	codec, err := NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
+	var codec *Codec
+	var err error
+	if early {
+		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
+		carrier.early = &earlyGate{conn: conn, codec: codec}
+		if err == nil {
+			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec)
+		}
+	} else {
+		codec, err = NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
+	}
 	if err != nil {
 		h.hub.counters.refused()
 		carrier.reject(http3.ErrCodeRequestRejected)
@@ -773,7 +843,20 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		carrier.reject(http3.ErrCodeRequestCanceled)
 		return true
 	}
-	h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+	if early {
+		earlySessions.Add(1)
+		// carrier_sessions counts an early session once its handshake completes: a replayed first flight never
+		// completes one, so it is never counted as a session.
+		go func() {
+			select {
+			case <-conn.HandshakeComplete():
+				h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+			case <-ctx.Done():
+			}
+		}()
+	} else {
+		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+	}
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }
@@ -790,6 +873,9 @@ type h3EnvelopeConn struct {
 	// drops early (CoDel) instead, and the upstream socket is always read.
 	queue *sendq.Queue
 	slot  *https3Slot
+	// early holds an early session's envelopes after the first until its
+	// handshake completes (REL-1b, early_relay.go); nil otherwise.
+	early *earlyGate
 	// migrationChecked is when the client's address was last checked, in
 	// Unix nanoseconds.
 	migrationChecked atomic.Int64
@@ -812,6 +898,9 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 			if err != nil {
 				return
 			}
+			if !c.early.admit(ctx, packet) { // REL-1b: only the probe goes before the handshake
+				return
+			}
 			c.received()
 			select {
 			case incoming <- bytes.Clone(packet):
@@ -825,8 +914,12 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 		if err != nil {
 			break
 		}
+		envelope, ok := ParseConnectUDPDatagram(packet)
+		if ok && !c.early.admit(ctx, envelope) { // REL-1b: only the probe goes before the handshake
+			break
+		}
 		c.received()
-		if envelope, ok := ParseConnectUDPDatagram(packet); ok {
+		if ok {
 			select {
 			case incoming <- envelope:
 			default:

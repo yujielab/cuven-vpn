@@ -53,12 +53,16 @@ const (
 type personaCaches struct {
 	utls   utls.ClientSessionCache
 	stageB chrometls.StageBCache // nil in builds without stage B
+	// early remembers the relays' HTTP/3 SETTINGS for 快速恢复连接
+	// (https3_early.go); it is only used without a persona.
+	early *earlyMemory
 }
 
 func newPersonaCaches() personaCaches {
 	return personaCaches{
 		utls:   utls.NewLRUClientSessionCache(sessionCacheSize),
 		stageB: chrometls.NewStageBCache(sessionCacheSize),
+		early:  newEarlyMemory(),
 	}
 }
 
@@ -98,6 +102,10 @@ type https3Pending struct {
 	opts       https3Options
 	serverName string
 	port       string
+	transport  *http3.Transport
+	// early: the connection has 0-RTT keys and phase 2 sends the request
+	// and the probe as 0-RTT data (快速恢复连接, https3_early.go).
+	early bool
 }
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
@@ -113,6 +121,8 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// connID is UplinkCCStatus.Conn.
+	connID uint64
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -125,8 +135,9 @@ type https3Carrier struct {
 
 var _ carrierConn = (*https3Carrier)(nil)
 
-// dialHTTPS3 runs phase 1: the QUIC handshake (no 0-RTT) and the relay's
-// SETTINGS. Nothing is sent at the HTTP layer yet.
+// dialHTTPS3 runs phase 1: the QUIC handshake and the relay's SETTINGS.
+// Nothing is sent at the HTTP layer yet. With 快速恢复连接 (https3_early.go)
+// and 0-RTT keys it returns at once, before the handshake.
 func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error) {
 	host, port, _ := net.SplitHostPort(opts.authority)
 	serverName := opts.serverName
@@ -183,33 +194,65 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
 	}
-	qc, err := netpath.DialQUIC(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
+	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
+	// never gives 0-RTT keys anyway.
+	var remembered *http3.Settings
+	if FastResume() && quicConfig.ClientTLSDriver == nil {
+		remembered, _ = opts.persona.early.get(earlyKey(opts, serverName))
+	}
+	dial := netpath.DialQUIC
+	if remembered != nil {
+		dial = netpath.DialQUICEarly
+	}
+	qc, err := dial(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
 	}
 	connection := qc.Conn
-	transport := http3.Transport{
+	transport := &http3.Transport{
 		EnableDatagrams:        true,
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: 16 << 10,
+		RememberedSettings:     remembered,
 	}
 	client := transport.NewClientConn(connection)
+	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port}
+	if remembered != nil && connection.ConnectionState().Offered0RTT {
+		// 快速恢复连接: the request goes out with the probe in phase 2, as
+		// 0-RTT data; nothing has been sent yet.
+		pending.early = true
+		return pending, nil
+	}
+	if err := pending.awaitSettings(ctx); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+// awaitSettings waits for the relay's SETTINGS, which must enable Extended
+// CONNECT and HTTP datagrams. On any error the connection is closed.
+func (p *https3Pending) awaitSettings(ctx context.Context) error {
+	connection, client := p.qc.Conn, p.client
 	select {
 	case <-ctx.Done():
-		_ = qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-		return nil, ctx.Err()
+		p.abandon()
+		return ctx.Err()
 	case <-connection.Context().Done():
-		_ = qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-		return nil, context.Cause(connection.Context())
+		p.abandon()
+		return context.Cause(connection.Context())
 	case <-client.ReceivedSettings():
 		settings := client.Settings()
 		if !settings.EnableExtendedConnect || !settings.EnableDatagrams ||
 			!connection.ConnectionState().SupportsDatagrams.Remote {
-			_ = qc.Close(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-			return nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
+			p.abandon()
+			p.opts.persona.early.forget(earlyKey(p.opts, p.serverName))
+			return errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
+		}
+		if FastResume() {
+			p.opts.persona.early.put(earlyKey(p.opts, p.serverName), settings, connection.ConnectionStats().SmoothedRTT)
 		}
 	}
-	return &https3Pending{qc: qc, client: client, opts: opts, serverName: serverName, port: port}, nil
+	return nil
 }
 
 // abandon closes a connection that lost the race.
@@ -241,6 +284,14 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	defer stopCancellation()
+	if p.early {
+		p.early = false
+		carrier, codec, err := p.connectEarly(ctx, probe, stopCancellation)
+		if !errors.Is(err, errEarlyRetry) {
+			return carrier, codec, err
+		}
+		// Redo the request in 1-RTT on the same connection.
+	}
 	stream, err := p.client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
@@ -250,29 +301,21 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session authorization: %w", err)
 	}
-	request := &http.Request{
-		Method: http.MethodConnect,
-		Proto:  cuventransport.ConnectUDPProtocol,
-		URL: &url.URL{
-			Scheme: "https",
-			Host:   net.JoinHostPort(p.serverName, p.port),
-			Path:   cuventransport.ConnectUDPPathForKey(p.opts.relayKey),
-		},
-		Header: http.Header{
-			http3.CapsuleProtocolHeader: []string{cuventransport.ConnectUDPCapsuleValue},
-			"Authorization":             []string{authorization},
-			cuventransport.ClientHeader: []string{p.opts.client.Header()},
-			// quic-go sends "quic-go HTTP/3" unless the header is present;
-			// an empty value omits it.
-			"User-Agent": []string{""},
-		},
-	}
 	// The codec depends only on the TLS session and the stream, so the early
 	// probe can be sealed before the response.
 	codec, err := cuventransport.NewHTTPS3CodecSession(p.opts.relayKey, session, stream.StreamID())
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
+	return p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, false, stopCancellation)
+}
+
+// exchange sends the CONNECT-UDP request and the probe capsule, reads the
+// relay's answer and starts the carrier. In a 0-RTT exchange (early) a 425
+// answer returns errEarlyRetry.
+func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
+	request *http.Request, probe []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+	connection := p.qc.Conn
 	codec = codec.WithSizePolicy(p.opts.policy)
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
@@ -307,6 +350,11 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 		// An accepted request never stops the probe's capsule.
 		return nil, nil, errors.New("Cuven HTTPS/3 early probe: the relay stopped the request stream")
 	}
+	if early && response.StatusCode == http.StatusTooEarly {
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		return nil, nil, errEarlyRetry
+	}
 	if response.StatusCode == http.StatusServiceUnavailable {
 		return nil, nil, errors.New("Cuven HTTPS/3 relay is busy")
 	}
@@ -322,7 +370,7 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 
 	liveCtx, cancel := context.WithCancel(connection.Context())
 	carrier := &https3Carrier{
-		qc: p.qc, conn: connection, stream: stream,
+		qc: p.qc, conn: connection, stream: stream, connID: carrierConnSeq.Add(1),
 		writer:   newDatagramLimiter(stream, stream.StreamID()),
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
@@ -336,6 +384,28 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	go carrier.receiveCapsules()
 	go carrier.writeLoop()
 	return carrier, codec, nil
+}
+
+// newConnectUDPRequest is the CONNECT-UDP request to the relay, with the
+// Cuven-Client header and authorization.
+func newConnectUDPRequest(opts https3Options, serverName, port, authorization string) *http.Request {
+	return &http.Request{
+		Method: http.MethodConnect,
+		Proto:  cuventransport.ConnectUDPProtocol,
+		URL: &url.URL{
+			Scheme: "https",
+			Host:   net.JoinHostPort(serverName, port),
+			Path:   cuventransport.ConnectUDPPathForKey(opts.relayKey),
+		},
+		Header: http.Header{
+			http3.CapsuleProtocolHeader: []string{cuventransport.ConnectUDPCapsuleValue},
+			"Authorization":             []string{authorization},
+			cuventransport.ClientHeader: []string{opts.client.Header()},
+			// quic-go sends "quic-go HTTP/3" unless the header is present;
+			// an empty value omits it.
+			"User-Agent": []string{""},
+		},
+	}
 }
 
 func (s *https3Carrier) receiveDatagrams() {
