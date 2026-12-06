@@ -526,8 +526,40 @@ func TestCensorStateBounded(t *testing.T) {
 	}
 	// Every entry lives one second, so at most about a second's worth (1000 at 1 ms apart) of each stays after
 	// sweeps, plus whatever arrived since the last sweep.
-	if total := len(c.blocked) + len(c.residual) + len(c.probed); total > 3*(c.sweepAt+3000) || total > 60_000 {
+	if len(c.evicted) > maxEvicted {
+		t.Fatalf("%d evicted blocked flows remembered", len(c.evicted))
+	}
+	if total := len(c.blocked) + len(c.residual) + len(c.probed) + len(c.evicted); total > 3*(c.sweepAt+3000) || total > 80_000 {
 		t.Fatalf("time-keyed maps hold %d entries (sweep at %d)", total, c.sweepAt)
+	}
+}
+
+// TestBlockSurvivesEviction (R3): a blocked flow pushed out of the flow table by a flood of new flows stays blocked;
+// once silent for blockedFlowMemory it is forgotten.
+func TestBlockSurvivesEviction(t *testing.T) {
+	c := NewCensor(Whitelister().Rules)
+	defer c.Close()
+	now := time.Unix(5000, 0)
+	if v := tcpFlow(c, clientEnd, randomBytes(100, 1), now); v == Pass {
+		t.Fatal("a non-whitelisted protocol passed")
+	}
+	for i := range maxFlows + 10 {
+		client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 203, byte(i >> 8), byte(i)}), uint16(1024+i>>16))
+		c.Packet(ipv4(protoTCP, client, serverEnd, tcpSYN, 1, nil), true, now)
+	}
+	c.mu.Lock()
+	_, tracked := c.flows[flowKey{client: clientEnd, server: serverEnd, proto: protoTCP}]
+	c.mu.Unlock()
+	if tracked {
+		t.Fatal("the flood did not evict the blocked flow (the test proves nothing)")
+	}
+	now = now.Add(time.Minute)
+	if v := c.Packet(ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 1101, randomBytes(100, 2)), true, now); v == Pass {
+		t.Fatal("an evicted blocked flow passes after a flood")
+	}
+	now = now.Add(blockedFlowMemory)
+	if v := c.Packet(ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 1201, randomBytes(100, 3)), true, now); v != Pass {
+		t.Fatalf("a blocked flow silent for %v is still remembered: %v", blockedFlowMemory, v)
 	}
 }
 

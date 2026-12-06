@@ -100,12 +100,15 @@ type Censor struct {
 	flows    map[flowKey]*flow
 	blocked  map[netip.AddrPort]time.Time // server endpoint → until
 	residual map[residualKey]time.Time    // FET residual blocks
-	exempt   map[netip.AddrPort]bool      // the prober's own endpoints
-	probed   map[netip.AddrPort]time.Time // last probe start per server endpoint
-	events   []Event
-	order    []flowKey // flows in insertion order: a ring of maxFlows, oldest at head
-	head     int
-	sweepAt  int // the time-keyed maps are swept when their total reaches this
+	// evicted holds the blocked flows the ring forgot, until their block would lapse (blockedFlowMemory), so a flood
+	// of new flows cannot unblock a flow by pushing it out of the table.
+	evicted map[flowKey]time.Time
+	exempt  map[netip.AddrPort]bool      // the prober's own endpoints
+	probed  map[netip.AddrPort]time.Time // last probe start per server endpoint
+	events  []Event
+	order   []flowKey // flows in insertion order: a ring of maxFlows, oldest at head
+	head    int
+	sweepAt int // the time-keyed maps are swept when their total reaches this
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -137,10 +140,14 @@ type probeJob struct {
 
 // Bounds of the censor's state.
 const (
-	maxFlows   = 1 << 16
-	maxEvents  = 1 << 12
-	flowIdle   = 2 * time.Minute
-	probeQueue = 256
+	maxFlows = 1 << 16
+	// maxEvicted bounds the evicted blocked flows remembered; blockedFlowMemory is how long one is remembered (a lab
+	// parameter: a blocked flow that has been silent this long is taken to be gone).
+	maxEvicted        = 1 << 14
+	blockedFlowMemory = 10 * time.Minute
+	maxEvents         = 1 << 12
+	flowIdle          = 2 * time.Minute
+	probeQueue        = 256
 )
 
 // NewCensor returns a running censor; Close stops its prober.
@@ -164,7 +171,8 @@ func NewCensor(rules Rules) *Censor {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Censor{rules: rules, now: now, rng: rand.New(rand.NewPCG(rules.Seed, 0x9e3779b97f4a7c15)),
 		flows: map[flowKey]*flow{}, blocked: map[netip.AddrPort]time.Time{}, residual: map[residualKey]time.Time{},
-		exempt: map[netip.AddrPort]bool{}, probed: map[netip.AddrPort]time.Time{},
+		evicted: map[flowKey]time.Time{},
+		exempt:  map[netip.AddrPort]bool{}, probed: map[netip.AddrPort]time.Time{},
 		ctx: ctx, cancel: cancel, jobs: make(chan probeJob, probeQueue)}
 	if rules.Prober != nil {
 		c.wg.Go(c.probeLoop)
@@ -206,6 +214,13 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 	}
 	if now.Before(c.blocked[key.server]) || now.Before(c.residual[residualKey{key.client.Addr(), key.server}]) {
 		return c.action(s)
+	}
+	if until, ok := c.evicted[key]; ok {
+		if now.Before(until) {
+			c.evicted[key] = now.Add(blockedFlowMemory) // still in use: still remembered
+			return c.action(s)
+		}
+		delete(c.evicted, key)
 	}
 	f := c.flows[key]
 	if f == nil {
@@ -376,11 +391,15 @@ func (c *Censor) track(key flowKey, now time.Time) {
 	if len(c.order) < maxFlows {
 		c.order = append(c.order, key)
 	} else {
-		delete(c.flows, c.order[c.head])
+		old := c.order[c.head]
+		if f := c.flows[old]; f != nil && f.blocked {
+			c.rememberBlocked(old, now)
+		}
+		delete(c.flows, old)
 		c.order[c.head] = key
 		c.head = (c.head + 1) % maxFlows
 	}
-	if total := len(c.blocked) + len(c.residual) + len(c.probed); total >= max(c.sweepAt, 1024) {
+	if total := len(c.blocked) + len(c.residual) + len(c.probed) + len(c.evicted); total >= max(c.sweepAt, 1024) {
 		for k, until := range c.blocked {
 			if !now.Before(until) {
 				delete(c.blocked, k)
@@ -396,8 +415,32 @@ func (c *Censor) track(key flowKey, now time.Time) {
 				delete(c.probed, k)
 			}
 		}
-		c.sweepAt = 2 * (len(c.blocked) + len(c.residual) + len(c.probed))
+		for k, until := range c.evicted {
+			if !now.Before(until) {
+				delete(c.evicted, k)
+			}
+		}
+		c.sweepAt = 2 * (len(c.blocked) + len(c.residual) + len(c.probed) + len(c.evicted))
 	}
+}
+
+// rememberBlocked keeps a blocked flow the ring is about to forget. At maxEvicted, expired entries go first; if
+// none has expired, an arbitrary one is forgotten (doc.go, Limits).
+func (c *Censor) rememberBlocked(key flowKey, now time.Time) {
+	if len(c.evicted) >= maxEvicted {
+		for k, until := range c.evicted {
+			if !now.Before(until) {
+				delete(c.evicted, k)
+			}
+		}
+		for k := range c.evicted {
+			if len(c.evicted) < maxEvicted {
+				break
+			}
+			delete(c.evicted, k)
+		}
+	}
+	c.evicted[key] = now.Add(blockedFlowMemory)
 }
 
 func (c *Censor) action(s segment) Verdict {

@@ -31,5 +31,7 @@
 //     only; it does not reassemble IP fragments. A ClientHello split across two QUIC datagrams is not read.
 //   - Its prober probes from the lab's client side, exempted by the filter; a real censor probes from many
 //     addresses.
-//   - The censor's state is bounded (65536 flows, 4096 events) and in memory only.
+//   - The censor's state is bounded (65536 flows, 4096 events) and in memory only. A blocked flow pushed out of the
+//     flow table by newer flows stays blocked while it is used (16384 such flows, each forgotten after 10 minutes
+//     of silence); past 16384 at once, the excess is forgotten and passes as a flow whose start was missed.
 package probe
