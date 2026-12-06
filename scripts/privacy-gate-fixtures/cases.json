@@ -119,6 +119,8 @@
    "ops": [{"op": "info", "bundle": "app", "set": {"UIBackgroundModes": ["fetch"]}}]},
   {"name": "url-scheme", "expect": "outside the allowlist: CFBundleURLTypes",
    "ops": [{"op": "info", "bundle": "extension", "set": {"CFBundleURLTypes": []}}]},
+  {"name": "commit-not-a-commit", "expect": "FAIL info-plist: app: CuvenCommit is neither a 40-digit commit nor \"unknown\"",
+   "ops": [{"op": "info", "bundle": "app", "set": {"CuvenCommit": "192.0.2.1"}}]},
   {"name": "extension-kind", "expect": "CuvenTunnel.appex is not a packet tunnel provider",
    "ops": [{"op": "info", "bundle": "extension", "set": {"NSExtension": {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}}}]},
   {"name": "unsafe-archive-path", "expect": "unsafe path in the archive",

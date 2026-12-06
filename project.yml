@@ -11,6 +11,9 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.2.1"
     CURRENT_PROJECT_VERSION: "1"
+    # The commit the build is made from, in both Info.plists as CuvenCommit (诊断 shows it); CI passes the real one,
+    # and a local build says "unknown", which 诊断 shows as 「提交 未知」.
+    CUVEN_COMMIT: "unknown"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   Cuven:
@@ -35,6 +38,7 @@ targets:
         CFBundleDisplayName: Cuven Solomon
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CuvenCommit: $(CUVEN_COMMIT)
         UILaunchScreen: {}
         NSCameraUsageDescription: "Cuven Solomon 用相机扫描服务器配置二维码。图像只在本机识别，不会保存或上传。"
         NSLocalNetworkUsageDescription: "服务器位于局域网时，Cuven Solomon 需要通过局域网登记设备。"
@@ -85,6 +89,7 @@ targets:
         CFBundleDisplayName: Cuven Solomon Tunnel
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CuvenCommit: $(CUVEN_COMMIT)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider

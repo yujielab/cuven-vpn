@@ -68,8 +68,10 @@ jobs:
       - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)
         run: go test -count=1 -run '^TestFloor' ./shaping/...
       - run: go vet ./...
-      - name: Vet the build-tagged code (sim seams, the Sim)
-        run: go vet -tags sim ./...
+      - name: Vet the build-tagged code (sim seams, the Sim; the ACK-thinning lab, which only the perf job runs)
+        run: |
+          go vet -tags sim ./...
+          go vet -tags ackthinlab ./internal/ackthin
       # Stage B (cuventls) is linked only with the cuvenstageb tag until the W6 gate; test it here.
       - name: Vet and test stage B (cuvenstageb)
         run: |
@@ -104,7 +106,7 @@ jobs:
           CUVEN_PERF=1 CUVEN_CCLAB_SHORT=1 \
             go test -tags advlab -count=1 -run '^TestCCLab$' -v ./wg | tee "$RUNNER_TEMP/cclab.log"
           # The test skips without CUVEN_PERF=1 or under -race; make sure it ran.
-          grep -q -- '--- PASS: TestCCLab' "$RUNNER_TEMP/cclab.log"
+          grep -q -- '^--- PASS: TestCCLab ' "$RUNNER_TEMP/cclab.log"
           # A loss-response cell skips itself when the tunnel's setup ate into its episode (ccFOCI), and the parent
           # still passes; such a run measured nothing.
           if grep -- '--- SKIP' "$RUNNER_TEMP/cclab.log"; then
@@ -287,8 +289,9 @@ jobs:
             -test.timeout=20m -test.v | tee "$RUNNER_TEMP/perf/ackthinlab.log"
           grep -q -- '^--- PASS: TestLinuxLab ' "$RUNNER_TEMP/perf/ackthinlab.log"
           test "$(grep -c -- '--- SKIP' "$RUNNER_TEMP/perf/ackthinlab.log")" = 0
+      # always(): a job that hits timeout-minutes is cancelled, and what it measured until then is still kept.
       - name: Upload the measurements, windows, profiles and logs
-        if: ${{ !cancelled() }}
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: perf
@@ -590,12 +593,32 @@ jobs:
 
   ios:
     name: iOS build and tests
+    # Not on the weekly schedule, which is there for the perf job: main's last push already built this tree.
+    if: github.event_name != 'schedule'
     runs-on: xcode-27
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app
+      # The commit the IPA is stamped with: Info.plist CuvenCommit in the app and the extension, which 诊断
+      # shows. On a pull request that is the PR's head; the run builds the head merged into its base, and the
+      # next step says whether that tree is the head's own.
+      CUVEN_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Check that the tree built is the stamped commit's own
+        id: stamp
+        run: |
+          # When the base has moved past the PR's head, the merged tree is not the head's: the IPA still names the
+          # head, so it is built and tested as usual but is not a final candidate (the last step).
+          if [[ $GITHUB_SHA != "$CUVEN_COMMIT" ]]; then
+            git fetch --no-tags --depth=1 origin "$CUVEN_COMMIT"
+            if [[ $(git rev-parse 'HEAD^{tree}') != $(git rev-parse 'FETCH_HEAD^{tree}') ]]; then
+              echo "::warning::this run builds ${CUVEN_COMMIT:0:12} merged with a newer base; its IPA is not a final candidate"
+              echo exact=false >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo exact=true >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: core/go.mod
@@ -627,37 +650,65 @@ jobs:
           # builds can be told apart; the version stays MARKETING_VERSION.
           xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" CUVEN_COMMIT="$CUVEN_COMMIT" \
             CODE_SIGNING_ALLOWED=NO -quiet build
           test -d DerivedData/Build/Products/Release-iphoneos/Cuven.app/PlugIns/CuvenTunnel.appex
+      # Named Cuven-<version>-<run>-<commit, 7 digits>.ipa, after both bundles are checked for the commit.
       - name: Package the unsigned IPA
+        id: pkg
         run: |
+          app=DerivedData/Build/Products/Release-iphoneos/Cuven.app
+          for plist in "$app/Info.plist" "$app/PlugIns/CuvenTunnel.appex/Info.plist"; do
+            got=$(/usr/libexec/PlistBuddy -c 'Print :CuvenCommit' "$plist")
+            if [[ $got != "$CUVEN_COMMIT" ]]; then
+              echo "$plist: CuvenCommit is '$got', want $CUVEN_COMMIT" >&2
+              exit 1
+            fi
+          done
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+          name="Cuven-$version-${{ github.run_number }}-${CUVEN_COMMIT:0:7}"
           rm -rf ipa && mkdir -p ipa/Payload
-          ditto DerivedData/Build/Products/Release-iphoneos/Cuven.app ipa/Payload/Cuven.app
+          ditto "$app" ipa/Payload/Cuven.app
           test -d ipa/Payload/Cuven.app/PlugIns/CuvenTunnel.appex
-          (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../Cuven-unsigned.ipa)
-          shasum -a 256 Cuven-unsigned.ipa | tee Cuven-unsigned.ipa.sha256
+          (cd ipa && ditto -c -k --sequesterRsrc --keepParent Payload "../$name.ipa")
+          shasum -a 256 "$name.ipa" | tee "$name.ipa.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Upload the unsigned IPA
         id: ipa
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: Cuven-unsigned-ipa
+          name: ${{ steps.pkg.outputs.name }}
           path: |
-            Cuven-unsigned.ipa
-            Cuven-unsigned.ipa.sha256
+            ${{ steps.pkg.outputs.name }}.ipa
+            ${{ steps.pkg.outputs.name }}.ipa.sha256
           if-no-files-found: error
           retention-days: 14
       - name: List the available simulators
         run: xcrun simctl list devices available
       # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
-      # camera behaviour are checked on a real iPhone.
+      # camera behaviour are checked on a real iPhone. A run whose test host never connected to the
+      # simulator (09f89ad4: "Test crashed with signal term before establishing connection") is tried once
+      # more, and only when no test failed. A host killed mid-test is not retried: that can be a real hang
+      # (3908bf6's Calendar call was one).
       - name: Run the unit tests on iPhone Duo
         run: |
           mkdir -p "$RUNNER_TEMP/test-results"
-          xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
-            -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit.xcresult" \
-            CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test
+          unit() {
+            xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
+              -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
+              -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit-$1.xcresult" \
+              CUVEN_COMMIT="$CUVEN_COMMIT" CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test 2>&1 |
+              tee "$RUNNER_TEMP/test-results/unit-$1.log"
+          }
+          unit 1 && exit 0
+          log=$RUNNER_TEMP/test-results/unit-1.log
+          never='encountered an error \((Test crashed with signal [a-z]+ before establishing connection|Early unexpected exit, operation never finished bootstrapping|Lost connection to (the )?test manager service)'
+          if grep -q -E "$never" "$log" && ! grep -q '^Failing tests:' "$log"; then
+            echo "::warning::the test host never connected to the simulator (no test ran to a failure); running the tests once more"
+            unit 2
+          else
+            exit 1
+          fi
       - name: Upload the test results
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -670,4 +721,18 @@ jobs:
       # and a test failure are both reported by the same run, and the IPA is there to inspect.
       - name: Privacy gate on the built IPA
         if: ${{ !cancelled() && steps.ipa.outcome == 'success' }}
-        run: bash scripts/privacy-gate.sh Cuven-unsigned.ipa
+        env:
+          IPA: ${{ steps.pkg.outputs.name }}.ipa
+        run: bash scripts/privacy-gate.sh "$IPA"
+      # Last: the same IPA, kept 90 days, only when every step above passed (build, tests, privacy gate) and the
+      # tree built is the stamped commit's own. A release IPA is taken from this artifact.
+      - name: Upload the final candidate
+        if: ${{ success() && steps.stamp.outputs.exact == 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: Cuven-final-candidate
+          path: |
+            ${{ steps.pkg.outputs.name }}.ipa
+            ${{ steps.pkg.outputs.name }}.ipa.sha256
+          if-no-files-found: error
+          retention-days: 90

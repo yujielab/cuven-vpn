@@ -502,7 +502,7 @@ go run ./cmd/cuven-shaper-train -target-pcap target.pcap -port 443 -seed 1 -out 
 
 应用在主屏幕和 iOS「设置 › VPN」中显示为 Cuven Solomon，隧道扩展为 Cuven Solomon Tunnel；工程、scheme 和包标识符仍沿用 `Cuven`。
 
-未签名的 `Cuven-unsigned.ipa` 由 CI 每次构建并作为构件保留 14 天，不随 Release 发布。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
+未签名的 IPA 由 CI 每次构建并作为构件保留 14 天，不随 Release 发布，文件名为 `Cuven-<版本>-<构建号>-<提交前 7 位>.ipa`。应用和扩展的 Info.plist 都以 `CuvenCommit` 记录构建所用的提交，「诊断」显示它的前 12 位；本地构建记为 `unknown`，显示「提交 未知」。一次运行的构建、单元测试和隐私检查全部通过，且所构建的源码正是记录的提交时，同一个 IPA 另作为 `Cuven-final-candidate` 构件保留 90 天。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
 
 ### 构建
 
