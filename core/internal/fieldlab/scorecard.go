@@ -184,6 +184,33 @@ func (r *Row) Finish() {
 	r.Summary, r.CleanSummary = Summarize(all), Summarize(clean)
 }
 
+// DeadShare is the flagged share of a row's kept runs in a cell at which the
+// row fails on that path (addendum 2026-12-06).
+const DeadShare = 0.8
+
+// FailsOnPath reports whether the row was flagged on at least DeadShare of
+// its kept runs, with "k/N runs flagged: <first reason>". Such a row is
+// reported as failing on the path and does not enter the paired analysis.
+func (r *Row) FailsOnPath() (bool, string) {
+	kept, flagged, first := 0, 0, ""
+	for _, run := range r.Runs {
+		if !run.Kept() {
+			continue
+		}
+		kept++
+		if run.Flag != "" {
+			flagged++
+			if first == "" {
+				first = run.Flag
+			}
+		}
+	}
+	if kept == 0 || float64(flagged) < DeadShare*float64(kept) {
+		return false, ""
+	}
+	return true, fmt.Sprintf("%d/%d runs flagged: %s", flagged, kept, first)
+}
+
 // Failed is the number of runs the harness failed.
 func (r *Row) Failed() int { return len(r.Runs) - r.Summary.N }
 
@@ -365,6 +392,19 @@ func Compare(c Cell, ref, other Row) Comparison {
 		return float64(flagged) / float64(kept)
 	}
 	k.FlaggedRef, k.FlaggedOther = share(ref), share(other)
+	refDead, refWhy := ref.FailsOnPath()
+	otherDead, otherWhy := other.FailsOnPath()
+	switch {
+	case refDead && otherDead:
+		k.Verdict = "both fail on this path"
+		return k
+	case otherDead:
+		k.Verdict = "other row fails on this path (" + otherWhy + ")"
+		return k
+	case refDead:
+		k.Verdict = "reference fails on this path (" + refWhy + ")"
+		return k
+	}
 	k.CleanOnly = analyse(c, ref, other, Run.Clean)
 	k.All = analyse(c, ref, other, Run.Kept)
 	capped := ref.Capped || other.Capped
@@ -575,6 +615,13 @@ func (s *Scorecard) Markdown() string {
 		for _, k := range c.Comparisons {
 			cmps[k.Other] = k
 		}
+		var refRow Row
+		for _, r := range c.Rows {
+			if r.Reference {
+				refRow = r
+				break
+			}
+		}
 		var notes []string
 		for _, r := range rows {
 			mode := r.Mode
@@ -595,7 +642,20 @@ func (s *Scorecard) Markdown() string {
 				if k, ok := cmps[r.Key]; ok {
 					verdict = fmt.Sprintf("%s (flagged: ref %.0f %%, this %.0f %%)", k.Verdict, 100*k.FlaggedRef, 100*k.FlaggedOther)
 					paired = analysisCell(k.CleanOnly) + " · " + analysisCell(k.All)
+					refDead, _ := refRow.FailsOnPath()
+					otherDead, _ := r.FailsOnPath()
+					switch {
+					case refDead && otherDead:
+						paired = "—"
+					case otherDead:
+						paired = absoluteCell(refRow)
+					case refDead:
+						paired = absoluteCell(r)
+					}
 				}
+			}
+			if dead, why := r.FailsOnPath(); dead {
+				verdict = "「此路径上无法工作」 fails on this path (" + why + "); " + verdict
 			}
 			if r.Summary.N == 0 {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | — | — | — | — | n/a (no kept runs) |\n", r.Protocol, mode, r.Version, counts)
@@ -625,5 +685,18 @@ func analysisCell(a Analysis) string {
 	if a.Pairs == 0 {
 		return "no pairs"
 	}
-	return fmt.Sprintf("%+.2f (%+.2f – %+.2f), %+.1f %%, %d pairs", a.Diff.Mean, a.Diff.Lo, a.Diff.Hi, 100*a.Relative, a.Pairs)
+	rel := fmt.Sprintf("%+.1f %%", 100*a.Relative)
+	if a.Relative == 0 && a.Diff.Mean != 0 {
+		rel = "relative n/a (zero base)" // analyse leaves Relative 0 only for a zero base
+	}
+	return fmt.Sprintf("%+.2f (%+.2f – %+.2f), %s, %d pairs", a.Diff.Mean, a.Diff.Lo, a.Diff.Hi, rel, a.Pairs)
+}
+
+// absoluteCell is a row's own goodput, for a comparison with a row that fails
+// on the path.
+func absoluteCell(r Row) string {
+	if r.Summary.N == 0 {
+		return "no kept runs"
+	}
+	return fmt.Sprintf("working row alone: %.2f (%.2f – %.2f), n = %d", r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N)
 }
