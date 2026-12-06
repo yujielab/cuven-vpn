@@ -281,3 +281,50 @@ func TestSessionReconnectStormBacksOff(t *testing.T) {
 		t.Fatalf("%d reconnects in 3 s of a storm, want 2..10", n)
 	}
 }
+
+// TestSessionFlakyLinkSurvives (R4's second review): every connection dies 3 s after it is installed, as on a bad
+// cellular link; the session must survive 30 s, reconnecting at once each time (no storm backoff, no outage spent
+// by the connections' lives).
+func TestSessionFlakyLinkSurvives(t *testing.T) {
+	if testing.Short() {
+		t.Skip("30 s")
+	}
+	server := startSessionServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	session, err := DialSession(ctx, server.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	const life = 3 * time.Second
+	start := time.Now()
+	var last *Client
+	var since, gapStart time.Time
+	var worst time.Duration
+	kills := 0
+	for time.Since(start) < 30*time.Second {
+		select {
+		case <-session.Done():
+			t.Fatalf("session ended after %v, %d kills", time.Since(start).Round(time.Second), kills)
+		default:
+		}
+		c := session.client.Load()
+		if c != nil && c != last {
+			if !gapStart.IsZero() {
+				worst = max(worst, time.Since(gapStart))
+			}
+			last, since = c, time.Now()
+		}
+		if c != nil && c == last && time.Since(since) >= life {
+			_ = c.Close()
+			kills++
+			gapStart, since = time.Now(), time.Now().Add(time.Hour)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("%d kills, %d reconnects, worst gap %v", kills, session.reconnects.Load(), worst)
+	if worst >= 100*time.Millisecond {
+		t.Fatalf("a gap of %v without a connection", worst)
+	}
+}
