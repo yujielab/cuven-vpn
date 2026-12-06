@@ -100,8 +100,10 @@ DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-b
 
 SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands; in the payload's TLV area, not in the padding,
 which stays random): type 1, length 8, is a NACK, a big-endian u32 first sequence number and a u32 mask of the 32
-sequence numbers from it that the receiver still misses after repair, for the bounded retransmission. Unknown types
-are skipped. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
+sequence numbers from it that the receiver still misses after repair, for the bounded retransmission; type 2,
+length 2, is the loss report, a big-endian u16 in basis points (at most 10000) of what the sender of the TLV
+receives, sent every 50 ms so the other side sets its repair level (shield's controller). Each type at most once;
+unknown types are skipped. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
 dropped with it (storage check: no file, no log line per packet). Its repair and retransmitted bytes are tagged FEC
 in the data report (§11.3) and charged to the outer congestion window.
 
