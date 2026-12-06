@@ -36,7 +36,12 @@ type Measured struct {
 	StableSame   int   `json:"stableSame"`
 	StablePrefix int   `json:"stablePrefix"`
 	FirstSize    []int `json:"firstSize,omitempty"`
-	// IdleSeconds is how long the tunnel stayed idle; IdlePackets the packets either way meanwhile, IdleExchanges
+	// ConnectPackets and ConnectExchanges are the packets either way, and their exchanges, in the ConnectSeconds
+	// after the second session started (its connect episode, two small requests included).
+	ConnectSeconds   int `json:"connectSeconds"`
+	ConnectPackets   int `json:"connectPackets"`
+	ConnectExchanges int `json:"connectExchanges"`
+	// IdleSeconds is how long the tunnel stayed idle, from ConnectSeconds after the second session started; IdlePackets the packets either way meanwhile, IdleExchanges
 	// the exchanges they form (packets less than ExchangeGap apart are one) and KeepaliveMedianMs the median spacing
 	// of the exchanges' starts (0: fewer than two).
 	IdleSeconds       int      `json:"idleSeconds"`
@@ -75,6 +80,9 @@ type Options struct {
 	Setup  *configs.Setup
 	Before func(n *configs.Net) error
 }
+
+// ConnectWindow is the connect episode: the idle window starts this long after the session starts.
+const ConnectWindow = 60 * time.Second
 
 // Measure runs protocol p twice through the lab (two client sessions, each fetching a marked URL), then idles, and
 // reports what the logs, the file system and the client's link show.
@@ -126,7 +134,11 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 		return nil, err
 	}
 	marker := "/privacy-marker-" + randomHex(6)
+	var connected time.Time // the second session's start: its connect episode runs from here
 	for i, label := range []string{"client", "client2"} {
+		if label == "client2" {
+			connected = time.Now()
+		}
 		if err := n.RunSide("client", label, setup.Client, runDir(label), home(label)); err != nil {
 			return nil, err
 		}
@@ -146,9 +158,12 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
-	idleFrom := time.Now().Add(time.Second) // after the last fetch's tail
+	// The connect episode is the first ConnectWindow after the session starts (with its two small requests); the
+	// idle window begins after it, so a client's start-up traffic (Solomon's front connect episode, say) is not
+	// counted as idle cover.
+	idleFrom := connected.Add(ConnectWindow)
 	if o.Idle > 0 {
-		time.Sleep(o.Idle)
+		time.Sleep(time.Until(idleFrom) + o.Idle)
 	}
 	idleTo := time.Now()
 	m.IdleSeconds = int(o.Idle / time.Second)
@@ -194,6 +209,8 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 		m.StableSame, m.StablePrefix = StableBytes(flows[0][0], flows[len(flows)-1][0])
 	}
 	if o.Idle > 0 {
+		m.ConnectPackets, m.ConnectExchanges, _ = Idle(packets, server, connected, idleFrom)
+		m.ConnectSeconds = int(ConnectWindow / time.Second)
 		count, exchanges, gaps := Idle(packets, server, idleFrom, idleTo)
 		m.IdlePackets, m.IdleExchanges = count, exchanges
 		m.KeepaliveMedianMs = Median(gaps).Milliseconds()

@@ -24,8 +24,8 @@ func Table(rows []*Measured) string {
 		byProto[m.Protocol][m.LogLevel] = m
 	}
 	var b strings.Builder
-	b.WriteString("| 协议 | 服务端日志（默认 / debug） | 客户端日志（默认 / debug） | 写入磁盘 | 明文 SNI | 后量子密钥交换 | 跨会话不变的首包字节 | 空闲 60 秒的报文 |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| 协议 | 服务端日志（默认 / debug） | 客户端日志（默认 / debug） | 写入磁盘 | 明文 SNI | 后量子密钥交换 | 跨会话不变的首包字节 | 连接后 60 秒的报文（含两次小请求） | 连接 60 秒后、空闲 60 秒的报文 |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|\n")
 	for _, p := range order {
 		d, g := byProto[p]["default"], byProto[p]["debug"]
 		if d == nil {
@@ -40,9 +40,9 @@ func Table(rows []*Measured) string {
 			clientLogs += "（仅引擎，iOS 应用的日志和存储不在此测量）"
 			files += "（仅引擎，iOS 应用的日志和存储不在此测量）"
 		}
-		fmt.Fprintf(&b, "| %s | %s / %s | %s | %s | %s | %s | %s | %s |\n", p,
+		fmt.Fprintf(&b, "| %s | %s / %s | %s | %s | %s | %s | %s | %s | %s |\n", p,
 			logCell(d.ServerLogs), serverDebug, clientLogs,
-			files, sniCell(d), pqCell(d), stableCell(d), idleCell(d))
+			files, sniCell(d), pqCell(d), stableCell(d), connectCell(d), idleCell(d))
 	}
 	for _, p := range order {
 		if d := byProto[p]["default"]; d != nil && len(d.Notes) > 0 {
@@ -215,4 +215,11 @@ func Binaries(runs []*Results) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+func connectCell(d *Measured) string {
+	if d.ConnectSeconds == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%d 个，%d 次交换", d.ConnectPackets, d.ConnectExchanges)
 }
