@@ -539,7 +539,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		// (SPEC11 §5): authorized like the carrier, otherwise the decoy.
 		SpeedTest:          true,
 		EarlyData:          relayEarlyData, // -early-data (flags_early.go, REL-1b)
-		NoFullPad:          !relayFullPad,  // -fullpad (flags_fullpad.go, DESIGN19 R17)
+		EarlyInitiation:    relayEarlyInitiation,
+		EarlyWindow:        relayEarlyWindow,
+		NoFullPad:          !relayFullPad, // -fullpad (flags_fullpad.go, DESIGN19 R17)
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
 		FirstFlightPadding: opts.persona.firstFlightPadding,

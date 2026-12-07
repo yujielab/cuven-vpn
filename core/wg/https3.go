@@ -405,14 +405,14 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	defer stopCancellation()
-	if p.early && initiation != nil {
-		// Never in 0-RTT data (replayable at the TLS layer; planFor does not offer it), and never dropped: a
-		// caller that holds one gets a 1-RTT request instead.
+	if p.early && initiation != nil && !EarlyInitiation() {
+		// Without 0-RTT initiation the held initiation never rides 0-RTT data, and is never dropped: a caller
+		// that holds one gets a 1-RTT request instead.
 		p.early = false
 	}
 	if p.early {
 		p.early = false
-		carrier, codec, err := p.connectEarly(ctx, probe, stopCancellation)
+		carrier, codec, err := p.connectEarly(ctx, probe, initiation, stopCancellation)
 		if !errors.Is(err, errEarlyRetry) {
 			return carrier, codec, err
 		}
@@ -446,7 +446,7 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 
 // exchange sends the CONNECT-UDP request, the probe capsule and, when coalescing (DESIGN15 I2b), the WireGuard
 // initiation as one more capsule, reads the relay's answer and starts the carrier. In a 0-RTT exchange (early) a
-// 425 answer returns errEarlyRetry; a 0-RTT flight never carries the initiation (planFor).
+// 425 answer returns errEarlyRetry; a 0-RTT flight carries the initiation only with EarlyInitiation (planFor).
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
 	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
