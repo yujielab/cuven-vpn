@@ -232,6 +232,17 @@ type bbrSender struct {
 	// The BBR profile used by the sender.
 	profile Profile
 
+	// Cuven: patch 29. probeRttGain, when above 0, makes PROBE_RTT hold this
+	// share of the estimated BDP instead of the minimum window, as QUICHE's
+	// BBRv1 does with probe_rtt_based_on_bdp (0.75).
+	probeRttGain float64
+	// Cuven: patch 29. minRttBeforeProbe is the minimum RTT that expired and
+	// started this PROBE_RTT; probeRttFull says the gentle window did not find
+	// an RTT within 1.125 times it, so PROBE_RTT continues at the minimum
+	// window, as BBRv1's does.
+	minRttBeforeProbe time.Duration
+	probeRttFull      bool
+
 	// The pacing gain applied during the STARTUP phase.
 	highGain float64
 
@@ -722,12 +733,39 @@ func (b *bbrSender) getTargetCongestionWindow(gain float64) protocol.ByteCount {
 
 // The target congestion window during PROBE_RTT.
 func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
+	if b.probeRttGain > 0 && !b.probeRttFull { // Cuven: patch 29
+		// Sized from the minimum that expired, not from the sample that expired
+		// it: that sample carries the standing queue the window is to drain.
+		rtt := b.getMinRtt()
+		if b.minRttBeforeProbe > 0 && b.minRttBeforeProbe < rtt {
+			rtt = b.minRttBeforeProbe
+		}
+		window := protocol.ByteCount(b.probeRttGain * float64(bdpFromRttAndBandwidth(rtt, b.bandwidthEstimate())))
+		if window == 0 {
+			window = protocol.ByteCount(b.probeRttGain * float64(b.initialCongestionWindow))
+		}
+		return max(window, b.minCongestionWindow)
+	}
 	return b.minCongestionWindow
 }
+
+// SetProbeRTTGain makes PROBE_RTT hold gain times the estimated BDP instead of
+// the minimum window (Cuven: patch 29; QUICHE's probe_rtt_based_on_bdp uses
+// 0.75). 0 keeps the minimum window. A PROBE_RTT whose gentle window found no
+// RTT within 1.125 times the minimum that expired (a standing queue the window
+// did not drain, as when several flows share a bottleneck) continues at the
+// minimum window before it renews the minimum RTT.
+func (b *bbrSender) SetProbeRTTGain(gain float64) { b.probeRttGain = gain }
+
+// ProbeRTTGain returns the gain SetProbeRTTGain set (Cuven: patch 29).
+func (b *bbrSender) ProbeRTTGain() float64 { return b.probeRttGain }
 
 func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Duration) bool {
 	// Do not expire min_rtt if none was ever available.
 	minRttExpired := b.minRtt != 0 && now.After(b.minRttTimestamp.Add(minRttExpiry))
+	if minRttExpired && b.mode != bbrModeProbeRtt {
+		b.minRttBeforeProbe = b.minRtt // Cuven: patch 29
+	}
 	if minRttExpired || sampleMinRtt < b.minRtt || b.minRtt == 0 {
 		b.minRtt = sampleMinRtt
 		b.minRttTimestamp = now
@@ -874,6 +912,7 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 		// Do not decide on the time to exit PROBE_RTT until the |bytes_in_flight|
 		// is at the target small value.
 		b.exitProbeRttAt = 0
+		b.probeRttFull = false // Cuven: patch 29
 
 		if b.debug {
 			b.debugPrint("BandwidthEstimate: %s, CongestionWindowGain: %.2f, PacingGain: %.2f, PacingRate: %s",
@@ -899,7 +938,13 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 			if isRoundStart {
 				b.probeRttRoundPassed = true
 			}
-			if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed {
+			if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed &&
+				b.probeRttGain > 0 && !b.probeRttFull && b.minRtt > b.minRttBeforeProbe+b.minRttBeforeProbe/8 {
+				// Cuven: patch 29. The gentle window did not drain the queue:
+				// continue at the minimum window, then exit.
+				b.probeRttFull = true
+				b.exitProbeRttAt = 0
+			} else if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed {
 				b.minRttTimestamp = now
 				if b.debug {
 					b.debugPrint("MinRTT: %s", b.getMinRtt())

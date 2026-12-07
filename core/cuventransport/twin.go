@@ -403,7 +403,7 @@ func (r *httpsRelay) serveTwin(ctx context.Context) error {
 	defer stop()
 	admission := newTwinAdmission()
 	return serveTCP(ctx, twin.Listener, twin.TLS, carrier, r.opts.Routes, r.decoy, h3Port, admission,
-		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route)
+		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route, nil)
 }
 
 // originRoute is the twinRoute of origin (shape T's, or the Mirage origin of the relay's TCP port) until ctx ends:

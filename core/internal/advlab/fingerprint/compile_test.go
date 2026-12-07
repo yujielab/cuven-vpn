@@ -35,6 +35,12 @@ func TestCompileQUICFixedPoint(t *testing.T) {
 	if !strings.Contains(joined, "SCID") {
 		t.Fatalf("the SCID residual is not listed: %s", joined)
 	}
+	// The measured fields were measured, not kept: no note says a field fell back to the persona's value.
+	for _, kept := range []string{"chaos head", "outside the grammar's bounds", "vary", "quic-go sends 2"} {
+		if strings.Contains(joined, kept) {
+			t.Fatalf("a measured field was kept rather than measured (%q): %s", kept, joined)
+		}
+	}
 	// A persona with other windows is told so.
 	p.Transport.Windows.InitialMaxData -= 1 << 20
 	if _, notes, _ := CompileQUIC(p, loadChromium(t)); !strings.Contains(strings.Join(notes, "\n"), "0x4: persona") {

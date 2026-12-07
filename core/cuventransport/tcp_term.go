@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,7 +60,10 @@ type tcpTermination struct {
 	active atomic.Int64
 	egress *egressPolicy
 	dial   func(ctx context.Context, address string) (net.Conn, error)
-	now    func() time.Time
+	// bound is set when dials leave from an exit address (RelayConfig.ExitAddresses): local == remote then no
+	// longer reveals an own destination, so the host's addresses are read again after each dial.
+	bound bool
+	now   func() time.Time
 	// counters are the operator counters (nil when off).
 	counters *RelayCounters
 }
@@ -193,7 +197,7 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer dest.Close()
-	if dialedSelf(dest) && !t.egress.exempt(destination.Addr()) {
+	if t.reachedSelf(dest) && !t.egress.exempt(destination.Addr()) {
 		// An own address that appeared between the egress policy's refreshes (docker0, a new IP, DHCP): the kernel
 		// answered from the destination address itself (R1).
 		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
@@ -211,6 +215,28 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	// window budget, still bounds what all streams hold together.
 	raiseConnectWindow(w)
 	splice(ctx, cancel, st, stream, dest, t.now)
+}
+
+// reachedSelf reports whether dest reached one of the host's own addresses: its local and remote IPs are the same,
+// or, with dials bound to an exit address, its remote is among the host's addresses read now (fail closed: true
+// when they cannot be read).
+func (t *tcpTermination) reachedSelf(dest net.Conn) bool {
+	if dialedSelf(dest) {
+		return true
+	}
+	if !t.bound {
+		return false
+	}
+	remote, ok := dest.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		return true
+	}
+	r, _ := netip.AddrFromSlice(remote.IP)
+	own, err := t.egress.ownFunc()
+	if err != nil {
+		return true
+	}
+	return slices.Contains(own, r.Unmap())
 }
 
 // dialedSelf reports whether conn's local and remote IPs are the same: the destination was one of the host's own

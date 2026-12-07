@@ -34,8 +34,10 @@ wg_key() {
 # files. STUB_RELOAD=fail reports a failed reload, STUB_RELOAD=none writes
 # nothing. STUB_RELOAD=fifo and STUB_RELOAD=link act like a compromised
 # relay: the status file becomes a FIFO, or a link to a file with the line.
+# A relay unit with -rome-users also reports the Rome users file, as the relay
+# does.
 reload_status() {
-    local dir=$CUVEN_TEST_ROOT/var/lib/cuven-relay etc=$CUVEN_TEST_ROOT/etc/cuven relay enroll generation=1
+    local dir=$CUVEN_TEST_ROOT/var/lib/cuven-relay etc=$CUVEN_TEST_ROOT/etc/cuven relay enroll generation=1 rome='' users=''
     [[ ${STUB_RELOAD:-ok} != none ]] || return 0
     mkdir -p "$dir"
     if [[ ${STUB_RELOAD:-ok} == fifo ]]; then
@@ -52,15 +54,22 @@ reload_status() {
     relay=$(sha256sum <"$etc/relay-keys" | cut -d ' ' -f 1)
     enroll=-
     [[ ! -f $etc/enroll-keys ]] || enroll=$(sha256sum <"$etc/enroll-keys" | cut -d ' ' -f 1)
+    if grep -q -- ' -rome-users ' "$CUVEN_TEST_ROOT/etc/systemd/system/cuven-relay.service" 2>/dev/null; then
+        rome=' rome-users=-' users=' users=0'
+        if [[ -f $etc/rome-users ]]; then
+            rome=" rome-users=$(sha256sum <"$etc/rome-users" | cut -d ' ' -f 1)"
+            users=" users=$(grep -cv '^#' "$etc/rome-users" || true)"
+        fi
+    fi
     if [[ -f $state/reload-generation ]]; then
         generation=$(($(<"$state/reload-generation") + 1))
     fi
     printf '%s\n' "$generation" >"$state/reload-generation"
     if [[ ${STUB_RELOAD:-ok} == fail ]]; then
-        printf 'v=1 gen=%s result=failed relay-keys=%s enroll-keys=%s stage=parse\n' "$generation" "$relay" "$enroll" >"$dir/reload-status"
+        printf 'v=1 gen=%s result=failed relay-keys=%s enroll-keys=%s%s stage=parse\n' "$generation" "$relay" "$enroll" "$rome" >"$dir/reload-status"
     else
-        printf 'v=1 gen=%s result=ok relay-keys=%s enroll-keys=%s keys=%s codes=%s\n' "$generation" "$relay" "$enroll" \
-            "$(grep -cv '^#' "$etc/relay-keys" || true)" "$(grep -cv '^#' "$etc/enroll-keys" 2>/dev/null || true)" >"$dir/reload-status"
+        printf 'v=1 gen=%s result=ok relay-keys=%s enroll-keys=%s%s keys=%s codes=%s%s\n' "$generation" "$relay" "$enroll" "$rome" \
+            "$(grep -cv '^#' "$etc/relay-keys" || true)" "$(grep -cv '^#' "$etc/enroll-keys" 2>/dev/null || true)" "$users" >"$dir/reload-status"
     fi
     printf 'reload-status %s\n' "${STUB_RELOAD:-ok}" >>"$STUB_LOG"
 }

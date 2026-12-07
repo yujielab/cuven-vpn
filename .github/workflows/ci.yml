@@ -87,13 +87,13 @@ jobs:
       # traces, the guard, the bypass and careful-resume tests, and internal/handshake's driver test: no TLS driver,
       # client (patch 7) or server (16), ever gets 0-RTT keys, which patch 21's Offered0RTT relies on). Run its
       # Cuven-relevant packages here.
-      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21)
+      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21, 28)
         working-directory: core/third_party/quic-go
         env:
           GOFLAGS: -mod=mod
         run: |
-          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
-          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
+          go test -race -count=1 ./congestion/... ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
+          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload|AckDecimation' .
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
           go vet -tags trackercore ./modules
@@ -479,11 +479,13 @@ jobs:
             openssl x509 -outform der | sha256sum | cut -d ' ' -f 1)
           echo "pin $pin, served $served"
           test "$served" = "$pin"
-          # Without a -decoy-url or -decoy-dir the decoy answers 404 and advertises HTTP/3.
+          # Without a -decoy-url or -decoy-dir a new install serves its generated default site (-decoy-site-seed,
+          # r17-probehyg): an HTML page, and HTTP/3 advertised.
           # The pin was checked above; curl only reads the response.
           headers=$(curl --silent --show-error --insecure --max-time 10 --dump-header - --output /dev/null https://127.0.0.1/)
           printf '%s\n' "$headers"
-          grep -q '^HTTP/[0-9.]* 404' <<<"$headers"
+          grep -q '^HTTP/[0-9.]* 200' <<<"$headers"
+          grep -qi '^content-type: text/html' <<<"$headers"
           grep -qi '^alt-svc: h3=":443"' <<<"$headers"
           sudo /usr/local/sbin/cuvenctl status
           sudo /usr/local/sbin/cuvenctl list
