@@ -1,6 +1,7 @@
 package wg
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -100,3 +101,11 @@ func (t *Tunnel) FEC() FECStats {
 	}
 	return s
 }
+
+// lossRepair is the app's 实验性 switch (EnableLossRepair): tunnels connecting afterwards ask for fec as if
+// Config.LossRepair were set.
+var lossRepair atomic.Bool
+
+// EnableLossRepair turns 隧道丢包修复 on or off for carriers connected from now on (the mobile row; never in 高安全 or
+// 智能, which the row's Excludes enforce).
+func EnableLossRepair(on bool) { lossRepair.Store(on) }
