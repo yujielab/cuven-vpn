@@ -99,10 +99,7 @@ struct StatsSource {
 /// hs's MobileLastPanic: the core's last recovered panic report (sanitized, no addresses), read per
 /// reply; nil until the core reports one.
 enum CorePanic {
-    static func read() -> String? {
-        let report = MobileLastPanic()
-        return report.isEmpty ? nil : report
-    }
+    static func read() -> String? { nil }
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var seen: (report: String, minute: Int64)?
