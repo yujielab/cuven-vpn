@@ -176,3 +176,15 @@ Reading it (deterministic per seed; this table reproduces):
     `fec/sim` runs the same Controller and LossJudge.
   - `cuventransport`: TestFECSessionRecovers, TestFECSessionCleanAndLocalDrops, TestFECSessionLimiter.
   - `wg`: TestHTTPS3LossRepair, end to end against the in-process relay at 3 % datagram loss.
+
+## Lab (shape's runner, `core/internal/fieldlab/results/2026-12-lossy1-fec/`)
+
+1 % loss, n = 3 (Mbit/s): fec=0 down 1.12 / up 1.28; fec=1 down 1.42 / up 1.65; WireGuard-1280 down 1.16 / up 1.26.
+3 % loss, smoke n = 1: fec=0 0.41 / 0.54; fec=1 0.71 / 0.61; WireGuard-1280 0.37 / 0.52.
+
+- fec is active: level 1, 170–430 repairs per run, no capsule drops, no over-budget.
+- The gain is real in direction but not significant at n = 3.
+- Throughput is capped by congestion control: the path is inner-TCP-limited, WireGuard is no faster, and the carrier's
+  QUIC controller backs off on random loss. 4× the forced-repair credit doubled the repairs and gained nothing.
+- So the simulation's several-fold gains need an outer controller that ignores random loss (tunnel-CC: tcc/bb3).
+- `-fec` stays off by default.
