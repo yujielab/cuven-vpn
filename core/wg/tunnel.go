@@ -24,6 +24,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"golang.zx2c4.com/wireguard/device"
@@ -136,6 +137,10 @@ type Config struct {
 	TCPTermination bool
 	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
 	Mode Mode
+	// NoACKShape turns off 确认包整形 (DESIGN19 anti-classification, on by default; core/internal/ackthin Holder):
+	// a busy inner TCP flow's pure ACKs wait at most 2 ms and are merged, one sent per 2–3 segments acknowledged,
+	// so the upstream matches plain HTTP/3's ACK rate. The mobile engine sets it outside 标准 and on the opt-out.
+	NoACKShape bool
 	// SequentialCarriers (C1/C3) never runs two connection attempts toward the relay at once: the second carrier
 	// starts only after the first failed, and the relay's addresses are tried one after another (AddressRace is
 	// ignored). For networks where parallel attempts toward one destination trip detectors; off races as before.
@@ -317,8 +322,10 @@ var defaultHealth = healthConfig{
 type Tunnel struct {
 	device *device.Device
 	tun    *memoryTUN
-	dup    *flowDuplicator // LOSSY-E, nil when off
-	bind   *relayBind
+	// ackHold holds and merges the device's pure TCP ACKs (Config.NoACKShape); nil sends each at once.
+	ackHold *ackthin.Holder
+	dup     *flowDuplicator // LOSSY-E, nil when off
+	bind    *relayBind
 	// mgr owns the carriers and replaces them under the device.
 	mgr    *carrierManager
 	obf    *clientObfuscation
@@ -661,6 +668,10 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 
 	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health, dup: dup}
+	if !cfg.NoACKShape {
+		t.ackHold = ackthin.NewHolder(0, 0, tun.inject)
+		t.ackHold.SetSegment(tun.mtu - 40)
+	}
 	context.AfterFunc(lifetime, dup.stop)
 	m.fail = func(err error) {
 		t.failure.Store(&err)
@@ -1045,6 +1056,9 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
 		return nil
 	}
+	if t.ackHold != nil { // 确认包整形 (Config.NoACKShape)
+		return t.ackHold.Write(packet)
+	}
 	return t.tun.inject(packet)
 }
 
@@ -1090,6 +1104,9 @@ func (t *Tunnel) PacketsReceived() uint64 {
 }
 
 func (t *Tunnel) Close() error {
+	if t.ackHold != nil {
+		t.ackHold.Close()
+	}
 	t.mgr.trm.reset()
 	t.cancel()
 	t.device.Close()
