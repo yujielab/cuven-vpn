@@ -721,14 +721,16 @@ func (s *https3Carrier) writeCover(envelope []byte) bool {
 func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
 	var rttUpdated time.Time
+	var popped uint64
 	for {
 		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
 			return
 		}
 		eligible := tag&1 != 0
-		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
-			rttUpdated = now
+		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
+		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = time.Now()
 			s.queue.SetRTT(s.srtt())
 		}
 		s.writeMu.Lock()

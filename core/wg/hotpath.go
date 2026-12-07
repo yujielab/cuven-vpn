@@ -34,7 +34,14 @@ var (
 	// rather than through the carrier's incoming queue and the manager's pump goroutine: one goroutine hop and
 	// one channel fewer per downlink packet. Capsules still go through the pump. Read when the pump starts.
 	hotDirectDatagrams atomic.Bool
+	// hotFewerClocks (H8): the HTTPS/3 writer checks whether to pass the round trip to its queue on one envelope in
+	// rttCheckEvery instead of reading the clock for every envelope (the update stays about once a second under
+	// load; at a trickle it may wait for rttCheckEvery envelopes). Read per envelope.
+	hotFewerClocks atomic.Bool
 )
+
+// rttCheckEvery is H8's spacing.
+const rttCheckEvery = 32
 
 // packetBatchSizeLarge is hotLargeBatch's batch size.
 const packetBatchSizeLarge = 64
@@ -55,16 +62,17 @@ func init() {
 	hotBatchWake.Store(true)
 	hotLargeBatch.Store(true)
 	hotDirectDatagrams.Store(true)
+	hotFewerClocks.Store(true)
 }
 
 // HotPath names the switches for SetHotPath.
 type HotPath struct {
-	SealedDatagram, SealedCapsule, OwnedReceive, TUNPool, BatchWake, LargeBatch, DirectDatagrams bool
+	SealedDatagram, SealedCapsule, OwnedReceive, TUNPool, BatchWake, LargeBatch, DirectDatagrams, FewerClocks bool
 }
 
 // DefaultHotPath is every switch at its default.
 func DefaultHotPath() HotPath {
-	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true, LargeBatch: true, DirectDatagrams: true}
+	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true, LargeBatch: true, DirectDatagrams: true, FewerClocks: true}
 }
 
 // SetHotPath sets the client hot-path switches; HotPath{} is the former path everywhere (the control arm).
@@ -76,6 +84,7 @@ func SetHotPath(h HotPath) {
 	hotBatchWake.Store(h.BatchWake)
 	hotLargeBatch.Store(h.LargeBatch)
 	hotDirectDatagrams.Store(h.DirectDatagrams)
+	hotFewerClocks.Store(h.FewerClocks)
 }
 
 // CurrentHotPath reports the switches.
@@ -84,6 +93,7 @@ func CurrentHotPath() HotPath {
 		SealedDatagram: hotSealedDatagram.Load(), SealedCapsule: hotSealedCapsule.Load(),
 		OwnedReceive: hotOwnedReceive.Load(), TUNPool: hotTUNPool.Load(), BatchWake: hotBatchWake.Load(),
 		LargeBatch: hotLargeBatch.Load(), DirectDatagrams: hotDirectDatagrams.Load(),
+		FewerClocks: hotFewerClocks.Load(),
 	}
 }
 
