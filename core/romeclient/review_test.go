@@ -433,3 +433,25 @@ func TestGoAwayRetryAfterYieldsToPathChange(t *testing.T) {
 		t.Fatal("a path change waited out a 60 s retry_after")
 	}
 }
+
+// Review B follow-up (E1 race): Close's FIN on the session stream never overlaps the control writer's blocked write.
+func TestCloseFinDoesNotOverlapControlWrite(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	withFakeDial(t, c)
+	s := New(Config{Link: link})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	s.Check() // a PING the server never reads: the writer blocks in Write
+	time.Sleep(100 * time.Millisecond)
+	_ = s.Close()
+	time.Sleep(100 * time.Millisecond)
+	if ctrl.overlapped.Load() {
+		t.Fatal("Close's CloseWrite ran during a control write")
+	}
+}
