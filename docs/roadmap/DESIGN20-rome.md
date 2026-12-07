@@ -52,9 +52,12 @@ keeps public keys only: an operator's user list can leak without anyone being ab
 once there are many users. The proof is bound to the connection, so it cannot be replayed elsewhere.
 
 **Single-use tickets.** One object does three jobs: a cheaper login after the first (an HMAC instead of a signature),
-0-RTT without replay (the server accepts each ticket once, checked before anything in the flight acts), and the handle
-that moves a session to a new connection. Ticket keys stay in memory: a restart costs every client one signature login
-and leaves nothing on disk.
+0-RTT (the server accepts each ticket once, checked before anything in the flight acts), and the handle that moves a
+session to a new connection. Single use bounds replay but does not rule it out: an on-path attacker can race a copy of
+the 0-RTT flight ahead of the original; the copy is the one accepted, and the relay forwards its early flow data (up to
+16 KiB per flow) once, while the client, refused, sends the same requests again, so a destination can see an early
+request twice. Only requests that are safe to repeat belong in 0-RTT (R2's audit). Ticket keys stay in memory: a
+restart costs every client one signature login and leaves nothing on disk.
 
 **Resumable flows.** Today a Hysteria 2 client resets every proxied TCP connection when its QUIC connection dies (the
 Cuven HY2 README says so for our own client). QUIC migration covers a network change only while the old connection is

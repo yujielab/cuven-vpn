@@ -37,8 +37,13 @@ func testHTTPS3LossRepair(t *testing.T, offer cuventransport.Negotiation, ev4 bo
 	client := itestOpen(t, ctx, cfg, itestHealth())
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
 	ac := client.mgr.current.Load()
-	if ac == nil || ac.fec == nil || ac.splitOut != nil {
-		t.Fatal("fec not granted, or spl granted beside it")
+	if ac == nil || ac.fec == nil {
+		t.Fatal("fec not granted")
+	}
+	// The relay grants spl beside fec (FECWithSplit), and the client then splits what does not fit the room: a
+	// client that refused spl beside fec dropped the relay's split downloads (R3's final audit).
+	if spl := client.RelayGranted().Has(cuventransport.NegSpl); spl != cuventransport.FECWithSplit || (ac.splitOut != nil) != spl || (ac.splitIn != nil) != spl {
+		t.Fatalf("spl granted %t (FECWithSplit %t), sender %t, reassembler %t", spl, cuventransport.FECWithSplit, ac.splitOut != nil, ac.splitIn != nil)
 	}
 	if got := client.RelayGranted().Has(cuventransport.NegEV4); got != ev4 {
 		t.Fatalf("ev4 granted %t, want %t", got, ev4)

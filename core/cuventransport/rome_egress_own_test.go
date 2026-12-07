@@ -180,3 +180,19 @@ func TestRomeEgressDialsCheckSelf(t *testing.T) {
 		t.Fatal("an address the host gained was allowed after a refresh")
 	}
 }
+
+// R2's audit: IPv4-compatible IPv6 addresses (::/96, deprecated by RFC 4291) are refused, ::127.0.0.1 and those
+// wrapping a public IPv4 alike; a public IPv6 address passes.
+func TestRomeEgressRefusesIPv4Compatible(t *testing.T) {
+	e := &romeEgress{own: &egressPolicy{ownFunc: func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
+	}}}
+	for _, a := range []string{"::127.0.0.1", "::10.0.0.1", "::8.8.8.8", "::1:2"} {
+		if e.allowed(netip.MustParseAddr(a), 443, true) {
+			t.Errorf("%s allowed", a)
+		}
+	}
+	if !e.allowed(netip.MustParseAddr("2606:4700::1111"), 443, true) {
+		t.Error("a public IPv6 address refused")
+	}
+}

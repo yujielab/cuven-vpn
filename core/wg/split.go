@@ -23,14 +23,16 @@ func splitFraming(ac *activeCarrier) int {
 func SetSplitShape(s cuventransport.SplitShape) { cuventransport.SetSplitShape(s) }
 
 // newCarrierSplit gives ac its Split sender and reassembler, together, when its carrier is HTTPS/3 and the relay
-// granted spl without fec (the client refuses spl beside fec, REGISTRY §1). Both live and die with this carrier
-// session, so the sender's ids are sequential for the reassembler at the other end (R3).
+// granted spl, beside fec too: the relay grants spl beside fec (cuventransport.FECWithSplit, the push's default) and
+// then splits downstream Data messages too large for the room, so a client without a reassembler dropped every one
+// (R3's final audit: 0 of 60 full-size downloads). Split takes only what does not fit the room and fec the rest
+// (sendSplit before sendFEC), as at the relay. Both live and die with this carrier session, so the sender's ids are
+// sequential for the reassembler at the other end (R3).
 func newCarrierSplit(ac *activeCarrier) {
 	if _, h3 := ac.conn.(*https3Carrier); !h3 || cuventransport.CurrentSplitShape() == cuventransport.SplitOff {
 		return
 	}
-	f := ac.conn.relayFeatures()
-	if !f.Granted(cuventransport.NegSpl) || f.Granted(cuventransport.NegFEC) {
+	if !ac.conn.relayFeatures().Granted(cuventransport.NegSpl) {
 		return
 	}
 	ac.splitOut, ac.splitIn = new(cuventransport.SplitSender), cuventransport.NewSplitReassembler()
