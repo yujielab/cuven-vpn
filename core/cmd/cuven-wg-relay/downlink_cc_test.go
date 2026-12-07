@@ -76,13 +76,13 @@ func TestDownlinkSwitch(t *testing.T) {
 			t.Fatalf("after tcc an install gave %v, want ErrCongestionControlTooSoon (nothing was installed)", err)
 		}
 	})
-	t.Run("bb3 with the gate open is still refused (no adapter)", func(t *testing.T) {
+	t.Run("bb3 with the gate open installs BBRv3", func(t *testing.T) {
 		server := confirmedConn(t)
-		if err := installDownlink(server, cuventransport.NegBB3, false, true); !errors.Is(err, errBBR3NotInstallable) {
-			t.Fatalf("got %v", err)
+		if err := installDownlink(server, cuventransport.NegBB3, false, true); err != nil {
+			t.Fatalf("bb3: %v", err)
 		}
-		if err := server.SetCongestionControl(congestion.NewReno()); err != nil {
-			t.Fatalf("after the refusal an install gave %v", err)
+		if err := server.SetCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+			t.Fatalf("after bb3 an install gave %v, want ErrCongestionControlTooSoon (nothing was installed)", err)
 		}
 	})
 	for _, c := range []struct {
