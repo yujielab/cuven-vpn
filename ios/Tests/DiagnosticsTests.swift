@@ -789,8 +789,8 @@ final class DiagnosticsTests: XCTestCase {
     /// The field bug's Plan B: the extension uses the configuration's own values whenever they carry
     /// a profile, and the app's keychain mirror only when they do not, and then only a mirror that
     /// belongs to this configuration (R1: another app with the same wildcard keychain group could
-    /// plant one): same endpoint, same credential reference, same profile digest. The mirror
-    /// carries no mailbox key and no 例外规则.
+    /// plant one): same endpoint, same credential reference, same digest. This mirror carries no
+    /// mailbox key and no 例外规则; version 2's are in ConfigurationMirrorBindingTests.
     func testStartConfigurationFallsBackToTheMirrorOnly() throws {
         let profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7"))
         let endpoint = try XCTUnwrap(try VPNProfile.decode(profile).endpoint)
@@ -798,7 +798,7 @@ final class DiagnosticsTests: XCTestCase {
                                          alternateCredential: nil, automaticFallback: true, notifications: Data([5]),
                                          trackers: nil)
         let username = mirror.username
-        XCTAssertTrue(username.hasPrefix("cuven:"))
+        XCTAssertTrue(username.hasPrefix("cuven2:"), "version 2 binds every field (ConfigurationMirrorBindingTests)")
         var read = 0
         let own: [String: Any] = [TunnelConfiguration.profileKey: Data([9]), TunnelConfiguration.credentialKey: Data([8])]
         let fromOwn = try XCTUnwrap(StartConfiguration.resolve(provider: own, passwordReference: Data([7]),
