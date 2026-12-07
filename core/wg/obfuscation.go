@@ -49,11 +49,16 @@ type coverLink interface {
 // idleKeepers is the 实验性 idle-keeper switch (EnableIdleKeepers), off by default.
 var idleKeepers atomic.Bool
 
-// EnableIdleKeepers turns the idle-keeper experiment on or off for every tunnel: while a tunnel is locally idle
-// (COST-5a), both keepers draw their silence from cover.IdleKeeperMin to cover.IdleKeeperMax instead of today's
-// ranges, and the first inner packet returns them to today's at once. The connect and idle-end episodes are
-// unchanged (the idle-end episode covers the onset). Off by default: it changes the idle rhythm, so it needs the
-// classifier cells before it can be listed.
+// idleRampMin and idleRampMax bound the randomized ramp over which the keepers widen after the idle boundary.
+// Variables for tests; each obfuscation copies them when it is made.
+var idleRampMin, idleRampMax = 30 * time.Second, 120 * time.Second
+
+// EnableIdleKeepers turns the idle-keeper experiment on or off for every tunnel. Once a tunnel is locally idle
+// (COST-5a), the keepers' silences widen over a randomized 30–120 s ramp (so the onset is no fixed timer, R4) from
+// today's ranges to cover.IdleKeeperMin–IdleKeeperMax; at the end of the ramp the WireGuard keepalive is the single
+// keeper (it refreshes the relay session, QUIC's idle timer and the NAT binding alike), and the QUIC keeper's cover
+// stops. The first inner packet returns both to today's ranges at once. The connect and idle-end episodes are
+// unchanged. Off by default: it changes the idle rhythm, so it needs the classifier cells before it can be listed.
 func EnableIdleKeepers(on bool) { idleKeepers.Store(on) }
 
 const (
@@ -120,14 +125,21 @@ type clientObfuscation struct {
 	bytes        cover.Bucket
 	startupUntil time.Time
 	wgDelay      time.Duration
-	// stretched: the keeper delays were drawn from the idle range (idleKeepers); real data redraws them.
-	stretched    bool
-	wgAttempt    int64 // Tick of the keeper's last keepalive.
-	passiveFor   int64 // passiveFrom value passiveDelay was drawn for.
-	passiveDelay time.Duration
-	quicDelay    time.Duration
-	quicAttempt  time.Time
-	delay        *cover.DelayLine // Level 2 only.
+	// stretched: the idle-keeper ramp has begun (idleKeepers); real data ends it. An atomic so that the receive
+	// path's check costs one load with the switch off.
+	stretched atomic.Bool
+	// idleFrom is the tick the ramp began, ramp its length, quicOff that it is complete (the WireGuard keepalive
+	// is the single keeper). rampMin and rampMax are idleRampMin and idleRampMax as made. o.mu holds them.
+	idleFrom         int64
+	ramp             time.Duration
+	quicOff          bool
+	rampMin, rampMax time.Duration
+	wgAttempt        int64 // Tick of the keeper's last keepalive.
+	passiveFor       int64 // passiveFrom value passiveDelay was drawn for.
+	passiveDelay     time.Duration
+	quicDelay        time.Duration
+	quicAttempt      time.Time
+	delay            *cover.DelayLine // Level 2 only.
 }
 
 // newClientObfuscation returns nil for cover.Off. state may be nil. cost
@@ -147,14 +159,16 @@ func newClientObfuscationWith(level cover.Level, state *cover.State, cost func()
 		state = cover.NewState()
 	}
 	o := &clientObfuscation{
-		level: level,
-		state: state,
-		cost:  cost,
-		link:  link,
-		clock: clock,
-		epoch: clock(),
-		wake:  make(chan struct{}, 1),
-		rng:   rng,
+		level:   level,
+		state:   state,
+		cost:    cost,
+		link:    link,
+		clock:   clock,
+		epoch:   clock(),
+		wake:    make(chan struct{}, 1),
+		rng:     rng,
+		rampMin: idleRampMin,
+		rampMax: idleRampMax,
 	}
 	o.lastWG.Store(1)
 	o.lastReal.Store(1)
@@ -418,15 +432,27 @@ func (o *clientObfuscation) realData(now time.Time, t int64) {
 // unstretch returns keeper delays drawn from the idle range to today's ranges on the first inner packet, and wakes
 // the loop so the next deadline follows them.
 func (o *clientObfuscation) unstretch() {
+	if !o.stretched.Load() {
+		return
+	}
 	o.mu.Lock()
-	was := o.stretched
-	if was {
-		o.wgDelay, o.quicDelay, o.stretched = cover.WGKeepalive(o.rng), cover.QUICKeeper(o.rng), false
-	}
+	o.resetRampLocked()
 	o.mu.Unlock()
-	if was {
-		o.poke()
-	}
+	o.poke()
+}
+
+// resetRampLocked ends the idle-keeper ramp and redraws today's delays. o.mu is held.
+func (o *clientObfuscation) resetRampLocked() {
+	o.stretched.Store(false)
+	o.idleFrom, o.ramp, o.quicOff = 0, 0, false
+	o.wgDelay, o.quicDelay = cover.WGKeepalive(o.rng), cover.QUICKeeper(o.rng)
+}
+
+// rampDraw draws a keeper silence for the idle-keeper ramp at fraction frac (0: today's range lo–hi, 1: the idle
+// range).
+func (o *clientObfuscation) rampDraw(lo, hi time.Duration, frac float64) time.Duration {
+	at := func(from, to time.Duration) time.Duration { return from + time.Duration(float64(to-from)*frac) }
+	return cover.Uniform(o.rng, at(lo, cover.IdleKeeperMin), at(hi, cover.IdleKeeperMax))
 }
 
 // earn folds the real bytes seen so far into the budget.
@@ -451,15 +477,28 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	kind := o.link.carrier()
 	activity := o.link.lastActivity()
 
-	idle := idleKeepers.Load() && o.link.innerIdle()
+	on := idleKeepers.Load()
+	idle := on && o.link.innerIdle()
 
 	o.mu.Lock()
-	fireWG := time.Duration(t-o.wgSilenceFrom(activity)) >= o.wgDelay
+	switch {
+	case idle && o.idleFrom == 0:
+		o.idleFrom, o.ramp = t, cover.Uniform(o.rng, o.rampMin, o.rampMax)
+		o.stretched.Store(true)
+	case !on && o.stretched.Load():
+		o.resetRampLocked() // The switch was turned off.
+	}
+	frac := 0.0
+	if o.idleFrom != 0 && o.ramp > 0 {
+		frac = min(float64(t-o.idleFrom)/float64(o.ramp), 1)
+	}
+	o.quicOff = frac >= 1
+	fireWG := time.Duration(t-max(o.lastWG.Load(), o.wgAttempt)) >= o.wgDelay
 	if fireWG {
 		o.wgAttempt = t
 		o.wgDelay = cover.WGKeepalive(o.rng)
-		if idle {
-			o.wgDelay, o.stretched = cover.IdleKeeper(o.rng), true
+		if o.idleFrom != 0 {
+			o.wgDelay = o.rampDraw(cover.WGKeepaliveMin, cover.WGKeepaliveMax, frac)
 		}
 	}
 	// Clear the flag before reading passiveFrom, so a receive that sets it
@@ -477,11 +516,11 @@ func (o *clientObfuscation) keepers(now time.Time) {
 		}
 	}
 	quicDataLen := 0
-	if now.Sub(laterOf(activity, o.quicAttempt)) >= o.quicDelay {
+	if !o.quicOff && now.Sub(laterOf(activity, o.quicAttempt)) >= o.quicDelay {
 		o.quicAttempt = now
 		o.quicDelay = cover.QUICKeeper(o.rng)
-		if idle {
-			o.quicDelay, o.stretched = cover.IdleKeeper(o.rng), true
+		if o.idleFrom != 0 {
+			o.quicDelay = o.rampDraw(cover.QUICKeeperMin, cover.QUICKeeperMax, frac)
 		}
 		if kind == CarrierHTTPS3 {
 			quicDataLen = cover.SmallDataLen(o.rng)
@@ -578,7 +617,7 @@ func (o *clientObfuscation) deadline(profile cover.Profile, machines *cover.Runt
 	activity := o.link.lastActivity()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	next := o.at(o.wgSilenceFrom(activity)).Add(o.wgDelay)
+	next := o.at(max(o.lastWG.Load(), o.wgAttempt)).Add(o.wgDelay)
 	earliest := func(t time.Time, ok bool) {
 		if ok && t.Before(next) {
 			next = t
@@ -587,22 +626,13 @@ func (o *clientObfuscation) deadline(profile cover.Profile, machines *cover.Runt
 	if o.passiveArmed.Load() {
 		earliest(o.at(o.passiveFor).Add(o.passiveDelay), true)
 	}
-	earliest(laterOf(activity, o.quicAttempt).Add(o.quicDelay), true)
+	earliest(laterOf(activity, o.quicAttempt).Add(o.quicDelay), !o.quicOff)
+	if o.idleFrom != 0 && !o.quicOff {
+		earliest(o.at(o.idleFrom).Add(o.ramp), true) // the ramp's end switches the QUIC keeper off
+	}
 	earliest(machines.Deadline(profile))
 	earliest(o.schedule.Next())
 	return next
-}
-
-// wgSilenceFrom is the tick the WireGuard keeper's silence counts from: the last WireGuard message or keepalive
-// attempt. While the keepers are stretched (the idle-keeper experiment) any envelope counts too, as for the QUIC
-// keeper, so the two keepers share one rhythm instead of alternating (measured: a 9 s median gap with separate
-// clocks). o.mu is held.
-func (o *clientObfuscation) wgSilenceFrom(activity time.Time) int64 {
-	from := max(o.lastWG.Load(), o.wgAttempt)
-	if o.stretched && !activity.IsZero() {
-		from = max(from, o.tick(activity))
-	}
-	return from
 }
 
 func laterOf(a, b time.Time) time.Time {

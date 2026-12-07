@@ -372,3 +372,34 @@ func TestWakeRedialOnlyWhenAskedAndStale(t *testing.T) {
 	}
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
 }
+
+// TestIdleKeepersHoldRelaySession (R4): with the idle-keeper switch on, an idle tunnel past the ramp keeps its
+// carrier through more than two relay session idle timeouts (the relay counts only WireGuard frames), with no
+// reconnect, and still carries traffic afterwards.
+func TestIdleKeepersHoldRelaySession(t *testing.T) {
+	if testing.Short() {
+		t.Skip("70 s")
+	}
+	savedIdle, savedMin, savedMax := innerIdleAfter, idleRampMin, idleRampMax
+	innerIdleAfter, idleRampMin, idleRampMax = 500*time.Millisecond, time.Second, 2*time.Second
+	t.Cleanup(func() { innerIdleAfter, idleRampMin, idleRampMax = savedIdle, savedMin, savedMax })
+	EnableIdleKeepers(true)
+	t.Cleanup(func() { EnableIdleKeepers(false) })
+	const relayIdle = 30 * time.Second
+	env := itestStart(t, cuventransport.RelayConfig{IdleTimeout: relayIdle}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cfg := env.cfg
+	cfg.Obfuscation = cover.Balanced
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	before, carrier := client.mgr.reconnects.Load(), client.mgr.current.Load()
+	time.Sleep(2*relayIdle + 5*time.Second)
+	if !client.obf.stretched.Load() {
+		t.Fatal("the keepers never stretched")
+	}
+	if n := client.mgr.reconnects.Load() - before; n != 0 || client.mgr.current.Load() != carrier {
+		t.Fatalf("%d reconnects (carrier replaced %v) while idle with stretched keepers", n, client.mgr.current.Load() != carrier)
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+}

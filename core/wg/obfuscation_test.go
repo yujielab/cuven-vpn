@@ -519,68 +519,81 @@ func TestClientCongestionSkipsCover(t *testing.T) {
 	}
 }
 
-// TestIdleKeepers (the idle-keeper experiment): off, a locally idle tunnel keeps today's keeper silences; on, both
-// keepers' silences come from the idle range while idle; the first inner packet returns them to today's ranges at
-// once; and the idle range stays under the QUIC idle timeout with a margin for a lost keeper's probe.
+// TestIdleKeepers (the idle-keeper experiment, R4's review): with the switch on, a locally idle tunnel's keepers
+// widen over a randomized ramp, after which the WireGuard keepalive is the single keeper. R4's probe: over many seeds
+// and an idle hour, every WireGuard keepalive gap stays within the idle maximum (the relay evicts a session after a
+// minute without WireGuard frames), the QUIC keeper's cover stops after the ramp, and the hour costs about 160
+// keepalives. Off, nothing changes. The first inner packet returns today's ranges at once.
 func TestIdleKeepers(t *testing.T) {
 	if cover.IdleKeeperMax+4*time.Second > defaultHealth.quicIdle {
 		t.Fatalf("idle keeper max %v too close to the QUIC idle timeout %v", cover.IdleKeeperMax, defaultHealth.quicIdle)
 	}
-	gaps := func(at []time.Time, from time.Time) []time.Duration {
-		var g []time.Duration
-		prev := from
-		for _, a := range at {
-			g = append(g, a.Sub(prev))
-			prev = a
-		}
-		return g
-	}
-	// keeperTimes runs 10 idle minutes and returns the times of every keeper send (keepalives and keeper covers).
-	keeperTimes := func(on bool) []time.Time {
+	idleHour := func(on bool, seed uint64) (o *clientObfuscation, link *coverFakeLink, start time.Time) {
 		EnableIdleKeepers(on)
-		defer EnableIdleKeepers(false)
-		o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 7)
+		t.Cleanup(func() { EnableIdleKeepers(false) })
+		o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, seed)
 		link.mu.Lock()
 		link.idle = true
 		link.mu.Unlock()
-		start := clock.Now()
-		coverDrive(o, clock, start.Add(10*time.Minute))
+		start = clock.Now()
+		coverDrive(o, clock, start.Add(time.Hour))
+		return o, link, start
+	}
+	var rampEnds []time.Duration
+	totalOn, totalOff := 0, 0
+	for seed := uint64(1); seed <= 20; seed++ {
+		o, link, start := idleHour(true, seed)
 		link.mu.Lock()
-		defer link.mu.Unlock()
-		var at []time.Time
-		at = append(at, link.keepalives...)
-		for _, c := range link.covers {
-			at = append(at, c.at)
+		keepalives := append([]time.Time(nil), link.keepalives...)
+		covers := append([]coverSent(nil), link.covers...)
+		link.mu.Unlock()
+		prev := start
+		for _, at := range keepalives {
+			if gap := at.Sub(prev); gap > cover.IdleKeeperMax+time.Millisecond {
+				t.Fatalf("seed %d: a WireGuard keepalive gap of %v (relay idle timeout 60 s)", seed, gap)
+			}
+			prev = at
 		}
-		slices.SortFunc(at, func(a, b time.Time) int { return a.Compare(b) })
-		return at
-	}
-	off, on := keeperTimes(false), keeperTimes(true)
-	t.Logf("10 idle minutes: %d keeper sends off, %d on", len(off), len(on))
-	if len(on)*2 > len(off) {
-		t.Fatalf("the switch barely changed the idle keepers: %d on, %d off", len(on), len(off))
-	}
-	// On: after the first draws (from today's ranges, made before idle was seen), every silence is in the idle range
-	// or shorter than it only where the two keepers' draws interleave; none exceeds the idle maximum.
-	for i, g := range gaps(on[1:], on[0]) {
-		if g > cover.IdleKeeperMax+time.Millisecond {
-			t.Fatalf("silence %d of %v exceeds the idle maximum", i, g)
+		if end := start.Add(time.Hour).Sub(prev); end > cover.IdleKeeperMax+time.Millisecond {
+			t.Fatalf("seed %d: %v without a keepalive at the end", seed, end)
 		}
+		o.mu.Lock()
+		ramp, quicOff := o.ramp, o.quicOff
+		o.mu.Unlock()
+		if !quicOff || ramp < o.rampMin || ramp > o.rampMax {
+			t.Fatalf("seed %d: ramp %v, QUIC keeper off %v", seed, ramp, quicOff)
+		}
+		rampEnds = append(rampEnds, ramp)
+		for _, c := range covers {
+			if c.at.After(start.Add(ramp + time.Second)) {
+				t.Fatalf("seed %d: a QUIC keeper cover %v into the idle hour, after the %v ramp", seed, c.at.Sub(start), ramp)
+			}
+		}
+		totalOn += len(keepalives) + len(covers)
+		_, offLink, _ := idleHour(false, seed)
+		offLink.mu.Lock()
+		totalOff += len(offLink.keepalives) + len(offLink.covers)
+		offLink.mu.Unlock()
+	}
+	t.Logf("keeper sends per idle hour: off %d, on %d (mean of 20 seeds)", totalOff/20, totalOn/20)
+	if perHour := totalOn / 20; perHour > 200 || perHour < 120 {
+		t.Fatalf("%d keeper sends per idle hour with the switch on, want about 160", perHour)
+	}
+	// The onset is no fixed timer: the ramps differ across seeds.
+	slices.Sort(rampEnds)
+	if rampEnds[len(rampEnds)-1]-rampEnds[0] < 30*time.Second {
+		t.Fatalf("ramps %v..%v: too alike", rampEnds[0], rampEnds[len(rampEnds)-1])
 	}
 
-	// The return: inner data while stretched redraws today's ranges at once.
+	// The return: inner data mid-hour ends the ramp and redraws today's ranges at once.
 	EnableIdleKeepers(true)
-	defer EnableIdleKeepers(false)
 	o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 8)
 	link.mu.Lock()
 	link.idle = true
 	link.mu.Unlock()
-	coverDrive(o, clock, clock.Now().Add(2*time.Minute))
-	o.mu.Lock()
-	stretched := o.stretched
-	o.mu.Unlock()
-	if !stretched {
-		t.Fatal("no stretched keeper after 2 idle minutes")
+	coverDrive(o, clock, clock.Now().Add(5*time.Minute))
+	if !o.stretched.Load() {
+		t.Fatal("not stretched after 5 idle minutes")
 	}
 	link.mu.Lock()
 	link.idle = false
@@ -593,8 +606,8 @@ func TestIdleKeepers(t *testing.T) {
 		t.Fatal("inner data did not wake the loop")
 	}
 	o.mu.Lock()
-	if o.stretched || o.quicDelay > cover.QUICKeeperMax || o.wgDelay > cover.WGKeepaliveMax {
-		t.Fatalf("after inner data: stretched %v, delays %v / %v", o.stretched, o.quicDelay, o.wgDelay)
+	if o.stretched.Load() || o.quicOff || o.quicDelay > cover.QUICKeeperMax || o.wgDelay > cover.WGKeepaliveMax {
+		t.Fatalf("after inner data: stretched %v, QUIC off %v, delays %v / %v", o.stretched.Load(), o.quicOff, o.quicDelay, o.wgDelay)
 	}
 	o.mu.Unlock()
 	data := clock.Now()
@@ -603,6 +616,6 @@ func TestIdleKeepers(t *testing.T) {
 	n := len(link.covers)
 	link.mu.Unlock()
 	if n == 0 {
-		t.Fatalf("no keeper within %v of inner data: the idle range was kept", cover.QUICKeeperMax)
+		t.Fatalf("no QUIC keeper within %v of inner data", cover.QUICKeeperMax)
 	}
 }
