@@ -322,7 +322,7 @@ func (d *relayDialer) dialTCP(ctx context.Context, addr netip.AddrPort) (*relayC
 		return nil, &Error{Code: ErrTLS}
 	}
 	// The speed test's own window must not limit what it measures (lead's decision on R3's finding).
-	client, err := chrometls.NewHTTP2ClientConnWindow(uconn, cuventransport.SpeedTestTCPWindow)
+	client, err := chrometls.NewHTTP2ClientConnWindow(uconn, cuventransport.HostTCPWindow)
 	if err != nil {
 		uconn.Close()
 		return nil, &Error{Code: ErrUnreachable}
