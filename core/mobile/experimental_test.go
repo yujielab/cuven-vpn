@@ -609,7 +609,7 @@ func TestWakeRedialClaims(t *testing.T) {
 			info = e.Info
 		}
 	}
-	for _, want := range []string{wakeRedialWhen, wakeRedialKeeps, wakeRedialCost, "HTTP/3 通道 30 秒", "默认 60 秒",
+	for _, want := range []string{wakeRedialWhen, wakeRedialKeeps, wakeRedialCost, "HTTP/3 通道 30 秒", "按服务器的默认设置 60 秒计",
 		"换通道本身不会多一次 WireGuard 握手", "没有可用网络时不会尝试", "效果尚未在设备上测量"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)
