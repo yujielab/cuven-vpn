@@ -82,6 +82,9 @@ type Bridge struct {
 // StartBridge creates the namespaces and the TUN pair for path and starts moving packets. name must be short and
 // unique among running bridges; seed makes the links' random draws repeatable.
 func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
+	if path.ClientLink && path.Fragment {
+		return nil, fmt.Errorf("path %q: ClientLink excludes Fragment", path.Name)
+	}
 	b = &Bridge{ClientNS: "fl-" + name + "-c", ServerNS: "fl-" + name + "-s", Path: path}
 	b.health.limit = LagLimit(path)
 	if err := pinCPUs(); err != nil {
@@ -107,10 +110,15 @@ func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
 			return nil, err
 		}
 	}
-	// The client's own link has the path MTU (its kernel clamps TCP's MSS to it, and fragments or refuses larger
-	// datagrams); the server's is Ethernet's, so a server packet above the path MTU is dropped with no ICMP: a black
-	// hole, as on a narrow access link behind a filtering middlebox.
-	client, err := b.tun("flc"+name, b.ClientNS, ClientAddr, ServerAddr, pathMTU(path))
+	// Path.MTU alone is a black hole both ways: both ends' links are Ethernet's and the bridge drops what is larger,
+	// with no ICMP. With Fragment the bridge splits such a packet into two IPv4 fragments. With ClientLink the
+	// client's own link has the MTU (its kernel clamps TCP's MSS, and fragments or refuses larger datagrams), so only
+	// a server packet above it is dropped (access-1400).
+	clientMTU := bridgeMTU
+	if path.ClientLink {
+		clientMTU = pathMTU(path)
+	}
+	client, err := b.tun("flc"+name, b.ClientNS, ClientAddr, ServerAddr, clientMTU)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +164,7 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 	queue := make(chan queued, 1<<16)
 	b.wg.Go(func() {
 		buf := make([]byte, 1<<16)
+		frag := make([]byte, 1<<16+128) // Path.Fragment's two fragments
 		for {
 			n, err := in.Read(buf)
 			if err != nil {
@@ -171,9 +180,17 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 			}
 			now := time.Now()
 			b.health.size(up, n)
+			pieces := [][]byte{buf[:n]}
 			if n > pathMTU(b.Path) {
-				b.health.oversize.Add(1)
-				continue
+				if !b.Path.Fragment {
+					b.health.oversize.Add(1)
+					continue
+				}
+				if pieces = fragment(buf[:n], pathMTU(b.Path), frag); pieces == nil {
+					b.health.oversize.Add(1) // needs more than two fragments, or not IPv4
+					continue
+				}
+				b.health.fragmented.Add(1)
 			}
 			if f := b.filter.Load(); f != nil {
 				if drop, reset := (*f)(buf[:n], up, now); drop {
@@ -189,14 +206,19 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 			if up {
 				b.noteFirstUp(now)
 			}
-			at, reason := link.Process(now, p)
-			if reason != emulate.Delivered {
-				continue
-			}
-			select {
-			case queue <- queued{at: at, data: append((*packetPool.Get().(*[]byte))[:0], buf[:n]...)}:
-			default: // the bridge itself is overloaded: never block the reader, but count it (a run with any is void)
-				b.health.overflow.Add(1)
+			for _, piece := range pieces {
+				if len(pieces) > 1 {
+					p, _ = packetOf(piece, up)
+				}
+				at, reason := link.Process(now, p)
+				if reason != emulate.Delivered {
+					continue
+				}
+				select {
+				case queue <- queued{at: at, data: append((*packetPool.Get().(*[]byte))[:0], piece...)}:
+				default: // the bridge itself is overloaded: never block the reader, but count it (a run with any is void)
+					b.health.overflow.Add(1)
+				}
 			}
 		}
 	})
@@ -324,6 +346,53 @@ func NamespaceArgs(ns, name string, args ...string) []string {
 var packetPool = sync.Pool{New: func() any { b := make([]byte, 0, bridgeMTU); return &b }}
 
 // packetOf is what the link sees of one IP packet. up orients the flow: the client namespace's end is the client.
+// fragment splits the IPv4 packet b, larger than mtu, into two fragments built in scratch (len(b) + 60 bytes or
+// more), as a router would (RFC 791), keeping b's own fragment offset and more-fragments bit. It returns nil when b
+// is not IPv4 or needs more than two fragments.
+func fragment(b []byte, mtu int, scratch []byte) [][]byte {
+	if len(b) < 20 || b[0]>>4 != 4 {
+		return nil
+	}
+	ihl := int(b[0]&0x0f) * 4
+	if ihl < 20 || len(b) < ihl || len(scratch) < len(b)+ihl {
+		return nil
+	}
+	payload := b[ihl:]
+	first := (mtu - ihl) &^ 7 // the first fragment's payload: a multiple of 8
+	if first <= 0 || len(payload) <= first || ihl+len(payload)-first > mtu {
+		return nil
+	}
+	flags := binary.BigEndian.Uint16(b[6:8])
+	offset, more := flags&0x1fff, flags&0x2000
+	f1 := scratch[:ihl+first]
+	f2 := scratch[ihl+first : 2*ihl+len(payload)]
+	copy(f1, b[:ihl])
+	copy(f1[ihl:], payload[:first])
+	copy(f2, b[:ihl])
+	copy(f2[ihl:], payload[first:])
+	// DF is cleared: the bridge fragments because its model says so.
+	binary.BigEndian.PutUint16(f1[6:8], offset|0x2000)
+	binary.BigEndian.PutUint16(f2[6:8], (offset+uint16(first/8))|more)
+	for _, f := range [][]byte{f1, f2} {
+		binary.BigEndian.PutUint16(f[2:4], uint16(len(f)))
+		f[10], f[11] = 0, 0
+		binary.BigEndian.PutUint16(f[10:12], ipChecksum(f[:ihl]))
+	}
+	return [][]byte{f1, f2}
+}
+
+// ipChecksum is the Internet checksum of an IPv4 header (its checksum field zeroed).
+func ipChecksum(h []byte) uint16 {
+	var sum uint32
+	for i := 0; i+1 < len(h); i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(h[i:]))
+	}
+	for sum > 0xffff {
+		sum = sum>>16 + sum&0xffff
+	}
+	return ^uint16(sum)
+}
+
 func packetOf(b []byte, up bool) (emulate.Packet, bool) {
 	var src, dst netip.Addr
 	var proto byte
@@ -336,6 +405,9 @@ func packetOf(b []byte, up bool) (emulate.Packet, bool) {
 		}
 		src, dst = netip.AddrFrom4([4]byte(b[12:16])), netip.AddrFrom4([4]byte(b[16:20]))
 		proto, l4 = b[9], b[ihl:]
+		if binary.BigEndian.Uint16(b[6:8])&0x1fff != 0 {
+			l4 = nil // a later fragment carries no transport header
+		}
 	case len(b) >= 40 && b[0]>>4 == 6:
 		src, dst = netip.AddrFrom16([16]byte(b[8:24])), netip.AddrFrom16([16]byte(b[24:40]))
 		proto, l4 = b[6], b[40:]
@@ -466,6 +538,8 @@ type health struct {
 	// oversize counts packets above the path MTU (dropped); filtered those a Filter dropped; maxUp and maxDown the
 	// largest packets seen.
 	oversize, filtered atomic.Uint64
+	// fragmented counts packets the bridge split into two fragments (Path.Fragment).
+	fragmented atomic.Uint64
 	// late and overMax count lags above LateLag and the bridge's lag limit exactly (limit: 0 is MaxLag); maxLag is
 	// the largest lag seen, in ns.
 	limit         time.Duration
@@ -510,8 +584,9 @@ func (h *health) lag(up bool, d time.Duration) {
 type Health struct {
 	// Overflow counts packets the bridge dropped because its own queue was full (any voids a run).
 	Overflow uint64
-	// Oversize counts packets above the path MTU, dropped; Filtered those the Filter dropped.
-	Oversize, Filtered uint64
+	// Oversize counts packets above the path MTU, dropped; Filtered those the Filter dropped; Fragmented those split
+	// in two (Path.Fragment).
+	Oversize, Filtered, Fragmented uint64
 	// Late and OverMax count packets delivered more than LateLag and Limit late (exact, beyond the histogram);
 	// Stalls the episodes of lag above LateLag.
 	Late, OverMax, Stalls uint64
@@ -532,7 +607,7 @@ type Health struct {
 func (b *Bridge) Health() Health {
 	var h Health
 	h.Overflow = b.health.overflow.Load()
-	h.Oversize, h.Filtered = b.health.oversize.Load(), b.health.filtered.Load()
+	h.Oversize, h.Filtered, h.Fragmented = b.health.oversize.Load(), b.health.filtered.Load(), b.health.fragmented.Load()
 	h.Late, h.OverMax, h.Stalls = b.health.late.Load(), b.health.overMax.Load(), b.health.stalls.Load()
 	h.At, h.Limit = time.Now(), cmp.Or(b.health.limit, MaxLag)
 	h.LargestLag = time.Duration(b.health.maxLag.Load())
@@ -546,7 +621,7 @@ func (b *Bridge) Health() Health {
 // Since is the counters accumulated after before.
 func (h Health) Since(before Health) Health {
 	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
-		Filtered: h.Filtered - before.Filtered, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
+		Filtered: h.Filtered - before.Filtered, Fragmented: h.Fragmented - before.Fragmented, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
 		Late: h.Late - before.Late, OverMax: h.OverMax - before.OverMax, Stalls: h.Stalls - before.Stalls,
 		LargestLag: h.LargestLag, At: h.At, Span: h.At.Sub(before.At), Limit: h.Limit}
 	for i := range d.Buckets {

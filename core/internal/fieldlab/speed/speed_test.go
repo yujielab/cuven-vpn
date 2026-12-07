@@ -3,11 +3,14 @@
 package speed
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,7 +124,7 @@ func settings() []Settings {
 	return out
 }
 
-// keep filters paths by CUVEN_FIELDLAB_PATHS (comma-separated substrings of their names).
+// keep filters paths by CUVEN_FIELDLAB_PATHS (comma-separated substrings of their names, or the key access-1400).
 func keep(paths []Path) []Path {
 	f := os.Getenv("CUVEN_FIELDLAB_PATHS")
 	if f == "" {
@@ -130,7 +133,7 @@ func keep(paths []Path) []Path {
 	var out []Path
 	for _, p := range paths {
 		for _, part := range strings.Split(f, ",") {
-			if strings.Contains(p.Name, part) {
+			if strings.Contains(p.Name, part) || part == "access-1400" && p.ClientLink {
 				out = append(out, p)
 				break
 			}
@@ -159,7 +162,8 @@ func diagnostics(set Settings) []string {
 const method = "Speed cells (dns, core/internal/fieldlab/speed). Every run is a fresh bridge, origin and session; rows " +
 	"pair by run index and seed (common random numbers). The bridge is two network namespaces joined by TUNs with " +
 	"advlab/emulate applied to every packet in each direction, so TCP and UDP cross the same loss, delay, rate and " +
-	"queue. The access-1400 cells give the client a 1400 B link its kernel knows and drop server packets above 1400 B without ICMP (not the blackhole-1400 model). A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
+	"queue. The access-1400 cells (\"" + AccessName + "\") give the client a 1400 B link its kernel knows and drop server " +
+	"packets above 1400 B without ICMP; they are not the blackhole-1400 or fragment-1400 models. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
 	"more than 1 + span/10 s stalls of lag > 5 ms) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
 	"the origin from the row's own address. The bridge runs on half the CPUs and every row's processes on the " +
 	"others (PathKind gives the split); void limits follow the path (no lag above a quarter of its round trip, no stall " +
@@ -468,6 +472,78 @@ func TestFisherExact(t *testing.T) {
 	} {
 		if p := FisherExact(c.a, c.b, c.c, c.d); math.Abs(p-c.p) > 1e-3*c.p+1e-6 {
 			t.Errorf("FisherExact(%d, %d, %d, %d) = %.6g, want %.6g", c.a, c.b, c.c, c.d, p, c.p)
+		}
+	}
+}
+
+// TestFragment: a 1480-byte IPv4 packet on a 1400 B path becomes two fragments with the right offsets, lengths and
+// checksums, and their payloads join back to the original; a packet needing three is refused.
+func TestFragment(t *testing.T) {
+	pkt := make([]byte, 1480)
+	pkt[0], pkt[9] = 0x45, 17
+	binary.BigEndian.PutUint16(pkt[2:4], 1480)
+	binary.BigEndian.PutUint16(pkt[6:8], 0x4000) // DF
+	for i := 20; i < len(pkt); i++ {
+		pkt[i] = byte(i)
+	}
+	fs := fragment(pkt, 1400, make([]byte, 1<<16+128))
+	if len(fs) != 2 || len(fs[0]) != 1396 || len(fs[1]) != 20+1460-1376 {
+		t.Fatalf("fragments %d, sizes %v", len(fs), []int{len(fs[0]), len(fs[1])})
+	}
+	if binary.BigEndian.Uint16(fs[0][6:8]) != 0x2000 || binary.BigEndian.Uint16(fs[1][6:8]) != 1376/8 {
+		t.Fatalf("flags %#x %#x", binary.BigEndian.Uint16(fs[0][6:8]), binary.BigEndian.Uint16(fs[1][6:8]))
+	}
+	for _, f := range fs {
+		if ipChecksum(f[:20]) != 0 || int(binary.BigEndian.Uint16(f[2:4])) != len(f) {
+			t.Fatal("bad header")
+		}
+	}
+	if !bytes.Equal(append(slices.Clone(fs[0][20:]), fs[1][20:]...), pkt[20:]) {
+		t.Fatal("payloads do not join back")
+	}
+	if fragment(make([]byte, 3000), 1400, make([]byte, 1<<16+128)) != nil {
+		t.Fatal("a packet needing three fragments was split")
+	}
+}
+
+// TestMTUModels: wireguard-go at 1420 downloads across fragment-1400 (its 1480-byte datagrams split, counted) and
+// not across blackhole-1400 (dropped, counted); ClientLink with Fragment is refused.
+func TestMTUModels(t *testing.T) {
+	requireLab(t)
+	if _, err := StartBridge("m0", Path{MTU: 1400, ClientLink: true, Fragment: true}, 1); err == nil {
+		t.Fatal("ClientLink with Fragment accepted")
+	}
+	for _, c := range []struct {
+		name     string
+		fragment bool
+	}{{"blackhole-1400", false}, {"fragment-1400", true}} {
+		path := Path{Name: c.name, MTU: 1400, Fragment: c.fragment, Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}}
+		b, err := StartBridge("m1", path, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop, err := StartOrigin(b, "cubic")
+		if err != nil {
+			b.Close()
+			t.Fatal(err)
+		}
+		w, err := BareWireGuard{}.Start(b)
+		if err != nil {
+			stop()
+			b.Close()
+			t.Fatal(err)
+		}
+		r, err := Run(b, w, Job{Kind: "down", Warm: time.Second, Measure: 2 * time.Second, Deadline: 15 * time.Second})
+		h := b.Health()
+		w.Stop()
+		stop()
+		b.Close()
+		t.Logf("%s: %.2f Mbit/s (%v), oversize %d, fragmented %d", c.name, r.Mbit, err, h.Oversize, h.Fragmented)
+		if c.fragment && (err != nil || r.Mbit == 0 || h.Fragmented == 0 || h.Oversize != 0) {
+			t.Fatalf("%s: wireguard-go did not cross as fragments", c.name)
+		}
+		if !c.fragment && (h.Oversize == 0 || h.Fragmented != 0) {
+			t.Fatalf("%s: nothing dropped", c.name)
 		}
 	}
 }

@@ -39,13 +39,16 @@ func PagePaths() []Path {
 	}
 }
 
-// access1400 gives p DESIGN19's 1400 B path (COST-C) as a 1400 B access link at the client: the client's kernel
-// knows it (TCP's MSS is clamped; a datagram above it is fragmented, or refused with DF), and downstream a server
-// packet above 1400 B is dropped without ICMP (see StartBridge). It is not shape's "blackhole-1400" (a strict PMTU
-// black hole both ways) nor "fragment-1400".
+// AccessName is the agreed name of the access-1400 model (with shape: blackhole-1400 and fragment-1400 are theirs);
+// a path's name starts with it, before ":", and CUVEN_FIELDLAB_PATHS takes the key access-1400.
+const AccessName = "1400 B access link (client kernel knows it; downstream > 1400 B dropped, no ICMP)"
+
+// access1400 gives p DESIGN19's 1400 B path (COST-C) as the access-1400 model (Path.ClientLink): the client's
+// kernel knows the MTU (TCP's MSS is clamped; a datagram above it is fragmented, or refused with DF), and downstream
+// a server packet above 1400 B is dropped without ICMP.
 func access1400(p Path) Path {
-	p.MTU = 1400
-	p.Name = "access-1400 (client link 1400 B, its kernel knows it; downstream > 1400 B dropped, no ICMP), " + p.Name
+	p.MTU, p.ClientLink = 1400, true
+	p.Name = AccessName + ": " + p.Name
 	return p
 }
 
