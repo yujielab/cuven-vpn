@@ -2,6 +2,7 @@ package wg
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -96,12 +97,11 @@ func TestSplitReassembler(t *testing.T) {
 	})
 	// R1: the id wrapped within the expiry; a stale piece 0 and a fresh piece 1 of another length under the same
 	// id are not one message: the fresh piece replaces the stale entry and joins its own piece 0.
-	t.Run("a wrapped id replaces, never joins", func(t *testing.T) {
+	t.Run("a stale half of another shape replaces, never joins", func(t *testing.T) {
 		r := newSplitReassembler()
-		stale0, _ := splitPieces(bytes.Repeat([]byte{1}, 1300))
-		r.add(9, 0, 2, stale0, now, time.Second, nil)
-		fresh := bytes.Repeat([]byte{2}, 600)
-		f0, f1 := splitPieces(fresh)
+		r.add(9, 0, 2, bytes.Repeat([]byte{1}, 300), now, time.Second, nil) // a stale piece 0 shorter than the fresh piece 1
+		fresh := bytes.Repeat([]byte{2}, 1600)
+		f0, f1 := fresh[:1190], fresh[1190:] // piece 0 fills the room (lead decision (b))
 		if _, ok := r.add(9, 1, 2, f1, now, time.Second, nil); ok {
 			t.Fatal("a fresh piece joined a stale half of another length")
 		}
@@ -112,21 +112,22 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatal("the fresh message after the replacement")
 		}
 	})
-	// R3's case exactly: stale p0 (700 B), new p1 (40 B), new p0 (41 B) → the new 81 B message, incomplete 1.
+	// R3's case, in the shape of decision (b) (piece 0 fills the room): a stale p0 (40 B), then a new p1 (700 B) and
+	// a new p0 (1190 B) → the new 1890 B message, incomplete 1.
 	t.Run("R3: stale p0, new p1, new p0", func(t *testing.T) {
 		r := newSplitReassembler()
-		r.add(7, 0, 2, bytes.Repeat([]byte{0xee}, 700), now, time.Second, nil)
-		msg := make([]byte, 81)
+		r.add(7, 0, 2, bytes.Repeat([]byte{0xee}, 40), now, time.Second, nil)
+		msg := make([]byte, 1890)
 		for i := range msg {
 			msg[i] = byte(i)
 		}
-		p0, p1 := msg[:41], msg[41:]
+		p0, p1 := msg[:1190], msg[1190:]
 		if _, ok := r.add(7, 1, 2, p1, now, time.Second, nil); ok {
 			t.Fatal("p1 joined the stale p0")
 		}
 		got, ok := r.add(7, 0, 2, p0, now, time.Second, nil)
 		if !ok || !bytes.Equal(got, msg) {
-			t.Fatalf("got %v %x, want the new 81-byte message", ok, got)
+			t.Fatalf("got %v, want the new 1890-byte message", ok)
 		}
 		if r.incompleteCount() != 1 {
 			t.Fatalf("incomplete %d, want 1", r.incompleteCount())
@@ -182,7 +183,141 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatal("a half more than the window behind was kept")
 		}
 		if _, ok := r.add(20, 1, 2, b, now, time.Second, nil); ok {
-			t.Fatal("a piece more than the window behind was taken")
+			t.Fatal("a piece more than the window behind joined anything")
+		}
+	})
+	// R3's poisoning probe: 10 pairs at 100–109, one stray piece at 20100, then 5,000 genuine pairs at 110–5109.
+	t.Run("poisoning: a stray far-off piece never blocks", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 100, 10)
+		r.add(20100, 0, 2, a, now, time.Second, nil)
+		delivered := 0
+		for i := range 5000 {
+			id := uint16(110 + i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered < 4990 {
+			t.Fatalf("%d of 5000 genuine pairs delivered after a stray piece", delivered)
+		}
+	})
+	// R3: steady traffic with halves in flight, then one piece 1500 ids behind: it costs only itself.
+	t.Run("one late piece far behind costs only itself", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 2000, 50)
+		for id := uint16(2050); id < 2070; id++ { // 20 halves in flight
+			r.add(id, 0, 2, a, now, time.Second, nil)
+		}
+		before := r.incompleteCount()
+		if _, ok := r.add(2070-1500, 1, 2, b, now, time.Second, nil); ok {
+			t.Fatal("a far-behind piece completed something")
+		}
+		if r.incompleteCount() != before+1 {
+			t.Fatalf("incomplete +%d, want +1", r.incompleteCount()-before)
+		}
+		delivered := 0
+		for id := uint16(2050); id < 2070; id++ {
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		for i := range 100 {
+			id := uint16(2070 + i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered != 120 {
+			t.Fatalf("%d of 120 pairs completed after a late piece", delivered)
+		}
+	})
+	// R3: both halves of one (and of two) old messages held back together, 1500 behind, with 20 halves in flight:
+	// only those messages are lost.
+	for _, old := range []int{1, 2, 9, 32} {
+		t.Run(fmt.Sprintf("both halves of %d old messages far behind", old), func(t *testing.T) {
+			r := newSplitReassembler()
+			advance(r, 2000, 50)
+			for id := uint16(2050); id < 2070; id++ {
+				r.add(id, 0, 2, a, now, time.Second, nil)
+			}
+			before := r.incompleteCount()
+			for i := range old {
+				id := uint16(2070 - 1500 + i)
+				r.add(id, 0, 2, a, now, time.Second, nil)
+				r.add(id, 1, 2, b, now, time.Second, nil)
+			}
+			if got := r.incompleteCount() - before; got != uint64(2*old) {
+				t.Fatalf("incomplete +%d, want +%d", got, 2*old)
+			}
+			delivered := 0
+			for id := uint16(2050); id < 2070; id++ {
+				if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+					delivered++
+				}
+			}
+			for i := range 100 {
+				id := uint16(2070 + i)
+				r.add(id, 0, 2, a, now, time.Second, nil)
+				if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+					delivered++
+				}
+			}
+			if delivered != 120 {
+				t.Fatalf("%d of 120 pairs completed", delivered)
+			}
+		})
+	}
+	t.Run("a lone far-ahead stray costs nothing", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 300, 10)
+		r.add(30000, 0, 2, a, now, time.Second, nil)
+		before := r.incompleteCount()
+		delivered := 0
+		for i := range 100 {
+			id := uint16(310 + i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered != 100 || r.incompleteCount() != before {
+			t.Fatalf("%d of 100 delivered, incomplete +%d", delivered, r.incompleteCount()-before)
+		}
+	})
+	t.Run("a sequence restarted behind is followed after eight pieces", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 5000, 10)
+		delivered := 0
+		// The peer restarted at 0, 5,000 ids behind; its old region falls silent. While it was heard within the last
+		// second the tracker stays; after that, eight confirming pieces move it.
+		later := now.Add(splitMaxExpiry + 100*time.Millisecond)
+		for i := range 100 {
+			id := uint16(i)
+			r.add(id, 0, 2, a, later, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, later, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered < 100-splitConfirmBehind-1 {
+			t.Fatalf("%d of 100 delivered after a restart behind", delivered)
+		}
+	})
+	t.Run("a sequence restarted ahead is followed after two pieces", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 40000, 10)
+		delivered := 0
+		for i := range 100 { // the peer restarted at 0
+			id := uint16(i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered < 99 {
+			t.Fatalf("%d of 100 delivered after a restart", delivered)
 		}
 	})
 	t.Run("a late piece of a completed id opens nothing", func(t *testing.T) {

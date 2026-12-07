@@ -60,9 +60,29 @@ type splitReassembler struct {
 	// newest is the newest split id seen (serial arithmetic), once seen is set.
 	newest uint16
 	seen   bool
+	// candidate is a far id the tracker may move to (hasCandidate); chainLast is the newest id of the consecutive
+	// pieces confirming it, confirmations how many there were, and backward whether it lies behind the newest id.
+	candidate, chainLast uint16
+	hasCandidate         bool
+	backward             bool
+	confirmations        int
+	// lastNear is when a piece within the window of the newest id last arrived: a move back also needs the current
+	// region silent for splitMaxExpiry (R3: an in-order burst of held-back old messages, from a radio's HARQ or a
+	// Wi-Fi block ack, confirms any fixed count, while a restarted sender falls silent in the old region).
+	lastNear time.Time
 }
 
-// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead).
+// splitConfirmAhead and splitConfirmBehind are how many consecutive pieces with strictly increasing ids near a far
+// candidate move the tracker there: one for a jump ahead (a restarted sender); more for a move back, which a correct
+// sender never causes (its counter lives with the reassembler, per carrier session) and which the two halves of
+// held-back old messages must not fake (R3).
+const (
+	splitConfirmAhead  = 1
+	splitConfirmBehind = 8
+)
+
+// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead). A distance of exactly
+// 32768 reads as ahead (int16 of -32768): deterministic, and never reached by a sequential sender.
 func splitBehind(newest, id uint16) int { return int(int16(newest - id)) }
 
 type splitEntry struct {
@@ -87,10 +107,42 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.seen || splitBehind(r.newest, id) < 0 {
-		r.newest, r.seen = id, true
-	} else if splitBehind(r.newest, id) > splitWindow {
-		return dst, false // too late: its message, or the window, is long gone
+	switch d := splitBehind(r.newest, id); {
+	case !r.seen:
+		r.newest, r.seen, r.lastNear = id, true, now
+	case d > splitWindow || d < -splitWindow:
+		// Far from the newest id, either way: a piece the path held back past the window (a radio retransmission,
+		// ECMP), one stray piece, or the peer's sequence restarted (a lifetime mismatch). The piece costs only itself
+		// (counted incomplete) and nothing moves, unless the very next piece lands near it too: then the sequence
+		// really moved, and the tracker follows (pending halves given up). R3: resetting on a single late piece, and
+		// back on the next current one, was sustained loss under ordinary reordering.
+		r.incomplete++ // this piece costs itself, whatever follows
+		switch {
+		case r.hasCandidate && id == r.chainLast:
+			return dst, false // the other half of the same message: never a confirmation
+		case r.hasCandidate && splitBehind(id, r.chainLast) > 0 && splitBehind(id, r.candidate) <= splitWindow:
+			r.chainLast = id
+			r.confirmations++
+		default:
+			r.candidate, r.chainLast, r.hasCandidate, r.backward, r.confirmations = id, id, true, d > 0, 0
+			return dst, false
+		}
+		need := splitConfirmAhead
+		if r.backward {
+			need = splitConfirmBehind
+		}
+		if r.confirmations < need || r.backward && now.Sub(r.lastNear) < splitMaxExpiry {
+			return dst, false
+		}
+		r.incomplete-- // the confirming piece is kept: it starts the new region
+		r.incomplete += uint64(len(r.pending))
+		clear(r.pending)
+		r.nrecent, r.next = 0, 0
+		r.newest, r.hasCandidate, r.lastNear = id, false, now
+	case d < 0:
+		r.newest, r.hasCandidate, r.lastNear = id, false, now
+	default:
+		r.hasCandidate, r.lastNear = false, now
 	}
 	r.expireLocked(now)
 	if r.recentLocked(id) {
@@ -108,9 +160,10 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 		return dst, false // a duplicate piece; a replayed one never gets here (the codec's replay window)
 	}
 	if e.have[1-index] && !splitPair(index, piece, e.pieces[1-index]) {
-		// The u16 id wrapped within the expiry (R1: about 730 Mbit/s of split traffic): a stale half of an earlier
-		// message under the same id. Splitting gives piece 0 the same length as piece 1 or one more, so a pair that
-		// breaks that rule was never one message: the new piece replaces the stale entry instead of joining it.
+		// A stale half of an earlier message under the same id (the id rules above make this rare; this is the second
+		// check). Piece 0 fills the datagram room and piece 1 holds the remainder (lead decision (b)), so piece 0 is
+		// never shorter than piece 1: a pair that breaks that was never one message, and the new piece replaces the
+		// stale entry instead of joining it.
 		r.incomplete++
 		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
 		r.pending[id] = e
@@ -128,15 +181,21 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	return append(dst, e.pieces[1]...), true
 }
 
-// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 is
-// as long as piece 1 or one byte longer (SplitPieces).
+// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 fills
+// the room and piece 1 is the remainder, so piece 0 is at least as long as piece 1.
 func splitPair(index int, piece, other []byte) bool {
 	first, second := piece, other
 	if index == 1 {
 		first, second = other, piece
 	}
-	d := len(first) - len(second)
-	return d == 0 || d == 1
+	return len(first) >= len(second)
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 func (r *splitReassembler) recentLocked(id uint16) bool {
