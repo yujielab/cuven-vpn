@@ -58,8 +58,15 @@ func TestTicketStoreSingleUse(t *testing.T) {
 	if _, _, ok := s.Take(); ok {
 		t.Fatal("a ticket was taken twice, or the oldest beyond two was kept")
 	}
+	// A ticket put back unsent keeps its expiry (Take reports the remaining lifetime).
 	s.Put(ticket(4, 60))
-	*clock = clock.Add(61 * time.Second)
+	*clock = clock.Add(40 * time.Second)
+	back, _, ok := s.Take()
+	if !ok || back.Lifetime != 20 {
+		t.Fatalf("remaining lifetime %v %v", back, ok)
+	}
+	s.Put(*back)
+	*clock = clock.Add(21 * time.Second)
 	if _, _, ok := s.Take(); ok {
 		t.Fatal("an expired ticket was taken")
 	}

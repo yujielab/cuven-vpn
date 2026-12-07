@@ -104,6 +104,11 @@ func (s *ticketStore) Take() (*rome.TicketCapsule, *EarlyState, bool) {
 			early = &EarlyState{Settings: cloneH3(s.h3)}
 		}
 		c := t.capsule
+		// The remaining lifetime: a ticket the session puts back unsent (spec §5.2) keeps its expiry.
+		c.Lifetime = uint64(t.expires.Sub(now) / time.Second)
+		if c.Lifetime == 0 {
+			c.Lifetime = 1
+		}
 		return &c, early, true
 	}
 	return nil, nil, false
