@@ -62,7 +62,8 @@ type splitReassembler struct {
 	seen   bool
 }
 
-// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead).
+// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead). A distance of exactly
+// 32768 reads as ahead (int16 of -32768): deterministic, and never reached by a sequential sender.
 func splitBehind(newest, id uint16) int { return int(int16(newest - id)) }
 
 type splitEntry struct {
@@ -87,10 +88,19 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.seen || splitBehind(r.newest, id) < 0 {
+	switch d := splitBehind(r.newest, id); {
+	case !r.seen:
 		r.newest, r.seen = id, true
-	} else if splitBehind(r.newest, id) > splitWindow {
-		return dst, false // too late: its message, or the window, is long gone
+	case d < -splitWindow || d > splitWindow:
+		// A jump of more than the window either way: the peer's id sequence restarted (a lifetime mismatch) or one
+		// piece was far off. Start over at this id (pending halves given up) rather than refuse every genuine piece
+		// until the u16 wraps (R3's poisoning probe).
+		r.incomplete += uint64(len(r.pending))
+		clear(r.pending)
+		r.nrecent, r.next = 0, 0
+		r.newest = id
+	case d < 0:
+		r.newest = id
 	}
 	r.expireLocked(now)
 	if r.recentLocked(id) {

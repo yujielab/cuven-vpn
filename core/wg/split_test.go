@@ -182,7 +182,24 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatal("a half more than the window behind was kept")
 		}
 		if _, ok := r.add(20, 1, 2, b, now, time.Second, nil); ok {
-			t.Fatal("a piece more than the window behind was taken")
+			t.Fatal("a piece more than the window behind joined anything")
+		}
+	})
+	// R3's poisoning probe: 10 pairs at 100–109, one stray piece at 20100, then 5,000 genuine pairs at 110–5109.
+	t.Run("a far-off piece resets, never blocks", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 100, 10)
+		r.add(20100, 0, 2, a, now, time.Second, nil)
+		delivered := 0
+		for i := range 5000 {
+			id := uint16(110 + i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered < 4990 {
+			t.Fatalf("%d of 5000 genuine pairs delivered after a stray piece", delivered)
 		}
 	})
 	t.Run("a late piece of a completed id opens nothing", func(t *testing.T) {
