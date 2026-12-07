@@ -14,3 +14,12 @@ Bulk goodput, Mbit/s: median (runs).
 | 3 %, upload (n=1) | 0.53 | 19.48 | 18.11 | 18.23 |
 
 No run was flagged or void.
+
+## 1 %, seconds 2–10 (the lead's window rule for comparing with shape's runner), n=3
+
+The rows were rerun because the saved runs keep no per-second series. dns's warmFor got a local +1 s (1loss-s2to10.local.patch, not committed to dns's package) and the window was 9 s, which is the same as counting seconds 2–10 of a 10 s window after warm-up. The bridge's stall and lag checks still cover the whole run.
+
+| direction | WireGuard | Hysteria 2 Brutal | Hysteria 2 BBR | TUIC (BBR) |
+|---|---|---|---|---|
+| download | 1.18 (0.92–1.44) | 19.17 (19.01–19.29) | 19.25 (19.11–19.31) | 18.52 (18.43–18.55) |
+| upload | 1.56 (1.02–2.07) | 19.07 (18.87–19.16) | 19.09 (19.00–19.11) | 18.34 (18.10–18.59) |
