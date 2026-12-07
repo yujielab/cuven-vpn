@@ -336,7 +336,7 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 
 ## Envelope v4 (design, not built)
 
-`docs/roadmap/ENVELOPE-V4.md`: a 21 B (23 B padded) envelope for the HTTPS/3 and TCP carriers instead of v3's 47 B,
+`docs/roadmap/ENVELOPE-V4.md`: a constant 21 B envelope (TLS 1.3 inner-plaintext layout) for the HTTPS/3 and TCP carriers instead of v3's 47 B,
 behind a proposed NEG bit 19 `ev4`. It uses a counter nonce under the per-stream exporter-bound key and keeps the
 AEAD tag; raw UDP stays v3. By byte count, about +1.9 % throughput at inner MTU 1280; that is not measured yet. It
 waits for R1 and R3; nothing for the app until it is built and the classifier cell is in.

@@ -1,7 +1,8 @@
 # Envelope v4: a lighter envelope inside an authenticated carrier (design note, wire)
 
-Status: design, revised after R3's review (folded in below); R1's integration review pending. No code. Owner: wire. Asked by the lead after hs's measurement of the clean-path
-gap to WireGuard.
+Status: design, revised after R1's and R3's reviews and the lead's decisions where they differed (§9). R1 and R3
+re-check it together before any code. Owner: wire. Asked by the lead after hs's measurement of the clean-path gap to
+WireGuard.
 
 ## 1. Problem
 
@@ -22,39 +23,57 @@ tag 16`, XChaCha20-Poly1305, random nonce.
 
 | Field | Bytes | Job in v3 | Still needed inside an HTTPS/3 or TCP carrier? |
 |---|---|---|---|
-| Nonce | 24 | Random, so a static key shared by every client (raw UDP) never repeats a nonce; also makes the first bytes look random (anti-DPI) | Uniqueness yes; randomness no. The envelope travels inside QUIC or TLS encryption, so no observer sees its bytes. The HTTPS codec's key is already per request stream (§4), so a counter gives uniqueness in 4 B |
+| Nonce | 24 | Random, so a static key shared by every client (raw UDP) never repeats a nonce; also makes the first bytes look random (anti-DPI) | Uniqueness yes; randomness no. The envelope travels inside QUIC or TLS encryption, so no observer sees its bytes. The key is per request stream (§4.1), so a counter gives uniqueness in 4 B |
 | Kind | 1 | Data, Cover, Split, and so on | Yes |
 | Timestamp | 4 | Freshness: with a static key, a replay from anywhere is valid unless it is old | No. A per-stream key makes a replay from another stream or session fail authentication; within the stream QUIC or TLS already stops network replay, and a counter window covers the rest (§4.3) |
-| Length | 2 | Separates payload from padding | Only when padding is present (§3) |
+| Length | 2 | Separates payload from padding | No: the kind byte marks the end of the payload (§3) |
 | Tag | 16 | Integrity under the relay-derived key | Yes (§5: why not truncate it, and why not drop the AEAD) |
 
 The anti-DPI jobs of v3's bytes (random-looking first bytes, hidden kind and length) matter where the envelope is the
-outermost layer, that is on raw UDP. Inside QUIC or TLS the observer sees only sizes and timing, and v4 leaves the size
-policy as it is (§6).
+outermost layer, that is on raw UDP. Inside QUIC or TLS the observer sees only sizes and timing, so v4 must keep every
+size the size policy can ask for (§3, §6).
 
 ## 3. Proposal: v4 for the HTTPS/3 and TCP carriers
 
 ```
 counter 4 (big endian, cleartext inside the carrier) |
-AEAD_key( kindflags 1 | [length 2, only if padded] | payload | [padding] ) | tag 16
+AEAD_key( payload | kind 1 | zero padding (0 or more bytes) ) | tag 16
 ```
 
+- Inner layout (R1): TLS 1.3's inner plaintext (RFC 8446 §5.2). The payload comes first, then the kind byte, then
+  any number of zero bytes. The receiver strips trailing zeros; the last non-zero byte is the kind, and everything
+  before it is the payload. Kinds start at 1, so the kind byte is never zero. The payload may itself end in zeros,
+  because the kind byte sits after it.
+- Overhead: 4 + 1 + 16 = **21 B**, constant, with any padding from 0 bytes up. There is no length field and no flag,
+  so every size from payload + 21 B to MaxDatagramSize can be reached. An earlier draft added 2 B of length only when
+  padded, which made payload + 22 unreachable. The codec would then either have left an off-grid size that reveals
+  the exact inner length, or jumped a size-policy target (R1).
 - AEAD: ChaCha20-Poly1305 (IETF, 12-byte nonce). Nonce = 4 zero bytes ‖ the 64-bit per-direction counter, big endian.
-  The two directions use separate keys, as the codec already does (`keys[direction]`).
-- The counter is 64 bits in memory. The low 32 bits are sent; the receiver rebuilds the full value from the highest
-  counter it has authenticated, with QUIC's packet-number decoding (RFC 9000 §A.3). With 32 explicit bits the decode
-  is unambiguous for a reorder or loss gap below 2^31 envelopes, which no path reaches.
-- kindflags: the low 7 bits are the kind. The high bit means padded: a 2-byte payload length follows, and bytes after
-  the payload are padding. Without it, the payload runs to the tag. All kinds today are below 128, and REGISTRY §2
-  reserves kinds of 128 and above when `ev4` is reserved, so the padded bit cannot collide with a kind (R3).
-- Overhead: 4 + 1 + 16 = **21 B** unpadded, **23 B** padded (v3: 47 B). Both are under the 32 B target.
-- Scope: the HTTPS/3 carrier (CONNECT-UDP) and the TCP carrier (HTTP/2 stream and h2lite), after the exporter-bound
-  codec exists. Not raw UDP (§7), and not the early codec of 快速恢复连接 (§4.4).
-- Negotiation: a new NEG bit, proposed 19 `ev4`. The client asks; the relay grants it per carrier kind (HTTPS/3 and
-  TCP separately), so the two can ship at different times (R3). Without the grant, v3, exactly as today. An old relay
-  never sees the bit.
-- Counter width: 4 bytes (R3). A 3-byte counter would save one byte but leave less headroom for the decode and the
-  desync rule (§4.3).
+- Counter: 64 bits in memory, the low 4 bytes sent. The receiver rebuilds the full value from the highest counter it
+  has authenticated, with QUIC's packet-number decoding (RFC 9000 §A.3). The decode is unambiguous for any reorder or
+  loss gap below 2^31 envelopes; together with the desync rule (§4.3) that is enough headroom (R1, R3).
+- Scope: the HTTPS/3 carrier (CONNECT-UDP) and the TCP carrier (HTTP/2 stream and h2lite), only under the
+  exporter-bound key. Not raw UDP (§5), and not 快速恢复连接's early key (§4.4).
+- Negotiation (lead): one NEG bit, 19 `ev4` (a REGISTRY row), granted per carrier session by carrier kind. The relay
+  option is `-envelope-v4=h3,tcp`, listing the kinds it grants on, so HTTPS/3 and TCP can ship at different times.
+  Without the grant, v3, exactly as today. An old relay never sees the bit.
+
+Per-kind layouts (R1), where v3 kept meaning in the padding or depended on v3's size:
+
+- **Data, Split, PQInit/PQAck on HTTPS, SeqData, Repair**: the payload as in v3, unchanged.
+- **DataReport**: v3 hides its TLV in the padding, but v4's padding must be zeros. v4 carries it in the payload,
+  like SeqData: `tlvLen u8 | TLVs | WireGuard message`, with an explicit inner length.
+- **Cover**: sealed through the same codec method as every other kind, so the size policy sees v4's overhead and
+  cover sizes come out on the same targets.
+
+Every hard-coded `v3Overhead` on HTTPS paths becomes `codec.Overhead()` and `codec.SplitPiece(room)` (R1):
+
+- the relay hub's send-split decision;
+- `SplitPiece`;
+- `hubSession.maxDataLen`;
+- the client's `carriers.go`.
+
+Test: a v4 session splits at room − 21 − 4.
 
 ## 4. Security argument
 
@@ -62,29 +81,32 @@ AEAD_key( kindflags 1 | [length 2, only if padded] | payload | [padding] ) | tag
 
 **Invariant: every v4 key is unique per (TLS session, request stream, direction).** Every rule below serves it.
 
-- HTTPS/3: the envelope key is already `HKDF(relay key, TLS exporter "EXPORTER-Cuven-HTTP3-WireGuard" with the
-  request stream ID as context)` (`NewHTTPS3CodecSession`). v4 reuses it with its own HKDF label
-  (`cuven/wireguard-envelope/v4`), so a v3 key and a v4 key are never the same key.
-- TCP carrier (R3, important): `NewHTTPS2Codec` derives per request but without stream context (`h2_relay.go:128`,
-  `tcp_carrier.go:195`, `carrierdial.go:75`), and the TCP connection already carries side requests (PRIV-1's in-carrier
-  rotation, `tcp_carrier.go:619`). Under v4 a second codec on that connection would start at counter 0 under the same
-  key: keystream and Poly1305 key reuse. So v4 on TCP derives `HKDF(relay key, exporter "EXPORTER-Cuven-H2-WireGuard"
-  with the HTTP/2 stream ID as context, label cuven/wireguard-envelope/v4)`, mirroring HTTPS/3. "One carrier stream
-  per connection" stays as defence in depth.
-- Directions: `keys[client→server]` and `keys[server→client]` are derived separately and differ.
+- **HTTPS/3:** `HKDF(relay key, TLS exporter "EXPORTER-Cuven-HTTP3-WireGuard" with the request stream ID as context,
+  label cuven/wireguard-envelope/v4)`. This is the derivation of `NewHTTPS3CodecSession` with its own HKDF label, so
+  a v3 key and a v4 key are never the same key.
+- **TCP carrier (R1, R3):** `NewHTTPS2Codec` derives per request but without stream context (`h2_relay.go:128`,
+  `tcp_carrier.go:195`, `carrierdial.go:75`). The TCP connection already carries side requests (PRIV-1's in-carrier
+  rotation, `tcp_carrier.go:619`), so under v4 a second codec on that connection would start at counter 0 under the
+  same key: keystream and Poly1305 key reuse. v4 on TCP therefore derives from the exporter
+  `"EXPORTER-Cuven-H2-WireGuard-v4"` with the HTTP/2 stream ID (u64, big endian) as context, then HKDF with label
+  `cuven/wireguard-envelope/v4`, mirroring HTTPS/3. "One carrier stream per connection" stays as a second layer.
+- **Directions:** `keys[client→server]` and `keys[server→client]` are derived separately and differ.
 
-Tests before merge: two codecs on one connection with different streams get different keys (HTTPS/3 and TCP); the two
-directions' keys differ; a v3 and a v4 codec of the same stream have different keys.
+Tests before merge:
+
+- two codecs on one connection with different streams get different keys (HTTPS/3 and TCP);
+- the two directions' keys differ;
+- a v3 and a v4 codec of the same stream have different keys.
 
 Sender-state rules (R3), each with a test:
 
 - (a) The counter is taken by one atomic add inside Seal. Every Seal consumes one value, whatever happens to the send.
-- (b) A re-send reuses the sealed bytes and never re-seals with the same counter. This applies to the oversized and
-  capsule fallback paths and to LOSSY-E copies, which are sealed as new envelopes.
+- (b) A re-send reuses the sealed bytes and never re-seals with the same counter: the oversized and capsule fallback
+  paths resend the same bytes, and LOSSY-E copies are sealed as new envelopes.
 - (c) The codec cannot be copied (a `noCopy` field, checked by vet), so no copy can carry a counter that runs in
   parallel.
 - (d) The two directions' keys differ (above).
-- (e) The receiver's decode reference (the highest authenticated counter) moves only after a successful open.
+- (e) The receiver's decode reference and window move only after a successful open.
 
 Then:
 
@@ -95,66 +117,66 @@ Then:
 - QUIC connection migration (address change): same connection, same stream, same codec. The counter continues.
 - Counter exhaustion: at 2^62 the codec refuses to seal, and the carrier opens a new request. This is unreachable in
   practice.
-- AEAD limits: ChaCha20-Poly1305 has no practical confidentiality limit. For integrity the bound of 2^36 failed opens
-  (RFC 9001 §6.6) is never approached, because of the desync rule in §4.3.
+- AEAD limits: ChaCha20-Poly1305 has no practical confidentiality limit. The integrity bound of 2^36 failed opens
+  (RFC 9001 §6.6) is never approached, because of the desync rule (§4.3).
 
 ### 4.2 Authentication
 
 - Every envelope is still authenticated under a key only the relay-key holder and the TLS endpoints can derive.
-- The kind and the padding flag are inside the AEAD. The counter is in the clear only within QUIC or TLS, and is
-  bound by the nonce: altering it makes authentication fail.
+- The kind and the padding are inside the AEAD.
+- The counter is in the clear only within QUIC or TLS, and is bound by the nonce: altering it makes authentication
+  fail.
 
-### 4.3 Replay
+### 4.3 Replay and reordering
 
 - Network replay into the stream is already impossible: QUIC packet protection or the TLS record layer authenticates
   and de-duplicates.
 - Replay from another stream or session fails authentication under a different key.
-- What remains is duplication by an endpoint itself, which is harmless to the tunnel: WireGuard drops duplicates.
-- HTTPS/3 has no receive window (R3). The receiver only decodes, and refuses an envelope whose decoded counter is
-  below the highest authenticated counter minus 2^31. A window of 2048 would be stricter than the WireGuard it carries
-  (8128), and would cut off about 31 ms of reordering at 65,000 envelopes per second, while security inside QUIC does
-  not need it. Tests: FEC-recovered sources (LOSSY-1, which arrive late) and Split pieces (two envelopes, possibly
-  reordered) pass the decode at large reorder distances.
-- TCP is in order and reliable, so there the receiver requires exactly the previous counter plus one; any other value
-  fails.
-- Desync rule (R3): after 1024 consecutive failed opens on one stream (a decode gone wrong after a gap, or garbage),
-  the receiver closes the request, and the carrier opens a new one with a fresh key and counter. This replaces waiting
-  for 2^36 failures.
-- LOSSY-E copies are separate envelopes with their own counters, so they are unaffected.
-- The v3 timestamp, and its 90 s MaxClockSkew, are therefore not needed in v4. v4 also stops depending on the two
-  ends' clocks.
+- What remains is duplication or reordering by an endpoint or by the path inside QUIC's own rules.
+- **HTTPS/3 (lead's decision):** a sliding window of at least 8192 envelopes above the highest authenticated counter,
+  the size of WireGuard's own window. That gives bounded behaviour under Split and LOSSY-E reordering (R1) and is never
+  stricter than the WireGuard inside (R3). Below the window, or a repeat inside it, the envelope is dropped. Tests:
+  FEC-recovered sources (LOSSY-1, which arrive late) and Split pieces (two envelopes, possibly reordered) pass at
+  reorder distances up to the window; a repeat is dropped.
+- **TCP:** in order and reliable, so the receiver requires exactly the previous counter plus one; any other value
+  fails, and there is no window.
+- **Desync rule (R3):** after 1024 consecutive failed opens on one stream (a decode gone wrong after a gap, or
+  garbage), the receiver closes the request, and the carrier opens a new one with a fresh key and counter.
+- LOSSY-E copies are separate envelopes with their own counters, so the window does not drop them; WireGuard does.
+- The v3 timestamp and its 90 s MaxClockSkew are not needed in v4, and v4 does not depend on the two ends' clocks.
 
 ### 4.4 Transition and downgrade
 
-- 快速恢复连接's early codec (before the TLS exporter exists) stays v3: its data is replayable 0-RTT data, so the
-  timestamp and random nonce remain right there.
-- After `Upgrade`, and with `ev4` granted, the sender uses v4 for every envelope.
-- The receiver accepts v3 on that stream only until the first v4 envelope authenticates, then refuses v3 for the rest
-  of the stream. During the switch an envelope costs at most two trial opens, v4 first.
-- The grant and the version are bound to the authenticated request, so an on-path party cannot force v3 without
-  breaking QUIC or TLS.
+- 快速恢复连接's early key (before the TLS exporter exists) keeps v3 under its existing rule (10 s, until the first
+  envelope under the exporter-bound key). Its data is replayable 0-RTT data, so the timestamp and random nonce stay
+  right there.
+- With `ev4` granted, the exporter-bound key opens v4 only and never tries v3 (R1).
+- No downgrade is therefore possible by key, not by arrival order: a reordered early datagram still opens under the
+  early key and is not dropped, and nothing under the exporter-bound key can be v3.
+- The grant is bound to the authenticated request, so an on-path party cannot force v3 without breaking QUIC or TLS.
 
 ### 4.5 Relay key lookup
 
 - Unchanged and free: on HTTPS carriers the relay picks the key from the request path (`KeyRing.lookupH3`) before any
   envelope arrives.
-- v4 adds no trial decryption, apart from the bounded v3/v4 switch in §4.4.
+- v4 adds no trial decryption: each key opens one version.
 
 ## 5. Alternatives rejected
 
+- **Length only when padded (the first draft).** It saves nothing over the TLS 1.3 layout and leaves sizes the size
+  policy cannot reach (§3).
 - **Truncated tag (8 B).** It would save 8 B more, but Poly1305 has no standard truncation, and a 64-bit tag lets an
   attacker who holds the relay key forge with probability 2^-64 per try instead of 2^-128. It gives up a margin the
   owner rules (高安全 never weaker) do not let us give up.
-- **No inner AEAD, a "null envelope" (kindflags plus optional length: 1–3 B, saving about 45 B, 3.2 %).** It relies on
-  QUIC or TLS alone. The loss is real in two cases:
-  - A TLS-intercepting middlebox (a corporate CA installed on the device) on a profile without a certificate pin
-    would see bare WireGuard messages, which v3 hides.
-  - The relay could no longer tell an authorized client's datagrams from those of anyone who completed the TLS
-    handshake but not the request authorization. Today the stream's authorization covers this, but only by stream
-    bookkeeping, not by cryptography.
+- **No inner AEAD, a "null envelope" (kind plus padding: about 1 B, saving about 45 B, 3.2 %).** It relies on QUIC or
+  TLS alone, and the loss is real in two cases:
+  - a TLS-intercepting middlebox (a corporate CA installed on the device) on a profile without a certificate pin
+    would see bare WireGuard messages, which v3 hides;
+  - the relay could tell an authorized client's datagrams from those of anyone who completed the TLS handshake only
+    by stream bookkeeping, no longer by cryptography.
 
   If ever, it would be an operator option for pinned profiles only, never in 高安全. It is not proposed here.
-- **v4 on raw UDP.** Raw UDP has no handshake, so there is no per-session key. The key is the static relay key shared
+- **v4 on raw UDP.** Raw UDP has no handshake, so there is no per-session key: the key is the static relay key shared
   by every client, and the relay must trial-decrypt under up to 32 keys. A counter nonce under a shared key is unsafe
   without per-client nonce space, and the random first bytes and the timestamp are exactly what raw UDP needs against
   DPI and replay. A raw v4 would need an in-band key exchange; that is a separate design, not this one.
@@ -162,16 +184,17 @@ Then:
 ## 6. Wire shape and tells
 
 - Inside QUIC or TLS the envelope's bytes are invisible, so no byte-level tell changes.
-- The size policy (`SizePolicy`, the bucket policy) stays as it is. Where it pads, the datagram sizes are the same
-  targets as with v3, with fewer padding bytes and more payload.
-- Where it does not pad (full-size data), every datagram shrinks by 26 B. The datagram size distribution moves
-  closer to the inner MTU plus a constant. That is the same class of tell as today (a constant offset from WireGuard
-  sizes), just a different constant.
-- A classifier trained on v3 offsets would see a shift. It is neither a new feature nor a removed one.
-- v4 stays off by default (实验性) until a §5 classifier cell shows it is no worse than v3, as with LOSSY-E.
-- Split (option C): pieces carry v4 overhead too. `SplitPiece(room)` becomes a codec method (room minus that codec's
-  overhead), so more inner messages fit unsplit, and paths just under 1446 B need splitting less often. Each piece
-  takes its own counter (rule (a)).
+- The size policy (`SizePolicy`, the bucket policy) stays as it is, and every target it picks is reachable for every
+  payload length (§3). Test: for every payload length and every target the policy can return, the sealed size equals
+  the target.
+- Ship with the inner MTU fixed at 1280 (R1). Where the policy does not pad (full-size data), every datagram is 26 B
+  smaller than with v3; where it pads, sizes are the same targets as with v3, with more payload and less padding. The
+  datagram size distribution stays a constant offset from WireGuard's sizes, the same class of tell as today with a
+  different constant.
+- The classifier cell compares v3 and v4 at the same inner MTU (R1). v4 stays off by default (实验性) until that cell
+  shows it is no worse than v3, as with LOSSY-E.
+- Split (option C): pieces carry v4 overhead too, and `codec.SplitPiece(room)` is room − 21 − 4. More inner messages
+  fit unsplit, and paths just under 1446 B need splitting less often. Each piece takes its own counter (rule (a)).
 
 ## 7. Expected saving
 
@@ -180,41 +203,47 @@ At inner MTU 1280, full-size packets, hs's figures:
 | | Envelope | Wire | Over WireGuard (1340 B) | Throughput vs v3 |
 |---|---|---|---|---|
 | v3 | 47 B | 1415 B | +75 B, +5.60 % | — |
-| v4, unpadded | 21 B | 1389 B | +49 B, +3.66 % | +1.87 % |
-| v4, padded | 23 B | 1391 B | +51 B, +3.81 % | +1.73 % |
-| v4, 3-byte counter, unpadded | 20 B | 1388 B | +48 B, +3.58 % | +1.95 % |
+| v4 | 21 B | 1389 B | +49 B, +3.66 % | +1.87 % |
 | hs's minimal alternative: 12-byte random nonce, 3-byte metadata | 31 B | 1399 B | +59 B, +4.40 % | +1.14 % |
 
-Payload efficiency at inner MTU 1280 (1240 B of TCP payload per packet): v3 87.6 %; v4 89.3 % unpadded (89.1 %
-padded); the minimal alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
+Payload efficiency at inner MTU 1280 (1240 B of TCP payload per packet): v3 87.6 %, v4 89.3 %, the minimal
+alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 
-The minimal alternative is the fallback if R3 prefers to keep stateless random nonces. Under a per-stream key, a
-96-bit random nonce stays far inside its collision bound (2^48 envelopes per key). It drops the timestamp and the
-24-byte XChaCha nonce but keeps a nonce on every envelope, so it saves 16 B, against v4's 26 B.
-
-- The remaining 49 B are the CONNECT-UDP prefix (2), the DATAGRAM frame (3) and QUIC itself (about 23 + IP/UDP),
+- The minimal alternative is the stateless fallback. Under a per-stream key, a 96-bit random nonce stays far inside its
+  collision bound (2^48 envelopes per key). It drops the timestamp and the 24-byte XChaCha nonce but keeps a nonce on
+  every envelope, so it saves 16 B, against v4's 26 B.
+- The remaining 49 B are the CONNECT-UDP prefix (2), the DATAGRAM frame (3) and QUIC itself (about 23, plus IP/UDP),
   which an HTTP/3 look requires.
 - These are byte counts, not measurements. The claim waits for hs's cell with v4 on (same 20 Mbit/s, 80 ms, n = 6).
 - CPU: one AEAD per envelope as today. HChaCha20, the extended-nonce subkey step of XChaCha20, goes away, so v4 is
-  slightly cheaper per envelope. To be measured in the §11.2 ledger, not assumed.
+  slightly cheaper per envelope; the trailing-zero scan adds work proportional to the padding. To be measured in the
+  §11.2 ledger, not assumed.
 
 ## 8. Storage, logging and modes
 
-- Nothing is stored: counters and windows live in the codec in memory and die with the stream. Nothing is logged
-  per packet.
+- Nothing is stored: counters and windows (1 KiB for 8192 bits) live in the codec in memory and die with the stream.
+  Nothing is logged per packet.
 - 高安全: v4 is not weaker (same AEAD strength, a per-stream key, replay protection no longer dependent on clocks).
   It may be allowed there once the classifier cell is in.
 - 智能: follows the default.
 
-## 9. Resolved by R3, and what remains
+## 9. Review outcome
 
-1. Counter width: 4 bytes, plus the desync rule (§4.3).
-2. Window: none on HTTPS/3, only the decode bound; strict +1 on TCP (§4.3).
-3. TCP: the HTTP/2 stream goes into the v4 key's exporter context (§4.1), with "one carrier stream per connection"
-   kept as defence in depth.
-4. Grant: per carrier kind (§3).
-5. Kinds of 128 and above are reserved in REGISTRY §2 when `ev4` is reserved (§3).
+| Question | Outcome |
+|---|---|
+| Inner layout | TLS 1.3 inner plaintext, a constant 21 B (R1) |
+| Counter width | 4 bytes plus the desync rule (R3, lead) |
+| Window | HTTPS/3: at least 8192, WireGuard's size (lead, between R1's bounded window and R3's no window); TCP: strict +1 |
+| TCP key | exporter `EXPORTER-Cuven-H2-WireGuard-v4` with the stream ID as context; one stream per connection as a second layer (R1, R3) |
+| Transition | the early key keeps v3; the exporter-bound key opens v4 only (R1) |
+| Grant | one NEG bit 19 `ev4`, granted per carrier kind (`-envelope-v4=h3,tcp`) (lead) |
+| Kinds in v3 padding | DataReport: `tlvLen \| TLVs \| message`; Cover sealed through the same codec method (R1) |
+| Overhead constants | `codec.Overhead()` and `codec.SplitPiece` everywhere on HTTPS paths (R1) |
+| Tell | inner MTU fixed at 1280; the classifier compares v3 and v4 at the same MTU (R1) |
 
-Remaining: R1's integration review. After both, the reservation (REGISTRY rows, NEG bit 19, kinds ≥ 128) comes first,
-then the codec with the tests listed in §4.1 and §4.3, then the carriers, then hs's measurement cell and the
-classifier cell before any default.
+Order of work once R1 and R3 agree:
+
+1. Reservation: REGISTRY rows for NEG bit 19 and the v4 envelope.
+2. The codec, with the tests of §3, §4.1, §4.3 and §6.
+3. The carriers.
+4. hs's measurement cell and the classifier cell, before any default.
