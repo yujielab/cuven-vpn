@@ -2193,8 +2193,11 @@ extension VPNController {
     /// 「重新连接后生效」: on a re-signed install a change saved while the tunnel runs (例外规则, 通知,
     /// 追踪器放行) is not in the mirror the running extension started from, and provider messages are
     /// refused, so it applies only after reconnecting.
+    /// Also while the mirror the app read has no K yet (written by an earlier version): under 始终开启
+    /// the tunnel is rarely down long enough for the disconnected-only syncs to add it.
     var mirroredChangesAwaitReconnect: Bool {
         configurationFromMirror && tunnelRunning && (
+            adoptedMirror?.mailboxKey == nil ||
             notificationPreferences.revision > providerNotificationsRevision ||
                 (exemptionsAllowed && exemptions.revision > providerExemptionsRevision) ||
                 trackerSettings.revision > providerTrackersRevision

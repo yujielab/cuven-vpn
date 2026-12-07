@@ -681,7 +681,8 @@ struct DiagnosticsDocument: Equatable, Sendable {
         if facts.reSigned {
             // K lives in the bound keychain mirror; a tunnel that started from an older mirror lacks it.
             if !facts.mirrorKeyBound {
-                rows = [Row(key: "统计中转密钥", value: "未配置", mark: .warn, footnote: "断开 VPN 后重新连接一次即可配置")]
+                rows = [Row(key: "统计中转密钥", value: "未配置", mark: .warn,
+                            footnote: "点「例外网络」或「通知」页的「重新连接」即可配置")]
             } else if facts.running?.mirror == "v1" || state.keyAwaitsReconnect {
                 rows = [Row(key: "统计中转密钥", value: "已配置 · 重新连接一次后可用", mark: .warn,
                             footnote: "隧道在密钥写入钥匙串副本之前启动")]
