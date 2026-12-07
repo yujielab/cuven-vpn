@@ -172,9 +172,23 @@ func (m *meter) add(n int, now time.Time) {
 	m.last = now
 }
 
+// Settle is the start of the span left out of goodput: what a tunnel buffered
+// during the warm-up drains into the first second and would flatter the row
+// (lead, 2026-12-07: every row is measured over seconds 2-10). Stalls and the
+// per-interval counts still cover the whole span.
+const Settle = time.Second
+
 func (m *meter) finish() Transfer {
 	m.t.LongestGap = max(m.t.LongestGap, m.end.Sub(m.last))
-	m.t.Seconds = m.span.Seconds()
+	skip := 0
+	if m.span > 2*Settle {
+		skip = int(Settle / Interval)
+	}
+	m.t.Bytes = 0
+	for _, n := range m.t.Intervals[skip:] {
+		m.t.Bytes += n
+	}
+	m.t.Seconds = (m.span - time.Duration(skip)*Interval).Seconds()
 	m.t.Mbps = float64(m.t.Bytes) * 8 / m.t.Seconds / 1e6
 	return m.t
 }
