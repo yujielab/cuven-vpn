@@ -563,7 +563,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
         switch facts.serverName {
         case .bareIP:
             rows.append(Row(key: "服务器名称", value: "仅 IP 地址（无 SNI）", mark: .warn,
-                            footnote: "直接用 IP 地址和自签名证书指纹连接、不发送域名，这是备用方式，更容易被识别。默认应使用你自己的域名：在服务器上重新运行一键部署脚本并加 --domain 你的域名（以及伪装站点）。IP 地址方式仍可继续使用。"))
+                            footnote: "直接用 IP 地址和自签名证书指纹连接、不发送域名，这是备用方式，更容易被识别：普通网页几乎都发送域名，连到一台服务器 IP、不带域名的 TLS 或 QUIC 握手，一条简单规则就能把它挑出来并封锁该 IP。默认应使用你自己的域名：在服务器上重新运行一键部署脚本并加 --domain 你的域名（以及伪装站点）；没有域名时可加 --auto-domain，使用免费的 A-B-C-D.sslip.io 名称。IP 地址方式仍可继续使用。"))
         case .domain:
             rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
         case .notApplicable, nil:
