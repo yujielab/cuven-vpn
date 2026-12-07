@@ -289,7 +289,7 @@ func (m *carrierManager) connectPhaseTwo(ctx context.Context, endpoint netip.Add
 	if errors.Is(err, errEarlyLate) && ctx.Err() == nil {
 		// 快速恢复连接 missed its liveness bound (https3_early.go): its memory is forgotten, so this race runs cold,
 		// and nothing is learned from the early attempt.
-		return m.connect(ctx, endpoint, hint)
+		return m.connect(withoutEarly(ctx), endpoint, hint)
 	}
 	failures.set(w.kind, err)
 	other := CarrierTCP
